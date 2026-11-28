@@ -208,6 +208,13 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      after the fog, before motion blur (D3D12's place), `dlssOut` (RGBA16F + UAV) copied back; DLSS leaves CS state on the
      context — CS UAVs/SRVs/shader cleared after it; AA slot = blit. `supportsDLSS` on D3D11; no render scale there, so
      `settings.upscalerModes` = NativeAA. D3D11's samplers all set `MaxLOD` (the D3D12 `s2` bug is not there).
+  18. **The template's settings menu gets the graphics rows** (Hive step 22; ProjectManager.cpp `settingsMenu*`): Upscaler,
+     Upscaler quality, Low latency (combos) and Frame generation (check, on = 2x), beside the general options in a 4-column
+     grid. Combo options cannot come from a graph (no StringList pin), so they are fixed labels and the graph holds the
+     row names index for index (`UpscalerNames` / `UpscalerModeNames` / `LowLatencyNames` variables); a pick goes
+     index → name → setter → `Refresh`, so what the machine cannot run snaps back. Frame generation / low latency are
+     greyed out (`Enabled`) when not available. **Pre-existing fix:** both grids kept UIGrid's default 300 px height, so
+     Reset and Back sat below the card (y 877 on a 720 canvas); grids are now as tall as their rows.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs

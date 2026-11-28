@@ -1089,9 +1089,24 @@ struct GraphBuilder
 struct SettingsMenuIds
 {
 	int deadzone = 0, sensitivity = 0, invert = 0, vsync = 0, fullscreen = 0, volume = 0;
+	int upscaler = 0, upscalerMode = 0, frameGeneration = 0, lowLatency = 0;
 	int bindKeyboard = 0, bindKeyboardLabel = 0, bindGamepad = 0, bindGamepadLabel = 0;
 	int reset = 0, back = 0;
 };
+
+// The graphics combos: what the player reads, and the settings row's name for the
+// same entry (settings.kUpscalers / kUpscalerModes / kLowLatencyModes — HE_Scene's,
+// which this layer does not link; test_third_person_template holds them equal).
+// A combo's options cannot be fed from a graph (no StringList pin), so the lists
+// are fixed: an entry this machine cannot run is refused by its setter, and the
+// menu's Refresh puts the combo back on what is in force.
+struct ComboEntry { const char* label; const char* name; };
+constexpr ComboEntry kUpscalerEntries[] = {
+	{ "Off", "Off" }, { "AMD FSR", "FSR" }, { "NVIDIA DLSS", "DLSS" }, { "Intel XeSS", "XeSS" }, { "MetalFX", "MetalFX" } };
+constexpr ComboEntry kUpscalerModeEntries[] = {
+	{ "Native AA", "NativeAA" }, { "Quality", "Quality" }, { "Balanced", "Balanced" },
+	{ "Performance", "Performance" }, { "Ultra Performance", "UltraPerformance" } };
+constexpr ComboEntry kLowLatencyEntries[] = { { "Off", "Off" }, { "On", "On" }, { "On + Boost", "OnBoost" } };
 
 std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 {
@@ -1112,7 +1127,7 @@ std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 		auto* c = t.find(card);
 		HE::uiSetAnchorPreset(*c, 5);   // centred
 		c->posX = c->posY = 0.0f;
-		c->sizeX = 560.0f; c->sizeY = 640.0f;
+		c->sizeX = 920.0f; c->sizeY = 600.0f;   // two option columns: the general ones and the graphics ones
 	}
 	const int col = box(t, card, HE::UIWidgetType::VerticalBox, "Content", 24.0f, 10.0f);
 	{
@@ -1122,14 +1137,18 @@ std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 	}
 	text(t, col, "Title", "Settings", 26.0f);
 
-	auto grid = [&](const char* name, int rows)
+	// As tall as its rows (rowHeight each, 8 between): a grid keeps its own
+	// height in the vertical box, and UIGrid's default 300 pushed Reset and Back
+	// off the bottom of the card (and of the 720 canvas).
+	auto grid = [&](const char* name, int rows, float rowHeight, std::vector<std::string> columns = { "auto", "*" })
 	{
 		const int id = t.add(HE::UIWidgetType::Grid);
 		auto* g = t.find(id);
 		g->name = name; g->parentId = col;
+		g->sizeY = rows * rowHeight + (rows - 1) * 8.0f;
 		if (auto* x = dynamic_cast<HE::UIGrid*>(g))
 		{
-			x->columns = { "auto", "*" };
+			x->columns = std::move(columns);
 			x->rows.assign((size_t)rows, "auto");
 			x->spacing = 16.0f; x->rowSpacing = 8.0f;
 			x->reparse();
@@ -1158,6 +1177,19 @@ std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 		if (auto* x = dynamic_cast<HE::UICheckBox*>(e)) x->label = "";
 		return id;
 	};
+	auto combo = [&](int g, const char* name, const auto& entries)
+	{
+		const int id = t.add(HE::UIWidgetType::ComboBox);
+		auto* e = t.find(id);
+		e->name = name; e->parentId = g; e->sizeY = 28.0f;
+		if (auto* x = dynamic_cast<HE::UIComboBox*>(e))
+		{
+			x->options.clear();
+			for (const ComboEntry& c : entries) x->options.push_back(c.label);
+			x->selectedIndex = 0; x->fontSize = 16.0f;
+		}
+		return id;
+	};
 	// A button's text is a child element (tpl::button), and the rebind rows
 	// rewrite it — so the graph needs the label's id, not the button's.
 	auto labelOf = [&](int button)
@@ -1175,17 +1207,24 @@ std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 	// The controls are named apart from their labels ("VSyncCheck" beside the
 	// label "VSync"): a label is named after its text, and two elements called
 	// "VSync" is one too many in the designer's outliner.
-	const int gv = grid("Options", 6);
-	label(gv, "Stick deadzone");   ids.deadzone    = slider(gv, "DeadzoneSlider", 0.0f, 0.5f, 0.15f);
-	label(gv, "Look sensitivity"); ids.sensitivity = slider(gv, "SensitivitySlider", 0.25f, 3.0f, 1.0f);
-	label(gv, "Invert look");      ids.invert      = check(gv, "InvertCheck");
-	label(gv, "VSync");            ids.vsync       = check(gv, "VSyncCheck");
-	label(gv, "Fullscreen");       ids.fullscreen  = check(gv, "FullscreenCheck");
-	label(gv, "Volume");           ids.volume      = slider(gv, "VolumeSlider", 0.0f, 1.0f, 1.0f);
+	// Two pairs per row (the grid fills reading order): the general option on the
+	// left, a graphics one on the right (Volume last) — the card stays inside a
+	// 720 canvas.
+	const int gv = grid("Options", 5, 32.0f, { "auto", "*", "auto", "*" });
+	label(gv, "Stick deadzone");   ids.deadzone        = slider(gv, "DeadzoneSlider", 0.0f, 0.5f, 0.15f);
+	label(gv, "Upscaler");         ids.upscaler        = combo(gv, "UpscalerCombo", kUpscalerEntries);
+	label(gv, "Look sensitivity"); ids.sensitivity     = slider(gv, "SensitivitySlider", 0.25f, 3.0f, 1.0f);
+	label(gv, "Upscaler quality"); ids.upscalerMode    = combo(gv, "UpscalerModeCombo", kUpscalerModeEntries);
+	label(gv, "Invert look");      ids.invert          = check(gv, "InvertCheck");
+	label(gv, "Frame generation"); ids.frameGeneration = check(gv, "FrameGenerationCheck");
+	label(gv, "VSync");            ids.vsync           = check(gv, "VSyncCheck");
+	label(gv, "Low latency");      ids.lowLatency      = combo(gv, "LowLatencyCombo", kLowLatencyEntries);
+	label(gv, "Fullscreen");       ids.fullscreen      = check(gv, "FullscreenCheck");
+	label(gv, "Volume");           ids.volume          = slider(gv, "VolumeSlider", 0.0f, 1.0f, 1.0f);
 
 	spacer(t, col, 0.0f, 6.0f);
 	text(t, col, "ControlsTitle", "Controls", 20.0f);
-	const int gc = grid("Controls", 2);
+	const int gc = grid("Controls", 2, 34.0f);
 	label(gc, "Jump (keyboard)");
 	// Named for what they rebind, not for the text they start with: the text
 	// is whatever the binding is, and changes.
@@ -1213,6 +1252,30 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	using HorizonCode::Value;
 	GraphBuilder b;
 	const HorizonCode::FuncParam fDeadzone{ "deadzone", HcPin::Float };
+
+	// The graphics combos' row names, index for index with their options.
+	auto names = [&](const char* var, const auto& entries)
+	{
+		HorizonCode::Variable v;
+		v.name = var; v.type = HcPin::String; v.isArray = true;
+		for (const ComboEntry& c : entries) v.defaultItems.push_back(Value::ofString(c.name));
+		b.g.variables.push_back(std::move(v));
+	};
+	names("UpscalerNames", kUpscalerEntries);
+	names("UpscalerModeNames", kUpscalerModeEntries);
+	names("LowLatencyNames", kLowLatencyEntries);
+	auto getNames = [&](const char* var, float x, float y)
+	{
+		HorizonCode::Node n;
+		n.type = HorizonCode::NodeType::GetVariable; n.s = var; n.propType = HcPin::String; n.isArray = true;
+		return b.add(std::move(n), x, y);
+	};
+	auto arrayNode = [&](HorizonCode::NodeType type, float x, float y)
+	{
+		HorizonCode::Node n;
+		n.type = type; n.propType = HcPin::String;
+		return b.add(std::move(n), x, y);
+	};
 
 	// ── Refresh: every control shows what the settings say NOW ───────────────
 	// Setting a property fires no event, so this cannot write the values back
@@ -1244,6 +1307,56 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		const int setVol = b.setProp(ids.volume, "Value", HcPin::Float, x, 0.0f);
 		b.data(vol, 0, setVol, 0);
 		b.exec(prev, setVol);
+		prev = setVol;
+		x += 240.0f;
+
+		// Graphics: each combo on the entry the setting is at (its index in the
+		// row names), frame generation checked above 1x; what this machine
+		// cannot run is greyed out.
+		const struct { const char* row; const char* var; int elem; } combos[] = {
+			{ "settings.upscaler",     "UpscalerNames",     ids.upscaler     },
+			{ "settings.upscalerMode", "UpscalerModeNames", ids.upscalerMode },
+			{ "settings.lowLatency",   "LowLatencyNames",   ids.lowLatency   },
+		};
+		for (const auto& c : combos)
+		{
+			const int get = b.call(c.row, false, {}, { { c.row == std::string("settings.upscaler") ? "name" : "mode",
+			                                             HcPin::String } }, x, 320.0f);
+			const int list = getNames(c.var, x, 240.0f);
+			const int idx = arrayNode(HorizonCode::NodeType::ArrayIndexOf, x, 160.0f);
+			b.data(list, 0, idx, 0);
+			b.data(get, 0, idx, 1);
+			const int set = b.setProp(c.elem, "Selected Index", HcPin::Int, x, 0.0f);
+			b.data(idx, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 240.0f;
+		}
+		{
+			const int fg = b.call("settings.frameGeneration", false, {}, { { "multiplier", HcPin::Int } }, x, 240.0f);
+			HorizonCode::Node gt; gt.type = HorizonCode::NodeType::Greater;
+			const int on = b.add(std::move(gt), x, 160.0f);
+			b.data(fg, 0, on, 0);
+			b.def(on, 1, Value::ofFloat(1.0f));
+			const int set = b.setProp(ids.frameGeneration, "Checked", HcPin::Bool, x, 0.0f);
+			b.data(on, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 240.0f;
+		}
+		const struct { const char* row; int elem; } enables[] = {
+			{ "settings.isFrameGenerationAvailable", ids.frameGeneration },
+			{ "settings.isLowLatencyAvailable",      ids.lowLatency      },
+		};
+		for (const auto& e : enables)
+		{
+			const int avail = b.call(e.row, false, {}, { { "available", HcPin::Bool } }, x, 160.0f);
+			const int set = b.setProp(e.elem, "Enabled", HcPin::Bool, x, 0.0f);
+			b.data(avail, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 240.0f;
+		}
 	}
 	b.endFn();
 
@@ -1312,6 +1425,46 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	wire(ids.fullscreen,  "OnCheckChanged", HcPin::Bool,  "app.setFullscreen", { { "fullscreen", HcPin::Bool } }, 0);
 	wire(ids.volume,      "OnValueChanged", HcPin::Float, "settings.setVolume",
 	     { { "bus", HcPin::String }, { "volume", HcPin::Float } }, 1, "Master");
+
+	// Graphics: the picked index → its row name → the setter, then Refresh. The
+	// setter refuses what this machine cannot run, and Refresh puts the combo
+	// back on the setting in force (an upscaler also changes what frame
+	// generation and the quality modes offer).
+	auto pick = [&](int elem, const char* var, const char* row, const char* param)
+	{
+		const int ev   = b.event("OnSelectionChanged", elem, 0.0f, y, HcPin::Int);
+		const int list = getNames(var, 0.0f, y + 100.0f);
+		const int at   = arrayNode(HorizonCode::NodeType::ArrayGet, 260.0f, y + 100.0f);
+		b.data(list, 0, at, 0);
+		b.data(ev, 0, at, 1);
+		const int c = b.call(row, true, { { param, HcPin::String } }, {}, 300.0f, y);
+		b.data(at, 0, c, 0);
+		const int r = b.callFn("Refresh", 560.0f, y);
+		b.exec(ev, c); b.exec(c, r);
+		y += 200.0f;
+	};
+	pick(ids.upscaler,     "UpscalerNames",     "settings.setUpscaler",     "name");
+	pick(ids.upscalerMode, "UpscalerModeNames", "settings.setUpscalerMode", "mode");
+	pick(ids.lowLatency,   "LowLatencyNames",   "settings.setLowLatency",   "mode");
+	// Frame generation on = 2x, the one every frame-generating upscaler offers
+	// (3x/4x DLSS-G is a script's choice: settings.frameGenerationModes).
+	{
+		const int ev = b.event("OnCheckChanged", ids.frameGeneration, 0.0f, y, HcPin::Bool);
+		HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
+		const int branch = b.add(std::move(br), 260.0f, y);
+		b.exec(ev, branch);
+		b.data(ev, 0, branch, 0);
+		float by = y;
+		for (int k = 0; k < 2; ++k, by += 140.0f)
+		{
+			const int c = b.call("settings.setFrameGeneration", true, { { "multiplier", HcPin::Int } }, {}, 520.0f, by);
+			b.def(c, 0, Value::ofInt(k == 0 ? 2 : 1));
+			const int r = b.callFn("Refresh", 780.0f, by);
+			b.exec(branch, c, /*True, False*/ k);
+			b.exec(c, r);
+		}
+		y += 320.0f;
+	}
 
 	// A rebind button: start listening on its device, and say so on the button.
 	auto rebind = [&](int button, int labelElem, const char* device, const char* prompt)

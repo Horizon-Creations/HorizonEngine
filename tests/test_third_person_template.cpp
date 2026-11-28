@@ -869,6 +869,142 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	he_test::removeAllQuiet(sandbox);
 }
 
+// The graphics rows (upscaler, quality, frame generation, low latency) on a
+// machine with FSR + DLSS + DLSS-G + Reflex. The combos' options are fixed text,
+// so their row names are graph variables that must equal the API's lists, and a
+// pick the machine cannot run must snap back.
+//
+// MUTATION: in ProjectManager.cpp swap "DLSS" and "XeSS" in kUpscalerEntries —
+// the name check and the DLSS pick go red.
+TEST_CASE("third person: the settings menu's graphics rows follow what the machine runs")
+{
+	namespace api = HE::api;
+	const auto root = makeProject("he_tps_gfx", "Starter");
+	ContentManager cm((root / "Content").string());
+	HorizonWorld world;
+
+	HorizonCode::Runtime runtime;
+	{
+		HorizonCode::Runtime::Services svc;
+		svc.callApi = [&](HorizonCode::InstanceId, const std::string& id,
+		                  const std::vector<HorizonCode::Value>& args) -> std::vector<HorizonCode::Value>
+		{
+			const api::ApiFn* fn = api::find(id);
+			if (!fn) return {};
+			api::Ctx c{ &world, nullptr, &cm };
+			return fn->invoke(c, args);
+		};
+		runtime.setServices(std::move(svc));
+	}
+	world.widgets().setRuntime(&runtime);
+
+	api::settings::Host host;
+	host.graphicsSupport = []
+	{
+		api::settings::GraphicsSupport g;
+		g.fsr = g.dlss = g.renderScale = g.reflex = true;
+		g.maxFrameGeneration = 2; g.maxFrameGenerationDLSS = 2;
+		return g;
+	};
+	api::settings::install(host);
+	api::settings::resetToDefaults();
+
+	// The row names, entry for entry.
+	{
+		const auto* w = cm.getWidget(cm.loadAsset("UI/SettingsMenu.hasset"));
+		REQUIRE(w != nullptr);
+		HorizonCode::Graph g;
+		REQUIRE(HorizonCode::fromJson(w->graphJson, g));
+		auto namesOf = [&](const char* var)
+		{
+			std::vector<std::string> out;
+			for (const auto& v : g.variables)
+				if (v.name == var)
+					for (const auto& it : v.defaultItems) out.push_back(it.s);
+			return out;
+		};
+		auto list = [](const auto& arr) { return std::vector<std::string>(std::begin(arr), std::end(arr)); };
+		CHECK(namesOf("UpscalerNames") == list(api::settings::kUpscalers));
+		CHECK(namesOf("UpscalerModeNames") == list(api::settings::kUpscalerModes));
+		CHECK(namesOf("LowLatencyNames") == list(api::settings::kLowLatencyModes));
+	}
+
+	WidgetManager& wm = world.widgets();
+	const int menu = wm.createWidget(cm, "UI/SettingsMenu.hasset");
+	REQUIRE(menu != 0);
+	wm.showWidget(menu);
+	const HE::UIWidgetTree* tree = wm.tree(menu);
+	REQUIRE(tree != nullptr);
+	auto byName = [&](const char* name)
+	{
+		for (const auto& e : tree->elements)
+			if (e && e->name == name) return e->id;
+		FAIL("no element " << name);
+		return 0;
+	};
+	auto prop = [&](int elem, const char* name) { return tree->find(elem)->getPropAny(name); };
+	const int up = byName("UpscalerCombo"), mode = byName("UpscalerModeCombo");
+	const int fg = byName("FrameGenerationCheck"), ll = byName("LowLatencyCombo");
+
+	// Layout: the card (now two option columns wide) stays on the 1280x720
+	// canvas, and every control is inside it with a usable width.
+	{
+		const HE::UIWidgetRect card = HE::uiElementRect(*tree, *tree->find(byName("Card")));
+		CHECK(card.x >= 0.0f);
+		CHECK(card.y >= 0.0f);
+		CHECK(card.x + card.w <= 1280.0f);
+		CHECK(card.y + card.h <= 720.0f);
+		if (std::getenv("HE_TPS_LAYOUT_DUMP"))
+			for (const auto& e : tree->elements)
+				if (e)
+				{
+					const HE::UIWidgetRect r = HE::uiElementRect(*tree, *e);
+					MESSAGE(e->name << " parent " << e->parentId << ": " << r.x << "," << r.y << " " << r.w << "x" << r.h);
+				}
+		for (const char* n : { "DeadzoneSlider", "UpscalerCombo", "UpscalerModeCombo", "FrameGenerationCheck",
+		                       "LowLatencyCombo", "VolumeSlider", "JumpGamepadButton", "Reset", "Back" })
+		{
+			const HE::UIWidgetRect r = HE::uiElementRect(*tree, *tree->find(byName(n)));
+			INFO(std::string(n) << " at " << r.x << "," << r.y << " " << r.w << "x" << r.h << " in card " << card.x << ","
+			       << card.y << " " << card.w << "x" << card.h);
+			CHECK(r.w >= 20.0f);
+			CHECK(r.x >= card.x);
+			CHECK(r.y >= card.y);
+			CHECK(r.x + r.w <= card.x + card.w + 0.5f);
+			CHECK(r.y + r.h <= card.y + card.h + 0.5f);
+		}
+	}
+
+	// Construct: the project's upscaler (Off), Reflex on by default, no frame
+	// generation without an upscaler that makes it — greyed out.
+	CHECK(prop(up, "Selected Index").i == 0);
+	CHECK(prop(ll, "Selected Index").i == 1);
+	CHECK_FALSE(prop(fg, "Checked").b);
+	CHECK_FALSE(prop(fg, "Enabled").b);
+	CHECK(prop(ll, "Enabled").b);
+
+	runtime.fireOnSelectionChanged(menu, up, 2);   // NVIDIA DLSS
+	CHECK(api::settings::upscaler() == "DLSS");
+	CHECK(prop(up, "Selected Index").i == 2);
+	CHECK(prop(fg, "Enabled").b);                  // DLSS-G comes with it
+	runtime.fireOnCheckChanged(menu, fg, true);
+	CHECK(api::settings::frameGeneration() == 2);
+	CHECK(prop(fg, "Checked").b);
+	runtime.fireOnSelectionChanged(menu, up, 3);   // Intel XeSS: not on this machine
+	CHECK(api::settings::upscaler() == "DLSS");
+	CHECK(prop(up, "Selected Index").i == 2);      // back on what is in force
+	runtime.fireOnSelectionChanged(menu, mode, 3);
+	CHECK(api::settings::upscalerMode() == "Performance");
+	CHECK(prop(mode, "Selected Index").i == 3);
+	runtime.fireOnSelectionChanged(menu, ll, 2);
+	CHECK(api::settings::lowLatency() == "OnBoost");
+	runtime.fireOnCheckChanged(menu, fg, false);
+	CHECK(api::settings::frameGeneration() == 1);
+
+	api::settings::uninstall();
+	api::settings::resetToDefaults();
+}
+
 // The controller opens it: made once after Possess, shown by the Menu action,
 // refreshed, with the game's input off and the mouse free.
 TEST_CASE("third person: the Menu action opens the settings menu")
