@@ -287,7 +287,24 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   | D3D12 | 2x | 290 | 580 | **2.00** | 240 × x2, status 0x0, foreground 1 |
 
   Exit 0 everywhere, 0 errors. At these frame rates shown fps with FG stay below the FG-off fps: DLSS-G + Reflex
-  pace the rendered frames (a GPU-bound scene is where FG gains; not measured). he_tests after all of it: 6622/6623, the one =
+  pace the rendered frames.
+  **Heavy scene with a HUD** (owner's OK 28.11.; `scripts/dlssg-witness/make-heavy-scene.ps1 -Grid 40`: the witness
+  scene without its back wall + 1600 cubes + a screen-space canvas with a half-transparent panel, a bar, two text
+  lines and a crosshair — scene components only, no HorizonCode; copies of the exports `C:\hwfg\outh` / `outhvk`
+  with only the scene and the config changed: 1920x1080 logical = 2400x1350, DLSS at scale 1 = DLAA, GI + GI
+  reflections + SSR + SSAO + bloom). 25 s each, the window in front 49/49 samples:
+
+  | API | DLSS-G | rendered fps | shown fps | shown / rendered |
+  |---|---|---|---|---|
+  | Vulkan | off | 177 | 177 | 1.00 |
+  | Vulkan | 2x | 113 | **226** (+28 %) | 2.00 |
+  | D3D12 | off | 158 | 158 | 1.00 |
+  | D3D12 | 2x | 109 | **218** (+38 %) | 2.00 |
+
+  `DLSS Frame Generation 2x (UI recomposition)`, status 0x0, every interval 240 x2, exit 0, no errors. PrintWindow
+  18 s into each FG run (`C:\hwfg\hm_vk_fg2.png`, `hm_d12_fg2.png`): the HUD whole and sharp (text, panel, bar,
+  crosshair). The camera is static, so interpolated motion around the HUD (what recomposition is for) is still not
+  judged; the field's white cubes sit behind the front ones / in the floor's haze (drawn and traced, little visible). he_tests after all of it: 6622/6623, the one =
   `test_team_sync` "a save goes up" (`waiting == 2` read 0); alone 2 of 3 runs green — the known network flake.
   Help audit clean.
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
@@ -317,12 +334,13 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   user switching DLSS -> FSR -> FSR FG at run time (the FG swapchain is native, Streamline then sees no presents —
   documented as harmless while DLSS is off, not driven); NVIDIA's marks as images (only text attribution in the
   About box; the export credits are the game's job, said in the AA help); DLSS on the editor's secondary windows.
-- **Open (DLSS-G):** a witness scene WITH widgets for the UI buffer (both APIs) and its recomposition by eye; a
-  GPU-bound scene for the FG gain itself (the light scene is paced below its FG-off rate); native optical flow on Vulkan
+- **Open (DLSS-G):** a moving camera (needs a script or a player in the witness project) to judge interpolation
+  and UI recomposition in motion; native optical flow on Vulkan
   (its own exclusive queue family; interop mode runs now); multi frame generation (needs an RTX 50); the Reflex Test Utility checklist; FrameView pacing
   measurement; a settings menu in the template for the low-latency and frame-generation rows.
-- **Next:** (1) a widget scene for the UI buffer and a GPU-bound scene for the FG gain (focused runs need the owner's
-  OK; `scripts/dlssg-witness/rungamefocus.ps1` + `fgstats.ps1` do the measuring); (2) Metal's mip bias under MetalFX (step 4's last part, on the Mac); (3) D3D11's albedo sampler MaxLOD;
+- **Next:** (1) a moving-camera witness for FG in motion (focused runs need the owner's OK;
+  `scripts/dlssg-witness/rungamefocus.ps1 [-Background] [-ShotAt s]` + `fgstats.ps1` measure, `make-heavy-scene.ps1`
+  builds the HUD scene); (2) Metal's mip bias under MetalFX (step 4's last part, on the Mac); (3) D3D11's albedo sampler MaxLOD;
   (4) a settings menu in the template wired to the new rows (upscaler, frame generation, low latency); (5) XeSS (plan
   step 5). Stray remote branch `claude/upscalers-fsr` (a push without refspec, 28.11.) can be deleted — push with
   `HEAD:claude/upscaling-fsr-dlss-xess`.
