@@ -35,6 +35,8 @@ struct RvtNearChunks
 		const auto it = whole.find(o.terrainEntity);
 		return it != whole.end() ? it->second : HE::UUID{};
 	}
+	// What a swap loop gives the chunk: the consumer, or for a near chunk the whole material; null = it keeps its own.
+	HE::UUID drawn(const RenderObject& o, const HE::UUID& consumer) const { return keeps(o) ? wholeOf(o) : consumer; }
 	// The chunk keeps its own material (the swap loop skips it).
 	bool keeps(const RenderObject& o) const
 	{

@@ -825,8 +825,6 @@ public:
     // What those near chunks draw when the landscape's own material reads the virtual texture itself (RVT nodes): that
     // material has no pages of its own, so a chunk that kept it drew a white ground. They take `wholeMaterial` instead, the
     // material as RVT off draws it; null = they keep their own (a material without RVT nodes).
-    // shortcut: only Metal overrides it; D3D11, D3D12, Vulkan and OpenGL still keep the own material (the white near ground)
-    // until their swap loops ask RvtNearChunks::wholeOf as MetalRenderer::ApplyRvtSwaps does.
     virtual void SetRvtNearMaterial(uint32_t /*terrainEntity*/, const HE::UUID& /*wholeMaterial*/) {}
     // The tile landscape's ground (SetLandscapeProvider): its patches that lie wholly inside the absolute XZ rectangle are drawn
     // with `consumerMaterial` (which reads the pool through the table SetRvtPageTable gave it), the others with the ground's own

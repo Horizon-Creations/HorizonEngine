@@ -36,3 +36,11 @@ a dump with RVT on logs "frame dump with the Runtime Virtual Texture: active aft
 RVT on vs RVT off, 45 km, same settle settings (FRAMES=40, SETTLEMS=100): both 3.80, mean difference 0.01 / 0.01
   (the same pose twice: 0.02 / 0.02): the near chunks draw exactly what RVT off draws
 origin snap with RVT on (45 km, 0.1 m apart along X): across x = 44928 6.94 / 16.96, beside it (x = 44921) 6.44 / 17.33
+
+Windows, RVT near ground (NN-WS03, RTX 4070, 2026-11-28; the Metal command above with HE_RVT=1, FRAMES=40, SETTLEMS=100):
+same measure, lower third; RVT on / mean difference to RVT off (same binary, same pose), identical on all four backends to 0.01:
+OpenGL, Vulkan, D3D11, D3D12:   0 km 2.31 / 0.00   8.7 km 2.76 / 0.00   45 km 3.03 / 0.00
+negative control (D3D12, 0 km, the swap loop without SetRvtNearMaterial): grain 0.03, mean value 207 against 120, difference to
+  RVT off 86.73 (the white ground); the log says "active after 7 tick(s), 55 page(s) painted" in every RVT run
+pages only (D3D12, HE_RVT_NATIVE_NEAR=0, 0 km): grain 0.06, difference to RVT off 7.91
+engine water, regenerated Water.hasset (HE_DUMP_WATERTEST=1): draws on all four, 0 errors (windows-water-4-backends.jpg)

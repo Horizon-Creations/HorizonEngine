@@ -71,8 +71,12 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
   4. RVT in a frame dump: the settle frames never ticked the driver (empty table). The dump now fills and ticks
      `m_rvtLandscape` (`EditorApplication.cpp`, above the settle loop). Also new: `HE_DUMP_AUTOLANDX`.
   The CI run of f826141ea was cancelled after 4 s; the 534 Windows cases were a local run, the Mac had 5 red there.
-- **Not verified:** D3D11 / D3D12 / Vulkan / OpenGL with the regenerated Water and DisplacementDemo (Mac-made, tests
-  cross-compile them, not drawn there). Near ground with RVT on those four (see next steps). The baked MSL of an
+- **Back on Windows (NN-WS03, after the Mac):** repair 3 on the other four backends: their swap loops ask
+  `RvtNearChunks::drawn` (D3D11 `:7791`, D3D12 `:12486`, Vulkan `:10338`, OpenGL `:13070`) and override
+  `SetRvtNearMaterial`. RVT on equals RVT off at 0 / 8.7 / 45 km on all four (difference 0.00); without the change the
+  D3D12 ground is white (control, `windows-rvt-near-ground.jpg`). The regenerated Water draws on all four
+  (`windows-water-4-backends.jpg`). he_tests, the same five groups of files: 628 cases green.
+- **Not verified:** DisplacementDemo drawn on hardware (cross-compiled by the tests only). The baked MSL of an
   exported game. Other Apple GPUs / OS versions. A camera in motion (stills only). The tile landscape and UI materials
   with World Position (compiled, not drawn). Tessellated materials on hardware (Metal has no stage for Displacement).
 - **Decisions taken:**
@@ -91,7 +95,5 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
     that much when `heOrgS` snaps. Not visible in the snap test.
   - Sine, Fract, Checker, the float-hash noises and World Noise read the sum and are as coarse as before.
   - The RVT read (`heRvtSample`) and the lighting still take `vWorldPos`: their texels and terms are coarse enough.
-- **Next steps:** 1. Windows: in the swap loops of D3D11 (`D3D11Renderer.cpp:7791`), D3D12 (`:12486`), Vulkan
-  (`:10338`) and OpenGL (`:13066`) give a kept near chunk `rvtNear.wholeOf(o)` as `MetalRenderer::ApplyRvtSwaps` does,
-  override `SetRvtNearMaterial`, then shoot `HE_RVT=1` with the Metal command of `numbers.txt`. 2. Draw the engine water
-  on the four backends once. 3. If a project needs it, give Checker / Sine the two parts.
+- **Next steps:** 1. If a project needs it, give Checker / Sine the two parts. 2. `MetalRenderer::ApplyRvtSwaps` can
+  take `RvtNearChunks::drawn` too (same behaviour, not changed from Windows: no Mac to build it).
