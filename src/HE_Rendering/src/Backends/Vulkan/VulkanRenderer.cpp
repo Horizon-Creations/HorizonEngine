@@ -484,6 +484,7 @@ void VulkanRenderer::Shutdown()
     savePipelineCache();     // every pipeline is built by now; ImGui shut down before us
     // Streamline after the swapchain it saw made and destroyed, before the device and the instance.
     HE::StreamlineDlss::instance().shutdown();
+    HE::XessSr::instance().shutdown();   // its context before the device
     m_fsr.setPlainSwapchainFns({});
     m_slDeviceWaitIdle = nullptr;
     if (m_device)   vkDestroyDevice    (m_device,              nullptr);
@@ -1137,9 +1138,24 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         m_fsrReset = true;
     }
     const bool fsrOk = fsrCtx && m_fsr.ensureContext(m_physDevice, m_device, sW, sH, m_viewportW, m_viewportH);
+    // Intel XeSS: initialised for the viewport size and the quality the scale names (the GPU idle before a re-init).
+    HE::XessSr& xess = HE::XessSr::instance();
+    const bool xessCtx = useHDR && xessFrame() && (m_taaFrame || sceneScaled());
+    const float xessScale = sceneScaled() ? m_renderScale : 1.0f;
+    if (xessCtx && !xess.sizedFor(m_viewportW, m_viewportH, xessScale))
+    {
+        if (xess.initialised()) deviceWaitIdle();
+        m_fsrReset = true;
+    }
+    const bool xessOk = xessCtx && xess.ensure(m_viewportW, m_viewportH, xessScale);
     if (m_taaFrame && fsrOk)
     {
         m_fsrJitter = m_fsr.jitter(m_taaFrameIndex++, sW, m_viewportW);
+        m_taaJitter = m_fsrJitter;
+    }
+    else if (m_taaFrame && xessOk)
+    {
+        m_fsrJitter = HE::XessSr::jitter(m_taaFrameIndex++, sW, m_viewportW);   // XeSS's sequence; the clip shift as FSR's
         m_taaJitter = m_fsrJitter;
     }
     else if (m_taaFrame)
@@ -1810,7 +1826,8 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     // FSR rides on TAA's jitter and velocity; render scale only through it (sceneSizeFor).
     c.supportsFSR         = c.supportsTemporalAA && m_fsr.available();
     c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
-    c.supportsRenderScale = c.supportsFSR || c.supportsDLSS;
+    c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
+    c.supportsRenderScale = c.supportsFSR || c.supportsDLSS || c.supportsXeSS;
     // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration),
     // given the proxy's own queues (createDevice).
     c.maxFrameGeneration = (c.supportsFSR && m_fgQueues.present.queue && m_fsr.frameGenAvailable(m_physDevice, m_device)) ? 2 : 1;
@@ -1985,6 +2002,32 @@ void VulkanRenderer::createInstance()
                 line += std::string(" ") + want + (have ? "" : "(missing)");
             }
             HE_LOG_INFO(RHI, "VulkanRenderer: Streamline wants instance extensions:%s", line.empty() ? " none" : line.c_str());
+        }
+    }
+    // Intel XeSS (XessSr.h): its instance extensions, when this instance is new enough for it; the device decides the rest.
+    {
+        std::vector<const char*> want;
+        uint32_t minApi = 0;
+        if (HE::XessSr::instance().vkInstanceExtensions(want, minApi))
+        {
+            // XeSS 3 wants a Vulkan 1.3 instance: taken where the loader has it (the device is asked again in createDevice).
+            if (minApi > m_instanceApiVersion && minApi <= VK_API_VERSION_1_3 && loaderVersion >= minApi
+                && m_instanceApiVersion >= VK_API_VERSION_1_2)
+                m_instanceApiVersion = minApi;
+            uint32_t en = 0;
+            vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
+            std::vector<VkExtensionProperties> eprops(en);
+            if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
+            bool all = m_instanceApiVersion >= minApi;
+            for (const char* w : want)
+                all = all && std::any_of(eprops.begin(), eprops.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, w) == 0; });
+            if (all)
+                for (const char* w : want)
+                    if (!std::any_of(exts.begin(), exts.end(), [&](const char* n) { return std::strcmp(n, w) == 0; }))
+                        exts.push_back(w);
+            m_xessInstanceOk = all;
+            HE_LOG_INFO(RHI, "VulkanRenderer: XeSS wants Vulkan %u.%u and %zu instance extension(s)%s", VK_API_VERSION_MAJOR(minApi),
+                        VK_API_VERSION_MINOR(minApi), want.size(), all ? "" : " — not all here, no XeSS");
         }
     }
 #endif
@@ -2407,12 +2450,105 @@ void VulkanRenderer::createDevice()
     dci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.pNext                   = chain;
     dci.pEnabledFeatures        = &coreEnable;
+#ifdef _WIN32
+    // Intel XeSS (XessSr.h): its device extensions (all present, or no XeSS), and its features patched into the chain the
+    // way Intel asks — VkPhysicalDeviceFeatures2 at the head carrying the core features (pEnabledFeatures then null), so
+    // what XeSS needs lands in the structures already there or in ones it appends (its own memory).
+    VkPhysicalDeviceFeatures2 xessFeat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    bool xessDevice = false;
+    size_t xessExtsFrom = 0;   // devExts from here on are XeSS's
+    if (m_xessInstanceOk)
+    {
+        HE::XessSr& xs = HE::XessSr::instance();
+        std::vector<const char*> want;
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> avail(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, avail.data());
+        std::string missing, line;
+        if (xs.vkDeviceExtensions(m_instance, m_physDevice, want))
+            for (const char* w : want)
+            {
+                line += std::string(" ") + w;
+                if (!std::any_of(avail.begin(), avail.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, w) == 0; }))
+                    missing += std::string(" ") + w;
+            }
+        else
+            missing = " (no list from XeSS)";
+        if (missing.empty())
+        {
+            xessFeat2.features = coreEnable;
+            xessFeat2.pNext = chain;
+            void* head = &xessFeat2;
+            if (xs.vkPatchDeviceFeatures(m_instance, m_physDevice, &head))
+            {
+                xessDevice = true;
+                xessExtsFrom = devExts.size();
+                for (const char* w : want)
+                    if (!std::any_of(devExts.begin(), devExts.end(), [&](const char* x) { return std::strcmp(x, w) == 0; }))
+                        devExts.push_back(w);
+                dci.pNext = head;
+                dci.pEnabledFeatures = nullptr;
+                // XeSS 3 appends VkPhysicalDeviceVulkan13Features. Beside it no struct of a feature promoted into it may
+                // be (DLSS-G's synchronization2 struct: folded in), and it creates private data slots without asking for
+                // the feature (validation: privateData not enabled) — set where the device has it.
+                VkPhysicalDeviceVulkan13Features* v13 = nullptr;
+                for (auto* s = static_cast<VkBaseOutStructure*>(head); s; s = s->pNext)
+                    if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+                        v13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(s);
+                if (v13)
+                {
+                    for (auto *s = static_cast<VkBaseOutStructure*>(head), *prev = static_cast<VkBaseOutStructure*>(nullptr); s; s = s->pNext)
+                    {
+                        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES && prev)
+                        {
+                            v13->synchronization2 |= reinterpret_cast<VkPhysicalDeviceSynchronization2Features*>(s)->synchronization2;
+                            prev->pNext = s->pNext;
+                            continue;
+                        }
+                        prev = s;
+                    }
+                    VkPhysicalDeviceVulkan13Features have13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+                    VkPhysicalDeviceFeatures2 q{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+                    q.pNext = &have13;
+                    vkGetPhysicalDeviceFeatures2(m_physDevice, &q);
+                    v13->privateData |= have13.privateData;
+                }
+                std::string types;
+                for (auto* s = static_cast<const VkBaseInStructure*>(head); s; s = s->pNext) types += " " + std::to_string(int(s->sType));
+                HE_LOG_INFO(RHI, "VulkanRenderer: XeSS device extensions:%s; feature chain sTypes:%s",
+                            line.empty() ? " none" : line.c_str(), types.c_str());
+            }
+            else
+                missing = " (features not patched)";
+        }
+        if (!xessDevice) HE_LOG_INFO(RHI, "VulkanRenderer: XeSS unavailable on this device (missing%s)", missing.c_str());
+    }
+#endif
     dci.queueCreateInfoCount    = static_cast<uint32_t>(qcis.size());
     dci.pQueueCreateInfos       = qcis.data();
     dci.enabledExtensionCount   = static_cast<uint32_t>(devExts.size());
     dci.ppEnabledExtensionNames = devExts.data();
-    vkCheck(vkCreateDevice(m_physDevice, &dci, nullptr, &m_device), "vkCreateDevice");
+    VkResult devResult = vkCreateDevice(m_physDevice, &dci, nullptr, &m_device);
+#ifdef _WIN32
+    if (devResult != VK_SUCCESS && xessDevice)
+    {
+        // What XeSS asked for is what the device refused: the device again without it (and without XeSS).
+        HE_LOG_WARN(RHI, "VulkanRenderer: vkCreateDevice with XeSS's needs failed (%d) — again without XeSS", int(devResult));
+        xessDevice = false;
+        devExts.resize(xessExtsFrom);
+        dci.pNext = chain;
+        dci.pEnabledFeatures = &coreEnable;
+        dci.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
+        dci.ppEnabledExtensionNames = devExts.data();
+        devResult = vkCreateDevice(m_physDevice, &dci, nullptr, &m_device);
+    }
+#endif
+    vkCheck(devResult, "vkCreateDevice");
     vkGetDeviceQueue(m_device, m_graphicsFamily, 0, &m_graphicsQueue);
+#ifdef _WIN32
+    if (xessDevice) HE::XessSr::instance().initVulkan(m_instance, m_physDevice, m_device);
+#endif
     vkGetPhysicalDeviceMemoryProperties(m_physDevice, &m_memoryProperties);
     if (dlssDevice)
     {
@@ -6653,11 +6789,12 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
     const uint32_t sW = m_sceneW, sH = m_sceneH, dW = m_viewportW, dH = m_viewportH;
     // NVIDIA DLSS (Streamline, StreamlineDlss.h) takes the same place, inputs and output image: only the dispatch differs.
     const bool dlssOn = dlssFrame();
-    if ((!dlssOn && (!fsrFrame() || !m_fsr.sizedFor(sW, sH, dW, dH))) || !m_taaFrame || !m_mbRealFrame
+    const bool xessOn = xessFrame() && HE::XessSr::instance().sizedFor(dW, dH, upscale ? m_renderScale : 1.0f);
+    if ((!dlssOn && !xessOn && (!fsrFrame() || !m_fsr.sizedFor(sW, sH, dW, dH))) || !m_taaFrame || !m_mbRealFrame
         || !m_viewportDepthImage || !m_taaVelocityImage) return false;
     if (!upscale && !m_fsrOutImage) createFsrOut(dW, dH);   // native AA: its own output, made once (no descriptor names it)
     if (!m_fsrOutImage) return false;
-    GpuPassScope _passTimer(this, dlssOn ? "DLSS" : "FSR");
+    GpuPassScope _passTimer(this, dlssOn ? "DLSS" : xessOn ? "XeSS" : "FSR");
     auto barrier = [&](VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to,
                        VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage)
     {
@@ -6727,6 +6864,25 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
         ok = HE::StreamlineDlss::instance().evaluate(ev);
         // DLSS left its own pipeline and descriptor sets bound: everything after binds its own again (the restore
         // manual hooking asks of the host, Streamline's ProgrammingGuideManualHooking 7.2).
+    }
+    else if (xessOn)
+    {
+        // Inputs SHADER_READ_ONLY, output GENERAL (the barriers above); XeSS binds its own pipelines and sets.
+        static const bool s_jfx = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'x' || *e == 'b'); }();
+        static const bool s_jfy = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'y' || *e == 'b'); }();
+        static const bool s_mflip = [] { const char* e = std::getenv("HE_XESS_MVFLIP"); return e && *e == '1'; }();
+        HE::XessSr::Eval ev;
+        ev.cmd = cmd;
+        ev.color  = { m_hdrImage, m_hdrView, uint32_t(VK_FORMAT_R16G16B16A16_SFLOAT), sW, sH };
+        ev.depth  = { m_viewportDepthImage, m_viewportDepthView, uint32_t(m_depthFormat), sW, sH };
+        ev.motion = { m_taaVelocityImage, m_taaVelocityView, uint32_t(VK_FORMAT_R16G16_SFLOAT), sW, sH };
+        ev.output = { m_fsrOutImage, m_fsrOutView, uint32_t(VK_FORMAT_R16G16B16A16_SFLOAT), dW, dH };
+        ev.renderW = sW; ev.renderH = sH;
+        ev.jitter = { s_jfx ? -m_fsrJitter.x : m_fsrJitter.x, s_jfy ? -m_fsrJitter.y : m_fsrJitter.y };
+        // Velocity is uvNow - uvPrev at the render size; XeSS wants render pixels back to the previous frame.
+        ev.mvecScale = s_mflip ? glm::vec2(float(sW), float(sH)) : glm::vec2(-float(sW), -float(sH));
+        ev.reset = m_fsrReset;
+        ok = HE::XessSr::instance().evaluate(ev);
     }
     else
     {

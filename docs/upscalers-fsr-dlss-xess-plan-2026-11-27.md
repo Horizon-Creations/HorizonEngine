@@ -234,6 +234,13 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      (`XessSr::jitter`: Halton 2,3 over ≥ 8·ratio² phases), clip shift like FSR's (y flipped), FSR's slot / `fsrOut`.
      Mip bias Intel's `log2(render/display)` (AMD's minus 1 left out). Switches `HE_XESS=0`, `HE_XESS_JITTERFLIP=x|y|b`,
      `HE_XESS_MVFLIP=1`.
+     **Vulkan:** XeSS 3 wants a **Vulkan 1.3 instance** (taken where the loader has it — so every Windows Vulkan run with
+     libxess.dll beside it now runs a 1.3 instance; `HE_XESS=0` keeps 1.2) + `VK_EXT_mutable_descriptor_type`; its
+     features are patched into our chain the way Intel asks (`VkPhysicalDeviceFeatures2` head, `pEnabledFeatures` null).
+     It appends `VkPhysicalDeviceVulkan13Features`: DLSS-G's separate synchronization2 struct is folded into it (VUID), and
+     `privateData` is set where the device has it (XeSS makes private data slots without asking). A device that refuses
+     XeSS's needs is made again without XeSS. Jitter as FSR's on Vulkan (as is), output in GENERAL, inputs SHADER_READ.
+     `he_streamline` / `he_xess` now build on every platform (stubs without the SDKs): VulkanRenderer.h asks them inline.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -348,6 +355,11 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   0.943; at 0.5 (Performance) 0.952 vs y flipped 1.975; panning 0.819 vs MV flipped 0.948, at 0.5 1.025 vs 1.487 — the
   chosen signs win everywhere. (TAA 0.483 / pan 0.569: XeSS sits further from the aliased frame, it reconstructs.) Images
   clean, 0 errors; FSR at 0.5 unchanged ("FSR 3.1.6 active 640x360 -> 1280x720").
+  **XeSS on Vulkan:** native 0.786 vs x/y flipped 0.842/0.946; 0.5: 0.963 vs 1.970; panning 0.808 vs MV flipped 0.948, at
+  0.5 1.034 vs 1.479. With validation (HE_GPU_DEBUG=1): XeSS / DLSS / TAA dumps 0 validation errors (FSR's storage-image
+  format warnings are FFX's own and the same with a 1.2 instance, `HE_XESS=0`). Exported game (background): XeSS
+  Performance 1600x900 on Vulkan (3780 frames) and D3D12 (3649), exit 0, images clean; Vulkan DLSS-G with the 1.3
+  instance: loaded, UI recomposition, status 0x0 every interval (1.00: background, as before).
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays

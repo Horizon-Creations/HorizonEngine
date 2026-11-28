@@ -119,9 +119,9 @@ if(HE_VULKAN_ENABLED)
         ${Vulkan_INCLUDE_DIRS}
     )
     target_link_libraries(RendererVulkan PUBLIC Vulkan::Vulkan PRIVATE glm::glm HorizonCore)
-    if(WIN32)
-        target_link_libraries(RendererVulkan PRIVATE he_streamline he_xess)   # NVIDIA DLSS (Streamline), Intel XeSS: defined below
-    endif()
+    # NVIDIA DLSS (Streamline), Intel XeSS: defined below; stubs that answer "unavailable" outside Windows, since the
+    # renderer's header asks them inline (dlssFrame / xessFrame).
+    target_link_libraries(RendererVulkan PRIVATE he_streamline he_xess)
     # A4: shared material-graph shader layer (GLSL→SPIR-V via glslang/SPIRV-Cross) so the
     # Vulkan backend can build per-material pipelines from node-graph materials.
     if(TARGET he_materialshader)
@@ -256,36 +256,34 @@ if(WIN32)
 endif()
 
 # ─── NVIDIA DLSS through Streamline (D3D12, Vulkan and D3D11 share it: Streamline is process-wide) ─────
-if(WIN32)
-    add_library(he_streamline STATIC
-        src/Backends/Streamline/StreamlineDlss.cpp
-        include/Backends/Streamline/StreamlineDlss.h)
-    target_include_directories(he_streamline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
-    target_link_libraries(he_streamline PRIVATE glm::glm HorizonCore)
-    target_compile_definitions(he_streamline PRIVATE HE_RENDERING_BUILD_DLL)
-    if(HE_HAVE_STREAMLINE)
-        target_include_directories(he_streamline PRIVATE ${HE_SL_INCLUDE_DIRS})
-        target_compile_definitions(he_streamline PRIVATE HE_HAVE_STREAMLINE)
-        if(TARGET Vulkan::Vulkan)
-            target_link_libraries(he_streamline PRIVATE Vulkan::Vulkan)   # its headers (VkDevice etc. in sl_helpers_vk.h)
-        endif()
-        target_link_libraries(he_streamline PRIVATE wintrust crypt32)   # sl_security.h's signature check
+# Built everywhere: without HE_HAVE_STREAMLINE (every platform but Windows x64) it is a stub that answers "unavailable".
+add_library(he_streamline STATIC
+    src/Backends/Streamline/StreamlineDlss.cpp
+    include/Backends/Streamline/StreamlineDlss.h)
+target_include_directories(he_streamline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
+target_link_libraries(he_streamline PRIVATE glm::glm HorizonCore)
+target_compile_definitions(he_streamline PRIVATE HE_RENDERING_BUILD_DLL)
+if(HE_HAVE_STREAMLINE)
+    target_include_directories(he_streamline PRIVATE ${HE_SL_INCLUDE_DIRS})
+    target_compile_definitions(he_streamline PRIVATE HE_HAVE_STREAMLINE)
+    if(TARGET Vulkan::Vulkan)
+        target_link_libraries(he_streamline PRIVATE Vulkan::Vulkan)   # its headers (VkDevice etc. in sl_helpers_vk.h)
     endif()
+    target_link_libraries(he_streamline PRIVATE wintrust crypt32)   # sl_security.h's signature check
 endif()
 
 # ─── Intel XeSS (D3D12 and Vulkan share it: one context per process) ───────────────────────
-if(WIN32)
-    add_library(he_xess STATIC
-        src/Backends/Xess/XessSr.cpp
-        include/Backends/Xess/XessSr.h)
-    target_include_directories(he_xess PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
-    target_link_libraries(he_xess PRIVATE glm::glm HorizonCore)
-    target_compile_definitions(he_xess PRIVATE HE_RENDERING_BUILD_DLL)
-    if(HE_HAVE_XESS AND TARGET Vulkan::Vulkan)   # xess_vk.h needs the Vulkan headers
-        target_include_directories(he_xess PRIVATE ${HE_XESS_INCLUDE_DIRS})
-        target_compile_definitions(he_xess PRIVATE HE_HAVE_XESS)
-        target_link_libraries(he_xess PRIVATE Vulkan::Vulkan)
-    endif()
+# Built everywhere, like he_streamline: a stub without HE_HAVE_XESS.
+add_library(he_xess STATIC
+    src/Backends/Xess/XessSr.cpp
+    include/Backends/Xess/XessSr.h)
+target_include_directories(he_xess PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
+target_link_libraries(he_xess PRIVATE glm::glm HorizonCore)
+target_compile_definitions(he_xess PRIVATE HE_RENDERING_BUILD_DLL)
+if(HE_HAVE_XESS AND TARGET Vulkan::Vulkan)   # xess_vk.h needs the Vulkan headers
+    target_include_directories(he_xess PRIVATE ${HE_XESS_INCLUDE_DIRS})
+    target_compile_definitions(he_xess PRIVATE HE_HAVE_XESS)
+    target_link_libraries(he_xess PRIVATE Vulkan::Vulkan)
 endif()
 
 # ─── D3D12 Backend ─────────────────────────────────────────────────────────────

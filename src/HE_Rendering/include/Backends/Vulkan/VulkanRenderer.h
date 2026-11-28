@@ -6,6 +6,7 @@
 #include "VulkanShaderManager.h"
 #include "VulkanFsr.h"
 #include "Backends/Streamline/StreamlineDlss.h"
+#include "Backends/Xess/XessSr.h"
 #include "VulkanUploadAlloc.h"
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
@@ -1241,7 +1242,8 @@ private:
 	}
 	bool taaWanted() const
 	{
-		return (m_aaMethod == HE::AAMethod::TAA || m_aaMethod == HE::AAMethod::FSR || m_aaMethod == HE::AAMethod::DLSS) && taaReady();
+		return (m_aaMethod == HE::AAMethod::TAA || m_aaMethod == HE::AAMethod::FSR || m_aaMethod == HE::AAMethod::DLSS
+		        || m_aaMethod == HE::AAMethod::XeSS) && taaReady();
 	}
 
 	// ── AMD FSR (AAMethod::FSR; VulkanFsr.h), the D3D12 backend's design ────
@@ -1264,7 +1266,10 @@ private:
 	// NVIDIA DLSS through Streamline (StreamlineDlss.h): FSR's place in the chain, its targets, jitter and mip bias.
 	// Streamline sees every present: the plain swapchain calls go through its proxies (bindStreamlineSwapchainHooks).
 	bool dlssFrame() const { return m_aaMethod == HE::AAMethod::DLSS && HE::StreamlineDlss::instance().available(); }
-	bool upscalerFrame() const { return fsrFrame() || dlssFrame(); }
+	// Intel XeSS (XessSr.h): the same slot and inputs; createInstance / createDevice gave it what it asks of Vulkan.
+	bool xessFrame() const { return m_aaMethod == HE::AAMethod::XeSS && HE::XessSr::instance().available(); }
+	bool m_xessInstanceOk = false;   // the instance carries XeSS's extensions (createInstance)
+	bool upscalerFrame() const { return fsrFrame() || dlssFrame() || xessFrame(); }
 	uint32_t             m_dlssFrameIndex = 0;
 	PFN_vkDeviceWaitIdle m_slDeviceWaitIdle = nullptr;   // Streamline's proxy (sl_hooks.h), nullptr without it
 	void bindStreamlineSwapchainHooks();
@@ -1281,7 +1286,7 @@ private:
 	{
 		static const bool s_off = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
 		return (!s_off && hdr && upscalerFrame() && (m_taaFrame || sceneScaled()) && width == m_sceneW && m_viewportW)
-		     ? IRenderer::UpscaleMipBias(m_sceneW, m_viewportW) : 0.0f;
+		     ? IRenderer::UpscaleMipBias(m_sceneW, m_viewportW) + (xessFrame() ? 1.0f : 0.0f) : 0.0f;   // XeSS: Intel's, no -1
 	}
 	// The image the tail after FSR reads: m_fsrOutImage while upscaling, else m_hdrImage.
 	// Frame generation (SetFrameGeneration; D3D12's design): the packaged game's swapchain frames only, with FSR. The
