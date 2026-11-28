@@ -51,8 +51,10 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
   - Pictures at 0 / 8.7 / 45 km, before (c5e7fe800, own build tree) and after: 45 km 11.35 -> 3.71, 8.7 km 6.17 -> 3.77,
     0 km 3.28 / 3.23 (`metal-before-after.jpg`). Fast math (`newLibraryWithSource`, `options:nil`) leaves the bracket
     alone; the MSL reads `in.vWorldLo + (in.vWorldHi - heOrgS)`. No shader option changed. Snap across x = 44928: no pop.
-  - Wet ground (`HE_DUMP_WETNESS=1`, new; `HE_DUMP_RAIN` never wetted a dump): 45 km 3.40, 0 km 3.31.
-  - RVT on: 0 / 8.7 / 45 km 3.40 / 3.92 / 3.80, the pages alone (`HE_RVT_NATIVE_NEAR=0`) 0.99 / 1.03 at 0 / 45 km
+  - Wet ground (`HE_DUMP_WETNESS=1`, new; `HE_DUMP_RAIN` never wetted a dump): 45 km 3.40, 0 km 3.31. Dumps with a
+    landscape now draw from pages when RVT is on: older dump numbers taken with the white ground do not compare.
+  - RVT on: 0 / 8.7 / 45 km 3.40 / 3.92 / 3.80; against RVT off with the same settle settings the picture differs by
+    0.01 / 255; no pop across the snap; pages alone (`HE_RVT_NATIVE_NEAR=0`) 0.99 / 1.03 at 0 / 45 km
     (`metal-rvt-45km.jpg`). This needed the two RVT repairs below.
   - The five shipped M_AutoLandscape variants draw at 45 km without RHI errors (`metal-variants-45km.jpg`); he_tests,
     the material / landscape / RVT / weather / shader files: 601 cases green after the repairs.

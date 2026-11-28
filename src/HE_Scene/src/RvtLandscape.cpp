@@ -477,6 +477,9 @@ void RvtLandscape::deactivate(entt::entity terrain, Segment& seg)
     applySwap(terrain, seg, false);
     if (!seg.nearChunks.empty()) m_renderer.SetRvtNearChunks(static_cast<uint32_t>(entt::to_integral(terrain)), {});
     seg.nearChunks.clear();
+    // the renderer's entry too: the entity id may come back as another landscape, one without RVT nodes
+    if (seg.nearWhole != HE::UUID{}) m_renderer.SetRvtNearMaterial(static_cast<uint32_t>(entt::to_integral(terrain)), HE::UUID{});
+    seg.nearWhole = HE::UUID{};
     if (seg.consumer != HE::UUID{}) m_renderer.ReleaseRvtConsumer(seg.consumer);
     if (seg.volumeLive && m_manager) m_manager->removeVolume(seg.volume);
     seg.volumeLive = false;
@@ -553,9 +556,10 @@ void RvtLandscape::updateNearChunks(HorizonWorld& live, const glm::vec3& cameraP
             }
         }
         // A landscape with RVT nodes: its own material is the live part behind a Read, which has no pages on a near chunk.
-        if (seg.nearWhole != seg.fallback)
+        const HE::UUID whole = seg.analysis && seg.analysis->split.hasRvtNodes ? seg.fallback : HE::UUID{};
+        if (seg.nearWhole != whole)
         {
-            seg.nearWhole = seg.fallback;
+            seg.nearWhole = whole;
             m_renderer.SetRvtNearMaterial(static_cast<uint32_t>(entt::to_integral(kv.first)), seg.nearWhole);
         }
         if (next != seg.nearChunks)

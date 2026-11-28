@@ -102,6 +102,7 @@ TEST_CASE("material If: an integer-hash noise moves into the branch whole, with 
     CHECK(ifPos < freqPos);
     CHECK(freqPos < coordPos);                // read only after it was assigned
     CHECK(coordPos < fbmPos);
+    CHECK(fbmPos < body.find("    } else {"));   // inside the branch, not after a flushed block
     CHECK(body.find("_k = floor(") != std::string::npos);   // the position in two parts: the form of several statements
     CHECK(countOf(body, "    if (") == 1);    // one block, not flushed ahead of the noise
     CHECK(body.find('\x01') == std::string::npos);

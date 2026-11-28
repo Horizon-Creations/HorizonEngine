@@ -33,3 +33,6 @@ pages only (HE_RVT_NATIVE_NEAR=0, CAMY=330, PITCH=-35): 0 km 0.99   45 km 1.03  
 existing witness HE_DUMP_RVTDRIVER=1 (128 m, from above): pages vs own material mean 1.95 / 255 (c5e7fe800: 1.98)
 engine water, old bake vs regenerated Water.hasset (HE_DUMP_WATERTEST=1): mean difference 0.14 / 0.07
 a dump with RVT on logs "frame dump with the Runtime Virtual Texture: active after N tick(s), M page(s) painted"
+RVT on vs RVT off, 45 km, same settle settings (FRAMES=40, SETTLEMS=100): both 3.80, mean difference 0.01 / 0.01
+  (the same pose twice: 0.02 / 0.02): the near chunks draw exactly what RVT off draws
+origin snap with RVT on (45 km, 0.1 m apart along X): across x = 44928 6.94 / 16.96, beside it (x = 44921) 6.44 / 17.33
