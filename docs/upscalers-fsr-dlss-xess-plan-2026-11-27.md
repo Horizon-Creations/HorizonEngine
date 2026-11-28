@@ -366,6 +366,12 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   (FFX storage-image formats, objects alive at vkDestroyDevice) is message for message the same with `HE_XESS=0`.
   The editor's bundled game runtime (`deploy/Editor/Game/HorizonEngine`) carries libxess*.dll + both INTEL_* texts, so an
   in-editor export ships them. `XessSr::jitter` unit-tested (test_upscaler_fallback: range, 8 / 32 / 72 phases).
+  **DLSS-G with a moving camera** (29.11., in front, owner's OK; heavy HUD scene, 2400x1350 DLAA, new witness switch
+  `HE_GAME_CAMSWEEP=25`: the scene camera yaws ±25° over 4 s, GameApplication): Vulkan 171 fps → 114 rendered / 229
+  shown, D3D12 159 → 108 / 217 — 2.00 in motion on both, status 0x0, every 240-frame interval all x2, 0 errors, exit 0;
+  the Vulkan number re-earned on the 1.3 instance. Screenshots mid-pan (`C:\hwfg\sw_*_fg.png`): HUD text and bar whole and
+  sharp over the moving sky behind the half-transparent panel, no double edges. Still not judged: what a generated frame
+  alone looks like (PrintWindow catches whichever frame is on screen), fast motion, disocclusion.
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays

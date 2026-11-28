@@ -3391,6 +3391,20 @@ void GameApplication::OnRender(float deltaTime)
 	// frame has a viewpoint, and a fly-camera controller there would answer WASD
 	// while the user is typing into a text field.
 	if (!m_appMode) updateCameraController(gameDt);
+	// HE_GAME_CAMSWEEP=<degrees>: a witness pan — the scene camera yaws back and forth by that much (a 4 s period), so frame
+	// generation and the upscalers are judged in motion without anyone at the controls (scripts/dlssg-witness).
+	static const float s_camSweep = [] { const char* e = std::getenv("HE_GAME_CAMSWEEP"); return e ? float(std::atof(e)) : 0.0f; }();
+	if (s_camSweep > 0.0f && m_world && !m_appMode)
+		for (auto e : m_world->registry().view<TransformComponent, CameraComponent>())
+		{
+			static float s_baseYaw = m_world->registry().get<TransformComponent>(e).rotation.y;
+			static double s_t = 0.0;
+			s_t += deltaTime;
+			auto& tc = m_world->registry().get<TransformComponent>(e);
+			tc.rotation.y = s_baseYaw + s_camSweep * float(std::sin(s_t * 6.283185307 / 4.0));
+			tc.dirty = true;
+			break;
+		}
 
 	// Floating origin, when the project switched it on: once the camera is far
 	// out, the world moves back under it (HE::shiftWorldOrigin). Here, after
