@@ -1307,6 +1307,18 @@ private:
 	uint32_t       m_slFrameIndex = 0;                          // Streamline's frame token index
 	uint64_t       m_dlssgRendered = 0, m_dlssgShown = 0;       // HE_DLSS_FG_STATS
 	uint32_t       m_dlssgPerFrame[4] = {};
+	// DLSS-G's UI buffer: the UI canvas drawn a second time on transparent black (the UI pipeline's "over" blend leaves
+	// RGB premultiplied, alpha the coverage: NVIDIA's Final = UI.rgb + (1 - UI.a) * hudless). RGBA8, swapchain size;
+	// m_fgUiRP is m_uiViewportRP with a clear (compatible: the UI viewport pipeline draws into it).
+	VkImage        m_fgUi = VK_NULL_HANDLE;
+	VkDeviceMemory m_fgUiMem = VK_NULL_HANDLE;
+	VkImageView    m_fgUiView = VK_NULL_HANDLE;
+	VkFramebuffer  m_fgUiFB = VK_NULL_HANDLE;
+	VkRenderPass   m_fgUiRP = VK_NULL_HANDLE;
+	uint32_t       m_fgUiW = 0, m_fgUiH = 0;
+	bool           m_fgUiValid = false;                          // drawn this frame (DrawViewportFrame)
+	void ensureFgUi(uint32_t w, uint32_t h);
+	void destroyFgUi();
 	VkImage        tailHdrImage()  const { return sceneScaled() ? m_fsrOutImage : m_hdrImage; }
 	VkImageLayout& tailHdrLayout()       { return sceneScaled() ? m_fsrOutLayout : m_hdrLayout; }
 	void createFsrOut(uint32_t w, uint32_t h);

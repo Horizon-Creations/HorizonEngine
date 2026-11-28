@@ -285,7 +285,9 @@ void VulkanRenderer::Shutdown()
     destroyPostFXResources();      // the G-buffer targets with them
     m_fsr.destroy();               // its resources live on the device (the GPU is idle above)
     destroyFgHudless();            // (the FG context goes with the proxy swapchain, destroySwapchain below)
-    destroyFogResources();        // its Apply pipeline is built against the underwater fog's render pass
+    destroyFgUi();
+    if (m_fgUiRP) { vkDestroyRenderPass(m_device, m_fgUiRP, nullptr); m_fgUiRP = VK_NULL_HANDLE; }
+    destroyFogResources();       // its Apply pipeline is built against the underwater fog's render pass
     destroyDeferredPipelines();    // before the material pipelines' render passes go
     destroyPostFXPipelines();
     // SSAO viewport-size targets (already freed by destroyViewportResources below,
@@ -749,6 +751,7 @@ void VulkanRenderer::Render()
         }
         m_fgFrame = fsrFg && m_fgHudless != VK_NULL_HANDLE;
         m_dlssgFrame = dlssFg && m_fgHudless != VK_NULL_HANDLE && m_fgHudlessView != VK_NULL_HANDLE;
+        if (m_dlssgFrame) ensureFgUi(m_swapExtent.width, m_swapExtent.height);   // DLSS-G's UI buffer
     }
 
     const uint32_t fi = m_currentFrame;
@@ -906,6 +909,10 @@ void VulkanRenderer::Render()
                     t.hudless = { m_fgHudless, m_fgHudlessView, uint32_t(m_fgHudlessLayout), m_fgHudlessW, m_fgHudlessH,
                                   uint32_t(VK_FORMAT_R8G8B8A8_UNORM),
                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+                    static const bool s_noUi = [] { const char* e = std::getenv("HE_DLSS_FG_NOUI"); return e && *e == '1'; }();
+                    if (m_fgUiValid && !s_noUi)   // HE_DLSS_FG_NOUI=1: hudless only (A/B)
+                        t.ui = { m_fgUi, m_fgUiView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), m_fgUiW, m_fgUiH,
+                                 uint32_t(VK_FORMAT_R8G8B8A8_UNORM), kRT };
                     t.renderW = m_sceneW; t.renderH = m_sceneH; t.displayW = m_swapExtent.width; t.displayH = m_swapExtent.height;
                     if (!sl.frameGenTag(t))
                     {
@@ -995,7 +1002,19 @@ void VulkanRenderer::Render()
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &b);
     }
-    gpuTimerEnd(cmd);   // frame-end timestamp (after all GPU work this frame)
+    // DLSS Frame Generation's back buffers are images of its own that its pacer copies from: it takes them in
+    // TRANSFER_SRC (the validation layer showed its first command expects that), not PRESENT_SRC.
+    else if (sl.frameGenLoaded())
+    {
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = m_swapImages[imageIndex]; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    gpuTimerEnd(cmd);  // frame-end timestamp (after all GPU work this frame)
     vkEndCommandBuffer(cmd);
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1663,6 +1682,30 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             runUIPass(cmd, int(m_viewportW), int(m_viewportH));
             vkCmdEndRenderPass(cmd);
             m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        // DLSS-G's UI buffer: the same UI once more, alone, on transparent black (cleared also without any UI: 0 = none).
+        m_fgUiValid = false;
+        if (m_dlssgFrame && m_fgUiFB && m_uiViewportPipeline && m_fgUiW == m_viewportW && m_fgUiH == m_viewportH)
+        {
+            VkClearValue clear0{};
+            VkRenderPassBeginInfo uirpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+            uirpbi.renderPass        = m_fgUiRP;
+            uirpbi.framebuffer       = m_fgUiFB;
+            uirpbi.renderArea.extent = { m_viewportW, m_viewportH };
+            uirpbi.clearValueCount   = 1;
+            uirpbi.pClearValues      = &clear0;
+            vkCmdBeginRenderPass(cmd, &uirpbi, VK_SUBPASS_CONTENTS_INLINE);
+            if (!m_renderWorld.uiObjects.empty())
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_uiViewportPipeline);
+                VkViewport uivp = { 0, 0, float(m_viewportW), float(m_viewportH), 0, 1 };
+                VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
+                vkCmdSetViewport(cmd, 0, 1, &uivp);
+                vkCmdSetScissor(cmd,  0, 1, &uisc);
+                runUIPass(cmd, int(m_viewportW), int(m_viewportH));
+            }
+            vkCmdEndRenderPass(cmd);   // leaves it SHADER_READ_ONLY
+            m_fgUiValid = true;
         }
 
         // bloomRT[1] may still be in COLOR_ATTACHMENT_OPTIMAL — normalize for next frame.
@@ -7749,6 +7792,70 @@ void VulkanRenderer::SetFrameGeneration(int multiplier)
 void VulkanRenderer::SetLowLatencyMode(int mode)
 {
     HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
+}
+
+void VulkanRenderer::ensureFgUi(uint32_t w, uint32_t h)
+{
+    if (m_fgUi && m_fgUiW == w && m_fgUiH == h) return;
+    deviceWaitIdle();   // Streamline's proxy: its present queue may still read the old one
+    destroyFgUi();
+    if (!m_fgUiRP)
+    {
+        // m_uiViewportRP with a clear from nothing: render-pass compatible (format, samples), so its pipeline draws here.
+        VkAttachmentDescription att{};
+        att.format = VK_FORMAT_R8G8B8A8_UNORM; att.samples = VK_SAMPLE_COUNT_1_BIT;
+        att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference ref{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sub.colorAttachmentCount = 1; sub.pColorAttachments = &ref;
+        VkSubpassDependency dep[2]{};
+        // Last frame's DLSS-G reads (on Streamline's queue, ordered by the present semaphores) before the clear ...
+        dep[0].srcSubpass = VK_SUBPASS_EXTERNAL; dep[0].dstSubpass = 0;
+        dep[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        // ... and the UI's writes visible to its shader reads after.
+        dep[1].srcSubpass = 0; dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dep[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+        rpci.attachmentCount = 1; rpci.pAttachments = &att; rpci.subpassCount = 1; rpci.pSubpasses = &sub;
+        rpci.dependencyCount = 2; rpci.pDependencies = dep;
+        if (vkCreateRenderPass(m_device, &rpci, nullptr, &m_fgUiRP) != VK_SUCCESS) { m_fgUiRP = VK_NULL_HANDLE; return; }
+    }
+    VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent = { w, h, 1 }; ici.mipLevels = 1; ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (vkCreateImage(m_device, &ici, nullptr, &m_fgUi) != VK_SUCCESS) { m_fgUi = VK_NULL_HANDLE; return; }
+    VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, m_fgUi, &req);
+    VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(m_device, &mai, nullptr, &m_fgUiMem) != VK_SUCCESS) { destroyFgUi(); return; }
+    vkBindImageMemory(m_device, m_fgUi, m_fgUiMem, 0);
+    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = m_fgUi; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = ici.format;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (vkCreateImageView(m_device, &vci, nullptr, &m_fgUiView) != VK_SUCCESS) { destroyFgUi(); return; }
+    VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    fci.renderPass = m_fgUiRP; fci.attachmentCount = 1; fci.pAttachments = &m_fgUiView;
+    fci.width = w; fci.height = h; fci.layers = 1;
+    if (vkCreateFramebuffer(m_device, &fci, nullptr, &m_fgUiFB) != VK_SUCCESS) { destroyFgUi(); return; }
+    m_fgUiW = w; m_fgUiH = h;
+}
+
+void VulkanRenderer::destroyFgUi()
+{
+    if (m_fgUiFB)   { vkDestroyFramebuffer(m_device, m_fgUiFB, nullptr); m_fgUiFB = VK_NULL_HANDLE; }
+    if (m_fgUiView) { vkDestroyImageView(m_device, m_fgUiView, nullptr); m_fgUiView = VK_NULL_HANDLE; }
+    if (m_fgUi)     { vkDestroyImage(m_device, m_fgUi, nullptr); m_fgUi = VK_NULL_HANDLE; }
+    if (m_fgUiMem)  { vkFreeMemory(m_device, m_fgUiMem, nullptr); m_fgUiMem = VK_NULL_HANDLE; }
+    m_fgUiW = m_fgUiH = 0;
+    m_fgUiValid = false;
 }
 
 void VulkanRenderer::destroyFgHudless()
