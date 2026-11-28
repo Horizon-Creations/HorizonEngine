@@ -2995,6 +2995,50 @@ TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex g
 	CHECK(HE::generateFragment(back, HE::weatherFunctionLoader()).glsl == gen.glsl);
 }
 
+TEST_CASE("World Position reaches a texture and a noise in two parts, and anything else as their sum (Thema 357)")
+{
+	// 8 km from the world origin a float position is rounded to a millimetre, which a tiled texture next to the
+	// camera shows as grain. So the position travels as (relative to a point near the camera, that point) through
+	// split / combine / divide, and only the texture and the lattice noise put the two together.
+	MaterialGraph g;
+	const int out   = g.addNode(MatNodeType::Output);
+	const int wp    = g.addNode(MatNodeType::WorldPos);
+	const int split = g.addNode(MatNodeType::SplitRGBA);
+	const int xz    = g.addNode(MatNodeType::CombineRGBA);
+	const int tile  = g.addNode(MatNodeType::ConstFloat);
+	g.findNode(tile)->p[0] = 2.0f;
+	const int uv    = g.addNode(MatNodeType::Divide);
+	const int tex   = g.addNode(MatNodeType::TextureSample);
+	const int fbm   = g.addNode(MatNodeType::Fbm);
+	g.findNode(fbm)->p[0] = 1.0f;
+	CHECK(g.connect(wp, 0, split, 0));
+	CHECK(g.connect(split, 0, xz, 0));
+	CHECK(g.connect(split, 2, xz, 1));
+	CHECK(g.connect(xz, 0, uv, 0));
+	CHECK(g.connect(tile, 0, uv, 1));
+	CHECK(g.connect(uv, 0, tex, 0));
+	CHECK(g.connect(uv, 0, fbm, 0));
+	CHECK(g.connect(tex, 0, out, 0));   // BaseColor
+	CHECK(g.connect(fbm, 0, out, 3));   // Roughness
+	CHECK(g.connect(wp, 0, out, 4));    // Emissive: a consumer that wants the position itself
+	const std::string glsl = HE::generateFragmentGlsl(g);
+	CHECK(glsl.find("vec3 heRel = vWorldLo + (vWorldHi - heOrgS);") != std::string::npos);
+	CHECK(glsl.find("vec3 heOrg = heOrgS + heLight.worldOrigin.xyz;") != std::string::npos);
+	CHECK(glsl.find(" + fract(") != std::string::npos);            // the texture: the origin's fraction of a tile
+	CHECK(glsl.find("_k = floor(") != std::string::npos);          // the noise: the origin's whole cells to the hash
+	CHECK(glsl.find(" + heOrg)") != std::string::npos);            // the plain consumer: the sum, as before
+	CHECK(glsl.find("vWorldPos + heLight.worldOrigin") == std::string::npos);
+
+	// A graph without the node pays nothing in main(); the two varyings are in every header (D3D links by register).
+	MaterialGraph plain;
+	const int pout = plain.addNode(MatNodeType::Output);
+	const int ptex = plain.addNode(MatNodeType::TextureSample);
+	CHECK(plain.connect(ptex, 0, pout, 0));
+	const std::string pg = HE::generateFragmentGlsl(plain);
+	CHECK(pg.find("heOrgS") == std::string::npos);
+	CHECK(pg.find("layout(location = 5) flat in vec3 vWorldHi;") != std::string::npos);
+}
+
 TEST_CASE("Fbm p[0] = 1 hashes on integers; the default keeps the float hash")
 {
 	// Thema 158 Schritt 8: heHash21 loses its fraction bits at world-space
@@ -3022,7 +3066,7 @@ TEST_CASE("Fbm p[0] = 1 hashes on integers; the default keeps the float hash")
 	CHECK(robust.find("heHash21") == std::string::npos);
 	CHECK(robust.find("heFbm(") == std::string::npos);
 	// It is filtered by the pixel's footprint (puddles seen from far away drew as grain), the float one is not.
-	CHECK(robust.find("_p, min(length(dFdx(") != std::string::npos);
+	CHECK(robust.find("_p, ivec2(0), min(length(dFdx(") != std::string::npos);
 	CHECK(plain.find("dFdx") == std::string::npos);
 
 	// The flag lives in p[], which the JSON keeps although Fbm shows no widget.
@@ -3057,7 +3101,7 @@ TEST_CASE("FBM Noise Gradient: the integer fbm and its exact slope in one call")
 	CHECK(g.connect(comb, 0, out, 0));
 	const std::string glsl = HE::generateFragmentGlsl(g);
 	CHECK(glsl.find("heFbmIGrad(") != std::string::npos);
-	CHECK(glsl.find("vec3 heValueNoiseIGrad(vec2 p)") != std::string::npos);
+	CHECK(glsl.find("vec3 heValueNoiseIGrad(vec2 p, ivec2 ib)") != std::string::npos);
 	CHECK(glsl.find("float heHashI2(ivec2 i)") != std::string::npos);
 	CHECK(glsl.find(".x, ") != std::string::npos);   // the three pins read .x .y .z of one call
 	MaterialGraph back;

@@ -41,6 +41,7 @@ namespace
 // either sees the same geometry-pass per-draw bindings and the same
 // fragment-stage interface:
 //   in  0 vNormal (vec3)  1 vColor (vec3)  2 vUV (vec2)  3 vWorldPos (vec3)
+//       4 vWorldLo (vec3) 5 vWorldHi (flat vec3): vWorldPos = vWorldLo + vWorldHi, see assembleVertex
 //   out 0 oColor  (vec4)
 //
 // NOTE ON WHITESPACE: the emitted text is byte-for-byte what the three
@@ -108,6 +109,11 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
            "layout(location = 1) out vec3 vColor;\n"
            "layout(location = 2) out vec2 vUV;\n"
            "layout(location = 3) out vec3 vWorldPos;\n"
+           // The same position in two parts that stay exact far from the world origin (Thema 357): the vertex
+           // without the model's translation, and that translation, flat (an interpolated constant rounds).
+           // vWorldPos itself is rounded to a millimetre 8 km out, which a tiling or a noise shows as grain.
+           "layout(location = 4) out vec3 vWorldLo;\n"
+           "layout(location = 5) flat out vec3 vWorldHi;\n"
            "void main() {\n";
     if (instanced)
         src += ssbo ? "    mat4 heMvp   = inst.m[gl_InstanceIndex * 2];\n"
@@ -150,6 +156,8 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
     src += uv;
     src += ";\n";
     src += "    vWorldPos = wp.xyz;\n";
+    src += std::string("    vWorldLo  = mat3(") + M + ") * " + pos + ";\n"
+           "    vWorldHi  = " + M + "[3].xyz;\n";
     if (wpo)
     {
         // The varyings are WRITTEN first so the body may read them by their usual
@@ -159,6 +167,7 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
         src += wpo->statements; // graph statements → `vec3 heWpo`
         const std::string m = M, mvp = MVP;
         src += "    vWorldPos += heWpo;\n"
+               "    vWorldLo  += heWpo;\n"
                "    vec3 heObjWpo = (transpose(mat3(" + m + ")) * heWpo)\n"
                "                  / max(dot(" + m + "[0].xyz, " + m + "[0].xyz), 1e-8);\n"
                "    gl_Position = " + mvp + " * vec4(pos + heObjWpo, 1.0);\n";
@@ -1140,16 +1149,22 @@ std::string assembleTessControl(const MatTessSettings& t)
            "layout(location = 1) in vec3 vColor[];\n"
            "layout(location = 2) in vec2 vUV[];\n"
            "layout(location = 3) in vec3 vWorldPos[];\n"
+           "layout(location = 4) in vec3 vWorldLo[];\n"
+           "layout(location = 5) flat in vec3 vWorldHi[];\n"
            "layout(location = 0) out vec3 tcNormal[];\n"
            "layout(location = 1) out vec3 tcColor[];\n"
            "layout(location = 2) out vec2 tcUV[];\n"
-           "layout(location = 3) out vec3 tcWorldPos[];\n";
+           "layout(location = 3) out vec3 tcWorldPos[];\n"
+           "layout(location = 4) out vec3 tcWorldLo[];\n"
+           "layout(location = 5) out vec3 tcWorldHi[];\n";
     src += tessEdgeFunction(t);
     src += "void main() {\n"
            "    tcNormal[gl_InvocationID]   = vNormal[gl_InvocationID];\n"
            "    tcColor[gl_InvocationID]    = vColor[gl_InvocationID];\n"
            "    tcUV[gl_InvocationID]       = vUV[gl_InvocationID];\n"
            "    tcWorldPos[gl_InvocationID] = vWorldPos[gl_InvocationID];\n"
+           "    tcWorldLo[gl_InvocationID]  = vWorldLo[gl_InvocationID];\n"
+           "    tcWorldHi[gl_InvocationID]  = vWorldHi[gl_InvocationID];\n"
            "    gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;\n"
            "    if (gl_InvocationID == 0) {\n"
            // Outer factor k belongs to the edge opposite control point k.
@@ -1187,13 +1202,17 @@ std::string assembleDomain(DomainInput input, const MatTessSettings& t,
                "layout(location = 0) in vec3 tcNormal[];\n"
                "layout(location = 1) in vec3 tcColor[];\n"
                "layout(location = 2) in vec2 tcUV[];\n"
-               "layout(location = 3) in vec3 tcWorldPos[];\n";
+               "layout(location = 3) in vec3 tcWorldPos[];\n"
+               "layout(location = 4) in vec3 tcWorldLo[];\n"
+               "layout(location = 5) in vec3 tcWorldHi[];\n";
     else
         src += "layout(location = 0) in vec3 heInNormal;\n"
                "layout(location = 1) in vec3 heInColor;\n"
                "layout(location = 2) in vec2 heInUV;\n"
                "layout(location = 3) in vec3 heInWorldPos;\n"
-               "layout(location = 4) in vec4 heInClip;\n";
+               "layout(location = 4) in vec4 heInClip;\n"
+               "layout(location = 5) in vec3 heInWorldLo;\n"
+               "layout(location = 6) in vec3 heInWorldHi;\n";
     src += kTessU;
     src += tessLightingBlock();
     src += declarations;
@@ -1201,6 +1220,8 @@ std::string assembleDomain(DomainInput input, const MatTessSettings& t,
            "layout(location = 1) out vec3 vColor;\n"
            "layout(location = 2) out vec2 vUV;\n"
            "layout(location = 3) out vec3 vWorldPos;\n"
+           "layout(location = 4) out vec3 vWorldLo;\n"
+           "layout(location = 5) flat out vec3 vWorldHi;\n"
            "void main() {\n";
     // The varyings are WRITTEN first so the statements read them by their usual
     // names. vNormal stays unnormalised like the vertex stage's (the fragment
@@ -1212,6 +1233,8 @@ std::string assembleDomain(DomainInput input, const MatTessSettings& t,
                "    vColor    = heB.x * tcColor[0] + heB.y * tcColor[1] + heB.z * tcColor[2];\n"
                "    vUV       = heB.x * tcUV[0] + heB.y * tcUV[1] + heB.z * tcUV[2];\n"
                "    vWorldPos = heB.x * tcWorldPos[0] + heB.y * tcWorldPos[1] + heB.z * tcWorldPos[2];\n"
+               "    vWorldLo  = heB.x * tcWorldLo[0] + heB.y * tcWorldLo[1] + heB.z * tcWorldLo[2];\n"
+               "    vWorldHi  = tcWorldHi[0];\n"
                // Clip space is linear in object space, so interpolating it BEFORE the
                // divide is exact; only the offset below goes through u.mvp.
                "    vec4 heClip = heB.x * gl_in[0].gl_Position + heB.y * gl_in[1].gl_Position"
@@ -1221,6 +1244,8 @@ std::string assembleDomain(DomainInput input, const MatTessSettings& t,
                "    vColor    = heInColor;\n"
                "    vUV       = heInUV;\n"
                "    vWorldPos = heInWorldPos;\n"
+               "    vWorldLo  = heInWorldLo;\n"
+               "    vWorldHi  = heInWorldHi;\n"
                "    vec4 heClip = heInClip;\n";
     src += statements; // graph statements → `float heDisp`
     // The clamp is the bounds contract (maxDisplacement); the world offset goes
@@ -1230,6 +1255,7 @@ std::string assembleDomain(DomainInput input, const MatTessSettings& t,
     src += "    heDisp = clamp(heDisp, -" + tessF(t.maxDisplacement) + ", " + tessF(t.maxDisplacement) + ");\n"
            "    vec3 heDispW = vNormal * (inversesqrt(max(dot(vNormal, vNormal), 1e-12)) * heDisp);\n"
            "    vWorldPos += heDispW;\n"
+           "    vWorldLo  += heDispW;\n"
            "    vec3 heObjDisp = (transpose(mat3(u.model)) * heDispW)\n"
            "                   / max(dot(u.model[0].xyz, u.model[0].xyz), 1e-8);\n"
            "    gl_Position = heClip + u.mvp * vec4(heObjDisp, 0.0);\n"
@@ -1248,6 +1274,8 @@ constexpr const char* kHlslTessControlPoint = R"(struct HeTessCP {
     float3 vColor : TEXCOORD1;
     float2 vUV : TEXCOORD2;
     float3 vWorldPos : TEXCOORD3;
+    float3 vWorldLo : TEXCOORD4;
+    nointerpolation float3 vWorldHi : TEXCOORD5;
     float4 pos : SV_Position;
 };
 struct HeTessFactors {
@@ -1302,9 +1330,12 @@ std::string hlslDomainShell()
            "    heInUV       = b.x * p[0].vUV + b.y * p[1].vUV + b.z * p[2].vUV;\n"
            "    heInWorldPos = b.x * p[0].vWorldPos + b.y * p[1].vWorldPos + b.z * p[2].vWorldPos;\n"
            "    heInClip     = b.x * p[0].pos + b.y * p[1].pos + b.z * p[2].pos;\n"
+           "    heInWorldLo  = b.x * p[0].vWorldLo + b.y * p[1].vWorldLo + b.z * p[2].vWorldLo;\n"
+           "    heInWorldHi  = p[0].vWorldHi;\n"
            "    heDispKernel_inner();\n"
            "    HeTessCP o;\n"
            "    o.vNormal = vNormal; o.vColor = vColor; o.vUV = vUV; o.vWorldPos = vWorldPos;\n"
+           "    o.vWorldLo = vWorldLo; o.vWorldHi = vWorldHi;\n"
            "    o.pos = gl_Position;\n"
            "    return o;\n"
            "}\n";
@@ -1545,6 +1576,8 @@ layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec3 vColor;
 layout(location = 2) out vec2 vUV;
 layout(location = 3) out vec3 vWorldPos;
+layout(location = 4) out vec3 vWorldLo;
+layout(location = 5) flat out vec3 vWorldHi;
 void main() {
     vec2 c[4] = vec2[](vec2(0.0,0.0), vec2(1.0,0.0), vec2(0.0,1.0), vec2(1.0,1.0));
     vec2 corner = c[gl_VertexIndex];
@@ -1564,6 +1597,8 @@ void main() {
     vColor    = u.color.rgb;
     vUV       = mix(uvr.xy, uvr.zw, corner);
     vWorldPos = vec3(sp, 0.0);
+    vWorldLo  = vWorldPos;
+    vWorldHi  = vec3(0.0);
 }
 )";
 } // namespace
@@ -1628,6 +1663,8 @@ layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec3 vColor;
 layout(location = 2) out vec2 vUV;
 layout(location = 3) out vec3 vWorldPos;
+layout(location = 4) out vec3 vWorldLo;
+layout(location = 5) flat out vec3 vWorldHi;
 )";
 
 // The landscape's own main() with the varyings of a material. Position and morph are kLandscapeVS's, line for line (the seams between
@@ -1676,6 +1713,8 @@ void main()
     // over the SQUARE of the world's longer side (uWorld.z is a tile's size): see heLsSide in the fragment's weight functions
     vUV       = (xz + uOrigin.xz) / (uWorld.z * max(uHeightInfo.y, uHeightInfo.z));
     vWorldPos = rel;
+    vWorldLo  = rel;   // already relative to the landscape's origin: nothing to split off
+    vWorldHi  = vec3(0.0);
     gl_Position = uViewProj * vec4(rel, 1.0);
 }
 )";
