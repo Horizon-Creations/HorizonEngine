@@ -180,9 +180,10 @@ bool StreamlineDlss::init(Api api)
     s_paths[0] = s_dir.c_str();
     // DLSS Frame Generation and the Reflex + PC Latency markers it requires come with DLSS (HE_DLSS_FG=0: DLSS only).
     static const sl::Feature s_features[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+    // D3D11: DLSS only (Streamline's DLSS-G is D3D12 / Vulkan; Reflex there is left out with it).
     const char* fgEnv = std::getenv("HE_DLSS_FG");
-    const uint32_t numFeatures = !(fgEnv && *fgEnv == '0') ? 4u : 1u;
-    m_fgRequested = numFeatures == 4;
+    const uint32_t numFeatures = (api != Api::D3D11 && !(fgEnv && *fgEnv == '0')) ? 4u : 1u;
+    m_fgRequested = m_fgLoadedAtInit = numFeatures == 4;
     sl::Preferences pref{};
     pref.showConsole = false;
     pref.logLevel = debugOn() ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
@@ -202,7 +203,7 @@ bool StreamlineDlss::init(Api api)
     pref.engine = sl::EngineType::eCustom;
     pref.engineVersion = "HorizonEngine";
     pref.projectId = "5f0d6c3a-4e2b-4c8e-9a51-7b3d2e8f1c64";
-    pref.renderAPI = api == Api::Vulkan ? sl::RenderAPI::eVulkan : sl::RenderAPI::eD3D12;
+    pref.renderAPI = api == Api::Vulkan ? sl::RenderAPI::eVulkan : api == Api::D3D11 ? sl::RenderAPI::eD3D11 : sl::RenderAPI::eD3D12;
     const sl::Result r = f->init(pref, sl::kSDKVersion);
     if (r != sl::Result::eOk)
     {
@@ -215,7 +216,7 @@ bool StreamlineDlss::init(Api api)
     m_fns = f;
     m_initialized = true;
     HE_LOG_INFO(RHI, "Streamline %d.%d.%d initialised (%s, manual hooking)", SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH,
-                api == Api::Vulkan ? "Vulkan" : "D3D12");
+                api == Api::Vulkan ? "Vulkan" : api == Api::D3D11 ? "D3D11" : "D3D12");
     return true;
 #else
     return false;
@@ -304,7 +305,7 @@ void StreamlineDlss::queryReflexAndFrameGen(const void* adapterInfo)
     {
         // Loaded at slInit but not usable here (HE_DLSS_FG=0 loads none; a Vulkan device without their needs): unloaded
         // before any swapchain is made, so none gets DLSS-G attached.
-        if (f.setFeatureLoaded)
+        if (f.setFeatureLoaded && m_fgLoadedAtInit)
             for (sl::Feature ft : { sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL })
                 f.setFeatureLoaded(ft, false);
         return;

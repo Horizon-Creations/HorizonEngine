@@ -201,6 +201,13 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      is replaced right after the device; the real swapchain images need TRANSFER_DST (it copies each shown frame in);
      **its own back buffers are handed over in TRANSFER_SRC**, not PRESENT_SRC (its pacer copies from them; barrier
      after the swapchain pass while DLSS-G is loaded, like FSR's proxy wants SHADER_READ).
+  17. **DLSS on D3D11, native size (DLAA)** (Hive step 16): `StreamlineDlss::Api::D3D11` (`eD3D11`, DLSS alone — no
+     DLSS-G/Reflex there). D3D11 has no device proxy: `slSetD3DDevice(native)`, then the swapchain from
+     `D3D11CreateDeviceAndSwapChain` is upgraded to Streamline's proxy before `createRTV` (its present hook every frame);
+     `slShutdown` before the swapchain goes. Render: TAA's jitter/velocity (`taaFrame` also for DLSS), dispatch on `hdrTex`
+     after the fog, before motion blur (D3D12's place), `dlssOut` (RGBA16F + UAV) copied back; DLSS leaves CS state on the
+     context — CS UAVs/SRVs/shader cleared after it; AA slot = blit. `supportsDLSS` on D3D11; no render scale there, so
+     `settings.upscalerModes` = NativeAA. D3D11's samplers all set `MaxLOD` (the D3D12 `s2` bug is not there).
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -307,6 +314,10 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   judged; the field's white cubes sit behind the front ones / in the floor's haze (drawn and traced, little visible). he_tests after all of it: 6622/6623, the one =
   `test_team_sync` "a save goes up" (`waiting == 2` read 0); alone 2 of 3 runs green — the known network flake.
   Help audit clean.
+  **DLSS on D3D11** (29.11., hidden editor dumps, cube band vs the AA-off frame, run-to-run noise 0.001): still
+  DLSS 0.512 vs jitter-y flipped 0.749 (TAA 0.483); panning (`HE_DUMP_PANMOVE=0.05`) DLSS 0.545 vs motion vectors flipped
+  1.025 (TAA 0.569) — the D3D12 signs hold. Log "DLSS 310.9.16 DLAA", 0 errors; D3D12 / Vulkan DLSS dumps unchanged
+  (DLAA line, 0 errors). Exported game on D3D11 (background): DLSS active 1600x900, 3953 frames, exit 0, image clean.
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays
@@ -315,7 +326,7 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   (the present queue then comes from another present-capable family: untested), Vulkan FG in fullscreen; GPU particles (D3D12 draws none: CPU particles are tail
   draws, covered by the mask); the mip bias in motion (more shimmer is AMD's trade-off); the RVT bias on the tile
   landscape (same lookup text, only the auto landscape was captured) and with a camera in motion (finer pages are
-  wanted than the distance rings hold: they fall back, not looked at); D3D11's albedo sampler (same zero `MaxLOD`? not looked at); a player choice through
+  wanted than the distance rings hold: they fall back, not looked at); a player choice through
   `settings.setUpscaler` / `setFrameGeneration` in a running game (rows unit-tested;
   the game ran with config keys / `HE_GAME_FRAMEGEN`); FG with a camera in motion judged by eye (counted only);
   FG in fullscreen and across a window resize (code path: `destroyFrameGen` before `ResizeBuffers`);

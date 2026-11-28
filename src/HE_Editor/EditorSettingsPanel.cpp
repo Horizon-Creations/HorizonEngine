@@ -460,8 +460,9 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			mfxOK  ? nullptr : "MetalFX needs Metal on Apple Silicon — falls back to TAA.",
 			fsrOK  ? nullptr : fsrBackend ? "AMD's FSR runtime (amd_fidelityfx_*.dll) was not found beside the editor — falls back to TAA."
 			                              : "AMD FSR runs on DirectX 12 and Vulkan — falls back to TAA.",
-			dlssOK ? nullptr : fsrBackend ? "NVIDIA DLSS needs an NVIDIA RTX GPU and NVIDIA's Streamline runtime (sl.*.dll, nvngx_dlss.dll) beside the editor — falls back to FSR, else TAA."
-			                              : "NVIDIA DLSS runs on DirectX 12 and Vulkan with an NVIDIA RTX GPU — falls back to FSR, else TAA.",
+			dlssOK ? nullptr : (fsrBackend || ctx.backend == HE::RendererBackend::D3D11)
+			                       ? "NVIDIA DLSS needs an NVIDIA RTX GPU and NVIDIA's Streamline runtime (sl.*.dll, nvngx_dlss.dll) beside the editor — falls back to FSR, else TAA."
+			                       : "NVIDIA DLSS runs on DirectX 12, DirectX 11 (native resolution) and Vulkan with an NVIDIA RTX GPU — falls back to FSR, else TAA.",
 			xessOK ? nullptr : "Intel XeSS is not built into this engine version yet — falls back to FSR, else TAA.",
 		};
 		int aaMode = std::clamp(cfg.AntiAliasing, 0, IM_ARRAYSIZE(kAA) - 1);

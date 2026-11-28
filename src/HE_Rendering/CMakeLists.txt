@@ -245,7 +245,7 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore)
+    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore he_streamline)   # DLSS: defined below
     # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
     # D3D11 backend can build per-material VS/PS from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors RendererVulkan/D3D12).
@@ -255,7 +255,7 @@ if(WIN32)
     target_compile_definitions(RendererD3D11 PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE HE_RENDERING_BUILD_DLL)
 endif()
 
-# ─── NVIDIA DLSS through Streamline (D3D12 + Vulkan share it: Streamline is process-wide) ─────
+# ─── NVIDIA DLSS through Streamline (D3D12, Vulkan and D3D11 share it: Streamline is process-wide) ─────
 if(WIN32)
     add_library(he_streamline STATIC
         src/Backends/Streamline/StreamlineDlss.cpp

@@ -15,17 +15,18 @@ namespace HE
 class StreamlineDlss
 {
 public:
-    enum class Api { D3D12, Vulkan };
+    enum class Api { D3D12, Vulkan, D3D11 };
     static StreamlineDlss& instance();
 
     // Loads and initialises Streamline once (logs why not, once). D3D12: after the device, before its command queue and the
-    // swapchain are made. Vulkan: before the instance is made. HE_DLSS=0 keeps it off.
+    // swapchain are made. Vulkan: before the instance is made. D3D11 (DLSS alone, no DLSS-G / Reflex): after the device and
+    // its swapchain, which is then upgraded to Streamline's proxy (D3D11 has no device proxy). HE_DLSS=0 keeps it off.
     bool init(Api api);
     bool initialized() const { return m_initialized; }
     // slShutdown: before the swapchain, device and instance go.
     void shutdown();
 
-    // D3D12: the device and its adapter (LUID); decides available().
+    // D3D12 / D3D11: the device and its adapter (LUID); decides available().
     bool setD3DDevice(void* nativeDevice, const void* luid, uint32_t luidBytes);
     // slUpgradeInterface: `*iface` becomes Streamline's proxy (D3D12 device / DXGI factory). False: left as it was.
     bool upgradeInterface(void** iface);
@@ -65,6 +66,7 @@ public:
 
     // One image as Streamline sees it. D3D12: native = ID3D12Resource*, state = the D3D12_RESOURCE_STATES it is in when DLSS
     // runs. Vulkan: native = VkImage, view = VkImageView, state = VkImageLayout, plus what Vulkan cannot be asked about it.
+    // D3D11: native = ID3D11Resource*, state 0.
     struct Image
     {
         void*    native = nullptr;
@@ -76,7 +78,7 @@ public:
     };
     struct Eval
     {
-        void*     cmd = nullptr;            // ID3D12GraphicsCommandList* / VkCommandBuffer, outside any render pass
+        void*     cmd = nullptr;            // ID3D12GraphicsCommandList* / VkCommandBuffer (outside any render pass) / ID3D11DeviceContext*
         uint32_t  frameIndex = 0;           // the host's frame counter (one evaluate per frame)
         Image     color, depth, motion, output;   // HDR in (render size), depth, velocity (render size), HDR out (display)
         uint32_t  renderW = 0, renderH = 0, displayW = 0, displayH = 0;
@@ -130,7 +132,8 @@ private:
     void        queryReflexAndFrameGen(const void* adapterInfo);   // sl::AdapterInfo*, once DLSS is known available
     void*       m_token = nullptr;   // sl::FrameToken* of the current frame (beginFrame)
     bool        m_fgAvailable = false, m_fgLoaded = false, m_reflex = false;
-    bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS
+    bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS (dropFrameGen clears it)
+    bool        m_fgLoadedAtInit = false;   // ... and they are there to unload
     int         m_fgMax = 1, m_fgMode = 1;
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it
     int         m_reflexWanted = 1, m_reflexApplied = -1;
