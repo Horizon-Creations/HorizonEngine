@@ -177,11 +177,11 @@ bool StreamlineDlss::init(Api api)
     s_dir = dir;
     static const wchar_t* s_paths[1];
     s_paths[0] = s_dir.c_str();
-    // D3D12 also loads DLSS Frame Generation and the Reflex + PC Latency markers it requires (HE_DLSS_FG=0: not);
-    // Vulkan DLSS only.
+    // DLSS Frame Generation and the Reflex + PC Latency markers it requires come with DLSS (HE_DLSS_FG=0: DLSS only).
     static const sl::Feature s_features[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
     const char* fgEnv = std::getenv("HE_DLSS_FG");
-    const uint32_t numFeatures = (api == Api::D3D12 && !(fgEnv && *fgEnv == '0')) ? 4u : 1u;
+    const uint32_t numFeatures = !(fgEnv && *fgEnv == '0') ? 4u : 1u;
+    m_fgRequested = numFeatures == 4;
     sl::Preferences pref{};
     pref.showConsole = false;
     pref.logLevel = debugOn() ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
@@ -287,29 +287,49 @@ bool StreamlineDlss::setD3DDevice(void* nativeDevice, const void* luid, uint32_t
     ai.deviceLUIDSizeInBytes = luidBytes;
     logSupport(fns(m_fns).isFeatureSupported(sl::kFeatureDLSS, ai), m_version, m_fns, m_available);
     if (m_available)
-    {
-        // Reflex and PC Latency first (DLSS-G requires them), then DLSS-G itself; each answers for this adapter.
-        Fns& f = fns(m_fns);
-        if (f.isFeatureSupported(sl::kFeatureReflex, ai) == sl::Result::eOk)
-        {
-            f.reflexSleep = featureFn<PFun_slReflexSleep>(f, sl::kFeatureReflex, "slReflexSleep");
-            f.reflexSetOptions = featureFn<PFun_slReflexSetOptions>(f, sl::kFeatureReflex, "slReflexSetOptions");
-            f.pclSetMarker = featureFn<PFun_slPCLSetMarker>(f, sl::kFeaturePCL, "slPCLSetMarker");
-            // Reflex's options must be set once; low latency only while DLSS-G runs (setFrameGenLoaded).
-            sl::ReflexOptions ro{};
-            ro.mode = sl::ReflexMode::eOff;
-            m_reflex = f.reflexSleep && f.reflexSetOptions && f.pclSetMarker && f.reflexSetOptions(ro) == sl::Result::eOk;
-        }
-        const sl::Result fg = f.isFeatureSupported(sl::kFeatureDLSS_G, ai);
-        if (m_reflex && fg == sl::Result::eOk)
-            queryFrameGen();
-        else
-            HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation unavailable (%s)", m_reflex ? resultName(fg) : "no Reflex");
-    }
+        queryReflexAndFrameGen(&ai);
     return m_available;
 #else
     (void)nativeDevice; (void)luid; (void)luidBytes;
     return false;
+#endif
+}
+
+void StreamlineDlss::queryReflexAndFrameGen(const void* adapterInfo)
+{
+#ifdef HE_HAVE_STREAMLINE
+    Fns& f = fns(m_fns);
+    if (!m_fgRequested)
+    {
+        // Loaded at slInit but not usable here (HE_DLSS_FG=0 loads none; a Vulkan device without their needs): unloaded
+        // before any swapchain is made, so none gets DLSS-G attached.
+        if (f.setFeatureLoaded)
+            for (sl::Feature ft : { sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL })
+                f.setFeatureLoaded(ft, false);
+        return;
+    }
+    const sl::AdapterInfo& ai = *static_cast<const sl::AdapterInfo*>(adapterInfo);
+    // Reflex and PC Latency first (DLSS-G requires them), then DLSS-G itself; each answers for this adapter.
+    if (f.isFeatureSupported(sl::kFeatureReflex, ai) == sl::Result::eOk)
+    {
+        f.reflexSleep = featureFn<PFun_slReflexSleep>(f, sl::kFeatureReflex, "slReflexSleep");
+        f.reflexSetOptions = featureFn<PFun_slReflexSetOptions>(f, sl::kFeatureReflex, "slReflexSetOptions");
+        f.pclSetMarker = featureFn<PFun_slPCLSetMarker>(f, sl::kFeaturePCL, "slPCLSetMarker");
+        // Reflex's options must be set once (off here); the player's mode / DLSS-G's minimum come with applyReflex.
+        sl::ReflexOptions ro{};
+        ro.mode = sl::ReflexMode::eOff;
+        m_reflex = f.reflexSleep && f.reflexSetOptions && f.pclSetMarker && f.reflexSetOptions(ro) == sl::Result::eOk;
+    }
+    const sl::Result fg = f.isFeatureSupported(sl::kFeatureDLSS_G, ai);
+    if (m_reflex && fg == sl::Result::eOk)
+        queryFrameGen();
+    else
+    {
+        HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation unavailable (%s)", m_reflex ? resultName(fg) : "no Reflex");
+        if (f.setFeatureLoaded) f.setFeatureLoaded(sl::kFeatureDLSS_G, false);   // no swapchain gets it attached
+    }
+#else
+    (void)adapterInfo;
 #endif
 }
 
@@ -319,12 +339,12 @@ void StreamlineDlss::queryFrameGen()
     Fns& f = fns(m_fns);
     f.dlssgGetState = featureFn<PFun_slDLSSGGetState>(f, sl::kFeatureDLSS_G, "slDLSSGGetState");
     f.dlssgSetOptions = featureFn<PFun_slDLSSGSetOptions>(f, sl::kFeatureDLSS_G, "slDLSSGSetOptions");
-    if (!f.dlssgGetState || !f.dlssgSetOptions || !f.setFeatureLoaded) return;
+    if (!f.setFeatureLoaded) return;
     sl::DLSSGState st{};
-    if (f.dlssgGetState(sl::ViewportHandle(0u), st, nullptr) != sl::Result::eOk) return;
+    const bool ok = f.dlssgGetState && f.dlssgSetOptions && f.dlssgGetState(sl::ViewportHandle(0u), st, nullptr) == sl::Result::eOk;
     m_fgMax = 1 + int(std::max<uint32_t>(st.numFramesToGenerateMax, 1u));
     // Unloaded until the game wants it: the swapchains made meanwhile (the editor's, the game's without FG) are plain.
-    if (f.setFeatureLoaded(sl::kFeatureDLSS_G, false) != sl::Result::eOk) return;
+    if (f.setFeatureLoaded(sl::kFeatureDLSS_G, false) != sl::Result::eOk || !ok) return;
     m_fgLoaded = false;
     m_fgAvailable = true;
     HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation available (up to %dx)", m_fgMax);
@@ -500,21 +520,53 @@ void* StreamlineDlss::nativeInterface(void* proxy)
 #endif
 }
 
-bool StreamlineDlss::vkRequirements(VkRequirements& out)
+bool StreamlineDlss::vkRequirements(VkRequirements& out, bool frameGen)
 {
 #ifdef HE_HAVE_STREAMLINE
     if (!m_initialized || !fns(m_fns).getFeatureRequirements) return false;
-    static sl::FeatureRequirements req{};   // its string lists are Streamline's, valid while it is loaded
-    if (fns(m_fns).getFeatureRequirements(sl::kFeatureDLSS, req) != sl::Result::eOk) return false;
-    out.instanceExtensions = req.vkInstanceExtensions; out.numInstanceExtensions = req.vkNumInstanceExtensions;
-    out.deviceExtensions = req.vkDeviceExtensions;     out.numDeviceExtensions = req.vkNumDeviceExtensions;
-    out.features12 = req.vkFeatures12;                 out.numFeatures12 = req.vkNumFeatures12;
-    out.features13 = req.vkFeatures13;                 out.numFeatures13 = req.vkNumFeatures13;
-    out.graphicsQueues = req.vkNumGraphicsQueuesRequired;
-    out.computeQueues = req.vkNumComputeQueuesRequired;
+    // The strings are Streamline's (valid while it is loaded); the lists the union over the features asked about, the
+    // queues their sum.
+    static std::vector<const char*> s_inst, s_dev, s_f12, s_f13;
+    s_inst.clear(); s_dev.clear(); s_f12.clear(); s_f13.clear();
+    auto add = [](std::vector<const char*>& v, const char* const* list, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i)
+            if (std::none_of(v.begin(), v.end(), [&](const char* s) { return std::strcmp(s, list[i]) == 0; }))
+                v.push_back(list[i]);
+    };
+    static const sl::Feature feats[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+    const uint32_t count = frameGen && m_fgRequested ? 4u : 1u;
+    out.graphicsQueues = out.computeQueues = 0;
+    for (uint32_t k = 0; k < count; ++k)
+    {
+        sl::FeatureRequirements req{};
+        if (fns(m_fns).getFeatureRequirements(feats[k], req) != sl::Result::eOk) return false;
+        add(s_inst, req.vkInstanceExtensions, req.vkNumInstanceExtensions);
+        add(s_dev, req.vkDeviceExtensions, req.vkNumDeviceExtensions);
+        add(s_f12, req.vkFeatures12, req.vkNumFeatures12);
+        add(s_f13, req.vkFeatures13, req.vkNumFeatures13);
+        out.graphicsQueues += req.vkNumGraphicsQueuesRequired;
+        out.computeQueues += req.vkNumComputeQueuesRequired;
+    }
+    out.instanceExtensions = s_inst.data(); out.numInstanceExtensions = uint32_t(s_inst.size());
+    out.deviceExtensions = s_dev.data();    out.numDeviceExtensions = uint32_t(s_dev.size());
+    out.features12 = s_f12.data();          out.numFeatures12 = uint32_t(s_f12.size());
+    out.features13 = s_f13.data();          out.numFeatures13 = uint32_t(s_f13.size());
+    if (frameGen && m_fgRequested)
+    {
+        static bool s_logged = false;
+        if (!s_logged)
+        {
+            s_logged = true;
+            auto join = [](const std::vector<const char*>& v) { std::string s; for (const char* e : v) s += std::string(" ") + e; return s.empty() ? std::string(" -") : s; };
+            HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) instance:%s", join(s_inst).c_str());
+            HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) device:%s", join(s_dev).c_str());
+            HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) 1.2:%s; 1.3:%s; +%u graphics +%u compute queues",
+                        join(s_f12).c_str(), join(s_f13).c_str(), out.graphicsQueues, out.computeQueues);
+        }
+    }
     return true;
 #else
-    (void)out;
+    (void)out; (void)frameGen;
     return false;
 #endif
 }
@@ -540,6 +592,8 @@ bool StreamlineDlss::setVulkanInfo(void* instance, void* physicalDevice, void* d
     sl::AdapterInfo ai{};
     ai.vkPhysicalDevice = physicalDevice;
     logSupport(fns(m_fns).isFeatureSupported(sl::kFeatureDLSS, ai), m_version, m_fns, m_available);
+    if (m_available)
+        queryReflexAndFrameGen(&ai);
     return m_available;
 #else
     (void)instance; (void)physicalDevice; (void)device; (void)graphicsFamily; (void)graphicsIndex; (void)computeFamily; (void)computeIndex;

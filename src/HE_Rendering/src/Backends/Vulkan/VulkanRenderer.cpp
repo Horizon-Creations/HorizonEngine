@@ -1844,7 +1844,8 @@ void VulkanRenderer::createInstance()
     {
         HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
         HE::StreamlineDlss::VkRequirements req;
-        if (sl.init(HE::StreamlineDlss::Api::Vulkan) && sl.vkRequirements(req))
+        // DLSS-G's needs too: an instance extension the device then does not get costs nothing.
+        if (sl.init(HE::StreamlineDlss::Api::Vulkan) && sl.vkRequirements(req, true))
         {
             uint32_t en = 0;
             vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
@@ -1979,17 +1980,6 @@ void VulkanRenderer::createDevice()
         if (fgAcquire.family == UINT32_MAX) fgAcquire = take([](uint32_t) { return true; });
     }
 #endif
-    const std::vector<float> prios(*std::max_element(qUsed.begin(), qUsed.end()), 1.0f);
-    std::vector<VkDeviceQueueCreateInfo> qcis;
-    for (uint32_t f = 0; f < qCount; ++f)
-    {
-        if (!qUsed[f]) continue;
-        VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
-        qci.queueFamilyIndex = f;
-        qci.queueCount       = qUsed[f];
-        qci.pQueuePriorities = prios.data();
-        qcis.push_back(qci);
-    }
 
     // ── Hardware ray tracing probe (VK_KHR_ray_query in compute) ────────────
     // Needs Vulkan 1.2 (instance AND device), the three KHR extensions and the
@@ -2143,57 +2133,107 @@ void VulkanRenderer::createDevice()
     // NVIDIA DLSS through Streamline (initialised in createInstance): its device extensions and Vulkan 1.2 features, on an
     // NVIDIA device that has them all; otherwise Streamline is shut down again here. Its features come as names of
     // VkPhysicalDeviceVulkan12Features members, and with that struct in the chain the separate 1.2 structs (timeline,
-    // buffer address) must not be: it then carries all of them.
+    // buffer address) must not be: it then carries all of them. DLSS Frame Generation (with Reflex + PC Latency) asks for
+    // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (a 1.3 feature:
+    // VK_KHR_synchronization2 on this 1.2 device) and queues of its own after the host's; a device without all of that
+    // keeps DLSS and loses only the frame generation.
     VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-    bool dlssDevice = false;
+    VkPhysicalDeviceSynchronization2FeaturesKHR sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
+    bool dlssDevice = false, dlssgDevice = false;
+    uint32_t slComputeFamily = m_graphicsFamily, slGraphicsQueues = 0, slComputeQueues = 0;
+    for (uint32_t f = 0; f < qCount; ++f)
+        if ((qProps[f].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qProps[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { slComputeFamily = f; break; }
     if (HE::StreamlineDlss::instance().initialized())
     {
         HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-        HE::StreamlineDlss::VkRequirements req;
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(m_physDevice, &props);
-        std::string why;
-        if (props.vendorID != 0x10DE) why = "not an NVIDIA GPU";
-        else if (props.apiVersion < VK_API_VERSION_1_2) why = "device below Vulkan 1.2";
-        else if (!sl.vkRequirements(req)) why = "no requirements from Streamline";
-        std::vector<const char*> slExts;
-        if (why.empty())
-        {
-            VkPhysicalDeviceVulkan12Features have12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-            VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
-            feat2.pNext = &have12;
-            vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
-            for (uint32_t i = 0; i < req.numFeatures12 && why.empty(); ++i)
+        VkPhysicalDeviceSynchronization2FeaturesKHR haveSync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
+        VkPhysicalDeviceVulkan12Features have12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+        have12.pNext = &haveSync2;
+        VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        feat2.pNext = &have12;
+        vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> avail(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, avail.data());
+        auto has = [&](const char* e) { return std::any_of(avail.begin(), avail.end(), [&](const VkExtensionProperties& p) { return std::strcmp(p.extensionName, e) == 0; }); };
+        // One requirement set against the device: "" when it has all of it (extensions, 1.2 features and synchronization2
+        // then wanted in `exts`, `want12`, `wantSync2`), else why not.
+        auto check = [&](const HE::StreamlineDlss::VkRequirements& req, std::vector<const char*>& exts,
+                         VkPhysicalDeviceVulkan12Features& want12, bool& wantSync2) -> std::string {
+            for (uint32_t i = 0; i < req.numFeatures12; ++i)
             {
-                const std::string_view n(req.features12[i]);
-                VkBool32* want = n == "timelineSemaphore" ? &v12.timelineSemaphore
-                               : n == "descriptorIndexing" ? &v12.descriptorIndexing
-                               : n == "bufferDeviceAddress" ? &v12.bufferDeviceAddress : nullptr;
-                const VkBool32 has = n == "timelineSemaphore" ? have12.timelineSemaphore
-                                   : n == "descriptorIndexing" ? have12.descriptorIndexing
-                                   : n == "bufferDeviceAddress" ? have12.bufferDeviceAddress : VK_FALSE;
-                if (!want) why = "unknown Vulkan 1.2 feature " + std::string(n);
-                else if (!has) why = "Vulkan 1.2 feature " + std::string(n) + " missing";
-                else *want = VK_TRUE;
+                const std::string_view f(req.features12[i]);
+                VkBool32* want = f == "timelineSemaphore" ? &want12.timelineSemaphore
+                               : f == "descriptorIndexing" ? &want12.descriptorIndexing
+                               : f == "bufferDeviceAddress" ? &want12.bufferDeviceAddress : nullptr;
+                const VkBool32 hasF = f == "timelineSemaphore" ? have12.timelineSemaphore
+                                    : f == "descriptorIndexing" ? have12.descriptorIndexing
+                                    : f == "bufferDeviceAddress" ? have12.bufferDeviceAddress : VK_FALSE;
+                if (!want) return "unknown Vulkan 1.2 feature " + std::string(f);
+                if (!hasF) return "Vulkan 1.2 feature " + std::string(f) + " missing";
+                *want = VK_TRUE;
             }
-            if (why.empty() && req.numFeatures13) why = "Vulkan 1.3 features asked for";
-            uint32_t n = 0;
-            vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
-            std::vector<VkExtensionProperties> avail(n);
-            if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, avail.data());
-            auto has = [&](const char* e) { return std::any_of(avail.begin(), avail.end(), [&](const VkExtensionProperties& p) { return std::strcmp(p.extensionName, e) == 0; }); };
-            for (uint32_t i = 0; i < req.numDeviceExtensions && why.empty(); ++i)
+            for (uint32_t i = 0; i < req.numFeatures13; ++i)
+            {
+                const std::string_view f(req.features13[i]);
+                if (f != "synchronization2") return "Vulkan 1.3 feature " + std::string(f) + " asked for";
+                if (!has("VK_KHR_synchronization2") || !haveSync2.synchronization2) return "synchronization2 missing";
+                wantSync2 = true;
+            }
+            for (uint32_t i = 0; i < req.numDeviceExtensions; ++i)
             {
                 const char* e = req.deviceExtensions[i];
                 // KHR and EXT buffer device address may not both be enabled: the KHR one where the device has it.
                 if (std::strcmp(e, "VK_EXT_buffer_device_address") == 0 && has("VK_KHR_buffer_device_address")) continue;
-                if (!has(e)) why = std::string("device extension ") + e + " missing";
-                else slExts.push_back(e);
+                if (!has(e)) return std::string("device extension ") + e + " missing";
+                exts.push_back(e);
             }
-        }
+            return {};
+        };
+        HE::StreamlineDlss::VkRequirements req;
+        std::vector<const char*> slExts;
+        bool srSync2 = false;
+        std::string why;
+        if (props.vendorID != 0x10DE) why = "not an NVIDIA GPU";
+        else if (props.apiVersion < VK_API_VERSION_1_2) why = "device below Vulkan 1.2";
+        else if (!sl.vkRequirements(req)) why = "no requirements from Streamline";
+        else why = check(req, slExts, v12, srSync2);
+        if (why.empty() && srSync2) why = "synchronization2 asked for by DLSS itself";
         if (why.empty())
         {
             dlssDevice = true;
+            // Frame generation: everything DLSS's needs plus its own, and room for its queues behind the host's.
+            HE::StreamlineDlss::VkRequirements reqFg;
+            std::vector<const char*> fgExts;
+            VkPhysicalDeviceVulkan12Features fg12 = v12;
+            bool fgSync2 = false;
+            std::string fgWhy = !sl.frameGenRequested() ? "HE_DLSS_FG=0"
+                              : !sl.vkRequirements(reqFg, true) ? "no requirements from Streamline"
+                              : check(reqFg, fgExts, fg12, fgSync2);
+            if (fgWhy.empty())
+            {
+                const uint32_t gFree = qProps[m_graphicsFamily].queueCount - qUsed[m_graphicsFamily];
+                const uint32_t cFree = qProps[slComputeFamily].queueCount - qUsed[slComputeFamily]
+                                     - (slComputeFamily == m_graphicsFamily ? reqFg.graphicsQueues : 0);
+                if (reqFg.graphicsQueues > gFree || reqFg.computeQueues > cFree) fgWhy = "no free queues for it";
+            }
+            if (fgWhy.empty())
+            {
+                dlssgDevice = true;
+                slExts = fgExts;
+                v12 = fg12;
+                if (fgSync2) { slExts.push_back("VK_KHR_synchronization2"); sync2.synchronization2 = VK_TRUE; }
+                slGraphicsQueues = reqFg.graphicsQueues;
+                slComputeQueues = reqFg.computeQueues;
+            }
+            else
+            {
+                HE_LOG_INFO(RHI, "VulkanRenderer: DLSS Frame Generation unavailable (%s)", fgWhy.c_str());
+                sl.dropFrameGen();
+            }
             for (const char* e : slExts)
                 if (!std::any_of(devExts.begin(), devExts.end(), [&](const char* x) { return std::strcmp(x, e) == 0; }))
                     devExts.push_back(e);
@@ -2212,10 +2252,28 @@ void VulkanRenderer::createDevice()
         rqEnable.pNext = nullptr;   // bdaEnable: in v12 now
         v12.pNext = chain;
         chain = &v12;
+        if (dlssgDevice && sync2.synchronization2) { sync2.pNext = chain; chain = &sync2; }
     }
     else if (timeline)
     {
         timelineEnable.timelineSemaphore = VK_TRUE; timelineEnable.pNext = chain; chain = &timelineEnable;
+    }
+
+    // The queues: the game's, FSR frame generation's, then Streamline's (its first index of each family = the host's count).
+    const uint32_t slGraphicsIndex = qUsed[m_graphicsFamily];
+    qUsed[m_graphicsFamily] += slGraphicsQueues;
+    const uint32_t slComputeIndex = qUsed[slComputeFamily];
+    qUsed[slComputeFamily] += slComputeQueues;
+    const std::vector<float> prios(*std::max_element(qUsed.begin(), qUsed.end()), 1.0f);
+    std::vector<VkDeviceQueueCreateInfo> qcis;
+    for (uint32_t f = 0; f < qCount; ++f)
+    {
+        if (!qUsed[f]) continue;
+        VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+        qci.queueFamilyIndex = f;
+        qci.queueCount       = qUsed[f];
+        qci.pQueuePriorities = prios.data();
+        qcis.push_back(qci);
     }
 
     VkDeviceCreateInfo dci{};
@@ -2231,12 +2289,8 @@ void VulkanRenderer::createDevice()
     vkGetPhysicalDeviceMemoryProperties(m_physDevice, &m_memoryProperties);
     if (dlssDevice)
     {
-        // Streamline's queues would start after the host's (DLSS asks for none): the next free slot of each family.
-        uint32_t computeFamily = m_graphicsFamily;
-        for (uint32_t f = 0; f < qCount; ++f)
-            if ((qProps[f].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qProps[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { computeFamily = f; break; }
-        if (!HE::StreamlineDlss::instance().setVulkanInfo(m_instance, m_physDevice, m_device, m_graphicsFamily, qUsed[m_graphicsFamily],
-                                                         computeFamily, qUsed[computeFamily]))
+        if (!HE::StreamlineDlss::instance().setVulkanInfo(m_instance, m_physDevice, m_device, m_graphicsFamily, slGraphicsIndex,
+                                                         slComputeFamily, slComputeIndex))
             HE::StreamlineDlss::instance().shutdown();
         else
             bindStreamlineSwapchainHooks();

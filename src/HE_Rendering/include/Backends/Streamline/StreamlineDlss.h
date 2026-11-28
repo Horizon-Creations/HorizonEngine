@@ -42,7 +42,11 @@ public:
         const char* const* features13 = nullptr;         uint32_t numFeatures13 = 0;
         uint32_t graphicsQueues = 0, computeQueues = 0;  // extra queues Streamline wants beside the host's
     };
-    bool vkRequirements(VkRequirements& out);
+    // frameGen: DLSS-G, Reflex and PC Latency's needs merged in (when they were loaded); without: DLSS's alone.
+    bool vkRequirements(VkRequirements& out, bool frameGen = false);
+    bool frameGenRequested() const { return m_fgRequested; }
+    // Vulkan, before setVulkanInfo: the device lacks what DLSS-G / Reflex need; setVulkanInfo unloads them, DLSS stays.
+    void dropFrameGen() { m_fgRequested = false; }
     bool setVulkanInfo(void* instance, void* physicalDevice, void* device, uint32_t graphicsFamily, uint32_t graphicsIndex,
                        uint32_t computeFamily, uint32_t computeIndex);
     // Streamline's vkGetDeviceProcAddr: the proxies of the hooked Vulkan calls (sl_hooks.h); nullptr when not initialised.
@@ -120,8 +124,10 @@ public:
 private:
     StreamlineDlss() = default;
     void        queryFrameGen();
+    void        queryReflexAndFrameGen(const void* adapterInfo);   // sl::AdapterInfo*, once DLSS is known available
     void*       m_token = nullptr;   // sl::FrameToken* of the current frame (beginFrame)
     bool        m_fgAvailable = false, m_fgLoaded = false, m_reflex = false;
+    bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS
     int         m_fgMax = 1, m_fgMode = 1;
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it
     int         m_reflexWanted = 1, m_reflexApplied = -1;
