@@ -384,7 +384,8 @@ void setFrameGeneration(int multiplier)
 
 int frameGeneration()
 {
-    const int n = state().values.frameGeneration.value_or(1);
+    const State& s = state();
+    const int n = s.values.frameGeneration.value_or(s.host.frameGeneration);   // never chosen: the project's
     return n <= frameGenerationMax() ? n : 1;
 }
 

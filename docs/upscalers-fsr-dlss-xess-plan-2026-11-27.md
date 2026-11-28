@@ -215,6 +215,11 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      index → name → setter → `Refresh`, so what the machine cannot run snaps back. Frame generation / low latency are
      greyed out (`Enabled`) when not available. **Pre-existing fix:** both grids kept UIGrid's default 300 px height, so
      Reset and Back sat below the card (y 877 on a 720 canvas); grids are now as tall as their rows.
+  19. **Editor: Upscaler Quality + Frame Generation** (Hive step 21; EditorSettingsPanel.cpp `row("aa")`): "Upscaler Quality"
+     = presets of Render Scale (Native AA 1 … Ultra Performance 1/3, "Custom" between; slider floor now 0.33);
+     "Frame Generation" Off/2x/3x/4x greyed by the AA's maximum (FSR's / DLSS-G's), stored as `EditorConfig::FrameGeneration`
+     (config + export key `FrameGeneration`) = `settings::Host::frameGeneration`, the game's default until the player
+     chooses (`settings::frameGeneration()` reads it when nothing is chosen). Catalog row + help entries.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs

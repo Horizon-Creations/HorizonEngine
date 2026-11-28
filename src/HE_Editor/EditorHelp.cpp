@@ -4462,6 +4462,18 @@ namespace
 	  "DLSS picks its mode from it: 1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 Performance, "
 	  "0.33 Ultra Performance.",
 	  "", "rendering#performance" },
+	{ "Preferences/Post-Processing/Upscaler Quality", "",
+	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "
+	  "Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Custom means the slider sits "
+	  "between them. Players can pick their own in a settings menu (settings.setUpscalerMode).",
+	  "", "rendering#performance" },
+	{ "Preferences/Post-Processing/Frame Generation", "",
+	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
+	  "NVIDIA DLSS Frame Generation (with Reflex) with DLSS. It raises the frames shown, not "
+	  "the frames rendered, and adds a little latency. This is the game's default; players "
+	  "change it in a settings menu (settings.setFrameGeneration). The editor viewport never "
+	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
+	  "", "rendering#performance" },
 	{ "Preferences/Post-Processing/Specular AA", "",
 	  "Tames the sparkle that fine, shiny detail produces in motion, by widening "
 	  "the highlight where the surface curves too fast for the pixel.",

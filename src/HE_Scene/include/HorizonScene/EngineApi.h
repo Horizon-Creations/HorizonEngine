@@ -2441,6 +2441,8 @@ namespace settings {
         // and render scale, for the getters before the player chooses.
         std::string upscaler    = "Off";
         float       renderScale = 1.0f;
+        int         frameGeneration = 1;   // the project's (config "FrameGeneration"), 1 = off
+
         // Empty = nothing is supported (a test, an application without a renderer).
         std::function<GraphicsSupport()> graphicsSupport;
     };

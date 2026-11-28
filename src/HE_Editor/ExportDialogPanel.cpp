@@ -197,6 +197,7 @@ static std::string buildGameConfigJson(const AppContext& ctx)
     put("AntiAliasing",              cfg.AntiAliasing);
     put("AASharpness",               cfg.AASharpness);
     put("RenderScale",               cfg.RenderScale);
+    put("FrameGeneration",           cfg.FrameGeneration);
     put("SpecularAA",                cfg.SpecularAA);
     put("SpecularAAStrength",        cfg.SpecularAAStrength);
     put("RenderPath",                cfg.RenderPath);

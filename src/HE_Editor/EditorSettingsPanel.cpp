@@ -480,13 +480,40 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 		const bool scaleCap = ctx.renderer && ctx.renderer->GetCapabilities().supportsRenderScale;
 		const bool scaleOK  = scaleCap && (ctx.backend == HE::RendererBackend::Metal || aaMode == 5 || (aaMode == 6 && dlssOK));
 		ImGui::BeginDisabled(!scaleOK);
-		Row::sliderFloat("Render Scale", &cfg.RenderScale, 0.5f, 2.0f, "%.2f");
+		Row::sliderFloat("Render Scale", &cfg.RenderScale, 0.33f, 2.0f, "%.2f");
 		ImGui::EndDisabled();
 		if (!scaleOK && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip(scaleCap ? "Choose FSR or DLSS as the anti-aliasing: on this backend the "
 			                             "upscaler is what renders below the window size."
 			                           : "This backend always renders at the window's own "
 			                             "resolution (no render scale yet).");
+		// The upscalers' named modes, as presets of the render scale (the ratios of AMD's ffx_upscale.h, which DLSS
+		// maps to its own modes); "Custom" when the slider sits between them.
+		{
+			static const char* kQuality[] = { "Custom", "Native AA", "Quality", "Balanced", "Performance", "Ultra Performance" };
+			static const float kScale[]   = { 0.0f, 1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 3.0f };
+			int q = 0;
+			for (int i = 1; i < IM_ARRAYSIZE(kQuality); ++i)
+				if (std::fabs(cfg.RenderScale - kScale[i]) < 0.01f) q = i;
+			ImGui::BeginDisabled(!scaleOK);
+			if (Row::combo("Upscaler Quality", &q, kQuality, IM_ARRAYSIZE(kQuality)) && q > 0)
+				cfg.RenderScale = kScale[q];
+			ImGui::EndDisabled();
+		}
+		// Frame generation belongs to the upscaler (AMD's with FSR, NVIDIA DLSS-G with DLSS) and runs in the packaged
+		// game only; this is the game's default until the player chooses in a settings menu.
+		{
+			const IRenderer::Capabilities caps = ctx.renderer ? ctx.renderer->GetCapabilities() : IRenderer::Capabilities{};
+			const int fgMax = aaMode == 5 ? caps.maxFrameGeneration : aaMode == 6 ? caps.maxFrameGenerationDLSS : 1;
+			static const char* kFg[] = { "Off", "2x", "3x", "4x" };
+			const char* fgWhy = fgMax > 1 ? "This GPU generates fewer frames per rendered one."
+			                              : "Frame generation needs FSR or DLSS as the anti-aliasing, on a machine that runs it.";
+			const char* kFgWhyNot[IM_ARRAYSIZE(kFg)] = { nullptr, 2 <= fgMax ? nullptr : fgWhy,
+			                                             3 <= fgMax ? nullptr : fgWhy, 4 <= fgMax ? nullptr : fgWhy };
+			int fg = std::clamp(cfg.FrameGeneration, 1, 4) - 1;
+			if (Row::comboAvailable("Frame Generation", &fg, kFg, IM_ARRAYSIZE(kFg), kFgWhyNot))
+				cfg.FrameGeneration = fg + 1;
+		}
 		// Same story one step further: the normal-variance term is in the Metal and
 		// OpenGL shading paths, Vulkan and both DirectX backends ignore it.
 		const bool specOK = (ctx.backend == HE::RendererBackend::Metal ||

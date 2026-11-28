@@ -377,6 +377,29 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::upscalerMode() == "NativeAA");
 }
 
+// The project's frame generation (config "FrameGeneration", Preferences) is what runs until the player chooses;
+// where the machine cannot run it, it reads back off like a saved choice does.
+TEST_CASE("Player settings: frame generation starts at the project's")
+{
+    Clean clean;
+    settings::GraphicsSupport g;
+    g.fsr = true; g.renderScale = true; g.maxFrameGeneration = 2;
+    settings::Host h;
+    h.upscaler = "FSR";
+    h.frameGeneration = 2;
+    h.graphicsSupport = [&g] { return g; };
+    settings::install(h);
+
+    CHECK_FALSE(settings::values().frameGeneration.has_value());
+    CHECK(settings::frameGeneration() == 2);
+    settings::setFrameGeneration(1);                // the player's off beats the project's on
+    CHECK(settings::frameGeneration() == 1);
+    settings::resetToDefaults();
+    CHECK(settings::frameGeneration() == 2);
+    g.maxFrameGeneration = 1;                       // this machine cannot
+    CHECK(settings::frameGeneration() == 1);
+}
+
 TEST_CASE("Player settings: upscaler choices survive JSON, and alone keep the prefs key")
 {
     Clean clean;

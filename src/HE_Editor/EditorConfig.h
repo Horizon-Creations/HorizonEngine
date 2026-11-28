@@ -200,6 +200,9 @@ struct EditorConfig
 	int   AntiAliasing        = 1;
 	float AASharpness         = 0.35f; // temporal modes only
 	float RenderScale         = 1.0f;  // < 1 upscales, > 1 supersamples
+	// The packaged game's frame generation until the player chooses (settings.setFrameGeneration): frames shown per
+	// rendered one, 1 = off. Needs FSR or DLSS as the AA; the editor viewport never generates frames.
+	int   FrameGeneration     = 1;
 	bool  SpecularAA          = true;  // roughness regularization (shading aliasing)
 	float SpecularAAStrength  = 1.0f;
 
