@@ -32,8 +32,7 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
 
 ## Handoff
 
-- **Topic / step:** Thema 357, one step (done in one go, by the owner's order).
-- **Branch / commit:** release/0.8.0, see the topic's result post for the sha (pushed: yes).
+- **Topic / step:** Thema 357, one step, plus the Metal cross-check. **Branch:** release/0.8.0 (pushed).
 - **Done:** ground texturing, bombing, puddles / noise and normal maps of graph materials keep their precision at any
   distance from the world origin, in the editor and in a game, with or without the floating origin.
 - **Files touched:** `src/HE_Core/src/MaterialGraph/MaterialGraph.cpp` (EmitCtx::outOrg, inputParts, preciseUv,
@@ -48,9 +47,32 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
   - The 256 m snap of `heOrgS`: two frames 0.1 m apart across the boundary differ as much as two frames 0.1 m apart
     beside it (D3D12, 45 km): no pop.
   - The bombing pattern and the puddle outlines at 0 and 8.7 km are where they were before (same pictures).
-- **Not verified:** Metal (no Mac here: the MSL comes from the same GLSL through SPIRV-Cross, but nothing ran).
-  A camera in motion (stills only). The tile landscape and UI materials with World Position (compiled and linked by
-  the tests, not drawn). Tessellated materials on real hardware. A packaged game with the floating origin on.
+- **Verified on Metal (Apple M5, macOS 27.2.1, 2026-11-28; numbers and commands in `numbers.txt`):**
+  - Pictures at 0 / 8.7 / 45 km, before (c5e7fe800, own build tree) and after: 45 km 11.35 -> 3.71, 8.7 km 6.17 -> 3.77,
+    0 km 3.28 / 3.23 (`metal-before-after.jpg`). Fast math (`newLibraryWithSource`, `options:nil`) leaves the bracket
+    alone; the MSL reads `in.vWorldLo + (in.vWorldHi - heOrgS)`. No shader option changed. Snap across x = 44928: no pop.
+  - Wet ground (`HE_DUMP_WETNESS=1`, new; `HE_DUMP_RAIN` never wetted a dump): 45 km 3.40, 0 km 3.31.
+  - RVT on: 0 / 8.7 / 45 km 3.40 / 3.92 / 3.80, the pages alone (`HE_RVT_NATIVE_NEAR=0`) 0.99 / 1.03 at 0 / 45 km
+    (`metal-rvt-45km.jpg`). This needed the two RVT repairs below.
+  - The five shipped M_AutoLandscape variants draw at 45 km without RHI errors (`metal-variants-45km.jpg`); he_tests,
+    the material / landscape / RVT / weather / shader files: 601 cases green after the repairs.
+- **Repairs made on the Mac (this commit):**
+  1. Codegen (`MaterialGraph.cpp`, `placeDecl`, `guardedWhole`): since f826141ea an integer-hash noise is several
+     statements, so under an If it stayed in the body, ahead of the block that declares its frequency (the regenerated
+     Water: `'n499' : undeclared identifier`, every backend). It moves into the branch whole again (case in
+     `test_material_branching.cpp`). The landscape golden hash did not move.
+  2. `Water.hasset` and `DisplacementDemo.hasset` regenerated with `mat_gen` (both bakes were pre-357). Water differs
+     in the shader and in node ids only (operand order of the compiler); on Metal it draws as before (0.14 / 255).
+  3. RVT, near ground white (not a 357 bug; since the auto landscape has RVT nodes): a near chunk kept the landscape's
+     own material, which is the live part behind an RVT Read and has no pages. New `IRenderer::SetRvtNearMaterial`:
+     near chunks take the driver's whole-material copy (`seg.fallback`). **Metal only** (`ApplyRvtSwaps`).
+  4. RVT in a frame dump: the settle frames never ticked the driver (empty table). The dump now fills and ticks
+     `m_rvtLandscape` (`EditorApplication.cpp`, above the settle loop). Also new: `HE_DUMP_AUTOLANDX`.
+  The CI run of f826141ea was cancelled after 4 s; the 534 Windows cases were a local run, the Mac had 5 red there.
+- **Not verified:** D3D11 / D3D12 / Vulkan / OpenGL with the regenerated Water and DisplacementDemo (Mac-made, tests
+  cross-compile them, not drawn there). Near ground with RVT on those four (see next steps). The baked MSL of an
+  exported game. Other Apple GPUs / OS versions. A camera in motion (stills only). The tile landscape and UI materials
+  with World Position (compiled, not drawn). Tessellated materials on hardware (Metal has no stage for Displacement).
 - **Decisions taken:**
   - The two varyings are in EVERY graph fragment's header, used or not: D3D links by register, and a pixel shader
     that reads SV_Position must list every varying the vertex stage writes before it (the PSO test caught this).
@@ -59,12 +81,15 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
 - **Traps:**
   - `landscape_tex_gen` runs the `HorizonCore.dll` BESIDE it, which a rebuild of the DLL alone does not refresh:
     copy it over before regenerating, or the tripwire tests keep failing.
-  - Metal compiles with fast math: if it reassociates `vWorldLo + (vWorldHi - heOrgS)` the precision is gone. Check
-    the 45 km picture on a Mac first.
+  - A dump with RVT on and a white ground measures as "no noise": check the log line "frame dump with the Runtime
+    Virtual Texture" and look at the picture. Look across the large coordinate, or the grain is horizontal stripes.
 - **Known limits (not bugs found, limits accepted):**
   - `org * frequency` and `org / tile` are single float operations: the whole pattern sits up to 2^-24 of that
     product off (0.06 noise cells for a 20-cells-a-metre noise 45 km out), the same for every pixel, and shifts by
     that much when `heOrgS` snaps. Not visible in the snap test.
   - Sine, Fract, Checker, the float-hash noises and World Noise read the sum and are as coarse as before.
   - The RVT read (`heRvtSample`) and the lighting still take `vWorldPos`: their texels and terms are coarse enough.
-- **Next steps:** 1. Run the 45 km picture on Metal. 2. If a project needs it, give Checker / Sine the two parts.
+- **Next steps:** 1. Windows: in the swap loops of D3D11 (`D3D11Renderer.cpp:7791`), D3D12 (`:12486`), Vulkan
+  (`:10338`) and OpenGL (`:13066`) give a kept near chunk `rvtNear.wholeOf(o)` as `MetalRenderer::ApplyRvtSwaps` does,
+  override `SetRvtNearMaterial`, then shoot `HE_RVT=1` with the Metal command of `numbers.txt`. 2. Draw the engine water
+  on the four backends once. 3. If a project needs it, give Checker / Sine the two parts.

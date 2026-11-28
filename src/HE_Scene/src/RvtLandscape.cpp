@@ -552,6 +552,12 @@ void RvtLandscape::updateNearChunks(HorizonWorld& live, const glm::vec3& cameraP
                 if (d < r || (seg.nearChunks.count(id) && d < r * 1.15f)) next.insert(id);
             }
         }
+        // A landscape with RVT nodes: its own material is the live part behind a Read, which has no pages on a near chunk.
+        if (seg.nearWhole != seg.fallback)
+        {
+            seg.nearWhole = seg.fallback;
+            m_renderer.SetRvtNearMaterial(static_cast<uint32_t>(entt::to_integral(kv.first)), seg.nearWhole);
+        }
         if (next != seg.nearChunks)
         {
             seg.nearChunks = std::move(next);

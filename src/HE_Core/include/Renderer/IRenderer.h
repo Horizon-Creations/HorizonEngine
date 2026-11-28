@@ -822,6 +822,12 @@ public:
     // to the camera the material itself is sharper than any page). Replaces the previous set; empty = every chunk swaps.
     // A backend without it swaps every chunk (the near view is then blurrier, nothing else changes).
     virtual void SetRvtNearChunks(uint32_t /*terrainEntity*/, const std::vector<uint32_t>& /*chunkEntities*/) {}
+    // What those near chunks draw when the landscape's own material reads the virtual texture itself (RVT nodes): that
+    // material has no pages of its own, so a chunk that kept it drew a white ground. They take `wholeMaterial` instead, the
+    // material as RVT off draws it; null = they keep their own (a material without RVT nodes).
+    // shortcut: only Metal overrides it; D3D11, D3D12, Vulkan and OpenGL still keep the own material (the white near ground)
+    // until their swap loops ask RvtNearChunks::wholeOf as MetalRenderer::ApplyRvtSwaps does.
+    virtual void SetRvtNearMaterial(uint32_t /*terrainEntity*/, const HE::UUID& /*wholeMaterial*/) {}
     // The tile landscape's ground (SetLandscapeProvider): its patches that lie wholly inside the absolute XZ rectangle are drawn
     // with `consumerMaterial` (which reads the pool through the table SetRvtPageTable gave it), the others with the ground's own
     // material as before. Null `consumerMaterial` = off. A backend without it draws the whole ground with its own material.

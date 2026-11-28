@@ -677,6 +677,7 @@ struct EmitCtx
     std::unordered_map<std::string, GuardBlock> blocks;       // pending, by cond key
     std::unordered_map<std::string, std::string> condExprs;   // cond key → its expression, once emitted
     std::unordered_set<std::string>            pendingVars;   // If results assigned in a pending block
+    std::unordered_set<std::string>            pendingGuarded; // guarded nodes declared and assigned by a pending block
 };
 
 // One inline instance of a graph. The root scope is the material graph; each
@@ -847,9 +848,9 @@ void computeBranchGuards(EmitCtx& c, const MaterialGraph& g)
 }
 
 // True if `text` names a variable whose value a pending block has not assigned yet.
-bool refsPending(const EmitCtx& c, const std::string& text)
+bool refsPending(const std::unordered_set<std::string>& pending, const std::string& text)
 {
-    if (c.pendingVars.empty()) return false;
+    if (pending.empty()) return false;
     for (size_t i = 0; i < text.size(); ++i)
     {
         if (text[i] != 'n' || (i > 0 && (std::isalnum(static_cast<unsigned char>(text[i - 1])) || text[i - 1] == '_')))
@@ -857,7 +858,7 @@ bool refsPending(const EmitCtx& c, const std::string& text)
         size_t j = i + 1;
         while (j < text.size() && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
         if (j > i + 1 && (j == text.size() || !(std::isalnum(static_cast<unsigned char>(text[j])) || text[j] == '_'))
-            && c.pendingVars.count(text.substr(i, j - i)))
+            && pending.count(text.substr(i, j - i)))
             return true;
     }
     return false;
@@ -874,6 +875,7 @@ void flushGuards(EmitCtx& c)
     c.blockOrder.clear();
     c.blocks.clear();
     c.pendingVars.clear();
+    c.pendingGuarded.clear();
 }
 
 EmitCtx::GuardBlock& guardBlock(EmitCtx& c, const std::string& condKey, const std::string& condExpr)
@@ -902,7 +904,8 @@ std::string branchCondKey(const EmitCtx& c, const Scope& sc, const MatGraphNode&
 
 // Separates the part of a declaration that must run ahead of any branch (a bombed
 // read's grid, slices and screen gradients) from the part that may move into one (its
-// taps). Only emitBombNode writes it, and only for a guarded node.
+// taps). Written only for a guarded node: by emitBombNode, and at the very front by an
+// integer-hash noise, whose coordinate temporaries move into the branch with it.
 constexpr char kBranchSplit = '\x01';
 
 // Write one node's declaration: into the body, or, for a guarded node, declared
@@ -916,13 +919,20 @@ void placeDecl(EmitCtx& c, const Scope& sc, const MatGraphNode& n, const std::st
         return;
     }
     std::string pre, post = decl;
-    if (const size_t cut = decl.find(kBranchSplit); cut != std::string::npos)
+    const size_t cut = decl.find(kBranchSplit);
+    if (cut != std::string::npos)
     {
         pre  = decl.substr(0, cut);
         post = decl.substr(cut + 1);
     }
-    if (refsPending(c, decl)) flushGuards(c);   // also a function body reading an If's result
-    if (!pre.empty()) c.body += "    " + pre + "\n";
+    if (refsPending(c.pendingVars, decl)) flushGuards(c);   // also a function body reading an If's result
+    // A declaration that stays in the body (several statements, a function scope) may read a guarded node that
+    // its block has not declared yet (a noise's frequency under an If, Thema 357): the block goes first.
+    const auto plain = [&c](const std::string& text) {
+        if (refsPending(c.pendingGuarded, text)) flushGuards(c);
+        c.body += "    " + text + "\n";
+    };
+    if (!pre.empty()) plain(pre);
     const auto g = sc.key.empty() ? c.guardOf.find(n.id) : c.guardOf.end();
     // The statement that declares the node's own variable: "<type> v = ...;". Everything
     // else in `post` is a temporary of the block.
@@ -931,9 +941,9 @@ void placeDecl(EmitCtx& c, const Scope& sc, const MatGraphNode& n, const std::st
     size_t typeAt = at == std::string::npos ? std::string::npos : post.rfind(' ', at - 1);
     typeAt = typeAt == std::string::npos ? 0 : typeAt + 1;
     const bool single = post.find(';') == post.size() - 1;
-    if (g == c.guardOf.end() || at == std::string::npos || post.back() != ';' || (pre.empty() && !single))
+    if (g == c.guardOf.end() || at == std::string::npos || post.back() != ';' || (cut == std::string::npos && !single))
     {
-        c.body += "    " + post + "\n";
+        plain(post);
         return;
     }
     const std::string type = post.substr(typeAt, at - typeAt);
@@ -942,11 +952,12 @@ void placeDecl(EmitCtx& c, const Scope& sc, const MatGraphNode& n, const std::st
     const auto ce = c.condExprs.find(condKey);
     if (ce == c.condExprs.end())   // reached before its If (another path): stay plain
     {
-        c.body += "    " + post + "\n";
+        plain(post);
         return;
     }
     EmitCtx::GuardBlock& b = guardBlock(c, condKey, ce->second);
     b.hoist += "    " + type + " " + v + " = " + type + "(0.0);\n";
+    c.pendingGuarded.insert(v);
     (key.back() == '+' ? b.yes : b.no) += "        " + post.substr(0, typeAt) + v + post.substr(at + v.size() + 1) + "\n";
 }
 
@@ -1902,10 +1913,10 @@ HE_MG_NOINLINE bool emitLogicNode(EmitCtx& c, const Scope& sc, const MatGraphNod
             // sides' guarded nodes land in its block (placeDecl).
             if (const std::string ck = branchCondKey(c, sc, n); !ck.empty())
             {
-                if (refsPending(c, cond)) flushGuards(c);
+                if (refsPending(c.pendingVars, cond)) flushGuards(c);
                 c.condExprs.emplace(ck, cond);
                 const std::string yes = inputExpr(c, sc, n, 1, F::Vec3), no = inputExpr(c, sc, n, 2, F::Vec3);
-                if (refsPending(c, yes) || refsPending(c, no)) flushGuards(c);
+                if (refsPending(c.pendingVars, yes) || refsPending(c.pendingVars, no)) flushGuards(c);
                 EmitCtx::GuardBlock& b = guardBlock(c, ck, c.condExprs[ck]);
                 b.hoist += "    vec3 " + v + " = vec3(0.0);\n";
                 b.yes   += "        " + v + " = " + yes + ";\n";
@@ -1980,6 +1991,13 @@ std::string latticeCoord(const std::string& v, const Parts& uv, const std::strin
          + "_p = " + uv.lo + " * " + freq + " + (" + v + "_o - " + v + "_k); ";
 }
 
+// For a guarded node (computeBranchGuards) the mark that lets placeDecl move a declaration of several statements
+// into the branch whole; nothing otherwise. Without it a noise under an If ran for every pixel, ahead of the branch.
+std::string guardedWhole(const EmitCtx& c, const Scope& sc, const MatGraphNode& n)
+{
+    return sc.key.empty() && c.guardOf.count(n.id) ? std::string(1, kBranchSplit) : std::string();
+}
+
 // Uv animation and procedural patterns.
 HE_MG_NOINLINE bool emitPatternNode(EmitCtx& c, const Scope& sc, const MatGraphNode& n, const std::string& v,
                                     std::string& decl, std::vector<std::string>& pinExpr)
@@ -1996,7 +2014,7 @@ HE_MG_NOINLINE bool emitPatternNode(EmitCtx& c, const Scope& sc, const MatGraphN
             else
             {
                 std::string cell;
-                decl = latticeCoord(v, uv, freq, cell) + "vec3 " + v + " = heFbmIGrad(" + v + "_p, " + cell + ");";
+                decl = guardedWhole(c, sc, n) + latticeCoord(v, uv, freq, cell) + "vec3 " + v + " = heFbmIGrad(" + v + "_p, " + cell + ");";
             }
             pinExpr = { v + ".x", v + ".y", v + ".z" };
             break;
@@ -2028,7 +2046,7 @@ HE_MG_NOINLINE bool emitPatternNode(EmitCtx& c, const Scope& sc, const MatGraphN
             // No pixel in the vertex and domain stages: unfiltered there.
             const std::string p = v + "_p";
             std::string cell;
-            decl = latticeCoord(v, uvParts(c, sc, n, 0), freq, cell) + "float " + v + " = heFbmI(" + p + ", " + cell + ", "
+            decl = guardedWhole(c, sc, n) + latticeCoord(v, uvParts(c, sc, n, 0), freq, cell) + "float " + v + " = heFbmI(" + p + ", " + cell + ", "
                  + (noPixelStage(sc) ? std::string("0.0") : "min(length(dFdx(" + p + ")), length(dFdy(" + p + ")))") + ");";
             break;
         }
@@ -2942,7 +2960,7 @@ MatShaderGen generateFragment(const MaterialGraph& graphIn, const MatFunctionLoa
         // The mask may resolve to a variable a pending If-branch block has not
         // assigned yet (computeBranchGuards can guard the Opacity pin same as any
         // other); flush it before the discard statement below reads that variable.
-        if (refsPending(c, mask)) flushGuards(c);
+        if (refsPending(c.pendingVars, mask)) flushGuards(c);
         c.body += "    if (" + mask + " < " + fmtF(cutoff) + ") discard;\n";
     }
 
