@@ -51,7 +51,8 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
 
 ## Handoff
 
-- **Topic / step:** Hive topic 356 (branch `claude/upscaling-fsr-dlss-xess`; local branch `claude/upscalers-fsr`).
+- **Topic / step:** Hive topic 356 (branch `claude/upscaling-fsr-dlss-xess`; local branch `claude/upscalers-fsr` —
+  push with `git push origin HEAD:claude/upscaling-fsr-dlss-xess`).
 - **Done** (branch `claude/upscalers-fsr`):
   1. This plan; the SDK fetched at configure (`cmake/HeFidelityFX.cmake`, `7785dc13b`; owner allowed the download).
   2. FSR on **D3D12 as native AA** (render size = display size): `AAMethod::FSR = 5`, `Capabilities::supportsFSR`,
@@ -175,6 +176,28 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      (1 + `numFramesToGenerateMax`), `settings.frameGenerationModes` follows the upscaler (FSR's 2x / DLSS-G's max).
      `HE_DLSS_FG_STATS=1`: shown / rendered every 240 frames, per-interval 0/1/2/3+ histogram, occluded presents,
      foreground / visible.
+  14. **Reflex as a player setting** (340f1a760): rows `settings.lowLatencyModes / isLowLatencyAvailable / setLowLatency /
+     lowLatency` ("Off" / "On" / "OnBoost", prefs key `lowLatency`), `GraphicsSupport::reflex` from
+     `Capabilities::supportsReflex`; the game pushes `IRenderer::SetLowLatencyMode(settings::lowLatencyModeFor())` every
+     frame; `StreamlineDlss::setReflexMode` / `applyReflex` keep it at least On while DLSS-G is loaded. **Default On
+     where Reflex runs** (was: on only with DLSS-G). **ABI:** `SetLowLatencyMode` sits mid-vtable in `IRenderer` — a game
+     exe built before it crashes (0xC0000005) with a new DLL; copy exe AND DLL into a test export.
+  15. **DLSS-G UI buffer, D3D12** (30ca093b1): the UI canvas drawn a second time on transparent black into `fgUi` (RGBA8,
+     back-buffer size; the UI PSO's "over" blend leaves RGB premultiplied, alpha the coverage), tagged
+     `kBufferTypeUIColorAndAlpha` beside hudless; then `enableUserInterfaceRecomposition` + fullscreen-menu detection.
+     `HE_DLSS_FG_NOUI=1`: hudless only. Not on Vulkan (its UI pass has no render pass for a second target yet).
+  16. **DLSS-G + Reflex on Vulkan** (2696d3400 device, aa800502c render path): Streamline loads all four features on
+     Vulkan too; `vkRequirements(req, true)` merges them (RTX 4070: + `VK_NV_optical_flow`, `VK_NV_low_latency(2)`,
+     external memory / semaphore (win32), `maintenance4`, 1.3 `synchronization2`, +1 graphics +2 compute queues).
+     createDevice checks DLSS's set and the merged set apart — **DLSS stays when only DLSS-G's needs are missing**
+     (`dropFrameGen`, the three features unloaded in `queryReflexAndFrameGen` before any swapchain). synchronization2 =
+     `VK_KHR_synchronization2` + its feature struct (the device is 1.2); `VK_KHR_format_feature_flags2` added beside
+     optical flow (its dependency, unlisted). Streamline's queues after the game's and FSR FG's in each family. Render:
+     D3D12's flow (`recreateSwapchain(1/0)` = destroy, load/unload, create; any other remake unloads); token + markers
+     + Reflex sleep per frame; depth (DEPTH_ATTACHMENT), velocity, hudless (SHADER_READ, now with a view) tagged.
+     **Streamline's Vulkan traps:** the window's surface must come from its `vkCreateWin32SurfaceKHR` proxy ("Could not
+     find a window corresponding to this application"), and that proxy crashes before `slSetVulkanInfo` — SDL's surface
+     is replaced right after the device; the real swapchain images need TRANSFER_DST (it copies each shown frame in).
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -232,8 +255,22 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   steady to the end, ~250 rendered fps paced by Reflex), before that 1x. **Runs 2 and 3: 1x for the whole run** (every
   frame presented once, ~560 fps, no pacer), with the window visible, NOT foreground, never occluded (Streamline's
   verbose log names no reason; it toggles "fullscreen iFlip 1 -> 0" after ~7 s). Working hypothesis: DLSS-G only
-  interpolates for the foreground window; not confirmed — the witness never takes the user's focus. Resize (run 3):
-  unload, resize, load again, 2x set again, exit 0. FG 1: DLSS-G never loaded, exit 0.
+  interpolates for the foreground window — **confirmed** by one focused 20 s run the owner allowed (28.11.): 2x
+  (240/240 x2 per interval, foreground 1). Resize (run 3): unload, resize, load again, 2x set again, exit 0. FG 1:
+  DLSS-G never loaded, exit 0.
+  **Reflex default On** (D3D12 export, FSR FG): `Reflex low latency on`, FSR FG still 7200/7200 = 1.00, exit 0.
+  `test_player_settings` covers the rows (no modes without Reflex, default On, unknown refused, OnBoost = 2).
+  **UI buffer** (D3D12 export, DLSS-G 2x set): `DLSS Frame Generation 2x (UI recomposition)`, status 0x0, exit 0; debug
+  layer: no error (only the known clear-value hint). The witness scene has NO widget: the UI buffer stayed transparent
+  — tag and options accepted, UI content and recomposition quality not exercised.
+  **Vulkan DLSS-G** (exported Vulkan game, DLSS Performance 800x450 -> 1600x900, background window): available up to
+  2x, loaded, swapchain made again, 2x set, status 0x0, 1.00 (background, as D3D12); resize at 9 s: unloaded,
+  1357x766, loaded, 2x, one "Repeated slDLSSGSetOptions" on that frame, exit 0. Validation: only messages on
+  Streamline's own objects (pacer expects its `fake-swapchain-buffer` in TRANSFER_SRC but finds PRESENT_SRC; a
+  present-semaphore reuse note). Regressions: Vulkan DLSS without FG, Vulkan FSR FG + Streamline (6000/6000 = 1.00),
+  D3D12 DLSS-G, Vulkan editor dump (DLAA) — unchanged, exit 0. he_tests after all of it: 6622/6623, the one =
+  `test_team_sync` "a save goes up" (`waiting == 2` read 0); alone 2 of 3 runs green — the known network flake.
+  Help audit clean.
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays
@@ -254,14 +291,20 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   Particles get FSR's reactive mask, not velocity (AMD's guidance for alpha-blended effects).
   Frame generation 2× only: FSR 3.1's swapchain path generates one frame; 3×/4× (DLSS MFG, RTX 50) stay
   unavailable. FG renders at most ~half the frames it would without (pacing), as AMD's.
+  Reflex: the player's mode, default On where it runs (changed from "only with DLSS-G"), at least On with DLSS-G.
+  DLSS-G's UI buffer = the UI drawn twice (cheap: a few hundred quads) instead of a separate UI target + composite.
+  Vulkan DLSS-G: optical flow in Streamline's interop mode (no exclusive optical-flow queue family taken).
 - **Not verified (DLSS):** an RTX 20/30/50 GPU and other drivers; DLSS with DLSS presets other than the default; a
   user switching DLSS -> FSR -> FSR FG at run time (the FG swapchain is native, Streamline then sees no presents —
   documented as harmless while DLSS is off, not driven); NVIDIA's marks as images (only text attribution in the
   About box; the export credits are the game's job, said in the AA help); DLSS on the editor's secondary windows.
-- **Open (DLSS-G):** why it does not interpolate in a background window (confirm with the game window in front, which
-  needs the user's OK or a human run); DLSS-G on Vulkan (extra queues, native optical flow); multi frame generation
-  (needs an RTX 50); UI alpha / recomposition (not tagged: the UI canvas is drawn into the frame); Reflex settings in the
-  game UI (on with DLSS-G, else off); the Reflex Test Utility checklist; FrameView pacing measurement.
-- **Next:** finish step 17's open point; Metal's mip bias under MetalFX (step 4's last part, on
-  the Mac); D3D11's albedo sampler MaxLOD; a settings menu in the template wired to the new rows;
-  XeSS (plan step 5).
+- **Open (DLSS-G):** Vulkan 2x in a focused window (only background runs so far: 1x by design); a witness scene WITH
+  widgets for the UI buffer (D3D12) and its recomposition by eye; the UI buffer on Vulkan; native optical flow on Vulkan
+  (its own exclusive queue family; interop mode runs now); the pacer's fake-back-buffer layout message (Streamline
+  side? not followed up); multi frame generation (needs an RTX 50); the Reflex Test Utility checklist; FrameView pacing
+  measurement; a settings menu in the template for the low-latency and frame-generation rows.
+- **Next:** (1) one focused Vulkan DLSS-G run (needs the owner's OK, like D3D12's) and a widget scene for the UI
+  buffer; (2) Metal's mip bias under MetalFX (step 4's last part, on the Mac); (3) D3D11's albedo sampler MaxLOD;
+  (4) a settings menu in the template wired to the new rows (upscaler, frame generation, low latency); (5) XeSS (plan
+  step 5). Stray remote branch `claude/upscalers-fsr` (a push without refspec, 28.11.) can be deleted — push with
+  `HEAD:claude/upscaling-fsr-dlss-xess`.
