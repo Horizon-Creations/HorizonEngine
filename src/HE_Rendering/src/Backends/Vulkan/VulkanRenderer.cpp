@@ -2489,25 +2489,46 @@ void VulkanRenderer::createDevice()
                         devExts.push_back(w);
                 dci.pNext = head;
                 dci.pEnabledFeatures = nullptr;
-                // XeSS 3 appends VkPhysicalDeviceVulkan13Features. Beside it no struct of a feature promoted into it may
-                // be (DLSS-G's synchronization2 struct: folded in), and it creates private data slots without asking for
-                // the feature (validation: privateData not enabled) — set where the device has it.
+                // XeSS 3 appends VkPhysicalDeviceVulkan12Features (where ours is not there: no Streamline) and
+                // VkPhysicalDeviceVulkan13Features. Beside them no struct of a feature promoted into them may be: ours
+                // (timeline, buffer device address; DLSS-G's synchronization2) are folded in and unlinked. And XeSS makes
+                // private data slots without asking for the feature (validation: privateData not enabled) — set where
+                // the device has it.
+                VkPhysicalDeviceVulkan12Features* v12x = nullptr;
                 VkPhysicalDeviceVulkan13Features* v13 = nullptr;
                 for (auto* s = static_cast<VkBaseOutStructure*>(head); s; s = s->pNext)
+                {
+                    if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+                        v12x = reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(s);
                     if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
                         v13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(s);
+                }
+                for (auto *s = static_cast<VkBaseOutStructure*>(head), *prev = static_cast<VkBaseOutStructure*>(nullptr); s; s = s->pNext)
+                {
+                    bool folded = false;
+                    if (v12x && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES)
+                    {
+                        v12x->timelineSemaphore |= reinterpret_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(s)->timelineSemaphore;
+                        folded = true;
+                    }
+                    else if (v12x && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)
+                    {
+                        const auto* b = reinterpret_cast<VkPhysicalDeviceBufferDeviceAddressFeatures*>(s);
+                        v12x->bufferDeviceAddress |= b->bufferDeviceAddress;
+                        v12x->bufferDeviceAddressCaptureReplay |= b->bufferDeviceAddressCaptureReplay;
+                        v12x->bufferDeviceAddressMultiDevice |= b->bufferDeviceAddressMultiDevice;
+                        folded = true;
+                    }
+                    else if (v13 && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)
+                    {
+                        v13->synchronization2 |= reinterpret_cast<VkPhysicalDeviceSynchronization2Features*>(s)->synchronization2;
+                        folded = true;
+                    }
+                    if (folded && prev) { prev->pNext = s->pNext; continue; }   // the head is VkPhysicalDeviceFeatures2
+                    prev = s;
+                }
                 if (v13)
                 {
-                    for (auto *s = static_cast<VkBaseOutStructure*>(head), *prev = static_cast<VkBaseOutStructure*>(nullptr); s; s = s->pNext)
-                    {
-                        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES && prev)
-                        {
-                            v13->synchronization2 |= reinterpret_cast<VkPhysicalDeviceSynchronization2Features*>(s)->synchronization2;
-                            prev->pNext = s->pNext;
-                            continue;
-                        }
-                        prev = s;
-                    }
                     VkPhysicalDeviceVulkan13Features have13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
                     VkPhysicalDeviceFeatures2 q{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
                     q.pNext = &have13;

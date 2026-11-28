@@ -1616,6 +1616,8 @@ endif()
 # the material-graph tests validate that GENERATED GLSL cross-compiles through the REAL
 # path (standard vertex + lighting preamble + fragment) for the Metal + GL targets.
 target_link_libraries(he_tests PRIVATE he_materialshader)
+# test_upscaler_fallback.cpp: Intel XeSS's jitter sequence (XessSr::jitter, pure; a stub without the SDK elsewhere).
+target_link_libraries(he_tests PRIVATE he_xess)
 # test_sky_shader.cpp calls he::shaderc directly, as the Vulkan/D3D sky passes do
 # (he_materialshader links it PRIVATE, so its header does not come along).
 target_link_libraries(he_tests PRIVATE he_shadercompiler)

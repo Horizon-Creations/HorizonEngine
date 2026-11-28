@@ -360,6 +360,12 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   format warnings are FFX's own and the same with a 1.2 instance, `HE_XESS=0`). Exported game (background): XeSS
   Performance 1600x900 on Vulkan (3780 frames) and D3D12 (3649), exit 0, images clean; Vulkan DLSS-G with the 1.3
   instance: loaded, UI recomposition, status 0x0 every interval (1.00: background, as before).
+  Without Streamline (`HE_DLSS=0`, what an AMD / Intel GPU gets) XeSS appends a `VkPhysicalDeviceVulkan12Features` beside our
+  timeline / buffer-device-address structs (VUID) — folded in too; both chains now 0 validation errors. Vulkan FSR FG with
+  the 1.3 instance (game, background, validation on): proxy made, 1 generated per rendered, exit 0; its validation output
+  (FFX storage-image formats, objects alive at vkDestroyDevice) is message for message the same with `HE_XESS=0`.
+  The editor's bundled game runtime (`deploy/Editor/Game/HorizonEngine`) carries libxess*.dll + both INTEL_* texts, so an
+  in-editor export ships them. `XessSr::jitter` unit-tested (test_upscaler_fallback: range, 8 / 32 / 72 phases).
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays

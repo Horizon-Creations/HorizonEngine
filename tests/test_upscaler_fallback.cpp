@@ -1,5 +1,6 @@
 #include "doctest.h"
 #include <Renderer/IRenderer.h>
+#include "Backends/Xess/XessSr.h"
 #include <cmath>
 
 // AAMethod::FSR (docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md): the one fallback chain every backend uses.
@@ -49,4 +50,27 @@ TEST_CASE("Upscale mip bias: AMD's log2(render / display) - 1")
     CHECK(IRenderer::UpscaleMipBias(960, 1920) == doctest::Approx(-2.0f));
     CHECK(IRenderer::UpscaleMipBias(1280, 1920) == doctest::Approx(-1.585f).epsilon(0.001));
     CHECK(IRenderer::UpscaleMipBias(0, 1920) == 0.0f);
+}
+
+// Intel XeSS's jitter (XessSr::jitter): input pixels in [-0.5, 0.5], a sequence of at least 8 x ratio^2 phases (Intel's
+// minimum for the upscale ratio), not centred on the pixel at phase 0.
+TEST_CASE("XeSS jitter: in range, repeats after max(8, ceil(8 x ratio^2)) phases")
+{
+    auto period = [](uint32_t renderW, uint32_t displayW)
+    {
+        const glm::vec2 first = HE::XessSr::jitter(0, renderW, displayW);
+        for (uint32_t n = 1; n < 200; ++n)
+            if (HE::XessSr::jitter(n, renderW, displayW) == first) return n;
+        return 0u;
+    };
+    CHECK(period(1920, 1920) == 8);    // native AA
+    CHECK(period(960, 1920) == 32);    // Performance, 2x per axis
+    CHECK(period(640, 1920) == 72);    // Ultra Performance, 3x
+    for (uint32_t n = 0; n < 72; ++n)
+    {
+        const glm::vec2 j = HE::XessSr::jitter(n, 640, 1920);
+        CHECK(std::fabs(j.x) <= 0.5f);
+        CHECK(std::fabs(j.y) <= 0.5f);
+    }
+    CHECK(HE::XessSr::jitter(0, 1920, 1920) != glm::vec2(0.0f));
 }
