@@ -223,6 +223,17 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      **Project Settings ▸ Graphics** (same rows, `HE_PROJECT_GRAPHICS_FIELDS`): `frameGeneration` added; **fix:**
      `antiAliasing` was clamped to 0..4, so a project owning its graphics silently shipped MetalFX instead of
      FSR/DLSS/XeSS (5..7) — now 0..7, round-trip test with DLSS.
+  20. **Intel XeSS Super Resolution, D3D12** (Hive step 18; owner allowed the download 28.11.): `cmake/HeXess.cmake` (SDK
+     3.0.2 ZIP 77 MB SHA-pinned, `libxess.dll` / `libxess_fg.dll` / `libxell.dll` Intel-signed + hash-pinned, Intel
+     Simplified Software License as `INTEL_XESS_LICENSE.txt` beside editor and game; D3D11's `libxess_dx11.dll` not taken —
+     Intel: D3D11 needs Arc). `he_xess` (`XessSr.{h,cpp}`, shared with Vulkan): LoadLibraryEx beside the module,
+     GetProcAddress only; context after the device (any vendor with SM 6.4: the RTX 4070 runs Intel's DP4a path,
+     "XeSS 2.0.2"); `ensure(display, scale)` initialises for the display size + quality (1 AA, 0.67 Quality, 0.59
+     Balanced, 0.5 Performance, 0.33 Ultra Performance), the renderer waits for frames in flight before a re-init;
+     auto exposure; low-res undilated velocity, `xessSetVelocityScale(-renderW, -renderH)` per frame. Its own jitter
+     (`XessSr::jitter`: Halton 2,3 over ≥ 8·ratio² phases), clip shift like FSR's (y flipped), FSR's slot / `fsrOut`.
+     Mip bias Intel's `log2(render/display)` (AMD's minus 1 left out). Switches `HE_XESS=0`, `HE_XESS_JITTERFLIP=x|y|b`,
+     `HE_XESS_MVFLIP=1`.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -333,6 +344,10 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   DLSS 0.512 vs jitter-y flipped 0.749 (TAA 0.483); panning (`HE_DUMP_PANMOVE=0.05`) DLSS 0.545 vs motion vectors flipped
   1.025 (TAA 0.569) — the D3D12 signs hold. Log "DLSS 310.9.16 DLAA", 0 errors; D3D12 / Vulkan DLSS dumps unchanged
   (DLAA line, 0 errors). Exported game on D3D11 (background): DLSS active 1600x900, 3953 frames, exit 0, image clean.
+  **XeSS on D3D12** (29.11., same witness, noise 0.000-0.001): native still 0.766 vs jitter-x flipped 0.822 / y flipped
+  0.943; at 0.5 (Performance) 0.952 vs y flipped 1.975; panning 0.819 vs MV flipped 0.948, at 0.5 1.025 vs 1.487 — the
+  chosen signs win everywhere. (TAA 0.483 / pan 0.569: XeSS sits further from the aliased frame, it reconstructs.) Images
+  clean, 0 errors; FSR at 0.5 unchanged ("FSR 3.1.6 active 640x360 -> 1280x720").
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays

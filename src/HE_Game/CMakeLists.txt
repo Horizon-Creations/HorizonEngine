@@ -178,6 +178,12 @@ if(HE_HAVE_STREAMLINE)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_SL_RUNTIME_FILES} "${_he_game_engine_dir}"
 		VERBATIM)
 endif()
+if(HE_HAVE_XESS)
+	# Intel XeSS (loaded at run time beside the engine library) and Intel's licence, which must travel with it.
+	add_custom_command(TARGET HorizonGame POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_XESS_RUNTIME_FILES} "${_he_game_engine_dir}"
+		VERBATIM)
+endif()
 if(WIN32)
 	# Whatever else HorizonEngine.dll imports from an imported target (a vcpkg
 	# lz4/zstd/OpenSSL), beside it.

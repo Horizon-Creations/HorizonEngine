@@ -463,7 +463,9 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			dlssOK ? nullptr : (fsrBackend || ctx.backend == HE::RendererBackend::D3D11)
 			                       ? "NVIDIA DLSS needs an NVIDIA RTX GPU and NVIDIA's Streamline runtime (sl.*.dll, nvngx_dlss.dll) beside the editor — falls back to FSR, else TAA."
 			                       : "NVIDIA DLSS runs on DirectX 12, DirectX 11 (native resolution) and Vulkan with an NVIDIA RTX GPU — falls back to FSR, else TAA.",
-			xessOK ? nullptr : "Intel XeSS is not built into this engine version yet — falls back to FSR, else TAA.",
+			xessOK ? nullptr : (ctx.backend == HE::RendererBackend::D3D12 || ctx.backend == HE::RendererBackend::Vulkan)
+			                       ? "Intel XeSS needs a GPU with Shader Model 6.4 (DP4a) and Intel's runtime (libxess.dll) beside the editor — falls back to FSR, else TAA."
+			                       : "Intel XeSS runs on DirectX 12 and Vulkan — falls back to FSR, else TAA.",
 		};
 		int aaMode = std::clamp(cfg.AntiAliasing, 0, IM_ARRAYSIZE(kAA) - 1);
 		if (Row::comboAvailable("Anti-Aliasing", &aaMode, kAA, IM_ARRAYSIZE(kAA), kWhyNot))

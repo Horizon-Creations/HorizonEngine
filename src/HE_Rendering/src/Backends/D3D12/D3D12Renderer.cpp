@@ -70,6 +70,7 @@
 #include "Backends/D3D12/D3D12Landscape.h"            // the world-scale landscape (Thema 326)
 #include "Backends/D3D12/D3D12Fsr.h"                  // AMD FSR (AAMethod::FSR)
 #include "Backends/Streamline/StreamlineDlss.h"       // NVIDIA DLSS through Streamline (AAMethod::DLSS)
+#include "Backends/Xess/XessSr.h"                     // Intel XeSS Super Resolution (AAMethod::XeSS)
 #include <SDL3/SDL.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -1979,7 +1980,8 @@ struct D3D12RendererImpl
     // resolve, see aaTaa in runPostFX). shortcut: FSR keeps TAA's two RGBA8 history targets it never reads; split if memory matters.
     bool taaWanted() const
     {
-        return (aaMethod == HE::AAMethod::TAA || aaMethod == HE::AAMethod::FSR || aaMethod == HE::AAMethod::DLSS) && taaReady();
+        return (aaMethod == HE::AAMethod::TAA || aaMethod == HE::AAMethod::FSR || aaMethod == HE::AAMethod::DLSS
+                || aaMethod == HE::AAMethod::XeSS) && taaReady();
     }
 
     // ── AMD FSR (AAMethod::FSR; D3D12Fsr.h) ──────────────────────────────────
@@ -2118,7 +2120,9 @@ struct D3D12RendererImpl
     bool fsrFrame() const { return aaMethod == HE::AAMethod::FSR && fsr.available(); }
     // NVIDIA DLSS through Streamline (StreamlineDlss.h): FSR's place in the chain, its targets, jitter and mip bias.
     bool dlssFrame() const { return aaMethod == HE::AAMethod::DLSS && HE::StreamlineDlss::instance().available(); }
-    bool upscalerFrame() const { return fsrFrame() || dlssFrame(); }
+    // Intel XeSS (XessSr.h): the same place, targets and mip bias; its own jitter sequence (XessSr::jitter).
+    bool xessFrame() const { return aaMethod == HE::AAMethod::XeSS && HE::XessSr::instance().available(); }
+    bool upscalerFrame() const { return fsrFrame() || dlssFrame() || xessFrame(); }
     uint32_t dlssFrameIndex = 0;
     ComPtr<ID3D12Device>  slDeviceProxy;    // Streamline's proxies (Init), kept until after slShutdown
     ComPtr<IDXGIFactory4> slFactoryProxy;
@@ -3040,11 +3044,13 @@ struct D3D12RendererImpl
         // sequence (no taaFrame) goes through unjittered with the history reset.
         // NVIDIA DLSS (Streamline, StreamlineDlss.h) takes the same place, inputs and output image: only the dispatch differs.
         const bool dlssOn     = dlssFrame();
-        const bool fsrNative  = !upscale && taaFrame && mbRealFrame && (dlssOn || (fsrFrame() && fsr.sizedFor(w, h, w, h)));
-        const bool fsrUpscale = upscale && (dlssOn || (fsrFrame() && fsr.sizedFor(sw, sh, w, h)));
+        const bool xessOn     = xessFrame() && HE::XessSr::instance().sizedFor(w, h, upscale ? renderScale : 1.0f);
+        const bool fsrNative  = !upscale && taaFrame && mbRealFrame
+                             && (dlssOn || xessOn || (fsrFrame() && fsr.sizedFor(w, h, w, h)));
+        const bool fsrUpscale = upscale && (dlssOn || xessOn || (fsrFrame() && fsr.sizedFor(sw, sh, w, h)));
         if ((fsrNative || fsrUpscale) && viewportDepth && taaVelocityRT)
         {
-            _post.next(dlssOn ? "DLSS" : "FSR");
+            _post.next(dlssOn ? "DLSS" : xessOn ? "XeSS" : "FSR");
             if (!upscale && (!fsrOut || fsrOut->GetDesc().Width != w || fsrOut->GetDesc().Height != h))
             {
                 fsrOut.Reset();
@@ -3104,6 +3110,26 @@ struct D3D12RendererImpl
                     ev.aspect = float(w) / float(std::max(1u, h));
                     ev.reset = fsrReset || !taaFrame;
                     fsrOk = HE::StreamlineDlss::instance().evaluate(ev);
+                }
+                else if (xessOn)
+                {
+                    // Inputs in NON_PIXEL_SHADER_RESOURCE (part of kRead), output in UNORDERED_ACCESS: the barriers above.
+                    static const bool s_jfx = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'x' || *e == 'b'); }();
+                    static const bool s_jfy = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'y' || *e == 'b'); }();
+                    static const bool s_mflip = [] { const char* e = std::getenv("HE_XESS_MVFLIP"); return e && *e == '1'; }();
+                    HE::XessSr::Eval ev;
+                    ev.cmd = cl;
+                    ev.color  = { hdrRT.Get(), nullptr, 0u, sw, sh };
+                    ev.depth  = { viewportDepth.Get(), nullptr, 0u, sw, sh };
+                    ev.motion = { taaVelocityRT.Get(), nullptr, 0u, sw, sh };
+                    ev.output = { fsrOut.Get(), nullptr, 0u, w, h };
+                    ev.renderW = sw; ev.renderH = sh;
+                    const glm::vec2 j = taaFrame ? fsrJitter : glm::vec2(0.0f);
+                    ev.jitter = { s_jfx ? -j.x : j.x, s_jfy ? -j.y : j.y };
+                    // Velocity is uvNow - uvPrev at the render size; XeSS wants render pixels back to the previous frame.
+                    ev.mvecScale = s_mflip ? glm::vec2(float(sw), float(sh)) : glm::vec2(-float(sw), -float(sh));
+                    ev.reset = fsrReset || !taaFrame;
+                    fsrOk = HE::XessSr::instance().evaluate(ev);
                 }
                 else
                 {
@@ -12801,6 +12827,7 @@ void D3D12Renderer::Initialize(HE::Window* window)
         HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: PostFX pipeline creation failed — no HDR/bloom/FXAA");
     laps.mark("createPostFXPipelines");
     m_impl->fsr.load();   // AMD FSR's loader DLL beside the exe, if it is there (supportsFSR)
+    HE::XessSr::instance().initD3D12(m_impl->device.Get());   // Intel XeSS, any vendor with SM 6.4 (supportsXeSS)
     // The deferred path (Thema 150) after both: it needs the scene root
     // signature and the material resources from createPipeline, and the flag
     // it feeds is read together with postFxReady (GetCapabilities).
@@ -13041,6 +13068,7 @@ void D3D12Renderer::Shutdown()
     m_impl->fgUiRtvHeap.Reset();
     // Streamline before the swapchain, queue and device it holds proxies of (the GPU is idle here).
     HE::StreamlineDlss::instance().shutdown();
+    HE::XessSr::instance().shutdown();   // its context before the device
     for (UINT i = 0; i < k_frameCount; ++i)
     {
         m_impl->cmdAllocators[i].Reset();
@@ -13141,12 +13169,29 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         p.fsrReset = true;
     }
     const bool fsrOk = fsrCtx && p.fsr.ensureContext(p.device.Get(), UINT(width), UINT(height), fsrDispW, fsrDispH);
+    // Intel XeSS: one context, initialised for the display size and the quality the scale names (an init while frames are
+    // in flight is Intel's "undefined": they finish first).
+    HE::XessSr& xess = HE::XessSr::instance();
+    const bool xessCtx = p.xessFrame() && (p.taaFrame || upscaleHere);
+    const float xessScale = upscaleHere ? p.renderScale : 1.0f;
+    if (xessCtx && !xess.sizedFor(fsrDispW, fsrDispH, xessScale))
+    {
+        if (xess.initialised()) p.waitForAllFrames();
+        p.fsrReset = true;
+    }
+    const bool xessOk = xessCtx && xess.ensure(fsrDispW, fsrDispH, xessScale);
     if (p.taaFrame && fsrOk)
     {
         // FSR's own sequence (its phase count follows the scale). It gives the offset in pixels the way its dispatch wants it;
         // the clip-space shift that produces it has y the other way round (AMD's integration guide: +2x/w, -2y/h).
         p.fsrJitter = p.fsr.jitter(p.taaFrameIndex++, UINT(width), fsrDispW);
         p.taaJitter = glm::vec2(p.fsrJitter.x, -p.fsrJitter.y);    }
+    else if (p.taaFrame && xessOk)
+    {
+        // XeSS's sequence (long enough for the ratio), in input pixels; the clip shift as FSR's (y the other way round).
+        p.fsrJitter = HE::XessSr::jitter(p.taaFrameIndex++, UINT(width), fsrDispW);
+        p.taaJitter = glm::vec2(p.fsrJitter.x, -p.fsrJitter.y);
+    }
     else if (p.taaFrame)
         p.taaJitter = HE::taaJitter(p.taaFrameIndex++);
     const glm::mat4 viewProjClean = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
@@ -13159,7 +13204,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     static const bool s_noMipBias = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
     const float frameMipBias = (!s_noMipBias && p.upscalerFrame() && p.usingHDR && (p.taaFrame || p.sceneScaled())
                                 && UINT(width) == p.sceneW && p.viewportW)
-                             ? IRenderer::UpscaleMipBias(p.sceneW, p.viewportW) : 0.0f;
+                             ? IRenderer::UpscaleMipBias(p.sceneW, p.viewportW) + (p.xessFrame() ? 1.0f : 0.0f) : 0.0f;
+    // (Intel's XeSS guide: log2(render / display) alone, 0 at native AA — AMD's -1 left out.)
 
     // Sky is independent of scene geometry — draw it before any early returns so
     // it always renders even when objects/sortedIndices is empty.
@@ -15891,8 +15937,9 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     // AMD FSR: the loader DLL opened at Initialize; it takes TAA's jitter + velocity, so TAA's readiness too.
     c.supportsFSR        = c.supportsTemporalAA && m_impl->fsr.available();
     c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
+    c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
     // Smaller scene targets only with an upscaler to bring them up (sceneSizeFor).
-    c.supportsRenderScale = (c.supportsFSR || c.supportsDLSS) && m_impl->postFxReady;
+    c.supportsRenderScale = (c.supportsFSR || c.supportsDLSS || c.supportsXeSS) && m_impl->postFxReady;
     // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration).
     c.maxFrameGeneration = (c.supportsFSR && m_impl->fsr.frameGenAvailable(m_impl->device.Get())) ? 2 : 1;
     // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler): as many as the GPU offers.
