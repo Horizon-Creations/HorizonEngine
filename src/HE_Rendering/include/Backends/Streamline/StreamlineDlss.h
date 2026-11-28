@@ -51,6 +51,9 @@ public:
                        uint32_t computeFamily, uint32_t computeIndex);
     // Streamline's vkGetDeviceProcAddr: the proxies of the hooked Vulkan calls (sl_hooks.h); nullptr when not initialised.
     void* vkDeviceProc(void* device, const char* name);
+    // Vulkan with DLSS-G loaded: the window's surface made through Streamline's vkCreateWin32SurfaceKHR proxy — how DLSS-G
+    // learns the window of the swapchains made on it. False: not made (the caller makes it as usual).
+    bool vkCreateWin32Surface(void* instance, void* hwnd, void** surface);
 
     bool available() const { return m_available; }
     const std::string& version() const { return m_version; }
@@ -89,7 +92,7 @@ public:
     // Constants, options, tags and the DLSS dispatch on `cmd`. The caller restores its own bindings afterwards.
     bool evaluate(const Eval& e);
 
-    // ── One frame token per frame (D3D12) ───────────────────────────────────────────────────────────────────────────
+    // ── One frame token per frame ───────────────────────────────────────────────────────────────────────────────────
     // Everything of a frame carries the same token: the constants (evaluate), DLSS-G's tags, and the Reflex / PC Latency
     // markers that pair them with the frame being presented (DLSS-G requires them). beginFrame at the start of the
     // renderer's frame also runs Reflex's sleep; the markers must be sent every frame once Streamline runs. No-ops without it.
@@ -97,7 +100,7 @@ public:
     enum class Marker { SimulationStart, SimulationEnd, RenderSubmitStart, RenderSubmitEnd, PresentStart, PresentEnd };
     void marker(Marker m);
 
-    // ── DLSS Frame Generation (D3D12, the game's swapchain; Hive step 17) ─────────────────────────────────────────────
+    // ── DLSS Frame Generation (D3D12 and Vulkan, the game's swapchain; Hive step 17) ──────────────────────────────────
     // DLSS-G attaches to the swapchain made through Streamline's factory proxy WHILE it is loaded: it is unloaded after
     // init, and the renderer makes its swapchain again after setFrameGenLoaded (NVIDIA's pattern: on and off each recreate
     // the swapchain, so frames without it carry no overhead).
@@ -112,7 +115,7 @@ public:
     struct FrameGenTags
     {
         void* cmd = nullptr;
-        Image depth, motion, hudless;   // states as they are at Present (D3D12_RESOURCE_STATES)
+        Image depth, motion, hudless;   // as they are at Present (D3D12_RESOURCE_STATES / VkImageLayout + view)
         Image ui;                       // optional: the UI alone, RGB premultiplied, alpha 0 where no UI (back-buffer size)
         uint32_t renderW = 0, renderH = 0, displayW = 0, displayH = 0;
     };

@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_win32.h>   // vkCreateWin32Surface
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
@@ -609,6 +610,27 @@ void* StreamlineDlss::vkDeviceProc(void* device, const char* name)
 #else
     (void)device; (void)name;
     return nullptr;
+#endif
+}
+
+bool StreamlineDlss::vkCreateWin32Surface(void* instance, void* hwnd, void** surface)
+{
+#ifdef HE_HAVE_STREAMLINE
+    if (!m_initialized || !m_fgRequested || !m_module || !instance || !hwnd) return false;
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(static_cast<HMODULE>(m_module), "vkGetInstanceProcAddr"));
+    auto create = gipa ? reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(gipa(static_cast<VkInstance>(instance), "vkCreateWin32SurfaceKHR"))
+                       : nullptr;
+    if (!create) return false;
+    VkWin32SurfaceCreateInfoKHR ci{ VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+    ci.hinstance = GetModuleHandleW(nullptr);
+    ci.hwnd = static_cast<HWND>(hwnd);
+    VkSurfaceKHR s = VK_NULL_HANDLE;
+    if (create(static_cast<VkInstance>(instance), &ci, nullptr, &s) != VK_SUCCESS) return false;
+    *surface = reinterpret_cast<void*>(s);
+    return true;
+#else
+    (void)instance; (void)hwnd; (void)surface;
+    return false;
 #endif
 }
 

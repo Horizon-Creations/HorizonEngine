@@ -352,7 +352,7 @@ public:
         // than 2x on GPUs with multi frame generation).
         int  maxFrameGeneration = 1;
         int  maxFrameGenerationDLSS = 1;
-        // NVIDIA Reflex low latency (D3D12 with Streamline on an NVIDIA GPU; SetLowLatencyMode).
+        // NVIDIA Reflex low latency (D3D12 / Vulkan with Streamline on an NVIDIA GPU; SetLowLatencyMode).
         bool supportsReflex = false;
         // A second window with its own widget tree (docs/he-apps-plan.md §13.3).
         // Reported by the backends that actually DRAW into one: Software (its own

@@ -610,6 +610,22 @@ void VulkanRenderer::Render()
         m_fgProxyWanted = true;
         recreateSwapchain();
     }
+    // DLSS Frame Generation (Streamline, DLSS as the upscaler): loaded while the game wants it, and the swapchain made
+    // again through Streamline's proxies on each switch (NVIDIA's pattern: no overhead while it is off). Not on a
+    // swapchain FSR's frame generation already replaced (once per run).
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    const bool dlssgWant = m_fgWanted >= 2 && m_swapchainPostFx && m_postFxReady && dlssFrame() && sl.frameGenAvailable()
+                        && !m_fsr.swapchainReplaced();
+    if (sl.frameGenAvailable() && dlssgWant != sl.frameGenLoaded() && !m_fsr.swapchainReplaced())
+        recreateSwapchain(dlssgWant ? 1 : 0);
+    // Streamline's frame: one token for DLSS's constants, DLSS-G's tags and the Reflex / PC Latency markers (DLSS-G
+    // pairs them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
+    if (sl.initialized())
+    {
+        sl.beginFrame(++m_slFrameIndex);
+        sl.marker(HE::StreamlineDlss::Marker::SimulationStart);
+        sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
+    }
 
     const bool swapIsSrgb = m_swapFormat == VK_FORMAT_B8G8R8A8_SRGB
                          || m_swapFormat == VK_FORMAT_R8G8B8A8_SRGB
@@ -695,9 +711,12 @@ void VulkanRenderer::Render()
     // Frame generation this frame: its context at the swapchain's size and the hudless copy target (a size change makes
     // them again; the proxy itself was made again by the resize).
     m_fgFrame = false;
-    if (fgWant && gameFrame && m_fsr.swapchainReplaced()
-        && m_fsr.ensureFrameGen(m_physDevice, m_device, m_swapExtent.width, m_swapExtent.height, m_swapFormat,
-                                VK_FORMAT_R8G8B8A8_UNORM))
+    m_dlssgFrame = false;
+    const bool fsrFg = fgWant && gameFrame && m_fsr.swapchainReplaced()
+                    && m_fsr.ensureFrameGen(m_physDevice, m_device, m_swapExtent.width, m_swapExtent.height, m_swapFormat,
+                                            VK_FORMAT_R8G8B8A8_UNORM);
+    const bool dlssFg = dlssgWant && gameFrame && sl.frameGenLoaded();
+    if (fsrFg || dlssFg)
     {
         if (!m_fgHudless || m_fgHudlessW != m_swapExtent.width || m_fgHudlessH != m_swapExtent.height)
         {
@@ -719,12 +738,17 @@ void VulkanRenderer::Render()
                 {
                     vkBindImageMemory(m_device, m_fgHudless, m_fgHudlessMem, 0);
                     m_fgHudlessW = m_swapExtent.width; m_fgHudlessH = m_swapExtent.height;
+                    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+                    vci.image = m_fgHudless; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = ici.format;
+                    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                    if (vkCreateImageView(m_device, &vci, nullptr, &m_fgHudlessView) != VK_SUCCESS) m_fgHudlessView = VK_NULL_HANDLE;
                 }
                 else destroyFgHudless();
             }
             else m_fgHudless = VK_NULL_HANDLE;
         }
-        m_fgFrame = m_fgHudless != VK_NULL_HANDLE;
+        m_fgFrame = fsrFg && m_fgHudless != VK_NULL_HANDLE;
+        m_dlssgFrame = dlssFg && m_fgHudless != VK_NULL_HANDLE && m_fgHudlessView != VK_NULL_HANDLE;
     }
 
     const uint32_t fi = m_currentFrame;
@@ -733,6 +757,7 @@ void VulkanRenderer::Render()
         HE_PROFILE_SCOPE_N("WaitFrame");   // the CPU idles here when the GPU is the slower side
         vkWaitForFences(m_device, 1, &m_frameFence[fi], VK_TRUE, UINT64_MAX);
     }
+    sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command buffer is recorded from here
 
     uint32_t imageIndex = 0;
     VkResult acq;
@@ -862,6 +887,36 @@ void VulkanRenderer::Render()
                 else if (!fgOn && m_fgWasOn) HE_LOG_INFO(RHI, "%s", "VulkanRenderer: FSR frame generation off");
                 m_fgWasOn = fgOn;
             }
+
+            // DLSS Frame Generation: its inputs tagged with this frame's token (the constants came with DLSS's evaluate),
+            // in the layouts they are in at the present, where Streamline's swapchain generates; then the mode.
+            if (sl.frameGenLoaded())
+            {
+                const bool dlssgOn = m_dlssgFrame && m_fgJitteredFrame && m_viewportDepthImage && m_taaVelocityImage;
+                if (dlssgOn)
+                {
+                    constexpr uint32_t kRT = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+                    HE::StreamlineDlss::FrameGenTags t;
+                    t.cmd = cmd;
+                    t.depth   = { m_viewportDepthImage, m_viewportDepthView, uint32_t(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+                                  m_sceneW, m_sceneH, uint32_t(m_depthFormat),
+                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+                    t.motion  = { m_taaVelocityImage, m_taaVelocityView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                                  m_sceneW, m_sceneH, uint32_t(VK_FORMAT_R16G16_SFLOAT), kRT };
+                    t.hudless = { m_fgHudless, m_fgHudlessView, uint32_t(m_fgHudlessLayout), m_fgHudlessW, m_fgHudlessH,
+                                  uint32_t(VK_FORMAT_R8G8B8A8_UNORM),
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+                    t.renderW = m_sceneW; t.renderH = m_sceneH; t.displayW = m_swapExtent.width; t.displayH = m_swapExtent.height;
+                    if (!sl.frameGenTag(t))
+                    {
+                        static bool s_tagLogged = false;
+                        if (!s_tagLogged) { s_tagLogged = true; HE_LOG_WARN(RHI, "%s", "VulkanRenderer: DLSS Frame Generation tags failed"); }
+                    }
+                }
+                sl.frameGenSetMode(dlssgOn ? m_fgWanted : 1);
+                if (dlssgOn && !m_dlssgWasOn) { m_dlssgRendered = m_dlssgShown = 0; }
+                m_dlssgWasOn = dlssgOn;
+            }
         }
     }
     else
@@ -958,6 +1013,7 @@ void VulkanRenderer::Render()
         HE_PROFILE_SCOPE_N("Submit");
         submitGraphics(si, m_frameFence[fi]);
     }
+    sl.marker(HE::StreamlineDlss::Marker::RenderSubmitEnd);
 
     VkPresentInfoKHR pi{};
     pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -969,7 +1025,28 @@ void VulkanRenderer::Render()
     VkResult pres;
     {
         HE_PROFILE_SCOPE_N("Present");
-        pres = m_fsr.queuePresent(m_graphicsQueue, &pi);   // FSR's proxy generates its frame inside this
+        sl.marker(HE::StreamlineDlss::Marker::PresentStart);
+        pres = m_fsr.queuePresent(m_graphicsQueue, &pi);   // FSR's proxy / Streamline's DLSS-G generate inside this
+        sl.marker(HE::StreamlineDlss::Marker::PresentEnd);
+    }
+    // HE_DLSS_FG_STATS=1: frames DLSS-G showed per rendered one (its own count, slDLSSGGetState), every 240 game frames.
+    if (sl.frameGenLoaded() && m_swapchainPostFx)
+    {
+        static const bool s_dgStats = [] { const char* e = std::getenv("HE_DLSS_FG_STATS"); return e && *e == '1'; }();
+        HE::StreamlineDlss::FrameGenState st;
+        if (s_dgStats && sl.frameGenState(st))
+        {
+            m_dlssgShown += st.presented;
+            ++m_dlssgPerFrame[std::min<uint32_t>(st.presented, 3)];
+            if (++m_dlssgRendered % 240 == 0)
+            {
+                HE_LOG_INFO(RHI, "VulkanRenderer: DLSS-G (%s): %llu shown / %llu rendered = %.2f, status 0x%x; last 240: "
+                            "%u x0 %u x1 %u x2 %u x3+", m_dlssgWasOn ? "on" : "off", static_cast<unsigned long long>(m_dlssgShown),
+                            static_cast<unsigned long long>(m_dlssgRendered), double(m_dlssgShown) / double(m_dlssgRendered),
+                            st.status, m_dlssgPerFrame[0], m_dlssgPerFrame[1], m_dlssgPerFrame[2], m_dlssgPerFrame[3]);
+                for (uint32_t& c : m_dlssgPerFrame) c = 0;
+            }
+        }
     }
     // HE_FSR_FG_STATS=1: frames FSR generated against frames rendered, every 240 game frames, and the proxy's own
     // present count (~2x rendered with FG on). ~1 with FG 2x, 0 without.
@@ -1533,7 +1610,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
 
         // Frame generation: the finished frame BEFORE its UI, so FG can keep the UI out of the interpolation. Both RGBA8
         // (a raw copy; the swapchain's BGRA order is FG's backBufferFormat, the hudless one is told apart).
-        if (m_fgFrame && m_fgHudless && m_fgHudlessW == m_viewportW && m_fgHudlessH == m_viewportH)
+        if ((m_fgFrame || m_dlssgFrame) && m_fgHudless && m_fgHudlessW == m_viewportW && m_fgHudlessH == m_viewportH)
         {
             auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
                                VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
@@ -1694,6 +1771,10 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration),
     // given the proxy's own queues (createDevice).
     c.maxFrameGeneration = (c.supportsFSR && m_fgQueues.present.queue && m_fsr.frameGenAvailable(m_physDevice, m_device)) ? 2 : 1;
+    // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler; the device took its needs, createDevice).
+    c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
+                             ? HE::StreamlineDlss::instance().frameGenMax() : 1;
+    c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
     // Deferred (Thema 150): G-buffer pass + resolve built at Initialize. Like
     // SSR/TAA it lives on the HDR viewport frame (DrawViewportFrame's useHDR
     // branch), which the editor viewport and the packaged game both run; the
@@ -2226,6 +2307,9 @@ void VulkanRenderer::createDevice()
                 slExts = fgExts;
                 v12 = fg12;
                 if (fgSync2) { slExts.push_back("VK_KHR_synchronization2"); sync2.synchronization2 = VK_TRUE; }
+                // VK_NV_optical_flow's own dependency on this 1.2 device (core in 1.3; Streamline does not list it).
+                const bool opticalFlow = std::any_of(slExts.begin(), slExts.end(), [](const char* e) { return std::strcmp(e, "VK_NV_optical_flow") == 0; });
+                if (opticalFlow && has("VK_KHR_format_feature_flags2")) slExts.push_back("VK_KHR_format_feature_flags2");
                 slGraphicsQueues = reqFg.graphicsQueues;
                 slComputeQueues = reqFg.computeQueues;
             }
@@ -2294,6 +2378,23 @@ void VulkanRenderer::createDevice()
             HE::StreamlineDlss::instance().shutdown();
         else
             bindStreamlineSwapchainHooks();
+#ifdef _WIN32
+        // DLSS Frame Generation finds a swapchain's window through the surface it saw made (sl_hooks.h), and that proxy
+        // works only once Streamline knows the device: the main window's surface made again through it, before the first
+        // swapchain (the same window: the present support checked above holds). Destroyed like SDL's at the end.
+        if (HE::StreamlineDlss::instance().frameGenAvailable())
+        {
+            void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(m_sdlWindow), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+            void* s = nullptr;
+            if (HE::StreamlineDlss::instance().vkCreateWin32Surface(m_instance, hwnd, &s))
+            {
+                vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
+                m_surface = static_cast<VkSurfaceKHR>(s);
+            }
+            else
+                HE_LOG_WARN(RHI, "%s", "VulkanRenderer: the window's surface could not be made through Streamline — no DLSS Frame Generation on it");
+        }
+#endif
     }
     if (timeline && fgPresent.family != UINT32_MAX && fgCompute.family != UINT32_MAX && fgAcquire.family != UINT32_MAX)
     {
@@ -2373,6 +2474,9 @@ void VulkanRenderer::createSwapchain(uint32_t w, uint32_t h)
     sci.imageExtent      = m_swapExtent;
     sci.imageArrayLayers = 1;
     sci.imageUsage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // DLSS Frame Generation renders the host into images of its own and copies every shown frame into the real ones.
+    if (HE::StreamlineDlss::instance().frameGenLoaded())
+        sci.imageUsage |= caps.supportedUsageFlags & (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform     = caps.currentTransform;
     sci.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -2594,7 +2698,7 @@ void VulkanRenderer::destroySwapchain()
     m_fsr.destroySwapchain(m_device, m_swapchain);   // a proxy with its FG and swapchain contexts (VulkanFsr)
 }
 
-void VulkanRenderer::recreateSwapchain()
+void VulkanRenderer::recreateSwapchain(int dlssgLoad)
 {
     if (!m_device || !m_sdlWindow) return;
 
@@ -2604,13 +2708,23 @@ void VulkanRenderer::recreateSwapchain()
     // later frame once it has a non-zero size again. Recreating at 0×0 is invalid.
     if (w <= 0 || h <= 0) return;
 
-    deviceWaitIdle();
+    deviceWaitIdle();                                    // Streamline's proxy: its present queue too
     destroySwapchain();                                  // also frees depth + framebuffers (and a proxy's FG context)
     m_fgWasOn = false;                                   // a new FG context: its first prepare resets
+    // DLSS Frame Generation attaches to the swapchain made while it is loaded: switched between the old one and the new.
+    // Any other remake (a resize, vsync) runs without it — NVIDIA: off before window changes — and the next frame that
+    // wants it makes the swapchain again with it.
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    const bool load = dlssgLoad == 1;
+    if (sl.frameGenLoaded() != load && (dlssgLoad >= 0 || sl.frameGenLoaded()))
+        sl.setFrameGenLoaded(load);
+    m_dlssgWasOn = false;
     createSwapchain(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
     createFramebuffers();
     createCommandBuffers();                              // pool kept, buffers reallocated
     createImageSyncObjects();                            // image count may have changed
+    if (dlssgLoad >= 0)
+        HE_LOG_INFO(RHI, "VulkanRenderer: swapchain made again (DLSS Frame Generation %s)", load ? "loaded" : "unloaded");
 }
 
 // ─── Multi-window helpers ────────────────────────────────────────────────────
@@ -7629,11 +7743,17 @@ void VulkanRenderer::SetSwapchainPostProcessing(bool enabled)
 
 void VulkanRenderer::SetFrameGeneration(int multiplier)
 {
-    m_fgWanted = multiplier;   // acted on in Render(): the game's swapchain frames, with FSR (maxFrameGeneration)
+    m_fgWanted = multiplier;   // acted on in Render(): the game's swapchain frames, with FSR / DLSS (maxFrameGeneration*)
+}
+
+void VulkanRenderer::SetLowLatencyMode(int mode)
+{
+    HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
 }
 
 void VulkanRenderer::destroyFgHudless()
 {
+    if (m_fgHudlessView) { vkDestroyImageView(m_device, m_fgHudlessView, nullptr); m_fgHudlessView = VK_NULL_HANDLE; }
     if (m_fgHudless)    { vkDestroyImage(m_device, m_fgHudless, nullptr); m_fgHudless = VK_NULL_HANDLE; }
     if (m_fgHudlessMem) { vkFreeMemory(m_device, m_fgHudlessMem, nullptr); m_fgHudlessMem = VK_NULL_HANDLE; }
     m_fgHudlessW = m_fgHudlessH = 0;

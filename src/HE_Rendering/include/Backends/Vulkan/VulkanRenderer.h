@@ -153,7 +153,8 @@ public:
 	// size and draws its result into the swapchain image (docs/spielpfad-
 	// postfx-parity-analyse-2026-10-03.md, Weg a).
 	void  SetSwapchainPostProcessing(bool enabled) override;
-	void  SetFrameGeneration(int multiplier) override;   // acted on in Render(): the game's swapchain frames, with FSR
+	void  SetFrameGeneration(int multiplier) override;   // acted on in Render(): the game's swapchain frames, with FSR / DLSS
+	void  SetLowLatencyMode(int mode) override;          // NVIDIA Reflex through Streamline (supportsReflex)
 	bool  HasViewportResourceChanged() const;
 	void  ClearViewportResourceChanged();
 	// The Vulkan stand-in for a D3D12 fence value. Every frame handed to the
@@ -190,7 +191,9 @@ private:
 	// Rebuild the swapchain + depth + framebuffers + command buffers for the
 	// window's current size. Called on resize (vkAcquire/Present reports
 	// OUT_OF_DATE/SUBOPTIMAL) and on VSync changes.
-	void recreateSwapchain();
+	// dlssgLoad 1 / 0: DLSS Frame Generation loaded / unloaded between the old swapchain and the new; -1 (a resize,
+	// vsync): the new one without it, the next frame that wants it makes the swapchain again with it.
+	void recreateSwapchain(int dlssgLoad = -1);
 
 	// ── Scene draw path ─────────────────────────────────────────────────────
 	void           createDepthResources();
@@ -1296,7 +1299,14 @@ private:
 	VkDeviceMemory m_fgHudlessMem = VK_NULL_HANDLE;
 	uint32_t       m_fgHudlessW = 0, m_fgHudlessH = 0;
 	VkImageLayout  m_fgHudlessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImageView    m_fgHudlessView = VK_NULL_HANDLE;   // DLSS-G's tag names a view
 	void destroyFgHudless();
+	// DLSS Frame Generation (Streamline, DLSS as the upscaler; D3D12's design): loaded while the game wants it, the
+	// swapchain made again on each switch (recreateSwapchain(1/0)); tags depth / velocity / hudless per frame token.
+	bool           m_dlssgFrame = false, m_dlssgWasOn = false;   // this Render() / last frame
+	uint32_t       m_slFrameIndex = 0;                          // Streamline's frame token index
+	uint64_t       m_dlssgRendered = 0, m_dlssgShown = 0;       // HE_DLSS_FG_STATS
+	uint32_t       m_dlssgPerFrame[4] = {};
 	VkImage        tailHdrImage()  const { return sceneScaled() ? m_fsrOutImage : m_hdrImage; }
 	VkImageLayout& tailHdrLayout()       { return sceneScaled() ? m_fsrOutLayout : m_hdrLayout; }
 	void createFsrOut(uint32_t w, uint32_t h);
