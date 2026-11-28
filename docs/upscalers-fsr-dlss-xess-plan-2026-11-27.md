@@ -220,6 +220,9 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      "Frame Generation" Off/2x/3x/4x greyed by the AA's maximum (FSR's / DLSS-G's), stored as `EditorConfig::FrameGeneration`
      (config + export key `FrameGeneration`) = `settings::Host::frameGeneration`, the game's default until the player
      chooses (`settings::frameGeneration()` reads it when nothing is chosen). Catalog row + help entries.
+     **Project Settings ▸ Graphics** (same rows, `HE_PROJECT_GRAPHICS_FIELDS`): `frameGeneration` added; **fix:**
+     `antiAliasing` was clamped to 0..4, so a project owning its graphics silently shipped MetalFX instead of
+     FSR/DLSS/XeSS (5..7) — now 0..7, round-trip test with DLSS.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
