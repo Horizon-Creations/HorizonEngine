@@ -929,7 +929,7 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
     // 30 ms in flight; the pages a fast camera wants then arrive a few frames later, over the coarser page that stands in for them.
     {
         static const double kPaintBudgetMs = [] { const char* v = std::getenv("HE_RVT_PAINT_BUDGET_MS"); return (v && *v) ? std::atof(v) : 6.0; }();
-        bool allFilled = !(tiles && m_tiles.volumeLive && !m_tiles.filled);
+        bool allFilled = !(tiles && ((m_tiles.volumeLive && !m_tiles.filled) || (m_tiles.far_.volumeLive && !m_tiles.far_.filled)));
         for (const auto& kv : m_segments)
             if (kv.second.volumeLive && !kv.second.filled) allFilled = false;
         uint32_t pages = m_settings.maxPagesPerFrame;

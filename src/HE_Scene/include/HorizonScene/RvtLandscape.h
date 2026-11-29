@@ -304,12 +304,34 @@ namespace HE::landscape
             uint64_t   uploadedVersion = ~0ull;
             bool       filled = false, swapOn = false;
             std::shared_ptr<HorizonWorld> scratch;   // empty: what a page camera sees besides the ground
+            // The second tier (topic 355, step 11's acceptance): a world larger than the volume above has a second, coarser
+            // one around it, read where the fine one ends. The fine volume is at most 2048 pages a side (4.2 km at 1.6 cm),
+            // tiles are loaded to 8 km, and between the two every fragment ran the whole landscape material: on Catania the
+            // G-buffer was 6 ms against the single landscape's 2 ms. Its texel is the fine one's times a power of two, chosen so
+            // the square reaches the store's load radius whatever quarter of it the camera stands in. Its own consumer (the
+            // same graph: another table, other volume vectors). It moves with the camera like the fine one, with no successor.
+            struct Far
+            {
+                HE::UUID   consumer;
+                uint16_t   volume = 0;
+                bool       volumeLive = false, updated = false, filled = false, swapOn = false;
+                glm::dvec2 anchor{ 0.0 };
+                glm::dvec2 writtenAt{ 1e300 };
+                uint16_t   writtenVolume = 0xFFFF;
+                uint64_t   uploadedVersion = ~0ull;
+                float      texelM = 0.0f;
+            } far_;   // (not `far`: the Windows headers define that name away)
         };
         TileGround m_tiles;
+        glm::dvec2 m_tileCam{ 0.0 };   // the camera's absolute XZ of this tick (tileGroundVolumes), for the far tier's rectangle
         bool tileGroundWanted(HorizonWorld& live);                                  // builds the materials; false = no tile ground to serve
         void tileGroundVolumes(HorizonWorld& live, const glm::dvec2& camAbs, FrameStats& st);
         void tileGroundViews(const glm::dvec2& camAbs, std::vector<rvt::VolumeView>& views);
-        bool tileGroundOwns(uint16_t volume) const { return (m_tiles.volumeLive && m_tiles.volume == volume) || (m_tiles.pendingLive && m_tiles.pending == volume); }
+        bool tileGroundOwns(uint16_t volume) const
+        {
+            return (m_tiles.volumeLive && m_tiles.volume == volume) || (m_tiles.pendingLive && m_tiles.pending == volume)
+                || (m_tiles.far_.volumeLive && m_tiles.far_.volume == volume);
+        }
         uint32_t paintTileGround(HorizonWorld& live, uint16_t volume, const std::vector<rvt::PageRender>& pages);
         void tileGroundTables(HorizonWorld& live, FrameStats& st);
         void removeTileGround();

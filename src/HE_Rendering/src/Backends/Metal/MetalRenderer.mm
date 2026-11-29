@@ -16782,8 +16782,23 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 	if (!frame.active || !EnsureLandscape()) return false;
 	MetalLandscape::Shading sh;
 	sh.noFarImage = m_editorCamera.rvtTileGround;
-	std::vector<HE::LandscapeRenderPatch> rvtPatches;
+	std::vector<HE::LandscapeRenderPatch> rvtPatches, farPatches;
 	const bool rvt = TakeRvtTilePatches(frame, /*gbuffer=*/true, rvtPatches);
+	const bool rvtFar = TakeRvtTilePatchesFar(frame, /*gbuffer=*/true, farPatches);
+	// HE_RVT_TIER_LOG=1: which tier draws how much ground, once a second (patches and their area in km²).
+	if (static const bool tierLog = [] { const char* e = std::getenv("HE_RVT_TIER_LOG"); return e && *e == '1'; }(); tierLog && m_editorCamera.rvtSlot < 0)
+	{
+		static int n = 0;
+		if (++n % 120 == 0)
+		{
+			const auto area = [](const std::vector<HE::LandscapeRenderPatch>& v) { double a = 0.0; for (const auto& p : v) a += double(p.size) * double(p.size); return a * 1e-6; };
+			double restMax = 0.0;
+			for (const auto& p : frame.patches) restMax = std::max(restMax, double(p.size));
+			HE_LOG_INFO(RHI, "RVT tiers: fine %zu patches %.2f km2, far %zu patches %.2f km2, material %zu patches %.2f km2 (largest %.0f m); far rect %.0f..%.0f x %.0f..%.0f",
+			            rvtPatches.size(), area(rvtPatches), farPatches.size(), area(farPatches), frame.patches.size(), area(frame.patches), restMax,
+			            m_tileRvtFarMin.x, m_tileRvtFarMax.x, m_tileRvtFarMin.y, m_tileRvtFarMax.y);
+		}
+	}
 	sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true);
 	const bool drawn = sh.materialPipeline != nullptr;
 	if (!drawn) frame.patches.clear();
@@ -16794,6 +16809,14 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 		frame.tableUpdates.clear();
 		frame.patches = std::move(rvtPatches);
 		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true, &m_tileRvtConsumer);
+		m_landscape.encode(renderEncoder, frame, viewProj, sh);
+	}
+	if (drawn && rvtFar)
+	{
+		frame.uploads.clear();
+		frame.tableUpdates.clear();
+		frame.patches = std::move(farPatches);
+		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true, &m_tileRvtFarConsumer);
 		m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	}
 	return drawn;
@@ -16822,6 +16845,22 @@ bool MetalRenderer::TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbu
 	return !inside.empty();
 }
 
+// The second tier: what TakeRvtTilePatches left and lies wholly inside the far rectangle. HE_RVT_FAR_TIER=0 leaves it out (the A/B).
+bool MetalRenderer::TakeRvtTilePatchesFar(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside)
+{
+	if (m_tileRvtFarConsumer == HE::UUID{} || m_editorCamera.rvtSlot >= 0 || m_editorCamera.rvtTileGround || !m_rvtPool[0]) return false;
+	if (const auto t = m_rvtTables.find(m_tileRvtFarConsumer); t == m_rvtTables.end() || !t->second.tex) return false;
+	if (!GetOrBuildLandscapeMaterialPipeline(m_tileRvtFarConsumer, gbuffer)) return false;
+	const glm::dvec2 o(frame.uvOrigin.x, frame.uvOrigin.z);
+	const auto mid = std::stable_partition(frame.patches.begin(), frame.patches.end(), [&](const HE::LandscapeRenderPatch& p) {
+		const double x0 = double(p.x0) + o.x, z0 = double(p.z0) + o.y;
+		return !(x0 >= m_tileRvtFarMin.x && z0 >= m_tileRvtFarMin.y && x0 + double(p.size) <= m_tileRvtFarMax.x && z0 + double(p.size) <= m_tileRvtFarMax.y);
+	});
+	inside.assign(mid, frame.patches.end());
+	frame.patches.erase(mid, frame.patches.end());
+	return !inside.empty();
+}
+
 void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewProj, HE::LandscapeRenderFrame& frame)
 {
 	if (!frame.active || !EnsureLandscape()) return;   // asked for at the top of EncodeScene; no landscape in this scene: nothing compiled, nothing drawn
@@ -16830,8 +16869,9 @@ void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewPr
 	sh.noFarImage = m_editorCamera.rvtTileGround;
 	// A virtual texture page of meshes: the ground stays out of it (its uploads are still applied).
 	if (m_editorCamera.rvtSlot >= 0 && !m_editorCamera.rvtTileGround) frame.patches.clear();
-	std::vector<HE::LandscapeRenderPatch> rvtPatches;
+	std::vector<HE::LandscapeRenderPatch> rvtPatches, farPatches;
 	const bool rvt = TakeRvtTilePatches(frame, /*gbuffer=*/false, rvtPatches);
+	const bool rvtFar = TakeRvtTilePatchesFar(frame, /*gbuffer=*/false, farPatches);
 	sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/false);
 	sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
 	sh.ambient = m_renderWorld.ambient;
@@ -16857,6 +16897,14 @@ void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewPr
 		frame.tableUpdates.clear();
 		frame.patches = std::move(rvtPatches);
 		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/false, &m_tileRvtConsumer);
+		m_landscape.encode(renderEncoder, frame, viewProj, sh);
+	}
+	if (rvtFar)
+	{
+		frame.uploads.clear();
+		frame.tableUpdates.clear();
+		frame.patches = std::move(farPatches);
+		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/false, &m_tileRvtFarConsumer);
 		m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	}
 }
@@ -21083,6 +21131,7 @@ IRenderer::Capabilities MetalRenderer::GetCapabilities() const
 #if defined(HE_HAVE_SHADERC)
 	c.landscapeMaterial          = true;   // EncodeLandscape: the ground's material draws the patches
 	c.landscapeRvt               = true;   // SetRvtTileGround, rvtTileGround pages
+	c.landscapeRvtFarTier        = true;   // SetRvtTileGroundFar
 	c.landscapeGroundImage       = true;   // rvtTileGround read back (the far image's bake)
 	c.landscapePassMask          = kLandscapePassAll;
 	c.landscapePasses            = true;// EncodeLandscapePass / EncodeLandscapeGBuffer / the ground's mesh in the ray structure

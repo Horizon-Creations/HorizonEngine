@@ -115,6 +115,7 @@ bool RvtLandscape::tileGroundWanted(HorizonWorld& live)
     };
     for (int v = 0; v < 3; ++v) { put(t.view[v], names[v], lv.view[v]); t.seen[v] = false; }
     put(t.consumer, "TileRvtConsumer", split.live);
+    put(t.far_.consumer, "TileRvtConsumerFar", split.live);   // the second tier: the same graph, its own table and volume vectors
     // What the far image is baked from: the material's FINAL base colour, unlit, the live part after the Read node included: the
     // painted Snow layer and the height snow lie there too. (The weather's part of it, snow cover, wetness, puddles, is zeroed for the
     // picture: renderTileGroundImage.) The graph without its RVT pair, its Output's Base Color fed into one more Write node, cut like
@@ -141,10 +142,12 @@ bool RvtLandscape::tileGroundWanted(HorizonWorld& live)
     t.key = key;
     t.failedKey = 0;
     t.writtenVolume = 0xFFFF;   // the new consumer asset has the graph's defaults in its volume vectors
+    t.far_.writtenVolume = 0xFFFF;
     if (m_manager)
     {
         if (t.volumeLive)  m_manager->invalidateVolume(t.volume);
         if (t.pendingLive) m_manager->invalidateVolume(t.pending);
+        if (t.far_.volumeLive) m_manager->invalidateVolume(t.far_.volume);
     }
     return true;
 }
@@ -212,6 +215,68 @@ void RvtLandscape::tileGroundVolumes(HorizonWorld& live, const glm::dvec2& camAb
         }
     }
 
+    m_tileCam = camAbs;
+    // The second tier: only for a world the fine volume does not hold, on a backend that reads it. Its texel is the fine one's
+    // times the smallest power of two whose square reaches the load radius from any quarter the camera can stand in.
+    static const bool farOn = [] { const char* e = std::getenv("HE_RVT_FAR_TIER"); return !(e && *e == '0'); }();
+    TileGround::Far& f = t.far_;
+    const bool wantFar = farOn && !whole && t.volumeLive && m_renderer.GetCapabilities().landscapeRvtFarTier;
+    if (f.volumeLive && !wantFar)
+    {
+        m_manager->removeVolume(f.volume);
+        m_renderer.SetRvtTileGroundFar(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0));
+        f.volumeLive = f.updated = f.filled = f.swapOn = false;
+    }
+    if (wantFar)
+    {
+        rvt::VolumeDesc fd = vd;
+        const double reach = std::max(1000.0, double(rt->config().store.loadRadius));
+        double texel = double(vd.finestMetersPerTexel);
+        while (2048.0 * double(fd.pageSize) * texel * 0.25 < reach && texel < 4.0) texel *= 2.0;
+        const double farMax = 2048.0 * double(fd.pageSize) * texel;
+        const bool farWhole = side <= farMax;
+        fd.finestMetersPerTexel = float(texel);
+        fd.sizeM = float(farWhole ? side : farMax);
+        const double farExtent = double(rvt::VolumeLayout(fd).extentM());
+        const auto farAnchor = [&](const glm::dvec2& c) {
+            if (farWhole) return glm::dvec2(0.0);
+            const double grid = farExtent * 0.25;
+            return glm::dvec2(std::floor((c.x - farExtent * 0.5) / grid + 0.5) * grid, std::floor((c.y - farExtent * 0.5) / grid + 0.5) * grid);
+        };
+        if (f.volumeLive && (std::abs(double(m_manager->layout(f.volume).extentM()) - farExtent) > 1e-3 || std::abs(double(f.texelM) - texel) > 1e-9))
+        {
+            m_manager->removeVolume(f.volume);   // another world, load radius or texel size
+            f.volumeLive = false;
+        }
+        if (!f.volumeLive)
+        {
+            f.volume = m_manager->addVolume(fd);
+            if (static_cast<uint32_t>(m_manager->layout(f.volume).physicalPageSize()) == m_pagePx)
+            {
+                f.volumeLive = true;
+                f.anchor = farAnchor(camAbs);
+                f.texelM = float(texel);
+                f.updated = f.filled = false;
+                f.uploadedVersion = ~0ull;
+                ++st.attaches;
+            }
+            else m_manager->removeVolume(f.volume);
+        }
+        else if (!farWhole)
+        {
+            const glm::dvec2 d = glm::abs(camAbs - (f.anchor + glm::dvec2(farExtent * 0.5)));
+            const glm::dvec2 next = farAnchor(camAbs);
+            const glm::dvec2 step = glm::round((next - f.anchor) / (farExtent / double(m_manager->layout(f.volume).pagesPerSide(0))));
+            if (std::max(d.x, d.y) > farExtent * 0.25 && (step.x != 0.0 || step.y != 0.0))
+            {
+                f.volume = m_manager->moveVolume(f.volume, glm::ivec2(step));   // the anchors' grid is a whole number of pages
+                f.anchor = next;
+                f.uploadedVersion = ~0ull;
+                ++st.detaches;
+            }
+        }
+    }
+
     // What the pages were painted from changed under these tiles (streamed in, edited).
     std::vector<LandscapeTileKey> changed;
     rt->takeChangedTiles(changed);
@@ -222,6 +287,7 @@ void RvtLandscape::tileGroundVolumes(HorizonWorld& live, const glm::dvec2& camAb
         const glm::dvec2 mn(k.x * tileM, k.z * tileM), mx(mn + glm::dvec2(tileM));
         if (t.volumeLive)  stale += m_manager->invalidateRect(t.volume, glm::vec2(mn - t.anchor), glm::vec2(mx - t.anchor));
         if (t.pendingLive) m_manager->invalidateRect(t.pending, glm::vec2(mn - t.pendingAnchor), glm::vec2(mx - t.pendingAnchor));
+        if (f.volumeLive)  m_manager->invalidateRect(f.volume, glm::vec2(mn - f.anchor), glm::vec2(mx - f.anchor));
     }
     st.pagesStale += stale;
 }
@@ -260,6 +326,32 @@ void RvtLandscape::tileGroundViews(const glm::dvec2& camAbs, std::vector<rvt::Vo
     make(t.volume, t.anchor);
     t.updated = true;
     if (t.pendingLive) { make(t.pending, t.pendingAnchor); t.pendingUpdated = true; }
+    // The second tier: what ITS consumer's pixels reported, within its own bands (a mip-0 texel of it is `ratio` fine ones, so
+    // a pixel can show it `ratio` times as far out). No camera square to speak of: the ground around the camera is the fine tier's.
+    if (t.far_.volumeLive)
+    {
+        const TileGround::Far& f = t.far_;
+        const rvt::VolumeLayout& F = m_manager->layout(f.volume);
+        const float ratio = F.desc().finestMetersPerTexel / std::max(1e-6f, L.desc().finestMetersPerTexel);
+        rvt::ViewDesc view;
+        view.cameraXZ = glm::vec2(camAbs - f.anchor);
+        view.nearRadiusM = F.pageMeters(0) * 0.5f;
+        for (const auto& fb : m_feedback)
+        {
+            if ((fb.first >> 27) != f.volume) continue;
+            int mip = int((fb.first >> 22) & 31u), x = int((fb.first >> 11) & 2047u), y = int(fb.first & 2047u);
+            if (mip >= F.mipCount() || x >= F.pagesPerSide(mip) || y >= F.pagesPerSide(mip)) continue;
+            glm::vec2 mn, mx;
+            F.pageRect(mip, x, y, mn, mx, false);
+            const glm::vec2 c = (mn + mx) * 0.5f;
+            const float d = std::max(std::abs(c.x - view.cameraXZ.x), std::abs(c.y - view.cameraXZ.y));
+            while (mip + 1 < F.mipCount() && d > band0 * ratio * float(1 << mip)) { ++mip; x >>= 1; y >>= 1; }
+            view.requested.push_back({ f.volume, uint8_t(mip), uint16_t(x), uint16_t(y) });
+            view.requestedAge.push_back(feedbackAge(fb.second));
+        }
+        views.push_back({ f.volume, std::move(view) });
+        t.far_.updated = true;
+    }
 }
 
 uint32_t RvtLandscape::paintTileGround(HorizonWorld& live, uint16_t volume, const std::vector<rvt::PageRender>& pages)
@@ -267,7 +359,8 @@ uint32_t RvtLandscape::paintTileGround(HorizonWorld& live, uint16_t volume, cons
     TileGround& t = m_tiles;
     const HE::LandscapeRuntime* rt = live.landscapeRuntime();
     if (!rt || pages.empty()) return 0;
-    const glm::dvec2 anchor = (t.pendingLive && volume == t.pending) ? t.pendingAnchor : t.anchor;
+    const glm::dvec2 anchor = (t.far_.volumeLive && volume == t.far_.volume) ? t.far_.anchor
+                            : (t.pendingLive && volume == t.pending) ? t.pendingAnchor : t.anchor;
     // An empty world at the live one's floating origin: the page camera sees the ground (the renderer's landscape provider, which
     // is the live runtime's) and nothing that stands on it; the materials' World Position is the live one's.
     if (!t.scratch) t.scratch = std::make_shared<HorizonWorld>();
@@ -411,19 +504,66 @@ void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
     m_renderer.SetRvtTileGround(want ? t.consumer : HE::UUID{}, t.anchor, mx, nativeNear ? nativeNearRadius() : 0.0f);
     t.swapOn = want;
     if (want) ++st.activeSegments;
+
+    // ── The second tier: its table, its consumer's volume vectors, its rectangle ──
+    TileGround::Far& f = t.far_;
+    if (!f.volumeLive) { if (f.swapOn) { m_renderer.SetRvtTileGroundFar(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0)); f.swapOn = false; } return; }
+    const uint64_t fv = m_manager->tableVersion(f.volume) + (m_debugView ? ((m_manager->dirtyVersion() + 1) << 40) : 0ull);
+    if (fv != f.uploadedVersion)
+    {
+        std::vector<std::vector<uint32_t>> mips;
+        for (int m = 0; m < m_manager->layout(f.volume).mipCount(); ++m) mips.push_back(m_manager->pageTable(f.volume, m, m_debugView));
+        if (m_renderer.SetRvtPageTable(f.consumer, mips)) { f.uploadedVersion = fv; ++st.tablesUploaded; }
+    }
+    if (!f.filled && f.updated && f.uploadedVersion == fv && m_manager->missing(f.volume) == 0) f.filled = true;
+    const rvt::VolumeLayout& fl = m_manager->layout(f.volume);
+    const glm::dvec2 frel = f.anchor - glm::dvec2(live.origin().x, live.origin().z);
+    if (frel != f.writtenAt || f.writtenVolume != f.volume)
+        if (MaterialAsset* ma = m_cm.getMaterialMutable(f.consumer))
+        {
+            const rvt::VolumeDesc& d = fl.desc();
+            const float a[4] = { float(frel.x), float(frel.y), fl.extentM(), fl.texelMeters(0) };
+            const float b[4] = { float(d.pageSize), float(d.border) + 256.0f * float(f.volume), float(fl.pagesPerSide(0)), float(fl.mipCount()) };
+            const auto put = [&](const std::string& name, const float* v) {
+                const auto it = std::find(ma->graphParamNames.begin(), ma->graphParamNames.end(), name);
+                if (it == ma->graphParamNames.end()) return;
+                const size_t slot = static_cast<size_t>(it - ma->graphParamNames.begin());
+                if (ma->shaderParamData.size() < slot * 4 + 4) ma->shaderParamData.resize(slot * 4 + 4, 0.0f);
+                for (size_t c = 0; c < 4; ++c) ma->shaderParamData[slot * 4 + c] = v[c];
+            };
+            put(matRvtVolumeParamName(kAutoLandscapeRvtName, 'A'), a);
+            put(matRvtVolumeParamName(kAutoLandscapeRvtName, 'B'), b);
+            f.writtenAt = frel;
+            f.writtenVolume = f.volume;
+        }
+    // Drawn from its pages where the tiles are in memory: the volume's square, cut to the store's load radius around the camera
+    // (a page beyond it would be painted from the coarse world). Only once the fine tier is on: the two switch together.
+    const bool wantFar = want && f.filled;
+    const HE::LandscapeRuntime* rt = live.landscapeRuntime();
+    const double reach = rt ? double(rt->config().store.loadRadius) * 0.75 : 0.0;
+    const glm::dvec2 cam = m_tileCam;
+    const glm::dvec2 fmn = glm::max(f.anchor, cam - glm::dvec2(reach)), fmx = glm::min(f.anchor + glm::dvec2(double(fl.extentM())), cam + glm::dvec2(reach));
+    m_renderer.SetRvtTileGroundFar(wantFar ? f.consumer : HE::UUID{}, fmn, fmx);
+    f.swapOn = wantFar;
 }
 
 void RvtLandscape::removeTileGround()
 {
     TileGround& t = m_tiles;
-    if (!t.volumeLive && !t.pendingLive && !t.swapOn) return;
+    if (!t.volumeLive && !t.pendingLive && !t.swapOn && !t.far_.volumeLive && !t.far_.swapOn) return;
     m_renderer.SetRvtTileGround(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0));
+    m_renderer.SetRvtTileGroundFar(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0));
     if (t.consumer != HE::UUID{}) m_renderer.ReleaseRvtConsumer(t.consumer);
+    if (t.far_.consumer != HE::UUID{}) m_renderer.ReleaseRvtConsumer(t.far_.consumer);
     if (m_manager)
     {
         if (t.volumeLive)  m_manager->removeVolume(t.volume);
         if (t.pendingLive) m_manager->removeVolume(t.pending);
+        if (t.far_.volumeLive) m_manager->removeVolume(t.far_.volume);
     }
+    t.far_.volumeLive = t.far_.updated = t.far_.filled = t.far_.swapOn = false;
+    t.far_.uploadedVersion = ~0ull;
+    t.far_.writtenVolume = 0xFFFF;
     t.volumeLive = t.pendingLive = t.updated = t.pendingUpdated = t.filled = t.swapOn = false;
     t.uploadedVersion = ~0ull;
     t.writtenVolume = 0xFFFF;

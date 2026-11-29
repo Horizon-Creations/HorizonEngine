@@ -120,6 +120,8 @@ public:
 	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override;
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
 	{ m_tileRvtConsumer = consumerMaterial; m_tileRvtMin = minXZ; m_tileRvtMax = maxXZ; m_tileRvtNearM = nativeNearM; }
+	void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
+	{ m_tileRvtFarConsumer = consumerMaterial; m_tileRvtFarMin = minXZ; m_tileRvtFarMax = maxXZ; }
 	void  SetSceneVisible(bool visible) override { m_sceneHidden = !visible; }
 	bool  m_sceneHidden = false;   // SetSceneVisible: the offscreen viewport is not shown this frame, its scene passes are skipped
 	bool  ReadRvtFeedback(std::vector<uint32_t>& keys) override;
@@ -1696,6 +1698,10 @@ private:
 	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
 	float      m_tileRvtNearM = 0.0f;   // patches nearer than this keep the ground's own material (native near view)
 	bool TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside);
+	// SetRvtTileGroundFar: the second tier. Of the patches the first left, those wholly inside this rectangle (no near view here).
+	HE::UUID   m_tileRvtFarConsumer{};
+	glm::dvec2 m_tileRvtFarMin{ 0.0 }, m_tileRvtFarMax{ 0.0 };
+	bool TakeRvtTilePatchesFar(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside);
 	GpuMesh  m_giLandMesh;                       // the tile landscape's GI height clipmap as a mesh with its BLAS (EncodeGIAccelBuild)
 	uint64_t m_giLandMeshVersion = 0;            // GiHeightfield::version it was made from
 	HE::UUID m_landscapeMaterialLoadTried{};     // the group material this renderer tried to load from its path

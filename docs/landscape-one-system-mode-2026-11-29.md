@@ -74,9 +74,37 @@ view 1 16.4 ms, view 4 16.6 ms, view 5 13.6 ms; G-buffer on view 1 5.8 ms. So th
 pages a side at the project's finest texel (1.6 cm here: 4.2 km across, ~2 km around the camera); tiles are loaded to 8 km; the
 far image (16-32 m texels) only draws beyond that. From 2 km to 8 km every fragment runs the whole landscape material, and at
 a low camera that is most of the picture. The old landscape reads pages there: its RVT is segmented and covers all of it.
-What closes it: a second, coarser RVT tier for the tile ground (e.g. 0.25 m texels: 65 km across), read where the fine volume
-ends. That is renderer work on every backend's tile-ground draw (`SetRvtTileGround` is one rectangle and one consumer today)
-and in `RvtLandscapeTiles.cpp`; not started. The old path is NOT removed while this stands.
+**The second RVT tier (built 29.11., Metal).** `RvtLandscape::TileGround::far_`: a second volume around the fine one, texel =
+the fine one's times the smallest power of two whose square reaches the store's load radius from any quarter (0.125 m and
+32 km across here), its own consumer (`TileRvtConsumerFar`, the same graph), moved with the camera by `moveVolume`.
+`IRenderer::SetRvtTileGroundFar` + `Capabilities::landscapeRvtFarTier` (Metal: `TakeRvtTilePatchesFar`): of the patches the fine
+tier leaves, those wholly inside the far rectangle (the volume cut to 0.75 x the load radius around the camera) read it.
+`HE_RVT_FAR_TIER=0` is the A/B, `HE_RVT_TIER_LOG=1` logs how much ground each tier draws. Other backends: default no-op,
+they draw as before.
+
+Per-pass GPU times (`--detailed`: one command buffer a pass, exclusive; the whole-frame `gpuMs` of a `--no-counters` run read
+8.5 ms and 16-17 ms for the SAME tile configuration on different runs and is no measure here). p50 over 120 frames, ms:
+
+| view | old: G-buffer / all passes | tiles, one tier | tiles, two tiers |
+|---|---|---|---|
+| 1 (113 m up) | 2.24 / 4.92 | 5.77 / 8.44 | 5.27 / 7.85 |
+| 4 (2100 m up) | 5.06 / 8.42 | 14.14 / 14.97 | 9.14 / 9.91 |
+| 5 (300 m up) | 2.33 / 4.94 | 8.16 / 10.62 | 6.44 / 8.89 |
+
+"All passes" is not like for like: the old scene runs GI shadows and reflections (2.4-2.9 ms: its chunks are meshes), the tile
+scene shows neither pass. Pictures with the tier on and off (view 1, 1936 x 1056, every second pixel): mean difference 0.29
+levels, 0.3 % of the pixels off by more than 16 (the clouds drift between runs).
+
+**What is left is geometry, not shading.** At half the render scale (a quarter of the pixels) the old G-buffer goes 2.24 ->
+0.79 ms, the tiles' 5.27 -> 3.75 ms: about 3.3 ms of the tile ground do not depend on the pixels. View 1 draws 241 patches of
+65 x 65 vertices (1.0 M vertices, 2 M triangles) where the old Catania draws 390 k triangles: its height field is 1025
+samples over 100 km (97 m apart), the tiles' is 2 m. Each vertex does up to 11 `heightAt` (morph and two normals), each a
+slot-table fetch and a height fetch (`kLandscapeMaterialVertexHead`). Not done: one slot fetch a vertex instead of one a
+sample (most samples of a vertex lie in its own tile); whether the patch density (`rangeFactor`, 64 cells) can come down
+on flat ground. With `HE_RVT_TIER_LOG=1` view 1 reads: fine 4.5 km², far 35 km², material 3107 km² (the ground to the
+horizon, most of it beyond the atlas, where the far image answers).
+
+The old path is NOT removed: the tile ground still costs 2.3 to 2.8 times the old G-buffer on the low views.
 
 ## Handoff
 

@@ -307,6 +307,9 @@ public:
         // SetRvtTileGround / EditorCameraOverride::rvtTileGround work: the tile landscape's ground can be painted into virtual
         // texture pages and drawn from them. Without it the ground is computed in place.
         bool landscapeRvt = false;
+        // SetRvtTileGroundFar works: a second, coarser volume is read around the first. Without it the ground beyond the first
+        // volume is computed in place.
+        bool landscapeRvtFarTier = false;
         // EditorCameraOverride::rvtTileGround with rvtSlot < 0 works: the tile ground's material (a layer view) is read back from
         // RenderSceneImage, the far image is baked from it. Without it the far image is painted from the layer weights.
         bool landscapeGroundImage = false;
@@ -841,6 +844,10 @@ public:
     // at which a mip-0 texel is a pixel, so the change of material is where both are equally sharp).
     virtual void SetRvtTileGround(const HE::UUID& /*consumerMaterial*/, const glm::dvec2& /*minXZ*/, const glm::dvec2& /*maxXZ*/,
                                   float /*nativeNearM*/ = 0.0f) {}
+    // A second, coarser tier around the first (Capabilities::landscapeRvtFarTier): patches that are not drawn with the first
+    // consumer and lie wholly inside THIS rectangle are drawn with `consumerMaterial` (its own table and volume). Null = off.
+    // A backend without it draws them with the ground's own material, as before the tier existed.
+    virtual void SetRvtTileGroundFar(const HE::UUID& /*consumerMaterial*/, const glm::dvec2& /*minXZ*/, const glm::dvec2& /*maxXZ*/) {}
     // The pages the lookup's feedback reported since the last call (keys of RvtLookup.h's rvtFeedbackKey, unordered, may repeat),
     // appended to `keys`. False = the backend has no feedback (the driver then serves the camera square alone).
     virtual bool ReadRvtFeedback(std::vector<uint32_t>& /*keys*/) { return false; }
