@@ -128,6 +128,32 @@ Like for like now (both with GI; p50 ms, view 1 / 4 / 5): G-buffer old 2.24 / 5.
 timed passes together (not the frame: no Scene, Bloom or SSAO bucket in these runs) old 4.92 / 8.41 / 4.94, tiles 8.47 /
 12.61 / 9.46. The tile scene's GIShadow is 1.0 ms where the old one's is 0.55-1.0.
 
+**Where the tile ground's time is: its triangles are too small (found 29.11. late).** The runs at a low render scale below
+are NOT a measure: the Shadow bucket, whose work does not change with the scale, reads 0.4 ms at scale 1 and 0.9-1.1 at 0.25
+(a light frame runs every bucket slower), so the "fixed 0.8 ms" is that multiplier. Measured instead at scale 1 with
+`HE_LANDSCAPE_SCISSOR=<bits>` (the named draws shade ONE pixel, their vertices are still worked: 1 material, 2 fine tier, 4
+far tier), GI off, Shadow as the control in every run:
+
+| view 1, range factor | G-buffer | of it vertices | of it pixels |
+|---|---|---|---|
+| 6 (default, 241 patches) | 5.15 | 1.28 | 3.87 |
+| 3 (95 patches) | 4.12 | 0.65 | 3.47 |
+| 1.5 | 3.08 | 0.31 | 2.77 |
+| old landscape | 1.85 | | |
+
+- By tier at factor 6: fine tier's pixels 3.0 ms, far 0.5, material 0.26 on view 1; far 4.9, material 2.75, fine 0.5 on
+  view 4 (9.09 ms, 1.41 of it vertices; old 4.32).
+- The fragment program is the old one's: the two consumers' `main` differ in the weight reads and the far-image test only,
+  `heRvtSample` is the same text (dumped and diffed). The same program costs twice as much a pixel because of what it is
+  drawn with: 2 m cells seen flat from 113 m are thinner than a pixel, every pixel's 2 x 2 quad is shaded once for each
+  triangle that touches it. The pixel share falls as the cells grow and has not reached the old ground at factor 1.5.
+- So of the 3.3 ms over the old ground on view 1, about 1.3 are vertices and about 1.6-1.9 the quads shaded again; both are
+  the triangle count. The fix that shows nothing is a level picked by RELIEF (flat ground coarse), not a cheaper shader:
+  a height error per node (tile mips against level 0, the coarse raster above), the quadtree stops where the error is
+  under a pixel, and skirts (or an edge rule) for the T-junctions that leaves between neighbours. Shared code and five
+  vertex shaders: its own step. The range factor alone is a quality setting (the owner's call).
+
+*Earlier reading, kept for the numbers; its conclusion is superseded by the paragraph above.*
 **The "1.5 ms neither": narrowed to a fixed 0.8 ms, cause not found.** All with GI off, "GBuffer" bucket (which also holds
 decals, the tile resolve and the velocity pass), p50 ms:
 - Without the ground in the passes (`HE_LANDSCAPE_PASSES=0`) the bucket is 0.06 ms: all of it is the ground's draws.
@@ -163,8 +189,10 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   moving under the grid (the signature now carries the box, not exercised); other backends.
 - **Trap:** the lines on the ground in `he_flythrough` frames are the editor's grid (`--set ViewportGroundGrid=false`).
   `he_flythrough` starts from an EMPTY config: GI is off unless set.
-- **Next:** 1. split the "GBuffer" bucket (encoder by encoder) to find the fixed 0.8 ms. 2. the level of a patch from the
-  tile's height error, or range factor as a quality setting (owner's call). 3. the three GI gates on GL / Vulkan / D3D.
+- **Measuring trap:** never compare `--detailed` buckets across render scales; print the Shadow bucket beside every number
+  and compare only runs where it agrees. `HE_LANDSCAPE_SCISSOR` (`EncodeLandscapeGBuffer`) splits vertices from pixels.
+- **Next:** 1. the level of a patch from its height error, with skirts (see "its triangles are too small"); or the range
+  factor as a quality setting (owner's call). 2. the three GI gates on GL / Vulkan / D3D.
 
 ## Handoff (step 8, earlier the same day)
 

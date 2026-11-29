@@ -16811,6 +16811,16 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 	sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true);
 	const bool drawn = sh.materialPipeline != nullptr;
 	if (!drawn) frame.patches.clear();
+	// HE_LANDSCAPE_SCISSOR=<bits>, a measurement switch: the draws named (1 the material's, 2 the fine virtual-texture tier's, 4 the
+	// far tier's) have their vertices worked and binned and ONE pixel shaded. What the pass costs less is those draws' pixel share.
+	static const int onePixel = [] { const char* e = std::getenv("HE_LANDSCAPE_SCISSOR"); return e ? std::atoi(e) : 0; }();
+	const id<MTLRenderCommandEncoder> scEnc = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
+	const auto scissor = [&](int bit) {
+		if (!onePixel) return;
+		const bool one = (onePixel & bit) != 0;
+		[scEnc setScissorRect:(MTLScissorRect){ 0, 0, static_cast<NSUInteger>(one ? 1 : m_gbW), static_cast<NSUInteger>(one ? 1 : m_gbH) }];
+	};
+	scissor(1);
 	m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	if (drawn && rvt)
 	{
@@ -16818,6 +16828,7 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 		frame.tableUpdates.clear();
 		frame.patches = std::move(rvtPatches);
 		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true, &m_tileRvtConsumer);
+		scissor(2);
 		m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	}
 	if (drawn && rvtFar)
@@ -16826,8 +16837,10 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 		frame.tableUpdates.clear();
 		frame.patches = std::move(farPatches);
 		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true, &m_tileRvtFarConsumer);
+		scissor(4);
 		m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	}
+	scissor(0);
 	return drawn;
 }
 
