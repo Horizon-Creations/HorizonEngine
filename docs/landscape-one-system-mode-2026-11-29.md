@@ -128,6 +128,32 @@ Like for like now (both with GI; p50 ms, view 1 / 4 / 5): G-buffer old 2.24 / 5.
 timed passes together (not the frame: no Scene, Bloom or SSAO bucket in these runs) old 4.92 / 8.41 / 4.94, tiles 8.47 /
 12.61 / 9.46. The tile scene's GIShadow is 1.0 ms where the old one's is 0.55-1.0.
 
+**What was done about it (29.11. night; `962b9e3f2`, `e54690303`).** Two causes, not one: the triangle count AND the RVT
+feedback write (the paragraph below names only the first).
+1. *Flat ground coarse* (`LandscapeRelief.h`, `LandscapeNodeFlat`, `LandscapeRuntime::setReliefLod`): a height error per tile
+   and level (the level-0 samples against the level's triangulated lattice), made in the store's load job. A node of level
+   1..tileLevels whose tiles are all within one stored height step (at least 2 cm) is drawn whole from every distance in
+   its range: a property of the data, never of the camera, so nothing pops. Such a patch and what touches it carry
+   `skirt` (six more vertex rows, `LandscapePatchMesh::skirtIndices`, pushed down a quarter cell by the vertex stage).
+   On for a renderer with `Capabilities::landscapeSkirts`: Metal only. `HE_LANDSCAPE_RELIEF_LOD=0` / `HE_LANDSCAPE_SKIRTS=0`.
+   The tiers now take a patch QUARTER by quarter (`TakeLandscapeQuadrantsInside`): by the whole patch a 1 km flat node
+   crossing the fine rectangle fell to the far tier as a whole; the far tier starts 1.6 km out as before.
+2. *The feedback write* (`MaterialShaderLibrary.cpp`, Metal): a fragment that writes the feedback buffer has a side effect,
+   so its depth test came after it and it ran for everything rasterised. `layout(early_fragment_tests)` for a fragment
+   with `heRvtSample` and no `discard` / `gl_FragDepth`; `HE_RVT_FEEDBACK_EARLY=0` is the A/B. Same pages reported (tiles,
+   view 1: 127 wanted against 129). Vertical faces no longer report (`RvtLookup.h`, the two derivatives on one line: the
+   skirts asked for the finest mip along every edge, 292 pages wanted against 131); `HE_RVT_FEEDBACK_VERTICAL=1` on Metal.
+   The four group materials are regenerated (the lookup's text is in them); `M_AutoLandscape_Mix` is NOT (`--mix` rewrites
+   its arrays) and ships the old lookup text.
+
+G-buffer bucket, owner's settings with GI, p50 ms, old / tiles before / tiles now: view 1 2.05 / 5.56 / 2.99; view 4 4.40 /
+9.64 / 7.84; view 5 2.13 / 6.73 / 3.55. GI off, view 1, step by step: 5.16, relief 3.39, + early tests 2.71 (relief off +
+early tests 3.96). Step 20's flight (`fly_tiles.json`, 300 m/s): frame work p50 7.9 -> 7.75 ms, p95 17 -> 14.1, sharpness
+2.159 -> 2.160. **Catania's tile world is exactly flat** (range 0..1 m, error 0 at every level): it is the best case for
+1.; hills get nothing from it (`test_landscape_runtime`: 123 patches either way) and all of 2.
+Still open: view 4's 3.4 ms over the old ground, of which 2.75 are the in-place material between the far rectangle and the
+atlas's edge (third lever, not started); acceptance for the removal is NOT met.
+
 **Where the tile ground's time is: its triangles are too small (found 29.11. late).** The runs at a low render scale below
 are NOT a measure: the Shadow bucket, whose work does not change with the scale, reads 0.4 ms at scale 1 and 0.9-1.1 at 0.25
 (a light frame runs every bucket slower), so the "fixed 0.8 ms" is that multiplier. Measured instead at scale 1 with
@@ -177,6 +203,30 @@ density the data does not need there. Levers, none taken: a lower range factor (
 or a level picked by the tile's stored height error (needs the error per node and CDLOD's neighbour rule kept).
 
 The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-buffer.
+
+## Handoff (relief level and feedback cost, 29.11. night)
+
+- **Commits:** `962b9e3f2`, `33dd81fb8`, `e54690303` on `claude/landscape-one-system` (rebased onto the Windows commit
+  `cea4c2691`). Step 11 stays **blocked**: acceptance not met on view 4.
+- **Files:** `LandscapeRelief.h/.cpp` (new), `LandscapeQuadtree.h/.cpp` (`LandscapeNodeFlat`, `flat` / `skirt`),
+  `LandscapePatchMesh.*` (skirts), `LandscapeRuntime.cpp` (`setReliefLod`, the flat rule ~line 480), `LandscapeStore.cpp` (load
+  job), `MetalLandscape.mm` (skirt draws), `MetalRenderer.mm` (`TakeLandscapeQuadrantsInside`, `HE_LANDSCAPE_SCISSOR`),
+  `LandscapeShaderSource.h` (`lsWorldRel`) + `MaterialShaderLibrary.cpp` (`kLandscapeMaterialVertexMain`, early tests),
+  `RvtLookup.h`, `EditorApplication.cpp` / `GameApplication.cpp` (the switch), `EngineCheck.cpp`.
+- **Verified:** ctest landscape|rvt|terrain|material|shader 57/57 (new: `test_landscape_relief`, three cases in
+  `test_landscape_quadtree`, one in `test_landscape_runtime`); `landscape_gpu_check --only metal` exit 0 with "relief level:
+  143 patches by distance, 21 by relief; 0 px differ by more than 8/255, 0 opened"; captures and the flight above.
+- **Not verified:** that the skirts are needed (the same frame without them also opens 0 px: no positive control); ground
+  with relief BESIDE flat ground in a real scene; eye-height pictures; the old landscape's picture after vertical faces
+  stopped reporting (its wanted pages went 301 -> 95; its copy draws white under `he_flythrough`, so no picture); edits of a
+  tile (the relief is then measured on the main thread); other backends (they do not turn the relief level on; the changed
+  lookup text and `kLandscapeMaterialVertexMain` compile for them, CI run 46317085929 not read).
+- **Traps:** `--detailed` buckets must not be compared across render scales (Shadow bucket as control). Never cut code with a
+  script: a removed probe took `m_pendingTable` with it and the ground drew from the far image, looking right and costing 2 ms.
+  The Windows commit's `RvtTilePatches.h` splits by whole patch; right as long as those backends have no relief level.
+- **Next:** 1. view 4: let the far tier reach the atlas's edge (or the far image take over there) instead of the in-place
+  material. 2. skirts + the switch on D3D / Vulkan / GL (`landscapeSkirts`), with the quarter split in `RvtTilePatches.h`.
+  3. a positive control for the skirts (a pack with noise at the tolerance). 4. `M_AutoLandscape_Mix` regenerated.
 
 ## Handoff (step 11's measurement and the Metal GI, 29.11. evening)
 
