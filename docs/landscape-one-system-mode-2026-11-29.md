@@ -104,7 +104,19 @@ sample (most samples of a vertex lie in its own tile); whether the patch density
 on flat ground. With `HE_RVT_TIER_LOG=1` view 1 reads: fine 4.5 km², far 35 km², material 3107 km² (the ground to the
 horizon, most of it beyond the atlas, where the far image answers).
 
-The old path is NOT removed: the tile ground still costs 2.3 to 2.8 times the old G-buffer on the low views.
+Followed up the same day:
+- One slot fetch a vertex (`heLsVTile` / `heLsVSlot` in `kLandscapeVS`): 5.27 -> 5.19 ms on view 1. Kept, but it is not it.
+- Fewer patches (`HE_LANDSCAPE_RANGE_FACTOR`, default 6): factor 4 -> 4.53 ms (139 patches), factor 3 -> 4.12 ms (95 patches)
+  on view 1; 4.91 / 4.28 ms on view 5 (6.37 at 6). So of view 1's 5.2 ms about 2 ms follow the pixels (the old ground: 1.9),
+  1.7 ms the vertices, and 1.5 ms neither; the last part is not found.
+- **The two frames are not the same pipeline.** Pass by pass on view 1, old / tiles: GBuffer 2.24 / 5.19, Scene 0.00 / 1.99,
+  Reflections 1.44 / 0, GIShadow 0.58 / 0, SSRComposite 0.26 / 0, GIAccel 0.21 / 0, Shadow 0.16 / 0.31, Bloom 0 / 0.28. Same
+  config (checked in both logs); the old scene builds a GI probe grid ("900 probes"), the tile scene never does: on a scene whose
+  only ground is the tile world the ray-traced GI does not run on Metal, and the frame takes the path without it. That is a
+  missing feature of the tile world here (the plan's gap 3), and it makes the totals above incomparable.
+
+The old path is NOT removed: the tile ground costs 2.3 to 2.8 times the old G-buffer on the low views, and the tile scene
+has no GI on Metal.
 
 ## Handoff
 

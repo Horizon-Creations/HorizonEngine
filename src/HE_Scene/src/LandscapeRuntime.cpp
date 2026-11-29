@@ -147,6 +147,13 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	// last mip IS that raster and is never read from the tile, so a 0.5 m tile (nine mips, 0.5 .. 128 m) fits and 0.25 m does not.
 	if (q.tileLevels + 1 > 8)
 		return fail(error, "the tile has " + std::to_string(q.tileLevels + 1) + " height mips below the coarse raster: the shader holds 8 (0.5 m between vertices is the finest)");
+	// HE_LANDSCAPE_RANGE_FACTOR: the measurement's switch for the geometry's density (level L reaches rangeFactor * its patch size;
+	// 6 is the default). morphStart follows so that the seam rule below holds.
+	if (const char* e = std::getenv("HE_LANDSCAPE_RANGE_FACTOR"); e && *e)
+	{
+		config.rangeFactor = std::clamp(static_cast<float>(std::atof(e)), 1.5f, 12.0f);
+		config.morphStart = std::max(config.morphStart, 1.45f / config.rangeFactor);
+	}
 	q.rangeFactor = config.rangeFactor;
 	q.morphStart = config.morphStart;
 	if (q.rangeFactor * q.morphStart < 1.4143f) return fail(error, "rangeFactor * morphStart is below sqrt(2): the morph would leave cracks between levels");

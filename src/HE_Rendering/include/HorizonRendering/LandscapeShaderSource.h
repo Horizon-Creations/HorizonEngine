@@ -59,6 +59,12 @@ float heightOfCoarseGrid(ivec2 g, int grid)
     return uHeightInfo.x + float(v) * (uWorld.w / 65535.0);
 }
 
+// The slot of the tile looked up last, for this vertex: a vertex reads up to eleven heights (its own, the morph's two, two
+// normals of four), nearly all in its own tile, and each paid a slot-table fetch before the height's (1 M vertices a frame on a
+// 100 km world: topic 355, the removal's acceptance).
+ivec2 heLsVTile = ivec2(-1);
+uint  heLsVSlot = 65535u;
+
 float heightOfTile(ivec2 g, int level)
 {
     int cpt = uTile.x >> level;      // cells of a tile at this mip
@@ -75,7 +81,13 @@ float heightOfTile(ivec2 g, int level)
         if ((step.x != 0 && l.x != 0) || (step.y != 0 && l.y != 0)) continue;     // only a border point is shared
         ivec2 tt = t - step;
         if (tt.x < 0 || tt.y < 0) continue;
-        uint slot = texelFetch(uSlotTable, ivec2(tt.x & mask, tt.y & mask), 0).r;
+        uint slot = heLsVSlot;
+        if (tt != heLsVTile)
+        {
+            slot = texelFetch(uSlotTable, ivec2(tt.x & mask, tt.y & mask), 0).r;
+            heLsVTile = tt;
+            heLsVSlot = slot;
+        }
         if (slot == 65535u) continue;
         ivec2 ll = l + step * cpt;
         ivec4 r = uHeightRect[level];
