@@ -13,6 +13,7 @@
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/LandscapePackBuild.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeSource.h>
 #include <imgui.h>
@@ -264,6 +265,34 @@ TEST_CASE("landscape world tools: generate builds a pack on a thread, the compon
 	CHECK(world.registry().get<LandscapeWorldComponent>(land).enabled);
 	rt.update(world, 0.016f);
 	CHECK(rt.active());
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("landscape world tools: generate writes the tile size and vertex spacing the dialog chose; a geometry that is no tile is refused")
+{
+	Harness h;
+	const fs::path dir = tempDir("geo");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 3;
+	const std::string pack = (dir / "geo.hlp").string();
+	HE::LandscapeGeometry bad;
+	bad.hCells = 100;   // not a power of two
+	CHECK_FALSE(LWT::startGenerate(world, land, pack, gs, bad).empty());
+	CHECK_FALSE(LWT::buildRunning());
+
+	const HE::LandscapeGeometry chosen = HE::landscapeGeometryFor(128.0f, 1.0f);   // the combos' "128 m" and "1 m"
+	REQUIRE(LWT::startGenerate(world, land, pack, gs, chosen).empty());
+	waitForBuild(world);
+	REQUIRE_FALSE(LWT::lastStatusIsError());
+	std::string err;
+	const auto src = HE::LandscapePackSource::open(pack, &err);
+	REQUIRE_MESSAGE(src, err);
+	CHECK(src->geometry() == chosen);
+	CHECK(src->geometry().hCells == 128);
+	CHECK(src->tilesX() == 3);
 	he_test::removeAllQuiet(dir);
 }
 
