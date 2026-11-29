@@ -41,6 +41,30 @@ migration normalised paint and shares in one sum, which halved both.
   (the fixed blend, the far weight painter, foliage rules by layer); the old masks are cut at `min(sizeX, sizeZ)`, so a
   terrain that is not square gets masks finer than it had on its long side.
 
+## Create makes a tile world (29.11.)
+
+`Create Landscape` (TerrainTools.cpp ~1598) builds the form's shape as before and hands it to `LandscapeWorldTools::startCreate`:
+a pack in the project's `Content/Landscape/<scene>.hlp` (numbered when taken), tiles and spacing from the shape
+(`landscapeGeometryForTerrain`), the landscape from (0, 0) to its size; the create grid and the framing follow. Test:
+`test_landscape_world_ui` "Create Landscape makes a tile world…". With the default material (id 5) the ground is the fixed blend
+(drawn headless on Metal); the button itself was not clicked in a running editor.
+
+## Acceptance for the removal (step 11): NOT met (29.11.)
+
+The plan's gate: Catania on the tile world against the old system, before anything is removed. Same project copy, old scene
+(`StartupScene.before-tiles.hescene`) against the migrated one, the baseline's views (tile camera = old + 50 km), owner's
+config, `scripts/he_perf_capture.py --warmup 900 --frames 120 --no-counters`, Metal, M5, mains, one run each:
+
+| view | old GPU p50 | tiles GPU p50 | old fps | tiles fps | hitches old / tiles | RSS old / tiles |
+|---|---|---|---|---|---|---|
+| 1 (113 m up, looking along the ground) | 7.4 ms | 28.4 ms | 120 | 71 | 0 / 42 | 1021 / 1869 MB |
+| 4 (2100 m up, looking down) | 21.3 ms | 22.3 ms | 92 | 47 | 18 / 0 | 1021 / 1871 MB |
+| 5 (300 m up) | 7.6 ms | 19.2 ms | 120 | 61 | 0 / 58 | 1012 / 1866 MB |
+
+On views 1 and 5 the tile world costs 2.5 to 3.8 times the GPU time of the old landscape and 850 MB more memory (the baseline
+of 26.11. had 1.8 to 2.4 times, with the fixed blend on the tile side; now both draw the Auto Landscape material and RVT). The
+old path is NOT removed until this is found and fixed. Not looked at: where the time goes (no `--detailed` run), a second run.
+
 ## Handoff
 
 - **Topic / step:** 355, step 8 (id 1874). **Open**: part 1 of it is done.
