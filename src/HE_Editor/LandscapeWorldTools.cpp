@@ -49,7 +49,6 @@ namespace LandscapeWorldTools
 {
 namespace
 {
-void drawEditBlock(AppContext& ctx);   // the "Sculpt and Paint" block of the section; with the tile brush at the end of this file
 
 enum class Kind { Generate, Migrate, Import };
 
@@ -540,7 +539,8 @@ void drawSection(AppContext& ctx, Entity entity, const std::function<void()>& af
 		                    static_cast<double>(geo.tileM), tiles * static_cast<double>(HE::landscapeGeometryBudget(geo, 0.0f).tileBytes) / (1024.0 * 1024.0 * 1024.0));
 	}
 
-	drawEditBlock(ctx);
+	ImGui::SeparatorText("Sculpt and Paint");
+	ImGui::TextDisabled("The brushes are in the Landscape mode (viewport toolbar): Sculpt, Paint, Foliage and Water work on the tiles there.");
 
 	ImGui::SeparatorText("Migrate");
 	const Entity terrain = migrationSource(*ctx.world, entity);
@@ -620,7 +620,6 @@ struct EditState
 	HE::LandscapeRuntime* runtime = nullptr;
 	HE::LandscapeEditSource* editsOf = nullptr;                // what `session` was made for: a reopened pack is another overlay
 	std::unique_ptr<HE::LandscapeEditSession> session;
-	bool  on = false;
 	int   tool = 0;                                            // kToolNames
 	float radius = 40.0f, falloff = 20.0f, strength = 0.5f;
 	int   layer = 0;
@@ -713,28 +712,51 @@ namespace
 {
 const char* const kToolNames[] = { "Raise", "Lower", "Smooth", "Flatten", "Paint Layer", "Roughen", "Ramp", "Mountain", "Stamp", "Foliage Mask", "Water" };
 
-void drawEditBlock(AppContext& ctx)
+} // namespace
+
+bool hasTileWorld(HorizonWorld& world) { return !world.registry().view<LandscapeWorldComponent>().empty(); }
+
+// The Landscape mode's panel for a tile world (TerrainTools::renderPanel draws the tab strip and calls this): the mode's five
+// tabs, each arming its brush. `tab`: 0 Sculpt, 1 Paint, 2 Foliage, 3 Water, 4 Setup (no brush).
+void drawModeTab(AppContext& ctx, int tab)
 {
 	EditState& e = es();
-	ImGui::SeparatorText("Sculpt and Paint");
+	HE::Ed::Help::Scope helpScope("Tile Landscape");
 	HE::LandscapeEditSession* session = sessionNow();
 	if (!session)
 	{
-		ImGui::TextDisabled("Open a pack to edit its tiles.");
+		e.tool = -1;
+		ImGui::TextDisabled("The tile landscape has no pack open yet. Make or choose one in its Details section (select the landscape entity).");
 		return;
 	}
-	EditorWidgets::checkbox("Edit Tiles##tlwe", &e.on);
-	if (e.on && ctx.editorConfig.mode != EditorMode::Landscape)
-		ImGui::TextDisabled("The brush works in the Landscape mode: there the left button belongs to it.");
-	Row::combo("Tile Brush##tlwe", &e.tool, kToolNames, 11);
+	// Sculpt's own tools, in kToolNames' numbering (4 Paint Layer, 9 Foliage Mask and 10 Water are the other tabs).
+	static const char* const kSculptNames[] = { "Raise", "Lower", "Smooth", "Flatten", "Roughen", "Ramp", "Mountain", "Stamp" };
+	static const int kSculptTools[] = { 0, 1, 2, 3, 5, 6, 7, 8 };
+	static int sculptPick = 0;
+	if (tab == 0)
+	{
+		Row::combo("Tile Brush##tlwe", &sculptPick, kSculptNames, 8);
+		e.tool = kSculptTools[std::clamp(sculptPick, 0, 7)];
+	}
+	else e.tool = tab == 1 ? 4 : tab == 2 ? 9 : tab == 3 ? 10 : -1;
+	if (tab == 2) ImGui::TextDisabled("The brush thins the foliage out; hold Ctrl to let it grow back.");
+	if (tab == 3) ImGui::TextDisabled("The brush paints water at the level of the ground where the stroke begins; hold Ctrl to erase.");
+	if (tab == 4)
+	{
+		ImGui::TextDisabled("The pack, streaming, the far image and making a new pack are in the landscape entity's Details section.");
+	}
 	if (e.tool == 10)
 	{
 		EditorWidgets::checkbox("Dig Water Bed##tlwe", &e.waterDig);
 		if (e.waterDig) Row::dragFloat("Water Depth##tlwe", &e.waterDepth, 0.1f, 0.1f, 200.0f, "%.1f m");
 	}
-	Row::dragFloat("Brush Radius##tlwe", &e.radius, 0.5f, 1.0f, 800.0f, "%.1f m");
-	Row::dragFloat("Brush Falloff##tlwe", &e.falloff, 0.5f, 0.0f, 400.0f, "%.1f m");
-	Row::dragFloat("Brush Strength##tlwe", &e.strength, 0.01f, 0.01f, 5.0f, "%.2f");
+	if (e.tool >= 0)
+	{
+		Row::dragFloat("Brush Radius##tlwe", &e.radius, 0.5f, 1.0f, 800.0f, "%.1f m");
+		Row::dragFloat("Brush Falloff##tlwe", &e.falloff, 0.5f, 0.0f, 400.0f, "%.1f m");
+		Row::dragFloat("Brush Strength##tlwe", &e.strength, 0.01f, 0.01f, 5.0f, "%.2f");
+		ImGui::TextDisabled("[ and ] resize the brush over the viewport (Shift: the falloff). Ctrl+Z takes a stroke back.");
+	}
 	if (e.tool == 4) Row::dragInt("Paint Layer##tlwe", &e.layer, 0.1f, 0, 11);
 	if (e.tool == 7)
 	{
@@ -761,14 +783,6 @@ void drawEditBlock(AppContext& ctx)
 		Row::dragFloat("Stamp Height##tlwe", &e.stampHeight, 1.0f, -5000.0f, 5000.0f, "%.0f m");
 		ImGui::TextDisabled("A click places a Landscape Stamp entity. Move, turn or scale it in the Scene mode to shift the stamp.");
 	}
-	ImGui::BeginDisabled(!session->canUndo());
-	if (EditorWidgets::button("Undo Stroke##tlwe")) session->undo();
-	ImGui::EndDisabled();
-	ImGui::SameLine();
-	ImGui::BeginDisabled(!session->canRedo());
-	if (EditorWidgets::button("Redo Stroke##tlwe")) session->redo();
-	ImGui::EndDisabled();
-	ImGui::SameLine();
 	ImGui::BeginDisabled(!editsUnsaved());
 	if (EditorWidgets::button("Save Tile Edits##tlwe"))
 	{
@@ -787,7 +801,17 @@ void drawEditBlock(AppContext& ctx)
 		else ImGui::TextDisabled("%s", e.status.c_str());
 	}
 }
-} // namespace
+
+// The tile session's place in its strokes, for the editor's undo history (EditorUndo::setExternalState).
+uint64_t editPosition()
+{
+	HE::LandscapeEditSession* s = sessionNow();
+	return s ? s->position() : 0;
+}
+void moveEditTo(uint64_t position)
+{
+	if (HE::LandscapeEditSession* s = sessionNow()) s->moveTo(position);
+}
 
 void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const ImVec2& rectMin, const ImVec2& rectMax,
                      bool navigating, bool viewportHovered, float dt)
@@ -795,7 +819,8 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	EditState& e = es();
 	// Only in the Landscape mode, like the single landscape's brushes: there the viewport gives the left button to a brush (no picking,
 	// no gizmo, no deselect), in every other mode the same click selects.
-	HE::LandscapeEditSession* session = e.on && ctx.world && ctx.editorConfig.mode == EditorMode::Landscape ? sessionNow() : nullptr;
+	// The mode IS the switch (the "Edit Tiles" box is gone, topic 355 step 8); the Setup tab has no brush (e.tool < 0).
+	HE::LandscapeEditSession* session = e.tool >= 0 && ctx.world && ctx.editorConfig.mode == EditorMode::Landscape ? sessionNow() : nullptr;
 	ImGuiIO& io = ImGui::GetIO();
 	const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !io.KeyAlt;
 	// The button came up, or the brush went away under a stroke: close it, whatever else this frame does.
@@ -807,6 +832,17 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		e.stroke = false;
 	}
 	if (!session || navigating) return;
+	// [ and ] resize the brush from the keyboard (Shift: the falloff), as on the single landscape: over the viewport, not while typing.
+	if (viewportHovered && !io.WantTextInput)
+	{
+		const bool grow = ImGui::IsKeyPressed(ImGuiKey_RightBracket, true), shrink = ImGui::IsKeyPressed(ImGuiKey_LeftBracket, true);
+		if (grow || shrink)
+		{
+			float& v = io.KeyShift ? e.falloff : e.radius;
+			v = grow ? v * 1.1f + 0.05f : v / 1.1f - 0.05f;
+			v = io.KeyShift ? std::clamp(v, 0.0f, 400.0f) : std::clamp(v, 1.0f, 800.0f);
+		}
+	}
 
 	// The mouse ray in absolute metres (the snapshot's camera is relative to the world's floating origin).
 	const ImVec2 mouse = ImGui::GetMousePos();
@@ -914,6 +950,12 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	const bool strokeBegan = !e.stroke;
 	if (!e.stroke)
 	{
+		// One step of the editor's history a stroke (EditorUndo::setExternalState keeps the session's place with it): Ctrl+Z takes
+		// the stroke back like any other edit, and the mountain's path splines are in the same step.
+		static const char* const kStrokeLabels[] = { "Sculpt Landscape", "Sculpt Landscape", "Sculpt Landscape", "Sculpt Landscape", "Paint Landscape",
+		                                              "Sculpt Landscape", "Sculpt Landscape", "Generate Mountain", "Place Landscape Stamp", "Paint Foliage",
+		                                              "Paint Water" };
+		if (ctx.undoSys) ctx.undoSys->snapshotNow(e.tool == 10 && io.KeyCtrl ? "Erase Water" : kStrokeLabels[std::clamp(e.tool, 0, 10)]);
 		session->beginStroke();
 		e.stroke = true;
 		e.flattenTo = static_cast<float>(groundH(p.x, p.z));
@@ -941,11 +983,10 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 			mp.pathWidth = e.mountainPathWidth;
 			const TerrainGenerate::Result res = TerrainGenerate::mountain(tc, area, mp);
 			session->commit();
-			// Its paths as spline entities (the session's heights are absolute metres, its x / z relative to its centre). They
-			// are scene content, so they go into the scene's undo history; the ground itself is the tile brush's own stroke.
+			// Its paths as spline entities (the session's heights are absolute metres, its x / z relative to its centre): scene
+			// content, in the stroke's own undo step (taken above, before anything changed).
 			if (e.mountainSplines && !res.paths.empty())
 			{
-				if (ctx.undoSys) ctx.undoSys->snapshotNow("Mountain Paths");
 				for (const std::vector<TerrainGenerate::PathPoint>& line : res.paths)
 				{
 					std::vector<glm::vec3> pts;

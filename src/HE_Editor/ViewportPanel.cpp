@@ -1858,7 +1858,7 @@ void render(AppContext& ctx, float dt)
 				TerrainTools::sculptInViewport(ctx, s_sceneSnapshot, rectMin, rectMax,
 					navigating, viewportHovered, dt,
 					[](const HE::UUID& meshId) { s_aabbCache.erase(meshId); });
-				// The tile landscape's own brush ("Edit Tiles" in its Details section): a world has one kind of landscape or the other.
+				// The tile landscape's brush (the same mode, LandscapeWorldTools::drawModeTab arms it): a world has one kind of landscape or the other.
 				LandscapeWorldTools::brushInViewport(ctx, s_sceneSnapshot, rectMin, rectMax, navigating, viewportHovered, dt);
 
 				// ── Collaboration name tags ────────────────────────────────

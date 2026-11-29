@@ -1401,6 +1401,23 @@ void renderPanel(AppContext& ctx)
     auto terrainView = reg.view<TerrainComponent>();
     const bool hasTerrain = !terrainView.empty();
 
+    // ── A tile world: the same five tabs, the brushes on its tiles (topic 355, step 8) ──
+    if (!hasTerrain && LandscapeWorldTools::hasTileWorld(*ctx.world))
+    {
+        static int s_tileTab = 0;
+        const SegCell tabs[] = {
+            { "##lsSculpt",  "Sculpt",  "Landscape/Sculpt",  nullptr, true },
+            { "##lsPaint",   "Paint",   "Landscape/Paint",   nullptr, true },
+            { "##lsFoliage", "Foliage", "Landscape/Foliage", nullptr, true },
+            { "##lsWater",   "Water",   "Landscape/Water",   nullptr, true },
+            { "##lsSetup",   "Setup",   "Landscape/Setup",   nullptr, true },
+        };
+        const int pick = segmented(tabs, 5, 5, s_tileTab);
+        if (pick >= 0) s_tileTab = pick;
+        LandscapeWorldTools::drawModeTab(ctx, s_tileTab);
+        return;
+    }
+
     if (!hasTerrain)
     {
         // ── No terrain yet — show creation form ──────────────────────────

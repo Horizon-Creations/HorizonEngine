@@ -2,6 +2,7 @@
 #include "ImGuiSoftwareRaster.h"
 #include "TestFsUtil.h"
 #include "LandscapeWorldTools.h"
+#include "TerrainTools.h"
 #include "StreamingDebugView.h"
 #include "EditorApplication.h"   // AppContext
 #include "EditorCamera.h"
@@ -13,6 +14,7 @@
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/LandscapeEdit.h>
 #include <HorizonScene/LandscapePackBuild.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeSource.h>
@@ -479,6 +481,151 @@ TEST_CASE("streaming view: a running tile landscape shows its tiles and memory; 
 	dump(shown, "streaming_tab_tile_landscape.bmp");
 	// 16 resident tiles in the map: each 8 x 8 pixels of the "resident" green, one of them framed.
 	CHECK(pixelsOf(shown, 70, 170, 90) >= 15 * 8 * 8);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+// ── The Landscape mode on a tile world (topic 355, step 8) ──────────────────────────────────────────────
+// A stroke lives in the edit overlay, megabytes of tiles, not in the world's snapshot: the editor's history keeps the session's
+// place with every entry (EditorUndo::setExternalState), so Ctrl+Z takes a stroke back between any other edits.
+TEST_CASE("landscape mode on tiles: a brush stroke is one step of the editor's undo history, in order with scene edits")
+{
+	HE::ProceduralLandscapeParams p;   // the real tile: the default runtime settings are made for it
+	p.tilesX = p.tilesZ = 12;
+	const auto edits = std::make_shared<HE::LandscapeEditSource>(std::make_shared<HE::ProceduralLandscapeSource>(p));
+	HE::LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, HE::LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 900.0, 3000.0);
+	for (int i = 0; i < 30000 && !rt.store()->settled(); ++i)
+	{
+		rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.store()->settled());
+	HE::LandscapeEditSession session(rt, *edits);
+
+	HorizonWorld world;
+	const Entity box = world.createEntity("Box");
+	world.registry().get_or_emplace<TransformComponent>(box).position = { 1.0f, 0.0f, 0.0f };
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([&] { return session.position(); }, [&](uint64_t at) { session.moveTo(at); });
+
+	const double bx = 5.5 * 512.0, bz = 5.5 * 512.0;
+	const auto ground = [&] {
+		float h = 0.0f;
+		REQUIRE(session.focus(bx, bz, 30.0));
+		REQUIRE(session.heightAt(bx, bz, h));
+		return h;
+	};
+	const auto boxX = [&] {
+		for (auto e : world.registry().view<TransformComponent>()) return world.registry().get<TransformComponent>(e).position.x;
+		return -1.0f;
+	};
+	const auto stroke = [&](float by) {
+		undo.snapshotNow("Sculpt Landscape");     // what the brush does when the button goes down
+		REQUIRE(session.focus(bx, bz, 30.0));
+		session.beginStroke();
+		TerrainComponent& tc = session.terrain();
+		const uint32_t mid = tc.resolution / 2;
+		tc.sculptHeights[static_cast<size_t>(mid) * tc.resolution + mid] += by;
+		session.endStroke();
+	};
+	const float h0 = ground();
+	stroke(60.0f);                                 // 1: a stroke
+	const float h1 = ground();
+	REQUIRE(h1 > h0 + 30.0f);
+	undo.snapshotNow("Move");                      // 2: a scene edit
+	for (auto e : world.registry().view<TransformComponent>()) world.registry().get<TransformComponent>(e).position.x = 7.0f;
+	stroke(60.0f);                                 // 3: another stroke
+	const float h2 = ground();
+	REQUIRE(h2 > h1 + 30.0f);
+	CHECK(undo.undoDepth() == 3);
+	CHECK(undo.undoLabel() == "Sculpt Landscape");
+
+	REQUIRE(undo.undo());                          // takes stroke 3 back, nothing else
+	CHECK(ground() == doctest::Approx(h1).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(7.0f));
+	REQUIRE(undo.undo());                          // the move
+	CHECK(ground() == doctest::Approx(h1).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(1.0f));
+	REQUIRE(undo.undo());                          // stroke 1
+	CHECK(ground() == doctest::Approx(h0).epsilon(0.001));
+	CHECK_FALSE(undo.canUndo());
+
+	REQUIRE(undo.redoSteps(3));                    // all three at once: the session goes straight to its last place
+	CHECK(ground() == doctest::Approx(h2).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(7.0f));
+	REQUIRE(undo.undoSteps(2));                    // back over a stroke and the move in one jump
+	CHECK(ground() == doctest::Approx(h1).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(1.0f));
+}
+
+TEST_CASE("landscape mode on tiles: the mode's panel shows its five tabs and the brush for a tile world; the Details section sends there")
+{
+	Harness h;
+	const fs::path dir = tempDir("mode");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+	const auto modeShot = [&] {
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+		ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+		TerrainTools::renderPanel(ctx);
+		ImGui::End();
+		ImGui::Render();
+		return he_ui::rasterize(ImGui::GetDrawData(), W, H);
+	};
+	CHECK(LWT::hasTileWorld(world));
+
+	// No pack open yet: the tabs and one sentence, not the form that creates a single landscape.
+	LWT::setRuntime(nullptr);
+	const he_ui::Image empty = modeShot();
+	dump(empty, "landscape_mode_tiles_no_pack.bmp");
+	const int emptyInk = ink(empty);
+	CHECK(emptyInk > 500);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "mode.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);   // before the pack opens, as the editor does: an editable runtime opens it with the edit overlay
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+	const he_ui::Image sculpt = modeShot();
+	dump(sculpt, "landscape_mode_tiles_sculpt.bmp");
+	// the brush rows are there: the picture below the tab strip is another one
+	int changed = 0;
+	for (int y = 60; y < 400; ++y)
+		for (int x = 0; x < sculpt.width; ++x)
+		{
+			uint8_t r0, g0, b0, a0, r1, g1, b1, a1;
+			empty.pixel(x, y, r0, g0, b0, a0);
+			sculpt.pixel(x, y, r1, g1, b1, a1);
+			changed += (r0 != r1 || g0 != g1 || b0 != b1) ? 1 : 0;
+		}
+	CHECK(changed > 4000);
+	CHECK(LWT::editPosition() == 0);        // a session exists and stands at its start
+
+	// The Details section has no brush of its own any more: its picture does not change with the mode's tab.
+	const he_ui::Image section = drawSectionShot(ctx, land);
+	dump(section, "landscape_section_no_brush.bmp");
+	CHECK(ink(section) > 1000);
+
+	LWT::setRuntime(nullptr);
 	world.setLandscapeRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
 }

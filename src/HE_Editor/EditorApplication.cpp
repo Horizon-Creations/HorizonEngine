@@ -2236,6 +2236,8 @@ void EditorApplication::OnInit()
 	// Same reason as openScene/m_collab.onWorldReplacing: restore()'s clear()
 	// recycles entt ids, so an RVT segment would alias the loaded snapshot's entities.
 	m_undo.onWorldReplacing([this] { if (m_rvtLandscape) m_rvtLandscape->detach(); });
+	// The tile landscape's strokes are steps of this history (they live in the edit overlay, not in the world's snapshot).
+	m_undo.setExternalState([] { return LandscapeWorldTools::editPosition(); }, [](uint64_t p) { LandscapeWorldTools::moveEditTo(p); });
 
 	if (!m_audioEngine.init())
 		HE_LOG_WARN(Editor, "%s", "EditorApplication: audio engine init failed (no audio playback)");

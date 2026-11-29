@@ -692,7 +692,7 @@ void LandscapeEditSession::endStroke()
 	apply(last, true);
 	m_steps.resize(m_undoAt);
 	m_steps.push_back(std::move(m_stroke));
-	if (m_steps.size() > kMaxSteps) m_steps.erase(m_steps.begin());
+	if (m_steps.size() > kMaxSteps) { m_steps.erase(m_steps.begin()); ++m_dropped; }
 	m_undoAt = m_steps.size();
 	m_stroke.clear();
 }
@@ -707,6 +707,14 @@ bool LandscapeEditSession::undo()
 	apply(tiles, true);
 	m_n = 0;   // the region terrain shows what was undone: assembled again at the next focus()
 	return true;
+}
+
+void LandscapeEditSession::moveTo(uint64_t position)
+{
+	if (m_inStroke) endStroke();
+	const size_t at = position <= m_dropped ? 0 : static_cast<size_t>(std::min<uint64_t>(position - m_dropped, m_steps.size()));
+	while (m_undoAt > at && undo()) {}
+	while (m_undoAt < at && redo()) {}
 }
 
 bool LandscapeEditSession::redo()

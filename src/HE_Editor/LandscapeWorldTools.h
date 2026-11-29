@@ -91,4 +91,14 @@ namespace LandscapeWorldTools
 	bool paintLake(double absX, double absZ, float radius);
 	// True while there are edits no file holds yet.
 	bool        editsUnsaved();
+
+	// ── The Landscape mode on a tile world (topic 355, step 8) ──
+	// A scene with a LandscapeWorldComponent: the mode's panel is drawn by drawModeTab (TerrainTools::renderPanel draws the tab strip:
+	// 0 Sculpt, 1 Paint, 2 Foliage, 3 Water, 4 Setup) and the tab arms the brush; there is no separate switch.
+	bool        hasTileWorld(HorizonWorld& world);
+	void        drawModeTab(AppContext& ctx, int tab);
+	// The edit session's place in its strokes, kept with every entry of the editor's undo history (EditorUndo::setExternalState), so a
+	// stroke is one step of that history.
+	uint64_t    editPosition();
+	void        moveEditTo(uint64_t position);
 }

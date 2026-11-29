@@ -192,6 +192,11 @@ public:
 	bool canRedo() const { return m_undoAt < m_steps.size(); }
 	bool undo();
 	bool redo();
+	// Where the session stands in its strokes, counted from its start (steps that fell off the front included), and the way
+	// back to such a place: the editor's undo history keeps one with every entry (EditorUndo::setExternalState), so a stroke is
+	// undone and redone with everything else. A place before the oldest step still held is as far back as that step.
+	uint64_t position() const { return m_dropped + m_undoAt; }
+	void     moveTo(uint64_t position);
 
 private:
 	struct Change { LandscapeTileKey key; LandscapeTilePtr before, after; };   // before null: the tile was not edited yet
@@ -209,7 +214,8 @@ private:
 	Step  m_stroke;
 	std::vector<Step> m_steps;
 	size_t m_undoAt = 0;
-	static constexpr size_t kMaxSteps = 32;
+	uint64_t m_dropped = 0;                       // steps that fell off the front
+	static constexpr size_t kMaxSteps = 64;       // as many as the editor's history holds (EditorUndo::kMaxEntries)
 };
 
 } // namespace HE
