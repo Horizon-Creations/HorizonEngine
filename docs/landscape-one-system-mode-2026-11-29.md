@@ -57,13 +57,26 @@ config, `scripts/he_perf_capture.py --warmup 900 --frames 120 --no-counters`, Me
 
 | view | old GPU p50 | tiles GPU p50 | old fps | tiles fps | hitches old / tiles | RSS old / tiles |
 |---|---|---|---|---|---|---|
-| 1 (113 m up, looking along the ground) | 7.4 ms | 28.4 ms | 120 | 71 | 0 / 42 | 1021 / 1869 MB |
-| 4 (2100 m up, looking down) | 21.3 ms | 22.3 ms | 92 | 47 | 18 / 0 | 1021 / 1871 MB |
-| 5 (300 m up) | 7.6 ms | 19.2 ms | 120 | 61 | 0 / 58 | 1012 / 1866 MB |
+| 1 (113 m up, looking along the ground) | 7.4 ms | 17.3 ms | 120 | 116 | 0 / 2 | 1340 / 2166 MB |
+| 4 (2100 m up, looking down) | 33.7 ms | 21.5 ms | 114 | 49 | 3 / 7 | 1335 / 2175 MB |
+| 5 (300 m up) | 7.3 ms | 14.2 ms | 120 | 87 | 0 / 23 | 1320 / 2120 MB |
 
-On views 1 and 5 the tile world costs 2.5 to 3.8 times the GPU time of the old landscape and 850 MB more memory (the baseline
-of 26.11. had 1.8 to 2.4 times, with the fixed blend on the tile side; now both draw the Auto Landscape material and RVT). The
-old path is NOT removed until this is found and fixed. Not looked at: where the time goes (no `--detailed` run), a second run.
+(The owner's render settings go in as `--set`, RVT on: `he_perf_capture.py` writes its own config. A first run of this table
+without them, RVT off, read 28.4 / 22.3 / 19.2 ms for the tiles and is void.)
+
+On views 1 and 5 the tile world costs about twice the GPU time of the old landscape and 800 MB more memory, as the baseline of
+26.11. had it. `--detailed` on view 1: G-buffer 6.1 ms (tiles) against 2.2 ms (old). Neither copy had a baked far image (the
+owner's Catania has none either: `Saved/LandscapeFar` does not exist, the bake is Manual), so the tile ground beyond the atlas
+runs the whole material. With the far image baked from the material (625 regions, 674 s, `HE_LANDSCAPE_FAR_BAKE_NOW=1`):
+view 1 16.4 ms, view 4 16.6 ms, view 5 13.6 ms; G-buffer on view 1 5.8 ms. So the far image is not it.
+
+**Where the time is:** the ground between the RVT volume and the atlas's edge. The tile RVT is ONE volume of at most 2048
+pages a side at the project's finest texel (1.6 cm here: 4.2 km across, ~2 km around the camera); tiles are loaded to 8 km; the
+far image (16-32 m texels) only draws beyond that. From 2 km to 8 km every fragment runs the whole landscape material, and at
+a low camera that is most of the picture. The old landscape reads pages there: its RVT is segmented and covers all of it.
+What closes it: a second, coarser RVT tier for the tile ground (e.g. 0.25 m texels: 65 km across), read where the fine volume
+ends. That is renderer work on every backend's tile-ground draw (`SetRvtTileGround` is one rectangle and one consumer today)
+and in `RvtLandscapeTiles.cpp`; not started. The old path is NOT removed while this stands.
 
 ## Handoff
 
