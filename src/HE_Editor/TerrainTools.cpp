@@ -8,6 +8,7 @@
 #include "NotificationStore.h"           // failures go to the footer bell, not to red text
 #include "LandscapeFarBake.h"            // Setup ▸ Far Landscape
 #include "LandscapeWorldTools.h"         // Setup ▸ Tile World (the conversion)
+#include <HorizonScene/Components/LandscapeWorldComponent.h>   // Create Landscape makes a tile world
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/TerrainPaint.h>   // landscape layer brush
 #include <HorizonScene/FoliagePaint.h>   // foliage density-mask brush
@@ -1595,22 +1596,35 @@ void renderPanel(AppContext& ctx)
                     tc.sculptHeights[vi] = gen.vertices[vi * 3 + 1];
             }
 
-            Entity e = ctx.world->createEntity("Terrain");
+            // The landscape is a tile world (topic 355): the form's shape becomes a pack, written on the build
+            // thread, and the entity carries the component that streams it. It lies from (0, 0) to its size,
+            // as every tile world does. The mode shows its tabs as soon as the entity is there; the ground
+            // appears when the pack is written (a moment for a landscape of this form's sizes).
+            if (tc.sculptHeights.empty())
+                tc.sculptHeights.assign(static_cast<size_t>(tc.resolution) * tc.resolution, 0.0f);   // flat: the field a pack is made from
+            Entity e = ctx.world->createEntity("Landscape");
             ctx.world->addComponent(e, TransformComponent{});
-            ctx.world->addComponent(e, tc);
+            ctx.world->addComponent(e, LandscapeWorldComponent{});
             MaterialComponent mc;
             mc.materialAssetId = s_newMaterial != HE::UUID{} ? s_newMaterial : HE::kDefaultTerrainMaterialId;
             ctx.world->addComponent(e, mc);
             if (ctx.renderer && s_newMaterial != HE::UUID{}) ctx.renderer->InvalidateMaterial(s_newMaterial);
-
-            ctx.world->markHierarchyDirty();
-            ctx.selection.set(e);
-            // The new landscape in view, wherever the camera was: it sits at the
-            // origin, and a camera left kilometres away showed nothing at all.
-            if (ctx.editorCamera)
-                ctx.editorCamera->frameArea(glm::vec3(0.0f, tc.heightScale * 0.25f, 0.0f),
-                                            tc.sizeX * 0.5f, tc.sizeZ * 0.5f);
-            HE_LOG_INFO(Editor, "%s", "Editor: created Terrain entity");
+            if (const std::string why = LandscapeWorldTools::startCreate(ctx, e, tc); !why.empty())
+            {
+                HE_LOG_WARN(Editor, "Create Landscape: %s", why.c_str());
+                HE::Ed::notify(HE::Ed::NoteLevel::Important, "The landscape could not be created.", why);
+                ctx.world->destroyEntity(e);
+            }
+            else
+            {
+                ctx.world->markHierarchyDirty();
+                ctx.selection.set(e);
+                // The new landscape in view, wherever the camera was.
+                if (ctx.editorCamera)
+                    ctx.editorCamera->frameArea(glm::vec3(tc.sizeX * 0.5f, tc.heightScale * 0.25f, tc.sizeZ * 0.5f),
+                                                tc.sizeX * 0.5f, tc.sizeZ * 0.5f);
+                HE_LOG_INFO(Editor, "%s", "Editor: created a tile landscape");
+            }
         }
 
         // The create grid in view once per visit of the form, if the camera is far
@@ -1620,7 +1634,7 @@ void renderPanel(AppContext& ctx)
         {
             const float extent = std::max(np.sizeX, np.sizeZ);
             if (glm::length(ctx.editorCamera->position()) > 4.0f * extent + 50.0f)
-                ctx.editorCamera->frameArea(glm::vec3(0.0f), np.sizeX * 0.5f, np.sizeZ * 0.5f);
+                ctx.editorCamera->frameArea(glm::vec3(np.sizeX * 0.5f, 0.0f, np.sizeZ * 0.5f), np.sizeX * 0.5f, np.sizeZ * 0.5f);
             s_createFormFramed = true;
         }
     }

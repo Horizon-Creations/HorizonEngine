@@ -4946,7 +4946,7 @@ void EditorApplication::OnRender(float dt)
 			// Emitting it as debug lines means it's depth-tested by the backend —
 			// closer objects occlude it per-pixel, like any 3D mesh.
 			if (m_editorConfig.mode == EditorMode::Landscape && !m_isPlaying &&
-			    m_editorWorld->registry().view<TerrainComponent>().empty())
+			    m_editorWorld->registry().view<TerrainComponent>().empty() && !LandscapeWorldTools::hasTileWorld(*m_editorWorld))
 			{
 				TerrainComponent preview;
 				preview.sizeX       = m_editorConfig.newTerrain.sizeX;
@@ -4975,9 +4975,9 @@ void EditorApplication::OnRender(float dt)
 
 				const glm::vec3 colMid (0.30f, 0.85f, 0.45f);
 				const glm::vec3 colEdge(0.50f, 1.00f, 0.65f); // boundary, brighter
+				// Where the landscape will lie: a tile world starts at (0, 0), it is not centred on the origin.
 				auto vert = [&](int xi, int zi) {
-					return glm::vec3(-halfX + xi * stepX, hpre[zi * gridN + xi],
-					                 -halfZ + zi * stepZ);
+					return glm::vec3(xi * stepX, hpre[zi * gridN + xi], zi * stepZ) - glm::vec3(m_editorWorld->origin());
 				};
 				for (int zi = 0; zi < gridN; ++zi)
 					for (int xi = 0; xi < gridN; ++xi)

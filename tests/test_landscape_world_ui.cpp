@@ -487,6 +487,52 @@ TEST_CASE("streaming view: a running tile landscape shows its tiles and memory; 
 	he_test::removeAllQuiet(dir);
 }
 
+TEST_CASE("landscape mode: Create Landscape makes a tile world from the form's shape, small tiles for a small landscape")
+{
+	Harness h;
+	HorizonWorld world;
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	ctx.world = &world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	TerrainComponent shape;                       // what the form builds: 300 m, 0.5 m apart, a slope
+	shape.sizeX = shape.sizeZ = 300.0f;
+	shape.resolution = 513;
+	shape.sculptHeights.assign(513u * 513u, 0.0f);
+	for (uint32_t z = 0; z < 513; ++z)
+		for (uint32_t x = 0; x < 513; ++x) shape.sculptHeights[static_cast<size_t>(z) * 513 + x] = static_cast<float>(x) * 0.1f;
+	REQUIRE(LWT::startCreate(ctx, land, shape).empty());
+	waitForBuild(world);
+	REQUIRE_FALSE(LWT::lastStatusIsError());
+	const auto& lw = world.registry().get<LandscapeWorldComponent>(land);
+	REQUIRE_FALSE(lw.pack.empty());
+	std::string err;
+	const auto src = HE::LandscapePackSource::open(lw.pack, &err);
+	REQUIRE_MESSAGE(src, err);
+	CHECK(src->geometry().tileM == 128.0f);
+	CHECK(src->geometry().hCells == 256);      // 0.59 m between the form's samples: the 0.5 m tile
+	CHECK(src->tilesX() == 3);
+	CHECK(src->tilesZ() == 3);
+	// From (0, 0): the form's west edge (height 0) is tile (0, 0)'s first column, its east edge (51.2 m) is in tile (2, 0).
+	HE::LandscapeTile t;
+	REQUIRE(src->load({ 0, 0 }, 1, t));
+	CHECK(lw.heightMinM + t.heights[0][0] * lw.heightScaleM / 65535.0f == doctest::Approx(0.0f).epsilon(0.01).scale(1.0));
+	REQUIRE(src->load({ 2, 0 }, 1, t));
+	const int col = static_cast<int>((300.0f - 256.0f) / 0.5f);   // x = 300 m
+	CHECK(lw.heightMinM + t.heights[0][static_cast<size_t>(col)] * lw.heightScaleM / 65535.0f == doctest::Approx(51.2f).epsilon(0.02));
+	// A second landscape of the same scene does not write over the first one's pack.
+	const std::string first = lw.pack;
+	const Entity other = world.createEntity("Landscape 2");
+	world.registry().emplace<LandscapeWorldComponent>(other);
+	REQUIRE(LWT::startCreate(ctx, other, shape).empty());
+	waitForBuild(world);
+	CHECK(world.registry().get<LandscapeWorldComponent>(other).pack != first);
+	std::error_code ec;
+	fs::remove(world.registry().get<LandscapeWorldComponent>(other).pack, ec);
+	fs::remove(first, ec);
+}
+
 // ── The Landscape mode on a tile world (topic 355, step 8) ──────────────────────────────────────────────
 // A stroke lives in the edit overlay, megabytes of tiles, not in the world's snapshot: the editor's history keeps the session's
 // place with every entry (EditorUndo::setExternalState), so Ctrl+Z takes a stroke back between any other edits.

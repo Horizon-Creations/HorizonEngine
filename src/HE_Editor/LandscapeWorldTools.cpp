@@ -305,6 +305,27 @@ bool sceneHasSingleLandscape(HorizonWorld& world)
 
 bool convertRunning() { return conv().job.running(); }
 
+std::string startCreate(AppContext& ctx, Entity target, const TerrainComponent& shape)
+{
+	if (!ctx.world) return "No scene is open.";
+	// Where the pack goes: the project's Content/Landscape, named after the scene; without a project (a test, a scratch world) the
+	// system's temporary folder. A name that is taken gets a number: an older landscape's pack is never written over.
+	std::error_code ec;
+	fs::path dir = projectDirOf(ctx);
+	dir = dir.empty() ? fs::temp_directory_path(ec) / "HorizonLandscape" : dir / "Content" / "Landscape";
+	fs::create_directories(dir, ec);
+	const std::string stem = ctx.currentScenePath.empty() ? std::string("Landscape") : fs::path(ctx.currentScenePath).stem().string();
+	fs::path file = dir / (stem + ".hlp");
+	for (int i = 2; fs::exists(file, ec) && i < 1000; ++i) file = dir / (stem + "_" + std::to_string(i) + ".hlp");
+	HE::LandscapeMigrateParams mp;
+	// The vertices the form asked for and tiles the landscape's size (a 300 m island is nine 128 m tiles).
+	mp.geometry = HE::landscapeGeometryForTerrain(std::max(shape.sizeX, shape.sizeZ), shape.resolution);
+	const std::string out = absolutePath(file.string());
+	return begin(*ctx.world, target, out, Kind::Generate, "Creating the landscape", [copy = shape, mp, out](const HE::LandscapeBuildOptions& o) {
+		return HE::migrateTerrainToPack(copy, out, mp, o);
+	});
+}
+
 std::string startConvertScene(AppContext& ctx)
 {
 	Convert& c = conv();

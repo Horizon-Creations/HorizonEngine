@@ -5,6 +5,7 @@
 #include <string>
 
 struct AppContext;
+struct TerrainComponent;
 struct ImVec2;
 class  RenderWorld;
 namespace HE { class LandscapeRuntime; }
@@ -95,6 +96,10 @@ namespace LandscapeWorldTools
 	// ── The Landscape mode on a tile world (topic 355, step 8) ──
 	// A scene with a LandscapeWorldComponent: the mode's panel is drawn by drawModeTab (TerrainTools::renderPanel draws the tab strip:
 	// 0 Sculpt, 1 Paint, 2 Foliage, 3 Water, 4 Setup) and the tab arms the brush; there is no separate switch.
+	// The Landscape mode's Create form: `target` (an entity with a LandscapeWorldComponent) gets a pack made from `shape`, the
+	// landscape the form describes (size, resolution, heights from noise or a heightmap), with its south-west corner at (0, 0).
+	// The pack is written on the build thread into the project's Content/Landscape; pump() gives it to the component. "" or why not.
+	std::string startCreate(AppContext& ctx, Entity target, const TerrainComponent& shape);
 	bool        hasTileWorld(HorizonWorld& world);
 	void        drawModeTab(AppContext& ctx, int tab);
 	// The edit session's place in its strokes, kept with every entry of the editor's undo history (EditorUndo::setExternalState), so a
