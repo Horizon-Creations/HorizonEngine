@@ -357,7 +357,7 @@ void StreamlineDlss::beginFrame(uint32_t frameIndex)
 {
 #ifdef HE_HAVE_STREAMLINE
     m_token = nullptr;
-    if (!m_initialized) return;
+    if (!m_initialized || m_latencySuspended) return;
     Fns& f = fns(m_fns);
     sl::FrameToken* token = nullptr;
     if (f.getNewFrameToken(token, &frameIndex) != sl::Result::eOk || !token) return;
@@ -410,11 +410,18 @@ void StreamlineDlss::setReflexMode(int mode)
     applyReflex();
 }
 
+void StreamlineDlss::suspendLatency(bool suspended)
+{
+    if (suspended == m_latencySuspended) return;
+    m_latencySuspended = suspended;
+    applyReflex();
+}
+
 void StreamlineDlss::applyReflex()
 {
 #ifdef HE_HAVE_STREAMLINE
     if (!m_initialized || !m_reflex) return;
-    const int mode = m_fgLoaded ? std::max(m_reflexWanted, 1) : m_reflexWanted;
+    const int mode = m_latencySuspended ? 0 : m_fgLoaded ? std::max(m_reflexWanted, 1) : m_reflexWanted;
     if (mode == m_reflexApplied) return;
     sl::ReflexOptions ro{};
     ro.mode = mode == 2 ? sl::ReflexMode::eLowLatencyWithBoost : mode == 1 ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eOff;

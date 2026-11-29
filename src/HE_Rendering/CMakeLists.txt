@@ -276,14 +276,16 @@ endif()
 # Built everywhere, like he_streamline: a stub without HE_HAVE_XESS.
 add_library(he_xess STATIC
     src/Backends/Xess/XessSr.cpp
-    include/Backends/Xess/XessSr.h)
+    src/Backends/Xess/XessFg.cpp
+    include/Backends/Xess/XessSr.h
+    include/Backends/Xess/XessFg.h)
 target_include_directories(he_xess PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
 target_link_libraries(he_xess PRIVATE glm::glm HorizonCore)
 target_compile_definitions(he_xess PRIVATE HE_RENDERING_BUILD_DLL)
 if(HE_HAVE_XESS AND TARGET Vulkan::Vulkan)   # xess_vk.h needs the Vulkan headers
     target_include_directories(he_xess PRIVATE ${HE_XESS_INCLUDE_DIRS})
     target_compile_definitions(he_xess PRIVATE HE_HAVE_XESS)
-    target_link_libraries(he_xess PRIVATE Vulkan::Vulkan)
+    target_link_libraries(he_xess PRIVATE Vulkan::Vulkan dxgi)   # dxgi: XeSS-FG's swapchain from a native factory
 endif()
 
 # ─── D3D12 Backend ─────────────────────────────────────────────────────────────

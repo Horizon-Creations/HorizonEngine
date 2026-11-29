@@ -353,6 +353,7 @@ public:
         // than 2x on GPUs with multi frame generation).
         int  maxFrameGeneration = 1;
         int  maxFrameGenerationDLSS = 1;
+        int  maxFrameGenerationXeSS = 1;   // Intel XeSS-FG's (with XeSS; D3D12; 2x on non-Intel GPUs)
         // NVIDIA Reflex low latency (D3D12 / Vulkan with Streamline on an NVIDIA GPU; SetLowLatencyMode).
         bool supportsReflex = false;
         // A second window with its own widget tree (docs/he-apps-plan.md §13.3).

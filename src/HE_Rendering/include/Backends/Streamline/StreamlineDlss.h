@@ -109,6 +109,9 @@ public:
     // NVIDIA Reflex low latency: 0 off, 1 on, 2 on + boost; while DLSS-G is loaded at least on.
     bool reflexAvailable() const { return m_reflex; }
     void setReflexMode(int mode);
+    // Another latency reduction owns the frames (Intel XeLL under XeSS-FG, which allows no other): Reflex off, no sleep,
+    // no frame token or markers from here until it is given back.
+    void suspendLatency(bool suspended);
 
     bool frameGenAvailable() const { return m_fgAvailable; }
     int  frameGenMax() const { return m_fgMax; }              // frames shown per rendered one (1 + generated)
@@ -137,6 +140,7 @@ private:
     int         m_fgMax = 1, m_fgMode = 1;
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it
     int         m_reflexWanted = 1, m_reflexApplied = -1;
+    bool        m_latencySuspended = false;
     void        applyReflex();
     void*       m_module = nullptr;
     void*       m_fns = nullptr;   // the resolved function table (Streamline.cpp)

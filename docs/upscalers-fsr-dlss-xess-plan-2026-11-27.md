@@ -241,6 +241,21 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      `privateData` is set where the device has it (XeSS makes private data slots without asking). A device that refuses
      XeSS's needs is made again without XeSS. Jitter as FSR's on Vulkan (as is), output in GENERAL, inputs SHADER_READ.
      `he_streamline` / `he_xess` now build on every platform (stubs without the SDKs): VulkanRenderer.h asks them inline.
+  21. **Intel XeSS Frame Generation + XeLL, D3D12** (Hive step 19; `XessFg.{h,cpp}` in he_xess): libxess_fg.dll +
+     libxell.dll beside the module; XeLL and XeSS-FG contexts after the device, connected (`SetLatencyReduction`); max from
+     `xefgSwapChainGetProperties` (non-Intel: 1 generated = 2x). The first game frame that wants it (fgWanted ≥ 2, XeSS
+     the upscaler, not on a swapchain FSR-FG / DLSS-G holds) replaces the swapchain by XeSS-FG's proxy
+     (`InitFromSwapChainDesc` from a native factory, the old one released first; once per run, FSR's pattern; failure =
+     plain swapchain again). **XeLL owns latency while the proxy is in place** (Intel: no other beside it):
+     `StreamlineDlss::suspendLatency` turns Reflex off and stops its token / sleep / markers; XeLL sleeps at Render's start
+     and marks simulation / render submit / present with one frame id = the tags' and `xefgSwapChainSetPresentId`'s.
+     Tags `UNTIL_NEXT_PRESENT` in their Present states: depth + velocity (scene size), hudless + the UI alone (back-buffer
+     size, DLSS-G's `fgHudless` / `fgUi`, drawn for XeSS-FG too); constants: the engine's view / projection memcpy'd
+     (DirectXMath's row-vector layout = glm's memory), XeSS's jitter, MV scale (−sceneW, −sceneH); UI composition ON
+     (mode AUTO from the tags; `HE_XESS_FG_UIINTERP=1` = Intel's default interpolation, A/B). `Capabilities::
+     maxFrameGenerationXeSS`, `GraphicsSupport::maxFrameGenerationXeSS`, settings / Preferences follow XeSS. Shutdown:
+     the proxy released, then `xefgSwapChainDestroy`, then XeLL. Switches `HE_XESS_FG=0`, `HE_XESS_FG_STATS=1` (DLSS-G's
+     line format: fgstats.ps1 reads it).
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -372,6 +387,10 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   the Vulkan number re-earned on the 1.3 instance. Screenshots mid-pan (`C:\hwfg\sw_*_fg.png`): HUD text and bar whole and
   sharp over the moving sky behind the half-transparent panel, no double edges. Still not judged: what a generated frame
   alone looks like (PrintWindow catches whichever frame is on screen), fast motion, disocclusion.
+  **XeSS-FG on D3D12** (in front, same scene and pan, XeSS native AA): 153 fps without → 111 rendered / 223 shown with 2x
+  (+46 %), status 0x0, Reflex reported off while XeLL ran, 0 errors, exit 0; HUD whole and sharp mid-pan. DLSS-G on D3D12
+  after it unchanged (109 / 218). In the background XeSS-FG still shows 2.00 (it paces itself on non-Intel GPUs) but the
+  rendered rate is throttled (~58 fps). Editor dump with XeSS + XeSS-FG loaded: 0 errors.
   **Game DLL trap:** building HorizonGame refreshes `build/engine_bundle/HorizonEngine.dll`, but `deploy/Game` only when
   the exe relinks — copy the bundle's DLL into a test export, or the run measures the old code.
   **Witness trap:** `cap.ps1` clears `HE_DUMP_*` only — an `HE_FSR_*`/`HE_TAA_*` switch set for one capture stays

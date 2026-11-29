@@ -359,6 +359,7 @@ static int frameGenerationMax()
     const std::string u = upscaler();
     if (u == "FSR")  return std::clamp(support().maxFrameGeneration, 1, kFrameGenMax);
     if (u == "DLSS") return std::clamp(support().maxFrameGenerationDLSS, 1, kFrameGenMax);
+    if (u == "XeSS") return std::clamp(support().maxFrameGenerationXeSS, 1, kFrameGenMax);
     return 1;
 }
 

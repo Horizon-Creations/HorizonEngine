@@ -398,6 +398,15 @@ TEST_CASE("Player settings: frame generation starts at the project's")
     CHECK(settings::frameGeneration() == 2);
     g.maxFrameGeneration = 1;                       // this machine cannot
     CHECK(settings::frameGeneration() == 1);
+
+    // Intel XeSS brings its own frame generation (XeSS-FG), with its own maximum.
+    g.xess = true;
+    g.maxFrameGenerationXeSS = 2;
+    settings::setUpscaler("XeSS");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2 });
+    CHECK(settings::frameGeneration() == 2);        // the project's 2x, now runnable again
+    g.maxFrameGenerationXeSS = 1;
+    CHECK(settings::frameGenerationModes().empty());
 }
 
 TEST_CASE("Player settings: upscaler choices survive JSON, and alone keep the prefs key")

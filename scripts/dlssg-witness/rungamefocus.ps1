@@ -5,7 +5,7 @@ param([string]$Name, [string]$Dir, [string]$Extra = "", [int]$Seconds = 20, [swi
 # The log goes to C:\hwfg\<Name>.log.
 Get-ChildItem env: | Where-Object { $_.Name -like 'HE_*' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:HE_COLLAB_OFFLINE = "1"; $env:HE_NET_LOOPBACK_ONLY = "1"; $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = $(if ($Background) { "0" } else { "1" })
-$env:HE_FSR_FG_STATS = "1"; $env:HE_DLSS_FG_STATS = "1"
+$env:HE_FSR_FG_STATS = "1"; $env:HE_DLSS_FG_STATS = "1"; $env:HE_XESS_FG_STATS = "1"
 $appdata = "C:\hwfg\ad_$Name"; if (Test-Path $appdata) { Remove-Item -Recurse -Force $appdata }
 New-Item -ItemType Directory -Force $appdata | Out-Null; $env:APPDATA = $appdata
 foreach ($kv in ($Extra -split ' ' | Where-Object { $_ })) { $k, $v = $kv -split '=', 2; Set-Item "env:$k" $v }

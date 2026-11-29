@@ -71,6 +71,7 @@
 #include "Backends/D3D12/D3D12Fsr.h"                  // AMD FSR (AAMethod::FSR)
 #include "Backends/Streamline/StreamlineDlss.h"       // NVIDIA DLSS through Streamline (AAMethod::DLSS)
 #include "Backends/Xess/XessSr.h"                     // Intel XeSS Super Resolution (AAMethod::XeSS)
+#include "Backends/Xess/XessFg.h"                     // Intel XeSS Frame Generation + XeLL (with XeSS)
 #include <SDL3/SDL.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -2131,6 +2132,13 @@ struct D3D12RendererImpl
     bool     dlssgFrame = false, dlssgWasOn = false;   // DLSS Frame Generation this frame / last frame (Render)
     uint64_t dlssgRendered = 0, dlssgShown = 0;         // HE_DLSS_FG_STATS
     uint32_t dlssgPerFrame[4] = {}, dlssgOccluded = 0;  // ... per 240-frame interval
+    // Intel XeSS Frame Generation (XessFg.h, XeSS as the upscaler): its proxy swapchain replaces the game's on the first
+    // frame that wants it (once per run, like FSR's), XeLL then owns the latency. One id per frame for XeLL's sleep and
+    // markers, the tags and the present id.
+    bool     xfgTried = false, xfgFrame = false, xfgWasOn = false;
+    uint32_t xfgFrameId = 1;                            // XeSS-FG warns about a frame id of 0
+    uint64_t xfgRendered = 0, xfgShown = 0;             // HE_XESS_FG_STATS
+    uint32_t xfgPerFrame[4] = {};
     // DLSS Frame Generation on / off: Streamline's feature loaded or not, and the swapchain made again through its factory
     // proxy (NVIDIA's pattern). The GPU idle, the back buffers released, the same description, then the buffers again.
     void remakeSwapchainForDlssG(bool load)
@@ -12828,6 +12836,8 @@ void D3D12Renderer::Initialize(HE::Window* window)
     laps.mark("createPostFXPipelines");
     m_impl->fsr.load();   // AMD FSR's loader DLL beside the exe, if it is there (supportsFSR)
     HE::XessSr::instance().initD3D12(m_impl->device.Get());   // Intel XeSS, any vendor with SM 6.4 (supportsXeSS)
+    if (HE::XessSr::instance().available())
+        HE::XessFg::instance().init(m_impl->device.Get());   // ... and its frame generation + XeLL (maxFrameGenerationXeSS)
     // The deferred path (Thema 150) after both: it needs the scene root
     // signature and the material resources from createPipeline, and the flag
     // it feeds is read together with postFxReady (GetCapabilities).
@@ -13077,6 +13087,7 @@ void D3D12Renderer::Shutdown()
     m_impl->fence.Reset();
     m_impl->rtvHeap.Reset();
     m_impl->swapchain.Reset();
+    HE::XessFg::instance().shutdown();   // its proxy gone (above): XeSS-FG (with the native swapchain), then XeLL
     m_impl->cmdQueue.Reset();
     m_impl->slQueueProxy.Reset();
     m_impl->slFactoryProxy.Reset();   // Streamline's proxies, after the swapchain and queue made through them
@@ -15338,7 +15349,7 @@ void D3D12Renderer::DrawViewportFrame()
         p.runPostFX(p.cmdList.Get(), p.viewportW, p.viewportH);
 
         // Frame generation: the finished frame BEFORE its UI, so FG can keep the UI out of the interpolation.
-        if ((p.fgFrame || p.dlssgFrame) && p.fgHudless)
+        if ((p.fgFrame || p.dlssgFrame || p.xfgFrame) && p.fgHudless)
         {
             p.barrier12(p.cmdList.Get(), p.viewportRT.Get(), p.viewportState, D3D12_RESOURCE_STATE_COPY_SOURCE);
             p.viewportState = D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -15364,8 +15375,8 @@ void D3D12Renderer::DrawViewportFrame()
         p.renderUIPass12(p.cmdList.Get(), p.frameIndex,
                          static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
                          m_contentManager);
-        // DLSS-G's UI buffer: the same UI once more, alone (the same constants rewritten into the same slots).
-        if (p.dlssgFrame && p.fgUi && p.viewportW == p.fgUi->GetDesc().Width && p.viewportH == p.fgUi->GetDesc().Height)
+        // DLSS-G's / XeSS-FG's UI buffer: the same UI once more, alone (the same constants rewritten into the same slots).
+        if ((p.dlssgFrame || p.xfgFrame) && p.fgUi && p.viewportW == p.fgUi->GetDesc().Width && p.viewportH == p.fgUi->GetDesc().Height)
         {
             p.barrier12(p.cmdList.Get(), p.fgUi.Get(), p.fgUiState, D3D12_RESOURCE_STATE_RENDER_TARGET);
             const auto urtv = p.fgUiRtvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -15467,19 +15478,25 @@ void D3D12Renderer::Render()
     // Streamline's frame: one token for the constants, DLSS-G's tags and the Reflex / PC Latency markers (DLSS-G pairs
     // them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
     HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    // Intel XeSS-FG's swapchain in place: XeLL owns the latency (Intel allows no other beside it), Reflex is suspended.
+    HE::XessFg& xfg = HE::XessFg::instance();
+    sl.suspendLatency(xfg.swapchainReplaced());
     if (sl.initialized())
     {
         sl.beginFrame(++p.slFrameIndex);
         sl.marker(HE::StreamlineDlss::Marker::SimulationStart);
         sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
     }
+    xfg.beginFrame(p.xfgFrameId);
+    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::SimulationStart);
+    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::SimulationEnd);
     p.logReactiveStats();   // HE_FSR_REACTIVE_STATS: last frame's mask (a flush, witness runs only)
     p.logVelocityStats();   // HE_TAA_VELOCITY_STATS: last frame's motion (likewise)
 
     // FSR frame generation on the game's swapchain: the first frame that wants it replaces the swapchain by FSR's frame
     // interpolation proxy (one flush, once per run; AMD's sample pattern). Kept afterwards; FG switches per frame.
     const bool fgWant = p.fgWanted >= 2 && p.swapchainPostFx && p.postFxReady && p.fsrFrame()
-                     && p.fsr.frameGenAvailable(p.device.Get());
+                     && p.fsr.frameGenAvailable(p.device.Get()) && !xfg.swapchainReplaced();
     if (fgWant && !p.fgTried)
     {
         p.fgTried = true;
@@ -15499,9 +15516,31 @@ void D3D12Renderer::Render()
     // again through Streamline's factory on each switch (NVIDIA's pattern: no overhead while it is off). Not on a
     // swapchain FSR's frame generation already replaced (once per run).
     const bool dlssgWant = p.fgWanted >= 2 && p.swapchainPostFx && p.postFxReady && p.dlssFrame() && sl.frameGenAvailable()
-                        && !p.fsr.swapchainReplaced();
-    if (sl.frameGenAvailable() && dlssgWant != sl.frameGenLoaded() && !p.fsr.swapchainReplaced())
+                        && !p.fsr.swapchainReplaced() && !xfg.swapchainReplaced();
+    if (sl.frameGenAvailable() && dlssgWant != sl.frameGenLoaded() && !p.fsr.swapchainReplaced() && !xfg.swapchainReplaced())
         p.remakeSwapchainForDlssG(dlssgWant);
+    // Intel XeSS Frame Generation (XeSS as the upscaler): the first frame that wants it replaces the swapchain by its proxy
+    // (one flush, once per run; not on a swapchain FSR's frame generation or DLSS-G holds). Kept afterwards.
+    const bool xfgWant = p.fgWanted >= 2 && p.swapchainPostFx && p.postFxReady && p.xessFrame() && xfg.available()
+                      && !p.fsr.swapchainReplaced() && !sl.frameGenLoaded();
+    if (xfgWant && !p.xfgTried)
+    {
+        p.xfgTried = true;
+        p.waitForAllFrames();
+        for (UINT i = 0; i < k_frameCount; ++i) p.renderTargets[i].Reset();
+        IDXGISwapChain3* raw = p.swapchain.Detach();   // released by XessFg (one swapchain per window)
+        xfg.replaceSwapchain(&raw, p.cmdQueue.Get());   // on failure a plain swapchain again
+        p.swapchain.Attach(raw);
+        if (!p.swapchain) throw std::runtime_error("D3D12Renderer: no swapchain after the XeSS-FG attempt");
+        for (UINT i = 0; i < k_frameCount; ++i)
+        {
+            if (FAILED(p.swapchain->GetBuffer(i, IID_PPV_ARGS(&p.renderTargets[i]))))
+                throw std::runtime_error("D3D12Renderer: GetBuffer after the XeSS-FG swapchain failed");
+            p.device->CreateRenderTargetView(p.renderTargets[i].Get(), nullptr, p.rtvHandle(i));
+        }
+        p.frameIndex = p.swapchain->GetCurrentBackBufferIndex();
+        sl.suspendLatency(xfg.swapchainReplaced());
+    }
 
     // The packaged game (SetSwapchainPostProcessing): the post chain — HDR,
     // bloom, tonemap, AA, TAA, SSR — exists only in the viewport frame, so the
@@ -15566,10 +15605,12 @@ void D3D12Renderer::Render()
     // recording; a size change makes them again).
     p.fgFrame = false;
     p.dlssgFrame = false;
+    p.xfgFrame = false;
     const bool fsrFg = fgWant && gameFrame && p.fsr.swapchainReplaced()
                     && p.fsr.ensureFrameGen(p.device.Get(), bbW, bbH, bbDesc.Format);
     const bool dlssFg = dlssgWant && gameFrame && sl.frameGenLoaded();
-    if (fsrFg || dlssFg)
+    const bool xessFg = xfgWant && gameFrame && xfg.swapchainReplaced();
+    if (fsrFg || dlssFg || xessFg)
     {
         if (!p.fgHudless || p.fgHudless->GetDesc().Width != bbW || p.fgHudless->GetDesc().Height != bbH)
         {
@@ -15583,7 +15624,7 @@ void D3D12Renderer::Render()
                 p.fgHudless.Reset();
             p.fgHudlessState = D3D12_RESOURCE_STATE_COPY_DEST;
         }
-        if (dlssFg && (!p.fgUi || p.fgUi->GetDesc().Width != bbW || p.fgUi->GetDesc().Height != bbH))
+        if ((dlssFg || xessFg) && (!p.fgUi || p.fgUi->GetDesc().Width != bbW || p.fgUi->GetDesc().Height != bbH))
         {
             p.waitForAllFrames();
             p.fgUi.Reset();
@@ -15606,6 +15647,7 @@ void D3D12Renderer::Render()
         }
         p.fgFrame = fsrFg && p.fgHudless != nullptr;
         p.dlssgFrame = dlssFg && p.fgHudless != nullptr;
+        p.xfgFrame = xessFg && p.fgHudless != nullptr;
     }
 
     {
@@ -15613,6 +15655,7 @@ void D3D12Renderer::Render()
         p.waitForFrame(p.frameIndex);
     }
     sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command list is recorded from here
+    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitStart);
 
     // Reap this slot's timestamps from k_frameCount frames ago: the fence wait
     // above guarantees the resolve completed, so the mapped read never stalls.
@@ -15751,6 +15794,43 @@ void D3D12Renderer::Render()
             p.dlssgWasOn = dlssgOn;
         }
 
+        // Intel XeSS-FG: depth and velocity at the scene size, hudless + the UI alone at the back buffer's (UI composited
+        // over the interpolated hudless frame), in the states they are in at Present; this frame's unjittered matrices and
+        // XeSS's jitter; then on / off. The proxy generates inside Present (setPresentId names this frame's tags).
+        if (xfg.swapchainReplaced())
+        {
+            const bool xfgOn = p.xfgFrame && p.taaFrame && p.viewportDepth && p.taaVelocityRT;
+            if (xfgOn)
+            {
+                constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                const uint64_t nowNs = SDL_GetTicksNS();
+                HE::XessFg::Frame f;
+                f.cmd = p.cmdList.Get();
+                f.frameId = p.xfgFrameId;
+                f.depth   = { p.viewportDepth.Get(), uint32_t(D3D12_RESOURCE_STATE_DEPTH_WRITE), p.sceneW, p.sceneH };
+                f.motion  = { p.taaVelocityRT.Get(), uint32_t(p.taaVelocityState), p.sceneW, p.sceneH };
+                f.hudless = { p.fgHudless.Get(), uint32_t(kRead), bbW, bbH };
+                if (p.fgUi && p.fgUiState == kRead)
+                    f.ui = { p.fgUi.Get(), uint32_t(kRead), bbW, bbH };
+                f.view = p.m_renderWorld.camera.view;
+                f.proj = p.m_renderWorld.camera.projection;
+                f.jitter = p.fsrJitter;
+                // Velocity is uvNow - uvPrev at the scene size; XeSS-FG wants pixels back to the previous frame.
+                f.mvecScale = glm::vec2(-float(p.sceneW), -float(p.sceneH));
+                f.frameMs = p.fgLastNs ? float(double(nowNs - p.fgLastNs) * 1e-6) : 0.0f;
+                f.reset = !p.xfgWasOn;
+                p.fgLastNs = nowNs;
+                if (!xfg.tag(f))
+                {
+                    static bool s_xtagLogged = false;
+                    if (!s_xtagLogged) { s_xtagLogged = true; HE_LOG_WARN(RHI, "%s", "D3D12Renderer: XeSS-FG tags failed"); }
+                }
+            }
+            if (xfgOn != p.xfgWasOn || xfgOn) xfg.setEnabled(xfgOn, p.fgWanted);
+            if (xfgOn && !p.xfgWasOn) { p.xfgRendered = p.xfgShown = 0; for (uint32_t& c : p.xfgPerFrame) c = 0; }
+            p.xfgWasOn = xfgOn;
+        }
+
         // The overlay (if any) draws on top of the copied image.
         p.cmdList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         D3D12_VIEWPORT vp{ 0, 0, static_cast<float>(bbW), static_cast<float>(bbH), 0.0f, 1.0f };
@@ -15830,6 +15910,9 @@ void D3D12Renderer::Render()
         p.cmdQueue->ExecuteCommandLists(1, lists);
         sl.marker(HE::StreamlineDlss::Marker::RenderSubmitEnd);
         sl.marker(HE::StreamlineDlss::Marker::PresentStart);
+        xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitEnd);
+        xfg.marker(p.xfgFrameId, HE::XessFg::Marker::PresentStart);
+        xfg.setPresentId(p.xfgFrameId);
         // PRESENT_ALLOW_TEARING is only valid on a swapchain created with the matching
         // flag AND when unsynced (sync interval 0). Gate it on the queried capability.
         if (p.vsync)
@@ -15837,7 +15920,31 @@ void D3D12Renderer::Render()
         else
             prHr = p.swapchain->Present(0, p.allowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         sl.marker(HE::StreamlineDlss::Marker::PresentEnd);
+        xfg.marker(p.xfgFrameId, HE::XessFg::Marker::PresentEnd);
     }
+    // HE_XESS_FG_STATS=1: frames XeSS-FG showed per rendered one (its last present's count), every 240 game frames — the
+    // DLSS-G line's format, so scripts/dlssg-witness/fgstats.ps1 reads both.
+    if (xfg.swapchainReplaced() && p.swapchainPostFx)
+    {
+        static const bool s_xStats = [] { const char* e = std::getenv("HE_XESS_FG_STATS"); return e && *e == '1'; }();
+        HE::XessFg::PresentStatus st;
+        if (s_xStats && xfg.lastPresent(st))
+        {
+            p.xfgShown += st.framesPresented;
+            ++p.xfgPerFrame[std::min<uint32_t>(st.framesPresented, 3)];
+            if (++p.xfgRendered % 240 == 0)
+            {
+                HE_LOG_INFO(RHI, "D3D12Renderer: XeSS-FG (%s): %llu shown / %llu rendered = %.2f, status 0x%x; last 240: "
+                            "%u x0 %u x1 %u x2 %u x3+; foreground %d",
+                            p.xfgWasOn ? "on" : "off", static_cast<unsigned long long>(p.xfgShown),
+                            static_cast<unsigned long long>(p.xfgRendered), double(p.xfgShown) / double(p.xfgRendered),
+                            unsigned(st.result), p.xfgPerFrame[0], p.xfgPerFrame[1], p.xfgPerFrame[2], p.xfgPerFrame[3],
+                            GetForegroundWindow() == p.hwnd ? 1 : 0);
+                for (uint32_t& c : p.xfgPerFrame) c = 0;
+            }
+        }
+    }
+    ++p.xfgFrameId;
     // HE_DLSS_FG_STATS=1: frames DLSS-G showed per rendered one (its own count, slDLSSGGetState), every 240 game frames.
     if (sl.frameGenLoaded() && p.swapchainPostFx)
     {
@@ -15945,6 +16052,8 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler): as many as the GPU offers.
     c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
                              ? HE::StreamlineDlss::instance().frameGenMax() : 1;
+    // Intel XeSS-FG (with XeSS as the upscaler): 2x on a non-Intel GPU, more on Arc.
+    c.maxFrameGenerationXeSS = (c.supportsXeSS && HE::XessFg::instance().available()) ? HE::XessFg::instance().maxMultiplier() : 1;
     c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
     // Deferred (Thema 150): G-buffer PSOs + resolve built at Initialize. Like
     // SSR/TAA it lives on the viewport frame's HDR target (Render()'s

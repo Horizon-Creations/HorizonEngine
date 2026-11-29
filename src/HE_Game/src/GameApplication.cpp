@@ -3878,6 +3878,7 @@ void GameApplication::installPlayerSettings()
 		g.renderScale        = c.supportsRenderScale;
 		g.maxFrameGeneration = c.maxFrameGeneration;
 		g.maxFrameGenerationDLSS = c.maxFrameGenerationDLSS;
+		g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
 		g.reflex = c.supportsReflex;
 		return g;
 	};

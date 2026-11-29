@@ -506,7 +506,8 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 		// game only; this is the game's default until the player chooses in a settings menu.
 		{
 			const IRenderer::Capabilities caps = ctx.renderer ? ctx.renderer->GetCapabilities() : IRenderer::Capabilities{};
-			const int fgMax = aaMode == 5 ? caps.maxFrameGeneration : aaMode == 6 ? caps.maxFrameGenerationDLSS : 1;
+			const int fgMax = aaMode == 5 ? caps.maxFrameGeneration : aaMode == 6 ? caps.maxFrameGenerationDLSS
+			                : aaMode == 7 ? caps.maxFrameGenerationXeSS : 1;
 			static const char* kFg[] = { "Off", "2x", "3x", "4x" };
 			const char* fgWhy = fgMax > 1 ? "This GPU generates fewer frames per rendered one."
 			                              : "Frame generation needs FSR or DLSS as the anti-aliasing, on a machine that runs it.";

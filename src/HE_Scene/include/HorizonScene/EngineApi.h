@@ -2407,6 +2407,7 @@ namespace settings {
         bool renderScale = false;        // the backend sizes its scene targets by the scale
         int  maxFrameGeneration = 1;     // 1 = no frame generation (FSR's, with FSR as the upscaler)
         int  maxFrameGenerationDLSS = 1; // NVIDIA DLSS-G's, with DLSS as the upscaler
+        int  maxFrameGenerationXeSS = 1; // Intel XeSS-FG's, with XeSS as the upscaler
         bool reflex = false;             // NVIDIA Reflex low latency (Streamline on an NVIDIA GPU)
     };
     inline constexpr const char* kLowLatencyModes[] = { "Off", "On", "OnBoost" };

@@ -1,13 +1,14 @@
 param([string]$Name)
 # Rendered and shown frames per second from a run's 240-frame stat lines and their time stamps (C:\hwfg\<Name>.log):
-# a DLSS-G run's own count (HE_DLSS_FG_STATS) where it has one, else FSR's (HE_FSR_FG_STATS, shown = rendered +
-# generated). The first two intervals (start-up, the swapchain switch) are left out; median over the rest.
+# a DLSS-G or XeSS-FG run's own count (HE_DLSS_FG_STATS / HE_XESS_FG_STATS) where it has one, else FSR's
+# (HE_FSR_FG_STATS, shown = rendered + generated). The first two intervals (start-up, the swapchain switch) are left
+# out; median over the rest.
 $lines = Get-Content "C:\hwfg\$Name.log"
-$dlssRun = [bool]($lines | Where-Object { $_ -match 'DLSS-G \(on\)' } | Select-Object -First 1)
+$dlssRun = [bool]($lines | Where-Object { $_ -match '(DLSS-G|XeSS-FG) \(on\)' } | Select-Object -First 1)
 $pts = foreach ($l in $lines) {
     if ($l -notmatch '^\[(\d\d):(\d\d):(\d\d)\.(\d+)\]') { continue }
     $t = [int]$matches[1]*3600 + [int]$matches[2]*60 + [int]$matches[3] + [double]("0." + $matches[4])
-    if ($dlssRun -and $l -match 'DLSS-G \(on\): (\d+) shown / (\d+) rendered') {
+    if ($dlssRun -and $l -match '(?:DLSS-G|XeSS-FG) \(on\): (\d+) shown / (\d+) rendered') {
         [pscustomobject]@{ t = $t; shown = [double]$matches[1]; rendered = [double]$matches[2] }
     } elseif (-not $dlssRun -and $l -match 'frames \(FG (on|off)\): (\d+) generated / (\d+) rendered') {
         [pscustomobject]@{ t = $t; shown = [double]$matches[3] + [double]$matches[2]; rendered = [double]$matches[3] }
