@@ -148,7 +148,8 @@ bool landscapeWriteRegionTerrain(const TerrainComponent& terrain, const Landscap
                                  const LandscapeTileTerrainParams& params,
                                  const std::function<LandscapeTilePtr(LandscapeTileKey)>& current,
                                  std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& out,
-                                 const std::vector<uint8_t>* foliageDensity = nullptr);   // the region's (LandscapeRegionTerrain), written back too
+                                 const std::vector<uint8_t>* foliageDensity = nullptr,   // the region's (LandscapeRegionTerrain), written back too
+                                 const std::vector<LandscapeFoliageMask>* foliageMasks = nullptr);   // and the layers' own (side = n x a tile's)
 
 // A streaming rewrite of `packPath` with the overlay's tiles in place of the pack's (water table, cell HLOD and far image carried over):
 // what "bake the edits" and the export's copy do. Written beside and renamed over. `edits` must be an overlay of this pack's world.
@@ -172,6 +173,21 @@ public:
 	TerrainComponent& terrain() { return m_region.terrain; }
 	// The region's painted foliage density (LandscapeRegionTerrain::foliageDensity, foliageRes() a side): paint it, then commit().
 	std::vector<uint8_t>& foliageDensity() { return m_region.foliageDensity; }
+	// Mixed texture groups: the world's base group (LandscapeWorldComponent::mixBaseGroup, -1 = off). The region terrain is
+	// made with it from the next focus() on, so TerrainPaint keeps the share layers apart and paintInGroup works.
+	void setMixBaseGroup(int group)
+	{
+		if (group == m_params.mixBaseGroup) return;
+		commit();
+		m_params.mixBaseGroup = group;
+		m_n = 0;
+	}
+	// One foliage layer's own mask over the region (FoliageLayer::maskId; LandscapeRegionTerrain::foliageMaskFor): paint it, then
+	// commit(). A layer nobody painted in this region gets a mask at the paint raster. Null for id 0 or without a region.
+	LandscapeFoliageMask* foliageMask(uint8_t id)
+	{
+		return m_n > 0 ? m_region.foliageMaskFor(id, static_cast<uint16_t>(m_edits.geometry().weightDim(0))) : nullptr;
+	}
 	uint32_t foliageRes() const { return m_region.foliageRes; }
 	const glm::dvec3& centre() const { return m_region.centre; }
 	// Metres of a stored height 0 and of 65535 above it: what a height is quantised to when it is written back.

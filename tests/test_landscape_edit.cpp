@@ -1006,6 +1006,74 @@ TEST_CASE("tile foliage density: an unpainted tile is stored as before, a painte
 	for (const glm::mat4& m : masked) CHECK(m[3].x > -8.0f);
 }
 
+TEST_CASE("LandscapeEditSession: a foliage layer's own mask and the group mix reach the tiles through a stroke and come back with undo")
+{
+	const auto edits = std::make_shared<LandscapeEditSource>(world());
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 900.0, 3000.0);
+	REQUIRE(settle(rt, cam));
+	LandscapeEditSession session(rt, *edits);
+	// On the border of tiles (5, 5) and (6, 5): a region of two tiles a side.
+	const double bx = 6.0 * 512.0, bz = 5.5 * 512.0;
+	REQUIRE(session.focus(bx, bz, 60.0));
+	REQUIRE(session.terrain().resolution == 513);
+	CHECK(session.foliageMask(0) == nullptr);
+
+	// Layer 4's own mask: made at the paint raster (128 a tile), painted in both tiles' halves along the border.
+	session.beginStroke();
+	LandscapeFoliageMask* m = session.foliageMask(4);
+	REQUIRE(m != nullptr);
+	REQUIRE(m->side == 256);
+	for (uint32_t z = 100; z < 110; ++z)
+		for (uint32_t x = 120; x < 136; ++x) m->density[static_cast<size_t>(z) * m->side + x] = 0;   // 8 texels in each tile
+	CHECK(session.commit() == 2);
+	session.endStroke();
+	const auto tileNow = [&](int x, int z) { return edits->edited({ x, z }); };
+	int withMask = 0;
+	for (const LandscapeTileKey& k : edits->editedKeys())
+	{
+		const LandscapeTilePtr t = tileNow(k.x, k.z);
+		REQUIRE(t);
+		if (const LandscapeFoliageMask* tm = t->foliageMask(4))
+		{
+			++withMask;
+			CHECK(tm->side == 128);
+			CHECK(std::count(tm->density.begin(), tm->density.end(), uint8_t(0)) == 80);
+		}
+		CHECK(t->foliageDensity.empty());   // the mask of all layers was not touched
+	}
+	CHECK(withMask == 2);
+
+	// The region assembled again carries it; painting it back to 255 takes it out of the tiles.
+	REQUIRE(session.focus(bx + 600.0, bz, 60.0));   // another region
+	REQUIRE(session.focus(bx, bz, 60.0));
+	m = session.foliageMask(4);
+	REQUIRE(m != nullptr);
+	CHECK(std::count(m->density.begin(), m->density.end(), uint8_t(0)) == 160);
+	REQUIRE(session.undo());
+	for (const LandscapeTileKey& k : edits->editedKeys())
+		if (const LandscapeTilePtr t = tileNow(k.x, k.z)) CHECK(t->foliageMask(4) == nullptr);
+	REQUIRE(session.redo());
+	REQUIRE(session.focus(bx, bz, 60.0));
+	session.beginStroke();
+	m = session.foliageMask(4);
+	REQUIRE(m != nullptr);
+	std::fill(m->density.begin(), m->density.end(), uint8_t(255));
+	session.endStroke();
+	for (const LandscapeTileKey& k : edits->editedKeys())
+		if (const LandscapeTilePtr t = tileNow(k.x, k.z)) CHECK(t->foliageMask(4) == nullptr);
+
+	// Mixed texture groups: the region terrain is made with the mix on, so the share layers are reserved for the group brush.
+	CHECK_FALSE(session.terrain().groupMix);
+	session.setMixBaseGroup(2);
+	REQUIRE(session.focus(bx, bz, 60.0));
+	CHECK(session.terrain().groupMix);
+	CHECK(session.terrain().baseGroup == 2);
+	CHECK(TerrainPaint::reservedLayers(session.terrain()) == 0xF);
+	CHECK(TerrainPaint::isReservedLayer(session.terrain(), 9));
+}
+
 TEST_CASE("LandscapeStamp channel: red, green, blue, alpha or the grey value of a texture or of a file is the height, and a change of "
           "the channel is a change of the stamp")
 {

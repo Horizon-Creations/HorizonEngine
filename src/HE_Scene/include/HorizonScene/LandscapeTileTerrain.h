@@ -28,6 +28,9 @@ struct LandscapeTileTerrainParams
 {
 	float heightMinM = 0.0f;
 	float heightScaleM = 3000.0f;
+	// Mixed texture groups (LandscapeWorldComponent::mixBaseGroup): a region terrain made with a group here has groupMix on, so the
+	// paint functions leave the share layers 8..11 alone and the group brush writes them. -1 = twelve paint layers.
+	int   mixBaseGroup = -1;
 };
 
 // An empty-sized terrain (sizeX == 0) for a tile that cannot be represented: no level 0, or more height samples than a TerrainComponent
@@ -63,6 +66,23 @@ struct LandscapeRegionTerrain
 	// its weights. Always filled (255 where a tile has none), so a brush has something to paint into.
 	std::vector<uint8_t> foliageDensity;
 	uint32_t             foliageRes = 0;
+	// The foliage layers' own masks over the region (LandscapeTile::foliageMasks side by side): one per id any tile of the
+	// region carries, `side` = n x the tiles' side for that id, 255 where a tile has none. A layer nobody painted here is not
+	// in the list: foliageMaskFor() makes it.
+	std::vector<LandscapeFoliageMask> foliageMasks;
+	// The region's mask of layer `id`, made (255 everywhere, `tileSide` texels a tile) when the region has none yet. Null for id 0.
+	LandscapeFoliageMask* foliageMaskFor(uint8_t id, uint16_t tileSide)
+	{
+		if (id == 0 || tileSide == 0 || n < 1) return nullptr;
+		for (LandscapeFoliageMask& m : foliageMasks)
+			if (m.id == id) return &m;
+		LandscapeFoliageMask m;
+		m.id = id;
+		m.side = static_cast<uint16_t>(tileSide * n);
+		m.density.assign(static_cast<size_t>(m.side) * m.side, 255);
+		foliageMasks.push_back(std::move(m));
+		return &foliageMasks.back();
+	}
 };
 
 // `tileAt` hands out the resident tile of a key (null when it is not in memory). False when any tile of the region is missing, `n` is

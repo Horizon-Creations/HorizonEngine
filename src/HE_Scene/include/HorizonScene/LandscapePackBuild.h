@@ -87,9 +87,20 @@ LandscapeBuildResult buildProceduralPack(const std::string& path, const Procedur
 // (sculptHeights, else the noise: computeTerrainHeightField) sampled bilinearly at the tiles' raster; with a terrain whose cell is the tile's
 // raster (1025 samples over 2048 m against a 2 m tile) that is an exact copy. The three weight pages become the tile's 12 channels (a terrain
 // with no paint is layer 0 everywhere). `heightScaleM <= 0` fits the range of the terrain: min = floor(lowest), scale = the span above it.
+// A foliage layer's painted mask as the single landscape holds it (FoliageLayer::densityMask, res x res over the whole terrain),
+// to be cut into the tiles under `id` (FoliageLayer::maskId). A tile the mask leaves at 255 everywhere carries none.
+struct LandscapeMigrateFoliageMask
+{
+	uint8_t              id = 0;
+	uint32_t             res = 0;
+	std::vector<uint8_t> density;
+};
 struct LandscapeMigrateParams
 {
 	LandscapeGeometry geometry;
+	// The layers' masks (ids ascending). Each keeps its own raster: a tile's mask is as many texels a side as the terrain's
+	// mask has over a tile's length, rounded up, read at texel centres (an exact copy where a tile is a whole number of them).
+	std::vector<LandscapeMigrateFoliageMask> foliageMasks;
 	float originX = 0.0f, originZ = 0.0f;
 	float heightMinM = 0.0f, heightScaleM = 0.0f;
 	float yOffsetM = 0.0f;   // the terrain entity's height in the world: the field is local to it
@@ -114,6 +125,11 @@ struct LandscapeSceneMigration
 	LandscapeMigrateParams params;
 	glm::dvec3   shift{ 0.0 };     // added to every top-level entity's position
 	int          textureGroup = 0; // the Auto Landscape group of the terrain's material, else 0 (its own material is kept anyway)
+	int          mixBaseGroup = -1; // TerrainComponent::baseGroup of a terrain with the group mix on (LandscapeWorldComponent::mixBaseGroup)
+	// The mask id each foliage layer of the terrain's entity gets (0 = none: it has no mask), by layer index, and the counter after
+	// them: set on the layers when the pack is written, where their masks then live (params.foliageMasks).
+	std::vector<uint8_t> foliageMaskIds;
+	uint16_t     nextMaskId = 1;
 	std::string  error;            // not possible: no terrain, more than one, a tile landscape already, a rotated or scaled terrain
 	bool ok() const { return error.empty() && terrain != entt::null && terrainCopy; }
 };

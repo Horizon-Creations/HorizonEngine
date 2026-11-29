@@ -10,8 +10,8 @@ the tiles. Part 1 is done; the table says what is left.
 |---|---|---|
 | Sculpt Raise / Lower / Smooth / Flatten / Roughen / Ramp (inline loops, 1176-1370) | yes, through `TerrainSculpt::apply` / `ramp` | rates may differ from the old inline code (not compared) |
 | Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | one click in the brush's circle | drag area, shape, outline preview, Falloff / Seed / New Seed rows |
-| Paint layer (993-1045, 1966-2085) | yes, layers by the material's names | texture group picker and group mix (`paintInGroup`, `enableGroupMix`), Fill With Layer, gap filling between frames, the per-layer share bars |
-| Foliage paint (1055-1075, 2086-2207) | ONE density mask for all layers (erase; Ctrl grows) | per-layer masks, target density, layer list, Add Layer, Apply Foliage, Reset Mask |
+| Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`) | turning the mix ON for an existing tile world (every tile's shares have to be written: a pack job), turning it off, Fill With Layer, gap filling between frames, the share bars |
+| Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | target density, Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution |
 | Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig | level from ground or a number, offset, bed slope and roughness, close bed, an Erase toggle, grid resolution, tessellation |
 | Lakes and bodies (2317-2630) | none in the UI (`LandscapeEditSource::water()` holds the table) | bodies list, To Lake / Detach / Select Spline (`WaterLake` takes a terrain Entity), per-body Physics / Fog / Waves / Caustics, Clear All Water |
 | Heightmap import that replaces the ground (2892-3003) | only the Stamp entity | Apply / Import file onto existing tiles |
@@ -19,8 +19,27 @@ the tiles. Part 1 is done; the table says what is left.
 | Create form + grid preview + framing (1403-1612, EditorApplication.cpp:4946) | Generate / Import / Migrate in the Details section | the form still creates a `TerrainComponent`; flip it last, with step 10 (tests that click Create, the tutorial, a project path for the pack, grid and framing at (0, 0)) |
 | Undo | yes: one editor step a stroke | water-table and setup edits are not strokes: they need their own step |
 
-Per-layer foliage masks and the group mix have NO place in the tile format (`LandscapeTile`: 12 weight channels, one foliage
-density raster). What step 9's migration does with a terrain that has them is not checked: a blocker for step 11 until it is.
+## Group mix and the foliage layers' own masks stay (owner, 29.11.)
+
+Both were lost by a conversion: the scene's flag for the mix went with the `TerrainComponent` and the tool treated the share
+layers as paint; a layer's mask stayed in the scene and was laid over EVERY tile (it repeated itself a tile apart); and the
+migration normalised paint and shares in one sum, which halved both.
+
+- **Group mix needs no new tile data.** The shares are weight channels 8..11 already. `LandscapeWorldComponent::mixBaseGroup`
+  (scene, saved once it is on; -1 = off) says they are shares and which group the world was; the material is the mix material
+  as before. `LandscapeTileTerrainParams::mixBaseGroup` makes a region terrain with `groupMix` on.
+- **Foliage masks are a new tail of the tile** (`LandscapeTile.h`, flag bit 3, no version bump, an older reader stops before
+  it): `u8 count`, then per mask `u8 id, u16 side`, one stream of `side²` bytes. `id` is `FoliageLayer::maskId`, given out once
+  by `FoliageComponent::takeMaskId` and never again (`nextMaskId` only counts up: a removed layer's masks stay in the pack).
+  Each mask keeps its own raster. A layer scatters with its own mask times the tile's mask of all layers.
+- **Migration** (`planSceneLandscapeMigration` / `migrateTerrainToPack`): the masks are cut into the tiles at their raster
+  (nearest, exact where a tile is a whole number of texels), ids are set on the layers when the pack is written, paint and
+  shares are normalised apart.
+- Tests: `test_landscape_store` (the tail byte for byte, a blob from before it), `test_landscape_scene_migration` (mix + two
+  masks to a pack and back, a save), `test_landscape_edit` (a mask through a stroke, undo, back to unpainted).
+- Not done: readers of tile weights that still take 8..11 as paint on a mixed world when the material is NOT drawing them
+  (the fixed blend, the far weight painter, foliage rules by layer); the old masks are cut at `min(sizeX, sizeZ)`, so a
+  terrain that is not square gets masks finer than it had on its long side.
 
 ## Handoff
 
@@ -48,5 +67,5 @@ density raster). What step 9's migration does with a terrain that has them is no
 - **Traps:** `LandscapeWorldTools::setRuntime` must run before the pack opens (an editable runtime makes the edit overlay at
   `begin`), else `sessionNow()` is null and the panel says "no pack open". `ink()` of the test file counts the window background.
 - **Next steps:** 1. Water on tiles: bodies list, per-body settings, To Lake, Clear, Erase toggle (edits of the water table need
-  an undo step of their own). 2. Mountain drag area; heightmap import onto tiles. 3. Check the migration against per-layer
-  foliage masks and group mix, report to the owner before inventing a format. 4. Flip Create, with step 10.
+  an undo step of their own). 2. Mountain drag area; heightmap import onto tiles. 3. A pack job that turns the group
+  mix on for an existing tile world. 4. Flip Create, with step 10.

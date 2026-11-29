@@ -48,6 +48,7 @@ uint64_t foliageKey(const std::vector<FoliageLayer>& layers, bool visible)
 		mix(&l.materialAssetId, sizeof(l.materialAssetId));
 		mix(&l.density, sizeof(l.density));
 		mix(&l.seed, sizeof(l.seed));
+		mix(&l.maskId, sizeof(l.maskId));   // which of the tiles' masks is this layer's
 		mix(&l.minScale, sizeof(l.minScale));
 		mix(&l.maxScale, sizeof(l.maxScale));
 		mix(&l.drawDistance, sizeof(l.drawDistance));

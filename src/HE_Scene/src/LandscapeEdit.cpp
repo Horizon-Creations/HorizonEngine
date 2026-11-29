@@ -392,7 +392,8 @@ size_t LandscapeEditSource::loadFile(const std::filesystem::path& file)
 
 bool landscapeWriteRegionTerrain(const TerrainComponent& tc, const LandscapeGeometry& g, LandscapeTileKey origin, int n,
                                  const LandscapeTileTerrainParams& params, const std::function<LandscapeTilePtr(LandscapeTileKey)>& current,
-                                 std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& out, const std::vector<uint8_t>* foliageDensity)
+                                 std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& out, const std::vector<uint8_t>* foliageDensity,
+                                 const std::vector<LandscapeFoliageMask>* foliageMasks)
 {
 	out.clear();
 	const uint32_t cells = g.hCells, res = static_cast<uint32_t>(n) * cells + 1, dim = cells + 1;
@@ -468,7 +469,31 @@ bool landscapeWriteRegionTerrain(const TerrainComponent& tc, const LandscapeGeom
 				if (painted) tile->foliageDensity = std::move(f);
 				else tile->foliageDensity.clear();
 			}
+			// The layers' own masks, each at its raster: the region holds n tiles of it a side. A tile it leaves at 255 everywhere
+			// holds none of that layer (what an unpainted tile is); ids the region does not carry stay as the tile has them.
+			if (foliageMasks)
+				for (const LandscapeFoliageMask& rm : *foliageMasks)
+				{
+					const uint32_t side = rm.side / static_cast<uint32_t>(n);
+					if (rm.id == 0 || side == 0 || side * static_cast<uint32_t>(n) != rm.side || !rm.valid()) continue;
+					LandscapeFoliageMask m;
+					m.id = rm.id;
+					m.side = static_cast<uint16_t>(side);
+					m.density.resize(static_cast<size_t>(side) * side);
+					bool painted = false;
+					for (uint32_t z = 0; z < side; ++z)
+						for (uint32_t x = 0; x < side; ++x)
+						{
+							const uint8_t v = rm.density[(static_cast<size_t>(tj) * side + z) * rm.side + static_cast<size_t>(ti) * side + x];
+							m.density[static_cast<size_t>(z) * side + x] = v;
+							painted = painted || v != 255;
+						}
+					auto& masks = tile->foliageMasks;
+					masks.erase(std::remove_if(masks.begin(), masks.end(), [&](const LandscapeFoliageMask& o) { return o.id == rm.id; }), masks.end());
+					if (painted) masks.insert(std::upper_bound(masks.begin(), masks.end(), m, [](const LandscapeFoliageMask& a, const LandscapeFoliageMask& b) { return a.id < b.id; }), std::move(m));
+				}
 			if (tile->heights[0] == was->heights[0] && tile->weights[0] == was->weights[0] && tile->foliageDensity == was->foliageDensity
+			    && tile->foliageMasks == was->foliageMasks
 			    && tile->waterCoverage == was->waterCoverage && tile->waterOwner == was->waterOwner)
 				continue;
 			tile->buildMips();
@@ -645,7 +670,8 @@ size_t LandscapeEditSession::commit()
 	if (m_n == 0) return 0;
 	std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>> changed;
 	if (!landscapeWriteRegionTerrain(m_region.terrain, m_edits.geometry(), m_region.origin, m_n, m_params,
-	                                 [this](LandscapeTileKey k) { return read(k); }, changed, &m_region.foliageDensity) || changed.empty())
+	                                 [this](LandscapeTileKey k) { return read(k); }, changed, &m_region.foliageDensity, &m_region.foliageMasks)
+	    || changed.empty())
 		return 0;
 	// A body the water brush made or moved goes into the overlay's water table (bodies are never taken out: one without a wet
 	// cell left is a table row nobody reads).

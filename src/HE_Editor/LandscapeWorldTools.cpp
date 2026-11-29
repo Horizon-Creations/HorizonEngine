@@ -627,6 +627,8 @@ struct EditState
 	int   tool = 0;                                            // kToolNames; -1 = no brush (the Setup tab, no pack)
 	float radius = 40.0f, falloff = 20.0f, strength = 0.5f;
 	int   layer = 0;
+	int   group = 0;                                           // Paint on a world with mixed texture groups: the group painted
+	int   foliageLayer = -1;                                   // Foliage: the layer whose own mask is painted; -1 = the mask of all layers
 	bool  stroke = false;
 	float flattenTo = 0.0f;
 	glm::dvec3 rampFrom{ 0.0 };
@@ -744,7 +746,33 @@ void drawModeTab(AppContext& ctx, int tab)
 		e.tool = kSculptTools[std::clamp(sculptPick, 0, 7)];
 	}
 	else e.tool = tab == 1 ? 4 : tab == 2 ? 9 : tab == 3 ? 10 : -1;
-	if (tab == 2) ImGui::TextDisabled("The brush thins the foliage out; hold Ctrl to let it grow back.");
+	// The world's group mix, for the region the brush works on (LandscapeWorldComponent::mixBaseGroup).
+	int mixBase = -1;
+	for (auto ent : ctx.world->registry().view<LandscapeWorldComponent>()) { mixBase = ctx.world->registry().get<LandscapeWorldComponent>(ent).mixBaseGroup; break; }
+	session->setMixBaseGroup(mixBase);
+	if (tab == 1 && mixBase >= 0)
+	{
+		static const char* const kGroupNames[] = { HE::kAutoLandscapeGroups[0].name, HE::kAutoLandscapeGroups[1].name, HE::kAutoLandscapeGroups[2].name,
+		                                           HE::kAutoLandscapeGroups[3].name };
+		e.group = std::clamp(e.group, 0, 3);
+		Row::combo("Paint Group##tlwe", &e.group, kGroupNames, 4);
+	}
+	if (tab == 2)
+	{
+		// The landscape's foliage layers (its entity's Foliage component): each has a mask of its own in the tiles.
+		std::vector<std::string> names{ "All Layers" };
+		for (auto [ent, lwc, fol] : ctx.world->registry().view<LandscapeWorldComponent, FoliageComponent>().each())
+		{
+			for (const FoliageLayer& l : fol.layers) names.push_back(l.name.empty() ? "Layer " + std::to_string(names.size()) : l.name);
+			break;
+		}
+		std::vector<const char*> items;
+		for (const std::string& n : names) items.push_back(n.c_str());
+		int pick = std::clamp(e.foliageLayer + 1, 0, static_cast<int>(items.size()) - 1);
+		Row::combo("Foliage Layer##tlwe", &pick, items.data(), static_cast<int>(items.size()));
+		e.foliageLayer = pick - 1;
+		ImGui::TextDisabled("The brush thins the foliage out; hold Ctrl to let it grow back.");
+	}
 	if (tab == 3) ImGui::TextDisabled("The brush paints water at the level of the ground where the stroke begins; hold Ctrl to erase.");
 	if (tab == 4)
 	{
@@ -1066,15 +1094,38 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	}
 	case 9:
 	{
-		// Foliage Mask: the single landscape's density brush on the region's mask (one for every foliage layer). Erases; Ctrl grows back.
+		// Foliage: the single landscape's density brush. On one layer's own mask in the tiles (the landscape entity's
+		// FoliageComponent, the layer picked in the tab; its mask id is given out at its first stroke), or with "All Layers" on the
+		// one mask every layer shares. Erases; Ctrl grows back.
+		const float amount = std::clamp(e.strength * dt * 6.0f, 0.0f, 1.0f);
+		HE::LandscapeFoliageMask* own = nullptr;
+		if (e.foliageLayer >= 0)
+			for (auto [ent, lwc, fol] : ctx.world->registry().view<LandscapeWorldComponent, FoliageComponent>().each())
+			{
+				if (e.foliageLayer < static_cast<int>(fol.layers.size()))
+					own = session->foliageMask(fol.takeMaskId(fol.layers[static_cast<size_t>(e.foliageLayer)]));
+				break;
+			}
 		FoliageLayer mask;
+		if (own)
+		{
+			mask.maskRes = own->side;
+			mask.densityMask = std::move(own->density);
+			FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, amount, invert ? 1.0f : 0.0f);
+			own->density = std::move(mask.densityMask);
+			break;
+		}
 		mask.maskRes = session->foliageRes();
 		mask.densityMask = std::move(session->foliageDensity());
-		FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, std::clamp(e.strength * dt * 6.0f, 0.0f, 1.0f), invert ? 1.0f : 0.0f);
+		FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, amount, invert ? 1.0f : 0.0f);
 		session->foliageDensity() = std::move(mask.densityMask);
 		break;
 	}
-	default: TerrainPaint::paint(tc, lx, lz, std::clamp(e.layer, 0, 11), e.radius, e.falloff, std::clamp(e.strength * dt * 6.0f, 0.0f, 1.0f)); break;
+	default:
+		// Paint: the layer, and on a world with mixed texture groups the layer OF the picked group (its share moves with it).
+		TerrainPaint::paintInGroup(tc, lx, lz, std::clamp(e.layer, 0, 11), tc.groupMix ? std::clamp(e.group, 0, 3) : -1, e.radius, e.falloff,
+		                           std::clamp(e.strength * dt * 6.0f, 0.0f, 1.0f));
+		break;
 	}
 	session->commit();
 }

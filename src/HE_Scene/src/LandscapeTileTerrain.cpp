@@ -122,6 +122,35 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 				std::copy_n(&f[static_cast<size_t>(z) * wt], wt, &out.foliageDensity[(static_cast<size_t>(tj) * wt + z) * wr + static_cast<size_t>(ti) * wt]);
 		}
 
+	if (weightsOk && params.mixBaseGroup >= 0 && C >= 12)
+	{
+		tc.groupMix = true;
+		tc.baseGroup = std::min(params.mixBaseGroup, 3);
+	}
+
+	// The layers' own masks: every id a tile of the region carries, at that layer's raster (the first tile's that has it; a tile
+	// with another raster for the same id, which no writer makes, reads as unpainted).
+	for (const auto& t : tiles)
+		for (const LandscapeFoliageMask& tm : t->foliageMasks)
+		{
+			if (!tm.valid() || static_cast<uint32_t>(tm.side) * static_cast<uint32_t>(n) > 65535u) continue;
+			if (std::any_of(out.foliageMasks.begin(), out.foliageMasks.end(), [&](const LandscapeFoliageMask& o) { return o.id == tm.id; })) continue;
+			LandscapeFoliageMask rm;
+			rm.id = tm.id;
+			rm.side = static_cast<uint16_t>(tm.side * n);
+			rm.density.assign(static_cast<size_t>(rm.side) * rm.side, 255);
+			for (int tj = 0; tj < n; ++tj)
+				for (int ti = 0; ti < n; ++ti)
+				{
+					const LandscapeFoliageMask* src = tiles[static_cast<size_t>(tj) * n + ti]->foliageMask(tm.id);
+					if (!src || src->side != tm.side || !src->valid()) continue;
+					for (uint32_t z = 0; z < tm.side; ++z)
+						std::copy_n(&src->density[static_cast<size_t>(z) * tm.side], tm.side,
+						            &rm.density[(static_cast<size_t>(tj) * tm.side + z) * rm.side + static_cast<size_t>(ti) * tm.side]);
+				}
+			out.foliageMasks.push_back(std::move(rm));
+		}
+
 	out.origin = origin;
 	out.n = n;
 	out.centre = { (origin.x + n * 0.5) * static_cast<double>(g.tileM), 0.0, (origin.z + n * 0.5) * static_cast<double>(g.tileM) };

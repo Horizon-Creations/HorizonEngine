@@ -61,6 +61,10 @@ struct FoliageLayer {
     // when it scatters. Serialised inline (base64) with the component.
     uint32_t             maskRes = 128;   // mask side length in texels
     std::vector<uint8_t> densityMask;     // maskRes² bytes, or empty
+    // On a tile landscape the mask is not here but in the tiles (LandscapeTile::foliageMasks), under this id: 1..255, given
+    // out once by FoliageComponent::takeMaskId and never to another layer, because a removed layer's masks stay in the
+    // pack's tiles. 0 = the layer has no mask of its own in the tiles. Saved once it is set.
+    uint8_t              maskId = 0;
 
     // What the extraction reads besides the scatter. Every default is "as before
     // the layer list existed"; the serializer writes a field only when it differs.
@@ -153,6 +157,18 @@ struct FoliageComponent {
     // Never empty in a component the loader or the editor made: a fresh
     // component is one default layer, as the component was before layers existed.
     std::vector<FoliageLayer> layers = std::vector<FoliageLayer>(1);
+
+    // The next FoliageLayer::maskId (tile landscapes). It only counts up, also past removed layers; saved once above 1.
+    uint16_t nextMaskId = 1;
+    // The layer's mask id, given out now if it has none; 0 when the 255 are used up (the layer then has no mask of its own).
+    uint8_t takeMaskId(FoliageLayer& layer)
+    {
+        if (layer.maskId != 0) return layer.maskId;
+        for (const FoliageLayer& l : layers) nextMaskId = std::max<uint16_t>(nextMaskId, static_cast<uint16_t>(l.maskId + 1));
+        if (nextMaskId > 255) return 0;
+        layer.maskId = static_cast<uint8_t>(nextMaskId++);
+        return layer.maskId;
+    }
 
     // ── Runtime (not serialised) ────────────────────────────────────────────
     // Bumped by FoliageSystem::update on every re-scatter of any layer and on every

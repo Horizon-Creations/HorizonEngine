@@ -26,4 +26,10 @@ struct LandscapeWorldComponent {
 	// on the machine (yet) is drawn flat until it is. Read when the landscape begins.
 	int         textureGroup  = 0;
 	float       textureMeters = 8.0f;
+	// Mixed texture groups (TerrainComponent::groupMix on a single landscape): the landscape's material is the mix material
+	// (HE::kAutoLandscapeMixMaterialId) and the tiles' weight channels 8..11 are the SHARE of group 0..3 of every texel, summing to
+	// 255, not paint layers. The mix is on exactly while this is a group id (0..3): the group the landscape was when it went on,
+	// and what its material goes back to. -1 = off, the twelve channels are paint layers. Saved once it is on.
+	int         mixBaseGroup  = -1;
+	bool        groupMix() const { return mixBaseGroup >= 0; }
 };

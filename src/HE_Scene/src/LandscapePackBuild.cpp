@@ -6,6 +6,7 @@
 #include "HorizonScene/Components/HierarchyComponent.h"
 #include "HorizonScene/Components/LandscapeWorldComponent.h"
 #include "HorizonScene/Components/MaterialComponent.h"
+#include "HorizonScene/Components/FoliageComponent.h"   // the layers' painted masks go into the tiles
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
 #include "HorizonScene/TerrainHeightmap.h"
@@ -331,9 +332,41 @@ LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& tc, const std:
 					const auto at = [&](int xx, int zz) { return static_cast<double>(page[(static_cast<size_t>(zz) * wres + xx) * 4 + static_cast<size_t>(k % 4)]); };
 					s[k] = (at(ix, iz) * (1 - fx) + at(ix1, iz) * fx) * (1 - fz) + (at(ix, iz1) * (1 - fx) + at(ix1, iz1) * fx) * fz;
 				}
-				normaliseTo255(s, C, out);
+				if (tc.groupMix && C >= 12)
+				{
+					// Mixed texture groups: layers 0..7 are the paint (their own 255) and 8..11 the groups' shares (their own 255).
+					// One sum over all twelve would halve both.
+					normaliseTo255(s, 8, out);
+					if (s[8] + s[9] + s[10] + s[11] <= 1e-9) s[8 + std::clamp(tc.baseGroup, 0, 3)] = 255.0;
+					normaliseTo255(s + 8, 4, out + 8);
+				}
+				else normaliseTo255(s, C, out);
 			}
 		t.weights.push_back(std::move(w0));
+		// The foliage layers' own masks: each cut into the tile at its own raster, nearest (a mask is painted in whole texels).
+		for (const LandscapeMigrateFoliageMask& fm : params.foliageMasks)
+		{
+			if (fm.id == 0 || fm.res == 0 || fm.density.size() != static_cast<size_t>(fm.res) * fm.res) continue;
+			const double perMetre = static_cast<double>(fm.res) / std::min(tc.sizeX, tc.sizeZ);
+			const int side = std::clamp(static_cast<int>(std::ceil(perMetre * g.tileM - 1e-6)), 1, 4096);
+			LandscapeFoliageMask m;
+			m.id = fm.id;
+			m.side = static_cast<uint16_t>(side);
+			m.density.assign(static_cast<size_t>(side) * side, 255);
+			bool thinned = false;
+			for (int z = 0; z < side; ++z)
+				for (int x = 0; x < side; ++x)
+				{
+					const double px = x0 + (x + 0.5) * g.tileM / side, pz = z0 + (z + 0.5) * g.tileM / side;
+					if (px < 0.0 || pz < 0.0 || px >= tc.sizeX || pz >= tc.sizeZ) continue;   // the tile hangs over the terrain's edge
+					const int mx = std::min(static_cast<int>(fm.res) - 1, static_cast<int>(px / tc.sizeX * fm.res));
+					const int mz = std::min(static_cast<int>(fm.res) - 1, static_cast<int>(pz / tc.sizeZ * fm.res));
+					const uint8_t v = fm.density[static_cast<size_t>(mz) * fm.res + mx];
+					m.density[static_cast<size_t>(z) * side + x] = v;
+					thinned = thinned || v != 255;
+				}
+			if (thinned) t.foliageMasks.push_back(std::move(m));
+		}
 		// Water: the terrain's field (coverage and owner per cell) cut into the tile, at the weights' raster. A field cell is taken as
 		// it is (nearest), not blended: an owner id is a name, and coverage 0 has to stay "no water". A tile no water touches carries
 		// no water rasters at all (a dry tile beside a lake).
@@ -641,6 +674,29 @@ LandscapeSceneMigration planSceneLandscapeMigration(HorizonWorld& world)
 	if (const auto* mc = reg.try_get<MaterialComponent>(plan.terrain))
 		for (int g = 0; g < kAutoLandscapeGroupCount; ++g)
 			if (mc->materialAssetId == kAutoLandscapeGroups[g].materialId) plan.textureGroup = g;
+	// Mixed texture groups: the shares are in the weights (layers 8..11) and go into the tiles with them; the base group is the
+	// scene's to keep (the terrain's material is the mix material and names no group).
+	if (tc.groupMix)
+	{
+		plan.mixBaseGroup = std::clamp(tc.baseGroup, 0, kAutoLandscapeGroupCount - 1);
+		plan.textureGroup = plan.mixBaseGroup;
+	}
+	// The foliage layers' painted masks go into the tiles, each under an id its layer keeps.
+	if (const auto* fol = reg.try_get<FoliageComponent>(plan.terrain))
+	{
+		FoliageComponent ids = *fol;   // the ids are given out on a copy: the scene changes when the pack is written
+		for (size_t i = 0; i < ids.layers.size(); ++i)
+		{
+			FoliageLayer& l = ids.layers[i];
+			const bool masked = l.maskRes > 0 && l.densityMask.size() == static_cast<size_t>(l.maskRes) * l.maskRes;
+			const uint8_t id = masked ? ids.takeMaskId(l) : l.maskId;
+			plan.foliageMaskIds.push_back(id);
+			if (masked && id != 0) plan.params.foliageMasks.push_back({ id, l.maskRes, l.densityMask });
+		}
+		plan.nextMaskId = ids.nextMaskId;
+		std::sort(plan.params.foliageMasks.begin(), plan.params.foliageMasks.end(),
+		          [](const LandscapeMigrateFoliageMask& a, const LandscapeMigrateFoliageMask& b) { return a.id < b.id; });
+	}
 	return plan;
 }
 
@@ -661,7 +717,19 @@ size_t applySceneLandscapeMigration(HorizonWorld& world, const LandscapeSceneMig
 	lw.heightMinM = pack.heightMinM;
 	lw.heightScaleM = pack.heightScaleM;
 	lw.textureGroup = plan.textureGroup;
+	lw.mixBaseGroup = plan.mixBaseGroup;
 	reg.emplace_or_replace<LandscapeWorldComponent>(plan.terrain, lw);
+	// The layers' masks are in the tiles now, under these ids; the scene's copies spanned the terrain and are gone with it.
+	if (auto* fol = reg.try_get<FoliageComponent>(plan.terrain))
+	{
+		for (size_t i = 0; i < fol->layers.size() && i < plan.foliageMaskIds.size(); ++i)
+		{
+			fol->layers[i].maskId = plan.foliageMaskIds[i];
+			fol->layers[i].densityMask.clear();
+			fol->layers[i].dirty = true;
+		}
+		fol->nextMaskId = std::max(fol->nextMaskId, plan.nextMaskId);
+	}
 
 	// The scene moves with the ground: every top-level entity (children follow their parents).
 	const entt::entity root = world.rootEntity();
