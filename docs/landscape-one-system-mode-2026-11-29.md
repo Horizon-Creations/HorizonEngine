@@ -151,8 +151,17 @@ G-buffer bucket, owner's settings with GI, p50 ms, old / tiles before / tiles no
 early tests 3.96). Step 20's flight (`fly_tiles.json`, 300 m/s): frame work p50 7.9 -> 7.75 ms, p95 17 -> 14.1, sharpness
 2.159 -> 2.160. **Catania's tile world is exactly flat** (range 0..1 m, error 0 at every level): it is the best case for
 1.; hills get nothing from it (`test_landscape_runtime`: 123 patches either way) and all of 2.
-Still open: view 4's 3.4 ms over the old ground, of which 2.75 are the in-place material between the far rectangle and the
-atlas's edge (third lever, not started); acceptance for the removal is NOT met.
+3. *The far tier reaches the store's keep radius* (`RvtLandscapeTiles.cpp`, `tileGroundTables`; it stopped at 0.75 of the
+   load radius, and from there to the atlas's edge every pixel ran the whole material). `HE_RVT_FAR_REACH=0.75` is the A/B.
+   G-buffer with GI, before / after: view 1 2.99 / 2.88, view 4 7.84 / 6.05, view 5 3.55 / 3.25 (old: 2.05, 4.40, 2.13);
+   pages resident 429 -> 453 on view 4. Step 20's flight: p50 7.8 both, p95 13.7 -> 14.5 ms (two runs each: more far pages
+   painted while flying), sharpness 2.162, no frame-to-frame jump. A flight over the scratch world with snow and rock at
+   2500 m: no jump either; the same frame with the old and the new reach differs by fine grain in the ring that changed
+   hands (max 31/255, 2 % of the pixels over 8): the seam between pages and the material in place, now 9 km out instead of 6.
+   `M_AutoLandscape_Mix` is regenerated too (`3077eaea1`).
+Still open: view 4 is 1.65 ms over the old ground, about 1.2 of it vertices (145 patches from 2 km up: the levels above
+the tiles are still picked by distance; a relief rule for them needs the coarse world's own error and its agreement with
+the tiles, not started). Acceptance for the removal is NOT met.
 
 **Where the tile ground's time is: its triangles are too small (found 29.11. late).** The runs at a low render scale below
 are NOT a measure: the Shadow bucket, whose work does not change with the scale, reads 0.4 ms at scale 1 and 0.9-1.1 at 0.25

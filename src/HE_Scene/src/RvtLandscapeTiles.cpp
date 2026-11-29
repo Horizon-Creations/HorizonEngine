@@ -536,11 +536,16 @@ void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
             f.writtenAt = frel;
             f.writtenVolume = f.volume;
         }
-    // Drawn from its pages where the tiles are in memory: the volume's square, cut to the store's load radius around the camera
-    // (a page beyond it would be painted from the coarse world). Only once the fine tier is on: the two switch together.
+    // Drawn from its pages as far as tiles can be in memory: the volume's square, cut to the store's KEEP radius around the
+    // camera. It used to stop at three quarters of the load radius, and between there and the atlas's edge every pixel ran
+    // the whole material (2.75 of 9 ms from 2 km up, topic 355). A fragment whose tile is not in the atlas takes the far image
+    // before it reads a page (heLsFar), so a page over such ground is not looked at; a tile that arrives marks its pages stale
+    // (invalidateRect above). HE_RVT_FAR_REACH=<factor of the load radius>: the A/B (0.75 = as it was).
+    // Only once the fine tier is on: the two switch together.
     const bool wantFar = want && f.filled;
     const HE::LandscapeRuntime* rt = live.landscapeRuntime();
-    const double reach = rt ? double(rt->config().store.loadRadius) * 0.75 : 0.0;
+    static const double reachEnv = [] { const char* e = std::getenv("HE_RVT_FAR_REACH"); return e && *e ? std::atof(e) : 0.0; }();
+    const double reach = rt ? double(rt->config().store.loadRadius) * (reachEnv > 0.0 ? reachEnv : double(std::max(1.0f, rt->config().store.keepFactor))) : 0.0;
     const glm::dvec2 cam = m_tileCam;
     const glm::dvec2 fmn = glm::max(f.anchor, cam - glm::dvec2(reach)), fmx = glm::min(f.anchor + glm::dvec2(double(fl.extentM())), cam + glm::dvec2(reach));
     m_renderer.SetRvtTileGroundFar(wantFar ? f.consumer : HE::UUID{}, fmn, fmx);
