@@ -466,9 +466,17 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   a run under Metal API validation (`MTL_DEBUG_LAYER=1`) printed nothing for the scaler and the interpolator; the final drawables of both presents (read back after
   AA + UI) show scene and splash UI at drawable resolution, mean difference 0.09/255 in a static scene; `test_player_settings`,
   `test_dev_stats_tile`, `test_upscaler_fallback`, `test_mcp_tools_settings` green, full ctest 410/410 green, `editor_help_audit.py --check` clean (1300/1300).
-  (Those runs and tests are on the branch as it was before the XeSS commits `a03566a4e`..`97f3cfbf0` came in; after the rebase
-  onto them only the unit tests and the build were re-run, see the topic post.) The branch before `97f3cfbf0` did not link
-  on macOS with MoltenVK (`VulkanRenderer.cpp` called the Streamline stubs, only built on Windows); `97f3cfbf0` builds them everywhere.
+  The witness images and the first full ctest were on the branch before the XeSS commits (`a03566a4e`..`97f3cfbf0`); after
+  rebasing onto them the full ctest (one red: the game-build-config fixture, fixed upstream by `e5a348f2c`) and an FG run were
+  repeated, and after the last rebase the game and tests were rebuilt and the settings / stats / fixture tests and an FG run
+  repeated. The branch before `97f3cfbf0` did not link on macOS with MoltenVK (`VulkanRenderer.cpp` called the Streamline
+  stubs, only built on Windows); `97f3cfbf0` builds them everywhere.
+- **Pacing is unproven on screen:** both presents go on one command buffer with a bare `presentDrawable:`; with the layer's
+  display sync on they should take two successive refreshes (the design relies on it), but a hidden window is never presented
+  (`presentedTime` 0), so only "generated / rendered" was counted. If a visible run shows the generated frame replaced inside one
+  refresh, `presentDrawable:afterMinimumDuration:` on the generated drawable is the one-line fix.
+- **Render scale > 1 with MetalFX** (the clamp allows 2.0): neither scaler is made (temporal refuses to downscale, spatial is gated to
+  upscaling), yet the frame is still jittered with no resolve: pre-existing, narrower now.
 - **Not verified:** interpolation quality in motion (the test scene's camera is static; needs a scripted pan); the real display
   pacing (a hidden window is never presented: `presentedTime` stays 0, so the "display took" counter reads 0 there); macOS 26
   (only macOS 27.2 here: the 27-only properties are not used, `prevColorTexture` is always supplied); an Intel/AMD Mac (memoryless

@@ -15752,6 +15752,7 @@ void* MetalRenderer::EncodeMetalFxInterpolate(void* cmdBufPtr, int inW, int inH,
 #if HE_HAS_METALFX
 	if (@available(macOS 26.0, *))
 	{
+		HE_PROFILE_SCOPE_N("Metal::MetalFXInterpolate");
 		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 		if (!m_mfxInterp)
 		{
