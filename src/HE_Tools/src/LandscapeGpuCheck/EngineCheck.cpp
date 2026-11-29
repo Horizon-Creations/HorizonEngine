@@ -62,6 +62,17 @@ void landscapePasses(const char* value)
 	else unsetenv("HE_LANDSCAPE_PASSES");
 #endif
 }
+
+// HE_LANDSCAPE_SKIRTS likewise: "0" draws the patches without their skirts (the relief witness's control).
+void landscapeSkirts(const char* value)
+{
+#ifdef _WIN32
+	_putenv_s("HE_LANDSCAPE_SKIRTS", value ? value : "");
+#else
+	if (value) setenv("HE_LANDSCAPE_SKIRTS", value, 1);
+	else unsetenv("HE_LANDSCAPE_SKIRTS");
+#endif
+}
 }
 
 int runEngineCheck(HE::RendererBackend backend, HE::RenderPath path, const std::string& packPath, const std::string& pngPath, const std::string& arrayRoot, bool farMarker)
@@ -1407,9 +1418,9 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 				rt.setReliefLod(true);
 				count(nRelief, skirted);
 				const bool b = a && shoot(byRelief);
-				setenv("HE_LANDSCAPE_SKIRTS", "0", 1);
+				landscapeSkirts("0");
 				const bool c = b && shoot(noSkirts);
-				unsetenv("HE_LANDSCAPE_SKIRTS");
+				landscapeSkirts(nullptr);
 				rt.setReliefLod(false);
 				if (!c) fail("RenderSceneImage gave an image (relief level)");
 				else
