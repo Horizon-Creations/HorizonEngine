@@ -3678,6 +3678,16 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             if (rvtCold) defs += "#define HE_RVT_COLD 1\n";
             if (rvtPack) defs += "#define HE_RVT_RGNORMAL 1\n";
             if (rvtFeedback) defs += "#define HE_RVT_FEEDBACK 1\n";
+            // HE_RVT_FEEDBACK_VERTICAL=1: vertical faces report pages again (RvtLookup.h), the A/B of leaving them out.
+            static const bool rvtVertical = [] { const char* e = std::getenv("HE_RVT_FEEDBACK_VERTICAL"); return e && *e == '1'; }();
+            if (rvtVertical) defs += "#define HE_RVT_FEEDBACK_VERTICAL 1\n";
+            // A fragment that writes the feedback buffer has a side effect, so its depth test would come AFTER it: every hidden
+            // fragment ran the whole material and reported pages nobody sees (the ground's skirts under the ground among them).
+            // Tested first, only what is seen runs (the tile ground's G-buffer pass: 5.2 -> 4.0 ms, topic 355). Not for a fragment
+            // that discards or writes its own depth: the test would have stored the depth already. HE_RVT_FEEDBACK_EARLY=0: the A/B.
+            static const bool earlyTests = [] { const char* e = std::getenv("HE_RVT_FEEDBACK_EARLY"); return !(e && *e == '0'); }();
+            if (rvtFeedback && earlyTests && withCold.find("discard") == std::string::npos && withCold.find("gl_FragDepth") == std::string::npos)
+                defs += "layout(early_fragment_tests) in;\n";
             if (eol != std::string::npos) withCold.insert(eol + 1, defs);
             out = toCompiled(compileMslPinned(withCold, Stage::Fragment, pins, mslOpts));
         }

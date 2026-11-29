@@ -16800,12 +16800,31 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 		static int n = 0;
 		if (++n % 120 == 0)
 		{
-			const auto area = [](const std::vector<HE::LandscapeRenderPatch>& v) { double a = 0.0; for (const auto& p : v) a += double(p.size) * double(p.size); return a * 1e-6; };
+			// a patch's area is that of the quarters it draws
+			const auto area = [](const std::vector<HE::LandscapeRenderPatch>& v) {
+				double a = 0.0;
+				for (const auto& p : v) a += double(p.size) * double(p.size) * 0.25 * double(__builtin_popcount(p.quadrants & 15));
+				return a * 1e-6;
+			};
+			// how near the camera the ground stops being the fine tier's: the nearest quarter of another one (horizontal metres)
+			const auto nearest = [&](const std::vector<HE::LandscapeRenderPatch>& v) {
+				float best = 1e9f;
+				for (const auto& p : v)
+					for (int q = 0; q < 4; ++q)
+					{
+						if (!(p.quadrants & (1 << q))) continue;
+						const float h = p.size * 0.5f, x0 = p.x0 + float(q & 1) * h, z0 = p.z0 + float(q >> 1) * h;
+						const float dx = std::max({ x0 - frame.cameraRel.x, 0.0f, frame.cameraRel.x - (x0 + h) });
+						const float dz = std::max({ z0 - frame.cameraRel.z, 0.0f, frame.cameraRel.z - (z0 + h) });
+						best = std::min(best, std::sqrt(dx * dx + dz * dz));
+					}
+				return best;
+			};
 			double restMax = 0.0;
 			for (const auto& p : frame.patches) restMax = std::max(restMax, double(p.size));
-			HE_LOG_INFO(RHI, "RVT tiers: fine %zu patches %.2f km2, far %zu patches %.2f km2, material %zu patches %.2f km2 (largest %.0f m); far rect %.0f..%.0f x %.0f..%.0f",
+			HE_LOG_INFO(RHI, "RVT tiers: fine %zu patches %.2f km2, far %zu patches %.2f km2, material %zu patches %.2f km2 (largest %.0f m); nearest far %.0f m, nearest material %.0f m; far rect %.0f..%.0f x %.0f..%.0f",
 			            rvtPatches.size(), area(rvtPatches), farPatches.size(), area(farPatches), frame.patches.size(), area(frame.patches), restMax,
-			            m_tileRvtFarMin.x, m_tileRvtFarMax.x, m_tileRvtFarMin.y, m_tileRvtFarMax.y);
+			            nearest(farPatches), nearest(frame.patches), m_tileRvtFarMin.x, m_tileRvtFarMax.x, m_tileRvtFarMin.y, m_tileRvtFarMax.y);
 		}
 	}
 	sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true);
@@ -16844,6 +16863,33 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 	return drawn;
 }
 
+// Moves what lies wholly inside the absolute rectangle from `patches` to `inside`, QUADRANT by quadrant: a patch that
+// straddles the edge gives the quarters inside and keeps the rest. By the whole patch, a flat node of a kilometre (LandscapeRuntime::
+// setReliefLod) that crosses the fine tier's edge fell to the coarser tier as a whole, up to the camera's feet. `keep`: stays as it is.
+template <typename Keep>
+static void TakeLandscapeQuadrantsInside(std::vector<HE::LandscapeRenderPatch>& patches, std::vector<HE::LandscapeRenderPatch>& inside,
+                                         const glm::dvec2& origin, const glm::dvec2& mn, const glm::dvec2& mx, Keep keep)
+{
+	inside.clear();
+	std::vector<HE::LandscapeRenderPatch> rest;
+	rest.reserve(patches.size());
+	for (const HE::LandscapeRenderPatch& p : patches)
+	{
+		if (keep(p)) { rest.push_back(p); continue; }
+		const double half = double(p.size) * 0.5;
+		uint8_t in = 0;
+		for (int q = 0; q < 4; ++q)
+		{
+			if (!(p.quadrants & (1 << q))) continue;
+			const double x0 = double(p.x0) + origin.x + (q & 1) * half, z0 = double(p.z0) + origin.y + (q >> 1) * half;
+			if (x0 >= mn.x && z0 >= mn.y && x0 + half <= mx.x && z0 + half <= mx.y) in |= static_cast<uint8_t>(1 << q);
+		}
+		if (in) { inside.push_back(p); inside.back().quadrants = in; }
+		if (const uint8_t out = static_cast<uint8_t>(p.quadrants & ~in)) { rest.push_back(p); rest.back().quadrants = out; }
+	}
+	patches.swap(rest);
+}
+
 bool MetalRenderer::TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside)
 {
 	// A page, or the ground image the far image is baked from: the ground's own layer view, never the pages.
@@ -16851,19 +16897,13 @@ bool MetalRenderer::TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbu
 	if (const auto t = m_rvtTables.find(m_tileRvtConsumer); t == m_rvtTables.end() || !t->second.tex) return false;
 	if (!GetOrBuildLandscapeMaterialPipeline(m_tileRvtConsumer, gbuffer)) return false;
 	const glm::dvec2 o(frame.uvOrigin.x, frame.uvOrigin.z);   // patch corners are relative to the floating origin
-	const auto mid = std::stable_partition(frame.patches.begin(), frame.patches.end(), [&](const HE::LandscapeRenderPatch& p) {
-		const double x0 = double(p.x0) + o.x, z0 = double(p.z0) + o.y;
+	TakeLandscapeQuadrantsInside(frame.patches, inside, o, m_tileRvtMin, m_tileRvtMax, [&](const HE::LandscapeRenderPatch& p) {
 		// The native near view: a patch within reach of the camera keeps the material itself.
-		if (m_tileRvtNearM > 0.0f)
-		{
-			const float dx = std::max({ p.x0 - frame.cameraRel.x, 0.0f, frame.cameraRel.x - (p.x0 + p.size) });
-			const float dz = std::max({ p.z0 - frame.cameraRel.z, 0.0f, frame.cameraRel.z - (p.z0 + p.size) });
-			if (dx * dx + dz * dz < m_tileRvtNearM * m_tileRvtNearM) return true;
-		}
-		return !(x0 >= m_tileRvtMin.x && z0 >= m_tileRvtMin.y && x0 + double(p.size) <= m_tileRvtMax.x && z0 + double(p.size) <= m_tileRvtMax.y);
+		if (m_tileRvtNearM <= 0.0f) return false;
+		const float dx = std::max({ p.x0 - frame.cameraRel.x, 0.0f, frame.cameraRel.x - (p.x0 + p.size) });
+		const float dz = std::max({ p.z0 - frame.cameraRel.z, 0.0f, frame.cameraRel.z - (p.z0 + p.size) });
+		return dx * dx + dz * dz < m_tileRvtNearM * m_tileRvtNearM;
 	});
-	inside.assign(mid, frame.patches.end());
-	frame.patches.erase(mid, frame.patches.end());
 	return !inside.empty();
 }
 
@@ -16874,12 +16914,7 @@ bool MetalRenderer::TakeRvtTilePatchesFar(HE::LandscapeRenderFrame& frame, bool 
 	if (const auto t = m_rvtTables.find(m_tileRvtFarConsumer); t == m_rvtTables.end() || !t->second.tex) return false;
 	if (!GetOrBuildLandscapeMaterialPipeline(m_tileRvtFarConsumer, gbuffer)) return false;
 	const glm::dvec2 o(frame.uvOrigin.x, frame.uvOrigin.z);
-	const auto mid = std::stable_partition(frame.patches.begin(), frame.patches.end(), [&](const HE::LandscapeRenderPatch& p) {
-		const double x0 = double(p.x0) + o.x, z0 = double(p.z0) + o.y;
-		return !(x0 >= m_tileRvtFarMin.x && z0 >= m_tileRvtFarMin.y && x0 + double(p.size) <= m_tileRvtFarMax.x && z0 + double(p.size) <= m_tileRvtFarMax.y);
-	});
-	inside.assign(mid, frame.patches.end());
-	frame.patches.erase(mid, frame.patches.end());
+	TakeLandscapeQuadrantsInside(frame.patches, inside, o, m_tileRvtFarMin, m_tileRvtFarMax, [](const HE::LandscapeRenderPatch&) { return false; });
 	return !inside.empty();
 }
 

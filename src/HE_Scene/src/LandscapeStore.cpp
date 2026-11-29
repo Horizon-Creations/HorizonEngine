@@ -1,4 +1,5 @@
 #include "HorizonScene/LandscapeStore.h"
+#include "HorizonScene/LandscapeRelief.h"
 
 #include <Diagnostics/Log.h>
 
@@ -336,7 +337,8 @@ void LandscapeStore::pump()
 			std::lock_guard<std::mutex> lock(shared->mutex);
 			shared->done.push_back(Done{ key, ticket, Done::Kind::Cancelled, nullptr });
 		};
-		e.job = m_pool->scheduleFn([shared, source, key, ticket, maxLevels] {
+		const int reliefLevels = m_config.reliefLevels, reliefPatchCells = m_config.reliefPatchCells;
+		e.job = m_pool->scheduleFn([shared, source, key, ticket, maxLevels, reliefLevels, reliefPatchCells] {
 			shared->running.fetch_add(1);
 			auto tile = std::make_shared<LandscapeTile>();
 			bool ok = false;
@@ -347,6 +349,8 @@ void LandscapeStore::pump()
 					try { ok = src->load(key, maxLevels, *tile); } catch (...) { ok = false; }
 				}   // `src` is gone before the result is published: whoever sees the result can delete the file
 			}
+			if (ok && reliefLevels > 0)
+				tile->relief = std::make_shared<const LandscapeTileRelief>(landscapeTileRelief(*tile, reliefPatchCells, reliefLevels));
 			{
 				std::lock_guard<std::mutex> lock(shared->mutex);
 				shared->done.push_back(Done{ key, ticket, ok ? Done::Kind::Loaded : Done::Kind::Failed, ok ? tile : nullptr });

@@ -54,6 +54,10 @@ struct LandscapeStoreConfig
 	size_t maxInFlight  = 32;                    // loads scheduled at once
 	// The wanted set is worked out again when an anchor (or its lookahead point) moved this far, in tiles.
 	double replanTiles  = 0.25;
+	// > 0: the load job also makes LandscapeTile::relief for levels 1..reliefLevels of patches of reliefPatchCells cells
+	// (LandscapeRelief.h), off the main thread. The runtime sets both from its quadtree.
+	int    reliefLevels     = 0;
+	int    reliefPatchCells = 64;
 };
 
 struct LandscapeStoreStats

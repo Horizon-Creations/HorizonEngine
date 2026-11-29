@@ -200,6 +200,8 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	m_windowed = windowed;
 	m_winTile = { 0, 0 };
 	m_winCoarse = winCoarse;
+	config.store.reliefLevels = q.tileLevels;   // the load job measures each tile's relief (LandscapeRelief.h)
+	config.store.reliefPatchCells = q.patchCells;
 	m_store = std::make_unique<LandscapeStore>(m_source, config.store);
 	m_atlas = std::make_unique<LandscapeAtlas>(m_store->stats().maxTiles, config.atlasWindow);
 	m_generation = ++g_generation;
@@ -393,7 +395,8 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	m_atlas->sync(*m_store, up, rel, tab, m_config.maxUploadsPerFrame);
 	for (auto& u : up)
 	{
-		if (u.tile) m_relief[u.key] = landscapeTileRelief(*u.tile, m_quadtree.patchCells, m_quadtree.tileLevels);
+		// The load job's; a tile put there by an edit (LandscapeStore::replace) has none and is measured here.
+		if (u.tile) m_relief[u.key] = u.tile->relief ? *u.tile->relief : landscapeTileRelief(*u.tile, m_quadtree.patchCells, m_quadtree.tileLevels);
 		m_changedTiles.insert(u.key);
 		m_pendingUploads.push_back(std::move(u));
 	}
