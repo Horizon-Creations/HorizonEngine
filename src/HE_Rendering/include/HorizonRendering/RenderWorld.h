@@ -530,6 +530,9 @@ public:
     // The entry of `landscapes` that is the tile landscape's ground (RenderExtractor), -1 = none: what a backend gives the
     // instance it makes of the GI height clipmap, so a ray's hit on the ground is coloured like one on a landscape chunk.
     int32_t tileLandscapeIndex = -1;
+    // The tile landscape's whole world, origin-relative (invalid = no tile landscape): what the GI probe grid is fitted to in a
+    // scene with no mesh in it, as it is fitted to a single landscape's chunks.
+    HE::AABB tileLandscapeBounds;
     // The material a backend draws the tile landscape's ground with, when it is not the one LandscapeRenderFrame::materialId names
     // (RenderExtractor's tileGroundMaterial: the landscape's material with its virtual-texture read evaluated in place and the
     // entity's parameter overrides in it). Null: the frame's own.

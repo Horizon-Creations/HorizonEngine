@@ -108,15 +108,42 @@ Followed up the same day:
 - One slot fetch a vertex (`heLsVTile` / `heLsVSlot` in `kLandscapeVS`): 5.27 -> 5.19 ms on view 1. Kept, but it is not it.
 - Fewer patches (`HE_LANDSCAPE_RANGE_FACTOR`, default 6): factor 4 -> 4.53 ms (139 patches), factor 3 -> 4.12 ms (95 patches)
   on view 1; 4.91 / 4.28 ms on view 5 (6.37 at 6). So of view 1's 5.2 ms about 2 ms follow the pixels (the old ground: 1.9),
-  1.7 ms the vertices, and 1.5 ms neither; the last part is not found.
+  1.7 ms the vertices, and 1.5 ms neither; the last part is not found. **Corrected below: there is no such part.**
 - **The two frames are not the same pipeline.** Pass by pass on view 1, old / tiles: GBuffer 2.24 / 5.19, Scene 0.00 / 1.99,
   Reflections 1.44 / 0, GIShadow 0.58 / 0, SSRComposite 0.26 / 0, GIAccel 0.21 / 0, Shadow 0.16 / 0.31, Bloom 0 / 0.28. Same
   config (checked in both logs); the old scene builds a GI probe grid ("900 probes"), the tile scene never does: on a scene whose
   only ground is the tile world the ray-traced GI does not run on Metal, and the frame takes the path without it. That is a
   missing feature of the tile world here (the plan's gap 3), and it makes the totals above incomparable.
 
-The old path is NOT removed: the tile ground costs 2.3 to 2.8 times the old G-buffer on the low views, and the tile scene
-has no GI on Metal.
+**GI on a tile-only scene (fixed 29.11., Metal).** Three early returns asked for a mesh in the scene: `EncodeGIAccelBuild`
+(no ray structure, so no GI shadow and no reflections), the GI pre-pass (`m_sortedIndices.empty()`) and `EnsureGIProbeGrid`.
+They now also go on for `RenderWorld::tileLandscapeBounds` (the whole tile world, origin-relative, set by
+`extractLandscapeGiHeightfield`); with no mesh the probe grid is fitted to that box, as the old one is to its chunks (both:
+900 probes, 8487 m apart on Catania), so it never refits while the camera moves. `landscape_gpu_check`: "the ground alone, GI
+on" (judged on Metal only). Not done: the software ray path (`EncodeGISwAccelBuild` has no height clipmap) and the same three
+gates on GL / Vulkan / D3D11 / D3D12. Pictures of GI on against off on the flat sand of views 1 and 4 show no pixel off by more
+than 6 levels: nothing casts there; a ridge at a low sun was not shot.
+
+Like for like now (both with GI; p50 ms, view 1 / 4 / 5): G-buffer old 2.24 / 5.06 / 2.33, tiles 5.56 / 9.64 / 6.73; all
+passes old 4.92 / 8.41 / 4.94, tiles 8.47 / 12.61 / 9.46. The tile scene's GIShadow is 1.0 ms where the old one's is 0.55-1.0.
+
+**The "1.5 ms neither" does not exist.** With the ground out of the passes (`HE_LANDSCAPE_PASSES=0`) the tile scene's G-buffer
+pass is 0.06 ms: the pass has no fixed cost, all of it is the ground. GI off in both, view 1, render scale 1 / 0.5 / 0.25:
+tiles 5.15 / 3.13 / 2.99 ms, old 1.85 (0.79 and 0.47 with GI on). So about 3.0 ms of the tile ground do not follow the pixels
+(old: 0.4) and about 2.2 ms do (old: 1.5-1.8). The earlier split took the vertex share from the range-factor runs as if the
+cost were linear in the patch count; it is not (95 of 241 patches still cost 4.1 of 5.2 ms). One quarter-scale run read 5.17 ms
+and did not repeat: single captures of this pass scatter, take two.
+
+**Why a million vertices.** The old Catania is one height field of 1025 samples over 100 km: 97 m cells, drawn as chunk
+meshes with their LODs, 390 k triangles on view 1. The tile world stores 2 m cells (the coarsest spacing offered; the
+conversion resampled) and draws CDLOD: a patch is always 65 x 65 vertices, and the level is picked by DISTANCE alone
+(`rangeFactor` 6: a patch splits when the camera is nearer than 6 times its size), never by how much relief the data has. Each
+ring of levels then has about the same number of visible patches, and ten levels (2 m to 16 km patches) make 241 patches =
+1.0 M vertices on flat sand as on a mountain. The old mesh has 50 times less detail to draw; the tile ground draws screen-space
+density the data does not need there. Levers, none taken: a lower range factor (4: 139 patches, 4.5 ms; a quality setting),
+or a level picked by the tile's stored height error (needs the error per node and CDLOD's neighbour rule kept).
+
+The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-buffer.
 
 ## Handoff
 

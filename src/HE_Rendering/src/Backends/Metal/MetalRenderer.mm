@@ -9192,7 +9192,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	RetireGIObject(m_giInstanceMeshBuf);     m_giInstanceMeshBuf      = nullptr;
 	m_giMeshResources.clear();
 	m_giUniqueBlas.clear();
-	if (m_renderWorld.objects.empty()) return;
+	// A tile landscape with no mesh on it is still a scene: its height clipmap is the one instance.
+	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;
 
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
@@ -9631,7 +9632,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 	// raster pass, and covers ALL objects, not just casters, since every shaded
 	// pixel needs a shadow value, not just occluders).
 	CullCameraObjects();
-	if (m_sortedIndices.empty()) return;
+	if (m_sortedIndices.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
 
 	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 	// Raster matrix needs the GL→Metal depth remap (like EncodeShadowMap's
@@ -9842,7 +9843,10 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 
 void MetalRenderer::EnsureGIProbeGrid()
 {
-	if (m_renderWorld.objects.empty()) return; // wait for real geometry before committing to a grid
+	// Wait for real geometry before committing to a grid. A tile landscape with no mesh on it is geometry: the grid is then
+	// fitted to its whole world, as it is to a single landscape's chunks (a box that never moves, so the grid never refits).
+	const bool tileOnly = m_renderWorld.objects.empty() && m_renderWorld.tileLandscapeBounds.isValid();
+	if (m_renderWorld.objects.empty() && !tileOnly) return;
 	// Once built, only re-check when the scene's GEOMETRY changed (objects
 	// added/removed, or a mesh rebuilt via InvalidateMesh) — never on motion
 	// alone (GIProbeGrid.h).
@@ -9867,6 +9871,7 @@ void MetalRenderer::EnsureGIProbeGrid()
 	// one-shot fit — both replaced by the shared FitGIProbeGrid (Thema 80).
 	int unresolved = 0;
 	HE::AABB bounds = HE::GIProbeSceneBounds(m_renderWorld.objects, &unresolved);
+	if (tileOnly) bounds = m_renderWorld.tileLandscapeBounds;
 	if (!bounds.isValid())
 	{
 		// Fallback: a modest default volume around the origin so GI still does

@@ -883,6 +883,15 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		const HE::LandscapeRuntime* lr = world.landscapeRuntime();
 		// HE_LANDSCAPE_PASSES=0, the A/B switch of landscape_gpu_check: the ground in the scene pass alone.
 		const bool want = HE::landscapePassesOn() && lr && lr->giHeightfield().active();
+		out.tileLandscapeBounds = HE::AABB{};
+		if (want)
+		{
+			const glm::dvec2 size = lr->worldSizeM();
+			const glm::dvec3 o = world.origin();
+			const float y0 = lr->config().heightMinM - static_cast<float>(o.y);
+			out.tileLandscapeBounds.min = glm::vec3(static_cast<float>(-o.x), y0, static_cast<float>(-o.z));
+			out.tileLandscapeBounds.max = glm::vec3(static_cast<float>(size.x - o.x), y0 + lr->config().heightScaleM, static_cast<float>(size.y - o.z));
+		}
 		const auto old = std::find_if(out.heightfields.begin(), out.heightfields.end(),
 		                              [](const GiHeightfield& h) { return h.key == kLandscapeGiHeightfieldKey; });
 		if (old != out.heightfields.end())

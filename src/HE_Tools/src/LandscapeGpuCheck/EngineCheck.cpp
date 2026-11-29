@@ -1351,6 +1351,35 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 				std::printf("  the ground alone (no mesh in the scene): %zu of %zu px are ground\n", groundPx, px);
 				if (groundPx < px * 2 / 5) fail("a scene with no mesh still draws the ground with its material", std::to_string(groundPx) + " px");
 			}
+			// ... and has its global illumination: the ground's height clipmap is geometry for the ray structure and the probe grid
+			// (a tile world with nothing on it ran no GI pass at all: topic 355). The renderer says when it fits a grid.
+			if (renderer->GetCapabilities().supportsGlobalIllumination)
+			{
+				int grids = 0;
+				const int sink = HE::Log::addSink(
+					[](const HE::Log::Record& r, void* user) {
+						if (r.category == HE::Log::Cat::RHI && std::strstr(r.message, "GI probe grid built")) ++*static_cast<int*>(user);
+					},
+					&grids);
+				world.setLandscapeRuntime(&rt);
+				for (const auto t2 = std::chrono::steady_clock::now(); !rt.giHeightfield().active() && std::chrono::steady_clock::now() - t2 < std::chrono::seconds(60);)
+				{
+					rt.updateAt(camPos, glm::vec3(0.0f), 5.0, origin);
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				gi.enabled = true;
+				renderer->SetGISettings(gi);
+				std::vector<uint8_t> giAlone;
+				bool ok = rt.giHeightfield().active();
+				for (int i = 0; i < 10 && ok; ++i) ok = shoot(giAlone);
+				gi.enabled = false;
+				renderer->SetGISettings(gi);
+				world.setLandscapeRuntime(nullptr);
+				HE::Log::removeSink(sink);
+				std::printf("  the ground alone, GI on: %d probe grid(s) fitted to the landscape\n", grids);
+				// shortcut: judged on Metal only, the other backends still leave their GI passes without a mesh; judge them when they follow.
+				if (backend == HE::RendererBackend::Metal && (!ok || grids < 1)) fail("a scene with no mesh has its GI (ray structure and probe grid from the ground)");
+			}
 		}
 		renderer->SetLandscapeProvider({});
 		renderer->Shutdown();
