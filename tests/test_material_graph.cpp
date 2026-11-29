@@ -2126,6 +2126,12 @@ TEST_CASE("tile landscape variant: the patch vertex and the Auto Landscape fragm
 	}
 	const auto& spv = lib.landscapeFragment(0x326, gen.glsl, B::SpirV, false);
 	CHECK_MESSAGE(spv.ok, "landscapeFragment (SPIR-V) failed: ", spv.log);
+	// Vulkan's far image (HE_LS_FAR) has no sampler, like the nine before it: the fragment stage is at sixteen samplers on
+	// MoltenVK already. The variant filters it by hand and never asks for a sampler read of it.
+	const std::string spvFar = HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, /*separateImages=*/true, false, /*farImage=*/true);
+	CHECK(spvFar.find("#define HE_LS_FAR_FETCH 1") != std::string::npos);
+	CHECK(spvFar.find("binding = 62) uniform texture2D heLsFarImage;") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, false, /*filtered=*/true, /*farImage=*/true).find("HE_LS_FAR_FETCH 1") == std::string::npos);
 }
 
 TEST_CASE("UI quad vertex cross-compiles for Metal and GL")

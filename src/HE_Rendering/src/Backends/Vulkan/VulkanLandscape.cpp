@@ -644,7 +644,7 @@ void VulkanLandscape::draw(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D ex
 
 	vkls::Globals g;
 	vkls::fillGlobals(g, f, viewProj, shading.sunDir, shading.sunColor, shading.ambient, shading.albedoArray != VK_NULL_HANDLE,
-	                  shading.normalArray != VK_NULL_HANDLE, shading.maskArray != VK_NULL_HANDLE, m.farAlbedo.view != VK_NULL_HANDLE);
+	                  shading.normalArray != VK_NULL_HANDLE, shading.maskArray != VK_NULL_HANDLE, m.farAlbedo.view != VK_NULL_HANDLE && !shading.noFarImage);
 	std::memcpy(m.uboMapped[frameIndex], &g, sizeof(g));
 
 	// Set 0 of this frame in flight (its fence has been waited on): the block and the thirteen images; an array the renderer could not resolve is the
@@ -759,13 +759,15 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	drawPatches(cmd, m.pipeLayout, f);
 }
 
-bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRenderFrame& f, const glm::mat4& viewProj, MaterialImages& out)
+bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRenderFrame& f, const glm::mat4& viewProj, MaterialImages& out, bool farImage)
 {
 	Impl& m = *m_impl;
 	out = MaterialImages{};
 	if (!m.ok || !f.active || !f.world || !m.world || m.world->generation != f.world->generation || frameIndex >= m.env.framesInFlight) return false;
 	vkls::Globals g;
 	vkls::fillGlobals(g, f, viewProj, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);   // the material lights, not these
+	const bool farOn = farImage && m.farAlbedo.view != VK_NULL_HANDLE;
+	g.tile[3] = farOn ? 1 : 0;   // the material variant's heLsFar (uTile.w): the far image at binding 62
 	std::memcpy(m.uboMapped[frameIndex], &g, sizeof(g));
 	out.globals = { m.ubo[frameIndex], 0, sizeof(vkls::Globals) };
 	out.heights = m.img[kHeights].view;
@@ -773,6 +775,7 @@ bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRen
 	out.coarseHeights = m.img[kCoarseH].view;
 	for (unsigned p = 0; p < 3; ++p) { out.weights[p] = m.img[kWeights + p].view; out.coarseWeights[p] = m.img[kCoarseW + p].view; }
 	out.nearest = m.nearest;
+	out.far = farOn ? m.farAlbedo.view : m.img[kCoarseW].view;
 	return out.heights && out.table && out.coarseHeights && out.weights[0] && out.coarseWeights[0];
 }
 

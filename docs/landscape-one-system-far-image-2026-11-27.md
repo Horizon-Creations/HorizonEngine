@@ -53,8 +53,31 @@
 
 - Automatic mode with the material over a session (edit → only the touched, loaded regions); the 30 s timeout path.
 - Frame times while a manual bake walks (the viewport shows coarse ground meanwhile; nothing covers it).
-- GL / Vulkan: they keep the weight painter (no `landscapeGroundImage`). D3D11 / D3D12 bake from the material and draw the
-  far image under it since step 18, and run the alias fix (`landscape-one-system-d3d-tile-ground-2026-11-27.md`).
+- D3D11 / D3D12 bake from the material and draw the far image under it since step 18, and run the alias fix
+  (`landscape-one-system-d3d-tile-ground-2026-11-27.md`).
+
+**Vulkan and OpenGL, step 16 (29.11., this Mac: MoltenVK and GL 4.1)**
+
+- **Vulkan draws the far image under the material** (`VulkanRenderer.cpp` layout ~3146, write ~11258; `VulkanLandscape::materialImages`
+  sets `uTile.w`). MoltenVK allows 16 samplers a fragment stage and the material uses them all, so the image is a sampler-less
+  row at binding 62 like the nine before it and the variant filters it by hand (`heLsFarRead` under `HE_LS_FAR_FETCH`,
+  `MaterialShaderLibrary.cpp`: two mip levels, four fetches each, clamped). The fixed blend takes `Shading::noFarImage` now.
+- Verified on the 40 km test world (`far_testworld.py` through `make_world.py`, converted by the editor with
+  `HE_CONVERT_LANDSCAPE=1`; the `.far` baked on Metal, 100 regions in 107 s, copied into the Vulkan copy's `Saved/LandscapeFar`),
+  camera (38 000, 3 000, 38 000): `HE_LS_FAR` 0/1 changes 116 483 of 342 672 sampled ground px by > 2 levels on Vulkan (Metal
+  117 321); Vulkan against Metal with the image 0.41 levels mean, without 0.43. `vulkan-far-on.jpg` / `vulkan-far-off.jpg` here.
+  `landscape_gpu_check` metal/gl/vulkan exit 0 (Vulkan 5 runs), ctest 411/411, `test_material_graph` checks the sampler-less form.
+- **Not run, cannot be on this Mac:** RVT is OFF on MoltenVK ("Runtime Virtual Texture off": `vkmat::rvtFit` fails at 16
+  samplers), so there is no tile RVT, no page table upload to measure and no bake from the material on Vulkan here. The
+  ground-image draw is written like D3D11's (`drawGroundMaterial`: `groundImage`), but `Capabilities::landscapeGroundImage`
+  stays false unless `HE_VK_GROUND_IMAGE=1`.
+- **OpenGL:** macOS GL 4.1 has no landscape material at all (16 texture units, re-scoped 27.11.), so nothing of this runs here;
+  the GL material path on a driver with ≥ 24 units has neither the far image nor the ground image. Not written (unrunnable here).
+- Pitfall: the first `landscape_gpu_check --only vulkan` after a shader change failed "layer 1's square is the material's
+  red" twice (119 vs 130 red); every later run passes. The far branch is not taken there (painted magenta once to check).
+- For a GPU with RVT on Vulkan (NN-WS03): bake with `HE_VK_GROUND_IMAGE=1 HE_LANDSCAPE_FAR_BAKE_NOW=1` and `farbake.json`,
+  decode with `far_to_png.py` (F and mountain in place?), then make the capability unconditional; measure the table upload
+  in `fly_tiles.json`-style flights (Metal's fix: `894761fd5`); port far image + ground image to the GL material path.
 
 **Decisions taken / open**
 
@@ -66,5 +89,4 @@
 **Next steps**
 
 1. Watch flights over a real project with `he_flythrough.py` (streaming pop-in at speed, the atlas-edge change in motion).
-2. The same ground image read-back on GL/Vulkan, then Windows (D3D).
-3. Step 6 (mesh HLOD per cell).
+2. Vulkan with RVT and the GL material path on a GPU that has them (section above, last point).

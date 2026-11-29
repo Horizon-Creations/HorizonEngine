@@ -1785,6 +1785,29 @@ vec4 heLsWeightOnePage(vec2 uv) { return vec4(0.0); }
 // evaluated the whole material over the coarse weights, the cost of the far ground from high up (topic 355, step 4). uTile.w = 1: the
 // world has one (the backend's landscape class sets it with the image). Metal and D3D11/D3D12 (the slot: the MSL / HLSL pins).
 layout(set = 0, binding = 62) uniform sampler2D heLsFarImage;
+#ifdef HE_LS_FAR_FETCH
+// Vulkan: the image has no sampler, like the nine before it (the fragment stage is at the device's sampler limit where that is
+// sixteen), so the linear read through its mips is done by hand: four fetches on each of two levels, clamped at the edge.
+vec4 heLsFarTap(vec2 uv, int lod)
+{
+    ivec2 sz = textureSize(heLsFarImage, lod), hi = sz - 1;
+    vec2 p = uv * vec2(sz) - 0.5;
+    ivec2 i = ivec2(floor(p));
+    vec2 f = p - vec2(i);
+    return mix(mix(texelFetch(heLsFarImage, clamp(i, ivec2(0), hi), lod), texelFetch(heLsFarImage, clamp(i + ivec2(1, 0), ivec2(0), hi), lod), f.x),
+               mix(texelFetch(heLsFarImage, clamp(i + ivec2(0, 1), ivec2(0), hi), lod), texelFetch(heLsFarImage, clamp(i + ivec2(1, 1), ivec2(0), hi), lod), f.x), f.y);
+}
+vec4 heLsFarRead(vec2 uv, vec2 dx, vec2 dy)
+{
+    vec2 sz = vec2(textureSize(heLsFarImage, 0));
+    int last = textureQueryLevels(heLsFarImage) - 1;
+    float lod = clamp(0.5 * log2(max(max(dot(dx * sz, dx * sz), dot(dy * sz, dy * sz)), 1e-12)), 0.0, float(last));
+    int l0 = int(lod);
+    return mix(heLsFarTap(uv, l0), heLsFarTap(uv, min(l0 + 1, last)), lod - float(l0));
+}
+#else
+#define heLsFarRead(uv, dx, dy) textureGrad(heLsFarImage, uv, dx, dy)
+#endif
 bool heLsFar(out vec4 c)
 {
     c = vec4(0.0);
@@ -1794,7 +1817,7 @@ bool heLsFar(out vec4 c)
     vec2 fdx = dFdx(fuv), fdy = dFdy(fuv);
     heLsFind();
     if (heLsSlot != 65535u || uTile.w == 0) return false;
-    c = textureGrad(heLsFarImage, fuv, fdx, fdy);
+    c = heLsFarRead(fuv, fdx, fdy);
     return true;
 }
 #endif
@@ -1896,7 +1919,7 @@ std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& gl
                 : "    { vec4 heFar; if (heLsFar(heFar)) { " + snow + "oColor = vec4(heApplyFog(heLitP(heFar.rgb, normalize(vNormal), 0.0, 0.9, "
                   "vWorldPos, 0.5, heFar.a), vWorldPos), 1.0); return; } }\n";
             s.insert(mainAt + mainOpen.size(), body);
-            s.insert(eol + 1, "#define HE_LS_FAR 1\n");
+            s.insert(eol + 1, separateImages ? "#define HE_LS_FAR 1\n#define HE_LS_FAR_FETCH 1\n" : "#define HE_LS_FAR 1\n");
         }
     }
     return s;
@@ -3439,12 +3462,12 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
     // The landscape variant: the same text with its weights read from the tile atlas (landscapeFragmentSource).
     // Metal reads the weight pages FILTERED: its inline samplers are linear and cost no sampler slot. Vulkan's images have no
     // sampler at all (see landscapeSeparateImages), and an OpenGL landscape's weight textures are made nearest.
-    // The far image (HE_LS_FAR) on Metal and D3D11/D3D12 (HLSL); HE_LS_FAR=0 leaves it out (the A/B of landscape_gpu_check and the
+    // The far image (HE_LS_FAR) on Metal, D3D11/D3D12 (HLSL) and Vulkan (binding 62 as written); HE_LS_FAR=0 leaves it out (the A/B of landscape_gpu_check and the
     // witnesses).
     static const bool lsFar = [] { const char* e = std::getenv("HE_LS_FAR"); return !(e && *e == '0'); }();
     const std::string landscapeText = landscape ? landscapeFragmentSource(glslIn, /*separateImages=*/backend == Backend::SpirV,
                                                                           /*filtered=*/backend == Backend::Metal,
-                                                                          /*farImage=*/(backend == Backend::Metal || backend == Backend::HLSL)
+                                                                          /*farImage=*/(backend == Backend::Metal || backend == Backend::HLSL || backend == Backend::SpirV)
                                                                                         && lsFar) : std::string();
     const std::string& glsl = landscape ? landscapeText : glslIn;
     if (landscape && landscapeText.empty())
