@@ -63,6 +63,15 @@
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <MaterialGraph/MaterialGraph.h>      // kMatMaxGraphTextures (heTexP0..3)
 
+#ifndef VK_KHR_compute_shader_derivatives
+// Vulkan headers older than 1.3.296 (Ubuntu's) lack the KHR name; it is VK_NV_compute_shader_derivatives promoted, with
+// the same feature struct and sType (FSR's shaders ask for it, createDevice).
+#define VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME "VK_KHR_compute_shader_derivatives"
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR \
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV
+typedef VkPhysicalDeviceComputeShaderDerivativesFeaturesNV VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR;
+#endif
+
 static constexpr uint32_t k_maxFramesInFlight = 2;
 
 static void vkCheck(VkResult r, const char* msg)
