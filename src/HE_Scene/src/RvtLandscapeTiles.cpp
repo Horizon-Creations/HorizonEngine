@@ -253,6 +253,7 @@ void RvtLandscape::tileGroundViews(const glm::dvec2& camAbs, std::vector<rvt::Vo
             if (c.x < 0.0f || c.y < 0.0f || c.x >= T.extentM() || c.y >= T.extentM()) continue;
             T.pageAt(mip, c, x, y);
             view.requested.push_back({ vol, uint8_t(mip), uint16_t(x), uint16_t(y) });
+            view.requestedAge.push_back(feedbackAge(f.second));
         }
         views.push_back({ vol, std::move(view) });
     };

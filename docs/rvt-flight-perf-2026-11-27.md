@@ -60,14 +60,32 @@ Page cost 3.88 → 0.48 ms. Frames 100/200/330 of the recorded flight: mean diff
   - TAA: a raw capture destroyed the TAA/MetalFX targets (its AA reads Off): 497 of 720 resolves without history → 3.
 - **Result**, tile flight `--stats-only`: p50 10-11 ms, p95 17-19 ms, 0-1 of 361 frames > 33 ms (was p95 47, 31-35). Pictures
   (`--keep-frames`): no frame-to-frame jump at the 3 moves. ctest 411/411; `landscape_gpu_check` metal/gl/vulkan exit 0.
-- **Not fixed: near ground blurs in fast flight.** Near-ground sharpness (`rvt-flight-perf-2026-11-27/sharp.py`, mean |dx| bottom third; `framediff.py` for jumps) 2.0 still
-  (2.57 full material) → 0.26 after 140 frames at 300 m/s in BOTH builds; late in the flight now ~0.1 (the old build
-  showed 2.5 there only because it ran the full material). 16/32 pages a frame: 0.30. The fine pages do not keep up.
 - Tried and dropped: Metal queue of 256 command buffers (stall gone, frames over 31 → 123: lost back-pressure); a page-size
   target set (neutral); a LOD camera for wide pages (neutral). D3D/GL/Vulkan: scene-side changes unverified there (step 18).
 
+**Near ground in fast flight, step 20 (29.11., `claude/landscape-one-system`, after the merge `7b976100c`)**
+
+- Was: sharpness (`sharp.py`, mean |dx| bottom third) 2.25 still → 0.06 at frame 240 of `fly_tiles.json`, mean 0.22 (RVT off: 2.6 flat).
+- Cause, three parts, all in the ranking (`RvtManager::updateAll`, `RuntimeVirtualTexture.cpp`):
+  1. Missing pages were painted nearest-to-camera first. A report lives 120 ticks, so the pages asked for and never painted lay
+     BEHIND the camera, nearer than anything in view, and took every paint. Now youngest report first
+     (`ViewDesc::requestedAge`, steps of 8 ticks, `RvtLandscape::feedbackAge`), then nearest; the camera square's unreported pages last.
+  2. Reports older than 72 ticks (`kFeedbackViewTicks`: the 8×8 feedback cycle + read-back) are `kRvtReportOutOfView`: kept if
+     resident, never painted, first to be evicted; they no longer count for the pool's growth (pool 1344 instead of 2048 on the flight).
+  3. The setting's 8 pages a frame is under what the view wants at 300 m/s (10-17 a tick). Reported pages get their own time
+     budget (`setMaxReportedRendersPerFrame`, `HE_RVT_REPORTED_BUDGET_MS`, default 4, cap 64); the square and the first fill
+     keep the setting. 3 ms: mean 1.64; 4 ms: 2.22; 6 ms: 2.24 at +4.5 ms a frame.
+- **Result** (M5, mains, Catania copy, owner's config, 3200×1800): sharpness mean 0.22 → 2.23, every sampled frame 2.14-2.29.
+  `--stats-only`, 3 runs each: p50 8.3-8.7 → 10.7 ms, p95 14.7-16.7 → 16.7-18.4 ms, frames > 33 ms 0 → 0.
+  Pictures: `rvt-flight-perf-2026-11-27/fast-flight-frame240-{before,after}.jpg`. Test: `test_rvt_core` "reported pages are
+  painted youngest report first…". ctest 411/411, `landscape_gpu_check` metal/gl/vulkan exit 0.
+- Not verified: other backends in flight (the change is scene-side; a backend without feedback sees the old order), a turning
+  or low-altitude flight, other resolutions, a slower GPU (the 4 ms is the CPU's cost of a page, not the GPU's).
+- Pitfalls: the deploy's editor loads the dylibs of the BUILD TREE (rpath), so swapping a dylib in `out/deploy` is no A/B;
+  revert the source and rebuild. A team project's copy needs `--env HE_SKIP_PROJECT_PREFLIGHT=1` or the editor waits unseen.
+  This Mac builds only with `DEVELOPER_DIR=/Library/Developer/CommandLineTools` (else assimp finds no libc++ headers).
+
 **Next steps**
 
-1. RVT page throughput in fast flight: what the near pages wait for (ranking of bare vs. near pages, the distance clamp
-   `band0` in `tileGroundViews`, pool size vs. ~1500 wanted). Sharpness against `sharp.py` on `fly_tiles.json`.
-2. Merge `claude/landscape-migration` into `claude/landscape-one-system` after the bee's step 6.
+1. Step 16 (GL/Vulkan far image from the material, table upload cost).
+2. The square's pages under a high camera are painted for nothing (after the reported ones): skip mips the height rules out.

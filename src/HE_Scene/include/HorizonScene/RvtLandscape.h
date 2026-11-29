@@ -271,6 +271,15 @@ namespace HE::landscape
         // The GPU feedback, kept for a while: a frame samples one pixel in 64, so a page stays wanted for kFeedbackTicks ticks
         // after it was last reported (key -> tick). Without that, a page some pixels need would be evictable 63 frames in 64.
         std::unordered_map<uint32_t, uint64_t> m_feedback;
+        // A report's age for the ranking (rvt::ViewDesc::requestedAge), in steps of 8 ticks: one pixel of each 8x8 cell reports a
+        // frame, so a page in view is reported every few ticks and one tick more or less says nothing.
+        // Past kFeedbackViewTicks (the 64 frames of that cycle and a few for the read-back) the page is out of view.
+        static constexpr uint64_t kFeedbackViewTicks = 72;
+        uint16_t feedbackAge(uint64_t reportedTick) const
+        {
+            const uint64_t age = m_ticks - reportedTick;
+            return age > kFeedbackViewTicks ? rvt::kRvtReportOutOfView : uint16_t(age / 8);
+        }
         std::vector<uint32_t> m_feedbackScratch;
         void updateNearChunks(HorizonWorld& live, const glm::vec3& cameraPos, FrameStats& st);
 

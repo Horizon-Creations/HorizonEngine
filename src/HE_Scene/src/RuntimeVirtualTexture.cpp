@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace HE::rvt
@@ -231,7 +232,8 @@ std::vector<PageRender> RvtManager::update(uint16_t volume, const ViewDesc& view
 std::vector<PageRender> RvtManager::updateAll(const std::vector<VolumeView>& views)
 {
 	std::vector<PageRender> out;
-	struct Want { PageKey key; int group; float dist; };
+	struct Want { PageKey key; int group; uint32_t age; float dist; };
+	constexpr uint32_t kUnreported = 0x10000;   // the camera square's own pages: after every reported one
 	std::vector<Want> wants;
 	m_missing.assign(m_volumes.size(), 0);
 
@@ -245,12 +247,19 @@ std::vector<PageRender> RvtManager::updateAll(const std::vector<VolumeView>& vie
 		Volume& v = m_volumes[volume];
 		const VolumeLayout& L = v.layout;
 		const glm::vec2 vmin = L.desc().origin, vmax = vmin + glm::vec2(L.extentM());
-		std::unordered_set<uint64_t> seen;   // a page wanted twice (square and feedback, two feedback children) is ranked once
+		// A page wanted twice (square and feedback, two feedback children) is ranked once, at its youngest report: -1 = resident
+		// and clean, else its place in wants.
+		std::unordered_map<uint64_t, int> seen;
 
 		// One wanted page: touched if resident (not evictable this frame), queued if missing or dirty.
-		const auto want = [&](int mip, int x, int y) {
+		const auto want = [&](int mip, int x, int y, uint32_t age) {
 			PageKey k{ volume, uint8_t(mip), uint16_t(x), uint16_t(y) };
-			if (!seen.insert(k.pack()).second) return;
+			const auto ins = seen.emplace(k.pack(), -1);
+			if (!ins.second)
+			{
+				if (ins.first->second >= 0) wants[size_t(ins.first->second)].age = std::min(wants[size_t(ins.first->second)].age, age);
+				return;
+			}
 			const bool pin = isPinnedMip(v, mip);
 			glm::vec2 mn, mx;
 			L.pageRect(mip, x, y, mn, mx, false);
@@ -261,13 +270,14 @@ std::vector<PageRender> RvtManager::updateAll(const std::vector<VolumeView>& vie
 			{
 				it->second.lastUsed = m_frame;                      // needed: not evictable this frame
 				it->second.pinned = pin;
-				if (it->second.dirty) wants.push_back({ k, 1, dist });
+				if (it->second.dirty) { ins.first->second = int(wants.size()); wants.push_back({ k, 1, age, dist }); }
 			}
 			else
 			{
 				// Nothing coarser to show in its place yet: these come first, coarsest first, so the whole view is covered at once.
 				const bool bare = resolve(volume, mip, x, y) == kPageTableInvalid;
-				wants.push_back({ k, bare ? 0 : 1, bare ? float(-mip) : dist });
+				ins.first->second = int(wants.size());
+				wants.push_back({ k, bare ? 0 : 1, bare ? 0u : age, bare ? float(-mip) : dist });
 			}
 		};
 
@@ -285,21 +295,36 @@ std::vector<PageRender> RvtManager::updateAll(const std::vector<VolumeView>& vie
 				L.pageAt(mip, view.cameraXZ + glm::vec2(h), x1, y1);
 			}
 			for (int y = y0; y <= y1; ++y)
-				for (int x = x0; x <= x1; ++x) want(mip, x, y);
+				for (int x = x0; x <= x1; ++x) want(mip, x, y, kUnreported);
 		}
 		// The feedback: each reported page and its ancestors (out-of-range keys, e.g. from a volume that was rebuilt since, dropped).
-		for (const PageKey& r : view.requested)
+		for (size_t i = 0; i < view.requested.size(); ++i)
 		{
+			const PageKey& r = view.requested[i];
+			const uint32_t age = i < view.requestedAge.size() ? view.requestedAge[i] : 0u;
 			if (r.volume != volume || r.mip >= L.mipCount() || r.x >= L.pagesPerSide(r.mip) || r.y >= L.pagesPerSide(r.mip)) continue;
-			for (int m = r.mip, x = r.x, y = r.y; m < L.mipCount(); ++m, x >>= 1, y >>= 1) want(m, x, y);
+			if (age == kRvtReportOutOfView) continue;   // below
+			for (int m = r.mip, x = r.x, y = r.y; m < L.mipCount(); ++m, x >>= 1, y >>= 1) want(m, x, y, age);
+		}
+		// Reports no pixel has renewed: their pages stay if nothing needs the slot (the newest of what may go, so a camera that
+		// turns back finds them), but they hold no slot against a page in view and are not painted. Painting them would evict
+		// one another in turn once the pool is full.
+		for (size_t i = 0; i < view.requested.size() && i < view.requestedAge.size(); ++i)
+		{
+			const PageKey& r = view.requested[i];
+			if (view.requestedAge[i] != kRvtReportOutOfView || r.volume != volume || r.mip >= L.mipCount()) continue;
+			if (seen.count(r.pack())) continue;
+			if (auto it = m_pages.find(r.pack()); it != m_pages.end() && it->second.lastUsed + 1 < m_frame) it->second.lastUsed = m_frame - 1;
 		}
 	}
 
 	// Phase 2: one ranking over all volumes, one budget.
 	std::sort(wants.begin(), wants.end(), [](const Want& a, const Want& b) {
-		return std::tie(a.group, a.dist, a.key.mip, a.key.volume) < std::tie(b.group, b.dist, b.key.mip, b.key.volume); });
+		return std::tie(a.group, a.age, a.dist, a.key.mip, a.key.volume) < std::tie(b.group, b.age, b.dist, b.key.mip, b.key.volume); });
 
-	uint32_t budget = m_maxRenders > m_stats.renderedLastUpdate ? m_maxRenders - m_stats.renderedLastUpdate : 0;
+	// A page a pixel asked for lately may use the larger budget (setMaxReportedRendersPerFrame); the square's own pages and
+	// the first cover stop at the plain one.
+	const uint32_t maxReported = std::max(m_maxRenders, m_maxReported);
 	uint32_t missing = 0, wide = 0;
 	for (const Want& w : wants)
 	{
@@ -308,7 +333,8 @@ std::vector<PageRender> RvtManager::updateAll(const std::vector<VolumeView>& vie
 		auto it = m_pages.find(w.key.pack());
 		const bool repaint = it != m_pages.end();
 		const bool tooWide = m_wideM > 0.0f && L.pageMeters(w.key.mip) >= m_wideM && wide > 0;
-		if (budget == 0 || tooWide) { if (!repaint) { ++missing; ++m_missing[w.key.volume]; } continue; }
+		const uint32_t limit = (w.group == 1 && w.age < kUnreported) ? maxReported : m_maxRenders;
+		if (m_stats.renderedLastUpdate >= limit || tooWide) { if (!repaint) { ++missing; ++m_missing[w.key.volume]; } continue; }
 		if (m_wideM > 0.0f && L.pageMeters(w.key.mip) >= m_wideM) ++wide;
 		uint32_t slot = 0;
 		uint8_t layers = kRvtAllLayers;                  // a first paint is every layer
@@ -330,7 +356,6 @@ std::vector<PageRender> RvtManager::updateAll(const std::vector<VolumeView>& vie
 		r.key = w.key; r.slot = slot; r.repaint = repaint; r.layers = layers;
 		L.pageRect(w.key.mip, w.key.x, w.key.y, r.rectMin, r.rectMax, true);
 		out.push_back(r);
-		--budget;
 		++m_stats.renderedLastUpdate;
 		++m_stats.totalRendered;
 	}

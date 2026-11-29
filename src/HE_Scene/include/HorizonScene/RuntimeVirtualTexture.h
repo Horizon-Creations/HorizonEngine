@@ -81,7 +81,15 @@ struct ViewDesc
 	// square above: they are wanted like the square's, and so is every coarser page above them (the fallback chain the shader
 	// would read while a fine one is still missing). Keys of other volumes are ignored. Empty = the square alone.
 	std::vector<PageKey> requested;
+	// How long ago each of them was last reported, in whatever steps the caller counts (parallel to requested; empty = all
+	// just now). Missing pages are painted youngest report first, then nearest: a camera that outruns the painting left a
+	// trail of pages it asked for and never got, behind it and nearer than anything it looks at now, and nearest-first
+	// alone kept painting that trail. The square's pages nobody reported come after every reported one.
+	// kRvtReportOutOfView = no pixel renewed the report for longer than a page in view goes without one: kept while its slot
+	// is free to keep, never painted, and the first to go. At 300 m/s that trail held the pool against the ground ahead.
+	std::vector<uint16_t> requestedAge;
 };
+constexpr uint16_t kRvtReportOutOfView = 0xFFFF;
 
 // One volume and the view it is looked at through, for updateAll().
 struct VolumeView
@@ -158,6 +166,9 @@ public:
 	uint32_t missing(uint16_t volume) const { return volume < m_missing.size() ? m_missing[volume] : 0; }
 	void beginFrame() { ++m_frame; m_stats.renderedLastUpdate = 0; }
 	void setMaxRendersPerFrame(uint32_t n) { m_maxRenders = n; }   // the paint budget; takes effect with the next update
+	// A larger budget for the pages pixels reported within the view's time (ViewDesc::requestedAge): what a fast camera looks
+	// at may take this many, the square around the camera and the first cover keep the plain budget. 0 = the plain one.
+	void setMaxReportedRendersPerFrame(uint32_t n) { m_maxReported = n; }
 	// At most one page a frame whose edge is `metres` or more (0 = no limit): such a page draws kilometres of ground at once.
 	void setWidePageMeters(float metres) { m_wideM = metres; }
 
@@ -213,6 +224,7 @@ private:
 	std::vector<uint32_t>                   m_freeSlots;
 	std::vector<uint32_t>                   m_missing;           // per volume, from the last update
 	uint32_t m_poolSlots, m_maxRenders;
+	uint32_t m_maxReported = 0;
 	float    m_wideM = 0.0f;
 	int      m_pinnedMips;
 	uint64_t m_frame = 1;

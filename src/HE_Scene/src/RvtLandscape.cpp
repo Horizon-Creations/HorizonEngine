@@ -883,7 +883,9 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
                 it = m_ticks - it->second > kFeedbackTicks ? m_feedback.erase(it) : std::next(it);
         }
         else m_feedback.clear();
-        st.feedbackPages = static_cast<uint32_t>(m_feedback.size());
+        // What the view wants now: the pool grows by this number, and the reports of ground the camera has left are not it.
+        st.feedbackPages = 0;
+        for (const auto& f : m_feedback) st.feedbackPages += m_ticks - f.second <= kFeedbackViewTicks;
     }
 
     // What the camera needs across all active volumes, ranked together, one budget; exactly that is painted.
@@ -915,6 +917,7 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
             const float d = std::max(std::abs(c.x - cam.x), std::abs(c.y - cam.y));
             while (mip + 1 < L.mipCount() && d > band0 * float(1 << mip)) { ++mip; x >>= 1; y >>= 1; }
             view.requested.push_back({ kv.first, uint8_t(mip), uint16_t(x), uint16_t(y) });
+            view.requestedAge.push_back(feedbackAge(f.second));
         }
         views.push_back({ kv.first, std::move(view) });
     }
@@ -936,8 +939,16 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
         // the GPU is behind: more only wait behind them, and once Metal's 64 command buffers are taken the next frame blocks
         // (a 35-40 ms tick every few frames in flight over the tile Catania). Counted in layers: a page is up to three.
         static const uint32_t kMaxInFlight = [] { const char* v = std::getenv("HE_RVT_MAX_IN_FLIGHT"); return (v && *v) ? uint32_t(std::max(0, std::atoi(v))) : 6u; }();
-        if (allFilled && kMaxInFlight > 0 && m_renderer.RvtPageRendersInFlight() > kMaxInFlight) pages = 0;
+        // The pages pixels ask for right now are not held to the setting, only to the time: at 300 m/s over 1.6 cm texels the view
+        // wants 10-17 new pages a frame, and with the setting's 8 the near ground fell behind for good (sharpness 2.2 -> 0.6).
+        // Measured on that flight (M5, 3200 x 1800): 3 ms does not keep up (1.6), 4 ms does (2.2) at +2 ms a frame, 6 ms is +4.5 ms.
+        static const double kReportedBudgetMs = [] { const char* v = std::getenv("HE_RVT_REPORTED_BUDGET_MS"); return (v && *v) ? std::atof(v) : 4.0; }();
+        uint32_t reported = pages;
+        if (kReportedBudgetMs > 0.0 && allFilled && m_msPerPage > 0.0)
+            reported = std::clamp(uint32_t(kReportedBudgetMs / m_msPerPage), pages, uint32_t(ProjectRvtSettings::kMaxPagesPerFrame));
+        if (allFilled && kMaxInFlight > 0 && m_renderer.RvtPageRendersInFlight() > kMaxInFlight) pages = reported = 0;
         m_manager->setMaxRendersPerFrame(pages);
+        m_manager->setMaxReportedRendersPerFrame(reported);
     }
     const auto paintT0 = std::chrono::steady_clock::now();
     if (!views.empty())

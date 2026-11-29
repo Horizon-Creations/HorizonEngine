@@ -449,6 +449,47 @@ TEST_CASE("RVT: wide pages are painted one a frame")
 	CHECK(m.update(v, viewAt(256, 256, 1024.0f)).empty());   // all five there after five frames
 }
 
+TEST_CASE("RVT: reported pages are painted youngest report first, an out-of-view report is not painted, and reports have their own budget")
+{
+	RvtManager m(1000, 100000);
+	const uint16_t v = m.addVolume(square512());       // mip 0: 16 x 16 pages of 32 m
+	m.beginFrame();
+	m.update(v, viewAt(16, 16, 1.0f));                  // the camera's own page of every mip: nothing is bare afterwards
+	m.setMaxRendersPerFrame(1);
+
+	// Near the camera but reported long ago, against far and reported just now: the trail of a fast camera loses.
+	ViewDesc view = viewAt(16, 16, 1.0f);
+	view.requested    = { PageKey{ v, 0, 2, 0 }, PageKey{ v, 0, 15, 15 } };
+	view.requestedAge = { 3, 0 };
+	m.beginFrame();
+	std::vector<PageRender> r = m.update(v, view);
+	REQUIRE(r.size() == 1);
+	CHECK(r[0].key.x * (1 << r[0].key.mip) >= 8);       // the young report or an ancestor of it: the far side, not the near page
+
+	// A report no pixel renewed is not painted at all.
+	view.requested    = { PageKey{ v, 0, 5, 9 } };
+	view.requestedAge = { kRvtReportOutOfView };
+	m.beginFrame();
+	CHECK(m.update(v, view).empty());
+
+	// Reports may take the larger budget; the square's own pages stay at the plain one.
+	m.setMaxReportedRendersPerFrame(3);
+	view = viewAt(400, 16, 1.0f);                       // a new square: mip 0-2 pages nobody reported
+	view.requested    = { PageKey{ v, 0, 9, 9 }, PageKey{ v, 0, 9, 10 }, PageKey{ v, 0, 10, 9 }, PageKey{ v, 0, 10, 10 } };
+	view.requestedAge = { 0, 0, 0, 0 };
+	m.beginFrame();
+	r = m.update(v, view);
+	REQUIRE(r.size() == 3);
+	for (const PageRender& p : r)                       // all three under the reported block, none at the camera
+	{
+		glm::vec2 mn, mx;
+		m.layout(v).pageRect(p.key.mip, p.key.x, p.key.y, mn, mx, false);
+		CHECK(mn.x < 11 * 32.0f);
+		CHECK(mx.x > 9 * 32.0f);
+		CHECK(mx.y > 9 * 32.0f);                        // the camera's row is y < 32
+	}
+}
+
 TEST_CASE("RVT page table: every entry falls back to the nearest resident coarser page")
 {
 	RvtManager m(1000, 5);                            // only the 5 pinned coverage pages in frame one
