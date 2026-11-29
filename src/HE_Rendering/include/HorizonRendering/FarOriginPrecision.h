@@ -1,5 +1,6 @@
 #pragma once
 #include <Math/Math.h>
+#include <cstdlib>
 #include <cstring>
 #include <material/MaterialShaderLibrary.h>
 
@@ -42,9 +43,16 @@ inline void setResolveCameraRelative(MaterialShaderLibrary::ResolveUniforms& ru,
 // (cascade + 1) of the cascade's depth range, about 0.4 slopeBias (cascade + 1) for a ground facing the sun; this is 1.5 slopeBias
 // (cascade + 1). Measured on Catania view 1 (x 0.5, 1, 2): 4 342, 725, 632 px of stripes left, against 109 893 without. For the sun's
 // cascades only: a local light's layer is a perspective depth.
+// The same bias as a part of the cascade's depth range (0..1), for a backend that shifts the clip depth itself (Vulkan).
+// HE_LANDSCAPE_CASTER_BIAS = a factor on it (the A/B of the witnesses; 0 = none, 1 = as measured above).
+inline float landscapeCasterClipBias(float slopeBias, int cascade)
+{
+	static const float scale = [] { const char* e = std::getenv("HE_LANDSCAPE_CASTER_BIAS"); return (e && *e) ? static_cast<float>(std::atof(e)) : 1.0f; }();
+	return scale * 1.5f * slopeBias * static_cast<float>(cascade + 1);
+}
 inline float landscapeCasterDepthBias(float slopeBias, int cascade)
 {
-	return 1.5f * slopeBias * static_cast<float>(cascade + 1) * 16777216.0f;
+	return landscapeCasterClipBias(slopeBias, cascade) * 16777216.0f;
 }
 
 } // namespace HE

@@ -13946,6 +13946,15 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 if (drawWith(m_tileRvtConsumer, paged)) any = true;
                 else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
             }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && p.rvtPool[0] && p.rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = lf;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
+            }
             if (drawWith(own, rest)) any = true;
             gbufferPass = wasGBuffer;
             allowInstancing = wasInstancing;
@@ -14868,6 +14877,7 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     c.landscapeCoarseRevision   = true;   // D3D12Landscape.cpp: new coarse and far images, the atlas stays
     c.landscapeMaterial         = m_impl->m_matReady && m_impl->m_lsMatRootSig;   // drawDC12 with lsDraw: the ground through its material's landscape variant
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
     c.landscapeGroundImage      = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial)
     // Froxel volumetric fog (Thema 225 step 9): Inject/Integrate/Apply built at Initialize. It
     // draws on the HDR viewport frame only; every other frame keeps the analytic height fog.

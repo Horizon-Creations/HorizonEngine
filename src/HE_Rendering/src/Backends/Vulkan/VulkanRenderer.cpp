@@ -1403,11 +1403,10 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     c.supportsRawCapture        = m_postFxReady;   // RenderSceneImage's rawOutput rides the tonemap pass
     c.supportsRvt               = m_postFxReady && m_matReady && m_matRvt;   // a page is that raw capture copied into the pool
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;      // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
-    // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial).
-    // shortcut: written like D3D11's and never run (MoltenVK's sixteen samplers leave no room for RVT, so this Mac has no
-    // landscapeRvt on Vulkan); off until a run on a GPU with RVT has shown the baked image, then drop HE_VK_GROUND_IMAGE.
-    static const bool vkGroundImage = [] { const char* e = std::getenv("HE_VK_GROUND_IMAGE"); return e && *e == '1'; }();
-    c.landscapeGroundImage      = c.landscapeRvt && vkGroundImage;
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial). Shown on an RTX 4070: its bake is
+    // D3D11's to one level. (MoltenVK's sixteen samplers leave no room for RVT, so a Mac has no landscapeRvt on Vulkan.)
+    c.landscapeGroundImage      = c.landscapeRvt;
     return c;
 }
 
@@ -8852,9 +8851,16 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
         if (vi < m_landscapeShadowFrames.size())
         {
-            if (vi < static_cast<size_t>(nCascades))   // the ground's own caster bias in the sun's cascades: FarOriginPrecision.h
-                vkCmdSetDepthBias(cmd, HE::landscapeCasterDepthBias(m_shadowSettings.slopeBias, static_cast<int>(vi)), 0.0f, kShadowBiasSlope);
-            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], clip);
+            // The ground's own caster bias in the sun's cascades (FarOriginPrecision.h), as a shift of the cascade's clip depth
+            // (an orthographic cascade's depth is linear: the same shift everywhere, whatever the map's format). Four times
+            // the measured one: on an RTX 4070 the ground beyond 32 km from the origin drew a black lattice of its own
+            // shadow with it (dark ground pixels at 25 / 50 / 90 km: 0 / 6 969 / 15 124; twice the bias 1 411 at 50 km;
+            // four times 0 at 50 and at 90 km).
+            constexpr float kGroundCasterBias = 4.0f;
+            glm::mat4 groundClip = clip;
+            if (vi < static_cast<size_t>(nCascades))
+                groundClip = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, kGroundCasterBias * HE::landscapeCasterClipBias(m_shadowSettings.slopeBias, static_cast<int>(vi)))) * clip;
+            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], groundClip);
         }
     };
 
@@ -11519,6 +11525,15 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 HE::splitRvtTilePatches(rest, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, paged.patches);
                 if (drawWith(m_tileRvtConsumer, paged)) any = true;
                 else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
+            }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = m_landscapeFrame;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
             }
             if (drawWith(own, rest)) any = true;
             gbufferPass = gb;

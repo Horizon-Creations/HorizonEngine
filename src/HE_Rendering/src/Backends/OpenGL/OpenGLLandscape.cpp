@@ -362,6 +362,8 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 		g.heightInfo[0] = w.heightMinM; g.heightInfo[1] = static_cast<float>(w.tilesX); g.heightInfo[2] = static_cast<float>(w.tilesZ); g.heightInfo[3] = static_cast<float>(w.tableWindow);
 		g.origin[0] = static_cast<float>(f.origin.x); g.origin[1] = static_cast<float>(f.origin.y); g.origin[2] = static_cast<float>(f.origin.z);
 		g.tile[0] = w.hCells; g.tile[1] = w.wTexels; g.tile[2] = w.tileLevels;
+		const bool farOn = m.farAlbedo != 0 && !shading.noFarImage;
+		g.tile[3] = farOn ? 1 : 0;   // the material variant's heLsFar (uTile.w): the far image on the unit after the weights
 		for (int l = 0; l < w.heightLevels && l < 8; ++l)
 			for (int c = 0; c < 4; ++c) g.heightRect[l][c] = w.heightRect[l][c];
 		for (int gi = 0; gi < w.coarseGridCount && gi < 16; ++gi)
@@ -384,13 +386,15 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 		glUseProgram(prog);
 		if (const GLuint i = glGetUniformBlockIndex(prog, "LsGlobals"); i != GL_INVALID_INDEX) glUniformBlockBinding(prog, i, kGlobalsBinding);
 		if (const GLuint i = glGetUniformBlockIndex(prog, "LsPatch"); i != GL_INVALID_INDEX) glUniformBlockBinding(prog, i, kPatchBinding);
-		static const char* const kNames[10] = { "uTileHeights", "uSlotTable", "heLsSlotTable", "uCoarseHeights", "heLsTileWeights0", "heLsTileWeights1",
-		                                        "heLsTileWeights2", "heLsCoarseWeights0", "heLsCoarseWeights1", "heLsCoarseWeights2" };
-		const GLuint texs[10] = { m.tileHeights, m.slotTable, m.slotTable, m.coarseHeights, m.weights[0], m.weights[1], m.weights[2],
-		                          m.coarseWeights[0], m.coarseWeights[1], m.coarseWeights[2] };
-		const GLenum tgts[10] = { GL_TEXTURE_2D_ARRAY, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY, GL_TEXTURE_2D_ARRAY,
-		                          GL_TEXTURE_2D_ARRAY, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D };
-		for (int i = 0; i < 10; ++i)
+		// The eleventh: the baked far image (HE_LS_FAR), filtered through its mips; without one any complete 2D texture, not read.
+		constexpr int kMatImages = 11;
+		static const char* const kNames[kMatImages] = { "uTileHeights", "uSlotTable", "heLsSlotTable", "uCoarseHeights", "heLsTileWeights0", "heLsTileWeights1",
+		                                                "heLsTileWeights2", "heLsCoarseWeights0", "heLsCoarseWeights1", "heLsCoarseWeights2", "heLsFarImage" };
+		const GLuint texs[kMatImages] = { m.tileHeights, m.slotTable, m.slotTable, m.coarseHeights, m.weights[0], m.weights[1], m.weights[2],
+		                                  m.coarseWeights[0], m.coarseWeights[1], m.coarseWeights[2], farOn ? m.farAlbedo : m.coarseWeights[0] };
+		const GLenum tgts[kMatImages] = { GL_TEXTURE_2D_ARRAY, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY, GL_TEXTURE_2D_ARRAY,
+		                                  GL_TEXTURE_2D_ARRAY, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D };
+		for (int i = 0; i < kMatImages; ++i)
 		{
 			if (const GLint l = glGetUniformLocation(prog, kNames[i]); l >= 0) glUniform1i(l, kMatUnit + i);
 			glActiveTexture(GL_TEXTURE0 + kMatUnit + i);
@@ -425,7 +429,7 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 			++m.stats.patches;
 		}
 		glBindBuffer(GL_UNIFORM_BUFFER, 0);
-		for (int i = 0; i < 10; ++i)
+		for (int i = 0; i < kMatImages; ++i)
 		{
 			glActiveTexture(GL_TEXTURE0 + kMatUnit + i);
 			glBindTexture(tgts[i], 0);

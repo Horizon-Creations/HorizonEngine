@@ -128,6 +128,11 @@ public:
 	HE::UUID   m_tileRvtConsumer{};
 	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
 	float      m_tileRvtNearM = 0.0f;
+	// The second, coarser tier around it: the patches the first left that lie wholly inside this rectangle.
+	void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
+	{ m_tileRvtFarConsumer = consumerMaterial; m_tileRvtFarMin = minXZ; m_tileRvtFarMax = maxXZ; }
+	HE::UUID   m_tileRvtFarConsumer{};
+	glm::dvec2 m_tileRvtFarMin{ 0.0 }, m_tileRvtFarMax{ 0.0 };
 	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
 	void  BeginRvtPages(uint32_t pagePx) override;
 	void  EndRvtPages() override;

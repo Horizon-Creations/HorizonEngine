@@ -3468,13 +3468,12 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
     // The landscape variant: the same text with its weights read from the tile atlas (landscapeFragmentSource).
     // Metal reads the weight pages FILTERED: its inline samplers are linear and cost no sampler slot. Vulkan's images have no
     // sampler at all (see landscapeSeparateImages), and an OpenGL landscape's weight textures are made nearest.
-    // The far image (HE_LS_FAR) on Metal, D3D11/D3D12 (HLSL) and Vulkan (binding 62 as written); HE_LS_FAR=0 leaves it out (the A/B of landscape_gpu_check and the
-    // witnesses).
+    // The far image (HE_LS_FAR) on Metal, D3D11/D3D12 (HLSL), Vulkan (binding 62 as written) and OpenGL (by its name,
+    // OpenGLLandscape::draw); HE_LS_FAR=0 leaves it out (the A/B of landscape_gpu_check and the witnesses).
     static const bool lsFar = [] { const char* e = std::getenv("HE_LS_FAR"); return !(e && *e == '0'); }();
     const std::string landscapeText = landscape ? landscapeFragmentSource(glslIn, /*separateImages=*/backend == Backend::SpirV,
                                                                           /*filtered=*/backend == Backend::Metal,
-                                                                          /*farImage=*/(backend == Backend::Metal || backend == Backend::HLSL || backend == Backend::SpirV)
-                                                                                        && lsFar) : std::string();
+                                                                          /*farImage=*/lsFar) : std::string();
     const std::string& glsl = landscape ? landscapeText : glslIn;
     if (landscape && landscapeText.empty())
     {
