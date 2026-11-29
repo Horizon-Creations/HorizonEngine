@@ -67,7 +67,17 @@ struct LandscapePatch
 	uint8_t  quadrants = 15;     // bit q = dx + 2 * dz of the quarter that is drawn (15 = the whole node)
 	double   x0 = 0.0, z0 = 0.0; // world position of the node's corner
 	float    size = 0.0f;        // edge of the node, metres
+	// Drawn whole although its distance asked for finer nodes, because those would add nothing (LandscapeNodeFlat).
+	bool     flat = false;
+	// Such a node, or one that touches one: its edge may differ from the neighbour's by the tolerance and meets it in
+	// T-junctions, so it is drawn with its skirt (LandscapePatchMesh::skirtIndices).
+	bool     skirt = false;
 };
+
+// Would the nodes below (level, ix, iz) add nothing to it? Asked only for a node of level 1..tileLevels whose tiles are
+// resident. The answer has to be a property of the DATA (LandscapeRelief.h), never of the camera: a node that is flat is
+// drawn at its level from every distance inside its range, so nothing changes while the camera moves.
+using LandscapeNodeFlat = std::function<bool(int level, int ix, int iz)>;
 
 // Frustum as six inward-facing planes (a, b, c, d): a*x + b*y + c*z + d >= 0 inside. Invalid = no culling.
 struct LandscapeFrustum
@@ -85,7 +95,8 @@ using LandscapeTileResident = std::function<bool(int tx, int tz)>;
 // coarsest level that has data, so the result always covers the whole world inside the frustum without a hole.
 std::vector<LandscapePatch> selectLandscapePatches(const LandscapeQuadtreeConfig& cfg, const glm::dvec3& camera,
                                                    const LandscapeFrustum* frustum = nullptr,
-                                                   const LandscapeTileResident& resident = {});
+                                                   const LandscapeTileResident& resident = {},
+                                                   const LandscapeNodeFlat& flat = {});
 
 // The distance both the selection and the morph work with: horizontal distance from the camera to (x, z), plus the
 // camera's distance to the height slab [minY, maxY] (0 while the camera is inside it). It does NOT include the height

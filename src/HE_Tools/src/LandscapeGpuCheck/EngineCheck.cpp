@@ -1380,6 +1380,52 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 				// shortcut: judged on Metal only, the other backends still leave their GI passes without a mesh; judge them when they follow.
 				if (backend == HE::RendererBackend::Metal && (!ok || grids < 1)) fail("a scene with no mesh has its GI (ray structure and probe grid from the ground)");
 			}
+			// Flat ground coarse (LandscapeRuntime::setReliefLod): the ramp is a plane, a stored step at most from every coarser
+			// lattice, so it is drawn with the tile level's patches. The picture stays the ground's, and no pixel of it opens
+			// to what lies behind: the patches meet finer and coarser ones in T-junctions, which their skirts close. The same
+			// frame without the skirts is printed beside it (the control, not judged: a T-junction may or may not light a pixel).
+			if (renderer->GetCapabilities().landscapeSkirts)
+			{
+				const glm::dmat4 vp = glm::dmat4(glm::perspective(glm::radians(70.0f), static_cast<float>(kW) / static_cast<float>(kH), 2.0f, 20000.0f) * ov.view);
+				const auto count = [&](size_t& all, size_t& skirted) {
+					HE::LandscapeFrame f;
+					rt.buildFrame(vp, origin, false, f);
+					all = f.patches.size();
+					skirted = 0;
+					for (const auto& p : f.patches) skirted += p.skirt ? 1 : 0;
+				};
+				const auto holes = [&](const std::vector<uint8_t>& ref, const std::vector<uint8_t>& img) {
+					size_t n = 0;
+					// a hole shows what is behind the ground (the sky, the clear colour): far from the ground's own shade there
+					for (size_t i = 0; i < px; ++i) n += isBlue(&ref[i * 4]) && std::abs(lum(&img[i * 4]) - lum(&ref[i * 4])) > 24.0 ? 1 : 0;
+					return n;
+				};
+				std::vector<uint8_t> byDistance, byRelief, noSkirts;
+				size_t nDistance = 0, nRelief = 0, skirted = 0, none = 0;
+				count(nDistance, none);
+				const bool a = shoot(byDistance);
+				rt.setReliefLod(true);
+				count(nRelief, skirted);
+				const bool b = a && shoot(byRelief);
+				setenv("HE_LANDSCAPE_SKIRTS", "0", 1);
+				const bool c = b && shoot(noSkirts);
+				unsetenv("HE_LANDSCAPE_SKIRTS");
+				rt.setReliefLod(false);
+				if (!c) fail("RenderSceneImage gave an image (relief level)");
+				else
+				{
+					size_t off = 0;
+					for (size_t i = 0; i < px; ++i)
+						off += std::abs(lum(&byRelief[i * 4]) - lum(&byDistance[i * 4])) > 8.0 ? 1 : 0;
+					const size_t open = holes(byDistance, byRelief), openNoSkirts = holes(byDistance, noSkirts);
+					std::printf("  relief level: %zu patches by distance, %zu by relief (%zu with a skirt); %zu px differ by more than 8/255, %zu ground px opened (%zu without the skirts)\n",
+					            nDistance, nRelief, skirted, off, open, openNoSkirts);
+					writePngFile(pngPath.substr(0, pngPath.size() - 4) + "_relief.png", static_cast<int>(kW), static_cast<int>(kH), byRelief.data());
+					if (!(nRelief < nDistance) || skirted == 0) fail("the plane is drawn with fewer patches when the level follows the relief");
+					if (open > 0) fail("no pixel of the ground opens between patches of different levels", std::to_string(open) + " px");
+					if (off > px / 200) fail("the ground looks the same with the level by relief", std::to_string(off) + " px");
+				}
+			}
 		}
 		renderer->SetLandscapeProvider({});
 		renderer->Shutdown();

@@ -72,6 +72,11 @@ struct LandscapeRenderStatic
 	std::vector<uint16_t> patchIndices;
 	uint32_t quadrantFirst[4] = {};
 	uint32_t quadrantCount[4] = {};
+	// The skirts of a patch with LandscapeRenderPatch::skirt (HorizonScene/LandscapePatchMesh.h): an index buffer of its own, drawn
+	// after the grid's. Only a backend with Capabilities::landscapeSkirts is ever given such a patch.
+	std::vector<uint16_t> skirtIndices;
+	uint32_t skirtFirst[4] = {};
+	uint32_t skirtCount[4] = {};
 };
 
 struct LandscapeRenderPatch
@@ -84,6 +89,7 @@ struct LandscapeRenderPatch
 	float    x0 = 0.0f, z0 = 0.0f;                       // corner, origin-relative metres
 	float    size = 0.0f;
 	float    morphStart = 0.0f, morphEnd = 0.0f;
+	bool     skirt = false;                              // also draw skirtIndices (the same quadrants)
 };
 
 struct LandscapeRenderUpload

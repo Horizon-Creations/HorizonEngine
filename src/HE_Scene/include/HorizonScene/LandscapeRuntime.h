@@ -6,6 +6,7 @@
 #include "HorizonScene/LandscapeNavigation.h"
 #include "HorizonScene/LandscapePhysics.h"
 #include "HorizonScene/LandscapeQuadtree.h"
+#include "HorizonScene/LandscapeRelief.h"
 #include "HorizonScene/LandscapeSource.h"
 #include "HorizonScene/LandscapeStore.h"
 #include "HorizonScene/LandscapeWater.h"
@@ -81,6 +82,7 @@ struct LandscapeFrame
 		float    size = 0.0f;         // node edge in metres
 		float    morphStart = 0.0f;   // distances (landscapeMorphDistance) between which the odd vertices morph, see LandscapeQuadtree.h
 		float    morphEnd = 0.0f;
+		bool     skirt = false;       // LandscapePatch::skirt
 	};
 	bool                              active = false;
 	std::vector<Patch>                patches;
@@ -225,6 +227,11 @@ public:
 	const LandscapeAtlas*  atlas() const { return m_atlas.get(); }
 	const LandscapeQuadtreeConfig& quadtree() const { return m_quadtree; }
 	const LandscapeRuntimeConfig&  config() const { return m_config; }
+	// Flat ground is drawn with coarser patches (LandscapeRelief.h, LandscapeNodeFlat). Off by default: the patches then
+	// carry LandscapePatch::skirt, which only a renderer with Capabilities::landscapeSkirts draws, so the owner turns it on
+	// for such a renderer. HE_LANDSCAPE_RELIEF_LOD=0 keeps it off (the A/B).
+	void setReliefLod(bool on);
+	bool reliefLod() const { return m_reliefLod; }
 	// How often update() tried to start from a pack (a failing pack counts once, not once a frame).
 	int beginAttempts() const { return m_beginAttempts; }
 
@@ -235,6 +242,7 @@ private:
 	std::filesystem::path          m_projectRoot;
 	LandscapeRuntimeConfig         m_config;
 	LandscapeQuadtreeConfig        m_quadtree;
+	bool                           m_reliefLod = false;
 	std::unique_ptr<LandscapeStore> m_store;
 	std::unique_ptr<LandscapeAtlas> m_atlas;
 	glm::dvec3 m_camera{ 0.0 };
@@ -270,6 +278,8 @@ private:
 	std::string                              m_materialPath;                    // its asset path when it is the texture group's
 	uint32_t                                 m_landscapeEntity = 0xFFFFFFFEu;   // PhysicsWorld::kGroundOwner until a component names the entity
 	mutable std::unordered_set<LandscapeTileKey, LandscapeTileKeyHash> m_changedTiles;   // takeChangedTiles
+	// What each tile in the atlas would lose at a coarser level (LandscapeRelief.h), made when the tile is uploaded.
+	std::unordered_map<LandscapeTileKey, LandscapeTileRelief, LandscapeTileKeyHash> m_relief;
 	std::vector<LandscapeAtlas::Upload>      m_pendingUploads;
 	std::vector<LandscapeAtlas::Release>     m_pendingReleases;
 	std::vector<LandscapeAtlas::TableUpdate> m_pendingTable;

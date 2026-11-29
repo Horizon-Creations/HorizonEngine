@@ -1645,7 +1645,12 @@ vec3 heLsNormal(ivec2 g, int s, float cell)
 
 void main()
 {
-    ivec2 ij = ivec2(gl_VertexIndex % 65, gl_VertexIndex / 65);
+    // A skirt vertex (LandscapePatchMesh::skirtIndices): the grid vertex t along one of six lines, a quarter cell lower. Its
+    // normal, uv and morph are the grid vertex's, so the wall is shaded like the ground's edge it hangs from.
+    bool skirt = gl_VertexIndex >= 4225;
+    int sk = skirt ? gl_VertexIndex - 4225 : 0;
+    int skLine = sk / 65, skT = sk % 65;
+    ivec2 ij = !skirt ? ivec2(gl_VertexIndex % 65, gl_VertexIndex / 65) : (skLine < 3 ? ivec2(skT, 32 * skLine) : ivec2(32 * (skLine - 3), skT));
     float cell = uPatchPos.z / 64.0;
     vec2 xz = uPatchPos.xy + vec2(ij) * cell;
     ivec2 g = uPatch.yz + ij;
@@ -1666,6 +1671,7 @@ void main()
     }
     vec3 n = heLsNormal(g, 1, cell);
     if (m > 0.0) n = normalize(mix(n, heLsNormal(g, 2, cell), m));
+    if (skirt) h -= 0.25 * cell;
 
     // The top node of the quadtree is bigger than the world. The landscape's own shader discards the fragments beyond the edge; here
     // the vertices beyond it are pulled ONTO it instead (those triangles collapse), because a material fragment that can discard

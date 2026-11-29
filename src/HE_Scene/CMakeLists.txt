@@ -20,6 +20,7 @@ add_library(HorizonScene SHARED
     src/LandscapeSource.cpp
     src/LandscapeStore.cpp
     src/LandscapeQuadtree.cpp
+    src/LandscapeRelief.cpp
     src/LandscapePatchMesh.cpp
     src/LandscapeAtlas.cpp
     src/LandscapeRuntime.cpp

@@ -51,7 +51,7 @@ struct MetalLandscape::Impl
 	id<MTLDevice> device = nil;
 	id<MTLRenderPipelineState> pipeline = nil;
 	id<MTLDepthStencilState> depth = nil;
-	id<MTLBuffer> indices = nil;
+	id<MTLBuffer> indices = nil, skirtIndices = nil;
 	id<MTLTexture> tileHeights = nil, slotTable = nil, coarseHeights = nil;
 	id<MTLTexture> weights[3] = { nil, nil, nil };
 	id<MTLTexture> coarseWeights[3] = { nil, nil, nil };
@@ -66,7 +66,7 @@ struct MetalLandscape::Impl
 	{
 		tileHeights = slotTable = coarseHeights = farAlbedo = nil;
 		for (int i = 0; i < 3; ++i) weights[i] = coarseWeights[i] = nil;
-		indices = nil;
+		indices = skirtIndices = nil;
 		world.reset();
 	}
 
@@ -222,6 +222,8 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 			}
 			makeFar();
 			m.indices =[m.device newBufferWithBytes:w.patchIndices.data() length:w.patchIndices.size() * sizeof(uint16_t) options:MTLResourceStorageModeShared];
+			if (!w.skirtIndices.empty())
+				m.skirtIndices = [m.device newBufferWithBytes:w.skirtIndices.data() length:w.skirtIndices.size() * sizeof(uint16_t) options:MTLResourceStorageModeShared];
 			m.world = f.world;
 			m.coarseRevision = w.coarseRevision;
 			++m.stats.generations;
@@ -353,6 +355,9 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 		}
 
 		const uint32_t total = w.quadrantFirst[3] + w.quadrantCount[3];
+		// HE_LANDSCAPE_SKIRTS=0: landscape_gpu_check's control (read each call: the check switches it between two frames).
+		const char* skirtEnv = std::getenv("HE_LANDSCAPE_SKIRTS");
+		const bool skirts = !(skirtEnv && *skirtEnv == '0');
 		for (const LandscapeRenderPatch& p : f.patches)
 		{
 			PatchData pd{};
@@ -375,6 +380,16 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 					++m.stats.drawCalls;
 				}
 			}
+			// The skirts of a patch that meets a neighbour of another level without the morph (LandscapePatchMesh.h): same
+			// quadrants, the index buffer of its own.
+			if (p.skirt && m.skirtIndices && skirts)
+				for (int q = 0; q < 4; ++q)
+				{
+					if (!(p.quadrants & (1 << q)) || w.skirtCount[q] == 0) continue;
+					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:w.skirtCount[q] indexType:MTLIndexTypeUInt16 indexBuffer:m.skirtIndices
+					         indexBufferOffset:static_cast<NSUInteger>(w.skirtFirst[q]) * sizeof(uint16_t)];
+					++m.stats.drawCalls;
+				}
 			++m.stats.patches;
 		}
 	}

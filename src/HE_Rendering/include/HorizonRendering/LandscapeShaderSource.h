@@ -451,7 +451,11 @@ static float lsHeightAt(int2 g, constant LsGlobals& G, constant LsPatch& P, text
 static float3 lsWorldRel(uint vid, constant LsGlobals& G, constant LsPatch& P, texture2d_array<ushort, access::read> tiles,
                          texture2d<ushort, access::read> slots, texture2d<ushort, access::read> coarse)
 {
-    int2 ij = int2(int(vid % 65u), int(vid / 65u));
+    // A skirt vertex (LandscapePatchMesh::skirtIndices): the grid vertex t along one of six lines, a quarter cell lower.
+    bool skirt = vid >= 4225u;
+    uint sk = skirt ? vid - 4225u : 0u;
+    int line = int(sk / 65u), t = int(sk % 65u);
+    int2 ij = !skirt ? int2(int(vid % 65u), int(vid / 65u)) : (line < 3 ? int2(t, 32 * line) : int2(32 * (line - 3), t));
     float cell = P.patchPos.z / 64.0;
     float2 xz = P.patchPos.xy + float2(ij) * cell;
     int2 g = P.patch.yz + ij;
@@ -471,6 +475,7 @@ static float3 lsWorldRel(uint vid, constant LsGlobals& G, constant LsPatch& P, t
         else                { a = g + int2(-1, -1); b = g + int2(1, 1); }   // on the triangulation's diagonal
         h = mix(h, 0.5 * (lsHeightAt(a, G, P, tiles, slots, coarse) + lsHeightAt(b, G, P, tiles, slots, coarse)), m);
     }
+    if (skirt) h -= 0.25 * cell;
     // Vertices beyond the world's edge (the top node is bigger than the world) are pulled ONTO it: those triangles collapse. The scene
     // fragment discards beyond the edge anyway; a pass without a fragment function (a shadow map) would cast phantom ground there.
     xz = clamp(xz + G.origin.xz, float2(0.0), G.world.xy) - G.origin.xz;

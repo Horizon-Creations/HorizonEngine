@@ -24,6 +24,24 @@ LandscapePatchMesh LandscapePatchMesh::build(int cells)
 			}
 		m.quadrantCount[q] = static_cast<uint32_t>(m.indices.size()) - m.quadrantFirst[q];
 	}
+	// The skirts: a wall under each of a quadrant's four sides, between the side's own vertices and their copies below.
+	const int base = stride * stride;
+	const auto surface = [&](int line, int t) { return static_cast<uint16_t>(line < 3 ? line * half * stride + t : t * stride + (line - 3) * half); };
+	const auto below = [&](int line, int t) { return static_cast<uint16_t>(base + line * stride + t); };
+	for (int q = 0; q < 4; ++q)
+	{
+		const int i0 = (q & 1) * half, j0 = (q >> 1) * half;
+		m.skirtFirst[q] = static_cast<uint32_t>(m.skirtIndices.size());
+		const int lines[4] = { j0 / half, j0 / half + 1, 3 + i0 / half, 3 + i0 / half + 1 };
+		const int from[4] = { i0, i0, j0, j0 };
+		for (int s = 0; s < 4; ++s)
+			for (int t = from[s]; t < from[s] + half; ++t)
+			{
+				const uint16_t a = surface(lines[s], t), b = surface(lines[s], t + 1), a2 = below(lines[s], t), b2 = below(lines[s], t + 1);
+				m.skirtIndices.insert(m.skirtIndices.end(), { a, b, b2, a, b2, a2 });
+			}
+		m.skirtCount[q] = static_cast<uint32_t>(m.skirtIndices.size()) - m.skirtFirst[q];
+	}
 	return m;
 }
 

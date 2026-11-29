@@ -21154,6 +21154,7 @@ IRenderer::Capabilities MetalRenderer::GetCapabilities() const
 	c.landscapeMaterial          = true;   // EncodeLandscape: the ground's material draws the patches
 	c.landscapeRvt               = true;   // SetRvtTileGround, rvtTileGround pages
 	c.landscapeRvtFarTier        = true;   // SetRvtTileGroundFar
+	c.landscapeSkirts            = true;   // MetalLandscape::encode / encodePass
 	c.landscapeGroundImage       = true;   // rvtTileGround read back (the far image's bake)
 	c.landscapePassMask          = kLandscapePassAll;
 	c.landscapePasses            = true;// EncodeLandscapePass / EncodeLandscapeGBuffer / the ground's mesh in the ray structure

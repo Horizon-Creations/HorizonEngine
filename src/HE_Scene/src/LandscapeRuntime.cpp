@@ -76,6 +76,12 @@ bool fail(std::string* error, const std::string& why)
 }
 } // namespace
 
+void LandscapeRuntime::setReliefLod(bool on)
+{
+	static const bool allowed = [] { const char* e = std::getenv("HE_LANDSCAPE_RELIEF_LOD"); return !(e && *e == '0'); }();
+	m_reliefLod = on && allowed;
+}
+
 bool LandscapeRuntime::begin(std::shared_ptr<const LandscapeTileSource> source, const LandscapeRuntimeConfig& config, std::string* error)
 {
 	reset();
@@ -266,6 +272,7 @@ void LandscapeRuntime::reset()
 	m_foliageKey = 0;
 	m_store.reset();
 	m_atlas.reset();
+	m_relief.clear();
 	m_source.reset();
 	m_edits.reset();
 	m_packFile.clear();
@@ -384,8 +391,13 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	std::vector<LandscapeAtlas::Release> rel;
 	std::vector<LandscapeAtlas::TableUpdate> tab;
 	m_atlas->sync(*m_store, up, rel, tab, m_config.maxUploadsPerFrame);
-	for (auto& u : up) { m_changedTiles.insert(u.key); m_pendingUploads.push_back(std::move(u)); }
-	for (auto& r : rel) m_pendingReleases.push_back(r);
+	for (auto& u : up)
+	{
+		if (u.tile) m_relief[u.key] = landscapeTileRelief(*u.tile, m_quadtree.patchCells, m_quadtree.tileLevels);
+		m_changedTiles.insert(u.key);
+		m_pendingUploads.push_back(std::move(u));
+	}
+	for (auto& r : rel) { m_relief.erase(r.key); m_pendingReleases.push_back(r); }
 	for (auto& t : tab) m_pendingTable.push_back(t);
 
 	m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
@@ -463,7 +475,28 @@ void LandscapeRuntime::buildFrame(const glm::dmat4& viewProjRelative, const glm:
 
 	const LandscapeAtlas* atlas = m_atlas.get();
 	const LandscapeTileKey win = m_winTile;
-	const auto patches = selectLandscapePatches(m_quadtree, cameraW, &fr, [atlas, win](int tx, int tz) { return atlas->contains({ tx + win.x, tz + win.z }); });
+	// A node whose ground is flat stays whole (LandscapeRelief.h): every tile under it within the tolerance at its level. The
+	// tolerance is the data's own accuracy, one stored height step (a slope in whole steps is that far from its coarse lattice),
+	// and no less than 2 cm.
+	LandscapeNodeFlat flat;
+	if (m_reliefLod)
+		flat = [this, win](int level, int ix, int iz) {
+			const float tolSteps = std::max(1.0f, 0.02f * 65535.0f / std::max(m_quadtree.maxY - m_quadtree.minY, 1e-3f)) + 0.01f;
+			const int hCells = m_source->geometry().hCells;
+			const int64_t c0 = static_cast<int64_t>(m_quadtree.patchCells) << level;   // the node's side in level-0 cells
+			const int64_t x0 = ix * c0, z0 = iz * c0;
+			for (int64_t tz = z0 / hCells; tz * hCells < z0 + c0; ++tz)
+				for (int64_t tx = x0 / hCells; tx * hCells < x0 + c0; ++tx)
+				{
+					if (tx >= m_quadtree.tilesX || tz >= m_quadtree.tilesZ) continue;
+					const auto it = m_relief.find({ static_cast<int>(tx) + win.x, static_cast<int>(tz) + win.z });
+					if (it == m_relief.end() || !it->second.has(level)) return false;
+					const int cx = static_cast<int>(std::max<int64_t>(x0 - tx * hCells, 0)), cz = static_cast<int>(std::max<int64_t>(z0 - tz * hCells, 0));
+					if (it->second.at(level, cx, cz, hCells) > tolSteps) return false;
+				}
+			return true;
+		};
+	const auto patches = selectLandscapePatches(m_quadtree, cameraW, &fr, [atlas, win](int tx, int tz) { return atlas->contains({ tx + win.x, tz + win.z }); }, flat);
 
 	out.active = true;
 	out.patches.reserve(patches.size());
@@ -474,6 +507,7 @@ void LandscapeRuntime::buildFrame(const glm::dmat4& viewProjRelative, const glm:
 		d.ix = p.ix;
 		d.iz = p.iz;
 		d.quadrants = p.quadrants;
+		d.skirt = p.skirt;
 		d.coarse = p.level > m_quadtree.tileLevels;
 		d.gridIndex = d.coarse ? std::min(p.level - (m_quadtree.tileLevels + 1), static_cast<int>(coarse->heights.size()) - 1) : 0;
 		d.x0 = static_cast<float>(p.x0 - originW.x);
@@ -590,7 +624,10 @@ void LandscapeRuntime::buildRenderFrame(const glm::dmat4& viewProjRelative, cons
 		{
 			w->quadrantFirst[q] = mesh.quadrantFirst[q];
 			w->quadrantCount[q] = mesh.quadrantCount[q];
+			w->skirtFirst[q] = mesh.skirtFirst[q];
+			w->skirtCount[q] = mesh.skirtCount[q];
 		}
+		w->skirtIndices = mesh.skirtIndices;
 		m_renderStatic = std::move(w);
 	}
 
@@ -608,6 +645,7 @@ void LandscapeRuntime::buildRenderFrame(const glm::dmat4& viewProjRelative, cons
 		LandscapeRenderPatch d;
 		d.level = p.level;
 		d.quadrants = p.quadrants;
+		d.skirt = p.skirt;
 		d.coarse = p.coarse;
 		d.gridIndex = p.gridIndex;
 		d.cornerX = p.ix * 64;

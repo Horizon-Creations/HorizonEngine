@@ -4339,6 +4339,7 @@ void EditorApplication::OnRender(float dt)
 				renderer()->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
 					if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);
 				});
+				m_landscape.setReliefLod(renderer()->GetCapabilities().landscapeSkirts);   // flat ground coarse, where the skirts are drawn
 				// A backend that can swap the far data alone lets a render window move without emptying the tile atlas.
 				m_landscape.setWindowKeepsAtlas(renderer()->GetCapabilities().landscapeCoarseRevision);
 				m_landscapeBound = true;
@@ -11071,6 +11072,7 @@ void EditorApplication::dumpFrameHeadless()
 			r->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
 				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);
 			});
+			m_landscape.setReliefLod(r->GetCapabilities().landscapeSkirts);
 			m_landscape.setWindowKeepsAtlas(r->GetCapabilities().landscapeCoarseRevision);
 			m_landscapeBound = true;
 		}

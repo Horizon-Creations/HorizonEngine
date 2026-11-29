@@ -107,6 +107,61 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK_FALSE(rt.active());
 }
 
+TEST_CASE("landscape runtime: flat ground is drawn with the tile level's patches and their skirts, hills as before")
+{
+	const glm::dvec3 cam(3000.0, 120.0, 3000.0), origin(0.0);
+	const glm::dmat4 vp = viewProjRelative(cam, origin, glm::dvec3(1, -0.1, 0.2));
+	// The procedural world with every tile's heights set to one value (its far levels keep the hills: they are not asked).
+	struct FlatSource final : LandscapeTileSource
+	{
+		std::shared_ptr<ProceduralLandscapeSource> inner = smallRealWorld();
+		const LandscapeGeometry& geometry() const override { return inner->geometry(); }
+		int  tilesX() const override { return inner->tilesX(); }
+		int  tilesZ() const override { return inner->tilesZ(); }
+		bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const override
+		{
+			if (!inner->load(key, maxLevels, out)) return false;
+			for (auto& level : out.heights) std::fill(level.begin(), level.end(), uint16_t(20000));
+			return true;
+		}
+		bool heightRange(float& minM, float& scaleM) const override { return inner->heightRange(minM, scaleM); }
+		const LandscapeCoarseWorld* coarse() const override { return inner->coarse(); }
+	};
+	const auto frameOf = [&](std::shared_ptr<const LandscapeTileSource> src, bool relief, LandscapeFrame& f) {
+		LandscapeRuntime rt;
+		REQUIRE(rt.begin(src, LandscapeRuntimeConfig{}));
+		rt.setReliefLod(relief);
+		REQUIRE(settle(rt, cam));
+		rt.buildFrame(vp, origin, false, f);
+		REQUIRE(f.active);
+	};
+
+	const auto flatSrc = std::make_shared<FlatSource>();
+	LandscapeFrame off, on;
+	frameOf(flatSrc, false, off);
+	frameOf(flatSrc, true, on);
+	int offFine = 0, onFine = 0;
+	for (const auto& p : off.patches) { offFine += p.level < off.tileLevels; CHECK_FALSE(p.skirt); }
+	for (const auto& p : on.patches)
+	{
+		onFine += p.level < on.tileLevels;
+		if (!p.coarse) CHECK(p.skirt);   // every patch on tiles is flat here, or touches one
+	}
+	CHECK(offFine > 10);   // the camera is 120 m up: levels 0..2 around it
+	CHECK(onFine == 0);
+	CHECK(on.patches.size() < off.patches.size());
+	MESSAGE("flat world: " << off.patches.size() << " patches by distance, " << on.patches.size() << " by relief");
+
+	// The default hills (3000 m of range, noise down to the cell): the ground under the camera has relief at every level.
+	LandscapeFrame hillsOff, hillsOn;
+	frameOf(smallRealWorld(), false, hillsOff);
+	frameOf(smallRealWorld(), true, hillsOn);
+	int hillsFine = 0;
+	for (const auto& p : hillsOn.patches) hillsFine += p.level < hillsOn.tileLevels;
+	CHECK(hillsFine > 10);
+	MESSAGE("hills: " << hillsOff.patches.size() << " patches by distance, " << hillsOn.patches.size() << " by relief");
+}
+
 TEST_CASE("landscape runtime: the frame covers the view, the fine levels sit on uploaded tiles, uploads come once")
 {
 	auto src = smallRealWorld();

@@ -310,6 +310,9 @@ public:
         // SetRvtTileGroundFar works: a second, coarser volume is read around the first. Without it the ground beyond the first
         // volume is computed in place.
         bool landscapeRvtFarTier = false;
+        // The tile landscape's patches with LandscapeRenderPatch::skirt are drawn with their skirts (LandscapeRenderStatic::
+        // skirtIndices), in every pass that draws the ground. Only then may the owner turn LandscapeRuntime::setReliefLod on.
+        bool landscapeSkirts = false;
         // EditorCameraOverride::rvtTileGround with rvtSlot < 0 works: the tile ground's material (a layer view) is read back from
         // RenderSceneImage, the far image is baked from it. Without it the far image is painted from the layer weights.
         bool landscapeGroundImage = false;

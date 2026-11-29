@@ -13,6 +13,7 @@ struct Ctx
 	glm::dvec3                     camera;
 	const LandscapeFrustum*        frustum;
 	const LandscapeTileResident*   resident;
+	const LandscapeNodeFlat*       flat;
 	double                         worldX, worldZ;
 	std::vector<LandscapePatch>&   out;
 };
@@ -84,6 +85,15 @@ bool select(Ctx& c, int level, int ix, int iz)
 		c.out.push_back({ level, ix, iz, inWorld, x0, z0, static_cast<float>(s) });
 		return true;
 	}
+	// Near enough to split, and the finer nodes would draw the same surface: it stays whole. Its morph is the level's own
+	// (0 this near), so it is the level's lattice, the one the data was measured against.
+	if (level <= c.cfg.tileLevels && c.flat && *c.flat && nodeAvailable(c, level, ix, iz) && (*c.flat)(level, ix, iz))
+	{
+		LandscapePatch p{ level, ix, iz, inWorld, x0, z0, static_cast<float>(s) };
+		p.flat = p.skirt = true;
+		c.out.push_back(p);
+		return true;
+	}
 	uint8_t mask = 0;
 	for (int q = 0; q < 4; ++q)
 	{
@@ -139,16 +149,29 @@ LandscapeFrustum LandscapeFrustum::fromViewProjection(const glm::dmat4& m, bool 
 }
 
 std::vector<LandscapePatch> selectLandscapePatches(const LandscapeQuadtreeConfig& cfg, const glm::dvec3& camera,
-                                                   const LandscapeFrustum* frustum, const LandscapeTileResident& resident)
+                                                   const LandscapeFrustum* frustum, const LandscapeTileResident& resident,
+                                                   const LandscapeNodeFlat& flat)
 {
 	std::vector<LandscapePatch> out;
-	Ctx c{ cfg, camera, frustum, &resident, cfg.tilesX * static_cast<double>(cfg.tileM), cfg.tilesZ * static_cast<double>(cfg.tileM), out };
+	Ctx c{ cfg, camera, frustum, &resident, &flat, cfg.tilesX * static_cast<double>(cfg.tileM), cfg.tilesZ * static_cast<double>(cfg.tileM), out };
 	const int top = cfg.topLevel();
 	const double s = cfg.patchSize(top);
 	const int nx = static_cast<int>(std::ceil(c.worldX / s)), nz = static_cast<int>(std::ceil(c.worldZ / s));
 	for (int iz = 0; iz < nz; ++iz)
 		for (int ix = 0; ix < nx; ++ix)
 			select(c, top, ix, iz);
+	// What touches a flat node gets its skirt too: the gap is hidden from both sides. (Few flat nodes, a few hundred patches.)
+	std::vector<const LandscapePatch*> flats;
+	for (const LandscapePatch& p : out)
+		if (p.flat) flats.push_back(&p);
+	if (!flats.empty())
+		for (LandscapePatch& p : out)
+		{
+			if (p.skirt) continue;
+			const double e = 1e-3 * p.size;
+			for (const LandscapePatch* f : flats)
+				if (p.x0 <= f->x0 + f->size + e && f->x0 <= p.x0 + p.size + e && p.z0 <= f->z0 + f->size + e && f->z0 <= p.z0 + p.size + e) { p.skirt = true; break; }
+		}
 	return out;
 }
 
