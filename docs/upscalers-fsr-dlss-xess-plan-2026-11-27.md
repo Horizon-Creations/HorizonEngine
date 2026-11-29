@@ -435,3 +435,48 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   at hand. Witness: `rungamefocus.ps1 -Extra "HE_GAME_CAMSWEEP=25 HE_GAME_FRAMEGEN=2"` + `fgstats.ps1` (DLSS-G and XeSS-FG
   lines), heavy scene from `make-heavy-scene.ps1`. Stray remote branch `claude/upscalers-fsr` (a push without refspec,
   28.11.) can be deleted — push with `HEAD:claude/upscaling-fsr-dlss-xess`.
+
+## Handoff — step 20: MetalFX on the Mac (spatial scaler, frame interpolation), 29.11.2026
+
+- **Topic / step:** Hive topic 356, step 20, branch `claude/upscaling-fsr-dlss-xess`; all in `MetalRenderer.{h,mm}` plus the
+  settings glue named below.
+- **The "corner" bug was not the scaler.** MetalFX temporal was opt-in (`HE_METALFX=1`) because its output sat 1:1 in the corner. A
+  standalone probe (spatial, temporal, interpolator, the engine's formats and sizes) upscaled correctly; in the engine a readback of the
+  scaler's output was right too. The tonemap pass over the upscaled image used `m_hdrDepth` (scene size) under an output-size colour
+  attachment, and a render pass draws into the intersection of its attachments. Fix: `m_mfxDepth` (output size, memoryless where the
+  GPU can), used by the tonemap pass when MetalFX ran. MetalFX is now on by default (`HE_METALFX=0` turns it off). Also
+  `depthReversed = NO` on the temporal scaler (the engine's depth is GL ndc z).
+- **Spatial scaler** (`EnsureMetalFX`, MetalRenderer.mm:15611): when `newTemporalScalerWithDevice` returns nil and the output is
+  larger than the input, an `MTLFXSpatialScaler` (colour mode HDR) takes over. Probed on the M5: the temporal scaler is made up to
+  3.003x per axis and not at 3.125x; the spatial one up to at least 4x (render scale goes down to 1/4). Spatial needs no history, so
+  `m_taaJitter` is 0 for that frame (settled before the raster, in the jitter block). The velocity pass still runs (cost, see Next).
+- **Frame interpolation** (`FrameGenWanted`, `EncodeMetalFxInterpolate`, the present loop in `EncodeFrame`): `MTLFXFrameInterpolator`
+  built with the temporal scaler (`descriptor.scaler`), colour = the scaler's HDR output at output size, previous frame = the
+  scaler output of the frame before (the two textures swap, no copy), depth and motion at render size, no UI texture. The generated HDR
+  is tonemapped into `m_fgLdr`, and each rendered frame presents TWO drawables: generated first, real second. Each pass is FXAA +
+  `EncodeUIPass` over its own image, so the UI is drawn onto both at its own place and never interpolated; the ImGui overlay only on
+  the real one. Conditions: game window (`!offscreen`, primary), `Capabilities::maxFrameGeneration` = 2 (temporal scaler + macOS 26 +
+  `MTLFXFrameInterpolatorDescriptor supportsDevice`), `SetFrameGeneration(2)`, and **VSync on** (pacing is the display's: the second
+  present takes the next refresh; with sync off both would land in one). `settings.setFrameGeneration` works with MetalFX as the
+  upscaler (PlayerSettings.cpp `frameGenerationMax`, same `maxFrameGeneration` as FSR: a backend has only one of the two).
+- **Frame counter:** `FrameGpuStats::framesShown` (2 while the interpolator exists) → F10 stats card row `Shown 286 FPS (2x)`
+  (DevStatsTile.cpp); `HE_MFX_FG_STATS=1` logs `frames (FG on): N generated / M rendered` every 240 frames (D3D12's `HE_FSR_FG_STATS`).
+- **Verified** (hidden HorizonGame from the Catania export's data, Apple M5, macOS 27.2, release build, `/tmp` scratch rig):
+  temporal 0.5 and 1.0 and spatial 0.25 fill the frame (images attached to the topic); FG 2x: 720 generated / 720 rendered, 0 errors,
+  a run under Metal API validation (`MTL_DEBUG_LAYER=1`) printed nothing for the scaler and the interpolator; the final drawables of both presents (read back after
+  AA + UI) show scene and splash UI at drawable resolution, mean difference 0.09/255 in a static scene; `test_player_settings`,
+  `test_dev_stats_tile`, `test_upscaler_fallback`, `test_mcp_tools_settings` green, full ctest 410/410 green, `editor_help_audit.py --check` clean (1300/1300).
+  (Those runs and tests are on the branch as it was before the XeSS commits `a03566a4e`..`97f3cfbf0` came in; after the rebase
+  onto them only the unit tests and the build were re-run, see the topic post.) The branch before `97f3cfbf0` did not link
+  on macOS with MoltenVK (`VulkanRenderer.cpp` called the Streamline stubs, only built on Windows); `97f3cfbf0` builds them everywhere.
+- **Not verified:** interpolation quality in motion (the test scene's camera is static; needs a scripted pan); the real display
+  pacing (a hidden window is never presented: `presentedTime` stays 0, so the "display took" counter reads 0 there); macOS 26
+  (only macOS 27.2 here: the 27-only properties are not used, `prevColorTexture` is always supplied); an Intel/AMD Mac (memoryless
+  depth falls back to private storage by `supportsFamily:`); the editor (FG is game-window only; MetalFX AA itself runs there through
+  the same `EncodeMetalFX`, not looked at in the editor UI); FXAA at 0.5 vs the pre-change binary is not byte-compared (the
+  pre-change capture had no `HE_SKY_TIME` pin), only seen to render the same scene.
+- **Found, not fixed:** with render scale < 1 the game's UI (the splash) is laid out for the scene size, not the output (box in
+  the corner at 0.5, with FXAA too, before this step). The camera near/far/FOV derivation for the interpolator is the third copy of
+  D3D12Renderer.cpp:15660 / Vulkan's; a shared helper beside `UpscaleMipBias` would end that (touches IRenderer.h: full rebuild).
+- **Next:** (1) the UI layout size under render scale on Metal's direct path; (2) a scripted-pan witness for interpolation in motion;
+  (3) skip the velocity pass while the spatial scaler is in use; (4) Metal's mip bias under MetalFX (still open, see above).

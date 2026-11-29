@@ -352,6 +352,17 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::frameGenerationModes().empty());
     settings::setFrameGeneration(1);
 
+    // Metal's MetalFX interpolation reads the same maximum as FSR's (a backend has one of the two), with MetalFX chosen.
+    g.metalFX = true;
+    settings::setUpscaler("MetalFX");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2 });
+    settings::setFrameGeneration(2);
+    CHECK(settings::frameGeneration() == 2);
+    g.maxFrameGeneration = 1;   // a machine without macOS 26: the choice reads back as off
+    CHECK(settings::frameGenerationModes().empty());
+    CHECK(settings::frameGeneration() == 1);
+    settings::setFrameGeneration(1);
+
     // NVIDIA Reflex: no modes without it (reads back Off); on by default once the GPU has it; an unknown mode refused.
     CHECK(settings::lowLatencyModes().empty());
     CHECK(settings::lowLatency() == "Off");

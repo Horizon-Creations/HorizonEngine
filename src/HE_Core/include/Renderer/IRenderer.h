@@ -349,8 +349,8 @@ public:
         // answers NativeAA only.
         bool supportsRenderScale = false;
         // Frame generation: the most frames shown per rendered one (2 = one generated in between). 1 = none.
-        // maxFrameGeneration is FSR's (with FSR as the upscaler), maxFrameGenerationDLSS NVIDIA DLSS-G's (with DLSS; more
-        // than 2x on GPUs with multi frame generation).
+        // maxFrameGeneration is FSR's (with FSR as the upscaler) or Metal's MetalFX interpolation (with MetalFX; macOS 26),
+        // maxFrameGenerationDLSS NVIDIA DLSS-G's (with DLSS; more than 2x on GPUs with multi frame generation).
         int  maxFrameGeneration = 1;
         int  maxFrameGenerationDLSS = 1;
         int  maxFrameGenerationXeSS = 1;   // Intel XeSS-FG's (with XeSS; D3D12; 2x on non-Intel GPUs)
@@ -430,6 +430,9 @@ public:
         // Objects the occlusion culler removed from the frustum-visible set this
         // frame (0 when it is off). visibleObjects already excludes them.
         uint32_t occlusionCulled = 0;
+        // Images the display gets per rendered frame: 2 while frame generation shows a generated one in between
+        // (Metal's MetalFX interpolation), else 1. The stats card shows the rate that follows from it.
+        uint32_t framesShown = 1;
         double   vramUsedMB = 0.0, vramBudgetMB = 0.0;
         // Which GPU-timing path actually produced `passes` this frame (a static
         // literal): "detailed" (one cmdbuf/pass, serialized, exclusive+additive),
@@ -514,7 +517,8 @@ public:
     };
     virtual void SetAntiAliasingSettings(const AntiAliasingSettings& /*settings*/) {}
     // Frame generation (Capabilities::maxFrameGeneration): frames shown per rendered one, 1 = off. Only the packaged
-    // game's swapchain generates (the editor viewport is no swapchain), and only with FSR as the AA method.
+    // game's swapchain generates (the editor viewport is no swapchain), and only with FSR (D3D12 / Vulkan), DLSS or
+    // MetalFX (Metal, with the display's sync on) as the AA method.
     virtual void SetFrameGeneration(int /*multiplier*/) {}
     // NVIDIA Reflex low latency (Capabilities::supportsReflex): 0 off, 1 on, 2 on + boost. With DLSS frame generation the
     // backend keeps it at least on (NVIDIA requires it).
