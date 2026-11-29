@@ -4231,6 +4231,7 @@ void EditorApplication::OnRender(float dt)
 				const bool mouseDown = ImGui::GetCurrentContext() && ImGui::IsAnyMouseDown();
 				LandscapeFarBake::tick(fbCtx, mouseDown);
 				CellProxyBake::tick(fbCtx, mouseDown);   // the streaming cells' proxies: the same setting, the same quiet rules
+				LandscapeWorldTools::pumpConvert(fbCtx);   // a scene still on the single landscape: its conversion to tiles
 			}
 			HE_PROFILE_SCOPE_N("SceneSystemsTick");
 			SceneSystems::tickWorld(*m_editorWorld, contentManager(), renderer(),

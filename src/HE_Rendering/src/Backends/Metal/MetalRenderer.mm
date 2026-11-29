@@ -7212,7 +7212,7 @@ void MetalRenderer::Shutdown()
 	DestroyViewportTarget();
 	DestroyHDRTarget();
 	DestroyGBufferTargets();
-	if (m_gbufferPipeline)             { CFBridgingRelease(m_gbufferPipeline);             m_gbufferPipeline = nullptr; }
+	if (m_gbufferPipeline)            { CFBridgingRelease(m_gbufferPipeline);             m_gbufferPipeline = nullptr; }
 	// Dropped with its twin: EnsureDeferredPipelines keys "already built" off
 	// m_gbufferPipeline, so a surviving instanced PSO would be a stale descriptor.
 	if (m_gbufferInstancedPipeline)    { CFBridgingRelease(m_gbufferInstancedPipeline);    m_gbufferInstancedPipeline = nullptr; }
@@ -12355,6 +12355,15 @@ kernel void rvtPack(texture2d<float, access::read> src [[texture(0)]],
 // resizes them to the request and the next real frame resizes them back. That
 // is the one cost of not having a second render context, and it is the reason
 // this is a per-request path and not a per-frame one.
+// The copy of a page into its pool slice is the page frame's last command buffer (the queue runs them in order): while it is
+// not completed, the page is still on the GPU (RvtPageRendersInFlight).
+void MetalRenderer::CountRvtPageInFlight(void* commandBuffer)
+{
+	m_rvtPagesInFlight->fetch_add(1);
+	std::shared_ptr<std::atomic<uint32_t>> inFlight = m_rvtPagesInFlight;
+	[(__bridge id<MTLCommandBuffer>)commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) { inFlight->fetch_sub(1); }];
+}
+
 bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_t width,
                                      uint32_t height, std::vector<uint8_t>& rgba)
 {
@@ -12397,6 +12406,9 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	// targets, so the resize rule alone does not cover it), and the viewport
 	// must not blend against the screenshot's afterwards. Both frames take the
 	// current image only — an unconverged edge for one frame, no ghost.
+	// A raw capture runs no temporal pass at all (AA Off, no jitter, no velocity,
+	// the history targets untouched): the viewport keeps its history.
+	const bool liveTaaValid = m_taaHistoryValid;
 	m_taaHistoryValid = false;
 
 	EncodeFrame(m_primarySdlWindow, m_primaryTarget, /*isPrimary=*/true);
@@ -12457,6 +12469,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 					[enc setBytes:args length:sizeof(args) atIndex:0];
 					[enc dispatchThreadgroups:MTLSizeMake((width + 7) / 8, (height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 					[enc endEncoding];
+					CountRvtPageInFlight((__bridge void*)cb);
 					[cb commit];
 				}
 			}
@@ -12469,6 +12482,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 				            toTexture:dst destinationSlice:NSUInteger(hotSlice) destinationLevel:0
 				    destinationOrigin:MTLOriginMake(0, 0, 0)];
 				[blit endEncoding];
+				CountRvtPageInFlight((__bridge void*)cb);
 				[cb commit];
 			}
 		}
@@ -12495,7 +12509,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	m_mbEnabled = liveMb; m_ssrEnabled = liveSsr; m_giEnabled = liveGi; m_giReflEnabled = liveGiRefl;
 	m_renderScale = liveScale;
 	m_renderPath  = livePath;
-	m_taaHistoryValid = false;
+	m_taaHistoryValid = camera.rawOutput ? liveTaaValid : false;
 
 	if (!ok) rgba.clear();
 	return ok;
@@ -12628,6 +12642,33 @@ bool MetalRenderer::CreateRvtPool(uint32_t slots, uint32_t pagePx)
 	            double(slots) * pagePx * pagePx * (m_rvtPack ? 8.0 : 12.0) / (1024.0 * 1024.0), m_rvtColdOn ? "on" : "off", std::getenv("HE_RVT_COLD_MIN") ? std::getenv("HE_RVT_COLD_MIN") : "256", m_rvtPack ? "RGBA8 + RG8 + RG8" : "RGBA8 x 3",
 	            double(device.currentAllocatedSize) / (1024.0 * 1024.0),
 	            double(device.recommendedMaxWorkingSetSize) / (1024.0 * 1024.0));
+	return true;
+}
+
+// The pool's slot count is only the limit: hot and cold arrays are allocated as pages arrive (GrowRvtPool / GrowRvtCold) and the
+// hot ones shrink back when unused (UpdateRvtCold step 5), so raising it costs the per-slot bookkeeping and nothing on the GPU yet.
+bool MetalRenderer::GrowRvtPoolSlots(uint32_t slots)
+{
+	if (!m_rvtPool[0] || slots > 2048) return false;
+	if (slots <= m_rvtSlots) return true;
+	// Not past 70 % of the device's working set with the new pages fully used (hot arrays; the cold ASTC copies are a quarter).
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const double more = double(slots - m_rvtSlots) * m_rvtPagePx * m_rvtPagePx * (m_rvtPack ? 8.0 : 12.0) * 1.25;
+	if (double(device.currentAllocatedSize) + more > 0.7 * double(device.recommendedMaxWorkingSetSize))
+	{
+		HE_LOG_INFO(RHI, "MetalRenderer: the RVT pool stays at %u pages: %u would pass 70 %% of the device's working set (%.0f of %.0f MB in use)",
+		            m_rvtSlots, slots, double(device.currentAllocatedSize) / (1024.0 * 1024.0),
+		            double(device.recommendedMaxWorkingSetSize) / (1024.0 * 1024.0));
+		return false;
+	}
+	HE_LOG_INFO(RHI, "MetalRenderer: RVT pool limit %u -> %u pages (up to %.0f MB at full use)", m_rvtSlots, slots,
+	            double(slots) * m_rvtPagePx * m_rvtPagePx * (m_rvtPack ? 8.0 : 12.0) / (1024.0 * 1024.0));
+	m_rvtSlots = slots;
+	m_rvtSlotHot.resize(slots, -1);
+	m_rvtSlotCold.resize(slots, 0);
+	m_rvtSlotBusy.resize(slots, 0);
+	m_rvtSlotVer.resize(slots, 0);
+	m_rvtSlotPainted.resize(slots, 0);
 	return true;
 }
 
@@ -12837,10 +12878,12 @@ void MetalRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 // into a private texture, on the queue ahead of every frame that reads it.
 void MetalRenderer::RetireRvtTable(RvtTable& t)
 {
-	for (int i = 0; i < kRvtTableRing; ++i) { RetireTexture(t.ring[i]); t.ring[i] = nullptr; }
-	RetireTexture(t.staging);   // (any retained object: the buffer goes the same way)
-	t.staging = nullptr;
-	t.stagingDone.reset();
+	for (int i = 0; i < kRvtTableRing; ++i)
+	{
+		RetireTexture(t.ring[i]); t.ring[i] = nullptr;
+		RetireTexture(t.staging[i]); t.staging[i] = nullptr;   // (any retained object: the buffer goes the same way)
+		t.stagingDone[i].reset();
+	}
 	t.tex = nullptr;
 	t.ringNext = 0;
 }
@@ -12848,6 +12891,7 @@ void MetalRenderer::RetireRvtTable(RvtTable& t)
 void MetalRenderer::UploadRvtTable(RvtTable& t)
 {
 	if (t.src.empty() || !m_device || !m_commandQueue) return;
+	HE_PROFILE_SCOPE_N("Metal::RvtTableUpload");
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	size_t total = 0;
 	for (const auto& m : t.src) total += m.size();
@@ -12869,15 +12913,18 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 		if (!nt) return;
 		t.ring[slot] = (void*)CFBridgingRetain(nt);
 	}
-	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging;
-	if (!staging || staging.length < total * 4 || !t.stagingDone || !t.stagingDone->load())
+	// The staging buffer belongs to the ring entry: its last copy was 4 uploads ago and is done, so it is reused, not made anew.
+	// One shared buffer was still being copied from by the frame before whenever the tables changed every frame (a flight), and
+	// a fresh 21 MB buffer each upload was the most of its cost.
+	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging[slot];
+	if (!staging || staging.length < total * 4 || !t.stagingDone[slot] || !t.stagingDone[slot]->load())
 	{
-		RetireTexture(t.staging);   // the GPU may still copy from it: released frames later
+		RetireTexture(t.staging[slot]);   // the GPU may still copy from it: released frames later
 		staging = [device newBufferWithLength:total * 4 options:MTLResourceStorageModeShared];
-		t.staging = staging ? (void*)CFBridgingRetain(staging) : nullptr;
+		t.staging[slot] = staging ? (void*)CFBridgingRetain(staging) : nullptr;
 	}
 	if (!staging) return;
-	t.stagingDone = std::make_shared<std::atomic<bool>>(false);
+	t.stagingDone[slot] = std::make_shared<std::atomic<bool>>(false);
 	// What a slot reads as, once per slot (not per entry): its hot slice, cold (bit 23 + slot), or nothing.
 	std::vector<uint32_t> slotMap(m_rvtSlots, 0xFFFFFFFFu);
 	for (uint32_t s = 0; s < m_rvtSlots; ++s)
@@ -12885,25 +12932,33 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	uint32_t* out = static_cast<uint32_t*>(staging.contents);
 	id<MTLCommandBuffer>      cb   = [(__bridge id<MTLCommandQueue>)m_commandQueue commandBuffer];
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+	const uint32_t  nSlots = m_rvtSlots;
+	const uint32_t* map    = slotMap.data();
 	size_t offset = 0;
 	for (size_t m = 0; m < t.src.size(); ++m)
 	{
 		const std::vector<uint32_t>& in = t.src[m];
 		uint32_t* o = out + offset;
-		for (size_t i = 0; i < in.size(); ++i)
+		// 4 M entries in the top level of a 100 km volume: remapped in chunks on the workers.
+		constexpr size_t kChunk = size_t(1) << 16;
+		parallel_for((in.size() + kChunk - 1) / kChunk, [&](size_t c)
 		{
-			const uint32_t e = in[i];
-			const uint32_t slot = e & 0xFFFFFFu;
-			const uint32_t to = (e == 0xFFFFFFFFu || slot >= m_rvtSlots) ? 0xFFFFFFFFu : slotMap[slot];
-			o[i] = to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
-		}
+			const size_t end = std::min(in.size(), (c + 1) * kChunk);
+			for (size_t i = c * kChunk; i < end; ++i)
+			{
+				const uint32_t e = in[i];
+				const uint32_t s = e & 0xFFFFFFu;
+				const uint32_t to = (e == 0xFFFFFFFFu || s >= nSlots) ? 0xFFFFFFFFu : map[s];
+				o[i] = to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
+			}
+		}, "RvtTableRemap", 1);
 		const NSUInteger ms = t.side >> m;
 		[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:ms * 4 sourceBytesPerImage:ms * ms * 4
 		          sourceSize:MTLSizeMake(ms, ms, 1) toTexture:nt destinationSlice:0 destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
 		offset += in.size();
 	}
 	[blit endEncoding];
-	std::shared_ptr<std::atomic<bool>> done = t.stagingDone;
+	std::shared_ptr<std::atomic<bool>> done = t.stagingDone[slot];
 	[cb addCompletedHandler:^(id<MTLCommandBuffer>) { done->store(true); }];
 	[cb commit];
 	t.tex = t.ring[slot];   // owned by the ring
@@ -19523,7 +19578,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				AgeRetiredGIObjects();
 				EvictIdleGraphArrays();
 			}
-			UpdateRvtCold(!m_captureOnly);   // tables in step with the pages' temperature, cold pages harvested (real frames age them)
+			{
+				HE_PROFILE_SCOPE_N("Metal::RvtCold");
+				UpdateRvtCold(!m_captureOnly);   // tables in step with the pages' temperature, cold pages harvested (real frames age them)
+			}
 
 			// Project shadow resolution changed (SetShadowSettings): swap the
 			// cascade depth array here, before any pass of this frame touches
@@ -19895,11 +19953,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				m_taaJitter = glm::vec2(halton(n, 2) - 0.5f, halton(n, 3) - 0.5f);
 				++m_taaFrameIndex;
 			}
-			else if (m_taaHistory)
+			else if (m_taaHistory && !m_rawCapture)
 			{
 				// Freed as soon as the mode is off, and the history is dropped
 				// with it — a stale one would blend against a different world
-				// the moment TAA comes back on.
+				// the moment TAA comes back on. Not by a raw capture (an RVT page,
+				// the far image): its AA reads Off for that frame only, and it
+				// dropped the viewport's history on every frame that painted a page.
 				DestroyTaaTargets();
 				DestroyMetalFX();
 				m_taaJitter = glm::vec2(0.0f);
