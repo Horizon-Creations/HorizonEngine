@@ -10126,6 +10126,7 @@ IRenderer::Capabilities D3D11Renderer::GetCapabilities() const
     c.landscapeMaterial         = m_impl->m_matReady;   // drawDC with lsDraw: the ground through its material's landscape variant
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
     c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // D3D11Landscape::draw / drawPatches (forEachLandscapeSkirt)
     c.landscapeGroundImage      = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial)
     // Froxel volumetric fog (Thema 225 step 8): Inject/Integrate/Apply compiled and
     // the HeFogVol/dummy resources built at Initialize. False leaves the analytic

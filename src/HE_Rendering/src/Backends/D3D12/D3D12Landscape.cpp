@@ -538,9 +538,10 @@ void D3D12Landscape::upload(ID3D12GraphicsCommandList* cl, HE::LandscapeRenderFr
 
 		// the index buffer: the grid's triangles, read by the input assembler straight from an upload-heap buffer (written once)
 		uint8_t* iptr = nullptr;
+		const std::vector<uint16_t> allIndices = fresh ? landscapeIndicesWithSkirts(w) : std::vector<uint16_t>();   // the skirts' behind the grid's
 		if (fresh)
 		{
-			m.indices = makeUploadBuffer(m.device, w.patchIndices.size() * sizeof(uint16_t), &iptr);
+			m.indices = makeUploadBuffer(m.device, allIndices.size() * sizeof(uint16_t), &iptr);
 			good &= m.indices != nullptr;
 		}
 		if (!good)
@@ -551,9 +552,9 @@ void D3D12Landscape::upload(ID3D12GraphicsCommandList* cl, HE::LandscapeRenderFr
 		}
 		if (fresh)
 		{
-			std::memcpy(iptr, w.patchIndices.data(), w.patchIndices.size() * sizeof(uint16_t));
+			std::memcpy(iptr, allIndices.data(), allIndices.size() * sizeof(uint16_t));
 			m.ibv.BufferLocation = m.indices->GetGPUVirtualAddress();
-			m.ibv.SizeInBytes = static_cast<UINT>(w.patchIndices.size() * sizeof(uint16_t));
+			m.ibv.SizeInBytes = static_cast<UINT>(allIndices.size() * sizeof(uint16_t));
 			m.ibv.Format = DXGI_FORMAT_R16_UINT;
 
 			jobs.push_back({ 1, 0, m.table.data() });
@@ -795,6 +796,7 @@ void D3D12Landscape::Impl::drawBare(ID3D12GraphicsCommandList* cl, const HE::Lan
 		else
 			for (int q = 0; q < 4; ++q)
 				if ((p.quadrants & (1 << q)) && w.quadrantCount[q] != 0) cl->DrawIndexedInstanced(w.quadrantCount[q], 1, w.quadrantFirst[q], 0, 0);
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { cl->DrawIndexedInstanced(count, 1, first, 0, 0); });
 	}
 }
 
@@ -860,6 +862,7 @@ bool D3D12Landscape::drawPatches(ID3D12GraphicsCommandList* cl, const HE::Landsc
 				cl->DrawIndexedInstanced(w.quadrantCount[q], 1, w.quadrantFirst[q], 0, 0);
 				++m.stats.drawCalls;
 			}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { cl->DrawIndexedInstanced(count, 1, first, 0, 0); ++m.stats.drawCalls; });
 		++m.stats.patches;
 	}
 	return true;
@@ -917,6 +920,7 @@ void D3D12Landscape::draw(ID3D12GraphicsCommandList* cl, const HE::LandscapeRend
 				++m.stats.drawCalls;
 			}
 		}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { cl->DrawIndexedInstanced(count, 1, first, 0, 0); ++m.stats.drawCalls; });
 		++m.stats.patches;
 	}
 }

@@ -24,6 +24,21 @@ NN-WS03 (RTX 4070), Release, a private build tree (`C:\hw355b`). Pictures and nu
    32 km). Dark ground pixels at 25 / 50 / 90 km: 0 / 6 969 / 15 124; with four times the bias 0 / 0 / 0. Vulkan shifts
    the cascade's clip depth by `4 x landscapeCasterClipBias` now (`VulkanRenderer.cpp`, the shadow pass);
    `HE_LANDSCAPE_CASTER_BIAS` is the factor for a witness (`vulkan-ground-shadow-lattice.jpg`).
+5. **Skirts** (`962b9e3f2`, Metal only; second commit of this doc). The four backends report `landscapeSkirts`, so the
+   relief level is on there too. One index buffer, the skirts' indices behind the grid's (`landscapeIndicesWithSkirts`), drawn
+   by `forEachLandscapeSkirt` in every loop that draws a patch (`LandscapeRenderFrame.h`); `kLandscapeHLSL`'s `VSMain` reads a
+   skirt from `SV_VertexID` like the MSL, `kLandscapeVS` (OpenGL, Vulkan: a grid vertex buffer) from i + 128 in the buffer
+   `landscapeGridWithSkirts` makes. `landscape_gpu_check`, all four: 143 patches by distance, 21 by relief (17 with a
+   skirt), 0 px differ, 0 px opened. That check opens no pixel without the skirts either, so the skirts are shown from 1 m
+   under a flat ground: with them against `HE_LANDSCAPE_SKIRTS=0` 15 628 / 15 628 / 15 540 / 17 156 px differ (D3D11 / D3D12 /
+   Vulkan / OpenGL), the same run twice 0 (`skirts-from-below-4-backends.jpg`).
+
+**Not done: GI on a tile world with no mesh in the scene** (`c40517784`, Metal). On Metal the height clipmap is an instance of
+the ray structure, so three early-outs were the change. D3D11, Vulkan and OpenGL trace the heightfield as a texture beside
+the instance list, and every GI step there returns on `giInstanceCount == 0` (D3D11: `ensureGiAccel` ~3673, the probe
+compute ~4283, the reflection kernel ~4474, `ensureGiProbeGrid` ~3920; the same shape in the other three). It needs a
+"GI runs" flag apart from the instance count and node / triangle / instance buffers that are never empty, on each backend:
+a step of its own. A scene with one mesh in it has the ground in its GI already.
 
 ## Handoff
 
@@ -39,7 +54,7 @@ NN-WS03 (RTX 4070), Release, a private build tree (`C:\hw355b`). Pictures and nu
 - **Verified:** the numbers above (hidden flights through `scripts/he_flythrough.py`, a copy of the owner's 100 km project
   converted with `HE_CONVERT_LANDSCAPE=1`). `landscape_gpu_check --only d3d11|d3d12|vulkan|gl` exit 0, also with
   `--hcells 512` (the open point of the geometry and fine-resolution handoffs). he_tests, the material / landscape / RVT /
-  weather / shader / resolve files: 650 cases green. Help audit green.
+  weather / shader / resolve files: 650 cases green (657 with the skirts, after the Mac's newer commits). Help audit green.
 - **Not verified:** GPU time of the second tier on Windows (no per-pass run; the Mac's table is the only one). A camera in
   motion. Metal and OpenGL 4.1 with these changes (the far image is in their landscape text as before on Metal; a 4.1
   driver builds no landscape material). The full ctest. D3D under the debug layer.
@@ -51,6 +66,8 @@ NN-WS03 (RTX 4070), Release, a private build tree (`C:\hw355b`). Pictures and nu
 - **Traps:** `far` is a macro of the Windows headers (a parameter of that name does not compile). A running
   `landscape_gpu_check` locks its exe: the next build fails at the link. `far_to_png.py` calls a `zstd` binary; with Python
   3.14 use `compression.zstd`.
-- **Next steps:** 1. Measure the second tier's G-buffer time on D3D12 / Vulkan with `he_perf_capture.py --detailed`.
+- **Next steps:** 0. GI on a tile-only world on the four backends (above), and what `e54690303` did on Metal alone: a
+  fragment that reports RVT pages is depth-tested first. 1. Measure the second tier's G-buffer time on D3D12 / Vulkan with
+  `he_perf_capture.py --detailed`.
   2. Find why the ground's cascade depth is that noisy beyond 32 km (a caster drawn relative to the camera would need no
   bias factor). 3. Cloud shadows on the tile ground on D3D and Vulkan.

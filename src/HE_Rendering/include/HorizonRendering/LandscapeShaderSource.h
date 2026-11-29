@@ -105,7 +105,11 @@ float heightAt(ivec2 g)
 
 void main()
 {
+    // A skirt vertex (LandscapePatchMesh::skirtIndices, vertex ids from 4225 up): the backend's grid buffer holds it as its grid
+    // vertex with 128 added to i (HE::landscapeGridWithSkirts); it lies a quarter cell lower.
     ivec2 ij = ivec2(aGrid + vec2(0.5));
+    bool skirt = ij.x >= 128;
+    if (skirt) ij.x -= 128;
     float cell = uPatchPos.z / 64.0;
     vec2 xz = uPatchPos.xy + vec2(ij) * cell;
     ivec2 g = uPatch.yz + ij;
@@ -125,6 +129,7 @@ void main()
         else                { a = g + ivec2(-1, -1); b = g + ivec2(1, 1); }   // on the triangulation's diagonal
         h = mix(h, 0.5 * (heightAt(a) + heightAt(b)), m);
     }
+    if (skirt) h -= 0.25 * cell;
     vWorldRel = vec3(xz.x, h - uOrigin.y, xz.y);
     gl_Position = uViewProj * vec4(vWorldRel, 1.0);
 }
@@ -773,7 +778,11 @@ float lsHeightAt(int2 g)
 
 LsVertexOut VSMain(uint vid : SV_VertexID)
 {
-    int2 ij = int2(int(vid % 65u), int(vid / 65u));
+    // A skirt vertex (LandscapePatchMesh::skirtIndices): the grid vertex t along one of six lines, a quarter cell lower.
+    bool skirt = vid >= 4225u;
+    uint sk = skirt ? vid - 4225u : 0u;
+    int skLine = int(sk / 65u), skT = int(sk % 65u);
+    int2 ij = !skirt ? int2(int(vid % 65u), int(vid / 65u)) : (skLine < 3 ? int2(skT, 32 * skLine) : int2(32 * (skLine - 3), skT));
     float cell = patchPos.z / 64.0;
     float2 xz = patchPos.xy + float2(ij) * cell;
     int2 g = lsPatch.yz + ij;
@@ -793,6 +802,7 @@ LsVertexOut VSMain(uint vid : SV_VertexID)
         else                { a = g + int2(-1, -1); b = g + int2(1, 1); }   // on the triangulation's diagonal
         h = lerp(h, 0.5 * (lsHeightAt(a) + lsHeightAt(b)), m);
     }
+    if (skirt) h -= 0.25 * cell;
     LsVertexOut o;
     o.worldRel = float3(xz.x, h - origin.y, xz.y);
     o.position = mul(viewProj, float4(o.worldRel, 1.0));

@@ -1404,6 +1404,7 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     c.supportsRvt               = m_postFxReady && m_matReady && m_matRvt;   // a page is that raw capture copied into the pool
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;      // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
     c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // VulkanLandscape's draw loop (forEachLandscapeSkirt)
     // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial). Shown on an RTX 4070: its bake is
     // D3D11's to one level. (MoltenVK's sixteen samplers leave no room for RVT, so a Mac has no landscapeRvt on Vulkan.)
     c.landscapeGroundImage      = c.landscapeRvt;

@@ -513,17 +513,12 @@ void VulkanLandscape::upload(HE::LandscapeRenderFrame& f)
 		for (unsigned p = 0; p < 3; ++p)
 			good = good && m.makeImage(m.img[kCoarseW + p], VK_FORMAT_R8G8B8A8_UNORM, cww, cwh, 1, false);
 
-		// the grid: (i, j) as floats (the shader's aGrid), and the shared 16-bit index buffer
-		const int n = vkls::kGridVerts;
-		std::vector<float> grid(static_cast<size_t>(n) * n * 2);
-		for (int j = 0; j < n; ++j)
-			for (int i = 0; i < n; ++i)
-			{
-				grid[(static_cast<size_t>(j) * n + i) * 2 + 0] = static_cast<float>(i);
-				grid[(static_cast<size_t>(j) * n + i) * 2 + 1] = static_cast<float>(j);
-			}
+		// the grid: (i, j) as floats (the shader's aGrid) with the skirt vertices behind it, and the shared 16-bit index buffer
+		// (the patch mesh, its skirts behind it)
+		const std::vector<float> grid = landscapeGridWithSkirts();
+		const std::vector<uint16_t> allIndices = landscapeIndicesWithSkirts(w);
 		good = good && m.makeBuffer(grid.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, grid.data(), m.vbo, m.vboMem)
-		       && m.makeBuffer(w.patchIndices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, w.patchIndices.data(), m.ibo, m.iboMem);
+		       && m.makeBuffer(allIndices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, allIndices.data(), m.ibo, m.iboMem);
 		if (good)
 		{
 			// Pages the tiles do not have stay zero (a landscape of fewer than 9 channels; the shader reads all three): Vulkan does not zero memory.
@@ -806,6 +801,7 @@ void VulkanLandscape::drawPatches(VkCommandBuffer cmd, VkPipelineLayout layout, 
 				++m.stats.drawCalls;
 			}
 		}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { vkCmdDrawIndexed(cmd, count, 1, first, 0, 0); ++m.stats.drawCalls; });
 		++m.stats.patches;
 	}
 }

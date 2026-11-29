@@ -15759,6 +15759,7 @@ IRenderer::Capabilities OpenGLRenderer::GetCapabilities() const
 	c.supportsRvt                = m_rvtSupported;   // a page is that raw capture blitted into the pool (the programs come from the cross-compiler)
 	c.landscapeRvt               = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (DrawLandscape)
 	c.landscapeRvtFarTier        = c.landscapeRvt;   // SetRvtTileGroundFar
+	c.landscapeSkirts            = true;             // OpenGLLandscape::draw, both loops (forEachLandscapeSkirt)
 	c.landscapeGroundImage       = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; DrawLandscape)
 	// SSR: the FORWARD variant only (docs/ssr-cross-backend-plan.md checkpoint
 	// A) — the reflection MRT pre-pass plus last frame's HDR copy, exactly

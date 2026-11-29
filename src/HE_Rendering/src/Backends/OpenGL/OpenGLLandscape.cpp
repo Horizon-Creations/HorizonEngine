@@ -267,22 +267,16 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 
 		makeFar();
 
-		// the grid: (i, j) as two floats; the indices are the shared patch mesh
-		const int n = w.patchCells + 1;
-		std::vector<float> grid(static_cast<size_t>(n) * static_cast<size_t>(n) * 2);
-		for (int j = 0; j < n; ++j)
-			for (int i = 0; i < n; ++i)
-			{
-				grid[(static_cast<size_t>(j) * n + i) * 2 + 0] = static_cast<float>(i);
-				grid[(static_cast<size_t>(j) * n + i) * 2 + 1] = static_cast<float>(j);
-			}
+		// the grid: (i, j) as two floats, the skirt vertices behind it; the indices are the shared patch mesh and its skirts
+		const std::vector<float> grid = landscapeGridWithSkirts();
+		const std::vector<uint16_t> allIndices = landscapeIndicesWithSkirts(w);
 		glBindVertexArray(m.vao);
 		glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
 		glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(grid.size() * sizeof(float)), grid.data(), GL_STATIC_DRAW);
 		glEnableVertexAttribArray(0);
 		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(w.patchIndices.size() * sizeof(uint16_t)), w.patchIndices.data(), GL_STATIC_DRAW);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(allIndices.size() * sizeof(uint16_t)), allIndices.data(), GL_STATIC_DRAW);
 		m.world = f.world;
 		m.coarseRevision = w.coarseRevision;
 		++m.stats.generations;
@@ -426,6 +420,10 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 					               reinterpret_cast<const void*>(static_cast<uintptr_t>(w.quadrantFirst[q]) * sizeof(uint16_t)));
 					++m.stats.drawCalls;
 				}
+			forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) {
+				glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count), GL_UNSIGNED_SHORT, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * sizeof(uint16_t)));
+				++m.stats.drawCalls;
+			});
 			++m.stats.patches;
 		}
 		glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -516,6 +514,10 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 				++m.stats.drawCalls;
 			}
 		}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) {
+			glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count), GL_UNSIGNED_SHORT, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * sizeof(uint16_t)));
+			++m.stats.drawCalls;
+		});
 		++m.stats.patches;
 	}
 	// Give the units back empty. Units 22-25 are also where a material reads its virtual texture (OpenGLRenderer::BindRvtForDraw

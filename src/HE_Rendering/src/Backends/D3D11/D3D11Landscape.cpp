@@ -374,12 +374,13 @@ void D3D11Landscape::upload(ID3D11DeviceContext* ctx, HE::LandscapeRenderFrame& 
 
 		if (fresh)
 		{
+			const std::vector<uint16_t> all = landscapeIndicesWithSkirts(w);   // the grid's, the skirts' behind them
 			D3D11_BUFFER_DESC ib{};
-			ib.ByteWidth = static_cast<UINT>(w.patchIndices.size() * sizeof(uint16_t));
+			ib.ByteWidth = static_cast<UINT>(all.size() * sizeof(uint16_t));
 			ib.Usage = D3D11_USAGE_IMMUTABLE;
 			ib.BindFlags = D3D11_BIND_INDEX_BUFFER;
 			D3D11_SUBRESOURCE_DATA id{};
-			id.pSysMem = w.patchIndices.data();
+			id.pSysMem = all.data();
 			good &= SUCCEEDED(m.device->CreateBuffer(&ib, &id, m.indices.GetAddressOf()));
 		}
 		if (!good)
@@ -541,6 +542,7 @@ bool D3D11Landscape::drawPatches(ID3D11DeviceContext* ctx, const HE::LandscapeRe
 				ctx->DrawIndexed(w.quadrantCount[q], w.quadrantFirst[q], 0);
 				++m.stats.drawCalls;
 			}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { ctx->DrawIndexed(count, first, 0); ++m.stats.drawCalls; });
 		++m.stats.patches;
 	}
 
@@ -627,6 +629,7 @@ void D3D11Landscape::draw(ID3D11DeviceContext* ctx, const HE::LandscapeRenderFra
 				++m.stats.drawCalls;
 			}
 		}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { ctx->DrawIndexed(count, first, 0); ++m.stats.drawCalls; });
 		++m.stats.patches;
 	}
 }
