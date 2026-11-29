@@ -79,7 +79,7 @@ public:
 	// ── For a draw the RENDERER records with a material's pipeline (MaterialShaderLibrary::landscapeVertex / landscapeFragment) ──
 	// What that material's set binds for the landscape: LsGlobals at 50, the slot table at 51, the tile weight pages at 52-54, the
 	// coarse ones at 55-57, the tile heights at 59, the coarse heights at 60, all with `nearest`; the baked far image at 62, no sampler
-	// (HE_LS_FAR: the shader filters it by hand). `far` is always a complete view: without a far image, or with
+	// (HE_LS_FAR: the shader filters it by hand). `farAlbedo` is always a complete view: without a far image, or with
 	// farImage = false, uTile.w is 0 and the shader does not read it.
 	struct MaterialImages
 	{
@@ -87,7 +87,7 @@ public:
 		VkImageView heights = VK_NULL_HANDLE, table = VK_NULL_HANDLE, coarseHeights = VK_NULL_HANDLE;
 		VkImageView weights[3] = {}, coarseWeights[3] = {};
 		VkSampler   nearest = VK_NULL_HANDLE;
-		VkImageView far = VK_NULL_HANDLE;
+		VkImageView farAlbedo = VK_NULL_HANDLE;   // (not `far`: the Windows headers define that name away)
 	};
 	// Writes this frame's LsGlobals for `viewProj` and fills `out`. False: nothing to draw with (no images for this frame's landscape).
 	// One LsGlobals a frame in flight: after this, draw() of the same frame would overwrite it.

@@ -71,7 +71,7 @@ Page cost 3.88 → 0.48 ms. Frames 100/200/330 of the recorded flight: mean diff
      BEHIND the camera, nearer than anything in view, and took every paint. Now youngest report first
      (`ViewDesc::requestedAge`, steps of 8 ticks, `RvtLandscape::feedbackAge`), then nearest; the camera square's unreported pages last.
   2. Reports older than 72 ticks (`kFeedbackViewTicks`: the 8×8 feedback cycle + read-back) are `kRvtReportOutOfView`: kept if
-     resident, never painted, first to be evicted; they no longer count for the pool's growth (pool 1344 instead of 2048 on the flight).
+     resident, never painted, and they hold no slot against a page in view; they no longer count for the pool's growth (pool 1344 instead of 2048 on the flight).
   3. The setting's 8 pages a frame is under what the view wants at 300 m/s (10-17 a tick). Reported pages get their own time
      budget (`setMaxReportedRendersPerFrame`, `HE_RVT_REPORTED_BUDGET_MS`, default 4, cap 64); the square and the first fill
      keep the setting. 3 ms: mean 1.64; 4 ms: 2.22; 6 ms: 2.24 at +4.5 ms a frame.

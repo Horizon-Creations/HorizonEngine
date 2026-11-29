@@ -11262,7 +11262,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     lsII[k] = { VK_NULL_HANDLE, lsViews[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                                     wr(static_cast<int>(nWrites++), lsBind[k], VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &lsII[k]);
                                 }
-                                lsFarII = { VK_NULL_HANDLE, lsImages.far, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                                lsFarII = { VK_NULL_HANDLE, lsImages.farAlbedo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                                 wr(static_cast<int>(nWrites++), 62, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &lsFarII);
                             }
                             // Key = everything the writes name (FNV-1a over binding, type and the

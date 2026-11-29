@@ -85,8 +85,9 @@ struct ViewDesc
 	// just now). Missing pages are painted youngest report first, then nearest: a camera that outruns the painting left a
 	// trail of pages it asked for and never got, behind it and nearer than anything it looks at now, and nearest-first
 	// alone kept painting that trail. The square's pages nobody reported come after every reported one.
-	// kRvtReportOutOfView = no pixel renewed the report for longer than a page in view goes without one: kept while its slot
-	// is free to keep, never painted, and the first to go. At 300 m/s that trail held the pool against the ground ahead.
+	// kRvtReportOutOfView = no pixel renewed the report for longer than a page in view goes without one: kept while nothing
+	// in view needs its slot (it goes after the pages nobody names at all), and never painted. At 300 m/s that trail held the
+	// pool against the ground ahead.
 	std::vector<uint16_t> requestedAge;
 };
 constexpr uint16_t kRvtReportOutOfView = 0xFFFF;

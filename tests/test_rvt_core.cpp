@@ -490,6 +490,31 @@ TEST_CASE("RVT: reported pages are painted youngest report first, an out-of-view
 	}
 }
 
+TEST_CASE("RVT: a report nobody renewed holds no slot against a page in view")
+{
+	// The two coarsest mips whole (pinned, 5 pages), the camera's page of the three finer ones, and one reported page with its
+	// two ancestors below those: a pool of 11, full.
+	RvtManager m(11, 100000);
+	const uint16_t v = m.addVolume(square512());
+	ViewDesc view = viewAt(16, 16, 1.0f);
+	view.requested    = { PageKey{ v, 0, 5, 9 } };
+	view.requestedAge = { 0 };
+	m.beginFrame();
+	m.update(v, view);
+	REQUIRE(m.stats().resident == 11);
+	REQUIRE(m.freeSlots() == 0);
+	REQUIRE(m.stats().starved == 0);
+
+	// The camera has left that page behind (its report is out of view) and looks at another: it and its two ancestors get the three slots.
+	view.requested    = { PageKey{ v, 0, 5, 9 }, PageKey{ v, 0, 15, 15 } };
+	view.requestedAge = { kRvtReportOutOfView, 0 };
+	m.beginFrame();
+	const std::vector<PageRender> r = m.update(v, view);
+	CHECK(r.size() == 3);
+	CHECK(m.stats().starved == 0);
+	CHECK(m.stats().wantedMissing == 0);
+}
+
 TEST_CASE("RVT page table: every entry falls back to the nearest resident coarser page")
 {
 	RvtManager m(1000, 5);                            // only the 5 pinned coverage pages in frame one

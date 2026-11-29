@@ -775,7 +775,7 @@ bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRen
 	out.coarseHeights = m.img[kCoarseH].view;
 	for (unsigned p = 0; p < 3; ++p) { out.weights[p] = m.img[kWeights + p].view; out.coarseWeights[p] = m.img[kCoarseW + p].view; }
 	out.nearest = m.nearest;
-	out.far = farOn ? m.farAlbedo.view : m.img[kCoarseW].view;
+	out.farAlbedo = farOn ? m.farAlbedo.view : m.img[kCoarseW].view;
 	return out.heights && out.table && out.coarseHeights && out.weights[0] && out.coarseWeights[0];
 }
 
