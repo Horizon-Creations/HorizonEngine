@@ -418,13 +418,20 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   user switching DLSS -> FSR -> FSR FG at run time (the FG swapchain is native, Streamline then sees no presents —
   documented as harmless while DLSS is off, not driven); NVIDIA's marks as images (only text attribution in the
   About box; the export credits are the game's job, said in the AA help); DLSS on the editor's secondary windows.
-- **Open (DLSS-G):** a moving camera (needs a script or a player in the witness project) to judge interpolation
-  and UI recomposition in motion; native optical flow on Vulkan
-  (its own exclusive queue family; interop mode runs now); multi frame generation (needs an RTX 50); the Reflex Test Utility checklist; FrameView pacing
-  measurement; a settings menu in the template for the low-latency and frame-generation rows.
-- **Next:** (1) a moving-camera witness for FG in motion (focused runs need the owner's OK;
-  `scripts/dlssg-witness/rungamefocus.ps1 [-Background] [-ShotAt s]` + `fgstats.ps1` measure, `make-heavy-scene.ps1`
-  builds the HUD scene); (2) Metal's mip bias under MetalFX (step 4's last part, on the Mac); (3) D3D11's albedo sampler MaxLOD;
-  (4) a settings menu in the template wired to the new rows (upscaler, frame generation, low latency); (5) XeSS (plan
-  step 5). Stray remote branch `claude/upscalers-fsr` (a push without refspec, 28.11.) can be deleted — push with
-  `HEAD:claude/upscaling-fsr-dlss-xess`.
+- **Decisions (29.11.):** XeSS on D3D11 not taken (Intel: Arc only — unverifiable on the RTX 4070). XeSS-FG composites
+  the UI (hudless + UI tagged) rather than Intel's default UI interpolation. XeSS 3 forces a Vulkan 1.3 instance where the
+  loader has it (`HE_XESS=0` = 1.2). The template menu offers frame generation as on/off (2x); 3x/4x stay a script's.
+- **Not verified (XeSS):** Intel Arc (XMX path, XeSS-FG > 2x, Intel's driver pacing); an AMD GPU (the non-NVIDIA Vulkan
+  chain was simulated with `HE_DLSS=0`, not run); XeSS-FG in fullscreen, across a resize, and switched off and on again;
+  XeLL's latency measured (only its markers and sleep run).
+- **Open:** native optical flow on Vulkan (interop runs); DLSS multi frame generation (RTX 50); Reflex Test Utility /
+  FrameView pacing; a generated frame judged on its own (fast motion, disocclusion). Hive steps still open: 3 (render
+  scale on GL / D3D11), 4 (closes with the Mac bee's Metal mip bias), 6 (foliage alpha / GPU weather in the reactive mask),
+  7 (FSR 1 on five backends), 10 (FSR 4: RDNA 4), 11 (FSR on D3D11 / GL / Metal), 14 (Anti-Lag 2: AMD GPU), 20 (Mac bee),
+  24-26 (tests, witness pass, docs).
+- **Next:** (1) step 26: the handbook page for upscaling / frame generation (cheap, all settled now); (2) steps 3 + 7 + 11
+  together — render scale on D3D11 / GL with an FSR 1 spatial upscale as the fallback (runtime-compiled HLSL / GLSL:
+  validate with fxc / glslangValidator, memory note); (3) step 6's foliage velocity; (4) AMD-only steps when an AMD GPU is
+  at hand. Witness: `rungamefocus.ps1 -Extra "HE_GAME_CAMSWEEP=25 HE_GAME_FRAMEGEN=2"` + `fgstats.ps1` (DLSS-G and XeSS-FG
+  lines), heavy scene from `make-heavy-scene.ps1`. Stray remote branch `claude/upscalers-fsr` (a push without refspec,
+  28.11.) can be deleted — push with `HEAD:claude/upscaling-fsr-dlss-xess`.
