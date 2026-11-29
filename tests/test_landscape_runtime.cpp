@@ -107,6 +107,39 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK_FALSE(rt.active());
 }
 
+TEST_CASE("landscape runtime: the meter counts every tile's wait once and what a frame's selections cost")
+{
+	LandscapeSeries s;
+	CHECK(s.at(0.5) == 0.0f);
+	for (int i = 1; i <= 101; ++i) s.add(static_cast<float>(i));
+	CHECK(s.at(0.5) == doctest::Approx(51.0f));
+	CHECK(s.at(0.95) == doctest::Approx(96.0f));
+	CHECK(s.max() == doctest::Approx(101.0f));
+	for (size_t i = 0; i < LandscapeSeries::kKeep; ++i) s.add(7.0f);   // a ring: the old samples are gone
+	CHECK(s.max() == doctest::Approx(7.0f));
+	CHECK(s.total == 101 + LandscapeSeries::kKeep);
+
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(smallRealWorld(), LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 300.0, 3000.0), origin(0.0);
+	REQUIRE(settle(rt, cam));
+	CHECK(rt.meter().waitMs.total == rt.atlas()->stats().uploads);   // one wait a tile, at its upload
+	CHECK(rt.meter().waitMs.max() >= 0.0f);
+	CHECK(rt.meter().frames > 0);
+	// A frame with two selections: the next update records both, and no tile is missing once everything is in.
+	LandscapeFrame f;
+	rt.buildFrame(viewProjRelative(cam, origin, glm::dvec3(1, -0.2, 0.1)), origin, false, f);
+	rt.buildFrame(viewProjRelative(cam, origin, glm::dvec3(-1, -0.2, 0.3)), origin, false, f);
+	rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+	REQUIRE(rt.meter().selections.total > 0);
+	CHECK(rt.meter().selections.v.back() == doctest::Approx(2.0f));
+	CHECK(rt.meter().starvedPct.v.back() == doctest::Approx(0.0f));
+	CHECK_FALSE(rt.meter().report().empty());
+	rt.resetMeter();
+	CHECK(rt.meter().frames == 0);
+	CHECK(rt.meter().waitMs.total == 0);
+}
+
 TEST_CASE("landscape runtime: flat ground is drawn with the tile level's patches and their skirts, hills as before")
 {
 	const glm::dvec3 cam(3000.0, 120.0, 3000.0), origin(0.0);

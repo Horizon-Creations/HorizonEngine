@@ -118,6 +118,13 @@ void LandscapeStore::replace(const std::vector<std::pair<LandscapeTileKey, TileP
 	}
 }
 
+double LandscapeStore::sinceScheduledMs(LandscapeTileKey key) const
+{
+	const auto it = m_tiles.find(key);
+	if (it == m_tiles.end() || it->second.scheduledAt.time_since_epoch().count() == 0) return -1.0;
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - it->second.scheduledAt).count();
+}
+
 LandscapeStore::TilePtr LandscapeStore::tile(LandscapeTileKey key) const
 {
 	const auto it = m_tiles.find(key);
@@ -318,6 +325,7 @@ void LandscapeStore::pump()
 	{
 		const LandscapeTileKey key = need[i];
 		Entry e;
+		e.scheduledAt = std::chrono::steady_clock::now();
 		e.state  = Entry::State::Loading;
 		e.ticket = m_nextTicket++;
 		e.cancel = m_storeToken.child();

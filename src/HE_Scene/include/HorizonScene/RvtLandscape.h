@@ -23,7 +23,9 @@
 // walks back and forth over the border grows nothing; a destroyed landscape frees its volume. A change of the landscape
 // material's parameters or switches cannot be patched into the pages (the view graphs are built from them): the segment
 // re-attaches.
+#include <HorizonScene/LandscapeMeter.h>
 #include <HorizonScene/RuntimeVirtualTexture.h>
+#include <unordered_map>
 #include <MaterialGraph/RvtSplit.h>
 #include <Types/UUID.h>
 #include <entt/entt.hpp>
@@ -164,6 +166,12 @@ namespace HE::landscape
         // What the layer views were cut from (tileGroundKey), 0 = none: a far image baked from them is stale when it changes.
         uint64_t tileGroundMaterialKey() const { return m_tiles.key; }
         uint64_t pagesPaintedTotal() const { return m_paintedTotal; }
+        // How late a page is and what painting costs (LandscapeMeter.h): ticks from a pixel's first report of a page that was not
+        // there to its painting, and the wall time of each frame's painting. resetMeter() starts a measurement.
+        const LandscapeSeries& pageWaitTicks() const { return m_pageWaitTicks; }
+        const LandscapeSeries& paintMsPerFrame() const { return m_paintMsSeries; }
+        void resetMeter() { m_pageWaitTicks.clear(); m_paintMsSeries.clear(); m_fbFirst.clear(); }
+        std::string meterReport() const;
         uint32_t materialsRegistered() const { return m_materialsRegistered; }   // view + consumer materials made so far (never freed)
 
     private:
@@ -254,6 +262,8 @@ namespace HE::landscape
         entt::entity    m_debugEntity = entt::null;  // the nearest landscape with a volume, as of the last tick
         std::map<entt::entity, Segment>   m_segments;
         uint64_t        m_paintedTotal = 0;
+        std::unordered_map<uint32_t, uint64_t> m_fbFirst;   // feedback key -> the tick it was first reported in (pages not painted yet)
+        LandscapeSeries m_pageWaitTicks, m_paintMsSeries;
         std::chrono::steady_clock::time_point m_lastPaintAt = std::chrono::steady_clock::now();   // the last tick that painted a page
         uint64_t        m_ticks = 0;
         uint32_t        m_materialsRegistered = 0;

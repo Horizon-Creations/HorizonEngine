@@ -54,6 +54,9 @@ namespace HE::Ed
 		// Reads HE_FLYTHROUGH / HE_FLYTHROUGH_OUT; false (and nothing happens) when unset or the file does not parse.
 		bool startFromEnvironment();
 		bool active() const { return m_active; }
+		// True in the one tick that draws the first recorded frame: whoever measures the flight starts there (the warm-up is
+		// the scene streaming in, not the flight).
+		bool recordingStartsNow() const { return m_active && !m_done && m_frame == m_warmupFrames; }
 		// `ready`: the project is open and the scene loaded (the warm-up counts from there). `origin`: the world's floating
 		// origin (the editor camera is relative to it). `quit` is called once, after the last frame is written.
 		void tick(bool ready, EditorCamera& camera, IRenderer* renderer, const glm::dvec3& origin, const std::function<void()>& quit);

@@ -12,6 +12,7 @@
 #include <Diagnostics/Profiler.h>
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/RvtLookup.h>
 #include <MaterialGraph/RvtSplit.h>
 #include <Renderer/IRenderer.h>
 #include <Project/ProjectSettings.h>   // ProjectRvtSettings
@@ -76,6 +77,16 @@ namespace
 RvtLandscape::RvtLandscape(ContentManager& cm, IRenderer& renderer) : m_cm(cm), m_renderer(renderer) {}
 
 RvtLandscape::~RvtLandscape() { detach(); }
+
+std::string RvtLandscape::meterReport() const
+{
+    char b[256];
+    std::snprintf(b, sizeof(b), "page wait in frames p50/p95/max %.0f/%.0f/%.0f (%llu pages asked for and painted); painting ms a frame p50/p95/max %.2f/%.2f/%.2f",
+                  double(m_pageWaitTicks.at(0.5)), double(m_pageWaitTicks.at(0.95)), double(m_pageWaitTicks.max()),
+                  static_cast<unsigned long long>(m_pageWaitTicks.total), double(m_paintMsSeries.at(0.5)), double(m_paintMsSeries.at(0.95)),
+                  double(m_paintMsSeries.max()));
+    return b;
+}
 
 void RvtLandscape::note(const std::string& why)
 {
@@ -878,7 +889,15 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
         m_feedbackScratch.clear();
         if (m_renderer.ReadRvtFeedback(m_feedbackScratch))
         {
-            for (uint32_t k : m_feedbackScratch) m_feedback[k] = m_ticks;
+            for (uint32_t k : m_feedbackScratch)
+            {
+                m_feedback[k] = m_ticks;
+                m_fbFirst.try_emplace(k, m_ticks);   // the meter: when this page was first asked for
+            }
+            // A page that was there all along is never painted: its entry goes with its report.
+            if (m_fbFirst.size() > 8192)
+                for (auto it = m_fbFirst.begin(); it != m_fbFirst.end();)
+                    it = m_ticks - it->second > 600 ? m_fbFirst.erase(it) : std::next(it);
             for (auto it = m_feedback.begin(); it != m_feedback.end();)
                 it = m_ticks - it->second > kFeedbackTicks ? m_feedback.erase(it) : std::next(it);
         }
@@ -978,8 +997,18 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
             seg.baker->paintEnd();
         }
         m_paintedTotal += st.pagesPainted;
+        // The meter: a first paint of a page a pixel asked for ends that page's wait.
+        for (const rvt::PageRender& r : renders)
+        {
+            if (r.repaint) continue;
+            const auto it = m_fbFirst.find(rvtFeedbackKey(r.key.volume, r.key.mip, r.key.x, r.key.y));
+            if (it == m_fbFirst.end()) continue;
+            m_pageWaitTicks.add(static_cast<float>(m_ticks - it->second));
+            m_fbFirst.erase(it);
+        }
     }
     st.paintMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paintT0).count();
+    m_paintMsSeries.add(static_cast<float>(st.paintMs));
     if (st.pagesPainted)
     {
         m_lastPainting = st;

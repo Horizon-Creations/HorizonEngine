@@ -4,6 +4,7 @@
 #include <atomic>
 
 #include "HorizonScene/LandscapeGpuLayout.h"
+#include <Diagnostics/Profiler.h>
 #include "HorizonScene/LandscapePatchMesh.h"
 
 #include "HorizonScene/Components/CameraComponent.h"
@@ -384,17 +385,40 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	m_camera = cameraAbsolute;
 	m_haveCamera = true;
 	placeWindow();
+	// The meter (LandscapeMeter.h): what the frame before this one paid after its update, then this update's own parts.
+	const auto msSince = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t).count(); };
+	if (m_meter.frames > 0)
+	{
+		m_meter.selectMs.add(m_frameSelectMs);
+		m_meter.selections.add(static_cast<float>(m_frameSelections));
+		m_meter.packMs.add(m_framePackMs);
+		m_meter.uploads.add(static_cast<float>(m_frameUploads));
+		if (m_frameStarvedPct >= 0.0f) m_meter.starvedPct.add(m_frameStarvedPct);
+	}
+	++m_meter.frames;
+	m_frameSelectMs = m_framePackMs = 0.0f;
+	m_frameSelections = m_frameUploads = 0;
+	m_frameStarvedPct = -1.0f;
 	LandscapeAnchor a;
 	a.position = cameraAbsolute;
 	a.velocity = velocity;
-	m_store->update({ a }, budgetMs);
+	auto t0 = std::chrono::steady_clock::now();
+	{
+		HE_PROFILE_SCOPE_N("Landscape::store");
+		m_store->update({ a }, budgetMs);
+	}
+	m_meter.storeMs.add(msSince(t0));
 
+	t0 = std::chrono::steady_clock::now();
 	std::vector<LandscapeAtlas::Upload> up;
 	std::vector<LandscapeAtlas::Release> rel;
 	std::vector<LandscapeAtlas::TableUpdate> tab;
 	m_atlas->sync(*m_store, up, rel, tab, m_config.maxUploadsPerFrame);
 	for (auto& u : up)
 	{
+		// A tile's first upload ends its wait (an edited tile is uploaded again: not a wait).
+		if (!m_relief.count(u.key))
+			if (const double w = m_store->sinceScheduledMs(u.key); w >= 0.0) m_meter.waitMs.add(static_cast<float>(w));
 		// The load job's; a tile put there by an edit (LandscapeStore::replace) has none and is measured here.
 		if (u.tile) m_relief[u.key] = u.tile->relief ? *u.tile->relief : landscapeTileRelief(*u.tile, m_quadtree.patchCells, m_quadtree.tileLevels);
 		m_changedTiles.insert(u.key);
@@ -402,6 +426,7 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	}
 	for (auto& r : rel) { m_relief.erase(r.key); m_pendingReleases.push_back(r); }
 	for (auto& t : tab) m_pendingTable.push_back(t);
+	m_meter.atlasMs.add(msSince(t0));
 
 	m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
 	m_water.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM }, m_source->water());
@@ -499,7 +524,16 @@ void LandscapeRuntime::buildFrame(const glm::dmat4& viewProjRelative, const glm:
 				}
 			return true;
 		};
-	const auto patches = selectLandscapePatches(m_quadtree, cameraW, &fr, [atlas, win](int tx, int tz) { return atlas->contains({ tx + win.x, tz + win.z }); }, flat);
+	const auto selectT0 = std::chrono::steady_clock::now();
+	LandscapeSelectStats selectStats;
+	const auto patches = selectLandscapePatches(m_quadtree, cameraW, &fr, [atlas, win](int tx, int tz) { return atlas->contains({ tx + win.x, tz + win.z }); }, flat,
+	                                            &selectStats);
+	m_frameSelectMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - selectT0).count();
+	// The frame's starved share is the worst of its selections' (the camera's and every shadow cascade's alike: ground a
+	// pass could not draw finely is late whichever pass it is).
+	if (selectStats.tileRangeM2 > 0.0)
+		m_frameStarvedPct = std::max(m_frameStarvedPct, static_cast<float>(100.0 * selectStats.starvedM2 / selectStats.tileRangeM2));
+	++m_frameSelections;
 
 	out.active = true;
 	out.patches.reserve(patches.size());
@@ -662,6 +696,7 @@ void LandscapeRuntime::buildRenderFrame(const glm::dmat4& viewProjRelative, cons
 	}
 	const LandscapeTileImageLayout tl = LandscapeTileImageLayout::forGeometry(m_source->geometry());
 	out.uploads.reserve(f.uploads.size());
+	const auto packT0 = std::chrono::steady_clock::now();
 	for (LandscapeAtlas::Upload& u : f.uploads)
 	{
 		LandscapeRenderUpload r;
@@ -669,6 +704,11 @@ void LandscapeRuntime::buildRenderFrame(const glm::dmat4& viewProjRelative, cons
 		if (u.tile) landscapePackTile(*u.tile, tl, r.heights, r.pages);
 		u.tile.reset();   // the store's tile is not held past the copy
 		out.uploads.push_back(std::move(r));
+	}
+	if (!f.uploads.empty())
+	{
+		m_framePackMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - packT0).count();
+		m_frameUploads += static_cast<int>(f.uploads.size());
 	}
 	out.tableUpdates.reserve(f.tableUpdates.size());
 	for (const LandscapeAtlas::TableUpdate& t : f.tableUpdates) out.tableUpdates.push_back({ t.index, t.slot });

@@ -102,7 +102,7 @@ def main():
     n = len(list(frames.glob("frame_*.ppm")))
     print(f"editor rc={rc}, {n} frames in {time.time() - t0:.0f} s (log: {out.with_suffix('.log')})")
     for line in out.with_suffix(".log").read_text(encoding="utf-8", errors="replace").splitlines():
-        if "Flythrough: frame work" in line:
+        if "Flythrough: frame work" in line or "Flythrough: landscape" in line or "Flythrough: virtual texture" in line:
             print(line[line.find("Flythrough:"):])
     if a.stats_only:
         shutil.rmtree(frames, ignore_errors=True)

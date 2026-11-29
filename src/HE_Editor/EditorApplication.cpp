@@ -3291,8 +3291,20 @@ void EditorApplication::OnRender(float dt)
 	// A camera flight from the command line: writes the frame drawn last, places the camera for this one (before the
 	// viewport hands it to the renderer), leaves after the last frame.
 	if (m_flythrough.active())
+	{
+		// The flight is what the tile landscape's streaming is measured on (LandscapeMeter.h): from its first recorded frame.
+		if (m_flythrough.recordingStartsNow() && m_projectLoaded && m_editorWorld)
+		{
+			m_landscape.resetMeter();
+			if (m_rvtLandscape) m_rvtLandscape->resetMeter();
+		}
 		m_flythrough.tick(m_projectLoaded && m_editorWorld != nullptr, m_editorCamera, renderer(),
-		                  m_editorWorld ? m_editorWorld->origin() : glm::dvec3(0.0), [this] { Quit(); });
+		                  m_editorWorld ? m_editorWorld->origin() : glm::dvec3(0.0), [this] {
+			if (m_landscape.active()) HE_LOG_INFO(Editor, "Flythrough: landscape: %s", m_landscape.meter().report().c_str());
+			if (m_rvtLandscape) HE_LOG_INFO(Editor, "Flythrough: virtual texture: %s", m_rvtLandscape->meterReport().c_str());
+			Quit();
+		});
+	}
 	// Where the window is, for the next start (hidden runs never record one).
 	if (!HE::hiddenWindowRequested())
 	{

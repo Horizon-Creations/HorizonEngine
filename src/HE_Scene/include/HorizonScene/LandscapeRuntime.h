@@ -6,6 +6,7 @@
 #include "HorizonScene/LandscapeNavigation.h"
 #include "HorizonScene/LandscapePhysics.h"
 #include "HorizonScene/LandscapeQuadtree.h"
+#include "HorizonScene/LandscapeMeter.h"
 #include "HorizonScene/LandscapeRelief.h"
 #include "HorizonScene/LandscapeSource.h"
 #include "HorizonScene/LandscapeStore.h"
@@ -232,6 +233,9 @@ public:
 	// for such a renderer. HE_LANDSCAPE_RELIEF_LOD=0 keeps it off (the A/B).
 	void setReliefLod(bool on);
 	bool reliefLod() const { return m_reliefLod; }
+	// What the streaming costs a frame and how late the ground is (LandscapeMeter.h). resetMeter() starts a measurement.
+	const LandscapeMeter& meter() const { return m_meter; }
+	void resetMeter() { m_meter.reset(); }
 	// How often update() tried to start from a pack (a failing pack counts once, not once a frame).
 	int beginAttempts() const { return m_beginAttempts; }
 
@@ -243,6 +247,9 @@ private:
 	LandscapeRuntimeConfig         m_config;
 	LandscapeQuadtreeConfig        m_quadtree;
 	bool                           m_reliefLod = false;
+	LandscapeMeter                 m_meter;
+	float                          m_frameSelectMs = 0.0f, m_framePackMs = 0.0f, m_frameStarvedPct = -1.0f;   // since the last update()
+	int                            m_frameSelections = 0, m_frameUploads = 0;
 	std::unique_ptr<LandscapeStore> m_store;
 	std::unique_ptr<LandscapeAtlas> m_atlas;
 	glm::dvec3 m_camera{ 0.0 };

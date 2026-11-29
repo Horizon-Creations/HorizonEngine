@@ -14,6 +14,7 @@ struct Ctx
 	const LandscapeFrustum*        frustum;
 	const LandscapeTileResident*   resident;
 	const LandscapeNodeFlat*       flat;
+	LandscapeSelectStats*          stats;
 	double                         worldX, worldZ;
 	std::vector<LandscapePatch>&   out;
 };
@@ -99,7 +100,13 @@ bool select(Ctx& c, int level, int ix, int iz)
 	{
 		if (!(inWorld & (1 << q))) continue;
 		const int cx = 2 * ix + (q & 1), cz = 2 * iz + (q >> 1);
-		if (!nodeAvailable(c, level - 1, cx, cz) || !select(c, level - 1, cx, cz)) mask |= static_cast<uint8_t>(1 << q);
+		const bool available = nodeAvailable(c, level - 1, cx, cz);
+		if (c.stats && level - 1 <= c.cfg.tileLevels)
+		{
+			c.stats->tileRangeM2 += s * s * 0.25;
+			if (!available) c.stats->starvedM2 += s * s * 0.25;
+		}
+		if (!available || !select(c, level - 1, cx, cz)) mask |= static_cast<uint8_t>(1 << q);
 	}
 	if (mask) c.out.push_back({ level, ix, iz, mask, x0, z0, static_cast<float>(s) });
 	return true;
@@ -150,10 +157,11 @@ LandscapeFrustum LandscapeFrustum::fromViewProjection(const glm::dmat4& m, bool 
 
 std::vector<LandscapePatch> selectLandscapePatches(const LandscapeQuadtreeConfig& cfg, const glm::dvec3& camera,
                                                    const LandscapeFrustum* frustum, const LandscapeTileResident& resident,
-                                                   const LandscapeNodeFlat& flat)
+                                                   const LandscapeNodeFlat& flat, LandscapeSelectStats* stats)
 {
 	std::vector<LandscapePatch> out;
-	Ctx c{ cfg, camera, frustum, &resident, &flat, cfg.tilesX * static_cast<double>(cfg.tileM), cfg.tilesZ * static_cast<double>(cfg.tileM), out };
+	if (stats) *stats = LandscapeSelectStats{};
+	Ctx c{ cfg, camera, frustum, &resident, &flat, stats, cfg.tilesX * static_cast<double>(cfg.tileM), cfg.tilesZ * static_cast<double>(cfg.tileM), out };
 	const int top = cfg.topLevel();
 	const double s = cfg.patchSize(top);
 	const int nx = static_cast<int>(std::ceil(c.worldX / s)), nz = static_cast<int>(std::ceil(c.worldZ / s));

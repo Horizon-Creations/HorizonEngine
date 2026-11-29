@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -100,6 +101,8 @@ public:
 
 	// The resident tile, or null. The pointer keeps the tile alive after it was evicted.
 	TilePtr tile(LandscapeTileKey key) const;
+	// Milliseconds since the load of this tile was scheduled (LandscapeMeter's wait); negative for a key the store does not hold.
+	double  sinceScheduledMs(LandscapeTileKey key) const;
 	bool    isResident(LandscapeTileKey key) const;
 	bool    isLoading(LandscapeTileKey key) const;
 	std::vector<LandscapeTileKey> residentKeys() const;
@@ -139,6 +142,7 @@ private:
 		uint64_t    ticket = 0;
 		bool        unwanted = false;   // Loading, but left the kept ring while it ran
 		double      dist = 0.0;         // to the nearest anchor at the last plan, scaled
+		std::chrono::steady_clock::time_point scheduledAt{};
 		CancelToken cancel;
 		JobHandle   job;
 		TilePtr     tile;

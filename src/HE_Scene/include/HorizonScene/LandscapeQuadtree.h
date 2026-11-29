@@ -79,6 +79,14 @@ struct LandscapePatch
 // drawn at its level from every distance inside its range, so nothing changes while the camera moves.
 using LandscapeNodeFlat = std::function<bool(int level, int ix, int iz)>;
 
+// What a selection could not draw as finely as its distance asked for (LandscapeMeter.h): ground whose tiles are not in
+// memory yet and that the parent drew from the coarser data instead. In square metres, of the nodes inside the frustum.
+struct LandscapeSelectStats
+{
+	double starvedM2 = 0.0;   // wanted a node of level <= tileLevels, got its parent's quarter
+	double tileRangeM2 = 0.0; // everything that wanted a node of level <= tileLevels (starved or not)
+};
+
 // Frustum as six inward-facing planes (a, b, c, d): a*x + b*y + c*z + d >= 0 inside. Invalid = no culling.
 struct LandscapeFrustum
 {
@@ -96,7 +104,8 @@ using LandscapeTileResident = std::function<bool(int tx, int tz)>;
 std::vector<LandscapePatch> selectLandscapePatches(const LandscapeQuadtreeConfig& cfg, const glm::dvec3& camera,
                                                    const LandscapeFrustum* frustum = nullptr,
                                                    const LandscapeTileResident& resident = {},
-                                                   const LandscapeNodeFlat& flat = {});
+                                                   const LandscapeNodeFlat& flat = {},
+                                                   LandscapeSelectStats* stats = nullptr);
 
 // The distance both the selection and the morph work with: horizontal distance from the camera to (x, z), plus the
 // camera's distance to the height slab [minY, maxY] (0 while the camera is inside it). It does NOT include the height
