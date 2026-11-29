@@ -60,12 +60,13 @@ LandscapeBuildResult buildPack(const std::string& path, const LandscapeGeometry&
 	// or failed build leaves the old file alone.
 	const std::string tmp = path + ".part";
 	const size_t total = static_cast<size_t>(tilesX) * static_cast<size_t>(tilesZ);
-	const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(g, 4);
+	const int coarseLevel = landscapeFirstCoarseLevel(g);
+	const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(g, coarseLevel);
 
 	bool failed = false;
 	{
 		LandscapePackWriter pack;
-		if (!pack.begin(tmp, g, tilesX, tilesZ, 4, heightMinM, heightScaleM)) { r.error = "Cannot write \"" + tmp + "\"."; return r; }
+		if (!pack.begin(tmp, g, tilesX, tilesZ, coarseLevel, heightMinM, heightScaleM)) { r.error = "Cannot write \"" + tmp + "\"."; return r; }
 		if (water && !water->bodies.empty()) pack.setWaterTable(*water);   // the bodies the tiles' owner rasters name
 		unsigned threads = opt.threads ? opt.threads : std::max(1u, std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1u);
 		threads = std::min(threads, 64u);
@@ -189,6 +190,36 @@ std::string lowerExt(const std::string& path)
 	return e;
 }
 } // namespace
+
+LandscapeGeometry landscapeGeometryFor(float tileM, float spacingM)
+{
+	LandscapeGeometry g;
+	g.tileM = tileM <= 128.0f ? 128.0f : tileM <= 256.0f ? 256.0f : 512.0f;
+	const float spacing = spacingM <= 0.5f ? 0.5f : spacingM <= 1.0f ? 1.0f : 2.0f;
+	g.hCells = static_cast<uint16_t>(std::lround(g.tileM / spacing));
+	g.wTexels = static_cast<uint16_t>(std::lround(g.tileM / 4.0f));
+	return g;
+}
+
+LandscapeGeometry landscapeGeometryForTerrain(float sizeM, uint32_t resolution)
+{
+	const float cell = resolution > 1 ? sizeM / static_cast<float>(resolution - 1) : 2.0f;
+	// 25 % of slack either way: a 2048 m terrain of 1025 samples is exactly 2 m, one of 1000 m is 0.98 m and wants 1 m.
+	const float spacing = cell < 0.75f ? 0.5f : cell < 1.5f ? 1.0f : 2.0f;
+	const float tileM = sizeM >= 2048.0f ? 512.0f : sizeM >= 1024.0f ? 256.0f : 128.0f;
+	return landscapeGeometryFor(tileM, spacing);
+}
+
+LandscapeGeometryBudget landscapeGeometryBudget(const LandscapeGeometry& g, float loadRadiusM)
+{
+	LandscapeGeometryBudget b;
+	b.tileBytes = g.decodedBytes() + 3u * static_cast<size_t>(g.wTexels) * g.wTexels;   // + water coverage and owner, foliage
+	b.verticesPerSide = g.heightDim(0);
+	const double tiles = 3.14159265358979 * static_cast<double>(loadRadiusM) * loadRadiusM / (static_cast<double>(g.tileM) * g.tileM);
+	b.tilesInRadius = static_cast<int>(std::ceil(tiles));
+	b.radiusBytes = b.tileBytes * static_cast<size_t>(b.tilesInRadius);
+	return b;
+}
 
 std::string LandscapeBuildResult::summary() const
 {
@@ -603,6 +634,8 @@ LandscapeSceneMigration planSceneLandscapeMigration(HorizonWorld& world)
 	const TerrainComponent& tc = reg.get<TerrainComponent>(plan.terrain);
 	const glm::vec3 pos = worldPositionOf(world, plan.terrain);
 	plan.terrainCopy = std::make_shared<const TerrainComponent>(tc);
+	// The tiles keep the vertices the terrain has, and a small terrain gets small tiles (the pack's raster is the world's for good).
+	plan.params.geometry = landscapeGeometryForTerrain(std::max(tc.sizeX, tc.sizeZ), tc.resolution);
 	plan.params.yOffsetM = pos.y;   // the field is local to the entity; the pack's heights are the world's
 	plan.shift = glm::dvec3(-(double(pos.x) - double(tc.sizeX) * 0.5), 0.0, -(double(pos.z) - double(tc.sizeZ) * 0.5));
 	if (const auto* mc = reg.try_get<MaterialComponent>(plan.terrain))

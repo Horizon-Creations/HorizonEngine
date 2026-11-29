@@ -126,7 +126,6 @@ private:
 	bool m_building = false;
 	LandscapeTileKey m_failedOrigin{ -1, -1 };
 	bool m_hasFailed = false;
-	bool m_warnedSize = false;
 	LandscapeWaterStats m_stats;
 };
 

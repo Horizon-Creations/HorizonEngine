@@ -90,15 +90,12 @@ void LandscapeWater::update(const LandscapeStore& store, const glm::dvec3& camer
 
 	const LandscapeTileSource& src = store.source();
 	const double tileM = src.geometry().tileM;
-	// A TerrainComponent holds kTerrainMaxResolution samples a side: the region cannot have more tiles than they cover.
-	const int fits = static_cast<int>((kTerrainMaxResolution - 1) / std::max<uint32_t>(1, src.geometry().hCells));
-	const int n = std::min({ m_config.tilesPerSide, src.tilesX(), src.tilesZ(), fits });
-	if (n < m_config.tilesPerSide && n == fits && !m_warnedSize)
-	{
-		HE_LOG_WARN(World, "LandscapeWater: %d tiles a side do not fit a terrain of %u samples; the region has %d", m_config.tilesPerSide, kTerrainMaxResolution, n);
-		m_warnedSize = true;
-	}
+	// tilesPerSide counts 512 m tiles: smaller tiles cover the same ground with more of them. A TerrainComponent holds
+	// kTerrainMaxResolution samples a side, so tiles finer than 2 m are read at the mip that fits (the water's own raster does not
+	// follow the vertices): the region keeps its 2 km.
+	const int n = std::min({ landscapeRegionTiles(src.geometry(), static_cast<float>(m_config.tilesPerSide) * 512.0f), src.tilesX(), src.tilesZ() });
 	if (n < 1) return;
+	const int level = landscapeRegionLevel(src.geometry(), n);
 	const int cx = clampi(static_cast<int>(std::floor(camera.x / tileM)), 0, src.tilesX() - 1);
 	const int cz = clampi(static_cast<int>(std::floor(camera.z / tileM)), 0, src.tilesZ() - 1);
 	const LandscapeTileKey desired{ clampi(cx - n / 2, 0, src.tilesX() - n), clampi(cz - n / 2, 0, src.tilesZ() - n) };
@@ -141,7 +138,7 @@ void LandscapeWater::update(const LandscapeStore& store, const glm::dvec3& camer
 	desc.name = "LandscapeWaterRegion";
 	desc.priority = JobPriority::Low;
 	desc.cancel = m_token.child();
-	m_job = m_pool->scheduleFn([shared, tiles, tableCopy, params, target, n, ticket, uvMeters]() mutable {
+	m_job = m_pool->scheduleFn([shared, tiles, tableCopy, params, target, n, level, ticket, uvMeters]() mutable {
 		shared->running.fetch_add(1);
 		std::shared_ptr<const LandscapeWaterRegion> result;
 		if (!shared->closed.load())
@@ -151,7 +148,7 @@ void LandscapeWater::update(const LandscapeStore& store, const glm::dvec3& camer
 				const int i = k.x - target.x, j = k.z - target.z;
 				return (i >= 0 && j >= 0 && i < n && j < n) ? tiles[static_cast<size_t>(j) * n + i] : nullptr;
 			};
-			if (landscapeRegionTerrain(tileAt, target, n, params, &tableCopy, rt))
+			if (landscapeRegionTerrain(tileAt, target, n, params, &tableCopy, rt, level))
 			{
 				auto region = std::make_shared<LandscapeWaterRegion>();
 				region->origin = target;

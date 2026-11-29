@@ -67,13 +67,37 @@ constexpr int    kFarTiles = 24;                  // the far image scene: 12.3 k
 constexpr double kWorld = kTiles * 512.0;
 constexpr int    kW = 480, kH = 270;
 
+// --hcells <n>: every scene's world with n height cells a tile instead of 256 (512 m tiles as ever, so n = 1024 is 0.5 m between
+// vertices and n = 64 is 8 m), the weights at half of it. The scenes are laid out in metres, so the same checks hold.
+int g_hCells = 0;
+ProceduralLandscapeParams worldParams()
+{
+	ProceduralLandscapeParams p;
+	if (g_hCells > 0)
+	{
+		p.geometry.hCells  = static_cast<uint16_t>(g_hCells);
+		p.geometry.wTexels = static_cast<uint16_t>(std::max(4, g_hCells / 2));
+	}
+	return p;
+}
+} // namespace
+
+size_t gpucheck::checkBudgetMB(size_t mb)
+{
+	const double k = static_cast<double>(worldParams().geometry.decodedBytes()) / static_cast<double>(LandscapeGeometry{}.decodedBytes());
+	return static_cast<size_t>(static_cast<double>(mb) * 1024.0 * 1024.0 * k);
+}
+
+namespace
+{
+
 // height(x) = kBase + kSlope * (x - kPivot); all paint on layer 0
 class RampSource final : public LandscapeTileSource
 {
 public:
 	RampSource()
 	{
-		ProceduralLandscapeParams p;
+		ProceduralLandscapeParams p = worldParams();
 		p.tilesX = p.tilesZ = kTiles;
 		m_base = ProceduralLandscapeSource(p).generate({ 0, 0 });
 		const int ch = m_base.geometry.channels;
@@ -160,7 +184,7 @@ class FormulaSource final : public LandscapeTileSource
 public:
 	explicit FormulaSource(int tiles) : m_tiles(tiles)
 	{
-		ProceduralLandscapeParams p;
+		ProceduralLandscapeParams p = worldParams();
 		p.tilesX = p.tilesZ = 1;
 		m_base = ProceduralLandscapeSource(p).generate({ 0, 0 });
 		const int ch = m_base.geometry.channels;
@@ -197,7 +221,7 @@ public:
 	std::shared_ptr<const LandscapeCoarseWorld> coarseWindow(LandscapeTileKey origin, int tx, int tz) const override
 	{
 		const LandscapeGeometry& g = m_base.geometry;
-		const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(g, 4);
+		const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(g, landscapeFirstCoarseLevel(g));
 		LandscapeCoarseWorld c;
 		c.tilesX = tx;
 		c.tilesZ = tz;
@@ -400,7 +424,7 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 	{
 		LandscapeRuntime rt;
 		LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;     // about 190 slots, not the 836-slot default
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);     // about 190 slots, not the 836-slot default
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 		const bool z1 = be.depthIsNdc();
@@ -428,12 +452,12 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 	// ── scene 2: hills, for the eye ──
 	{
 		const uint64_t uploadsBefore = lastUploads;
-		ProceduralLandscapeParams p;
+		ProceduralLandscapeParams p = worldParams();
 		p.tilesX = p.tilesZ = kHillsTiles;
 		auto src = std::make_shared<ProceduralLandscapeSource>(p);
 		LandscapeRuntime rt;
 		LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		std::string err;
 		if (!rt.begin(src, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 		Camera c{ { 1200.0, 2600.0, 1200.0 }, { 0.7, -0.22, 0.7 }, { 0.0, 0.0, 0.0 } };
@@ -457,7 +481,7 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 		// the ramp world: every texel is 100 % layer 0, so the ground shows slice 0 and nothing else
 		LandscapeRuntime rt;
 		LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		cfg.textureGroup = 0;            // the frame then names the group's albedo array; what the backend binds is the tool's own
 		cfg.textureMeters = 8.0f;
 		std::string err;
@@ -565,7 +589,7 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 	}
 	// ── scene 4: the baked far image (LandscapeFarMap.h): ground outside the atlas is one access into it ──
 	{
-		ProceduralLandscapeParams p;
+		ProceduralLandscapeParams p = worldParams();
 		p.tilesX = p.tilesZ = kFarTiles;
 		const auto base = std::make_shared<ProceduralLandscapeSource>(p);
 		// What an export bakes for this view: the layer blend with the runtime's flat colours (no array is bound in this scene).
@@ -594,7 +618,7 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 		const auto shot = [&](const std::shared_ptr<const LandscapeFarTable>& table, gpucheck::RenderOut& out) {
 			LandscapeRuntime rt;
 			LandscapeRuntimeConfig cfg;
-			cfg.store.byteBudget = 16ull * 1024 * 1024;   // a small atlas, so most of the view lies outside it
+			cfg.store.byteBudget = gpucheck::checkBudgetMB(16);   // a small atlas, so most of the view lies outside it
 			std::string err;
 			if (!rt.begin(std::make_shared<FarSource>(base, table), cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return false; }
 			if (!settle(rt, c.pos, c.origin)) { std::printf("  the store did not settle (far image)\n"); return false; }
@@ -688,7 +712,7 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 			const auto shotTex = [&](const std::shared_ptr<const LandscapeFarTable>& table, bool array, gpucheck::RenderOut& out) {
 				LandscapeRuntime rt;
 				LandscapeRuntimeConfig cfg;
-				cfg.store.byteBudget = 16ull * 1024 * 1024;
+				cfg.store.byteBudget = gpucheck::checkBudgetMB(16);
 				cfg.textureGroup = 0;        // the frame names the group's array; what the backend binds is the tool's own
 				cfg.textureMeters = 8.0f;
 				std::string err;
@@ -723,12 +747,12 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 	}
 	// ── scene 5: sculpt and paint that write back (LandscapeEdit.h): a dab shows in the atlas at once, the far levels after the stroke ──
 	{
-		ProceduralLandscapeParams p;
+		ProceduralLandscapeParams p = worldParams();
 		p.tilesX = p.tilesZ = kFarTiles;
 		const auto edits = std::make_shared<LandscapeEditSource>(std::make_shared<ProceduralLandscapeSource>(p));
 		LandscapeRuntime rt;
 		LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 16ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(16);
 		std::string err;
 		if (!rt.begin(edits, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 		Camera c{ { 2000.0, 3400.0, 2000.0 }, { 0.7, -0.25, 0.7 }, { 0.0, 0.0, 0.0 } };
@@ -807,7 +831,7 @@ int runBackend(gpucheck::Backend& be, const std::string& packPath, const std::fi
 		const auto shot = [&](int windowTiles, gpucheck::RenderOut& out, LandscapeTileKey& window, bool& moved) {
 			LandscapeRuntime rt;
 			LandscapeRuntimeConfig cfg;
-			cfg.store.byteBudget = 80ull * 1024 * 1024;
+			cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 			cfg.renderWindowTiles = windowTiles;
 			std::string err;
 			if (!rt.begin(src, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return false; }
@@ -879,7 +903,7 @@ struct Series
 int runMeasure(gpucheck::Backend& be)
 {
 	std::printf("[%s, measured]\n", be.name());
-	ProceduralLandscapeParams p;
+	ProceduralLandscapeParams p = worldParams();
 	p.tilesX = p.tilesZ = 24;
 	auto src = std::make_shared<ProceduralLandscapeSource>(p);
 	LandscapeRuntime rt;
@@ -1012,6 +1036,7 @@ int main(int argc, char** argv)
 		else if (!std::strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
 		else if (!std::strcmp(argv[i], "--arrays") && i + 1 < argc) arrayRoot = argv[++i];
 		else if (!std::strcmp(argv[i], "--measure")) measure = true;
+		else if (!std::strcmp(argv[i], "--hcells") && i + 1 < argc) g_hCells = std::atoi(argv[++i]);
 		else if (!std::strcmp(argv[i], "--timing")) timing = true;
 		else if (!std::strcmp(argv[i], "--write-pack") && i + 1 < argc) writePack = argv[++i];
 	}
@@ -1022,7 +1047,7 @@ int main(int argc, char** argv)
 	{
 		RampSource src;
 		LandscapePackWriter w;
-		if (!w.begin(pack, src.geometry(), kTiles, kTiles, 4, kMin, kScale)) { std::printf("pack: begin failed\n"); return 2; }
+		if (!w.begin(pack, src.geometry(), kTiles, kTiles, landscapeFirstCoarseLevel(src.geometry()), kMin, kScale)) { std::printf("pack: begin failed\n"); return 2; }
 		for (int z = 0; z < kTiles; ++z)
 			for (int x = 0; x < kTiles; ++x)
 			{
@@ -1072,7 +1097,7 @@ int main(int argc, char** argv)
 	{
 		PaintedSource src;
 		LandscapePackWriter w;
-		bool ok = w.begin(paintedPack, src.geometry(), src.tilesX(), src.tilesZ(), 4, kMin, kScale);
+		bool ok = w.begin(paintedPack, src.geometry(), src.tilesX(), src.tilesZ(), landscapeFirstCoarseLevel(src.geometry()), kMin, kScale);
 		for (int z = 0; ok && z < src.tilesZ(); ++z)
 			for (int x = 0; ok && x < src.tilesX(); ++x)
 			{

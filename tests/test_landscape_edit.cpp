@@ -4,6 +4,7 @@
 #include <HorizonScene/LandscapeEdit.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeExport.h>
+#include <HorizonScene/LandscapePackBuild.h>
 #include <HorizonScene/LandscapeStamps.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
@@ -84,6 +85,67 @@ bool settle(LandscapeRuntime& rt, const glm::dvec3& cam, int ms = 30000)
 std::filesystem::path tempFile(const char* name)
 {
 	return std::filesystem::temp_directory_path() / (std::string("he_landscape_edit_") + name + "_" + std::to_string(std::random_device{}()));
+}
+
+// A world as the editor's dialog makes it (landscapeGeometryFor: tile size, spacing; `tiles` a side), written by the build, opened as an
+// editable runtime, its tiles streamed around the middle tile and one stroke of the real brush made in that tile.
+struct FineWorld
+{
+	LandscapeBuildResult build;
+	LandscapeGeometry    geometry;
+	size_t   resident = 0, residentBytes = 0, coarseBytes = 0;
+	uint32_t regionRes = 0, borderRes = 0;   // the region of a brush inside the middle tile, and of one across the border to its west
+	bool     landed = false;                 // the stroke raised the ground by what it asked for, in that one tile and no other
+	bool     landedOnBorder = false;         // the same across the border: both tiles took it
+	double   streamSeconds = 0.0;
+};
+
+FineWorld fineWorld(float tileM, float spacingM, int tiles, const std::filesystem::path& packFile, int settleMs = 30000)
+{
+	FineWorld out;
+	ProceduralLandscapeParams p;
+	p.geometry = landscapeGeometryFor(tileM, spacingM);
+	p.tilesX = p.tilesZ = tiles;
+	out.geometry = p.geometry;
+	out.build = buildProceduralPack(packFile.string(), p);
+	REQUIRE_MESSAGE(out.build.ok, out.build.error);
+
+	LandscapeRuntime rt;
+	rt.setEditable(true);
+	std::string err;
+	REQUIRE_MESSAGE(rt.beginFromPack(packFile.string(), LandscapeRuntimeConfig{}, &err), err);
+	REQUIRE(rt.store()->source().geometry() == p.geometry);
+	const int mt = tiles / 2;
+	const double cx = (mt + 0.5) * tileM;
+	const glm::dvec3 cam(cx, 900.0, cx);
+	const auto t0 = std::chrono::steady_clock::now();
+	REQUIRE(settle(rt, cam, settleMs));
+	out.streamSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	out.resident = rt.store()->stats().resident;
+	out.residentBytes = rt.store()->stats().residentBytes;
+	out.coarseBytes = rt.store()->source().coarse() ? rt.store()->source().coarse()->bytes() : 0;
+
+	LandscapeEditSource& edits = *rt.edits();
+	LandscapeEditSession session(rt, edits);
+	// One stroke of the real brush at (x, z): +12 m there, in as many tiles as the region of the brush has, and the field keeps its size
+	// (a field of 2049 samples stays one: ensureHeights). Returns the region's samples a side, and whether the ground rose by 12 m.
+	const auto stroke = [&](double x, double z, double radius, int tilesChanged, uint32_t& regionRes) {
+		REQUIRE(session.focus(x, z, radius));
+		regionRes = session.terrain().resolution;
+		float before = 0.0f, after = 0.0f;
+		REQUIRE(session.heightAt(x, z, before));
+		const float lx = static_cast<float>(x - session.centre().x), lz = static_cast<float>(z - session.centre().z);
+		const TerrainSculpt::Result r = TerrainSculpt::apply(session.terrain(), lx, lz, TerrainSculpt::Op::Raise, 20.0f, 10.0f, 12.0f);
+		REQUIRE(r.ok);
+		REQUIRE(session.terrain().resolution == regionRes);
+		const int committed = session.commit();
+		REQUIRE(session.heightAt(x, z, after));
+		return committed == tilesChanged && std::abs(after - (before + 12.0f)) < 0.05f;
+	};
+	out.landed = stroke(cx, cx, 30.0, 1, out.regionRes) && edits.editedKeys().size() == 1 && edits.edited({ mt, mt }) != nullptr;
+	// On the border between that tile and the one to its west: two tiles, which share the samples on the border.
+	out.landedOnBorder = stroke(mt * tileM, cx, 40.0, 2, out.borderRes) && edits.editedKeys().size() == 2;
+	return out;
 }
 } // namespace
 
@@ -373,8 +435,11 @@ TEST_CASE("LandscapeEditSession: the region follows the brush, takes 2 or 4 tile
 	// A large brush across a corner: four.
 	REQUIRE(session.focus(5.0 * 512.0, 5.0 * 512.0, 600.0));
 	CHECK(session.terrain().resolution == 1025);
-	// More than a 4 x 4 region can hold with a sample to spare.
-	CHECK_FALSE(session.focus(5.0 * 512.0, 5.0 * 512.0, 1100.0));
+	// A brush wider than four tiles: eight (a region holds up to 4097 samples a side, kLandscapeRegionMaxResolution).
+	REQUIRE(session.focus(5.0 * 512.0, 5.0 * 512.0, 1100.0));
+	CHECK(session.terrain().resolution == 2049);
+	// More than any region of this world can hold.
+	CHECK_FALSE(session.focus(5.0 * 512.0, 5.0 * 512.0, 9000.0));
 	CHECK_FALSE(session.hasRegion());
 	// Outside the world.
 	CHECK_FALSE(session.focus(-50.0, 100.0, 10.0));
@@ -393,6 +458,62 @@ TEST_CASE("LandscapeEditSession: the region follows the brush, takes 2 or 4 tile
 	REQUIRE(right);
 	const int dim = edits->geometry().hCells + 1;
 	for (int z = 0; z < dim; ++z) CHECK(left->heights[0][static_cast<size_t>(z) * dim + dim - 1] == right->heights[0][static_cast<size_t>(z) * dim]);
+}
+
+TEST_CASE("fine worlds (topic 355, step 7): 1 m and 0.5 m between vertices and small tiles are made, streamed and sculpted at every vertex")
+{
+	struct Case { float tileM, spacingM; int tiles; };
+	// 512 m tiles at 1 m and 0.5 m (a region of 4097 samples is where the brush's reach ends), the editor's small tiles at 0.5 m and 1 m.
+	for (const Case c : { Case{ 512.0f, 1.0f, 3 }, Case{ 512.0f, 0.5f, 2 }, Case{ 128.0f, 0.5f, 4 }, Case{ 256.0f, 1.0f, 4 } })
+	{
+		CAPTURE(c.tileM);
+		CAPTURE(c.spacingM);
+		const std::filesystem::path packFile = tempFile("fine.bin");
+		const FineWorld w = fineWorld(c.tileM, c.spacingM, c.tiles, packFile);
+		const uint32_t cells = w.geometry.hCells;
+		CHECK(w.geometry.tileM / static_cast<float>(cells) == doctest::Approx(c.spacingM));
+		CHECK(w.regionRes == cells + 1);          // one tile, every vertex of it: no mip, no resampling
+		CHECK(w.borderRes == 2 * cells + 1);      // two tiles across a border, even where that is 2049 samples (> kTerrainMaxResolution)
+		CHECK(w.landed);
+		CHECK(w.landedOnBorder);
+		CHECK(w.resident == static_cast<size_t>(c.tiles) * c.tiles);   // a world of a few tiles is all resident
+		// What the dialog says a tile costs is what the store holds (within a few percent: the dialog counts the water and foliage rasters
+		// the generated tiles do not have).
+		const LandscapeGeometryBudget b = landscapeGeometryBudget(w.geometry, 0.0f);
+		CHECK(static_cast<double>(w.residentBytes) / static_cast<double>(w.resident) <= static_cast<double>(b.tileBytes));
+		CHECK(static_cast<double>(w.residentBytes) / static_cast<double>(w.resident) >= 0.9 * static_cast<double>(b.tileBytes - 3u * w.geometry.wTexels * w.geometry.wTexels));
+		std::filesystem::remove(landscapeEditsFile(packFile));
+		std::filesystem::remove(packFile);
+	}
+}
+
+// The 100 km world of the step's goal, for real: written, streamed around its middle, one stroke. It takes minutes and gigabytes, so it is
+// off unless asked for (`HE_FINE_WORLD_DIR=<folder>`; `HE_FINE_WORLD_SPACING` metres, `HE_FINE_WORLD_TILES` a side, `HE_FINE_WORLD_TILE`
+// metres) and prints what it measured: docs/landscape-one-system-fine-resolution-2026-11-29.md.
+TEST_CASE("fine worlds: the 100 km world at 1 m is made, streams and takes a stroke (HE_FINE_WORLD_DIR)")
+{
+	const char* dir = std::getenv("HE_FINE_WORLD_DIR");
+	if (!dir || !*dir) return;
+	const auto env = [](const char* name, double fallback) { const char* v = std::getenv(name); return v && *v ? std::atof(v) : fallback; };
+	const float tileM = static_cast<float>(env("HE_FINE_WORLD_TILE", 512.0)), spacing = static_cast<float>(env("HE_FINE_WORLD_SPACING", 1.0));
+	const int tiles = static_cast<int>(env("HE_FINE_WORLD_TILES", std::ceil(100000.0 / tileM)));
+	const std::filesystem::path packFile = std::filesystem::path(dir) / "fine_world.hlp";
+	const FineWorld w = fineWorld(tileM, spacing, tiles, packFile, 600000);
+	const double km2 = static_cast<double>(tiles) * tiles * tileM * tileM / 1.0e6;
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	const LandscapeGeometryBudget b = landscapeGeometryBudget(w.geometry, 0.0f);
+	std::printf("fine world: %d x %d tiles of %.0f m at %.2f m = %.0f km2, built in %.0f s, %.2f GB on disk = %.2f MB per km2 (%.1f s per 1000 tiles)\n",
+	            tiles, tiles, static_cast<double>(tileM), static_cast<double>(spacing), km2, w.build.seconds, static_cast<double>(w.build.packBytes) / (1024.0 * 1024.0 * 1024.0),
+	            static_cast<double>(w.build.packBytes) * mb / km2, w.build.seconds * 1000.0 / (static_cast<double>(tiles) * tiles));
+	std::printf("  streamed %zu tiles in %.1f s: %.1f MB resident = %.2f MB a tile (the dialog says %.2f), %.1f MB per km2 of ground in memory; coarse world %.1f MB\n",
+	            w.resident, w.streamSeconds, static_cast<double>(w.residentBytes) * mb, static_cast<double>(w.residentBytes) * mb / static_cast<double>(w.resident),
+	            static_cast<double>(b.tileBytes) * mb, static_cast<double>(b.tileBytes) * mb * 1.0e6 / (static_cast<double>(tileM) * tileM), static_cast<double>(w.coarseBytes) * mb);
+	std::printf("  region of a brush in a tile: %u samples, across a border: %u; stroke landed: %s\n", w.regionRes, w.borderRes, w.landed ? "yes" : "NO");
+	CHECK(w.landed);
+	CHECK(w.landedOnBorder);
+	CHECK(w.regionRes == w.geometry.hCells + 1u);
+	std::filesystem::remove(landscapeEditsFile(packFile));
+	std::filesystem::remove(packFile);
 }
 
 TEST_CASE("landscapePackBakeEdits: the pack takes the edited tiles and keeps its other sections, and a runtime shows an edits file beside a pack")

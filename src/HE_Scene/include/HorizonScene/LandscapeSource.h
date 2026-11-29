@@ -69,6 +69,15 @@ struct LandscapeCoarseLayout
 	int heightLevel = 0, weightLevel = 0;
 	static LandscapeCoarseLayout forGeometry(const LandscapeGeometry& g, int firstCoarseLevel = 4);
 };
+// The first coarse level a world of this geometry is built with: mip 4, and one more for every halving of the vertex spacing
+// below 2 m (topic 355, step 7). So the coarse world stays at 32 m however fine the tiles are: grid 0 of a 100 km world is
+// 3137 x 3137 samples at 2 m, 1 m and 0.5 m alike, where mip 4 of a 0.5 m tile (8 m) would be sixteen times that, always resident.
+inline int landscapeFirstCoarseLevel(const LandscapeGeometry& g)
+{
+	int level = 4;
+	for (float spacing = g.tileM / static_cast<float>(g.hCells ? g.hCells : 1); spacing < 1.99f; spacing *= 2.0f) ++level;
+	return level;
+}
 LandscapeCoarseSample landscapeCoarseSampleOf(const LandscapeTile& tile, const LandscapeCoarseLayout& layout);
 
 // A tile of the world grid. (x, z) = (0, 0) is the corner at the absolute origin.

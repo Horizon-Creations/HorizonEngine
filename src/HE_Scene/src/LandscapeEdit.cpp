@@ -567,10 +567,12 @@ bool LandscapeEditSession::focus(double absX, double absZ, double radiusM)
 	m_n = 0;
 	m_tiles.clear();
 	if (absX < 0.0 || absZ < 0.0 || absX > m_edits.tilesX() * tileM || absZ > m_edits.tilesZ() * tileM) return false;
-	// The smallest of 1, 2, 4 tiles whose span around the brush fits; the world's own edge needs no spare sample.
-	for (const int n : { 1, 2, 4 })
+	// The smallest of 1, 2, 4 ... tiles whose span around the brush fits; the world's own edge needs no spare sample. As many as a
+	// region holds at every vertex (kLandscapeRegionMaxResolution): 4 of the default tile and of a 1 m or 0.5 m one, 16 of a 128 m one.
+	for (const int n : { 1, 2, 4, 8, 16 })
 	{
 		if (n > m_edits.tilesX() || n > m_edits.tilesZ()) break;
+		if (static_cast<uint32_t>(n) * g.hCells + 1u > kLandscapeRegionMaxResolution) break;
 		const auto originOf = [&](double c, int tiles) {
 			const int lo = static_cast<int>(std::floor((c - reach) / tileM));
 			return std::clamp(lo, 0, tiles - n);
@@ -584,7 +586,8 @@ bool LandscapeEditSession::focus(double absX, double absZ, double radiusM)
 		// With the world's water (an empty table where it has none), so the water brush finds the region's lakes and a free id.
 		static const LandscapeWaterTable kNoWater;
 		const LandscapeWaterTable* waterTable = m_edits.water() ? m_edits.water() : &kNoWater;
-		if (!landscapeRegionTerrain([this](LandscapeTileKey k) { return read(k); }, origin, n, m_params, waterTable, region)) return false;
+		if (!landscapeRegionTerrain([this](LandscapeTileKey k) { return read(k); }, origin, n, m_params, waterTable, region, 0, kLandscapeRegionMaxResolution))
+			return false;
 		m_region = std::move(region);
 		m_n = n;
 		return true;

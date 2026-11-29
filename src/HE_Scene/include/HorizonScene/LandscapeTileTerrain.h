@@ -67,7 +67,27 @@ struct LandscapeRegionTerrain
 
 // `tileAt` hands out the resident tile of a key (null when it is not in memory). False when any tile of the region is missing, `n` is
 // out of range, or the heights would not fit a TerrainComponent. `waterTable` null: no Field is built (the terrain is heights and weights).
+//
+// A tile finer than 2 m between vertices (topic 355, step 7): `heightLevel` takes the heights from that mip of the tiles instead
+// of level 0 (weights, foliage and water stay at their own raster, which does not follow the vertices), so a reader that wants
+// the ground and not every vertex keeps its area and its cost: landscapeRegionLevel() below. `maxResolution` is what the caller
+// can hold: a TerrainComponent that becomes meshes or a body 1025, a brush's region kLandscapeRegionMaxResolution.
+inline constexpr uint32_t kLandscapeRegionMaxResolution = 4097;   // 4 tiles of 0.5 m, 67 MB of heights while a stroke is open
 bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeTile>(LandscapeTileKey)>& tileAt, LandscapeTileKey origin, int n,
-                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out);
+                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out,
+                            int heightLevel = 0, uint32_t maxResolution = kTerrainMaxResolution);
+
+// How many tiles a side cover `metres` of ground (at least 1), and the finest mip of them that fits `maxResolution` samples a side.
+// For the default tile and 2048 m that is 4 tiles at level 0, as before; 0.5 m tiles are read at level 2, 128 m tiles 16 a side.
+inline int landscapeRegionTiles(const LandscapeGeometry& g, float metres)
+{
+	return std::max(1, static_cast<int>(metres / g.tileM + 0.5f));
+}
+inline int landscapeRegionLevel(const LandscapeGeometry& g, int n, uint32_t maxResolution = kTerrainMaxResolution)
+{
+	int level = 0;
+	while (level + 1 < g.heightLevels() && static_cast<uint32_t>(n) * static_cast<uint32_t>(g.hCells >> level) + 1u > maxResolution) ++level;
+	return level;
+}
 
 } // namespace HE

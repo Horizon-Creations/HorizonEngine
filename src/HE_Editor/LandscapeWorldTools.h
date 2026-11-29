@@ -1,5 +1,6 @@
 #pragma once
 #include <HorizonScene/HorizonWorld.h>   // Entity
+#include <HorizonScene/LandscapeTile.h>  // LandscapeGeometry
 #include <functional>
 #include <string>
 
@@ -56,9 +57,13 @@ namespace LandscapeWorldTools
 	};
 	// Each starts a build into `outPath` for `target` (an entity with a LandscapeWorldComponent) and returns "" or why it could not start
 	// (another build is running, nothing to migrate, an empty path ...). The result arrives through pump().
-	std::string startGenerate(HorizonWorld& world, Entity target, const std::string& outPath, const GenerateSettings& s);
+	// `geometry`: the tile size and vertex spacing the pack is written with (HE::landscapeGeometryFor; the default tile is 512 m at 2 m).
+	// A migration takes them from the terrain (HE::landscapeGeometryForTerrain).
+	std::string startGenerate(HorizonWorld& world, Entity target, const std::string& outPath, const GenerateSettings& s,
+	                          const HE::LandscapeGeometry& geometry = {});
 	std::string startMigrate(HorizonWorld& world, Entity target, const std::string& outPath);
-	std::string startImport(HorizonWorld& world, Entity target, const std::string& outPath, const std::string& fileOrFolder, const ImportSettings& s);
+	std::string startImport(HorizonWorld& world, Entity target, const std::string& outPath, const std::string& fileOrFolder, const ImportSettings& s,
+	                        const HE::LandscapeGeometry& geometry = {});
 	bool        buildRunning();
 	void        cancelBuild();
 	// The last build's one-line outcome ("" before any), and whether it failed.

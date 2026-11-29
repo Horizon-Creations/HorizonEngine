@@ -72,11 +72,17 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK_FALSE(rt.begin(src, shortRadius, &err));
 	CHECK(err.find("loadRadius") != std::string::npos);
 	CHECK_FALSE(rt.active());
-	// a slot table narrower than the loaded disc
+	// a slot table narrower than the loaded disc: the disc never spans more tiles than the world has, and where it does span
+	// more than the table the table grows (small tiles make the disc many tiles), so this starts instead of being refused
 	LandscapeRuntimeConfig narrow;
 	narrow.atlasWindow = 16;
-	CHECK_FALSE(rt.begin(src, narrow, &err));
-	CHECK(err.find("atlasWindow") != std::string::npos);
+	{
+		LandscapeRuntime grown;
+		CHECK_MESSAGE(grown.begin(src, narrow, &err), err);
+		const int need = std::min(2 * static_cast<int>(std::ceil(narrow.store.loadRadius * narrow.store.keepFactor / 512.0f)) + 2, std::max(src->tilesX(), src->tilesZ()));
+		CHECK(grown.atlas()->window() >= need);
+		CHECK((grown.atlas()->window() & (grown.atlas()->window() - 1)) == 0);
+	}
 	// a tile the shaders have no room for: caught before anything is generated
 	ProceduralLandscapeParams wide;
 	wide.tilesX = wide.tilesZ = 2;
@@ -85,9 +91,16 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK(err.find("weight channels") != std::string::npos);
 	ProceduralLandscapeParams fine;
 	fine.tilesX = fine.tilesZ = 2;
-	fine.geometry.hCells = 1024;                 // nine height mips
-	CHECK_FALSE(rt.begin(std::make_shared<ProceduralLandscapeSource>(fine), cfg, &err));
-	CHECK(err.find("height mips") != std::string::npos);
+	// 0.5 m between vertices (nine height mips) starts: the coarse world stays at 32 m (landscapeFirstCoarseLevel), so the shader's
+	// eight rectangles hold the six levels below it. It was refused while the coarse level was mip 4 for every tile.
+	fine.geometry.hCells = 1024;
+	CHECK(landscapeFirstCoarseLevel(fine.geometry) == 6);
+	CHECK(landscapeFirstCoarseLevel(LandscapeGeometry{}) == 4);
+	{
+		LandscapeRuntime fineRt;
+		CHECK_MESSAGE(fineRt.begin(std::make_shared<ProceduralLandscapeSource>(fine), cfg, &err), err);
+		CHECK(fineRt.quadtree().tileLevels == 5);
+	}
 	// no source, a missing pack
 	CHECK_FALSE(rt.begin(nullptr, cfg, &err));
 	CHECK_FALSE(rt.beginFromPack((std::filesystem::temp_directory_path() / "he_landscape_no_such_pack.bin").string(), cfg, &err));

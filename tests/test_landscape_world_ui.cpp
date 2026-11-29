@@ -296,13 +296,35 @@ TEST_CASE("landscape world tools: migrate takes the scene's Terrain; no Terrain,
 	std::string err;
 	const auto src = HE::LandscapePackSource::open(lw.pack, &err);
 	REQUIRE_MESSAGE(src, err);
-	CHECK(src->tilesX() == 2);
-	CHECK(src->tilesZ() == 2);
+	// 1024 m of 16 m between samples: the 2 m vertices and the 256 m tiles a terrain of that size gets (landscapeGeometryForTerrain).
+	CHECK(src->tilesX() == 4);
+	CHECK(src->tilesZ() == 4);
+	CHECK(src->geometry().tileM == 256.0f);
 	// The terrain entity's height (10 m) is part of the ground: tile (0,0), sample (0,0) is 40 + 10.
 	HE::LandscapeTile t;
 	REQUIRE(src->load({ 0, 0 }, 1, t));
 	CHECK(lw.heightMinM + t.heights[0][0] * lw.heightScaleM / 65535.0f == doctest::Approx(50.0f).epsilon(0.01));
+
+	// A 300 m island: nine 128 m tiles, not one 512 m tile with most of it empty.
+	world.registry().remove<TerrainComponent>(ground);
+	const Entity island = world.createEntity("Island");
+	TerrainComponent small;
+	small.sizeX = small.sizeZ = 300.0f;
+	small.resolution = 65;
+	small.sculptHeights.assign(65u * 65u, 25.0f);
+	world.registry().emplace<TerrainComponent>(island, small);
+	const fs::path dir2 = tempDir("mig_island");
+	const std::string pack2 = (dir2 / "island.hlp").string();
+	REQUIRE(LWT::startMigrate(world, land, pack2).empty());
+	waitForBuild(world);
+	REQUIRE_FALSE(LWT::lastStatusIsError());
+	const auto islandSrc = HE::LandscapePackSource::open(world.registry().get<LandscapeWorldComponent>(land).pack, &err);
+	REQUIRE_MESSAGE(islandSrc, err);
+	CHECK(islandSrc->geometry().tileM == 128.0f);
+	CHECK(islandSrc->tilesX() == 3);
+	CHECK(islandSrc->tilesZ() == 3);
 	he_test::removeAllQuiet(dir);
+	he_test::removeAllQuiet(dir2);
 }
 
 TEST_CASE("landscape world tools: import reads a folder of tiles or a picture; a bad one is an error in words and changes nothing")

@@ -137,9 +137,9 @@ TEST_CASE("landscape gi: a window waits for tiles that are not in memory yet, an
 	CHECK(g2.heightfield().sizeX == doctest::Approx(2 * 512.0f));
 }
 
-TEST_CASE("landscape gi: more tiles a side than a TerrainComponent holds falls back to what fits")
+TEST_CASE("landscape gi: more tiles a side than a TerrainComponent holds are read at the mip that fits")
 {
-	ProceduralLandscapeParams p;   // the real tile size, 256 cells: 5 tiles a side would need 1281 samples
+	ProceduralLandscapeParams p;   // the real tile size, 256 cells: 5 tiles a side would need 1281 samples at level 0
 	p.tilesX = p.tilesZ = 8;
 	auto src = std::make_shared<ProceduralLandscapeSource>(p);
 	LandscapeStoreConfig cfg;
@@ -152,8 +152,24 @@ TEST_CASE("landscape gi: more tiles a side than a TerrainComponent holds falls b
 	wc.tilesPerSide = 5;   // asked for; 5 * 256 + 1 = 1281 > kTerrainMaxResolution (1025)
 	LandscapeGi gi(wc);
 	REQUIRE(settleGi(gi, store, cam, 1));
-	CHECK(gi.heightfield().res == 4 * 256 + 1);   // clamped to 4, like LandscapeWater's region
+	CHECK(gi.heightfield().res == 5 * 128 + 1);   // all five tiles, at their second mip (4 m), like LandscapeWater's region
 	CHECK(gi.heightfield().res <= kTerrainMaxResolution);
+}
+
+TEST_CASE("landscape gi: tiles of 1 m between vertices keep the 2 km window, read at their 2 m mip")
+{
+	ProceduralLandscapeParams p;
+	p.geometry.hCells = 512;
+	p.tilesX = p.tilesZ = 6;
+	auto src = std::make_shared<ProceduralLandscapeSource>(p);
+	LandscapeStoreConfig cfg;
+	cfg.loadRadius = 2000.0f;
+	LandscapeStore store(src, cfg);
+	const glm::dvec3 cam(3 * 512.0, 600.0, 3 * 512.0);
+	REQUIRE(settleStore(store, cam));
+	LandscapeGi gi(LandscapeGiConfig{});
+	REQUIRE(settleGi(gi, store, cam, 1));
+	CHECK(gi.heightfield().res == 4 * 256 + 1);   // four tiles, not the two that 1025 samples of level 0 would cover
 }
 
 TEST_CASE("landscape runtime: a tile landscape gets a GI height clipmap around the camera, reset clears it")

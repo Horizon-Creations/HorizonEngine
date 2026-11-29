@@ -119,7 +119,6 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	if (!source) return fail(error, "no tile source");
 	// What the shaders have room for (LandscapeShaderSource.h): eight tile mips, twelve weight channels in three pages.
 	const LandscapeGeometry& geo = source->geometry();
-	if (geo.heightLevels() > 8) return fail(error, "the tile has " + std::to_string(geo.heightLevels()) + " height mips: the shader holds 8");
 	if (geo.channels > 12) return fail(error, "the tile has " + std::to_string(geo.channels) + " weight channels: the shader holds 12 (three pages)");
 	// The render window (see the header): the first tiles until an update says where the camera is. A world that fits is its own window.
 	const int W = configIn.renderWindowTiles;
@@ -143,6 +142,10 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	// The tile levels are exactly those below the coarse world's raster: one number, taken from the pack.
 	q.tileLevels = coarse->heightLevel - 1;
 	if (q.tileLevels < 0) return fail(error, "the coarse world starts at tile level 0: no tile level would be drawn");
+	// What the shaders have room for (uHeightRect[8]): the levels read from a tile, which are those below the coarse raster. A tile's
+	// last mip IS that raster and is never read from the tile, so a 0.5 m tile (nine mips, 0.5 .. 128 m) fits and 0.25 m does not.
+	if (q.tileLevels + 1 > 8)
+		return fail(error, "the tile has " + std::to_string(q.tileLevels + 1) + " height mips below the coarse raster: the shader holds 8 (0.5 m between vertices is the finest)");
 	q.rangeFactor = config.rangeFactor;
 	q.morphStart = config.morphStart;
 	if (q.rangeFactor * q.morphStart < 1.4143f) return fail(error, "rangeFactor * morphStart is below sqrt(2): the morph would leave cracks between levels");
@@ -151,6 +154,12 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	if (std::abs(q.cellSize(q.tileLevels + 1) - coarse->cellM(0)) > 1e-3f * coarse->cellM(0))
 		return fail(error, "the coarse world's raster does not equal the first coarse quadtree level's cell size");
 	int needWindow = 2 * static_cast<int>(std::ceil(config.store.loadRadius * config.store.keepFactor / g.tileM)) + 2;
+	// The loaded disc never spans more tiles than the world has, and small tiles make it many: the slot table grows to hold it (a
+	// power of two; 256 a side is 65 536 entries) instead of refusing a 128 m world for a radius that fitted a 512 m one. A windowed
+	// world keeps its table: its render window is counted in atlas windows.
+	needWindow = std::min(needWindow, std::max(source->tilesX(), source->tilesZ()));
+	if (!windowed)
+		while (config.atlasWindow < needWindow && config.atlasWindow < 256) config.atlasWindow *= 2;
 	if (config.store.keepAll)
 	{
 		// No streaming: every tile is resident, so every tile is a layer of the atlas's GPU arrays and an entry of the slot table.

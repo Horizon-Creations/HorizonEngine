@@ -51,6 +51,25 @@ struct LandscapeBuildResult
 	std::string summary() const;       // one line for a status text
 };
 
+// ── Choosing a geometry (topic 355, step 7) ──────────────────────────────────
+// A tile of `tileM` metres with `spacingM` between vertices: 512 / 256 / 128 m and 2 / 1 / 0.5 m are what the editor offers
+// (values in between snap to the next of them). The paint, water and foliage rasters stay at 4 m whatever the vertices are.
+LandscapeGeometry landscapeGeometryFor(float tileM, float spacingM);
+// What a terrain of `sizeM` metres with `resolution` samples a side keeps its detail in: the vertex spacing it has (2 m at the
+// coarsest, 0.5 m at the finest) and tiles small enough that it is at least four of them a side (a 300 m island on 128 m tiles is
+// 3 x 3 tiles; anything from 2 km on has the 512 m tile). A 500 m terrain of 1025 samples is 0.49 m between vertices: on 2 m tiles
+// it lost three samples of four when it was converted.
+LandscapeGeometry landscapeGeometryForTerrain(float sizeM, uint32_t resolution);
+// What a geometry costs, for a dialog: one tile in memory, and the tiles a load radius keeps.
+struct LandscapeGeometryBudget
+{
+	size_t tileBytes = 0;        // decoded, all mips (the GPU atlas holds about the same again)
+	int    tilesInRadius = 0;
+	size_t radiusBytes = 0;
+	int    verticesPerSide = 0;
+};
+LandscapeGeometryBudget landscapeGeometryBudget(const LandscapeGeometry& g, float loadRadiusM);
+
 struct LandscapeBuildOptions
 {
 	LandscapeCodec codec = LandscapeCodec::best();

@@ -49,22 +49,23 @@ TerrainComponent landscapeTileTerrain(const LandscapeTile& tile, const Landscape
 }
 
 bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeTile>(LandscapeTileKey)>& tileAt, LandscapeTileKey origin, int n,
-                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out)
+                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out,
+                            int heightLevel, uint32_t maxResolution)
 {
 	out = LandscapeRegionTerrain{};
-	if (n < 1 || !tileAt) return false;
+	if (n < 1 || !tileAt || heightLevel < 0) return false;
 	std::vector<std::shared_ptr<const LandscapeTile>> tiles(static_cast<size_t>(n) * n);
 	for (int j = 0; j < n; ++j)
 		for (int i = 0; i < n; ++i)
 		{
 			tiles[static_cast<size_t>(j) * n + i] = tileAt({ origin.x + i, origin.z + j });
-			if (!tiles[static_cast<size_t>(j) * n + i] || tiles[static_cast<size_t>(j) * n + i]->heights.empty()) return false;
+			if (!tiles[static_cast<size_t>(j) * n + i] || tiles[static_cast<size_t>(j) * n + i]->heights.size() <= static_cast<size_t>(heightLevel)) return false;
 		}
 	const LandscapeGeometry g = tiles[0]->geometry;
 	for (const auto& t : tiles)
 		if (!(t->geometry == g)) return false;
-	const uint32_t cells = g.hCells, res = static_cast<uint32_t>(n) * cells + 1;
-	if (res > kTerrainMaxResolution) return false;
+	const uint32_t cells = static_cast<uint32_t>(g.hCells >> heightLevel), res = static_cast<uint32_t>(n) * cells + 1;
+	if (cells < 1 || res > maxResolution) return false;
 
 	TerrainComponent& tc = out.terrain;
 	tc.sizeX = tc.sizeZ = g.tileM * static_cast<float>(n);
@@ -77,7 +78,8 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 	for (int tj = 0; tj < n; ++tj)
 		for (int ti = 0; ti < n; ++ti)
 		{
-			const std::vector<uint16_t>& h = tiles[static_cast<size_t>(tj) * n + ti]->heights[0];
+			const std::vector<uint16_t>& h = tiles[static_cast<size_t>(tj) * n + ti]->heights[static_cast<size_t>(heightLevel)];
+			if (h.size() != static_cast<size_t>(dim) * dim) return false;
 			for (uint32_t z = 0; z < dim; ++z)
 				for (uint32_t x = 0; x < dim; ++x)
 					tc.sculptHeights[(static_cast<size_t>(tj) * cells + z) * res + static_cast<size_t>(ti) * cells + x] =

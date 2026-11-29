@@ -71,6 +71,13 @@ struct State
 	GenerateSettings gen;
 	ImportSettings   imp;
 	std::string      outField;
+	int              tileSize = 2;   // 128 / 256 / 512 m
+	int              spacing = 0;    // 2 / 1 / 0.5 m
+	HE::LandscapeGeometry geometry() const
+	{
+		static const float kTile[] = { 128.0f, 256.0f, 512.0f }, kSpacing[] = { 2.0f, 1.0f, 0.5f };
+		return HE::landscapeGeometryFor(kTile[std::clamp(tileSize, 0, 2)], kSpacing[std::clamp(spacing, 0, 2)]);
+	}
 	// A file or folder chosen in a native dialog arrives on another thread: parked here until the section draws again.
 	std::mutex   dialogMutex;
 	std::string  dialogPath;
@@ -126,11 +133,13 @@ Entity migrationSource(HorizonWorld& world, Entity nearEntity)
 	return entt::null;
 }
 
-std::string startGenerate(HorizonWorld& world, Entity target, const std::string& outPath, const GenerateSettings& g)
+std::string startGenerate(HorizonWorld& world, Entity target, const std::string& outPath, const GenerateSettings& g, const HE::LandscapeGeometry& geometry)
 {
+	if (!geometry.valid()) return "That tile size and vertex spacing do not make a tile.";
 	if (g.tilesX < 1 || g.tilesZ < 1 || g.tilesX > 4096 || g.tilesZ > 4096) return "The world needs 1 to 4096 tiles a side.";
 	if (!(g.heightRangeM > 0.0f)) return "The height range must be positive.";
 	HE::ProceduralLandscapeParams p;
+	p.geometry = geometry;
 	p.tilesX = g.tilesX;
 	p.tilesZ = g.tilesZ;
 	p.seed = g.seed;
@@ -149,6 +158,8 @@ std::string startMigrate(HorizonWorld& world, Entity target, const std::string& 
 	// The copy the thread works on: the scene goes on being edited meanwhile.
 	TerrainComponent copy = world.registry().get<TerrainComponent>(terrain);
 	HE::LandscapeMigrateParams mp;
+	// The vertices the terrain has and tiles its size, as the scene migration does: not the dialog's choice (a 300 m island is not one 512 m tile).
+	mp.geometry = HE::landscapeGeometryForTerrain(std::max(copy.sizeX, copy.sizeZ), copy.resolution);
 	mp.yOffsetM = HE::worldPositionOf(world, terrain).y;
 	const std::string out = absolutePath(outPath);
 	return begin(world, target, outPath, Kind::Migrate, "Migrating the terrain", [copy = std::move(copy), mp, out](const HE::LandscapeBuildOptions& o) {
@@ -156,8 +167,10 @@ std::string startMigrate(HorizonWorld& world, Entity target, const std::string& 
 	});
 }
 
-std::string startImport(HorizonWorld& world, Entity target, const std::string& outPath, const std::string& fileOrFolder, const ImportSettings& s)
+std::string startImport(HorizonWorld& world, Entity target, const std::string& outPath, const std::string& fileOrFolder, const ImportSettings& s,
+                        const HE::LandscapeGeometry& geometry)
 {
+	if (!geometry.valid()) return "That tile size and vertex spacing do not make a tile.";
 	if (fileOrFolder.empty()) return "Choose a height map first.";
 	if (!(s.metersPerPixel > 0.0f)) return "Metres per pixel must be positive.";
 	if (!(s.heightRangeM > 0.0f)) return "The height range must be positive.";
@@ -166,6 +179,7 @@ std::string startImport(HorizonWorld& world, Entity target, const std::string& o
 	HE::LandscapeHeightmapFiles files = fs::is_directory(fileOrFolder, ec) ? HE::findHeightmapTileFiles(fileOrFolder) : HE::singleHeightmapFile(fileOrFolder);
 	if (!files.error.empty()) return files.error;
 	HE::LandscapeHeightmapImportParams ip;
+	ip.geometry = geometry;
 	ip.metersPerPixel = s.metersPerPixel;
 	ip.heightMinM = s.heightMinM;
 	ip.heightScaleM = s.heightRangeM;
@@ -447,7 +461,7 @@ void drawSection(AppContext& ctx, Entity entity, const std::function<void()>& af
 		else if (purpose == 2) s.outField = path;
 		else if (purpose == 3 || purpose == 4)
 		{
-			const std::string why = startImport(*ctx.world, entity, s.outField.empty() ? lw->pack : s.outField, path, s.imp);
+			const std::string why = startImport(*ctx.world, entity, s.outField.empty() ? lw->pack : s.outField, path, s.imp, s.geometry());
 			if (!why.empty()) { s.status = why; s.statusError = true; }
 		}
 	}
@@ -482,20 +496,49 @@ void drawSection(AppContext& ctx, Entity entity, const std::function<void()>& af
 	const bool busy = s.job.running();
 	ImGui::BeginDisabled(busy);
 
+	// What every pack below is written with. It is the world's for good: another raster means making the pack again.
+	static const char* const kTileSizes[] = { "128 m", "256 m", "512 m" };
+	static const char* const kSpacings[] = { "2 m", "1 m", "0.5 m" };
+	Row::combo("Tile Size##tlw", &s.tileSize, kTileSizes, 3);
+	Row::combo("Vertex Spacing##tlw", &s.spacing, kSpacings, 3);
+	const HE::LandscapeGeometry geo = s.geometry();
+	{
+		const float radius = lw->streaming ? lw->loadRadius : 0.0f;
+		const HE::LandscapeGeometryBudget b = HE::landscapeGeometryBudget(geo, radius);
+		const double mb = 1.0 / (1024.0 * 1024.0);
+		ImGui::TextDisabled("%d x %d vertices a tile, %.1f MB in memory and as much on the GPU.", b.verticesPerSide, b.verticesPerSide,
+		                    static_cast<double>(b.tileBytes) * mb);
+		if (lw->streaming)
+		{
+			const bool over = static_cast<double>(b.radiusBytes) * mb > static_cast<double>(lw->budgetMB);
+			const ImVec4 col = over ? ImVec4(0.95f, 0.65f, 0.30f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+			ImGui::TextColored(col, "The load radius of %.0f m is about %d tiles: %.0f MB of the %u MB budget%s", static_cast<double>(radius), b.tilesInRadius,
+			                   static_cast<double>(b.radiusBytes) * mb, lw->budgetMB,
+			                   over ? ". Tiles beyond the budget are drawn from the coarse world." : ".");
+		}
+		else
+			ImGui::TextDisabled("Without streaming every tile is kept, %d at most.", HE::kLandscapeKeepAllMaxTiles);
+	}
+
 	ImGui::SeparatorText("Generate");
 	Row::dragInt("Tiles X##tlwg", &s.gen.tilesX, 1.0f, 1, 4096);
 	Row::dragInt("Tiles Z##tlwg", &s.gen.tilesZ, 1.0f, 1, 4096);
 	Row::inputInt("Seed##tlwg", &s.gen.seed);
 	Row::sliderInt("Octaves##tlwg", &s.gen.octaves, 1, 12);
 	Row::dragFloat("Generated Height Range##tlwg", &s.gen.heightRangeM, 10.0f, 10.0f, 20000.0f, "%.0f m");
-	if (EditorWidgets::button("100 km World##tlwg")) s.gen.tilesX = s.gen.tilesZ = 196;
+	if (EditorWidgets::button("100 km World##tlwg")) s.gen.tilesX = s.gen.tilesZ = static_cast<int>(std::ceil(100000.0f / geo.tileM));
 	ImGui::SameLine();
 	if (EditorWidgets::primaryButton("Generate Procedural World"))
 	{
-		const std::string why = startGenerate(*ctx.world, entity, s.outField, s.gen);
+		const std::string why = startGenerate(*ctx.world, entity, s.outField, s.gen, s.geometry());
 		if (!why.empty()) { s.status = why; s.statusError = true; }
 	}
-	ImGui::TextDisabled("%.1f km x %.1f km, 512 m tiles", s.gen.tilesX * 0.512, s.gen.tilesZ * 0.512);
+	{
+		const double km = static_cast<double>(geo.tileM) / 1000.0;
+		const double tiles = static_cast<double>(s.gen.tilesX) * s.gen.tilesZ;
+		ImGui::TextDisabled("%.1f km x %.1f km in %.0f m tiles; all of it in memory would be %.1f GB.", s.gen.tilesX * km, s.gen.tilesZ * km,
+		                    static_cast<double>(geo.tileM), tiles * static_cast<double>(HE::landscapeGeometryBudget(geo, 0.0f).tileBytes) / (1024.0 * 1024.0 * 1024.0));
+	}
 
 	drawEditBlock(ctx);
 

@@ -85,10 +85,11 @@ void LandscapeGi::update(const LandscapeStore& store, const glm::dvec3& camera, 
 
 	const LandscapeTileSource& src = store.source();
 	const double tileM = src.geometry().tileM;
-	// A TerrainComponent holds kTerrainMaxResolution samples a side: the window cannot have more tiles than they cover.
-	const int fits = static_cast<int>((kTerrainMaxResolution - 1) / std::max<uint32_t>(1, src.geometry().hCells));
-	const int n = std::min({ m_config.tilesPerSide, src.tilesX(), src.tilesZ(), fits });
+	// tilesPerSide counts 512 m tiles: smaller tiles cover the same ground with more of them. A TerrainComponent holds
+	// kTerrainMaxResolution samples a side, so tiles finer than 2 m are read at the mip that fits: the window keeps its 2 km.
+	const int n = std::min({ landscapeRegionTiles(src.geometry(), static_cast<float>(m_config.tilesPerSide) * 512.0f), src.tilesX(), src.tilesZ() });
 	if (n < 1) return;
+	const int level = landscapeRegionLevel(src.geometry(), n);
 	const int cx = clampi(static_cast<int>(std::floor(camera.x / tileM)), 0, src.tilesX() - 1);
 	const int cz = clampi(static_cast<int>(std::floor(camera.z / tileM)), 0, src.tilesZ() - 1);
 	const LandscapeTileKey desired{ clampi(cx - n / 2, 0, src.tilesX() - n), clampi(cz - n / 2, 0, src.tilesZ() - n) };
@@ -129,7 +130,7 @@ void LandscapeGi::update(const LandscapeStore& store, const glm::dvec3& camera, 
 	desc.name = "LandscapeGiHeightfield";
 	desc.priority = JobPriority::Low;
 	desc.cancel = m_token.child();
-	m_job = m_pool->scheduleFn([shared, tiles, params, target, n, ticket, version]() mutable {
+	m_job = m_pool->scheduleFn([shared, tiles, params, target, n, level, ticket, version]() mutable {
 		shared->running.fetch_add(1);
 		Result out; out.ticket = ticket;
 		if (!shared->closed.load())
@@ -139,7 +140,7 @@ void LandscapeGi::update(const LandscapeStore& store, const glm::dvec3& camera, 
 				const int i = k.x - target.x, j = k.z - target.z;
 				return (i >= 0 && j >= 0 && i < n && j < n) ? tiles[static_cast<size_t>(j) * n + i] : nullptr;
 			};
-			if (landscapeRegionTerrain(tileAt, target, n, params, nullptr, rt))
+			if (landscapeRegionTerrain(tileAt, target, n, params, nullptr, rt, level))
 			{
 				LandscapeGiHeightfield hf;
 				hf.res = rt.terrain.resolution;

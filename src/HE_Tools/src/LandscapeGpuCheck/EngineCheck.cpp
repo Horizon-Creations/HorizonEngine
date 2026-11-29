@@ -99,7 +99,7 @@ int runEngineCheck(HE::RendererBackend backend, HE::RenderPath path, const std::
 
 		HE::LandscapeRuntime rt;
 		HE::LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		if (!arrayRoot.empty()) { cfg.textureGroup = static_cast<int>(checkGroup()); cfg.textureMeters = 8.0f; }   // Forest (checkGroup)
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
@@ -239,7 +239,7 @@ static int fixedBlendPasses(IRenderer& renderer, HE::RenderPath path, const std:
 	}
 	HE::LandscapeRuntime rt;
 	HE::LandscapeRuntimeConfig cfg;
-	cfg.store.byteBudget = 80ull * 1024 * 1024;
+	cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 	std::string err;
 	if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 	for (const auto t0 = std::chrono::steady_clock::now();;)
@@ -413,7 +413,7 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 
 		HE::LandscapeRuntime rt;
 		HE::LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 		const auto t0 = std::chrono::steady_clock::now();
@@ -1306,7 +1306,7 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 				const HE::UUID marker6 = content.registerMaterial(std::move(m6));
 				content.regenerateMaterialFromGraph(marker6);
 				HE::LandscapeRuntimeConfig pcfg;
-				pcfg.store.byteBudget = 80ull * 1024 * 1024;
+				pcfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 				std::string perr;
 				bool began = rt.beginFromPack(paintedPack, pcfg, &perr);
 				for (const auto t1 = std::chrono::steady_clock::now(); began && std::chrono::steady_clock::now() - t1 < std::chrono::seconds(120);)
@@ -1657,7 +1657,7 @@ int runReflectionCheck(const std::string& packPath, const std::string& pngPath)
 
 		HE::LandscapeRuntime rt;
 		HE::LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); HE::Log::removeSink(sink); return 1; }
 		const glm::dvec3 camPos{ 2800.0, 750.0, 1024.0 };
