@@ -8310,7 +8310,7 @@ namespace
 	  "How fast the brush works: metres a second times twenty for Raise and Lower, the share a second for Smooth and Paint Layer. A change smaller than half a height step (shown below the buttons) is lost, because a tile stores heights in 16 bit.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Paint Layer", "",
-	  "The ground layer the Paint Layer brush paints, 0 to 11. Layers 0 to 3 are the texture group's grass, dirt, rock and snow.",
+	  "The ground layer the Paint brush paints, by the name the landscape's material gives it (Auto is the automatic ground of a texture group; the next four are the group's own surfaces). A material without a Landscape Layer Blend node shows the twelve layers as numbers.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Save Tile Edits", "",
 	  "Writes the edited tiles to the file beside the pack. Saving the scene does the same.",

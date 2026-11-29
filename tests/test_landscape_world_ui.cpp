@@ -14,7 +14,9 @@
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonRendering/RenderWorld.h>
 #include <HorizonScene/LandscapeEdit.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <HorizonScene/LandscapePackBuild.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeSource.h>
@@ -618,12 +620,61 @@ TEST_CASE("landscape mode on tiles: the mode's panel shows its five tabs and the
 			changed += (r0 != r1 || g0 != g1 || b0 != b1) ? 1 : 0;
 		}
 	CHECK(changed > 4000);
-	CHECK(LWT::editPosition() == 0);        // a session exists and stands at its start
+	CHECK((LWT::editPosition() >> 32) != 0);              // a session exists (its epoch rides in the upper half) ...
+	CHECK((LWT::editPosition() & 0xFFFFFFFFull) == 0);    // ... and stands at its start
 
 	// The Details section has no brush of its own any more: its picture does not change with the mode's tab.
 	const he_ui::Image section = drawSectionShot(ctx, land);
 	dump(section, "landscape_section_no_brush.bmp");
 	CHECK(ink(section) > 1000);
+
+	// ── A stroke through the real brush (brushInViewport), in the Landscape mode, with the editor's own history ──
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto frame = [&](bool down) {
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(W * 0.5f, H * 0.5f);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+		ImGui::NewFrame();
+		LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+		ImGui::EndFrame();
+	};
+	const auto place = [] { return LWT::editPosition() & 0xFFFFFFFFull; };
+	REQUIRE(place() == 0);
+	frame(false);
+	for (int i = 0; i < 6; ++i) frame(true);      // the button held: one stroke of Raise
+	frame(false);
+	CHECK(place() == 1);
+	CHECK(rt.edits()->editedKeys().size() >= 1);
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Sculpt Landscape");
+	REQUIRE(undo.undo());                         // Ctrl+Z: the world is loaded again AND the stroke is taken back
+	CHECK(place() == 0);
+	CHECK(LWT::hasTileWorld(world));              // the landscape's entity came back with the snapshot
+	REQUIRE(undo.redo());
+	CHECK(place() == 1);
+
+	// A scene that still has its single landscape: the click is that brush's, this one stays out.
+	const Entity old = world.createEntity("Terrain");
+	world.registry().emplace<TerrainComponent>(old);
+	for (int i = 0; i < 4; ++i) frame(true);
+	frame(false);
+	CHECK(place() == 1);
+	CHECK(undo.undoDepth() == 1);
+
+	// An entry of a session that is gone (the pack reopened) is not a place in the present one.
+	const uint64_t stale = LWT::editPosition();
+	LWT::setRuntime(&rt);                          // makes a new session, as a rebuilt pack does
+	CHECK(place() == 0);
+	LWT::moveEditTo(stale);
+	CHECK(place() == 0);
 
 	LWT::setRuntime(nullptr);
 	world.setLandscapeRuntime(nullptr);

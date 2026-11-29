@@ -5,6 +5,9 @@
 #include "LandscapeFarBake.h"   // the Far Image block
 #include "EditorCamera.h"       // a converted scene moves the camera with it
 #include "ProjectManager.h"
+#include <ContentManager/ContentManager.h>
+#include <MaterialGraph/AutoLandscapeMaterial.h>   // the texture groups' layer names
+#include <HorizonScene/Components/MaterialComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/LandscapeStampComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
@@ -620,7 +623,8 @@ struct EditState
 	HE::LandscapeRuntime* runtime = nullptr;
 	HE::LandscapeEditSource* editsOf = nullptr;                // what `session` was made for: a reopened pack is another overlay
 	std::unique_ptr<HE::LandscapeEditSession> session;
-	int   tool = 0;                                            // kToolNames
+	uint32_t sessionEpoch = 0;                                 // counts the sessions made: a reopened or rebuilt pack is another
+	int   tool = 0;                                            // kToolNames; -1 = no brush (the Setup tab, no pack)
 	float radius = 40.0f, falloff = 20.0f, strength = 0.5f;
 	int   layer = 0;
 	bool  stroke = false;
@@ -653,6 +657,7 @@ HE::LandscapeEditSession* sessionNow()
 		e.session.reset();
 		e.stroke = false;
 		e.editsOf = edits;
+		++e.sessionEpoch;   // places of the session before this one mean nothing to it (editPosition / moveEditTo)
 		if (edits) e.session = std::make_unique<HE::LandscapeEditSession>(*e.runtime, *edits);
 	}
 	return e.session.get();
@@ -757,7 +762,29 @@ void drawModeTab(AppContext& ctx, int tab)
 		Row::dragFloat("Brush Strength##tlwe", &e.strength, 0.01f, 0.01f, 5.0f, "%.2f");
 		ImGui::TextDisabled("[ and ] resize the brush over the viewport (Shift: the falloff). Ctrl+Z takes a stroke back.");
 	}
-	if (e.tool == 4) Row::dragInt("Paint Layer##tlwe", &e.layer, 0.1f, 0, 11);
+	if (e.tool == 4)
+	{
+		// The layers by the names the landscape's material gives them (its Landscape Layer Blend node, in weightmap order), the four
+		// role layers by their texture group's names (Forest Floor, Roots ...); a material without names leaves the twelve numbers.
+		std::vector<std::string> names;
+		for (auto ent : ctx.world->registry().view<LandscapeWorldComponent>())
+		{
+			const auto* mc = ctx.world->registry().try_get<MaterialComponent>(ent);
+			const MaterialAsset* mat = mc && ctx.contentManager && mc->materialAssetId != HE::UUID{} ? ctx.contentManager->getMaterial(mc->materialAssetId) : nullptr;
+			if (mat) names = mat->graphLayerNames;
+			if (const int group = mc ? HE::autoLandscapeGroupOfMaterial(mc->materialAssetId) : -1; group >= 0)
+				for (int r = 0; r < HE::kAutoLandscapeRoleCount && r + 1 < static_cast<int>(names.size()); ++r)
+					names[static_cast<size_t>(r + 1)] = HE::kAutoLandscapeGroups[group].roleLabels[r];
+			break;
+		}
+		if (names.empty())
+			for (int i = 0; i < 12; ++i) names.push_back("Layer " + std::to_string(i));
+		if (names.size() > 12) names.resize(12);
+		std::vector<const char*> items;
+		for (const std::string& n : names) items.push_back(n.c_str());
+		e.layer = std::clamp(e.layer, 0, static_cast<int>(items.size()) - 1);
+		Row::combo("Paint Layer##tlwe", &e.layer, items.data(), static_cast<int>(items.size()));
+	}
 	if (e.tool == 7)
 	{
 		Row::dragFloat("Mountain Height##tlwe", &e.mountainHeight, 1.0f, -2000.0f, 2000.0f, "%.0f m");
@@ -803,14 +830,17 @@ void drawModeTab(AppContext& ctx, int tab)
 }
 
 // The tile session's place in its strokes, for the editor's undo history (EditorUndo::setExternalState).
+// The session's epoch rides in the upper half: an entry made before the pack was rebuilt or another one opened names a place in a
+// session that is gone, and moving the present session there would redo or undo strokes that have nothing to do with it.
 uint64_t editPosition()
 {
 	HE::LandscapeEditSession* s = sessionNow();
-	return s ? s->position() : 0;
+	return s ? (static_cast<uint64_t>(es().sessionEpoch) << 32) | (s->position() & 0xFFFFFFFFull) : 0;
 }
 void moveEditTo(uint64_t position)
 {
-	if (HE::LandscapeEditSession* s = sessionNow()) s->moveTo(position);
+	HE::LandscapeEditSession* s = sessionNow();
+	if (s && static_cast<uint32_t>(position >> 32) == es().sessionEpoch) s->moveTo(position & 0xFFFFFFFFull);
 }
 
 void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const ImVec2& rectMin, const ImVec2& rectMax,
@@ -820,7 +850,11 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	// Only in the Landscape mode, like the single landscape's brushes: there the viewport gives the left button to a brush (no picking,
 	// no gizmo, no deselect), in every other mode the same click selects.
 	// The mode IS the switch (the "Edit Tiles" box is gone, topic 355 step 8); the Setup tab has no brush (e.tool < 0).
-	HE::LandscapeEditSession* session = e.tool >= 0 && ctx.world && ctx.editorConfig.mode == EditorMode::Landscape ? sessionNow() : nullptr;
+	// A scene that still has its single landscape beside the tile world (after Migrate Terrain to Tiles) is the single landscape's
+	// in this mode: its panel is shown and its brush has the click, so this one stays out (one click, one brush).
+	const bool tilesTurn = e.tool >= 0 && ctx.world && ctx.editorConfig.mode == EditorMode::Landscape
+	                    && ctx.world->registry().view<TerrainComponent>().empty();
+	HE::LandscapeEditSession* session = tilesTurn ? sessionNow() : nullptr;
 	ImGuiIO& io = ImGui::GetIO();
 	const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !io.KeyAlt;
 	// The button came up, or the brush went away under a stroke: close it, whatever else this frame does.
