@@ -9850,7 +9850,11 @@ void MetalRenderer::EnsureGIProbeGrid()
 	// Once built, only re-check when the scene's GEOMETRY changed (objects
 	// added/removed, or a mesh rebuilt via InvalidateMesh) — never on motion
 	// alone (GIProbeGrid.h).
-	const uint64_t sig = HE::GIProbeSceneSignature(m_renderWorld.objects);
+	uint64_t sig = HE::GIProbeSceneSignature(m_renderWorld.objects);
+	// The box is origin-relative: a moved floating origin is a new place for it (GIProbeGridNeedsRefit then decides).
+	if (tileOnly)
+		sig += static_cast<uint64_t>(static_cast<int64_t>(m_renderWorld.tileLandscapeBounds.min.x)) * 0x9E3779B97F4A7C15ull
+		     + static_cast<uint64_t>(static_cast<int64_t>(m_renderWorld.tileLandscapeBounds.min.z)) * 0xBF58476D1CE4E5B9ull;
 	if (m_giGridTrack.canSkip(m_giProbeGridBuilt, sig)) return;
 
 	// m_renderWorld holds the frame's walk (ExtractFrame, answered in place by every later

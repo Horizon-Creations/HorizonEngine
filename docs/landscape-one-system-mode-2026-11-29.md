@@ -124,15 +124,22 @@ on" (judged on Metal only). Not done: the software ray path (`EncodeGISwAccelBui
 gates on GL / Vulkan / D3D11 / D3D12. Pictures of GI on against off on the flat sand of views 1 and 4 show no pixel off by more
 than 6 levels: nothing casts there; a ridge at a low sun was not shot.
 
-Like for like now (both with GI; p50 ms, view 1 / 4 / 5): G-buffer old 2.24 / 5.06 / 2.33, tiles 5.56 / 9.64 / 6.73; all
-passes old 4.92 / 8.41 / 4.94, tiles 8.47 / 12.61 / 9.46. The tile scene's GIShadow is 1.0 ms where the old one's is 0.55-1.0.
+Like for like now (both with GI; p50 ms, view 1 / 4 / 5): G-buffer old 2.24 / 5.06 / 2.33, tiles 5.56 / 9.64 / 6.73; the
+timed passes together (not the frame: no Scene, Bloom or SSAO bucket in these runs) old 4.92 / 8.41 / 4.94, tiles 8.47 /
+12.61 / 9.46. The tile scene's GIShadow is 1.0 ms where the old one's is 0.55-1.0.
 
-**The "1.5 ms neither" does not exist.** With the ground out of the passes (`HE_LANDSCAPE_PASSES=0`) the tile scene's G-buffer
-pass is 0.06 ms: the pass has no fixed cost, all of it is the ground. GI off in both, view 1, render scale 1 / 0.5 / 0.25:
-tiles 5.15 / 3.13 / 2.99 ms, old 1.85 (0.79 and 0.47 with GI on). So about 3.0 ms of the tile ground do not follow the pixels
-(old: 0.4) and about 2.2 ms do (old: 1.5-1.8). The earlier split took the vertex share from the range-factor runs as if the
-cost were linear in the patch count; it is not (95 of 241 patches still cost 4.1 of 5.2 ms). One quarter-scale run read 5.17 ms
-and did not repeat: single captures of this pass scatter, take two.
+**The "1.5 ms neither": narrowed to a fixed 0.8 ms, cause not found.** All with GI off, "GBuffer" bucket (which also holds
+decals, the tile resolve and the velocity pass), p50 ms:
+- Without the ground in the passes (`HE_LANDSCAPE_PASSES=0`) the bucket is 0.06 ms: all of it is the ground's draws.
+- View 1, render scale 1 / 0.5 / 0.25: tiles 5.15 / 3.13 / 2.99, old 1.85 / - / 0.64. About 3.0 ms do not follow the pixels.
+- View 1 at scale 0.25, range factor 6 / 4 / 3 / 2 (241 / 139 / 95 / 63 patches), two runs each: 2.93 2.88 / 2.52 2.53 /
+  2.32 (and one 5.54) / 2.08 2.04. That is 0.0047 ms a patch (1.1 ms for 241) on an intercept of 1.8 ms.
+- The same spot looking straight down (7 patches): tiles 1.29 at scale 0.25 and 3.39 at scale 1, old 0.50 and 2.60. So
+  **0.8 ms of the tile ground are there with next to no vertices and at any resolution.**
+- Ruled out at scale 0.25, range factor 2: TAA / velocity off 2.18 (base 2.01), far image off (`HE_LS_FAR=0`) 2.04; RVT off is
+  worse (2.90). Not done: timing the G-buffer encoder apart from the resolve and velocity, an Xcode GPU capture.
+- View 1 then reads, tiles minus old (3.3 ms): 0.8 fixed, 1.1 the patches, about 0.8 more for the pixels, 0.6 not placed.
+- One capture in ten of this bucket reads 2.6 ms high (5.17, 5.54): take two.
 
 **Why a million vertices.** The old Catania is one height field of 1025 samples over 100 km: 97 m cells, drawn as chunk
 meshes with their LODs, 390 k triangles on view 1. The tile world stores 2 m cells (the coarsest spacing offered; the
@@ -145,7 +152,21 @@ or a level picked by the tile's stored height error (needs the error per node an
 
 The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-buffer.
 
-## Handoff
+## Handoff (step 11's measurement and the Metal GI, 29.11. evening)
+
+- **Commits:** `c40517784` + the one with this section. Step 11 stays **blocked** (acceptance not met), step 8 open (below).
+- **Done:** GI on a tile-only scene on Metal (`MetalRenderer.mm` `EncodeGIAccelBuild`, the GI pre-pass, `EnsureGIProbeGrid`;
+  `RenderWorld::tileLandscapeBounds` from `RenderExtractor.cpp` `extractLandscapeGiHeightfield`).
+- **Verified:** `landscape_gpu_check --only metal` OK with the new "ground alone, GI on" line (it witnesses the probe grid
+  only; no run without the fix as a control); `--detailed` captures show GIAccel / GIShadow / Reflections on views 1, 4, 5.
+- **Not verified:** a picture in which GI changes a pixel of a tile-only scene (flat sand: none does); the floating origin
+  moving under the grid (the signature now carries the box, not exercised); other backends.
+- **Trap:** the lines on the ground in `he_flythrough` frames are the editor's grid (`--set ViewportGroundGrid=false`).
+  `he_flythrough` starts from an EMPTY config: GI is off unless set.
+- **Next:** 1. split the "GBuffer" bucket (encoder by encoder) to find the fixed 0.8 ms. 2. the level of a patch from the
+  tile's height error, or range factor as a quality setting (owner's call). 3. the three GI gates on GL / Vulkan / D3D.
+
+## Handoff (step 8, earlier the same day)
 
 - **Topic / step:** 355, step 8 (id 1874). **Open**: part 1 of it is done.
 - **Branch / commit:** `claude/landscape-one-system` @ `023e49796` + the commit with this doc (pushed).
