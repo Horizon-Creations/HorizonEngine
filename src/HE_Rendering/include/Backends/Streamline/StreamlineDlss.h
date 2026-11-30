@@ -138,7 +138,6 @@ private:
     bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS (dropFrameGen clears it)
     bool        m_fgLoadedAtInit = false;   // ... and they are there to unload
     int         m_fgMax = 1, m_fgMode = 1;
-    bool        m_fgMaxChecked = false;   // the maximum asked again once DLSS-G is loaded with its swapchain (per load)
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it
     int         m_reflexWanted = 1, m_reflexApplied = -1;
     bool        m_latencySuspended = false;

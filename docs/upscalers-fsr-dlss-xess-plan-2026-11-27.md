@@ -263,17 +263,17 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      the provider the context RUNS (`FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION`, was: the list's first entry) and the
      list offered (`FSR 3.1.6 active (800x450 -> 1600x900; offered: 3.1.6, 2.3.4)`). `HE_FSR_VERSION=<name prefix>`
      (`ffxOverrideVersion`, a `shortcut:`) forces one for A/Bs; unlisted or refused = the loader's choice with a warning.
-  23. **DLSS multi frame generation (RTX 50)**: the path already turned the multiplier into `numFramesToGenerate`; what
-     was missing: the ranges stopped at 4x and the maximum was asked only at init (before any DLSS-G swapchain).
-     `StreamlineDlss::frameGenSetMode` asks `numFramesToGenerateMax` once more per load (only raises `m_fgMax`, the caps read
-     it at call time). Ranges 1..6 (SL 2.14.16 documents up to 6x = max 5): `kFrameGenMax` (PlayerSettings), Preferences
+  23. **DLSS multi frame generation (RTX 50)**: the path already turned the multiplier into `numFramesToGenerate`, with the
+     maximum from `slDLSSGGetState` at init (`available (up to Nx)` in the log); what was missing: every range stopped at 4x.
+     A second ask once DLSS-G is loaded was tried and dropped: a stored 3x+ above an init maximum reads back as off
+     (`settings::frameGeneration`), so DLSS-G would never load to ask. Ranges 1..6 (SL 2.14.16 documents up to 6x = max 5): `kFrameGenMax` (PlayerSettings), Preferences
      combo Off..6x greyed by the GPU's max, catalog row, `EditorConfig` / game config clamps, `ProjectSettings.h`
      `frameGeneration`. Same combo now reads `maxFrameGeneration` for MetalFX too (Hive step 27, not run on a Mac).
      Dynamic MFG (`DLSSGMode::eDynamic`, `bIsDynamicMFGSupported`, target frame rate) not taken.
 - **Verified (22/23, 30.11., RTX 4070, exported game copies `C:\hwfg\out356*`, background):** D3D12 and Vulkan offer
   `3.1.6, 2.3.4` (4.1.2 filtered out on NVIDIA), default 3.1.6; `HE_FSR_VERSION=4` / `=9` warn and run 3.1.6;
   `HE_FSR_VERSION=2.3` runs 2.3.4 on both (D3D12 with `HE_FSR_DEBUG=1 HE_GPU_DEBUG=1`: only the known clear-value hint),
-  exit 0, 0 errors. DLSS-G with `HE_GAME_FRAMEGEN=4`: "available up to 2x", re-ask silent (max still 1), set 2x, status
+  exit 0, 0 errors. DLSS-G with `HE_GAME_FRAMEGEN=4`: "available up to 2x", set 2x, status
   0x0, 0 "Repeated slDLSSGSetOptions", 0 errors, exit 0, D3D12 and Vulkan (1.00 shown: background, as known).
   `test_player_settings` (DLSS max 6 → modes 2..6, 7 refused, max 4 → 6x reads back off, 4x kept), help audit clean.
   **Not verified:** FSR 4 itself (RX 9000: which provider the loader picks, its image, its cost; whether INT8 runs on
@@ -431,8 +431,8 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
 - **Decisions:** the dispatch sits before motion blur, unlike MetalFX; FSR's own sharpening takes AA Sharpness.
   Render scale on D3D12 only through FSR (no bilinear fallback); no supersampling (> 1 counts as 1).
   Particles get FSR's reactive mask, not velocity (AMD's guidance for alpha-blended effects).
-  Frame generation 2× only: FSR 3.1's swapchain path generates one frame; 3×/4× (DLSS MFG, RTX 50) stay
-  unavailable. FG renders at most ~half the frames it would without (pacing), as AMD's.
+  Frame generation 2× only: FSR 3.1's swapchain path generates one frame. DLSS-G offers
+  up to the GPU's reported maximum, at most 6× (item 23). FG renders at most ~half the frames it would without (pacing), as AMD's.
   Reflex: the player's mode, default On where it runs (changed from "only with DLSS-G"), at least On with DLSS-G.
   DLSS-G's UI buffer = the UI drawn twice (cheap: a few hundred quads) instead of a separate UI target + composite.
   Vulkan DLSS-G: optical flow in Streamline's interop mode (no exclusive optical-flow queue family taken).
@@ -442,7 +442,7 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   About box; the export credits are the game's job, said in the AA help); DLSS on the editor's secondary windows.
 - **Decisions (29.11.):** XeSS on D3D11 not taken (Intel: Arc only — unverifiable on the RTX 4070). XeSS-FG composites
   the UI (hudless + UI tagged) rather than Intel's default UI interpolation. XeSS 3 forces a Vulkan 1.3 instance where the
-  loader has it (`HE_XESS=0` = 1.2). The template menu offers frame generation as on/off (2x); 3x/4x stay a script's.
+  loader has it (`HE_XESS=0` = 1.2). The template menu offers frame generation as on/off (2x); 3x-6x are Preferences' / a script's.
 - **Not verified (XeSS):** Intel Arc (XMX path, XeSS-FG > 2x, Intel's driver pacing); an AMD GPU (the non-NVIDIA Vulkan
   chain was simulated with `HE_DLSS=0`, not run); XeSS-FG in fullscreen, across a resize, and switched off and on again;
   XeLL's latency measured (only its markers and sleep run).
