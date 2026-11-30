@@ -1,9 +1,9 @@
-param([string]$Name)
-# Rendered and shown frames per second from a run's 240-frame stat lines and their time stamps (C:\hwfg\<Name>.log):
+param([string]$Name, [string]$Root = "F:\hwfg")   # rungamefocus.ps1's output folder (F: on NN-WS03)
+# Rendered and shown frames per second from a run's 240-frame stat lines and their time stamps (<Root>\<Name>.log):
 # a DLSS-G or XeSS-FG run's own count (HE_DLSS_FG_STATS / HE_XESS_FG_STATS) where it has one, else FSR's
 # (HE_FSR_FG_STATS, shown = rendered + generated). The first two intervals (start-up, the swapchain switch) are left
 # out; median over the rest.
-$lines = Get-Content "C:\hwfg\$Name.log"
+$lines = Get-Content "$Root\$Name.log"
 $dlssRun = [bool]($lines | Where-Object { $_ -match '(DLSS-G|XeSS-FG) \(on\)' } | Select-Object -First 1)
 $pts = foreach ($l in $lines) {
     if ($l -notmatch '^\[(\d\d):(\d\d):(\d\d)\.(\d+)\]') { continue }
