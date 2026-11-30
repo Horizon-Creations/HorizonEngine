@@ -27,6 +27,8 @@ struct LandscapeSeries
 		++total;
 	}
 	void clear() { v.clear(); next = 0; total = 0; }
+	// The sample added last (v.back() is that only until the ring is full); 0 without one.
+	float last() const { return v.empty() ? 0.0f : (v.size() < kKeep ? v.back() : v[(next + kKeep - 1) % kKeep]); }
 	// Quantile of what is kept (0.5 = the median); 0 without a sample.
 	float at(double q) const
 	{

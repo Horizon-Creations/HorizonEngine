@@ -145,7 +145,7 @@ TEST_CASE("landscape runtime: a tile's atlas bytes come from its load job, are t
 	for (const LandscapeTileKey k : keys) CHECK_FALSE(rt.store()->tile(k)->packed);
 	rt.updateAt(cam, glm::vec3(0.0f), 5.0);
 	REQUIRE(rt.meter().uploads.total > 0);
-	CHECK(rt.meter().uploads.v.back() == doctest::Approx(static_cast<float>(keys.size())));
+	CHECK(rt.meter().uploads.last() == doctest::Approx(static_cast<float>(keys.size())));
 }
 
 TEST_CASE("landscape runtime: the meter counts every tile's wait once and what a frame's selections cost")
@@ -158,7 +158,10 @@ TEST_CASE("landscape runtime: the meter counts every tile's wait once and what a
 	CHECK(s.max() == doctest::Approx(101.0f));
 	for (size_t i = 0; i < LandscapeSeries::kKeep; ++i) s.add(7.0f);   // a ring: the old samples are gone
 	CHECK(s.max() == doctest::Approx(7.0f));
-	CHECK(s.total == 101 + LandscapeSeries::kKeep);
+	s.add(9.0f);
+	CHECK(s.last() == doctest::Approx(9.0f));   // the newest, wherever the ring put it (a slow machine's settle loop wraps it)
+	s.add(7.0f);
+	CHECK(s.total == 101 + LandscapeSeries::kKeep + 2);
 
 	LandscapeRuntime rt;
 	REQUIRE(rt.begin(smallRealWorld(), LandscapeRuntimeConfig{}));
@@ -173,8 +176,8 @@ TEST_CASE("landscape runtime: the meter counts every tile's wait once and what a
 	rt.buildFrame(viewProjRelative(cam, origin, glm::dvec3(-1, -0.2, 0.3)), origin, false, f);
 	rt.updateAt(cam, glm::vec3(0.0f), 5.0);
 	REQUIRE(rt.meter().selections.total > 0);
-	CHECK(rt.meter().selections.v.back() == doctest::Approx(2.0f));
-	CHECK(rt.meter().starvedPct.v.back() == doctest::Approx(0.0f));
+	CHECK(rt.meter().selections.last() == doctest::Approx(2.0f));
+	CHECK(rt.meter().starvedPct.last() == doctest::Approx(0.0f));
 	CHECK_FALSE(rt.meter().report().empty());
 	rt.resetMeter();
 	CHECK(rt.meter().frames == 0);
