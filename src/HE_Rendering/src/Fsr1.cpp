@@ -14,6 +14,7 @@
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #endif
 #define A_CPU 1
+#include <math.h>   // ffx_a.h's CPU half calls fabs / cos / exp2 / floor unqualified (MSVC got them through other headers)
 #include "ffx_a.h"
 #include "ffx_fsr1.h"
 #if defined(_MSC_VER)

@@ -16,11 +16,12 @@ uint32_t bits(float f) { return std::bit_cast<uint32_t>(f); }
 TEST_CASE("FSR 1: EASU constants follow AMD's setup for a 2x upscale")
 {
     const HE::Fsr1::EasuConstants c = HE::Fsr1::easu(960.0f, 540.0f, 960.0f, 540.0f, 1920.0f, 1080.0f);
-    // Output pixel -> input pixel: half the size, centred (0.5 * 0.5 - 0.5).
+    // Output pixel -> input pixel: half the size, centred (0.5 * 0.5 - 0.5). The offset is a multiply-subtract a compiler
+    // may fuse (clang on arm64 does), so it is compared as a float, not by its bits.
     CHECK(c.con0[0] == bits(0.5f));
     CHECK(c.con0[1] == bits(0.5f));
-    CHECK(c.con0[2] == bits(-0.25f));
-    CHECK(c.con0[3] == bits(-0.25f));
+    CHECK(std::bit_cast<float>(c.con0[2]) == doctest::Approx(-0.25f));
+    CHECK(std::bit_cast<float>(c.con0[3]) == doctest::Approx(-0.25f));
     // Texel steps of the 12-tap pattern, in the input texture's uv.
     CHECK(c.con1[0] == bits(1.0f / 960.0f));
     CHECK(c.con1[1] == bits(1.0f / 540.0f));

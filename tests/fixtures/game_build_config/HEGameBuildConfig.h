@@ -99,6 +99,7 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "dofFocusRange": 4.0,
     "enabled": false,
     "frameGeneration": 1,
+    "frameGenerationDynamic": false,
     "giEnabled": false,
     "giIndirectIntensity": 1.0,
     "giLightRadius": 0.5,
