@@ -32,7 +32,10 @@ C:/hw356hb/caps; "below sky" = rows 216..719):
   (0 black px); TAA resolves at 640x360. Motion blur at 0.5 changes the frame (yaw step) on both, D3D11 = D3D12 (16 px, max 2).
 - EASU vs bilinear (same frame, RCAS off): mean luma gradient in the cube band box (280,255)-(960,360) 2.599 vs 2.508 (+3.6 %),
   32k px differ. RCAS sharpness 0 vs 1: gradient 2.680 vs 4.037, 633k px differ. Both backends give identical numbers.
-- Mip bias 0.5 vs `HE_FSR_MIPBIAS=0` (MIPTEST): mean|d| 1.52, 190k px — on D3D11 too.
+- Mip bias 0.5 vs `HE_FSR_MIPBIAS=0`: MIPTEST (built-in material, `SampleBias`) mean|d| 1.52, 190k px on both; D3D11
+  painted LANDSCAPELAYERS terrain (graph material, HE_TEX_BIAS) 0.48, 396k px.
+- Scene features at the scene size, on-minus-off at 1.0 vs 0.5 (mean|d|, same quadrant split): D3D11 deferred 9.89 / 9.88,
+  GI 1.14 / 1.34, SSR (SSRTEST) 0.94 / 0.73, decals 14.93 / 14.94; D3D12 deferred 9.89 / 9.88. UITEST 0.5 vs 1.0: 0 px on both.
 - D3D12 FSR 3.1 / DLSS / XeSS at 0.5 log their own lines (`FSR 3.1.6 active (640x360 -> 1280x720…)`, `DLSS 310.9.16
   Performance`, `XeSS 2.0.2 Performance`), no FSR 1 line; pre vs new 0.029 / 0.036 / 0.017 mean = their run-to-run noise
   (pre vs pre 0.029 / 0.057). D3D11 DLSS at 0.5 stays `DLSS active (1280x720, DLAA)`, no FSR 1 (pre vs new 0.0065, noise 0.0071).
@@ -40,11 +43,12 @@ C:/hw356hb/caps; "below sky" = rows 216..719):
 - Exported game (FgWitness export copied to C:/hw356hb/game, exe + engine bundle from this tree), RenderScale 0.5 FXAA:
   D3D11 and D3D12 log `swapchain post chain active (1600x900)` + `FSR 1 (EASU + RCAS) 800x450 -> 1600x900`, run 20 s, 0
   errors; D3D12 with the debug layer: clear-value message only.
-- fxc check: all 131 embedded shaders compile; test_fsr1: 4 cases pass. Full he_tests: see the report.
+- fxc check: all 131 embedded shaders compile; he_tests (scratch APPDATA): 6629 of 6630 pass, the one failure is the known
+  GameBuildConfig fixture (test_game_build_config.cpp:156, fixed on the topic branch 017051043).
 
-**Not verified:** D3D11 debug layer (`HE_GPU_DEBUG` does nothing on D3D11, pre-existing); a picture of the exported game (log
-only); performance (not measured, GPU shared); FSR 1 at a UI-heavy frame; a FSR 3.1 <-> FXAA switch at one scale in a running
-editor (code path `fsr1LayoutStale`, not driven).
+**Not verified:** D3D11 debug layer (`HE_GPU_DEBUG` does nothing on D3D11, pre-existing); SSAO at 0.5 (no witness scene);
+a picture of the exported game (log only); performance (not measured, GPU shared); a FSR 3.1 <-> FXAA switch at one scale
+in a running editor (code path `fsr1LayoutStale`, not driven).
 
 **Decisions:** ID3DInclude as the contract says, so the two FSR 1 compiles bypass the D3D bytecode cache (~55 + 10 ms per
 start, logged as `[startup] D3DCompile fsr1/main`). EASU constants with input = texture = scene size (dedicated targets, no
