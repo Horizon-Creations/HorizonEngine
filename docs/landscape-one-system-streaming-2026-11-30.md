@@ -107,7 +107,22 @@ the atlas on the GPU 394 MB (the same tiles again), coarse world 32 MB, page poo
   Later flights that morning ran 3.7 to 7.5 ms with the machine in use: compare runs taken back to back only.
 - **CI:** 46364726855 green (`b6f0cd287`). 46372139867 Linux red on `test_jobsystem` (a race in the test, fixed in
   `c53b049e9`); 46376494275 dispatched, not read.
-- **Traps:** a flat node larger than a tier rectangle silently falls to the in-place material; `HE_RVT_TIER_LOG=1` shows it.
+- **Black blocks and stripes under the camera, far from the origin (`92eed7b20`, Metal):** the ground's vertex stage
+  multiplied the origin-relative position with the view-projection in float; the picture survives that, the depth does not
+  (it is the difference of z and w, 2 * near: millimetres of rounding per vertex are metres of depth). The deferred
+  resolve read the ground's position below the ground, so it shadowed itself with the cascades and with GI; forward was
+  clean. Now `MetalLandscape::encode` folds the camera into the matrix in double and the vertex functions multiply
+  (position - camera); the material's vertex stage under `HE_LS_CLIP_CAMERA_RELATIVE`, set for Metal only. Catania 60 km
+  out, look-down pan and along the ground, GI off and on: 12.9 % black in the worst frame -> 0.00 %. Metal's caster bias
+  for the ground (`FarOriginPrecision.h`, point 2) covered this and is removed.
+  **Open, needs Windows:** D3D11, D3D12, Vulkan and OpenGL still multiply the origin-relative position (and keep the
+  caster bias): fold `cameraRel` into the matrix where each fills the landscape's globals, subtract it in their vertex
+  functions, set the define for their material variant. Not looked at: the mesh passes at 50 km (their matrix is made per
+  object on the CPU, so the same cancellation is one constant per object there).
+- **Traps:** `he_flythrough.py --set` writes into the config of its `--cfgdir` and the value stays for every later run with
+  that folder (a `RenderPath=0` made hours of "deferred" runs forward ones): a fresh config per run. Catania's day runs in
+  120 s: switch the cycle off in a copy of the scene for anything about shadows.
+  A flat node larger than a tier rectangle silently falls to the in-place material; `HE_RVT_TIER_LOG=1` shows it.
   `git apply -R` of a file and back can leave its object stale: `touch` the files. A changed `LandscapeRuntimeConfig`
   needs `landscape_gpu_check` rebuilt too (it failed with a config error from a stale binary). `scripts/he_shot.py --help`
   writes a picture into the tracked file `--help` at the repo root (checked in by `4f8bdb988`).
