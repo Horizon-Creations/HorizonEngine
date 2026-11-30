@@ -792,6 +792,9 @@ namespace HE
 			}
 #endif
 
+			// A latency reducer's sleep (AMD Anti-Lag 2) belongs right before the input is read, so the frame starts
+			// with the freshest input it can get. No-op without one.
+			if (m_renderer) m_renderer->LatencyInputPoint();
 			{
 				HE_PROFILE_SCOPE_N("PollEvents");
 				m_window->PollEvents();

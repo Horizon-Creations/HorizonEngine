@@ -359,6 +359,8 @@ public:
         bool dynamicFrameGenerationDLSS = false;
         // NVIDIA Reflex low latency (D3D12 / Vulkan with Streamline on an NVIDIA GPU; SetLowLatencyMode).
         bool supportsReflex = false;
+        // AMD Anti-Lag 2 (D3D11 / D3D12 / Vulkan on an AMD GPU whose driver offers it; SetLowLatencyMode >= 1 = on).
+        bool supportsAntiLag = false;
         // A second window with its own widget tree (docs/he-apps-plan.md §13.3).
         // Reported by the backends that actually DRAW into one: Software (its own
         // SDL surface per window) and Metal (a layer per window). OpenGL, Vulkan
@@ -1243,6 +1245,13 @@ public:
     void SetFrameGenerationDynamic(bool on) { m_frameGenDynamic = on; }
     bool GetFrameGenerationDynamic() const { return m_frameGenDynamic; }
 
+    // ── Latency: the point right before a frame polls input ───────────────────
+    // Application's loop calls LatencyInputPoint() just before it polls events; a backend with a latency reducer that
+    // wants that point (AMD Anti-Lag 2: "just before the input is polled") installs its hook once. Not virtual, for the
+    // reason SetWaterRipples gives; the member sits after every other one.
+    void LatencyInputPoint() { if (m_latencyInputPoint) m_latencyInputPoint(); }
+    void SetLatencyInputPointHook(std::function<void()> hook) { m_latencyInputPoint = std::move(hook); }
+
 protected:
     OverlayCallback      m_overlayCallback;
     HE::RenderPath       m_renderPath           = HE::RenderPath::Forward;
@@ -1263,4 +1272,5 @@ protected:
     WaterRippleBlock     m_waterRipples;
     HE::LandscapeProvider m_landscapeProvider;
     bool                 m_frameGenDynamic = false;
+    std::function<void()> m_latencyInputPoint;
 };

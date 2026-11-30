@@ -2411,6 +2411,7 @@ namespace settings {
         int  maxFrameGenerationXeSS = 1; // Intel XeSS-FG's, with XeSS as the upscaler
         bool dynamicFrameGenerationDLSS = false; // NVIDIA dynamic multi frame generation, with DLSS
         bool reflex = false;             // NVIDIA Reflex low latency (Streamline on an NVIDIA GPU)
+        bool antiLag = false;            // AMD Anti-Lag 2 (an AMD GPU whose driver offers it)
     };
     inline constexpr const char* kLowLatencyModes[] = { "Off", "On", "OnBoost" };
     // The upscaler names (the AAMethod each stands for) and the quality modes,
@@ -2502,8 +2503,9 @@ namespace settings {
     bool        isFrameGenerationDynamicAvailable();
     void        setFrameGenerationDynamic(bool on);
     bool        frameGenerationDynamic();            // effective
-    // NVIDIA Reflex low latency: "Off", "On", "OnBoost" where Reflex runs (an NVIDIA GPU with Streamline), else none.
-    // Default On (NVIDIA's guideline); with DLSS frame generation the renderer keeps it at least On.
+    // Low latency: NVIDIA Reflex "Off", "On", "OnBoost" where Reflex runs (an NVIDIA GPU with Streamline), AMD Anti-Lag 2
+    // "Off", "On" where it runs (an AMD GPU and driver), else none. Default On; with DLSS frame generation the renderer
+    // keeps Reflex at least On.
     std::vector<std::string> lowLatencyModes();
     bool        isLowLatencyAvailable();
     void        setLowLatency(const std::string& mode);

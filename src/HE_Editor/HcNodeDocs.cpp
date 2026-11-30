@@ -1080,10 +1080,11 @@ namespace
 	  "upscaler first." },
 	{ "settings.lowLatencyModes",
 	  "The low-latency modes this machine offers: \"Off\", \"On\" and \"OnBoost\" "
-	  "(NVIDIA Reflex, on an NVIDIA GPU); empty elsewhere." },
+	  "(NVIDIA Reflex, on an NVIDIA GPU), \"Off\" and \"On\" (AMD Anti-Lag 2, on "
+	  "an AMD GPU); empty elsewhere." },
 	{ "settings.isLowLatencyAvailable",
-	  "True when NVIDIA Reflex low latency runs here (Available Low Latency Modes "
-	  "is not empty)." },
+	  "True when NVIDIA Reflex or AMD Anti-Lag 2 runs here (Available Low Latency "
+	  "Modes is not empty)." },
 	{ "settings.setLowLatency",
 	  "Choose the low-latency mode (one of Available Low Latency Modes). Save "
 	  "Settings keeps it. With DLSS frame generation Reflex stays at least On "

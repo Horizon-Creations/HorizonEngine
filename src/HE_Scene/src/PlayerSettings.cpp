@@ -414,14 +414,16 @@ bool frameGenerationDynamic()
     return isFrameGenerationDynamicAvailable() && s.values.frameGenerationDynamic.value_or(s.host.frameGenerationDynamic);
 }
 
-// NVIDIA Reflex low latency (with frame generation it runs anyway: DLSS-G requires it, the renderer keeps it at least On).
+// NVIDIA Reflex low latency (with frame generation it runs anyway: DLSS-G requires it, the renderer keeps it at least On),
+// or AMD Anti-Lag 2 (on / off only: it has no boost). A GPU has one of the two.
 std::vector<std::string> lowLatencyModes()
 {
-    if (!support().reflex) return {};
-    return { std::begin(kLowLatencyModes), std::end(kLowLatencyModes) };
+    if (support().reflex) return { std::begin(kLowLatencyModes), std::end(kLowLatencyModes) };
+    if (support().antiLag) return { "Off", "On" };
+    return {};
 }
 
-bool isLowLatencyAvailable() { return support().reflex; }
+bool isLowLatencyAvailable() { return support().reflex || support().antiLag; }
 
 void setLowLatency(const std::string& mode)
 {
@@ -429,7 +431,7 @@ void setLowLatency(const std::string& mode)
     if (std::find(modes.begin(), modes.end(), mode) == modes.end())
     {
         HE_LOG_WARN(Script, "settings.setLowLatency: \"%s\" is not available here — ignored "
-                    "(settings.lowLatencyModes lists what is: NVIDIA Reflex)", mode.c_str());
+                    "(settings.lowLatencyModes lists what is: NVIDIA Reflex or AMD Anti-Lag 2)", mode.c_str());
         return;
     }
     state().values.lowLatency = mode;
@@ -437,8 +439,11 @@ void setLowLatency(const std::string& mode)
 
 std::string lowLatency()
 {
-    if (!support().reflex) return "Off";
-    return state().values.lowLatency.value_or("On");   // NVIDIA's guideline: Reflex on by default where it runs
+    if (!isLowLatencyAvailable()) return "Off";
+    // NVIDIA's guideline: Reflex on by default where it runs; Anti-Lag 2 the same. A saved "OnBoost" (Reflex's) on a
+    // GPU with Anti-Lag 2 reads as "On", the nearest it has.
+    const std::string m = state().values.lowLatency.value_or("On");
+    return (m == "OnBoost" && !support().reflex) ? "On" : m;
 }
 
 int lowLatencyModeFor()

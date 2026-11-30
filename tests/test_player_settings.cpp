@@ -406,6 +406,17 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::lowLatencyModeFor() == 2);
     g.reflex = false;
     CHECK(settings::lowLatencyModeFor() == 0);   // the saved choice stays, this machine cannot run it
+    // AMD Anti-Lag 2: on / off only; Reflex's saved "OnBoost" reads as its nearest, "On".
+    g.antiLag = true;
+    CHECK(settings::lowLatencyModes() == std::vector<std::string>{ "Off", "On" });
+    CHECK(call("settings.isLowLatencyAvailable")[0].b);
+    CHECK(settings::lowLatency() == "On");
+    CHECK(settings::lowLatencyModeFor() == 1);
+    call("settings.setLowLatency", { Value::ofString("OnBoost") });   // not Anti-Lag's: refused, the saved one stays
+    settings::setLowLatency("Off");
+    CHECK(settings::lowLatencyModeFor() == 0);
+    settings::setLowLatency("On");
+    g.antiLag = false;
 
     // A saved choice this machine cannot run reads back as the fallback.
     settings::setUpscaler("FSR");

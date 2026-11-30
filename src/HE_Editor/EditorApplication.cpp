@@ -16659,6 +16659,7 @@ void EditorApplication::setPlayMode(bool play)
 				g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
 				g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
 				g.reflex = c.supportsReflex;
+				g.antiLag = c.supportsAntiLag;
 				return g;
 			};
 			HE::api::settings::install(std::move(host));

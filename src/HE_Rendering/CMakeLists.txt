@@ -228,6 +228,21 @@ else()
     message(STATUS "HorizonRendering: Vulkan backend disabled (SDK not found)")
 endif()
 
+# ─── AMD Anti-Lag 2 (D3D11 / D3D12 SDK headers in vendor/amd-antilag2, Vulkan's VK_AMD_anti_lag) ─────────────
+# One small library the three Windows-capable backends link; elsewhere it compiles to "unavailable".
+add_library(he_antilag2 STATIC
+    src/Backends/AntiLag/AntiLag2.cpp
+    include/Backends/AntiLag/AntiLag2.h)
+target_include_directories(he_antilag2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE}
+                                       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/amd-antilag2)
+target_link_libraries(he_antilag2 PRIVATE HorizonCore)
+target_compile_features(he_antilag2 PUBLIC cxx_std_20)
+target_compile_definitions(he_antilag2 PRIVATE HE_RENDERING_BUILD_DLL)
+if(HE_VULKAN_ENABLED)
+    target_link_libraries(he_antilag2 PRIVATE Vulkan::Vulkan)
+    target_compile_definitions(he_antilag2 PRIVATE HE_ANTILAG2_VK)
+endif()
+
 # ─── Metal Backend (macOS) ─────────────────────────────────────────────────────
 if(APPLE)
     add_library(RendererMetal STATIC
