@@ -191,6 +191,7 @@ namespace HE::landscape
             // cannot be drawn: out of range, before the first fill, paused. A material with RVT nodes would otherwise draw a Read
             // of a pool that holds nothing there.
             HE::UUID   fallback;
+            HE::UUID   nearWhole;   // what SetRvtNearMaterial was last given (the fallback, once there is one)
             uint64_t   fallbackHash = 0;          // the liveHash it was made at
             bool       fallbackOn = false;        // the renderer draws it for this landscape now
             // RVT 2.0 step 3: the material graph cut at its RVT nodes, and what the pages read of the ground.

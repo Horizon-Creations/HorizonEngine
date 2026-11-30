@@ -108,12 +108,15 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 	// FNV-1a of glsl + "\n//GB\n" + glslGBuffer of makeArrayGraph() through generateFragment, taken
 	// from a build of e6d4920d, the commit before the Groups pin existed. Any change here changes
 	// every existing graph's text and with it their pipeline caches.
+	// Retaken for Thema 357, which did change every graph's text on purpose: two more varyings in the
+	// header (vWorldLo / vWorldHi), one more argument (the origin's hex) on the bombing helpers, and the
+	// normal frame's position derivatives from vWorldLo.
 	for (const bool plain : { false, true })
 	{
 		CAPTURE(plain);
 		const HE::MatShaderGen gen = HE::generateFragment(makeArrayGraph(plain));
 		const uint64_t h = fnv1a(gen.glsl + "\n//GB\n" + gen.glslGBuffer);
-		CHECK(h == (plain ? 0x38da6e5dc31502aaULL : 0xcebe9db1000ebfb8ULL));
+		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));
 		CHECK(gen.glsl.find("heBombGridV") == std::string::npos);
 		CHECK(gen.glsl.find("heBombTapV") == std::string::npos);
 	}

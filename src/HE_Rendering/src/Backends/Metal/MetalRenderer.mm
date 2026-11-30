@@ -13433,7 +13433,17 @@ void MetalRenderer::ApplyRvtSwaps()
 			if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
 			{
 				// The native near view: a chunk close to the camera keeps the landscape's own material (SetRvtNearChunks).
-				if (m_rvtNear.keeps(o)) continue;
+				// One that reads the virtual texture itself has no pages to read: the whole material instead (SetRvtNearMaterial).
+				if (m_rvtNear.keeps(o))
+				{
+					if (const HE::UUID whole = m_rvtNear.wholeOf(o); whole != HE::UUID{})
+					{
+						o.materialAssetId = whole;
+						o.paramOverride.clear();
+						o.sections.clear();
+					}
+					continue;
+				}
 				o.materialAssetId = sw->second.consumerMat;
 				o.paramOverride.clear();
 				o.sections.clear();
