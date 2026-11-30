@@ -7335,6 +7335,7 @@ void MetalRenderer::Shutdown()
 	if (m_smaaPipeline)         { CFBridgingRelease(m_smaaPipeline);         m_smaaPipeline = nullptr; }
 	for (void** p : { &m_fsr1EasuPipeline, &m_fsr1RcasPipeline, &m_fsr1Sampler })
 		if (*p) { CFBridgingRelease(*p); *p = nullptr; }
+	m_fsr1Tried = false;   // a later init may build them again
 	DestroyFsr1Targets();
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
@@ -15954,6 +15955,7 @@ bool MetalRenderer::EnsureFsr1Pipelines()
 	if (m_fsr1EasuPipeline && m_fsr1RcasPipeline) return true;
 	if (m_fsr1Tried) return false;
 	m_fsr1Tried = true;
+	const auto t0 = std::chrono::steady_clock::now();   // translated on the render thread: the first scaled frame pays it
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	NSError* err = nil;
 	// The fullscreen triangle of the AA slot; the FSR fragments read only [[position]], so it pairs with any of them.
@@ -15997,6 +15999,8 @@ bool MetalRenderer::EnsureFsr1Pipelines()
 	m_fsr1Sampler      = (void*)CFBridgingRetain([device newSamplerStateWithDescriptor:sd]);
 	m_fsr1EasuPipeline = (void*)CFBridgingRetain(easu);
 	m_fsr1RcasPipeline = (void*)CFBridgingRetain(rcas);
+	HE_LOG_INFO(RHI, "MetalRenderer: FSR 1 pipelines ready (GLSL -> MSL + compile, %.0f ms)",
+	            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 	return true;
 }
 

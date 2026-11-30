@@ -621,19 +621,28 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   - MIPTEST (checker floor) at 0.5, bias on vs `HE_MFX_MIPBIAS=0`: FSR 1 deferred 0.351/255, forward (`RENDERPATH=0`) 0.352,
     MetalFX 0.362; MetalFX at 1.0 0.016 (= noise, bias 0). Floor contrast FSR 1 1.97 (native 1.98, unbiased 1.54).
   - game, FXAA 0.5, direct to window 1280x720 → 2560x1440 under `MTL_DEBUG_LAYER=1`: no validation message, exit clean;
-    captures (offscreen path) EASU 0.858 vs bilinear 0.752 gradient; TAA 0.5 runs FSR 1 too; splash UI full-frame at 0.5;
-    scale 1.0 md5-identical before/after the UI change.
+    captures (offscreen path) EASU 0.858 vs bilinear 0.752 gradient; TAA 0.5 runs FSR 1 too; splash UI full-frame at 0.5.
+    At scale 1 the UI change is a no-op by construction (uiWidth == width); the game's md5 match there only saw the splash.
   - MetalFX FG 2x: with `HE_MFX_FG_STATS=1` 480 generated / 480 rendered, without it no stats line; 0 errors both.
+  - First scaled frame: `FSR 1 pipelines ready (GLSL -> MSL + compile, 13 ms)` (logged once; render thread).
+  - Editor scale 1.0 after the UI change vs before: 0.010/255, run-to-run noise 0.007 (sky lower band only).
+  - GPU time (step 25, Mac half; `GPUTIME=300,2560x1440`, SHADOWINSTTEST night sky, 2 interleaved rounds, medians agree to
+    0.2 ms): FXAA 1.0 116.2 → FSR 1 0.5 62.9 ms; MetalFX 1.0 63.8 → 0.5 25.1 ms. Native FXAA's 116 vs MetalFX-native 64 is
+    the sky (temporal modes take a cheaper cloud path), not the scaler; not looked into.
   - OpenGL on macOS (GL 4.1, the shim): `he_shot.py RHI=OpenGL AA=1 RENDERSCALE=0.5` logs FSR 1 640x360 → 1280x720 and
     renders the same picture as Metal's FSR 1 (not flipped; 2.4/255 apart, the backends' usual difference).
-- **Not verified:** the direct path's image (only the log + validation; the drawable is not read back); RCAS answering AA
-  Sharpness (no dump knob); FSR 1 GPU time on Metal; a build without the translator (`HE_ENABLE_SHADERC=OFF`: should fall back,
+- **Not verified:** the graph-material half of the bias (`giParams[3]` → `HE_TEX_BIAS`) in a picture: wired like D3D12 /
+  Vulkan, but MIPTEST is a plain material and the MATTESTASSET sphere did not come into frame with CAMZ=6 / MATTESTPOS=0,0,0;
+  the built-in albedo of skinned / instanced draws; the direct path's image (only the log + validation; the drawable is not
+  read back); RCAS answering AA Sharpness (no dump knob; TAA + scale sharpens twice, TAA's slot then RCAS, as D3D11 / D3D12);
+  `HE_DUMP_FOLIAGETEST` on the tile world (Windows' Next: not attempted, it needs the tile-world setup, not Metal work); a build without the translator (`HE_ENABLE_SHADERC=OFF`: should fall back,
   not run); an Intel/AMD Mac; `giRvtAlbedo` (GI ray-hit RVT lookup, MetalRenderer.mm ~2986/3519) left unbiased on purpose
   (ray footprint, not a raster pixel); `MetalLandscape.mm` / `MetalShaderManager.mm` shaders not looked at for the bias;
   `test_*` beyond the he_tests run in the Hive post.
-- **Fallen:** `test_editor_help` was red on all CI platforms since a5fae1b10 (rendering#upscaling not in the shipped manual
-  bundle). 68e50b12a swaps in only the rendering page from Website aa09e28: `build_docs_bundle.py` against this Mac's Website
-  checkout would DROP sections the bundle has (water, GitHub, audio) — they come from a docs source that is not here.
-  Full ctest after it: 411/411.
+- **Fallen:** `test_editor_help` was red locally since a5fae1b10 (rendering#upscaling not in the shipped manual bundle; no CI
+  run had covered that commit yet). 858953e7f adds only Website aa09e28's `quality` / `upscaling` sections and the performance
+  row to the bundle's rendering page (68e50b12a had swapped the whole page and lost its volumetric-fog / weather-sound text).
+  `build_docs_bundle.py` against this Mac's Website checkout would DROP sections the bundle has (water, GitHub, audio): they
+  come from a docs source that is not here. Whoever holds it should regenerate. Full ctest: 411/411.
 - **Next:** (1) a visible-window run (owner's OK) for MetalFX FG pacing and the direct path's picture; (2) skip the
-  velocity pass under the spatial scaler; (3) step 25's Metal numbers (FSR 1 / MetalFX GPU time, `HE_DUMP_GPUTIME`).
+  velocity pass under the spatial scaler; (3) a graph-material MIPTEST variant to witness `HE_TEX_BIAS` on Metal.
