@@ -56,3 +56,21 @@
   supersampling, "only through an upscaler") and the tooltip :488-491; PlayerSettings.cpp:326 offers no scale modes
   without a temporal upscaler (project RenderScale still applies); plan-doc item 11 "OpenGL has no render scale" is
   stale; release note. 2. Merge with the D3D worktree's branch. 3. GL built-in albedo bias if wanted.
+
+## Step 6 (Vulkan): static velocity from the depth (D3D12's 8918dac59)
+
+- **Done:** before the objects' velocity pass a fullscreen pass (`taa_static_velocity.frag`, own render pass
+  `m_taaStaticVelRP`, depth sampled SHADER_READ_ONLY through the fog's set) writes the camera's own motion for every
+  pixel the depth holds: now = viewProjJit·inv(viewProjJit), prev = prevJitHere·inv(viewProjJit), in double
+  (motionBlurReproject); the objects' pass then opens as `m_taaVelocityLoadRP` (colour LOAD, compatible) and skips
+  foliage clusters and objects whose transform equals last frame's or is first seen. Skinned + landscape still draw.
+  `HE_TAA_STATICVEL=0` = old draws. Vulkan now has `HE_TAA_VELOCITY_STATS` / `_PGM` / `_RAW` (velocity image got
+  TRANSFER_SRC). Code: VulkanRenderer.h:1417, .cpp:7471 (passes/pipeline), :7839-7942 (encodeTaaVelocity), :8001/:8049.
+- **Verified** (editor dumps, SHADOWINSTTEST, SKYTEST CAMY 3 CAMZ 9 PITCH -12, TAA, 40 frames, MB off, raw diff
+  `sv\veldiff.py`): slide PANMOVE 0.05 — 312665 moving px both ways, max diff 0.0024 px, rms 0.00043; yaw PANYAW 0.4 —
+  312368 px, max 0.0051 px, rms 0.00050 (D3D12: 312970, 0.0024 / 0.0051). `HE_GPU_DEBUG=1` slide on/off and yaw on: 0
+  errors. FSR 3.1 (AA 5) and FSR 1 (TAA, 0.5) dumps: own log lines, velocity on vs off max 0.0012 px, FSR 1 image
+  identical below the sky, FSR 3.1 0.026 (its run noise). Captures in `C:/hw356gb/sv`.
+- **Not verified:** the cut-out case itself — `HE_DUMP_FOLIAGETEST` draws nothing on this branch (legacy terrain), so
+  an alpha-cut plant over ground was never in a frame; a moving (non-skinned) object's own velocity over the static
+  field (the witness scene's cubes stand still).
