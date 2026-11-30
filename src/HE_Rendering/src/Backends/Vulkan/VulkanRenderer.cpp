@@ -12451,7 +12451,7 @@ void VulkanRenderer::drawSkyFrom(VkCommandBuffer cmd, bool hdr, const glm::mat4&
 }
 
 // The cube's image, face views, framebuffers and sampler, created on the first frame the reflections run (it costs
-// 6 x 128 x 128 x 8 bytes). false = unusable; the kernels then get the dummy cube and a zero flag.
+// 6 x 256 x 256 x 8 bytes). false = unusable; the kernels then get the dummy cube and a zero flag.
 bool VulkanRenderer::ensureSkyReflCube()
 {
     if (m_skyReflCubeView) return true;

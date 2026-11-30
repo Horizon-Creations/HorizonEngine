@@ -1324,10 +1324,11 @@ private:
 	};
 	SkyUBO                m_skyUBO[2];
 	// GI-reflection sky cube (the Vulkan twin of OpenGL's RenderSkyReflCube / Metal's EncodeSkyReflCube, topic 173):
-	// the REAL sky - clouds, weather - drawn around the camera into six 128x128 faces every frame the reflections run.
-	// A reflection ray that hits nothing reads it, so a water surface mirrors the clouds; without it a miss returned
-	// nothing and the material fell back to the cloudless analytic heSkyEnv cube. HE_GIREFL_SKY=0 turns it off.
-	static constexpr int kSkyReflCubeSize = 512;
+	// the REAL sky - clouds, weather - drawn around the camera into six 256x256 faces, a rotating slice of them per frame
+	// (see kSkyReflFacesPerFrame below). A reflection ray that hits nothing reads it, so a water surface mirrors the
+	// clouds; without it a miss returned nothing and the material fell back to the cloudless analytic heSkyEnv cube.
+	// HE_GIREFL_SKY=0 turns it off.
+	static constexpr int kSkyReflCubeSize = 256;
 	SkyUBO                m_skyReflUBO[2][6];
 	VkRenderPass          m_skyReflRP        = VK_NULL_HANDLE;
 	VkPipeline            m_skyReflPipe      = VK_NULL_HANDLE;
@@ -1339,8 +1340,10 @@ private:
 	VkSampler             m_skyReflSampler   = VK_NULL_HANDLE;
 	bool                  m_skyReflValid     = false;   // this frame's cube holds the sky (the kernels read it only then)
 	// The clouds drift slowly and the cube is camera-centred, so only kSkyReflFacesPerFrame of its six faces are redrawn
-	// each frame (all six cost 0.3 ms on the RTX 4070); the others keep their last picture. The first frame draws all six.
-	static constexpr uint32_t kSkyReflFacesPerFrame = 2;
+	// each frame; the others keep their last picture. The first frame draws all six. Sized like Metal's fix (16335996d,
+	// docs/gi-rvt-metal-2026-11-20.md): 256x256 x 1 face/frame instead of 512x512 x 2 - the bake was the single biggest
+	// GPU cost in a GI-reflection frame (baseline: docs/gi-rvt-windows-baseline-2026-11-30.md).
+	static constexpr uint32_t kSkyReflFacesPerFrame = 1;
 	bool                  m_skyReflBaked     = false;
 	uint32_t              m_skyReflPhase     = 0;
 	bool                  ensureSkyReflCube();

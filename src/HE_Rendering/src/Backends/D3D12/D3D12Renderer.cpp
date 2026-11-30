@@ -9461,11 +9461,13 @@ struct D3D12RendererImpl
     }
 
     // GI-reflection sky cube (the D3D12 twin of OpenGL's RenderSkyReflCube / Metal's EncodeSkyReflCube, topic 173): the REAL
-    // sky - clouds, weather - drawn around the camera into six 128x128 faces; a reflection ray that hits nothing reads it, so a
+    // sky - clouds, weather - drawn around the camera into six 256x256 faces; a reflection ray that hits nothing reads it, so a
     // mirror shows clouds instead of the cloudless analytic cube. Only kSkyReflFacesPerFrame of the six faces are redrawn per
-    // frame (the clouds drift slowly; all six cost 0.3 ms), the first frame draws all of them. HE_GIREFL_SKY=0 turns it off.
-    static constexpr UINT k_skyReflSize = 512;
-    static constexpr UINT k_skyReflFacesPerFrame = 2;
+    // frame (the clouds drift slowly), the first frame draws all of them. HE_GIREFL_SKY=0 turns it off. Sized like Metal's fix
+    // (16335996d, docs/gi-rvt-metal-2026-11-20.md): 256x256 x 1 face/frame instead of 512x512 x 2 - the bake was the single
+    // biggest GPU cost in a GI-reflection frame (baseline: docs/gi-rvt-windows-baseline-2026-11-30.md).
+    static constexpr UINT k_skyReflSize = 256;
+    static constexpr UINT k_skyReflFacesPerFrame = 1;
     ComPtr<ID3D12Resource>       skyReflTex;       // Texture2DArray x6, RGBA16F
     ComPtr<ID3D12DescriptorHeap> skyReflRtvHeap;   // 6 face RTVs
     D3D12_RESOURCE_STATES        skyReflState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
