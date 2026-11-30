@@ -65,13 +65,35 @@ the atlas on the GPU 394 MB (the same tiles again), coarse world 32 MB, page poo
   flat rule (D3D / Vulkan / GL draw skirts since `0a963692b`, so they get flat nodes of level 4 now) and the tier-edge split.
   A world with relief BESIDE flat ground at eye height. Edits while the coarse relief is being remade (no flat node above the
   tiles for those frames: within the tolerance by construction, not looked at).
-- **Open, in the order the numbers give:**
-  1. Painting is the flight's largest item (2.9 ms a frame) and the frames that paint are GPU-bound: a page is three
-     `RenderSceneImage` of the whole frame pipeline (colour, normal, surface). One pass with three targets, or a page pass
-     that is not the frame pipeline. A page waits 183 frames at the 95th percentile.
-  2. Memory: tiles are held twice (CPU + atlas, 744 MB). A tile beyond the range of its fine levels needs only its coarse
-     mips (level 0 is three quarters of it; 87 % of the loaded disc lies beyond 3.5 km): load by level, re-load nearer.
-  3. Why 64 m cells change the picture (then the cap can go: 4.75 instead of 5.30 ms on view 4).
-  4. No render thread: the main thread encodes every pass. The workers do not wait for the GPU.
+- **The four open points, as they stand (30.11., second round; commits `7aca73b47`, `28d8748ce`, `7317e7670`, `c53b049e9`,
+  merge of release/0.8.0 `e1338f7c6`):**
+  1. **Painting: done in part.** A page is still three passes over the scene (colour, normal, surface), but each now ends
+     after the scene pass: `rvtStore` (compute, `MetalRenderer.mm`, in `kRvtPackMSL`) writes the HDR target into the pool
+     slice inside the frame's command buffer. No tonemap pass, no filter pass, no second command buffer, no page target.
+     Flight: painting p50/p95 2.95/6.3 -> 2.2/3.9 ms, frame work 6.6/11.1 -> 5.85/9.6 ms. `HE_RVT_PAGE_STORE=0` is the old
+     way. Pictures: no pixel over the luminance-24 criterion against the old way; byte differences 0.3-2.0 % of samples,
+     run-to-run of the old way 0.6-1.1 % (not separated further). NOT done: one pass with three targets (needs a
+     material fragment variant with three outputs; nothing in the engine has one).
+  2. **Tiles held twice: done.** `LandscapeStore::shedData` (called from `LandscapeRuntime::updateAt`): a resident tile
+     the atlas holds, farther than `cpuDataRadiusM` (3 km, or the readers' reach if larger) x 1.25 from every anchor
+     (camera, physics, navigation), drops its decoded data and keeps its place; `tile()` is null for it, `serial()` stays,
+     so the atlas does not upload again; nearer than the radius it is loaded again (`derive=false`: no relief, no
+     packing). Counter 350 -> 89 MB; heap in use 918 -> 634 MB; **process footprint only 50 MB lower**: macOS keeps the
+     freed pages in its zones (`malloc_zone_pressure_relief` gave back 0). Frame time and pictures unchanged (flight,
+     frames compared). `HE_LANDSCAPE_DATA_RADIUS=0` switches it off. Readers checked for null: GI, water, navigation,
+     foliage, physics, atlas.
+  3. **64 m cells: closed, the cap stays** (comment at the cap in `LandscapeRuntime.cpp`): 32 m cells are bit-identical
+     from 1 to 137 km from the origin, 64 m shows from 28 km. Only a per-fragment position would lift it.
+  4. **Render thread: not built.** Sample of the flight's main thread: waiting for the GPU is 0.6 % of its work, so a
+     render thread wins back no wait; it could only overlap the encode with the rest of the frame (UI + scene systems,
+     about 15 %) at a frame of latency. A page render on a worker is not possible as it is: `RenderSceneImage` swaps some
+     twenty renderer members and encodes through the primary window's frame. Its own topic.
+- **Next lever the same sample shows:** `UploadRvtTable` is 417 of the main thread's ~2900 working samples (about 1.1 ms a
+  frame): a third whole uploads (parallel remap), a third the blits of the rectangles, a third the remap loop. Count
+  whole uploads and rectangles per frame first.
+- **CI:** 46364726855 green (`b6f0cd287`). 46372139867 Linux red on `test_jobsystem` (a race in the test, fixed in
+  `c53b049e9`); 46376494275 dispatched, not read.
 - **Traps:** a flat node larger than a tier rectangle silently falls to the in-place material; `HE_RVT_TIER_LOG=1` shows it.
-  `git apply -R` of a file and back can leave its object stale: `touch` the files.
+  `git apply -R` of a file and back can leave its object stale: `touch` the files. A changed `LandscapeRuntimeConfig`
+  needs `landscape_gpu_check` rebuilt too (it failed with a config error from a stale binary). `scripts/he_shot.py --help`
+  writes a picture into the tracked file `--help` at the repo root (checked in by `4f8bdb988`).
