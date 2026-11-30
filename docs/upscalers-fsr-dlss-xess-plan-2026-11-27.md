@@ -71,8 +71,9 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   that answers `Fsr1::headerText(name)`; OpenGL (#version 410) prepends the text, with a bit-exact `packHalf2x16` /
   `unpackHalf2x16` shim before it (GLSL 4.10 lacks them; ffx_a.h's GLSL helpers name them); Vulkan compiles
   `shaders/fsr1_easu.frag` / `fsr1_rcas.frag` at build time with `glslc -I vendor/fidelityfx-fsr1`. All four spike-compiled
-  on 30.11. (fxc ps_5_0, glslangValidator 4.10 core + shim, glslc). Metal: MetalFX spatial stays its scaler; FSR 1 on
-  Metal is left to a Mac.
+  on 30.11. (fxc ps_5_0, glslangValidator 4.10 core + shim, glslc). Metal (30.11., Mac): the same GLSL with the headers
+  spliced in, translated to MSL by he::shaderc at the first scaled frame; MetalFX (AA = MetalFX) keeps its own scalers.
+  See "Handoff — Metal: FSR 1, mip bias, UI size" at the end.
 - **Witness per backend:** scale 1.0 identical to before (no FSR 1 pass in the log); 0.5 logs
   `FSR 1 (EASU + RCAS) WxH -> WxH` and renders a quarter of the pixels; EASU keeps the cube band's edge gradient above a
   bilinear stretch of the same frame; RCAS answers AA Sharpness (0 vs 1 differ); debug layer / validation clean;
@@ -591,3 +592,44 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   D3D12Renderer.cpp:15660 / Vulkan's; a shared helper beside `UpscaleMipBias` would end that (touches IRenderer.h: full rebuild).
 - **Next:** (1) the UI layout size under render scale on Metal's direct path; (2) a scripted-pan witness for interpolation in motion;
   (3) skip the velocity pass while the spatial scaler is in use; (4) Metal's mip bias under MetalFX (still open, see above).
+
+## Handoff — Metal: FSR 1, mip bias, UI size, step 28 (30.11.2026, Mac)
+
+- **Topic / steps:** Hive 356, steps 7 (FSR 1 on Metal), 4 (Metal half of the mip bias), 28; branch
+  `claude/upscaling-fsr-dlss-xess`, commits 38e03b2c1, 64b7ad23c. Only `MetalRenderer.{h,mm}`, `HE_Rendering/CMakeLists.txt`
+  (RendererMetal links `he_fsr1`), `Fsr1.h` comment, this doc.
+- **FSR 1 on Metal** (the 30.11. contract above): `Fsr1Glsl` (MetalRenderer.mm:15929) is Vulkan's `fsr1_easu.frag` /
+  `fsr1_rcas.frag` with `Fsr1::headerText` spliced in; `EnsureFsr1Pipelines` (:15952) translates it once with
+  `he::shaderc::compile(..., Target::Msl)` (push constant → `[[buffer(0)]]`, InputTex → texture/sampler 0, entry `main0`) and
+  pairs it with the AA slot's `fxaaVertex`. Frame (:20189): `fsr1Scaled` = render size < output, AA is not a working MetalFX,
+  pipelines ready, `HE_FSR1` not `0`. `EncodeFsr1` (:16029) runs the AA slot (FXAA / SMAA / TAA sharpen / blit) at the render
+  size into `m_fsr1In` (depth `m_hdrDepth`), then EASU into `m_fsr1Easu`; RCAS (`rcasStops(AA Sharpness)`) replaces the AA
+  slot in the editor viewport pass (:20698) and the game's direct pass (:20774), UI after it. Log line
+  `MetalRenderer: FSR 1 (EASU + RCAS) WxH -> WxH`. A translation/compile failure logs a warning once and keeps the old
+  bilinear stretch. TAA + scale = TAA at the render size, then EASU (as on the other backends).
+- **Mip bias** (:20198): `m_texMipBias = log2(render / display)` (UpscaleMipBias + 1, no AMD −1, the FSR 1 contract's form;
+  used for MetalFX too) while MetalFX or FSR 1 scales; read through `TexMipBias(width)` (MetalRenderer.h), so only passes at
+  that scene width get it: built-in albedo `bias(scene.aaParams.y)` in `fragmentMain` and `gbufferMain`, graph materials
+  `giParams[3]` = `HE_TEX_BIAS` in `FillMaterialLighting` and the G-buffer fill. `HE_MFX_MIPBIAS=0` is the control.
+- **UI size** (64b7ad23c): `EncodeScene` took the UI extract at the render size, so with scale < 1 the game's UI sat in the
+  top-left corner (step 20's "found, not fixed", also with FXAA). It now gets `outW/outH`, like OpenGL's `dispW`.
+- **Step 28:** the presented handler is attached only with `HE_MFX_FG_STATS=1` (static moved before the present loop).
+- **Verified** (Apple M5, macOS 27.2, release; editor `he_shot.py` Metal dumps, `HE_SKY_TIME=30`; game = fresh deploy in a
+  scratch rig with Catania's export data symlinked, its config.json copied and edited):
+  - editor SHADOWINSTTEST FXAA 0.5: FSR 1 640x360 → 1280x720, image whole and in place; horizontal gradient 1.23 vs bilinear
+    (`HE_FSR1=0`) 0.99, native 2.26.
+  - MIPTEST (checker floor) at 0.5, bias on vs `HE_MFX_MIPBIAS=0`: FSR 1 deferred 0.351/255, forward (`RENDERPATH=0`) 0.352,
+    MetalFX 0.362; MetalFX at 1.0 0.016 (= noise, bias 0). Floor contrast FSR 1 1.97 (native 1.98, unbiased 1.54).
+  - game, FXAA 0.5, direct to window 1280x720 → 2560x1440 under `MTL_DEBUG_LAYER=1`: no validation message, exit clean;
+    captures (offscreen path) EASU 0.858 vs bilinear 0.752 gradient; TAA 0.5 runs FSR 1 too; splash UI full-frame at 0.5;
+    scale 1.0 md5-identical before/after the UI change.
+  - MetalFX FG 2x: with `HE_MFX_FG_STATS=1` 480 generated / 480 rendered, without it no stats line; 0 errors both.
+  - OpenGL on macOS (GL 4.1, the shim): `he_shot.py RHI=OpenGL AA=1 RENDERSCALE=0.5` logs FSR 1 640x360 → 1280x720 and
+    renders the same picture as Metal's FSR 1 (not flipped; 2.4/255 apart, the backends' usual difference).
+- **Not verified:** the direct path's image (only the log + validation; the drawable is not read back); RCAS answering AA
+  Sharpness (no dump knob); FSR 1 GPU time on Metal; a build without the translator (`HE_ENABLE_SHADERC=OFF`: should fall back,
+  not run); an Intel/AMD Mac; `giRvtAlbedo` (GI ray-hit RVT lookup, MetalRenderer.mm ~2986/3519) left unbiased on purpose
+  (ray footprint, not a raster pixel); `MetalLandscape.mm` / `MetalShaderManager.mm` shaders not looked at for the bias;
+  `test_*` beyond the he_tests run in the Hive post.
+- **Next:** (1) a visible-window run (owner's OK) for MetalFX FG pacing and the direct path's picture; (2) skip the
+  velocity pass under the spatial scaler; (3) step 25's Metal numbers (FSR 1 / MetalFX GPU time, `HE_DUMP_GPUTIME`).

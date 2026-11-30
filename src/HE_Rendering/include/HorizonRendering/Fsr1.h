@@ -9,7 +9,7 @@
 //     backends upload bit-identical constants instead of each re-deriving them;
 //   - the header text, embedded at configure time, for backends that compile shader strings at runtime (D3D11 / D3D12
 //     through an include handler, OpenGL by prepending it). Vulkan compiles ffx_*.h from the vendor directory at build
-//     time (glslc -I), Metal keeps a hand-written mirror.
+//     time (glslc -I), Metal splices the text into the same GLSL and translates it to MSL at runtime (he::shaderc).
 // Where FSR 1 sits: after the scene is anti-aliased at the render size, an EASU pass scales it to the display size and
 // an RCAS pass sharpens it (AMD: EASU wants an anti-aliased, perceptual-space input; RCAS after it).
 namespace HE::Fsr1
