@@ -20747,12 +20747,22 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// Each is the same pass over its own tonemapped image — AA, then the in-game UI, which is laid out for the screen and
 		// so is drawn onto both images and never interpolated — and the real one also gets the overlay.
 		static const bool s_fgStats = [] { const char* e = std::getenv("HE_MFX_FG_STATS"); return e && *e == '1'; }();
+		id<MTLCommandBuffer> fgFirstBuf = nil;   // the frame's first buffer when frame generation split it (GPU frame time)
 		for (int shown = fgLdr ? 0 : 1; drawable && shown < 2; ++shown)
 		{
 			const bool generated = shown == 0;
 			if (shown == 1 && fgLdr)
 			{
-				// The held drawable went out with the generated image.
+				// The held drawable went out with the generated image. The scene and that image are committed BEFORE the
+				// wait for the next drawable (which frees only when the previous real frame reaches the screen): one buffer
+				// for the whole frame left the GPU idle through that wait, so each rendered frame took three refreshes
+				// instead of two (60 Hz MacBook Air, visible window: 39 shown vs 57 without FG).
+				if (!detailed)
+				{
+					[cmdBuf commit];
+					fgFirstBuf = cmdBuf;
+					cmdBuf     = [queue commandBuffer];
+				}
 				HE_PROFILE_SCOPE_N("Metal::NextDrawable");
 				drawable = [layer nextDrawable];
 				if (!drawable) break;
@@ -20886,7 +20896,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
 				IRenderer::FrameGpuStats fs;
-				const double s0 = cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
 				if (s1 > s0) fs.gpuFrameMs = (s1 - s0) * 1000.0;
 				const double toMs = shared->gpuTicksToMs.load(std::memory_order_relaxed);
 				if (toMs > 0.0 && count > 0)
@@ -20929,7 +20939,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<MetalGpuTimerShared> shared = m_gpuTimer;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
 				if (s1 > s0)
 				{
 					IRenderer::FrameGpuStats fs;
@@ -20946,7 +20956,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<std::atomic<double>> sink = m_gpuFrameMs;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
 				if (s1 > s0) sink->store((s1 - s0) * 1000.0, std::memory_order_relaxed);
 			}];
 		}
