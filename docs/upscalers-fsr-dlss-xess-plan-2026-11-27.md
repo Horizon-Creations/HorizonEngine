@@ -663,14 +663,16 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   `m_texBias` in DrawScene that also feeds `HE_TEX_BIAS`. MIPTEST GL 4.1 at 0.5: 0.44/255 bias vs `HE_FSR_MIPBIAS=0`
   (forward and deferred), floor contrast 2.67 vs 2.10 (native 2.79); scale 1 identical.
 - **Graph-material bias on Metal, witnessed:** AUTOLAND 512, `HE_RVT=0`, FSR 1 0.5: 1.37/255 deferred, 1.33 forward;
-  with RVT forward 0.94. Deferred + RVT: 0.0, because **Metal's tile-deferred path harvests no RVT feedback at all**
-  (`HE_RVT_FEEDBACK_DEBUG=1`: 0 keys in 49 harvests; forward 375). Not an upscaler bug: the deferred ground never asks
-  for its finer pages; the feedback buffer is bound, the G-buffer variant carries the lookup. Open, for the RVT topic.
+  with RVT forward 0.94; deferred + RVT 1.96 with `HE_DUMP_FRAMES=300` (far / mid band gradient 1.14 / 1.45 vs unbiased
+  0.87 / 0.98, native 1.04 / 1.50). **Dump trap:** with the default frame count deferred + RVT reads 0.0 and harvests no
+  RVT feedback (0 keys; forward 375): the RVT consumer's G-buffer pipeline is still building in the background
+  (`pendGB`), and a pending material is skipped until it lands. Not an engine bug; with 300 frames deferred harvests
+  25504 keys. Give RVT dumps on Metal's deferred path `FRAMES=300`.
 - **Tests (0caa6f92a):** `Fsr1::glsl` moved into he_fsr1; `test_fsr1` translates EASU + RCAS to MSL and checks the bindings
   (guards Metal's silent bilinear fallback). Modes → scale (`test_player_settings`), Halton (`test_temporal_aa`), XeSS
   jitter and the fallback chain (`test_upscaler_fallback`) were already covered.
 - **Docs:** release-notes text above; manual bundle's `upscaling` section; EditorHelp Frame Generation. Website: commit
   ba9fe7c on branch `docs/upscaling-mac` of the Website repo (from origin/main; the local `main` has an unpushed
   "Update" commit and was left alone), **not pushed, not deployed**: needs the owner.
-- **Next:** (1) Website: push/merge `docs/upscaling-mac`, deploy (owner); (2) Metal tile-deferred RVT feedback (RVT topic);
-  (3) skip the velocity pass under the spatial scaler; (4) Windows: GPU-bound step-25 run on NN-WS03.
+- **Next:** (1) Website: push/merge `docs/upscaling-mac`, deploy (owner); (2) skip the velocity pass under the spatial
+  scaler; (3) Windows: GPU-bound step-25 run on NN-WS03.
