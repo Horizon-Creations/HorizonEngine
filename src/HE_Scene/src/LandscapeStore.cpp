@@ -449,6 +449,8 @@ void LandscapeStore::shedData(const std::vector<glm::dvec3>& anchors, float data
 		m_stats.withoutData += e.shed ? 1 : 0;
 	}
 	m_stats.residentBytes = m_residentBytes;   // update() wrote it before this ran
+	// Measured on macOS (30.11., 100 km flight): the heap in use falls by 285 MB, the process footprint by 50: the zones keep
+	// the freed pages for the next allocations of that size (the next tiles), and malloc_zone_pressure_relief gives back 0.
 }
 
 void LandscapeStore::drain(double budgetMs)
