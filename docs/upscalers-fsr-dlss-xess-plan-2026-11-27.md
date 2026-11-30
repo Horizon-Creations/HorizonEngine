@@ -49,6 +49,35 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
 7. Frame generation (FSR FG, DLSS FG, XeSS FG): game runtime only (the editor viewport is no swapchain),
    D3D12/Vulkan, swapchain ownership + HUD-less image; its own topic.
 
+## FSR 1 and render scale on every Windows backend (steps 3 / 7 / 11, contract of 30.11.)
+
+- **What it is:** FSR 1 (EASU + RCAS, `he_fsr1`, AMD's headers in `src/HE_Rendering/vendor/fidelityfx-fsr1`) is the
+  implicit **spatial** upscaler for `AntiAliasingSettings::renderScale < 1` whenever the AA method is NOT a temporal
+  upscaler (Off / FXAA / SMAA / TAA, or FSR / DLSS / XeSS that fell back). No new `AAMethod`, no new setting.
+  `supportsFSR` stays FSR 3.1's (it gates FSR FG). `supportsRenderScale` becomes true on D3D11, D3D12, Vulkan, OpenGL.
+- **Order (AMD's, the same on every backend):** scene, fog, motion blur, bloom, tonemap and the AA pass all at the
+  render size (`IRenderer::UpscaleRenderSize`); then EASU (render → display size, LDR / perceptual input), then RCAS
+  (display size, sharpness = `Fsr1::rcasStops(aaSharpness)`), then the UI at the display size. D3D12 / Vulkan keep their
+  temporal upscalers' slot (HDR, before bloom) for FSR 3.1 / DLSS / XeSS; FSR 1 frames do not use that slot.
+- **TAA with render scale** = TAA at the render size, then EASU. This is how step 3 closes; it is NOT temporal
+  upsampling (TAAU). True TAAU stays the temporal upscalers' job.
+- **Scale 1 (and > 1, which counts as 1)** = no extra pass, byte-identical to before. **Behaviour change:** a project
+  whose RenderScale was < 1 on D3D11 / OpenGL / D3D12 or Vulkan without a temporal upscaler used to ignore it and now
+  renders below the display size (release notes).
+- **Mip bias** in FSR 1 frames: `log2(render / display)` (Intel's / AMD's FSR 1 guidance, no extra −1) where the
+  backend has the slot (D3D12 / Vulkan: `UpscaleMipBias` path, `HE_TEX_BIAS`); D3D11 / OpenGL wire it if their material
+  path reads `HE_TEX_BIAS`, else it is noted as open.
+- **Shaders:** HLSL (D3D11 and D3D12 both compile with fxc ps_5_0 at runtime) gets the headers through an `ID3DInclude`
+  that answers `Fsr1::headerText(name)`; OpenGL (#version 410) prepends the text, with a bit-exact `packHalf2x16` /
+  `unpackHalf2x16` shim before it (GLSL 4.10 lacks them; ffx_a.h's GLSL helpers name them); Vulkan compiles
+  `shaders/fsr1_easu.frag` / `fsr1_rcas.frag` at build time with `glslc -I vendor/fidelityfx-fsr1`. All four spike-compiled
+  on 30.11. (fxc ps_5_0, glslangValidator 4.10 core + shim, glslc). Metal: MetalFX spatial stays its scaler; FSR 1 on
+  Metal is left to a Mac.
+- **Witness per backend:** scale 1.0 identical to before (no FSR 1 pass in the log); 0.5 logs
+  `FSR 1 (EASU + RCAS) WxH -> WxH` and renders a quarter of the pixels; EASU keeps the cube band's edge gradient above a
+  bilinear stretch of the same frame; RCAS answers AA Sharpness (0 vs 1 differ); debug layer / validation clean;
+  an exported game runs at 0.5.
+
 ## Handoff
 
 - **Topic / step:** Hive topic 356 (branch `claude/upscaling-fsr-dlss-xess`; local branch `claude/upscalers-fsr` —
