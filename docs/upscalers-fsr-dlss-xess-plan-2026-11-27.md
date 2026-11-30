@@ -631,5 +631,9 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   not run); an Intel/AMD Mac; `giRvtAlbedo` (GI ray-hit RVT lookup, MetalRenderer.mm ~2986/3519) left unbiased on purpose
   (ray footprint, not a raster pixel); `MetalLandscape.mm` / `MetalShaderManager.mm` shaders not looked at for the bias;
   `test_*` beyond the he_tests run in the Hive post.
+- **Fallen:** `test_editor_help` was red on all CI platforms since a5fae1b10 (rendering#upscaling not in the shipped manual
+  bundle). 68e50b12a swaps in only the rendering page from Website aa09e28: `build_docs_bundle.py` against this Mac's Website
+  checkout would DROP sections the bundle has (water, GitHub, audio) — they come from a docs source that is not here.
+  Full ctest after it: 411/411.
 - **Next:** (1) a visible-window run (owner's OK) for MetalFX FG pacing and the direct path's picture; (2) skip the
   velocity pass under the spatial scaler; (3) step 25's Metal numbers (FSR 1 / MetalFX GPU time, `HE_DUMP_GPUTIME`).
