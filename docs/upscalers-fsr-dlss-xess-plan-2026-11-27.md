@@ -169,7 +169,7 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      lines; with the old lines put back only 6 container size bytes differ). New dump switch `HE_DUMP_RVTLIVE=1`: the
      dump renders without scene ticks, so it drives an RvtLandscape around the dump camera itself (EditorApplication,
      before the last settle loop) — the RVT driver witnesses only use stills, which never upscale.
-     Per backend: D3D11 / OpenGL / Software have no render scale (nothing to bias). **Metal** upscales through MetalFX
+     Per backend (then; since item 25 D3D11 / OpenGL scale through FSR 1 with log2(r/d)): Software has no render scale. **Metal** upscales through MetalFX
      with no mip bias anywhere yet (scene albedo, graph materials, and its hand-kept MSL mirror of the lookup at
      MetalRenderer.mm:2986/3519) — Mac work, left open.
   12. **NVIDIA DLSS (Super Resolution + DLAA) through Streamline, D3D12 and Vulkan** (Hive step 15; owner 28.11.: Streamline
@@ -298,7 +298,27 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      (`settings::frameGeneration`), so DLSS-G would never load to ask. Ranges 1..6 (SL 2.14.16 documents up to 6x = max 5): `kFrameGenMax` (PlayerSettings), Preferences
      combo Off..6x greyed by the GPU's max, catalog row, `EditorConfig` / game config clamps, `ProjectSettings.h`
      `frameGeneration`. Same combo now reads `maxFrameGeneration` for MetalFX too (Hive step 27, not run on a Mac).
-     Dynamic MFG (`DLSSGMode::eDynamic`, `bIsDynamicMFGSupported`, target frame rate) not taken.
+  24. **Dynamic MFG** (c77ed60f6): `DLSSGMode::eDynamic` where `bIsDynamicMFGSupported` (init's `slDLSSGGetState`, logged
+     "…, dynamic"); `numFramesToGenerate` = the chosen multiplier − 1 as the ceiling, `dynamicTargetFrameRate` 0 = the display's.
+     `IRenderer::SetFrameGenerationDynamic` (plain storage, last member), `Capabilities::dynamicFrameGenerationDLSS`, rows
+     `settings.isFrameGenerationDynamicAvailable / setFrameGenerationDynamic / frameGenerationDynamic` (DLSS only), config key
+     `FrameGenerationDynamic` (Preferences checkbox, catalog, project graphics, export), `HE_GAME_FRAMEGEN_DYNAMIC=1`.
+  25. **FSR 1 + render scale on D3D11 / D3D12 / Vulkan / OpenGL** (steps 3 / 7 / 11; contract section above; handoffs
+     `docs/fsr1-d3d-handoff-2026-11-30.md`, `docs/fsr1-gl-vk-handoff-2026-11-30.md`): `he_fsr1` + vendored AMD headers;
+     `supportsRenderScale` on all four; Preferences slider / `settings.upscalerModes` / `renderScaleFor` no longer need a
+     temporal upscaler (7c06033b0). Metal keeps MetalFX spatial (FSR 1 on Metal open, Mac). D3D11's DLSS stays DLAA.
+  26. **Step 6, velocity of what stands still from the depth** (D3D12 8918dac59, Vulkan 958bcd09f): a fullscreen pass gives
+     every depth pixel the camera's own motion (same convention as the objects' pass), the object loop draws only what moved
+     (clusters and standing objects left out) — alpha-cut foliage no longer paints the card's motion over the ground behind
+     its holes. `HE_TAA_STATICVEL=0` = old draws; `HE_TAA_VELOCITY_RAW` (D3D12, Vulkan) dumps the signed field;
+     `HE_DUMP_FOLIAGEMAT=masked` = checker-cut witness material. GPU weather: D3D12 / Vulkan run the CPU pool (tail draws,
+     already in the reactive mask).
+  27. **AMD Anti-Lag 2** (step 14; acb6c7731 SDK, 85593d818 module + settings, e14aee5f7 D3D, bb6907f53 Vulkan): `he_antilag2`
+     (D3D11 / D3D12 SDK headers, Vulkan `VK_AMD_anti_lag`), its sleep at `IRenderer::LatencyInputPoint` (Application, right
+     before `PollEvents`), on/off through `SetLowLatencyMode` (`settings.lowLatencyModes` = Off / On on AMD), D3D12 + FSR FG
+     marks end of rendering + tags FFX's swapchain. Witness switches `HE_D3D_ADAPTER=amd`, `HE_VK_DEVICE=amd`.
+     Reflex unchanged: its sleep still runs at Render()'s start, AFTER input — moving it to LatencyInputPoint is open
+     (owner's call; needs a latency tool to judge).
 - **Verified (22/23, 30.11., RTX 4070, exported game copies `C:\hwfg\out356*`, background):** D3D12 and Vulkan offer
   `3.1.6, 2.3.4` (4.1.2 filtered out on NVIDIA), default 3.1.6; `HE_FSR_VERSION=4` / `=9` warn and run 3.1.6;
   `HE_FSR_VERSION=2.3` runs 2.3.4 on both (D3D12 with `HE_FSR_DEBUG=1 HE_GPU_DEBUG=1`: only the known clear-value hint),
@@ -307,6 +327,18 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   `test_player_settings` (DLSS max 6 → modes 2..6, 7 refused, max 4 → 6x reads back off, 4x kept), help audit clean.
   **Not verified:** FSR 4 itself (RX 9000: which provider the loader picks, its image, its cost; whether INT8 runs on
   RDNA 2/3), 3x-6x DLSS-G (RTX 50), whether an RTX 50 already answers its max at init.
+- **Verified (24-27, 30.11., NN-WS03):** dynamic MFG requested on the 4070 (no eDynamic) = fixed 2x, status 0x0, 0 errors,
+  D3D12 + Vulkan. FSR 1: per backend scale 1.0 identical to before (GL 0 px, D3D 0 px below the sky, VK rows 50-100 %
+  identical), 0.5 logs `FSR 1 (EASU + RCAS) 640x360 -> 1280x720`, whole frame, not flipped, EASU beats a bilinear stretch
+  (edge p99 GL 33.5/27.4, VK 41.0/33.5; D3D gradient 2.599/2.508), RCAS sharpness 0 vs 1 differ, debug layer / validation
+  clean, exported games at 0.5 on all four (numbers in the two handoffs); main session re-ran 0.5 on all four after merging.
+  Step 6: SHADOWINSTTEST + TAA, sliding 0.05 / yawing 0.4 deg per frame, static on vs off: 312970 (D3D12) / 312665 (VK)
+  moving px, signed fields differ max 0.0024 / 0.0051 px; validation / debug layer clean. Anti-Lag 2 on NN-WS03's AMD
+  Radeon iGPU (RDNA 2, driver 32.0.21034.41): D3D12, D3D11 and Vulkan exported games log "available" + "on", D3D12 with FSR
+  FG 2x (240/240), 0 errors, no Update failure. FSR's loader on that iGPU also offers only 3.1.6 / 2.3.4.
+  **Not verified (24-27):** the alpha-cut foliage case in a picture (HE_DUMP_FOLIAGETEST draws nothing on this branch:
+  legacy TerrainComponent); a moving object's own velocity over the static field; Anti-Lag's latency itself (AMD overlay /
+  FLM in front); FSR 1 on macOS GL 4.1 (glslangValidator 4.10 only); performance of any of it.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -477,16 +509,13 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   XeLL's latency measured (only its markers and sleep run).
 - **Open:** native optical flow on Vulkan (interop runs); DLSS MFG / FSR 4 witnessed on an RTX 50 / RX 9000 (built, item
   22/23: an owner of one runs the export with `HE_DLSS_FG_STATS=1` in front / reads the `FSR … active` line); Reflex Test Utility /
-  FrameView pacing; a generated frame judged on its own (fast motion, disocclusion). Hive steps still open: 3 (render
-  scale on GL / D3D11), 4 (closes with the Mac bee's Metal mip bias), 6 (foliage alpha / GPU weather in the reactive mask),
-  7 (FSR 1 on five backends), 11 (FSR on D3D11 / GL / Metal), 14 (Anti-Lag 2: AMD GPU), 20 (Mac bee),
-  24-26 (tests, witness pass, docs).
-- **Next:** (1) step 26: the handbook page for upscaling / frame generation (cheap, all settled now); (2) steps 3 + 7 + 11
-  together — render scale on D3D11 / GL with an FSR 1 spatial upscale as the fallback (runtime-compiled HLSL / GLSL:
-  validate with fxc / glslangValidator, memory note); (3) step 6's foliage velocity; (4) AMD-only steps when an AMD GPU is
-  at hand. Witness: `rungamefocus.ps1 -Extra "HE_GAME_CAMSWEEP=25 HE_GAME_FRAMEGEN=2"` + `fgstats.ps1` (DLSS-G and XeSS-FG
-  lines), heavy scene from `make-heavy-scene.ps1`. Stray remote branch `claude/upscalers-fsr` (a push without refspec,
-  28.11.) can be deleted — push with `HEAD:claude/upscaling-fsr-dlss-xess`.
+  FrameView pacing; a generated frame judged on its own (fast motion, disocclusion); FSR 1 on Metal and the Metal mip bias
+  (Mac); GL built-in material's mip bias (kUnlitFS has no slot); Reflex sleep before input (see 27); website docs live
+  (HC-Website rendering.html#upscaling drafted locally, not deployed; EditorHelp still links rendering#performance).
+- **Next:** (1) a Mac session: FSR 1 / mip bias on Metal, HE_DUMP_FOLIAGETEST on the tile world for the cut-out witness;
+  (2) owners of an RTX 50 / RX 9000: the 4x/6x + dynamic DLSS-G and FSR 4 lines; (3) the owner decides on the Reflex
+  sleep placement. Witness: `rungamefocus.ps1 -Extra "HE_GAME_CAMSWEEP=25 HE_GAME_FRAMEGEN=2"` + `fgstats.ps1`; AMD paths on
+  NN-WS03's iGPU with `HE_D3D_ADAPTER=amd` / `HE_VK_DEVICE=amd`. Push with `HEAD:claude/upscaling-fsr-dlss-xess`.
 
 ## Handoff — step 20: MetalFX on the Mac (spatial scaler, frame interpolation), 29.11.2026
 
