@@ -661,6 +661,7 @@ struct EditState
 	int   mountainTerraces = 0, mountainPaths = 0;
 	float mountainPathWidth = 4.0f;
 	bool  mountainSplines = true;                              // a spline entity per path
+	glm::dvec3 mountainEndWS{ 0.0 };                           // the drag's far point so far (absolute): growMountain reads it against rampFrom
 	HE::water::brush::Stroke waterStroke;                      // Water: the stroke in progress (one body)
 	bool  waterDig = false;
 	float waterDepth = 2.0f;
@@ -698,6 +699,8 @@ void setRuntime(HE::LandscapeRuntime* runtime)
 	e.runtime = runtime;
 	if (runtime) runtime->setEditable(true);
 }
+
+void setTool(int tool) { es().tool = tool; }
 
 bool paintLake(double absX, double absZ, float radius)
 {
@@ -896,6 +899,52 @@ void moveEditTo(uint64_t position)
 	if (s && static_cast<uint32_t>(position >> 32) == es().sessionEpoch) s->moveTo(position & 0xFFFFFFFFull);
 }
 
+// Mountain: grows once, when the drag ends, in the circle from where it started (e.rampFrom) to where it let go
+// (e.mountainEndWS) — "drag from the centre out to the rim", like the single landscape's Circle shape. One call, one undo
+// step (already taken when the drag began, with every other stroke here).
+static void growMountain(AppContext& ctx, EditState& e)
+{
+	HE::LandscapeEditSession* session = e.session.get();
+	const glm::dvec3 delta = e.mountainEndWS - e.rampFrom;
+	const double radius = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+	if (radius < 1.0) return;   // a click, not a drag: grows nothing, as on the single landscape
+	if (!session->focus(e.rampFrom.x, e.rampFrom.z, radius))
+	{
+		e.status = "That area is too large for one Mountain (try a smaller drag).";
+		e.statusError = true;
+		return;
+	}
+	TerrainGenerate::Area area;
+	area.centerX = static_cast<float>(e.rampFrom.x - session->centre().x);
+	area.centerZ = static_cast<float>(e.rampFrom.z - session->centre().z);
+	area.radiusX = area.radiusZ = static_cast<float>(radius);
+	TerrainGenerate::Params mp;
+	mp.maxHeight = e.mountainHeight;
+	mp.falloff = e.falloff;
+	mp.seed = e.mountainSeed++;
+	mp.ridges = e.mountainRidges;
+	mp.erosion = e.mountainErosion;
+	mp.terraces = e.mountainTerraces;
+	mp.paths = e.mountainPaths;
+	mp.pathWidth = e.mountainPathWidth;
+	const TerrainGenerate::Result res = TerrainGenerate::mountain(session->terrain(), area, mp);
+	session->commit();
+	// Its paths as spline entities (the session's heights are absolute metres, its x / z relative to its centre): scene
+	// content, in the stroke's own undo step (taken before anything changed).
+	if (e.mountainSplines && !res.paths.empty())
+	{
+		const glm::dvec3 origin = ctx.world->origin();
+		for (const std::vector<TerrainGenerate::PathPoint>& line : res.paths)
+		{
+			std::vector<glm::vec3> pts;
+			pts.reserve(line.size());
+			for (const TerrainGenerate::PathPoint& pt : line)
+				pts.push_back(glm::vec3(glm::dvec3(session->centre().x + pt.x, pt.y, session->centre().z + pt.z) - origin));
+			SplineEdit::createFromPoints(*ctx.world, pts, "Mountain Path");
+		}
+	}
+}
+
 void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const ImVec2& rectMin, const ImVec2& rectMax,
                      bool navigating, bool viewportHovered, float dt)
 {
@@ -910,9 +959,11 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	HE::LandscapeEditSession* session = tilesTurn ? sessionNow() : nullptr;
 	ImGuiIO& io = ImGui::GetIO();
 	const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !io.KeyAlt;
-	// The button came up, or the brush went away under a stroke: close it, whatever else this frame does.
+	// The button came up, or the brush went away under a stroke: close it, whatever else this frame does. Mountain grows
+	// here, on the release, instead of dab by dab like the other brushes.
 	if (e.stroke && (!session || !down))
 	{
+		if (e.session && e.tool == 7 && e.session->hasRegion()) growMountain(ctx, e);
 		if (e.session && e.waterStroke.active && e.session->hasRegion()) HE::water::brush::end(e.waterStroke, e.session->terrain());
 		e.waterStroke = HE::water::brush::Stroke{};
 		if (e.session) e.session->endStroke();
@@ -1034,7 +1085,6 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	if (!usable || !viewportHovered || !down) return;
 
 	// The dab. Local space is the region terrain's: centred on the session's centre.
-	const bool strokeBegan = !e.stroke;
 	if (!e.stroke)
 	{
 		// One step of the editor's history a stroke (EditorUndo::setExternalState keeps the session's place with it): Ctrl+Z takes
@@ -1046,44 +1096,17 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		session->beginStroke();
 		e.stroke = true;
 		e.flattenTo = static_cast<float>(groundH(p.x, p.z));
-		e.rampFrom = p;   // Ramp: from where the button went down (absolute), at the ground's height there
+		e.rampFrom = p;         // Ramp: from where the button went down (absolute), at the ground's height there
+		e.mountainEndWS = p;    // Mountain: the drag starts here too (a plain click then grows nothing, see growMountain)
 	}
 	TerrainComponent& tc = session->terrain();
 	const float lx = static_cast<float>(p.x - session->centre().x), lz = static_cast<float>(p.z - session->centre().z);
 	if (e.tool == 7)
 	{
-		// Mountain acts ONCE, when the button goes down: one formation in the brush's circle (the Landscape mode's generator), a new
-		// seed each time. Holding the button does nothing more.
-		if (strokeBegan)
-		{
-			TerrainGenerate::Area area;
-			area.centerX = lx; area.centerZ = lz;
-			area.radiusX = area.radiusZ = e.radius + e.falloff;
-			TerrainGenerate::Params mp;
-			mp.maxHeight = e.mountainHeight;
-			mp.falloff = e.falloff;
-			mp.seed = e.mountainSeed++;
-			mp.ridges = e.mountainRidges;
-			mp.erosion = e.mountainErosion;
-			mp.terraces = e.mountainTerraces;
-			mp.paths = e.mountainPaths;
-			mp.pathWidth = e.mountainPathWidth;
-			const TerrainGenerate::Result res = TerrainGenerate::mountain(tc, area, mp);
-			session->commit();
-			// Its paths as spline entities (the session's heights are absolute metres, its x / z relative to its centre): scene
-			// content, in the stroke's own undo step (taken above, before anything changed).
-			if (e.mountainSplines && !res.paths.empty())
-			{
-				for (const std::vector<TerrainGenerate::PathPoint>& line : res.paths)
-				{
-					std::vector<glm::vec3> pts;
-					pts.reserve(line.size());
-					for (const TerrainGenerate::PathPoint& pt : line)
-						pts.push_back(glm::vec3(glm::dvec3(session->centre().x + pt.x, pt.y, session->centre().z + pt.z) - origin));
-					SplineEdit::createFromPoints(*ctx.world, pts, "Mountain Path");
-				}
-			}
-		}
+		// Mountain marks the area on press (e.rampFrom, set above) and grows it on release (growMountain, called from the
+		// stroke-end block above): "drag from the centre out to the rim", not a click. Holding the button just follows the
+		// drag's far point; nothing on the ground moves until it is let go.
+		e.mountainEndWS = p;
 		return;
 	}
 	const bool invert = io.KeyCtrl;   // Ctrl turns Raise and Lower around, as it does in the Landscape mode

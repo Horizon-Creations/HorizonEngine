@@ -9,7 +9,7 @@ the tiles. Part 1 is done; the table says what is left.
 | Tool (old mode, TerrainTools.cpp) | On tiles | Missing |
 |---|---|---|
 | Sculpt Raise / Lower / Smooth / Flatten / Roughen / Ramp (inline loops, 1176-1370) | yes, through `TerrainSculpt::apply` / `ramp` | rates may differ from the old inline code (not compared) |
-| Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | one click in the brush's circle | drag area, shape, outline preview, Falloff / Seed / New Seed rows |
+| Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | Rectangle shape (Circle only), the ground-following outline preview while dragging, manual Seed / New Seed |
 | Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`) | turning the mix ON for an existing tile world (every tile's shares have to be written: a pack job), turning it off, Fill With Layer, gap filling between frames, the share bars |
 | Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | target density, Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution |
 | Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig | level from ground or a number, offset, bed slope and roughness, close bed, an Erase toggle, grid resolution, tessellation |
@@ -281,3 +281,47 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
 - **Next steps:** 1. Water on tiles: bodies list, per-body settings, To Lake, Clear, Erase toggle (edits of the water table need
   an undo step of their own). 2. Mountain drag area; heightmap import onto tiles. 3. A pack job that turns the group
   mix on for an existing tile world. 4. Flip Create, with step 10.
+
+## Handoff (step 8, Mountain's drag area, 30.11.)
+
+- **Topic / step:** 355, step 8 (id 1874). Still **open**: this closes the Mountain row of the table above; water/lakes
+  (blocked on topic 232, still open) and the Create-form flip (step 10) are not touched.
+- **Done:** on a tile world, Mountain now marks its area the way the single landscape's does: press marks the centre, the
+  formation grows once on release in a circle out to where the button let go — not a one-click bump in the brush's own
+  radius. `growMountain` (`LandscapeWorldTools.cpp`, new, static, right before `brushInViewport`): reads `e.rampFrom`
+  (already captured at press for every tool) against `e.mountainEndWS` (new field, tracked each held frame while
+  `e.tool == 7`), skips a plain click (< 1 m), re-`focus()`es the session on the drag's own centre and radius (not the
+  brush's small per-frame reach), builds the `TerrainGenerate::Area` from the session's *actual* post-focus centre (never
+  assumes it lands exactly on the request — same pattern the per-dab code already uses), then `TerrainGenerate::mountain`
+  + `commit()` + the path splines, unchanged from before. `focus()` failing (drag too big for one editing region) sets a
+  status line instead of crashing or silently losing the stroke (the trap named in the assignment).
+  Intentionally not ported: the Rectangle shape (the tile UI has no shape picker at all; Circle is what the hint text
+  already describes as "drag from the centre out to the rim") and the ground-following outline preview (UI polish, not
+  needed for the acceptance: "Mountain drag works").
+  Deliberately NOT changed: the undo snapshot stays at press (unconditional, shared by every tool here already) rather
+  than moved to release-with-a-real-change like the single landscape's; a plain click now takes one harmless no-op undo
+  entry instead of none at all. Smaller diff, and `EditorUndo`/`LandscapeEditSession::endStroke()` already no-op cleanly
+  on an empty stroke (checked in `LandscapeEdit.cpp:715`).
+- **Files touched:** `src/HE_Editor/LandscapeWorldTools.cpp` (`growMountain`, `EditState::mountainEndWS`, the stroke-end
+  block, the Mountain branch of `brushInViewport`), `LandscapeWorldTools.h` (+`setTool`, a narrow test/headless-witness
+  seam matching the existing `setStampToolFile` / `paintLake`: `e.tool` has no UI-independent setter otherwise, and the
+  tile system's tool picker is a combo box, not the single landscape's segmented buttons, so driving it from a test would
+  have been the bigger diff), `tests/test_landscape_world_ui.cpp` (+1 test case), this doc.
+- **Verified:** `he_tests` full suite 6665/6665 (was 6664/6664 before this step; +1 new case, 0 regressions), help audit
+  0 open. New test ("the Mountain tool grows a formation in the dragged area on release, not on the click") drives the
+  *real* `brushInViewport` with simulated mouse frames on a 4×4-tile procedural world: a click (press+release, same
+  pixel) takes one undo entry but `rt.edits()->editedKeys()` stays empty; a ~60 m drag (press, move 20 px, release)
+  takes one undo entry, edits ≥1 tile, and a fresh probe session (never the brush's own — a session that already fits a
+  query keeps its cached region, which would hide an undo done through another session) reads the ground near the press
+  point more than 10 m higher; `undo.undo()` reverts both the edited-tile count and the height.
+- **Not verified:** a real in-editor visual witness (`HE_DUMP_LIVE` or similar) — there is no existing headless-dump hook
+  for driving Mountain by mouse in a running editor (unlike water's `HE_DUMP_WATERBRUSH`), and building one was out of
+  this step's scope; the UI-integration test above (real `brushInViewport`, real `LandscapeEditSession`, real
+  `EditorUndo`) is the weaker substitute, named here as the rule asks. Also not verified: a drag large enough to hit
+  `focus()`'s "too large" path (the status-line branch); Rectangle shape (not built, see above); other backends (this is
+  editor-only UI/logic, same code path on every backend, not re-run per backend).
+- **Perf:** not measured (UI-layer code, no hot path; `growMountain` runs once per Mountain release, not per frame).
+- **Reuse:** no new engine code — `TerrainGenerate::mountain`, `LandscapeEditSession::focus/commit`, `SplineEdit` are
+  exactly the calls part 1 already had, just moved from "fire on press" to "fire on release" and driven by the real drag
+  distance instead of `e.radius + e.falloff`.
+- **Next steps:** unchanged from the list above, minus Mountain. Water/lakes still wait on topic 232.

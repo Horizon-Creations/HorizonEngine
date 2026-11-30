@@ -104,6 +104,9 @@ namespace LandscapeWorldTools
 	std::string startCreate(AppContext& ctx, Entity target, const TerrainComponent& shape);
 	bool        hasTileWorld(HorizonWorld& world);
 	void        drawModeTab(AppContext& ctx, int tab);
+	// The mode's current brush (drawModeTab's own numbering, Mountain is 7): drawModeTab sets it from its tab's picker; a
+	// headless witness or a test that drives brushInViewport directly without the picker sets it here instead.
+	void        setTool(int tool);
 	// The edit session's place in its strokes, kept with every entry of the editor's undo history (EditorUndo::setExternalState), so a
 	// stroke is one step of that history.
 	uint64_t    editPosition();

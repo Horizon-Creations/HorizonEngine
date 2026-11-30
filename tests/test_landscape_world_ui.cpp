@@ -726,3 +726,93 @@ TEST_CASE("landscape mode on tiles: the mode's panel shows its five tabs and the
 	world.setLandscapeRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
 }
+
+TEST_CASE("landscape mode on tiles: the Mountain tool grows a formation in the dragged area on release, not on the click")
+{
+	Harness h;
+	const fs::path dir = tempDir("mountain");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "mountain.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	LWT::setTool(7);   // Mountain, drawModeTab's own numbering (kToolNames)
+
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto frame = [&](float mx, float my, bool down) {
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(mx, my);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+		ImGui::NewFrame();
+		LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+		ImGui::EndFrame();
+	};
+	const float cx = float(W) * 0.5f, cy = float(H) * 0.5f;
+
+	// A fresh probe session of the same runtime for each read (independent of the brush's own, and never reused: a session
+	// that already fits a query keeps its own cached region, which would hide what another session just undid).
+	const auto groundNear1000 = [&] {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		float out = 0.0f;
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		REQUIRE(probe.heightAt(1000.0, 1000.0, out));
+		return out;
+	};
+	const auto edited = [&] { return rt.edits()->editedKeys().size(); };
+
+	// A click (press and release at the same pixel): one undo entry (every stroke takes one, win or not), but nothing on
+	// the ground moves — the drag was zero, under growMountain's one-metre floor.
+	frame(cx, cy, false);
+	frame(cx, cy, true);
+	frame(cx, cy, false);
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Generate Mountain");
+	CHECK(edited() == 0);
+	REQUIRE(undo.undo());
+	CHECK(undo.undoDepth() == 0);
+
+	// A real drag (press, move about 60 m at this camera's distance, release): grows a formation at the press point and
+	// writes it back, one undo entry.
+	frame(cx, cy, false);
+	frame(cx, cy, true);
+	frame(cx + 20.0f, cy, true);
+	frame(cx + 20.0f, cy, false);
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Generate Mountain");
+	CHECK(edited() >= 1);
+	const float after = groundNear1000();
+	REQUIRE(undo.undo());                      // takes the mountain back
+	CHECK(edited() == 0);
+	const float before = groundNear1000();
+	CHECK(after > before + 10.0f);              // a real rise near the press point, out of mountainHeight's 120 m default
+
+	LWT::setRuntime(nullptr);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
