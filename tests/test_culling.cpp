@@ -4975,6 +4975,12 @@ TEST_CASE("GI reflections: D3D12/Vulkan read a landscape's RVT pages too (Thema 
 	CHECK(count(hlslHw, "float4 rvtA; float4 rvtB; };") == 1);
 	CHECK(count(gl1, "vec4 rvtA; vec4 rvtB; };") == 1);
 	CHECK(count(gl2, "vec4 rvtA; vec4 rvtB; };") == 1);
+	// The call site itself, in all four kernel copies (shared SW HLSL feeds D3D11 and D3D12, hw HLSL is D3D12's
+	// DXR path, the two GLSL files are Vulkan's SW/HW pair): a hit takes the RVT colour before the paint/auto means.
+	for (const std::string& s : { hlsl, hlslHw })
+		CHECK(count(s, "if (giRvtAlbedo(L, li, hitPos, footprint, rvtAlbedo))\n                    albedo = rvtAlbedo;") == 1);
+	for (const std::string& s : { gl1, gl2 })
+		CHECK(count(s, "if (giRvtAlbedo(li, hitPos, footprint, rvtAlbedo))\n                albedo = rvtAlbedo;") == 1);
 }
 
 TEST_CASE("Underwater fog: the Vulkan shader carries the shared surface text")

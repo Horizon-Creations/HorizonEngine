@@ -81,17 +81,111 @@ direkter Sicht beim gleichen Weg. Spiegel-Detailmaß fällt 0,27 -> 0,11: vorher
 (Streifung/Flimmern), jetzt wie der Rasterisierer. Rückmeldung aus Treffern: im Zeugen (128 m und 1024 m) keine
 Stand-in-Streifen mit und ohne, die Spiegel lesen dort grobe Stufen, die der Kameraring schon hält.
 
+## 3. Windows-Nachzug (D3D11/D3D12/Vulkan, NN-WS03, 2026-11-30)
+
+Vier Schritte, je ein eigenes Doc (`docs/gi-rvt-windows-baseline-2026-11-30.md`,
+`-skybake-2026-11-30.md`, `-rvtalbedo-2026-11-30.md`, `-d3d11-2026-11-30.md` — Details,
+Kommandos und volle Handoffs dort).
+
+**Schritt 1 (Baseline, kein Code):** keine Catania-/Spiegel-Szene auf NN-WS03 — Ersatz
+`Downloads/Test` + `docs/perf-audit/scenes/landscape.hescene` (fast leer, GPU-Frame
+0,7-1,2 ms; absolute ms nicht mit Catania vergleichbar). D3D12 bäckt die Cube **innerhalb**
+des `GIRefl`-Scopes (kein eigener Pass), Vulkan hat einen eigenen `SkyRefl`-Pass. Beide aus
+dem Code UND aus dem rohen `frames[i].gpu`-Dump bestätigt: Bake läuft genau **einmal** je
+Frame, kein Wasser-Doppeltrace (anders als Metal — D3D12/Vulkan führen Wasser schon als
+Transparenz durch denselben einen GI-Prepass+Trace).
+
+**Schritt 2 (Sky-Bake 256²/1 Fläche):** `k_skyReflSize`/`kSkyReflCubeSize` 512→256,
+`*FacesPerFrame` 2→1 (D3D12Renderer.cpp:9469-9470, VulkanRenderer.h:1331,1346). Kein
+Frame-Start-Reset-Flag (Metals `m_skyReflThisFrame`) — die Prämisse dafür (zweiter
+Wasser-Trace) existiert hier nicht, erneut per Dump-Zählung bestätigt.
+
+| Backend | Pass | vorher (512²/2) | nachher (256²/1) |
+|---|---|---|---|
+| D3D12 | GIRefl (Bake+Trace) | 0,620 / 0,608 ms | 0,360 / 0,359 ms |
+| D3D12 | GPU-Frame | 1,117 / 1,104 ms | 0,852 / 0,856 ms |
+| Vulkan | SkyRefl (reine Bake) | 0,354 / 0,352 ms | 0,078 / 0,076 ms |
+| Vulkan | GPU-Frame | 1,034 / 1,016 ms | 0,745 / 0,805 ms |
+
+Vulkans reine Bake-Kosten fallen um 78 %, GPU-Frame auf beiden Backends um 23-24 %.
+Spiegel-Zeuge (Himmel+Wolken, `HE_DUMP_AUTOLANDMIRROR`-Panel) vorher/nachher: max.
+Pixeldifferenz 4/765 (D3D12) bzw. 6/765 (Vulkan) über 2880 Pixel — Rauschniveau, derselbe
+Himmel. Bilder `before/afterclouds-{D3D12,Vulkan}.png` (Hive-Attachment, Schritt 2).
+
+**Schritt 3 (RVT-Landschaftsfarbe, D3D12+Vulkan):** `giRvtAlbedo`/`giRvtStretch` aus der
+aktuellen Metal-Quelle (nicht aus dem älteren Schritt-Text) nach `kGiReflCSHLSL`
+(`HlslSources.h`, geteilt mit D3D11 und generiert als `gi_refl_hw.hlsl`) und
+`gi_refl.comp`/`gi_refl_hw.comp` (Vulkan) portiert. `GILandGpu`/`GiLand` 192→224 Byte
+(`rvtA`, `rvtB`). Neuer Helper `matFindRvtVolumeParams` (`RvtSplit.h`) löst den
+RVT-Konsumenten auf (Metals Inline-Lambda bleibt auf macOS bestehen, nicht hier angefasst).
+Mip-Footprint `(|Pw-cam|+dist) * uRays.w * giRvtStretch(rd, hitN) + dist * rough²` — dieselbe
+Formel wie Metals aktueller Stand (§2 „Nachtrag", nicht die erste Fassung).
+
+Dabei gefunden und behoben: `giLands.GetDimensions()` auf einer ROOT-gebundenen D3D12-
+StructuredBuffer ist undefiniert und verwarf jeden Treffer auf Landschaftsindex ≥1 still
+(betraf auch die bestehende Auto-/gemalte Farbe im Spiegel, nicht nur RVT) — Fix: Prüfung auf
+`li < 4` (Aufbauinvariante). Vulkans SSBO-`.length()` trägt die echte Bindungsgröße und war
+nicht betroffen.
+
+Spiegel-Zeuge (`HE_DUMP_RVTDRIVER_MIRRORSHOT`, AUTOLAND/RVTDRIVER-Szene, beide Backends):
+Magenta-Nachweis auf D3D12 (vier Debug-Farben je Zweig, fand den Bug oben), danach die
+echte Fassung — `.own.bmp` flache Mittelfarbe, `.rvt.bmp` sichtbares Seiten-Rauschen, auf
+D3D12 UND Vulkan. Bilder `5-gi-rvt-nachweis-magenta-d3d12.png`,
+`own-vs-rvt-{d3d12,vulkan}.png` (Hive-Attachment, Schritt 3). GIRefl-p50 auf dem
+Nicht-RVT-Pfad unverändert (0,358-0,364 ms D3D12, 0,186-0,192 ms Vulkan, Rauschniveau
+≤0,005 ms) — der frühe `return false` bei `rvtB.w < 0.5` kostet nichts Messbares. Der
+echte Seiten-Lese-Pfad selbst wurde NICHT isoliert gemessen (keine Szene, in der ein echter
+Reflexionstreffer über die Haupt-Editor-Kamera läuft, statt der fest verdrahteten
+Spiegel-Kamera) — begründet vertretbar, weil er genau einen `SampleLevel` durch
+`Load`+`SampleLevel` ersetzt, keine neue Schleife (wie Metals eigener Befund oben: "wie
+ohne"). Nicht portiert: RVT-Feedback, `HE_GI_RVT_MAP` (Schritt verlangt nur den Lesepfad).
+
+**Schritt 4 (D3D11):** `Capabilities::supportsGIReflections` ist auf D3D11 fest `false`
+(Thema 191, unabhängiger +22-ms-Regress) — jeder Aufrufer von `SetGIReflectionSettings` im
+Repo ist darauf gegatet oder erreicht D3D11 nie (`EngineCheck.cpp`s zwei scheinbar
+ungegateten Stellen geprüft: eine ist umschlossen, die andere läuft fest auf OpenGL). Der
+GI-Reflexionskernel läuft auf D3D11 also nie — kein Spiegel-Zeuge möglich, kein Code
+geändert. Trotzdem geprüft: der gemeinsame `kGiReflCSHLSL`-Text (von D3D11 UND D3D12
+compiliert) compiliert nach Schritt 3 weiterhin fehlerfrei unter `cs_5_0`/FXC (zwei
+vorbestehende X3556-Warnungen, unabhängig vom RVT-Code). `GILandGpu` auf D3D11 bereits auf
+224 Byte synchronisiert (`static_assert`).
+
+## 4. Drift-Wächter (Schritt 5)
+
+`tests/test_culling.cpp` hat zwei Wächter für diese Arbeit: der ältere (Zeile ~4886, Metal/GL,
+unverändert) und der in Schritt 3 neu angelegte für D3D12/Vulkan/D3D11 (Test-Case
+„GI reflections: D3D12/Vulkan read a landscape's RVT pages too"). Dieser Schritt erweitert
+ihn um den eigentlichen Aufruf (nicht nur die Funktionssignatur): `if (giRvtAlbedo(...))
+albedo = rvtAlbedo;` wird in allen vier Kernel-Kopien gezählt (`HlslSources.h`'s
+`kGiReflCSHLSL`, `gi_refl_hw.hlsl`, `gi_refl.comp`, `gi_refl_hw.comp`) — fehlt der Aufruf in
+einer Kopie (z. B. weil eine künftige Änderung nur die Definition, nicht die Aufrufstelle
+mitzieht), schlägt der Test fehl. `he_tests` (Release, NN-WS03) mit diesem Filter: siehe
+Handoff „Verified".
+
 ## Handoff
 
-- **Topic / step:** GI-Optimierung + RVT-Landschaftsfarbe, Metal fertig; Windows-Backends offen (Hive, Welle 2 von 0.8).
-- **Branch / commit:** `release/0.8.0` @ 16335996d (Sky-Bake), dieser Commit (RVT im GI-Treffer); gepusht.
-- **Verified:** Metal: Messungen oben (`scripts/he_perf_capture.py --detailed`, Catania), Zeugenbilder, Magenta-Nachweis,
-  `he_tests` culling/gi/rvt grün (Drift-Wächter `test_culling.cpp:4914` erweitert).
-- **Not verified:** OpenGL (macOS-GL hat keine GI; nur Konstanten geändert), D3D11/D3D12/Vulkan (nicht angefasst), echte
-  Catania-Bilder mit Spiegel.
-- **Traps:** `RvtVolumeB.y` = border + 256 * volume (`fmod`); Tabellen-Eintrag Bit 23 = kalt (Metal ASTC, Windows BC7 mit
-  `HE_RVT_COLD_FETCH` = texelFetch statt Sampler); D3D11 hat kein Sampler-Register frei (siehe `RvtLookup.h`).
-- **Next steps (Windows):** 1. Sky-Bake: nur OpenGL hat eine Reflexions-Cubemap; prüfen, ob D3D/Vulkan eine haben, sonst
-  entfällt. 2. GI-Reflexionsmessung pro Pass auf D3D12/Vulkan (RTX 4070), Wasser-Doppeltrace prüfen. 3. `giRvtAlbedo` in
-  `kGiReflCSHLSL` (D3D11/D3D12), `gi_refl.comp` (Vulkan), `kGiReflCS` (GL) plus Bindung der Tabellen und Pools; Zeuge
-  wie oben mit `HE_DUMP_RHI=<X>`. 4. Drift-Wächter auf alle Kopien ausweiten.
+- **Topic / step:** Thema 357 „GI-Reflexionen auf Windows nachziehen" — Schritt 5 von 5
+  (Drift-Wächter erweitert, dieser Doc-Abschnitt). Schritte 1-4 siehe die vier
+  `docs/gi-rvt-windows-*-2026-11-30.md`-Dateien (Details, Kommandos, volle Handoffs dort).
+- **Branch / commit:** `claude/gi-rvt-windows` (dieser Commit, auf dem Stand nach
+  391c65ff7).
+- **Done:** `tests/test_culling.cpp`s D3D12/Vulkan-RVT-Drift-Wächter um die Aufrufstelle in
+  allen vier Kernel-Kopien erweitert (§4); §3 oben fasst Messungen und Bilder aller vier
+  Windows-Schritte zusammen, mit Verweis auf die vollen Einzel-Docs.
+- **Files touched:** `tests/test_culling.cpp` (Drift-Wächter erweitert), dieser Doc.
+- **Verified:** `he_tests --source-file='*test_culling.cpp,*test_gi_*.cpp,*test_rvt_*.cpp'`
+  auf NN-WS03 (Release) — grün nach der Erweiterung (Zahlen siehe `hive_finish`-Ergebnis).
+  Alle Mess- und Bildbelege der Schritte 1-4 waren bereits je Schritt verifiziert (siehe die
+  vier Einzel-Docs); hier nicht erneut nachgemessen, nur zusammengefasst.
+- **Not verified:** OpenGL (macOS-GL hat keine GI, nur Konstanten geändert — unverändert
+  seit dem Metal-Doc oben); D3D11s echter Seiten-Lese-Pfad (Feature abgeschaltet, Thema
+  191); der echte RVT-Seiten-Lese-Pfad isoliert von GPU-Kosten auf D3D12/Vulkan (Schritt 3,
+  „Not verified" dort — keine Szene mit echtem Reflexionstreffer über die Haupt-Kamera).
+- **Traps:** siehe die vier Einzel-Docs (`GetDimensions()` auf einer root-gebundenen
+  D3D12-StructuredBuffer, `gi_refl_hw.hlsl` ist generiert/nie von Hand editieren,
+  `HE_DUMP_PATH`/`HE_DUMP_QUIT` fehlen leicht im Zeugen-Kommando, ein nackter `*rvt*`/`*GI*`
+  -Testfilter trifft in diesem Worktree-Pfad jeden Test).
+- **Next steps:** keine für dieses Thema offen (Welle 2 fertig). Für ein künftiges Thema:
+  D3D11-Perf-Fix in `updateGiAccel` (Thema 191) würde Schritt 3's bereits fertigen
+  D3D11-Shader-Text nutzbar machen; Metals eigenes `BuildGILandscapeTable`-Inline-Lambda auf
+  `matFindRvtVolumeParams` umstellen (von einer Mac-fähigen Biene).
