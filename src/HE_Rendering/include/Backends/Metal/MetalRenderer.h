@@ -250,7 +250,9 @@ private:
 	// ends the encoder after the sky, runs the full-screen Apply pass on fogCmdBuf and opens
 	// a second encoder from fogScenePass (colour + depth Load) for the translucent tail; the
 	// encoder that is live on return is left in m_fogSceneEncoder (retained — the caller takes it).
-	void EncodeScene(void* renderEncoder, int width, int height,
+	// uiWidth/uiHeight: the OUTPUT size the in-game UI is laid out for (the UI pass draws after any upscale), not the
+	// scene's render size.
+	void EncodeScene(void* renderEncoder, int width, int height, int uiWidth, int uiHeight,
 	                 MetalDeferredFrame* deferred = nullptr,
 	                 void* fogCmdBuf = nullptr, void* fogScenePass = nullptr);
 	bool EncodeWaterReflPrepass(void* cmdBuf, int width, int height, const std::vector<TPDraw>& draws);

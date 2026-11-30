@@ -17073,7 +17073,7 @@ void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewPr
 	}
 }
 
-void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
+void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int uiWidth, int uiHeight,
                                 MetalDeferredFrame* deferred,
                                 void* fogCmdBuf, void* fogScenePass)
 {
@@ -17092,7 +17092,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
 	                    static_cast<float>(width) / static_cast<float>(height),
 	                    &m_editorCamera);
 	ApplyRvtSwaps();
-	m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
+	m_extractor.extractUI(*m_world, static_cast<float>(uiWidth), static_cast<float>(uiHeight),
 	                      m_renderWorld);
 
 	// Jittered for TAA (no-op otherwise): the forward tail — sky, transparency,
@@ -20500,7 +20500,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				[cmdBuf renderCommandEncoderWithDescriptor:hdrPass];
 			{
 				HE_PROFILE_SCOPE_N("Metal::EncodeScene");
-				EncodeScene((__bridge void*)sceneEncoder, sceneW, sceneH,
+				EncodeScene((__bridge void*)sceneEncoder, sceneW, sceneH, outW, outH,
 				            deferredActive ? &deferredFrame : nullptr,
 				            m_fogFrameActive ? (__bridge void*)cmdBuf : nullptr,
 				            m_fogFrameActive ? (__bridge void*)hdrPass : nullptr);
