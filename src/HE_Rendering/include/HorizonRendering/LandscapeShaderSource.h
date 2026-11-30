@@ -496,7 +496,10 @@ vertex LsVertexOut vertexMain(uint vid [[vertex_id]],
 {
     LsVertexOut o;
     o.worldRel = lsWorldRel(vid, G, P, tiles, slots, coarse);
-    o.position = G.viewProj * float4(o.worldRel, 1.0);
+    // viewProj takes the position relative to the camera (MetalLandscape::encode folds cameraRel into it, in double): the
+    // origin-relative product cancels numbers of the size of the origin distance, and the depth does not survive that
+    // (MaterialShaderLibrary's kLandscapeMaterialVertexMain says how).
+    o.position = G.viewProj * float4(o.worldRel - G.cameraRel.xyz, 1.0);
     return o;
 }
 
@@ -519,7 +522,7 @@ vertex LsVelOut vertexVelocity(uint vid [[vertex_id]],
 {
     float4 p = float4(lsWorldRel(vid, G, P, tiles, slots, coarse), 1.0);
     LsVelOut o;
-    o.position = G.viewProj * p;
+    o.position = G.viewProj * float4(p.xyz - G.cameraRel.xyz, 1.0);   // camera-relative, as vertexMain: the same depth as the scene's
     o.clipNow = G.aux0 * p;
     o.clipPrev = G.aux1 * p;
     return o;

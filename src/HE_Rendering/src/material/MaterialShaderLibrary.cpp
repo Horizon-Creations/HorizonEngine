@@ -1722,7 +1722,16 @@ void main()
     vWorldPos = rel;
     vWorldLo  = rel;   // already relative to the landscape's origin: nothing to split off
     vWorldHi  = vec3(0.0);
+    // HE_LS_CLIP_CAMERA_RELATIVE: uViewProj takes the position relative to the camera (the backend folded uCameraRel.xyz into
+    // it, in double). The product of the origin-relative position cancels numbers of the size of the camera's distance from
+    // the origin; the picture survives that, the depth does not: it lives in the small difference of z and w (2 * near), and
+    // a rounding of millimetres there is metres of depth. 50 km out, the deferred resolve read the ground's position metres
+    // off and the ground shadowed itself in bands along its triangles (Catania, 30.11.).
+#ifdef HE_LS_CLIP_CAMERA_RELATIVE
+    gl_Position = uViewProj * vec4(rel - uCameraRel.xyz, 1.0);
+#else
     gl_Position = uViewProj * vec4(rel, 1.0);
+#endif
 }
 )";
 
@@ -1889,7 +1898,7 @@ std::string landscapeSeparateImages(std::string head)
 }
 } // namespace
 
-std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstant)
+std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstant, bool clipCameraRelative)
 {
     const std::string_view vs = HE::glsl::kLandscapeVS, marker = "//#LANDSCAPE_BODY#";
     const size_t at = vs.find(marker), mainAt = vs.find("void main()");
@@ -1897,6 +1906,7 @@ std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstan
     // the height functions of the landscape's own vertex stage, as they are
     // The push-constant form is Vulkan's, and so are the sampler-less images.
     return std::string("#version 450\n") + (patchAsPushConstant ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "")
+         + (clipCameraRelative ? "#define HE_LS_CLIP_CAMERA_RELATIVE 1\n" : "")
          + kLandscapeGlobalsBlock + (patchAsPushConstant ? kLandscapePatchPush : kLandscapePatchBlock)
          + (patchAsPushConstant ? landscapeSeparateImages(kLandscapeMaterialVertexHead) : std::string(kLandscapeMaterialVertexHead))
          + std::string(vs.substr(at + marker.size(), mainAt - at - marker.size())) + kLandscapeMaterialVertexMain;
@@ -1977,7 +1987,8 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::landscapeVertex(Ba
 
     using namespace he::shaderc;
     Compiled out;
-    const std::string src = landscapeVertexSource(/*patchAsPushConstant=*/backend == Backend::SpirV);
+    // Metal's landscape hands a camera-relative matrix (MetalLandscape::encode); the other backends the origin-relative one.
+    const std::string src = landscapeVertexSource(/*patchAsPushConstant=*/backend == Backend::SpirV, /*clipCameraRelative=*/backend == Backend::Metal);
     if (src.empty()) out.log = "landscapeVertex: kLandscapeVS has no body marker";
     else if (backend == Backend::Metal)
     {

@@ -4,6 +4,8 @@
 
 #import <Metal/Metal.h>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -282,10 +284,16 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 
 		// ── encode ──
 		Globals g{};
-		std::memcpy(g.viewProj, &viewProj[0][0], sizeof(g.viewProj));
 		std::memcpy(g.aux0, &shading.aux0[0][0], sizeof(g.aux0));
 		std::memcpy(g.aux1, &shading.aux1[0][0], sizeof(g.aux1));
 		g.cameraRel[0] = f.cameraRel.x; g.cameraRel[1] = f.cameraRel.y; g.cameraRel[2] = f.cameraRel.z; g.cameraRel[3] = f.slabDistance;
+		// The matrix every vertex function multiplies (position - cameraRel) with: the camera's translation goes in here, in
+		// double, with the very floats the shader subtracts. Any pass's matrix: cameraRel is only the point the numbers are
+		// kept small around (a shadow cascade is given the main camera too).
+		{
+			const glm::mat4 rel(glm::dmat4(viewProj) * glm::translate(glm::dmat4(1.0), glm::dvec3(g.cameraRel[0], g.cameraRel[1], g.cameraRel[2])));
+			std::memcpy(g.viewProj, &rel[0][0], sizeof(g.viewProj));
+		}
 		g.world[0] = w.worldMaxX; g.world[1] = w.worldMaxZ; g.world[2] = w.tileM; g.world[3] = w.heightScaleM;
 		g.heightInfo[0] = w.heightMinM; g.heightInfo[1] = static_cast<float>(w.tilesX); g.heightInfo[2] = static_cast<float>(w.tilesZ); g.heightInfo[3] = static_cast<float>(w.tableWindow);
 		g.origin[0] = static_cast<float>(f.origin.x); g.origin[1] = static_cast<float>(f.origin.y); g.origin[2] = static_cast<float>(f.origin.z);

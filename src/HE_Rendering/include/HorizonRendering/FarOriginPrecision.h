@@ -21,6 +21,11 @@
 // coordinates; 30+ km from the origin (the editor has no floating origin) that depth is noisy at the scale of the receivers' own
 // bias, and the ground shadows itself in stripes (Catania views 1, 2, 5, once the resolve's position was right). The meshes keep
 // the bias they have; the ground in a cascade takes a bigger one.
+// Found on 30.11.: the noisy depth is not the cascade's but the SCENE's. The ground's vertex stage multiplied the origin-relative
+// position with the view-projection in float; depth lives in the difference of z and w (2 * near), and millimetres of rounding there
+// are metres of depth, which the deferred resolve turns into a position below the ground. Metal's ground is drawn relative to the
+// camera now (MetalLandscape::encode, HE_LS_CLIP_CAMERA_RELATIVE) and takes no caster bias any more; a backend that still multiplies
+// the origin-relative position keeps this bias until it does the same.
 //
 // Header-only like ClipSpace.h: the backend static libraries reuse this include path without linking HorizonRendering.
 namespace HE

@@ -8826,9 +8826,9 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				}, "ShadowLoop", /*serial=*/true);
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
-			// The ground's caster bias in the sun's cascades, last because the meshes above keep none: HorizonRendering/FarOriginPrecision.h.
-			if (target == m_shadowDepthTex)
-				[enc setDepthBias:HE::landscapeCasterDepthBias(m_shadowSettings.slopeBias, layer) slopeScale:0.0f clamp:0.0f];
+			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
+			// depth in the G-buffer, wrong by metres far from the origin, and that is right now (MetalLandscape::encode, the
+			// camera-relative matrix). Without it: 0 px of self-shadow over Catania 60 km out, looking down and along the ground.
 			EncodeLandscapePass((__bridge void*)enc, HE::kMetalClipFix * sv.viewProj, /*shadow*/ 0);
 			[enc endEncoding];
 		};

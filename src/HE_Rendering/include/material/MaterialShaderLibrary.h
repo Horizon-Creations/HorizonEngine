@@ -611,7 +611,8 @@ public:
     // not have) and 25-30, none of them with a sampler slot.
     const Compiled& landscapeFragment(uint64_t sourceHash, const std::string& glsl, Backend backend, bool clustered);
     // `patchAsPushConstant`: LsPatch as a push-constant block instead of the uniform block at 58 (the SPIR-V form: Vulkan pushes it).
-    static std::string landscapeVertexSource(bool patchAsPushConstant = false);
+    // clipCameraRelative: the backend hands uViewProj with uCameraRel.xyz folded in (HE_LS_CLIP_CAMERA_RELATIVE, see the main()).
+    static std::string landscapeVertexSource(bool patchAsPushConstant = false, bool clipCameraRelative = false);
     // `separateImages`: the landscape's images as textures without a sampler (the SPIR-V form; the vertex source's push-constant
     // form has them too). A Vulkan set then holds them as SAMPLED_IMAGE descriptors, which do not count as samplers.
     // `filtered`: the weight pages are read with one linear sample where the footprint is the fragment's own tile's (the
