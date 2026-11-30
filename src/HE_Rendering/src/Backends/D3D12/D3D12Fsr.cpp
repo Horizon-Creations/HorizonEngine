@@ -110,8 +110,36 @@ bool D3D12Fsr::ensureContext(ID3D12Device* device, uint32_t renderW, uint32_t re
     desc.maxRenderSize  = { renderW, renderH };
     desc.maxUpscaleSize = { displayW, displayH };
     desc.fpMessage = debugOn() ? &onMessage : nullptr;
+    // The providers the loader offers on this device: FSR 3.1.x on any GPU, FSR 4 (ML) where AMD's DLL serves it.
+    // The loader takes the newest the device runs; nothing else in the API differs between them.
+    uint64_t count = 16, ids[16] = {};
+    const char* names[16] = {};
+    ffxQueryDescGetVersions q{};
+    q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+    q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+    q.device = device;
+    q.outputCount = &count; q.versionIds = ids; q.versionNames = names;
+    if (fns(m_fns).Query(nullptr, &q.header) != FFX_API_RETURN_OK) count = 0;
+    // shortcut: HE_FSR_VERSION=<name prefix> ("3.1", "4") forces a provider for A/Bs; an unlisted name or a refused
+    // create falls back to the loader's choice. Upgrade to a player setting if FSR 3.1 vs 4 should be offered.
+    ffxOverrideVersion ov{};
+    ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+    if (const char* want = std::getenv("HE_FSR_VERSION"); want && *want)
+    {
+        for (uint64_t i = 0; i < count && !ov.versionId; ++i)
+            if (names[i] && std::strncmp(names[i], want, std::strlen(want)) == 0) ov.versionId = ids[i];
+        if (ov.versionId) { ov.header.pNext = desc.header.pNext; desc.header.pNext = &ov.header; }
+        else HE_LOG_WARN(RHI, "D3D12Renderer: HE_FSR_VERSION=%s is not offered on this device; the loader's choice runs", want);
+    }
     ffxContext ctx = nullptr;
-    const ffxReturnCode_t rc = fns(m_fns).CreateContext(&ctx, &desc.header, nullptr);
+    ffxReturnCode_t rc = fns(m_fns).CreateContext(&ctx, &desc.header, nullptr);
+    if ((rc != FFX_API_RETURN_OK || !ctx) && ov.versionId)
+    {
+        HE_LOG_WARN(RHI, "D3D12Renderer: FSR %s refused (%u); the loader's choice runs", std::getenv("HE_FSR_VERSION"), rc);
+        desc.header.pNext = ov.header.pNext;
+        ctx = nullptr;
+        rc = fns(m_fns).CreateContext(&ctx, &desc.header, nullptr);
+    }
     if (rc != FFX_API_RETURN_OK || !ctx)
     {
         HE_LOG_WARN(RHI, "D3D12Renderer: FSR context creation failed (%u) at %ux%u -> %ux%u", rc, renderW, renderH, displayW, displayH);
@@ -119,26 +147,18 @@ bool D3D12Fsr::ensureContext(ID3D12Device* device, uint32_t renderW, uint32_t re
     }
     m_context = ctx;
     m_rw = renderW; m_rh = renderH; m_dw = displayW; m_dh = displayH;
-    if (m_version.empty())
+    // The provider this context runs (not the list's first entry, which need not be it).
+    ffxQueryGetProviderVersion pv{};
+    pv.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
+    const bool known = fns(m_fns).Query(reinterpret_cast<ffxContext*>(&m_context), &pv.header) == FFX_API_RETURN_OK && pv.versionName;
+    const std::string active = known ? pv.versionName : "?";
+    if (active != m_version)
     {
-        // Which upscaler the loader picked (3.1.x on any GPU, 4.x on RDNA 4): its first, default entry.
-        uint64_t count = 0;
-        ffxQueryDescGetVersions q{};
-        q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
-        q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-        q.device = device;
-        q.outputCount = &count;
-        fns(m_fns).Query(nullptr, &q.header);
-        if (count > 0)
-        {
-            const char* names[16] = {};
-            uint64_t ids[16] = {};
-            count = count > 16 ? 16 : count;
-            q.versionNames = names; q.versionIds = ids;
-            fns(m_fns).Query(nullptr, &q.header);
-            m_version = names[0] ? names[0] : "?";
-        }
-        HE_LOG_INFO(RHI, "D3D12Renderer: FSR %s active (%ux%u -> %ux%u)", m_version.c_str(), renderW, renderH, displayW, displayH);
+        std::string offered;
+        for (uint64_t i = 0; i < count; ++i) offered += std::string(i ? ", " : "") + (names[i] ? names[i] : "?");
+        m_version = active;
+        HE_LOG_INFO(RHI, "D3D12Renderer: FSR %s active (%ux%u -> %ux%u; offered: %s)", m_version.c_str(), renderW, renderH,
+                    displayW, displayH, offered.c_str());
     }
     return true;
 #else

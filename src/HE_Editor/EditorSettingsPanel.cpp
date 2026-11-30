@@ -506,14 +506,16 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 		// game only; this is the game's default until the player chooses in a settings menu.
 		{
 			const IRenderer::Capabilities caps = ctx.renderer ? ctx.renderer->GetCapabilities() : IRenderer::Capabilities{};
-			const int fgMax = aaMode == 5 ? caps.maxFrameGeneration : aaMode == 6 ? caps.maxFrameGenerationDLSS
+			// MetalFX's interpolator reports through maxFrameGeneration too (FSR's field; a backend has one of the two).
+			const int fgMax = aaMode == 5 || aaMode == 4 ? caps.maxFrameGeneration : aaMode == 6 ? caps.maxFrameGenerationDLSS
 			                : aaMode == 7 ? caps.maxFrameGenerationXeSS : 1;
-			static const char* kFg[] = { "Off", "2x", "3x", "4x" };
+			// Up to 6x: DLSS multi frame generation on GPUs that report it (Streamline's numFramesToGenerateMax 5).
+			static const char* kFg[] = { "Off", "2x", "3x", "4x", "5x", "6x" };
 			const char* fgWhy = fgMax > 1 ? "This GPU generates fewer frames per rendered one."
-			                              : "Frame generation needs FSR or DLSS as the anti-aliasing, on a machine that runs it.";
-			const char* kFgWhyNot[IM_ARRAYSIZE(kFg)] = { nullptr, 2 <= fgMax ? nullptr : fgWhy,
-			                                             3 <= fgMax ? nullptr : fgWhy, 4 <= fgMax ? nullptr : fgWhy };
-			int fg = std::clamp(cfg.FrameGeneration, 1, 4) - 1;
+			                              : "Frame generation needs FSR, DLSS, XeSS or MetalFX as the anti-aliasing, on a machine that runs it.";
+			const char* kFgWhyNot[IM_ARRAYSIZE(kFg)] = {};
+			for (int i = 1; i < IM_ARRAYSIZE(kFg); ++i) kFgWhyNot[i] = i + 1 <= fgMax ? nullptr : fgWhy;
+			int fg = std::clamp(cfg.FrameGeneration, 1, IM_ARRAYSIZE(kFg)) - 1;
 			if (Row::comboAvailable("Frame Generation", &fg, kFg, IM_ARRAYSIZE(kFg), kFgWhyNot))
 				cfg.FrameGeneration = fg + 1;
 		}

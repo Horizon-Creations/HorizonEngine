@@ -1805,7 +1805,7 @@ void EditorApplication::OnInit()
 	m_editorConfig.AntiAliasing                = globalstate.getCustomConfigInt("AntiAliasing",         m_editorConfig.AntiAliasing);
 	m_editorConfig.AASharpness                 = globalstate.getCustomConfigFloat("AASharpness",        m_editorConfig.AASharpness);
 	m_editorConfig.RenderScale                 = globalstate.getCustomConfigFloat("RenderScale",        m_editorConfig.RenderScale);
-	m_editorConfig.FrameGeneration             = std::clamp(globalstate.getCustomConfigInt("FrameGeneration", m_editorConfig.FrameGeneration), 1, 4);
+	m_editorConfig.FrameGeneration             = std::clamp(globalstate.getCustomConfigInt("FrameGeneration", m_editorConfig.FrameGeneration), 1, 6);
 	m_editorConfig.SpecularAA                  = globalstate.getCustomConfigBool("SpecularAA",          m_editorConfig.SpecularAA);
 	m_editorConfig.SpecularAAStrength          = globalstate.getCustomConfigFloat("SpecularAAStrength", m_editorConfig.SpecularAAStrength);
 	m_editorConfig.GpuParticles                = globalstate.getCustomConfigBool("GpuParticles",        m_editorConfig.GpuParticles);

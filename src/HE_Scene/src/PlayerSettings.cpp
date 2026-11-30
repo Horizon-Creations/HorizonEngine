@@ -28,7 +28,7 @@ constexpr float kDeadzoneMax = 0.9f;
 constexpr float kScaleMin    = 0.05f;
 constexpr float kScaleMax    = 10.0f;
 constexpr float kVolumeMax   = 2.0f;
-constexpr int   kFrameGenMax = 4;
+constexpr int   kFrameGenMax = 6;   // DLSS multi frame generation's ceiling (Streamline: numFramesToGenerateMax 5)
 
 float clampDeadzone(float v) { return std::clamp(v, 0.0f, kDeadzoneMax); }
 float clampScale(float v)    { return std::clamp(v, kScaleMin, kScaleMax); }
@@ -353,8 +353,8 @@ std::string upscalerMode()
 }
 
 // The most frames per rendered one available NOW: frame generation belongs to the upscaler — FSR's with FSR, Metal's
-// MetalFX interpolation with MetalFX (each backend has only one of the two), NVIDIA DLSS-G with DLSS (up to 4x on GPUs
-// with multi frame generation).
+// MetalFX interpolation with MetalFX (each backend has only one of the two), NVIDIA DLSS-G with DLSS (up to 4x or 6x on
+// GPUs with multi frame generation).
 static int frameGenerationMax()
 {
     const std::string u = upscaler();

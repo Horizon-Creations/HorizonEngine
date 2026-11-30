@@ -256,6 +256,28 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      maxFrameGenerationXeSS`, `GraphicsSupport::maxFrameGenerationXeSS`, settings / Preferences follow XeSS. Shutdown:
      the proxy released, then `xefgSwapChainDestroy`, then XeLL. Switches `HE_XESS_FG=0`, `HE_XESS_FG_STATS=1` (DLSS-G's
      line format: fgstats.ps1 reads it).
+  22. **FSR 4 (Hive step 10, 30.11., without an RDNA 4 GPU)**: SDK 2.4.0's `amd_fidelityfx_upscaler_{dx12,vk}.dll` already
+     carry FSR **4.1.2** (FP8 model, plus `FSR4_Int8` / `FSR4_Int8_Navi2` classes) beside 3.1.6 and 2.3.4; the loader offers
+     per device what that device runs and creates the newest by default. No FSR 4-specific API in 2.4.0's headers (same
+     create / dispatch / jitter / reactive descs), so no new render path. `D3D12Fsr` / `VulkanFsr::ensureContext` now log
+     the provider the context RUNS (`FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION`, was: the list's first entry) and the
+     list offered (`FSR 3.1.6 active (800x450 -> 1600x900; offered: 3.1.6, 2.3.4)`). `HE_FSR_VERSION=<name prefix>`
+     (`ffxOverrideVersion`, a `shortcut:`) forces one for A/Bs; unlisted or refused = the loader's choice with a warning.
+  23. **DLSS multi frame generation (RTX 50)**: the path already turned the multiplier into `numFramesToGenerate`; what
+     was missing: the ranges stopped at 4x and the maximum was asked only at init (before any DLSS-G swapchain).
+     `StreamlineDlss::frameGenSetMode` asks `numFramesToGenerateMax` once more per load (only raises `m_fgMax`, the caps read
+     it at call time). Ranges 1..6 (SL 2.14.16 documents up to 6x = max 5): `kFrameGenMax` (PlayerSettings), Preferences
+     combo Off..6x greyed by the GPU's max, catalog row, `EditorConfig` / game config clamps, `ProjectSettings.h`
+     `frameGeneration`. Same combo now reads `maxFrameGeneration` for MetalFX too (Hive step 27, not run on a Mac).
+     Dynamic MFG (`DLSSGMode::eDynamic`, `bIsDynamicMFGSupported`, target frame rate) not taken.
+- **Verified (22/23, 30.11., RTX 4070, exported game copies `C:\hwfg\out356*`, background):** D3D12 and Vulkan offer
+  `3.1.6, 2.3.4` (4.1.2 filtered out on NVIDIA), default 3.1.6; `HE_FSR_VERSION=4` / `=9` warn and run 3.1.6;
+  `HE_FSR_VERSION=2.3` runs 2.3.4 on both (D3D12 with `HE_FSR_DEBUG=1 HE_GPU_DEBUG=1`: only the known clear-value hint),
+  exit 0, 0 errors. DLSS-G with `HE_GAME_FRAMEGEN=4`: "available up to 2x", re-ask silent (max still 1), set 2x, status
+  0x0, 0 "Repeated slDLSSGSetOptions", 0 errors, exit 0, D3D12 and Vulkan (1.00 shown: background, as known).
+  `test_player_settings` (DLSS max 6 → modes 2..6, 7 refused, max 4 → 6x reads back off, 4x kept), help audit clean.
+  **Not verified:** FSR 4 itself (RX 9000: which provider the loader picks, its image, its cost; whether INT8 runs on
+  RDNA 2/3), 3x-6x DLSS-G (RTX 50), whether an RTX 50 already answers its max at init.
 - **Verified** (NN-WS03, RTX 4070, Release; `HE_DUMP` SHADOWINSTTEST, 40 settle frames, cube band): the loader
   picks **FSR 3.1.6**, `HE_FSR_DEBUG=1` reports nothing. Sign A/B against the AA-off frame of the same pose
   (run-to-run noise 0.040): still FSR 0.754 vs jitter-y flipped 0.855; pan (`HE_DUMP_PANYAW=0.5`) FSR 1.239 vs
@@ -424,10 +446,11 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
 - **Not verified (XeSS):** Intel Arc (XMX path, XeSS-FG > 2x, Intel's driver pacing); an AMD GPU (the non-NVIDIA Vulkan
   chain was simulated with `HE_DLSS=0`, not run); XeSS-FG in fullscreen, across a resize, and switched off and on again;
   XeLL's latency measured (only its markers and sleep run).
-- **Open:** native optical flow on Vulkan (interop runs); DLSS multi frame generation (RTX 50); Reflex Test Utility /
+- **Open:** native optical flow on Vulkan (interop runs); DLSS MFG / FSR 4 witnessed on an RTX 50 / RX 9000 (built, item
+  22/23: an owner of one runs the export with `HE_DLSS_FG_STATS=1` in front / reads the `FSR … active` line); Reflex Test Utility /
   FrameView pacing; a generated frame judged on its own (fast motion, disocclusion). Hive steps still open: 3 (render
   scale on GL / D3D11), 4 (closes with the Mac bee's Metal mip bias), 6 (foliage alpha / GPU weather in the reactive mask),
-  7 (FSR 1 on five backends), 10 (FSR 4: RDNA 4), 11 (FSR on D3D11 / GL / Metal), 14 (Anti-Lag 2: AMD GPU), 20 (Mac bee),
+  7 (FSR 1 on five backends), 11 (FSR on D3D11 / GL / Metal), 14 (Anti-Lag 2: AMD GPU), 20 (Mac bee),
   24-26 (tests, witness pass, docs).
 - **Next:** (1) step 26: the handbook page for upscaling / frame generation (cheap, all settled now); (2) steps 3 + 7 + 11
   together — render scale on D3D11 / GL with an FSR 1 spatial upscale as the fallback (runtime-compiled HLSL / GLSL:

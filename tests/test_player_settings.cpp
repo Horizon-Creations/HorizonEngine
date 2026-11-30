@@ -347,6 +347,20 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     settings::setUpscaler("FSR");
     CHECK(settings::frameGenerationModes() == std::vector<int>{ 2 });
     CHECK(settings::frameGeneration() == 1);   // 3x is DLSS-G's: FSR reads it back as off
+    // Multi frame generation's top (RTX 50 with DLSS 4.5: numFramesToGenerateMax 5) is offered in full; more is refused.
+    g.maxFrameGenerationDLSS = 6;
+    settings::setUpscaler("DLSS");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3, 4, 5, 6 });
+    settings::setFrameGeneration(6);
+    CHECK(settings::frameGeneration() == 6);
+    call("settings.setFrameGeneration", { Value::ofInt(7) });
+    CHECK(settings::frameGeneration() == 6);
+    g.maxFrameGenerationDLSS = 4;   // a 4x GPU: the 6x choice reads back as off, 4x is kept
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3, 4 });
+    CHECK(settings::frameGeneration() == 1);
+    settings::setFrameGeneration(4);
+    CHECK(settings::frameGeneration() == 4);
+    settings::setFrameGeneration(1);
     g.maxFrameGenerationDLSS = 1;
     settings::setUpscaler("DLSS");
     CHECK(settings::frameGenerationModes().empty());
@@ -437,7 +451,7 @@ TEST_CASE("Player settings: upscaler choices survive JSON, and alone keep the pr
     REQUIRE(settings::fromJson(R"({"upscaler":"Magic","upscalerMode":"Fast","frameGeneration":9})", back));
     CHECK_FALSE(back.upscaler.has_value());
     CHECK_FALSE(back.upscalerMode.has_value());
-    CHECK(back.frameGeneration.value_or(0) == 4);
+    CHECK(back.frameGeneration.value_or(0) == 6);
 
     // Only an upscaler chosen is not "nothing chosen": save keeps the key.
     const auto sandbox = std::filesystem::temp_directory_path() / "he_test_player_settings_upscaler";

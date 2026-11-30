@@ -394,6 +394,7 @@ bool StreamlineDlss::setFrameGenLoaded(bool loaded)
     }
     m_fgLoaded = loaded;
     m_fgMode = 1;
+    m_fgMaxChecked = false;
     m_fgUiTagged = m_fgUiOpt = false;
     applyReflex();   // at least on while frame generation runs (NVIDIA's requirement)
     HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation %s", loaded ? "loaded (swapchain made again)" : "unloaded");
@@ -463,6 +464,19 @@ bool StreamlineDlss::frameGenSetMode(int multiplier)
 {
 #ifdef HE_HAVE_STREAMLINE
     if (!m_fgLoaded) return multiplier <= 1;
+    if (!m_fgMaxChecked)
+    {
+        // Init asked for the maximum before any DLSS-G swapchain existed; ask again now that one does, in case a multi
+        // frame generation GPU answers more there (RTX 50: 4x / 6x). Only raised: the caps read it at call time.
+        m_fgMaxChecked = true;
+        sl::DLSSGState st{};
+        if (fns(m_fns).dlssgGetState(sl::ViewportHandle(0u), st, nullptr) == sl::Result::eOk
+            && 1 + int(st.numFramesToGenerateMax) > m_fgMax)
+        {
+            m_fgMax = 1 + int(st.numFramesToGenerateMax);
+            HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation available up to %dx (asked again once loaded)", m_fgMax);
+        }
+    }
     multiplier = std::clamp(multiplier, 1, m_fgMax);
     if (multiplier == m_fgMode && m_fgUiTagged == m_fgUiOpt) return true;
     sl::DLSSGOptions o{};

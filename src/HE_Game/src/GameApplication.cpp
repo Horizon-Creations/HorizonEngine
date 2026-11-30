@@ -3867,7 +3867,7 @@ void GameApplication::installPlayerSettings()
 	// reads the choice every frame (settings::aaMethodFor / renderScaleFor).
 	host.upscaler    = HE::api::settings::upscalerNameOf(GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1));
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
-	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 4);
+	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
 	host.graphicsSupport = [this]
 	{
 		HE::api::settings::GraphicsSupport g;

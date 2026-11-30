@@ -372,8 +372,8 @@ std::vector<SettingDesc> buildCatalog()
 	                     "aa", &EditorConfig::RenderScale, 0.25, 2.0,
 	                     "< 1 upscales, > 1 supersamples."));
 	t.push_back(intRow("postProcess.frameGeneration", "Frame Generation", "Post-Processing",
-	                   "aa", &EditorConfig::FrameGeneration, 1, 4,
-	                   "Packaged game: frames shown per rendered one (1 = off), with FSR or DLSS."));
+	                   "aa", &EditorConfig::FrameGeneration, 1, 6,
+	                   "Packaged game: frames shown per rendered one (1 = off), with FSR, DLSS, XeSS or MetalFX."));
 	t.push_back(boolRow("postProcess.specularAA", "Specular AA", "Post-Processing",
 	                    "aa", &EditorConfig::SpecularAA,
 	                    "Roughness regularization against shading aliasing."));
