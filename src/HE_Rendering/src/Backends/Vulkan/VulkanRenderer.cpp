@@ -1119,6 +1119,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
 {
     GpuPassScope _frame(this, "Scene");   // the passes inside it (shadow-free: SSAO, GI, SSR, decals) interrupt it
     logFsrReactiveStats();   // HE_FSR_REACTIVE_STATS: last frame's mask (a device wait, witness runs only)
+    logTaaVelocityStats();   // HE_TAA_VELOCITY_STATS: last frame's motion (likewise)
     // The shadow, GI and SSAO depth passes and the geometry pass below all take
     // instance-buffer slots from this frame's arena (beginInstanceFrame). Reset here too, not
     // only in Render(): RenderSceneImage records this frame on its own. Same for
@@ -7467,6 +7468,89 @@ void VulkanRenderer::createTaaPipelines(VkShaderModule fullscreenVS)
             m_taaVelocityPipe = VK_NULL_HANDLE;
     }
 
+    // Static velocity (Hive 356 step 6; the header's m_taaStaticVelRP): its own pass, the velocity cleared and the depth
+    // sampled through the fog's set (m_underwaterFogDS, SHADER_READ_ONLY), then the objects' pass as a LOAD variant of
+    // m_taaVelocityRP — same attachments, references and dependency, so it stays compatible with every velocity pipeline.
+    // Optional: without its shader the objects' pass clears and draws everything, as before.
+    if (VkShaderModule svFS = loadShaderModule("taa_static_velocity.frag.spv"))
+    {
+        VkAttachmentDescription att{};
+        att.format = VK_FORMAT_R16G16_SFLOAT; att.samples = VK_SAMPLE_COUNT_1_BIT;
+        att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference ref{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount = 1; sub.pColorAttachments = &ref;
+        VkSubpassDependency dep{};   // last frame's resolve read the velocity before this clear
+        dep.srcSubpass = VK_SUBPASS_EXTERNAL; dep.dstSubpass = 0;
+        dep.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; dep.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+        rpci.attachmentCount = 1; rpci.pAttachments = &att;
+        rpci.subpassCount = 1; rpci.pSubpasses = &sub;
+        rpci.dependencyCount = 1; rpci.pDependencies = &dep;
+        if (vkCreateRenderPass(m_device, &rpci, nullptr, &m_taaStaticVelRP) != VK_SUCCESS) m_taaStaticVelRP = VK_NULL_HANDLE;
+
+        // The objects' pass again, its colour LOADed (what the static pass wrote) instead of cleared.
+        VkAttachmentDescription atts[2]{};
+        atts[0].format = VK_FORMAT_R16G16_SFLOAT; atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        atts[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; atts[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        atts[1].format = m_depthFormat; atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
+        atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        atts[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        atts[1].finalLayout   = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference colorRef{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkAttachmentReference depthRef{ 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription lsub{};
+        lsub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        lsub.colorAttachmentCount = 1; lsub.pColorAttachments = &colorRef;
+        lsub.pDepthStencilAttachment = &depthRef;
+        VkSubpassDependency ldep{};   // m_taaVelocityRP's, unchanged (part of render-pass compatibility)
+        ldep.srcSubpass = VK_SUBPASS_EXTERNAL; ldep.dstSubpass = 0;
+        ldep.srcStageMask  = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                           | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        ldep.dstStageMask  = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                           | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        ldep.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        ldep.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        rpci.attachmentCount = 2; rpci.pAttachments = atts;
+        rpci.pSubpasses = &lsub; rpci.pDependencies = &ldep;
+        if (vkCreateRenderPass(m_device, &rpci, nullptr, &m_taaVelocityLoadRP) != VK_SUCCESS) m_taaVelocityLoadRP = VK_NULL_HANDLE;
+
+        VkPushConstantRange pcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128 };   // two mat4
+        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1; plci.pSetLayouts = &m_underwaterFogDSLayout;
+        plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        if (!m_underwaterFogDSLayout || vkCreatePipelineLayout(m_device, &plci, nullptr, &m_taaStaticVelPipeLayout) != VK_SUCCESS)
+            m_taaStaticVelPipeLayout = VK_NULL_HANDLE;
+        if (m_taaVelocityRP && m_taaStaticVelRP && m_taaVelocityLoadRP && m_taaStaticVelPipeLayout)
+        {
+            VkPipelineShaderStageCreateInfo st[2]{};
+            st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = fullscreenVS; st[0].pName = "main";
+            st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = svFS;         st[1].pName = "main";
+            VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            pci.stageCount = 2; pci.pStages = st;
+            pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
+            pci.pViewportState = &vps; pci.pRasterizationState = &rs;
+            pci.pMultisampleState = &ms; pci.pColorBlendState = &cb;
+            pci.pDynamicState = &dyn; pci.layout = m_taaStaticVelPipeLayout;
+            pci.renderPass = m_taaStaticVelRP; pci.subpass = 0;
+            if (createGraphicsPipelines(1, &pci, nullptr, &m_taaStaticVelPipe) != VK_SUCCESS)
+                m_taaStaticVelPipe = VK_NULL_HANDLE;
+        }
+        vkDestroyShaderModule(m_device, svFS, nullptr);
+    }
+    if (!m_taaStaticVelPipe)
+        HE_LOG_WARN(RHI, "%s", "VulkanRenderer: TAA static velocity unavailable (plants draw their own velocity)");
+
     // Resolve: three samplers (current, history, velocity) through the postFx
     // sampler — texelFetch ignores it, the history's linear fetch uses it.
     {
@@ -7565,6 +7649,10 @@ void VulkanRenderer::destroyTaaPipelines()
     m_taaResolveDS[0] = m_taaResolveDS[1] = m_taaSharpenDS[0] = m_taaSharpenDS[1] = VK_NULL_HANDLE;
     if (m_taaResolveDSL)        { vkDestroyDescriptorSetLayout(m_device, m_taaResolveDSL, nullptr); m_taaResolveDSL = VK_NULL_HANDLE; }
     if (m_taaVelocityRP)        { vkDestroyRenderPass(m_device, m_taaVelocityRP, nullptr); m_taaVelocityRP = VK_NULL_HANDLE; }
+    if (m_taaStaticVelPipe)       { vkDestroyPipeline(m_device, m_taaStaticVelPipe, nullptr); m_taaStaticVelPipe = VK_NULL_HANDLE; }
+    if (m_taaStaticVelPipeLayout) { vkDestroyPipelineLayout(m_device, m_taaStaticVelPipeLayout, nullptr); m_taaStaticVelPipeLayout = VK_NULL_HANDLE; }
+    for (VkRenderPass* rp : { &m_taaStaticVelRP, &m_taaVelocityLoadRP })
+        if (*rp) { vkDestroyRenderPass(m_device, *rp, nullptr); *rp = VK_NULL_HANDLE; }
 }
 
 // Velocity + two history images at the viewport size, their framebuffers and
@@ -7581,7 +7669,8 @@ void VulkanRenderer::createTaaTargets(uint32_t w, uint32_t h)
         ici.imageType = VK_IMAGE_TYPE_2D; ici.format = fmt;
         ici.extent = { w, h, 1 }; ici.mipLevels = 1; ici.arrayLayers = 1;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
-        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        // TRANSFER_SRC: HE_TAA_VELOCITY_STATS copies the velocity out (encodeTaaVelocity).
+        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(m_device, &ici, nullptr, &img) != VK_SUCCESS) { img = VK_NULL_HANDLE; return false; }
         VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, img, &req);
@@ -7610,6 +7699,9 @@ void VulkanRenderer::createTaaTargets(uint32_t w, uint32_t h)
         ok = makeFB(m_taaVelocityRP, va, 2, m_taaVelocityFB)
           && makeFB(m_postFxBlitF8, &m_taaHistoryView[0], 1, m_taaHistoryFB[0])
           && makeFB(m_postFxBlitF8, &m_taaHistoryView[1], 1, m_taaHistoryFB[1]);
+        // Static velocity (optional): the velocity image alone; the depth is sampled there, not attached.
+        if (ok && m_taaStaticVelRP && !makeFB(m_taaStaticVelRP, &m_taaVelocityView, 1, m_taaStaticVelFB))
+            m_taaStaticVelFB = VK_NULL_HANDLE;
     }
     if (!ok)
     {
@@ -7678,7 +7770,11 @@ void VulkanRenderer::createTaaTargets(uint32_t w, uint32_t h)
 void VulkanRenderer::destroyTaaTargets()
 {
     if (m_taaVelocityFB) { vkDestroyFramebuffer(m_device, m_taaVelocityFB, nullptr); m_taaVelocityFB = VK_NULL_HANDLE; }
-    if (m_taaVelocityView)   { vkDestroyImageView(m_device, m_taaVelocityView, nullptr); m_taaVelocityView = VK_NULL_HANDLE; }
+    if (m_taaStaticVelFB) { vkDestroyFramebuffer(m_device, m_taaStaticVelFB, nullptr); m_taaStaticVelFB = VK_NULL_HANDLE; }
+    if (m_taaVelReadback)    { vkDestroyBuffer(m_device, m_taaVelReadback, nullptr); m_taaVelReadback = VK_NULL_HANDLE; }
+    if (m_taaVelReadbackMem) { vkFreeMemory(m_device, m_taaVelReadbackMem, nullptr); m_taaVelReadbackMem = VK_NULL_HANDLE; }
+    m_taaVelPending = false;
+    if (m_taaVelocityView)  { vkDestroyImageView(m_device, m_taaVelocityView, nullptr); m_taaVelocityView = VK_NULL_HANDLE; }
     if (m_taaVelocityImage)  { vkDestroyImage    (m_device, m_taaVelocityImage, nullptr); m_taaVelocityImage = VK_NULL_HANDLE; }
     if (m_taaVelocityMemory) { vkFreeMemory      (m_device, m_taaVelocityMemory, nullptr); m_taaVelocityMemory = VK_NULL_HANDLE; }
     for (int i = 0; i < 2; ++i)
@@ -7726,10 +7822,72 @@ glm::mat4 VulkanRenderer::taaJittered(const glm::mat4& clipViewProj) const
 void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
 {
     GpuPassScope _passTimer(this, "Velocity");
+    // Last frame's clean matrix with THIS frame's jitter — see taa_velocity.vert: the jitter then cancels out of the
+    // difference. `prevJitHere` is the one for what this frame places (the ground, a cluster's plants, a first-seen
+    // object, every pixel of the static pass): across a floating-origin hop it takes the origin's step
+    // (HE::taaPrevViewProjAt). A remembered model keeps prevJit.
+    const glm::dvec3 originNow = m_renderWorld.worldOrigin;
+    const glm::mat4 prevJit = taaJittered(m_taaPrevViewProj);
+    const glm::mat4 prevJitHere = m_taaPrevOriginKnown ? taaJittered(HE::taaPrevViewProjAt(m_taaPrevViewProj, originNow, m_taaPrevOrigin))
+                                                       : prevJit;
+
+    // Static velocity first (Hive 356 step 6, m_taaStaticVelPipe): every pixel the depth holds gets the camera's own
+    // motion, measured from that depth; what moves of itself draws over it below, and the foliage clusters and what stands
+    // still are left out of the object loop — static by definition, and an alpha-cut card's holes would otherwise carry
+    // the card's motion onto the ground behind its leaves (the smear TAA / FSR / DLSS / XeSS show around foliage in a
+    // moving camera). Only when DrawScene sorted THIS frame. HE_TAA_STATICVEL=0: the old draws (A/B).
+    static const bool s_staticVel = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
+    const bool staticVel = s_staticVel && m_taaSceneSorted && m_taaStaticVelPipe && m_taaStaticVelFB && m_taaVelocityLoadRP
+                        && m_underwaterFogDS && m_viewportDepthImage;
+    if (staticVel)
+    {
+        auto depthBarrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
+                                VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+            VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            b.oldLayout = from; b.newLayout = to;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = m_viewportDepthImage; b.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+            b.srcAccessMask = sa; b.dstAccessMask = da;
+            vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        // The scene pass's depth writes, readable by the fragment shader (the fog's round trip).
+        depthBarrier(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        VkClearValue clear{};   // zero = "did not move" (the sky keeps it)
+        VkRenderPassBeginInfo sbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+        sbi.renderPass = m_taaStaticVelRP; sbi.framebuffer = m_taaStaticVelFB;
+        sbi.renderArea.extent = { m_sceneW, m_sceneH };
+        sbi.clearValueCount = 1; sbi.pClearValues = &clear;
+        vkCmdBeginRenderPass(cmd, &sbi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaStaticVelPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaStaticVelPipeLayout, 0, 1, &m_underwaterFogDS, 0, nullptr);
+        // now = viewProjJit * inverse(viewProjJit), prev = prevJitHere * the same inverse, in double (a float inverse of a
+        // tile world's matrices leaves a still camera with visible motion).
+        struct { glm::mat4 now, prev; } sv{ HE::motionBlurReproject(m_taaViewProjJit, m_taaViewProjJit),
+                                            HE::motionBlurReproject(prevJitHere, m_taaViewProjJit) };
+        static_assert(sizeof(sv) == 128, "must match the push-constant block of taa_static_velocity.frag");
+        vkCmdPushConstants(cmd, m_taaStaticVelPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(sv), &sv);
+        const VkViewport svp{ 0, 0, (float)m_sceneW, (float)m_sceneH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &svp);
+        const VkRect2D   ssc{ { 0, 0 }, { m_sceneW, m_sceneH } };          vkCmdSetScissor(cmd, 0, 1, &ssc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        // Back to the attachment the objects' pass tests against; its colour writes after the static pass's (its LOAD).
+        depthBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
+
     VkClearValue clears[2]{};
     clears[0].color = { { 0.0f, 0.0f, 0.0f, 0.0f } };   // zero = "did not move"
     VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-    bi.renderPass = m_taaVelocityRP; bi.framebuffer = m_taaVelocityFB;
+    bi.renderPass = staticVel ? m_taaVelocityLoadRP : m_taaVelocityRP; bi.framebuffer = m_taaVelocityFB;
     bi.renderArea.extent = { m_sceneW, m_sceneH };
     bi.clearValueCount = 2; bi.pClearValues = clears;
     vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
@@ -7741,14 +7899,6 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
         // The tile landscape's ground stands still; the camera's own motion is its velocity. Before the meshes: the pass
         // writes no depth, so what stands on the ground overwrites it (vkls::velocityClip). m_landscapeViewProj is the
         // jittered matrix the ground's own draw used; the pass binds its own pipeline after this.
-        // Last frame's clean matrix with THIS frame's jitter — see taa_velocity.vert: the jitter then cancels out of the
-        // difference. `prevJitHere` is the one for what this frame places (the ground, a cluster's plants, a first-seen
-        // object): across a floating-origin hop it takes the origin's step (HE::taaPrevViewProjAt). A remembered model
-        // keeps prevJit.
-        const glm::dvec3 originNow = m_renderWorld.worldOrigin;
-        const glm::mat4 prevJit = taaJittered(m_taaPrevViewProj);
-        const glm::mat4 prevJitHere = m_taaPrevOriginKnown ? taaJittered(HE::taaPrevViewProjAt(m_taaPrevViewProj, originNow, m_taaPrevOrigin))
-                                                           : prevJit;
         if (m_landscapeFrameLive && m_landscape && HE::landscapePassesOn())
             m_landscape->drawDepth(cmd, m_taaVelocityRP, VkExtent2D{ m_sceneW, m_sceneH }, m_currentFrame, m_landscapeFrame,
                                    m_landscapeViewProj, &m_taaViewProjJit, false, &prevJitHere);
@@ -7766,9 +7916,11 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             // static (previous pose = this pose, so the velocity is the camera's own
             // motion), as GL and Metal do (Thema 182, 2f). The entity-keyed history
             // below holds ONE pose per entity, which a cluster must not use: every
-            // plant of a layer shares the terrain's id.
+            // plant of a layer shares the terrain's id. With the static velocity above
+            // the plants are already measured — from what is really there, leaf or ground.
             if (obj.isCluster())
             {
+                if (staticVel) continue;
                 VkDeviceSize offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &mesh->vbuf, &offset);
                 vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
@@ -7785,6 +7937,9 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             const auto it = m_taaPrevTransforms.find(obj.entityId);
             const bool known = it != m_taaPrevTransforms.end();
             m_taaCurTransforms[obj.entityId] = obj.transform;
+            // Standing still since last frame: the static velocity above measured it already (and an alpha-cut one
+            // without painting its own motion into its holes). A first-seen object counts as standing still too.
+            if (staticVel && (!known || it->second == obj.transform)) continue;
 
             const PushConstants pc{ m_taaViewProjJit * obj.transform, known ? prevJit * it->second : prevJitHere * obj.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
@@ -7843,9 +7998,96 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
         m_taaPrevTransforms.swap(m_taaCurTransforms);
     }
     vkCmdEndRenderPass(cmd);
+    // HE_TAA_VELOCITY_STATS=1: this frame's velocity copied out, logged at the next frame's start (logTaaVelocityStats).
+    static const bool s_velStats = [] { const char* e = std::getenv("HE_TAA_VELOCITY_STATS"); return e && *e == '1'; }();
+    if (s_velStats)
+    {
+        const VkDeviceSize bytes = VkDeviceSize(m_sceneW) * m_sceneH * 4;   // RG16F
+        if (m_taaVelReadback && (m_taaVelReadW != m_sceneW || m_taaVelReadH != m_sceneH))
+        {
+            vkDestroyBuffer(m_device, m_taaVelReadback, nullptr); m_taaVelReadback = VK_NULL_HANDLE;
+            vkFreeMemory(m_device, m_taaVelReadbackMem, nullptr); m_taaVelReadbackMem = VK_NULL_HANDLE;
+        }
+        if (!m_taaVelReadback)
+        {
+            VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bci.size = bytes; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            vkCheck(vkCreateBuffer(m_device, &bci, nullptr, &m_taaVelReadback), "TAA velocity readback");
+            VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(m_device, m_taaVelReadback, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            vkCheck(vkAllocateMemory(m_device, &mai, nullptr, &m_taaVelReadbackMem), "TAA velocity readback mem");
+            vkBindBufferMemory(m_device, m_taaVelReadback, m_taaVelReadbackMem, 0);
+            m_taaVelReadW = m_sceneW; m_taaVelReadH = m_sceneH;
+        }
+        runPostFXBarrier(cmd, m_taaVelocityImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy bic{};
+        bic.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        bic.imageExtent = { m_sceneW, m_sceneH, 1 };
+        vkCmdCopyImageToBuffer(cmd, m_taaVelocityImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_taaVelReadback, 1, &bic);
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = m_taaVelocityImage; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+        m_taaVelPending = true;
+        return;
+    }
     runPostFXBarrier(cmd, m_taaVelocityImage,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+// HE_TAA_VELOCITY_STATS: last frame's velocity (a device wait), D3D12's numbers — moving pixels > 0.25 px and their mean;
+// HE_TAA_VELOCITY_PGM=<file>: |motion| x 16 as a picture; HE_TAA_VELOCITY_RAW=<file>: the signed motion in pixels, float
+// x/y per pixel, rows top-down (A/Bs of a convention, the static velocity's witness).
+void VulkanRenderer::logTaaVelocityStats()
+{
+    if (!m_taaVelPending || !m_taaVelReadbackMem) return;
+    m_taaVelPending = false;
+    vkDeviceWaitIdle(m_device);
+    const uint32_t w = m_taaVelReadW, h = m_taaVelReadH;
+    const uint16_t* px = nullptr;
+    if (vkMapMemory(m_device, m_taaVelReadbackMem, 0, VkDeviceSize(w) * h * 4, 0, (void**)&px) != VK_SUCCESS || !px) return;
+    const char* rawPath = std::getenv("HE_TAA_VELOCITY_RAW");
+    const char* pgmPath = std::getenv("HE_TAA_VELOCITY_PGM");
+    std::vector<float>   raw;
+    std::vector<uint8_t> img;
+    if (rawPath && *rawPath) raw.reserve(size_t(w) * h * 2);
+    if (pgmPath && *pgmPath) img.resize(size_t(w) * h);
+    uint64_t moving = 0;
+    double sumPx = 0.0;
+    for (size_t i = 0, n = size_t(w) * h; i < n; ++i)
+    {
+        const float vx = glm::unpackHalf1x16(px[2 * i]) * float(w);
+        const float vy = glm::unpackHalf1x16(px[2 * i + 1]) * float(h);
+        if (rawPath && *rawPath) { raw.push_back(vx); raw.push_back(vy); }
+        const float m = std::sqrt(vx * vx + vy * vy);
+        if (m > 0.25f) { ++moving; sumPx += m; }
+        if (!img.empty()) img[i] = static_cast<uint8_t>(std::min(255.0f, m * 16.0f));
+    }
+    vkUnmapMemory(m_device, m_taaVelReadbackMem);
+    if (!img.empty())
+        if (FILE* fp = std::fopen(pgmPath, "wb"))
+        {
+            std::fprintf(fp, "P5\n%u %u\n255\n", w, h);
+            std::fwrite(img.data(), 1, img.size(), fp);
+            std::fclose(fp);
+        }
+    if (!raw.empty())
+        if (FILE* fp = std::fopen(rawPath, "wb"))
+        {
+            std::fwrite(raw.data(), sizeof(float), raw.size(), fp);
+            std::fclose(fp);
+        }
+    HE_LOG_INFO(RHI, "VulkanRenderer: velocity %ux%u: %llu px moving > 0.25 px (%.2f %%), mean %.3f px", w, h,
+                static_cast<unsigned long long>(moving), 100.0 * double(moving) / double(uint64_t(w) * h),
+                moving ? sumPx / double(moving) : 0.0);
 }
 
 // ─── Viewport offscreen render target ─────────────────────────────────────────

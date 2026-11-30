@@ -1414,6 +1414,24 @@ private:
 	glm::dvec3 m_taaPrevOrigin{ 0.0 };     // the floating origin it was built for (HE::taaPrevViewProjAt)
 	bool       m_taaPrevOriginKnown = false;
 	std::unordered_map<uint32_t, glm::mat4> m_taaPrevTransforms, m_taaCurTransforms;
+	// Static velocity (Hive 356 step 6, D3D12's twin): before the objects' pass a fullscreen pass gives every pixel the
+	// depth holds the camera's own motion, measured from that depth; the object loop then leaves out the foliage
+	// clusters and whatever stands still — an alpha-cut plant card no longer paints its motion over the ground behind
+	// its leaves. Own render pass (the depth is SAMPLED there, an attachment in the objects' pass), which then opens as
+	// m_taaVelocityLoadRP (colour LOADed; render-pass compatible, so every velocity pipeline draws in it).
+	// HE_TAA_STATICVEL=0: the old draws (A/B). Optional: without the shader the plants draw as before.
+	VkRenderPass     m_taaStaticVelRP         = VK_NULL_HANDLE;   // RG16F cleared to zero, no depth attachment
+	VkRenderPass     m_taaVelocityLoadRP      = VK_NULL_HANDLE;   // m_taaVelocityRP with the colour LOADed
+	VkPipelineLayout m_taaStaticVelPipeLayout = VK_NULL_HANDLE;   // the fog's depth set + 128 B (two mat4)
+	VkPipeline       m_taaStaticVelPipe       = VK_NULL_HANDLE;
+	VkFramebuffer    m_taaStaticVelFB         = VK_NULL_HANDLE;   // the velocity image alone
+	// HE_TAA_VELOCITY_STATS=1: the velocity read back and its moving pixels logged at the next frame's start (a device
+	// wait, witness runs only); HE_TAA_VELOCITY_RAW=<file> also writes the signed motion in pixels (float x/y, rows top-down).
+	VkBuffer       m_taaVelReadback = VK_NULL_HANDLE;
+	VkDeviceMemory m_taaVelReadbackMem = VK_NULL_HANDLE;
+	uint32_t       m_taaVelReadW = 0, m_taaVelReadH = 0;
+	bool           m_taaVelPending = false;
+	void logTaaVelocityStats();
 
 	bool   m_postFxReady     = false;
 	float  m_exposure        = 1.0f;
