@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 // AMD FidelityFX Super Resolution 1 (EASU upscale + RCAS sharpen), shared by every backend that upscales spatially
 // (Hive topic 356, steps 3 / 7 / 11). AMD's own headers live in vendor/fidelityfx-fsr1 (MIT, pinned to a commit, see
@@ -27,4 +28,8 @@ RcasConstants rcas(float stops);
 
 // AMD's header text, NUL-terminated (ffx_a.h, ffx_fsr1.h), for a runtime include handler or to prepend.
 const char* headerText(const char* name);   // "ffx_a.h" / "ffx_fsr1.h"; nullptr for any other name
+
+// The whole EASU (easu) or RCAS fragment as Vulkan-flavoured GLSL with the headers spliced in where shaders/fsr1_*.frag
+// #include them: what Metal hands he::shaderc (push constant → [[buffer(0)]], InputTex → texture/sampler 0, entry main0).
+std::string glsl(bool easu);
 }

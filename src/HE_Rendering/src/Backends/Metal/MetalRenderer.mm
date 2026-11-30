@@ -15923,33 +15923,8 @@ void MetalRenderer::EncodeFxaa(void* renderEncoderPtr, int width, int height, vo
 }
 
 // ── FSR 1 (EASU + RCAS) for render scale < 1 without MetalFX ─────────────
-// The same GLSL as Vulkan's shaders/fsr1_easu.frag / fsr1_rcas.frag, with AMD's headers spliced in where those
-// #include them (glslang gets a string, no include path). Translated to MSL once, at the first scaled frame: SPIRV-Cross
-// puts the push constant at [[buffer(0)]], InputTex at [[texture(0)]] / [[sampler(0)]], entry point main0, and
+// HE::Fsr1::glsl (Vulkan's shaders with AMD's headers spliced in), translated to MSL once, at the first scaled frame.
 // gl_FragCoord shares Metal's top-left origin with the texture, so nothing is flipped.
-static std::string Fsr1Glsl(bool easu)
-{
-	std::string s =
-		"#version 450\n"
-		"layout(location=0) out vec4 outColor;\n"
-		"layout(set=0, binding=0) uniform sampler2D InputTex;\n";
-	s += easu ? "layout(push_constant) uniform Fsr1Con { uvec4 con0, con1, con2, con3; } pc;\n"
-	          : "layout(push_constant) uniform Fsr1Con { uvec4 con0; } pc;\n";
-	s += "#define A_GPU 1\n#define A_GLSL 1\n";
-	s += HE::Fsr1::headerText("ffx_a.h");
-	s += easu ? "\n#define FSR_EASU_F 1\n"
-	            "AF4 FsrEasuRF(AF2 p) { return textureGather(InputTex, p, 0); }\n"
-	            "AF4 FsrEasuGF(AF2 p) { return textureGather(InputTex, p, 1); }\n"
-	            "AF4 FsrEasuBF(AF2 p) { return textureGather(InputTex, p, 2); }\n"
-	          : "\n#define FSR_RCAS_F 1\n"
-	            "AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(InputTex, p, 0); }\n"
-	            "void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}\n";
-	s += HE::Fsr1::headerText("ffx_fsr1.h");
-	s += easu ? "\nvoid main() { AF3 c; FsrEasuF(c, AU2(gl_FragCoord.xy), pc.con0, pc.con1, pc.con2, pc.con3); outColor = AF4(c, 1.0); }\n"
-	          : "\nvoid main() { AF3 c; FsrRcasF(c.r, c.g, c.b, AU2(gl_FragCoord.xy), pc.con0); outColor = AF4(c, 1.0); }\n";
-	return s;
-}
-
 bool MetalRenderer::EnsureFsr1Pipelines()
 {
 	if (m_fsr1EasuPipeline && m_fsr1RcasPipeline) return true;
@@ -15962,7 +15937,7 @@ bool MetalRenderer::EnsureFsr1Pipelines()
 	id<MTLLibrary> vsLib = [device newLibraryWithSource:[NSString stringWithUTF8String:kFxaaMSL] options:nil error:&err];
 	id<MTLFunction> vs = vsLib ? [vsLib newFunctionWithName:@"fxaaVertex"] : nil;
 	auto build = [&](bool easu) -> id<MTLRenderPipelineState> {
-		const he::shaderc::Result r = he::shaderc::compile(Fsr1Glsl(easu), he::shaderc::Stage::Fragment, he::shaderc::Target::Msl);
+		const he::shaderc::Result r = he::shaderc::compile(HE::Fsr1::glsl(easu), he::shaderc::Stage::Fragment, he::shaderc::Target::Msl);
 		if (!r.ok)
 		{
 			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s not translated, render scale stays a bilinear stretch: %s",

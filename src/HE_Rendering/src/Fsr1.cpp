@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 // AMD's constant setup compiled for the CPU, exactly as ffx_fsr1.h documents ("define A_CPU before including").
 #if defined(_MSC_VER)
@@ -57,5 +58,28 @@ const char* headerText(const char* name)
     if (std::strcmp(name, "ffx_a.h") == 0) return detail::kFfxA;
     if (std::strcmp(name, "ffx_fsr1.h") == 0) return detail::kFfxFsr1;
     return nullptr;
+}
+
+std::string glsl(bool easu)
+{
+    std::string s =
+        "#version 450\n"
+        "layout(location=0) out vec4 outColor;\n"
+        "layout(set=0, binding=0) uniform sampler2D InputTex;\n";
+    s += easu ? "layout(push_constant) uniform Fsr1Con { uvec4 con0, con1, con2, con3; } pc;\n"
+              : "layout(push_constant) uniform Fsr1Con { uvec4 con0; } pc;\n";
+    s += "#define A_GPU 1\n#define A_GLSL 1\n";
+    s += detail::kFfxA;
+    s += easu ? "\n#define FSR_EASU_F 1\n"
+                "AF4 FsrEasuRF(AF2 p) { return textureGather(InputTex, p, 0); }\n"
+                "AF4 FsrEasuGF(AF2 p) { return textureGather(InputTex, p, 1); }\n"
+                "AF4 FsrEasuBF(AF2 p) { return textureGather(InputTex, p, 2); }\n"
+              : "\n#define FSR_RCAS_F 1\n"
+                "AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(InputTex, p, 0); }\n"
+                "void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}\n";
+    s += detail::kFfxFsr1;
+    s += easu ? "\nvoid main() { AF3 c; FsrEasuF(c, AU2(gl_FragCoord.xy), pc.con0, pc.con1, pc.con2, pc.con3); outColor = AF4(c, 1.0); }\n"
+              : "\nvoid main() { AF3 c; FsrRcasF(c.r, c.g, c.b, AU2(gl_FragCoord.xy), pc.con0); outColor = AF4(c, 1.0); }\n";
+    return s;
 }
 }

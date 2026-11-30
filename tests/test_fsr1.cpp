@@ -97,3 +97,25 @@ TEST_CASE("FSR 1 HLSL (D3D11 / D3D12): EASU and RCAS compile on FXC as ps_5_0 th
                             "main", "ps_5_0", 0, 0, &out, &err)));
 }
 #endif
+
+#if defined(HE_TESTS_HAVE_SHADERC)
+#include "ShaderCompiler.h"
+// Metal translates HE::Fsr1::glsl at the first scaled frame and, when that fails, silently keeps the bilinear stretch
+// (MetalRenderer::EnsureFsr1Pipelines). This is the CI guard for that path: both passes translate, and the MSL has the
+// bindings the renderer sets (constants at buffer 0, the input at texture / sampler 0, entry point main0).
+TEST_CASE("FSR 1 MSL (Metal): EASU and RCAS translate with the bindings MetalRenderer sets")
+{
+    for (const bool easu : { true, false })
+    {
+        CAPTURE(easu);
+        const he::shaderc::Result r =
+            he::shaderc::compile(HE::Fsr1::glsl(easu), he::shaderc::Stage::Fragment, he::shaderc::Target::Msl);
+        REQUIRE_MESSAGE(r.ok, r.log);
+        CHECK(r.source.find("fragment main0_out main0(") != std::string::npos);
+        CHECK(r.source.find("[[buffer(0)]]") != std::string::npos);
+        CHECK(r.source.find("InputTex [[texture(0)]]") != std::string::npos);
+        CHECK(r.source.find("[[sampler(0)]]") != std::string::npos);
+        CHECK(r.source.find(easu ? "gather(" : ".read(") != std::string::npos);
+    }
+}
+#endif
