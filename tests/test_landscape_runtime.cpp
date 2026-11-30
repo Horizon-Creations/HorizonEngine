@@ -107,6 +107,68 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK_FALSE(rt.active());
 }
 
+TEST_CASE("landscape runtime: a far tile keeps its place in the atlas and no decoded copy, and gets it back without a second upload")
+{
+	LandscapeRuntime rt;
+	LandscapeRuntimeConfig cfg;
+	cfg.cpuDataRadiusM = 600.0f;   // the readers' reach in this test (no foliage, no physics)
+	REQUIRE(rt.begin(smallRealWorld(), cfg));
+	const glm::dvec3 camA(1200.0, 300.0, 1200.0), camB(4800.0, 300.0, 4800.0);
+	REQUIRE(settle(rt, camA));
+	const auto countData = [&](const glm::dvec3& cam, size_t& with, size_t& without, bool& nearAllHave) {
+		with = without = 0;
+		nearAllHave = true;
+		for (const LandscapeTileKey k : rt.store()->residentKeys())
+		{
+			const bool has = rt.store()->tile(k) != nullptr;
+			(has ? with : without)++;
+			const double cx = (k.x + 0.5) * 512.0, cz = (k.z + 0.5) * 512.0;
+			if (std::hypot(cx - cam.x, cz - cam.z) < 600.0 && !has) nearAllHave = false;
+			CHECK(rt.atlas()->contains(k));   // drawn either way
+		}
+	};
+	size_t with = 0, without = 0;
+	bool nearOk = false;
+	countData(camA, with, without, nearOk);
+	CHECK(nearOk);
+	CHECK(without > with);   // 6 km of world, the data of two around the camera
+	CHECK(rt.store()->stats().shed == without);
+	size_t held = 0;   // what is counted is what is held: a tile without data counts nothing
+	for (const LandscapeTileKey k : rt.store()->residentKeys())
+		if (const auto t = rt.store()->tile(k)) held += t->bytes();
+	CHECK(rt.store()->stats().residentBytes == held);
+	const uint64_t uploads = rt.atlas()->stats().uploads;
+	CHECK(uploads == with + without);
+
+	// The camera goes to the other end: the tiles there get their data back (one load each), the ones it left give theirs
+	// up, and the atlas uploads nothing: every tile's content is what it holds.
+	REQUIRE(settle(rt, camB));
+	for (int i = 0; i < 10; ++i) REQUIRE(settle(rt, camB));   // a shed is decided the update after the atlas took the tile
+	countData(camB, with, without, nearOk);
+	CHECK(nearOk);
+	CHECK(without > with);
+	CHECK(rt.store()->stats().reloads > 0);
+	CHECK(rt.atlas()->stats().uploads == uploads);
+	LandscapeFrame f;
+	rt.buildFrame(viewProjRelative(camB, glm::dvec3(0.0), glm::dvec3(-1, -0.3, -0.6)), glm::dvec3(0.0), false, f);
+	CHECK(f.uploads.size() == uploads);   // the first frame's, and nothing came after
+	CHECK_FALSE(f.patches.empty());
+
+	// An edit of a tile without data: other content, uploaded once more, and the tile has data again.
+	LandscapeTileKey farKey{ 0, 0 };
+	REQUIRE(rt.store()->isResident(farKey));
+	REQUIRE(rt.store()->tile(farKey) == nullptr);
+	auto edited = std::make_shared<LandscapeTile>();
+	REQUIRE(rt.store()->source().load(farKey, -1, *edited));
+	edited->heights[0][5] = static_cast<uint16_t>(edited->heights[0][5] + 100);
+	const uint64_t before = rt.store()->serial(farKey);
+	rt.tilesReplaced({ { farKey, edited } });
+	CHECK(rt.store()->serial(farKey) != before);
+	CHECK(rt.store()->tile(farKey) == edited);
+	rt.updateAt(camB, glm::vec3(0.0f), 5.0);
+	CHECK(rt.atlas()->stats().uploads == uploads + 1);
+}
+
 TEST_CASE("landscape runtime: a tile's atlas bytes come from its load job, are the packer's, and are handed over once")
 {
 	LandscapeRuntime rt;

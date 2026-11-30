@@ -518,6 +518,19 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	for (auto& t : tab) m_pendingTable.push_back(t);
 	if (!up.empty() || !rel.empty()) m_roughDirty = true;
 	if (m_reliefLod) updateCoarseRelief();
+	// Tiles the atlas holds and nothing on the CPU reads keep no decoded copy (LandscapeStore::shedData). The readers are
+	// all around an anchor: physics (its radius), the foliage (its layers' draw distance, kept a quarter farther), the GI and
+	// water regions and the navigation (2 km at most). HE_LANDSCAPE_DATA_RADIUS=0 keeps every copy (the A/B).
+	if (m_config.cpuDataRadiusM > 0.0f)
+	{
+		static const bool shedOn = [] { const char* e = std::getenv("HE_LANDSCAPE_DATA_RADIUS"); return !(e && *e == '0'); }();
+		float reach = std::max(m_config.cpuDataRadiusM, m_ground.config().radius * 1.25f);
+		for (const FoliageLayer& l : m_foliage.layers()) reach = std::max(reach, (l.drawDistance + m_foliage.config().margin) * m_foliage.config().keepFactor);
+		std::vector<glm::dvec3> anchors = m_physicsAnchors;
+		anchors.insert(anchors.end(), m_navAnchors.begin(), m_navAnchors.end());
+		anchors.push_back(cameraAbsolute);
+		if (shedOn) m_store->shedData(anchors, reach + m_quadtree.tileM, [this](LandscapeTileKey k) { return m_atlas->contains(k); });
+	}
 	m_meter.atlasMs.add(msSince(t0));
 
 	m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
@@ -605,6 +618,10 @@ void LandscapeRuntime::buildFrame(const glm::dmat4& viewProjRelative, const glm:
 			// the ground's fine pattern at eye height came out in rows (the same frame with and without: 11 % of the ground's
 			// pixels off by more than 8/255; at 32 m not one, at four camera positions down to 0.6 m above the ground). What a
 			// fragment is given per pixel is interpolated over the triangle, and over one that large not finely enough.
+			// Looked into on 30.11.: it is the triangle's size, with the float step far from the floating origin on top. 32 m is
+			// bit-identical from 1 to 137 km out; 64 m shows at 28 km and beyond; uncapped cells show from 4 km out when the
+			// camera is a metre up and looks down. So the limit stays whatever the origin is; only a position made per fragment
+			// instead of interpolated would lift it.
 			// HE_LANDSCAPE_RELIEF_MAX_CELL=<metres>: another limit, for the comparison.
 			static const float maxCellEnv = [] { const char* e = std::getenv("HE_LANDSCAPE_RELIEF_MAX_CELL"); return e && *e ? static_cast<float>(std::atof(e)) : 0.0f; }();
 			if (m_quadtree.cellSize(level) > (maxCellEnv > 0.0f ? maxCellEnv : m_config.reliefMaxCellM) * 1.001f) return false;

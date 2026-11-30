@@ -59,6 +59,9 @@ struct LandscapeRuntimeConfig
 	// The coarsest cell a flat node may be drawn with (setReliefLod): larger triangles change the picture near the camera
 	// (LandscapeRuntime.cpp, the flat rule).
 	float    reliefMaxCellM = 32.0f;
+	// A tile farther than this (or than the farthest reader of decoded tiles, whichever is more) from the camera and every
+	// physics / navigation anchor keeps its place in the atlas and no decoded copy (LandscapeStore::shedData). 0 = all keep it.
+	float    cpuDataRadiusM = 3000.0f;
 	float    heightMinM = 0.0f;               // metres of a stored height 0 ...
 	float    heightScaleM = 3000.0f;          // ... and of 65535 above it
 	// World-UV ground: the albedo array of this texture group (HE::AutoLandscapeGroupId), one tile per `textureMeters`; -1 = flat colours.
