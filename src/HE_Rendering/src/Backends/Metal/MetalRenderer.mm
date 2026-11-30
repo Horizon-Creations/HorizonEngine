@@ -20694,6 +20694,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					[enc endEncoding];
 					CountRvtPageInFlight((__bridge void*)cmdBuf);
 					m_rvtStoreDone = true;
+					flushPass("Tonemap");   // detailed: the same sequence of command buffers as a frame that tonemaps
 				}
 			}
 			if (!m_rvtStoreDone)

@@ -438,12 +438,14 @@ void LandscapeStore::shedData(const std::vector<glm::dvec3>& anchors, float data
 				++m_stats.shed;
 			}
 		}
-		else if ((d < loadR || !may) && !e.reloading && !e.reloadFailed)
+		else if ((d < loadR || !may) && !e.reloading && !e.reloadFailed && m_reloading < m_config.maxInFlight)
 		{
 			e.reloading = true;
 			e.ticket = m_nextTicket++;
 			e.cancel = m_storeToken.child();
-			e.job = startLoad(key, e.ticket, e.cancel, /*derive=*/false);
+			// !may: an atlas that started empty (the window moved on a backend that cannot keep it) uploads this tile again,
+			// so its relief and atlas layout are made in the job like a first load's, not on the main thread.
+			e.job = startLoad(key, e.ticket, e.cancel, /*derive=*/!may);
 			++m_reloading;
 		}
 		m_stats.withoutData += e.shed ? 1 : 0;

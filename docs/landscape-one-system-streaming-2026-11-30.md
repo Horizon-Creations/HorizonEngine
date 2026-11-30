@@ -70,10 +70,15 @@ the atlas on the GPU 394 MB (the same tiles again), coarse world 32 MB, page poo
   1. **Painting: done in part.** A page is still three passes over the scene (colour, normal, surface), but each now ends
      after the scene pass: `rvtStore` (compute, `MetalRenderer.mm`, in `kRvtPackMSL`) writes the HDR target into the pool
      slice inside the frame's command buffer. No tonemap pass, no filter pass, no second command buffer, no page target.
-     Flight: painting p50/p95 2.95/6.3 -> 2.2/3.9 ms, frame work 6.6/11.1 -> 5.85/9.6 ms. `HE_RVT_PAGE_STORE=0` is the old
-     way. Pictures: no pixel over the luminance-24 criterion against the old way; byte differences 0.3-2.0 % of samples,
-     run-to-run of the old way 0.6-1.1 % (not separated further). NOT done: one pass with three targets (needs a
-     material fragment variant with three outputs; nothing in the engine has one).
+     Flight, same morning, switch off / on: painting p50/p95 2.95/6.3 -> 2.2/3.9 ms, frame work 6.4-6.9/10.7-11.5 ->
+     5.8-5.9/9.6-10.6 ms. **The old way's frame work was 5.9-6.05/9.6-9.75 the day before** (same painting, 2.9 ms): 0.6 ms
+     came in outside painting with the release merge or the machine's state, cause not looked for (the deployed
+     materials are the regenerated ones, `diff -rq` clean). So against the last report the frame is where it was;
+     against today's build without the switch it is 0.6-0.8 ms shorter. `HE_RVT_PAGE_STORE=0` is the old way.
+     Pages: `HE_DUMP_AUTOLAND=1 HE_DUMP_HLODBAKE=128 HE_DUMP_RVTTEST=1` (slice against readback through the tonemap
+     path): 17 of 27 slices byte-identical, worst 1/255 (old way: 19 of 27, worst 1/255); position layers 0 wrong.
+     NOT done: one pass with three targets (needs a material fragment variant with three outputs; nothing in the
+     engine has one).
   2. **Tiles held twice: done.** `LandscapeStore::shedData` (called from `LandscapeRuntime::updateAt`): a resident tile
      the atlas holds, farther than `cpuDataRadiusM` (3 km, or the readers' reach if larger) x 1.25 from every anchor
      (camera, physics, navigation), drops its decoded data and keeps its place; `tile()` is null for it, `serial()` stays,
