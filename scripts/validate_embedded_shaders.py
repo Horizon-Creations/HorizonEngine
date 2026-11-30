@@ -68,7 +68,12 @@ HLSL_SOURCES = {
     "SkyShaderSource.h": SKY_SOURCE,
     # kLandscapeHLSL (Thema 326): the hand port of the landscape shaders, one source for D3D11 and D3D12 (VSMain, PSMain).
     "LandscapeShaderSource.h": LANDSCAPE_SOURCE,
+    # kFsr1EasuHLSL / kFsr1RcasHLSL (topic 356): FSR 1 on D3D11 and D3D12; they #include AMD's headers (FSR1_DIR below).
+    "Fsr1Hlsl.h": RENDER / "D3D_Shared" / "Fsr1Hlsl.h",
 }
+# AMD's FSR 1 headers. The renderers hand them to D3DCompile through an include handler (Fsr1Hlsl.h), fxc finds them
+# here; every HLSL job gets the /I, the other strings include nothing.
+FSR1_DIR = REPO / "src" / "HE_Rendering" / "vendor" / "fidelityfx-fsr1"
 # kSkyFS + kSkyFuncGLSL moved to SkyShaderSource.h (Thema 78, Schritt 3): the
 # GL sky is also what Vulkan/D3D11/D3D12 compile, behind kSkyVulkanPrelude.
 GLSL_SOURCES = [RENDER / "OpenGL" / "OpenGLRenderer.cpp", SKY_SOURCE, LANDSCAPE_SOURCE]
@@ -309,7 +314,7 @@ def check_hlsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
 
     ok_n = 0
     for key, f, entry, profile in jobs:
-        ok, out = run([fxc, "/nologo", "/T", profile, "/E", entry, "/Fo", os.devnull, str(f)])
+        ok, out = run([fxc, "/nologo", "/T", profile, "/E", entry, "/I", str(FSR1_DIR), "/Fo", os.devnull, str(f)])
         if ok:
             ok_n += 1
             if verbose:

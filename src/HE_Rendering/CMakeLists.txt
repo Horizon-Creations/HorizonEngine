@@ -311,7 +311,7 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore he_streamline)   # DLSS: defined below
+    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_fsr1)   # DLSS: defined below
     # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
     # D3D11 backend can build per-material VS/PS from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors RendererVulkan/D3D12).
@@ -371,7 +371,7 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D12 PRIVATE d3d12 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_xess)
+    target_link_libraries(RendererD3D12 PRIVATE d3d12 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_xess he_fsr1)
     # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
     # D3D12 backend can build per-material PSOs from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors what RendererVulkan added).

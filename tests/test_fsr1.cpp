@@ -7,6 +7,17 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include "../src/HE_Rendering/src/Backends/D3D_Shared/Fsr1Hlsl.h"
+#endif
 
 namespace
 {
@@ -66,3 +77,23 @@ TEST_CASE("FSR 1: AMD's headers are embedded for the runtime shader compilers")
     CHECK(HE::Fsr1::headerText("ffx_cas.h") == nullptr);
     CHECK(HE::Fsr1::headerText(nullptr) == nullptr);
 }
+
+#ifdef _WIN32
+// D3D11 / D3D12 compile EASU and RCAS at run time; only the real D3DCompile with the renderers' include handler proves
+// the handler answers both headers (the build's fxc check finds them through /I instead).
+TEST_CASE("FSR 1 HLSL (D3D11 / D3D12): EASU and RCAS compile on FXC as ps_5_0 through the include handler")
+{
+    for (const char* src : { HE::hlsl::kFsr1EasuHLSL, HE::hlsl::kFsr1RcasHLSL })
+    {
+        HE::hlsl::Fsr1Include inc;
+        Microsoft::WRL::ComPtr<ID3DBlob> out, err;
+        const HRESULT hr = D3DCompile(src, std::strlen(src), "fsr1", nullptr, &inc, "main", "ps_5_0", 0, 0, &out, &err);
+        INFO("FXC: ", err ? static_cast<const char*>(err->GetBufferPointer()) : "");
+        CHECK(SUCCEEDED(hr));
+    }
+    // Without the handler the headers are not found: the case above really went through it.
+    Microsoft::WRL::ComPtr<ID3DBlob> out, err;
+    CHECK(FAILED(D3DCompile(HE::hlsl::kFsr1RcasHLSL, std::strlen(HE::hlsl::kFsr1RcasHLSL), "fsr1", nullptr, nullptr,
+                            "main", "ps_5_0", 0, 0, &out, &err)));
+}
+#endif
