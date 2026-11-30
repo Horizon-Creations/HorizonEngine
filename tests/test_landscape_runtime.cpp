@@ -107,6 +107,47 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK_FALSE(rt.active());
 }
 
+TEST_CASE("landscape runtime: a tile's atlas bytes come from its load job, are the packer's, and are handed over once")
+{
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(smallRealWorld(), LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 300.0, 3000.0), origin(0.0);
+	REQUIRE(settle(rt, cam));
+	// Every resident tile was packed beside its load, to exactly what landscapePackTile makes.
+	const LandscapeTileImageLayout tl = LandscapeTileImageLayout::forGeometry(rt.store()->source().geometry());
+	const auto keys = rt.store()->residentKeys();
+	REQUIRE(!keys.empty());
+	size_t packedBefore = 0;
+	for (const LandscapeTileKey k : keys)
+	{
+		const auto t = rt.store()->tile(k);
+		REQUIRE(t);
+		if (!t->packed) continue;
+		++packedBefore;
+		std::vector<uint16_t> h;
+		std::vector<std::vector<uint8_t>> p;
+		landscapePackTile(*t, tl, h, p);
+		REQUIRE(t->packed->heights == h);
+		REQUIRE(t->packed->pages == p);
+	}
+	CHECK(packedBefore == keys.size());
+
+	// The frame that uploads them takes the bytes: the renderer gets the same picture, the tile keeps no second copy, and the
+	// main thread packed nothing.
+	LandscapeRenderFrame f;
+	rt.buildRenderFrame(viewProjRelative(cam, origin, glm::dvec3(1, -0.2, 0.1)), origin, false, f);
+	REQUIRE(f.uploads.size() == keys.size());
+	for (const auto& u : f.uploads)
+	{
+		CHECK(u.heights.size() == static_cast<size_t>(tl.heightW) * tl.heightH);
+		CHECK(u.pages.size() == static_cast<size_t>(tl.weightPages));
+	}
+	for (const LandscapeTileKey k : keys) CHECK_FALSE(rt.store()->tile(k)->packed);
+	rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+	REQUIRE(rt.meter().uploads.total > 0);
+	CHECK(rt.meter().uploads.v.back() == doctest::Approx(static_cast<float>(keys.size())));
+}
+
 TEST_CASE("landscape runtime: the meter counts every tile's wait once and what a frame's selections cost")
 {
 	LandscapeSeries s;

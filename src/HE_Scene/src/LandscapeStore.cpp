@@ -1,4 +1,5 @@
 #include "HorizonScene/LandscapeStore.h"
+#include "HorizonScene/LandscapeGpuLayout.h"
 #include "HorizonScene/LandscapeRelief.h"
 
 #include <Diagnostics/Log.h>
@@ -346,7 +347,8 @@ void LandscapeStore::pump()
 			shared->done.push_back(Done{ key, ticket, Done::Kind::Cancelled, nullptr });
 		};
 		const int reliefLevels = m_config.reliefLevels, reliefPatchCells = m_config.reliefPatchCells;
-		e.job = m_pool->scheduleFn([shared, source, key, ticket, maxLevels, reliefLevels, reliefPatchCells] {
+		const bool packForGpu = m_config.packForGpu;
+		e.job = m_pool->scheduleFn([shared, source, key, ticket, maxLevels, reliefLevels, reliefPatchCells, packForGpu] {
 			shared->running.fetch_add(1);
 			auto tile = std::make_shared<LandscapeTile>();
 			bool ok = false;
@@ -359,6 +361,12 @@ void LandscapeStore::pump()
 			}
 			if (ok && reliefLevels > 0)
 				tile->relief = std::make_shared<const LandscapeTileRelief>(landscapeTileRelief(*tile, reliefPatchCells, reliefLevels));
+			if (ok && packForGpu)
+			{
+				auto packed = std::make_shared<LandscapePackedTile>();
+				landscapePackTile(*tile, LandscapeTileImageLayout::forGeometry(tile->geometry), packed->heights, packed->pages);
+				tile->packed = std::move(packed);
+			}
 			{
 				std::lock_guard<std::mutex> lock(shared->mutex);
 				shared->done.push_back(Done{ key, ticket, ok ? Done::Kind::Loaded : Done::Kind::Failed, ok ? tile : nullptr });

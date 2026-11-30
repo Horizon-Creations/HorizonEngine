@@ -65,6 +65,7 @@ struct LandscapeFoliageMask
 };
 
 struct LandscapeTileRelief;
+struct LandscapePackedTile;
 
 struct LandscapeTile
 {
@@ -72,6 +73,9 @@ struct LandscapeTile
 	// What the tile would lose at a coarser level (LandscapeRelief.h), made beside the load by a store that is asked to
 	// (LandscapeStoreConfig::reliefLevels). Derived from the heights: not written, not compared. Null: nobody made it.
 	std::shared_ptr<const LandscapeTileRelief> relief;
+	// The tile in the layout of a GPU atlas layer (LandscapeGpuLayout.h), made beside the load likewise and TAKEN by the frame
+	// that uploads it (main thread only after the load; null afterwards, and for a tile nobody packed).
+	mutable std::shared_ptr<LandscapePackedTile> packed;
 	std::vector<std::vector<uint16_t>> heights;   // [level]
 	std::vector<std::vector<uint8_t>>  weights;   // [level]
 	// Water (Thema 326, step 3c), at the raster of the weights' level 0 (wTexels x wTexels, 4 m for the default tile): how much of a

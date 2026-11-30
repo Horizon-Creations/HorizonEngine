@@ -59,6 +59,9 @@ struct LandscapeStoreConfig
 	// (LandscapeRelief.h), off the main thread. The runtime sets both from its quadtree.
 	int    reliefLevels     = 0;
 	int    reliefPatchCells = 64;
+	// The load job also makes LandscapeTile::packed, the tile as a GPU atlas layer (LandscapeGpuLayout.h). For a store a
+	// renderer draws from; physics- or tool-only stores leave it off.
+	bool   packForGpu       = false;
 };
 
 struct LandscapeStoreStats

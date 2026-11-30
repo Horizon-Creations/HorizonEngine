@@ -203,6 +203,7 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	m_winCoarse = winCoarse;
 	config.store.reliefLevels = q.tileLevels;   // the load job measures each tile's relief (LandscapeRelief.h)
 	config.store.reliefPatchCells = q.patchCells;
+	config.store.packForGpu = true;             // and puts it into the atlas layout (LandscapeTile::packed)
 	m_store = std::make_unique<LandscapeStore>(m_source, config.store);
 	m_atlas = std::make_unique<LandscapeAtlas>(m_store->stats().maxTiles, config.atlasWindow);
 	m_generation = ++g_generation;
@@ -701,7 +702,14 @@ void LandscapeRuntime::buildRenderFrame(const glm::dmat4& viewProjRelative, cons
 	{
 		LandscapeRenderUpload r;
 		r.slot = u.slot;
-		if (u.tile) landscapePackTile(*u.tile, tl, r.heights, r.pages);
+		// The load job's bytes, taken (a tile is uploaded once; one uploaded again, after an edit or a new atlas, is packed here).
+		if (u.tile && u.tile->packed && u.tile->packed->heights.size() == static_cast<size_t>(tl.heightW) * static_cast<size_t>(tl.heightH))
+		{
+			r.heights = std::move(u.tile->packed->heights);
+			r.pages = std::move(u.tile->packed->pages);
+			u.tile->packed.reset();
+		}
+		else if (u.tile) landscapePackTile(*u.tile, tl, r.heights, r.pages);
 		u.tile.reset();   // the store's tile is not held past the copy
 		out.uploads.push_back(std::move(r));
 	}
