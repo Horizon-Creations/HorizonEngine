@@ -12294,10 +12294,11 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     else if (!m_rvtSwaps.empty() && m_rvtPool[0].view)
         for (RenderObject& o : m_renderWorld.objects)
             if (o.terrainChunk)
-                if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat
-                    && !m_rvtNear.keeps(o))   // the native near view keeps the chunk's own material
+                if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
+                // the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
+                if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
                 {
-                    o.materialAssetId = sw->second.consumerMat;
+                    o.materialAssetId = to;
                     o.paramOverride.clear();
                     o.sections.clear();
                 }
@@ -14360,8 +14361,9 @@ void VulkanRenderer::destroySkyPipeline()
 
 void VulkanRenderer::drawSky(VkCommandBuffer cmd, uint32_t /*width*/, uint32_t /*height*/, bool hdr)
 {
+    // The sky's rays from the camera's rotation alone (HE::SkyViewProj): the translation lost them far from the origin.
     drawSkyFrom(cmd, hdr,
-                taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view),
+                taaJittered(HE::kVulkanClipFix * HE::SkyViewProj(m_renderWorld.camera.projection, m_renderWorld.camera.view)),
                 m_renderWorld.sunDirection, m_renderWorld.camera.position, m_wallTime, m_environment);
 }
 

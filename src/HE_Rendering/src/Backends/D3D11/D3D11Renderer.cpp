@@ -7919,10 +7919,11 @@ void D3D11Renderer::DrawScene(int width, int height)
     else if (!p.rvtSwaps.empty() && p.rvtPageTex)
         for (RenderObject& o : p.m_renderWorld.objects)
             if (o.terrainChunk)
-                if (const auto sw = p.rvtSwaps.find(o.terrainEntity); sw != p.rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat
-                    && !p.rvtNear.keeps(o))   // the native near view keeps the chunk's own material
+                if (const auto sw = p.rvtSwaps.find(o.terrainEntity); sw != p.rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
+                // the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
+                if (const HE::UUID to = p.rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
                 {
-                    o.materialAssetId = sw->second.consumerMat;
+                    o.materialAssetId = to;
                     o.paramOverride.clear();
                     o.sections.clear();
                 }
@@ -7945,7 +7946,9 @@ void D3D11Renderer::DrawScene(int width, int height)
     // even when objects/sortedIndices are empty (early returns below).
     {
         ID3D11DeviceContext* skyCtx = p.context.Get();
-        const glm::mat4& skyVP = viewProj;
+        // The sky's rays from the camera's rotation alone (HE::SkyViewProj): the translation lost them far from the origin.
+        const glm::mat4 skyVPClean = HE::SkyViewProj(p.m_renderWorld.camera.projection, p.m_renderWorld.camera.view);
+        const glm::mat4 skyVP = p.taaFrame ? HE::taaJitteredViewProj(skyVPClean, p.taaJitter, width, height) : skyVPClean;
         p.drawSky(skyCtx, glm::inverse(skyVP), p.m_renderWorld.sunDirection, m_environment,
                   p.m_renderWorld.camera.position, p.m_wallTime);
     }
@@ -11058,6 +11061,11 @@ void D3D11Renderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& land
 void D3D11Renderer::SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities)
 {
     m_impl->rvtNear.set(terrainEntity, chunkEntities);
+}
+
+void D3D11Renderer::SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial)
+{
+    m_impl->rvtNear.setWhole(terrainEntity, wholeMaterial);
 }
 
 void D3D11Renderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)

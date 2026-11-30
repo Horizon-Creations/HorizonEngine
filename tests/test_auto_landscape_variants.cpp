@@ -108,6 +108,9 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 	// FNV-1a of glsl + "\n//GB\n" + glslGBuffer of makeArrayGraph() through generateFragment, taken
 	// from a build of e6d4920d, the commit before the Groups pin existed. Any change here changes
 	// every existing graph's text and with it their pipeline caches.
+	// Retaken for Thema 357, which did change every graph's text on purpose: two more varyings in the
+	// header (vWorldLo / vWorldHi), one more argument (the origin's hex) on the bombing helpers, and the
+	// normal frame's position derivatives from vWorldLo.
 	for (const bool plain : { false, true })
 	{
 		CAPTURE(plain);
@@ -119,7 +122,7 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 		                               std::string(", HE_TEX_BIAS"), std::string(" * exp2(HE_TEX_BIAS)") })
 			for (size_t at; (at = text.find(cut)) != std::string::npos;) text.erase(at, cut.size());
 		const uint64_t h = fnv1a(text);
-		CHECK(h == (plain ? 0x38da6e5dc31502aaULL : 0xcebe9db1000ebfb8ULL));
+		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));
 		// Every implicit-LOD read carries it: no "texture(" call is left without the bias argument.
 		size_t reads = 0, biased = 0;
 		for (size_t at = 0; (at = gen.glsl.find("texture(", at)) != std::string::npos; ++at) ++reads;

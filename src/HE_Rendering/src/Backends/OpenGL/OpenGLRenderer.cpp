@@ -13229,10 +13229,11 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	else if (!m_rvtSwaps.empty() && m_rvtPool[0])
 		for (RenderObject& o : m_renderWorld.objects)
 			if (o.terrainChunk)
-				if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat
-				    && !m_rvtNear.keeps(o))   // the native near view keeps the chunk's own material
+				if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
+				// the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
+				if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
 				{
-					o.materialAssetId = sw->second.consumerMat;
+					o.materialAssetId = to;
 					o.paramOverride.clear();
 					o.sections.clear();
 				}
@@ -15254,8 +15255,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		// background), so the heavy sky shader is never paid for behind solid
 		// objects. With no geometry the whole frame is background → full sky.
 		// skyEnabled == false (no Sky entity) skips the pass → the cleared background shows.
-		DrawSkyFullscreen(invViewProj, sunDir, m_renderWorld.camera.position,
-		                  GetEnvironment(), /*allowLowResClouds=*/true, pw, ph);
+		// The sky's rays from the camera's rotation alone (HE::SkyViewProj), on the scene's jitter grid.
+		DrawSkyFullscreen(glm::inverse(JitteredViewProj(HE::SkyViewProj(m_renderWorld.camera.projection, m_renderWorld.camera.view), pw, ph)),
+		                  sunDir, m_renderWorld.camera.position, GetEnvironment(), /*allowLowResClouds=*/true, pw, ph);
 		// Volumetric fog Apply (Thema 225 step 4): full-screen blit of the
 		// integrated volume onto the now-finished opaque scene + sky, between
 		// it and the translucent tail — the same seam Metal's EncodeScene

@@ -187,7 +187,7 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      chosen for the display one; a finer page that is not resident falls back to a coarser one (`eff`), never worse
      than before. `HE_TEX_BIAS` is 0 outside FSR frames, so every other backend and frame is unchanged (bias 0 = the old
      mip exactly). The 5 auto-landscape materials bake the lookup: regenerated (+596 bytes each = 2 lookups × the new
-     lines; with the old lines put back only 6 container size bytes differ). New dump switch `HE_DUMP_RVTLIVE=1`: the
+     lines; with the old lines put back only 6 container size bytes differ). New dump switch `HE_DUMP_RVTLIVE=1` (gone since the 30.11. merge of release/0.8.0: every dump now drives the RVT itself, `m_rvtLandscape`, unless an RVT witness switch is set; the recipes below work without it): the
      dump renders without scene ticks, so it drives an RvtLandscape around the dump camera itself (EditorApplication,
      before the last settle loop) — the RVT driver witnesses only use stills, which never upscale.
      Per backend (then; since item 25 D3D11 / OpenGL scale through FSR 1 with log2(r/d)): Software has no render scale. **Metal** upscales through MetalFX

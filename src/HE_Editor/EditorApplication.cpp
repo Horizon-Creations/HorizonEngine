@@ -5875,6 +5875,8 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			e->auroraHeight        = static_cast<float>(envF("HE_DUMP_AURHEIGHT", e->auroraHeight));
 			e->auroraFragmentation = static_cast<float>(envF("HE_DUMP_AURFRAG",   e->auroraFragmentation));
 			e->rainAmount        = static_cast<float>(envF("HE_DUMP_RAIN",     e->rainAmount));
+			// The dump does not tick the weather, so rain alone never wets the ground: the wetness the materials read, directly.
+			e->wetness           = static_cast<float>(envF("HE_DUMP_WETNESS",  e->wetness));
 			e->godRays           = static_cast<float>(envF("HE_DUMP_GODRAYS", e->godRays));
 			e->shootingStars     = static_cast<float>(envF("HE_DUMP_METEORS", e->shootingStars));
 			e->lensFlare         = static_cast<float>(envF("HE_DUMP_LENSFLARE", e->lensFlare));
@@ -8471,7 +8473,10 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 
 		auto land = m_editorWorld->createEntity("AutoLandscape");
 		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, kBaseY, 0.0f);
+		// HE_DUMP_AUTOLANDX=<m> (Thema 357): the witness landscape that far from the world origin along X, for the
+		// world-position precision pictures (0 / 8700 / 45000). The camera follows with HE_DUMP_CAMX.
+		const char* landX = std::getenv("HE_DUMP_AUTOLANDX");
+		ltf.position = glm::vec3((landX && *landX) ? static_cast<float>(std::atof(landX)) : 0.0f, kBaseY, 0.0f);
 		reg.emplace<TransformComponent>(land, ltf);
 		TerrainComponent ltc;
 		// HE_DUMP_AUTOLANDSIZE=<m>: a power of two, 128 (default) up to 2048: 4 .. 1024 chunks, for the cost of a page against
@@ -13384,33 +13389,33 @@ void EditorApplication::dumpFrameHeadless()
 			            farLevels, withMat, n ? sum / double(n) : -1.0, mx, n);
 		}
 	}
-	// HE_DUMP_RVTLIVE=1: the dump renders without scene ticks, so a landscape is drawn from its virtual texture only if someone
-	// drives it: the frame loop's RvtLandscape (the project's settings, the camera's view), ticked around the dump camera until it
-	// is active and once more per settle frame (pages arrive while the frames run). What the upscaler's mip bias on the page
-	// lookup changes is seen only this way: the still path (RenderSceneImage, the RVT driver witnesses) never upscales.
-	std::shared_ptr<HE::landscape::RvtLandscape> dumpRvt;
-	if (const char* rl = std::getenv("HE_DUMP_RVTLIVE"); rl && *rl && *rl != '0' && m_editorWorld && r && r->GetCapabilities().supportsRvt)
+	// The Runtime Virtual Texture in a dump: the settle frames render without scene ticks, so the landscape's pages were never
+	// painted and its ground read an empty table (a white ground, which measures as "no noise"). The driver runs here as in the
+	// frame loop: filled before the settle frames, then one tick ahead of each (the feedback of a frame asks for the next pages).
+	// Not beside the RVT witnesses above, which drive a pool of their own.
+	bool dumpRvt = m_editorWorld && r && HE::matRvtEnabled() && r->GetCapabilities().supportsRvt;
+	for (const char* name : { "HE_DUMP_RVTDRIVER", "HE_DUMP_RVTTILES", "HE_DUMP_RVTTEST" })
+		if (const char* v = std::getenv(name); v && *v && *v != '0') dumpRvt = false;
+	uint32_t dumpRvtPages = 0;
+	const auto dumpRvtTick = [&]() {
+		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
+		dumpRvtPages += m_rvtLandscape->tick(*m_editorWorld, m_editorCamera.position()).pagesPainted;
+	};
+	if (dumpRvt)
 	{
-		dumpRvt = std::make_shared<HE::landscape::RvtLandscape>(contentManager(), *r);
-		dumpRvt->setSettings(HE::landscape::RvtLandscape::settingsFromProject(m_projectManager.currentProject().settings.rvt));
-#ifdef HE_IMGUI_ENABLED
+		if (!m_rvtLandscape) m_rvtLandscape = std::make_shared<HE::landscape::RvtLandscape>(contentManager(), *r);
+		m_rvtLandscape->setSettings(HE::landscape::RvtLandscape::settingsFromProject(m_projectManager.currentProject().settings.rvt));
 		int vpW = 0, vpH = 0;
 		ViewportPanel::renderSizePx(vpW, vpH);
-		dumpRvt->setView(glm::radians(m_editorCamera.fovDegrees()), vpH > 0 ? float(vpH) : 720.0f);
-#endif
-		uint32_t painted = 0;
-		int ticks = 0;
-		for (; ticks < 600 && !dumpRvt->active(); ++ticks)
-		{
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			painted += dumpRvt->tick(*m_editorWorld, m_editorCamera.position()).pagesPainted;
-		}
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTLIVE active %d after %d tick(s), %u pages painted",
-		            dumpRvt->active() ? 1 : 0, ticks, painted);
+		m_rvtLandscape->setView(glm::radians(m_editorCamera.fovDegrees()), vpH > 0 ? float(vpH) : 720.0f);
+		int fill = 0;
+		for (; fill < 300 && !m_rvtLandscape->active(); ++fill) dumpRvtTick();
+		HE_LOG_INFO(Editor, "EditorApplication: frame dump with the Runtime Virtual Texture: %s after %d tick(s), %u page(s) painted",
+		            m_rvtLandscape->active() ? "active" : "NOT active (no landscape near enough)", fill, dumpRvtPages);
 	}
 	for (int i = 0; i < settleFrames; ++i)
 	{
-		if (dumpRvt) dumpRvt->tick(*m_editorWorld, m_editorCamera.position());
+		if (dumpRvt) dumpRvtTick();
 		if (arriveWitness && !arriveEarly && i == settleFrames / 2)
 			arriveArrays(("mid, before settle frame " + std::to_string(i)).c_str());
 		if (repaintMidWitness && i == settleFrames / 2)
@@ -13477,6 +13482,7 @@ void EditorApplication::dumpFrameHeadless()
 		HE_LOG_INFO(Editor, "%s",
 			("EditorApplication: frame dumped (" + std::to_string(w) + "x" +
 			 std::to_string(h) + ") → " + m_dumpPath).c_str());
+		if (dumpRvt) HE_LOG_INFO(Editor, "EditorApplication: frame dump with the Runtime Virtual Texture: %u page(s) painted in all", dumpRvtPages);
 		// The captured frame's draw counters. A picture shows WHAT was drawn, not
 		// how many draws it took — and that is the difference an instanced batch
 		// makes: same image, fewer draws. Cheap enough to log on every capture.
@@ -15898,6 +15904,7 @@ AppContext EditorApplication::makeContext()
 		.rvtDebugInfo = [this]() -> HE::landscape::RvtLandscape::DebugInfo {
 			return m_rvtLandscape ? m_rvtLandscape->debugInfo() : HE::landscape::RvtLandscape::DebugInfo{};
 		},
+		.reloadLandscapeStamps = [this]() { m_landscapeStamps.reset(); },
 		.propScriptEngine    = m_propScriptEngine.get(),
 		.editorCamera        = &m_editorCamera,
 		.selection           = m_selection,
