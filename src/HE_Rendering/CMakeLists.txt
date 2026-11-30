@@ -83,6 +83,8 @@ target_include_directories(RendererOpenGL PUBLIC
     ${HE_CORE_INCLUDE}
 )
 target_link_libraries(RendererOpenGL PRIVATE glad OpenGL::GL glm::glm HorizonCore)
+# FSR 1 (render scale < 1): the constant blocks, and AMD's header text prepended to the EASU / RCAS strings.
+target_link_libraries(RendererOpenGL PRIVATE he_fsr1)
 # Shared cross-backend material shader layer (per-material GL programs). Propagates
 # HE_HAVE_SHADERC=1 so the material path compiles in when the cross-compiler was fetched.
 if(TARGET he_materialshader)
@@ -156,6 +158,8 @@ if(HE_VULKAN_ENABLED)
     # NVIDIA DLSS (Streamline), Intel XeSS: defined below; stubs that answer "unavailable" outside Windows, since the
     # renderer's header asks them inline (dlssFrame / xessFrame).
     target_link_libraries(RendererVulkan PRIVATE he_streamline he_xess)
+    # FSR 1 (render scale < 1 without a temporal upscaler): the constant blocks; the shaders are fsr1_*.frag below.
+    target_link_libraries(RendererVulkan PRIVATE he_fsr1)
     # A4: shared material-graph shader layer (GLSL→SPIR-V via glslang/SPIRV-Cross) so the
     # Vulkan backend can build per-material pipelines from node-graph materials.
     if(TARGET he_materialshader)
@@ -193,9 +197,22 @@ if(HE_VULKAN_ENABLED)
                       gi_refl.comp gi_refl_hw.comp gi_refl_blur.frag gi_refl_mix.frag
                       skinned.vert
                       ui.vert ui.frag
-                      world_preview.vert world_preview_skinned.vert world_preview.frag)
+                      world_preview.vert world_preview_skinned.vert world_preview.frag
+                      fsr1_easu.frag fsr1_rcas.frag)
             set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}")
             set(dst "${HE_SHADER_OUT_DIR}/${stage}.spv")
+            # FSR 1's two passes #include AMD's headers from vendor/fidelityfx-fsr1 (the same files he_fsr1 embeds).
+            if(stage MATCHES "^fsr1_")
+                set(_fsr1_v "")
+                if(GLSLC_EXECUTABLE MATCHES "glslangValidator")
+                    set(_fsr1_v "-V")
+                endif()
+                add_custom_command(OUTPUT "${dst}"
+                    COMMAND ${GLSLC_EXECUTABLE} ${_fsr1_v} -I${HE_FSR1_DIR} "${src}" -o "${dst}"
+                    DEPENDS "${src}" "${HE_FSR1_DIR}/ffx_a.h" "${HE_FSR1_DIR}/ffx_fsr1.h" VERBATIM)
+                list(APPEND HE_VULKAN_SPV "${dst}")
+                continue()
+            endif()
             # The *_hw.comp kernels use GL_EXT_ray_query (SPIR-V 1.4+) and need an
             # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them.
             if(stage MATCHES "_hw\\.comp$")

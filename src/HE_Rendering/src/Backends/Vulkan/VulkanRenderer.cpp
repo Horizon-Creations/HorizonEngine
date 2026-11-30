@@ -1,5 +1,6 @@
 #include "Backends/Vulkan/VulkanRenderer.h"
 #include "Backends/Streamline/StreamlineDlss.h"   // NVIDIA DLSS through Streamline (AAMethod::DLSS)
+#include "HorizonRendering/Fsr1.h"                // FSR 1's constant blocks (render scale without a temporal upscaler)
 #include <MaterialGraph/RvtLookup.h>   // kRvtTableBinding (40..43), kRvtAlbedoColdBinding (44..46)
 #include <ContentManager/BlockEncode.h> // RVT cold pages: BC7 encode on a worker thread (Thema 333 step 9)
 #include <chrono>
@@ -651,7 +652,8 @@ void VulkanRenderer::Render()
     {
         if (m_swapExtent.width > 0 && m_swapExtent.height > 0
             && (!m_gameViewport || m_viewportW != m_swapExtent.width || m_viewportH != m_swapExtent.height
-                || m_sceneW != sceneSizeFor(m_swapExtent.width) || m_sceneH != sceneSizeFor(m_swapExtent.height)))
+                || m_sceneW != sceneSizeFor(m_swapExtent.width) || m_sceneH != sceneSizeFor(m_swapExtent.height)
+                || m_fsr1Tail != fsr1For(m_swapExtent.width, m_swapExtent.height)))
         {
             deviceWaitIdle();
             createViewportResources(m_swapExtent.width, m_swapExtent.height);
@@ -689,7 +691,8 @@ void VulkanRenderer::Render()
     // Resize viewport resources if the editor requested a different size.
     if (!gameChain && m_viewportReqW > 0 && m_viewportReqH > 0 &&
         (m_viewportReqW != m_viewportW || m_viewportReqH != m_viewportH
-         || m_sceneW != sceneSizeFor(m_viewportReqW) || m_sceneH != sceneSizeFor(m_viewportReqH)))   // or the upscale changed
+         || m_sceneW != sceneSizeFor(m_viewportReqW) || m_sceneH != sceneSizeFor(m_viewportReqH)   // or the upscale changed
+         || m_fsr1Tail != fsr1For(m_viewportReqW, m_viewportReqH)))                                 // or FSR 1 <-> a temporal one
     {
         deviceWaitIdle();
         createViewportResources(m_viewportReqW, m_viewportReqH);
@@ -1423,11 +1426,14 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // AMD FSR (encodeFsr): after the fog, before motion blur. While upscaling everything below reads m_fsrOutImage
         // (the tail, viewport size); without it this frame there is nothing to show the scene through.
         const bool fsrRan = encodeFsr(cmd);
-        if (sceneScaled() && !fsrRan)
+        if (sceneScaled() && !m_fsr1Tail && !fsrRan)
         {
             static bool s_noFsrLogged = false;
             if (!s_noFsrLogged) { s_noFsrLogged = true; HE_LOG_WARN(RHI, "%s", "VulkanRenderer: upscaled frame without an FSR dispatch"); }
         }
+        // The tail's size from here to the AA pass: the viewport's, or the scene's when FSR 1 upscales after it.
+        const bool     fsr1 = m_fsr1Tail && m_fsr1In && m_fsr1EasuFB && m_fsr1OutFB;
+        const uint32_t tW = m_tailW, tH = m_tailH;
 
         // Camera motion blur, after the fog and before the bloom (GL / Metal's place): velocity, then the smear into
         // m_mbImage, copied back over the tail's HDR (m_hdrImage, or m_fsrOutImage while upscaling) so everything after
@@ -1452,13 +1458,13 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             const glm::mat4 reproject = HE::motionBlurReproject(HE::kVulkanClipFix * m_mbPrevViewProj,
                                                                 HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
             std::memcpy(mbpc.reproject, &reproject[0][0], sizeof(mbpc.reproject));
-            mbpc.params = HE::motionBlurParams(m_mbIntensity, m_mbMaxBlur, int(m_viewportW), int(m_viewportH));
-            mbpc.texel[0] = 1.0f / float(m_viewportW); mbpc.texel[1] = 1.0f / float(m_viewportH);
-            const VkViewport mbvp{ 0, 0, (float)m_viewportW, (float)m_viewportH, 0, 1 };
-            const VkRect2D   mbsc{ { 0, 0 }, { m_viewportW, m_viewportH } };
+            mbpc.params = HE::motionBlurParams(m_mbIntensity, m_mbMaxBlur, int(tW), int(tH));
+            mbpc.texel[0] = 1.0f / float(tW); mbpc.texel[1] = 1.0f / float(tH);
+            const VkViewport mbvp{ 0, 0, (float)tW, (float)tH, 0, 1 };
+            const VkRect2D   mbsc{ { 0, 0 }, { tW, tH } };
             auto pass = [&](VkRenderPass rp, VkFramebuffer fb, VkPipeline pipe, VkPipelineLayout layout, VkDescriptorSet ds) {
                 VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-                bi.renderPass = rp; bi.framebuffer = fb; bi.renderArea.extent = { m_viewportW, m_viewportH };
+                bi.renderPass = rp; bi.framebuffer = fb; bi.renderArea.extent = { tW, tH };
                 vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &ds, 0, nullptr);
@@ -1496,7 +1502,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
             VkImageCopy copy{};
             copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-            copy.extent = { m_viewportW, m_viewportH, 1 };
+            copy.extent = { tW, tH, 1 };
             vkCmdCopyImage(cmd, m_mbImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tailHdrImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
             imageBarrier(tailHdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -1528,7 +1534,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             vkCmdEndRenderPass(cmd);
         };
 
-        const uint32_t bw = std::max(1u, m_viewportW/2), bh = std::max(1u, m_viewportH/2);
+        const uint32_t bw = std::max(1u, tW/2), bh = std::max(1u, tH/2);
 
         if (m_bloomEnabled)
         {
@@ -1577,7 +1583,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // ── Tonemap: hdr+bloom[0] → ldrFB ─────────────────────────────
         { const float p[4]={m_rawCapture ? (m_rawSrgb ? -2.0f : -1.0f) : m_exposure,   // x < 0: raw (postfx_tonemap.frag)
                             m_bloomEnabled ? m_bloomStrength : 0.0f, 0, 0};
-          blitPass(m_postFxBlitF8, m_ldrFB, m_viewportW, m_viewportH, m_tonemapPipe, m_postFxDS[3], p); }
+          blitPass(m_postFxBlitF8, m_ldrFB, tW, tH, m_tonemapPipe, m_postFxDS[3], p); }
         m_ldrLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
         runPostFXBarrier(cmd, m_ldrImage,
@@ -1601,24 +1607,25 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // instead of filtering ldr. Every history image is SHADER_READ_ONLY
         // outside this block (primed at creation, re-parked after each write).
         VkDescriptorSet aaSet = m_postFxDS[4];
+        // TAA with FSR 1 resolves at the render size (the tail's), EASU then scales its result: not TAAU (the contract).
         const bool aaTaa = m_taaFrame && m_aaMethod == HE::AAMethod::TAA && m_taaHistoryFB[0]   // FSR resolved already
-                        && m_taaW == m_viewportW && m_taaH == m_viewportH;
+                        && m_taaW == tW && m_taaH == tH;
         if (aaTaa)
         {
             const int cur  = m_taaHistoryCur;
             const int prev = 1 - cur;
             VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             bi.renderPass = m_postFxBlitF8; bi.framebuffer = m_taaHistoryFB[cur];
-            bi.renderArea.extent = { m_viewportW, m_viewportH };
+            bi.renderArea.extent = { tW, tH };
             vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaResolvePipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 m_taaResolvePipeLayout, 0, 1, &m_taaResolveDS[cur], 0, nullptr);
-            const float p[4] = { 1.0f / float(m_viewportW), 1.0f / float(m_viewportH),
+            const float p[4] = { 1.0f / float(tW), 1.0f / float(tH),
                                  m_taaHistoryValid ? HE::kTaaHistoryBlend : 0.0f, 0.0f };
             vkCmdPushConstants(cmd, m_taaResolvePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, p);
-            VkViewport vp{ 0, 0, (float)m_viewportW, (float)m_viewportH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
-            VkRect2D   sc{ { 0, 0 }, { m_viewportW, m_viewportH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
+            VkViewport vp{ 0, 0, (float)tW, (float)tH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
+            VkRect2D   sc{ { 0, 0 }, { tW, tH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
             vkCmdDraw(cmd, 3, 1, 0, 0);
             vkCmdEndRenderPass(cmd);
             runPostFXBarrier(cmd, m_taaHistoryImage[cur],
@@ -1630,7 +1637,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             if (!s_taaLogged)
             {
                 s_taaLogged = true;
-                HE_LOG_INFO(RHI, "VulkanRenderer: TAA resolve active (%ux%u)", m_viewportW, m_viewportH);
+                HE_LOG_INFO(RHI, "VulkanRenderer: TAA resolve active (%ux%u)", tW, tH);
             }
             // This frame's result IS next frame's history: flip the ping-pong.
             m_taaHistoryCur   = prev;
@@ -1642,14 +1649,65 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // Always runs — it is what writes m_viewportImage. The AA method
         // only decides which pipeline does it (FXAA vs. passthrough); TAA's
         // slot is the sharpen the temporal blur asks for.
-        { const float p[4]={1.0f/float(m_viewportW),1.0f/float(m_viewportH),
+        // With FSR 1 it writes m_fsr1In at the render size (m_fxaaFB, createPostFXResources).
+        { const float p[4]={1.0f/float(tW),1.0f/float(tH),
                             aaTaa ? m_aaSharpness : 0.0f, 0};
           const VkPipeline aaPipe =
               aaTaa                                                ? m_taaSharpenPipe :
               (m_aaMethod == HE::AAMethod::Off  && m_aaBlitPipe) ? m_aaBlitPipe :
               (m_aaMethod == HE::AAMethod::SMAA && m_smaaPipe)   ? m_smaaPipe   :
                                                                    m_fxaaPipe;
-          blitPass(m_postFxFinalRP, m_fxaaFB, m_viewportW, m_viewportH, aaPipe, aaSet, p); }
+          blitPass(m_postFxFinalRP, m_fxaaFB, tW, tH, aaPipe, aaSet, p); }
+
+        // ── AMD FSR 1: EASU (render → viewport size), then RCAS (AA Sharpness) into the viewport image ──
+        // AMD's order: after the AA pass (EASU wants an anti-aliased, perceptual input), before the UI.
+        // HE_FSR1_BILINEAR=1 (witness control): a bilinear stretch of the same frame in EASU's place.
+        if (fsr1)
+        {
+            const uint32_t vW = m_viewportW, vH = m_viewportH;
+            auto colorToRead = [&] {   // the last pass's colour writes, visible to the next pass's sampling
+                VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+            };
+            auto fsr1Pass = [&](VkFramebuffer fb, VkPipeline pipe, VkDescriptorSet ds, const void* con, uint32_t bytes) {
+                VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                bi.renderPass = m_postFxFinalRP; bi.framebuffer = fb; bi.renderArea.extent = { vW, vH };
+                vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fsr1PipeLayout, 0, 1, &ds, 0, nullptr);
+                vkCmdPushConstants(cmd, m_fsr1PipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, bytes, con);
+                VkViewport vp{ 0, 0, (float)vW, (float)vH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
+                VkRect2D   sc{ { 0, 0 }, { vW, vH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                vkCmdEndRenderPass(cmd);
+            };
+            static const bool s_bilinear = [] { const char* e = std::getenv("HE_FSR1_BILINEAR"); return e && *e == '1'; }();
+            const HE::Fsr1::EasuConstants easu = HE::Fsr1::easu(float(tW), float(tH), float(tW), float(tH), float(vW), float(vH));
+            const HE::Fsr1::RcasConstants rcas = HE::Fsr1::rcas(HE::Fsr1::rcasStops(m_aaSharpness));
+            colorToRead();
+            _frame.next("FSR1 EASU");
+            if (s_bilinear)
+            {
+                const float p[4] = {};
+                blitPass(m_postFxFinalRP, m_fsr1EasuFB, vW, vH, m_aaBlitPipe, m_fsr1EasuDS, p);
+            }
+            else
+                fsr1Pass(m_fsr1EasuFB, m_fsr1EasuPipe, m_fsr1EasuDS, &easu, sizeof(easu));
+            colorToRead();
+            _frame.next("FSR1 RCAS");
+            fsr1Pass(m_fsr1OutFB, m_fsr1RcasPipe, m_fsr1RcasDS, &rcas, sizeof(rcas));
+            // One line per size change, so a capture log shows FSR 1 ran and at which sizes.
+            static uint64_t s_fsr1Logged = 0;
+            const uint64_t sizes = uint64_t(tW) | uint64_t(tH) << 16 | uint64_t(vW) << 32 | uint64_t(vH) << 48;
+            if (sizes != s_fsr1Logged)
+            {
+                s_fsr1Logged = sizes;
+                HE_LOG_INFO(RHI, "VulkanRenderer: FSR 1 (EASU + RCAS) %ux%u -> %ux%u%s", tW, tH, vW, vH,
+                            s_bilinear ? " (HE_FSR1_BILINEAR: bilinear in EASU's place)" : "");
+            }
+        }
         m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         // Frame generation: the finished frame BEFORE its UI, so FG can keep the UI out of the interpolation. Both RGBA8
@@ -1832,11 +1890,12 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     // chain — false only if a TAA shader (.spv) or pipeline is missing. Only
     // the direct swapchain fallback renders unjittered (m_taaFrame).
     c.supportsTemporalAA = taaReady();
-    // FSR rides on TAA's jitter and velocity; render scale only through it (sceneSizeFor).
+    // FSR rides on TAA's jitter and velocity; render scale through it or FSR 1 (sceneSizeFor).
     c.supportsFSR         = c.supportsTemporalAA && m_fsr.available();
     c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
     c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
-    c.supportsRenderScale = c.supportsFSR || c.supportsDLSS || c.supportsXeSS;
+    // Without one of them (or when it falls back) FSR 1 upscales spatially (fsr1Ready, DrawViewportFrame).
+    c.supportsRenderScale = c.supportsFSR || c.supportsDLSS || c.supportsXeSS || (m_postFxReady && fsr1Ready());
     // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration),
     // given the proxy's own queues (createDevice).
     c.maxFrameGeneration = (c.supportsFSR && m_fgQueues.present.queue && m_fsr.frameGenAvailable(m_physDevice, m_device)) ? 2 : 1;
@@ -6199,10 +6258,10 @@ void VulkanRenderer::createPostFXPipelines()
     }
 
     // 5 chain sets + m_presentDS (the game's present pass), 2 samplers each,
-    // + 1 underwater-fog set, 1 sampler, + motion blur's velocity set (1) and smear set (2).
-    VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 };
+    // + 1 underwater-fog set, 1 sampler, + motion blur's velocity set (1) and smear set (2), + FSR 1's EASU and RCAS (2 each).
+    VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 20 };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets = 9; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
+    dpci.maxSets = 11; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
     vkCheck(vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_postFxDSPool), "postfx pool");
 
     VkDescriptorSetLayout layouts[5]; for (auto& l : layouts) l = m_postFxDSLayout;
@@ -6216,6 +6275,8 @@ void VulkanRenderer::createPostFXPipelines()
     vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_mbVelDS), "motion blur velocity ds alloc");   // the depth, like the fog's
     dsai.pSetLayouts = &m_postFxDSLayout;
     vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_mbDS), "motion blur smear ds alloc");         // hdr, velocity
+    vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_fsr1EasuDS), "fsr1 easu ds alloc");          // the AA pass's output
+    vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_fsr1RcasDS), "fsr1 rcas ds alloc");          // EASU's output
 
     // Dummy 1×1 RGBA8 image for unused binding slots.
     {
@@ -6352,11 +6413,14 @@ void VulkanRenderer::createPostFXPipelines()
     // Motion blur: optional too (m_mbReady).
     VkShaderModule mbvFS = loadShaderModule("motionblur_velocity.frag.spv");
     VkShaderModule mbbFS = loadShaderModule("motionblur_blur.frag.spv");
+    // FSR 1: optional too (fsr1Ready() — without it a render scale below 1 needs a temporal upscaler, as before).
+    VkShaderModule easuFS = loadShaderModule("fsr1_easu.frag.spv");
+    VkShaderModule rcasFS = loadShaderModule("fsr1_rcas.frag.spv");
 
     if (!vsM || !tmFS || !fxFS || !smFS || !btFS || !brFS || !blFS)
     {
         HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: PostFX shaders missing — no HDR/bloom/FXAA");
-        for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS,mbvFS,mbbFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
+        for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS,mbvFS,mbbFS,easuFS,rcasFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
         return;
     }
 
@@ -6523,7 +6587,22 @@ void VulkanRenderer::createPostFXPipelines()
     m_mbReady = m_mbVelPipe && m_mbPipe;
     if (!m_mbReady) HE_LOG_WARN(RHI, "%s", "VulkanRenderer: motion blur unavailable (motionblur_*.frag.spv missing or its pipelines failed)");
 
-    for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS,mbvFS,mbbFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
+    // FSR 1: the chain's two-image set (the input at binding 0) + 64 bytes of constants, AMD's 4 uint4 (RCAS reads the
+    // first). EASU writes its RGBA8 intermediate, RCAS the viewport image, both through the AA pass's render pass.
+    if (easuFS && rcasFS)
+    {
+        VkPushConstantRange fpcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64 };
+        VkPipelineLayoutCreateInfo fl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        fl.setLayoutCount = 1; fl.pSetLayouts = &m_postFxDSLayout;
+        fl.pushConstantRangeCount = 1; fl.pPushConstantRanges = &fpcr;
+        vkCheck(vkCreatePipelineLayout(m_device, &fl, nullptr, &m_fsr1PipeLayout), "fsr1 pipe layout");
+        makePipe(easuFS, m_postFxFinalRP, m_fsr1EasuPipe, nullptr, m_fsr1PipeLayout);
+        makePipe(rcasFS, m_postFxFinalRP, m_fsr1RcasPipe, nullptr, m_fsr1PipeLayout);
+    }
+    else
+        HE_LOG_WARN(RHI, "%s", "VulkanRenderer: FSR 1 unavailable (fsr1_*.frag.spv missing) — render scale needs a temporal upscaler");
+
+    for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS,mbvFS,mbbFS,easuFS,rcasFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
 
     m_postFxReady = true;
     // ── HDR-compatible scene pipelines ────────────────────────────────────────
@@ -6630,6 +6709,10 @@ void VulkanRenderer::destroyPostFXPipelines()
     for (auto l : {m_mbVelPipeLayout, m_mbPipeLayout}) if (l) vkDestroyPipelineLayout(m_device, l, nullptr);
     for (auto rp : {m_mbVelRP, m_mbRP}) if (rp) vkDestroyRenderPass(m_device, rp, nullptr);
     m_mbVelPipe = m_mbPipe = VK_NULL_HANDLE; m_mbVelPipeLayout = m_mbPipeLayout = VK_NULL_HANDLE; m_mbVelRP = m_mbRP = VK_NULL_HANDLE;
+    m_fsr1EasuDS = m_fsr1RcasDS = VK_NULL_HANDLE;   // freed with the pool below
+    for (auto p : {m_fsr1EasuPipe, m_fsr1RcasPipe}) if (p) vkDestroyPipeline(m_device, p, nullptr);
+    if (m_fsr1PipeLayout) vkDestroyPipelineLayout(m_device, m_fsr1PipeLayout, nullptr);
+    m_fsr1EasuPipe = m_fsr1RcasPipe = VK_NULL_HANDLE; m_fsr1PipeLayout = VK_NULL_HANDLE;
     m_underwaterFogReady = false;
     m_underwaterFogDS = VK_NULL_HANDLE;   // freed with the pool below
     if (m_underwaterFogPipe)       { vkDestroyPipeline(m_device, m_underwaterFogPipe, nullptr); m_underwaterFogPipe=VK_NULL_HANDLE; }
@@ -6680,20 +6763,31 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
     };
 
     const VkImageUsageFlags RTf = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    const uint32_t bw = std::max(1u, w/2), bh = std::max(1u, h/2);
-    // w x h is the viewport (bloom, LDR, the tail); the HDR target and TAA's follow the scene size, set with the depth.
+    // w x h is the viewport; the HDR target and TAA's follow the scene size, set with the depth. The tail (bloom, LDR,
+    // motion blur, the AA pass) runs at the viewport size, or at the scene's in an FSR 1 set (m_fsr1Tail).
     if (!m_sceneW || !m_sceneH) { m_sceneW = w; m_sceneH = h; }
     const uint32_t sw = m_sceneW, sh = m_sceneH;
+    const bool fsr1 = m_fsr1Tail && fsr1Ready();
+    m_tailW = fsr1 ? sw : w;
+    m_tailH = fsr1 ? sh : h;
+    const uint32_t tw = m_tailW, th = m_tailH;
+    const uint32_t bw = std::max(1u, tw/2), bh = std::max(1u, th/2);
     // TRANSFER_SRC on the HDR target: forward SSR copies the finished frame
     // into m_ssrColorHist for the NEXT frame's trace (CaptureSSRColorHistory);
     // TRANSFER_DST: motion blur copies its smear back over it.
     makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, sw, sh, RTf | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             m_hdrImage, m_hdrMemory, m_hdrView);
-    if (sw != w || sh != h) createFsrOut(w, h);   // upscaling: FSR's display-size output is what the tail reads
+    if ((sw != w || sh != h) && !fsr1) createFsrOut(w, h);   // a temporal upscaler's display-size output: the tail reads it
     makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, bw, bh, RTf, m_bloomImage[0],m_bloomMemory[0],m_bloomView[0]);
     makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, bw, bh, RTf, m_bloomImage[1],m_bloomMemory[1],m_bloomView[1]);
-    makeImg(VK_FORMAT_R8G8B8A8_UNORM,      w,  h,  RTf, m_ldrImage,     m_ldrMemory,     m_ldrView);
+    makeImg(VK_FORMAT_R8G8B8A8_UNORM,      tw, th, RTf, m_ldrImage,     m_ldrMemory,     m_ldrView);
     m_hdrLayout = m_bloomLayout[0] = m_bloomLayout[1] = m_ldrLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    // FSR 1: the AA pass's render-size output and EASU's viewport-size one (RGBA8 like the viewport image).
+    if (fsr1)
+    {
+        makeImg(VK_FORMAT_R8G8B8A8_UNORM, tw, th, RTf, m_fsr1In,   m_fsr1InMem,   m_fsr1InView);
+        makeImg(VK_FORMAT_R8G8B8A8_UNORM, w,  h,  RTf, m_fsr1Easu, m_fsr1EasuMem, m_fsr1EasuView);
+    }
 
     // HDR scene framebuffer needs hdrView + viewportDepthView.
     {
@@ -6705,8 +6799,14 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
     }
     makeFB(m_postFxBlitF16, m_bloomView[0], bw, bh, m_bloomFB[0]);
     makeFB(m_postFxBlitF16, m_bloomView[1], bw, bh, m_bloomFB[1]);
-    makeFB(m_postFxBlitF8,  m_ldrView,      w,  h,  m_ldrFB);
-    makeFB(m_postFxFinalRP, m_viewportView, w,  h,  m_fxaaFB);
+    makeFB(m_postFxBlitF8,  m_ldrView,      tw, th, m_ldrFB);
+    // The AA pass: straight into the viewport image, or into FSR 1's input, which EASU and RCAS then bring to it.
+    makeFB(m_postFxFinalRP, fsr1 ? m_fsr1InView : m_viewportView, tw, th, m_fxaaFB);
+    if (fsr1)
+    {
+        makeFB(m_postFxFinalRP, m_fsr1EasuView, w, h, m_fsr1EasuFB);
+        makeFB(m_postFxFinalRP, m_viewportView, w, h, m_fsr1OutFB);
+    }
     // Underwater fog (Thema 185 Schritt 2): a second, LOAD-op framebuffer over
     // the SAME m_hdrView — valid in Vulkan since load/store ops are not part of
     // render-pass compatibility (see m_postFxSceneRP's depth attachment comment).
@@ -6721,13 +6821,15 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
     //                         and the game's present pass (the finished viewport image)
     struct DSEntry { VkDescriptorSet set; VkImageView t0; VkImageView t1; };
     const VkImageView tailHdr = m_fsrOutView ? m_fsrOutView : m_hdrView;   // after FSR while upscaling
-    DSEntry dss[6] = {
+    DSEntry dss[8] = {
         { m_postFxDS[0], tailHdr,        m_dummyView    },
         { m_postFxDS[1], m_bloomView[0], m_dummyView    },
         { m_postFxDS[2], m_bloomView[1], m_dummyView    },
         { m_postFxDS[3], tailHdr,        m_bloomView[0] },
         { m_postFxDS[4], m_ldrView,      m_dummyView    },
         { m_presentDS,   m_viewportView ? m_viewportView : m_dummyView, m_dummyView },
+        { fsr1 ? m_fsr1EasuDS : VK_NULL_HANDLE, m_fsr1InView,   m_dummyView },   // EASU (and the bilinear control)
+        { fsr1 ? m_fsr1RcasDS : VK_NULL_HANDLE, m_fsr1EasuView, m_dummyView },   // RCAS
     };
     for (auto& d : dss)
     {
@@ -6760,11 +6862,11 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
     // shortcut: made with the chain whether the blur is on or not (12 bytes a pixel); made on first use if that matters.
     if (m_mbReady && m_viewportDepthView)
     {
-        makeImg(VK_FORMAT_R16G16_SFLOAT, w, h, RTf, m_mbVelImage, m_mbVelMemory, m_mbVelView);
-        makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        makeImg(VK_FORMAT_R16G16_SFLOAT, tw, th, RTf, m_mbVelImage, m_mbVelMemory, m_mbVelView);
+        makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                 m_mbImage, m_mbMemory, m_mbView);
-        makeFB(m_mbVelRP, m_mbVelView, w, h, m_mbVelFB);
-        makeFB(m_mbRP,    m_mbView,    w, h, m_mbFB);
+        makeFB(m_mbVelRP, m_mbVelView, tw, th, m_mbVelFB);
+        makeFB(m_mbRP,    m_mbView,    tw, th, m_mbFB);
         VkDescriptorImageInfo ii[3] = { { VK_NULL_HANDLE, m_viewportDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
                                         { VK_NULL_HANDLE, tailHdr,             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
                                         { VK_NULL_HANDLE, m_mbVelView,         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } };
@@ -7229,6 +7331,10 @@ void VulkanRenderer::destroyPostFXResources()
     destroyGBufferTargets();
     if (m_uiViewportFB) { vkDestroyFramebuffer(m_device, m_uiViewportFB, nullptr); m_uiViewportFB = VK_NULL_HANDLE; }
     if (m_fxaaFB)     { vkDestroyFramebuffer(m_device, m_fxaaFB,     nullptr); m_fxaaFB=VK_NULL_HANDLE; }
+    for (VkFramebuffer* fb : { &m_fsr1EasuFB, &m_fsr1OutFB }) if (*fb) { vkDestroyFramebuffer(m_device, *fb, nullptr); *fb = VK_NULL_HANDLE; }
+    for (VkImageView* v : { &m_fsr1InView, &m_fsr1EasuView }) if (*v) { vkDestroyImageView(m_device, *v, nullptr); *v = VK_NULL_HANDLE; }
+    for (VkImage* i : { &m_fsr1In, &m_fsr1Easu }) if (*i) { vkDestroyImage(m_device, *i, nullptr); *i = VK_NULL_HANDLE; }
+    for (VkDeviceMemory* m : { &m_fsr1InMem, &m_fsr1EasuMem }) if (*m) { vkFreeMemory(m_device, *m, nullptr); *m = VK_NULL_HANDLE; }
     if (m_ldrFB)      { vkDestroyFramebuffer(m_device, m_ldrFB,      nullptr); m_ldrFB=VK_NULL_HANDLE; }
     if (m_bloomFB[1]) { vkDestroyFramebuffer(m_device, m_bloomFB[1], nullptr); m_bloomFB[1]=VK_NULL_HANDLE; }
     if (m_bloomFB[0]) { vkDestroyFramebuffer(m_device, m_bloomFB[0], nullptr); m_bloomFB[0]=VK_NULL_HANDLE; }
@@ -7801,6 +7907,7 @@ void VulkanRenderer::createViewportResources(uint32_t w, uint32_t h)
     // The scene targets' size: smaller than the viewport while FSR upscales (sceneSizeFor).
     m_sceneW = sceneSizeFor(w);
     m_sceneH = sceneSizeFor(h);
+    m_fsr1Tail = fsr1For(w, h);   // smaller without a temporal upscaler: the tail runs at the scene size, FSR 1 after it
 
     // ── Color image (RGBA8, sampled by ImGui, written by scene render pass) ─
     {
@@ -9126,6 +9233,7 @@ void VulkanRenderer::stillEnter(uint32_t width, uint32_t height)
     st.liveRenderPass = m_viewportRenderPass; st.liveFramebuffer = m_viewportFramebuffer; st.liveSampler = m_viewportSampler;
     st.liveW = m_viewportW; st.liveH = m_viewportH; st.liveReqW = m_viewportReqW; st.liveReqH = m_viewportReqH;
     st.liveSceneW = m_sceneW; st.liveSceneH = m_sceneH;
+    st.liveFsr1Tail = m_fsr1Tail;
     st.liveLayout = m_viewportLayout;
     st.liveResChanged = m_viewportResChanged;
     st.liveCam = m_editorCamera;
@@ -9187,6 +9295,7 @@ void VulkanRenderer::stillLeave()
     m_viewportH          = st.liveH;
     m_sceneW             = st.liveSceneW;
     m_sceneH             = st.liveSceneH;
+    m_fsr1Tail           = st.liveFsr1Tail;
     m_viewportReqW       = st.liveReqW;
     m_viewportReqH       = st.liveReqH;
     m_viewportLayout     = st.liveLayout;
