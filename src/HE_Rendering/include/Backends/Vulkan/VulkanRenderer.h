@@ -7,6 +7,7 @@
 #include "VulkanFsr.h"
 #include "Backends/Streamline/StreamlineDlss.h"
 #include "Backends/Xess/XessSr.h"
+#include "Backends/AntiLag/AntiLag2.h"
 #include "VulkanUploadAlloc.h"
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
@@ -1254,6 +1255,8 @@ private:
 	// DrawScene pass — are m_sceneW x m_sceneH, m_fsrOutImage is the viewport size and the tail (motion blur, bloom,
 	// tonemap; m_postFxDS[0]/[3], m_mbDS) reads it instead of m_hdrImage, so FSR runs in every such frame.
 	HE::VulkanFsr  m_fsr;
+	// AMD Anti-Lag 2 through VK_AMD_anti_lag (createDevice enables it where the device has it); SetLowLatencyMode >= 1.
+	HE::AntiLag2   m_antiLag;
 	VkImage        m_fsrOutImage  = VK_NULL_HANDLE;   // RGBA16F, STORAGE | SAMPLED | TRANSFER, viewport size
 	VkDeviceMemory m_fsrOutMemory = VK_NULL_HANDLE;
 	VkImageView    m_fsrOutView   = VK_NULL_HANDLE;

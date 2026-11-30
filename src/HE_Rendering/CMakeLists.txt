@@ -159,7 +159,7 @@ if(HE_VULKAN_ENABLED)
     # renderer's header asks them inline (dlssFrame / xessFrame).
     target_link_libraries(RendererVulkan PRIVATE he_streamline he_xess)
     # FSR 1 (render scale < 1 without a temporal upscaler): the constant blocks; the shaders are fsr1_*.frag below.
-    target_link_libraries(RendererVulkan PRIVATE he_fsr1)
+    target_link_libraries(RendererVulkan PRIVATE he_fsr1 he_antilag2)   # + AMD Anti-Lag 2 (VK_AMD_anti_lag)
     # A4: shared material-graph shader layer (GLSLâ†’SPIR-V via glslang/SPIRV-Cross) so the
     # Vulkan backend can build per-material pipelines from node-graph materials.
     if(TARGET he_materialshader)

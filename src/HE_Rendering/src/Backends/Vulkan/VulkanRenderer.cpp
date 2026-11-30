@@ -495,6 +495,8 @@ void VulkanRenderer::Shutdown()
     // Streamline after the swapchain it saw made and destroyed, before the device and the instance.
     HE::StreamlineDlss::instance().shutdown();
     HE::XessSr::instance().shutdown();   // its context before the device
+    SetLatencyInputPointHook({});
+    m_antiLag.shutdown();                // Anti-Lag back to the driver's control before the device
     m_fsr.setPlainSwapchainFns({});
     m_slDeviceWaitIdle = nullptr;
     if (m_device)   vkDestroyDevice    (m_device,              nullptr);
@@ -1058,6 +1060,7 @@ void VulkanRenderer::Render()
     {
         HE_PROFILE_SCOPE_N("Present");
         sl.marker(HE::StreamlineDlss::Marker::PresentStart);
+        m_antiLag.presentPoint();   // VK_AMD_anti_lag's present stage, the same frame as the input stage
         pres = m_fsr.queuePresent(m_graphicsQueue, &pi);   // FSR's proxy / Streamline's DLSS-G generate inside this
         sl.marker(HE::StreamlineDlss::Marker::PresentEnd);
     }
@@ -1905,6 +1908,7 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
                              ? HE::StreamlineDlss::instance().frameGenMax() : 1;
     c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
     c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
+    c.supportsAntiLag = m_antiLag.available();   // AMD Anti-Lag 2 (VK_AMD_anti_lag)
     // Deferred (Thema 150): G-buffer pass + resolve built at Initialize. Like
     // SSR/TAA it lives on the HDR viewport frame (DrawViewportFrame's useHDR
     // branch), which the editor viewport and the packaged game both run; the
@@ -2160,15 +2164,29 @@ void VulkanRenderer::pickPhysicalDevice()
     if (count == 0) throw std::runtime_error("Vulkan: no GPU found");
     std::vector<VkPhysicalDevice> devs(count);
     vkEnumeratePhysicalDevices(m_instance, &count, devs.data());
-    m_physDevice = devs[0];
+    uint32_t pick = 0;
+    // HE_VK_DEVICE=amd|nvidia|intel|<index>: another device than the first, for witness runs on a machine with two GPUs
+    // (an AMD iGPU beside an NVIDIA card: Anti-Lag 2). Unmatched = the first, as always.
+    if (const char* want = std::getenv("HE_VK_DEVICE"); want && *want)
+    {
+        const uint32_t vendor = std::strcmp(want, "amd") == 0 ? 0x1002u : std::strcmp(want, "nvidia") == 0 ? 0x10DEu
+                              : std::strcmp(want, "intel") == 0 ? 0x8086u : 0u;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            VkPhysicalDeviceProperties p{};
+            vkGetPhysicalDeviceProperties(devs[i], &p);
+            if (vendor ? p.vendorID == vendor : i == static_cast<uint32_t>(std::atoi(want))) { pick = i; break; }
+        }
+    }
+    m_physDevice = devs[pick];
     // Name the device: a CI image test on a software ICD (lavapipe) must be able
     // to show in its log that "llvmpipe" — and not some other ICD — drew it.
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(m_physDevice, &props);
     char line[384];
     std::snprintf(line, sizeof line,
-        "VulkanRenderer: device 0 of %u: %s (Vulkan %u.%u.%u, driver 0x%x)",
-        count, props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+        "VulkanRenderer: device %u of %u: %s (Vulkan %u.%u.%u, driver 0x%x)",
+        pick, count, props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion),
         props.driverVersion);
     HE_LOG_INFO(RHI, "%s", line);
@@ -2320,6 +2338,9 @@ void VulkanRenderer::createDevice()
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivEnable{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
     bool wantDerivatives = false;
+    // AMD Anti-Lag 2 is the device extension VK_AMD_anti_lag + its feature (chained below, before the device).
+    VkPhysicalDeviceAntiLagFeaturesAMD antiLagEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
+    bool wantAntiLag = false;
     {
         uint32_t n = 0;
         vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
@@ -2327,6 +2348,14 @@ void VulkanRenderer::createDevice()
         if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, props.data());
         for (const auto& e : props)
         {
+            if (std::strcmp(e.extensionName, VK_AMD_ANTI_LAG_EXTENSION_NAME) == 0 && m_instanceApiVersion >= VK_API_VERSION_1_1)
+            {
+                VkPhysicalDeviceAntiLagFeaturesAMD have{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
+                VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+                feat2.pNext = &have;
+                vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
+                wantAntiLag = have.antiLag == VK_TRUE;
+            }
             if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
                 devExts.push_back("VK_KHR_portability_subset");
             else if (std::strcmp(e.extensionName, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) == 0
@@ -2498,6 +2527,11 @@ void VulkanRenderer::createDevice()
     {
         timelineEnable.timelineSemaphore = VK_TRUE; timelineEnable.pNext = chain; chain = &timelineEnable;
     }
+    if (wantAntiLag)
+    {
+        antiLagEnable.antiLag = VK_TRUE; antiLagEnable.pNext = chain; chain = &antiLagEnable;
+        devExts.push_back(VK_AMD_ANTI_LAG_EXTENSION_NAME);
+    }
 
     // The queues: the game's, FSR frame generation's, then Streamline's (its first index of each family = the host's count).
     const uint32_t slGraphicsIndex = qUsed[m_graphicsFamily];
@@ -2637,6 +2671,9 @@ void VulkanRenderer::createDevice()
 #endif
     vkCheck(devResult, "vkCreateDevice");
     vkGetDeviceQueue(m_device, m_graphicsFamily, 0, &m_graphicsQueue);
+    if (wantAntiLag)
+        if (auto fn = vkGetDeviceProcAddr(m_device, "vkAntiLagUpdateAMD"); fn && m_antiLag.initVulkan(m_device, reinterpret_cast<void*>(fn)))
+            SetLatencyInputPointHook([this] { m_antiLag.inputPoint(); });
 #ifdef _WIN32
     if (xessDevice) HE::XessSr::instance().initVulkan(m_instance, m_physDevice, m_device);
 #endif
@@ -8328,6 +8365,7 @@ void VulkanRenderer::SetFrameGeneration(int multiplier)
 void VulkanRenderer::SetLowLatencyMode(int mode)
 {
     HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
+    m_antiLag.setEnabled(mode >= 1);                      // AMD Anti-Lag 2: on / off; a no-op without it
 }
 
 void VulkanRenderer::ensureFgUi(uint32_t w, uint32_t h)
