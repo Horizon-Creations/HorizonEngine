@@ -4471,8 +4471,10 @@ namespace
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Frame Generation", "",
 	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
-	  "NVIDIA DLSS Frame Generation (with Reflex) with DLSS. It raises the frames shown, not "
-	  "the frames rendered, and adds a little latency. This is the game's default; players "
+	  "NVIDIA DLSS Frame Generation (with Reflex) with DLSS, Intel's with XeSS, Apple's with MetalFX "
+	  "(VSync on: the game then renders at half the display's rate). It raises the frames shown, "
+	  "not the frames rendered, and adds a little latency, so it pays off only below the "
+	  "display's refresh rate. This is the game's default; players "
 	  "change it in a settings menu (settings.setFrameGeneration). The editor viewport never "
 	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
 	  "", "rendering#upscaling" },

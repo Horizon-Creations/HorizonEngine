@@ -85,10 +85,14 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   as the anti-aliasing on DirectX 12 and Vulkan (DLSS also on DirectX 11 as DLAA), MetalFX on the Mac. Render Scale and
   the Upscaler Quality presets (Native AA, Quality, Balanced, Performance, Ultra Performance) set the render size.
 - **FSR 1 everywhere else:** with any other anti-aliasing a Render Scale below 1 now renders smaller and AMD FSR 1 scales
-  and sharpens the image on DirectX 11, DirectX 12, Vulkan and OpenGL. **Behaviour change:** projects whose Render Scale
-  was below 1 on a backend that used to ignore it now render below the window size.
+  and sharpens the image on DirectX 11, DirectX 12, Vulkan, OpenGL and Metal, with a texture mip bias that keeps the
+  ground's detail. **Behaviour change:** projects whose Render Scale was below 1 on a backend that used to ignore it now
+  render below the window size; on Metal the old plain stretch becomes FSR 1.
 - **Frame generation** in exported games: FSR 2x, DLSS 2x (RTX 40) up to 4x / 6x on RTX 50 with **Dynamic** multi frame
-  generation, XeSS 2x (DirectX 12), MetalFX 2x (macOS 26); the UI stays sharp over generated frames.
+  generation, XeSS 2x (DirectX 12), MetalFX 2x (macOS 26, VSync on: the game renders at half the display's rate); the UI
+  stays sharp over generated frames.
+- **Mac fixes:** the game's UI under a Render Scale below 1 is laid out for the window again (it sat in the top-left
+  corner), and MetalFX frame generation reaches the full refresh rate (it showed 39 of 60 frames on a 60 Hz MacBook Air).
 - **Low latency:** NVIDIA Reflex (Off / On / On + Boost) and AMD Anti-Lag 2 (Off / On), On by default where they run.
 - **Sharper motion around foliage:** what stands still takes its motion vectors from the depth, so TAA and every upscaler
   stop smearing the ground behind alpha-cut leaves.
@@ -644,5 +648,29 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   row to the bundle's rendering page (68e50b12a had swapped the whole page and lost its volumetric-fog / weather-sound text).
   `build_docs_bundle.py` against this Mac's Website checkout would DROP sections the bundle has (water, GitHub, audio): they
   come from a docs source that is not here. Whoever holds it should regenerate. Full ctest: 411/411.
-- **Next:** (1) a visible-window run (owner's OK) for MetalFX FG pacing and the direct path's picture; (2) skip the
-  velocity pass under the spatial scaler; (3) a graph-material MIPTEST variant to witness `HE_TEX_BIAS` on Metal.
+- **Next:** see the update below.
+
+### Update, same day: visible window, step 4 on GL, tests, docs
+
+- **MetalFX FG pacing (ed4d16f5c):** visible window, 60 Hz MacBook Air, Catania, MetalFX 0.5, FG 2x, `HE_GAME_CAMSWEEP=25`,
+  1500 frames: before 77 s (19.5 rendered / 39 shown per s; FG off: 26 s = 57 fps), the whole frame was one command
+  buffer committed after the wait for the second drawable. Now the scene + generated present are committed first: 51 s
+  = 29.2 rendered / 58.5 shown, the display took 2877 of 2880 drawables (`HE_MFX_FG_STATS=1`). GPU frame-time handlers
+  read the first buffer's start.
+- **FSR 1 direct path picture:** the game window (MetalFX off, FXAA 0.5) captured through a scratch `.app` wrapper
+  (`screencapture` has no recording right here): scene fills the window, splash UI full-window. Not committed.
+- **Step 4 on GL (40cbed3a5):** `uTexBias` in kUnlitFS (forward / skinned / instanced) and the G-buffer FS, one per-frame
+  `m_texBias` in DrawScene that also feeds `HE_TEX_BIAS`. MIPTEST GL 4.1 at 0.5: 0.44/255 bias vs `HE_FSR_MIPBIAS=0`
+  (forward and deferred), floor contrast 2.67 vs 2.10 (native 2.79); scale 1 identical.
+- **Graph-material bias on Metal, witnessed:** AUTOLAND 512, `HE_RVT=0`, FSR 1 0.5: 1.37/255 deferred, 1.33 forward;
+  with RVT forward 0.94. Deferred + RVT: 0.0, because **Metal's tile-deferred path harvests no RVT feedback at all**
+  (`HE_RVT_FEEDBACK_DEBUG=1`: 0 keys in 49 harvests; forward 375). Not an upscaler bug: the deferred ground never asks
+  for its finer pages; the feedback buffer is bound, the G-buffer variant carries the lookup. Open, for the RVT topic.
+- **Tests (0caa6f92a):** `Fsr1::glsl` moved into he_fsr1; `test_fsr1` translates EASU + RCAS to MSL and checks the bindings
+  (guards Metal's silent bilinear fallback). Modes → scale (`test_player_settings`), Halton (`test_temporal_aa`), XeSS
+  jitter and the fallback chain (`test_upscaler_fallback`) were already covered.
+- **Docs:** release-notes text above; manual bundle's `upscaling` section; EditorHelp Frame Generation. Website: commit
+  ba9fe7c on branch `docs/upscaling-mac` of the Website repo (from origin/main; the local `main` has an unpushed
+  "Update" commit and was left alone), **not pushed, not deployed**: needs the owner.
+- **Next:** (1) Website: push/merge `docs/upscaling-mac`, deploy (owner); (2) Metal tile-deferred RVT feedback (RVT topic);
+  (3) skip the velocity pass under the spatial scaler; (4) Windows: GPU-bound step-25 run on NN-WS03.
