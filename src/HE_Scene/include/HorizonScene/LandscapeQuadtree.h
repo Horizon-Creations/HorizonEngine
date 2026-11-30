@@ -74,9 +74,10 @@ struct LandscapePatch
 	bool     skirt = false;
 };
 
-// Would the nodes below (level, ix, iz) add nothing to it? Asked only for a node of level 1..tileLevels whose tiles are
-// resident. The answer has to be a property of the DATA (LandscapeRelief.h), never of the camera: a node that is flat is
-// drawn at its level from every distance inside its range, so nothing changes while the camera moves.
+// Would the nodes below (level, ix, iz) add nothing to it? Asked for a node of any level from 1 up that is near enough to
+// split; one of level <= tileLevels only when its tiles are resident. The answer has to be a property of the DATA
+// (LandscapeRelief.h), never of the camera: a node that is flat is drawn at its level from every distance inside its range,
+// so nothing changes while the camera moves.
 using LandscapeNodeFlat = std::function<bool(int level, int ix, int iz)>;
 
 // What a selection could not draw as finely as its distance asked for (LandscapeMeter.h): ground whose tiles are not in

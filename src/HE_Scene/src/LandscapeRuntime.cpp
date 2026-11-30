@@ -83,6 +83,69 @@ void LandscapeRuntime::setReliefLod(bool on)
 	m_reliefLod = on && allowed;
 }
 
+// One stored height step (a slope in whole steps is that far from its coarse lattice), and no less than 2 cm.
+float LandscapeRuntime::reliefToleranceSteps() const
+{
+	return std::max(1.0f, 0.02f * 65535.0f / std::max(m_quadtree.maxY - m_quadtree.minY, 1e-3f)) + 0.01f;
+}
+
+// The levels above the tiles (LandscapeRelief.h): what each of their nodes loses against the coarse world's finest grid, made
+// on a worker whenever that grid is another one (a new window, an edit), and how many tiles in memory under each node have
+// relief below that grid. A node there is flat when it loses at most half the tolerance against the finest grid and no tile
+// under it loses more than the other half against its own samples: together at most the tolerance against the ground itself.
+// Until the worker is done no such node is flat, and the selection is the distance's: the two differ by the tolerance at most.
+void LandscapeRuntime::updateCoarseRelief()
+{
+	const int K = m_quadtree.tileLevels + 1;   // the level of the coarse world's finest grid
+	if (m_coarseReliefJob.valid() && m_coarseReliefJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+		m_coarseRelief = m_coarseReliefJob.get();
+	const bool current = m_coarseRelief && m_coarseRelief->of == m_winCoarse.get() && m_coarseRelief->revision == m_coarseRevision;
+	if (!current)
+	{
+		m_coarseRelief.reset();
+		if (!m_coarseReliefJob.valid() && m_winCoarse && !m_winCoarse->heights.empty())
+			m_coarseReliefJob = std::async(std::launch::async, [coarse = m_winCoarse, revision = m_coarseRevision, cells = m_quadtree.patchCells, top = m_quadtree.topLevel(), K] {
+				auto r = std::make_shared<CoarseRelief>();
+				r->of = coarse.get();
+				r->revision = revision;
+				const LandscapeGrid16& g = coarse->heights[0];
+				for (int i = 1; K + i <= top; ++i)
+				{
+					CoarseRelief::Level lv;
+					lv.error = landscapeLatticeRelief(g.v.data(), g.w, g.h, 1 << i, cells << i, lv.nx, lv.nz);
+					r->levels.push_back(std::move(lv));
+				}
+				return std::shared_ptr<const CoarseRelief>(std::move(r));
+			});
+	}
+	if (!m_roughDirty && m_roughWin == m_winTile && !m_roughCount.empty()) return;
+	// Tiles in memory that are rough below the finest coarse grid, counted per node of every level from that grid's up.
+	const int hCells = m_source->geometry().hCells, levels = std::max(m_quadtree.topLevel() - K + 1, 1);
+	const float tol = reliefToleranceSteps() * 0.5f;
+	m_roughCount.assign(static_cast<size_t>(levels), {});
+	m_roughNx.assign(static_cast<size_t>(levels), 0);
+	for (int i = 0; i < levels; ++i)
+	{
+		const int nodeTiles = std::max((m_quadtree.patchCells << (K + i)) / hCells, 1);
+		const int nx = (m_quadtree.tilesX + nodeTiles - 1) / nodeTiles, nz = (m_quadtree.tilesZ + nodeTiles - 1) / nodeTiles;
+		m_roughNx[static_cast<size_t>(i)] = nx;
+		m_roughCount[static_cast<size_t>(i)].assign(static_cast<size_t>(nx) * static_cast<size_t>(nz), 0);
+	}
+	for (const auto& [key, relief] : m_relief)
+	{
+		if (relief.has(K) && relief.at(K, 0, 0, hCells) <= tol) continue;   // (unknown at that level counts as rough)
+		const int tx = key.x - m_winTile.x, tz = key.z - m_winTile.z;
+		if (tx < 0 || tz < 0 || tx >= m_quadtree.tilesX || tz >= m_quadtree.tilesZ) continue;
+		for (int i = 0; i < levels; ++i)
+		{
+			const int nodeTiles = std::max((m_quadtree.patchCells << (K + i)) / hCells, 1);
+			++m_roughCount[static_cast<size_t>(i)][static_cast<size_t>(tz / nodeTiles) * static_cast<size_t>(m_roughNx[static_cast<size_t>(i)]) + static_cast<size_t>(tx / nodeTiles)];
+		}
+	}
+	m_roughDirty = false;
+	m_roughWin = m_winTile;
+}
+
 bool LandscapeRuntime::begin(std::shared_ptr<const LandscapeTileSource> source, const LandscapeRuntimeConfig& config, std::string* error)
 {
 	reset();
@@ -201,7 +264,9 @@ bool LandscapeRuntime::beginWith(std::shared_ptr<const LandscapeTileSource> sour
 	m_windowed = windowed;
 	m_winTile = { 0, 0 };
 	m_winCoarse = winCoarse;
-	config.store.reliefLevels = q.tileLevels;   // the load job measures each tile's relief (LandscapeRelief.h)
+	// The load job measures each tile's relief (LandscapeRelief.h): the tile levels, and the coarse world's finest grid (the
+	// next level, the tile's own samples at that stride) for the levels above them.
+	config.store.reliefLevels = q.tileLevels + 1;
 	config.store.reliefPatchCells = q.patchCells;
 	config.store.packForGpu = true;             // and puts it into the atlas layout (LandscapeTile::packed)
 	m_store = std::make_unique<LandscapeStore>(m_source, config.store);
@@ -277,6 +342,11 @@ void LandscapeRuntime::reset()
 	m_store.reset();
 	m_atlas.reset();
 	m_relief.clear();
+	if (m_coarseReliefJob.valid()) m_coarseReliefJob.wait();   // it holds the coarse world it reads; done in a moment
+	m_coarseReliefJob = {};
+	m_coarseRelief.reset();
+	m_roughCount.clear();
+	m_roughDirty = true;
 	m_source.reset();
 	m_edits.reset();
 	m_packFile.clear();
@@ -421,12 +491,14 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 		if (!m_relief.count(u.key))
 			if (const double w = m_store->sinceScheduledMs(u.key); w >= 0.0) m_meter.waitMs.add(static_cast<float>(w));
 		// The load job's; a tile put there by an edit (LandscapeStore::replace) has none and is measured here.
-		if (u.tile) m_relief[u.key] = u.tile->relief ? *u.tile->relief : landscapeTileRelief(*u.tile, m_quadtree.patchCells, m_quadtree.tileLevels);
+		if (u.tile) m_relief[u.key] = u.tile->relief ? *u.tile->relief : landscapeTileRelief(*u.tile, m_quadtree.patchCells, m_quadtree.tileLevels + 1);
 		m_changedTiles.insert(u.key);
 		m_pendingUploads.push_back(std::move(u));
 	}
 	for (auto& r : rel) { m_relief.erase(r.key); m_pendingReleases.push_back(r); }
 	for (auto& t : tab) m_pendingTable.push_back(t);
+	if (!up.empty() || !rel.empty()) m_roughDirty = true;
+	if (m_reliefLod) updateCoarseRelief();
 	m_meter.atlasMs.add(msSince(t0));
 
 	m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
@@ -509,9 +581,37 @@ void LandscapeRuntime::buildFrame(const glm::dmat4& viewProjRelative, const glm:
 	// and no less than 2 cm.
 	LandscapeNodeFlat flat;
 	if (m_reliefLod)
-		flat = [this, win](int level, int ix, int iz) {
-			const float tolSteps = std::max(1.0f, 0.02f * 65535.0f / std::max(m_quadtree.maxY - m_quadtree.minY, 1e-3f)) + 0.01f;
+		flat = [this, win, corner](int level, int ix, int iz) {
+			// No flat node with cells over reliefMaxCellM (32 m): from there on the picture is no longer the same. With 64 m cells
+			// the ground's fine pattern at eye height came out in rows (the same frame with and without: 11 % of the ground's
+			// pixels off by more than 8/255; at 32 m not one, at four camera positions down to 0.6 m above the ground). What a
+			// fragment is given per pixel is interpolated over the triangle, and over one that large not finely enough.
+			if (m_quadtree.cellSize(level) > m_config.reliefMaxCellM * 1.001f) return false;
+			const float tolSteps = reliefToleranceSteps();
 			const int hCells = m_source->geometry().hCells;
+			// A node that crosses the edge of a virtual texture tier is split there (setTierRects).
+			{
+				const double s = m_quadtree.patchSize(level), x0 = ix * s + corner.x, z0 = iz * s + corner.z;
+				for (const glm::dvec4& r : m_tierRects)
+				{
+					if (!(r.z > r.x && r.w > r.y)) continue;
+					const bool inside = x0 >= r.x && z0 >= r.y && x0 + s <= r.z && z0 + s <= r.w;
+					const bool outside = x0 >= r.z || z0 >= r.w || x0 + s <= r.x || z0 + s <= r.y;
+					if (!inside && !outside) return false;
+				}
+			}
+			// Above the tiles: the coarse world's own measure and the rough tiles under the node (updateCoarseRelief).
+			if (level > m_quadtree.tileLevels)
+			{
+				const size_t i = static_cast<size_t>(level - m_quadtree.tileLevels - 1);
+				if (!m_coarseRelief || i >= m_roughCount.size() || ix < 0 || iz < 0 || ix >= m_roughNx[i]) return false;
+				const size_t at = static_cast<size_t>(iz) * static_cast<size_t>(m_roughNx[i]) + static_cast<size_t>(ix);
+				if (at >= m_roughCount[i].size() || m_roughCount[i][at] > 0) return false;
+				if (i == 0) return true;   // the finest coarse grid is the tiles' own samples
+				if (i - 1 >= m_coarseRelief->levels.size()) return false;
+				const CoarseRelief::Level& lv = m_coarseRelief->levels[i - 1];
+				return ix < lv.nx && iz < lv.nz && lv.error[static_cast<size_t>(iz) * static_cast<size_t>(lv.nx) + static_cast<size_t>(ix)] <= tolSteps * 0.5f;
+			}
 			const int64_t c0 = static_cast<int64_t>(m_quadtree.patchCells) << level;   // the node's side in level-0 cells
 			const int64_t x0 = ix * c0, z0 = iz * c0;
 			for (int64_t tz = z0 / hCells; tz * hCells < z0 + c0; ++tz)

@@ -424,7 +424,8 @@ TEST_CASE("landscape quadtree: flat ground is drawn at the tile level from every
 			{
 				++flats;
 				CHECK(inside);
-				CHECK(p.level <= cfg.tileLevels);
+				CHECK(p.level >= 1);   // any level from 1 up: the largest node that lies in the square (4 km here) is drawn whole
+				CHECK(p.level <= 5);
 				CHECK(p.skirt);
 				CHECK(p.quadrants == 15);
 			}
@@ -449,9 +450,11 @@ TEST_CASE("landscape quadtree: a flat node whose tiles are not in memory is not 
 	const glm::dvec3 cam(kFlatX0 + 4000.0, 100.0, kFlatZ0 + 4000.0);
 	const auto patches = selectLandscapePatches(cfg, cam, nullptr, [](int, int) { return false; },
 	                                            [&](int level, int ix, int iz) { return flatNode(cfg, level, ix, iz); });
+	size_t coarseFlat = 0;
 	for (const LandscapePatch& p : patches)
 	{
-		CHECK(p.level > cfg.tileLevels);
-		CHECK_FALSE(p.flat);
+		CHECK(p.level > cfg.tileLevels);   // a flat node of the tile levels needs its tiles as much as any other
+		coarseFlat += p.flat ? 1 : 0;      // one above them is drawn from the coarse world, which is always there
 	}
+	CHECK(coarseFlat > 0);
 }

@@ -524,7 +524,13 @@ void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
 
     // ── The second tier: its table, its consumer's volume vectors, its rectangle ──
     TileGround::Far& f = t.far_;
-    if (!f.volumeLive) { if (f.swapOn) { m_renderer.SetRvtTileGroundFar(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0)); f.swapOn = false; } return; }
+    if (!f.volumeLive)
+    {
+        if (f.swapOn) { m_renderer.SetRvtTileGroundFar(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0)); f.swapOn = false; }
+        if (const HE::LandscapeRuntime* lr = live.landscapeRuntime())
+            lr->setTierRects(want ? glm::dvec4(t.anchor.x, t.anchor.y, mx.x, mx.y) : glm::dvec4(0.0), glm::dvec4(0.0));
+        return;
+    }
     const uint64_t fv = m_manager->tableVersion(f.volume) + (m_debugView ? ((m_manager->dirtyVersion() + 1) << 40) : 0ull);
     if (fv != f.uploadedVersion && giveTileTable(f.volume, f.consumer, f.uploadedVersion != ~0ull)) { f.uploadedVersion = fv; ++st.tablesUploaded; }
     if (!f.filled && f.updated && f.uploadedVersion == fv && m_manager->missing(f.volume) == 0) f.filled = true;
@@ -562,6 +568,8 @@ void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
     const glm::dvec2 fmn = glm::max(f.anchor, cam - glm::dvec2(reach)), fmx = glm::min(f.anchor + glm::dvec2(double(fl.extentM())), cam + glm::dvec2(reach));
     m_renderer.SetRvtTileGroundFar(wantFar ? f.consumer : HE::UUID{}, fmn, fmx);
     f.swapOn = wantFar;
+    // The selection splits a flat node along the tiers' edges (LandscapeRuntime::setTierRects), so no patch is lost to a tier.
+    if (rt) rt->setTierRects(want ? glm::dvec4(t.anchor.x, t.anchor.y, mx.x, mx.y) : glm::dvec4(0.0), wantFar ? glm::dvec4(fmn.x, fmn.y, fmx.x, fmx.y) : glm::dvec4(0.0));
 }
 
 void RvtLandscape::removeTileGround()

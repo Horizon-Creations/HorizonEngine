@@ -88,7 +88,7 @@ bool select(Ctx& c, int level, int ix, int iz)
 	}
 	// Near enough to split, and the finer nodes would draw the same surface: it stays whole. Its morph is the level's own
 	// (0 this near), so it is the level's lattice, the one the data was measured against.
-	if (level <= c.cfg.tileLevels && c.flat && *c.flat && nodeAvailable(c, level, ix, iz) && (*c.flat)(level, ix, iz))
+	if (c.flat && *c.flat && nodeAvailable(c, level, ix, iz) && (*c.flat)(level, ix, iz))
 	{
 		LandscapePatch p{ level, ix, iz, inWorld, x0, z0, static_cast<float>(s) };
 		p.flat = p.skirt = true;

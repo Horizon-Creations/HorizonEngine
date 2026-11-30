@@ -29,4 +29,10 @@ struct LandscapeTileRelief
 // Levels 1..maxLevel, as far as the tile's raster goes (a level whose cell is larger than the tile is left out).
 LandscapeTileRelief landscapeTileRelief(const LandscapeTile& tile, int patchCells, int maxLevel);
 
+// The same measure over any raster of dimX x dimZ samples: the surface drawn from every `step`-th sample (each quad split along
+// the patch mesh's diagonal) against all of them, the worst per node of `nodeCells` cells a side (nodesX x nodesZ values, in
+// height steps). The tile's is this with the tile's level 0; the coarse world's (LandscapeRuntime, the levels above the tiles)
+// is this with its finest grid, whose samples are the tiles' own at a coarser stride: all levels are one lattice.
+std::vector<float> landscapeLatticeRelief(const uint16_t* heights, int dimX, int dimZ, int step, int nodeCells, int& nodesX, int& nodesZ);
+
 } // namespace HE

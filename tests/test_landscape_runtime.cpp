@@ -226,6 +226,22 @@ TEST_CASE("landscape runtime: flat ground is drawn with the tile level's patches
 	CHECK(on.patches.size() < off.patches.size());
 	MESSAGE("flat world: " << off.patches.size() << " patches by distance, " << on.patches.size() << " by relief");
 
+	// The coarse world's finest grid is the tiles' own samples at a coarser stride: what makes all levels one lattice, and
+	// what the flat rule of the levels above the tiles rests on.
+	{
+		const auto real = smallRealWorld();
+		const LandscapeCoarseWorld* cw = real->coarse();
+		REQUIRE(cw);
+		LandscapeTile t;
+		REQUIRE(real->load({ 5, 7 }, -1, t));
+		const int stride = t.geometry.hCells / cw->cellsPerTile, dim = t.geometry.hCells + 1;
+		bool same = true;
+		for (int z = 0; z <= cw->cellsPerTile && same; ++z)
+			for (int x = 0; x <= cw->cellsPerTile && same; ++x)
+				same = cw->heights[0].at(5 * cw->cellsPerTile + x, 7 * cw->cellsPerTile + z) == t.heights[0][static_cast<size_t>(z * stride) * dim + static_cast<size_t>(x * stride)];
+		CHECK(same);
+	}
+
 	// The default hills (3000 m of range, noise down to the cell): the ground under the camera has relief at every level.
 	LandscapeFrame hillsOff, hillsOn;
 	frameOf(smallRealWorld(), false, hillsOff);

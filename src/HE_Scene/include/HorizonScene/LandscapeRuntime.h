@@ -20,6 +20,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,6 +56,9 @@ struct LandscapeRuntimeConfig
 	// multiple of atlasWindow, at least four of them; 0 = always the whole world. A world that fits is drawn exactly as without one.
 	int      renderWindowTiles = 256;
 	size_t   maxUploadsPerFrame = 8;
+	// The coarsest cell a flat node may be drawn with (setReliefLod): larger triangles change the picture near the camera
+	// (LandscapeRuntime.cpp, the flat rule).
+	float    reliefMaxCellM = 32.0f;
 	float    heightMinM = 0.0f;               // metres of a stored height 0 ...
 	float    heightScaleM = 3000.0f;          // ... and of 65535 above it
 	// World-UV ground: the albedo array of this texture group (HE::AutoLandscapeGroupId), one tile per `textureMeters`; -1 = flat colours.
@@ -233,6 +237,12 @@ public:
 	// for such a renderer. HE_LANDSCAPE_RELIEF_LOD=0 keeps it off (the A/B).
 	void setReliefLod(bool on);
 	bool reliefLod() const { return m_reliefLod; }
+	// The rectangles (absolute min x, min z, max x, max z) whose inside is drawn differently from their outside: the virtual
+	// texture tiers of the ground (RvtLandscape names them each tick; index 0 the fine one, 1 the far one; a zero-size
+	// rectangle = none). A flat node that crosses the edge of one is split there like any other, so a tier is not lost to a
+	// patch that is larger than it: on flat ground the whole world is otherwise ONE patch, which lies in no tier. Const: it is
+	// the reader of the world's runtime who knows them.
+	void setTierRects(const glm::dvec4& fine, const glm::dvec4& far_) const { m_tierRects[0] = fine; m_tierRects[1] = far_; }
 	// What the streaming costs a frame and how late the ground is (LandscapeMeter.h). resetMeter() starts a measurement.
 	const LandscapeMeter& meter() const { return m_meter; }
 	void resetMeter() { m_meter.reset(); }
@@ -247,6 +257,23 @@ private:
 	LandscapeRuntimeConfig         m_config;
 	LandscapeQuadtreeConfig        m_quadtree;
 	bool                           m_reliefLod = false;
+	mutable glm::dvec4             m_tierRects[2] = { glm::dvec4(0.0), glm::dvec4(0.0) };   // setTierRects
+	// The relief of the levels above the tiles (updateCoarseRelief).
+	struct CoarseRelief
+	{
+		struct Level { int nx = 0, nz = 0; std::vector<float> error; };   // per node, height steps
+		const LandscapeCoarseWorld* of = nullptr;
+		uint64_t                    revision = 0;
+		std::vector<Level>          levels;   // [i - 1]: the coarse grid i (level tileLevels + 1 + i) against grid 0
+	};
+	std::shared_ptr<const CoarseRelief>              m_coarseRelief;      // of the coarse window drawn now, else null
+	std::future<std::shared_ptr<const CoarseRelief>> m_coarseReliefJob;
+	std::vector<std::vector<uint16_t>>               m_roughCount;        // [level - tileLevels - 1][node]: rough tiles in memory under it
+	std::vector<int>                                 m_roughNx;
+	bool                                             m_roughDirty = true;
+	LandscapeTileKey                                 m_roughWin{ 0, 0 };
+	void  updateCoarseRelief();
+	float reliefToleranceSteps() const;
 	LandscapeMeter                 m_meter;
 	float                          m_frameSelectMs = 0.0f, m_framePackMs = 0.0f, m_frameStarvedPct = -1.0f;   // since the last update()
 	int                            m_frameSelections = 0, m_frameUploads = 0;
