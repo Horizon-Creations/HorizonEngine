@@ -83,6 +83,25 @@ void LandscapeRuntime::setReliefLod(bool on)
 	m_reliefLod = on && allowed;
 }
 
+std::string LandscapeRuntime::memoryReport() const
+{
+	if (!active()) return "no landscape";
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	const LandscapeStoreStats st = m_store->stats();
+	const LandscapeTileImageLayout tl = LandscapeTileImageLayout::forGeometry(m_source->geometry());
+	const double slot = double(tl.heightW) * tl.heightH * 2.0 + double(tl.weightPages) * tl.weightW * tl.weightH * 4.0;
+	size_t reliefBytes = 0;
+	for (const auto& kv : m_relief)
+		for (const auto& lv : kv.second.levels) reliefBytes += lv.size() * sizeof(float);
+	char b[320];
+	std::snprintf(b, sizeof(b), "tiles on the CPU %.0f MB (%zu resident, budget %.0f MB, a tile %.0f KB); atlas on the GPU %.0f MB allocated for %zu slots "
+	              "(%.0f KB a slot, %zu in use = %.0f MB); coarse world %.1f MB; relief %.2f MB",
+	              double(st.residentBytes) * mb, st.resident, double(m_config.store.byteBudget) * mb, st.resident ? double(st.residentBytes) / double(st.resident) / 1024.0 : 0.0,
+	              slot * double(m_atlas->capacity()) * mb, m_atlas->capacity(), slot / 1024.0, m_atlas->stats().used, slot * double(m_atlas->stats().used) * mb,
+	              m_winCoarse ? double(m_winCoarse->bytes()) * mb : 0.0, double(reliefBytes) * mb);
+	return b;
+}
+
 // One stored height step (a slope in whole steps is that far from its coarse lattice), and no less than 2 cm.
 float LandscapeRuntime::reliefToleranceSteps() const
 {

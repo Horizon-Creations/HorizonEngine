@@ -245,6 +245,9 @@ public:
 	void setTierRects(const glm::dvec4& fine, const glm::dvec4& far_) const { m_tierRects[0] = fine; m_tierRects[1] = far_; }
 	// What the streaming costs a frame and how late the ground is (LandscapeMeter.h). resetMeter() starts a measurement.
 	const LandscapeMeter& meter() const { return m_meter; }
+	// Where the landscape's memory is, in a line: the tiles decoded on the CPU, the atlas the renderer holds for them (as
+	// allocated: every slot, used or not), the coarse world. Megabytes.
+	std::string memoryReport() const;
 	void resetMeter() { m_meter.reset(); }
 	// How often update() tried to start from a pack (a failing pack counts once, not once a frame).
 	int beginAttempts() const { return m_beginAttempts; }

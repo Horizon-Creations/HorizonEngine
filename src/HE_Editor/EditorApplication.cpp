@@ -3301,6 +3301,7 @@ void EditorApplication::OnRender(float dt)
 		m_flythrough.tick(m_projectLoaded && m_editorWorld != nullptr, m_editorCamera, renderer(),
 		                  m_editorWorld ? m_editorWorld->origin() : glm::dvec3(0.0), [this] {
 			if (m_landscape.active()) HE_LOG_INFO(Editor, "Flythrough: landscape: %s", m_landscape.meter().report().c_str());
+			if (m_landscape.active()) HE_LOG_INFO(Editor, "Flythrough: landscape memory: %s", m_landscape.memoryReport().c_str());
 			if (m_rvtLandscape) HE_LOG_INFO(Editor, "Flythrough: virtual texture: %s", m_rvtLandscape->meterReport().c_str());
 			Quit();
 		});

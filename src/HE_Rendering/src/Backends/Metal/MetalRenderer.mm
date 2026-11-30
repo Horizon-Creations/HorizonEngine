@@ -13018,11 +13018,19 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	// The staging buffer belongs to the ring entry: its last copy was 4 uploads ago and is done, so it is reused, not made anew.
 	// One shared buffer was still being copied from by the frame before whenever the tables changed every frame (a flight), and
 	// a fresh 21 MB buffer each upload was the most of its cost.
+	// As large as this upload: the rectangles of a partial one are kilobytes, and a buffer of the whole table kept for each
+	// of the four ring entries was 88 MB a table (176 MB for the tile ground's two tiers) that only the first uploads used.
+	// A buffer much larger than the upload needs is let go.
+	size_t pendingEntries = 0;
+	for (const RvtTable::Rect& r : t.pending[slot]) pendingEntries += size_t(r.w) * r.h;
+	static const bool partialUploads = [] { const char* e = std::getenv("HE_RVT_TABLE_PARTIAL"); return !(e && *e == '0'); }();
+	const bool willBePartial = partialUploads && !freshTexture && !t.whole[slot] && pendingEntries * 4 < total;
+	const size_t needBytes = std::max<size_t>((willBePartial ? pendingEntries : total) * 4, 64 * 1024);
 	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging[slot];
-	if (!staging || staging.length < total * 4 || !t.stagingDone[slot] || !t.stagingDone[slot]->load())
+	if (!staging || staging.length < needBytes || staging.length > needBytes * 8 || !t.stagingDone[slot] || !t.stagingDone[slot]->load())
 	{
 		RetireTexture(t.staging[slot]);   // the GPU may still copy from it: released frames later
-		staging = [device newBufferWithLength:total * 4 options:MTLResourceStorageModeShared];
+		staging = [device newBufferWithLength:needBytes options:MTLResourceStorageModeShared];
 		t.staging[slot] = staging ? (void*)CFBridgingRetain(staging) : nullptr;
 	}
 	if (!staging) return;
@@ -13045,10 +13053,7 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	// rectangles of the changed pages' subtrees, RvtTable::pending), unless it lacks everything or most of it. A flight changes
 	// some eight pages a frame in a table of 5.6 M entries; remapping and copying all of them was 2.2 ms of each of its frames.
 	// HE_RVT_TABLE_PARTIAL=0: always the whole table (the A/B).
-	static const bool partialOn = [] { const char* e = std::getenv("HE_RVT_TABLE_PARTIAL"); return !(e && *e == '0'); }();
-	size_t partEntries = 0;
-	for (const RvtTable::Rect& r : t.pending[slot]) partEntries += size_t(r.w) * r.h;
-	const bool partial = partialOn && !freshTexture && !t.whole[slot] && partEntries * 4 < total;
+	const bool partial = willBePartial;
 	// HE_RVT_TABLE_VERIFY=1: a CPU copy of what each ring texture holds, compared entry by entry with the whole remapped table
 	// after every upload. Slow (two more passes over the table); it is the proof that the rectangles miss nothing.
 	static const bool verify = [] { const char* e = std::getenv("HE_RVT_TABLE_VERIFY"); return e && *e == '1'; }();
