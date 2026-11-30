@@ -1805,6 +1805,8 @@ void EditorApplication::OnInit()
 	m_editorConfig.AntiAliasing                = globalstate.getCustomConfigInt("AntiAliasing",         m_editorConfig.AntiAliasing);
 	m_editorConfig.AASharpness                 = globalstate.getCustomConfigFloat("AASharpness",        m_editorConfig.AASharpness);
 	m_editorConfig.RenderScale                 = globalstate.getCustomConfigFloat("RenderScale",        m_editorConfig.RenderScale);
+	m_editorConfig.FrameGeneration             = std::clamp(globalstate.getCustomConfigInt("FrameGeneration", m_editorConfig.FrameGeneration), 1, 6);
+	m_editorConfig.FrameGenerationDynamic      = globalstate.getCustomConfigBool("FrameGenerationDynamic", m_editorConfig.FrameGenerationDynamic);
 	m_editorConfig.SpecularAA                  = globalstate.getCustomConfigBool("SpecularAA",          m_editorConfig.SpecularAA);
 	m_editorConfig.SpecularAAStrength          = globalstate.getCustomConfigFloat("SpecularAAStrength", m_editorConfig.SpecularAAStrength);
 	m_editorConfig.GpuParticles                = globalstate.getCustomConfigBool("GpuParticles",        m_editorConfig.GpuParticles);
@@ -5786,6 +5788,9 @@ void EditorApplication::captureLiveFrameIfAsked()
 			("EditorApplication: live frame capture failed → " + std::string(s_out)).c_str());
 }
 
+// HE_DUMP_SKINTEST's column mesh, posed by the dump's frame loop.
+static HE::UUID s_dumpSkinMesh;
+
 // ── The witness scenes of the headless dump ─────────────────────────────────
 // Every HE_DUMP_* block that builds a scene for one capture (sky, material,
 // water, landscape, lights, …), in the order dumpFrameHeadless ran them inline;
@@ -5793,6 +5798,7 @@ void EditorApplication::captureLiveFrameIfAsked()
 // variable is set. Two ids leave it: the material-test material, which the
 // preview-path witness reuses, and the landscape layer material, which
 // HE_DUMP_LAYEREDIT and the GI refit witness edit after the warmup.
+
 void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTestId,
                                                HE::UUID& s_layerMatId)
 {
@@ -7035,6 +7041,63 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			"EditorApplication: HE_DUMP_SRGBTEST linear/sRGB cube pair added");
 	}
 
+	// HE_DUMP_MIPTEST=1: a 60 x 60 m floor wearing a 1024² one-texel checker with its full box-filtered mip chain. Seen
+	// at a grazing angle it is minified hard, so which mip a read takes shows directly: mip 0 is black and white, every
+	// level above it grey. The witness of the upscaler's mip bias (HE_FSR_MIPBIAS=0 is the control). Frame it with
+	// CAMY=1.5 CAMZ=25 PITCH=-8.
+	if (const char* mt = std::getenv("HE_DUMP_MIPTEST"); mt && *mt && m_editorWorld)
+	{
+		TextureAsset tex;
+		tex.type = HE::AssetType::Texture;
+		tex.name = "DumpMipChecker";
+		tex.width = tex.height = 1024; tex.channels = 4; tex.srgb = false;
+		uint32_t n = 1024;
+		std::vector<uint8_t> level(static_cast<size_t>(n) * n * 4);
+		for (uint32_t y = 0; y < n; ++y)
+			for (uint32_t x = 0; x < n; ++x)
+			{
+				const uint8_t v = ((x ^ y) & 1u) ? 255 : 0;
+				uint8_t* p = &level[(static_cast<size_t>(y) * n + x) * 4];
+				p[0] = p[1] = p[2] = v; p[3] = 255;
+			}
+		tex.data = level;
+		tex.mipLevels = 1;
+		while (n > 1)   // box filter down to 1x1, appended level after level
+		{
+			const uint32_t m = n / 2;
+			std::vector<uint8_t> next(static_cast<size_t>(m) * m * 4);
+			for (uint32_t y = 0; y < m; ++y)
+				for (uint32_t x = 0; x < m; ++x)
+					for (int c = 0; c < 4; ++c)
+					{
+						const auto at = [&](uint32_t xx, uint32_t yy) { return level[(static_cast<size_t>(yy) * n + xx) * 4 + c]; };
+						next[(static_cast<size_t>(y) * m + x) * 4 + c] = static_cast<uint8_t>(
+							(at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+					}
+			tex.data.insert(tex.data.end(), next.begin(), next.end());
+			level.swap(next);
+			n = m;
+			++tex.mipLevels;
+		}
+		const HE::UUID texId = contentManager().registerTexture(std::move(tex));
+		MaterialAsset m;
+		m.type = HE::AssetType::Material;
+		m.name = "DumpMipChecker";
+		m.baseColor[0] = m.baseColor[1] = m.baseColor[2] = 1.0f;
+		m.roughness = 1.0f;
+		m.texturePaths = { "DumpMipChecker.tex" };
+		m.textureIds   = { texId };
+		auto& reg = m_editorWorld->registry();
+		auto e = m_editorWorld->createEntity("DumpMipFloor");
+		TransformComponent tc;
+		tc.position = glm::vec3(0.0f, -0.05f, 0.0f);
+		tc.scale    = glm::vec3(60.0f, 0.1f, 60.0f);
+		reg.emplace<TransformComponent>(e, tc);
+		reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+		reg.emplace<MaterialComponent>(e, MaterialComponent{ contentManager().registerMaterial(std::move(m)) });
+		HE_LOG_INFO(Editor, "%s", "EditorApplication: HE_DUMP_MIPTEST checker floor added (1024², 11 mips)");
+	}
+
 	// ── Shadow-instancing witness (HE_DUMP_SHADOWINSTTEST=1): a flat floor slab
 	// and a row of cubes hovering above it, ALL the default cube mesh with no
 	// material — so the scene pass AND every shadow cascade see one same-mesh
@@ -7069,6 +7132,80 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		HE_LOG_INFO(Editor, "%s", contact
 			? "EditorApplication: HE_DUMP_SHADOWINSTTEST=contact floor + seven standing cubes added"
 			: "EditorApplication: HE_DUMP_SHADOWINSTTEST floor + seven-cube row added");
+		// HE_DUMP_GLASSCUBE=<opacity>: one more cube in front of the row, translucent, so the blended tail (where
+		// particles and glass draw) has something in it — the witness of FSR's reactive mask (HE_FSR_REACTIVE_STATS).
+		if (const char* gc = std::getenv("HE_DUMP_GLASSCUBE"); gc && *gc)
+		{
+			MaterialAsset glass;
+			glass.type = HE::AssetType::Material;
+			glass.name = "DumpGlass";
+			glass.baseColor[0] = 0.3f; glass.baseColor[1] = 0.6f; glass.baseColor[2] = 1.0f;
+			glass.opacity = std::clamp(static_cast<float>(std::atof(gc)), 0.05f, 0.95f);
+			const HE::UUID glassId = contentManager().registerMaterial(std::move(glass));
+			auto e = m_editorWorld->createEntity("DumpGlassCube");
+			TransformComponent tc;
+			tc.position = glm::vec3(0.0f, 1.5f, -6.0f);
+			tc.scale    = glm::vec3(3.0f, 3.0f, 1.0f);
+			reg.emplace<TransformComponent>(e, tc);
+			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+			MaterialComponent mc;
+			mc.materialAssetId = glassId;
+			reg.emplace<MaterialComponent>(e, mc);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GLASSCUBE translucent cube added (opacity %s)", gc);
+		}
+	}
+
+	// HE_DUMP_SKINTEST=<degrees per frame>: a two-joint column right of the cube row whose upper half bends further
+	// every settle frame (the frame loop below poses it) while the camera stands still — the witness of the skinned
+	// meshes' own velocity (HE_TAA_VELOCITY_STATS; HE_TAA_SKINVEL=0 is its negative control).
+	if (const char* sk = std::getenv("HE_DUMP_SKINTEST"); sk && *sk && m_editorWorld)
+	{
+		SkeletalMeshAsset col;
+		col.type = HE::AssetType::SkeletalMesh;
+		col.name = "DumpSkinColumn";
+		// Two boxes, 0.8 m square: y 0..1.5 on joint 0, y 1.5..3 on joint 1. Four vertices per face, flat normals.
+		auto box = [&](float y0, float y1, uint32_t joint)
+		{
+			const float h = 0.4f;
+			const glm::vec3 n[6] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+			for (const glm::vec3& f : n)
+			{
+				const glm::vec3 u = std::abs(f.y) > 0.5f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
+				const glm::vec3 v = glm::cross(f, u);
+				const uint32_t base = static_cast<uint32_t>(col.vertices.size() / 3);
+				for (int c = 0; c < 4; ++c)
+				{
+					const float su = (c == 1 || c == 2) ? 1.0f : -1.0f, sv = (c >= 2) ? 1.0f : -1.0f;
+					glm::vec3 p = f + u * su + v * sv;                       // a corner of the unit cube (-1..1)
+					p = glm::vec3(p.x * h, glm::mix(y0, y1, p.y * 0.5f + 0.5f), p.z * h);
+					col.vertices.insert(col.vertices.end(), { p.x, p.y, p.z });
+					col.normals.insert(col.normals.end(), { f.x, f.y, f.z });
+					col.uvs.insert(col.uvs.end(), { 0.0f, 0.0f });
+					col.boneIDs.insert(col.boneIDs.end(), { joint, 0u, 0u, 0u });
+					col.boneWeights.insert(col.boneWeights.end(), { 1.0f, 0.0f, 0.0f, 0.0f });
+				}
+				col.indices.insert(col.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+			}
+		};
+		box(0.0f, 1.5f, 0);
+		box(1.5f, 3.0f, 1);
+		SkeletonJoint j0; j0.name = "Base"; j0.parent = -1;
+		SkeletonJoint j1; j1.name = "Top";  j1.parent = 0;
+		const glm::mat4 id(1.0f);
+		std::memcpy(j0.inverseBindMatrix.data(), &id[0][0], sizeof(float) * 16);
+		std::memcpy(j1.inverseBindMatrix.data(), &id[0][0], sizeof(float) * 16);
+		col.skeleton = { j0, j1 };
+		s_dumpSkinMesh = contentManager().registerSkeletalMesh(std::move(col));
+		auto& reg = m_editorWorld->registry();
+		auto e = m_editorWorld->createEntity("DumpSkinColumn");
+		TransformComponent tc;
+		tc.position = glm::vec3(4.0f, 0.0f, -6.0f);
+		reg.emplace<TransformComponent>(e, tc);
+		SkeletalMeshComponent smc;
+		smc.meshAssetId  = s_dumpSkinMesh;
+		smc.boneMatrices = { glm::mat4(1.0f), glm::mat4(1.0f) };
+		reg.emplace<SkeletalMeshComponent>(e, smc);
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST skinned column added (%s deg per frame)", sk);
 	}
 
 	// ── GI-reflections witness (HE_DUMP_GIREFLTEST=1): a mirror floor with a
@@ -8068,11 +8205,14 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		// patches, not as one GL_TRIANGLES instanced call a tessellation program rejects
 		// (Thema 207, step 9). A/B against HE_TESSELLATION=0 (untessellated, instanced).
 		const bool  dispMat = fm && std::string_view(fm) == "displace";
-		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat))
+		// =masked cuts every other cell of an 8x8 checker out of each face (Masked blend mode, cutoff 0.5): the alpha-cut
+		// foliage witness for the TAA / upscaler velocity behind the holes (Hive 356 step 6, HE_TAA_STATICVEL).
+		const bool  maskMat = fm && std::string_view(fm) == "masked";
+		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat || maskMat))
 		{
 			MaterialAsset mat;
 			mat.type = HE::AssetType::Material;
-			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : "FoliageGraphTest";
+			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : maskMat ? "FoliageMaskedTest" : "FoliageGraphTest";
 			HE::MaterialGraph g;
 			const int out = g.addNode(HE::MatNodeType::Output);
 			const int col = g.addNode(HE::MatNodeType::ConstColor);
@@ -8080,6 +8220,15 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			g.connect(col, 0, out, 0);
 			if (windMat)
 				g.connect(g.addNode(HE::MatNodeType::WindSway), 0, out, HE::kMatOutputWPOPin);
+			if (maskMat)
+			{
+				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Masked);
+				g.findNode(out)->p[2] = 0.5f;
+				const int uv = g.addNode(HE::MatNodeType::UV);   // explicit: an unwired UV pin may read zero
+				const int ck = g.addNode(HE::MatNodeType::Checker);
+				g.connect(uv, 0, ck, 0);
+				g.connect(ck, 0, out, HE::kMatOutputOpacityPin);
+			}
 			if (dispMat)
 			{
 				const char* dc = std::getenv("HE_DUMP_DISPCONST");
@@ -11350,6 +11499,26 @@ void EditorApplication::dumpFrameHeadless()
 			("EditorApplication: HE_DUMP_PANYAW/PANMOVE panned the camera by " + std::to_string(panYaw)
 			 + " deg / " + std::to_string(panMove) + " units per frame over "
 			 + std::to_string(settleFrames) + " frames").c_str());
+		settleFrames = 0;
+	}
+	// HE_DUMP_SKINTEST: the column's upper joint bends by the step every settle frame about the joint between its halves
+	// (y 1.5), the captured frame at step x (frames - 1). The camera stands still: whatever moves in the velocity target
+	// is the skin's own motion.
+	if (const float skStep = mbEnvF("HE_DUMP_SKINTEST"); skStep != 0.0f && s_dumpSkinMesh != HE::UUID{} && m_editorWorld)
+	{
+		auto& reg = m_editorWorld->registry();
+		for (int i = 0; i < settleFrames; ++i)
+		{
+			const glm::vec3 pivot(0.0f, 1.5f, 0.0f);
+			const glm::mat4 bend = glm::translate(glm::mat4(1.0f), pivot)
+			                     * glm::rotate(glm::mat4(1.0f), glm::radians(skStep * float(i)), glm::vec3(0, 0, 1))
+			                     * glm::translate(glm::mat4(1.0f), -pivot);
+			for (auto [e, smc] : reg.view<SkeletalMeshComponent>().each())
+				if (smc.meshAssetId == s_dumpSkinMesh) { smc.boneMatrices = { glm::mat4(1.0f), bend }; smc.poseKey = 0; }
+			r->Render();
+		}
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST bent the column by %.2f deg per frame over %d frames",
+		            skStep, settleFrames);
 		settleFrames = 0;
 	}
 	// HE_DUMP_TODSTEP (day fraction, with HE_DUMP_SKYTEST): the OCCLUDER-motion
@@ -16489,6 +16658,29 @@ void EditorApplication::setPlayMode(bool play)
 				return bus == HE::api::settings::kMaster ? m_audioEngine.getMasterVolume()
 				                                         : m_audioEngine.getBusVolume(bus);
 			};
+			// Upscaler and frame generation: answered from the editor's renderer, so a
+			// settings menu lists what the machine runs; the choice is recorded, not
+			// applied (the viewport's AA stays the Preferences one, like VSync).
+			host.upscaler    = HE::api::settings::upscalerNameOf(m_editorConfig.AntiAliasing);
+			host.renderScale = m_editorConfig.RenderScale;
+			host.frameGeneration = m_editorConfig.FrameGeneration;
+			host.frameGenerationDynamic = m_editorConfig.FrameGenerationDynamic;
+			host.graphicsSupport = [this]
+			{
+				HE::api::settings::GraphicsSupport g;
+				IRenderer* const r = renderer();
+				if (!r) return g;
+				const IRenderer::Capabilities c = r->GetCapabilities();
+				g.fsr = c.supportsFSR; g.dlss = c.supportsDLSS; g.xess = c.supportsXeSS; g.metalFX = c.supportsMetalFX;
+				g.renderScale        = c.supportsRenderScale;
+				g.maxFrameGeneration = c.maxFrameGeneration;
+				g.maxFrameGenerationDLSS = c.maxFrameGenerationDLSS;
+				g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
+				g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
+				g.reflex = c.supportsReflex;
+				g.antiLag = c.supportsAntiLag;
+				return g;
+			};
 			HE::api::settings::install(std::move(host));
 		}
 
@@ -18314,6 +18506,8 @@ void EditorApplication::writeEditorConfig()
 	globalstate.setCustomConfigEntry("AntiAliasing",              m_editorConfig.AntiAliasing);
 	globalstate.setCustomConfigEntry("AASharpness",               m_editorConfig.AASharpness);
 	globalstate.setCustomConfigEntry("RenderScale",               m_editorConfig.RenderScale);
+	globalstate.setCustomConfigEntry("FrameGeneration",           m_editorConfig.FrameGeneration);
+	globalstate.setCustomConfigEntry("FrameGenerationDynamic",    m_editorConfig.FrameGenerationDynamic);
 	globalstate.setCustomConfigEntry("SpecularAA",                m_editorConfig.SpecularAA);
 	globalstate.setCustomConfigEntry("SpecularAAStrength",        m_editorConfig.SpecularAAStrength);
 	globalstate.setCustomConfigEntry("GpuParticles",              m_editorConfig.GpuParticles);

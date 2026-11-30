@@ -166,6 +166,30 @@ if(HE_HAVE_STEAM_AUDIO)
 			"${HE_STEAM_AUDIO_LIB}" "${_he_game_engine_dir}"
 		VERBATIM)
 endif()
+if(HE_AMD_MIT_NOTICE)
+	# AMD FSR 1 + Anti-Lag 2 (compiled into the engine everywhere): their MIT notices beside the engine library.
+	add_custom_command(TARGET HorizonGame POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HE_AMD_MIT_NOTICE}" "${_he_game_engine_dir}"
+		VERBATIM)
+endif()
+if(HE_HAVE_FSR)
+	# The FSR runtime (loaded at run time beside the engine library) and AMD's license notice, which must travel with it.
+	add_custom_command(TARGET HorizonGame POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_FSR_RUNTIME_FILES} "${_he_game_engine_dir}"
+		VERBATIM)
+endif()
+if(HE_HAVE_STREAMLINE)
+	# Streamline + DLSS (loaded at run time beside the engine library, signature checked) and NVIDIA's licences.
+	add_custom_command(TARGET HorizonGame POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_SL_RUNTIME_FILES} "${_he_game_engine_dir}"
+		VERBATIM)
+endif()
+if(HE_HAVE_XESS)
+	# Intel XeSS (loaded at run time beside the engine library) and Intel's licence, which must travel with it.
+	add_custom_command(TARGET HorizonGame POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_XESS_RUNTIME_FILES} "${_he_game_engine_dir}"
+		VERBATIM)
+endif()
 if(WIN32)
 	# Whatever else HorizonEngine.dll imports from an imported target (a vcpkg
 	# lz4/zstd/OpenSSL), beside it.

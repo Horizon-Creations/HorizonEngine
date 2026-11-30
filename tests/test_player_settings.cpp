@@ -4,6 +4,7 @@
 #include "doctest.h"
 #include "TestFsUtil.h"
 #include <HorizonScene/EngineApi.h>
+#include <Renderer/IRenderer.h>
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <filesystem>
@@ -270,4 +271,247 @@ TEST_CASE("Player settings: uninstall drops the hooks but keeps the values")
     // The camera half keeps working without any host.
     camera::setStickSensitivityScale(2.0f);
     CHECK(settings::values().stickSensitivityScale.value_or(0.0f) == doctest::Approx(2.0f));
+}
+
+TEST_CASE("Player settings: upscaler and frame generation answer what the machine can run")
+{
+    Clean clean;
+    settings::GraphicsSupport g;   // nothing supported
+    settings::Host h;
+    h.upscaler    = "Off";
+    h.renderScale = 1.0f;
+    h.graphicsSupport = [&g] { return g; };
+    settings::install(h);
+
+    // Nothing there: Off only, no modes, no frame generation, setters refuse.
+    CHECK(settings::upscalers() == std::vector<std::string>{ "Off" });
+    CHECK(settings::upscalerModes().empty());
+    CHECK(settings::frameGenerationModes().empty());
+    CHECK_FALSE(call("settings.isFrameGenerationAvailable")[0].b);
+    call("settings.setUpscaler", { Value::ofString("FSR") });
+    CHECK_FALSE(settings::values().upscaler.has_value());
+    call("settings.setFrameGeneration", { Value::ofInt(2) });
+    CHECK_FALSE(settings::values().frameGeneration.has_value());
+    CHECK(settings::aaMethodFor(3) == 3);              // nothing chosen: the project's
+    CHECK(std::string(settings::upscalerNameOf(static_cast<int>(HE::AAMethod::FSR))) == "FSR");
+    CHECK(std::string(settings::upscalerNameOf(static_cast<int>(HE::AAMethod::TAA))) == "Off");
+
+    // FSR without render scale (D3D12 before upscaling): NativeAA only.
+    g.fsr = true;
+    const auto names = call("settings.upscalers")[0];
+    REQUIRE(names.isArray);
+    REQUIRE(names.items.size() == 2);
+    CHECK(names.items[1].s == "FSR");
+    CHECK(settings::upscalerModes() == std::vector<std::string>{ "NativeAA" });
+    call("settings.setUpscaler", { Value::ofString("FSR") });
+    CHECK(call("settings.upscaler")[0].s == "FSR");
+    CHECK(settings::aaMethodFor(3) == static_cast<int>(HE::AAMethod::FSR));
+    call("settings.setUpscalerMode", { Value::ofString("Performance") });   // refused
+    CHECK_FALSE(settings::values().upscalerMode.has_value());
+
+    // With render scale every mode; the mode sets the scale only with an upscaler.
+    g.renderScale = true;
+    CHECK(settings::upscalerModes().size() == 5);
+    call("settings.setUpscalerMode", { Value::ofString("Performance") });
+    CHECK(call("settings.upscalerMode")[0].s == "Performance");
+    CHECK(settings::renderScaleFor(1.0f) == doctest::Approx(0.5f));
+    // The whole mode table: ffx_upscale.h's per-axis ratios (1, 1.5, 1.7, 2, 3) as render scales.
+    const std::pair<const char*, float> kModeScale[] = { { "NativeAA", 1.0f }, { "Quality", 1.0f / 1.5f },
+        { "Balanced", 1.0f / 1.7f }, { "Performance", 0.5f }, { "UltraPerformance", 1.0f / 3.0f } };
+    for (const auto& [mode, scale] : kModeScale)
+    {
+        settings::setUpscalerMode(mode);
+        CHECK_MESSAGE(settings::renderScaleFor(1.0f) == doctest::Approx(scale), std::string(mode));
+    }
+    settings::setUpscalerMode("Performance");
+    settings::setUpscaler("Off");
+    // No temporal upscaler, but render scale: FSR 1 upscales, so the mode still holds.
+    CHECK(settings::renderScaleFor(0.8f) == doctest::Approx(0.5f));
+    g.renderScale = false;                          // a backend without render scale: the project's
+    CHECK(settings::renderScaleFor(0.8f) == doctest::Approx(0.8f));
+    g.renderScale = true;
+    // A backend with render scale and no temporal upscaler at all (OpenGL, D3D11): every mode, FSR 1 does it.
+    g.fsr = false;
+    CHECK(settings::upscalers() == std::vector<std::string>{ "Off" });
+    CHECK(settings::upscalerModes().size() == 5);
+    g.fsr = true;
+    CHECK(settings::aaMethodFor(static_cast<int>(HE::AAMethod::FSR)) == static_cast<int>(HE::AAMethod::TAA));
+    CHECK(settings::aaMethodFor(1) == 1);
+
+    // Frame generation up to 2x: only with FSR as the upscaler; 3x refused, 1 is off.
+    g.maxFrameGeneration = 2;
+    CHECK(settings::frameGenerationModes().empty());      // upscaler is Off
+    call("settings.setFrameGeneration", { Value::ofInt(2) });
+    CHECK_FALSE(settings::values().frameGeneration.has_value());
+    settings::setUpscaler("FSR");
+    const auto fg = call("settings.frameGenerationModes")[0];
+    REQUIRE(fg.items.size() == 1);
+    CHECK(fg.items[0].i == 2);
+    call("settings.setFrameGeneration", { Value::ofInt(3) });
+    CHECK(settings::frameGeneration() == 1);
+    call("settings.setFrameGeneration", { Value::ofInt(2) });
+    CHECK(call("settings.frameGeneration")[0].i == 2);
+    settings::setFrameGeneration(1);
+    CHECK(settings::frameGeneration() == 1);
+
+    // DLSS brings its own frame generation (NVIDIA DLSS-G) with its own maximum: 3x on a GPU with multi frame generation,
+    // while FSR's stays 2x.
+    g.dlss = true;
+    g.maxFrameGenerationDLSS = 3;
+    settings::setUpscaler("DLSS");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3 });
+    settings::setFrameGeneration(3);
+    CHECK(settings::frameGeneration() == 3);
+    settings::setUpscaler("FSR");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2 });
+    CHECK(settings::frameGeneration() == 1);   // 3x is DLSS-G's: FSR reads it back as off
+    // Multi frame generation's top (RTX 50 with DLSS 4.5: numFramesToGenerateMax 5) is offered in full; more is refused.
+    g.maxFrameGenerationDLSS = 6;
+    settings::setUpscaler("DLSS");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3, 4, 5, 6 });
+    settings::setFrameGeneration(6);
+    CHECK(settings::frameGeneration() == 6);
+    call("settings.setFrameGeneration", { Value::ofInt(7) });
+    CHECK(settings::frameGeneration() == 6);
+    g.maxFrameGenerationDLSS = 4;   // a 4x GPU: the 6x choice reads back as off, 4x is kept
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3, 4 });
+    CHECK(settings::frameGeneration() == 1);
+    settings::setFrameGeneration(4);
+    CHECK(settings::frameGeneration() == 4);
+    settings::setFrameGeneration(1);
+    // Dynamic multi frame generation: only with DLSS on a GPU that reports it; the choice reads back off elsewhere.
+    CHECK_FALSE(settings::isFrameGenerationDynamicAvailable());
+    call("settings.setFrameGenerationDynamic", { Value::ofBool(true) });
+    CHECK_FALSE(settings::values().frameGenerationDynamic.has_value());
+    g.dynamicFrameGenerationDLSS = true;
+    CHECK(call("settings.isFrameGenerationDynamicAvailable")[0].b);
+    call("settings.setFrameGenerationDynamic", { Value::ofBool(true) });
+    CHECK(call("settings.frameGenerationDynamic")[0].b);
+    settings::setUpscaler("FSR");
+    CHECK_FALSE(settings::frameGenerationDynamic());
+    settings::setUpscaler("DLSS");
+    CHECK(settings::frameGenerationDynamic());
+    settings::setFrameGenerationDynamic(false);
+    g.dynamicFrameGenerationDLSS = false;
+    g.maxFrameGenerationDLSS = 1;
+    settings::setUpscaler("DLSS");
+    CHECK(settings::frameGenerationModes().empty());
+    settings::setFrameGeneration(1);
+
+    // Metal's MetalFX interpolation reads the same maximum as FSR's (a backend has one of the two), with MetalFX chosen.
+    g.metalFX = true;
+    settings::setUpscaler("MetalFX");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2 });
+    settings::setFrameGeneration(2);
+    CHECK(settings::frameGeneration() == 2);
+    g.maxFrameGeneration = 1;   // a machine without macOS 26: the choice reads back as off
+    CHECK(settings::frameGenerationModes().empty());
+    CHECK(settings::frameGeneration() == 1);
+    settings::setFrameGeneration(1);
+
+    // NVIDIA Reflex: no modes without it (reads back Off); on by default once the GPU has it; an unknown mode refused.
+    CHECK(settings::lowLatencyModes().empty());
+    CHECK(settings::lowLatency() == "Off");
+    CHECK(settings::lowLatencyModeFor() == 0);
+    g.reflex = true;
+    CHECK(call("settings.isLowLatencyAvailable")[0].b);
+    CHECK(settings::lowLatency() == "On");
+    CHECK(settings::lowLatencyModeFor() == 1);
+    call("settings.setLowLatency", { Value::ofString("Turbo") });
+    CHECK_FALSE(settings::values().lowLatency.has_value());
+    call("settings.setLowLatency", { Value::ofString("OnBoost") });
+    CHECK(std::string(call("settings.lowLatency")[0].s) == "OnBoost");
+    CHECK(settings::lowLatencyModeFor() == 2);
+    g.reflex = false;
+    CHECK(settings::lowLatencyModeFor() == 0);   // the saved choice stays, this machine cannot run it
+    // AMD Anti-Lag 2: on / off only; Reflex's saved "OnBoost" reads as its nearest, "On".
+    g.antiLag = true;
+    CHECK(settings::lowLatencyModes() == std::vector<std::string>{ "Off", "On" });
+    CHECK(call("settings.isLowLatencyAvailable")[0].b);
+    CHECK(settings::lowLatency() == "On");
+    CHECK(settings::lowLatencyModeFor() == 1);
+    call("settings.setLowLatency", { Value::ofString("OnBoost") });   // not Anti-Lag's: refused, the saved one stays
+    settings::setLowLatency("Off");
+    CHECK(settings::lowLatencyModeFor() == 0);
+    settings::setLowLatency("On");
+    g.antiLag = false;
+
+    // A saved choice this machine cannot run reads back as the fallback.
+    settings::setUpscaler("FSR");
+    settings::setFrameGeneration(2);
+    g = settings::GraphicsSupport{};
+    CHECK(settings::upscaler() == "Off");
+    CHECK(settings::frameGeneration() == 1);
+    CHECK(settings::upscalerMode() == "NativeAA");
+}
+
+// The project's frame generation (config "FrameGeneration", Preferences) is what runs until the player chooses;
+// where the machine cannot run it, it reads back off like a saved choice does.
+TEST_CASE("Player settings: frame generation starts at the project's")
+{
+    Clean clean;
+    settings::GraphicsSupport g;
+    g.fsr = true; g.renderScale = true; g.maxFrameGeneration = 2;
+    settings::Host h;
+    h.upscaler = "FSR";
+    h.frameGeneration = 2;
+    h.graphicsSupport = [&g] { return g; };
+    settings::install(h);
+
+    CHECK_FALSE(settings::values().frameGeneration.has_value());
+    CHECK(settings::frameGeneration() == 2);
+    settings::setFrameGeneration(1);                // the player's off beats the project's on
+    CHECK(settings::frameGeneration() == 1);
+    settings::resetToDefaults();
+    CHECK(settings::frameGeneration() == 2);
+    g.maxFrameGeneration = 1;                       // this machine cannot
+    CHECK(settings::frameGeneration() == 1);
+
+    // Intel XeSS brings its own frame generation (XeSS-FG), with its own maximum.
+    g.xess = true;
+    g.maxFrameGenerationXeSS = 2;
+    settings::setUpscaler("XeSS");
+    CHECK(settings::frameGenerationModes() == std::vector<int>{ 2 });
+    CHECK(settings::frameGeneration() == 2);        // the project's 2x, now runnable again
+    g.maxFrameGenerationXeSS = 1;
+    CHECK(settings::frameGenerationModes().empty());
+}
+
+TEST_CASE("Player settings: upscaler choices survive JSON, and alone keep the prefs key")
+{
+    Clean clean;
+    settings::Values v;
+    v.upscaler        = "FSR";
+    v.upscalerMode    = "Balanced";
+    v.frameGeneration = 2;
+    v.frameGenerationDynamic = true;
+    settings::Values back;
+    REQUIRE(settings::fromJson(settings::toJson(v), back));
+    CHECK(back.upscaler.value_or("") == "FSR");
+    CHECK(back.upscalerMode.value_or("") == "Balanced");
+    CHECK(back.frameGeneration.value_or(0) == 2);
+    CHECK(back.frameGenerationDynamic.value_or(false));
+
+    // Unknown names are dropped, multipliers clamped.
+    REQUIRE(settings::fromJson(R"({"upscaler":"Magic","upscalerMode":"Fast","frameGeneration":9})", back));
+    CHECK_FALSE(back.upscaler.has_value());
+    CHECK_FALSE(back.upscalerMode.has_value());
+    CHECK(back.frameGeneration.value_or(0) == 6);
+
+    // Only an upscaler chosen is not "nothing chosen": save keeps the key.
+    const auto sandbox = std::filesystem::temp_directory_path() / "he_test_player_settings_upscaler";
+    he_test::removeAllQuiet(sandbox);
+    fs::setSandboxRoot(sandbox.string());
+    Ctx ctx;
+    settings::Values only;
+    only.upscaler = "FSR";
+    settings::set(only);
+    REQUIRE(settings::save());
+    CHECK(prefs::has(ctx, settings::kPrefsKey));
+    settings::resetToDefaults();
+    REQUIRE(settings::load());
+    CHECK(settings::values().upscaler.value_or("") == "FSR");
+    prefs::remove(ctx, settings::kPrefsKey);
+    fs::setSandboxRoot("");
+    he_test::removeAllQuiet(sandbox);
 }

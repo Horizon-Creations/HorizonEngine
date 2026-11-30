@@ -43,6 +43,7 @@
 #include <HorizonRendering/SkyNoise3D.h>      // CPU sky/cloud noise volume bake
 #include <HorizonRendering/SsaoKernel.h>      // SSAO sample kernel + rotation noise
 #include <HorizonRendering/SkyFrameParams.h>  // HE::BuildSkyFrameParams (folds in the cloud wind vector)
+#include <HorizonRendering/MotionBlurShared.h> // HE::motionBlurReproject / motionBlurParams
 #include <HorizonRendering/SkyShaderSource.h> // the GL sky, cross-compiled for the sky pass
 #include <HorizonRendering/SkyEnvBake.h>      // shared CPU sky bake (graph materials' heSkyEnv)
 #include <JobSystem/JobSystem.h>              // parallel_for for that bake
@@ -65,8 +66,14 @@
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D11 backend
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
+#include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale without a temporal upscaler
 #include "Backends/D3D12/D3D12MaterialRootSignature.h" // A4: the material root signature, shared with he_tests (Thema 56)
 #include "Backends/D3D12/D3D12Landscape.h"            // the world-scale landscape (Thema 326)
+#include "Backends/D3D12/D3D12Fsr.h"                  // AMD FSR (AAMethod::FSR)
+#include "Backends/Streamline/StreamlineDlss.h"       // NVIDIA DLSS through Streamline (AAMethod::DLSS)
+#include "Backends/Xess/XessSr.h"                     // Intel XeSS Super Resolution (AAMethod::XeSS)
+#include "Backends/Xess/XessFg.h"                     // Intel XeSS Frame Generation + XeLL (with XeSS)
+#include "Backends/AntiLag/AntiLag2.h"                // AMD Anti-Lag 2 (low latency on Radeon)
 #include <SDL3/SDL.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -485,7 +492,7 @@ cbuffer PerFrame : register(b1)
     float4   uSunDir;    // xyz = sun direction
     float4   uFog;       // x=fogDensity, y=fogHeightFalloff
     float4   uViewport;  // x=W, y=H, z=ssaoEnabled
-    float4   uGIParams;     // x = GI enabled (0/1), y = indirect intensity
+    float4   uGIParams;     // x = GI enabled (0/1), y = indirect intensity, w = the albedo's mip bias while FSR upscales
     float4   uGIGridOrigin; // xyz = probe grid origin, w = spacing
     float4   uGIGridCounts; // xyz = probe counts, w = probesPerRow
     // Forward SSR (docs/ssr-cross-backend-plan.md C5/D): x = 1 → a trace ran this
@@ -775,7 +782,7 @@ float4 PSMain(VSOut i) : SV_TARGET
 {
     // Mirrors GL/Metal/D3D11: a base-color texture (when present, flagged by uColor.a)
     // replaces the flat colour; PBR scalars still come from uPBR.
-    float3 base  = (uColor.a > 0.5) ? uAlbedo.Sample(uAlbedoSamp, i.uv).rgb : uColor.rgb;
+    float3 base  = (uColor.a > 0.5) ? uAlbedo.SampleBias(uAlbedoSamp, i.uv, uGIParams.w).rgb : uColor.rgb;
     // Unlit view mode: the material's base colour and nothing else — before
     // any lighting, shadow or weather term. Twin of GL's uUnlit/Metal's
     // scene.unlit/D3D11's kSceneHLSL; heLitP in MaterialShaderLibrary.cpp
@@ -966,7 +973,7 @@ struct GBufOut
 GBufOut GBufPS(VSOut i)
 {
     GBufOut o;
-    float3 base = (uColor.a > 0.5) ? uAlbedo.Sample(uAlbedoSamp, i.uv).rgb * uColor.rgb : uColor.rgb;
+    float3 base = (uColor.a > 0.5) ? uAlbedo.SampleBias(uAlbedoSamp, i.uv, uGIParams.w).rgb * uColor.rgb : uColor.rgb;
     float3 N    = normalize(i.normal);
     o.gb0 = float4(base, saturate(uPBR.x));
     o.gb1 = float4(giOctEncode(N) * 0.5 + 0.5, saturate(uPBR.y), 0.5);
@@ -1781,11 +1788,13 @@ struct D3D12RendererImpl
         device->CreateRenderTargetView(viewportRT.Get(), nullptr,
             viewportRtvHeap->GetCPUDescriptorHandleForHeapStart());
 
-        // Depth texture
+        // Depth texture, at the scene size (smaller than the viewport while upscaling)
+        sceneW = sceneSizeFor(w);
+        sceneH = sceneSizeFor(h);
         D3D12_RESOURCE_DESC dd{};
         dd.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        dd.Width            = w;
-        dd.Height           = h;
+        dd.Width            = sceneW;
+        dd.Height           = sceneH;
         dd.DepthOrArraySize = 1;
         dd.MipLevels        = 1;
         dd.Format           = DXGI_FORMAT_R32_TYPELESS; // C2, as in createDepth
@@ -1921,10 +1930,51 @@ struct D3D12RendererImpl
     // refreshed in this SAME heap everywhere viewportDepth is (re)created — see
     // the k_decalViewportDepthSlot sibling writes into sceneSrvHeap.
     static constexpr UINT k_underwaterFogDepthSlot = 13;
-    static constexpr UINT k_postFxSrvCount = 14;
+    // Motion blur's smear reads {hdr, velocity} through ONE table (t0..t1): its own view of hdrRT next to the velocity's.
+    static constexpr UINT k_mbSrvBlur = 14;   // 14 = hdrRT, 15 = mbVelRT (ensureMotionBlurTargets)
+    static constexpr UINT k_fsr1SrvIn  = 16;  // FSR 1: the AA pass's render-size output, EASU's input
+    static constexpr UINT k_fsr1SrvMid = 17;  //        EASU's display-size output, RCAS's input
+    static constexpr UINT k_postFxSrvCount = 18;
+    // ── AMD FSR 1 (Fsr1Hlsl.h): render scale below 1 without a temporal upscaler ──
+    // fsr1Layout (createPostFXResources): the scene is smaller than the viewport and no FSR 3.1 / DLSS / XeSS brings it
+    // up, so the WHOLE post chain runs at the scene size and its AA pass writes fsr1In; EASU scales that into fsr1Mid,
+    // RCAS sharpens it into viewportRT, where the UI follows at the display size. Both targets rest in RENDER_TARGET.
+    // fsr1Ready: its root signature (16 constants b0 = the 4 uint4 of HE::Fsr1, table t0, linear clamp s0) and PSOs.
+    ComPtr<ID3D12RootSignature>  fsr1RootSig;
+    ComPtr<ID3D12PipelineState>  fsr1EasuPSO, fsr1RcasPSO;
+    bool                         fsr1Ready  = false;
+    bool                         fsr1Layout = false;
+    ComPtr<ID3D12Resource>       fsr1In, fsr1Mid;
+    ComPtr<ID3D12DescriptorHeap> fsr1InRtvHeap, fsr1MidRtvHeap;
+    UINT                         fsr1Logged[4] = {};   // the sizes last logged (one line per size change)
+    // ── Camera motion blur (IRenderer::MotionBlurSettings; kMbVelocityHLSL / kMbBlurHLSL) ──
+    // Velocity (RG16F, px) from the depth (k_underwaterFogDepthSlot) and the two cameras, the smear into mbRT, copied back over
+    // hdrRT so the bloom and the tonemap read the blurred image. mbPrevViewProj moves with every REAL frame (Render()), on or
+    // off; a still or an RVT page neither runs it nor moves it (mbRealFrame). Targets made on first use (ensureMotionBlurTargets).
+    ComPtr<ID3D12RootSignature>  mbVelRootSig, mbBlurRootSig;   // [0] 24 constants b0, [1] table t0 (velocity) / t0..t1 (smear)
+    ComPtr<ID3D12PipelineState>  mbVelPSO, mbBlurPSO;
+    ComPtr<ID3D12Resource>       mbVelRT, mbRT;
+    ComPtr<ID3D12DescriptorHeap> mbRtvHeap;                     // [0] velocity, [1] smear
+    D3D12_RESOURCE_STATES        mbVelState = D3D12_RESOURCE_STATE_RENDER_TARGET, mbState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    UINT      mbW = 0, mbH = 0;
+    bool      mbReady = false, mbEnabled = false, mbHasPrev = false, mbRealFrame = false;
+    float     mbIntensity = 0.5f, mbMaxBlur = 24.0f;
+    glm::mat4 mbPrevViewProj{ 1.0f };
     ComPtr<ID3D12RootSignature>  taaVelocityRootSig;  // [0] root CBV b0 (HE::TaaVelocityConstants)
+    // Static velocity (Hive 356 step 6): the camera's own motion of every pixel the depth holds, from that depth, before the
+    // objects' pass. A foliage cluster is static, so its plants need no draws of their own — and their alpha-cut cards no
+    // longer paint the card's motion over the ground behind the leaves. [0] 32 constants (two mat4), [1] table t0 = depth.
+    ComPtr<ID3D12RootSignature>  taaStaticVelRootSig;
+    ComPtr<ID3D12PipelineState>  taaStaticVelPSO;
     ComPtr<ID3D12RootSignature>  taaResolveRootSig;   // [0] 4 constants b0, [1] table t0..t2, s0
     ComPtr<ID3D12PipelineState>  taaVelocityPSO, taaResolvePSO, taaSharpenPSO;
+    // Skinned meshes' velocity: root CBVs b0 (the constants), b2 (this frame's palette, the skinned pass's bones-ring
+    // slot), b3 (last frame's, prevBonesCB). The skinned pass records what it drew (skinVelDraws); the velocity pass
+    // draws those again, each entity's pose against the one it had last frame (taaPrevSkins).
+    ComPtr<ID3D12RootSignature>  taaVelocitySkinnedRootSig;
+    ComPtr<ID3D12PipelineState>  taaVelocitySkinnedPSO;
+    struct PrevSkin { glm::mat4 transform{ 1.0f }; std::vector<glm::mat4> bones; };
+    std::unordered_map<uint32_t, PrevSkin> taaPrevSkins, taaCurSkins;
     ComPtr<ID3D12Resource>       taaVelocityRT;       // RG16F, uvNow - uvPrev
     ComPtr<ID3D12DescriptorHeap> taaVelocityRtvHeap;
     D3D12_RESOURCE_STATES        taaVelocityState = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -1948,7 +1998,220 @@ struct D3D12RendererImpl
     std::unordered_map<uint32_t, glm::mat4> taaPrevTransforms, taaCurTransforms;
 
     bool taaReady() const { return postFxReady && taaVelocityPSO && taaResolvePSO && taaSharpenPSO; }
-    bool taaWanted() const { return aaMethod == HE::AAMethod::TAA && taaReady(); }
+    // TAA's targets, jitter and velocity pass: for TAA itself and for FSR, which takes the jitter and the velocity (not the
+    // resolve, see aaTaa in runPostFX). shortcut: FSR keeps TAA's two RGBA8 history targets it never reads; split if memory matters.
+    bool taaWanted() const
+    {
+        return (aaMethod == HE::AAMethod::TAA || aaMethod == HE::AAMethod::FSR || aaMethod == HE::AAMethod::DLSS
+                || aaMethod == HE::AAMethod::XeSS) && taaReady();
+    }
+
+    // ── AMD FSR (AAMethod::FSR; D3D12Fsr.h) ──────────────────────────────────
+    // Dispatched on the HDR image right after the underwater fog (before motion blur, bloom and the tonemap: AMD's order).
+    // Native AA (scene size = viewport size): its output is copied back over hdrRT, real frames only (mbRealFrame): a still
+    // or an RVT page must not feed its history. Upscaling (renderScale < 1): the scene targets — depth, hdrRT, velocity,
+    // TAA's, every DrawScene pass — are sceneW x sceneH, fsrOut is the viewport size and the tail of the post chain
+    // (motion blur, bloom, tonemap; slot 1 and k_mbSrvBlur) reads it instead of hdrRT, so FSR runs in every such frame.
+    HE::D3D12Fsr           fsr;
+    // AMD Anti-Lag 2 on an AMD adapter (SetLowLatencyMode >= 1); its sleep runs at IRenderer::LatencyInputPoint.
+    HE::AntiLag2           antiLag;
+    ComPtr<ID3D12Resource> fsrOut;                 // RGBA16F + UAV, display size
+    D3D12_RESOURCE_STATES  fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    glm::vec2              fsrJitter{ 0.0f };      // this frame's, as FSR gave it (taaJitter holds the engine's sign)
+    bool                   fsrReset = true;        // the next dispatch discards the history
+    uint64_t               fsrLastNs = 0;
+    float                  renderScale = 1.0f;     // AntiAliasingSettings::renderScale, as asked
+    // FSR's reactive mask (particles and the rest of the blended tail have no velocity): hdrRT copied right before the
+    // tail, the mask generated right after it (DrawScene), handed to the upscale dispatch. Scene size; made lazily,
+    // dropped with the post targets (createPostFXResources, GPU idle).
+    ComPtr<ID3D12Resource> fsrOpaque, fsrReactive;
+    D3D12_RESOURCE_STATES  fsrOpaqueState = D3D12_RESOURCE_STATE_COPY_DEST, fsrReactiveState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    bool                   fsrReactiveValid = false;   // this frame's mask was generated
+    bool                   fsrOpaqueTaken = false;     // this frame's opaque snapshot was taken
+    // HE_FSR_REACTIVE_STATS=1: the mask read back and its marked pixels logged (the witness that only the tail is in it).
+    ComPtr<ID3D12Resource> fsrReactiveReadback;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fsrReactiveFp{};
+    bool                   fsrReactivePending = false;
+    void logReactiveStats()
+    {
+        if (!fsrReactivePending || !fsrReactiveReadback) return;
+        fsrReactivePending = false;
+        waitForAllFrames();
+        const auto& f = fsrReactiveFp.Footprint;
+        const uint8_t* px = nullptr;
+        D3D12_RANGE rr{ 0, static_cast<SIZE_T>(fsrReactiveReadback->GetDesc().Width) };   // the last row is not padded
+        const HRESULT mhr = fsrReactiveReadback->Map(0, &rr, reinterpret_cast<void**>(const_cast<uint8_t**>(&px)));
+        if (FAILED(mhr) || !px) { HE_LOG_WARN(RHI, "D3D12Renderer: FSR reactive mask readback failed (0x%08X)", unsigned(mhr)); return; }
+        if (const char* pgm = std::getenv("HE_FSR_REACTIVE_PGM"); pgm && *pgm)   // the mask itself, as a picture
+            if (FILE* fp = std::fopen(pgm, "wb"))
+            {
+                std::fprintf(fp, "P5\n%u %u\n255\n", f.Width, f.Height);
+                for (UINT y = 0; y < f.Height; ++y) std::fwrite(px + static_cast<size_t>(y) * f.RowPitch, 1, f.Width, fp);
+                std::fclose(fp);
+            }
+        uint64_t marked = 0, sum = 0;
+        for (UINT y = 0; y < f.Height; ++y)
+            for (UINT x = 0; x < f.Width; ++x)
+            {
+                const uint8_t v = px[static_cast<size_t>(y) * f.RowPitch + x];
+                sum += v;
+                if (v > 25) ++marked;   // > 0.1
+            }
+        D3D12_RANGE none{ 0, 0 };
+        fsrReactiveReadback->Unmap(0, &none);
+        HE_LOG_INFO(RHI, "D3D12Renderer: FSR reactive mask %ux%u: %llu px > 0.1 (%.2f %%), mean %.4f", f.Width, f.Height,
+                    static_cast<unsigned long long>(marked), 100.0 * double(marked) / double(f.Width * f.Height),
+                    double(sum) / 255.0 / double(f.Width * f.Height));
+    }
+    // HE_TAA_VELOCITY_STATS=1: the velocity target read back after its pass and the moving pixels logged (> 0.25 px of
+    // motion, mean in pixels); HE_TAA_VELOCITY_PGM=<file> writes |motion| x 16 as a picture. Witness runs only (a flush).
+    ComPtr<ID3D12Resource> velReadback;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT velFp{};
+    bool                   velPending = false;
+    void logVelocityStats()
+    {
+        if (!velPending || !velReadback) return;
+        velPending = false;
+        waitForAllFrames();
+        const auto& f = velFp.Footprint;
+        const uint8_t* px = nullptr;
+        D3D12_RANGE rr{ 0, static_cast<SIZE_T>(velReadback->GetDesc().Width) };
+        if (FAILED(velReadback->Map(0, &rr, reinterpret_cast<void**>(const_cast<uint8_t**>(&px)))) || !px) return;
+        std::vector<uint8_t> img(static_cast<size_t>(f.Width) * f.Height);
+        // HE_TAA_VELOCITY_RAW=<file>: the signed motion in pixels, float x/y per pixel, rows top-down (A/Bs of a convention).
+        std::vector<float> raw;
+        const char* rawPath = std::getenv("HE_TAA_VELOCITY_RAW");
+        if (rawPath && *rawPath) raw.reserve(static_cast<size_t>(f.Width) * f.Height * 2);
+        uint64_t moving = 0;
+        double sumPx = 0.0;
+        for (UINT y = 0; y < f.Height; ++y)
+        {
+            const uint16_t* row = reinterpret_cast<const uint16_t*>(px + static_cast<size_t>(y) * f.RowPitch);
+            for (UINT x = 0; x < f.Width; ++x)
+            {
+                const float vx = glm::unpackHalf1x16(row[2 * x]) * float(f.Width);
+                const float vy = glm::unpackHalf1x16(row[2 * x + 1]) * float(f.Height);
+                if (rawPath && *rawPath) { raw.push_back(vx); raw.push_back(vy); }
+                const float m = std::sqrt(vx * vx + vy * vy);
+                if (m > 0.25f) { ++moving; sumPx += m; }
+                img[static_cast<size_t>(y) * f.Width + x] = static_cast<uint8_t>(std::min(255.0f, m * 16.0f));
+            }
+        }
+        D3D12_RANGE none{ 0, 0 };
+        velReadback->Unmap(0, &none);
+        if (const char* pgm = std::getenv("HE_TAA_VELOCITY_PGM"); pgm && *pgm)
+            if (FILE* fp = std::fopen(pgm, "wb"))
+            {
+                std::fprintf(fp, "P5\n%u %u\n255\n", f.Width, f.Height);
+                std::fwrite(img.data(), 1, img.size(), fp);
+                std::fclose(fp);
+            }
+        if (!raw.empty())
+            if (FILE* fp = std::fopen(rawPath, "wb"))
+            {
+                std::fwrite(raw.data(), sizeof(float), raw.size(), fp);
+                std::fclose(fp);
+            }
+        HE_LOG_INFO(RHI, "D3D12Renderer: velocity %ux%u: %llu px moving > 0.25 px (%.2f %%), mean %.3f px", f.Width, f.Height,
+                    static_cast<unsigned long long>(moving), 100.0 * double(moving) / double(f.Width * f.Height),
+                    moving ? sumPx / double(moving) : 0.0);
+    }
+    bool ensureFsrReactiveTargets()
+    {
+        if (fsrOpaque && fsrReactive) return true;
+        if (!hdrRT) return false;
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd = hdrRT->GetDesc();
+        rd.Flags = D3D12_RESOURCE_FLAG_NONE;   // a copy target FSR reads
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                   IID_PPV_ARGS(&fsrOpaque)))) { fsrOpaque.Reset(); return false; }
+        fsrOpaqueState = D3D12_RESOURCE_STATE_COPY_DEST;
+        rd.Format = DXGI_FORMAT_R8_UNORM;
+        rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                   nullptr, IID_PPV_ARGS(&fsrReactive)))) { fsrOpaque.Reset(); fsrReactive.Reset(); return false; }
+        fsrReactiveState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        return true;
+    }
+    // Frame generation (SetFrameGeneration): the packaged game's swapchain frames only, with FSR. The first FG frame
+    // replaces the swapchain by FSR's proxy (kept afterwards; FG then switches per frame). fgHudless = the frame before
+    // its UI, which FG needs to keep the UI out of the interpolation.
+    int                    fgWanted = 1;
+    bool                   fgFrame = false;        // this Render(): FG prepared (game frame, FSR, a jittered frame)
+    uint64_t               fgFrameId = 0;
+    ComPtr<ID3D12Resource> fgHudless;              // RGBA8, back-buffer size
+    D3D12_RESOURCE_STATES  fgHudlessState = D3D12_RESOURCE_STATE_COPY_DEST;
+    // DLSS-G's UI buffer: the UI canvas drawn a second time on transparent black (the UI PSO's "over" blend leaves RGB
+    // premultiplied, alpha the coverage: Final = UI.rgb + (1 - UI.a) * hudless, NVIDIA's contract).
+    ComPtr<ID3D12Resource>       fgUi;             // RGBA8, back-buffer size
+    ComPtr<ID3D12DescriptorHeap> fgUiRtvHeap;
+    D3D12_RESOURCE_STATES        fgUiState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    uint64_t               fgPresents = 0;        // Render() presents since FG went on (HE_FSR_FG_STATS witness)
+    uint64_t               fgStatsBase = 0;        // generatedFrames() when FG went on
+    bool                   fgTried = false;        // the swapchain replacement was attempted (once per run)
+    bool                   fgWasOn = false;        // last frame configured FG on: switching it off is one configure
+    uint64_t               fgLastNs = 0;
+    UINT                   sceneW = 0, sceneH = 0; // the scene targets' size (createViewportRT); = viewport unless upscaling
+    bool fsrFrame() const { return aaMethod == HE::AAMethod::FSR && fsr.available(); }
+    // NVIDIA DLSS through Streamline (StreamlineDlss.h): FSR's place in the chain, its targets, jitter and mip bias.
+    bool dlssFrame() const { return aaMethod == HE::AAMethod::DLSS && HE::StreamlineDlss::instance().available(); }
+    // Intel XeSS (XessSr.h): the same place, targets and mip bias; its own jitter sequence (XessSr::jitter).
+    bool xessFrame() const { return aaMethod == HE::AAMethod::XeSS && HE::XessSr::instance().available(); }
+    bool upscalerFrame() const { return fsrFrame() || dlssFrame() || xessFrame(); }
+    uint32_t dlssFrameIndex = 0;
+    ComPtr<ID3D12Device>  slDeviceProxy;    // Streamline's proxies (Init), kept until after slShutdown
+    ComPtr<IDXGIFactory4> slFactoryProxy;
+    ComPtr<ID3D12CommandQueue> slQueueProxy;   // the swapchain's queue as Streamline made it; cmdQueue is the native one
+    uint32_t slFrameIndex = 0;                 // Streamline's frame token index (Render)
+    bool     dlssgFrame = false, dlssgWasOn = false;   // DLSS Frame Generation this frame / last frame (Render)
+    uint64_t dlssgRendered = 0, dlssgShown = 0;         // HE_DLSS_FG_STATS
+    uint32_t dlssgPerFrame[4] = {}, dlssgOccluded = 0;  // ... per 240-frame interval
+    // Intel XeSS Frame Generation (XessFg.h, XeSS as the upscaler): its proxy swapchain replaces the game's on the first
+    // frame that wants it (once per run, like FSR's), XeLL then owns the latency. One id per frame for XeLL's sleep and
+    // markers, the tags and the present id.
+    bool     xfgTried = false, xfgFrame = false, xfgWasOn = false;
+    uint32_t xfgFrameId = 1;                            // XeSS-FG warns about a frame id of 0
+    uint64_t xfgRendered = 0, xfgShown = 0;             // HE_XESS_FG_STATS
+    uint32_t xfgPerFrame[4] = {};
+    // DLSS Frame Generation on / off: Streamline's feature loaded or not, and the swapchain made again through its factory
+    // proxy (NVIDIA's pattern). The GPU idle, the back buffers released, the same description, then the buffers again.
+    void remakeSwapchainForDlssG(bool load)
+    {
+        if (!slFactoryProxy || !swapchain) return;
+        waitForAllFrames();
+        for (UINT i = 0; i < k_frameCount; ++i) renderTargets[i].Reset();
+        DXGI_SWAP_CHAIN_DESC1 d1{};
+        swapchain->GetDesc1(&d1);
+        swapchain.Reset();
+        HE::StreamlineDlss::instance().setFrameGenLoaded(load);
+        ComPtr<IDXGISwapChain1> sc1;
+        ID3D12CommandQueue* q = slQueueProxy ? slQueueProxy.Get() : cmdQueue.Get();
+        if (FAILED(slFactoryProxy->CreateSwapChainForHwnd(q, hwnd, &d1, nullptr, nullptr, &sc1)) || FAILED(sc1.As(&swapchain)))
+            throw std::runtime_error("D3D12Renderer: swapchain could not be made again for DLSS Frame Generation");
+        for (UINT i = 0; i < k_frameCount; ++i)
+        {
+            if (FAILED(swapchain->GetBuffer(i, IID_PPV_ARGS(&renderTargets[i]))))
+                throw std::runtime_error("D3D12Renderer: GetBuffer after the DLSS Frame Generation swapchain failed");
+            device->CreateRenderTargetView(renderTargets[i].Get(), nullptr, rtvHandle(i));
+        }
+        frameIndex = swapchain->GetCurrentBackBufferIndex();
+        dlssgWasOn = false;
+        HE_LOG_INFO(RHI, "D3D12Renderer: swapchain made again (DLSS Frame Generation %s)", load ? "loaded" : "unloaded");
+    }
+    // The scene size a viewport of w x h wants now: smaller only through an upscaler (a temporal one, else FSR 1), on the
+    // post chain, outside a still. A scale of 1 or more is native. The materials' texture reads take its mip bias meanwhile
+    // (lit.giParams.w, HE_TEX_BIAS).
+    UINT sceneSizeFor(UINT v) const
+    {
+        const bool up = (upscalerFrame() || fsr1Ready) && postFxReady && !rvtStill.active && renderScale < 1.0f;
+        return up ? IRenderer::UpscaleRenderSize(v, renderScale) : v;
+    }
+    bool sceneScaled() const { return sceneW != viewportW || sceneH != viewportH; }
+    // The post-chain layout the targets were made for no longer matches the AA method (FSR 3.1 <-> FXAA at one scale).
+    bool fsr1LayoutStale() const { return fsr1Layout != (sceneScaled() && !upscalerFrame()); }
+    // What the post chain after FSR reads: fsrOut while a temporal upscaler brings the scene up, else hdrRT.
+    ID3D12Resource*        tailHdr()      { return sceneScaled() && !fsr1Layout ? fsrOut.Get() : hdrRT.Get(); }
+    D3D12_RESOURCE_STATES& tailHdrState() { return sceneScaled() && !fsr1Layout ? fsrOutState : hdrState; }
 
     // Caller guarantees the GPU no longer reads the targets (waitForAllFrames).
     void destroyTaaTargets()
@@ -2051,13 +2314,20 @@ struct D3D12RendererImpl
 
     // Creates the RGBA16F HDR RT, bloom[2] RT and RGBA8 LDR RT, plus their RTVs
     // and the PostFX SRV descriptor heap.  Called whenever the viewport is resized.
+    // w x h is the viewport (bloom, LDR, fsrOut); hdrRT and TAA's follow the scene size sceneW x sceneH, set with the depth.
+    // FSR 1 (fsr1Layout): bloom and LDR follow the scene size too, the tail runs there; fsr1In / fsr1Mid instead of fsrOut.
     void createPostFXResources(UINT w, UINT h)
     {
         waitForAllFrames();
+        if (!sceneW || !sceneH) { sceneW = w; sceneH = h; }
+        fsr1Layout = (sceneW != w || sceneH != h) && !upscalerFrame();
         hdrRT.Reset(); hdrRtvHeap.Reset();
+        fsrOut.Reset();   // one owner while upscaling (slot 1 below points at it); the native-AA case makes its own lazily
+        fsrOpaque.Reset(); fsrReactive.Reset();   // hdrRT's size: made again on the next FSR frame
         bloomRT[0].Reset(); bloomRtvHeap[0].Reset();
         bloomRT[1].Reset(); bloomRtvHeap[1].Reset();
         ldrRT.Reset(); ldrRtvHeap.Reset();
+        fsr1In.Reset(); fsr1InRtvHeap.Reset(); fsr1Mid.Reset(); fsr1MidRtvHeap.Reset();
         postFxSrvHeap.Reset();
 
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -2128,18 +2398,44 @@ struct D3D12RendererImpl
             device->CreateShaderResourceView(viewportDepth.Get(), &dsv, srvCpuHandle(k_underwaterFogDepthSlot));
         }
 
-        const UINT bw = std::max(1u, w/2), bh = std::max(1u, h/2);
-        makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, w,  h,  hdrRT,     hdrRtvHeap,     1);
+        const UINT pw = fsr1Layout ? sceneW : w, ph = fsr1Layout ? sceneH : h;   // the tail's size
+        const UINT bw = std::max(1u, pw/2), bh = std::max(1u, ph/2);
+        makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, sceneW, sceneH, hdrRT, hdrRtvHeap, 1);
         makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, bw, bh, bloomRT[0], bloomRtvHeap[0], 2);
         makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, bw, bh, bloomRT[1], bloomRtvHeap[1], 3);
-        makeTex(DXGI_FORMAT_R8G8B8A8_UNORM,     w,  h,  ldrRT,     ldrRtvHeap,     4);
+        makeTex(DXGI_FORMAT_R8G8B8A8_UNORM,     pw, ph, ldrRT,     ldrRtvHeap,     4);
+        if (fsr1Layout)
+        {
+            makeTex(DXGI_FORMAT_R8G8B8A8_UNORM, sceneW, sceneH, fsr1In,  fsr1InRtvHeap,  k_fsr1SrvIn);
+            makeTex(DXGI_FORMAT_R8G8B8A8_UNORM, w,      h,      fsr1Mid, fsr1MidRtvHeap, k_fsr1SrvMid);
+        }
+        // Upscaling: FSR's display-size output, and slot 1 (the tail's "hdr") is IT rather than the render-size hdrRT.
+        else if ((sceneW != w || sceneH != h) && postFxSrvHeap)
+        {
+            D3D12_RESOURCE_DESC rd{};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+            rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; rd.SampleDesc.Count = 1;
+            rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            if (SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                          nullptr, IID_PPV_ARGS(&fsrOut))))
+            {
+                D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+                sv.Format = rd.Format; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                sv.Texture2D.MipLevels = 1;
+                device->CreateShaderResourceView(fsrOut.Get(), &sv, srvCpuHandle(1));
+            }
+            fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            fsrReset = true;
+        }
 
         // All freshly created in RENDER_TARGET state.
         hdrState      = D3D12_RESOURCE_STATE_RENDER_TARGET;
         bloomState[0] = D3D12_RESOURCE_STATE_RENDER_TARGET;
         bloomState[1] = D3D12_RESOURCE_STATE_RENDER_TARGET;
         ldrState      = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        postFxW = w; postFxH = h;
+        postFxW = sceneW; postFxH = sceneH;   // TAA's size (syncTaaTargets): the scene's
 
         // Forward SSR's radiance source: a full-res copy of the PREVIOUS frame's
         // hdrRT. Built here, with the target it copies, so the two can never
@@ -2163,8 +2459,52 @@ struct D3D12RendererImpl
 
         // TAA's targets follow the same size and their SRVs live in the heap
         // just rebuilt; the GPU is already idle (waitForAllFrames above).
-        if (taaWanted()) createTaaTargets(w, h);
+        if (taaWanted()) createTaaTargets(sceneW, sceneH);
         else             destroyTaaTargets();
+        // Motion blur's views lived in the old heap: made again at the new size on its next use.
+        mbVelRT.Reset(); mbRT.Reset(); mbRtvHeap.Reset(); mbW = mbH = 0;
+    }
+
+    // Motion blur's two full-res targets and their views (k_mbSrvBlur), on first use or after a resize. The GPU is waited for:
+    // the old ones may still be read by a frame in flight (only on a resize or when it is switched on).
+    bool ensureMotionBlurTargets(UINT w, UINT h)
+    {
+        if (mbRT && mbW == w && mbH == h) return true;
+        if (!postFxSrvHeap || !tailHdr()) return false;
+        waitForAllFrames();
+        mbVelRT.Reset(); mbRT.Reset(); mbRtvHeap.Reset(); mbW = mbH = 0;
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.NumDescriptors = 2; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&mbRtvHeap)))) return false;
+        const UINT rtvInc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        auto make = [&](DXGI_FORMAT fmt, ComPtr<ID3D12Resource>& rt, UINT rtvIndex) -> bool {
+            D3D12_RESOURCE_DESC rd{};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+            rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE cv{}; cv.Format = fmt;
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_RENDER_TARGET, &cv,
+                                                       IID_PPV_ARGS(&rt)))) return false;
+            D3D12_CPU_DESCRIPTOR_HANDLE h = mbRtvHeap->GetCPUDescriptorHandleForHeapStart();
+            h.ptr += SIZE_T(rtvIndex) * rtvInc;
+            device->CreateRenderTargetView(rt.Get(), nullptr, h);
+            return true;
+        };
+        if (!make(DXGI_FORMAT_R16G16_FLOAT, mbVelRT, 0) || !make(DXGI_FORMAT_R16G16B16A16_FLOAT, mbRT, 1))   // mbRT: hdrRT's format
+        {
+            mbVelRT.Reset(); mbRT.Reset(); mbRtvHeap.Reset();
+            return false;
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
+        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        device->CreateShaderResourceView(tailHdr(), &sv, srvCpuHandle(k_mbSrvBlur));   // display size: after FSR
+        sv.Format = DXGI_FORMAT_R16G16_FLOAT;
+        device->CreateShaderResourceView(mbVelRT.Get(), &sv, srvCpuHandle(k_mbSrvBlur + 1));
+        mbVelState = mbState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        mbW = w; mbH = h;
+        return true;
     }
 
     // Compiles and creates all PostFX root signatures + PSOs.
@@ -2298,6 +2638,109 @@ struct D3D12RendererImpl
             }
         }
 
+        // Camera motion blur: two root sigs of the fog's shape (24 constants: mat4 + 2 x float4), the velocity's with the
+        // depth table and a point sampler, the smear's with the {hdr, velocity} table and a linear one. Optional: a failure
+        // only leaves it off.
+        {
+            ComPtr<ID3DBlob> mbvB, mbbB;
+            const bool compiled = compile(kMbVelocityHLSL, "main", "ps_5_0", mbvB) && compile(kMbBlurHLSL, "main", "ps_5_0", mbbB);
+            auto makeSig = [&](UINT srvs, D3D12_FILTER filter, ComPtr<ID3D12RootSignature>& out) -> bool {
+                D3D12_DESCRIPTOR_RANGE r0{}; r0.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+                r0.NumDescriptors = srvs; r0.BaseShaderRegister = 0;
+                D3D12_ROOT_PARAMETER params[2]{};
+                params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+                params[0].Constants = { 0, 0, 24 };
+                params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                params[1].DescriptorTable = { 1, &r0 };
+                params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                D3D12_STATIC_SAMPLER_DESC samp{};
+                samp.Filter = filter;
+                samp.AddressU = samp.AddressV = samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                samp.ShaderRegister = 0; samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+                D3D12_ROOT_SIGNATURE_DESC rsd{};
+                rsd.NumParameters = 2; rsd.pParameters = params;
+                rsd.NumStaticSamplers = 1; rsd.pStaticSamplers = &samp;
+                ComPtr<ID3DBlob> sig, err;
+                return SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+                    && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&out)));
+            };
+            auto makeMbPSO = [&](ID3D12RootSignature* sig, ID3DBlob* ps, DXGI_FORMAT fmt, ComPtr<ID3D12PipelineState>& out) -> bool {
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+                pd.pRootSignature = sig;
+                pd.VS = { vsB->GetBufferPointer(), vsB->GetBufferSize() };
+                pd.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+                pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                pd.SampleMask = UINT_MAX;
+                pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+                pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+                pd.DepthStencilState.DepthEnable = FALSE;
+                pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                pd.NumRenderTargets = 1; pd.RTVFormats[0] = fmt;
+                pd.SampleDesc.Count = 1;
+                return SUCCEEDED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out)));
+            };
+            mbReady = compiled
+                   && makeSig(1, D3D12_FILTER_MIN_MAG_MIP_POINT, mbVelRootSig) && makeSig(2, D3D12_FILTER_MIN_MAG_MIP_LINEAR, mbBlurRootSig)
+                   && makeMbPSO(mbVelRootSig.Get(), mbvB.Get(), DXGI_FORMAT_R16G16_FLOAT, mbVelPSO)
+                   && makeMbPSO(mbBlurRootSig.Get(), mbbB.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, mbBlurPSO);
+            if (!mbReady) HE_LOG_WARN(RHI, "%s", "D3D12Renderer: motion blur unavailable (its shaders or pipelines did not build)");
+        }
+
+        // TAA static velocity: the fog's shape again (fullscreen VS, depth table, point clamp) with 32 constants:
+        // now = clean viewProj * inverse(jittered viewProj), prev = last frame's * the same inverse. The pixel's surface point
+        // is where the jittered raster put it, so its motion is measured exactly as the objects' pass measures a vertex's
+        // (kTaaVelocityHLSL); the sky (depth 1) keeps the clear's zero. Optional: without it the plants draw as before.
+        {
+            static const char* kTaaStaticVelHLSL = R"HLSL(
+Texture2D uDepth : register(t0);
+cbuffer CB : register(b0) { float4x4 uNow; float4x4 uPrev; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float2 main(In i) : SV_Target
+{
+    float d = uDepth.Load(int3(int2(i.pos.xy), 0)).r;
+    if (d >= 1.0) discard;
+    float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
+    float4 now  = mul(uNow, ndc);
+    float4 prev = mul(uPrev, ndc);
+    return (now.xy / max(now.w, 1e-6) - prev.xy / max(prev.w, 1e-6)) * float2(0.5, -0.5);   // uvNow - uvPrev
+}
+)HLSL";
+            ComPtr<ID3DBlob> svB;
+            D3D12_DESCRIPTOR_RANGE r0{}; r0.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            r0.NumDescriptors = 1; r0.BaseShaderRegister = 0;
+            D3D12_ROOT_PARAMETER params[2]{};
+            params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            params[0].Constants = { 0, 0, 32 };
+            params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[1].DescriptorTable = { 1, &r0 };
+            params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            D3D12_ROOT_SIGNATURE_DESC rsd{};
+            rsd.NumParameters = 2; rsd.pParameters = params;
+            ComPtr<ID3DBlob> sig, err;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+            pd.VS = { vsB->GetBufferPointer(), vsB->GetBufferSize() };
+            pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            pd.SampleMask = UINT_MAX;
+            pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            pd.DepthStencilState.DepthEnable = FALSE;
+            pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            pd.NumRenderTargets = 1; pd.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT;
+            pd.SampleDesc.Count = 1;
+            const bool ok = compile(kTaaStaticVelHLSL, "main", "ps_5_0", svB)
+                && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+                && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&taaStaticVelRootSig)));
+            if (ok)
+            {
+                pd.pRootSignature = taaStaticVelRootSig.Get();
+                pd.PS = { svB->GetBufferPointer(), svB->GetBufferSize() };
+                if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaStaticVelPSO)))) taaStaticVelPSO.Reset();
+            }
+            if (!taaStaticVelPSO) HE_LOG_WARN(RHI, "%s", "D3D12Renderer: TAA static velocity unavailable (plants draw their own velocity)");
+        }
+
         // Underwater caustics (Thema 185 Schritt 3): the fog's root sig / PSO shape again, only
         // with 36 root constants and the caustic pixel shader — whose @TRAINS@ token is
         // replaced by the engine water's wave trains before it is compiled, exactly as D3D11
@@ -2353,6 +2796,55 @@ struct D3D12RendererImpl
             }
         }
 
+        // AMD FSR 1 (Fsr1Hlsl.h): AMD's headers come through the include handler. Optional: a failure only leaves render
+        // scale to the temporal upscalers, as before (sceneSizeFor, supportsRenderScale).
+        {
+            HE::hlsl::Fsr1Include inc;
+            auto compileFsr1 = [&](const char* src, ComPtr<ID3DBlob>& out) -> bool {
+                ComPtr<ID3DBlob> err;
+                if (SUCCEEDED(timedD3DCompile(src, strlen(src), "fsr1", nullptr, &inc, "main", "ps_5_0", flags, 0, &out, &err)))
+                    return true;
+                HE_LOG_ERROR(RHI, "D3D12Renderer: FSR 1 shader failed: %s", err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+                return false;
+            };
+            ComPtr<ID3DBlob> easuB, rcasB;
+            D3D12_DESCRIPTOR_RANGE r0{}; r0.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r0.NumDescriptors = 1;
+            D3D12_ROOT_PARAMETER params[2]{};
+            params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            params[0].Constants = { 0, 0, 16 };   // con0..con3
+            params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[1].DescriptorTable = { 1, &r0 };
+            params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            D3D12_STATIC_SAMPLER_DESC samp{};
+            samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;   // EASU's gathers; RCAS loads texels
+            samp.AddressU = samp.AddressV = samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            D3D12_ROOT_SIGNATURE_DESC rsd{};
+            rsd.NumParameters = 2; rsd.pParameters = params;
+            rsd.NumStaticSamplers = 1; rsd.pStaticSamplers = &samp;
+            ComPtr<ID3DBlob> sig, err;
+            auto makeFsr1PSO = [&](ID3DBlob* ps, ComPtr<ID3D12PipelineState>& out) -> bool {
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+                pd.pRootSignature = fsr1RootSig.Get();
+                pd.VS = { vsB->GetBufferPointer(), vsB->GetBufferSize() };
+                pd.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+                pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                pd.SampleMask = UINT_MAX;
+                pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+                pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+                pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                pd.NumRenderTargets = 1; pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;   // fsr1Mid, viewportRT
+                pd.SampleDesc.Count = 1;
+                return SUCCEEDED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out)));
+            };
+            fsr1Ready = compileFsr1(kFsr1EasuHLSL, easuB) && compileFsr1(kFsr1RcasHLSL, rcasB)
+                     && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+                     && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&fsr1RootSig)))
+                     && makeFsr1PSO(easuB.Get(), fsr1EasuPSO) && makeFsr1PSO(rcasB.Get(), fsr1RcasPSO);
+            if (!fsr1Ready) HE_LOG_WARN(RHI, "%s", "D3D12Renderer: FSR 1 unavailable (render scale needs FSR 3.1 / DLSS / XeSS)");
+        }
+
         postFxReady = true;
         createTaaPipelines(vsB.Get());
         return true;
@@ -2394,12 +2886,61 @@ struct D3D12RendererImpl
             return true;
         };
 
-        ComPtr<ID3DBlob> velVS, velPS, resPS, shpPS;
+        ComPtr<ID3DBlob> velVS, velPS, resPS, shpPS, velSkVS;
         if (!compile(kTaaVelocityHLSL, "VSVelocity", "vs_5_0", velVS)
          || !compile(kTaaVelocityHLSL, "PSVelocity", "ps_5_0", velPS)
          || !compile(kTaaResolveHLSL,  "main",       "ps_5_0", resPS)
          || !compile(kTaaSharpenHLSL,  "main",       "ps_5_0", shpPS))
             return;
+        // Skinned velocity: optional — without it skinned meshes keep the clear's zero, as before.
+        if (compile(kTaaVelocityHLSL, "VSVelocitySkinned", "vs_5_0", velSkVS))
+        {
+            D3D12_ROOT_PARAMETER rp[3]{};
+            const UINT regs[3] = { 0, 2, 3 };
+            for (int i = 0; i < 3; ++i)
+            {
+                rp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+                rp[i].Descriptor.ShaderRegister = regs[i];
+                rp[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+            }
+            D3D12_ROOT_SIGNATURE_DESC rsd{};
+            rsd.NumParameters = 3; rsd.pParameters = rp;
+            rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+            if (makeRootSig(rsd, taaVelocitySkinnedRootSig))
+            {
+                // The skinned pass's input layout (slot 0 pos/normal/uv, 1 bone ids, 2 weights), the velocity PSO's state.
+                const D3D12_INPUT_ELEMENT_DESC skLayout[] = {
+                    { "POSITION",     0, DXGI_FORMAT_R32G32B32_FLOAT,    0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                    { "NORMAL",       0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                    { "TEXCOORD",     0, DXGI_FORMAT_R32G32_FLOAT,       0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                    { "BLENDINDICES", 0, DXGI_FORMAT_R32G32B32A32_UINT,  1,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                    { "BLENDWEIGHT",  0, DXGI_FORMAT_R32G32B32A32_FLOAT, 2,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+                };
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+                pd.pRootSignature        = taaVelocitySkinnedRootSig.Get();
+                pd.VS                    = { velSkVS->GetBufferPointer(), velSkVS->GetBufferSize() };
+                pd.PS                    = { velPS->GetBufferPointer(), velPS->GetBufferSize() };
+                pd.InputLayout           = { skLayout, 5 };
+                pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                pd.NumRenderTargets      = 1;
+                pd.RTVFormats[0]         = DXGI_FORMAT_R16G16_FLOAT;
+                pd.DSVFormat             = DXGI_FORMAT_D32_FLOAT;
+                pd.SampleDesc.Count      = 1;
+                pd.SampleMask            = UINT_MAX;
+                pd.RasterizerState.FillMode        = D3D12_FILL_MODE_SOLID;
+                pd.RasterizerState.CullMode        = D3D12_CULL_MODE_NONE;
+                pd.RasterizerState.DepthClipEnable = TRUE;
+                pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                pd.DepthStencilState.DepthEnable    = TRUE;
+                pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+                pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+                if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaVelocitySkinnedPSO))))
+                {
+                    HE_LOG_WARN(RHI, "%s", "D3D12Renderer: skinned TAA velocity PSO failed — skinned meshes keep zero motion");
+                    taaVelocitySkinnedPSO.Reset();
+                }
+            }
+        }
 
         // Velocity: one root CBV (b0) per draw out of perObjectRing, the scene's
         // vertex layout.
@@ -2514,7 +3055,14 @@ struct D3D12RendererImpl
         if (!postFxReady || !postFxSrvHeap || !hdrRT) return;
         GpuPassScope _post(this, "PostFX");   // what runs before the bloom: caustics, fog, DoF, motion blur
 
-        const UINT bw = std::max(1u, w/2), bh = std::max(1u, h/2);
+        // w x h is the viewport; the passes up to FSR draw on the scene targets, sw x sh (smaller while upscaling).
+        // FSR 1 (fsr1Layout): the rest of the chain stays at the scene size too, tailW x tailH; EASU + RCAS end it.
+        const bool upscale = sceneScaled();
+        const UINT sw = upscale ? sceneW : w, sh = upscale ? sceneH : h;
+        if (upscale && (fsr1Layout ? !fsr1In || !fsr1Mid : !fsrOut))
+            return;   // createPostFXResources could not make them: nothing to show the scene through
+        const UINT tailW = fsr1Layout ? sw : w, tailH = fsr1Layout ? sh : h;
+        const UINT bw = std::max(1u, tailW/2), bh = std::max(1u, tailH/2);
         const float tw = 1.0f/float(bw), th = 1.0f/float(bh);
 
         auto setVP = [&](UINT pw, UINT ph) {
@@ -2581,7 +3129,7 @@ struct D3D12RendererImpl
             cl->SetGraphicsRootSignature(underwaterCausticsRootSig.Get());
             cl->SetPipelineState(underwaterCausticsPSO.Get());
             cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            setVP(w, h);
+            setVP(sw, sh);   // before FSR: the scene size
             setRTV(hdrRtvHeap);
             cl->SetGraphicsRoot32BitConstants(0, 44, &ucb, 0);
             // Depth off the DSV before it is readable as an SRV — the fog's own dance, round trip.
@@ -2638,7 +3186,7 @@ struct D3D12RendererImpl
             cl->SetGraphicsRootSignature(underwaterFogRootSig.Get());
             cl->SetPipelineState(underwaterFogPSO.Get());
             cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            setVP(w, h);
+            setVP(sw, sh);   // before FSR: the scene size
             setRTV(hdrRtvHeap);
             cl->SetGraphicsRoot32BitConstants(0, 36, &cb, 0);
             // Depth off the DSV before it is readable as an SRV — same dance EncodeDecals uses.
@@ -2650,6 +3198,193 @@ struct D3D12RendererImpl
                       D3D12_RESOURCE_STATE_DEPTH_WRITE);
         }
 
+        // AMD FSR, right after the fog and before motion blur, bloom and the tonemap (AMD's order: an image already smeared or
+        // bloomed would ghost in its history). Native AA: the output goes back over hdrRT, real frames only. Upscaling: every
+        // frame, since nothing else brings the scene to the viewport size; the tail reads fsrOut. A frame outside the jitter
+        // sequence (no taaFrame) goes through unjittered with the history reset.
+        // NVIDIA DLSS (Streamline, StreamlineDlss.h) takes the same place, inputs and output image: only the dispatch differs.
+        const bool dlssOn     = dlssFrame();
+        const bool xessOn     = xessFrame() && HE::XessSr::instance().sizedFor(w, h, upscale ? renderScale : 1.0f);
+        const bool fsrNative  = !upscale && taaFrame && mbRealFrame
+                             && (dlssOn || xessOn || (fsrFrame() && fsr.sizedFor(w, h, w, h)));
+        const bool fsrUpscale = upscale && (dlssOn || xessOn || (fsrFrame() && fsr.sizedFor(sw, sh, w, h)));
+        if ((fsrNative || fsrUpscale) && viewportDepth && taaVelocityRT)
+        {
+            _post.next(dlssOn ? "DLSS" : xessOn ? "XeSS" : "FSR");
+            if (!upscale && (!fsrOut || fsrOut->GetDesc().Width != w || fsrOut->GetDesc().Height != h))
+            {
+                fsrOut.Reset();
+                D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+                D3D12_RESOURCE_DESC rd{};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+                rd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; rd.SampleDesc.Count = 1;
+                rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                           nullptr, IID_PPV_ARGS(&fsrOut))))
+                    fsrOut.Reset();
+                fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            }
+            if (fsrOut)
+            {
+                constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                barrier12(cl, hdrRT.Get(), hdrState, kRead);
+                barrier12(cl, viewportDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
+                barrier12(cl, taaVelocityRT.Get(), taaVelocityState, kRead);
+                taaVelocityState = kRead;
+                barrier12(cl, fsrOut.Get(), fsrOutState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                // The depth holds GL ndc z, the half D3D keeps: a 0..1 depth whose near plane is where GL's z is 0,
+                // 2fn / (f + n), not n. FSR linearises it with that plane.
+                const glm::mat4& P = m_renderWorld.camera.projection;
+                const float A = P[2][2], B = P[3][2];
+                const float n = B / (A - 1.0f), f = B / (A + 1.0f);
+                const uint64_t nowNs = SDL_GetTicksNS();
+                bool fsrOk = false;
+                if (dlssOn)
+                {
+                    // Streamline is told each image's state at the dispatch (manual hooking): the barriers above.
+                    static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
+                    static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
+                    const glm::mat4 vp = P * m_renderWorld.camera.view;
+                    const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
+                    HE::StreamlineDlss::Eval ev;
+                    ev.cmd = cl;
+                    ev.frameIndex = ++dlssFrameIndex;
+                    ev.color  = { hdrRT.Get(), nullptr, uint32_t(kRead), sw, sh };
+                    ev.depth  = { viewportDepth.Get(), nullptr, uint32_t(kRead), sw, sh };
+                    ev.motion = { taaVelocityRT.Get(), nullptr, uint32_t(kRead), sw, sh };
+                    ev.output = { fsrOut.Get(), nullptr, uint32_t(D3D12_RESOURCE_STATE_UNORDERED_ACCESS), w, h };
+                    ev.renderW = sw; ev.renderH = sh; ev.displayW = w; ev.displayH = h;
+                    ev.scale = upscale ? renderScale : 1.0f;
+                    // The engine's pixel offset with y the way the clip-space shift moves it (as FSR's on D3D12).
+                    ev.jitter = taaFrame ? glm::vec2(taaJitter.x, s_jflip ? taaJitter.y : -taaJitter.y) : glm::vec2(0.0f);
+                    // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
+                    ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
+                    ev.viewToClip = P;
+                    ev.clipToPrevClip = mbHasPrev ? mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
+                    ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
+                    ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
+                    ev.nearZ = 2.0f * f * n / (f + n); ev.farZ = f;
+                    ev.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+                    ev.aspect = float(w) / float(std::max(1u, h));
+                    ev.reset = fsrReset || !taaFrame;
+                    fsrOk = HE::StreamlineDlss::instance().evaluate(ev);
+                }
+                else if (xessOn)
+                {
+                    // Inputs in NON_PIXEL_SHADER_RESOURCE (part of kRead), output in UNORDERED_ACCESS: the barriers above.
+                    static const bool s_jfx = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'x' || *e == 'b'); }();
+                    static const bool s_jfy = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'y' || *e == 'b'); }();
+                    static const bool s_mflip = [] { const char* e = std::getenv("HE_XESS_MVFLIP"); return e && *e == '1'; }();
+                    HE::XessSr::Eval ev;
+                    ev.cmd = cl;
+                    ev.color  = { hdrRT.Get(), nullptr, 0u, sw, sh };
+                    ev.depth  = { viewportDepth.Get(), nullptr, 0u, sw, sh };
+                    ev.motion = { taaVelocityRT.Get(), nullptr, 0u, sw, sh };
+                    ev.output = { fsrOut.Get(), nullptr, 0u, w, h };
+                    ev.renderW = sw; ev.renderH = sh;
+                    const glm::vec2 j = taaFrame ? fsrJitter : glm::vec2(0.0f);
+                    ev.jitter = { s_jfx ? -j.x : j.x, s_jfy ? -j.y : j.y };
+                    // Velocity is uvNow - uvPrev at the render size; XeSS wants render pixels back to the previous frame.
+                    ev.mvecScale = s_mflip ? glm::vec2(float(sw), float(sh)) : glm::vec2(-float(sw), -float(sh));
+                    ev.reset = fsrReset || !taaFrame;
+                    fsrOk = HE::XessSr::instance().evaluate(ev);
+                }
+                else
+                {
+                    HE::D3D12Fsr::Dispatch fd;
+                    fd.cl = cl; fd.color = hdrRT.Get(); fd.depth = viewportDepth.Get(); fd.velocity = taaVelocityRT.Get();
+                    fd.output = fsrOut.Get();
+                    fd.renderW = sw; fd.renderH = sh; fd.displayW = w; fd.displayH = h;
+                    fd.jitter = taaFrame ? fsrJitter : glm::vec2(0.0f);
+                    fd.nearZ = 2.0f * f * n / (f + n); fd.farZ = f;
+                    fd.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+                    fd.frameMs = fsrLastNs ? float(double(nowNs - fsrLastNs) * 1e-6) : 16.6f;
+                    fd.sharpness = aaSharpness;
+                    fd.reset = fsrReset || !taaFrame;
+                    fd.reactive = fsrReactiveValid ? fsrReactive.Get() : nullptr;   // the blended tail (DrawScene)
+                    fsrLastNs = nowNs;
+                    fsrOk = fsr.dispatch(fd);
+                }
+                if (fsrOk && upscale)
+                {
+                    fsrReset = !taaFrame;   // an unjittered frame starts no history the next one could build on
+                    barrier12(cl, fsrOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    fsrOutState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                    barrier12(cl, hdrRT.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
+                else if (fsrOk)
+                {
+                    fsrReset = false;
+                    barrier12(cl, fsrOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    fsrOutState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                    barrier12(cl, hdrRT.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+                    cl->CopyResource(hdrRT.Get(), fsrOut.Get());
+                    barrier12(cl, hdrRT.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
+                else
+                    barrier12(cl, hdrRT.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                hdrState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                barrier12(cl, viewportDepth.Get(), kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                // FSR / DLSS left their own heaps, root signature and pipeline on the list: everything after sets its own
+                // again (the motion blur and the chain below both bind heap, root signature and pipeline before drawing).
+                // That is the restore manual hooking asks of the host (Streamline's ProgrammingGuideManualHooking 7.1).
+            }
+        }
+
+        // Camera motion blur, after the fog and before the bloom (GL / Metal's place): velocity, then the smear into mbRT,
+        // copied back over hdrRT so everything after reads the blurred image. Real frames of a perspective camera only.
+        if (mbEnabled && mbReady && mbRealFrame && mbHasPrev && !rawCapture && viewportDepth
+            && m_renderWorld.camera.projection[3][3] == 0.0f && ensureMotionBlurTargets(tailW, tailH))
+        {
+            _post.next("MotionBlur");
+            struct { float reproject[16]; glm::vec4 params; float texel[4]; } mb{};
+            static_assert(sizeof(mb) == 96, "24 root constants: must match the cbuffer of kMbVelocityHLSL / kMbBlurHLSL");
+            const glm::mat4 reproject = HE::motionBlurReproject(mbPrevViewProj, m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            std::memcpy(mb.reproject, &reproject[0][0], sizeof(mb.reproject));
+            mb.params = HE::motionBlurParams(mbIntensity, mbMaxBlur, int(tailW), int(tailH));
+            mb.texel[0] = 1.0f / float(tailW); mb.texel[1] = 1.0f / float(tailH);
+            const UINT rtvInc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            D3D12_CPU_DESCRIPTOR_HANDLE velRtv = mbRtvHeap->GetCPUDescriptorHandleForHeapStart(), mbRtv = velRtv;
+            mbRtv.ptr += rtvInc;
+            ID3D12DescriptorHeap* mbHeaps[] = { postFxSrvHeap.Get() };
+            cl->SetDescriptorHeaps(1, mbHeaps);
+            cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            setVP(tailW, tailH);
+            // 1. velocity from the depth (the fog's depth view and its round trip off the DSV)
+            barrier12(cl, viewportDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            barrier12(cl, mbVelRT.Get(), mbVelState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            mbVelState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cl->OMSetRenderTargets(1, &velRtv, FALSE, nullptr);
+            cl->SetGraphicsRootSignature(mbVelRootSig.Get());
+            cl->SetPipelineState(mbVelPSO.Get());
+            cl->SetGraphicsRoot32BitConstants(0, 24, &mb, 0);
+            cl->SetGraphicsRootDescriptorTable(1, srvGpuHandle(k_underwaterFogDepthSlot));
+            cl->DrawInstanced(3, 1, 0, 0);
+            barrier12(cl, viewportDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            // 2. the smear: {hdr, velocity} → mbRT
+            barrier12(cl, mbVelRT.Get(), mbVelState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            mbVelState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            barrier12(cl, tailHdr(), tailHdrState(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            tailHdrState() = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            barrier12(cl, mbRT.Get(), mbState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            mbState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cl->OMSetRenderTargets(1, &mbRtv, FALSE, nullptr);
+            cl->SetGraphicsRootSignature(mbBlurRootSig.Get());
+            cl->SetPipelineState(mbBlurPSO.Get());
+            cl->SetGraphicsRoot32BitConstants(0, 24, &mb, 0);
+            cl->SetGraphicsRootDescriptorTable(1, srvGpuHandle(k_mbSrvBlur));
+            cl->DrawInstanced(3, 1, 0, 0);
+            // 3. back over the tail's hdr (hdrRT, or fsrOut while upscaling), readable for the bloom
+            barrier12(cl, mbRT.Get(), mbState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            mbState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            barrier12(cl, tailHdr(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            cl->CopyResource(tailHdr(), mbRT.Get());
+            barrier12(cl, tailHdr(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            tailHdrState() = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        }
+
         // Bind PostFX root sig + SRV heap once for all passes.
         cl->SetGraphicsRootSignature(postFxRootSig.Get());
         ID3D12DescriptorHeap* heaps[] = { postFxSrvHeap.Get() };
@@ -2657,9 +3392,9 @@ struct D3D12RendererImpl
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         // HDR should already be in RENDER_TARGET after scene writes.
-        // Transition to SRV for PostFX reads.
-        barrier12(cl, hdrRT.Get(), hdrState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        hdrState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        // Transition to SRV for PostFX reads (slot 1: hdrRT, or fsrOut while upscaling).
+        barrier12(cl, tailHdr(), tailHdrState(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        tailHdrState() = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
         _post.next("Bloom");
         // ── Bloom bright pass: hdrSRV → bloomRT[0] ─────────────────────────
@@ -2700,7 +3435,7 @@ struct D3D12RendererImpl
         // ── Tonemap: (hdrSRV, bloomSRV[0]) → ldrRT ─────────────────────────
         barrier12(cl, ldrRT.Get(), ldrState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         ldrState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        setRTV(ldrRtvHeap); setVP(w, h);
+        setRTV(ldrRtvHeap); setVP(tailW, tailH);
         cl->SetPipelineState(tonemapPSO.Get());
         { const float cb[4]={rawCapture ? (rawSrgb ? -2.0f : -1.0f) : exposure,   // x < 0: raw (see kTonemapHLSL)
                              bloomEnabled?bloomStrength:0.0f, 0,0};
@@ -2718,7 +3453,7 @@ struct D3D12RendererImpl
         // the next dozen frames. The AA slot below then sharpens history[cur]
         // instead of filtering ldr.
         UINT aaSrcSlot = 4; // t0 of the AA slot: ldrSRV, or the resolved history
-        const bool aaTaa = taaFrame && taaHistoryRT[0] && taaW == w && taaH == h;
+        const bool aaTaa = taaFrame && aaMethod == HE::AAMethod::TAA && taaHistoryRT[0] && taaW == tailW && taaH == tailH;
         if (aaTaa)
         {
             const int cur  = taaHistoryCur;
@@ -2729,10 +3464,10 @@ struct D3D12RendererImpl
             taaHistoryState[prev] = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             barrier12(cl, taaHistoryRT[cur].Get(), taaHistoryState[cur], D3D12_RESOURCE_STATE_RENDER_TARGET);
             taaHistoryState[cur] = D3D12_RESOURCE_STATE_RENDER_TARGET;
-            setRTV(taaHistoryRtvHeap[cur]); setVP(w, h);
+            setRTV(taaHistoryRtvHeap[cur]); setVP(tailW, tailH);
             cl->SetGraphicsRootSignature(taaResolveRootSig.Get());
             cl->SetPipelineState(taaResolvePSO.Get());
-            { const float cb[4]={1.0f/float(w), 1.0f/float(h),
+            { const float cb[4]={1.0f/float(tailW), 1.0f/float(tailH),
                                  taaHistoryValid ? HE::kTaaHistoryBlend : 0.0f, 0.0f};
               cl->SetGraphicsRoot32BitConstants(0,4,cb,0); }
             cl->SetGraphicsRootDescriptorTable(1, srvGpuHandle(cur == 0 ? k_taaSrvResolve0
@@ -2748,7 +3483,7 @@ struct D3D12RendererImpl
             if (!s_taaLogged)
             {
                 s_taaLogged = true;
-                HE_LOG_INFO(RHI, "D3D12Renderer: TAA resolve active (%ux%u)", w, h);
+                HE_LOG_INFO(RHI, "D3D12Renderer: TAA resolve active (%ux%u)", tailW, tailH);
             }
             // This frame's result IS next frame's history: flip the ping-pong.
             taaHistoryCur   = prev;
@@ -2757,21 +3492,71 @@ struct D3D12RendererImpl
 
         _post.next(aaTaa ? "TAA Sharpen" : "AA");
         // ── AA resolve: ldrSRV → viewportRT (method picks the PSO) ────────
-        // TAA's slot is the sharpen the temporal blur asks for.
+        // TAA's slot is the sharpen the temporal blur asks for. FSR 1: into fsr1In at the scene size.
         barrier12(cl, viewportRT.Get(), viewportState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         viewportState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        { D3D12_CPU_DESCRIPTOR_HANDLE vrtv = viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        { D3D12_CPU_DESCRIPTOR_HANDLE vrtv = (fsr1Layout ? fsr1InRtvHeap : viewportRtvHeap)->GetCPUDescriptorHandleForHeapStart();
           cl->OMSetRenderTargets(1, &vrtv, FALSE, nullptr); }
-        setVP(w, h);
+        setVP(tailW, tailH);
         cl->SetPipelineState(aaTaa                             ? taaSharpenPSO.Get()
                            : aaMethod == HE::AAMethod::Off  ? aaBlitPSO.Get()
                            : aaMethod == HE::AAMethod::SMAA ? smaaPSO.Get()
                                                             : fxaaPSO.Get());
-        { const float cb[4]={1.0f/float(w),1.0f/float(h), aaTaa ? aaSharpness : 0.0f,0};
+        { const float cb[4]={1.0f/float(tailW),1.0f/float(tailH), aaTaa ? aaSharpness : 0.0f,0};
           cl->SetGraphicsRoot32BitConstants(0,4,cb,0); }
         cl->SetGraphicsRootDescriptorTable(1, srvGpuHandle(aaSrcSlot)); // t0=ldrSRV / TAA history
         cl->SetGraphicsRootDescriptorTable(2, srvGpuHandle(0)); // t1=dummy
         cl->DrawInstanced(3,1,0,0);
+
+        // ── AMD FSR 1: fsr1In → EASU → fsr1Mid → RCAS → viewportRT (AMD's order: after the AA, on the LDR image) ──
+        // HE_FSR1_EASU=0 / HE_FSR1_RCAS=0 swap a pass for the plain linear blit (aaBlitPSO): the witness's bilinear
+        // stretch of the same frame, and RCAS out of an EASU comparison.
+        if (fsr1Layout)
+        {
+            _post.next("FSR 1");
+            static const bool s_noEasu = [] { const char* e = std::getenv("HE_FSR1_EASU"); return e && *e == '0'; }();
+            static const bool s_noRcas = [] { const char* e = std::getenv("HE_FSR1_RCAS"); return e && *e == '0'; }();
+            if (fsr1Logged[0] != sw || fsr1Logged[1] != sh || fsr1Logged[2] != w || fsr1Logged[3] != h)
+            {
+                fsr1Logged[0] = sw; fsr1Logged[1] = sh; fsr1Logged[2] = w; fsr1Logged[3] = h;
+                HE_LOG_INFO(RHI, "D3D12Renderer: FSR 1 (EASU + RCAS) %ux%u -> %ux%u", sw, sh, w, h);
+            }
+            auto pass = [&](bool fsr1, ID3D12PipelineState* pso, const uint32_t* con, UINT srcSlot) {
+                if (fsr1)
+                {
+                    cl->SetGraphicsRootSignature(fsr1RootSig.Get());
+                    cl->SetPipelineState(pso);
+                    cl->SetGraphicsRoot32BitConstants(0, 16, con, 0);
+                    cl->SetGraphicsRootDescriptorTable(1, srvGpuHandle(srcSlot));
+                }
+                else
+                {
+                    cl->SetGraphicsRootSignature(postFxRootSig.Get());
+                    cl->SetPipelineState(aaBlitPSO.Get());
+                    const float cb[4] = { 0, 0, 0, 0 };
+                    cl->SetGraphicsRoot32BitConstants(0, 4, cb, 0);
+                    cl->SetGraphicsRootDescriptorTable(1, srvGpuHandle(srcSlot));
+                    cl->SetGraphicsRootDescriptorTable(2, srvGpuHandle(0));
+                }
+                cl->DrawInstanced(3, 1, 0, 0);
+            };
+            setVP(w, h);
+            barrier12(cl, fsr1In.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            setRTV(fsr1MidRtvHeap);
+            uint32_t con[16] = {};
+            const HE::Fsr1::EasuConstants ec = HE::Fsr1::easu(float(sw), float(sh), float(sw), float(sh), float(w), float(h));
+            std::memcpy(con, &ec, sizeof(ec));
+            pass(!s_noEasu, fsr1EasuPSO.Get(), con, k_fsr1SrvIn);
+            barrier12(cl, fsr1Mid.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            setRTV(viewportRtvHeap);
+            const HE::Fsr1::RcasConstants rc = HE::Fsr1::rcas(HE::Fsr1::rcasStops(aaSharpness));
+            std::memset(con, 0, sizeof(con));
+            std::memcpy(con, &rc, sizeof(rc));
+            pass(!s_noRcas, fsr1RcasPSO.Get(), con, k_fsr1SrvMid);
+            barrier12(cl, fsr1In.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            barrier12(cl, fsr1Mid.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            cl->SetGraphicsRootSignature(postFxRootSig.Get());   // what the chain leaves bound without FSR 1
+        }
 
         // Transition viewport RT to PSR so ImGui can sample it.
         barrier12(cl, viewportRT.Get(), viewportState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -3940,7 +4725,7 @@ struct D3D12RendererImpl
         UINT w = 0, h = 0;       // the still's size
         ComPtr<ID3D12Resource>       liveRT, liveDepth, liveReadback;
         ComPtr<ID3D12DescriptorHeap> liveRtvHeap, liveDsvHeap;
-        UINT liveW = 0, liveH = 0, liveReqW = 0, liveReqH = 0;
+        UINT liveW = 0, liveH = 0, liveReqW = 0, liveReqH = 0, liveSceneW = 0, liveSceneH = 0;
         D3D12_RESOURCE_STATES liveState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         bool liveResChanged = false, liveUsingHDR = false;
         EditorCameraOverride liveCam;
@@ -4949,6 +5734,12 @@ struct D3D12RendererImpl
     static constexpr UINT64 k_bonesCBSlot    = 128 * 64; // exactly 8192 — already 256-aligned
     ComPtr<ID3D12Resource>  m_bonesCB[k_frameCount];
     uint8_t*                m_bonesCBPtr[k_frameCount]{};
+    // Last frame's palettes for the skinned velocity (one slot per skinned velocity draw, the bones ring's size).
+    ComPtr<ID3D12Resource>  m_prevBonesCB[k_frameCount];
+    uint8_t*                m_prevBonesCBPtr[k_frameCount]{};
+    // What the skinned pass drew this frame, for the velocity pass to draw again (its bones-ring address included).
+    struct SkinVelDraw { const SkinnedDrawCall* sdc; GpuSkeletalMesh12* skm; D3D12_GPU_VIRTUAL_ADDRESS bones; };
+    std::vector<SkinVelDraw> skinVelDraws;
     std::unordered_map<HE::UUID, GpuSkeletalMesh12> m_skeletalMeshCache;
 
     // ── 2D UI canvas pipeline ─────────────────────────────────────────────────
@@ -5758,7 +6549,12 @@ struct D3D12RendererImpl
         // ResizeBuffers needs every back-buffer reference released and nothing
         // in flight reading them. The flush also makes the frame-slot switch
         // below safe: every slot's fence value is complete afterwards.
+        // DLSS Frame Generation must be off before any window change (NVIDIA: it presents on a thread of its own), and its
+        // options only act at the next Present: it is unloaded instead, the resize runs on the plain swapchain, and the next
+        // game frame that wants it makes the swapchain again with it (NVIDIA's on / off pattern).
+        if (HE::StreamlineDlss::instance().frameGenLoaded()) remakeSwapchainForDlssG(false);
         waitForAllFrames();
+        fsr.destroyFrameGen(swapchain.Get());   // sized to the display: made again at the new size by the next FG frame
         for (UINT i = 0; i < k_frameCount; ++i) renderTargets[i].Reset();
         const HRESULT hr = swapchain->ResizeBuffers(k_frameCount, static_cast<UINT>(w), static_cast<UINT>(h),
                                                     DXGI_FORMAT_UNKNOWN, swapchainFlags);
@@ -6244,6 +7040,9 @@ struct D3D12RendererImpl
         samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         samplers[2].Filter         = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         samplers[2].AddressU = samplers[2].AddressV = samplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        // Every mip: the zero-initialised desc's MaxLOD = 0 pinned base-colour textures to mip 0 (shimmer at a distance,
+        // and nothing for the upscaler's mip bias to move).
+        samplers[2].MaxLOD         = D3D12_FLOAT32_MAX;
         samplers[2].ShaderRegister = 2; // s2
         samplers[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         samplers[3].Filter         = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -10631,6 +11430,7 @@ struct D3D12RendererImpl
         samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         samplers[2].Filter         = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         samplers[2].AddressU = samplers[2].AddressV = samplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        samplers[2].MaxLOD         = D3D12_FLOAT32_MAX;   // every mip (the scene root signature's s2, same reason)
         samplers[2].ShaderRegister = 2;
         samplers[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         samplers[3].Filter         = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -10725,6 +11525,8 @@ struct D3D12RendererImpl
         {
             m_bonesCB[f] = createUploadBuffer(static_cast<UINT64>(k_maxSkinnedDraws) * k_bonesCBSlot,
                                               reinterpret_cast<void**>(&m_bonesCBPtr[f]));
+            m_prevBonesCB[f] = createUploadBuffer(static_cast<UINT64>(k_maxSkinnedDraws) * k_bonesCBSlot,
+                                                  reinterpret_cast<void**>(&m_prevBonesCBPtr[f]));
         }
         return true;
     }
@@ -12058,7 +12860,7 @@ void D3D12Renderer::Initialize(HE::Window* window)
                 (m_impl->gpuDebug && std::getenv("HE_GPU_GBV")) ? 1 : 0);
     laps.mark("debugLayerSetup");
 
-    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_impl->device))))
+    if (FAILED(D3D12CreateDevice(HE::d3d::adapterFromEnv("D3D12Renderer").Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_impl->device))))
         throw std::runtime_error("D3D12Renderer: D3D12CreateDevice failed");
     laps.mark("D3D12CreateDevice");
     {   // Which adapter the default device landed on (a laptop's iGPU vs its dGPU, WARP).
@@ -12067,6 +12869,21 @@ void D3D12Renderer::Initialize(HE::Window* window)
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
             factory->EnumAdapterByLuid(m_impl->device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
         HE::d3d::logAdapter("D3D12Renderer", adapter.Get());
+        // NVIDIA DLSS through Streamline, on an NVIDIA adapter only: after the device, before the command queue and the
+        // swapchain (both are made through its proxies below, so it sees the queue and every present).
+        DXGI_ADAPTER_DESC ad{};
+        if (adapter && SUCCEEDED(adapter->GetDesc(&ad)) && ad.VendorId == 0x10DE)
+        {
+            HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+            const LUID luid = m_impl->device->GetAdapterLuid();
+            if (sl.init(HE::StreamlineDlss::Api::D3D12) && !sl.setD3DDevice(m_impl->device.Get(), &luid, sizeof(luid)))
+                sl.shutdown();   // no DLSS on this GPU: nothing of Streamline stays in the way
+        }
+        // AMD Anti-Lag 2 on an AMD adapter: the driver's interface, asked once; the sleep before each frame's input.
+        if (adapter && ad.VendorId == 0x1002) m_impl->antiLag.initD3D12(m_impl->device.Get());
+        // Right before the frame's input: Anti-Lag 2's sleep (AMD) or Reflex's frame start and sleep (NVIDIA, Streamline);
+        // each is a no-op on the other's GPU.
+        SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); HE::StreamlineDlss::instance().inputPoint(); });
     }
     {   // Hull/domain shaders come with feature level 11_0, the floor above.
         const char* tessEnv = std::getenv("HE_TESSELLATION");
@@ -12088,14 +12905,52 @@ void D3D12Renderer::Initialize(HE::Window* window)
 
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    if (FAILED(m_impl->device->CreateCommandQueue(&qd, IID_PPV_ARGS(&m_impl->cmdQueue))))
-        throw std::runtime_error("D3D12Renderer: CreateCommandQueue failed");
+    {
+        // With Streamline (manual hooking) the queue is made through its device proxy (sl_hooks.h: CreateCommandQueue);
+        // everything else keeps the native device. The proxy lives until after slShutdown (Shutdown): Streamline keeps it.
+        ID3D12Device* queueDevice = m_impl->device.Get();
+        if (HE::StreamlineDlss::instance().initialized())
+        {
+            ID3D12Device* proxy = m_impl->device.Get();
+            proxy->AddRef();   // slUpgradeInterface swaps the pointer: this reference goes with it
+            if (HE::StreamlineDlss::instance().upgradeInterface(reinterpret_cast<void**>(&proxy)))
+            {
+                m_impl->slDeviceProxy.Attach(proxy);
+                queueDevice = proxy;
+            }
+            else
+                proxy->Release();
+        }
+        if (FAILED(queueDevice->CreateCommandQueue(&qd, IID_PPV_ARGS(&m_impl->cmdQueue))))
+            throw std::runtime_error("D3D12Renderer: CreateCommandQueue failed");
+        // The renderer (and FSR's frame generation, which hands it to native DXGI) uses the NATIVE queue; Streamline's proxy
+        // is kept for the one call it hooks with it, the swapchain creation below.
+        if (void* native = HE::StreamlineDlss::instance().nativeInterface(m_impl->cmdQueue.Get()))
+        {
+            m_impl->slQueueProxy = m_impl->cmdQueue;
+            m_impl->cmdQueue = static_cast<ID3D12CommandQueue*>(native);
+        }
+    }
 
     laps.mark("infoQueue+CreateCommandQueue");
 
     ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
         throw std::runtime_error("D3D12Renderer: CreateDXGIFactory2 failed");
+    // ... and the swapchain through its factory proxy: the swapchain is then Streamline's proxy, so every Present,
+    // ResizeBuffers and GetBuffer of the renderer goes through it (its present hook must run every frame).
+    if (HE::StreamlineDlss::instance().initialized())
+    {
+        IDXGIFactory4* proxy = factory.Get();
+        proxy->AddRef();
+        if (HE::StreamlineDlss::instance().upgradeInterface(reinterpret_cast<void**>(&proxy)))
+        {
+            factory = proxy;                           // a reference of its own for this function
+            m_impl->slFactoryProxy.Attach(proxy);      // ... and the one kept until after slShutdown
+        }
+        else
+            proxy->Release();
+    }
 
     // ALLOW_TEARING (for unsynced present) is only legal when the adapter+OS support
     // it. Using the flag unconditionally on hardware that lacks it produces visible
@@ -12137,7 +12992,8 @@ void D3D12Renderer::Initialize(HE::Window* window)
     scd.SampleDesc.Count = 1;
 
     ComPtr<IDXGISwapChain1> sc1;
-    if (FAILED(factory->CreateSwapChainForHwnd(m_impl->cmdQueue.Get(), hwnd, &scd, nullptr, nullptr, &sc1)))
+    ID3D12CommandQueue* scQueue = m_impl->slQueueProxy ? m_impl->slQueueProxy.Get() : m_impl->cmdQueue.Get();
+    if (FAILED(factory->CreateSwapChainForHwnd(scQueue, hwnd, &scd, nullptr, nullptr, &sc1)))
         throw std::runtime_error("D3D12Renderer: CreateSwapChainForHwnd failed");
     if (FAILED(sc1.As(&m_impl->swapchain)))
         throw std::runtime_error("D3D12Renderer: swapchain cast to IDXGISwapChain3 failed");
@@ -12185,6 +13041,10 @@ void D3D12Renderer::Initialize(HE::Window* window)
     if (!m_impl->createPostFXPipelines())
         HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: PostFX pipeline creation failed — no HDR/bloom/FXAA");
     laps.mark("createPostFXPipelines");
+    m_impl->fsr.load();   // AMD FSR's loader DLL beside the exe, if it is there (supportsFSR)
+    HE::XessSr::instance().initD3D12(m_impl->device.Get());   // Intel XeSS, any vendor with SM 6.4 (supportsXeSS)
+    if (HE::XessSr::instance().available())
+        HE::XessFg::instance().init(m_impl->device.Get());   // ... and its frame generation + XeLL (maxFrameGenerationXeSS)
     // The deferred path (Thema 150) after both: it needs the scene root
     // signature and the material resources from createPipeline, and the flag
     // it feeds is read together with postFxReady (GetCapabilities).
@@ -12227,6 +13087,8 @@ void D3D12Renderer::Shutdown()
     HE_LOG_INFO(RHI, "%s", "D3D12Renderer: shutdown — waiting for GPU");
     HE::d3dprefetch::drain();   // no prefetch job may outlive the renderer
     m_impl->waitForAllFrames();
+    SetLatencyInputPointHook({});
+    m_impl->antiLag.shutdown();     // the driver interface, before the device goes
     m_impl->landscape.shutdown();   // its images and buffers, while the fence it waits on is still usable
     m_impl->landscapeFrame = HE::LandscapeRenderFrame{};
     m_impl->landscapeFrameLive = false;
@@ -12295,7 +13157,12 @@ void D3D12Renderer::Shutdown()
     m_impl->m_skinnedHdrPSO.Reset();
     m_impl->skinnedRootSig.Reset();
     for (UINT i = 0; i < k_frameCount; ++i)
+    {
         m_impl->m_bonesCB[i].Reset();
+        m_impl->m_prevBonesCB[i].Reset();
+    }
+    m_impl->taaVelocitySkinnedPSO.Reset();
+    m_impl->taaVelocitySkinnedRootSig.Reset();
     // GI resources (accel buffers, targets, atlases, pipelines, heaps, CBs).
     // waitForAllFrames above already flushed the GPU.
     m_impl->destroyGiAccel();
@@ -12411,6 +13278,16 @@ void D3D12Renderer::Shutdown()
     m_impl->tsReadback.Reset();
     m_impl->tsQueryHeap.Reset();
     m_impl->cmdList.Reset();
+    // FSR frame generation (AMD's order): FG off and its context, then the proxy swapchain's context; the proxy itself
+    // goes with the swapchain reference below.
+    m_impl->fsr.destroyFrameGen(m_impl->swapchain.Get());
+    m_impl->fsr.destroySwapchainContext();
+    m_impl->fgHudless.Reset();
+    m_impl->fgUi.Reset();
+    m_impl->fgUiRtvHeap.Reset();
+    // Streamline before the swapchain, queue and device it holds proxies of (the GPU is idle here).
+    HE::StreamlineDlss::instance().shutdown();
+    HE::XessSr::instance().shutdown();   // its context before the device
     for (UINT i = 0; i < k_frameCount; ++i)
     {
         m_impl->cmdAllocators[i].Reset();
@@ -12419,7 +13296,11 @@ void D3D12Renderer::Shutdown()
     m_impl->fence.Reset();
     m_impl->rtvHeap.Reset();
     m_impl->swapchain.Reset();
+    HE::XessFg::instance().shutdown();   // its proxy gone (above): XeSS-FG (with the native swapchain), then XeLL
     m_impl->cmdQueue.Reset();
+    m_impl->slQueueProxy.Reset();
+    m_impl->slFactoryProxy.Reset();   // Streamline's proxies, after the swapchain and queue made through them
+    m_impl->slDeviceProxy.Reset();
     m_impl->device.Reset();
     HE_LOG_INFO(RHI, "%s", "D3D12Renderer: all resources released");
 }
@@ -12498,12 +13379,56 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // pre-pass — and the JITTERED one rasterises everything that lands in the
     // image: sky, geometry, decals, transparency, debug lines. Without a TAA
     // frame (see taaFrame) the two are the same matrix.
-    if (p.taaFrame)
+    // While FSR upscales, this pass draws the scene size and FSR's context is sized render -> viewport; a scale change makes
+    // a new context (rare: a settings change) rather than one context at the largest render size.
+    const bool upscaleHere = p.usingHDR && p.sceneScaled() && UINT(width) == p.sceneW && UINT(height) == p.sceneH;
+    const UINT fsrDispW = upscaleHere ? p.viewportW : UINT(width), fsrDispH = upscaleHere ? p.viewportH : UINT(height);
+    const bool fsrCtx = p.fsrFrame() && (p.taaFrame || upscaleHere);
+    if (fsrCtx && !p.fsr.sizedFor(UINT(width), UINT(height), fsrDispW, fsrDispH))
+    {
+        if (p.fsr.hasContext()) p.waitForAllFrames();   // frames in flight still dispatch into the old context
+        p.fsrReset = true;
+    }
+    const bool fsrOk = fsrCtx && p.fsr.ensureContext(p.device.Get(), UINT(width), UINT(height), fsrDispW, fsrDispH);
+    // Intel XeSS: one context, initialised for the display size and the quality the scale names (an init while frames are
+    // in flight is Intel's "undefined": they finish first).
+    HE::XessSr& xess = HE::XessSr::instance();
+    const bool xessCtx = p.xessFrame() && (p.taaFrame || upscaleHere);
+    const float xessScale = upscaleHere ? p.renderScale : 1.0f;
+    if (xessCtx && !xess.sizedFor(fsrDispW, fsrDispH, xessScale))
+    {
+        if (xess.initialised()) p.waitForAllFrames();
+        p.fsrReset = true;
+    }
+    const bool xessOk = xessCtx && xess.ensure(fsrDispW, fsrDispH, xessScale);
+    if (p.taaFrame && fsrOk)
+    {
+        // FSR's own sequence (its phase count follows the scale). It gives the offset in pixels the way its dispatch wants it;
+        // the clip-space shift that produces it has y the other way round (AMD's integration guide: +2x/w, -2y/h).
+        p.fsrJitter = p.fsr.jitter(p.taaFrameIndex++, UINT(width), fsrDispW);
+        p.taaJitter = glm::vec2(p.fsrJitter.x, -p.fsrJitter.y);    }
+    else if (p.taaFrame && xessOk)
+    {
+        // XeSS's sequence (long enough for the ratio), in input pixels; the clip shift as FSR's (y the other way round).
+        p.fsrJitter = HE::XessSr::jitter(p.taaFrameIndex++, UINT(width), fsrDispW);
+        p.taaJitter = glm::vec2(p.fsrJitter.x, -p.fsrJitter.y);
+    }
+    else if (p.taaFrame)
         p.taaJitter = HE::taaJitter(p.taaFrameIndex++);
     const glm::mat4 viewProjClean = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
     const glm::mat4 viewProj      = p.taaFrame
         ? HE::taaJitteredViewProj(viewProjClean, p.taaJitter, width, height)
         : viewProjClean;
+    // FSR on this frame's scene targets: AMD's mip bias on texture reads — the scene shader's albedo (uGIParams.w) and
+    // the graph materials' reads (lit.giParams.w, HE_TEX_BIAS). 0 otherwise (TAA, stills, RVT pages, the swapchain
+    // path); HE_FSR_MIPBIAS=0 is the witness's control.
+    static const bool s_noMipBias = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
+    // FSR 1 frames (fsr1Layout) take log2(render / display) too, AMD's FSR 1 guidance (no -1: no temporal accumulation).
+    const bool fsr1Bias = p.fsr1Layout && p.sceneScaled();
+    const float frameMipBias = (!s_noMipBias && (p.upscalerFrame() || fsr1Bias) && p.usingHDR && (p.taaFrame || p.sceneScaled())
+                                && UINT(width) == p.sceneW && p.viewportW)
+                             ? IRenderer::UpscaleMipBias(p.sceneW, p.viewportW) + (p.xessFrame() || fsr1Bias ? 1.0f : 0.0f) : 0.0f;
+    // (Intel's XeSS guide: log2(render / display) alone, 0 at native AA — AMD's -1 left out.)
 
     // Sky is independent of scene geometry — draw it before any early returns so
     // it always renders even when objects/sortedIndices is empty.
@@ -12735,8 +13660,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         f.fog    = glm::vec4(p.m_fogFrameActive ? 0.0f : m_environment.fogDensity,
                              m_environment.fogHeightFalloff, 0, 0);
         f.viewport = glm::vec4(float(width), float(height), aoActive ? 1.0f : 0.0f, 0.0f);
-        f.giParams     = glm::vec4(giActive ? 1.0f : 0.0f, p.giIndirectIntensity, 0.0f, 0.0f);
-        f.ambient      = glm::vec4(p.m_renderWorld.ambient, 0.0f); // GI-branch floor only
+        f.giParams     = glm::vec4(giActive ? 1.0f : 0.0f, p.giIndirectIntensity, 0.0f, frameMipBias);   // w: the scene shader's albedo        f.ambient      = glm::vec4(p.m_renderWorld.ambient, 0.0f); // GI-branch floor only
         f.giGridOrigin = glm::vec4(p.giGridOrigin, p.giProbeSpacing);
         f.giGridCounts = glm::vec4(glm::vec3(p.giGridCounts), float(p.giProbesPerRow));
         // x is the gate the built-in scene shader's reflection cascade tests;
@@ -12821,6 +13745,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         lit.giParams[0] = static_cast<float>(width);
         lit.giParams[1] = static_cast<float>(height);
         lit.giParams[2] = giActive ? 1.0f : 0.0f;
+        lit.giParams[3] = frameMipBias;   // graph materials' texture reads (HE_TEX_BIAS)
         // GI reflections: the gate rises ONLY when runGiReflections produced this
         // frame's result (it resets in updateGiAccel), so heGIReflFwd (t32, the
         // template slot ensureGiReflTargets writes) is never sampled stale, and
@@ -14123,6 +15048,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         }
 
         // ── Skinned draw calls ────────────────────────────────────────────────
+        p.skinVelDraws.clear();
         if (p.m_skinnedPSO && p.skinnedRootSig && !cmds.skinnedDrawCalls().empty())
         {
             auto* activeSkinnedPso = (p.usingHDR && p.m_skinnedHdrPSO)
@@ -14200,6 +15126,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 {
                     cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
                     ++p.statDraws; p.statTris += range.count / 3;
+                    if (bonesBase && p.taaFrame && p.taaVelocityRT && p.usingHDR)   // drawn again by the velocity pass
+                        p.skinVelDraws.push_back({ &sdc, skm, bonesBase + static_cast<UINT64>(skinnedIdx) * p.k_bonesCBSlot });
                 }
 
                 ++drawIdx;
@@ -14243,11 +15171,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         {
             p.barrier12(cl, p.taaVelocityRT.Get(), p.taaVelocityState, D3D12_RESOURCE_STATE_RENDER_TARGET);
             p.taaVelocityState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-            {
-                auto vrtv = p.taaVelocityRtvHeap->GetCPUDescriptorHandleForHeapStart();
-                auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
-                cl->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
-            }
+            const auto vrtv = p.taaVelocityRtvHeap->GetCPUDescriptorHandleForHeapStart();
+            const auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
+            cl->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
             // The tile landscape's ground stands still; the camera's own motion is its velocity. Before the meshes: the pass
             // writes no depth, so what stands on the ground overwrites it (vkls::velocityClip). It leaves its own root
             // signature and heap set; this pass sets its own next and the scene's are rebuilt at its end.
@@ -14256,6 +15182,34 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             const glm::dvec3 originNow = p.m_renderWorld.worldOrigin;
             const glm::mat4 prevHere = p.taaPrevOriginKnown ? HE::taaPrevViewProjAt(p.taaPrevViewProj, originNow, p.taaPrevOrigin)
                                                             : p.taaPrevViewProj;
+            // Static velocity from the depth first (taaStaticVelPSO): every pixel that holds geometry gets the camera's own
+            // motion; what moves of itself draws over it below. The foliage clusters are then left out of the object loop —
+            // static by definition, and their cards' cut-out texels would otherwise carry the card's motion onto the ground
+            // behind the leaves (the smear FSR / DLSS / XeSS / TAA show around foliage in a moving camera). HE_TAA_STATICVEL=0:
+            // the plants' own draws as before (A/B).
+            static const bool s_staticVel = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
+            const bool staticVel = s_staticVel && p.taaStaticVelPSO && p.viewportDepth && p.postFxSrvHeap;
+            if (staticVel)
+            {
+                struct { float now[16]; float prev[16]; } sv{};
+                static_assert(sizeof(sv) == 128, "32 root constants: the cbuffer of kTaaStaticVelHLSL");
+                const glm::mat4 now  = HE::motionBlurReproject(viewProjClean, viewProj);
+                const glm::mat4 prev = HE::motionBlurReproject(prevHere, viewProj);
+                std::memcpy(sv.now, &now[0][0], sizeof(sv.now));
+                std::memcpy(sv.prev, &prev[0][0], sizeof(sv.prev));
+                cl->OMSetRenderTargets(1, &vrtv, FALSE, nullptr);
+                p.barrier12(cl, p.viewportDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                ID3D12DescriptorHeap* svHeaps[] = { p.postFxSrvHeap.Get() };
+                cl->SetDescriptorHeaps(1, svHeaps);
+                cl->SetGraphicsRootSignature(p.taaStaticVelRootSig.Get());
+                cl->SetPipelineState(p.taaStaticVelPSO.Get());
+                cl->SetGraphicsRoot32BitConstants(0, 32, &sv, 0);
+                cl->SetGraphicsRootDescriptorTable(1, p.srvGpuHandle(p.k_underwaterFogDepthSlot));
+                cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cl->DrawInstanced(3, 1, 0, 0);
+                p.barrier12(cl, p.viewportDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                cl->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
+            }
             if (p.landscapeFrameLive && HE::landscapeD3dPassesOn() && HE::landscapePassesOn())
                 p.landscape.drawVelocity(cl, p.landscapeFrame, viewProj, viewProjClean, prevHere);
             cl->SetGraphicsRootSignature(p.taaVelocityRootSig.Get());
@@ -14293,9 +15247,11 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 // camera's own motion), as GL and Metal do (Thema 182, 2f). The
                 // entity-keyed history below holds ONE pose per entity, which a
                 // cluster must not use: every plant of a layer shares the terrain's id.
-                // One ring slot per plant, after the geometry's, up to velLimit.
+                // One ring slot per plant, after the geometry's, up to velLimit. With the static velocity above
+                // the plants are already measured — from what is really there, leaf or ground.
                 if (obj.isCluster())
                 {
+                    if (staticVel) continue;
                     cl->IASetVertexBuffers(0, 1, &mesh->vbv);
                     cl->IASetIndexBuffer(&mesh->ibv);
                     p.m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model) {
@@ -14318,6 +15274,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 const auto it = p.taaPrevTransforms.find(obj.entityId);
                 const bool known = it != p.taaPrevTransforms.end();
                 p.taaCurTransforms[obj.entityId] = obj.transform;
+                // Standing still since last frame: the static velocity above measured it already (and an alpha-cut one
+                // without painting its own motion into its holes). A first-seen object counts as standing still too.
+                if (staticVel && (!known || it->second == obj.transform)) continue;
 
                 HE::TaaVelocityConstants c;
                 c.mvpJitter = viewProj * obj.transform;
@@ -14331,6 +15290,83 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 cl->DrawIndexedInstanced(mesh->indexCount, 1, 0, 0, 0);
                 ++drawIdx;
             }
+            // Skinned meshes: each one the skinned pass drew, with this frame's palette (its bones-ring slot) and the one
+            // its entity had last frame — the limbs' own motion on top of the camera's. Same rules as the rigid objects:
+            // first seen (or a palette of another size) = no motion of its own. Sections of one mesh share the entity's
+            // pose. One prevBones slot and one ring slot per draw.
+            p.taaCurSkins.clear();
+            const D3D12_GPU_VIRTUAL_ADDRESS prevBonesBase =
+                p.m_prevBonesCB[p.frameIndex] ? p.m_prevBonesCB[p.frameIndex]->GetGPUVirtualAddress() : 0;
+            uint8_t* prevBonesPtr = p.m_prevBonesCBPtr[p.frameIndex];
+            static const bool s_noSkinVel = [] { const char* e = std::getenv("HE_TAA_SKINVEL"); return e && *e == '0'; }();   // negative control
+            if (!p.skinVelDraws.empty() && p.taaVelocitySkinnedPSO && prevBonesBase && prevBonesPtr && !s_noSkinVel)
+            {
+                cl->SetGraphicsRootSignature(p.taaVelocitySkinnedRootSig.Get());
+                cl->SetPipelineState(p.taaVelocitySkinnedPSO.Get());
+                UINT slot = 0;
+                for (const D3D12RendererImpl::SkinVelDraw& d : p.skinVelDraws)
+                {
+                    if (velFull() || slot >= p.k_maxSkinnedDraws) break;
+                    const SkinnedDrawCall& sdc = *d.sdc;
+                    const size_t boneCount = std::min(sdc.boneMatrices.size(), size_t(128));
+                    const auto it = p.taaPrevSkins.find(sdc.entityId);
+                    const bool known = it != p.taaPrevSkins.end() && it->second.bones.size() == sdc.boneMatrices.size();
+                    const std::vector<glm::mat4>& prevBones = known ? it->second.bones : sdc.boneMatrices;
+                    std::memcpy(prevBonesPtr + static_cast<size_t>(slot) * p.k_bonesCBSlot, prevBones.data(),
+                                boneCount * sizeof(glm::mat4));
+                    if (!p.taaCurSkins.count(sdc.entityId))
+                        p.taaCurSkins[sdc.entityId] = D3D12RendererImpl::PrevSkin{ sdc.transform, sdc.boneMatrices };
+
+                    HE::TaaVelocityConstants c;
+                    c.mvpJitter = viewProj * sdc.transform;          // the skinned pass's own mvp: its depth, exactly
+                    c.mvpNow    = viewProjClean * sdc.transform;
+                    c.mvpPrev   = known ? p.taaPrevViewProj * it->second.transform : prevHere * sdc.transform;
+                    std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &c, sizeof(c));
+                    cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
+                    cl->SetGraphicsRootConstantBufferView(1, d.bones);
+                    cl->SetGraphicsRootConstantBufferView(2, prevBonesBase + static_cast<UINT64>(slot) * p.k_bonesCBSlot);
+                    D3D12_VERTEX_BUFFER_VIEW vbvs[3] = { d.skm->vbv, d.skm->boneIdVbv, d.skm->boneWgtVbv };
+                    cl->IASetVertexBuffers(0, 3, vbvs);
+                    cl->IASetIndexBuffer(&d.skm->ibv);
+                    const D3D12IndexRange range = DrawIndexRange(sdc, d.skm->indexCount);
+                    if (range.count > 0) cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
+                    ++drawIdx;
+                    ++slot;
+                }
+            }
+            p.taaPrevSkins.swap(p.taaCurSkins);
+
+            // HE_TAA_VELOCITY_STATS=1: this frame's velocity read back (logged at the next Render, logVelocityStats).
+            static const bool s_velStats = [] { const char* e = std::getenv("HE_TAA_VELOCITY_STATS"); return e && *e == '1'; }();
+            if (s_velStats)
+            {
+                const D3D12_RESOURCE_DESC vd = p.taaVelocityRT->GetDesc();
+                UINT64 bytes = 0;
+                p.device->GetCopyableFootprints(&vd, 0, 1, 0, &p.velFp, nullptr, nullptr, &bytes);
+                if (!p.velReadback || p.velReadback->GetDesc().Width < bytes)
+                {
+                    p.velReadback.Reset();
+                    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+                    D3D12_RESOURCE_DESC bd{};
+                    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes; bd.Height = 1; bd.DepthOrArraySize = 1;
+                    bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                    p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                      IID_PPV_ARGS(&p.velReadback));
+                }
+                if (p.velReadback)
+                {
+                    cl->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+                    p.barrier12(cl, p.taaVelocityRT.Get(), p.taaVelocityState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+                    src.pResource = p.taaVelocityRT.Get(); src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst.pResource = p.velReadback.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    dst.PlacedFootprint = p.velFp;
+                    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                    p.barrier12(cl, p.taaVelocityRT.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, p.taaVelocityState);
+                    p.velPending = true;
+                }
+            }
+
             // Advance the history HERE, at the end of the one pass that consumed
             // it, so a frame is never compared against itself.
             p.taaPrevViewProj = viewProjClean;
@@ -14401,6 +15437,23 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             cl->SetPipelineState(scenePso);
         }
 
+        // FSR reactive mask, part 1: the frame without its blended tail (particles, glass, water). Only the tail sits
+        // between this snapshot and the mask (DrawScene's end): the fog and caustics after it would mark the whole frame.
+        p.fsrOpaqueTaken = false;
+        p.fsrReactiveValid = false;
+        if (!transparentDCs.empty() && transePso && p.fsrFrame() && p.usingHDR && p.hdrRT && p.fsr.hasContext()
+            && p.ensureFsrReactiveTargets())
+        {
+            cl->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            p.barrier12(cl, p.hdrRT.Get(), p.hdrState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            p.barrier12(cl, p.fsrOpaque.Get(), p.fsrOpaqueState, D3D12_RESOURCE_STATE_COPY_DEST);
+            cl->CopyResource(p.fsrOpaque.Get(), p.hdrRT.Get());
+            p.barrier12(cl, p.hdrRT.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, p.hdrState);
+            p.fsrOpaqueState = D3D12_RESOURCE_STATE_COPY_DEST;
+            rebindSceneTarget();
+            p.fsrOpaqueTaken = true;
+        }
+
         if (!transparentDCs.empty() && transePso) {
             allowInstancing = false; // transparent batches keep the per-instance loop (blend + depth sort)
             activeScenePso = transePso; // A4: graph-material draws in the transparent pass restore THIS
@@ -14437,6 +15490,53 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
             cl->OMSetRenderTargets(1, &hrtv, FALSE, &vdsv);
         }
+
+        // FSR reactive mask, part 2: the tail's footprint, from the snapshot and the finished geometry. FSR's dispatch
+        // leaves its own heaps and root signature on the list; runPostFX binds its own before anything else draws.
+        if (p.fsrOpaqueTaken)
+        {
+            constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            cl->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+            p.barrier12(cl, p.fsrOpaque.Get(), p.fsrOpaqueState, kRead);
+            p.fsrOpaqueState = kRead;
+            p.barrier12(cl, p.hdrRT.Get(), p.hdrState, kRead);
+            p.barrier12(cl, p.fsrReactive.Get(), p.fsrReactiveState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            p.fsrReactiveState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            p.fsrReactiveValid = p.fsr.generateReactive(cl, p.fsrOpaque.Get(), p.hdrRT.Get(), p.fsrReactive.Get(),
+                                                        UINT(width), UINT(height));
+            static const bool s_rxStats = [] { const char* e = std::getenv("HE_FSR_REACTIVE_STATS"); return e && *e == '1'; }();
+            if (s_rxStats && p.fsrReactiveValid)
+            {
+                const D3D12_RESOURCE_DESC rd = p.fsrReactive->GetDesc();
+                UINT64 bytes = 0;
+                p.device->GetCopyableFootprints(&rd, 0, 1, 0, &p.fsrReactiveFp, nullptr, nullptr, &bytes);
+                if (!p.fsrReactiveReadback || p.fsrReactiveReadback->GetDesc().Width < bytes)
+                {
+                    p.fsrReactiveReadback.Reset();
+                    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+                    D3D12_RESOURCE_DESC bd{};
+                    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes; bd.Height = 1; bd.DepthOrArraySize = 1;
+                    bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                    p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                      IID_PPV_ARGS(&p.fsrReactiveReadback));
+                }
+                if (p.fsrReactiveReadback)
+                {
+                    p.barrier12(cl, p.fsrReactive.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+                    src.pResource = p.fsrReactive.Get(); src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst.pResource = p.fsrReactiveReadback.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    dst.PlacedFootprint = p.fsrReactiveFp;
+                    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                    p.barrier12(cl, p.fsrReactive.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    p.fsrReactivePending = true;
+                }
+            }
+            p.barrier12(cl, p.fsrReactive.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
+            p.fsrReactiveState = kRead;
+            p.barrier12(cl, p.hdrRT.Get(), kRead, p.hdrState);
+            rebindSceneTarget();
+        }
     });
 }
 
@@ -14465,7 +15565,8 @@ void D3D12Renderer::DrawViewportFrame()
         // early on an empty scene, and the resolve must not then read last
         // frame's motion.
         p.taaFrame = p.taaWanted() && p.taaHistoryRT[0]
-                  && p.taaW == p.viewportW && p.taaH == p.viewportH;
+                  && p.taaW == p.sceneW && p.taaH == p.sceneH
+                  && !(p.upscalerFrame() && !p.mbRealFrame);   // FSR / DLSS: a still or an RVT page is drawn unjittered, outside its history
         if (p.taaFrame)
         {
             p.barrier12(p.cmdList.Get(), p.taaVelocityRT.Get(), p.taaVelocityState,
@@ -14480,16 +15581,28 @@ void D3D12Renderer::DrawViewportFrame()
         p.cmdList->ClearRenderTargetView(hrtv, bgColor, 0, nullptr);
         p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 
-        D3D12_VIEWPORT vvp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
-        D3D12_RECT     vsc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
+        // The scene at its own size (smaller than the viewport while FSR upscales; runPostFX brings it up).
+        D3D12_VIEWPORT vvp{ 0, 0, (float)p.sceneW, (float)p.sceneH, 0.0f, 1.0f };
+        D3D12_RECT     vsc{ 0, 0, (LONG)p.sceneW, (LONG)p.sceneH };
         p.cmdList->RSSetViewports(1, &vvp);
         p.cmdList->RSSetScissorRects(1, &vsc);
         p.usingHDR = true;
-        DrawScene(p.cmdList.Get(), static_cast<int>(p.viewportW), static_cast<int>(p.viewportH));
+        DrawScene(p.cmdList.Get(), static_cast<int>(p.sceneW), static_cast<int>(p.sceneH));
         p.hdrState = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
         // PostFX chain: HDR→bloom→tonemap→FXAA→viewportRT (leaves viewportRT in PSR).
         p.runPostFX(p.cmdList.Get(), p.viewportW, p.viewportH);
+
+        // Frame generation: the finished frame BEFORE its UI, so FG can keep the UI out of the interpolation.
+        if ((p.fgFrame || p.dlssgFrame || p.xfgFrame) && p.fgHudless)
+        {
+            p.barrier12(p.cmdList.Get(), p.viewportRT.Get(), p.viewportState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            p.viewportState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            p.barrier12(p.cmdList.Get(), p.fgHudless.Get(), p.fgHudlessState, D3D12_RESOURCE_STATE_COPY_DEST);
+            p.cmdList->CopyResource(p.fgHudless.Get(), p.viewportRT.Get());
+            p.fgHudlessState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            p.barrier12(p.cmdList.Get(), p.fgHudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST, p.fgHudlessState);
+        }
 
         // ── 2D UI canvas: draw on top of the final tonemapped image ─────────
         // runPostFX left viewportRT in PSR; transition back to RT for UI draw.
@@ -14507,6 +15620,19 @@ void D3D12Renderer::DrawViewportFrame()
         p.renderUIPass12(p.cmdList.Get(), p.frameIndex,
                          static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
                          m_contentManager);
+        // DLSS-G's / XeSS-FG's UI buffer: the same UI once more, alone (the same constants rewritten into the same slots).
+        if ((p.dlssgFrame || p.xfgFrame) && p.fgUi && p.viewportW == p.fgUi->GetDesc().Width && p.viewportH == p.fgUi->GetDesc().Height)
+        {
+            p.barrier12(p.cmdList.Get(), p.fgUi.Get(), p.fgUiState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            const auto urtv = p.fgUiRtvHeap->GetCPUDescriptorHandleForHeapStart();
+            const float clear0[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            p.cmdList->OMSetRenderTargets(1, &urtv, FALSE, nullptr);
+            p.cmdList->ClearRenderTargetView(urtv, clear0, 0, nullptr);
+            p.renderUIPass12(p.cmdList.Get(), p.frameIndex, static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
+                             m_contentManager);
+            p.fgUiState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            p.barrier12(p.cmdList.Get(), p.fgUi.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, p.fgUiState);
+        }
         // Transition back to PSR so ImGui can sample viewportRT.
         p.barrier12(p.cmdList.Get(), p.viewportRT.Get(),
                     p.viewportState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -14515,6 +15641,9 @@ void D3D12Renderer::DrawViewportFrame()
     else
     {
         // ── Fallback: Scene → viewport RT directly (no PostFX) ───────────
+        // Its depth is the scene's: smaller than viewportRT while upscaling, and nothing here would upscale. Not reached in
+        // practice (upscaling needs the post chain, sceneSizeFor), but a mismatched RTV/DSV pair must not be bound.
+        if (p.sceneScaled()) return;
         p.barrier12(p.cmdList.Get(), p.viewportRT.Get(),
                     p.viewportState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         p.viewportState = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -14591,6 +15720,71 @@ void D3D12Renderer::Render()
 
     // Swapchain to the window's client size (flushes the GPU only when it changed).
     p.resizeSwapchainIfNeeded();
+    // Streamline's frame: one token for the constants, DLSS-G's tags and the Reflex / PC Latency markers (DLSS-G pairs
+    // them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    // Intel XeSS-FG's swapchain in place: XeLL owns the latency (Intel allows no other beside it), Reflex is suspended.
+    HE::XessFg& xfg = HE::XessFg::instance();
+    sl.suspendLatency(xfg.swapchainReplaced());
+    if (sl.initialized())
+    {
+        sl.beginFrame(++p.slFrameIndex);   // the token / sleep / SimulationStart came at LatencyInputPoint where it ran
+        sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
+    }
+    xfg.beginFrame(p.xfgFrameId);
+    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::SimulationStart);
+    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::SimulationEnd);
+    p.logReactiveStats();   // HE_FSR_REACTIVE_STATS: last frame's mask (a flush, witness runs only)
+    p.logVelocityStats();   // HE_TAA_VELOCITY_STATS: last frame's motion (likewise)
+
+    // FSR frame generation on the game's swapchain: the first frame that wants it replaces the swapchain by FSR's frame
+    // interpolation proxy (one flush, once per run; AMD's sample pattern). Kept afterwards; FG switches per frame.
+    const bool fgWant = p.fgWanted >= 2 && p.swapchainPostFx && p.postFxReady && p.fsrFrame()
+                     && p.fsr.frameGenAvailable(p.device.Get()) && !xfg.swapchainReplaced();
+    if (fgWant && !p.fgTried)
+    {
+        p.fgTried = true;
+        p.waitForAllFrames();
+        for (UINT i = 0; i < k_frameCount; ++i) p.renderTargets[i].Reset();
+        p.fsr.replaceSwapchain(p.swapchain, p.cmdQueue.Get());   // on failure a plain swapchain again
+        if (!p.swapchain) throw std::runtime_error("D3D12Renderer: no swapchain after the FSR frame generation attempt");
+        for (UINT i = 0; i < k_frameCount; ++i)
+        {
+            if (FAILED(p.swapchain->GetBuffer(i, IID_PPV_ARGS(&p.renderTargets[i]))))
+                throw std::runtime_error("D3D12Renderer: GetBuffer after the FSR swapchain failed");
+            p.device->CreateRenderTargetView(p.renderTargets[i].Get(), nullptr, p.rtvHandle(i));
+        }
+        p.frameIndex = p.swapchain->GetCurrentBackBufferIndex();
+    }
+    // DLSS Frame Generation (Streamline, DLSS as the upscaler): loaded while the game wants it, and the swapchain made
+    // again through Streamline's factory on each switch (NVIDIA's pattern: no overhead while it is off). Not on a
+    // swapchain FSR's frame generation already replaced (once per run).
+    const bool dlssgWant = p.fgWanted >= 2 && p.swapchainPostFx && p.postFxReady && p.dlssFrame() && sl.frameGenAvailable()
+                        && !p.fsr.swapchainReplaced() && !xfg.swapchainReplaced();
+    if (sl.frameGenAvailable() && dlssgWant != sl.frameGenLoaded() && !p.fsr.swapchainReplaced() && !xfg.swapchainReplaced())
+        p.remakeSwapchainForDlssG(dlssgWant);
+    // Intel XeSS Frame Generation (XeSS as the upscaler): the first frame that wants it replaces the swapchain by its proxy
+    // (one flush, once per run; not on a swapchain FSR's frame generation or DLSS-G holds). Kept afterwards.
+    const bool xfgWant = p.fgWanted >= 2 && p.swapchainPostFx && p.postFxReady && p.xessFrame() && xfg.available()
+                      && !p.fsr.swapchainReplaced() && !sl.frameGenLoaded();
+    if (xfgWant && !p.xfgTried)
+    {
+        p.xfgTried = true;
+        p.waitForAllFrames();
+        for (UINT i = 0; i < k_frameCount; ++i) p.renderTargets[i].Reset();
+        IDXGISwapChain3* raw = p.swapchain.Detach();   // released by XessFg (one swapchain per window)
+        xfg.replaceSwapchain(&raw, p.cmdQueue.Get());   // on failure a plain swapchain again
+        p.swapchain.Attach(raw);
+        if (!p.swapchain) throw std::runtime_error("D3D12Renderer: no swapchain after the XeSS-FG attempt");
+        for (UINT i = 0; i < k_frameCount; ++i)
+        {
+            if (FAILED(p.swapchain->GetBuffer(i, IID_PPV_ARGS(&p.renderTargets[i]))))
+                throw std::runtime_error("D3D12Renderer: GetBuffer after the XeSS-FG swapchain failed");
+            p.device->CreateRenderTargetView(p.renderTargets[i].Get(), nullptr, p.rtvHandle(i));
+        }
+        p.frameIndex = p.swapchain->GetCurrentBackBufferIndex();
+        sl.suspendLatency(xfg.swapchainReplaced());
+    }
 
     // The packaged game (SetSwapchainPostProcessing): the post chain — HDR,
     // bloom, tonemap, AA, TAA, SSR — exists only in the viewport frame, so the
@@ -14611,7 +15805,9 @@ void D3D12Renderer::Render()
                         && bbDesc.SampleDesc.Count == 1 && bbW > 0 && bbH > 0;
     if (gameChain)
     {
-        if (!p.gameViewport || p.viewportW != bbW || p.viewportH != bbH)
+        if (!p.gameViewport || p.viewportW != bbW || p.viewportH != bbH
+            || p.sceneW != p.sceneSizeFor(bbW) || p.sceneH != p.sceneSizeFor(bbH)    // the upscale scale or mode changed
+            || p.fsr1LayoutStale())
         {
             p.createViewportRT(bbW, bbH);
             p.gameViewport = true;
@@ -14631,6 +15827,7 @@ void D3D12Renderer::Render()
         p.viewportRtvHeap.Reset(); p.viewportDsvHeap.Reset();
         p.createDepthSrv(nullptr, D3D12RendererImpl::k_decalViewportDepthSlot);
         p.viewportW = p.viewportH = 0;
+        p.sceneW = p.sceneH = 0;
         p.viewportState   = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         p.gameViewport    = false;
         p.taaHistoryValid = false;
@@ -14638,7 +15835,9 @@ void D3D12Renderer::Render()
 
     // Resize viewport RT if the editor requested a different size.
     if (!gameChain && p.viewportReqW > 0 && p.viewportReqH > 0 &&
-        (p.viewportReqW != p.viewportW || p.viewportReqH != p.viewportH))
+        (p.viewportReqW != p.viewportW || p.viewportReqH != p.viewportH
+         || p.sceneW != p.sceneSizeFor(p.viewportReqW) || p.sceneH != p.sceneSizeFor(p.viewportReqH)
+         || p.fsr1LayoutStale()))
         p.createViewportRT(p.viewportReqW, p.viewportReqH);
     // TAA targets to the mode in force (only flushes on a toggle), before the
     // command list below starts recording against them.
@@ -14648,10 +15847,61 @@ void D3D12Renderer::Render()
                           && p.viewportW == bbW && p.viewportH == bbH;
     const bool useViewport = !gameChain && p.viewportRT && p.viewportW > 0 && p.viewportH > 0;
 
+    // Frame generation this frame: its context at the back buffer's size, and the hudless copy target (both outside the
+    // recording; a size change makes them again).
+    p.fgFrame = false;
+    p.dlssgFrame = false;
+    p.xfgFrame = false;
+    const bool fsrFg = fgWant && gameFrame && p.fsr.swapchainReplaced()
+                    && p.fsr.ensureFrameGen(p.device.Get(), bbW, bbH, bbDesc.Format);
+    const bool dlssFg = dlssgWant && gameFrame && sl.frameGenLoaded();
+    const bool xessFg = xfgWant && gameFrame && xfg.swapchainReplaced();
+    if (fsrFg || dlssFg || xessFg)
+    {
+        if (!p.fgHudless || p.fgHudless->GetDesc().Width != bbW || p.fgHudless->GetDesc().Height != bbH)
+        {
+            p.waitForAllFrames();
+            p.fgHudless.Reset();
+            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC rd = bbDesc;
+            rd.Flags = D3D12_RESOURCE_FLAG_NONE;   // a copy target FG reads
+            if (FAILED(p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                         nullptr, IID_PPV_ARGS(&p.fgHudless))))
+                p.fgHudless.Reset();
+            p.fgHudlessState = D3D12_RESOURCE_STATE_COPY_DEST;
+        }
+        if ((dlssFg || xessFg) && (!p.fgUi || p.fgUi->GetDesc().Width != bbW || p.fgUi->GetDesc().Height != bbH))
+        {
+            p.waitForAllFrames();
+            p.fgUi.Reset();
+            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC rd = bbDesc;
+            rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;   // the UI PSO's target format
+            rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_CLEAR_VALUE cv{}; cv.Format = rd.Format;   // transparent black
+            if (!p.fgUiRtvHeap)
+            {
+                D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.NumDescriptors = 1; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+                p.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&p.fgUiRtvHeap));
+            }
+            if (!p.fgUiRtvHeap || FAILED(p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET, &cv, IID_PPV_ARGS(&p.fgUi))))
+                p.fgUi.Reset();
+            else
+                p.device->CreateRenderTargetView(p.fgUi.Get(), nullptr, p.fgUiRtvHeap->GetCPUDescriptorHandleForHeapStart());
+            p.fgUiState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        }
+        p.fgFrame = fsrFg && p.fgHudless != nullptr;
+        p.dlssgFrame = dlssFg && p.fgHudless != nullptr;
+        p.xfgFrame = xessFg && p.fgHudless != nullptr;
+    }
+
     {
         HE_PROFILE_SCOPE_N("WaitFrame");   // the CPU idles here when the GPU is the slower side
         p.waitForFrame(p.frameIndex);
     }
+    sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command list is recorded from here
+    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitStart);
 
     // Reap this slot's timestamps from k_frameCount frames ago: the fence wait
     // above guarantees the resolve completed, so the mapped read never stalls.
@@ -14692,6 +15942,8 @@ void D3D12Renderer::Render()
     swapBarrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     auto rtv = p.rtvHandle(p.frameIndex);
 
+    // Motion blur runs in, and its previous camera moves with, these real frames only (not a still or an RVT page).
+    p.mbRealFrame = gameFrame || useViewport;
     if (gameFrame)
     {
         // Viewport frame (UI canvas included), then copy it into the back
@@ -14715,6 +15967,115 @@ void D3D12Renderer::Render()
         copyBarriers[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
         p.cmdList->ResourceBarrier(2, copyBarriers);
         p.viewportState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        // FSR frame generation: configure, and on a jittered FSR frame its prepare on the upscaler's inputs (depth and
+        // velocity at the scene size, FSR's jitter). The proxy swapchain generates inside Present.
+        const bool fgOn = p.fgFrame && p.taaFrame && p.viewportDepth && p.taaVelocityRT;
+        if (fgOn || p.fgWasOn)
+        {
+            constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            HE::D3D12Fsr::FrameGen fg;
+            fg.cl = p.cmdList.Get();
+            fg.swapchain = p.swapchain.Get();
+            fg.enabled = fgOn;
+            fg.frameID = ++p.fgFrameId;
+            if (fgOn)
+            {
+                p.barrier12(p.cmdList.Get(), p.viewportDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
+                p.barrier12(p.cmdList.Get(), p.taaVelocityRT.Get(), p.taaVelocityState, kRead);
+                p.taaVelocityState = kRead;
+                const glm::mat4& P = p.m_renderWorld.camera.projection;
+                const float A = P[2][2], B = P[3][2];
+                const float n = B / (A - 1.0f), f = B / (A + 1.0f);
+                const glm::mat4 inv = glm::inverse(p.m_renderWorld.camera.view);
+                const uint64_t nowNs = SDL_GetTicksNS();
+                fg.hudless = p.fgHudless.Get();
+                fg.depth = p.viewportDepth.Get(); fg.velocity = p.taaVelocityRT.Get();
+                fg.renderW = p.sceneW; fg.renderH = p.sceneH; fg.displayW = bbW; fg.displayH = bbH;
+                fg.jitter = p.fsrJitter;
+                fg.nearZ = 2.0f * f * n / (f + n); fg.farZ = f;   // the depth's own near plane, as the upscaler's
+                fg.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+                fg.frameMs = p.fgLastNs ? float(double(nowNs - p.fgLastNs) * 1e-6) : 16.6f;
+                fg.reset = !p.fgWasOn;
+                fg.camPos = glm::vec3(inv[3]); fg.camUp = glm::normalize(glm::vec3(inv[1]));
+                fg.camRight = glm::normalize(glm::vec3(inv[0])); fg.camForward = -glm::normalize(glm::vec3(inv[2]));
+                p.fgLastNs = nowNs;
+            }
+            if (!p.fsr.frameGen(fg) && fgOn)
+            {
+                static bool s_fgFailLogged = false;
+                if (!s_fgFailLogged) { s_fgFailLogged = true; HE_LOG_WARN(RHI, "%s", "D3D12Renderer: FSR frame generation configure/prepare failed"); }
+            }
+            if (fgOn)
+                p.barrier12(p.cmdList.Get(), p.viewportDepth.Get(), kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            if (fgOn && !p.fgWasOn) { p.fgPresents = 0; p.fgStatsBase = p.fsr.generatedFrames(); HE_LOG_INFO(RHI, "%s", "D3D12Renderer: FSR frame generation on (2x)"); }
+            else if (!fgOn && p.fgWasOn) HE_LOG_INFO(RHI, "%s", "D3D12Renderer: FSR frame generation off");
+            p.fgWasOn = fgOn;
+        }
+
+        // DLSS Frame Generation: its inputs tagged with this frame's token (the constants came with DLSS's evaluate),
+        // in the states they are in at Present, where Streamline's swapchain generates; then the mode, before Present.
+        if (sl.frameGenLoaded())
+        {
+            const bool dlssgOn = p.dlssgFrame && p.taaFrame && p.viewportDepth && p.taaVelocityRT;
+            if (dlssgOn)
+            {
+                constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                HE::StreamlineDlss::FrameGenTags t;
+                t.cmd = p.cmdList.Get();
+                t.depth   = { p.viewportDepth.Get(), nullptr, uint32_t(D3D12_RESOURCE_STATE_DEPTH_WRITE), p.sceneW, p.sceneH };
+                t.motion  = { p.taaVelocityRT.Get(), nullptr, uint32_t(p.taaVelocityState), p.sceneW, p.sceneH };
+                t.hudless = { p.fgHudless.Get(), nullptr, uint32_t(kRead), bbW, bbH };
+                if (p.fgUi && p.fgUiState == kRead && !std::getenv("HE_DLSS_FG_NOUI"))   // HE_DLSS_FG_NOUI: hudless only (A/B)
+                    t.ui = { p.fgUi.Get(), nullptr, uint32_t(kRead), bbW, bbH };
+                t.renderW = p.sceneW; t.renderH = p.sceneH; t.displayW = bbW; t.displayH = bbH;
+                if (!sl.frameGenTag(t))
+                {
+                    static bool s_tagLogged = false;
+                    if (!s_tagLogged) { s_tagLogged = true; HE_LOG_WARN(RHI, "%s", "D3D12Renderer: DLSS Frame Generation tags failed"); }
+                }
+            }
+            sl.frameGenSetMode(dlssgOn ? p.fgWanted : 1, GetFrameGenerationDynamic());
+            if (dlssgOn && !p.dlssgWasOn) { p.dlssgRendered = p.dlssgShown = 0; }
+            p.dlssgWasOn = dlssgOn;
+        }
+
+        // Intel XeSS-FG: depth and velocity at the scene size, hudless + the UI alone at the back buffer's (UI composited
+        // over the interpolated hudless frame), in the states they are in at Present; this frame's unjittered matrices and
+        // XeSS's jitter; then on / off. The proxy generates inside Present (setPresentId names this frame's tags).
+        if (xfg.swapchainReplaced())
+        {
+            const bool xfgOn = p.xfgFrame && p.taaFrame && p.viewportDepth && p.taaVelocityRT;
+            if (xfgOn)
+            {
+                constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                const uint64_t nowNs = SDL_GetTicksNS();
+                HE::XessFg::Frame f;
+                f.cmd = p.cmdList.Get();
+                f.frameId = p.xfgFrameId;
+                f.depth   = { p.viewportDepth.Get(), uint32_t(D3D12_RESOURCE_STATE_DEPTH_WRITE), p.sceneW, p.sceneH };
+                f.motion  = { p.taaVelocityRT.Get(), uint32_t(p.taaVelocityState), p.sceneW, p.sceneH };
+                f.hudless = { p.fgHudless.Get(), uint32_t(kRead), bbW, bbH };
+                if (p.fgUi && p.fgUiState == kRead)
+                    f.ui = { p.fgUi.Get(), uint32_t(kRead), bbW, bbH };
+                f.view = p.m_renderWorld.camera.view;
+                f.proj = p.m_renderWorld.camera.projection;
+                f.jitter = p.fsrJitter;
+                // Velocity is uvNow - uvPrev at the scene size; XeSS-FG wants pixels back to the previous frame.
+                f.mvecScale = glm::vec2(-float(p.sceneW), -float(p.sceneH));
+                f.frameMs = p.fgLastNs ? float(double(nowNs - p.fgLastNs) * 1e-6) : 0.0f;
+                f.reset = !p.xfgWasOn;
+                p.fgLastNs = nowNs;
+                if (!xfg.tag(f))
+                {
+                    static bool s_xtagLogged = false;
+                    if (!s_xtagLogged) { s_xtagLogged = true; HE_LOG_WARN(RHI, "%s", "D3D12Renderer: XeSS-FG tags failed"); }
+                }
+            }
+            if (xfgOn != p.xfgWasOn || xfgOn) xfg.setEnabled(xfgOn, p.fgWanted);
+            if (xfgOn && !p.xfgWasOn) { p.xfgRendered = p.xfgShown = 0; for (uint32_t& c : p.xfgPerFrame) c = 0; }
+            p.xfgWasOn = xfgOn;
+        }
 
         // The overlay (if any) draws on top of the copied image.
         p.cmdList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -14758,6 +16119,13 @@ void D3D12Renderer::Render()
             p.renderUIPass12(p.cmdList.Get(), p.frameIndex, p.width, p.height, m_contentManager);
         }
     }
+    // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).
+    if (p.mbRealFrame)
+    {
+        p.mbPrevViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        p.mbHasPrev      = true;
+        p.mbRealFrame    = false;   // a still taken before the next Render() is not one
+    }
 
     // Overlay (ImGui) records into this command list and binds its own SRV heap.
     if (m_overlayCallback)
@@ -14786,12 +16154,87 @@ void D3D12Renderer::Render()
     {
         HE_PROFILE_SCOPE_N("SubmitPresent");
         p.cmdQueue->ExecuteCommandLists(1, lists);
+        // Anti-Lag 2 with FSR frame generation (AMD's README): the frame's rendering is submitted; the swapchain FFX
+        // presents through carries the context, so FSR 3.1.1+ marks the interpolated frames itself.
+        if (p.fsr.swapchainReplaced() && p.antiLag.available())
+        {
+            p.antiLag.markEndOfFrameRendering();
+            p.antiLag.tagSwapchainForFsrFg(p.swapchain.Get());
+        }
+        sl.marker(HE::StreamlineDlss::Marker::RenderSubmitEnd);
+        sl.marker(HE::StreamlineDlss::Marker::PresentStart);
+        xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitEnd);
+        xfg.marker(p.xfgFrameId, HE::XessFg::Marker::PresentStart);
+        xfg.setPresentId(p.xfgFrameId);
         // PRESENT_ALLOW_TEARING is only valid on a swapchain created with the matching
         // flag AND when unsynced (sync interval 0). Gate it on the queried capability.
         if (p.vsync)
             prHr = p.swapchain->Present(1, 0);
         else
             prHr = p.swapchain->Present(0, p.allowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        sl.marker(HE::StreamlineDlss::Marker::PresentEnd);
+        xfg.marker(p.xfgFrameId, HE::XessFg::Marker::PresentEnd);
+    }
+    // HE_XESS_FG_STATS=1: frames XeSS-FG showed per rendered one (its last present's count), every 240 game frames — the
+    // DLSS-G line's format, so scripts/dlssg-witness/fgstats.ps1 reads both.
+    if (xfg.swapchainReplaced() && p.swapchainPostFx)
+    {
+        static const bool s_xStats = [] { const char* e = std::getenv("HE_XESS_FG_STATS"); return e && *e == '1'; }();
+        HE::XessFg::PresentStatus st;
+        if (s_xStats && xfg.lastPresent(st))
+        {
+            p.xfgShown += st.framesPresented;
+            ++p.xfgPerFrame[std::min<uint32_t>(st.framesPresented, 3)];
+            if (++p.xfgRendered % 240 == 0)
+            {
+                HE_LOG_INFO(RHI, "D3D12Renderer: XeSS-FG (%s): %llu shown / %llu rendered = %.2f, status 0x%x; last 240: "
+                            "%u x0 %u x1 %u x2 %u x3+; foreground %d",
+                            p.xfgWasOn ? "on" : "off", static_cast<unsigned long long>(p.xfgShown),
+                            static_cast<unsigned long long>(p.xfgRendered), double(p.xfgShown) / double(p.xfgRendered),
+                            unsigned(st.result), p.xfgPerFrame[0], p.xfgPerFrame[1], p.xfgPerFrame[2], p.xfgPerFrame[3],
+                            GetForegroundWindow() == p.hwnd ? 1 : 0);
+                for (uint32_t& c : p.xfgPerFrame) c = 0;
+            }
+        }
+    }
+    ++p.xfgFrameId;
+    // HE_DLSS_FG_STATS=1: frames DLSS-G showed per rendered one (its own count, slDLSSGGetState), every 240 game frames.
+    if (sl.frameGenLoaded() && p.swapchainPostFx)
+    {
+        static const bool s_dgStats = [] { const char* e = std::getenv("HE_DLSS_FG_STATS"); return e && *e == '1'; }();
+        HE::StreamlineDlss::FrameGenState st;
+        if (s_dgStats && sl.frameGenState(st))
+        {
+            p.dlssgShown += st.presented;
+            ++p.dlssgPerFrame[std::min<uint32_t>(st.presented, 3)];
+            if (prHr == DXGI_STATUS_OCCLUDED) ++p.dlssgOccluded;
+            if (++p.dlssgRendered % 240 == 0)
+            {
+                // Per interval: how many frames showed 0 / 1 / 2 / 3+, Present's occluded answers, and the window's state.
+                HE_LOG_INFO(RHI, "D3D12Renderer: DLSS-G (%s): %llu shown / %llu rendered = %.2f, status 0x%x; last 240: "
+                            "%u x0 %u x1 %u x2 %u x3+, %u occluded; foreground %d visible %d",
+                            p.dlssgWasOn ? "on" : "off", static_cast<unsigned long long>(p.dlssgShown),
+                            static_cast<unsigned long long>(p.dlssgRendered), double(p.dlssgShown) / double(p.dlssgRendered), st.status,
+                            p.dlssgPerFrame[0], p.dlssgPerFrame[1], p.dlssgPerFrame[2], p.dlssgPerFrame[3], p.dlssgOccluded,
+                            GetForegroundWindow() == p.hwnd ? 1 : 0, IsWindowVisible(p.hwnd) ? 1 : 0);
+                for (uint32_t& c : p.dlssgPerFrame) c = 0;
+                p.dlssgOccluded = 0;
+            }
+        }
+    }
+
+    // HE_FSR_FG_STATS=1: frames FSR generated against frames rendered, every 240 game frames (DXGI's PresentCount is
+    // no witness in a window: it stalls while the compositor owns the frame). ~1 with FG 2x, 0 without.
+    if (p.swapchainPostFx)
+    {
+        static const bool s_fgStats = [] { const char* e = std::getenv("HE_FSR_FG_STATS"); return e && *e == '1'; }();
+        if (s_fgStats && ++p.fgPresents % 240 == 0)
+        {
+            const uint64_t gen = p.fsr.generatedFrames();
+            HE_LOG_INFO(RHI, "D3D12Renderer: frames (FG %s): %llu generated / %llu rendered = %.2f",
+                        p.fgWasOn ? "on" : "off", static_cast<unsigned long long>(gen - p.fgStatsBase),
+                        static_cast<unsigned long long>(p.fgPresents), double(gen - p.fgStatsBase) / double(p.fgPresents));
+        }
     }
 
     // A failed Present usually means the device was removed/reset. Log the reason +
@@ -14851,6 +16294,22 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     // chain SSR needs — false only if a TAA shader or PSO failed. Only the
     // direct swapchain fallback renders unjittered (taaFrame).
     c.supportsTemporalAA = m_impl->taaReady();
+    // AMD FSR: the loader DLL opened at Initialize; it takes TAA's jitter + velocity, so TAA's readiness too.
+    c.supportsFSR        = c.supportsTemporalAA && m_impl->fsr.available();
+    c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
+    c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
+    // Smaller scene targets only with an upscaler to bring them up (sceneSizeFor): a temporal one, else FSR 1.
+    c.supportsRenderScale = (m_impl->fsr1Ready || c.supportsFSR || c.supportsDLSS || c.supportsXeSS) && m_impl->postFxReady;
+    // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration).
+    c.maxFrameGeneration = (c.supportsFSR && m_impl->fsr.frameGenAvailable(m_impl->device.Get())) ? 2 : 1;
+    // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler): as many as the GPU offers.
+    c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
+                             ? HE::StreamlineDlss::instance().frameGenMax() : 1;
+    c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
+    // Intel XeSS-FG (with XeSS as the upscaler): 2x on a non-Intel GPU, more on Arc.
+    c.maxFrameGenerationXeSS = (c.supportsXeSS && HE::XessFg::instance().available()) ? HE::XessFg::instance().maxMultiplier() : 1;
+    c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
+    c.supportsAntiLag = m_impl->antiLag.available();
     // Deferred (Thema 150): G-buffer PSOs + resolve built at Initialize. Like
     // SSR/TAA it lives on the viewport frame's HDR target (Render()'s
     // usingHDR branch); the LDR viewport branch, the direct-swapchain branch
@@ -15859,6 +17318,8 @@ void D3D12Renderer::rvtStillEnter(uint32_t width, uint32_t height)
     st.liveDsvHeap    = std::move(p.viewportDsvHeap);
     st.liveW          = p.viewportW;
     st.liveH          = p.viewportH;
+    st.liveSceneW     = p.sceneW;
+    st.liveSceneH     = p.sceneH;
     st.liveReqW       = p.viewportReqW;
     st.liveReqH       = p.viewportReqH;
     st.liveState      = p.viewportState;
@@ -15904,6 +17365,8 @@ void D3D12Renderer::rvtStillLeave()
     p.viewportDsvHeap    = std::move(st.liveDsvHeap);
     p.viewportW          = st.liveW;
     p.viewportH          = st.liveH;
+    p.sceneW             = st.liveSceneW;
+    p.sceneH             = st.liveSceneH;
     p.viewportReqW       = st.liveReqW;
     p.viewportReqH       = st.liveReqH;
     p.viewportState      = st.liveState;
@@ -15922,7 +17385,8 @@ void D3D12Renderer::rvtStillLeave()
     p.createDepthSrv(p.viewportDepth.Get(), D3D12RendererImpl::k_decalViewportDepthSlot);
     // Intermediates back to the live size (see above). No live viewport (the
     // direct-to-swapchain path) means nothing reads them; leave them.
-    if (st.liveW && st.liveH && (st.liveW != st.w || st.liveH != st.h))
+    // An upscaled live set always: the still's hdrRT was made at its full size, the live depth is the scene size.
+    if (st.liveW && st.liveH && (st.liveW != st.w || st.liveH != st.h || p.sceneScaled()))
         p.createPostFXResources(st.liveW, st.liveH);
     // The SSR history is the screenshot camera's now (a same-size request kept
     // the targets, and the frame just captured into them). So is TAA's: the
@@ -16529,12 +17993,32 @@ void D3D12Renderer::SetBloomSettings(const BloomSettings& s)
     m_impl->bloomStrength  = s.intensity;
 }
 
+void D3D12Renderer::SetMotionBlurSettings(const MotionBlurSettings& s)
+{
+    m_impl->mbEnabled   = s.enabled;   // the targets follow on first use (ensureMotionBlurTargets)
+    m_impl->mbIntensity = s.intensity;
+    m_impl->mbMaxBlur   = s.maxBlur;
+}
+
 void D3D12Renderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 {
     // The TAA targets follow at the top of the next Render (syncTaaTargets) —
     // not here, where a command list may be recording.
     m_impl->aaMethod    = IRenderer::ResolveAAMethod(s.method, GetCapabilities());
     m_impl->aaSharpness = std::clamp(s.sharpness, 0.0f, 1.0f);
+    // The scene size follows at the top of the next Render too (sceneSizeFor); below 1 with a temporal upscaler or FSR 1.
+    m_impl->renderScale = std::isfinite(s.renderScale) ? s.renderScale : 1.0f;
+}
+
+void D3D12Renderer::SetFrameGeneration(int multiplier)
+{
+    m_impl->fgWanted = multiplier;   // acted on in Render(): the game's swapchain frames, with FSR (maxFrameGeneration)
+}
+
+void D3D12Renderer::SetLowLatencyMode(int mode)
+{
+    HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
+    m_impl->antiLag.setEnabled(mode >= 1);                // AMD Anti-Lag 2: on / off (no boost); a no-op without it
 }
 
 void D3D12Renderer::InvalidateMaterial(const HE::UUID& materialId)

@@ -225,9 +225,11 @@ struct HE_API ProjectRenderDefaults
 #define HE_PROJECT_GRAPHICS_FIELDS(X) \
     /* Quality */ \
     X(int,   renderPath,                 1,     RenderPath,                0.0,    1.0) \
-    X(int,   antiAliasing,               1,     AntiAliasing,              0.0,    4.0) \
+    X(int,   antiAliasing,               1,     AntiAliasing,              0.0,    7.0) /* to XeSS (AAMethod) */ \
     X(float, aaSharpness,                0.35f, AASharpness,               0.0,    1.0) \
     X(float, renderScale,                1.0f,  RenderScale,               0.25,   2.0) \
+    X(int,   frameGeneration,            1,     FrameGeneration,           1.0,    6.0) \
+    X(bool,  frameGenerationDynamic,     false, FrameGenerationDynamic,    0.0,    1.0) /* NVIDIA dynamic MFG */ \
     X(bool,  specularAA,                 true,  SpecularAA,                0.0,    1.0) \
     X(float, specularAAStrength,         1.0f,  SpecularAAStrength,        0.0,    2.0) \
     X(bool,  occlusionCulling,           false, OcclusionCulling,          0.0,    1.0) \

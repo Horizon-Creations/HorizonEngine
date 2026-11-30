@@ -3391,6 +3391,20 @@ void GameApplication::OnRender(float deltaTime)
 	// frame has a viewpoint, and a fly-camera controller there would answer WASD
 	// while the user is typing into a text field.
 	if (!m_appMode) updateCameraController(gameDt);
+	// HE_GAME_CAMSWEEP=<degrees>: a witness pan — the scene camera yaws back and forth by that much (a 4 s period), so frame
+	// generation and the upscalers are judged in motion without anyone at the controls (scripts/dlssg-witness).
+	static const float s_camSweep = [] { const char* e = std::getenv("HE_GAME_CAMSWEEP"); return e ? float(std::atof(e)) : 0.0f; }();
+	if (s_camSweep > 0.0f && m_world && !m_appMode)
+		for (auto e : m_world->registry().view<TransformComponent, CameraComponent>())
+		{
+			static float s_baseYaw = m_world->registry().get<TransformComponent>(e).rotation.y;
+			static double s_t = 0.0;
+			s_t += deltaTime;
+			auto& tc = m_world->registry().get<TransformComponent>(e);
+			tc.rotation.y = s_baseYaw + s_camSweep * float(std::sin(s_t * 6.283185307 / 4.0));
+			tc.dirty = true;
+			break;
+		}
 
 	// Floating origin, when the project switched it on: once the camera is far
 	// out, the world moves back under it (HE::shiftWorldOrigin). Here, after
@@ -3594,6 +3608,7 @@ void GameApplication::OnRender(float deltaTime)
 			IRenderer::AntiAliasingSettings aaOff;
 			aaOff.method = static_cast<int>(HE::AAMethod::Off);
 			r->SetAntiAliasingSettings(aaOff);
+			r->SetFrameGeneration(1);
 			// Forward: the deferred path builds a G-buffer and runs a fullscreen
 			// lighting resolve, for surfaces that do not exist here.
 			r->SetRenderPath(HE::RenderPath::Forward);
@@ -3704,12 +3719,21 @@ void GameApplication::OnRender(float deltaTime)
 			// IRenderer::ResolveAAMethod fallback itself, so a config authored on a
 			// Metal machine opens sanely in a D3D11 build of the same game.
 			IRenderer::AntiAliasingSettings aa;
-			aa.method             = GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1);
+			// The player's upscaler and its mode (settings.setUpscaler …) over the configured ones.
+			aa.method             = HE::api::settings::aaMethodFor(GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1));
 			aa.sharpness          = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("AASharpness", 0.35f));
-			aa.renderScale        = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
+			aa.renderScale        = HE::api::settings::renderScaleFor(
+				static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f)));
 			aa.specularAA         = GlobalState::getInstance().getCustomConfigBool("SpecularAA", true);
 			aa.specularAAStrength = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("SpecularAAStrength", 1.0f));
 			r->SetAntiAliasingSettings(aa);
+			// The player's (settings.setFrameGeneration); 1 = off. HE_GAME_FRAMEGEN=n forces it for a witness run.
+			static const char* s_fgOverride = std::getenv("HE_GAME_FRAMEGEN");
+			r->SetFrameGeneration(s_fgOverride && *s_fgOverride ? std::atoi(s_fgOverride) : HE::api::settings::frameGeneration());
+			// settings.setFrameGenerationDynamic (NVIDIA dynamic MFG); HE_GAME_FRAMEGEN_DYNAMIC=1 forces it for a witness run.
+			static const bool s_fgDynamic = [] { const char* e = std::getenv("HE_GAME_FRAMEGEN_DYNAMIC"); return e && *e == '1'; }();
+			r->SetFrameGenerationDynamic(s_fgDynamic || HE::api::settings::frameGenerationDynamic());
+			r->SetLowLatencyMode(HE::api::settings::lowLatencyModeFor());   // settings.setLowLatency (Reflex)
 
 			// Render path — same config.json key the editor's Preferences combo
 			// writes ("RenderPath": 0 = Forward, 1 = Deferred), capability-gated. An absent
@@ -3841,6 +3865,28 @@ void GameApplication::installPlayerSettings()
 		if (!m_audioEngine.isInitialized()) return 1.0f;
 		return bus == HE::api::settings::kMaster ? m_audioEngine.getMasterVolume()
 		                                         : m_audioEngine.getBusVolume(bus);
+	};
+	// No apply hook for the upscaler: the renderer-settings push in OnRender
+	// reads the choice every frame (settings::aaMethodFor / renderScaleFor).
+	host.upscaler    = HE::api::settings::upscalerNameOf(GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1));
+	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
+	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
+	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
+	host.graphicsSupport = [this]
+	{
+		HE::api::settings::GraphicsSupport g;
+		IRenderer* const r = renderer();
+		if (!r || m_appMode) return g;   // an application draws no world to upscale
+		const IRenderer::Capabilities c = r->GetCapabilities();
+		g.fsr = c.supportsFSR; g.dlss = c.supportsDLSS; g.xess = c.supportsXeSS; g.metalFX = c.supportsMetalFX;
+		g.renderScale        = c.supportsRenderScale;
+		g.maxFrameGeneration = c.maxFrameGeneration;
+		g.maxFrameGenerationDLSS = c.maxFrameGenerationDLSS;
+		g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
+		g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
+		g.reflex = c.supportsReflex;
+		g.antiLag = c.supportsAntiLag;
+		return g;
 	};
 	HE::api::settings::install(std::move(host));
 }

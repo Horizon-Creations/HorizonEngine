@@ -174,6 +174,10 @@ enum class AAMethod : int
     SMAA    = 2, // edge detect + pattern classification + coverage blend
     TAA     = 3, // jittered projection + velocity reprojection + history
     MetalFX = 4, // MTLFXTemporalScaler (Apple Silicon) — TAA quality from the OS
+    FSR     = 5, // AMD FSR (FidelityFX API: FSR 3.1.x, FSR 4 on RDNA 4), D3D12 / Vulkan; the SDK's runtime DLLs
+                 // (docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md)
+    DLSS    = 6, // NVIDIA DLSS Super Resolution / DLAA (RTX) through NVIDIA Streamline, D3D12 / Vulkan / D3D11 (supportsDLSS)
+    XeSS    = 7, // Intel XeSS Super Resolution, D3D12 / Vulkan (supportsXeSS)
 };
 
 // ─── Viewport view mode ──────────────────────────────────────────────────────
@@ -332,6 +336,31 @@ public:
         // MetalFX temporal scaling (A5). Metal on Apple Silicon with a macOS
         // that has MTLFXTemporalScaler; implies supportsTemporalAA (same inputs).
         bool supportsMetalFX = false;
+        // AMD FSR upscaling / native AA: the FSR runtime DLLs loaded and a context made for this device. Implies
+        // supportsTemporalAA (the same jitter and velocity feed it).
+        bool supportsFSR = false;
+        // NVIDIA DLSS (D3D12 / Vulkan through Streamline, RTX GPUs; D3D11 at native size) / Intel XeSS (D3D12 / Vulkan,
+        // SM 6.4 DP4a or Intel XMX) super resolution; the
+        // editor lists an unsupported one greyed out.
+        bool supportsDLSS = false;
+        bool supportsXeSS = false;
+        // AntiAliasingSettings::renderScale sizes the scene targets (render below the window, upscale after). Off =
+        // the backend ignores it and renders at the viewport size; the editor greys the slider, settings.upscalerModes
+        // answers NativeAA only.
+        bool supportsRenderScale = false;
+        // Frame generation: the most frames shown per rendered one (2 = one generated in between). 1 = none.
+        // maxFrameGeneration is FSR's (with FSR as the upscaler) or Metal's MetalFX interpolation (with MetalFX; macOS 26),
+        // maxFrameGenerationDLSS NVIDIA DLSS-G's (with DLSS; more than 2x on GPUs with multi frame generation).
+        int  maxFrameGeneration = 1;
+        int  maxFrameGenerationDLSS = 1;
+        int  maxFrameGenerationXeSS = 1;   // Intel XeSS-FG's (with XeSS; D3D12; 2x on non-Intel GPUs)
+        // NVIDIA dynamic multi frame generation (DLSS-G's eDynamic: the multiplier follows the display rate, up to the
+        // chosen one; SetFrameGenerationDynamic).
+        bool dynamicFrameGenerationDLSS = false;
+        // NVIDIA Reflex low latency (D3D12 / Vulkan with Streamline on an NVIDIA GPU; SetLowLatencyMode).
+        bool supportsReflex = false;
+        // AMD Anti-Lag 2 (D3D11 / D3D12 / Vulkan on an AMD GPU whose driver offers it; SetLowLatencyMode >= 1 = on).
+        bool supportsAntiLag = false;
         // A second window with its own widget tree (docs/he-apps-plan.md §13.3).
         // Reported by the backends that actually DRAW into one: Software (its own
         // SDL surface per window) and Metal (a layer per window). OpenGL, Vulkan
@@ -406,6 +435,9 @@ public:
         // Objects the occlusion culler removed from the frustum-visible set this
         // frame (0 when it is off). visibleObjects already excludes them.
         uint32_t occlusionCulled = 0;
+        // Images the display gets per rendered frame: 2 while frame generation shows a generated one in between
+        // (Metal's MetalFX interpolation), else 1. The stats card shows the rate that follows from it.
+        uint32_t framesShown = 1;
         double   vramUsedMB = 0.0, vramBudgetMB = 0.0;
         // Which GPU-timing path actually produced `passes` this frame (a static
         // literal): "detailed" (one cmdbuf/pass, serialized, exclusive+additive),
@@ -489,18 +521,45 @@ public:
         float specularAAStrength = 1.0f;  // 0 … 2, scales the variance term
     };
     virtual void SetAntiAliasingSettings(const AntiAliasingSettings& /*settings*/) {}
+    // Frame generation (Capabilities::maxFrameGeneration): frames shown per rendered one, 1 = off. Only the packaged
+    // game's swapchain generates (the editor viewport is no swapchain), and only with FSR (D3D12 / Vulkan), DLSS or
+    // MetalFX (Metal, with the display's sync on) as the AA method.
+    virtual void SetFrameGeneration(int /*multiplier*/) {}
+    // NVIDIA Reflex low latency (Capabilities::supportsReflex): 0 off, 1 on, 2 on + boost. With DLSS frame generation the
+    // backend keeps it at least on (NVIDIA requires it).
+    virtual void SetLowLatencyMode(int /*mode*/) {}
 
     // The one place the fallback chain lives, so five backends cannot disagree
     // about what "TAA on a machine without TAA" means. `caps` is normally the
     // backend's own GetCapabilities().
     static HE::AAMethod ResolveAAMethod(int requested, const Capabilities& caps)
     {
-        if (requested < 0 || requested > static_cast<int>(HE::AAMethod::MetalFX))
+        if (requested < 0 || requested > static_cast<int>(HE::AAMethod::XeSS))
             return HE::AAMethod::FXAA;
         HE::AAMethod m = static_cast<HE::AAMethod>(requested);
+        // A vendor upscaler that is not there becomes the one that runs on every GPU, then the chain below.
+        if (m == HE::AAMethod::DLSS    && !caps.supportsDLSS)        m = HE::AAMethod::FSR;
+        if (m == HE::AAMethod::XeSS    && !caps.supportsXeSS)        m = HE::AAMethod::FSR;
+        if (m == HE::AAMethod::FSR     && !caps.supportsFSR)         m = caps.supportsMetalFX ? HE::AAMethod::MetalFX : HE::AAMethod::TAA;
         if (m == HE::AAMethod::MetalFX && !caps.supportsMetalFX)     m = HE::AAMethod::TAA;
         if (m == HE::AAMethod::TAA     && !caps.supportsTemporalAA)  m = HE::AAMethod::SMAA;
         return m;
+    }
+
+    // One axis of the scene's render size for an upscaler: the display axis times the scale, rounded, never 0. The scale
+    // is clamped to [1/4, 1] — an upscaler renders smaller, never larger (supersampling is not an upscaler's job).
+    static uint32_t UpscaleRenderSize(uint32_t display, float scale)
+    {
+        const float s = scale > 0.25f ? (scale < 1.0f ? scale : 1.0f) : 0.25f;   // NaN lands on 1/4 too
+        const uint32_t r = static_cast<uint32_t>(static_cast<float>(display) * s + 0.5f);
+        return r > display ? display : (r > 0u ? r : 1u);
+    }
+    // The texture mip bias while FSR upscales (AMD's formula, super-resolution-upscaler.md "Mipmap biasing"):
+    // log2(render / display) - 1, e.g. -2 at Performance (half per axis), -1 at native AA.
+    static float UpscaleMipBias(uint32_t renderW, uint32_t displayW)
+    {
+        if (!renderW || !displayW) return 0.0f;
+        return std::log2(static_cast<float>(renderW) / static_cast<float>(displayW)) - 1.0f;
     }
 
     // ── SSAO (screen-space ambient occlusion) ───────────────────────────────
@@ -640,7 +699,9 @@ public:
     //   maxBlur   — cap on the smear length in pixels at 720p (scales with the
     //               target height), so a camera cut is one bad-ish frame and
     //               not a full-screen wipe
-    // Implemented by the OpenGL and Metal backends; the others ignore it. Off by
+    // Implemented by every GPU backend (D3D11 / D3D12 / Vulkan since the port of
+    // GL's two passes; HorizonRendering/MotionBlurShared.h holds the shared
+    // reprojection); the software renderer ignores it. Off by
     // default, and off (or a camera that did not move) = the image is
     // byte-identical to the pass not existing.
     struct MotionBlurSettings
@@ -1181,6 +1242,20 @@ public:
     void SetLandscapeProvider(HE::LandscapeProvider p) { m_landscapeProvider = std::move(p); }
     const HE::LandscapeProvider& GetLandscapeProvider() const { return m_landscapeProvider; }
 
+    // ── Dynamic frame generation (Capabilities::dynamicFrameGenerationDLSS) ──
+    // On: DLSS-G picks the multiplier per frame to meet the display's rate, SetFrameGeneration's being the most it may
+    // use (1 = off stays off). Pushed by the game every frame. Plain storage, not virtual, for the reason
+    // SetWaterRipples gives; the member sits after every other one.
+    void SetFrameGenerationDynamic(bool on) { m_frameGenDynamic = on; }
+    bool GetFrameGenerationDynamic() const { return m_frameGenDynamic; }
+
+    // ── Latency: the point right before a frame polls input ───────────────────
+    // Application's loop calls LatencyInputPoint() just before it polls events; a backend with a latency reducer that
+    // wants that point (AMD Anti-Lag 2: "just before the input is polled") installs its hook once. Not virtual, for the
+    // reason SetWaterRipples gives; the member sits after every other one.
+    void LatencyInputPoint() { if (m_latencyInputPoint) m_latencyInputPoint(); }
+    void SetLatencyInputPointHook(std::function<void()> hook) { m_latencyInputPoint = std::move(hook); }
+
 protected:
     OverlayCallback      m_overlayCallback;
     HE::RenderPath       m_renderPath           = HE::RenderPath::Forward;
@@ -1200,4 +1275,6 @@ protected:
     // Last: appended after every older member so their offsets stay where they were.
     WaterRippleBlock     m_waterRipples;
     HE::LandscapeProvider m_landscapeProvider;
+    bool                 m_frameGenDynamic = false;
+    std::function<void()> m_latencyInputPoint;
 };
