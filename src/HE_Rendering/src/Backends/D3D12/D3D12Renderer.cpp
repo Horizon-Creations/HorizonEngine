@@ -1945,6 +1945,11 @@ struct D3D12RendererImpl
     float     mbIntensity = 0.5f, mbMaxBlur = 24.0f;
     glm::mat4 mbPrevViewProj{ 1.0f };
     ComPtr<ID3D12RootSignature>  taaVelocityRootSig;  // [0] root CBV b0 (HE::TaaVelocityConstants)
+    // Static velocity (Hive 356 step 6): the camera's own motion of every pixel the depth holds, from that depth, before the
+    // objects' pass. A foliage cluster is static, so its plants need no draws of their own — and their alpha-cut cards no
+    // longer paint the card's motion over the ground behind the leaves. [0] 32 constants (two mat4), [1] table t0 = depth.
+    ComPtr<ID3D12RootSignature>  taaStaticVelRootSig;
+    ComPtr<ID3D12PipelineState>  taaStaticVelPSO;
     ComPtr<ID3D12RootSignature>  taaResolveRootSig;   // [0] 4 constants b0, [1] table t0..t2, s0
     ComPtr<ID3D12PipelineState>  taaVelocityPSO, taaResolvePSO, taaSharpenPSO;
     // Skinned meshes' velocity: root CBVs b0 (the constants), b2 (this frame's palette, the skinned pass's bones-ring
@@ -2055,6 +2060,10 @@ struct D3D12RendererImpl
         D3D12_RANGE rr{ 0, static_cast<SIZE_T>(velReadback->GetDesc().Width) };
         if (FAILED(velReadback->Map(0, &rr, reinterpret_cast<void**>(const_cast<uint8_t**>(&px)))) || !px) return;
         std::vector<uint8_t> img(static_cast<size_t>(f.Width) * f.Height);
+        // HE_TAA_VELOCITY_RAW=<file>: the signed motion in pixels, float x/y per pixel, rows top-down (A/Bs of a convention).
+        std::vector<float> raw;
+        const char* rawPath = std::getenv("HE_TAA_VELOCITY_RAW");
+        if (rawPath && *rawPath) raw.reserve(static_cast<size_t>(f.Width) * f.Height * 2);
         uint64_t moving = 0;
         double sumPx = 0.0;
         for (UINT y = 0; y < f.Height; ++y)
@@ -2064,6 +2073,7 @@ struct D3D12RendererImpl
             {
                 const float vx = glm::unpackHalf1x16(row[2 * x]) * float(f.Width);
                 const float vy = glm::unpackHalf1x16(row[2 * x + 1]) * float(f.Height);
+                if (rawPath && *rawPath) { raw.push_back(vx); raw.push_back(vy); }
                 const float m = std::sqrt(vx * vx + vy * vy);
                 if (m > 0.25f) { ++moving; sumPx += m; }
                 img[static_cast<size_t>(y) * f.Width + x] = static_cast<uint8_t>(std::min(255.0f, m * 16.0f));
@@ -2076,6 +2086,12 @@ struct D3D12RendererImpl
             {
                 std::fprintf(fp, "P5\n%u %u\n255\n", f.Width, f.Height);
                 std::fwrite(img.data(), 1, img.size(), fp);
+                std::fclose(fp);
+            }
+        if (!raw.empty())
+            if (FILE* fp = std::fopen(rawPath, "wb"))
+            {
+                std::fwrite(raw.data(), sizeof(float), raw.size(), fp);
                 std::fclose(fp);
             }
         HE_LOG_INFO(RHI, "D3D12Renderer: velocity %ux%u: %llu px moving > 0.25 px (%.2f %%), mean %.3f px", f.Width, f.Height,
@@ -2639,6 +2655,60 @@ struct D3D12RendererImpl
                    && makeMbPSO(mbVelRootSig.Get(), mbvB.Get(), DXGI_FORMAT_R16G16_FLOAT, mbVelPSO)
                    && makeMbPSO(mbBlurRootSig.Get(), mbbB.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, mbBlurPSO);
             if (!mbReady) HE_LOG_WARN(RHI, "%s", "D3D12Renderer: motion blur unavailable (its shaders or pipelines did not build)");
+        }
+
+        // TAA static velocity: the fog's shape again (fullscreen VS, depth table, point clamp) with 32 constants:
+        // now = clean viewProj * inverse(jittered viewProj), prev = last frame's * the same inverse. The pixel's surface point
+        // is where the jittered raster put it, so its motion is measured exactly as the objects' pass measures a vertex's
+        // (kTaaVelocityHLSL); the sky (depth 1) keeps the clear's zero. Optional: without it the plants draw as before.
+        {
+            static const char* kTaaStaticVelHLSL = R"HLSL(
+Texture2D uDepth : register(t0);
+cbuffer CB : register(b0) { float4x4 uNow; float4x4 uPrev; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float2 main(In i) : SV_Target
+{
+    float d = uDepth.Load(int3(int2(i.pos.xy), 0)).r;
+    if (d >= 1.0) discard;
+    float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
+    float4 now  = mul(uNow, ndc);
+    float4 prev = mul(uPrev, ndc);
+    return (now.xy / max(now.w, 1e-6) - prev.xy / max(prev.w, 1e-6)) * float2(0.5, -0.5);   // uvNow - uvPrev
+}
+)HLSL";
+            ComPtr<ID3DBlob> svB;
+            D3D12_DESCRIPTOR_RANGE r0{}; r0.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            r0.NumDescriptors = 1; r0.BaseShaderRegister = 0;
+            D3D12_ROOT_PARAMETER params[2]{};
+            params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            params[0].Constants = { 0, 0, 32 };
+            params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[1].DescriptorTable = { 1, &r0 };
+            params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            D3D12_ROOT_SIGNATURE_DESC rsd{};
+            rsd.NumParameters = 2; rsd.pParameters = params;
+            ComPtr<ID3DBlob> sig, err;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+            pd.VS = { vsB->GetBufferPointer(), vsB->GetBufferSize() };
+            pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            pd.SampleMask = UINT_MAX;
+            pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            pd.DepthStencilState.DepthEnable = FALSE;
+            pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            pd.NumRenderTargets = 1; pd.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT;
+            pd.SampleDesc.Count = 1;
+            const bool ok = compile(kTaaStaticVelHLSL, "main", "ps_5_0", svB)
+                && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+                && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&taaStaticVelRootSig)));
+            if (ok)
+            {
+                pd.pRootSignature = taaStaticVelRootSig.Get();
+                pd.PS = { svB->GetBufferPointer(), svB->GetBufferSize() };
+                if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaStaticVelPSO)))) taaStaticVelPSO.Reset();
+            }
+            if (!taaStaticVelPSO) HE_LOG_WARN(RHI, "%s", "D3D12Renderer: TAA static velocity unavailable (plants draw their own velocity)");
         }
 
         // Underwater caustics (Thema 185 Schritt 3): the fog's root sig / PSO shape again, only
@@ -14957,11 +15027,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         {
             p.barrier12(cl, p.taaVelocityRT.Get(), p.taaVelocityState, D3D12_RESOURCE_STATE_RENDER_TARGET);
             p.taaVelocityState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-            {
-                auto vrtv = p.taaVelocityRtvHeap->GetCPUDescriptorHandleForHeapStart();
-                auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
-                cl->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
-            }
+            const auto vrtv = p.taaVelocityRtvHeap->GetCPUDescriptorHandleForHeapStart();
+            const auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
+            cl->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
             // The tile landscape's ground stands still; the camera's own motion is its velocity. Before the meshes: the pass
             // writes no depth, so what stands on the ground overwrites it (vkls::velocityClip). It leaves its own root
             // signature and heap set; this pass sets its own next and the scene's are rebuilt at its end.
@@ -14970,6 +15038,34 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             const glm::dvec3 originNow = p.m_renderWorld.worldOrigin;
             const glm::mat4 prevHere = p.taaPrevOriginKnown ? HE::taaPrevViewProjAt(p.taaPrevViewProj, originNow, p.taaPrevOrigin)
                                                             : p.taaPrevViewProj;
+            // Static velocity from the depth first (taaStaticVelPSO): every pixel that holds geometry gets the camera's own
+            // motion; what moves of itself draws over it below. The foliage clusters are then left out of the object loop —
+            // static by definition, and their cards' cut-out texels would otherwise carry the card's motion onto the ground
+            // behind the leaves (the smear FSR / DLSS / XeSS / TAA show around foliage in a moving camera). HE_TAA_STATICVEL=0:
+            // the plants' own draws as before (A/B).
+            static const bool s_staticVel = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
+            const bool staticVel = s_staticVel && p.taaStaticVelPSO && p.viewportDepth && p.postFxSrvHeap;
+            if (staticVel)
+            {
+                struct { float now[16]; float prev[16]; } sv{};
+                static_assert(sizeof(sv) == 128, "32 root constants: the cbuffer of kTaaStaticVelHLSL");
+                const glm::mat4 now  = HE::motionBlurReproject(viewProjClean, viewProj);
+                const glm::mat4 prev = HE::motionBlurReproject(prevHere, viewProj);
+                std::memcpy(sv.now, &now[0][0], sizeof(sv.now));
+                std::memcpy(sv.prev, &prev[0][0], sizeof(sv.prev));
+                cl->OMSetRenderTargets(1, &vrtv, FALSE, nullptr);
+                p.barrier12(cl, p.viewportDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                ID3D12DescriptorHeap* svHeaps[] = { p.postFxSrvHeap.Get() };
+                cl->SetDescriptorHeaps(1, svHeaps);
+                cl->SetGraphicsRootSignature(p.taaStaticVelRootSig.Get());
+                cl->SetPipelineState(p.taaStaticVelPSO.Get());
+                cl->SetGraphicsRoot32BitConstants(0, 32, &sv, 0);
+                cl->SetGraphicsRootDescriptorTable(1, p.srvGpuHandle(p.k_underwaterFogDepthSlot));
+                cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cl->DrawInstanced(3, 1, 0, 0);
+                p.barrier12(cl, p.viewportDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                cl->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
+            }
             if (p.landscapeFrameLive && HE::landscapeD3dPassesOn() && HE::landscapePassesOn())
                 p.landscape.drawVelocity(cl, p.landscapeFrame, viewProj, viewProjClean, prevHere);
             cl->SetGraphicsRootSignature(p.taaVelocityRootSig.Get());
@@ -15007,9 +15103,11 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 // camera's own motion), as GL and Metal do (Thema 182, 2f). The
                 // entity-keyed history below holds ONE pose per entity, which a
                 // cluster must not use: every plant of a layer shares the terrain's id.
-                // One ring slot per plant, after the geometry's, up to velLimit.
+                // One ring slot per plant, after the geometry's, up to velLimit. With the static velocity above
+                // the plants are already measured — from what is really there, leaf or ground.
                 if (obj.isCluster())
                 {
+                    if (staticVel) continue;
                     cl->IASetVertexBuffers(0, 1, &mesh->vbv);
                     cl->IASetIndexBuffer(&mesh->ibv);
                     p.m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model) {
@@ -15032,6 +15130,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 const auto it = p.taaPrevTransforms.find(obj.entityId);
                 const bool known = it != p.taaPrevTransforms.end();
                 p.taaCurTransforms[obj.entityId] = obj.transform;
+                // Standing still since last frame: the static velocity above measured it already (and an alpha-cut one
+                // without painting its own motion into its holes). A first-seen object counts as standing still too.
+                if (staticVel && (!known || it->second == obj.transform)) continue;
 
                 HE::TaaVelocityConstants c;
                 c.mvpJitter = viewProj * obj.transform;

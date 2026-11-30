@@ -315,6 +315,15 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     call("settings.setUpscalerMode", { Value::ofString("Performance") });
     CHECK(call("settings.upscalerMode")[0].s == "Performance");
     CHECK(settings::renderScaleFor(1.0f) == doctest::Approx(0.5f));
+    // The whole mode table: ffx_upscale.h's per-axis ratios (1, 1.5, 1.7, 2, 3) as render scales.
+    const std::pair<const char*, float> kModeScale[] = { { "NativeAA", 1.0f }, { "Quality", 1.0f / 1.5f },
+        { "Balanced", 1.0f / 1.7f }, { "Performance", 0.5f }, { "UltraPerformance", 1.0f / 3.0f } };
+    for (const auto& [mode, scale] : kModeScale)
+    {
+        settings::setUpscalerMode(mode);
+        CHECK_MESSAGE(settings::renderScaleFor(1.0f) == doctest::Approx(scale), std::string(mode));
+    }
+    settings::setUpscalerMode("Performance");
     settings::setUpscaler("Off");
     CHECK(settings::renderScaleFor(0.8f) == doctest::Approx(0.8f));
     CHECK(settings::aaMethodFor(static_cast<int>(HE::AAMethod::FSR)) == static_cast<int>(HE::AAMethod::TAA));

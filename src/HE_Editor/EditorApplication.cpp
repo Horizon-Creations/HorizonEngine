@@ -8203,11 +8203,14 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		// patches, not as one GL_TRIANGLES instanced call a tessellation program rejects
 		// (Thema 207, step 9). A/B against HE_TESSELLATION=0 (untessellated, instanced).
 		const bool  dispMat = fm && std::string_view(fm) == "displace";
-		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat))
+		// =masked cuts every other cell of an 8x8 checker out of each face (Masked blend mode, cutoff 0.5): the alpha-cut
+		// foliage witness for the TAA / upscaler velocity behind the holes (Hive 356 step 6, HE_TAA_STATICVEL).
+		const bool  maskMat = fm && std::string_view(fm) == "masked";
+		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat || maskMat))
 		{
 			MaterialAsset mat;
 			mat.type = HE::AssetType::Material;
-			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : "FoliageGraphTest";
+			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : maskMat ? "FoliageMaskedTest" : "FoliageGraphTest";
 			HE::MaterialGraph g;
 			const int out = g.addNode(HE::MatNodeType::Output);
 			const int col = g.addNode(HE::MatNodeType::ConstColor);
@@ -8215,6 +8218,15 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			g.connect(col, 0, out, 0);
 			if (windMat)
 				g.connect(g.addNode(HE::MatNodeType::WindSway), 0, out, HE::kMatOutputWPOPin);
+			if (maskMat)
+			{
+				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Masked);
+				g.findNode(out)->p[2] = 0.5f;
+				const int uv = g.addNode(HE::MatNodeType::UV);   // explicit: an unwired UV pin may read zero
+				const int ck = g.addNode(HE::MatNodeType::Checker);
+				g.connect(uv, 0, ck, 0);
+				g.connect(ck, 0, out, HE::kMatOutputOpacityPin);
+			}
 			if (dispMat)
 			{
 				const char* dc = std::getenv("HE_DUMP_DISPCONST");
