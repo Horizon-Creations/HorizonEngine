@@ -352,6 +352,11 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   moving px, signed fields differ max 0.0024 / 0.0051 px; validation / debug layer clean. Anti-Lag 2 on NN-WS03's AMD
   Radeon iGPU (RDNA 2, driver 32.0.21034.41): D3D12, D3D11 and Vulkan exported games log "available" + "on", D3D12 with FSR
   FG 2x (240/240), 0 errors, no Update failure. FSR's loader on that iGPU also offers only 3.1.6 / 2.3.4.
+  **FSR 1 GPU time** (editor dump `HE_DUMP_GPUTIME=300,2560x1440`, SHADOWINSTTEST + GI, FXAA, 3 interleaved pairs, median
+  ms 1.0 → 0.5): OpenGL 6.78 → 2.40 (−4.4 every pair), Vulkan 6.2 → 3.4-4.6 (−1.6…−2.8), D3D12 6.6 → 5.5-6.0 (−0.6…−1.1),
+  D3D11 a flat ~30 ms both ways (no usable GPU time with GI on). Without GI D3D12 / D3D11 at 0.5 are bimodal: min 2.5 ms
+  (= GL's scaled cost) but median 5.5-6.0 / p90 8.4 — a light scene on the 4070 (clocks), not judged; step 25 needs a
+  GPU-bound scene (make-heavy-scene.ps1) to say more.
   **Not verified (24-27):** the alpha-cut foliage case in a picture (HE_DUMP_FOLIAGETEST draws nothing on this branch:
   legacy TerrainComponent); a moving object's own velocity over the static field; Anti-Lag's latency itself (AMD overlay /
   FLM in front); FSR 1 on macOS GL 4.1 (glslangValidator 4.10 only); performance of any of it.
