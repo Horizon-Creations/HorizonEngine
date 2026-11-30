@@ -93,9 +93,18 @@ the atlas on the GPU 394 MB (the same tiles again), coarse world 32 MB, page poo
      render thread wins back no wait; it could only overlap the encode with the rest of the frame (UI + scene systems,
      about 15 %) at a frame of latency. A page render on a worker is not possible as it is: `RenderSceneImage` swaps some
      twenty renderer members and encodes through the primary window's frame. Its own topic.
-- **Next lever the same sample shows:** `UploadRvtTable` is 417 of the main thread's ~2900 working samples (about 1.1 ms a
-  frame): a third whole uploads (parallel remap), a third the blits of the rectangles, a third the remap loop. Count
-  whole uploads and rectangles per frame first.
+- **Page table upload, reworked (`b8f4ea531`, Metal):** it was 417 of the main thread's ~2900 working samples. Counted on
+  the flight: every change was written four times (a ring of four textures written in turn) and every painted page was
+  noted twice (the manager's root and its slot going hot): 493 M entries, 159 k rectangles and 68 whole-table uploads in
+  361 frames. Now ONE texture updated in place (the upload's command buffer is committed on the one queue before the
+  frame's, so it runs behind every frame in flight), `RvtTable::pending` holds roots without repeats, and one `changed`
+  mark replaces `stateVer` + `dirty` (a table nothing was noted for is not uploaded). About 100 M entries and 12 whole
+  uploads; frame work 5.85 -> 4.9 ms p50 (three flights in a row, painting unchanged at 2.35); device memory 100-200 MB
+  lower. `HE_RVT_TABLE_VERIFY=1`: 960 uploads, 0 wrong entries, 15 readbacks of the texture, 0 differing.
+  Still there: 70 % of the rewritten entries come from a coarse page's slot going hot or cold (its whole subtree reads
+  differently, because the entry is rewritten slot -> slice on the CPU). The design that ends that is the slot's state in
+  a small table of its own that the shader reads (`RvtLookup.h`, all backends): not done, needs Windows.
+  Later flights that morning ran 3.7 to 7.5 ms with the machine in use: compare runs taken back to back only.
 - **CI:** 46364726855 green (`b6f0cd287`). 46372139867 Linux red on `test_jobsystem` (a race in the test, fixed in
   `c53b049e9`); 46376494275 dispatched, not read.
 - **Traps:** a flat node larger than a tier rectangle silently falls to the in-place material; `HE_RVT_TIER_LOG=1` shows it.
