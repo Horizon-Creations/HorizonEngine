@@ -2338,9 +2338,12 @@ void VulkanRenderer::createDevice()
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivEnable{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
     bool wantDerivatives = false;
-    // AMD Anti-Lag 2 is the device extension VK_AMD_anti_lag + its feature (chained below, before the device).
-    VkPhysicalDeviceAntiLagFeaturesAMD antiLagEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
+    // AMD Anti-Lag 2 is the device extension VK_AMD_anti_lag + its feature (chained below, before the device). Headers
+    // older than the extension (CI images) build without it.
     bool wantAntiLag = false;
+#ifdef VK_AMD_anti_lag
+    VkPhysicalDeviceAntiLagFeaturesAMD antiLagEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
+#endif
     {
         uint32_t n = 0;
         vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
@@ -2348,6 +2351,7 @@ void VulkanRenderer::createDevice()
         if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, props.data());
         for (const auto& e : props)
         {
+#ifdef VK_AMD_anti_lag
             if (std::strcmp(e.extensionName, VK_AMD_ANTI_LAG_EXTENSION_NAME) == 0 && m_instanceApiVersion >= VK_API_VERSION_1_1)
             {
                 VkPhysicalDeviceAntiLagFeaturesAMD have{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
@@ -2356,6 +2360,7 @@ void VulkanRenderer::createDevice()
                 vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
                 wantAntiLag = have.antiLag == VK_TRUE;
             }
+#endif
             if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
                 devExts.push_back("VK_KHR_portability_subset");
             else if (std::strcmp(e.extensionName, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) == 0
@@ -2527,11 +2532,13 @@ void VulkanRenderer::createDevice()
     {
         timelineEnable.timelineSemaphore = VK_TRUE; timelineEnable.pNext = chain; chain = &timelineEnable;
     }
+#ifdef VK_AMD_anti_lag
     if (wantAntiLag)
     {
         antiLagEnable.antiLag = VK_TRUE; antiLagEnable.pNext = chain; chain = &antiLagEnable;
         devExts.push_back(VK_AMD_ANTI_LAG_EXTENSION_NAME);
     }
+#endif
 
     // The queues: the game's, FSR frame generation's, then Streamline's (its first index of each family = the host's count).
     const uint32_t slGraphicsIndex = qUsed[m_graphicsFamily];

@@ -15,6 +15,9 @@
 #endif
 #ifdef HE_ANTILAG2_VK
 #include <vulkan/vulkan.h>
+#ifndef VK_AMD_anti_lag   // headers older than the extension: Vulkan answers "unavailable"
+#undef HE_ANTILAG2_VK
+#endif
 #endif
 
 namespace HE
