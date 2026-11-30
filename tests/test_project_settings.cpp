@@ -766,8 +766,9 @@ TEST_CASE("ProjectGraphics: toJson/fromJson round-trips every field, and a chang
 	HE::ProjectSettings a;
 	a.graphics.enabled              = true;
 	a.graphics.renderPath           = 1;
-	a.graphics.antiAliasing         = 3;
+	a.graphics.antiAliasing         = 6;      // DLSS: the upscalers are AAMethods 5..7, not clamped to 4
 	a.graphics.renderScale          = 0.75f;
+	a.graphics.frameGeneration      = 2;
 	a.graphics.bloomEnabled         = false;
 	a.graphics.bloomThreshold       = 2.5f;
 	a.graphics.ssaoMethod           = 2;

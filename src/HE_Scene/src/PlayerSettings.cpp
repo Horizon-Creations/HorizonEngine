@@ -1,6 +1,7 @@
 #include "HorizonScene/EngineApi.h"
 #include <Project/QualityGovernor.h>
 #include <Diagnostics/Logger.h>
+#include <Renderer/IRenderer.h>   // HE::AAMethod
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,7 @@ constexpr float kDeadzoneMax = 0.9f;
 constexpr float kScaleMin    = 0.05f;
 constexpr float kScaleMax    = 10.0f;
 constexpr float kVolumeMax   = 2.0f;
+constexpr int   kFrameGenMax = 6;   // DLSS multi frame generation's ceiling (Streamline: numFramesToGenerateMax 5)
 
 float clampDeadzone(float v) { return std::clamp(v, 0.0f, kDeadzoneMax); }
 float clampScale(float v)    { return std::clamp(v, kScaleMin, kScaleMax); }
@@ -201,13 +203,50 @@ Values sanitized(Values v)
         if (normalisedQuality(it->first, it->second, n)) { it->second = n; ++it; }
         else it = v.quality.erase(it);
     }
+    if (v.frameGeneration) v.frameGeneration = std::clamp(*v.frameGeneration, 1, kFrameGenMax);
     return v;
 }
 
 bool isEmpty(const Values& v)
 {
     return !v.stickDeadzone && !v.stickSensitivityScale && !v.stickInvertY
-        && !v.vsync && !v.fullscreen && v.volumes.empty() && !hasQuality(v) && !v.autoQuality;
+        && !v.vsync && !v.fullscreen && v.volumes.empty() && !hasQuality(v) && !v.autoQuality
+        && !v.upscaler && !v.upscalerMode && !v.frameGeneration && !v.frameGenerationDynamic && !v.lowLatency;
+}
+
+template <std::size_t N>
+bool listed(const char* const (&names)[N], const std::string& name)
+{
+    return std::find(std::begin(names), std::end(names), name) != std::end(names);
+}
+GraphicsSupport support()
+{
+    const Host& h = state().host;
+    return h.graphicsSupport ? h.graphicsSupport() : GraphicsSupport{};
+}
+// The AAMethod of a kUpscalers name; Off has none.
+int methodOf(const std::string& name)
+{
+    using M = HE::AAMethod;
+    if (name == "MetalFX") return static_cast<int>(M::MetalFX);
+    if (name == "FSR")     return static_cast<int>(M::FSR);
+    if (name == "DLSS")    return static_cast<int>(M::DLSS);
+    if (name == "XeSS")    return static_cast<int>(M::XeSS);
+    return -1;
+}
+// 1 / the per-axis ratio ffx_upscale.h gives each FFX_UPSCALE_QUALITY_MODE.
+float scaleOf(const std::string& mode)
+{
+    if (mode == "Quality")          return 1.0f / 1.5f;
+    if (mode == "Balanced")         return 1.0f / 1.7f;
+    if (mode == "Performance")      return 0.5f;
+    if (mode == "UltraPerformance") return 1.0f / 3.0f;
+    return 1.0f;
+}
+std::string effectiveUpscalerName()
+{
+    const State& s = state();
+    return s.values.upscaler.value_or(s.host.upscaler);
 }
 } // namespace
 
@@ -255,6 +294,11 @@ std::string toJson(const Values& v)
         for (const auto& [field, value] : v.quality) q[field] = value;
         j["quality"] = std::move(q);
     }
+    if (v.upscaler)              j["upscaler"]              = *v.upscaler;
+    if (v.upscalerMode)          j["upscalerMode"]          = *v.upscalerMode;
+    if (v.frameGeneration)       j["frameGeneration"]       = *v.frameGeneration;
+    if (v.frameGenerationDynamic) j["frameGenerationDynamic"] = *v.frameGenerationDynamic;
+    if (v.lowLatency)          j["lowLatency"]            = *v.lowLatency;
     return j.dump();
 }
 
@@ -294,6 +338,20 @@ bool fromJson(const std::string& json, Values& out)
         for (const auto& [field, value] : it->items())
             if (value.is_number())
                 if (const float f = value.get<float>(); std::isfinite(f)) out.quality[field] = f;
+    // A name this build does not know is dropped; one this MACHINE cannot run
+    // is kept (the player may come back to the GPU it was chosen on) and the
+    // getters answer the fallback meanwhile.
+    auto name = [&](const char* key, const auto& names, std::optional<std::string>& dst)
+    {
+        if (auto it = j.find(key); it != j.end() && it->is_string())
+            if (const std::string s = it->get<std::string>(); listed(names, s)) dst = s;
+    };
+    name("upscaler", kUpscalers, out.upscaler);
+    name("upscalerMode", kUpscalerModes, out.upscalerMode);
+    if (auto it = j.find("frameGeneration"); it != j.end() && it->is_number_integer())
+        out.frameGeneration = it->get<int>();
+    flag("frameGenerationDynamic", out.frameGenerationDynamic);
+    name("lowLatency", kLowLatencyModes, out.lowLatency);
     out = sanitized(std::move(out));
     return true;
 }
@@ -492,6 +550,197 @@ void tickAutoQuality(float realFrameSeconds)
                     s.governor.config().targetFps);
         applyQuality();
     }
+}
+
+std::vector<std::string> upscalers()
+{
+    const GraphicsSupport g = support();
+    std::vector<std::string> out{ "Off" };
+    if (g.fsr)     out.push_back("FSR");
+    if (g.dlss)    out.push_back("DLSS");
+    if (g.xess)    out.push_back("XeSS");
+    if (g.metalFX) out.push_back("MetalFX");
+    return out;
+}
+
+bool isUpscalerAvailable(const std::string& name)
+{
+    const std::vector<std::string> all = upscalers();
+    return std::find(all.begin(), all.end(), name) != all.end();
+}
+
+void setUpscaler(const std::string& name)
+{
+    if (!isUpscalerAvailable(name))
+    {
+        HE_LOG_WARN(Script, "settings.setUpscaler: \"%s\" is not available here — ignored "
+                    "(settings.upscalers lists what is)", name.c_str());
+        return;
+    }
+    state().values.upscaler = name;
+}
+
+std::string upscaler()
+{
+    const std::string n = effectiveUpscalerName();
+    return isUpscalerAvailable(n) ? n : std::string("Off");
+}
+
+std::vector<std::string> upscalerModes()
+{
+    // A backend with render scale upscales with FSR 1 when no temporal upscaler runs, so every mode is real there.
+    if (support().renderScale) return { std::begin(kUpscalerModes), std::end(kUpscalerModes) };
+    if (upscalers().size() <= 1) return {};          // no upscaler, no modes
+    return { "NativeAA" };
+}
+
+void setUpscalerMode(const std::string& mode)
+{
+    const std::vector<std::string> modes = upscalerModes();
+    if (std::find(modes.begin(), modes.end(), mode) == modes.end())
+    {
+        HE_LOG_WARN(Script, "settings.setUpscalerMode: \"%s\" is not available here — ignored "
+                    "(settings.upscalerModes lists what is)", mode.c_str());
+        return;
+    }
+    state().values.upscalerMode = mode;
+}
+
+std::string upscalerMode()
+{
+    const State& s = state();
+    std::string m = s.values.upscalerMode.value_or("");
+    if (m.empty())   // never chosen: the mode nearest the project's render scale
+    {
+        float best = 1e9f;
+        for (const char* c : kUpscalerModes)
+            if (const float d = std::fabs(scaleOf(c) - s.host.renderScale); d < best) { best = d; m = c; }
+    }
+    const std::vector<std::string> modes = upscalerModes();
+    return std::find(modes.begin(), modes.end(), m) != modes.end() ? m : std::string("NativeAA");
+}
+
+// The most frames per rendered one available NOW: frame generation belongs to the upscaler — FSR's with FSR, Metal's
+// MetalFX interpolation with MetalFX (each backend has only one of the two), NVIDIA DLSS-G with DLSS (up to 4x or 6x on
+// GPUs with multi frame generation).
+static int frameGenerationMax()
+{
+    const std::string u = upscaler();
+    if (u == "FSR" || u == "MetalFX") return std::clamp(support().maxFrameGeneration, 1, kFrameGenMax);
+    if (u == "DLSS") return std::clamp(support().maxFrameGenerationDLSS, 1, kFrameGenMax);
+    if (u == "XeSS") return std::clamp(support().maxFrameGenerationXeSS, 1, kFrameGenMax);
+    return 1;
+}
+
+std::vector<int> frameGenerationModes()
+{
+    std::vector<int> out;
+    for (int n = 2; n <= frameGenerationMax(); ++n) out.push_back(n);
+    return out;
+}
+
+bool isFrameGenerationAvailable() { return frameGenerationMax() > 1; }
+
+void setFrameGeneration(int multiplier)
+{
+    if (multiplier > 1 && multiplier > frameGenerationMax())
+    {
+        HE_LOG_WARN(Script, "settings.setFrameGeneration: %dx is not available here — ignored "
+                    "(settings.frameGenerationModes lists what is; it needs FSR, DLSS, XeSS or MetalFX as the upscaler)", multiplier);
+        return;
+    }
+    state().values.frameGeneration = std::max(multiplier, 1);
+}
+
+int frameGeneration()
+{
+    const State& s = state();
+    const int n = s.values.frameGeneration.value_or(s.host.frameGeneration);   // never chosen: the project's
+    return n <= frameGenerationMax() ? n : 1;
+}
+
+// NVIDIA dynamic multi frame generation: DLSS-G picks the multiplier per frame for the display's rate, the chosen
+// frameGeneration being the most it may use. Only with DLSS as the upscaler on a GPU that reports it.
+bool isFrameGenerationDynamicAvailable() { return upscaler() == "DLSS" && support().dynamicFrameGenerationDLSS; }
+
+void setFrameGenerationDynamic(bool on)
+{
+    if (on && !isFrameGenerationDynamicAvailable())
+    {
+        HE_LOG_WARN(Script, "%s", "settings.setFrameGenerationDynamic: dynamic frame generation is not available here — "
+                    "ignored (it needs DLSS as the upscaler on a GPU with NVIDIA dynamic multi frame generation)");
+        return;
+    }
+    state().values.frameGenerationDynamic = on;
+}
+
+bool frameGenerationDynamic()
+{
+    const State& s = state();
+    return isFrameGenerationDynamicAvailable() && s.values.frameGenerationDynamic.value_or(s.host.frameGenerationDynamic);
+}
+
+// NVIDIA Reflex low latency (with frame generation it runs anyway: DLSS-G requires it, the renderer keeps it at least On),
+// or AMD Anti-Lag 2 (on / off only: it has no boost). A GPU has one of the two.
+std::vector<std::string> lowLatencyModes()
+{
+    if (support().reflex) return { std::begin(kLowLatencyModes), std::end(kLowLatencyModes) };
+    if (support().antiLag) return { "Off", "On" };
+    return {};
+}
+
+bool isLowLatencyAvailable() { return support().reflex || support().antiLag; }
+
+void setLowLatency(const std::string& mode)
+{
+    const std::vector<std::string> modes = lowLatencyModes();
+    if (std::find(modes.begin(), modes.end(), mode) == modes.end())
+    {
+        HE_LOG_WARN(Script, "settings.setLowLatency: \"%s\" is not available here — ignored "
+                    "(settings.lowLatencyModes lists what is: NVIDIA Reflex or AMD Anti-Lag 2)", mode.c_str());
+        return;
+    }
+    state().values.lowLatency = mode;
+}
+
+std::string lowLatency()
+{
+    if (!isLowLatencyAvailable()) return "Off";
+    // NVIDIA's guideline: Reflex on by default where it runs; Anti-Lag 2 the same. A saved "OnBoost" (Reflex's) on a
+    // GPU with Anti-Lag 2 reads as "On", the nearest it has.
+    const std::string m = state().values.lowLatency.value_or("On");
+    return (m == "OnBoost" && !support().reflex) ? "On" : m;
+}
+
+int lowLatencyModeFor()
+{
+    const std::string m = lowLatency();
+    return m == "OnBoost" ? 2 : m == "On" ? 1 : 0;
+}
+
+int aaMethodFor(int configuredMethod)
+{
+    const std::optional<std::string>& chosen = state().values.upscaler;
+    if (!chosen) return configuredMethod;
+    if (*chosen != "Off") return methodOf(*chosen);   // the renderer's fallback chain covers a missing one
+    // Off over a project that ships an upscaler: TAA, its non-upscaling sibling.
+    return configuredMethod >= static_cast<int>(HE::AAMethod::MetalFX) ? static_cast<int>(HE::AAMethod::TAA)
+                                                                       : configuredMethod;
+}
+
+const char* upscalerNameOf(int aaMethod)
+{
+    for (const char* n : kUpscalers)
+        if (methodOf(n) == aaMethod) return n;
+    return "Off";
+}
+
+float renderScaleFor(float configuredScale)
+{
+    // With render scale the mode holds without a temporal upscaler too: "Off" then means FSR 1 does the upscale.
+    const std::optional<std::string>& mode = state().values.upscalerMode;
+    if (!mode || (effectiveUpscalerName() == "Off" && !support().renderScale)) return configuredScale;
+    return scaleOf(*mode);
 }
 } // namespace settings
 

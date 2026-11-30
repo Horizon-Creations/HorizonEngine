@@ -12,11 +12,33 @@
 
 #include <cstdio>
 #include <map>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
 namespace HE::d3d
 {
+
+// HE_D3D_ADAPTER=amd|nvidia|intel: the first adapter of that vendor instead of the system's default — witness runs on a
+// machine with two GPUs (an AMD iGPU beside an NVIDIA card: Anti-Lag 2, FSR's providers). Null = the default, as always.
+inline Microsoft::WRL::ComPtr<IDXGIAdapter1> adapterFromEnv(const char* backend)
+{
+    const char* want = std::getenv("HE_D3D_ADAPTER");
+    if (!want || !*want) return nullptr;
+    const UINT vendor = std::strcmp(want, "amd") == 0 ? 0x1002u : std::strcmp(want, "nvidia") == 0 ? 0x10DEu
+                      : std::strcmp(want, "intel") == 0 ? 0x8086u : static_cast<UINT>(std::strtoul(want, nullptr, 16));
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return nullptr;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> a;
+    for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i, a.Reset())
+    {
+        DXGI_ADAPTER_DESC1 d{};
+        if (SUCCEEDED(a->GetDesc1(&d)) && d.VendorId == vendor) return a;
+    }
+    HE_LOG_WARN(RHI, "%s: HE_D3D_ADAPTER=%s matches no adapter; the default runs", backend, want);
+    return nullptr;
+}
 
 // "<backend>: adapter <name> (vendor 0x10de, device 0x2786, <vram> MB dedicated, driver <a.b.c.d>)"; also
 // returns the same facts as a HE::GpuInfo for IRenderer::GetAdapterInfo (Thema 337).

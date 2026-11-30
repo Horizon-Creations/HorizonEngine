@@ -20294,15 +20294,74 @@
         },
         {
          "s": "",
-         "t": " today; the other backends ignore the setting. "
+         "t": " today; the other backends ignore the setting."
+        }
+       ]
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "Material quality"
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "Materials that use procedural noise — the engine's water and landscape graphs — draw it with fewer octaves at "
         },
         {
          "s": "b",
-         "t": "Material quality"
+         "t": "Low"
         },
         {
          "s": "",
-         "t": " is stored with the preset and handed to the renderer, but no material feature switches on it yet."
+         "t": " and "
+        },
+        {
+         "s": "b",
+         "t": "Medium"
+        },
+        {
+         "s": "",
+         "t": ", so the surface reads coarser and the shader is cheaper; "
+        },
+        {
+         "s": "b",
+         "t": "High"
+        },
+        {
+         "s": "",
+         "t": " keeps all four, exactly as before. The level reaches the shader through the same material parameters on every backend, so a change at run time shows on the next frame. Its effect has been confirmed on Metal; the other backends receive the same value."
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "In a material graph the "
+        },
+        {
+         "s": "b",
+         "t": "Quality Level"
+        },
+        {
+         "s": "",
+         "t": " node (Input) outputs the current level as a number — 0 Low, 1 Medium, 2 High — so a graph can switch its own expensive parts off, for example with an "
+        },
+        {
+         "s": "i",
+         "t": "If"
+        },
+        {
+         "s": "",
+         "t": " node. A renderer that never filled the level reads as High."
         }
        ]
       },
@@ -20670,11 +20729,330 @@
        "k": "code",
        "text": "import horizon\n\nhorizon.settings.setQualityPreset(\"Ultra\")\nfor field in horizon.settings.qualityFields():\n    print(field, horizon.settings.qualityValue(field))",
        "title": "graphics_menu.py"
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "Quality by area, with enums"
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "The preset rows above speak in names and numbers. For graphs there is a typed version: "
+        },
+        {
+         "s": "b",
+         "t": "Get Engine Settings"
+        },
+        {
+         "s": "",
+         "t": " returns the engine-settings object, and the nodes that take it read and write one area at a time with two built-in enums — "
+        },
+        {
+         "s": "c",
+         "t": "QualitySetting"
+        },
+        {
+         "s": "",
+         "t": " ("
+        },
+        {
+         "s": "i",
+         "t": "Overall, Shadows, AntiAliasing, RenderResolution, AmbientOcclusion, Reflections, GlobalIllumination, RayTracedReflections, Textures, Materials"
+        },
+        {
+         "s": "",
+         "t": ") and "
+        },
+        {
+         "s": "c",
+         "t": "QualityLevel"
+        },
+        {
+         "s": "",
+         "t": " ("
+        },
+        {
+         "s": "i",
+         "t": "Low, Medium, High, Ultra, Custom"
+        },
+        {
+         "s": "",
+         "t": "). Because the answer is an enum, "
+        },
+        {
+         "s": "b",
+         "t": "Switch on QualityLevel"
+        },
+        {
+         "s": "",
+         "t": " gives one exec pin per level. The enums need no asset: they are in every project and show up in the enum pickers, in "
+        },
+        {
+         "s": "c",
+         "t": "horizon.enums.QualityLevel"
+        },
+        {
+         "s": "",
+         "t": " and "
+        },
+        {
+         "s": "c",
+         "t": "horizon.enums.QualitySetting"
+        },
+        {
+         "s": "",
+         "t": " in Lua and Python, and in generated C++."
+        }
+       ]
+      },
+      {
+       "alt": "Get Engine Settings feeding Set Quality Of, and Get Quality Level feeding a Switch on Enum with one exec pin per level",
+       "k": "figure",
+       "src": "hc_engine_settings_nodes.jpg"
+      },
+      {
+       "head": [
+        [
+         {
+          "s": "",
+          "t": "Row"
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "What it does"
+         }
+        ]
+       ],
+       "k": "table",
+       "rows": [
+        [
+         [
+          {
+           "s": "c",
+           "t": "settings.engine()"
+          },
+          {
+           "s": "",
+           "t": " · Get Engine Settings"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "The engine-settings object, a reference that is the same in every graph and script."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "c",
+           "t": "settings.qualityOf(object, area)"
+          },
+          {
+           "s": "",
+           "t": " · "
+          },
+          {
+           "s": "c",
+           "t": "settings.setQualityOf(object, area, level)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "One area's level through the object. A level of Custom is accepted and changes nothing; an area or level out of range returns false and logs a warning."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "c",
+           "t": "settings.qualityLevel(area)"
+          },
+          {
+           "s": "",
+           "t": " · "
+          },
+          {
+           "s": "c",
+           "t": "settings.setQualityLevel(area, level)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "The same without the object — the simple Get and Set node. "
+          },
+          {
+           "s": "i",
+           "t": "Overall"
+          },
+          {
+           "s": "",
+           "t": " is the preset."
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "An area reads as "
+        },
+        {
+         "s": "b",
+         "t": "Custom"
+        },
+        {
+         "s": "",
+         "t": " when its values match no level, which is what a single value changed with "
+        },
+        {
+         "s": "c",
+         "t": "setQualityValue"
+        },
+        {
+         "s": "",
+         "t": " leaves behind. An area that spans several values reads as the level its values add up to; where two levels fit equally, the one the overall preset detects wins, otherwise the lower one. Setting an area stores that area's values for the player and leaves the other areas as they were."
+        }
+       ]
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "Automatic quality"
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "A game can hold its own frame rate. Switch "
+        },
+        {
+         "s": "b",
+         "t": "Automatic quality"
+        },
+        {
+         "s": "",
+         "t": " on in "
+        },
+        {
+         "s": "c",
+         "t": "Project Settings » World » Quality"
+        },
+        {
+         "s": "",
+         "t": " and pick a target frame rate and the lowest and highest level it may use (Low to Ultra). It is off by default and is not part of the preset."
+        }
+       ]
+      },
+      {
+       "items": [
+        [
+         {
+          "s": "",
+          "t": "A frame rate that stays below the target for about two seconds lowers the quality by one level. After a step the game measures the new level for three seconds before it decides again."
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "A frame rate that meets the target for about fifteen seconds tries one level up, and a level that just failed is left alone for a minute, so the game does not flip between two levels."
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "A single long frame — a scene load, a disk stall — is not a measurement and does not cost quality."
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "It runs in the exported game only. The editor viewport never changes level by itself, and the level it reached is not saved."
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "A player who picks a preset in the game's menu turns it off; a single value they set stays pinned while the level moves around it. "
+         },
+         {
+          "s": "c",
+          "t": "settings.setAutoQuality(true)"
+         },
+         {
+          "s": "",
+          "t": " hands the choice back to the game."
+         }
+        ]
+       ],
+       "k": "ul"
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "The rows are "
+        },
+        {
+         "s": "c",
+         "t": "settings.autoQuality()"
+        },
+        {
+         "s": "",
+         "t": " (is it on), "
+        },
+        {
+         "s": "c",
+         "t": "settings.setAutoQuality(on)"
+        },
+        {
+         "s": "",
+         "t": " (returns false where automation is not available, as in the editor) and "
+        },
+        {
+         "s": "c",
+         "t": "settings.autoQualityLevel()"
+        },
+        {
+         "s": "",
+         "t": ", the level it is at now as a "
+        },
+        {
+         "s": "c",
+         "t": "QualityLevel"
+        },
+        {
+         "s": "",
+         "t": ". Set the target at or below your players' display refresh rate: a game aiming for 60 fps on a 50 Hz screen can never meet it and ends up on its lowest level."
+        }
+       ]
       }
      ],
      "eyebrow": "Settings",
      "id": "quality",
-     "text": "One word instead of a dozen sliders. A quality preset — Low, Medium, High, Ultra or Custom — sets shadows, anti-aliasing, render resolution, ambient occlusion, reflections, global illumination and texture detail together. It lives in Project Settings » World » Quality, is saved in Config/ProjectSettings.json beside the project, and is what both the editor viewport and the exported build draw with. A project that never opens the page keeps drawing exactly what it drew before: presets are opt-in, and a project without a choice reads as Custom. Setting Low Medium High Ultra Anti-aliasing FXAA SMAA SMAA TAA Render scale 0.75 1.0 1.0 1.0 Ambient occlusion off on on on Screen-space reflections off off on · Medium on · High Global illumination off off on · Medium on · High GI reflections off off off on · High · 2 bounces Shadows 1024 px · 2 cascades · 100 m 2048 px · 3 cascades · 200 m 2048 px · 3 cascades · 250 m 4096 px · 3 cascades · 500 m Texture quality Low Medium High High Material quality Low Medium High High The numbers are tuned by hand for “each step up looks visibly better and costs visibly more”; they are not benchmarked per machine. A preset leaves everything that is a matter of look at equal cost alone — bloom, depth of field, motion blur, shadow bias, the render path — those stay on their own pages. Change any single value afterwards and the preset reads Custom; picking Custom keeps the values as they are. While a project does not set its own graphics, the page shows what your editor draws with, and the first preset or change makes those values the project's. Texture quality Low and Medium keep textures off their finest two and one mip levels, so they read softer and take less memory bandwidth; High uses every level, as the engine always did. It is a sampler setting, not a reload: a change at run time shows on the next frame. It reaches the landscape layers, material texture slots and the base colour of meshes, skinned meshes, decals and blended draws, but never the shadow map, the sky environment, ambient occlusion or the interface. Two things to know. It only changes textures that carry a mip chain (cooked textures and the engine's landscape arrays do; a plain imported image has one level and looks the same), and it only shows where a pixel covers less ground than a texel of the clamped level — in practice within a metre or two of the camera. It acts on Metal today; the other backends ignore the setting. Material quality is stored with the preset and handed to the renderer, but no material feature switches on it yet. Backends A level a backend does not have is ignored silently. Cascaded shadows are drawn on Metal and OpenGL; Direct3D and Vulkan keep one whole-scene shadow map. Anti-aliasing methods a backend cannot do fall back to a simpler one (TAA -> SMAA, MetalFX -> TAA), and screen-space reflections, global illumination and GI reflections are used only where the backend can do them. From scripts A game's graphics menu is a player setting: it sits in the same store as VSync, fullscreen and volume, so settings.save keeps it and settings.resetToDefaults hands back the project's own values. It never edits the project file, in the exported game or in the editor preview. The same six rows exist in HorizonCode (Set Quality Preset, Get Quality Preset, Quality Preset Names, Set Quality Value, Get Quality Value, Quality Fields), Lua, Python and C++: Row What it does settings.setQualityPreset(name) Low, Medium, High or Ultra, case-insensitive; “Custom” is accepted and changes nothing; anything else returns false. Replaces single values chosen before. settings.qualityPreset() What the values read as now: a preset name, or “Custom” once a single value moved off a preset. settings.qualityPresetNames() Low, Medium, High, Ultra, Custom — to fill a drop-down. settings.setQualityValue(field, value) One regulator by name. Yes/no fields take 0 or 1; values are clamped to the field's range; an unknown name returns false. settings.qualityValue(field) The current value, 0 for an unknown name. settings.qualityFields() The field names: antiAliasing, renderScale, ssaoEnabled, ssrEnabled, ssrQuality, giEnabled, giShadowQuality, giReflectionsEnabled, giReflQuality, giReflBounces, textureQuality, materialQuality, bloomEnabled, dofEnabled, motionBlurEnabled, shadowDistance, shadowCascades, shadowResolution. graphics_menu.lua -- A graphics menu: pick a preset, then nudge one value\nhorizon.settings.setQualityPreset(\"High\")\nhorizon.settings.setQualityValue(\"textureQuality\", 1)\n\n-- the preset now reads \"Custom\"; save it for the next start\nlocal name = horizon.settings.qualityPreset()\nhorizon.settings.save() graphics_menu.py import horizon\n\nhorizon.settings.setQualityPreset(\"Ultra\")\nfor field in horizon.settings.qualityFields():\n    print(field, horizon.settings.qualityValue(field))",
+     "text": "One word instead of a dozen sliders. A quality preset — Low, Medium, High, Ultra or Custom — sets shadows, anti-aliasing, render resolution, ambient occlusion, reflections, global illumination and texture detail together. It lives in Project Settings » World » Quality, is saved in Config/ProjectSettings.json beside the project, and is what both the editor viewport and the exported build draw with. A project that never opens the page keeps drawing exactly what it drew before: presets are opt-in, and a project without a choice reads as Custom. Setting Low Medium High Ultra Anti-aliasing FXAA SMAA SMAA TAA Render scale 0.75 1.0 1.0 1.0 Ambient occlusion off on on on Screen-space reflections off off on · Medium on · High Global illumination off off on · Medium on · High GI reflections off off off on · High · 2 bounces Shadows 1024 px · 2 cascades · 100 m 2048 px · 3 cascades · 200 m 2048 px · 3 cascades · 250 m 4096 px · 3 cascades · 500 m Texture quality Low Medium High High Material quality Low Medium High High The numbers are tuned by hand for “each step up looks visibly better and costs visibly more”; they are not benchmarked per machine. A preset leaves everything that is a matter of look at equal cost alone — bloom, depth of field, motion blur, shadow bias, the render path — those stay on their own pages. Change any single value afterwards and the preset reads Custom; picking Custom keeps the values as they are. While a project does not set its own graphics, the page shows what your editor draws with, and the first preset or change makes those values the project's. Texture quality Low and Medium keep textures off their finest two and one mip levels, so they read softer and take less memory bandwidth; High uses every level, as the engine always did. It is a sampler setting, not a reload: a change at run time shows on the next frame. It reaches the landscape layers, material texture slots and the base colour of meshes, skinned meshes, decals and blended draws, but never the shadow map, the sky environment, ambient occlusion or the interface. Two things to know. It only changes textures that carry a mip chain (cooked textures and the engine's landscape arrays do; a plain imported image has one level and looks the same), and it only shows where a pixel covers less ground than a texel of the clamped level — in practice within a metre or two of the camera. It acts on Metal today; the other backends ignore the setting. Material quality Materials that use procedural noise — the engine's water and landscape graphs — draw it with fewer octaves at Low and Medium, so the surface reads coarser and the shader is cheaper; High keeps all four, exactly as before. The level reaches the shader through the same material parameters on every backend, so a change at run time shows on the next frame. Its effect has been confirmed on Metal; the other backends receive the same value. In a material graph the Quality Level node (Input) outputs the current level as a number — 0 Low, 1 Medium, 2 High — so a graph can switch its own expensive parts off, for example with an If node. A renderer that never filled the level reads as High. Backends A level a backend does not have is ignored silently. Cascaded shadows are drawn on Metal and OpenGL; Direct3D and Vulkan keep one whole-scene shadow map. Anti-aliasing methods a backend cannot do fall back to a simpler one (TAA -> SMAA, MetalFX -> TAA), and screen-space reflections, global illumination and GI reflections are used only where the backend can do them. From scripts A game's graphics menu is a player setting: it sits in the same store as VSync, fullscreen and volume, so settings.save keeps it and settings.resetToDefaults hands back the project's own values. It never edits the project file, in the exported game or in the editor preview. The same six rows exist in HorizonCode (Set Quality Preset, Get Quality Preset, Quality Preset Names, Set Quality Value, Get Quality Value, Quality Fields), Lua, Python and C++: Row What it does settings.setQualityPreset(name) Low, Medium, High or Ultra, case-insensitive; “Custom” is accepted and changes nothing; anything else returns false. Replaces single values chosen before. settings.qualityPreset() What the values read as now: a preset name, or “Custom” once a single value moved off a preset. settings.qualityPresetNames() Low, Medium, High, Ultra, Custom — to fill a drop-down. settings.setQualityValue(field, value) One regulator by name. Yes/no fields take 0 or 1; values are clamped to the field's range; an unknown name returns false. settings.qualityValue(field) The current value, 0 for an unknown name. settings.qualityFields() The field names: antiAliasing, renderScale, ssaoEnabled, ssrEnabled, ssrQuality, giEnabled, giShadowQuality, giReflectionsEnabled, giReflQuality, giReflBounces, textureQuality, materialQuality, bloomEnabled, dofEnabled, motionBlurEnabled, shadowDistance, shadowCascades, shadowResolution. graphics_menu.lua -- A graphics menu: pick a preset, then nudge one value\nhorizon.settings.setQualityPreset(\"High\")\nhorizon.settings.setQualityValue(\"textureQuality\", 1)\n\n-- the preset now reads \"Custom\"; save it for the next start\nlocal name = horizon.settings.qualityPreset()\nhorizon.settings.save() graphics_menu.py import horizon\n\nhorizon.settings.setQualityPreset(\"Ultra\")\nfor field in horizon.settings.qualityFields():\n    print(field, horizon.settings.qualityValue(field)) Quality by area, with enums The preset rows above speak in names and numbers. For graphs there is a typed version: Get Engine Settings returns the engine-settings object, and the nodes that take it read and write one area at a time with two built-in enums — QualitySetting (Overall, Shadows, AntiAliasing, RenderResolution, AmbientOcclusion, Reflections, GlobalIllumination, RayTracedReflections, Textures, Materials) and QualityLevel (Low, Medium, High, Ultra, Custom). Because the answer is an enum, Switch on QualityLevel gives one exec pin per level. The enums need no asset: they are in every project and show up in the enum pickers, in horizon.enums.QualityLevel and horizon.enums.QualitySetting in Lua and Python, and in generated C++. Get Engine Settings feeding Set Quality Of, and Get Quality Level feeding a Switch on Enum with one exec pin per level Row What it does settings.engine() · Get Engine Settings The engine-settings object, a reference that is the same in every graph and script. settings.qualityOf(object, area) · settings.setQualityOf(object, area, level) One area's level through the object. A level of Custom is accepted and changes nothing; an area or level out of range returns false and logs a warning. settings.qualityLevel(area) · settings.setQualityLevel(area, level) The same without the object — the simple Get and Set node. Overall is the preset. An area reads as Custom when its values match no level, which is what a single value changed with setQualityValue leaves behind. An area that spans several values reads as the level its values add up to; where two levels fit equally, the one the overall preset detects wins, otherwise the lower one. Setting an area stores that area's values for the player and leaves the other areas as they were. Automatic quality A game can hold its own frame rate. Switch Automatic quality on in Project Settings » World » Quality and pick a target frame rate and the lowest and highest level it may use (Low to Ultra). It is off by default and is not part of the preset. A frame rate that stays below the target for about two seconds lowers the quality by one level. After a step the game measures the new level for three seconds before it decides again. A frame rate that meets the target for about fifteen seconds tries one level up, and a level that just failed is left alone for a minute, so the game does not flip between two levels. A single long frame — a scene load, a disk stall — is not a measurement and does not cost quality. It runs in the exported game only. The editor viewport never changes level by itself, and the level it reached is not saved. A player who picks a preset in the game's menu turns it off; a single value they set stays pinned while the level moves around it. settings.setAutoQuality(true) hands the choice back to the game. The rows are settings.autoQuality() (is it on), settings.setAutoQuality(on) (returns false where automation is not available, as in the editor) and settings.autoQualityLevel(), the level it is at now as a QualityLevel. Set the target at or below your players' display refresh rate: a game aiming for 60 fps on a 50 Hz screen can never meet it and ends up on its lowest level.",
      "title": "Quality Settings"
     },
     {
@@ -21317,14 +21695,550 @@
            "t": "."
           }
          ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "Upscaling"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Render below the window size and upscale — AMD FSR, NVIDIA DLSS, Intel XeSS, Apple MetalFX, or FSR 1 under any other anti-aliasing. See "
+          },
+          {
+           "h": "#upscaling",
+           "s": "l",
+           "t": "Upscaling & Frame Generation"
+          },
+          {
+           "s": "",
+           "t": "."
+          }
+         ]
         ]
        ]
       }
      ],
      "eyebrow": "Fast",
      "id": "performance",
-     "text": "System What it does Frustum culling Off-screen objects never reach the GPU; the shadow pass culls against the light instead so off-screen casters still shadow. LOD system The LOD component swaps meshes by camera distance; terrain chunks generate their own LOD chain automatically (65->33->17->9 vertices per chunk edge) with skirts hiding the seams. GPU instancing Same-mesh objects batch into one instanced draw automatically, with per-instance tint — foliage, particles and weather ride the same path. Async streaming Assets load on background threads; completed loads register on the main thread under a per-frame budget so bursts never hitch. Exported games stream from the .hpak on demand. Pipeline caching Material shaders cache per hash — identical graphs share one GPU pipeline. Profiler Built-in per-pass GPU and per-scope CPU timing with F9 captures. Editor » Profiler.",
+     "text": "System What it does Frustum culling Off-screen objects never reach the GPU; the shadow pass culls against the light instead so off-screen casters still shadow. LOD system The LOD component swaps meshes by camera distance; terrain chunks generate their own LOD chain automatically (65->33->17->9 vertices per chunk edge) with skirts hiding the seams. GPU instancing Same-mesh objects batch into one instanced draw automatically, with per-instance tint — foliage, particles and weather ride the same path. Async streaming Assets load on background threads; completed loads register on the main thread under a per-frame budget so bursts never hitch. Exported games stream from the .hpak on demand. Pipeline caching Material shaders cache per hash — identical graphs share one GPU pipeline. Profiler Built-in per-pass GPU and per-scope CPU timing with F9 captures. Editor » Profiler. Upscaling Render below the window size and upscale — AMD FSR, NVIDIA DLSS, Intel XeSS, Apple MetalFX, or FSR 1 under any other anti-aliasing. See Upscaling & Frame Generation.",
      "title": "Performance Features"
+    },
+    {
+     "blocks": [
+      {
+       "k": "lead",
+       "r": [
+        {
+         "s": "",
+         "t": "Two dials buy frame rate: "
+        },
+        {
+         "s": "b",
+         "t": "Render Scale"
+        },
+        {
+         "s": "",
+         "t": " renders the 3D view at a fraction of the window size and an upscaler rebuilds the full image; "
+        },
+        {
+         "s": "b",
+         "t": "Frame Generation"
+        },
+        {
+         "s": "",
+         "t": " shows extra frames the GPU interpolates between rendered ones. Both live in "
+        },
+        {
+         "s": "c",
+         "t": "Edit » Preferences » Post-processing"
+        },
+        {
+         "s": "",
+         "t": " and in "
+        },
+        {
+         "s": "c",
+         "t": "Project Settings » Graphics"
+        },
+        {
+         "s": "",
+         "t": "; players change them in a settings menu at runtime."
+        }
+       ]
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "Upscalers"
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "The upscaler is chosen as the "
+        },
+        {
+         "s": "b",
+         "t": "Anti-Aliasing"
+        },
+        {
+         "s": "",
+         "t": " method. An entry this machine cannot run is greyed out with the reason, and the engine falls back on its own (DLSS / XeSS -> FSR -> TAA)."
+        }
+       ]
+      },
+      {
+       "head": [
+        [
+         {
+          "s": "",
+          "t": "Upscaler"
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "Backends"
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "Notes"
+         }
+        ]
+       ],
+       "k": "table",
+       "rows": [
+        [
+         [
+          {
+           "s": "b",
+           "t": "AMD FSR 3.1 / FSR 4"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 12, Vulkan"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Temporal; any GPU. On Radeon RX 9000 cards AMD's runtime picks the machine-learning FSR 4 by itself."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "NVIDIA DLSS"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 12, Vulkan, DirectX 11 (DLAA)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "GeForce RTX. Render Scale 1 = DLAA, 0.67 Quality, 0.58 Balanced, 0.5 Performance, 0.33 Ultra Performance."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "Intel XeSS"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 12, Vulkan"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Any GPU with Shader Model 6.4; best on Intel Arc."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "Apple MetalFX"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Metal"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Temporal, with a spatial scaler below a third of the window size."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "AMD FSR 1"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 11, DirectX 12, Vulkan, OpenGL, Metal"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Spatial: used automatically when Render Scale is below 1 and the anti-aliasing is not one of the above (Off, FXAA, SMAA, TAA). The frame is anti-aliased at the smaller size, then EASU scales it up and RCAS sharpens it (AA Sharpness)."
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "b",
+         "t": "Upscaler Quality"
+        },
+        {
+         "s": "",
+         "t": " presets the render scale: Native AA 1, Quality 0.67, Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Texture detail is kept with a matching mip bias while upscaling."
+        }
+       ]
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "Frame generation"
+        }
+       ]
+      },
+      {
+       "head": [
+        [
+         {
+          "s": "",
+          "t": "With"
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "Backends"
+         }
+        ],
+        [
+         {
+          "s": "",
+          "t": "Frames shown per rendered one"
+         }
+        ]
+       ],
+       "k": "table",
+       "rows": [
+        [
+         [
+          {
+           "s": "b",
+           "t": "FSR"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 12, Vulkan"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "2×"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "DLSS"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 12, Vulkan"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "2× on RTX 40; up to 4× or 6× (multi frame generation) on RTX 50, and "
+          },
+          {
+           "s": "b",
+           "t": "Dynamic Frame Generation"
+          },
+          {
+           "s": "",
+           "t": ", which picks the multiplier each frame to meet the display's refresh rate."
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "XeSS"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "DirectX 12"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "2× (more on Intel Arc)"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "b",
+           "t": "MetalFX"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Metal (macOS 26)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "2×, with VSync on: the generated frame takes a refresh of its own, so the game renders at half the display's rate (30 of 60 on a 60 Hz screen)."
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "Frame generation runs in the packaged game only — the editor viewport never generates frames — and the UI is composited over the generated frames so text stays sharp. It pays off when the game renders below the display's refresh rate; a game that already reaches it gains nothing and only adds latency."
+        }
+       ]
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "Low latency"
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "b",
+         "t": "NVIDIA Reflex"
+        },
+        {
+         "s": "",
+         "t": " (Off / On / On + Boost) on GeForce and "
+        },
+        {
+         "s": "b",
+         "t": "AMD Anti-Lag 2"
+        },
+        {
+         "s": "",
+         "t": " (Off / On) on Radeon cut the delay between input and image; both are On by default where they run, and Reflex stays on while DLSS frame generation runs."
+        }
+       ]
+      },
+      {
+       "k": "h3",
+       "r": [
+        {
+         "s": "",
+         "t": "From scripts"
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "The "
+        },
+        {
+         "s": "c",
+         "t": "settings"
+        },
+        {
+         "s": "",
+         "t": " group lists what this machine can run and switches it at runtime: "
+        },
+        {
+         "s": "c",
+         "t": "settings.upscalers"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.setUpscaler"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.upscalerModes"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.setUpscalerMode"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.frameGenerationModes"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.setFrameGeneration"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.setFrameGenerationDynamic"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.lowLatencyModes"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "settings.setLowLatency"
+        },
+        {
+         "s": "",
+         "t": " — kept with "
+        },
+        {
+         "s": "c",
+         "t": "settings.save"
+        },
+        {
+         "s": "",
+         "t": ". The game template's settings menu is wired to them."
+        }
+       ]
+      },
+      {
+       "k": "p",
+       "r": [
+        {
+         "s": "",
+         "t": "Games that ship DLSS must credit it; the SDK licences ("
+        },
+        {
+         "s": "c",
+         "t": "NVIDIA_*.txt"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "AMD_*LICENSE*"
+        },
+        {
+         "s": "",
+         "t": ", "
+        },
+        {
+         "s": "c",
+         "t": "INTEL_XESS_LICENSE.txt"
+        },
+        {
+         "s": "",
+         "t": ") are exported beside the game automatically."
+        }
+       ]
+      }
+     ],
+     "eyebrow": "More frames",
+     "id": "upscaling",
+     "text": "Two dials buy frame rate: Render Scale renders the 3D view at a fraction of the window size and an upscaler rebuilds the full image; Frame Generation shows extra frames the GPU interpolates between rendered ones. Both live in Edit » Preferences » Post-processing and in Project Settings » Graphics; players change them in a settings menu at runtime. Upscalers The upscaler is chosen as the Anti-Aliasing method. An entry this machine cannot run is greyed out with the reason, and the engine falls back on its own (DLSS / XeSS -> FSR -> TAA). Upscaler Backends Notes AMD FSR 3.1 / FSR 4 DirectX 12, Vulkan Temporal; any GPU. On Radeon RX 9000 cards AMD's runtime picks the machine-learning FSR 4 by itself. NVIDIA DLSS DirectX 12, Vulkan, DirectX 11 (DLAA) GeForce RTX. Render Scale 1 = DLAA, 0.67 Quality, 0.58 Balanced, 0.5 Performance, 0.33 Ultra Performance. Intel XeSS DirectX 12, Vulkan Any GPU with Shader Model 6.4; best on Intel Arc. Apple MetalFX Metal Temporal, with a spatial scaler below a third of the window size. AMD FSR 1 DirectX 11, DirectX 12, Vulkan, OpenGL, Metal Spatial: used automatically when Render Scale is below 1 and the anti-aliasing is not one of the above (Off, FXAA, SMAA, TAA). The frame is anti-aliased at the smaller size, then EASU scales it up and RCAS sharpens it (AA Sharpness). Upscaler Quality presets the render scale: Native AA 1, Quality 0.67, Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Texture detail is kept with a matching mip bias while upscaling. Frame generation With Backends Frames shown per rendered one FSR DirectX 12, Vulkan 2× DLSS DirectX 12, Vulkan 2× on RTX 40; up to 4× or 6× (multi frame generation) on RTX 50, and Dynamic Frame Generation, which picks the multiplier each frame to meet the display's refresh rate. XeSS DirectX 12 2× (more on Intel Arc) MetalFX Metal (macOS 26) 2×, with VSync on: the generated frame takes a refresh of its own, so the game renders at half the display's rate (30 of 60 on a 60 Hz screen). Frame generation runs in the packaged game only — the editor viewport never generates frames — and the UI is composited over the generated frames so text stays sharp. It pays off when the game renders below the display's refresh rate; a game that already reaches it gains nothing and only adds latency. Low latency NVIDIA Reflex (Off / On / On + Boost) on GeForce and AMD Anti-Lag 2 (Off / On) on Radeon cut the delay between input and image; both are On by default where they run, and Reflex stays on while DLSS frame generation runs. From scripts The settings group lists what this machine can run and switches it at runtime: settings.upscalers, settings.setUpscaler, settings.upscalerModes, settings.setUpscalerMode, settings.frameGenerationModes, settings.setFrameGeneration, settings.setFrameGenerationDynamic, settings.lowLatencyModes, settings.setLowLatency — kept with settings.save. The game template's settings menu is wired to them. Games that ship DLSS must credit it; the SDK licences (NVIDIA_*.txt, AMD_*LICENSE*, INTEL_XESS_LICENSE.txt) are exported beside the game automatically.",
+     "title": "Upscaling & Frame Generation"
     },
     {
      "blocks": [

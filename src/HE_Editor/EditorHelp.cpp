@@ -4636,7 +4636,15 @@ namespace
 	{ "Preferences/Post-Processing/Anti-Aliasing", "",
 	  "How jagged edges are smoothed. SMAA is one cheap pass; TAA is steadier in "
 	  "motion but needs a velocity buffer, which falls back to SMAA on a backend "
-	  "that is not ready to write one yet.",
+	  "that is not ready to write one yet. FSR is AMD's temporal upscaler "
+	  "(DirectX 12 and Vulkan, any GPU vendor); DLSS is NVIDIA's (NVIDIA RTX GPUs, "
+	  "through NVIDIA Streamline; DLSS at Render Scale 1 is DLAA); XeSS is Intel's "
+	  "(DirectX 12 and Vulkan; Intel Arc runs it on its XMX units, other GPUs with Shader "
+	  "Model 6.4 through DP4a). An entry this machine cannot run is greyed out with the "
+	  "reason; a config that names one falls back (DLSS/XeSS to FSR, FSR to TAA). "
+	  "A game that ships with DLSS must name NVIDIA DLSS in its credits (NVIDIA's licence). "
+	  "Frame generation in the packaged game follows the upscaler: AMD's with FSR, NVIDIA "
+	  "DLSS Frame Generation (with Reflex) with DLSS.",
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/AA Sharpness", "",
 	  "How much detail is pulled back after the anti-aliasing pass softened it. "
@@ -4644,8 +4652,34 @@ namespace
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/Render Scale", "",
 	  "Renders the 3D view at a fraction of the window size and upscales it. The "
-	  "single most effective performance dial there is; 0.75 is often invisible.",
-	  "", "rendering#performance" },
+	  "single most effective performance dial there is; 0.75 is often invisible. "
+	  "With FSR, DLSS, XeSS or MetalFX as the anti-aliasing that upscaler does it; with any "
+	  "other AA (or none) the frame is anti-aliased at the smaller size and AMD FSR 1 "
+	  "scales and sharpens it (AA Sharpness). On the Windows backends values above 1 count "
+	  "as 1. DLSS picks its mode from it: 1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 "
+	  "Performance, 0.33 Ultra Performance.",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Upscaler Quality", "",
+	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "
+	  "Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Custom means the slider sits "
+	  "between them. Players can pick their own in a settings menu (settings.setUpscalerMode).",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Frame Generation", "",
+	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
+	  "NVIDIA DLSS Frame Generation (with Reflex) with DLSS, Intel's with XeSS, Apple's with MetalFX "
+	  "(VSync on: the game then renders at half the display's rate). It raises the frames shown, "
+	  "not the frames rendered, and adds a little latency, so it pays off only below the "
+	  "display's refresh rate. This is the game's default; players "
+	  "change it in a settings menu (settings.setFrameGeneration). The editor viewport never "
+	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Dynamic Frame Generation", "",
+	  "NVIDIA dynamic multi frame generation (DLSS, GeForce RTX 50): instead of a fixed multiplier, "
+	  "DLSS generates as many frames each moment as the display's refresh rate needs, the Frame "
+	  "Generation multiplier being the most it may use. This is the game's default; players "
+	  "change it in a settings menu (settings.setFrameGenerationDynamic). Greyed out without "
+	  "DLSS as the anti-aliasing or on a GPU that does not offer it.",
+	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Specular AA", "",
 	  "Tames the sparkle that fine, shiny detail produces in motion, by widening "
 	  "the highlight where the surface curves too fast for the pixel.",
@@ -4699,7 +4733,7 @@ namespace
 	{ "Preferences/Post-Processing/Motion Blur", "",
 	  "Streaks the picture along the camera's movement between two frames, the "
 	  "way a real shutter does. Only the camera counts: an object crossing a "
-	  "still camera stays sharp. OpenGL and Metal.",
+	  "still camera stays sharp. Every backend but the software renderer.",
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/Shutter", "",
 	  "How much of one frame's motion goes into the streak. 0.5 is the classic "
