@@ -702,6 +702,12 @@ private:
 	uint32_t m_rvtAllocSlots = 0;               // HOT slices the three BGRA arrays hold: they start small and grow with the pages in use
 	bool     m_rvtPack = false;              // layers 1 and 2 are RG8 (normal x and z, surface R and G): a compute copy writes the page, 8 bytes per texel instead of 12
 	void*    m_rvtPackPso = nullptr;         // id<MTLComputePipelineState> of that copy, built on first use
+	// A page's picture goes from the scene pass straight into its pool slice (EncodeFrame, after the scene): what
+	// RenderSceneImage asks for (dst null: not this frame) and whether the frame did it.
+	void*    m_rvtStorePso = nullptr;        // id<MTLComputePipelineState>, built on first use
+	void*    m_rvtStoreDst = nullptr;        // the pool array (not retained), for this capture only
+	uint32_t m_rvtStoreSlice = 0, m_rvtStoreMode = 0;   // mode 0 colour (all channels), 1 normal (x, z), 2 surface (R, G)
+	bool     m_rvtStoreDone = false;
 	uint32_t RvtLayerChannels(int layer) const override;
 	bool     GrowRvtPool(uint32_t needHot);
 	// A page's slot (what the manager hands out) is NOT its slice any more (step 6j): a page that has not been painted for a

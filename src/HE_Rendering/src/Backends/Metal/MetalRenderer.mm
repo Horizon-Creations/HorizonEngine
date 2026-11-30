@@ -12350,6 +12350,21 @@ kernel void rvtPack(texture2d<float, access::read> src [[texture(0)]],
 	const float4 c = src.read(gid);
 	dst.write(float4(p.z == 1u ? float2(c.x, c.z) : float2(c.x, c.y), 0.0, 1.0), gid, p.y);
 }
+
+// A page from the scene pass's own target into its pool slice, in the frame's command buffer: what the raw tonemap, the
+// passthrough filter pass and the copy above did in two render passes and a second command buffer (25 % of the painting's
+// main-thread time, sample of a flight, 30.11.). The arithmetic is the raw tonemap's (tonemapFragment, params.x < 0).
+// p: x page size, y slice, z mode (0 all channels, else as rvtPack), w the sRGB curve.
+kernel void rvtStore(texture2d<float, access::read> src [[texture(0)]],
+                     texture2d_array<float, access::write> dst [[texture(1)]],
+                     constant uint4& p [[buffer(0)]],
+                     uint2 gid [[thread_position_in_grid]])
+{
+	if (gid.x >= p.x || gid.y >= p.x) return;
+	float3 c = clamp(src.read(gid).rgb, 0.0, 1.0);
+	if (p.w != 0u) c = select(1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, c * 12.92, c <= 0.0031308);
+	dst.write(p.z == 0u ? float4(c, 1.0) : float4(p.z == 1u ? float2(c.x, c.z) : float2(c.x, c.y), 0.0, 1.0), gid, p.y);
+}
 )MSL";
 
 
@@ -12426,7 +12441,25 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	const bool liveTaaValid = m_taaHistoryValid;
 	m_taaHistoryValid = false;
 
+	// A raw page goes from the scene pass into its pool slice inside the frame (rvtStore): the slice is found before the
+	// frame, the frame says whether it stored. HE_RVT_PAGE_STORE=0: through the tonemap and filter passes and a copy, as before.
+	static const bool storeOn = [] { const char* e = std::getenv("HE_RVT_PAGE_STORE"); return !(e && *e == '0'); }();
+	uint32_t storeSlice = 0xFFFFFFFFu;
+	m_rvtStoreDst = nullptr;
+	m_rvtStoreDone = false;
+	if (storeOn && pageTarget && camera.rawOutput && camera.rvtLayer >= 0 && camera.rvtLayer < 3 && m_rvtPool[camera.rvtLayer]
+	    && uint32_t(camera.rvtSlot) < m_rvtSlots && width == m_rvtPagePx && height == m_rvtPagePx
+	    && (storeSlice = RvtHotFor(uint32_t(camera.rvtSlot))) != 0xFFFFFFFFu)
+	{
+		m_rvtStoreDst   = m_rvtPool[camera.rvtLayer];   // after RvtHotFor: it may have grown the pool
+		m_rvtStoreSlice = storeSlice;
+		m_rvtStoreMode  = (m_rvtPack && camera.rvtLayer > 0) ? uint32_t(camera.rvtLayer) : 0u;
+	}
+
 	EncodeFrame(m_primarySdlWindow, m_primaryTarget, /*isPrimary=*/true);
+	const bool stored = m_rvtStoreDone;
+	m_rvtStoreDst = nullptr;
+	m_rvtStoreDone = false;
 
 	// A minimised window makes EncodeFrame return before it draws anything;
 	// m_viewportColor is then still null and CaptureViewport says so.
@@ -12440,7 +12473,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 		rgba.clear();
 		uint32_t hotSlice = 0xFFFFFFFFu;
 		ok = camera.rvtLayer >= 0 && camera.rvtLayer < 3 && m_rvtPool[camera.rvtLayer]
-		  && uint32_t(camera.rvtSlot) < m_rvtSlots && width == m_rvtPagePx && height == m_rvtPagePx && m_viewportColor;
+		  && uint32_t(camera.rvtSlot) < m_rvtSlots && width == m_rvtPagePx && height == m_rvtPagePx && (stored || m_viewportColor);
 		if (ok)
 		{
 			const uint32_t slot = uint32_t(camera.rvtSlot);
@@ -12454,7 +12487,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; ++m_rvtStateVer; NoteRvtSlotState(slot); }
 			}
 		}
-		if (ok)
+		if (ok && !stored)
 		{
 			id<MTLTexture> src = (__bridge id<MTLTexture>)m_viewportColor;
 			id<MTLTexture> dst = (__bridge id<MTLTexture>)m_rvtPool[camera.rvtLayer];
@@ -12551,7 +12584,7 @@ static bool AllocRvtArrays(id<MTLDevice> device, uint32_t slices, uint32_t pageP
 		                                                                             width:pagePx height:pagePx mipmapped:NO];
 		d.textureType = MTLTextureType2DArray;
 		d.arrayLength = slices;
-		d.usage       = MTLTextureUsageShaderRead | (rg ? MTLTextureUsageShaderWrite : MTLTextureUsagePixelFormatView);
+		d.usage       = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | (rg ? 0 : MTLTextureUsagePixelFormatView);   // written by rvtStore
 		d.storageMode = MTLStorageModePrivate;
 		id<MTLTexture> t = [device newTextureWithDescriptor:d];
 		if (!t) { for (int k = 0; k < layer; ++k) { CFBridgingRelease(out[k]); out[k] = nullptr; } return false; }
@@ -12783,6 +12816,7 @@ void MetalRenderer::DestroyRvtPool()
 	m_rvtColdAlloc = 0;
 	m_rvtColdOn = false;
 	if (m_rvtPackPso) { CFBridgingRelease(m_rvtPackPso); m_rvtPackPso = nullptr; }
+	if (m_rvtStorePso) { CFBridgingRelease(m_rvtStorePso); m_rvtStorePso = nullptr; }
 	m_rvtSlots = m_rvtAllocSlots = m_rvtPagePx = 0;
 	m_rvtSlotHot.clear(); m_rvtSlotCold.clear(); m_rvtSlotBusy.clear(); m_rvtSlotVer.clear(); m_rvtSlotPainted.clear(); m_rvtHotFree.clear();
 }
@@ -20634,6 +20668,36 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 			m_mbHasPrev      = true;
 
+			// A virtual texture page ends here: its picture goes from the scene's target into its pool slice (rvtStore, by
+			// RenderSceneImage's request), in this command buffer. No tonemap pass, no filter pass, no viewport target.
+			if (m_rvtStoreDst && m_captureOnly && m_rawCapture && sceneW == int(m_rvtPagePx) && sceneH == int(m_rvtPagePx))
+			{
+				if (!m_rvtStorePso)
+				{
+					NSError* err = nil;
+					id<MTLDevice> dev = (__bridge id<MTLDevice>)m_device;
+					id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:kRvtPackMSL] options:nil error:&err];
+					id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"rvtStore"] : nil;
+					id<MTLComputePipelineState> pso = fn ? [dev newComputePipelineStateWithFunction:fn error:&err] : nil;
+					if (pso) m_rvtStorePso = (void*)CFBridgingRetain(pso);
+					else   { HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the RVT page store kernel failed to build"); m_rvtStoreDst = nullptr; }
+				}
+				if (m_rvtStorePso)
+				{
+					id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+					const uint32_t args[4] = { m_rvtPagePx, m_rvtStoreSlice, m_rvtStoreMode, m_rawSrgb ? 1u : 0u };
+					[enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_rvtStorePso];
+					[enc setTexture:(__bridge id<MTLTexture>)sceneHdr atIndex:0];
+					[enc setTexture:(__bridge id<MTLTexture>)m_rvtStoreDst atIndex:1];
+					[enc setBytes:args length:sizeof(args) atIndex:0];
+					[enc dispatchThreadgroups:MTLSizeMake((m_rvtPagePx + 7) / 8, (m_rvtPagePx + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+					[enc endEncoding];
+					CountRvtPageInFlight((__bridge void*)cmdBuf);
+					m_rvtStoreDone = true;
+				}
+			}
+			if (!m_rvtStoreDone)
+			{
 			// Bright-pass + blur the HDR target into the half-res bloom buffer;
 			// the tonemap below composites it back in. Skipped when bloom is
 			// disabled (m_bloomResult stays null → no glow).
@@ -20725,6 +20789,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			}
 			else if (m_viewportColor)
 				DestroyViewportTarget();
+			}   // !m_rvtStoreDone
 
 			// detailed: commit the Tonemap (+ offscreen FXAA/UI) command buffer; the
 			// Present command buffer (acquired below) is the last one.
