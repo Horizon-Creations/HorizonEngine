@@ -930,7 +930,7 @@ void VulkanRenderer::Render()
                         if (!s_tagLogged) { s_tagLogged = true; HE_LOG_WARN(RHI, "%s", "VulkanRenderer: DLSS Frame Generation tags failed"); }
                     }
                 }
-                sl.frameGenSetMode(dlssgOn ? m_fgWanted : 1);
+                sl.frameGenSetMode(dlssgOn ? m_fgWanted : 1, GetFrameGenerationDynamic());
                 if (dlssgOn && !m_dlssgWasOn) { m_dlssgRendered = m_dlssgShown = 0; }
                 m_dlssgWasOn = dlssgOn;
             }
@@ -1843,6 +1843,7 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler; the device took its needs, createDevice).
     c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
                              ? HE::StreamlineDlss::instance().frameGenMax() : 1;
+    c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
     c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
     // Deferred (Thema 150): G-buffer pass + resolve built at Initialize. Like
     // SSR/TAA it lives on the HDR viewport frame (DrawViewportFrame's useHDR

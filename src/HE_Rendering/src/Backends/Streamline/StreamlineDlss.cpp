@@ -345,11 +345,12 @@ void StreamlineDlss::queryFrameGen()
     sl::DLSSGState st{};
     const bool ok = f.dlssgGetState && f.dlssgSetOptions && f.dlssgGetState(sl::ViewportHandle(0u), st, nullptr) == sl::Result::eOk;
     m_fgMax = 1 + int(std::max<uint32_t>(st.numFramesToGenerateMax, 1u));
+    m_fgDynamic = ok && st.bIsDynamicMFGSupported == sl::Boolean::eTrue;
     // Unloaded until the game wants it: the swapchains made meanwhile (the editor's, the game's without FG) are plain.
     if (f.setFeatureLoaded(sl::kFeatureDLSS_G, false) != sl::Result::eOk || !ok) return;
     m_fgLoaded = false;
     m_fgAvailable = true;
-    HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation available (up to %dx)", m_fgMax);
+    HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation available (up to %dx%s)", m_fgMax, m_fgDynamic ? ", dynamic" : "");
 #endif
 }
 
@@ -394,6 +395,7 @@ bool StreamlineDlss::setFrameGenLoaded(bool loaded)
     }
     m_fgLoaded = loaded;
     m_fgMode = 1;
+    m_fgModeDynamic = false;
     m_fgUiTagged = m_fgUiOpt = false;
     applyReflex();   // at least on while frame generation runs (NVIDIA's requirement)
     HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation %s", loaded ? "loaded (swapchain made again)" : "unloaded");
@@ -459,15 +461,19 @@ bool StreamlineDlss::frameGenTag(const FrameGenTags& t)
 #endif
 }
 
-bool StreamlineDlss::frameGenSetMode(int multiplier)
+bool StreamlineDlss::frameGenSetMode(int multiplier, bool dynamic)
 {
 #ifdef HE_HAVE_STREAMLINE
     if (!m_fgLoaded) return multiplier <= 1;
     multiplier = std::clamp(multiplier, 1, m_fgMax);
-    if (multiplier == m_fgMode && m_fgUiTagged == m_fgUiOpt) return true;
+    dynamic = dynamic && m_fgDynamic && multiplier > 1;
+    if (multiplier == m_fgMode && dynamic == m_fgModeDynamic && m_fgUiTagged == m_fgUiOpt) return true;
     sl::DLSSGOptions o{};
-    o.mode = multiplier > 1 ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+    // Dynamic: DLSS-G chooses the multiplier each frame to meet the display's rate (dynamicTargetFrameRate 0 = the
+    // refresh it detects); numFramesToGenerate is then the most it may generate.
+    o.mode = multiplier <= 1 ? sl::DLSSGMode::eOff : dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn;
     o.numFramesToGenerate = uint32_t(std::max(1, multiplier - 1));
+    o.dynamicTargetFrameRate = 0.0f;
     o.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
     // With the UI buffer beside the hudless one: the UI interpolated apart and composited after, and a fullscreen menu
     // switches generation off by itself (both need that buffer).
@@ -478,12 +484,13 @@ bool StreamlineDlss::frameGenSetMode(int multiplier)
     }
     if (fns(m_fns).dlssgSetOptions(sl::ViewportHandle(0u), o) != sl::Result::eOk) return false;
     m_fgMode = multiplier;
+    m_fgModeDynamic = dynamic;
     m_fgUiOpt = m_fgUiTagged;
-    HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation %s%s", multiplier > 1 ? (std::to_string(multiplier) + "x").c_str() : "off",
-                m_fgUiTagged ? " (UI recomposition)" : "");
+    HE_LOG_INFO(RHI, "Streamline: DLSS Frame Generation %s%s%s", multiplier > 1 ? (std::to_string(multiplier) + "x").c_str() : "off",
+                dynamic ? " (dynamic, at most)" : "", m_fgUiTagged ? " (UI recomposition)" : "");
     return true;
 #else
-    (void)multiplier;
+    (void)multiplier; (void)dynamic;
     return false;
 #endif
 }

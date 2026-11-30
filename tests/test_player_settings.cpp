@@ -361,6 +361,20 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     settings::setFrameGeneration(4);
     CHECK(settings::frameGeneration() == 4);
     settings::setFrameGeneration(1);
+    // Dynamic multi frame generation: only with DLSS on a GPU that reports it; the choice reads back off elsewhere.
+    CHECK_FALSE(settings::isFrameGenerationDynamicAvailable());
+    call("settings.setFrameGenerationDynamic", { Value::ofBool(true) });
+    CHECK_FALSE(settings::values().frameGenerationDynamic.has_value());
+    g.dynamicFrameGenerationDLSS = true;
+    CHECK(call("settings.isFrameGenerationDynamicAvailable")[0].b);
+    call("settings.setFrameGenerationDynamic", { Value::ofBool(true) });
+    CHECK(call("settings.frameGenerationDynamic")[0].b);
+    settings::setUpscaler("FSR");
+    CHECK_FALSE(settings::frameGenerationDynamic());
+    settings::setUpscaler("DLSS");
+    CHECK(settings::frameGenerationDynamic());
+    settings::setFrameGenerationDynamic(false);
+    g.dynamicFrameGenerationDLSS = false;
     g.maxFrameGenerationDLSS = 1;
     settings::setUpscaler("DLSS");
     CHECK(settings::frameGenerationModes().empty());
@@ -441,11 +455,13 @@ TEST_CASE("Player settings: upscaler choices survive JSON, and alone keep the pr
     v.upscaler        = "FSR";
     v.upscalerMode    = "Balanced";
     v.frameGeneration = 2;
+    v.frameGenerationDynamic = true;
     settings::Values back;
     REQUIRE(settings::fromJson(settings::toJson(v), back));
     CHECK(back.upscaler.value_or("") == "FSR");
     CHECK(back.upscalerMode.value_or("") == "Balanced");
     CHECK(back.frameGeneration.value_or(0) == 2);
+    CHECK(back.frameGenerationDynamic.value_or(false));
 
     // Unknown names are dropped, multipliers clamped.
     REQUIRE(settings::fromJson(R"({"upscaler":"Magic","upscalerMode":"Fast","frameGeneration":9})", back));

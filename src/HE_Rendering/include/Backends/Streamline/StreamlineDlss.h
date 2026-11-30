@@ -115,6 +115,7 @@ public:
 
     bool frameGenAvailable() const { return m_fgAvailable; }
     int  frameGenMax() const { return m_fgMax; }              // frames shown per rendered one (1 + generated)
+    bool frameGenDynamicAvailable() const { return m_fgAvailable && m_fgDynamic; }   // DLSSGMode::eDynamic
     bool setFrameGenLoaded(bool loaded);
     bool frameGenLoaded() const { return m_fgLoaded; }
     struct FrameGenTags
@@ -125,7 +126,9 @@ public:
         uint32_t renderW = 0, renderH = 0, displayW = 0, displayH = 0;
     };
     bool frameGenTag(const FrameGenTags& t);
-    bool frameGenSetMode(int multiplier);   // 1 = off; before Present, on the presenting thread
+    // 1 = off; before Present, on the presenting thread. dynamic: DLSS-G picks the multiplier per frame for the
+    // display's rate, `multiplier` the most it may use (where frameGenDynamicAvailable).
+    bool frameGenSetMode(int multiplier, bool dynamic = false);
     struct FrameGenState { uint32_t status = 0, presented = 0, maxGenerate = 0; };
     bool frameGenState(FrameGenState& s);
 
@@ -138,6 +141,7 @@ private:
     bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS (dropFrameGen clears it)
     bool        m_fgLoadedAtInit = false;   // ... and they are there to unload
     int         m_fgMax = 1, m_fgMode = 1;
+    bool        m_fgDynamic = false, m_fgModeDynamic = false;   // the GPU has eDynamic / the options set it
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it
     int         m_reflexWanted = 1, m_reflexApplied = -1;
     bool        m_latencySuspended = false;

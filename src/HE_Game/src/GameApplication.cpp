@@ -3730,6 +3730,9 @@ void GameApplication::OnRender(float deltaTime)
 			// The player's (settings.setFrameGeneration); 1 = off. HE_GAME_FRAMEGEN=n forces it for a witness run.
 			static const char* s_fgOverride = std::getenv("HE_GAME_FRAMEGEN");
 			r->SetFrameGeneration(s_fgOverride && *s_fgOverride ? std::atoi(s_fgOverride) : HE::api::settings::frameGeneration());
+			// settings.setFrameGenerationDynamic (NVIDIA dynamic MFG); HE_GAME_FRAMEGEN_DYNAMIC=1 forces it for a witness run.
+			static const bool s_fgDynamic = [] { const char* e = std::getenv("HE_GAME_FRAMEGEN_DYNAMIC"); return e && *e == '1'; }();
+			r->SetFrameGenerationDynamic(s_fgDynamic || HE::api::settings::frameGenerationDynamic());
 			r->SetLowLatencyMode(HE::api::settings::lowLatencyModeFor());   // settings.setLowLatency (Reflex)
 
 			// Render path — same config.json key the editor's Preferences combo
@@ -3868,6 +3871,7 @@ void GameApplication::installPlayerSettings()
 	host.upscaler    = HE::api::settings::upscalerNameOf(GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1));
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
 	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
+	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
 	host.graphicsSupport = [this]
 	{
 		HE::api::settings::GraphicsSupport g;
@@ -3879,6 +3883,7 @@ void GameApplication::installPlayerSettings()
 		g.maxFrameGeneration = c.maxFrameGeneration;
 		g.maxFrameGenerationDLSS = c.maxFrameGenerationDLSS;
 		g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
+		g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
 		g.reflex = c.supportsReflex;
 		return g;
 	};

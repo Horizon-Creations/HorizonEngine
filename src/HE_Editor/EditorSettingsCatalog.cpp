@@ -374,6 +374,9 @@ std::vector<SettingDesc> buildCatalog()
 	t.push_back(intRow("postProcess.frameGeneration", "Frame Generation", "Post-Processing",
 	                   "aa", &EditorConfig::FrameGeneration, 1, 6,
 	                   "Packaged game: frames shown per rendered one (1 = off), with FSR, DLSS, XeSS or MetalFX."));
+	t.push_back(boolRow("postProcess.frameGenerationDynamic", "Dynamic Frame Generation", "Post-Processing",
+	                    "aa", &EditorConfig::FrameGenerationDynamic,
+	                    "Packaged game with DLSS: generate as many frames as the display's rate needs, Frame Generation at most."));
 	t.push_back(boolRow("postProcess.specularAA", "Specular AA", "Post-Processing",
 	                    "aa", &EditorConfig::SpecularAA,
 	                    "Roughness regularization against shading aliasing."));

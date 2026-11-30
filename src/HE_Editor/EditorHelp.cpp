@@ -4475,6 +4475,13 @@ namespace
 	  "change it in a settings menu (settings.setFrameGeneration). The editor viewport never "
 	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
 	  "", "rendering#performance" },
+	{ "Preferences/Post-Processing/Dynamic Frame Generation", "",
+	  "NVIDIA dynamic multi frame generation (DLSS, GeForce RTX 50): instead of a fixed multiplier, "
+	  "DLSS generates as many frames each moment as the display's refresh rate needs, the Frame "
+	  "Generation multiplier being the most it may use. This is the game's default; players "
+	  "change it in a settings menu (settings.setFrameGenerationDynamic). Greyed out without "
+	  "DLSS as the anti-aliasing or on a GPU that does not offer it.",
+	  "", "rendering#performance" },
 	{ "Preferences/Post-Processing/Specular AA", "",
 	  "Tames the sparkle that fine, shiny detail produces in motion, by widening "
 	  "the highlight where the surface curves too fast for the pixel.",

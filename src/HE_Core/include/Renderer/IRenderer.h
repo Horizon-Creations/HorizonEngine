@@ -354,6 +354,9 @@ public:
         int  maxFrameGeneration = 1;
         int  maxFrameGenerationDLSS = 1;
         int  maxFrameGenerationXeSS = 1;   // Intel XeSS-FG's (with XeSS; D3D12; 2x on non-Intel GPUs)
+        // NVIDIA dynamic multi frame generation (DLSS-G's eDynamic: the multiplier follows the display rate, up to the
+        // chosen one; SetFrameGenerationDynamic).
+        bool dynamicFrameGenerationDLSS = false;
         // NVIDIA Reflex low latency (D3D12 / Vulkan with Streamline on an NVIDIA GPU; SetLowLatencyMode).
         bool supportsReflex = false;
         // A second window with its own widget tree (docs/he-apps-plan.md §13.3).
@@ -1233,6 +1236,13 @@ public:
     void SetLandscapeProvider(HE::LandscapeProvider p) { m_landscapeProvider = std::move(p); }
     const HE::LandscapeProvider& GetLandscapeProvider() const { return m_landscapeProvider; }
 
+    // ── Dynamic frame generation (Capabilities::dynamicFrameGenerationDLSS) ──
+    // On: DLSS-G picks the multiplier per frame to meet the display's rate, SetFrameGeneration's being the most it may
+    // use (1 = off stays off). Pushed by the game every frame. Plain storage, not virtual, for the reason
+    // SetWaterRipples gives; the member sits after every other one.
+    void SetFrameGenerationDynamic(bool on) { m_frameGenDynamic = on; }
+    bool GetFrameGenerationDynamic() const { return m_frameGenDynamic; }
+
 protected:
     OverlayCallback      m_overlayCallback;
     HE::RenderPath       m_renderPath           = HE::RenderPath::Forward;
@@ -1252,4 +1262,5 @@ protected:
     // Last: appended after every older member so their offsets stay where they were.
     WaterRippleBlock     m_waterRipples;
     HE::LandscapeProvider m_landscapeProvider;
+    bool                 m_frameGenDynamic = false;
 };

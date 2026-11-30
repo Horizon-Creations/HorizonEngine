@@ -15789,7 +15789,7 @@ void D3D12Renderer::Render()
                     if (!s_tagLogged) { s_tagLogged = true; HE_LOG_WARN(RHI, "%s", "D3D12Renderer: DLSS Frame Generation tags failed"); }
                 }
             }
-            sl.frameGenSetMode(dlssgOn ? p.fgWanted : 1);
+            sl.frameGenSetMode(dlssgOn ? p.fgWanted : 1, GetFrameGenerationDynamic());
             if (dlssgOn && !p.dlssgWasOn) { p.dlssgRendered = p.dlssgShown = 0; }
             p.dlssgWasOn = dlssgOn;
         }
@@ -16052,6 +16052,7 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler): as many as the GPU offers.
     c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
                              ? HE::StreamlineDlss::instance().frameGenMax() : 1;
+    c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
     // Intel XeSS-FG (with XeSS as the upscaler): 2x on a non-Intel GPU, more on Arc.
     c.maxFrameGenerationXeSS = (c.supportsXeSS && HE::XessFg::instance().available()) ? HE::XessFg::instance().maxMultiplier() : 1;
     c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();

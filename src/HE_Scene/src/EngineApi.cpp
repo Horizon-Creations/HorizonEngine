@@ -7220,6 +7220,12 @@ const std::vector<ApiFn>& registry()
             [](Ctx&, const VV& a){ settings::setFrameGeneration(aI(a, 0)); return VV{}; } });
         t.push_back({ "settings.frameGeneration", "Settings", false, {}, {{"multiplier", P::Int}}, "HE::api::settings::frameGeneration",
             [](Ctx&, const VV&){ return VV{ Value::ofInt(settings::frameGeneration()) }; } });
+        t.push_back({ "settings.isFrameGenerationDynamicAvailable", "Settings", false, {}, {{"available", P::Bool}}, "HE::api::settings::isFrameGenerationDynamicAvailable",
+            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::isFrameGenerationDynamicAvailable()) }; } });
+        t.push_back({ "settings.setFrameGenerationDynamic", "Settings", true, {{"dynamic", P::Bool}}, {}, "HE::api::settings::setFrameGenerationDynamic",
+            [](Ctx&, const VV& a){ settings::setFrameGenerationDynamic(aB(a, 0)); return VV{}; } });
+        t.push_back({ "settings.frameGenerationDynamic", "Settings", false, {}, {{"dynamic", P::Bool}}, "HE::api::settings::frameGenerationDynamic",
+            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::frameGenerationDynamic()) }; } });
         t.push_back({ "settings.lowLatencyModes", "Settings", false, {}, {{"modes", P::String, /*isArray=*/true}}, "HE::api::settings::lowLatencyModes",
             [strings](Ctx&, const VV&){ return strings(settings::lowLatencyModes()); } });
         t.push_back({ "settings.isLowLatencyAvailable", "Settings", false, {}, {{"available", P::Bool}}, "HE::api::settings::isLowLatencyAvailable",
@@ -8487,6 +8493,9 @@ const std::vector<ApiFn>& registry()
             { "settings.isFrameGenerationAvailable", "Is Frame Generation Available" },
             { "settings.setFrameGeneration", "Set Frame Generation" },
             { "settings.frameGeneration", "Get Frame Generation" },
+            { "settings.isFrameGenerationDynamicAvailable", "Is Dynamic Frame Generation Available" },
+            { "settings.setFrameGenerationDynamic", "Set Dynamic Frame Generation" },
+            { "settings.frameGenerationDynamic", "Get Dynamic Frame Generation" },
             { "settings.lowLatencyModes", "Available Low Latency Modes" },
             { "settings.isLowLatencyAvailable", "Is Low Latency Available" },
             { "settings.setLowLatency", "Set Low Latency" }, { "settings.lowLatency", "Get Low Latency" },

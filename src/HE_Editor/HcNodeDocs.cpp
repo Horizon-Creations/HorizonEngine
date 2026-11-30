@@ -1101,6 +1101,16 @@ namespace
 	{ "settings.frameGeneration",
 	  "The frame generation multiplier in use, 1 = off. 1 when the saved one "
 	  "cannot run on this machine." },
+	{ "settings.isFrameGenerationDynamicAvailable",
+	  "True when NVIDIA dynamic multi frame generation runs here: DLSS as the "
+	  "upscaler on a GPU that reports it (RTX 50)." },
+	{ "settings.setFrameGenerationDynamic",
+	  "On: DLSS frame generation picks how many frames to generate each frame "
+	  "to meet the display's refresh rate, the Frame Generation multiplier being "
+	  "the most it may use. Ignored with a warning where it does not run." },
+	{ "settings.frameGenerationDynamic",
+	  "Whether dynamic frame generation is in use: the player's choice, else the "
+	  "project's; false where it does not run." },
 
 	// ── Date and time ────────────────────────────────────────────────────────
 	{ "datetime.now",

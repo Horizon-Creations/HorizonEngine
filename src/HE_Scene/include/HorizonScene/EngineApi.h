@@ -2396,7 +2396,8 @@ namespace settings {
         std::map<std::string, float> volumes;          // bus → 0..2, kMaster = master
         std::optional<std::string> upscaler;           // kUpscalers: "Off", "FSR", "DLSS", "XeSS", "MetalFX"
         std::optional<std::string> upscalerMode;       // kUpscalerModes: "NativeAA" … "UltraPerformance"
-        std::optional<int>         frameGeneration;    // frames shown per rendered one, 1 = off, up to 4
+        std::optional<int>         frameGeneration;    // frames shown per rendered one, 1 = off, up to 6
+        std::optional<bool>        frameGenerationDynamic;   // NVIDIA dynamic MFG: frameGeneration is the most per frame
         std::optional<std::string> lowLatency;         // kLowLatencyModes: "Off", "On", "OnBoost" (NVIDIA Reflex)
     };
     // What the renderer the game runs on can do, asked at call time (a backend
@@ -2408,6 +2409,7 @@ namespace settings {
         int  maxFrameGeneration = 1;     // 1 = no frame generation (FSR's, with FSR as the upscaler)
         int  maxFrameGenerationDLSS = 1; // NVIDIA DLSS-G's, with DLSS as the upscaler
         int  maxFrameGenerationXeSS = 1; // Intel XeSS-FG's, with XeSS as the upscaler
+        bool dynamicFrameGenerationDLSS = false; // NVIDIA dynamic multi frame generation, with DLSS
         bool reflex = false;             // NVIDIA Reflex low latency (Streamline on an NVIDIA GPU)
     };
     inline constexpr const char* kLowLatencyModes[] = { "Off", "On", "OnBoost" };
@@ -2443,6 +2445,7 @@ namespace settings {
         std::string upscaler    = "Off";
         float       renderScale = 1.0f;
         int         frameGeneration = 1;   // the project's (config "FrameGeneration"), 1 = off
+        bool        frameGenerationDynamic = false;   // the project's (config "FrameGenerationDynamic")
 
         // Empty = nothing is supported (a test, an application without a renderer).
         std::function<GraphicsSupport()> graphicsSupport;
@@ -2494,6 +2497,11 @@ namespace settings {
     bool        isFrameGenerationAvailable();
     void        setFrameGeneration(int multiplier);  // 1 = off
     int         frameGeneration();                   // effective; 1 when the choice is not available here
+    // NVIDIA dynamic multi frame generation (DLSS as the upscaler): the multiplier follows the display's rate per frame,
+    // frameGeneration() the most it may use. Off where it does not run.
+    bool        isFrameGenerationDynamicAvailable();
+    void        setFrameGenerationDynamic(bool on);
+    bool        frameGenerationDynamic();            // effective
     // NVIDIA Reflex low latency: "Off", "On", "OnBoost" where Reflex runs (an NVIDIA GPU with Streamline), else none.
     // Default On (NVIDIA's guideline); with DLSS frame generation the renderer keeps it at least On.
     std::vector<std::string> lowLatencyModes();

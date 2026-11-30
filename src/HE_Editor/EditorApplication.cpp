@@ -1806,6 +1806,7 @@ void EditorApplication::OnInit()
 	m_editorConfig.AASharpness                 = globalstate.getCustomConfigFloat("AASharpness",        m_editorConfig.AASharpness);
 	m_editorConfig.RenderScale                 = globalstate.getCustomConfigFloat("RenderScale",        m_editorConfig.RenderScale);
 	m_editorConfig.FrameGeneration             = std::clamp(globalstate.getCustomConfigInt("FrameGeneration", m_editorConfig.FrameGeneration), 1, 6);
+	m_editorConfig.FrameGenerationDynamic      = globalstate.getCustomConfigBool("FrameGenerationDynamic", m_editorConfig.FrameGenerationDynamic);
 	m_editorConfig.SpecularAA                  = globalstate.getCustomConfigBool("SpecularAA",          m_editorConfig.SpecularAA);
 	m_editorConfig.SpecularAAStrength          = globalstate.getCustomConfigFloat("SpecularAAStrength", m_editorConfig.SpecularAAStrength);
 	m_editorConfig.GpuParticles                = globalstate.getCustomConfigBool("GpuParticles",        m_editorConfig.GpuParticles);
@@ -16644,6 +16645,7 @@ void EditorApplication::setPlayMode(bool play)
 			host.upscaler    = HE::api::settings::upscalerNameOf(m_editorConfig.AntiAliasing);
 			host.renderScale = m_editorConfig.RenderScale;
 			host.frameGeneration = m_editorConfig.FrameGeneration;
+			host.frameGenerationDynamic = m_editorConfig.FrameGenerationDynamic;
 			host.graphicsSupport = [this]
 			{
 				HE::api::settings::GraphicsSupport g;
@@ -16655,6 +16657,7 @@ void EditorApplication::setPlayMode(bool play)
 				g.maxFrameGeneration = c.maxFrameGeneration;
 				g.maxFrameGenerationDLSS = c.maxFrameGenerationDLSS;
 				g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
+				g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
 				g.reflex = c.supportsReflex;
 				return g;
 			};
@@ -18484,6 +18487,7 @@ void EditorApplication::writeEditorConfig()
 	globalstate.setCustomConfigEntry("AASharpness",               m_editorConfig.AASharpness);
 	globalstate.setCustomConfigEntry("RenderScale",               m_editorConfig.RenderScale);
 	globalstate.setCustomConfigEntry("FrameGeneration",           m_editorConfig.FrameGeneration);
+	globalstate.setCustomConfigEntry("FrameGenerationDynamic",    m_editorConfig.FrameGenerationDynamic);
 	globalstate.setCustomConfigEntry("SpecularAA",                m_editorConfig.SpecularAA);
 	globalstate.setCustomConfigEntry("SpecularAAStrength",        m_editorConfig.SpecularAAStrength);
 	globalstate.setCustomConfigEntry("GpuParticles",              m_editorConfig.GpuParticles);

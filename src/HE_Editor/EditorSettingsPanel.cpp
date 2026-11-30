@@ -518,6 +518,9 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			int fg = std::clamp(cfg.FrameGeneration, 1, IM_ARRAYSIZE(kFg)) - 1;
 			if (Row::comboAvailable("Frame Generation", &fg, kFg, IM_ARRAYSIZE(kFg), kFgWhyNot))
 				cfg.FrameGeneration = fg + 1;
+			// NVIDIA dynamic MFG: DLSS as the AA on a GPU that offers it (RTX 50), and frame generation on.
+			SubGroup dyn(aaMode == 6 && caps.dynamicFrameGenerationDLSS && cfg.FrameGeneration > 1);
+			EditorWidgets::checkbox("Dynamic Frame Generation", &cfg.FrameGenerationDynamic);
 		}
 		// Same story one step further: the normal-variance term is in the Metal and
 		// OpenGL shading paths, Vulkan and both DirectX backends ignore it.

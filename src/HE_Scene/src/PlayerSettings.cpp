@@ -117,7 +117,7 @@ bool isEmpty(const Values& v)
 {
     return !v.stickDeadzone && !v.stickSensitivityScale && !v.stickInvertY
         && !v.vsync && !v.fullscreen && v.volumes.empty()
-        && !v.upscaler && !v.upscalerMode && !v.frameGeneration && !v.lowLatency;
+        && !v.upscaler && !v.upscalerMode && !v.frameGeneration && !v.frameGenerationDynamic && !v.lowLatency;
 }
 
 template <std::size_t N>
@@ -194,7 +194,8 @@ std::string toJson(const Values& v)
     if (v.upscaler)              j["upscaler"]              = *v.upscaler;
     if (v.upscalerMode)          j["upscalerMode"]          = *v.upscalerMode;
     if (v.frameGeneration)       j["frameGeneration"]       = *v.frameGeneration;
-    if (v.lowLatency)            j["lowLatency"]            = *v.lowLatency;
+    if (v.frameGenerationDynamic) j["frameGenerationDynamic"] = *v.frameGenerationDynamic;
+    if (v.lowLatency)          j["lowLatency"]            = *v.lowLatency;
     return j.dump();
 }
 
@@ -237,6 +238,7 @@ bool fromJson(const std::string& json, Values& out)
     name("upscalerMode", kUpscalerModes, out.upscalerMode);
     if (auto it = j.find("frameGeneration"); it != j.end() && it->is_number_integer())
         out.frameGeneration = it->get<int>();
+    flag("frameGenerationDynamic", out.frameGenerationDynamic);
     name("lowLatency", kLowLatencyModes, out.lowLatency);
     out = sanitized(std::move(out));
     return true;
@@ -389,6 +391,27 @@ int frameGeneration()
     const State& s = state();
     const int n = s.values.frameGeneration.value_or(s.host.frameGeneration);   // never chosen: the project's
     return n <= frameGenerationMax() ? n : 1;
+}
+
+// NVIDIA dynamic multi frame generation: DLSS-G picks the multiplier per frame for the display's rate, the chosen
+// frameGeneration being the most it may use. Only with DLSS as the upscaler on a GPU that reports it.
+bool isFrameGenerationDynamicAvailable() { return upscaler() == "DLSS" && support().dynamicFrameGenerationDLSS; }
+
+void setFrameGenerationDynamic(bool on)
+{
+    if (on && !isFrameGenerationDynamicAvailable())
+    {
+        HE_LOG_WARN(Script, "%s", "settings.setFrameGenerationDynamic: dynamic frame generation is not available here — "
+                    "ignored (it needs DLSS as the upscaler on a GPU with NVIDIA dynamic multi frame generation)");
+        return;
+    }
+    state().values.frameGenerationDynamic = on;
+}
+
+bool frameGenerationDynamic()
+{
+    const State& s = state();
+    return isFrameGenerationDynamicAvailable() && s.values.frameGenerationDynamic.value_or(s.host.frameGenerationDynamic);
 }
 
 // NVIDIA Reflex low latency (with frame generation it runs anyway: DLSS-G requires it, the renderer keeps it at least On).
