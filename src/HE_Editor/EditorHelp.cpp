@@ -4458,10 +4458,11 @@ namespace
 	{ "Preferences/Post-Processing/Render Scale", "",
 	  "Renders the 3D view at a fraction of the window size and upscales it. The "
 	  "single most effective performance dial there is; 0.75 is often invisible. "
-	  "On Metal any AA mode upscales; on DirectX 12 and Vulkan it needs FSR or DLSS as "
-	  "the anti-aliasing (greyed out without an upscaler), and values above 1 count as 1. "
-	  "DLSS picks its mode from it: 1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 Performance, "
-	  "0.33 Ultra Performance.",
+	  "With FSR, DLSS, XeSS or MetalFX as the anti-aliasing that upscaler does it; with any "
+	  "other AA (or none) the frame is anti-aliased at the smaller size and AMD FSR 1 "
+	  "scales and sharpens it (AA Sharpness). On the Windows backends values above 1 count "
+	  "as 1. DLSS picks its mode from it: 1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 "
+	  "Performance, 0.33 Ultra Performance.",
 	  "", "rendering#performance" },
 	{ "Preferences/Post-Processing/Upscaler Quality", "",
 	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "

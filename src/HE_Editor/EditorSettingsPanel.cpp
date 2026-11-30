@@ -474,21 +474,17 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			SubGroup sub(aaMode >= 3);
 			Row::sliderFloat("AA Sharpness", &cfg.AASharpness, 0.0f, 1.0f, "%.2f");
 		}
-		// Render scale is independent of the AA mode: < 1 renders smaller and
-		// upscales (with TAA that becomes TAAU), > 1 is plain supersampling.
-		// Only a backend that sizes its render targets by it reports
-		// supportsRenderScale; on the others the slider moved and nothing happened.
-		// Metal scales under any AA mode; the others only through an upscaler (FSR, DLSS).
+		// Render scale is independent of the AA mode: < 1 renders smaller and upscales — through the temporal
+		// upscaler when the AA is one (FSR, DLSS, XeSS, MetalFX), else through FSR 1 (EASU + RCAS) after the AA pass
+		// (topic 356). Above 1 counts as 1 on the Windows backends. Only a backend that sizes its render targets by it
+		// reports supportsRenderScale; on the others the slider would move and nothing would happen.
 		const bool scaleCap = ctx.renderer && ctx.renderer->GetCapabilities().supportsRenderScale;
-		const bool scaleOK  = scaleCap && (ctx.backend == HE::RendererBackend::Metal || aaMode == 5 || (aaMode == 6 && dlssOK));
+		const bool scaleOK  = scaleCap;
 		ImGui::BeginDisabled(!scaleOK);
 		Row::sliderFloat("Render Scale", &cfg.RenderScale, 0.33f, 2.0f, "%.2f");
 		ImGui::EndDisabled();
 		if (!scaleOK && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-			ImGui::SetTooltip(scaleCap ? "Choose FSR or DLSS as the anti-aliasing: on this backend the "
-			                             "upscaler is what renders below the window size."
-			                           : "This backend always renders at the window's own "
-			                             "resolution (no render scale yet).");
+			ImGui::SetTooltip("This backend always renders at the window's own resolution (no render scale).");
 		// The upscalers' named modes, as presets of the render scale (the ratios of AMD's ffx_upscale.h, which DLSS
 		// maps to its own modes); "Custom" when the slider sits between them.
 		{

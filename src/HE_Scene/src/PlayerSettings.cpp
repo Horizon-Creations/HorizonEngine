@@ -323,9 +323,10 @@ std::string upscaler()
 
 std::vector<std::string> upscalerModes()
 {
+    // A backend with render scale upscales with FSR 1 when no temporal upscaler runs, so every mode is real there.
+    if (support().renderScale) return { std::begin(kUpscalerModes), std::end(kUpscalerModes) };
     if (upscalers().size() <= 1) return {};          // no upscaler, no modes
-    if (!support().renderScale) return { "NativeAA" };
-    return { std::begin(kUpscalerModes), std::end(kUpscalerModes) };
+    return { "NativeAA" };
 }
 
 void setUpscalerMode(const std::string& mode)
@@ -471,8 +472,9 @@ const char* upscalerNameOf(int aaMethod)
 
 float renderScaleFor(float configuredScale)
 {
+    // With render scale the mode holds without a temporal upscaler too: "Off" then means FSR 1 does the upscale.
     const std::optional<std::string>& mode = state().values.upscalerMode;
-    if (!mode || effectiveUpscalerName() == "Off") return configuredScale;
+    if (!mode || (effectiveUpscalerName() == "Off" && !support().renderScale)) return configuredScale;
     return scaleOf(*mode);
 }
 } // namespace settings

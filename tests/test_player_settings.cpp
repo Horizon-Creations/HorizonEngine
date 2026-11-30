@@ -325,7 +325,16 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     }
     settings::setUpscalerMode("Performance");
     settings::setUpscaler("Off");
+    // No temporal upscaler, but render scale: FSR 1 upscales, so the mode still holds.
+    CHECK(settings::renderScaleFor(0.8f) == doctest::Approx(0.5f));
+    g.renderScale = false;                          // a backend without render scale: the project's
     CHECK(settings::renderScaleFor(0.8f) == doctest::Approx(0.8f));
+    g.renderScale = true;
+    // A backend with render scale and no temporal upscaler at all (OpenGL, D3D11): every mode, FSR 1 does it.
+    g.fsr = false;
+    CHECK(settings::upscalers() == std::vector<std::string>{ "Off" });
+    CHECK(settings::upscalerModes().size() == 5);
+    g.fsr = true;
     CHECK(settings::aaMethodFor(static_cast<int>(HE::AAMethod::FSR)) == static_cast<int>(HE::AAMethod::TAA));
     CHECK(settings::aaMethodFor(1) == 1);
 
