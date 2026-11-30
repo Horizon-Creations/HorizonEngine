@@ -271,9 +271,11 @@ inline constexpr char kAutoLandscapeParamSnowMaxSlope[]   = "Snow Max Slope";
 inline constexpr char kAutoLandscapeParamPuddleAmount[]   = "Puddle Amount";
 inline constexpr char kAutoLandscapeParamPuddleMaxSlope[] = "Puddle Max Slope";
 inline constexpr char kAutoLandscapeSwitchBombing[]       = "Texture Bombing";
-// The procedural surfaces. A graph has kMatMaxParams (16) HeParams slots and 13 were taken, so the
-// look is packed: one Vec4 each (x..w in the order named here), plus the snow's colour as a colour
-// picker. The sand's colour is the reference's mean and stays baked, the Desert would be over budget.
+// The procedural surfaces. These were packed when a graph had 16 HeParams slots and 13 were taken:
+// one Vec4 each (x..w in the order named here), plus the snow's colour as a colour picker. The sand's
+// colour is the reference's mean and stays baked. The budget is kMatMaxParams (32) since the RVT work
+// (MaterialParamLimits.h), so packing is no longer forced, but the layout is serialized in the
+// materials and the witness, so keep it; the Desert uses 16 of 32 (autoLandscapeParamCount).
 inline constexpr char kAutoLandscapeParamSnowColor[]      = "Snow Color";
 inline constexpr char kAutoLandscapeParamSnowLook[]       = "Snow Look";  // Grain, Drift, Glitter, Softness
 inline constexpr char kAutoLandscapeParamSandLook[]       = "Sand Look";  // Grain Size (m), Ripple, Ripple Size (m), Glitter
@@ -315,7 +317,15 @@ struct AutoLandscapeGraph
     // terrain, where Auto = 1 and painted = 0, so they are also what is drawn there).
     int output = 0, slope = 0, dirtMask = 0, rockMask = 0, snowMask = 0,
         flatMask = 0, wetMask = 0, waterMask = 0;
+    // The Lit view without displacement is split at an RVT Write / RVT Read pair (Thema 335 step 4): the ids of the two
+    // nodes, 0 in every other view. Before the Write: the layer blend of the groups (the mix material included), texture
+    // bombing, the slope blend, the painted layers. After the Read: snow, the procedural sand's ripples, puddles and
+    // wetness, trails. With RVT off (matRvtEnabled) the pair is inlined and the graph computes everything per pixel.
+    int rvtWrite = 0, rvtRead = 0;
 };
+
+// The RVT the Lit view writes and reads.
+inline constexpr char kAutoLandscapeRvtName[] = "Landscape";
 
 // `group` picks the three arrays the roles read, the paint-layer names and the defaults of the tuned
 // parameters; the default (Mountains) builds exactly the graph this material always had.

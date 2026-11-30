@@ -248,6 +248,14 @@ struct ExportProfile
 	// (the pictures get coarser, down to 16 px a chunk, until they fit). Needs the Metal renderer for now.
 	bool bakeFarLandscape = true;
 	int  farLandscapeBudgetMB = 512;
+	// A tile landscape's pack ships beside the pak; with this on, the static meshes of the scene's streaming cells are baked into
+	// distant proxies and appended to the shipped copy (HorizonScene/LandscapeExport.h). The project's own pack is never changed.
+	bool bakeCellHlod = true;
+	// Bake the base of every landscape whose material has an RVT Write / Read pair (HorizonScene/RvtBaseBake.h): the pages the
+	// game would paint from the material's layers at run time come out of the pak as three textures instead. A game that edits
+	// the ground (sculpt, paint) leaves them for the material's own graphs. rvtBaseBudgetMB caps what they cost cooked.
+	bool bakeRvtBase = true;
+	int  rvtBaseBudgetMB = 256;
 	// Pack only the assets the game reaches (the startup scene, the scenes something loads,
 	// scripts, the manifest, the engine's own needs) and leave out the rest. On by default.
 	// `alwaysIncludePatterns` are globs on the addressed path (like excludePatterns) that
@@ -300,12 +308,12 @@ struct ProjectData
 	// physics; the packaged build gets ProjectConfig::appMode and draws only when
 	// something changed. Persisted as ".heproj \"appProject\"".
 	bool appProject = false;
-	// advancedShaderEffects: may this project author MATERIALS (the node graphs
-	// that give a widget a custom shader, "Schicht 1" in the plan)? Off is the
-	// same kind of HARD restriction as scriptLanguage above: the Content Browser
-	// hides the material creators, the material editor stays shut, widgets offer
-	// no material slot, and the packaged runtime can be built without a shader
-	// compiler. Default TRUE, because every project that predates the flag has
+	// advancedShaderEffects: does this project ship a GPU renderer? Off is the
+	// same kind of HARD restriction as scriptLanguage above: the packaged runtime
+	// is the software renderer, built without a shader compiler, and materials
+	// (the node graphs that give a widget a custom look, "Schicht 1" in the plan)
+	// are limited to the nodes it runs itself — HE::matCpuSupports, which is
+	// exactly what the material editor's add menu then offers. Default TRUE, because every project that predates the flag has
 	// them and a game always does.
 	bool advancedShaderEffects = true;
 

@@ -2065,12 +2065,6 @@ void render(AppContext& ctx, int& tabSelectRequest,
 	// Source root (its .h/.cpp classes + the h/cpp viewer).
 	const bool cbShowSource = ctx.projectManager &&
 		ctx.projectManager->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp;
-	// Same shape of restriction as the language above: a project with Advanced
-	// Shader Effects switched off never authors a material, so it is not offered
-	// one. Existing material FILES stay visible on purpose — a file that exists
-	// and cannot be seen only confuses source control and the reference scan.
-	const bool cbAllowMaterials = !ctx.projectManager ||
-		ctx.projectManager->currentProject().advancedShaderEffects;
     if (ctx.fontHeading) ImGui::PushFont(ctx.fontHeading);
     ImGui::Begin("Content Browser", nullptr, ImGuiWindowFlags_NoTitleBar);
     if (ctx.fontHeading) ImGui::PopFont();
@@ -2618,8 +2612,11 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				const bool         isLast = (ci + 1 == crumbs.size());
 				const std::string  id     = "##bc_" + std::to_string(ci);
 				// The folder you are IN is armed rather than disabled: it is where
-				// you are, not something that failed to be available.
-				if (bar.item(id.c_str(), nullptr, crumb->name.c_str(), isLast, !isLast,
+				// you are, not something that failed to be available. (It was passed
+				// as disabled too, which wins in the cell, so every folder after the
+				// root read grey.) Every crumb is a folder like the root, icon included
+				// — cellWidth already counts the icon's room.
+				if (bar.item(id.c_str(), T::iconFolder, crumb->name.c_str(), isLast, true,
 				             isLast ? nullptr : "Go up to this folder"))
 				{
 					s_gridFolder         = crumb;
@@ -3968,14 +3965,10 @@ void render(AppContext& ctx, int& tabSelectRequest,
 					break;
 				}
 
-				// Only with Advanced Shader Effects — the same gate as everywhere else.
-				if (cbAllowMaterials)
-				{
-					if (EditorWidgets::menuItem("Material"))
-						tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
-					if (EditorWidgets::menuItem("Material Function"))
-						tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
-				}
+				if (EditorWidgets::menuItem("Material"))
+					tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
+				if (EditorWidgets::menuItem("Material Function"))
+					tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
 
 				ImGui::Separator();
 				if (EditorWidgets::menuItem("Folder")) createFolderIn(targetFolder);
@@ -4060,12 +4053,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 
 			if (ImGui::BeginMenu("Rendering"))
 			{
-				// Materials only where the project allows them (cbAllowMaterials).
-				if (cbAllowMaterials)
-				{
-					if (EditorWidgets::menuItem("Material"))          tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
-					if (EditorWidgets::menuItem("Material Function")) tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
-				}
+				if (EditorWidgets::menuItem("Material"))          tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
+				if (EditorWidgets::menuItem("Material Function")) tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
 				if (EditorWidgets::menuItem("Particle System"))   tryCreate("NewParticleSystem", ".hasset", HE::AssetType::ParticleSystem);
 				ImGui::EndMenu();
 			}
@@ -4666,7 +4655,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				// Allowed even for an engine-default material: it creates a NEW,
 				// separate asset (a plain project one, not "Engine/..."-namespaced)
 				// rather than mutating the default.
-				if (ext == ".hasset" && ctx.contentManager && cbAllowMaterials &&
+				if (ext == ".hasset" && ctx.contentManager &&
 				    MaterialEditorPanel::isMaterialAsset(s_ctxMenuItem) &&
 				    EditorWidgets::menuItem("Create Material Instance"))
 				{
@@ -4700,16 +4689,16 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				}
 
 				// ── Generate LODs (Thema 331, step 3) ─────────────────────
-				// Simpler copies of a static mesh as Name_LOD1.. beside it. Not on
+				// Simpler versions of a static mesh, kept inside its asset. Not on
 				// engine ground (read-only, and the engine meshes ship their own
-				// levels) and not on a level itself.
+				// levels) and not on an old _LOD<n> sidecar file.
 				if (!engineLocked && ext == ".hasset" && ctx.contentManager &&
 				    EditorAssetTypeCache::is(s_ctxMenuItem, HE::AssetType::StaticMesh) &&
 				    !AutoLod::isLodSidecarPath(srcPath.string()))
 				{
 					const std::string rel = ctx.contentManager->toContentRelativePath(srcPath.string());
 					// An asset outside the content root (e.g. one referenced from
-					// another project) has no path to write a _LOD<n> sidecar under;
+					// another project) is not this project's to rewrite;
 					// offering a menu item that would then silently do nothing reads
 					// as a broken editor, so it is hidden instead.
 					if (!rel.empty() && EditorWidgets::menuItem("Generate LODs..."))

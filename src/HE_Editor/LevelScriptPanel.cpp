@@ -272,7 +272,7 @@ void runCompileCheck(const HC::Graph& graph, const char* title,
 		HE::Ed::Rewards::post(HE::Ed::Rewards::Moment::CompiledClean);
 		// The line count covers the whole ancestry when there is one — which is
 		// honest: that is what an export builds to make THIS class native.
-		g.compileMsg = "compiles clean — " + std::to_string(lines) + " lines of C++";
+		g.compileMsg = "Compiles clean — " + std::to_string(lines) + " lines of C++";
 		if (!res.warnings.empty())
 			g.compileMsg += " (" + std::to_string(res.warnings.size()) + " warning(s), see log)";
 		for (const auto& w : res.warnings)
@@ -299,12 +299,12 @@ const HGH::MenuOpts kMenus = {
 	/*addExcluded*/   { NT::Event, NT::FunctionEntry, NT::FunctionCall,
 	                    NT::GetVariable, NT::SetVariable,
 	                    NT::GetProperty, NT::SetProperty,
-	                    NT::ShowSelf, NT::HideSelf },
+	                    NT::ShowSelf, NT::HideSelf, NT::GetElement },
 	/*dragExcluded*/  { NT::Event, NT::FunctionEntry, NT::FunctionCall,
 	                    NT::FunctionReturn, NT::GetVariable, NT::SetVariable,
 	                    NT::GetProperty, NT::SetProperty, NT::EngineCall,
 	                    NT::CallExternal, NT::GetExternal, NT::SetExternal,
-	                    NT::BindEvent, NT::ShowSelf, NT::HideSelf },
+	                    NT::BindEvent, NT::ShowSelf, NT::HideSelf, NT::GetElement },
 };
 
 // ── Left sidebar: variables + functions + details ─────────────────────────────
@@ -628,7 +628,7 @@ void drawEventDetails(HC::Graph& graph, ContentManager* content, bool& edited)
 	                    "runs its own Event node of this name.");
 
 	ImGui::Spacing();
-	if (EditorWidgets::dangerButton("Delete Event"))
+	if (EditorWidgets::removeButton("Delete Event"))
 	{
 		const std::string gone = e->name;
 		graph.events.erase(std::remove_if(graph.events.begin(), graph.events.end(),
@@ -925,7 +925,7 @@ void drawVariableDetails(HC::Graph& graph, const std::vector<HC::InheritedVariab
 		edited = true;
 
 	ImGui::Spacing();
-	if (EditorWidgets::dangerButton("Delete Variable"))
+	if (EditorWidgets::removeButton("Delete Variable"))
 	{
 		const std::string gone = v->name;
 		graph.variables.erase(std::remove_if(graph.variables.begin(), graph.variables.end(),

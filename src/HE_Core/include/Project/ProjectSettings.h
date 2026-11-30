@@ -54,6 +54,9 @@ namespace HE {
 //   graphics        the graphics half of that config.json, and the editor viewport's
 //                   look, when `graphics.enabled` (see ProjectGraphics).
 //   input           the game's gamepad deadzones when `input.enabled`.
+//   rvt             the Runtime Virtual Texture's tuning (pool, texel size, radii, paint budget,
+//                   native near view). On/off is the global switch since RVT 2.0 (Thema 335): an
+//                   old file's "rvt.enabled" is read past.
 //   anticheat       the host's AntiCheatService (HorizonScene) — thresholds,
 //                   what happens per level, the game's value rules.
 //   multiplayer     NetGameSession::setProjectDefaults — the port, the seats,
@@ -92,8 +95,9 @@ struct HE_API ProjectGameSettings
     // beside each scene, and the shipped game extracts those from a flat block instead of walking
     // their entities every frame (docs/entity-cooking-export-2026-11-17.md). Only the EXPORT and the
     // game act on it: the editor never cooks unless HE_COOK_STATIC=1 asks, and a pack exported with it
-    // off is drawn exactly as before. Off by default until the engine flips that for every project.
-    bool        cookStaticEntities = false;
+    // off is drawn exactly as before. On by default; a project file written before the key existed
+    // therefore loads with it on, too.
+    bool        cookStaticEntities = true;
 };
 
 struct HE_API ProjectPhysicsSettings
@@ -180,6 +184,41 @@ struct HE_API ProjectInputSettings
     float triggerDeadzone = 0.05f;
 
     static constexpr float kMaxDeadzone = 0.9f;
+};
+
+// ─── Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md) ───────────────────────────────────
+// The landscape material rendered once into pages of a shared pool, then only read; the shader that paints it runs
+// when something changes. Whether it is on at all is the global switch (Preferences > Rendering, the game's config.json;
+// RvtLandscape::wanted, Thema 335): this is the project's tuning of it.
+struct HE_API ProjectRvtSettings
+{
+    // The pool: pages of 136 px, three layers each (BaseColor, Normal, Surface), 222 KB a page. Changing it rebuilds the
+    // pool and repaints every page.
+    int   poolPages         = 512;       // 108 MB
+    // The finest level: metres of ground per texel of a page. Changing it rebuilds the pool.
+    float metersPerTexel    = 0.25f;
+    // Pages at the finest level are kept within this radius of the camera (metres); a landscape within the activation
+    // radius is drawn from pages, a farther one from its own material. Both change live, without a rebuild.
+    float nearRadiusM       = 64.0f;
+    float activationRadiusM = 600.0f;
+    // How many pages one frame may paint: the budget that spreads a fill or a stroke's repaint over frames.
+    int   maxPagesPerFrame  = 8;
+    // Native near view: the landscape chunks closer than the distance where a finest-level texel covers one pixel keep their own
+    // material (as sharp as the material is); only the rest is drawn from pages. Live, no rebuild.
+    bool  nativeNear        = true;
+    // The same for the TILE landscape's ground, off by default: its patches are 128 m and larger and change material whole, so
+    // the near view takes far more ground off the pages than the radius (2.7 ms of 12.7 at 1600 x 900 on an M5).
+    bool  tileNativeNear    = false;
+
+    // One declaration a line: MSVC refuses a second name after a comma in a dllexport class (C2487).
+    static constexpr int   kMinPoolPages     = 64;
+    static constexpr int   kMaxPoolPages     = 2048;
+    static constexpr float kMinTexel         = 0.01f;   // ~1.5 cm is the finest preset; the page table is kept page by page
+    static constexpr float kMaxTexel         = 4.0f;
+    static constexpr float kMinRadius        = 8.0f;
+    static constexpr float kMaxRadius        = 5000.0f;
+    static constexpr int   kMinPagesPerFrame = 1;
+    static constexpr int   kMaxPagesPerFrame = 64;
 };
 
 // ─── Anti-cheat ───────────────────────────────────────────────────────────────
@@ -422,6 +461,7 @@ struct HE_API ProjectSettings
     ProjectGraphics              graphics;
     ProjectAutoQuality           autoQuality;
     ProjectInputSettings         input;
+    ProjectRvtSettings           rvt;
     ProjectAntiCheatSettings     antiCheat;
     ProjectMultiplayerSettings   multiplayer;
     ProjectSourceControlSettings sourceControl;

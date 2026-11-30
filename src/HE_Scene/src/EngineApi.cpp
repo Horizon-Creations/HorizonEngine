@@ -14,6 +14,7 @@
 #include "HorizonScene/Components/CameraRigComponent.h"
 #include "HorizonScene/CameraRigController.h"   // blendTo/isBlending live on the controller
 #include "HorizonScene/Components/TransformComponent.h"
+#include "HorizonScene/CookedStatic.h"
 #include "HorizonScene/Components/HierarchyComponent.h"   // the parent chain the world/local boundary walks
 #include "HorizonScene/Components/EnvironmentComponent.h"
 #include "HorizonScene/Components/NameComponent.h"
@@ -582,6 +583,8 @@ void applyStateJson(Ctx& c, Entity e, const SaveStateComponent& ss, const nlohma
         {
             if (auto* tc = c.world->registry().try_get<TransformComponent>((entt::entity)e))
             {
+                // Written raw below: a cooked entity leaves the block (its transform is scanned again) first.
+                HE::uncookEntity(c.world->registry(), (entt::entity)e);
                 auto vec3 = [&](const char* key, glm::vec3& out) {
                     auto it = t->find(key);
                     if (it != t->end() && it->is_array() && it->size() >= 3)
@@ -2770,9 +2773,12 @@ const AudioAsset* audioAsset(Ctx& c, const std::string& path)
     const AudioAsset* a = c.content->getAudio(id);
     return (a && !a->audioData.empty()) ? a : nullptr;
 }
+bool g_playbackHeld = false;   // main thread only, like every script call
 } // namespace
+void setPlaybackHeld(bool held) { g_playbackHeld = held; }
 int play(Ctx& c, const std::string& path, float volume, float pitch, bool loop)
 {
+    if (g_playbackHeld) return 0;
     const AudioAsset* a = audioAsset(c, path);
     if (!c.audio || !c.audio->isInitialized() || !a) return 0;
     return (int)c.audio->play(*a, volume, pitch, loop);
@@ -2780,6 +2786,7 @@ int play(Ctx& c, const std::string& path, float volume, float pitch, bool loop)
 int playAt(Ctx& c, const std::string& path, const glm::vec3& pos,
            float volume, float pitch, bool loop, float minDist, float maxDist)
 {
+    if (g_playbackHeld) return 0;
     const AudioAsset* a = audioAsset(c, path);
     if (!c.audio || !c.audio->isInitialized() || !a) return 0;
     return (int)c.audio->playSpatial(*a, volume, pitch, loop,
@@ -8915,10 +8922,10 @@ const std::vector<ApiFn>& registry()
             { "save.activeId", "Active Save Id" },   { "save.list", "List Saves" },
             { "save.exists", "Save Exists" },        { "save.delete", "Delete Save" },
             { "save.fields", "Save Fields" },
-            { "save.setNumber", "Save Set Number" }, { "save.getNumber", "Save Get Number" },
-            { "save.setString", "Save Set String" }, { "save.getString", "Save Get String" },
-            { "save.setBool", "Save Set Bool" },     { "save.getBool", "Save Get Bool" },
-            { "save.setStruct", "Save Set Struct" }, { "save.getStruct", "Save Get Struct" },
+            { "save.setNumber", "Set Saved Number" }, { "save.getNumber", "Get Saved Number" },
+            { "save.setString", "Set Saved String" }, { "save.getString", "Get Saved String" },
+            { "save.setBool", "Set Saved Bool" },     { "save.getBool", "Get Saved Bool" },
+            { "save.setStruct", "Set Saved Struct" }, { "save.getStruct", "Get Saved Struct" },
             { "trail.footprint", "Trail Footprint" }, { "trail.press", "Trail Press" },
             { "trail.drag", "Trail Drag" },           { "trail.depthAt", "Trail Depth At" },
             { "trail.heightAt", "Trail Height At" },  { "trail.clear", "Clear Trails" },
@@ -8938,6 +8945,26 @@ const std::vector<ApiFn>& registry()
             fn.displayName = fn.id; // fallback: never null, worst case the id shows
             for (const auto& [id, name] : kNames)
                 if (std::strcmp(fn.id, id) == 0) { fn.displayName = name; break; }
+        }
+
+        // ── Pin defaults that are not 0 (ApiParam::def) ──────────────────────
+        // The same values the thunks fall back on when an argument is missing;
+        // without them a fresh Play Sound node played at volume 0, pitch 0.
+        {
+            struct Def { const char* fn; const char* param; float v; };
+            static constexpr Def kDefs[] = {
+                { "audio.play",          "volume",  1.0f }, { "audio.play",   "pitch", 1.0f },
+                { "audio.playAt",        "volume",  1.0f }, { "audio.playAt", "pitch", 1.0f },
+                { "audio.playAt",        "minDist", 1.0f }, { "audio.playAt", "maxDist", 20.0f },
+                { "audio.setVolume",     "volume",  1.0f }, { "audio.setPitch", "pitch", 1.0f },
+                { "audio.setBusVolume",  "volume",  1.0f },
+                { "settings.setVolume",  "volume",  1.0f },
+            };
+            for (auto& fn : t)
+                for (const Def& d : kDefs)
+                    if (std::strcmp(fn.id, d.fn) == 0)
+                        for (auto& p : fn.params)
+                            if (std::strcmp(p.name, d.param) == 0) p.def = d.v;
         }
 
         // ── Second post-pass: the Target pin defaults to the caller ──────────

@@ -30,6 +30,7 @@ add_executable(he_tests
     test_hc_rename_scope.cpp
     test_hc_pull_editor.cpp
     test_hc_extract_editor.cpp
+    test_hc_drag_menu.cpp
     test_graph_editor_keys.cpp
     test_preview_pick.cpp
     test_gizmo_pick.cpp
@@ -155,6 +156,9 @@ add_executable(he_tests
     # row shows what, which installer each button starts, the queue. Nothing is
     # installed (every callback is a counter).
     test_tool_setup_ui.cpp
+    # The Project Hub, driven the same way: picture cards open their project,
+    # tiles pick a template, a closed project's thumbnail round-trips.
+    test_project_hub_ui.cpp
     # The texture colour-space dialog, driven the same way: Apply rewrites the
     # rows that change, a tick changed in the dialog is the flag the import writes.
     test_texture_colour_space_ui.cpp
@@ -299,6 +303,26 @@ add_executable(he_tests
     test_cell_scripts.cpp
     test_cell_state.cpp
     test_cell_village.cpp
+    test_landscape_hlod.cpp
+    test_landscape_cell_hlod_bake.cpp
+    test_landscape_export.cpp
+    test_landscape_far.cpp
+    test_landscape_edit.cpp
+    test_landscape_window.cpp
+    test_landscape_cell_regions.cpp
+    test_landscape_pack_build.cpp
+    test_landscape_region_streaming.cpp
+    test_landscape_store.cpp
+    test_landscape_quadtree.cpp
+    test_landscape_render.cpp
+    test_landscape_runtime.cpp
+    test_landscape_shader.cpp
+    test_landscape_physics.cpp
+    test_landscape_foliage.cpp
+    test_landscape_navigation.cpp
+    test_landscape_water.cpp
+    test_landscape_gi.cpp
+    test_landscape_world_proxies.cpp
     test_collision_system.cpp
     test_entity_host.cpp
     test_player_host.cpp
@@ -352,6 +376,7 @@ add_executable(he_tests
     test_document_types.cpp
     test_autostart.cpp
     test_software_raster.cpp
+    test_mat_cpu_eval.cpp
     test_app_todo.cpp
     test_dev_stats_tile.cpp
     test_app_preview_outliner.cpp
@@ -378,6 +403,21 @@ add_executable(he_tests
     test_sky_noise_prewarm.cpp
     # The planner for the baked far-landscape material: needed resolution and the downscaling to a byte budget (Thema 228 request, for 326)
     test_landscape_hlod_plan.cpp
+    # Runtime Virtual Textures, CPU side: layout, page requests, dirty rects, pool/LRU, page table (Thema 333, step 1)
+    test_rvt_core.cpp
+    # The RVT read as a graph node: shared lookup, t40..t43 pins, no live sampler, FXC (Thema 333 step 3)
+    test_rvt_shader.cpp
+    # RVT 2.0 step 1: RVT Write / RVT Read nodes and the page/live graph cut (Thema 335)
+    test_rvt_material_split.cpp
+    # Block encoder for RVT cold pages: ASTC (Metal, step 6j) and BC7 (Windows, step 9)
+    test_block_encode.cpp
+    # The RVT change journal on TerrainComponent: strokes leave a rect, rebuilds leave all (Thema 333 step 4)
+    test_rvt_journal.cpp
+    # RVT 2.0 step 3: what makes a page stale, derived from the page subgraphs (Thema 335)
+    test_rvt_page_invalidation.cpp
+    # RVT 2.0 step 4: the auto landscape material cut at Write/Read: base before the Write, snow/sand/puddles/trails after the Read (Thema 335)
+    test_rvt_auto_landscape.cpp
+    test_rvt_base_bake.cpp
     # two real exports of a project, filtered and not; a no-op without HE_REACH_PROJECT
     test_bench_export_reach.cpp
     # BC1/BC4/BC5 next to BC7/BC3: enum + block math, encoders (2D and arrays), CPU decoders (Thema 180, Schritt 10)
@@ -412,6 +452,7 @@ add_executable(he_tests
     test_planner_workspace.cpp
     # The Planner as tools: the Markdown a page speaks, and planner_* over a real workspace.
     test_planner_markdown.cpp
+    test_planner_export.cpp
     test_planner_board.cpp
     test_mcp_tools_planner.cpp
     # Assigning, posting updates and notices between two editors over a fake
@@ -432,6 +473,7 @@ add_executable(he_tests
     test_widget_designer_ui.cpp
     test_texture_viewer.cpp
     test_streaming_view.cpp
+    test_landscape_world_ui.cpp
     ImGuiSoftwareRaster.cpp
     test_lod.cpp
     test_rope_trail.cpp
@@ -490,6 +532,8 @@ add_executable(he_tests
     # and the Source Control window's team-sync view (TeamSyncView), headless;
     # HE_UI_DUMP_DIR writes the screenshots.
     test_team_sync_ui.cpp
+    # The conflict window's line diff and merge (SourceControl/TextMerge.h).
+    test_text_merge.cpp
     # The gameplay transport over real localhost UDP sockets, with an injected
     # clock and the transport's own drop hook for loss under the reliability.
     test_net_udp.cpp
@@ -581,6 +625,8 @@ add_executable(he_tests
     # the UI style vocabulary ACTUALLY draws is answerable headless — the one
     # thing about "Schicht 0" that used to need a GPU and a pair of eyes.
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/Backends/Software/SoftwareRaster.cpp
+    # …and its shell, for the texture lookup (a cooked ASTC/BCn image on a quad).
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/Backends/Software/SoftwareRenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorUndo.cpp
     # The editor's selection set: handles in, handles out, no ImGui — so what
     # a Ctrl-click, a Shift-range and a peer's delete do to it is answerable here.
@@ -749,6 +795,7 @@ add_executable(he_tests
     # test_planner_markdown.cpp).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsPlanner.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/PlannerMarkdown.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/PlannerExport.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorSettingsCatalog.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolCommon.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/AssetStubWriter.cpp
@@ -836,6 +883,8 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TeamView.cpp
     # The Source Control window's team-sync view, for test_team_sync_ui.cpp.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TeamSyncView.cpp
+    # Opening a team project: the team server's newest version first (ProjectTeamGate).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectTeamGate.cpp
     # The console's buffer, sink and drawing — everything except the window and
     # the lookups that need the editor (ConsolePanel.cpp). ImGui plus
     # EditorWidgets, so the ui shots can draw the real panel.
@@ -986,6 +1035,9 @@ add_executable(he_tests
     # per-file HE_IMGUI_ENABLED. Everything they call (TerrainPaint/FoliagePaint
     # in HorizonScene, RenderWorld, the toolbar, the widgets) is already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
+    # Its Setup tab's Far Landscape section (the bake itself is HorizonScene's).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeFarBake.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
     # The Spline mode's tool, for test_spline_tool_ui.cpp: same AppContext, same
     # per-file HE_IMGUI_ENABLED; SplineEdit and the point gizmo are already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SplineTool.cpp
@@ -999,6 +1051,9 @@ add_executable(he_tests
     # The Watch window, for test_hc_watch_ui.cpp: same AppContext, same per-file
     # HE_IMGUI_ENABLED. It reads HcExecTrace and HcWatch (both already here).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/HcWatchPanel.cpp
+    # The Stamp Heightmap window's strokes and file (no ImGui), for test_stamp_heightmap.cpp.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/StampHeightmap.cpp
+    test_stamp_heightmap.cpp
     # The Task Board's data core and link chips (the window is the Planner's now):
     # same AppContext, same per-file HE_IMGUI_ENABLED. It reads TaskBoard,
     # EditorCommands and the thumbnail cache, all already here.
@@ -1029,6 +1084,14 @@ add_executable(he_tests
     # The export dialog's game-compile line (topic 222), for test_tool_setup_ui.cpp:
     # same AppContext, same per-file HE_IMGUI_ENABLED; ExportSdkBuild.cpp is above.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ExportSdkGateUi.cpp
+    # The Project Hub, for test_project_hub_ui.cpp: same AppContext, same per-file
+    # HE_IMGUI_ENABLED. The open pipeline, the clone dialog, the tutorial and the
+    # macOS menu it calls are link stubs in the test (see there).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectHubPanel.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectThumbnail.cpp
+    # The Clone from GitHub dialog's drawing half (GitCloneDialog keeps git and
+    # the sign-in), for the same file's shot. Guarded by __has_include(<imgui.h>).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/GitCloneView.cpp
     # The texture colour-space dialog, for test_texture_colour_space_ui.cpp: same
     # AppContext, same per-file HE_IMGUI_ENABLED. It calls the importers
     # (HorizonImporters, linked below) and CollabController (already here).
@@ -1090,6 +1153,9 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/imgui_widgets.cpp
     # InputText over a std::string — the editor panels compiled in here use it.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/misc/cpp/imgui_stdlib.cpp
+    # The Planner's code blocks are the script editor's syntax-colouring editor.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/ImGuiColorTextEdit/TextEditor.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/ImGuiColorTextEdit/LanguageDefinitions.cpp
 )
 
 set_source_files_properties(
@@ -1105,6 +1171,8 @@ set_source_files_properties(
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/InspectorPanel.cpp
     test_inspector_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
+    test_landscape_world_ui.cpp
     test_terrain_tools_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SplineTool.cpp
     test_spline_tool_ui.cpp
@@ -1135,6 +1203,8 @@ set_source_files_properties(
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ToolSetupDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ExportSdkGateUi.cpp
     test_tool_setup_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectHubPanel.cpp
+    test_project_hub_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TextureColourSpaceDialog.cpp
     test_texture_colour_space_ui.cpp
     test_static_mesh_editor_ui.cpp
@@ -1179,6 +1249,7 @@ target_include_directories(he_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/HE_Editor
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imguizmo
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/ImGuiColorTextEdit
 )
 # The HorizonRendering sources above are compiled straight into the test exe
 # instead of linking the DLL. Define HE_RENDERING_BUILD_DLL so HE_RENDERING_API

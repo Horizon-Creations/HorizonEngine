@@ -21,6 +21,9 @@
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/MaterialOverrides.h> // meshes an entity overrides: the texture bake skips them
 #include <HorizonScene/LandscapeHlod.h>      // the far-landscape bake the export runs
+#include <HorizonScene/LandscapeExport.h>    // a tile landscape's pack ships beside the pak, with its cell proxies
+#include <HorizonScene/RvtBaseBake.h>        // the RVT base bake the export runs (RVT 2.0 step 6)
+#include <MaterialGraph/RvtSplit.h>          // matRvtEnabled
 #include <HorizonScene/EntityHost.h>         // a class's component body, for the same scan
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
@@ -85,7 +88,10 @@ static std::string s_exportIncludes;               // always-include globs, one 
 static bool        s_exportOnlyReferenced = true;  // pack only what the game reaches
 static bool        s_exportBakeMeshTextures = true; // bake textures onto meshes (needs the filter above)
 static bool        s_exportBakeFarLandscape = true; // bake each Auto Landscape's look for its far LOD levels
+static bool        s_exportBakeCellHlod     = true; // bake the streaming cells' static meshes into distant proxies in the shipped landscape pack
 static int         s_exportFarLandscapeMB   = 512;  // what the baked textures may cost, cooked
+static bool        s_exportBakeRvtBase      = true; // bake the RVT base pages of static landscapes (RvtBaseBake.h)
+static int         s_exportRvtBaseMB        = 256;  // what they may cost, cooked
 static bool   s_exportIncremental = true;
 static bool   s_exportAppBundle   = false;         // macOS .app bundle
 static bool   s_exportCompileHC   = false;         // compile HorizonCode → C++ (Host targets, needs cmake + compiler)
@@ -199,6 +205,7 @@ static std::string buildGameConfigJson(const AppContext& ctx)
     put("GILightRadius",             cfg.GILightRadius);
     put("GIShadowQuality",           cfg.GIShadowQuality);
     put("OcclusionCulling",          cfg.OcclusionCulling);
+    put("RuntimeVirtualTextures",    cfg.RuntimeVirtualTextures);
     put("SSREnabled",                cfg.SSREnabled);
     put("SSRIntensity",              cfg.SSRIntensity);
     put("SSRMaxRoughness",           cfg.SSRMaxRoughness);
@@ -568,7 +575,10 @@ static void exportProfileToDialog(const ExportProfile& p, const std::filesystem:
 	s_exportOnlyReferenced = p.onlyReferenced;
 	s_exportBakeMeshTextures = p.bakeMeshTextures;
 	s_exportBakeFarLandscape = p.bakeFarLandscape;
+	s_exportBakeCellHlod     = p.bakeCellHlod;
 	s_exportFarLandscapeMB   = p.farLandscapeBudgetMB;
+	s_exportBakeRvtBase      = p.bakeRvtBase;
+	s_exportRvtBaseMB        = p.rvtBaseBudgetMB;
 	s_exportIncludes.clear();
 	for (const auto& pat : p.alwaysIncludePatterns) { s_exportIncludes += pat; s_exportIncludes += '\n'; }
 }
@@ -586,7 +596,10 @@ static void exportDialogToProfile(ExportProfile& p)
 	p.onlyReferenced   = s_exportOnlyReferenced;
 	p.bakeMeshTextures = s_exportBakeMeshTextures;
 	p.bakeFarLandscape = s_exportBakeFarLandscape;
+	p.bakeCellHlod     = s_exportBakeCellHlod;
 	p.farLandscapeBudgetMB = s_exportFarLandscapeMB;
+	p.bakeRvtBase = s_exportBakeRvtBase;
+	p.rvtBaseBudgetMB = s_exportRvtBaseMB;
 	p.alwaysIncludePatterns = parseExcludeLines(s_exportIncludes.c_str());
 	p.incremental      = s_exportIncremental;
 	p.targetPlatform   = s_exportPlatform;
@@ -782,7 +795,7 @@ static SdkGameResult compileGameFromSdk(const ProjectConfig& planned, const std:
 // the runtime's, links to the bundled copies, a fresh signature. `step` is the
 // ring the lines are filed under.
 static SdkGameResult installSdkGame(const ExportResult& res, const HE::ExportSdk::GameSdk& sdk,
-                                    const SdkGameResult& built, int step)
+                                    const SdkGameResult& built, int step, RuntimeFlavor runtime)
 {
 	namespace fs = std::filesystem;
 	const std::string profile = sdk.profile;
@@ -802,8 +815,23 @@ static SdkGameResult installSdkGame(const ExportResult& res, const HE::ExportSdk
 	const fs::path exe = res.executablePath;
 
 	Build::setActivity("Installing the game compiled from the engine SDK\xe2\x80\xa6");
+	// An app runtime (AppBasic, AppAdvanced) is chosen FOR its engine: the
+	// software renderer alone, no shader compiler. The SDK's libraries are the
+	// full game engine, so they would turn every app back into a game. The
+	// prebuilt runtimes are dev builds (cmake/HorizonBuildProfile.cmake), and
+	// the game refuses an engine of another profile at start, so the runtime's
+	// engine is kept for the dev lib set. A release (Shipping) export has no
+	// release build of the app engine to keep — the SDK's release set is the
+	// full engine — and says so.
+	const bool appRuntime = runtime != RuntimeFlavor::Game;
+	const bool keepRuntimeEngine = appRuntime && profile == "dev";
+	if (appRuntime && !keepRuntimeEngine)
+		Build::log(1, std::string("The engine SDK has no ") + profile + " build of the " +
+		              runtimeFlavorName(runtime) + " engine: this export carries the full engine "
+		              "(it still runs on the backend config.json names).", step);
 	std::vector<std::string> copied;
-	if (const std::string why = HE::ExportSdk::installBuiltGame(sdk, built.artifact, exe, &copied);
+	if (const std::string why = HE::ExportSdk::installBuiltGame(sdk, built.artifact, exe, &copied,
+	                                                            keepRuntimeEngine);
 	    !why.empty())
 		// A half-done copy is neither game: say it loudly.
 		return fail(why + "; the export folder may be mixed, export again");
@@ -837,7 +865,9 @@ static SdkGameResult installSdkGame(const ExportResult& res, const HE::ExportSdk
 	}
 #endif
 	Build::log(0, "Game compiled from the SDK (" + profile + "), " + std::to_string(copied.size()) +
-	              " file(s) replaced; configuration and pak key compiled in", step);
+	              " file(s) replaced; configuration and pak key compiled in" +
+	              (keepRuntimeEngine ? std::string("; the ") + runtimeFlavorName(runtime) + " runtime's engine kept"
+	                                 : std::string()), step);
 	return SdkGameResult{ true, std::string(" — game compiled from the ") + profile + " SDK" +
 	                            (built.cacheHit ? " (build cache hit)" : "") };
 }
@@ -1253,6 +1283,17 @@ void render(AppContext& ctx)
                 s_exportFarLandscapeMB = std::clamp(s_exportFarLandscapeMB, 16, 16384);
                 EditorWidgets::helpForKey("Export/Far landscape budget (MB)");
             }
+            EditorWidgets::checkbox("Bake streaming cell proxies", &s_exportBakeCellHlod);
+            EditorWidgets::helpForKey("Export/Bake streaming cell proxies");
+            EditorWidgets::checkbox("Bake RVT base", &s_exportBakeRvtBase);
+            EditorWidgets::helpForKey("Export/Bake RVT base");
+            if (s_exportBakeRvtBase)
+            {
+                ImGui::SetNextItemWidth(120.0f);
+                ImGui::DragInt("RVT base budget (MB)", &s_exportRvtBaseMB, 8.0f, 16, 16384);
+                s_exportRvtBaseMB = std::clamp(s_exportRvtBaseMB, 16, 16384);
+                EditorWidgets::helpForKey("Export/RVT base budget (MB)");
+            }
             if (s_exportOnlyReferenced)
             {
                 ImGui::Text("Always include:");
@@ -1497,12 +1538,40 @@ void startExport(AppContext& ctx)
                 std::vector<std::string> cookLogLines;
                 if (!packCookVerdict)
                     cookLogLines.push_back(
-                        "Cooking: Project Settings ▸ General ▸ Performance ▸ "
+                        "Cooking: Project Settings » General » Performance » "
                         "\"Cook static entities\" is off — nothing packed as cooked");
+                // A scene's cooking in the log: its summary, then one line per entity.
+                const auto appendCookLines = [&cookLogLines](const std::string& scene, const HE::CookSummary& s)
+                {
+                    cookLogLines.push_back(scene + ": " + HE::formatCookSummary(s));
+                    for (const std::string& l : s.entityLines)
+                        cookLogLines.push_back("  " + l);
+                    if (s.entityLinesOmitted)
+                        cookLogLines.push_back("  ... and " + std::to_string(s.entityLinesOmitted) + " more entities");
+                };
                 // Meshes some entity draws with a material of its own: the texture bake
                 // leaves them alone (an override material would read its texture through
                 // the atlas UVs). Collected from every scene the export serializes.
                 std::vector<HE::UUID> overriddenMeshes;
+                // A tile landscape's pack is a loose file in the data folder, not an asset of the pak: every scene that names one is
+                // pointed at the shipped copy before it is serialized, and the cell proxies are baked here, on the main thread (they
+                // load mesh assets). The project's own pack is never touched; the copy is made, and the proxies written into it, by the
+                // exporter (ExportSettings::dataFiles). A pack two scenes share is shipped and baked once.
+                HE::LandscapeExportPlan landscapePlan;
+                const auto shipLandscapePack = [&](HorizonWorld& w, const std::string& label)
+                {
+                    if (!ctx.contentManager) return;
+                    HE::LandscapeExportOptions lo;
+                    lo.bakeHlod = s_exportBakeCellHlod;
+                    // The far image of the tile landscape rides on the same switch and budget as the far material of the chunked one. Only
+                    // the regions that changed since the last export are painted; the last table lives under Saved/, which is not shipped.
+                    lo.bakeFar = s_exportBakeFarLandscape;
+                    lo.farBudgetBytes = static_cast<uint64_t>(std::max(16, s_exportFarLandscapeMB)) << 20;
+                    lo.farCacheDir = projectRoot / "Saved" / "LandscapeFar";
+                    // cookLogLines, not Build::log: Build::begin() below would clear it (see bakeFarLandscapes).
+                    HE::prepareLandscapePacksForExport(w, projectRoot, *ctx.contentManager, lo, landscapePlan,
+                        [&](int level, const std::string& text) { cookLogLines.push_back((level ? "Warning: " : "") + label + ": " + text); });
+                };
                 std::vector<uint8_t> sceneBinary;
                 bool sceneOk = true;
                 if (!scenePath.empty())
@@ -1513,11 +1582,12 @@ void startExport(AppContext& ctx)
                     {
                         syncPrefabsForExport(sceneWorld, sceneName);
                         HE::collectMeshesWithMaterialOverrides(sceneWorld, overriddenMeshes);
+                        shipLandscapePack(sceneWorld, sceneName);
                         HE::CookSummary cookSummary;
                         ser.saveToMemory(sceneWorld, sceneBinary, packCookVerdict,
                                          packCookVerdict ? &cookSummary : nullptr);
                         if (packCookVerdict)
-                            cookLogLines.push_back(sceneName + " (startup): " + HE::formatCookSummary(cookSummary));
+                            appendCookLines(sceneName + " (startup)", cookSummary);
                     }
                     else
                         sceneOk = false;
@@ -1541,8 +1611,9 @@ void startExport(AppContext& ctx)
                     if (!s_exportBakeFarLandscape || !ctx.renderer || !ctx.contentManager) return;
                     if (!ctx.renderer->GetCapabilities().supportsRawCapture)
                     {
+                        // cookLogLines, not Build::log: Build::begin() below would clear it (see there).
                         if (!farBackendNoted)
-                            Build::log(1, "Far landscape: not baked, the picture needs a renderer that can hand back a "
+                            cookLogLines.push_back("Warning: far landscape not baked, the picture needs a renderer that can hand back a "
                                           "frame without tonemap and post effects and this editor's one cannot (the far "
                                           "levels keep the landscape's own material)");
                         farBackendNoted = true;
@@ -1553,7 +1624,7 @@ void startExport(AppContext& ctx)
                     std::vector<HE::landscape::HlodAssetBlob> blobs;
                     const HE::landscape::HlodExportStats st = HE::landscape::bakeWorldLandscapes(
                         w, ctx.world, *ctx.contentManager, *ctx.renderer, o, blobs, farSeen,
-                        [&](const std::string& s) { Build::log(0, label + ": " + s); });
+                        [&](const std::string& s) { cookLogLines.push_back(label + ": " + s); });
                     for (HE::landscape::HlodAssetBlob& b : blobs)
                     {
                         Hpak::PackSettings::ExtraAsset ea;
@@ -1561,9 +1632,43 @@ void startExport(AppContext& ctx)
                         farAssets.push_back(std::move(ea));
                     }
                     if (st.terrains > 0)
-                        Build::log(0, label + ": far landscape " + std::to_string(st.terrains) + " landscape(s), "
+                        cookLogLines.push_back(label + ": far landscape " + std::to_string(st.terrains) + " landscape(s), "
                                       + std::to_string(st.chunks) + " chunk(s) in " + std::to_string(static_cast<int>(st.ms))
                                       + " ms");
+                };
+                // The RVT base (RVT 2.0 step 6, HorizonScene/RvtBaseBake.h): the same walk for landscapes whose material has an RVT
+                // Write / Read pair; their page pictures go into the pak as three textures per landscape and the game paints its
+                // pages from them (a game that edits the ground leaves them again). Same packing path as the far landscape.
+                std::vector<HE::UUID> rvtBaseSeen;
+                bool rvtBaseNoted = false;
+                const auto bakeRvtBase = [&](HorizonWorld& w, const std::string& label)
+                {
+                    if (!s_exportBakeRvtBase || !ctx.renderer || !ctx.contentManager) return;
+                    if (!HE::matRvtEnabled() || !ctx.renderer->GetCapabilities().supportsRawCapture)
+                    {
+                        if (!rvtBaseNoted)
+                            Build::log(1, "RVT base: not baked, " + std::string(HE::matRvtEnabled()
+                                          ? "this editor's renderer cannot hand back a frame without tonemap and post effects"
+                                          : "the Runtime Virtual Texture switch is off (Preferences > Rendering), so the game "
+                                            "would not use the pages either"));
+                        rvtBaseNoted = true;
+                        return;
+                    }
+                    HE::landscape::RvtBaseOptions o;
+                    o.budgetBytes = static_cast<uint64_t>(std::max(16, s_exportRvtBaseMB)) << 20;
+                    std::vector<HE::landscape::HlodAssetBlob> blobs;
+                    const HE::landscape::RvtBaseStats st = HE::landscape::bakeRvtBaseWorld(
+                        w, ctx.world, *ctx.contentManager, *ctx.renderer, o, blobs, rvtBaseSeen,
+                        [&](const std::string& s) { Build::log(0, label + ": " + s); });
+                    for (HE::landscape::HlodAssetBlob& b : blobs)
+                    {
+                        Hpak::PackSettings::ExtraAsset ea;
+                        ea.id = b.id; ea.relPath = std::move(b.relPath); ea.type = b.type; ea.bytes = std::move(b.bytes);
+                        farAssets.push_back(std::move(ea));
+                    }
+                    if (st.landscapes > 0)
+                        Build::log(0, label + ": RVT base " + std::to_string(st.landscapes) + " landscape(s) in "
+                                      + std::to_string(static_cast<int>(st.ms)) + " ms");
                 };
                 std::vector<std::pair<std::string, std::vector<uint8_t>>> extraScenes;
                 std::vector<HE::hccg::ClassSource> hcSources;   // codegen inputs (hcCompile)
@@ -1586,12 +1691,18 @@ void startExport(AppContext& ctx)
                             if (loaded) syncPrefabsForExport(w2, rel);
                             if (loaded) HE::collectMeshesWithMaterialOverrides(w2, overriddenMeshes);
                             if (loaded) bakeFarLandscapes(w2, rel);
+                            if (loaded) shipLandscapePack(w2, rel);
+                            if (loaded) bakeRvtBase(w2, rel);
                             HE::CookSummary cookSummary;
                             if (loaded && ser2.saveToMemory(w2, bytes, packCookVerdict,
                                                              packCookVerdict ? &cookSummary : nullptr))
                             {
-                                if (packCookVerdict)
-                                    cookLogLines.push_back(rel + ": " + HE::formatCookSummary(cookSummary));
+                                // The startup scene is one of these files too and already logged above.
+                                std::error_code eqEc;
+                                const bool isStartup = !scenePath.empty()
+                                    && std::filesystem::equivalent(sit->path(), scenePath, eqEc);
+                                if (packCookVerdict && !isStartup)
+                                    appendCookLines(rel, cookSummary);
                                 // Level script → codegen source, keyed by the scene's
                                 // pak UUID (the same key the runtime derives, §9.1).
                                 if (hcCompile)
@@ -1780,12 +1891,18 @@ void startExport(AppContext& ctx)
                 const bool hasBuild = hcCompile && !hcSources.empty();
                 std::vector<std::string> stepNames{ "Setup", "Build game" };
                 if (hasBuild) stepNames.emplace_back("Build HorizonCode");
+                // Cook is its own step in front of Package: what the export decided to cook
+                // (static entities per scene, the texture format) is reported there, not as
+                // a line among Setup's. The per-asset cooking itself runs inside the pack
+                // and is listed in the Package log.
+                stepNames.emplace_back("Cook");
                 stepNames.emplace_back("Package");
                 stepNames.emplace_back("Clean up");
                 const int stepSetup   = 0;
                 const int stepSdkGame = 1;
                 const int stepBuild   = hasBuild ? 2 : -1;
-                const int stepPackage = hasBuild ? 3 : 2;
+                const int stepCook    = hasBuild ? 3 : 2;
+                const int stepPackage = stepCook + 1;
                 const int stepCleanup = stepPackage + 1;
                 const HE::ExportSdk::GameSdk gameSdk = gate.sdk;
                 const std::string sdkProfile = gate.profile;
@@ -1803,8 +1920,6 @@ void startExport(AppContext& ctx)
                               + (hasBuild ? ", " + std::to_string(hcSources.size())
                                             + " HorizonCode graph(s) collected"
                                           : std::string()));
-                for (const std::string& line : cookLogLines)
-                    Build::log(0, line);
                 BuildProgressDialog::requestOpen();
 
                 if (!sceneOk)
@@ -1843,6 +1958,17 @@ void startExport(AppContext& ctx)
                 es.onlyReferenced   = s_exportOnlyReferenced;
                 es.bakeMeshTextures = s_exportBakeMeshTextures;
                 es.bakeSkipMeshes   = overriddenMeshes;
+                for (const HE::LandscapeExportPack& lp : landscapePlan.packs)
+                {
+                    ExportSettings::DataFile df;
+                    df.source = lp.source;
+                    df.dest = lp.dest;
+                    df.afterCopy = [lp](const std::filesystem::path& copied, std::string& error)
+                    {
+                        return HE::finishExportedPack(lp, copied, &error);
+                    };
+                    es.dataFiles.push_back(std::move(df));
+                }
                 es.extraAssets      = std::move(farAssets);
                 es.alwaysIncludePatterns = parseExcludeLines(s_exportIncludes.c_str());
                 es.onNotice = [](const std::string& msg) { Build::log(0, msg); };
@@ -1989,6 +2115,8 @@ void startExport(AppContext& ctx)
                 {
                     Build::log(0, (reused ? "reused  " : "packed  ") + relPath);
                 };
+                // The Cook ring's log: one line per asset, in the order the cook pass took them.
+                es.onCook = [](const std::string& line) { Build::log(0, line); };
                 // What the pack had to leave out (a reference to a file no root
                 // has, a UUID two assets share): the game would otherwise just
                 // draw a fallback with no explanation anywhere.
@@ -1996,10 +2124,21 @@ void startExport(AppContext& ctx)
                 {
                     Build::log(1, msg);
                 };
-                es.onStage = [stepPackage, stepCleanup](const char* what)
+                static const char* const kTextureFormatNames[] = { "RGBA8 (no block compression)", "ASTC 4x4", "BC7", "BC3" };
+                const std::string textureLine = std::string("Textures: ")
+                    + kTextureFormatNames[std::min<size_t>(es.textureCompression, 3)];
+                es.onStage = [stepCook, stepPackage, stepCleanup, cookLogLines, textureLine](const char* what)
                 {
                     const std::string s = what;
-                    if (s == "pack")
+                    if (s == "cook")
+                    {
+                        Build::stepBegin(stepCook);
+                        for (const std::string& line : cookLogLines)
+                            Build::log(0, line);
+                        Build::log(0, textureLine);
+                        Build::setActivity("Cooking assets\xe2\x80\xa6");
+                    }
+                    else if (s == "pack")
                     {
                         Build::stepBegin(stepPackage);
                         Build::setActivity("Packing assets\xe2\x80\xa6");
@@ -2037,7 +2176,7 @@ void startExport(AppContext& ctx)
                                               gameInstanceJson, hcCompile, hcSources,
                                               stepBuild, stepPackage, stepCleanup, hostTarget,
                                               stepSdkGame, gameSdk, sdkToolchain,
-                                              hcSdk]()
+                                              hcSdk, gotFlavor]()
                 {
                     // An exception escaping a std::thread is std::terminate — and
                     // exportProject touches the filesystem (unreadable dirs,
@@ -2317,7 +2456,7 @@ void startExport(AppContext& ctx)
                               + " asset(s) packed ("
                               + std::to_string(res.assetsReused) + " reused), "
                               + std::to_string(res.binaryFilesCopied)
-                              + " binary file(s) → " + outDir
+                              + " binary file(s) in " + outDir
                             : "Error: " + res.errorMessage;
                         if (res.success && es.appBundle)
                             msg += " — " + projName + ".app bundle";
@@ -2330,7 +2469,7 @@ void startExport(AppContext& ctx)
                         // the built game goes over the runtime's executable there.
                         if (res.success)
                         {
-                            const SdkGameResult installed = installSdkGame(res, gameSdk, game, stepCleanup);
+                            const SdkGameResult installed = installSdkGame(res, gameSdk, game, stepCleanup, gotFlavor);
                             msg = installed.ok ? msg + installed.text : "Error: " + installed.text;
                         }
                     }

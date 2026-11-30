@@ -60,7 +60,7 @@ namespace EditorSettingsPanel
 		// Project / World / Online — one page per ProjectSettingsPanel::Page.
 		ProjectGeneral, ProjectApplication, ProjectWindow, ProjectFonts,
 		ProjectPermissions,
-		WorldQuality, WorldShadows, WorldSimulation, WorldCollisionLayers, WorldAudioBuses,
+		WorldQuality, WorldShadows, WorldVirtualTexture, WorldSimulation, WorldCollisionLayers, WorldAudioBuses,
 		OnlineAntiCheat, OnlineMultiplayer,
 	};
 

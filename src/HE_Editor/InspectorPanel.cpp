@@ -8,13 +8,19 @@
 #include "EditorMultiEdit.h"             // one edit, every selected entity
 #include "HcEditorUtil.h"                // HorizonCode class listing (Script slot)
 #include "TerrainTools.h"                // the Terrain section's Heightmap block
+#include "LandscapeWorldTools.h"         // the Tile Landscape section
+#include "StampHeightmap.h"              // "Edit Heightmap..." on a Landscape Stamp opens the Stamp Heightmap tab
 #include "AutoLodDialog.h"               // Generate LODs on a foliage layer and a LOD component
 #include "NotificationStore.h"          // the result line of Bake Impostor
+#include "AudioMixView.h"                // the Audio Editor's bus dropdown (Audio Source, weather sounds)
 #include <HorizonScene/HorizonScene.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h> // not in HorizonScene.h: the Tile Landscape section
+#include <HorizonScene/Components/LandscapeStampComponent.h>
 #include <HorizonScene/CookedStatic.h>   // an entity under edit leaves the cooked block
 #include <HorizonScene/EntityActive.h>   // the "Active" switch at the top of the panel
 #include <HorizonScene/Components/NetworkComponent.h> // not in HorizonScene.h: the Network section
 #include <HorizonScene/Components/MobilityComponent.h> // not in HorizonScene.h: the Mobility section
+#include <HorizonScene/CookAnalysis.h>                    // the Mobility section's "why is it not cooked"
 #include <HorizonScene/FoliagePaint.h>   // density-mask coverage + reset
 #include <HorizonScene/LayerMeshPresets.h>   // the engine's layer meshes as ready-made settings
 #include <HorizonScene/NavigationSystem.h>
@@ -518,6 +524,91 @@ void render(AppContext& ctx)
 }
 
 #ifdef HE_IMGUI_ENABLED
+// "x = coverage (share of …), y = strength (0..1), …" → "coverage", "strength":
+// the component names a material graph's tooltip spells out, at most two words,
+// a trailing "of"/"per"/"in" dropped. Empty where the tooltip names none.
+static std::string componentName(const std::string& tip, char axis)
+{
+	const std::string key = std::string(1, axis) + " = ";
+	size_t at = 0;
+	while ((at = tip.find(key, at)) != std::string::npos)
+	{
+		if (at == 0 || tip[at - 1] == ' ' || tip[at - 1] == '(') break;
+		at += key.size();
+	}
+	if (at == std::string::npos) return {};
+	at += key.size();
+	const size_t end = tip.find_first_of("(,.:;", at);
+	std::string words[2];
+	int n = 0;
+	size_t p = at;
+	while (n < 2 && p < end && p < tip.size())
+	{
+		while (p < end && tip[p] == ' ') ++p;
+		const size_t q = std::min(end, tip.find(' ', p));
+		if (q > p) words[n++] = tip.substr(p, q - p);
+		p = q;
+	}
+	if (n == 2 && (words[1] == "of" || words[1] == "per" || words[1] == "in" || words[1] == "as"))
+		n = 1;
+	return n == 2 ? words[0] + " " + words[1] : n == 1 ? words[0] : std::string();
+}
+
+// Small captions under the fields of the vector row just drawn, one per field.
+static void componentCaptions(const std::string& tip, int count)
+{
+	std::string names[4];
+	bool any = false;
+	for (int k = 0; k < count; ++k) { names[k] = componentName(tip, "xyzw"[k]); any |= !names[k].empty(); }
+	if (!any) return;
+	const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+	const float  inner = ImGui::GetStyle().ItemInnerSpacing.x;
+	const float  fw    = (mx.x - mn.x - inner * (count - 1)) / static_cast<float>(count);
+	const float  size  = ImGui::GetFontSize() * 0.8f;
+	const float  y     = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y * 0.5f;
+	ImDrawList*  dl    = ImGui::GetWindowDrawList();
+	const ImU32  col   = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+	auto measure = [&](const std::string& s) { return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str()); };
+	for (int k = 0; k < count; ++k)
+	{
+		if (names[k].empty()) continue;
+		const float  x0 = mn.x + k * (fw + inner);
+		// A caption wider than its field ends in "..." rather than being cut
+		// mid-word ("direction offs").
+		if (measure(names[k]).x > fw)
+		{
+			while (!names[k].empty() && measure(names[k] + "...").x > fw) names[k].pop_back();
+			names[k] += "...";
+		}
+		const ImVec2 ts = measure(names[k]);
+		dl->PushClipRect(ImVec2(x0, y), ImVec2(x0 + fw, y + size + 2.0f), true);
+		dl->AddText(ImGui::GetFont(), size, ImVec2(x0 + std::max(0.0f, (fw - ts.x) * 0.5f), y), col, names[k].c_str());
+		dl->PopClipRect();
+	}
+	ImGui::Dummy(ImVec2(0.0f, size - ImGui::GetStyle().ItemSpacing.y * 0.5f));
+}
+
+// How many of a vector parameter's fields to show: trailing ones the tooltip
+// calls "reserved" are padding in the shader's layout, not something to edit.
+static int visibleComponents(const std::string* tip, int count)
+{
+	while (tip && count > 1 && componentName(*tip, "xyzw"[count - 1]) == "reserved") --count;
+	return count;
+}
+
+// A material parameter's vector: plain fields. Row::dragFloat2/4 paint the
+// X/Y/Z axis colours, which say "position" about numbers that are not one.
+static bool paramDragN(const char* label, float* v, int n)
+{
+	ImGui::PushID(label);
+	if (!EditorWidgets::Row::labelCell(label)) ImGui::TextUnformatted(label);
+	EditorWidgets::helpForLabel(label);
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	const bool changed = ImGui::DragScalarN("##v", ImGuiDataType_Float, v, n, 0.01f, nullptr, nullptr, "%.2f");
+	ImGui::PopID();
+	return changed;
+}
+
 // The project's sixteen collision-channel names, as a combo's item list.
 //
 // The names come from the PROJECT (Project Settings ▸ Physics ▸ Collision Layers) and
@@ -541,6 +632,27 @@ struct CollisionLayerNames
 		}
 	}
 };
+
+// The mixer bus a component plays through: the Audio Editor's dropdown (the
+// project's buses, a bus that is gone shown as missing) rather than free text,
+// where a typo was a silent route to Master. Returns true when another bus was
+// picked; the caller takes the undo snapshot, a combo pick is not something
+// trackEdit sees.
+bool busRow(AppContext& ctx, const char* label, std::string& bus)
+{
+	const HE::AudioBusConfig* buses =
+		(ctx.projectManager && !ctx.projectManager->currentProject().path.empty())
+			? &ctx.projectManager->currentProject().audioBuses : nullptr;
+	ImGui::PushID(label);
+	if (!EditorWidgets::Row::labelCell(label))
+		ImGui::TextUnformatted(label, std::strstr(label, "##"));
+	ImGui::SetNextItemWidth(-FLT_MIN);
+	const bool changed = HE::Ed::AudioMix::drawBusCombo(buses, bus, true, "The Clip's Bus");
+	// This component's entry, not the Audio Editor's the combo asked for.
+	EditorWidgets::helpForLabel(label);
+	ImGui::PopID();
+	return changed;
+}
 
 // One combo for both components that carry a channel. The value is a uint8_t
 // that nothing on the way in validates, so it is clamped FOR THE WIDGET only and
@@ -1210,9 +1322,10 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				hint("Takes effect once Auto-Advance is on.");
 
 			if (subSection("Sun & Moon", true)) {
-			Row::colorEdit3("Sun Color",  &env->sunColor.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+			// The same 0..255 fields as a light's Color: one colour format per panel.
+			Row::colorEdit3("Sun Color",  &env->sunColor.x); trackEdit();
 			Row::sliderFloat("Sun Brightness",  &env->sunIntensity,  0.0f, 10.0f); trackEdit();
-			Row::colorEdit3("Moon Color", &env->moonColor.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+			Row::colorEdit3("Moon Color", &env->moonColor.x); trackEdit();
 			Row::sliderFloat("Moon Brightness", &env->moonIntensity, 0.0f, 10.0f); trackEdit();
 
 			EditorWidgets::subHeading("Moon Phase");
@@ -1291,14 +1404,15 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				int q = (env->cloudQuality < 0) ? 0 : (env->cloudQuality > 2 ? 2 : env->cloudQuality);
 				if (Row::combo("Quality", &q, cloudQ, 3)) { env->cloudQuality = q; trackEdit(); }
 				hint("Lower = cheaper. Clouds are a top GPU cost; Low ~halves their step count.");
-				if (EditorWidgets::checkbox("Low-res clouds (quarter-res pass)", &env->lowResClouds)) trackEdit();
-				hint("Raymarch clouds at 1/4 res + upsample. Big win in open-sky views. "
-				     "Toggle + F9 to A/B the cost. (Metal first.)");
+				if (EditorWidgets::checkbox("Low-res clouds", &env->lowResClouds)) trackEdit();
+				hint("Draws the clouds at a quarter of the resolution and scales them up. "
+				     "Saves the most in open-sky views; compare the frame time with it on "
+				     "and off in the Profiler (F9).");
 			}
 			// Cloud appearance: tweak the look without re-rolling the pattern.
 			Row::sliderFloat("Density", &env->cloudDensity, 0.2f, 2.5f); trackEdit();
 			Row::sliderFloat("Fluffiness", &env->cloudFluffiness, 0.0f, 1.0f); trackEdit();
-			Row::colorEdit3("Cloud Tint", &env->cloudTint.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+			Row::colorEdit3("Cloud Tint", &env->cloudTint.x); trackEdit();
 			hint("Density thickens, fluffiness breaks the bodies into puffy cauliflower lumps.");
 			Row::sliderFloat("Wind Direction", &env->windDirection, 0.0f, 360.0f, "%.0f\xc2\xb0"); trackEdit();
 			Row::sliderFloat("Wind Speed", &env->windSpeed, 0.0f, 4.0f); trackEdit();
@@ -1376,7 +1490,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				     "Clamped to the directional shadow distance, so the volume is never "
 				     "without a shadow map to sample.");
 
-				Row::colorEdit3("Albedo##fogvol", &env->fogAlbedo.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+				Row::colorEdit3("Albedo##fogvol", &env->fogAlbedo.x); trackEdit();
 				hint("Scattering tint. White scatters the sky/sun colour unchanged; a tint "
 				     "colours the fog itself, like dust or smoke.");
 
@@ -1420,7 +1534,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 
 			if (subSection("Stars & Milky Way", false)) {
 			Row::sliderFloat("Star Brightness", &env->starBrightness, 0.0f, 3.0f); trackEdit();
-			Row::colorEdit3("Star Color", &env->starColor.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+			Row::colorEdit3("Star Color", &env->starColor.x); trackEdit();
 			Row::sliderFloat("Star Amount", &env->starDensity, 0.0f, 1.0f); trackEdit();
 			Row::sliderFloat("Star Size", &env->starSize, 0.3f, 2.5f); trackEdit();
 			Row::sliderFloat("Size Variation", &env->starSizeVariation, 0.0f, 1.0f); trackEdit();
@@ -1450,16 +1564,16 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 					hint("Extra filament octaves + crisper lines (night sky; pricier). Metal/OpenGL.");
 			}
 			Row::sliderFloat("Seed##neb", &env->nebulaSeed, 0.0f, 50.0f, "%.1f"); trackEdit();
-			Row::colorEdit3("Nebula Color 1", &env->nebulaColor.x,  ImGuiColorEditFlags_NoInputs); trackEdit();
-			Row::colorEdit3("Nebula Color 2", &env->nebulaColor2.x, ImGuiColorEditFlags_NoInputs); trackEdit();
-			Row::colorEdit3("Nebula Color 3", &env->nebulaColor3.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+			Row::colorEdit3("Nebula Color 1", &env->nebulaColor.x);  trackEdit();
+			Row::colorEdit3("Nebula Color 2", &env->nebulaColor2.x); trackEdit();
+			Row::colorEdit3("Nebula Color 3", &env->nebulaColor3.x); trackEdit();
 
 			ImGui::TreePop(); } // end Nebula
 
 			if (subSection("Aurora", false)) {
 			Row::sliderFloat("Intensity##aur", &env->auroraIntensity, 0.0f, 1.0f); trackEdit();
-			Row::colorEdit3("Color (base)", &env->auroraColor.x, ImGuiColorEditFlags_NoInputs); trackEdit();
-			Row::colorEdit3("Color (top)",  &env->auroraColorTop.x, ImGuiColorEditFlags_NoInputs); trackEdit();
+			Row::colorEdit3("Color (base)", &env->auroraColor.x);    trackEdit();
+			Row::colorEdit3("Color (top)",  &env->auroraColorTop.x); trackEdit();
 			ImGui::BeginDisabled(env->auroraIntensity <= 0.0f);
 			Row::sliderFloat("Height", &env->auroraHeight, 0.0f, 1.0f); trackEdit();
 			Row::sliderFloat("Fragmentation", &env->auroraFragmentation, 0.0f, 1.0f); trackEdit();
@@ -1537,7 +1651,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 						Row::sliderFloat("Wetness##wx", &wenv->wetness, 0.0f, 1.0f); trackEdit();
 					}
 					else
-						hint("No Sky in the scene — add one (Window ▸ Environment) to dial the "
+						hint("No Sky in the scene — add one (Window » Environment) to dial the "
 						     "clouds, fog, wind, rain, snow and wetness.");
 					Row::sliderFloat("Thunder", &w->thunder, 0.0f, 1.0f); trackEdit();
 				}
@@ -1577,10 +1691,8 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				EditorWidgets::checkbox("Weather Sounds", &w->soundEnabled); trackEdit();
 				ImGui::BeginDisabled(!w->soundEnabled);
 				Row::sliderFloat("Volume##wxs", &w->soundVolume, 0.0f, 1.0f); trackEdit();
-				char wxBus[64];
-				std::strncpy(wxBus, w->soundBus.c_str(), sizeof(wxBus) - 1);
-				wxBus[sizeof(wxBus) - 1] = '\0';
-				if (Row::inputText("Bus##wxs", wxBus, sizeof(wxBus))) { w->soundBus = wxBus; trackEdit(); }
+				std::string wxBus = w->soundBus;
+				if (busRow(ctx, "Bus##wxs", wxBus)) { if (undo) undo->snapshotNow(); w->soundBus = wxBus; }
 				// An empty slot plays the engine's sound (Engine/Audio/Weather), so it says
 				// which; the entry behind each slot says how it behaves.
 				EditorWidgets::assetDropSlot(ctx, "Rain", w->rainSound,
@@ -1622,6 +1734,23 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			if (changed) t->dirty = true;
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<TransformComponent>(entity); }
+
+		// ── Mobility (the entity-cooking override), right under the Transform it is about ──
+		// One switch: Movable or Static. An entity without the component shows what the engine
+		// derives for it (Static when nothing blocks cooking); a click then writes the component.
+		if (componentHeader("Mobility", false, removed))
+		{
+			MobilityComponent* mob = registry.try_get<MobilityComponent>(entity);
+			const bool isStatic = mob ? mob->mode == MobilityComponent::Mode::Static
+			                          : HE::analyzeCookability(registry, entity).cookable();
+			Row::labelCell("Mobility##mobilityrow");   // the label column of the Details panel, no-op elsewhere
+			if (EditorWidgets::button(isStatic ? "Static##mobility" : "Movable##mobility", ImVec2(-FLT_MIN, 0.0f)))
+			{
+				if (undo) undo->snapshotNow("Mobility");
+				if (!mob) { mob = &registry.emplace<MobilityComponent>(entity); structuralChange = true; }
+				mob->mode = isStatic ? MobilityComponent::Mode::Movable : MobilityComponent::Mode::Static;
+			}
+		}
 	}
 
 	// ── Transform 2D ────────────────────────────────────────────────────────
@@ -2399,14 +2528,21 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 						ImGui::PushID(static_cast<int>(i));
 						bool edited = false;
 						const char* label = nm.empty() ? "param" : nm.c_str();
+						// The graph's tooltip for this parameter, and for a vector
+						// the name of each component under its field: four bare
+						// numbers called "Foam" say nothing about which is which.
+						const std::string* tip = (i < mat->graphParamTooltips.size() &&
+						                          !mat->graphParamTooltips[i].empty())
+							? &mat->graphParamTooltips[i] : nullptr;
+						const int fields = visibleComponents(tip, kind == HE::MatParamKind::Vec4 ? 4 : 2);
 						switch (kind)
 						{
+							// 0..255 like Base Color above, so one panel has one colour format.
 							case HE::MatParamKind::Color:
-								edited = Row::colorEdit3(label, val, ImGuiColorEditFlags_Float); break;
+								edited = Row::colorEdit3(label, val); break;
 							case HE::MatParamKind::Vec2:
-								edited = Row::dragFloat2(label, val, 0.01f); break;
 							case HE::MatParamKind::Vec4:
-								edited = Row::dragFloat4(label, val, 0.01f); break;
+								edited = paramDragN(label, val, fields); break;
 							case HE::MatParamKind::Bool:
 							{
 								bool b = val[0] > 0.5f;
@@ -2416,6 +2552,16 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 							default: // Float
 								edited = Row::dragFloat(label, val, 0.01f); break;
 						}
+						if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+						{
+							ImGui::BeginTooltip();
+							ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
+							ImGui::TextUnformatted(tip->c_str());
+							ImGui::PopTextWrapPos();
+							ImGui::EndTooltip();
+						}
+						if (tip && (kind == HE::MatParamKind::Vec4 || kind == HE::MatParamKind::Vec2))
+							componentCaptions(*tip, fields);
 						if (edited)
 						{
 							int w = ovi;
@@ -2549,72 +2695,6 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				ImGui::TextDisabled("%s", "No Character Controller — nothing to move.");
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<MovementComponent>(entity); }
-	}
-
-	// ── Replication ─────────────────────────────────────────────────────────
-	// The category EVERY entity has, and the one tick that is the whole opt-in
-	// (docs/gameplay-replication-plan.md §8.1). Before this, sharing an entity
-	// meant knowing that a component called "Network" existed and finding it in
-	// the Add Component menu; now the question "is this thing on the wire?" is
-	// answered in the same place for every entity, whether the answer is yes or
-	// no. The menu entry is gone for exactly that reason.
-	//
-	// Turning it ON emplaces a NetworkComponent with defaults. Turning it OFF
-	// KEEPS the component with replicates = false, so the radius and the limits
-	// survive and a second click restores them; Remove Component (offered only
-	// while there is one) is how you really get rid of it.
-	//
-	// In the silent modes it behaves like every other component: the class
-	// tab's tree lists what the entity HAS, not the category every entity is
-	// offered, and removeComponent removes what is there.
-	{
-		auto* nc = registry.try_get<NetworkComponent>(entity);
-		if (nc || !quiet)
-		{
-			if (componentHeader("Replication", nc != nullptr, removed))
-			{
-				bool on = nc && nc->replicates;
-				if (EditorWidgets::checkbox("Replicates", &on))
-				{
-					if (!nc)
-					{
-						nc = &registry.emplace<NetworkComponent>(entity);
-						structuralChange = true;
-					}
-					nc->replicates = on;
-				}
-				trackEdit();
-				if (nc && nc->replicates)
-				{
-					// netId and owner are deliberately not here: the server hands them
-					// out per session, and a number typed in the editor would be a
-					// stale claim the next session overrides — the same reason the
-					// serializer leaves them out.
-					Row::dragFloat("Relevance Radius", &nc->relevanceRadius, 1.0f, 0.0f, 100000.0f, "%.0f m"); trackEdit();
-					EditorWidgets::checkbox("Replicate Transform", &nc->replicateTransform); trackEdit();
-					// The two anti-cheat limits. Drawn AFTER the two levers because they
-					// only mean something once the entity is on the wire at all, and a
-					// 0 in either is the ordinary case, explained in the tooltip.
-					Row::dragFloat("Max Speed",          &nc->maxSpeed,         0.1f, 0.0f, 1000.0f, "%.1f m/s"); trackEdit();
-					Row::dragFloat("Max Vertical Speed", &nc->maxVerticalSpeed, 0.1f, 0.0f, 1000.0f, "%.1f m/s"); trackEdit();
-					if (nc->maxSpeed <= 0.0f)
-					{
-						if (const auto* mv = registry.try_get<MovementComponent>(entity))
-							ImGui::TextDisabled("Max Speed 0: checked against Movement's %.1f m/s.", mv->maxSpeed);
-						else
-							ImGui::TextDisabled("%s", "Max Speed 0 and no Movement — horizontal speed is not checked.");
-					}
-				}
-				else if (nc)
-				{
-					// The component is still there, which is the whole point of
-					// switching off rather than removing — say so, or the kept
-					// radius looks like it was lost.
-					ImGui::TextDisabled("%s", "Off. The settings below are kept and come back with it.");
-				}
-			}
-			if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<NetworkComponent>(entity); }
-		}
 	}
 
 	// ── Camera Rig ──────────────────────────────────────────────────────────
@@ -2933,21 +3013,29 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			if (spline->closed && spline->controlPoints.size() < 3)
 				hint("A closed spline needs at least three points; with fewer it is drawn open.");
 
-			// One fixed label for every row, so the tooltip lookup and the help
-			// audit see a single control rather than "Point 0", "Point 1" … (the
-			// same arrangement as the rope's control points).
+			// Each row is numbered ("Point 1" …), but asks for its help by the one
+			// fixed key, so the help audit still sees a single control.
 			ImGui::Spacing();
 			EditorWidgets::subHeading("Control Points");
+			const ImGuiStyle& st = ImGui::GetStyle();
+			const float removeW = ImGui::CalcTextSize("Remove").x + st.FramePadding.x * 2.0f;
 			for (int i = 0; i < static_cast<int>(spline->controlPoints.size()); ++i)
 			{
 				ImGui::PushID(i);
-				Row::dragFloat3("Point", &spline->controlPoints[static_cast<size_t>(i)].x,
-				                0.05f, -100000.0f, 100000.0f);
+				char pointName[32];
+				std::snprintf(pointName, sizeof pointName, "Point %d", i + 1);
+				if (!Row::labelCell(pointName)) ImGui::TextUnformatted(pointName);
+				// Room left for Remove on the same line.
+				ImGui::SetNextItemWidth(-(removeW + st.ItemSpacing.x));
+				Row::axisDrag("##pt", &spline->controlPoints[static_cast<size_t>(i)].x, 3,
+				              0.05f, -100000.0f, 100000.0f);
 				trackEdit();
+				EditorWidgets::helpForKey("Spline/Point");
 				// A spline may be emptied: every state on the way to a finished
 				// line is a valid component, the viewport tool deletes down to
 				// zero too.
-				if (EditorWidgets::dangerSmallButton("Remove##splinept"))
+				ImGui::SameLine();
+				if (EditorWidgets::removeButton("Remove##splinept"))
 				{
 					if (undo) undo->snapshotNow();
 					spline->controlPoints.erase(spline->controlPoints.begin() + i);
@@ -2955,7 +3043,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				}
 				ImGui::PopID();
 			}
-			if (ImGui::Button("+ Point"))
+			if (EditorWidgets::button("Add Point"))
 			{
 				if (undo) undo->snapshotNow();
 				// Carries on in the direction of the last segment, so the new point
@@ -3004,7 +3092,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			                             "(none — drop a material here)", "material", true);
 			{
 				EditorWidgets::WrapText wrap;
-				hint("The band carries its AGE in uv.v — 0 at the tip, 1 at the tail. "
+				hint("The band carries its age in uv.v — 0 at the tip, 1 at the tail. "
 				     "Colour, opacity and fade come from the material graph reading "
 				     "that, not from fields here.");
 			}
@@ -3134,7 +3222,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				if (!registry.all_of<MeshComponent>(entity))
 					hint("This entity has no Mesh, so there is no geometry to collide with.");
 				if (!bodyIsStatic)
-					hint("A triangle mesh can only be a STATIC body. Set Body Type to "
+					hint("A triangle mesh can only be a static body. Set Body Type to"
 					     "Static, or pick Convex Hull for something that moves.");
 				break;
 			case ColliderShape::ConvexHull:
@@ -3150,7 +3238,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				if (!registry.all_of<TerrainComponent>(entity))
 					hint("This entity has no Landscape, so there is no height field to use.");
 				if (!bodyIsStatic)
-					hint("A height field can only be a STATIC body. Set Body Type to Static.");
+					hint("A height field can only be a static body. Set Body Type to Static.");
 				break;
 			}
 			EditorWidgets::checkbox("Is Trigger", &col->isTrigger); trackEdit();
@@ -3257,7 +3345,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			case JointType::Point:
 				Row::dragFloat3("Anchor A", &joint->anchorA.x, 0.01f, -10000.0f, 10000.0f);
 				trackEdit();
-				hint("One shared ball socket, in THIS entity's own space. Both bodies hang "
+				hint("One shared ball socket, in this entity's own space. Both bodies hang "
 				     "from that point and turn freely about it — the link of a chain.");
 				break;
 			case JointType::Hinge:
@@ -3295,7 +3383,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			}
 			if ((shownType == JointType::Hinge || shownType == JointType::Slider ||
 			     shownType == JointType::Distance) && joint->minLimit >= joint->maxLimit)
-				hint("Min at or above Max means NO limit: the hinge turns all the way round, "
+				hint("Min at or above Max means no limit: the hinge turns all the way round, "
 				     "the slider has no stops, the rope keeps whatever length it was placed "
 				     "at.");
 
@@ -3314,7 +3402,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				               shownType == JointType::Hinge ? "%.0f N·m" : "%.0f N");
 				trackEdit();
 				hint("Max Force is the switch: at 0 the motor is off. A target speed of 0 "
-				     "WITH force behind it is a brake that holds the joint where it is.");
+				     "with force behind it is a brake that holds the joint where it is.");
 			}
 
 			ImGui::Spacing();
@@ -3367,7 +3455,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			EditorWidgets::checkbox("Enabled", &ss->enabled); trackEdit();
 			hint("Lets scripts write this entity's state into the active save "
 			     "(entity.saveState) and re-apply it later (entity.applySavedState). "
-			     "Play mode only; the attributes below choose WHAT is captured.");
+			     "Play mode only; the attributes below choose what is captured.");
 			ImGui::BeginDisabled(!ss->enabled);
 			// Scoped ids: these read "Transform"/"Visibility", and so do the
 			// COMPONENT HEADERS further up. ImGui derives an id from the label,
@@ -3395,25 +3483,6 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			     "Auto leaves it to the splitter. Split again after changing it.");
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<StreamingComponent>(entity); }
-	}
-
-	// ── Mobility (the entity-cooking override) ──────────────────────────────
-	if (auto* mob = registry.try_get<MobilityComponent>(entity))
-	{
-		if (componentHeader("Mobility", true, removed))
-		{
-			int mode = static_cast<int>(mob->mode);
-			if (Row::comboZ("Mode##mobility", &mode, "Movable Static "))
-				mob->mode = mode == 0 ? MobilityComponent::Mode::Movable : MobilityComponent::Mode::Static;
-			trackEdit();
-			hint("Static tells the engine this entity never moves, scripts or reparents, so it may "
-			     "be cooked into flat render/physics data at export and at startup. Movable keeps "
-			     "it a full entity — use it to pin an entity that is still changed from outside the "
-			     "paths cooking watches (e.g. code that writes the transform directly). A Static "
-			     "entity that still carries a script, an animator or a dynamic body is not cooked "
-			     "either way; the analysis reports the contradiction instead.");
-		}
-		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<MobilityComponent>(entity); }
 	}
 
 	// ── Script (Lua / Python / HorizonCode class) ───────────────────────────
@@ -3629,6 +3698,41 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<TerrainComponent>(entity); }
 	}
 
+	// ── Tile Landscape (the world-scale landscape, Thema 326) ───────────────
+	if (registry.try_get<LandscapeWorldComponent>(entity))
+	{
+		if (componentHeader("Tile Landscape", true, removed))
+			LandscapeWorldTools::drawSection(ctx, entity, trackEdit);
+		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<LandscapeWorldComponent>(entity); }
+	}
+
+	// ── Landscape Stamp (a heightmap laid over the tile landscape) ──────────
+	// Nothing here has to ask for a rebuild: LandscapeStampSync compares what the stamps say with what it last handed over.
+	if (auto* ls = registry.try_get<LandscapeStampComponent>(entity))
+	{
+		if (componentHeader("Landscape Stamp", true, removed))
+		{
+			EditorWidgets::checkbox("Enabled##lstamp", &ls->enabled); trackEdit();
+			EditorWidgets::assetDropSlot(ctx, "Heightmap", ls->textureId, HE::AssetType::Texture,
+			                             "lstamptex", "(none — drop a texture here)", "texture", true);
+			// A file keeps 16 bits (65 536 height steps); the texture asset above has 8 (256). The file wins when both are set.
+			Row::inputText("Heightmap File##lstamp", &ls->heightmapFile); trackEdit();
+			if (EditorWidgets::button("Browse Heightmap...##lstamp")) LandscapeWorldTools::browseStampFile(ctx, entity);
+			ImGui::SameLine();
+			// The Stamp Heightmap tab, with this stamp's file in it (none: a new picture, assigned from there).
+			if (EditorWidgets::button("Edit Heightmap...##lstamp")) HE::StampHeightmap::requestEdit(ls->heightmapFile);
+			static const char* const kStampChannels[] = { "Red", "Green", "Blue", "Alpha", "Luminance" };
+			ls->channel = std::clamp(ls->channel, 0, 4);
+			Row::combo("Channel##lstamp", &ls->channel, kStampChannels, 5); trackEdit();
+			Row::dragFloat("Size##lstamp", &ls->sizeM, 1.0f, 1.0f, 100000.0f, "%.0f m"); trackEdit();
+			Row::dragFloat("Height##lstamp", &ls->heightM, 0.5f, -10000.0f, 10000.0f, "%.1f m"); trackEdit();
+			Row::sliderFloat("Falloff##lstamp", &ls->falloff, 0.0f, 1.0f, "%.2f"); trackEdit();
+			hint("Move, turn and scale the entity to place the stamp. The texture's red channel is added to the ground; "
+			     "the landscape itself is not changed until an export bakes the stamps in.");
+		}
+		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<LandscapeStampComponent>(entity); }
+	}
+
 	// ── Audio Source ────────────────────────────────────────────────────────
 	if (auto* a = registry.try_get<AudioSourceComponent>(entity))
 	{
@@ -3639,10 +3743,8 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			snprintf(buf, sizeof(buf), "%llu:%llu", (unsigned long long)a->assetId.hi,
 			         (unsigned long long)a->assetId.lo);
 			Row::labelText("Asset ID", "%s", buf);
-			char busBuf[64];
-			std::strncpy(busBuf, a->busName.c_str(), sizeof(busBuf) - 1);
-			busBuf[sizeof(busBuf) - 1] = '\0';
-			if (Row::inputText("Bus##as", busBuf, sizeof(busBuf))) { a->busName = busBuf; trackEdit(); }
+			std::string bus = a->busName;
+			if (busRow(ctx, "Bus##as", bus)) { if (undo) undo->snapshotNow(); a->busName = bus; }
 			Row::dragFloat("Volume##as", &a->volume, 0.01f, 0.0f, 2.0f); trackEdit();
 			Row::dragFloat("Pitch##as",  &a->pitch,  0.01f, 0.1f, 4.0f); trackEdit();
 			EditorWidgets::checkbox("Loop##as",        &a->loop);        trackEdit();
@@ -3836,7 +3938,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			Row::dragFloat("Max Scale##fol",     &fol->maxScale,     0.01f, 0.01f, 10.f);  if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
 			Row::dragInt("Seed##fol", &fol->seed, 1);                    if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
 			// What the renderer does with the layer, not where it grows: no re-scatter.
-			EditorWidgets::checkbox("Cast Shadows##fol", &fol->castsShadow); trackEdit();
+			EditorWidgets::checkbox("Casts Shadow##fol", &fol->castsShadow); trackEdit();
 			EditorWidgets::checkbox("Ambient Occlusion##fol", &fol->contributesAO); trackEdit();
 			Row::dragFloat("Shadow Distance##fol", &fol->shadowDistance, 1.0f, 0.0f, 2000.f,
 			               fol->shadowDistance > 0.0f ? "%.0f m" : "= Draw Distance"); trackEdit();
@@ -3938,7 +4040,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			}
 			ImGui::EndDisabled();
 			EditorWidgets::helpForLabel("Add Level##fol");
-			// The chain from the layer's mesh: Name_LOD1.. as assets, and the levels
+			// The chain from the layer's mesh, kept inside it, and the levels
 			// above filled in with distances worked out from their pixel error.
 			ImGui::SameLine();
 			ImGui::BeginDisabled(fol->meshAssetId == HE::UUID{});
@@ -4030,11 +4132,11 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				}
 				ImGui::SameLine();
 				ImGui::TextDisabled("UUID %llx", static_cast<unsigned long long>(lvl.meshId.hi));
-				if (EditorWidgets::dangerButton("Remove##lodlvl")) { lod->levels.erase(lod->levels.begin() + li); trackEdit(); --li; }
+				if (EditorWidgets::removeButton("Remove##lodlvl")) { lod->levels.erase(lod->levels.begin() + li); trackEdit(); --li; }
 				ImGui::PopID();
 			}
 			if (ImGui::Button("+ Level")) { lod->levels.push_back({}); trackEdit(); }
-			// Simpler copies of the mesh as Name_LOD1.. assets, filled in here with the
+			// Simpler versions of the mesh (kept inside its asset), filled in here with the
 			// distance each one is good enough from. LOD 0 stays the entity's own mesh.
 			ImGui::SameLine();
 			if (EditorWidgets::button("Generate LODs##lod"))
@@ -4148,6 +4250,74 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<UIButtonComponent>(entity); }
 	}
 
+	// ── Replication ─────────────────────────────────────────────────────────
+	// The category EVERY entity has, and the one tick that is the whole opt-in
+	// (docs/gameplay-replication-plan.md §8.1). Before this, sharing an entity
+	// meant knowing that a component called "Network" existed and finding it in
+	// the Add Component menu; now the question "is this thing on the wire?" is
+	// answered in the same place for every entity, whether the answer is yes or
+	// no. The menu entry is gone for exactly that reason. Drawn LAST, after every
+	// component the entity has, so it sits in the same place on every entity
+	// instead of between whichever components happen to be there.
+	//
+	// Turning it ON emplaces a NetworkComponent with defaults. Turning it OFF
+	// KEEPS the component with replicates = false, so the radius and the limits
+	// survive and a second click restores them; Remove Component (offered only
+	// while there is one) is how you really get rid of it.
+	//
+	// In the silent modes it behaves like every other component: the class
+	// tab's tree lists what the entity HAS, not the category every entity is
+	// offered, and removeComponent removes what is there.
+	{
+		auto* nc = registry.try_get<NetworkComponent>(entity);
+		if (nc || !quiet)
+		{
+			if (componentHeader("Replication", nc != nullptr, removed))
+			{
+				bool on = nc && nc->replicates;
+				if (EditorWidgets::checkbox("Replicates", &on))
+				{
+					if (!nc)
+					{
+						nc = &registry.emplace<NetworkComponent>(entity);
+						structuralChange = true;
+					}
+					nc->replicates = on;
+				}
+				trackEdit();
+				if (nc && nc->replicates)
+				{
+					// netId and owner are deliberately not here: the server hands them
+					// out per session, and a number typed in the editor would be a
+					// stale claim the next session overrides — the same reason the
+					// serializer leaves them out.
+					Row::dragFloat("Relevance Radius", &nc->relevanceRadius, 1.0f, 0.0f, 100000.0f, "%.0f m"); trackEdit();
+					EditorWidgets::checkbox("Replicate Transform", &nc->replicateTransform); trackEdit();
+					// The two anti-cheat limits. Drawn AFTER the two levers because they
+					// only mean something once the entity is on the wire at all, and a
+					// 0 in either is the ordinary case, explained in the tooltip.
+					Row::dragFloat("Max Speed",          &nc->maxSpeed,         0.1f, 0.0f, 1000.0f, "%.1f m/s"); trackEdit();
+					Row::dragFloat("Max Vertical Speed", &nc->maxVerticalSpeed, 0.1f, 0.0f, 1000.0f, "%.1f m/s"); trackEdit();
+					if (nc->maxSpeed <= 0.0f)
+					{
+						if (const auto* mv = registry.try_get<MovementComponent>(entity))
+							ImGui::TextDisabled("Max Speed 0: checked against Movement's %.1f m/s.", mv->maxSpeed);
+						else
+							ImGui::TextDisabled("%s", "Max Speed 0 and no Movement — horizontal speed is not checked.");
+					}
+				}
+				else if (nc)
+				{
+					// The component is still there, which is the whole point of
+					// switching off rather than removing — say so, or the kept
+					// radius looks like it was lost.
+					ImGui::TextDisabled("%s", "Off. The settings below are kept and come back with it.");
+				}
+			}
+			if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<NetworkComponent>(entity); }
+		}
+	}
+
 	// ── Add Component ───────────────────────────────────────────────────────
 	// Not for the World root — it only carries the scene's Environment, no
 	// arbitrary components (and the built-in sun/moon are managed automatically).
@@ -4248,6 +4418,8 @@ constexpr AddRow kRenderingRows[] = {
 	addRow<DecalComponent>("Decal"),
 	addRow<ParticleSystemComponent>("Particle System"),
 	addRow<FoliageComponent>("Foliage"),
+	addRow<LandscapeWorldComponent>("Tile Landscape"),
+	addRow<LandscapeStampComponent>("Landscape Stamp"),
 	addRow<LODComponent>("LOD"),
 	addRow<RopeComponent>("Rope"),
 	addRow<SplineComponent>("Spline"),

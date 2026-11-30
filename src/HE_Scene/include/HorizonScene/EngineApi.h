@@ -1640,6 +1640,10 @@ namespace audio {
     bool isPlaying(Ctx&, int handle);
     void setBusVolume(Ctx&, const std::string& bus, float volume);
     void setSoundPosition(Ctx&, int handle, const glm::vec3& pos); // move a spatial sound
+    // While held, play()/playAt() start nothing and return 0. The editor holds
+    // it for as long as an application's live preview runs: the preview plays
+    // no sound (every edit re-runs its OnInit).
+    void setPlaybackHeld(bool held);
 
     // ── Per-instance transport, on the handle play()/playAt() returned ────────
     // Everything here is a no-op (or the neutral value) for a handle that is
@@ -3272,6 +3276,11 @@ struct ApiParam
     // what lets the graph editor draw the pin in the enum's name, offer its
     // entries on an unwired pin, and connect it to a Switch on Enum.
     const char* typeName = "";
+    // What a fresh node's unwired Float pin starts at, when that is not 0 (Play
+    // Sound's volume and pitch: a zero there is a silent sound). Set in the same
+    // post-pass as selfDefault; the editor writes it into the node's pin default
+    // when the pin is first shown, so the graph carries it from then on.
+    float       def = 0.0f;
 };
 
 // The node pin an engine-row parameter becomes. One function for every place that

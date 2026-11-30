@@ -43,6 +43,8 @@ add_library(HorizonCore SHARED
 	src/Hpak/ReachFilter.cpp
 	src/Events/EventBus.cpp
 	src/MaterialGraph/MaterialGraph.cpp
+	src/MaterialGraph/MatCpuEval.cpp
+	src/MaterialGraph/RvtSplit.cpp
 	src/MaterialGraph/AutoLandscapeMaterial.cpp
 	src/MaterialGraph/WeatherMaterialFunctions.cpp
 	src/MaterialGraph/ProceduralSurfaceFunctions.cpp
@@ -81,6 +83,7 @@ add_library(HorizonCore SHARED
 	src/ContentManager/TextureArrayBuild.cpp
 	src/ContentManager/TextureBlockDecode.cpp
 	src/ContentManager/GpuArrayCook.cpp
+	src/ContentManager/BlockEncode.cpp
  "include/ContentManager/ContentManager.h" "src/ContentManager/ContentManager.cpp" "include/ContentManager/Assets.h")
 
 target_include_directories(HorizonCore

@@ -223,6 +223,10 @@ namespace
 
 	// The page fills the window: its controls start at the window padding.
 	constexpr float kPageX = 16.0f;
+	// The project pages lay their rows out in a label column (Row::InlineLabels):
+	// on a page this wide the column is at its 190 px cap, and every control,
+	// a checkbox included, starts right of it.
+	constexpr float kControlX = kPageX + 190.0f;
 }
 
 TEST_CASE("project settings ui: every page draws over a real project, and looking writes nothing")
@@ -300,13 +304,13 @@ TEST_CASE("project settings ui: the first edit on Game Window lands in Config/Pr
 	ImGui::GetIO().AddMousePosEvent(float(W) - 2.0f, float(H) - 2.0f);
 	for (int i = 0; i < 3; ++i) frame(ctx, false);
 
-	// Down the page's left edge: the first control is "Use the editor's
-	// settings", and the checkbox square is the first thing on its row.
-	const std::vector<Item> items = itemsDown(ctx, kPageX + 8.0f, 40.0f, float(H) - 40.0f);
+	// Down the control column: the first control is "Use the editor's
+	// settings", and the checkbox square is the first thing in its cell.
+	const std::vector<Item> items = itemsDown(ctx, kControlX + 8.0f, 40.0f, float(H) - 40.0f);
 	REQUIRE_MESSAGE(!items.empty(), "no control found down the Render Defaults page");
 	REQUIRE(pm.currentProject().settings.renderDefaults.useEditorSettings);
 
-	clickAt(ctx, kPageX + 8.0f, items[0].mid);
+	clickAt(ctx, kControlX + 8.0f, items[0].mid);
 	CHECK_FALSE(pm.currentProject().settings.renderDefaults.useEditorSettings);
 	REQUIRE(std::filesystem::exists(settingsFile));
 
@@ -334,13 +338,13 @@ TEST_CASE("project settings ui: ticking Enable anti-cheat on Game > Anti-Cheat l
 	ImGui::GetIO().AddMousePosEvent(float(W) - 2.0f, float(H) - 2.0f);
 	for (int i = 0; i < 3; ++i) frame(ctx, false);
 
-	// Down the page's left edge: the first control is "Enable anti-cheat", and
-	// the checkbox square is the first thing on its row.
-	const std::vector<Item> items = itemsDown(ctx, kPageX + 8.0f, 40.0f, float(H) - 40.0f);
+	// Down the control column: the first control is "Enable anti-cheat", and
+	// the checkbox square is the first thing in its cell.
+	const std::vector<Item> items = itemsDown(ctx, kControlX + 8.0f, 40.0f, float(H) - 40.0f);
 	REQUIRE_MESSAGE(!items.empty(), "no control found down the Anti-Cheat page");
 	REQUIRE_FALSE(pm.currentProject().settings.antiCheat.enabled);
 
-	clickAt(ctx, kPageX + 8.0f, items[0].mid);
+	clickAt(ctx, kControlX + 8.0f, items[0].mid);
 	CHECK(pm.currentProject().settings.antiCheat.enabled);
 	REQUIRE(std::filesystem::exists(settingsFile));
 
@@ -555,12 +559,12 @@ TEST_CASE("project settings ui: Quality - the first edit starts from the editor'
 	// With every effect off the bottom of the page is, top to bottom: ambient
 	// occlusion, screen-space reflections, global illumination, GI reflections,
 	// texture quality, material quality, automatic quality (off: no rows below it).
-	const std::vector<Item> items = itemsDown(ctx, kPageX + 8.0f, 4.0f, float(H) - 4.0f);
+	const std::vector<Item> items = itemsDown(ctx, kControlX + 8.0f, 4.0f, float(H) - 4.0f);
 	REQUIRE_MESSAGE(items.size() >= 7, "controls found at the end of the Quality page: " << items.size());
 	const Item& ssao = items[items.size() - 7];
 	REQUIRE(bits.config.SSAOEnabled);       // on by default: the click turns it off
 
-	clickAt(ctx, kPageX + 8.0f, ssao.mid);
+	clickAt(ctx, kControlX + 8.0f, ssao.mid);
 	const HE::ProjectGraphics& g = pm.currentProject().settings.graphics;
 	CHECK(g.enabled);
 	CHECK_FALSE(g.ssaoEnabled);
@@ -599,9 +603,9 @@ TEST_CASE("project settings ui: Quality - the automatic quality switch is the la
 	for (int i = 0; i < 4; ++i) frame(ctx, false);
 
 	// Off: the checkbox is the last control on the page, nothing below it.
-	std::vector<Item> items = itemsDown(ctx, kPageX + 8.0f, 4.0f, float(H) - 4.0f);
+	std::vector<Item> items = itemsDown(ctx, kControlX + 8.0f, 4.0f, float(H) - 4.0f);
 	REQUIRE(!items.empty());
-	clickAt(ctx, kPageX + 8.0f, items.back().mid);
+	clickAt(ctx, kControlX + 8.0f, items.back().mid);
 	const HE::ProjectAutoQuality& aq = pm.currentProject().settings.autoQuality;
 	CHECK(aq.enabled);
 	CHECK(aq.targetFps == doctest::Approx(60.0f));
@@ -615,7 +619,7 @@ TEST_CASE("project settings ui: Quality - the automatic quality switch is the la
 	REQUIRE(img.valid());
 	if (const char* dump = std::getenv("HE_UI_DUMP_DIR"); dump && *dump)
 		he_ui::writeBmp(img, std::string(dump) + "/quality-auto-on-bottom.bmp");
-	const std::vector<Item> on = itemsDown(ctx, kPageX + 8.0f, 4.0f, float(H) - 4.0f);
+	const std::vector<Item> on = itemsDown(ctx, kControlX + 8.0f, 4.0f, float(H) - 4.0f);
 	CHECK(on.size() >= 4);
 
 	ProjectManager again;
@@ -625,3 +629,4 @@ TEST_CASE("project settings ui: Quality - the automatic quality switch is the la
 	g_qualityScroll = -1.0f;
 	he_test::removeAllQuiet(dir);
 }
+

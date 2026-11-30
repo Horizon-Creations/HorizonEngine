@@ -268,7 +268,34 @@ enum class MatNodeType : uint8_t
     // per fragment instead of four. A map with no third page, or no shares at all, is group 0.
     LandscapeGroupPick,
 
-    // ── v21: material quality (Thema 336) ──
+    // ── v21: Runtime Virtual Texture read (Thema 333, MaterialGraph/RvtLookup.h) ──
+    // The painted landscape material, read back from the page pool instead of being computed:
+    // looks the fragment's world XZ up in the volume's page table and filters the three layers by
+    // hand (texelFetch only, no sampler). Inputs: the volume's two parameter vectors A and B (see
+    // RvtLookup.h; normally Param Vector4 nodes the engine fills). Outputs: Base Color, world Normal,
+    // AO, Roughness, and Valid (0 where there is nothing to show). Engine-internal: the editor palette
+    // does not list it, and only a backend with Capabilities::supportsRvt can draw a material that has it.
+    RvtSample,
+
+    // ── v22: RVT 2.0, the Runtime Virtual Texture as a material feature (Thema 335) ──
+    // A pair of nodes that name one virtual texture (`s` = its name) and cut the material in two:
+    // everything BEFORE the Write node is painted once into the page pool, everything AFTER the Read
+    // node runs live per pixel. MaterialGraph/RvtSplit.h cuts the graph (one unlit page shader per
+    // connected Write input) and hashes what a page depends on. Engine-internal until the global RVT
+    // switch and the page driver exist (the editor palette does not list them yet).
+    //
+    // RvtWrite: a sink with no outputs, so the demand-driven emit never reaches it (like Landscape
+    // Foliage); the split finds it by scanning. Inputs Base Color, Normal, Roughness, AO, and the
+    // optional Specular, Height, Mask. p[0] = texels per metre of mip 0 (0 = the volume's own
+    // setting), p[1] = layer occupancy bitmask for the page driver (bit k = input k is stored;
+    // 0 = every connected input).
+    RvtWrite,
+    // RvtRead: no inputs. Outputs Base Color, Normal, Roughness, AO and Valid (0 where no page is
+    // resident yet). Emits the shared heRvtSample lookup of RvtLookup.h, whose two volume vectors
+    // are engine-filled parameters named by matRvtVolumeParamName.
+    RvtRead,
+
+    // ── v23: material quality (Thema 336) ──
     // No inputs; Level = the engine's material quality as a number: 0 Low, 1 Medium,
     // 2 High. It is a uniform (heLight.counts.y, written by HE::FillMaterialWind from
     // the quality settings), so a graph that feeds it into If / Greater / Smoothstep
