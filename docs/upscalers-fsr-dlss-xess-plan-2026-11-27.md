@@ -333,8 +333,9 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      (D3D11 / D3D12 SDK headers, Vulkan `VK_AMD_anti_lag`), its sleep at `IRenderer::LatencyInputPoint` (Application, right
      before `PollEvents`), on/off through `SetLowLatencyMode` (`settings.lowLatencyModes` = Off / On on AMD), D3D12 + FSR FG
      marks end of rendering + tags FFX's swapchain. Witness switches `HE_D3D_ADAPTER=amd`, `HE_VK_DEVICE=amd`.
-     Reflex unchanged: its sleep still runs at Render()'s start, AFTER input — moving it to LatencyInputPoint is open
-     (owner's call; needs a latency tool to judge).
+     Reflex (owner's call 30.11., c8fa9df76): its frame token, slReflexSleep and PCL SimulationStart moved to the same
+     LatencyInputPoint (StreamlineDlss::inputPoint); beginFrame keeps that token, or starts the frame where no input point
+     ran (editor dumps). DLSS-G 2x status 0x0 on D3D12 / Vulkan after it; the latency gain itself not measured.
 - **Verified (22/23, 30.11., RTX 4070, exported game copies `C:\hwfg\out356*`, background):** D3D12 and Vulkan offer
   `3.1.6, 2.3.4` (4.1.2 filtered out on NVIDIA), default 3.1.6; `HE_FSR_VERSION=4` / `=9` warn and run 3.1.6;
   `HE_FSR_VERSION=2.3` runs 2.3.4 on both (D3D12 with `HE_FSR_DEBUG=1 HE_GPU_DEBUG=1`: only the known clear-value hint),
@@ -531,11 +532,11 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
 - **Open:** native optical flow on Vulkan (interop runs); DLSS MFG / FSR 4 witnessed on an RTX 50 / RX 9000 (built, item
   22/23: an owner of one runs the export with `HE_DLSS_FG_STATS=1` in front / reads the `FSR … active` line); Reflex Test Utility /
   FrameView pacing; a generated frame judged on its own (fast motion, disocclusion); FSR 1 on Metal and the Metal mip bias
-  (Mac); GL built-in material's mip bias (kUnlitFS has no slot); Reflex sleep before input (see 27); website docs live
-  (HC-Website rendering.html#upscaling drafted locally, not deployed; EditorHelp still links rendering#performance).
+  (Mac); GL built-in material's mip bias (kUnlitFS has no slot); XeLL's sleep still at Render()'s start (Intel, under
+  XeSS-FG). Website section live since 30.11. (HC-Website aa09e28), EditorHelp links rendering#upscaling.
 - **Next:** (1) a Mac session: FSR 1 / mip bias on Metal, HE_DUMP_FOLIAGETEST on the tile world for the cut-out witness;
-  (2) owners of an RTX 50 / RX 9000: the 4x/6x + dynamic DLSS-G and FSR 4 lines; (3) the owner decides on the Reflex
-  sleep placement. Witness: `rungamefocus.ps1 -Extra "HE_GAME_CAMSWEEP=25 HE_GAME_FRAMEGEN=2"` + `fgstats.ps1`; AMD paths on
+  (2) owners of an RTX 50 / RX 9000: the 4x/6x + dynamic DLSS-G and FSR 4 lines; (3) a latency measurement of Reflex /
+  Anti-Lag 2 at the input point (FrameView, AMD's overlay). Witness: `rungamefocus.ps1 -Extra "HE_GAME_CAMSWEEP=25 HE_GAME_FRAMEGEN=2"` + `fgstats.ps1`; AMD paths on
   NN-WS03's iGPU with `HE_D3D_ADAPTER=amd` / `HE_VK_DEVICE=amd`. Push with `HEAD:claude/upscaling-fsr-dlss-xess`.
 
 ## Handoff — step 20: MetalFX on the Mac (spatial scaler, frame interpolation), 29.11.2026
