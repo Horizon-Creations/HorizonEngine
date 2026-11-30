@@ -78,6 +78,22 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   bilinear stretch of the same frame; RCAS answers AA Sharpness (0 vs 1 differ); debug layer / validation clean;
   an exported game runs at 0.5.
 
+## Release notes text (0.8.0, upscaling and frame generation)
+
+- **Upscaling:** choose AMD FSR 3.1 (FSR 4 on Radeon RX 9000, picked by AMD's runtime), NVIDIA DLSS / DLAA or Intel XeSS
+  as the anti-aliasing on DirectX 12 and Vulkan (DLSS also on DirectX 11 as DLAA), MetalFX on the Mac. Render Scale and
+  the Upscaler Quality presets (Native AA, Quality, Balanced, Performance, Ultra Performance) set the render size.
+- **FSR 1 everywhere else:** with any other anti-aliasing a Render Scale below 1 now renders smaller and AMD FSR 1 scales
+  and sharpens the image on DirectX 11, DirectX 12, Vulkan and OpenGL. **Behaviour change:** projects whose Render Scale
+  was below 1 on a backend that used to ignore it now render below the window size.
+- **Frame generation** in exported games: FSR 2x, DLSS 2x (RTX 40) up to 4x / 6x on RTX 50 with **Dynamic** multi frame
+  generation, XeSS 2x (DirectX 12), MetalFX 2x (macOS 26); the UI stays sharp over generated frames.
+- **Low latency:** NVIDIA Reflex (Off / On / On + Boost) and AMD Anti-Lag 2 (Off / On), On by default where they run.
+- **Sharper motion around foliage:** what stands still takes its motion vectors from the depth, so TAA and every upscaler
+  stop smearing the ground behind alpha-cut leaves.
+- Players switch all of it in a settings menu (`settings.*` rows; the game template's menu is wired), saved with
+  `settings.save`. Licence notices for every SDK are exported beside the game.
+
 ## Handoff
 
 - **Topic / step:** Hive topic 356 (branch `claude/upscaling-fsr-dlss-xess`; local branch `claude/upscalers-fsr` —
