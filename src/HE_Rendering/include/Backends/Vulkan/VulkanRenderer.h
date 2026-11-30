@@ -631,6 +631,7 @@ private:
 		uint32_t liveW = 0, liveH = 0, liveReqW = 0, liveReqH = 0, liveSceneW = 0, liveSceneH = 0;
 		VkImageLayout liveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		bool liveResChanged = false;
+		bool liveFsr1Tail = false;   // m_fsr1Tail: the live tail was built for FSR 1 (stillLeave rebuilds it)
 		EditorCameraOverride liveCam;
 		uint32_t liveDraws = 0, liveTris = 0, liveVisible = 0, liveTotal = 0;
 		bool liveRaw = false, liveSrgb = false, liveBloom = false, liveSsao = false, liveSsr = false, liveGi = false, liveGiRefl = false;
@@ -1273,21 +1274,41 @@ private:
 	uint32_t             m_dlssFrameIndex = 0;
 	PFN_vkDeviceWaitIdle m_slDeviceWaitIdle = nullptr;   // Streamline's proxy (sl_hooks.h), nullptr without it
 	void bindStreamlineSwapchainHooks();
-	// The scene size a viewport axis of v wants now: smaller only through FSR, on the post chain, outside a still.
+	// The scene size a viewport axis of v wants now: smaller through a temporal upscaler or FSR 1, on the post chain,
+	// outside a still.
 	uint32_t sceneSizeFor(uint32_t v) const
 	{
-		const bool up = upscalerFrame() && m_postFxReady && !m_still.active && m_renderScale < 1.0f;
+		const bool up = (upscalerFrame() || fsr1Ready()) && m_postFxReady && !m_still.active && m_renderScale < 1.0f;
 		return up ? IRenderer::UpscaleRenderSize(v, m_renderScale) : v;
 	}
 	bool sceneScaled() const { return m_sceneW != m_viewportW || m_sceneH != m_viewportH; }
 	// AMD's mip bias on texture reads while FSR renders this pass at the scene size (the scene shader's albedo,
 	// Frame.giParams.w; graph materials' HE_TEX_BIAS, Lighting.giParams.w); 0 otherwise. HE_FSR_MIPBIAS=0: the control.
+	// FSR 1 frames take log2(render / display) without AMD's temporal -1 (the contract of 30.11., like XeSS).
 	float frameMipBias(uint32_t width, bool hdr) const
 	{
 		static const bool s_off = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
-		return (!s_off && hdr && upscalerFrame() && (m_taaFrame || sceneScaled()) && width == m_sceneW && m_viewportW)
-		     ? IRenderer::UpscaleMipBias(m_sceneW, m_viewportW) + (xessFrame() ? 1.0f : 0.0f) : 0.0f;   // XeSS: Intel's, no -1
+		const bool fsr1 = m_fsr1Tail && sceneScaled();
+		return (!s_off && hdr && (fsr1 || (upscalerFrame() && (m_taaFrame || sceneScaled()))) && width == m_sceneW && m_viewportW)
+		     ? IRenderer::UpscaleMipBias(m_sceneW, m_viewportW) + ((xessFrame() || fsr1) ? 1.0f : 0.0f) : 0.0f;   // XeSS: Intel's, no -1
 	}
+	// ── AMD FSR 1 (topic 356; contract in docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md) ──
+	// renderScale < 1 without a temporal upscaler in force (Off / FXAA / SMAA / TAA, or FSR 3.1 / DLSS / XeSS that fell
+	// back): the scene AND the whole tail — motion blur, bloom, tonemap, the AA pass — run at m_sceneW x m_sceneH
+	// (m_tailW/H); the AA pass writes m_fsr1In instead of the viewport image, EASU scales it into m_fsr1Easu (viewport
+	// size), RCAS sharpens that into m_viewportImage, then the UI. Decided with the viewport resources (m_fsr1Tail), so a
+	// switch between a temporal upscaler and FSR 1 at the same scale rebuilds them (fsr1For, Render()).
+	VkPipelineLayout m_fsr1PipeLayout = VK_NULL_HANDLE;   // the chain's set + 64 bytes (EASU's 4 uint4, RCAS's first)
+	VkPipeline       m_fsr1EasuPipe = VK_NULL_HANDLE, m_fsr1RcasPipe = VK_NULL_HANDLE;
+	VkDescriptorSet  m_fsr1EasuDS = VK_NULL_HANDLE, m_fsr1RcasDS = VK_NULL_HANDLE;   // from m_postFxDSPool
+	VkImage          m_fsr1In = VK_NULL_HANDLE, m_fsr1Easu = VK_NULL_HANDLE;          // RGBA8: tail size / viewport size
+	VkDeviceMemory   m_fsr1InMem = VK_NULL_HANDLE, m_fsr1EasuMem = VK_NULL_HANDLE;
+	VkImageView      m_fsr1InView = VK_NULL_HANDLE, m_fsr1EasuView = VK_NULL_HANDLE;
+	VkFramebuffer    m_fsr1EasuFB = VK_NULL_HANDLE, m_fsr1OutFB = VK_NULL_HANDLE;    // EASU's target; RCAS's = the viewport image
+	bool             m_fsr1Tail = false;                  // the viewport resources were built for FSR 1
+	uint32_t         m_tailW = 0, m_tailH = 0;            // the tail's size: the scene's with FSR 1, else the viewport's
+	bool fsr1Ready() const { return m_fsr1EasuPipe && m_fsr1RcasPipe && m_fsr1EasuDS && m_fsr1RcasDS; }
+	bool fsr1For(uint32_t w, uint32_t h) const { return !upscalerFrame() && (sceneSizeFor(w) != w || sceneSizeFor(h) != h); }
 	// The image the tail after FSR reads: m_fsrOutImage while upscaling, else m_hdrImage.
 	// Frame generation (SetFrameGeneration; D3D12's design): the packaged game's swapchain frames only, with FSR. The
 	// first FG frame makes the window's swapchain FSR's proxy (m_fgProxyWanted, through recreateSwapchain; a resize
@@ -1324,8 +1345,9 @@ private:
 	bool           m_fgUiValid = false;                          // drawn this frame (DrawViewportFrame)
 	void ensureFgUi(uint32_t w, uint32_t h);
 	void destroyFgUi();
-	VkImage        tailHdrImage()  const { return sceneScaled() ? m_fsrOutImage : m_hdrImage; }
-	VkImageLayout& tailHdrLayout()       { return sceneScaled() ? m_fsrOutLayout : m_hdrLayout; }
+	// FSR 1 frames have no temporal upscaler output: their tail reads m_hdrImage at the scene size.
+	VkImage        tailHdrImage()  const { return sceneScaled() && !m_fsr1Tail ? m_fsrOutImage : m_hdrImage; }
+	VkImageLayout& tailHdrLayout()       { return sceneScaled() && !m_fsr1Tail ? m_fsrOutLayout : m_hdrLayout; }
 	void createFsrOut(uint32_t w, uint32_t h);
 	void destroyFsrOut();
 	// FSR's reactive mask (particles and the rest of the blended tail have no velocity): the HDR image copied right

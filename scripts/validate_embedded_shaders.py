@@ -85,7 +85,11 @@ MATERIAL_LIB_H = REPO / "src" / "HE_Rendering" / "include" / "material" / "Mater
 # this script exists to catch.
 PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLSL",
             "kSkyVulkanPrelude", "kSkyFuncMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
-            "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude"}
+            "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude", "kFsr1ShimGLSL"}
+
+# FSR 1 on GL (topic 356, OpenGLRenderer.cpp fsr1Source): kFsr1ShimGLSL + AMD's ffx_a.h at //#FSR1_PRE#, ffx_fsr1.h at
+# //#FFX_FSR1#. The headers come from the vendor directory he_fsr1 embeds them from (Fsr1::headerText).
+FSR1_DIR = REPO / "src" / "HE_Rendering" / "vendor" / "fidelityfx-fsr1"
 
 # What each call site prepends before compiling. Mirrors the C++ verbatim:
 #   D3D11Renderer.cpp:2309  std::string(kSkyFuncHLSL) + kSceneHLSL
@@ -330,6 +334,13 @@ def check_glsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
         strings.update(extract(path, "GLSL"))
     skyfunc = strings.get("kSkyFuncGLSL", "")
     ok_n, failures = 0, unhandled_placeholders(strings)
+    fsr1_headers = [FSR1_DIR / "ffx_a.h", FSR1_DIR / "ffx_fsr1.h"]
+    if all(p.exists() for p in fsr1_headers):
+        fsr1_pre = strings.get("kFsr1ShimGLSL", "") + fsr1_headers[0].read_text(encoding="utf-8", errors="replace")
+        fsr1_body = fsr1_headers[1].read_text(encoding="utf-8", errors="replace")
+    else:
+        fsr1_pre = fsr1_body = ""
+        failures.append(f"FSR 1 headers missing in {FSR1_DIR}")
 
     # The Vulkan/D3D build of the GL sky, assembled like BuildSkyFragmentGLSL450()
     # (SkyShaderSource.h) and checked with Vulkan semantics (-V). The HLSL that
@@ -440,6 +451,7 @@ def check_glsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
             pre_names = [pre_names]
         src = "".join(strings.get(p, "") for p in pre_names) + body if pre_names else body
         src = src.replace("//#SKYFUNC#", skyfunc)          # injectSkyFunc (OpenGLRenderer.cpp:4095)
+        src = src.replace("//#FSR1_PRE#", fsr1_pre).replace("//#FFX_FSR1#", fsr1_body)   # fsr1Source
         if "#version" not in src:
             src = "#version 430 core\n" + src               # the compute call sites' header
         f = tmp / f"gl__{name}.{stage}"
