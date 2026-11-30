@@ -12880,8 +12880,10 @@ void D3D12Renderer::Initialize(HE::Window* window)
                 sl.shutdown();   // no DLSS on this GPU: nothing of Streamline stays in the way
         }
         // AMD Anti-Lag 2 on an AMD adapter: the driver's interface, asked once; the sleep before each frame's input.
-        if (adapter && ad.VendorId == 0x1002 && m_impl->antiLag.initD3D12(m_impl->device.Get()))
-            SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); });
+        if (adapter && ad.VendorId == 0x1002) m_impl->antiLag.initD3D12(m_impl->device.Get());
+        // Right before the frame's input: Anti-Lag 2's sleep (AMD) or Reflex's frame start and sleep (NVIDIA, Streamline);
+        // each is a no-op on the other's GPU.
+        SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); HE::StreamlineDlss::instance().inputPoint(); });
     }
     {   // Hull/domain shaders come with feature level 11_0, the floor above.
         const char* tessEnv = std::getenv("HE_TESSELLATION");
@@ -15723,8 +15725,7 @@ void D3D12Renderer::Render()
     sl.suspendLatency(xfg.swapchainReplaced());
     if (sl.initialized())
     {
-        sl.beginFrame(++p.slFrameIndex);
-        sl.marker(HE::StreamlineDlss::Marker::SimulationStart);
+        sl.beginFrame(++p.slFrameIndex);   // the token / sleep / SimulationStart came at LatencyInputPoint where it ran
         sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
     }
     xfg.beginFrame(p.xfgFrameId);

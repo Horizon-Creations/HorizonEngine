@@ -354,16 +354,46 @@ void StreamlineDlss::queryFrameGen()
 #endif
 }
 
-void StreamlineDlss::beginFrame(uint32_t frameIndex)
+void StreamlineDlss::inputPoint()
+{
+#ifdef HE_HAVE_STREAMLINE
+    // A frame started here and not rendered yet (an event-driven loop that skipped its Render) keeps its token: one
+    // sleep and one simulation start per rendered frame.
+    if (m_inputFrame || !m_initialized || m_latencySuspended) return;
+    if (startFrame(++m_frameIndex)) m_inputFrame = true;
+#endif
+}
+
+bool StreamlineDlss::startFrame(uint32_t frameIndex)
 {
 #ifdef HE_HAVE_STREAMLINE
     m_token = nullptr;
-    if (!m_initialized || m_latencySuspended) return;
     Fns& f = fns(m_fns);
     sl::FrameToken* token = nullptr;
-    if (f.getNewFrameToken(token, &frameIndex) != sl::Result::eOk || !token) return;
+    if (f.getNewFrameToken(token, &frameIndex) != sl::Result::eOk || !token) return false;
     m_token = token;
     if (m_reflex) f.reflexSleep(*token);   // Reflex's frame start (called whether low latency is on or off)
+    marker(Marker::SimulationStart);
+    return true;
+#else
+    (void)frameIndex;
+    return false;
+#endif
+}
+
+void StreamlineDlss::beginFrame(uint32_t frameIndex)
+{
+#ifdef HE_HAVE_STREAMLINE
+    if (m_inputFrame && !m_latencySuspended)
+    {
+        m_inputFrame = false;   // the token, sleep and simulation start came before the input (inputPoint)
+        return;
+    }
+    m_inputFrame = false;
+    m_token = nullptr;
+    if (!m_initialized || m_latencySuspended) return;
+    m_frameIndex = std::max(m_frameIndex + 1, frameIndex);   // one rising index whichever path starts the frame
+    startFrame(m_frameIndex);
 #else
     (void)frameIndex;
 #endif

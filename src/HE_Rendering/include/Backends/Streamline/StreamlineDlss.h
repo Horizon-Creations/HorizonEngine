@@ -96,8 +96,12 @@ public:
 
     // ── One frame token per frame ───────────────────────────────────────────────────────────────────────────────────
     // Everything of a frame carries the same token: the constants (evaluate), DLSS-G's tags, and the Reflex / PC Latency
-    // markers that pair them with the frame being presented (DLSS-G requires them). beginFrame at the start of the
-    // renderer's frame also runs Reflex's sleep; the markers must be sent every frame once Streamline runs. No-ops without it.
+    // markers that pair them with the frame being presented (DLSS-G requires them). The frame starts — token, Reflex's
+    // sleep, the simulation-start marker — at inputPoint, right before the application polls input (IRenderer::
+    // LatencyInputPoint: the sleep then makes the input fresher, NVIDIA's placement); beginFrame at the renderer's frame
+    // start keeps that token, or starts the frame itself where no input point ran (an editor dump). The markers must be
+    // sent every frame once Streamline runs. No-ops without it.
+    void inputPoint();
     void beginFrame(uint32_t frameIndex);
     enum class Marker { SimulationStart, SimulationEnd, RenderSubmitStart, RenderSubmitEnd, PresentStart, PresentEnd };
     void marker(Marker m);
@@ -135,6 +139,9 @@ public:
 private:
     StreamlineDlss() = default;
     void        queryFrameGen();
+    bool        startFrame(uint32_t frameIndex);   // a new token, Reflex's sleep, SimulationStart
+    bool        m_inputFrame = false;              // this frame's token came from inputPoint, Render not reached yet
+    uint32_t    m_frameIndex = 0;                  // the tokens' rising index (both start paths)
     void        queryReflexAndFrameGen(const void* adapterInfo);   // sl::AdapterInfo*, once DLSS is known available
     void*       m_token = nullptr;   // sl::FrameToken* of the current frame (beginFrame)
     bool        m_fgAvailable = false, m_fgLoaded = false, m_reflex = false;

@@ -637,8 +637,7 @@ void VulkanRenderer::Render()
     // pairs them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
     if (sl.initialized())
     {
-        sl.beginFrame(++m_slFrameIndex);
-        sl.marker(HE::StreamlineDlss::Marker::SimulationStart);
+        sl.beginFrame(++m_slFrameIndex);   // the token / sleep / SimulationStart came at LatencyInputPoint where it ran
         sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
     }
 
@@ -2679,8 +2678,11 @@ void VulkanRenderer::createDevice()
     vkCheck(devResult, "vkCreateDevice");
     vkGetDeviceQueue(m_device, m_graphicsFamily, 0, &m_graphicsQueue);
     if (wantAntiLag)
-        if (auto fn = vkGetDeviceProcAddr(m_device, "vkAntiLagUpdateAMD"); fn && m_antiLag.initVulkan(m_device, reinterpret_cast<void*>(fn)))
-            SetLatencyInputPointHook([this] { m_antiLag.inputPoint(); });
+        if (auto fn = vkGetDeviceProcAddr(m_device, "vkAntiLagUpdateAMD"))
+            m_antiLag.initVulkan(m_device, reinterpret_cast<void*>(fn));
+    // Right before the frame's input: Anti-Lag 2's sleep (AMD) or Reflex's frame start and sleep (NVIDIA, Streamline);
+    // each is a no-op on the other's GPU.
+    SetLatencyInputPointHook([this] { m_antiLag.inputPoint(); HE::StreamlineDlss::instance().inputPoint(); });
 #ifdef _WIN32
     if (xessDevice) HE::XessSr::instance().initVulkan(m_instance, m_physDevice, m_device);
 #endif
