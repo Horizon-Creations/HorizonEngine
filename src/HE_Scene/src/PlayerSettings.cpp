@@ -381,7 +381,7 @@ void setFrameGeneration(int multiplier)
     if (multiplier > 1 && multiplier > frameGenerationMax())
     {
         HE_LOG_WARN(Script, "settings.setFrameGeneration: %dx is not available here — ignored "
-                    "(settings.frameGenerationModes lists what is; it needs FSR, DLSS or MetalFX as the upscaler)", multiplier);
+                    "(settings.frameGenerationModes lists what is; it needs FSR, DLSS, XeSS or MetalFX as the upscaler)", multiplier);
         return;
     }
     state().values.frameGeneration = std::max(multiplier, 1);

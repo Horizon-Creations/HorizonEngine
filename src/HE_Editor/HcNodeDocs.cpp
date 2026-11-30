@@ -1073,11 +1073,11 @@ namespace
 	  "the project's render scale." },
 	{ "settings.frameGenerationModes",
 	  "The frame generation multipliers this machine can run: 2 shows one "
-	  "generated frame between two rendered ones, 3 and 4 two and three. Empty "
-	  "when frame generation is not available, and while the upscaler is neither "
-	  "FSR nor DLSS (each brings its own: AMD's with FSR, NVIDIA DLSS Frame "
-	  "Generation with DLSS, 3x and 4x only on GPUs that offer them): set the "
-	  "upscaler first." },
+	  "generated frame between two rendered ones, 3 to 6 two to five. Empty "
+	  "when frame generation is not available, and while the upscaler is Off "
+	  "(each brings its own: AMD's with FSR, NVIDIA DLSS Frame Generation with "
+	  "DLSS, Intel's with XeSS, Apple's with MetalFX; above 2x only DLSS on GPUs "
+	  "that offer it): set the upscaler first." },
 	{ "settings.lowLatencyModes",
 	  "The low-latency modes this machine offers: \"Off\", \"On\" and \"OnBoost\" "
 	  "(NVIDIA Reflex, on an NVIDIA GPU), \"Off\" and \"On\" (AMD Anti-Lag 2, on "
@@ -1096,7 +1096,7 @@ namespace
 	  "True when this machine can generate frames (Available Frame Generation "
 	  "Modes is not empty)." },
 	{ "settings.setFrameGeneration",
-	  "Turn frame generation on with a multiplier (2, 3, 4 — one of Available "
+	  "Turn frame generation on with a multiplier (2 to 6 — one of Available "
 	  "Frame Generation Modes) or off with 1. Save Settings keeps it. A "
 	  "multiplier this machine cannot run is ignored with a warning." },
 	{ "settings.frameGeneration",
