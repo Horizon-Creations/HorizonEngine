@@ -188,6 +188,7 @@ if(HE_VULKAN_ENABLED)
                       postfx_underwaterfog.frag postfx_underwatercaustics.frag
                       motionblur_velocity.frag motionblur_blur.frag
                       taa_velocity.vert taa_velocity_skinned.vert taa_velocity.frag taa_resolve.frag taa_sharpen.frag
+                      taa_static_velocity.frag
                       sky.vert sky.frag
                       debug_line.vert debug_line.frag
                       ssao_pos.vert ssao_pos_instanced.vert ssao_pos.frag ssao.frag ssao_blur.frag
