@@ -604,6 +604,9 @@ private:
 	int          m_uSnow          = -1;   // weather snow cover
 	int          m_uSpecAA        = -1;   // specular-AA strength (0 = off)
 	int          m_uInstSpecAA    = -1;   // same, instanced program
+	// Built-in albedo mip bias while FSR 1 upscales (uTexBias in the forward, instanced, skinned and G-buffer programs).
+	int          m_uTexBias = -1, m_uInstTexBias = -1, m_uSkinnedTexBias = -1, m_uGBTexBias = -1, m_uGBInstTexBias = -1;
+	float        m_texBias = 0.0f;   // DrawScene's: log2(render / display) in FSR 1 frames, 0 otherwise
 	int          m_uCloudShadowMap = -1;  // cloud-shadow transmittance map sampler unit (19)
 	int          m_uCloudShadowA   = -1;  // vec4: region origin XZ, 1/size, mid-plane Y
 	int          m_uCloudShadowB   = -1;  // vec4: x = strength (0 = off)

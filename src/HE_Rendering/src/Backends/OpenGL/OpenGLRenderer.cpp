@@ -147,6 +147,7 @@ uniform int       uSSAOEnabled;      // 1 = darken the ambient by SSAO
 uniform float     uWetness;          // 0..1 wet-surface darken + gloss
 uniform float     uSnow;             // 0..1 snow cover on up-facing surfaces
 uniform float     uSpecAA;           // specular-AA strength (0 = off)
+uniform float     uTexBias;          // albedo mip bias while FSR 1 upscales (log2 render / display), 0 otherwise
 // true = this object IGNORES shadows (MeshComponent::receivesShadow == false).
 // Stored inverted on purpose: an un-set uniform reads false, so any draw path
 // that forgets it keeps shadowing rather than silently losing every shadow.
@@ -514,7 +515,7 @@ vec3 clusterLights(vec3 P, vec3 N, vec3 V, vec3 diffuseColor, vec3 specColor,
 
 void main()
 {
-	vec3 albedo = uHasTexture ? texture(uTexture, vUV).rgb * uColor : uColor;
+	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	// Unlit view mode: the material's base colour and nothing else — before
 	// the weather, which is lighting's business too. Twin of Metal's scene.unlit.
 	if (uUnlit != 0)
@@ -717,6 +718,7 @@ uniform sampler2D uTexture;
 uniform float     uMetallic;
 uniform float     uRoughness;
 uniform float     uSpecAA;          // specular-AA strength (0 = off), see A6
+uniform float     uTexBias;         // albedo mip bias while FSR 1 upscales, 0 otherwise
 layout(location = 0) out vec4 oGB0; // rgb BaseColor, a Metallic
 layout(location = 1) out vec4 oGB1; // rg oct Normal, b Roughness, a Specular
 layout(location = 2) out vec4 oGB2; // rgb Emissive, a Material-AO
@@ -745,7 +747,7 @@ float heSpecAARoughness(vec3 N, float perceptualRough)
 }
 void main()
 {
-	vec3 albedo = uHasTexture ? texture(uTexture, vUV).rgb * uColor : uColor;
+	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	vec3 N = normalize(vNormal);
 	oGB0 = vec4(albedo, clamp(uMetallic, 0.0, 1.0));
 	oGB1 = vec4(octEncode(N) * 0.5 + 0.5,
@@ -3845,6 +3847,7 @@ void OpenGLRenderer::CreateUnlitPipeline()
 	m_uWetness          = glGetUniformLocation(m_unlitProgram, "uWetness");
 	m_uSnow             = glGetUniformLocation(m_unlitProgram, "uSnow");
 	m_uSpecAA           = glGetUniformLocation(m_unlitProgram, "uSpecAA");
+	m_uTexBias          = glGetUniformLocation(m_unlitProgram, "uTexBias");
 	m_uCloudShadowMap   = glGetUniformLocation(m_unlitProgram, "uCloudShadowMap");
 	m_uCloudShadowA     = glGetUniformLocation(m_unlitProgram, "uCloudShadowA");
 	m_uCloudShadowB     = glGetUniformLocation(m_unlitProgram, "uCloudShadowB");
@@ -4662,6 +4665,7 @@ void OpenGLRenderer::CreateSkinnedPipeline()
 	m_uSkinnedBones        = loc("uBoneMatrices");
 	m_uSkinnedColor        = loc("uColor");
 	m_uSkinnedHasTex       = loc("uHasTexture");
+	m_uSkinnedTexBias      = loc("uTexBias");
 	m_uSkinnedTex          = loc("uTexture");
 	m_uSkinnedMetallic     = loc("uMetallic");
 	m_uSkinnedRoughness    = loc("uRoughness");
@@ -4737,6 +4741,7 @@ void OpenGLRenderer::CreateInstancedPipeline()
 	m_uInstWetness          = loc("uWetness");
 	m_uInstSnow             = loc("uSnow");
 	m_uInstSpecAA           = loc("uSpecAA");
+	m_uInstTexBias          = loc("uTexBias");
 	m_uInstCascadeVP        = loc("uCascadeVP[0]");
 	m_uInstCascadeSplits    = loc("uCascadeSplits");
 	m_uInstCameraFwd        = loc("uCameraFwd");
@@ -9560,6 +9565,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBMetallic   = glGetUniformLocation(m_gbufferProgram, "uMetallic");
 			m_uGBRoughness  = glGetUniformLocation(m_gbufferProgram, "uRoughness");
 			m_uGBSpecAA     = glGetUniformLocation(m_gbufferProgram, "uSpecAA");
+			m_uGBTexBias    = glGetUniformLocation(m_gbufferProgram, "uTexBias");
 			m_uGBHasTexture = glGetUniformLocation(m_gbufferProgram, "uHasTexture");
 			m_uGBTexture    = glGetUniformLocation(m_gbufferProgram, "uTexture");
 			glUniform1i(m_uGBTexture, 0);
@@ -9572,6 +9578,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBInstMetallic   = glGetUniformLocation(m_gbufferInstancedProgram, "uMetallic");
 			m_uGBInstRoughness  = glGetUniformLocation(m_gbufferInstancedProgram, "uRoughness");
 			m_uGBInstHasTexture = glGetUniformLocation(m_gbufferInstancedProgram, "uHasTexture");
+			m_uGBInstTexBias    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexBias");
 			m_uGBInstTexture    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexture");
 			glUniform1i(m_uGBInstTexture, 0);
 		}
@@ -13126,6 +13133,11 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	// aspect, the UI layout and the final target are the display's. Otherwise both are pw x ph, as before.
 	const bool fsr1 = dispW > 0 && dispH > 0 && (dispW != pw || dispH != ph) && m_fsr1EasuProgram && m_fsr1RcasProgram;
 	if (!fsr1) { dispW = pw; dispH = ph; }
+	// FSR 1: texture reads take log2(render / display) (the contract, no -1), so the upscaled frame keeps the display's
+	// texture detail: the built-in programs' uTexBias and the graph materials' HE_TEX_BIAS. 0 at scale 1.
+	// HE_FSR_MIPBIAS=0: the control.
+	static const bool s_mipBiasOff = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
+	m_texBias = (fsr1 && !s_mipBiasOff) ? IRenderer::UpscaleMipBias(uint32_t(pw), uint32_t(dispW)) + 1.0f : 0.0f;
 	glViewport(0, 0, pw, ph);
 
 	// Drop GPU textures for materials edited/re-assigned since last frame so the
@@ -13897,6 +13909,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		// Specular AA: the forward scene pass owns its own normals, so the
 		// widening is valid here (unlike a deferred resolve — see A6).
 		glUniform1f(m_uSpecAA,           m_specularAA ? m_specularAAStrength : 0.0f);
+		glUniform1f(m_uTexBias,          m_texBias);
 		// SSAO occlusion on unit 4 (white fallback when off → ao = 1, no change).
 		// Mutable (not const): in deferred mode SSAO runs AFTER the G-buffer loop
 		// (P5, reads its depth) and updates aoTex/aoActive there — every consumer
@@ -13996,6 +14009,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			glUniform1f(m_uInstWetness,          GetEnvironment().wetness);
 			glUniform1f(m_uInstSnow,             GetEnvironment().snowAmount);
 			glUniform1f(m_uInstSpecAA,           m_specularAA ? m_specularAAStrength : 0.0f);
+			glUniform1f(m_uInstTexBias,          m_texBias);
 			glUniform1i(m_uInstAO, 4);
 			glUniform2f(m_uInstViewport, static_cast<float>(pw), static_cast<float>(ph));
 			glUniform1i(m_uInstSSAOEnabled, aoActive ? 1 : 0);
@@ -14080,10 +14094,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			lit.giParams[0] = static_cast<float>(pw);
 			lit.giParams[1] = static_cast<float>(ph);
 			lit.giParams[2] = giShadingActive ? 1.0f : 0.0f;
-			// FSR 1: graph materials' texture reads take log2(render / display) (HE_TEX_BIAS; the contract, no -1), so the
-			// upscaled frame keeps the display's texture detail. 0 at scale 1. HE_FSR_MIPBIAS=0: the control.
-			static const bool s_mipBiasOff = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
-			lit.giParams[3] = (fsr1 && !s_mipBiasOff) ? IRenderer::UpscaleMipBias(uint32_t(pw), uint32_t(dispW)) + 1.0f : 0.0f;
+			lit.giParams[3] = m_texBias;   // graph materials' texture reads (HE_TEX_BIAS), DrawScene's FSR 1 bias
 			// Aerial perspective + the "is it bound" gates for the shared
 			// ambient inputs (units 14/15).
 			lit.fog[0] = GetEnvironment().fogDensity;
@@ -14323,6 +14334,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					glUniform1f(m_uGBInstRoughness,  cRoughness);
 					glBindVertexArray(vao);
 					glUniform1i(m_uGBInstHasTexture, tex != 0);
+					glUniform1f(m_uGBInstTexBias,    m_texBias);
 					glActiveTexture(GL_TEXTURE0);
 					glBindTexture(GL_TEXTURE_2D, tex);
 					glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset,
@@ -14444,6 +14456,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				glUniform1f(m_uGBMetallic,  cMetallic);
 				glUniform1f(m_uGBRoughness, cRoughness);
 				glUniform1f(m_uGBSpecAA,    m_specularAA ? m_specularAAStrength : 0.0f);
+				glUniform1f(m_uGBTexBias,   m_texBias);
 				glBindVertexArray(vao);
 				glUniform1i(m_uGBHasTexture, tex != 0);
 				glActiveTexture(GL_TEXTURE0);
@@ -15146,6 +15159,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				glUniform1f(m_uSkinnedOpacity,      1.0f);
 				glUniform1i(m_uSkinnedNoShadow,     !dc.receivesShadow);
 				glUniform1i(m_uSkinnedHasTex,       tex != 0);
+				glUniform1f(m_uSkinnedTexBias,      m_texBias);
 				glActiveTexture(GL_TEXTURE0);
 				glBindTexture(GL_TEXTURE_2D, tex);
 				glBindVertexArray(smesh->vao);
