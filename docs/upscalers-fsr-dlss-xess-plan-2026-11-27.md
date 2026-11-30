@@ -676,3 +676,98 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   "Update" commit and was left alone), **not pushed, not deployed**: needs the owner.
 - **Next:** (1) Website: push/merge `docs/upscaling-mac`, deploy (owner); (2) skip the velocity pass under the spatial
   scaler; (3) Windows: GPU-bound step-25 run on NN-WS03.
+
+## Handoff — Step 25: witness and performance pass, every mode, flights, frame times (30.11.2026, NN-WS03)
+
+- **Topic / step:** Hive 356, step 25; branch `claude/upscaling-fsr-dlss-xess`; doc-only change (this file). `scripts/he_flythrough.py`
+  named in the step does not exist on this branch — it is topic 355's unmerged work on `claude/landscape-migration`
+  (`git log --all -- scripts/he_flythrough.py`). Used the flight mechanisms already here instead: editor `HE_DUMP_PANYAW`
+  (yaw per frame) and game `HE_GAME_CAMSWEEP` (sinusoidal yaw sweep, `scripts/dlssg-witness`), per rule 2 (no speculative
+  generality) and rule 8 (small diff) — asked the queen whether that substitution needs recording differently, open at
+  the time of this handoff.
+- **Build:** fresh `HorizonEditor` in this worktree (`out/build/x64-release`, `-DDEPLOY_DIR=out/deploy`, configure confirms
+  FSR SDK 2.4.0, Streamline 2.14.16 + DLSS, XeSS SDK 3.0.2 all enabled). The newest commit touching `src/HE_Rendering` /
+  `cmake/HeFidelityFX.cmake` / `cmake/HeStreamline.cmake` at the time (0caa6f92a) only touches Metal + the shared `Fsr1.cpp`,
+  so the pre-existing D3D12/Vulkan exports under `F:\hwfg` (FSR SDK/Streamline/XeSS DLLs from 27.-28.11.) were not stale
+  and were reused for the game-side measurement instead of re-exporting.
+- **GPU time** (editor, headless, `HE_DUMP_SHADOWINSTTEST=1 HE_DUMP_GI=1 HE_DUMP_SKYTEST=1`, `HE_DUMP_GPUTIME=300,3840x2160`
+  — upsized from the doc's usual 2560x1440 so the scene stays GPU-bound on the 4070, per steps 24-27's finding that this
+  scene is bimodal/CPU-light at 2560x1440 without it; `HE_HIDDEN_WINDOW=1`, scratch `APPDATA`, `HE_COLLAB_OFFLINE=1`,
+  `HE_NET_LOOPBACK_ONLY=1`). 2 interleaved rounds, D3D12 + Vulkan, TAA baseline + FSR/DLSS/XeSS × Native/Quality/Balanced/
+  Performance/UltraPerformance (scale 1 / 1÷1.5 / 1÷1.7 / 0.5 / 1÷3, `PlayerSettings.cpp::scaleOf`). 64/64 runs clean
+  (`exited=True`); round-to-round spread mostly < 1 ms, Vulkan up to 1.33 ms (matches the doc's known ±1.5 ms Vulkan
+  run-to-run noise). Average of the 2 rounds' medians:
+
+  | Backend | Method | Native | Quality | Balanced | Performance | UltraPerf | speedup Native→UltraPerf |
+  |---|---|---|---|---|---|---|---|
+  | D3D12  | TAA (baseline) | 32.61 ms | – | – | – | – | – |
+  | D3D12  | FSR  | 28.99 ms | 15.15 ms | 14.75 ms | 11.21 ms | 6.70 ms | 4.33× |
+  | D3D12  | DLSS | 35.58 ms | 15.20 ms | 15.25 ms | 12.91 ms | 8.01 ms | 4.44× |
+  | D3D12  | XeSS | 30.26 ms | 15.80 ms | 15.11 ms | 12.35 ms | 7.72 ms | 3.92× |
+  | Vulkan | TAA (baseline) | 31.69 ms | – | – | – | – | – |
+  | Vulkan | FSR  | 33.94 ms | 17.60 ms | 14.81 ms | 11.23 ms | 6.40 ms | 5.30× |
+  | Vulkan | DLSS | 33.13 ms | 17.83 ms | 15.73 ms | 13.11 ms | 8.00 ms | 4.14× |
+  | Vulkan | XeSS | 33.43 ms | 18.33 ms | 15.86 ms | 12.21 ms | 7.34 ms | 4.55× |
+
+  All three upscalers' own Native point costs about the same as (D3D12) or a little more than (Vulkan) plain TAA — the
+  upscale pass itself is not free even at scale 1 — and GPU time falls roughly with render area as the mode gets more
+  aggressive, flattening a little toward UltraPerformance (fixed-cost passes stay at output size). Full per-round CSV:
+  `.hive/dateien` attachment `step25-gputime-results.csv`.
+  **Render size actually used, from the log:** only FSR logs a confirming line (`D3D12Renderer: FSR 3.1.6 active
+  (853x480 -> 1280x720)` for Quality, `(427x240 -> 1280x720)` for UltraPerf — exact `scaleOf()` ratios). DLSS and XeSS
+  log no equivalent "active (WxH -> WxH)" line anywhere in `HorizonEngine.log` at any mode; that they did scale is
+  inferred from the GPU-time curve tracking FSR's own curve, not read directly from a log line. **Not verified:** whether
+  DLSS/XeSS silently snap to a different internal ratio than `scaleOf()` gives them (the research briefing flagged this
+  risk, `StreamlineDlss.cpp:89`'s own `sl::DLSSMode` table) — would need a renderer-side log line to close out, left for
+  whoever next touches `StreamlineDlss.cpp` / the XeSS backend.
+- **Pictures** (editor, D3D12 only, same scene; `HE_DUMP_FRAMES=40`, still + `HE_DUMP_PANYAW=0.5` for 40 frames = "in
+  flight"; cropped to the shadow-cube row, `(300,470)-(980,710)` of the 1280×720 dump — the full frame is mostly night
+  sky and only diluted the signal). Mean abs pixel diff (0-255) against TAA-native, same crop:
+
+  | Method | Native | Quality | Balanced | Performance | UltraPerf |
+  |---|---|---|---|---|---|
+  | FSR  | 0.97 | 1.52 | 1.58 | 1.73 | 2.17 |
+  | DLSS | 0.91 | 1.37 | 1.47 | 1.83 | 2.35 |
+  | XeSS | 1.17 | 1.41 | 1.43 | 1.48 | 1.72 |
+
+  Monotonic for all three: more aggressive upscaling moves further from native, visible in the crop as softer cube
+  edges and smeared star speckles (`still_FSR_Native_crop.png` vs `still_FSR_UltraPerf_crop.png`, attached). Still-vs-pan
+  (same mode, same crop — how much the 0.5°/frame yaw itself moves the image, i.e. temporal stability in motion) is
+  also monotonic per method: TAA-native 1.68, FSR 1.63→2.71 (Native→UltraPerf), DLSS 0.89→1.55, XeSS 0.46→1.30. FSR's
+  motion delta is consistently the largest of the three at every mode; not dug into further (no ground-truth motion
+  field here, only the two dumps). 32/32 shots captured; BMPs + 7 PNG crops + logs kept under `F:\hwfg\step25\pics`
+  (not in the repo), representative crops attached.
+- **Game frame time in flight** (exported games, light FG-witness scene — `make-heavy-scene.ps1`'s small `$In`, not the
+  GI-heavy editor scene above — reused `F:\hwfg\out356`/`outvk356` (FSR) and `out356dg`/`outvk356dg` (DLSS) rather than
+  re-exporting; `data\config.json`'s `RenderScale` edited per mode, restored to 0.5 after). `scripts/dlssg-witness\
+  rungamefocus.ps1 -Background` + `HE_HIDDEN_WINDOW=1 HE_BACKGROUND_FPS=0 HE_GAME_CAMSWEEP=25`, 18 s each, rendered fps
+  from the `frames (FG off): N generated / M rendered` lines (median of per-240-frame intervals, first interval
+  dropped). 20/20 clean:
+
+  | Backend | Method | Native | Quality | Balanced | Performance | UltraPerf |
+  |---|---|---|---|---|---|---|
+  | D3D12  | FSR  | 505 fps | 881 fps | 1013 fps | 1182 fps | 1250 fps |
+  | D3D12  | DLSS | 482 fps | 739 fps | 814 fps | 822 fps | 1053 fps |
+  | Vulkan | FSR  | 428 fps | 649 fps | 649 fps | 643 fps | 649 fps |
+  | Vulkan | DLSS | 415 fps | 603 fps | 640 fps | 643 fps | 647 fps |
+
+  D3D12 keeps scaling with the mode all the way to UltraPerformance; Vulkan flattens at ~645-650 fps (1.54-1.55 ms/frame)
+  from Quality onward for both methods — this light scene goes CPU-bound on Vulkan's frame submission before the GPU
+  upscale cost does, so render scale below Quality buys nothing more there. Not dug into further (not this step's scene;
+  the heavy GI scene above is GPU-bound throughout and shows no such floor).
+- **Pitfall hit and fixed:** running the game-capture script a second time (to pick up a log-copy fix) without stopping
+  the first background run left two copies racing on the same `data\config.json` files and the same result log —
+  `TaskStop` both, `taskkill /F /IM FgWitness.exe`, wipe the result dir, one clean re-run. The fix itself: `rungamefocus.ps1`
+  copies `<export>\HorizonEngine.log` right after killing the process (`HE_HIDDEN_WINDOW` keeps `CloseMainWindow()` from
+  finding a window at all, so every run times out and gets force-killed); the 500 ms it then sleeps is not always enough
+  for the file to unlock, so the copy silently failed under `-ErrorAction SilentlyContinue`. Worked around from the
+  outer script with a retrying copy (10 × 500 ms) instead of touching the committed script.
+- **Not verified:** the Mac per-mode sweep (Quality/Balanced/Performance/UltraPerformance × MetalFX/FSR1, in flight) —
+  the Mac section above only has scale 1.0 and 0.5 (the step-26/28 handoff's own GPU-time numbers). Asked the queen
+  (`hive_request` #191, open at the time of this handoff) whether that is this step's scope or a separate Mac bee's.
+  Also not verified: whether DLSS/XeSS actually land on `scaleOf()`'s exact ratio (see above); XeSS and the game (no
+  exported XeSS game was on hand; covered DLSS + FSR only for the game table per the bounded matrix agreed with the
+  reviewing model); frame generation on/off in any of this pass (out of scope for "every mode" as read — modes are the
+  render-scale presets, FG is its own axis already covered in steps 14-23).
+- **Next:** Mac per-mode table (owner/Mac bee); a DLSS/XeSS renderer-side log line confirming the render size they
+  actually chose, for the same reason FSR already has one.
