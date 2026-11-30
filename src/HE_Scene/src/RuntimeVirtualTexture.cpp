@@ -88,6 +88,20 @@ void RvtManager::resetTable(Volume& v)
 {
 	v.table.resize(size_t(v.layout.mipCount()));
 	for (int m = 0; m < v.layout.mipCount(); ++m) v.table[size_t(m)].assign(size_t(v.layout.pageCount(m)), kPageTableInvalid);
+	v.roots.clear();
+	v.rootsWhole = true;   // every entry is another one now
+}
+
+bool RvtManager::takeTableRoots(uint16_t volume, std::vector<TableRoot>& roots)
+{
+	roots.clear();
+	if (!hasVolume(volume)) return false;
+	Volume& v = m_volumes[volume];
+	const bool listed = !v.rootsWhole;
+	if (listed) roots.swap(v.roots);
+	v.roots.clear();
+	v.rootsWhole = false;
+	return listed;
 }
 
 void RvtManager::refreshSubtree(uint16_t volume, int mip, int x, int y)
@@ -95,6 +109,12 @@ void RvtManager::refreshSubtree(uint16_t volume, int mip, int x, int y)
 	Volume& v = m_volumes[volume];
 	const int mips = v.layout.mipCount();
 	if (v.table.size() != size_t(mips)) resetTable(v);
+	// For takeTableRoots: this subtree is what changes. Past a few hundred a frame the whole table is the cheaper thing to say.
+	if (!v.rootsWhole)
+	{
+		if (v.roots.size() < 512) v.roots.push_back({ uint8_t(mip), uint16_t(x), uint16_t(y) });
+		else { v.roots.clear(); v.rootsWhole = true; }
+	}
 	// The top entry walks up for its own fallback; every finer one is its own page or its parent's entry, already final.
 	v.table[size_t(mip)][size_t(y) * size_t(v.layout.pagesPerSide(mip)) + size_t(x)] = resolve(volume, mip, x, y);
 	// Under a wide page (4^mip entries at mip 0: 4 M under the top page of a 2048-page volume) the pages that exist are found

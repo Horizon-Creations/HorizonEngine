@@ -450,6 +450,28 @@ bool RvtLandscape::renderTileGroundImage(HorizonWorld& live, const glm::dvec2& m
     return ok;
 }
 
+// A tier's page table to the renderer. The renderer holds this volume's table already (`known`): only the subtrees that
+// changed since are named (RvtManager::takeTableRoots, IRenderer::UpdateRvtPageTable), and nothing is copied here. Otherwise,
+// or on a backend that takes no part of a table, or for the debug view (its stale marks are laid over a copy): all of it.
+bool RvtLandscape::giveTileTable(uint16_t volume, const HE::UUID& consumer, bool known)
+{
+    const int mipCount = m_manager->layout(volume).mipCount();
+    std::vector<rvt::RvtManager::TableRoot> roots;
+    const bool listed = m_manager->takeTableRoots(volume, roots);   // taken either way: the next list starts here
+    if (known && listed && !m_debugView)
+    {
+        std::vector<const std::vector<uint32_t>*> mips;
+        std::vector<IRenderer::RvtTableRoot> rr;
+        rr.reserve(roots.size());
+        for (int m = 0; m < mipCount; ++m) mips.push_back(&m_manager->pageTableRef(volume, m));
+        for (const auto& r : roots) rr.push_back({ r.mip, r.x, r.y });
+        if (m_renderer.UpdateRvtPageTable(consumer, mips, rr)) return true;
+    }
+    std::vector<std::vector<uint32_t>> mips;
+    for (int m = 0; m < mipCount; ++m) mips.push_back(m_manager->pageTable(volume, m, m_debugView));
+    return m_renderer.SetRvtPageTable(consumer, mips);
+}
+
 void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
 {
     TileGround& t = m_tiles;
@@ -465,12 +487,7 @@ void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
         ++st.detaches;
     }
     const uint64_t tv = m_manager->tableVersion(t.volume) + (m_debugView ? ((m_manager->dirtyVersion() + 1) << 40) : 0ull);
-    if (tv != t.uploadedVersion)
-    {
-        std::vector<std::vector<uint32_t>> mips;
-        for (int m = 0; m < m_manager->layout(t.volume).mipCount(); ++m) mips.push_back(m_manager->pageTable(t.volume, m, m_debugView));
-        if (m_renderer.SetRvtPageTable(t.consumer, mips)) { t.uploadedVersion = tv; ++st.tablesUploaded; }
-    }
+    if (tv != t.uploadedVersion && giveTileTable(t.volume, t.consumer, t.uploadedVersion != ~0ull)) { t.uploadedVersion = tv; ++st.tablesUploaded; }
     if (!t.filled && t.updated && t.uploadedVersion == tv && m_manager->missing(t.volume) == 0) t.filled = true;
 
     // The consumer's volume vectors (RvtSplit.h, matRvtVolumeParamName). A is relative to the floating origin, like the position
@@ -509,12 +526,7 @@ void RvtLandscape::tileGroundTables(HorizonWorld& live, FrameStats& st)
     TileGround::Far& f = t.far_;
     if (!f.volumeLive) { if (f.swapOn) { m_renderer.SetRvtTileGroundFar(HE::UUID{}, glm::dvec2(0.0), glm::dvec2(0.0)); f.swapOn = false; } return; }
     const uint64_t fv = m_manager->tableVersion(f.volume) + (m_debugView ? ((m_manager->dirtyVersion() + 1) << 40) : 0ull);
-    if (fv != f.uploadedVersion)
-    {
-        std::vector<std::vector<uint32_t>> mips;
-        for (int m = 0; m < m_manager->layout(f.volume).mipCount(); ++m) mips.push_back(m_manager->pageTable(f.volume, m, m_debugView));
-        if (m_renderer.SetRvtPageTable(f.consumer, mips)) { f.uploadedVersion = fv; ++st.tablesUploaded; }
-    }
+    if (fv != f.uploadedVersion && giveTileTable(f.volume, f.consumer, f.uploadedVersion != ~0ull)) { f.uploadedVersion = fv; ++st.tablesUploaded; }
     if (!f.filled && f.updated && f.uploadedVersion == fv && m_manager->missing(f.volume) == 0) f.filled = true;
     const rvt::VolumeLayout& fl = m_manager->layout(f.volume);
     const glm::dvec2 frel = f.anchor - glm::dvec2(live.origin().x, live.origin().z);

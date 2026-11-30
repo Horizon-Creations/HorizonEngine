@@ -114,6 +114,8 @@ public:
 	void  DestroyRvtPool() override;
 	bool  ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_t>& rgba) override;
 	bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
+	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
 	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
 	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
@@ -714,7 +716,22 @@ private:
 		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src; uint64_t stateVer = 0; bool dirty = false;
 		void* ring[kRvtTableRing] = {}; int ringNext = 0;
 		void* staging[kRvtTableRing] = {}; std::shared_ptr<std::atomic<bool>> stagingDone[kRvtTableRing];   // one per ring entry
+		// What each ring entry's texture lacks: the rectangles of `src` that changed since it was last written (a changed
+		// page's subtree, UpdateRvtPageTable; a slot that went hot or cold), or everything (`whole`: never written, a table set
+		// as a whole, too many rectangles). An upload writes the next entry's rectangles and nothing else.
+		struct Rect { uint8_t mip; uint16_t x, y, w, h; };
+		std::vector<Rect> pending[kRvtTableRing];
+		std::vector<uint32_t> shadow[kRvtTableRing];   // HE_RVT_TABLE_VERIFY=1 only: what each ring texture holds
+		bool whole[kRvtTableRing] = { true, true, true, true };
+		void noteWhole() { for (int i = 0; i < kRvtTableRing; ++i) { whole[i] = true; pending[i].clear(); } }
+		void noteRoot(int mip, int x, int y);   // (mip, x, y) and the entries under it at the finer mips
 	};
+	// Which entry of which table is each pool slot's own page (set as the tables are updated): a slot that changes between hot
+	// and cold changes that entry and the ones falling back to it. Unknown: every table is written whole.
+	struct RvtSlotAt { HE::UUID table{}; uint8_t mip = 0; uint16_t x = 0, y = 0; bool known = false; };
+	std::vector<RvtSlotAt> m_rvtSlotAt;
+	void NoteRvtSlotState(uint32_t slot);
+	void IndexRvtTableSlots(const HE::UUID& consumer, const RvtTable& t);   // after a table was set as a whole
 	void RetireRvtTable(RvtTable& t);   // its textures and buffers, released once no frame in flight can use them
 	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;
 	bool     m_rvtColdOn = false;                  // ASTC cold pool in use (Apple GPU, encoder present, HE_RVT_COLD != 0)

@@ -139,6 +139,53 @@ TEST_CASE("RVT page table: the table kept page by page equals resolve() of every
 	check(c);
 }
 
+TEST_CASE("RVT page table: a reader that copies only the subtrees takeTableRoots names holds the whole table")
+{
+	// What a renderer does with IRenderer::UpdateRvtPageTable: its own copy of the table, brought up to date from the named
+	// subtrees alone. A small pool, so pages are evicted as well as painted.
+	RvtManager m(40, 16);
+	const uint16_t v = m.addVolume(square512());
+	const VolumeLayout& L = m.layout(v);
+	std::vector<std::vector<uint32_t>> mine(size_t(L.mipCount()));
+	const auto takeAll = [&] { for (int mip = 0; mip < L.mipCount(); ++mip) mine[size_t(mip)] = m.pageTableRef(v, mip); };
+	std::vector<RvtManager::TableRoot> roots;
+	CHECK_FALSE(m.takeTableRoots(v, roots));   // a new volume: everything
+	takeAll();
+	uint32_t seed = 777u;
+	const auto rnd = [&](float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * float(seed >> 8) / float(1u << 24); };
+	size_t named = 0, wholes = 0;
+	for (int f = 0; f < 80; ++f)
+	{
+		m.beginFrame();
+		ViewDesc view = viewAt(rnd(0, 512), rnd(0, 512), 40.0f);
+		view.requested = { PageKey{ v, 0, uint16_t(rnd(0, 16)), uint16_t(rnd(0, 16)) } };
+		m.updateAll({ VolumeView{ v, view } });
+		if (f == 40) m.dropVolumePages(v);   // resets the table: the next take says "everything"
+		if (f % 3 != 0) continue;            // several frames' changes in one take
+		if (!m.takeTableRoots(v, roots)) { ++wholes; takeAll(); }
+		else
+			for (const RvtManager::TableRoot& r : roots)
+			{
+				++named;
+				for (int k = r.mip; k >= 0; --k)
+				{
+					const int span = 1 << (r.mip - k), n = L.pagesPerSide(k);
+					const int x0 = int(r.x) << (r.mip - k), y0 = int(r.y) << (r.mip - k);
+					for (int y = y0; y < std::min(y0 + span, n); ++y)
+						for (int x = x0; x < std::min(x0 + span, n); ++x)
+							mine[size_t(k)][size_t(y) * size_t(n) + size_t(x)] = m.pageTableRef(v, k)[size_t(y) * size_t(n) + size_t(x)];
+				}
+			}
+		for (int mip = 0; mip < L.mipCount(); ++mip) REQUIRE(mine[size_t(mip)] == m.pageTable(v, mip));
+	}
+	CHECK(named > 20);
+	CHECK(wholes >= 1);
+	// Nothing changed since the last take: an empty list, not "everything".
+	m.takeTableRoots(v, roots);   // what the last frames left
+	CHECK(m.takeTableRoots(v, roots));
+	CHECK(roots.empty());
+}
+
 TEST_CASE("RVT feedback: a reported page far outside the camera square is painted with its ancestors, then nothing")
 {
 	RvtManager m(1000, 100000);

@@ -12445,7 +12445,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 				// A new picture of this page: an encode of the old one is stale, a cold page is hot again, its age starts over.
 				++m_rvtSlotVer[slot];
 				m_rvtSlotPainted[slot] = m_rvtRealFrames;
-				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; ++m_rvtStateVer; }
+				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; ++m_rvtStateVer; NoteRvtSlotState(slot); }
 			}
 		}
 		if (ok)
@@ -12716,6 +12716,7 @@ uint32_t MetalRenderer::RvtHotFor(uint32_t slot)
 	m_rvtHotFree.pop_back();
 	m_rvtSlotHot[slot] = int32_t(hot);
 	++m_rvtStateVer;
+	NoteRvtSlotState(slot);
 	return hot;
 }
 
@@ -12895,6 +12896,97 @@ void MetalRenderer::RetireRvtTable(RvtTable& t)
 	}
 	t.tex = nullptr;
 	t.ringNext = 0;
+	t.noteWhole();
+}
+
+void MetalRenderer::RvtTable::noteRoot(int mip, int x, int y)
+{
+	if (mip < 0 || mip >= int(mips)) return;
+	for (int k = mip; k >= 0; --k)
+	{
+		const uint32_t span = 1u << (mip - k), ms = side >> k;
+		Rect r{ uint8_t(k), uint16_t(uint32_t(x) << (mip - k)), uint16_t(uint32_t(y) << (mip - k)), 0, 0 };
+		if (r.x >= ms || r.y >= ms) continue;
+		r.w = uint16_t(std::min(span, ms - r.x));
+		r.h = uint16_t(std::min(span, ms - r.y));
+		for (int i = 0; i < kRvtTableRing; ++i)
+		{
+			if (whole[i]) continue;
+			if (pending[i].size() >= 8192) { whole[i] = true; pending[i].clear(); continue; }   // cheaper said as "everything"
+			pending[i].push_back(r);
+		}
+	}
+}
+
+// A pool slot changed between hot, cold and empty: its page's entry reads differently now, and so does every entry that falls
+// back to it. Where the slot's page is, the tables' updates say (m_rvtSlotAt); unknown, every table is written whole.
+void MetalRenderer::NoteRvtSlotState(uint32_t slot)
+{
+	if (slot < m_rvtSlotAt.size() && m_rvtSlotAt[slot].known)
+	{
+		const RvtSlotAt& at = m_rvtSlotAt[slot];
+		if (const auto it = m_rvtTables.find(at.table); it != m_rvtTables.end()) { it->second.noteRoot(at.mip, at.x, at.y); return; }
+		for (auto& kv : m_rvtTables) kv.second.noteWhole();   // its table is gone: say everything, once
+		return;
+	}
+	// A slot no table was ever told about is in no table: every entry of a page of its own came through SetRvtPageTable
+	// (IndexRvtTableSlots) or as a root of UpdateRvtPageTable. Nothing reads differently.
+}
+
+void MetalRenderer::IndexRvtTableSlots(const HE::UUID& consumer, const RvtTable& t)
+{
+	if (m_rvtSlotAt.size() < m_rvtSlots) m_rvtSlotAt.resize(m_rvtSlots);
+	for (size_t m = 0; m < t.src.size(); ++m)
+	{
+		const uint32_t ms = t.side >> m;
+		const std::vector<uint32_t>& in = t.src[m];
+		for (size_t i = 0; i < in.size(); ++i)
+		{
+			const uint32_t e = in[i];
+			// an entry of its own page: the effective mip is this one (a fallback names a coarser one)
+			if (e == 0xFFFFFFFFu || ((e >> 24) & 0x3Fu) != m) continue;
+			const uint32_t s = e & 0xFFFFFFu;
+			if (s < m_rvtSlotAt.size()) m_rvtSlotAt[s] = { consumer, uint8_t(m), uint16_t(i % ms), uint16_t(i / ms), true };
+		}
+	}
+}
+
+bool MetalRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+                                       const std::vector<RvtTableRoot>& roots)
+{
+	const auto found = m_rvtTables.find(consumerMaterial);
+	if (found == m_rvtTables.end() || !found->second.tex) return false;
+	RvtTable& t = found->second;
+	if (mips.size() != t.src.size()) return false;
+	for (size_t m = 0; m < mips.size(); ++m)
+		if (!mips[m] || mips[m]->size() != t.src[m].size()) return false;
+	if (m_rvtSlotAt.size() < m_rvtSlots) m_rvtSlotAt.resize(m_rvtSlots);
+	for (const RvtTableRoot& root : roots)
+	{
+		if (root.mip >= t.mips) continue;
+		// The subtree's entries, copied from the caller's table into ours.
+		for (int k = root.mip; k >= 0; --k)
+		{
+			const uint32_t span = 1u << (root.mip - k), ms = t.side >> k;
+			const uint32_t x0 = uint32_t(root.x) << (root.mip - k), y0 = uint32_t(root.y) << (root.mip - k);
+			if (x0 >= ms || y0 >= ms) continue;
+			const uint32_t w = std::min(span, ms - x0), h = std::min(span, ms - y0);
+			for (uint32_t y = 0; y < h; ++y)
+				std::memcpy(&t.src[size_t(k)][size_t(y0 + y) * ms + x0], &(*mips[size_t(k)])[size_t(y0 + y) * ms + x0], size_t(w) * 4);
+		}
+		t.noteRoot(root.mip, root.x, root.y);
+		// The root's own page, if it has one now, lives in a slot: remembered for NoteRvtSlotState.
+		const uint32_t ms = t.side >> root.mip;
+		if (root.x < ms && root.y < ms)
+		{
+			const uint32_t e = t.src[root.mip][size_t(root.y) * ms + root.x];
+			const uint32_t s = e & 0xFFFFFFu;
+			if (e != 0xFFFFFFFFu && ((e >> 24) & 0x3Fu) == root.mip && s < m_rvtSlotAt.size())
+				m_rvtSlotAt[s] = { consumerMaterial, root.mip, root.x, root.y, true };
+		}
+	}
+	if (!roots.empty()) t.dirty = true;
+	return true;
 }
 
 void MetalRenderer::UploadRvtTable(RvtTable& t)
@@ -12911,6 +13003,7 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	t.ringNext = (t.ringNext + 1) % kRvtTableRing;
 	id<MTLTexture> nt = (__bridge id<MTLTexture>)t.ring[slot];
 	if (nt && (nt.width != t.side || nt.mipmapLevelCount != t.src.size())) { RetireRvtTable(t); return UploadRvtTable(t); }
+	const bool freshTexture = !nt;   // holds nothing yet: written whole
 	if (!nt)
 	{
 		MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
@@ -12943,28 +13036,79 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 	const uint32_t  nSlots = m_rvtSlots;
 	const uint32_t* map    = slotMap.data();
+	const auto remap = [nSlots, map](uint32_t e) {
+		const uint32_t s = e & 0xFFFFFFu;
+		const uint32_t to = (e == 0xFFFFFFFFu || s >= nSlots) ? 0xFFFFFFFFu : map[s];
+		return to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
+	};
+	// This entry's texture holds the table as it was when it was last written: only what changed since is written now (the
+	// rectangles of the changed pages' subtrees, RvtTable::pending), unless it lacks everything or most of it. A flight changes
+	// some eight pages a frame in a table of 5.6 M entries; remapping and copying all of them was 2.2 ms of each of its frames.
+	// HE_RVT_TABLE_PARTIAL=0: always the whole table (the A/B).
+	static const bool partialOn = [] { const char* e = std::getenv("HE_RVT_TABLE_PARTIAL"); return !(e && *e == '0'); }();
+	size_t partEntries = 0;
+	for (const RvtTable::Rect& r : t.pending[slot]) partEntries += size_t(r.w) * r.h;
+	const bool partial = partialOn && !freshTexture && !t.whole[slot] && partEntries * 4 < total;
+	// HE_RVT_TABLE_VERIFY=1: a CPU copy of what each ring texture holds, compared entry by entry with the whole remapped table
+	// after every upload. Slow (two more passes over the table); it is the proof that the rectangles miss nothing.
+	static const bool verify = [] { const char* e = std::getenv("HE_RVT_TABLE_VERIFY"); return e && *e == '1'; }();
+	std::vector<size_t> mipOffset(t.src.size(), 0);
+	for (size_t m = 1; m < t.src.size(); ++m) mipOffset[m] = mipOffset[m - 1] + t.src[m - 1].size();
+	if (verify && t.shadow[slot].size() != total) t.shadow[slot].assign(total, 0xFFFFFFFEu);
 	size_t offset = 0;
-	for (size_t m = 0; m < t.src.size(); ++m)
+	if (partial)
 	{
-		const std::vector<uint32_t>& in = t.src[m];
-		uint32_t* o = out + offset;
-		// 4 M entries in the top level of a 100 km volume: remapped in chunks on the workers.
-		constexpr size_t kChunk = size_t(1) << 16;
-		parallel_for((in.size() + kChunk - 1) / kChunk, [&](size_t c)
+		for (const RvtTable::Rect& r : t.pending[slot])
 		{
-			const size_t end = std::min(in.size(), (c + 1) * kChunk);
-			for (size_t i = c * kChunk; i < end; ++i)
+			const uint32_t ms = t.side >> r.mip;
+			const std::vector<uint32_t>& in = t.src[r.mip];
+			uint32_t* o = out + offset;
+			for (uint32_t y = 0; y < r.h; ++y)
+				for (uint32_t x = 0; x < r.w; ++x)
+				{
+					const size_t at = size_t(r.y + y) * ms + (r.x + x);
+					const uint32_t v = remap(in[at]);
+					o[size_t(y) * r.w + x] = v;
+					if (verify) t.shadow[slot][mipOffset[r.mip] + at] = v;
+				}
+			[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:NSUInteger(r.w) * 4 sourceBytesPerImage:NSUInteger(r.w) * r.h * 4
+			          sourceSize:MTLSizeMake(r.w, r.h, 1) toTexture:nt destinationSlice:0 destinationLevel:r.mip
+			   destinationOrigin:MTLOriginMake(r.x, r.y, 0)];
+			offset += size_t(r.w) * r.h;
+		}
+	}
+	else
+		for (size_t m = 0; m < t.src.size(); ++m)
+		{
+			const std::vector<uint32_t>& in = t.src[m];
+			uint32_t* o = out + offset;
+			// 4 M entries in the top level of a 100 km volume: remapped in chunks on the workers.
+			constexpr size_t kChunk = size_t(1) << 16;
+			parallel_for((in.size() + kChunk - 1) / kChunk, [&](size_t c)
 			{
-				const uint32_t e = in[i];
-				const uint32_t s = e & 0xFFFFFFu;
-				const uint32_t to = (e == 0xFFFFFFFFu || s >= nSlots) ? 0xFFFFFFFFu : map[s];
-				o[i] = to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
-			}
-		}, "RvtTableRemap", 1);
-		const NSUInteger ms = t.side >> m;
-		[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:ms * 4 sourceBytesPerImage:ms * ms * 4
-		          sourceSize:MTLSizeMake(ms, ms, 1) toTexture:nt destinationSlice:0 destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
-		offset += in.size();
+				const size_t end = std::min(in.size(), (c + 1) * kChunk);
+				for (size_t i = c * kChunk; i < end; ++i) o[i] = remap(in[i]);
+			}, "RvtTableRemap", 1);
+			if (verify) std::memcpy(t.shadow[slot].data() + offset, o, in.size() * 4);
+			const NSUInteger ms = t.side >> m;
+			[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:ms * 4 sourceBytesPerImage:ms * ms * 4
+			          sourceSize:MTLSizeMake(ms, ms, 1) toTexture:nt destinationSlice:0 destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
+			offset += in.size();
+		}
+	t.pending[slot].clear();
+	t.whole[slot] = false;
+	if (verify)
+	{
+		size_t wrong = 0, first = 0;
+		for (size_t m = 0; m < t.src.size(); ++m)
+			for (size_t i = 0; i < t.src[m].size(); ++i)
+				if (t.shadow[slot][mipOffset[m] + i] != remap(t.src[m][i])) { if (!wrong) first = mipOffset[m] + i; ++wrong; }
+		static uint64_t uploads = 0, partials = 0, bad = 0;
+		++uploads; partials += partial ? 1 : 0; bad += wrong ? 1 : 0;
+		if (wrong) HE_LOG_ERROR(RHI, "MetalRenderer: RVT table verify: %zu entr(ies) wrong after a %s upload (first at %zu)", wrong, partial ? "partial" : "whole", first);
+		else if (uploads % 200 == 0)
+			HE_LOG_INFO(RHI, "MetalRenderer: RVT table verify: %llu uploads (%llu partial), %llu with a wrong entry", static_cast<unsigned long long>(uploads),
+			            static_cast<unsigned long long>(partials), static_cast<unsigned long long>(bad));
 	}
 	[blit endEncoding];
 	std::shared_ptr<std::atomic<bool>> done = t.stagingDone[slot];
@@ -12991,6 +13135,8 @@ bool MetalRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std:
 	t.src   = mips;
 	t.side  = side;
 	t.mips  = static_cast<uint32_t>(mips.size());
+	t.noteWhole();                           // every entry may be another one: no ring texture holds this table
+	IndexRvtTableSlots(consumerMaterial, t);
 	// A new or reshaped table now (the caller checks it exists); a changed one by the next real frame, once however often it is set.
 	if (reshaped) UploadRvtTable(t);
 	else          t.dirty = true;
@@ -13105,6 +13251,7 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 			m_rvtSlotHot[d.slot] = -1;
 			m_rvtSlotCold[d.slot] = 1;
 			++m_rvtStateVer;
+			NoteRvtSlotState(d.slot);
 		}
 
 		// 2. Readbacks the GPU has finished go to the encoder thread.

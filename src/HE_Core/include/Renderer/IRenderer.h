@@ -827,6 +827,13 @@ public:
     // One table per VOLUME, named by the consumer material that reads it: a draw whose material is that consumer gets that
     // table bound, so a landscape cut into tiles (one volume each, all in the one pool) draws every tile from its own.
     virtual bool SetRvtPageTable(const HE::UUID& /*consumerMaterial*/, const std::vector<std::vector<uint32_t>>& /*mips*/) { return false; }
+    // The same table after a few pages came or went: `mips` is the WHOLE table again (borrowed for the call), `roots` say which
+    // of it changed since the last Set/Update for this consumer: the entry (mip, x, y) and every entry under it at the finer
+    // mips, nothing else. A backend then touches those entries only. False: this backend (or this table: not set yet, another
+    // shape) cannot, and the caller sets the whole table with SetRvtPageTable.
+    struct RvtTableRoot { uint8_t mip = 0; uint16_t x = 0, y = 0; };
+    virtual bool UpdateRvtPageTable(const HE::UUID& /*consumerMaterial*/, const std::vector<const std::vector<uint32_t>*>& /*mips*/,
+                                    const std::vector<RvtTableRoot>& /*roots*/) { return false; }
     // Reads the table back the same way (a witness).
     virtual bool ReadbackRvtPageTable(const HE::UUID& /*consumerMaterial*/, std::vector<std::vector<uint32_t>>& /*mips*/) { return false; }
     // From now on the terrain chunks of landscape entity `terrainEntity` that are drawn with `landscapeMaterial` are drawn with

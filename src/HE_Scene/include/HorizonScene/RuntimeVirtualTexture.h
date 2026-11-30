@@ -194,6 +194,14 @@ public:
 	// The page table of one mip, row-major (y * pagesPerSide + x), with the fallback filled in.
 	// `markStale` (the RVT debug view only): the entry of a page that is resident but dirty gets kPageTableStale.
 	std::vector<uint32_t> pageTable(uint16_t volume, int mip, bool markStale = false) const;
+	// The kept table itself (no copy), and what changed in it since the last take: the roots of the subtrees that were
+	// re-resolved (a page painted for the first time or evicted at (mip, x, y) changes that entry and the entries under it at
+	// every finer mip, nothing else). False: the whole table has to be taken (a new, moved or reset volume, or too many roots
+	// to be worth listing). Either way the list starts empty again. A volume's table is 21 MB once the finest level has 2048
+	// pages a side, and copying and uploading all of it for eight changed pages a frame was 3.8 ms of every frame of a flight.
+	const std::vector<uint32_t>& pageTableRef(uint16_t volume, int mip) const { return m_volumes[volume].table[size_t(mip)]; }
+	struct TableRoot { uint8_t mip = 0; uint16_t x = 0, y = 0; };
+	bool takeTableRoots(uint16_t volume, std::vector<TableRoot>& roots);
 	// Bumped whenever residency changes (a page appeared/vanished): the GPU copy of the table is stale.
 	uint64_t tableVersion(uint16_t volume) const { return m_volumes[volume].tableVersion; }
 	// Bumped whenever a page becomes dirty or is repainted. Not part of tableVersion (a normal table does not show it); the
@@ -210,7 +218,12 @@ private:
 	struct Page { uint32_t slot = 0; uint64_t lastUsed = 0; uint8_t dirty = 0; bool pinned = false; };   // dirty: stale layers (bit k)
 	// `table` is the page table of every mip, kept up to date page by page (refreshSubtree): rebuilding all of it on every
 	// residency change cost O(pages0^2) per change, a hitch per page once the finest level has ~1000 pages a side.
-	struct Volume { VolumeLayout layout; bool live = false; uint64_t tableVersion = 0; std::vector<std::vector<uint32_t>> table; };
+	struct Volume
+	{
+		VolumeLayout layout; bool live = false; uint64_t tableVersion = 0; std::vector<std::vector<uint32_t>> table;
+		std::vector<TableRoot> roots;     // takeTableRoots
+		bool rootsWhole = true;
+	};
 
 	void resetTable(Volume& v);
 	// Re-resolves the entries under (mip,x,y) at that mip and every finer one, top-down: a page appeared or vanished there.
