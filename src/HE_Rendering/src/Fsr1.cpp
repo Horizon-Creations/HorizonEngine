@@ -1,0 +1,60 @@
+#include "HorizonRendering/Fsr1.h"
+
+#include <algorithm>
+#include <cstring>
+
+// AMD's constant setup compiled for the CPU, exactly as ffx_fsr1.h documents ("define A_CPU before including").
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4100 4127 4189 4244 4245 4305 4456 4701)
+#elif defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#endif
+#define A_CPU 1
+#include "ffx_a.h"
+#include "ffx_fsr1.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+// Generated at configure time from vendor/fidelityfx-fsr1 (CMakeLists: he_fsr1).
+namespace HE::Fsr1::detail
+{
+extern const char kFfxA[];
+extern const char kFfxFsr1[];
+}
+
+namespace HE::Fsr1
+{
+EasuConstants easu(float inputW, float inputH, float textureW, float textureH, float outputW, float outputH)
+{
+    EasuConstants c{};
+    FsrEasuCon(c.con0, c.con1, c.con2, c.con3, inputW, inputH, textureW, textureH, outputW, outputH);
+    return c;
+}
+
+float rcasStops(float sharpness01)
+{
+    return 2.0f * (1.0f - std::clamp(sharpness01, 0.0f, 1.0f));
+}
+
+RcasConstants rcas(float stops)
+{
+    RcasConstants c{};
+    FsrRcasCon(c.con0, std::max(stops, 0.0f));
+    return c;
+}
+
+const char* headerText(const char* name)
+{
+    if (!name) return nullptr;
+    if (std::strcmp(name, "ffx_a.h") == 0) return detail::kFfxA;
+    if (std::strcmp(name, "ffx_fsr1.h") == 0) return detail::kFfxFsr1;
+    return nullptr;
+}
+}

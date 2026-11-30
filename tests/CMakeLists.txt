@@ -77,6 +77,7 @@ add_executable(he_tests
     # Camera motion blur on D3D11/D3D12/Vulkan: the reprojection far from the origin, the HLSL on FXC.
     test_motion_blur.cpp
     test_upscaler_fallback.cpp
+    test_fsr1.cpp
     test_gi_bvh.cpp
     test_gi_blas_store.cpp
     # Rays / resolution / blur per GI-reflection tier, one table for all backends.
@@ -1618,6 +1619,8 @@ endif()
 target_link_libraries(he_tests PRIVATE he_materialshader)
 # test_upscaler_fallback.cpp: Intel XeSS's jitter sequence (XessSr::jitter, pure; a stub without the SDK elsewhere).
 target_link_libraries(he_tests PRIVATE he_xess)
+# test_fsr1.cpp: AMD FSR 1's constant setup and the embedded header text (HE::Fsr1).
+target_link_libraries(he_tests PRIVATE he_fsr1)
 # test_sky_shader.cpp calls he::shaderc directly, as the Vulkan/D3D sky passes do
 # (he_materialshader links it PRIVATE, so its header does not come along).
 target_link_libraries(he_tests PRIVATE he_shadercompiler)

@@ -34,6 +34,40 @@ if(HE_HAVE_SHADERC)
     target_compile_definitions(he_materialshader PUBLIC HE_HAVE_SHADERC=1)
 endif()
 
+# ─── AMD FSR 1 (EASU + RCAS), shared by every spatially upscaling backend ─────
+# vendor/fidelityfx-fsr1 holds AMD's headers (MIT, pinned, README.he.md). he_fsr1 computes the constant blocks on the
+# CPU with AMD's own setup functions and carries the header text for the backends that compile shader strings at
+# runtime (HE::Fsr1::headerText). The text is embedded here, at configure time, as byte arrays; file(CONFIGURE) only
+# rewrites the generated file when its content changed.
+set(HE_FSR1_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/fidelityfx-fsr1 CACHE INTERNAL "AMD FSR 1 headers")
+set(_fsr1_gen ${CMAKE_CURRENT_BINARY_DIR}/generated/Fsr1Text.cpp)
+set(_fsr1_text "// Generated from vendor/fidelityfx-fsr1 by src/HE_Rendering/CMakeLists.txt. Do not edit.\nnamespace HE::Fsr1::detail {\n")
+foreach(_fsr1_pair "kFfxA|ffx_a.h" "kFfxFsr1|ffx_fsr1.h")
+    string(REPLACE "|" ";" _fsr1_pair "${_fsr1_pair}")
+    list(GET _fsr1_pair 0 _fsr1_sym)
+    list(GET _fsr1_pair 1 _fsr1_file)
+    file(READ ${HE_FSR1_DIR}/${_fsr1_file} _fsr1_hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _fsr1_hex "${_fsr1_hex}")
+    string(APPEND _fsr1_text "extern const char ${_fsr1_sym}[] = {${_fsr1_hex}0x00};\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${HE_FSR1_DIR}/${_fsr1_file})
+endforeach()
+string(APPEND _fsr1_text "}\n")
+file(CONFIGURE OUTPUT ${_fsr1_gen} CONTENT "${_fsr1_text}" @ONLY)
+add_library(he_fsr1 STATIC
+    src/Fsr1.cpp
+    include/HorizonRendering/Fsr1.h
+    ${_fsr1_gen})
+target_include_directories(he_fsr1 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${HE_FSR1_DIR})
+target_compile_features(he_fsr1 PUBLIC cxx_std_20)
+set_target_properties(he_fsr1 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Their MIT notices (FSR 1 here, Anti-Lag 2's vendor/amd-antilag2 for the D3D backends) travel with every engine copy:
+# one file beside the editor and in the game's engine folder (HorizonRendering and HorizonGame POST_BUILD).
+file(READ ${HE_FSR1_DIR}/license.txt _amd_fsr1_lic)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/vendor/amd-antilag2/LICENSE.txt _amd_al2_lic)
+set(HE_AMD_MIT_NOTICE ${CMAKE_BINARY_DIR}/AMD_FSR1_ANTILAG2_LICENSE.txt CACHE INTERNAL "AMD FSR 1 + Anti-Lag 2 notices")
+file(CONFIGURE OUTPUT ${HE_AMD_MIT_NOTICE} CONTENT
+    "AMD FidelityFX Super Resolution 1 (ffx_a.h, ffx_fsr1.h)\n\n${_amd_fsr1_lic}\n\nAMD Anti-Lag 2 SDK (ffx_antilag2_dx11.h, ffx_antilag2_dx12.h)\n\n${_amd_al2_lic}\n" @ONLY)
+
 # ─── OpenGL Backend ────────────────────────────────────────────────────────────
 find_package(OpenGL REQUIRED)
 
@@ -467,6 +501,12 @@ if(HE_HAVE_FSR)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_FSR_RUNTIME_FILES} "${DEPLOY_EDITOR}"
         VERBATIM)
 endif()
+# AMD's MIT notices for FSR 1 and Anti-Lag 2 (compiled in on every platform: he_fsr1 above).
+add_custom_command(TARGET HorizonRendering POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HE_AMD_MIT_NOTICE}" "$<TARGET_FILE_DIR:HorizonRendering>"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_EDITOR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HE_AMD_MIT_NOTICE}" "${DEPLOY_EDITOR}"
+    VERBATIM)
 # NVIDIA DLSS through Streamline (cmake/HeStreamline.cmake; he_streamline above holds the headers): the signed DLLs and
 # NVIDIA's licences beside HorizonRendering and in the editor deploy (StreamlineDlss.cpp loads them at run time).
 if(HE_HAVE_STREAMLINE)

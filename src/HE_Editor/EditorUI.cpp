@@ -1549,8 +1549,8 @@ static void drawAboutPopup(AppContext& ctx, bool openAboutPopup)
         ImGui::Spacing();
         // The upscalers' licences ask for this: NVIDIA's (DLSS SDK: attribution in the about box) and AMD's notice.
         ImGui::TextDisabled("Uses NVIDIA DLSS (NVIDIA RTX) through NVIDIA Streamline,");
-        ImGui::TextDisabled("and AMD FidelityFX Super Resolution (FSR).");
-        ImGui::TextDisabled("Their licences ship beside the editor (NVIDIA_*.txt, AMD_FSR_SDK_LICENSE.md).");
+        ImGui::TextDisabled("AMD FidelityFX Super Resolution (FSR) and AMD Anti-Lag 2.");
+        ImGui::TextDisabled("Their licences ship beside the editor (NVIDIA_*.txt, AMD_*LICENSE*).");
         ImGui::Spacing();
         if (EditorWidgets::smallButton("Documentation")) { DocsPanel::open(); ImGui::CloseCurrentPopup(); }
         ImGui::SameLine();
