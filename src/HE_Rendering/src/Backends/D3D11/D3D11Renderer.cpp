@@ -3358,15 +3358,19 @@ struct D3D11RendererImpl
         int32_t   nodeOffset = 0, triOffset = 0, emissiveRG = 0, emissiveB = 0;
     };
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
-    // 192 bytes (kGiReflCSHLSL). Same contract and cap (HE::kGiMaxLandscapes) as the GL and Metal paths.
+    // 224 bytes (kGiReflCSHLSL, shared with D3D12). Same contract and cap (HE::kGiMaxLandscapes) as the GL and
+    // Metal paths. rvtA/rvtB stay zero here (D3D11 does not build the RVT table — Thema "GI-Reflexionen auf
+    // Windows nachziehen", step 3 ports D3D12/Vulkan only); kept only so this mirror's byte layout matches the
+    // shared HLSL text D3D11 also compiles, not read by this backend's draws.
     struct GILandGpu
     {
         glm::mat4 worldToLocal{1.0f};
         glm::vec4 cfg{0.0f};   // xy = 1/size, z = uvTiling, w = layer count (< 0 = auto)
         glm::vec4 layer[4]{};
         glm::vec4 autoWet{0.0f}, autoSlope{0.0f}, autoSnow{0.0f};
+        glm::vec4 rvtA{0.0f}, rvtB{0.0f};
     };
-    static_assert(sizeof(GILandGpu) == 192, "HLSL GiLand is 192 bytes");
+    static_assert(sizeof(GILandGpu) == 224, "HLSL GiLand is 224 bytes");
     static constexpr int   kGIProbeOctSize     = 8;
 
     bool  giSupported          = true;  // FL 11.0 guarantees CS 5.0; compile failure clears it

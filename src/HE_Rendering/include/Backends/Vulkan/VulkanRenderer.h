@@ -550,6 +550,15 @@ private:
 	uint32_t    m_rvtAlloc = 0;                    // slices the arrays hold now: they start small and grow with the pages in use
 	bool        rvtGrowPool(uint32_t slot);
 	VkSampler   m_rvtSampler = VK_NULL_HANDLE; // nearest/clamp: the lookup is texelFetch, the descriptor is combined
+	// A GI-reflection hit drawn from the RVT samples the pool bilinearly (gi_refl.comp's giRvtAlbedo, unlike the
+	// rasterizer's texelFetch-only heRvtSample): linear/clamp. Created lazily in createGiReflPipelines (not here —
+	// the GI-reflection descriptor set always declares these bindings, with or without an active RVT pool, unlike
+	// the material set's RVT bindings which only exist when HE_RVT is compiled in). m_rvtDummyTable: a 1x1
+	// R32_UINT page table (value irrelevant — rvtB.w gates every read of it) bound at a landscape slot that is not
+	// drawn from the RVT this frame (a valid view of the shader's declared dimension/format; Vulkan has no null-
+	// descriptor equivalent of D3D12's CreateShaderResourceView(nullptr, ...)).
+	VkSampler   m_rvtLinearSampler = VK_NULL_HANDLE;
+	RvtImage    m_rvtDummyTable;
 	// HE_RVT_PACK (Thema 333 step 10, counterpart of Metal 6k / D3D11/D3D12's step 10): layers 1/2 hold two channels
 	// (VK_FORMAT_R8G8_UNORM) instead of four. A page can't get there with vkCmdCopyImage (the format changes), so a
 	// tiny fullscreen draw reads the just-drawn page (a transient sampled view of the viewport image) and writes the
@@ -1735,7 +1744,7 @@ private:
 	// probe atlases hold valid data this frame (gates the indirect term and
 	// matches D3D12's `probesValid` parameter). Returns true iff m_giReflTex
 	// holds this frame's result.
-	bool runGiReflections(VkCommandBuffer cmd, bool diffuseActive, bool useHw);   // useHw: this frame's TLAS is up
+	bool runGiReflections(VkCommandBuffer cmd, bool diffuseActive, bool useHw, int outputHeight);   // useHw: this frame's TLAS is up; outputHeight: the real screen height (not m_giReflH), a landscape hit's RVT footprint
 	void createGiReflHwPipeline();             // gi_refl_hw.comp (ray query); failure leaves reflections on the SW kernel
 
 	static constexpr int   kGIProbeOctSize     = 8;
@@ -1845,17 +1854,24 @@ private:
 	GiBuffer m_giReflInstanceBuf[3];
 	// Painted / auto landscapes for gi_refl.comp (HE::GiLandscape, GiLandscape.h): one table entry each, capped at
 	// HE::kGiMaxLandscapes, with a weightmap view per entry (the white fallback for an auto entry or one not
-	// resident). Only kept current while m_giReflEnabled. Mirrors the kernel's GiLand — 192 bytes, std430.
+	// resident). Only kept current while m_giReflEnabled. Mirrors the kernel's GiLand — 224 bytes, std430. rvtA/
+	// rvtB: drawn from the RVT — the consumer's RvtVolumeA/B (RvtLookup.h), filled the way
+	// MetalRenderer::BuildGILandscapeTable does.
 	struct GILandGpu
 	{
 		glm::mat4 worldToLocal{1.0f};
 		glm::vec4 cfg{0.0f};       // xy = 1/size, z = uvTiling, w = layer count (< 0 = auto)
 		glm::vec4 layer[4]{};
 		glm::vec4 autoWet{0.0f}, autoSlope{0.0f}, autoSnow{0.0f};
+		glm::vec4 rvtA{0.0f}, rvtB{0.0f};
 	};
-	static_assert(sizeof(GILandGpu) == 192, "gi_refl.comp's GiLand is 192 bytes");
+	static_assert(sizeof(GILandGpu) == 224, "gi_refl.comp's GiLand is 224 bytes");
 	GiBuffer    m_giLandBuf[3];
 	VkImageView m_giLandWeightView[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
+	// A landscape drawn from the RVT (updateGiAccel): the consumer's page table view for this slot, bound at the
+	// dispatch (runGiReflections) the same way the weightmaps above are — VK_NULL_HANDLE = this slot keeps its
+	// folded means, the table binds the 1x1 dummy (m_rvtDummyTable).
+	VkImageView m_giLandRvtTableView[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
 
 	// ── Hardware ray tracing (VK_KHR_ray_query in compute) ──────────────────
 	// When the device offers VK_KHR_acceleration_structure + VK_KHR_ray_query

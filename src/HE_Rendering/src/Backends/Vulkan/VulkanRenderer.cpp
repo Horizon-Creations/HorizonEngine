@@ -1,5 +1,6 @@
 #include "Backends/Vulkan/VulkanRenderer.h"
 #include <MaterialGraph/RvtLookup.h>   // kRvtTableBinding (40..43), kRvtAlbedoColdBinding (44..46)
+#include <MaterialGraph/RvtSplit.h>    // matFindRvtVolumeParams (a GI-reflection landscape hit's RvtVolumeA/B)
 #include <ContentManager/BlockEncode.h> // RVT cold pages: BC7 encode on a worker thread (Thema 333 step 9)
 #include <chrono>
 #include <condition_variable>
@@ -255,6 +256,8 @@ void VulkanRenderer::Shutdown()
     if (m_device) deviceWaitIdle();
     DestroyRvtPool();
     if (m_rvtSampler) { vkDestroySampler(m_device, m_rvtSampler, nullptr); m_rvtSampler = VK_NULL_HANDLE; }
+    if (m_rvtLinearSampler) { vkDestroySampler(m_device, m_rvtLinearSampler, nullptr); m_rvtLinearSampler = VK_NULL_HANDLE; }
+    rvtDestroyImage(m_rvtDummyTable);
     if (m_rvtPackPipeline)   { vkDestroyPipeline(m_device, m_rvtPackPipeline, nullptr); m_rvtPackPipeline = VK_NULL_HANDLE; }
     if (m_rvtPackRP)         { vkDestroyRenderPass(m_device, m_rvtPackRP, nullptr); m_rvtPackRP = VK_NULL_HANDLE; }
     if (m_rvtPackPipeLayout) { vkDestroyPipelineLayout(m_device, m_rvtPackPipeLayout, nullptr); m_rvtPackPipeLayout = VK_NULL_HANDLE; }
@@ -13196,6 +13199,7 @@ void VulkanRenderer::updateGiAccel()
     if (m_giReflEnabled)
     {
         for (VkImageView& v : m_giLandWeightView) v = VK_NULL_HANDLE;
+        for (VkImageView& v : m_giLandRvtTableView) v = VK_NULL_HANDLE;
         for (size_t i = 0; i < m_renderWorld.landscapes.size(); ++i)
         {
             if (static_cast<int>(lands.size()) >= HE::kGiMaxLandscapes) break;
@@ -13214,8 +13218,28 @@ void VulkanRenderer::updateGiAccel()
             g.autoWet   = ls.autoWet;
             g.autoSlope = ls.autoSlope;
             g.autoSnow  = ls.autoSnow;
+            // Drawn from the RVT right now: the hit reads the pages (RvtLookup.h's math, giRvtAlbedo in
+            // gi_refl.comp/gi_refl_hw.comp) instead of the folded means above. The volume's two vectors are the
+            // consumer material's own parameters (RvtVolumeA/B, or an RVT 2.0 Read node's —
+            // matFindRvtVolumeParams); the table is the one SetRvtPageTable keeps for it. Mirrors
+            // MetalRenderer::BuildGILandscapeTable.
+            VkImageView rvtTableView = VK_NULL_HANDLE;
+            if (!m_rvtSwaps.empty() && m_rvtPool[0].view && m_contentManager)
+                if (const auto sw = m_rvtSwaps.find(ls.terrainEntity); sw != m_rvtSwaps.end())
+                    if (const auto t = m_rvtTables.find(sw->second.consumerMat); t != m_rvtTables.end() && t->second.img.view)
+                        if (const MaterialAsset* consumer = m_contentManager->getMaterial(sw->second.consumerMat))
+                        {
+                            std::array<float, 4> a{}, b{};
+                            if (HE::matFindRvtVolumeParams(consumer->graphParamNames, consumer->shaderParamData, a, b))
+                            {
+                                g.rvtA = glm::vec4(a[0], a[1], a[2], a[3]);
+                                g.rvtB = glm::vec4(b[0], b[1], b[2], b[3]);
+                                rvtTableView = t->second.img.view;
+                            }
+                        }
             landRemap[i] = static_cast<int>(lands.size());
             m_giLandWeightView[lands.size()] = wm;
+            m_giLandRvtTableView[lands.size()] = rvtTableView;
             lands.push_back(g);
         }
     }
@@ -15035,7 +15059,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     if (m_giReflEnabled)
     {
         _passTimer.next("GIRefl");
-        runGiReflections(cmd, probesActive, useHw);
+        runGiReflections(cmd, probesActive, useHw, static_cast<int>(h));
     }
 }
 
@@ -15051,6 +15075,36 @@ void VulkanRenderer::createGiReflPipelines()
     if (m_giReflPipesTried) return;
     m_giReflPipesTried = true;
     if (!m_giPointSampler) return;
+
+    // A landscape drawn from the RVT reads its pool bilinearly (unlike the rasterizer's texelFetch-only
+    // heRvtSample): a linear/clamp sampler, and a 1x1 R32_UINT dummy page table for a slot that is not drawn from
+    // the RVT this frame — bindings 13..15 are declared unconditionally, with or without an active RVT pool
+    // (CreateRvtPool), so both must exist regardless of whether the scene ever uses one.
+    if (!m_rvtLinearSampler)
+    {
+        VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = 0.0f;
+        if (vkCreateSampler(m_device, &sci, nullptr, &m_rvtLinearSampler) != VK_SUCCESS) return;
+    }
+    if (!m_rvtDummyTable.image)
+    {
+        if (!rvtMakeImage(VK_FORMAT_R32_UINT, 1, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT, 0, m_rvtDummyTable)
+            || !rvtMakeView(m_rvtDummyTable, VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, 1, 1))
+            return;
+        rvtOneShot([&](VkCommandBuffer cmd)
+        {
+            VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = m_rvtDummyTable.image; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &b);
+        });
+    }
 
     auto makeDSL = [&](const std::vector<VkDescriptorSetLayoutBinding>& binds,
                        VkDescriptorSetLayout& out) -> bool
@@ -15071,6 +15125,8 @@ void VulkanRenderer::createGiReflPipelines()
     // four landscape weightmaps (a sampler array).
     VkDescriptorSetLayoutBinding landWeights = bindOf(10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT);
     landWeights.descriptorCount = 4;
+    VkDescriptorSetLayoutBinding rvtTables = bindOf(13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT);
+    rvtTables.descriptorCount = 4;
     bool ok = makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
@@ -15085,6 +15141,9 @@ void VulkanRenderer::createGiReflPipelines()
         landWeights,                                                                          // 10: 4 weightmaps
         // 11 stays free (the HW layout's TLAS); 12: the sky cube a missed ray reads (gi_refl*.comp, uRays.z gates it)
         bindOf(12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),
+        rvtTables,                                                                            // 13: 4 page tables (giRvtAlbedo)
+        bindOf(14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),   // 14: the pool's hot albedo
+        bindOf(15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),   // 15: ... cold albedo
     }, m_giReflDSL);
     // gi_refl_blur.frag / gi_refl_mix.frag: 3 samplers (blur uses only binding
     // 0; shared layout, unused bindings hold valid views — same convention as
@@ -15219,9 +15278,11 @@ void VulkanRenderer::createGiReflPipelines()
     // ── Descriptor pool: per-in-flight-frame compute set + 4 fixed fullscreen
     // "tables" (raw/ping/blur/mix — rewritten only by ensureGiReflTargets, not
     // per frame; only the push-constant stride/floor changes between draws).
+    // +6 per frame set over the plain bindings (3,4,5,6,12 + landWeights x4 = 9): rvtTables x4 (13) + the pool's
+    // hot/cold albedo (14, 15) — a landscape drawn from the RVT (giRvtAlbedo).
     VkDescriptorPoolSize ps[4] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 4 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 9 + 4 * 3 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 15 + 4 * 3 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          k_maxFramesInFlight * 1 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         k_maxFramesInFlight * 1 },
     };
@@ -15305,6 +15366,9 @@ void VulkanRenderer::createGiReflHwPipeline()
         bindOf(10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4),
         bindOf(11, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
         bindOf(12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),   // the sky cube
+        bindOf(13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4), // a landscape drawn from the RVT: its page table
+        bindOf(14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),    // ... the pool's hot albedo
+        bindOf(15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),    // ... cold albedo
     };
     VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     slci.bindingCount = static_cast<uint32_t>(binds.size());
@@ -15328,7 +15392,7 @@ void VulkanRenderer::createGiReflHwPipeline()
     if (!pipeOk) { fail("GI HW reflection pipeline creation failed"); return; }
     VkDescriptorPoolSize ps[5] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 4 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 9 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 15 }, // +6: rvtTables x4 (13), hot/cold (14, 15)
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              k_maxFramesInFlight * 1 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             k_maxFramesInFlight * 1 },
         { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, k_maxFramesInFlight * 1 },
@@ -15486,7 +15550,7 @@ void VulkanRenderer::destroyGiReflTargets()
 // Needs the G-buffer prepass (this frame's gi_gbuf pass, step 1 of runGi) and
 // the BVH buffers; the probe atlases only when `probesValid`. Leaves
 // m_giReflFinal in SHADER_READ_ONLY_OPTIMAL. true = it holds this frame's result.
-bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, bool useHw)
+bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, bool useHw, int outputHeight)
 {
     createGiReflPipelines();
     m_giReflReady = false;
@@ -15542,8 +15606,13 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
                               irrValid ? 1.0f : 0.0f);
     cb.frame      = glm::vec4(m_giReflFrameSeed, static_cast<float>(m_giReflW),
                               static_cast<float>(m_giReflH), tier.rays > 1 ? 1.0f : 0.0f);
+    // .w = radians per screen pixel, from the REAL output height/FOV (not m_giReflH, the half-res trace size): a
+    // landscape hit drawn from the RVT picks the mip the rasterizer would pick for that ground seen directly
+    // (giRvtAlbedo's footprint). Mirrors MetalRenderer::EncodeGIReflections's rp.rvt.x.
+    const float radiansPerPixel = 2.0f / (std::max(std::abs(m_renderWorld.camera.projection[1][1]), 1e-4f)
+                                           * static_cast<float>(std::max(outputHeight, 1)));
     cb.rays       = glm::vec4(static_cast<float>(tier.rays), static_cast<float>(m_giInstanceCount),
-                              m_skyReflValid ? 1.0f : 0.0f, 0.0f);
+                              m_skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
     if (!uploadGiBuffer(m_giReflUBO[fi], &cb, sizeof(cb), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return false;
 
     {
@@ -15570,7 +15639,25 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
         for (int k = 0; k < 4; ++k)
             landII[k] = { landSampler, m_giLandWeightView[k] ? m_giLandWeightView[k] : m_whiteAlbedoView,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkWriteDescriptorSet w[13]{};
+        // A landscape drawn from the RVT (giRvtAlbedo): its page table (one per landscape, in giLands order — the
+        // 1x1 dummy where a slot does not read one this frame) and the pool's hot/cold albedo (the white fallback
+        // while no RVT pool exists at all — RvtVolumeB.w stays 0 for every landscape then, so neither is ever
+        // actually read; a valid descriptor is still required). Already in SHADER_READ_ONLY_OPTIMAL between RVT
+        // admin ops (CreateRvtPool/page uploads), same as the material draws that also read them.
+        // m_rvtSampler itself is only created by CreateRvtPool — a session that never enabled RVT at all falls
+        // back to m_giPointSampler (nearest, required for a uint texture anyway), same as the dummy view below.
+        const VkSampler rvtTableSampler = m_rvtSampler ? m_rvtSampler : m_giPointSampler;
+        VkDescriptorImageInfo rvtTableII[4];
+        for (int k = 0; k < 4; ++k)
+            rvtTableII[k] = { rvtTableSampler, m_giLandRvtTableView[k] ? m_giLandRvtTableView[k] : m_rvtDummyTable.view,
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        // m_whiteArrayView (not m_whiteAlbedoView): uRvtHot/uRvtCold are sampler2DArray, and a plain 2D view bound
+        // to an array-typed descriptor is a dimension mismatch.
+        VkDescriptorImageInfo rvtHotII  { m_rvtLinearSampler, m_rvtPool[0].view ? m_rvtPool[0].view : m_whiteArrayView,
+                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo rvtColdII { m_rvtLinearSampler, m_rvtCold[0].view ? m_rvtCold[0].view : m_whiteArrayView,
+                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet w[16]{};
         auto wBuf = [&](int idx, uint32_t b, VkDescriptorType t, const VkDescriptorBufferInfo* bi)
         { w[idx] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[idx].dstSet = reflSet;
           w[idx].dstBinding = b; w[idx].descriptorCount = 1; w[idx].descriptorType = t; w[idx].pBufferInfo = bi; };
@@ -15606,6 +15693,12 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
                                      m_skyReflValid ? m_skyReflCubeView : m_whiteCubeView,
                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         wImg(static_cast<int>(nW++), 12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &skyII);
+        w[nW] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[nW].dstSet = reflSet;
+        w[nW].dstBinding = 13; w[nW].descriptorCount = 4;
+        w[nW].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[nW].pImageInfo = rvtTableII;
+        ++nW;
+        wImg(static_cast<int>(nW++), 14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &rvtHotII);
+        wImg(static_cast<int>(nW++), 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &rvtColdII);
         vkUpdateDescriptorSets(m_device, nW, w, 0, nullptr);
     }
 
