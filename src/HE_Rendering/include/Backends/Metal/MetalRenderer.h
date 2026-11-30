@@ -713,25 +713,27 @@ private:
 	// A page's slot (what the manager hands out) is NOT its slice any more (step 6j): a page that has not been painted for a
 	// while is block-compressed (ASTC 4x4) into the COLD arrays, slice = slot, and its hot slice goes back to a small free list;
 	// the table the shader reads is the manager's table with every entry rewritten to say which array and which slice.
-	// tex: id<MTLTexture> R32Uint with mips, the ring entry written last; src: the manager's table as given; dirty: src changed since
-	// tex was made (uploaded by the next real frame, UpdateRvtCold step 4, so a table set several times a frame is written once).
-	// ring: kRvtTableRing private textures written in turn; staging: the shared buffer the entries are copied from, reused once the GPU
-	// has done its last copy (stagingDone), else replaced (UploadRvtTable).
-	static constexpr int kRvtTableRing = 4;
+	// tex: id<MTLTexture> R32Uint with mips, ONE texture, owned, updated in place: an upload is a blit in its own command buffer
+	// on the renderer's one queue, so it runs after every frame committed before it and before the frame that follows (a ring
+	// of four textures written in turn held each change four times, in work and in memory). src: the manager's table as given.
+	// What tex lacks is `pending` (or everything, `whole`); `changed` says something was noted since the last upload, and the
+	// next real frame uploads then (UpdateRvtCold step 4), once however often the table was touched.
+	// staging: shared buffers the entries are copied from, used in turn; one is reused once the GPU has done its last copy
+	// (stagingDone), else replaced (UploadRvtTable).
+	static constexpr int kRvtTableStaging = 4;
 	struct RvtTable
 	{
-		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src; uint64_t stateVer = 0; bool dirty = false;
-		void* ring[kRvtTableRing] = {}; int ringNext = 0;
-		void* staging[kRvtTableRing] = {}; std::shared_ptr<std::atomic<bool>> stagingDone[kRvtTableRing];   // one per ring entry
-		// What each ring entry's texture lacks: the rectangles of `src` that changed since it was last written (a changed
-		// page's subtree, UpdateRvtPageTable; a slot that went hot or cold), or everything (`whole`: never written, a table set
-		// as a whole, too many rectangles). An upload writes the next entry's rectangles and nothing else.
-		struct Rect { uint8_t mip; uint16_t x, y, w, h; };
-		std::vector<Rect> pending[kRvtTableRing];
-		std::vector<uint32_t> shadow[kRvtTableRing];   // HE_RVT_TABLE_VERIFY=1 only: what each ring texture holds
-		bool whole[kRvtTableRing] = { true, true, true, true };
-		void noteWhole() { for (int i = 0; i < kRvtTableRing; ++i) { whole[i] = true; pending[i].clear(); } }
-		void noteRoot(int mip, int x, int y);   // (mip, x, y) and the entries under it at the finer mips
+		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src;
+		void* staging[kRvtTableStaging] = {}; std::shared_ptr<std::atomic<bool>> stagingDone[kRvtTableStaging]; int stagingNext = 0;
+		// A root is an entry and the entries under it at the finer mips: a changed page's subtree (UpdateRvtPageTable), or a
+		// page whose slot went hot or cold (NoteRvtSlotState). Kept without repeats: a root under a pending one is not added,
+		// the pending ones under a new one go.
+		struct Root { uint8_t mip; uint16_t x, y; };
+		std::vector<Root> pending;
+		bool whole = true, changed = false;
+		std::vector<uint32_t> shadow;   // HE_RVT_TABLE_VERIFY=1 only: what the texture holds
+		void noteWhole() { whole = changed = true; pending.clear(); }
+		void noteRoot(int mip, int x, int y);
 	};
 	// Which entry of which table is each pool slot's own page (set as the tables are updated): a slot that changes between hot
 	// and cold changes that entry and the ones falling back to it. Unknown: every table is written whole.
@@ -750,7 +752,6 @@ private:
 	std::vector<uint32_t> m_rvtSlotVer;            // per slot: bumped by every paint (an encode of an older picture is dropped)
 	std::vector<uint64_t> m_rvtSlotPainted;        // per slot: m_rvtRealFrames at its last paint
 	std::vector<uint32_t> m_rvtHotFree;            // hot slices not in use
-	uint64_t m_rvtStateVer = 1;                    // bumped when a slot changes between hot and cold, tables are re-uploaded
 	uint64_t m_rvtRealFrames = 0;
 	double   m_rvtNextShrinkAt = 0.0, m_rvtNextColdLogAt = 0.0;
 	struct RvtColdWork;                            // the encoder thread and the readbacks in flight (MetalRenderer.mm)

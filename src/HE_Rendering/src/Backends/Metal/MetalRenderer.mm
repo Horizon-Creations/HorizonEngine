@@ -12484,7 +12484,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 				// A new picture of this page: an encode of the old one is stale, a cold page is hot again, its age starts over.
 				++m_rvtSlotVer[slot];
 				m_rvtSlotPainted[slot] = m_rvtRealFrames;
-				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; ++m_rvtStateVer; NoteRvtSlotState(slot); }
+				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; NoteRvtSlotState(slot); }
 			}
 		}
 		if (ok && !stored)
@@ -12755,7 +12755,6 @@ uint32_t MetalRenderer::RvtHotFor(uint32_t slot)
 	const uint32_t hot = m_rvtHotFree.back();
 	m_rvtHotFree.pop_back();
 	m_rvtSlotHot[slot] = int32_t(hot);
-	++m_rvtStateVer;
 	NoteRvtSlotState(slot);
 	return hot;
 }
@@ -12929,34 +12928,30 @@ void MetalRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 // into a private texture, on the queue ahead of every frame that reads it.
 void MetalRenderer::RetireRvtTable(RvtTable& t)
 {
-	for (int i = 0; i < kRvtTableRing; ++i)
+	RetireTexture(t.tex); t.tex = nullptr;
+	for (int i = 0; i < kRvtTableStaging; ++i)
 	{
-		RetireTexture(t.ring[i]); t.ring[i] = nullptr;
 		RetireTexture(t.staging[i]); t.staging[i] = nullptr;   // (any retained object: the buffer goes the same way)
 		t.stagingDone[i].reset();
 	}
-	t.tex = nullptr;
-	t.ringNext = 0;
+	t.stagingNext = 0;
+	t.shadow.clear();
 	t.noteWhole();
 }
 
 void MetalRenderer::RvtTable::noteRoot(int mip, int x, int y)
 {
 	if (mip < 0 || mip >= int(mips)) return;
-	for (int k = mip; k >= 0; --k)
-	{
-		const uint32_t span = 1u << (mip - k), ms = side >> k;
-		Rect r{ uint8_t(k), uint16_t(uint32_t(x) << (mip - k)), uint16_t(uint32_t(y) << (mip - k)), 0, 0 };
-		if (r.x >= ms || r.y >= ms) continue;
-		r.w = uint16_t(std::min(span, ms - r.x));
-		r.h = uint16_t(std::min(span, ms - r.y));
-		for (int i = 0; i < kRvtTableRing; ++i)
-		{
-			if (whole[i]) continue;
-			if (pending[i].size() >= 8192) { whole[i] = true; pending[i].clear(); continue; }   // cheaper said as "everything"
-			pending[i].push_back(r);
-		}
-	}
+	changed = true;
+	if (whole) return;
+	// Under a pending root (or the same one: a page painted is named by the manager and by its slot going hot): nothing to add.
+	for (const Root& r : pending)
+		if (r.mip >= mip && (x >> (r.mip - mip)) == r.x && (y >> (r.mip - mip)) == r.y) return;
+	// The pending ones under it are part of it now.
+	pending.erase(std::remove_if(pending.begin(), pending.end(), [&](const Root& r) {
+		return r.mip < mip && (r.x >> (mip - r.mip)) == x && (r.y >> (mip - r.mip)) == y; }), pending.end());
+	if (pending.size() >= 2048) { noteWhole(); return; }   // cheaper said as "everything"
+	pending.push_back({ uint8_t(mip), uint16_t(x), uint16_t(y) });
 }
 
 // A pool slot changed between hot, cold and empty: its page's entry reads differently now, and so does every entry that falls
@@ -13026,8 +13021,13 @@ bool MetalRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const s
 				m_rvtSlotAt[s] = { consumerMaterial, root.mip, root.x, root.y, true };
 		}
 	}
-	if (!roots.empty()) t.dirty = true;
 	return true;
+}
+
+static bool rvtTableVerify()
+{
+	static const bool on = [] { const char* e = std::getenv("HE_RVT_TABLE_VERIFY"); return e && *e == '1'; }();
+	return on;
 }
 
 void MetalRenderer::UploadRvtTable(RvtTable& t)
@@ -13037,14 +13037,38 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	size_t total = 0;
 	for (const auto& m : t.src) total += m.size();
-	// The next ring entry: written 4 uploads after it was last current. Uploads come at most once a real frame and a texture is
-	// released 3 real frames after it is retired (AgeRetiredTextures), so no frame in flight reads it, nor its buffer's last copy.
-	// A table of another shape starts a new ring. Allocating 21 MB twice an upload cost as much as the upload (kernel calls, sample).
-	const int slot = t.ringNext;
-	t.ringNext = (t.ringNext + 1) % kRvtTableRing;
-	id<MTLTexture> nt = (__bridge id<MTLTexture>)t.ring[slot];
-	if (nt && (nt.width != t.side || nt.mipmapLevelCount != t.src.size())) { RetireRvtTable(t); return UploadRvtTable(t); }
+	id<MTLTexture> nt = (__bridge id<MTLTexture>)t.tex;
+	if (nt && (nt.width != t.side || nt.mipmapLevelCount != t.src.size())) { RetireRvtTable(t); nt = nil; }   // another shape
 	const bool freshTexture = !nt;   // holds nothing yet: written whole
+	// What the texture lacks, as rectangles: each pending root's own entry and the squares under it at the finer mips.
+	struct Rect { uint8_t mip; uint16_t x, y, w, h; };
+	std::vector<Rect> rects;
+	size_t pendingEntries = 0;
+	if (!t.whole)
+		for (const RvtTable::Root& root : t.pending)
+			for (int k = root.mip; k >= 0; --k)
+			{
+				const uint32_t span = 1u << (root.mip - k), ms = t.side >> k;
+				const uint32_t x0 = uint32_t(root.x) << (root.mip - k), y0 = uint32_t(root.y) << (root.mip - k);
+				if (x0 >= ms || y0 >= ms) continue;
+				rects.push_back({ uint8_t(k), uint16_t(x0), uint16_t(y0), uint16_t(std::min(span, ms - x0)), uint16_t(std::min(span, ms - y0)) });
+				pendingEntries += size_t(rects.back().w) * rects.back().h;
+			}
+	static const bool partialUploads = [] { const char* e = std::getenv("HE_RVT_TABLE_PARTIAL"); return !(e && *e == '0'); }();
+	const bool willBePartial = partialUploads && !freshTexture && !t.whole && pendingEntries * 4 < total;
+	// The staging buffer: as large as this upload (the rectangles of a partial one are kilobytes), the next of a few used in
+	// turn. The one of four uploads ago is done being copied from, so it is reused; one the GPU still reads, or of the wrong
+	// size, is replaced. Until there is one, nothing is written and everything stays pending.
+	const size_t needBytes = std::max<size_t>((willBePartial ? pendingEntries : total) * 4, 64 * 1024);
+	const int slot = t.stagingNext;
+	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging[slot];
+	if (!staging || staging.length < needBytes || staging.length > needBytes * 8 || !t.stagingDone[slot] || !t.stagingDone[slot]->load())
+	{
+		RetireTexture(t.staging[slot]);   // the GPU may still copy from it: released frames later
+		staging = [device newBufferWithLength:needBytes options:MTLResourceStorageModeShared];
+		t.staging[slot] = staging ? (void*)CFBridgingRetain(staging) : nullptr;
+	}
+	if (!staging) return;
 	if (!nt)
 	{
 		MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
@@ -13054,27 +13078,9 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 		d.storageMode      = MTLStorageModePrivate;
 		nt = [device newTextureWithDescriptor:d];
 		if (!nt) return;
-		t.ring[slot] = (void*)CFBridgingRetain(nt);
+		t.tex = (void*)CFBridgingRetain(nt);
 	}
-	// The staging buffer belongs to the ring entry: its last copy was 4 uploads ago and is done, so it is reused, not made anew.
-	// One shared buffer was still being copied from by the frame before whenever the tables changed every frame (a flight), and
-	// a fresh 21 MB buffer each upload was the most of its cost.
-	// As large as this upload: the rectangles of a partial one are kilobytes, and a buffer of the whole table kept for each
-	// of the four ring entries was 88 MB a table (176 MB for the tile ground's two tiers) that only the first uploads used.
-	// A buffer much larger than the upload needs is let go.
-	size_t pendingEntries = 0;
-	for (const RvtTable::Rect& r : t.pending[slot]) pendingEntries += size_t(r.w) * r.h;
-	static const bool partialUploads = [] { const char* e = std::getenv("HE_RVT_TABLE_PARTIAL"); return !(e && *e == '0'); }();
-	const bool willBePartial = partialUploads && !freshTexture && !t.whole[slot] && pendingEntries * 4 < total;
-	const size_t needBytes = std::max<size_t>((willBePartial ? pendingEntries : total) * 4, 64 * 1024);
-	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging[slot];
-	if (!staging || staging.length < needBytes || staging.length > needBytes * 8 || !t.stagingDone[slot] || !t.stagingDone[slot]->load())
-	{
-		RetireTexture(t.staging[slot]);   // the GPU may still copy from it: released frames later
-		staging = [device newBufferWithLength:needBytes options:MTLResourceStorageModeShared];
-		t.staging[slot] = staging ? (void*)CFBridgingRetain(staging) : nullptr;
-	}
-	if (!staging) return;
+	t.stagingNext = (slot + 1) % kRvtTableStaging;
 	t.stagingDone[slot] = std::make_shared<std::atomic<bool>>(false);
 	// What a slot reads as, once per slot (not per entry): its hot slice, cold (bit 23 + slot), or nothing.
 	std::vector<uint32_t> slotMap(m_rvtSlots, 0xFFFFFFFFu);
@@ -13090,21 +13096,22 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 		const uint32_t to = (e == 0xFFFFFFFFu || s >= nSlots) ? 0xFFFFFFFFu : map[s];
 		return to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
 	};
-	// This entry's texture holds the table as it was when it was last written: only what changed since is written now (the
-	// rectangles of the changed pages' subtrees, RvtTable::pending), unless it lacks everything or most of it. A flight changes
-	// some eight pages a frame in a table of 5.6 M entries; remapping and copying all of them was 2.2 ms of each of its frames.
-	// HE_RVT_TABLE_PARTIAL=0: always the whole table (the A/B).
+	// The texture holds the table as it was last written: only what changed since is written now, unless it lacks everything
+	// or most of it. A flight changes some eight pages a frame in a table of 5.6 M entries; remapping and copying all of them
+	// was 2.2 ms of each of its frames. HE_RVT_TABLE_PARTIAL=0: always the whole table (the A/B).
 	const bool partial = willBePartial;
-	// HE_RVT_TABLE_VERIFY=1: a CPU copy of what each ring texture holds, compared entry by entry with the whole remapped table
-	// after every upload. Slow (two more passes over the table); it is the proof that the rectangles miss nothing.
-	static const bool verify = [] { const char* e = std::getenv("HE_RVT_TABLE_VERIFY"); return e && *e == '1'; }();
+	// HE_RVT_TABLE_VERIFY=1 (rvtTableVerify): every real frame comes here, changed or not. A CPU copy of what the texture was
+	// sent is compared entry by entry with the whole remapped table (the proof that the roots miss nothing, a slot's change
+	// that noted nothing included), and every 64th time the texture itself is read back and compared with that copy (the
+	// proof that updating it in place behind the frames in flight leaves it as sent). Slow.
+	const bool verify = rvtTableVerify();
 	std::vector<size_t> mipOffset(t.src.size(), 0);
 	for (size_t m = 1; m < t.src.size(); ++m) mipOffset[m] = mipOffset[m - 1] + t.src[m - 1].size();
-	if (verify && t.shadow[slot].size() != total) t.shadow[slot].assign(total, 0xFFFFFFFEu);
+	if (verify && t.shadow.size() != total) t.shadow.assign(total, 0xFFFFFFFEu);
 	size_t offset = 0;
 	if (partial)
 	{
-		for (const RvtTable::Rect& r : t.pending[slot])
+		for (const Rect& r : rects)
 		{
 			const uint32_t ms = t.side >> r.mip;
 			const std::vector<uint32_t>& in = t.src[r.mip];
@@ -13115,7 +13122,7 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 					const size_t at = size_t(r.y + y) * ms + (r.x + x);
 					const uint32_t v = remap(in[at]);
 					o[size_t(y) * r.w + x] = v;
-					if (verify) t.shadow[slot][mipOffset[r.mip] + at] = v;
+					if (verify) t.shadow[mipOffset[r.mip] + at] = v;
 				}
 			[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:NSUInteger(r.w) * 4 sourceBytesPerImage:NSUInteger(r.w) * r.h * 4
 			          sourceSize:MTLSizeMake(r.w, r.h, 1) toTexture:nt destinationSlice:0 destinationLevel:r.mip
@@ -13135,34 +13142,52 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 				const size_t end = std::min(in.size(), (c + 1) * kChunk);
 				for (size_t i = c * kChunk; i < end; ++i) o[i] = remap(in[i]);
 			}, "RvtTableRemap", 1);
-			if (verify) std::memcpy(t.shadow[slot].data() + offset, o, in.size() * 4);
+			if (verify) std::memcpy(t.shadow.data() + offset, o, in.size() * 4);
 			const NSUInteger ms = t.side >> m;
 			[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:ms * 4 sourceBytesPerImage:ms * ms * 4
 			          sourceSize:MTLSizeMake(ms, ms, 1) toTexture:nt destinationSlice:0 destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
 			offset += in.size();
 		}
-	t.pending[slot].clear();
-	t.whole[slot] = false;
+	t.pending.clear();
+	t.whole = t.changed = false;
+	[blit endEncoding];
+	std::shared_ptr<std::atomic<bool>> done = t.stagingDone[slot];
+	[cb addCompletedHandler:^(id<MTLCommandBuffer>) { done->store(true); }];
+	[cb commit];
 	if (verify)
 	{
 		size_t wrong = 0, first = 0;
 		for (size_t m = 0; m < t.src.size(); ++m)
 			for (size_t i = 0; i < t.src[m].size(); ++i)
-				if (t.shadow[slot][mipOffset[m] + i] != remap(t.src[m][i])) { if (!wrong) first = mipOffset[m] + i; ++wrong; }
-		static uint64_t uploads = 0, partials = 0, bad = 0;
+				if (t.shadow[mipOffset[m] + i] != remap(t.src[m][i])) { if (!wrong) first = mipOffset[m] + i; ++wrong; }
+		static uint64_t uploads = 0, partials = 0, bad = 0, readbacks = 0, badGpu = 0;
 		++uploads; partials += partial ? 1 : 0; bad += wrong ? 1 : 0;
 		if (wrong) HE_LOG_ERROR(RHI, "MetalRenderer: RVT table verify: %zu entr(ies) wrong after a %s upload (first at %zu)", wrong, partial ? "partial" : "whole", first);
-		else if (uploads % 200 == 0)
-			HE_LOG_INFO(RHI, "MetalRenderer: RVT table verify: %llu uploads (%llu partial), %llu with a wrong entry", static_cast<unsigned long long>(uploads),
-			            static_cast<unsigned long long>(partials), static_cast<unsigned long long>(bad));
+		if (uploads % 64 == 0)
+		{
+			// The texture as the GPU has it once everything committed so far has run.
+			id<MTLBuffer> back = [device newBufferWithLength:total * 4 options:MTLResourceStorageModeShared];
+			id<MTLCommandBuffer>      rcb = [(__bridge id<MTLCommandQueue>)m_commandQueue commandBuffer];
+			id<MTLBlitCommandEncoder> rb  = [rcb blitCommandEncoder];
+			for (size_t m = 0; m < t.src.size(); ++m)
+			{
+				const NSUInteger ms = t.side >> m;
+				[rb copyFromTexture:nt sourceSlice:0 sourceLevel:m sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(ms, ms, 1)
+				           toBuffer:back destinationOffset:mipOffset[m] * 4 destinationBytesPerRow:ms * 4 destinationBytesPerImage:ms * ms * 4];
+			}
+			[rb endEncoding];
+			[rcb commit];
+			[rcb waitUntilCompleted];
+			const uint32_t* got = static_cast<const uint32_t*>(back.contents);
+			size_t differ = 0;
+			for (size_t i = 0; i < total; ++i) differ += got[i] != t.shadow[i] ? 1 : 0;
+			++readbacks; badGpu += differ ? 1 : 0;
+			if (differ) HE_LOG_ERROR(RHI, "MetalRenderer: RVT table verify: the texture differs from what was sent in %zu entr(ies)", differ);
+			HE_LOG_INFO(RHI, "MetalRenderer: RVT table verify: %llu uploads (%llu partial), %llu with a wrong entry; %llu readbacks, %llu differing",
+			            static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(partials), static_cast<unsigned long long>(bad),
+			            static_cast<unsigned long long>(readbacks), static_cast<unsigned long long>(badGpu));
+		}
 	}
-	[blit endEncoding];
-	std::shared_ptr<std::atomic<bool>> done = t.stagingDone[slot];
-	[cb addCompletedHandler:^(id<MTLCommandBuffer>) { done->store(true); }];
-	[cb commit];
-	t.tex = t.ring[slot];   // owned by the ring
-	t.stateVer = m_rvtStateVer;
-	t.dirty = false;
 }
 
 bool MetalRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
@@ -13181,11 +13206,10 @@ bool MetalRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std:
 	t.src   = mips;
 	t.side  = side;
 	t.mips  = static_cast<uint32_t>(mips.size());
-	t.noteWhole();                           // every entry may be another one: no ring texture holds this table
+	t.noteWhole();                           // every entry may be another one
 	IndexRvtTableSlots(consumerMaterial, t);
 	// A new or reshaped table now (the caller checks it exists); a changed one by the next real frame, once however often it is set.
 	if (reshaped) UploadRvtTable(t);
-	else          t.dirty = true;
 	if (!t.tex) { RetireRvtTable(t); m_rvtTables.erase(consumerMaterial); return false; }
 	if (reshaped)
 		HE_LOG_INFO(RHI, "MetalRenderer: RVT page table %ux%u, %zu mips; device now holds %.0f MB",
@@ -13296,7 +13320,6 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 			m_rvtHotFree.push_back(uint32_t(m_rvtSlotHot[d.slot]));
 			m_rvtSlotHot[d.slot] = -1;
 			m_rvtSlotCold[d.slot] = 1;
-			++m_rvtStateVer;
 			NoteRvtSlotState(d.slot);
 		}
 
@@ -13364,7 +13387,7 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 	const bool pageFrame = !realFrame && (m_editorCamera.rvtSlot >= 0 || m_editorCamera.rvtTileGround);
 	if (!pageFrame)
 		for (auto& kv : m_rvtTables)
-			if (kv.second.stateVer != m_rvtStateVer || kv.second.dirty) UploadRvtTable(kv.second);
+			if (kv.second.changed || rvtTableVerify()) UploadRvtTable(kv.second);
 
 	// 5. The hot arrays shrink when most of their slices are free: the used ones move to the front of smaller arrays.
 	if (realFrame && now >= m_rvtNextShrinkAt)
@@ -13400,9 +13423,8 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 				for (uint32_t i = want; i-- > next;) m_rvtHotFree.push_back(i);
 				HE_LOG_INFO(RHI, "MetalRenderer: RVT hot pool shrank %u -> %u slices (%u in use)", m_rvtAllocSlots, want, next);
 				m_rvtAllocSlots = want;
-				++m_rvtStateVer;
-				// A second upload this frame: a fresh ring (the old textures retire), so the ring's once-a-frame turn still holds.
-				for (auto& kv : m_rvtTables) { RetireRvtTable(kv.second); UploadRvtTable(kv.second); }
+				// Every hot slot has another slice: every table is written whole, behind the copy above on the queue.
+				for (auto& kv : m_rvtTables) { kv.second.noteWhole(); UploadRvtTable(kv.second); }
 			}
 		}
 	}
