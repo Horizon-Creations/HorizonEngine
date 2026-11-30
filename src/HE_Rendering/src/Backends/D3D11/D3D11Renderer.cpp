@@ -1,5 +1,6 @@
 #include "Backends/D3D11/D3D11Renderer.h"
 #include "Backends/Streamline/StreamlineDlss.h"   // NVIDIA DLSS through Streamline (AAMethod::DLSS, native size)
+#include "Backends/AntiLag/AntiLag2.h"            // AMD Anti-Lag 2 (low latency on Radeon)
 #include <Window/Window.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
@@ -1361,6 +1362,8 @@ struct D3D11RendererImpl
     ComPtr<ID3D11Device>           device;
     ComPtr<ID3D11DeviceContext>    context;
     ComPtr<IDXGISwapChain>         swapchain;
+    // AMD Anti-Lag 2 on an AMD adapter (SetLowLatencyMode >= 1); its sleep runs at IRenderer::LatencyInputPoint.
+    HE::AntiLag2                   antiLag;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11ShaderResourceView> depthSRV; // C1: the same depth, readable (decals)
@@ -7654,8 +7657,10 @@ void D3D11Renderer::Initialize(HE::Window* window)
     HRESULT hr;
     {
         Phase phase("D3D11", "D3D11CreateDeviceAndSwapChain");
+        // HE_D3D_ADAPTER picks a vendor's adapter for witness runs (an explicit adapter wants DRIVER_TYPE_UNKNOWN).
+        const ComPtr<IDXGIAdapter1> chosen = HE::d3d::adapterFromEnv("D3D11Renderer");
         hr = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+            chosen.Get(), chosen ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
             nullptr, 0, D3D11_SDK_VERSION,
             &scd, &m_impl->swapchain,
             &m_impl->device, &fl, &m_impl->context);
@@ -7692,6 +7697,9 @@ void D3D11Renderer::Initialize(HE::Window* window)
                 }
             }
         }
+        // AMD Anti-Lag 2 on an AMD adapter (its D3D11 driver extension needs no device); the sleep before each frame's input.
+        if (adapter && ad.VendorId == 0x1002 && m_impl->antiLag.initD3D11())
+            SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); });
     }
     // Hull/domain shaders are a feature level 11_0 feature: the Displacement pin
     // (Thema 207) tessellates from there on; HE_TESSELLATION=0 is GL's A/B switch.
@@ -7755,6 +7763,8 @@ void D3D11Renderer::Shutdown()
 {
     HE_LOG_INFO(RHI, "%s", "D3D11Renderer: shutdown");
     HE::d3dprefetch::drain();   // no prefetch job may outlive the renderer
+    SetLatencyInputPointHook({});
+    m_impl->antiLag.shutdown();   // the driver extension, before the device goes
     m_impl->meshCache.clear();
     m_impl->materialTexCache.clear(); // override-material textures (ComPtr auto-release)
     m_impl->pendingMatInval.clear();
@@ -10432,6 +10442,7 @@ IRenderer::Capabilities D3D11Renderer::GetCapabilities() const
     c.supportsTemporalAA = m_impl->postFxReady && m_impl->taaReady();
     // DLSS at the viewport size (DLAA) on TAA's inputs; no render scale on D3D11, so no upscaling modes.
     c.supportsDLSS = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
+    c.supportsAntiLag = m_impl->antiLag.available();   // AMD Anti-Lag 2 (SetLowLatencyMode)
     // Render scale through FSR 1 at the end of the post chain (sceneSizeFor); DLSS stays DLAA, at the viewport size.
     c.supportsRenderScale = m_impl->postFxReady && m_impl->fsr1Ready();
     // Deferred (Thema 150): the G-buffer + resolve built at init. Like SSR/TAA
@@ -11755,6 +11766,11 @@ void D3D11Renderer::SetMotionBlurSettings(const MotionBlurSettings& s)
     m_impl->mbEnabled   = s.enabled;
     m_impl->mbIntensity = s.intensity;
     m_impl->mbMaxBlur   = s.maxBlur;
+}
+
+void D3D11Renderer::SetLowLatencyMode(int mode)
+{
+    m_impl->antiLag.setEnabled(mode >= 1);   // AMD Anti-Lag 2: on / off; a no-op without it
 }
 
 void D3D11Renderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)

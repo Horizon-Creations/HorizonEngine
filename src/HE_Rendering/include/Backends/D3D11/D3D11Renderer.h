@@ -79,6 +79,7 @@ public:
     void SetBloomSettings(const BloomSettings& settings) override;
     void SetMotionBlurSettings(const MotionBlurSettings& settings) override;
     void SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
+    void SetLowLatencyMode(int mode) override;   // AMD Anti-Lag 2 on / off (D3D11 has no Reflex)
     // Software ray-traced DDGI (CPU BVH + CS 5.0) — mirrors the GL 4.3/Vulkan port.
     void SetGISettings(const GISettings& settings) override;
     // Forward screen-space reflections (docs/ssr-cross-backend-plan.md checkpoint C).

@@ -4,7 +4,7 @@ project(HorizonRendering VERSION 1.0 LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# ─── GLAD
+# â”€â”€â”€ GLAD
 add_library(glad STATIC
     glad/src/glad.c)
 target_include_directories(glad PUBLIC
@@ -13,12 +13,12 @@ target_include_directories(glad PUBLIC
 
 set(HE_CORE_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../HE_Core/include)
 
-# ─── Shared cross-backend material shader layer ────────────────────────────────
-# Backend-agnostic: MaterialAsset custom GLSL → per-backend source via he::shaderc.
+# â”€â”€â”€ Shared cross-backend material shader layer â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# Backend-agnostic: MaterialAsset custom GLSL â†’ per-backend source via he::shaderc.
 # Every backend links this and builds its own pipeline object from the shared source.
 # ALWAYS built: he_shadercompiler is either the real cross-compiler or the stub that
 # answers every compile with a failure (root CMakeLists). The difference is
-# HE_HAVE_SHADERC, and it means one thing only — "may cross-compile at runtime".
+# HE_HAVE_SHADERC, and it means one thing only â€” "may cross-compile at runtime".
 # The material path itself, precompiled variants included, is in every build.
 add_library(he_materialshader STATIC
     src/material/MaterialShaderLibrary.cpp
@@ -34,7 +34,7 @@ if(HE_HAVE_SHADERC)
     target_compile_definitions(he_materialshader PUBLIC HE_HAVE_SHADERC=1)
 endif()
 
-# ─── AMD FSR 1 (EASU + RCAS), shared by every spatially upscaling backend ─────
+# â”€â”€â”€ AMD FSR 1 (EASU + RCAS), shared by every spatially upscaling backend â”€â”€â”€â”€â”€
 # vendor/fidelityfx-fsr1 holds AMD's headers (MIT, pinned, README.he.md). he_fsr1 computes the constant blocks on the
 # CPU with AMD's own setup functions and carries the header text for the backends that compile shader strings at
 # runtime (HE::Fsr1::headerText). The text is embedded here, at configure time, as byte arrays; file(CONFIGURE) only
@@ -68,7 +68,7 @@ set(HE_AMD_MIT_NOTICE ${CMAKE_BINARY_DIR}/AMD_FSR1_ANTILAG2_LICENSE.txt CACHE IN
 file(CONFIGURE OUTPUT ${HE_AMD_MIT_NOTICE} CONTENT
     "AMD FidelityFX Super Resolution 1 (ffx_a.h, ffx_fsr1.h)\n\n${_amd_fsr1_lic}\n\nAMD Anti-Lag 2 SDK (ffx_antilag2_dx11.h, ffx_antilag2_dx12.h)\n\n${_amd_al2_lic}\n" @ONLY)
 
-# ─── OpenGL Backend ────────────────────────────────────────────────────────────
+# â”€â”€â”€ OpenGL Backend â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 find_package(OpenGL REQUIRED)
 
 add_library(RendererOpenGL STATIC
@@ -92,9 +92,9 @@ if(TARGET he_materialshader)
 endif()
 target_compile_definitions(RendererOpenGL PRIVATE HE_RENDERING_BUILD_DLL)
 
-# ─── Software Backend (UI only, no GPU) ────────────────────────────────────────
+# â”€â”€â”€ Software Backend (UI only, no GPU) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # docs/he-apps-plan.md Block G: the renderer an application with "Advanced Shader
-# Effects" switched off ships with. No glad, no OpenGL::GL, no shader compiler —
+# Effects" switched off ships with. No glad, no OpenGL::GL, no shader compiler â€”
 # that absence IS the feature, and it is why this is its own library rather than
 # a mode of another one.
 #
@@ -114,11 +114,11 @@ target_link_libraries(RendererSoftware PUBLIC HorizonCore PRIVATE glm::glm SDL3:
 target_compile_features(RendererSoftware PUBLIC cxx_std_20)
 target_compile_definitions(RendererSoftware PRIVATE HE_RENDERING_BUILD_DLL)
 
-# ─── Vulkan Backend ────────────────────────────────────────────────────────────
+# â”€â”€â”€ Vulkan Backend â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # CACHE INTERNAL so the resolved value is visible to sibling subdirectories
 # (notably src/HE_Editor, which links RendererVulkan and compiles the ImGui
 # Vulkan backend). A plain set() here would stay local to this directory scope,
-# leaving HE_Editor with an empty HE_VULKAN_ENABLED → unresolved VulkanRenderer
+# leaving HE_Editor with an empty HE_VULKAN_ENABLED â†’ unresolved VulkanRenderer
 # symbols at link time.
 set(HE_VULKAN_ENABLED FALSE CACHE INTERNAL "Vulkan backend available")
 if(DEFINED ENV{VULKAN_SDK})
@@ -160,7 +160,7 @@ if(HE_VULKAN_ENABLED)
     target_link_libraries(RendererVulkan PRIVATE he_streamline he_xess)
     # FSR 1 (render scale < 1 without a temporal upscaler): the constant blocks; the shaders are fsr1_*.frag below.
     target_link_libraries(RendererVulkan PRIVATE he_fsr1)
-    # A4: shared material-graph shader layer (GLSL→SPIR-V via glslang/SPIRV-Cross) so the
+    # A4: shared material-graph shader layer (GLSLâ†’SPIR-V via glslang/SPIRV-Cross) so the
     # Vulkan backend can build per-material pipelines from node-graph materials.
     if(TARGET he_materialshader)
         target_link_libraries(RendererVulkan PRIVATE he_materialshader he_shadercompiler)
@@ -168,7 +168,7 @@ if(HE_VULKAN_ENABLED)
     target_compile_definitions(RendererVulkan PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE HE_RENDERING_BUILD_DLL)
     message(STATUS "HorizonRendering: Vulkan backend enabled")
 
-    # ── Compile the scene GLSL to SPIR-V (glslc) ─────────────────────────────
+    # â”€â”€ Compile the scene GLSL to SPIR-V (glslc) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     # The Vulkan backend loads <exe dir>/Shaders/*.spv at runtime. We compile
     # them here when a shader compiler is available (it ships with the Vulkan
     # SDK, the same SDK that gates this whole backend). Apps must deploy the
@@ -239,13 +239,13 @@ if(HE_VULKAN_ENABLED)
         add_custom_target(VulkanShaders DEPENDS ${HE_VULKAN_SPV})
         add_dependencies(RendererVulkan VulkanShaders)
     else()
-        message(WARNING "HorizonRendering: glslc not found — Vulkan scene shaders not compiled")
+        message(WARNING "HorizonRendering: glslc not found â€” Vulkan scene shaders not compiled")
     endif()
 else()
     message(STATUS "HorizonRendering: Vulkan backend disabled (SDK not found)")
 endif()
 
-# ─── AMD Anti-Lag 2 (D3D11 / D3D12 SDK headers in vendor/amd-antilag2, Vulkan's VK_AMD_anti_lag) ─────────────
+# â”€â”€â”€ AMD Anti-Lag 2 (D3D11 / D3D12 SDK headers in vendor/amd-antilag2, Vulkan's VK_AMD_anti_lag) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # One small library the three Windows-capable backends link; elsewhere it compiles to "unavailable".
 add_library(he_antilag2 STATIC
     src/Backends/AntiLag/AntiLag2.cpp
@@ -260,7 +260,7 @@ if(HE_VULKAN_ENABLED)
     target_compile_definitions(he_antilag2 PRIVATE HE_ANTILAG2_VK)
 endif()
 
-# ─── Metal Backend (macOS) ─────────────────────────────────────────────────────
+# â”€â”€â”€ Metal Backend (macOS) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 if(APPLE)
     add_library(RendererMetal STATIC
         src/Backends/Metal/MetalRenderer.mm
@@ -279,7 +279,7 @@ if(APPLE)
         src/Backends/Metal/MetalLandscape.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # MetalFX (docs/anti-aliasing-plan.md A5): the OS temporal scaler. Weak-linked
-    # so a build still runs on a system whose SDK predates it — the backend asks
+    # so a build still runs on a system whose SDK predates it â€” the backend asks
     # MTLFXTemporalScalerDescriptor at runtime and falls back to its own TAA.
     target_link_libraries(RendererMetal
         PUBLIC  "-framework Metal" "-framework QuartzCore" "-framework Foundation"
@@ -295,7 +295,7 @@ if(APPLE)
     message(STATUS "HorizonRendering: Metal backend enabled")
 endif()
 
-# ─── D3D11 Backend ─────────────────────────────────────────────────────────────
+# â”€â”€â”€ D3D11 Backend â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 if(WIN32)
     add_library(RendererD3D11 STATIC
         src/Backends/D3D11/D3D11Renderer.cpp
@@ -311,8 +311,8 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_fsr1)   # DLSS: defined below
-    # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
+    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_fsr1 he_antilag2)   # DLSS: defined below
+    # A4: shared material-graph shader layer (GLSLâ†’HLSL via glslang/SPIRV-Cross) so the
     # D3D11 backend can build per-material VS/PS from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors RendererVulkan/D3D12).
     if(TARGET he_materialshader)
@@ -321,7 +321,7 @@ if(WIN32)
     target_compile_definitions(RendererD3D11 PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE HE_RENDERING_BUILD_DLL)
 endif()
 
-# ─── NVIDIA DLSS through Streamline (D3D12, Vulkan and D3D11 share it: Streamline is process-wide) ─────
+# â”€â”€â”€ NVIDIA DLSS through Streamline (D3D12, Vulkan and D3D11 share it: Streamline is process-wide) â”€â”€â”€â”€â”€
 # Built everywhere: without HE_HAVE_STREAMLINE (every platform but Windows x64) it is a stub that answers "unavailable".
 add_library(he_streamline STATIC
     src/Backends/Streamline/StreamlineDlss.cpp
@@ -338,7 +338,7 @@ if(HE_HAVE_STREAMLINE)
     target_link_libraries(he_streamline PRIVATE wintrust crypt32)   # sl_security.h's signature check
 endif()
 
-# ─── Intel XeSS (D3D12 and Vulkan share it: one context per process) ───────────────────────
+# â”€â”€â”€ Intel XeSS (D3D12 and Vulkan share it: one context per process) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Built everywhere, like he_streamline: a stub without HE_HAVE_XESS.
 add_library(he_xess STATIC
     src/Backends/Xess/XessSr.cpp
@@ -354,7 +354,7 @@ if(HE_HAVE_XESS AND TARGET Vulkan::Vulkan)   # xess_vk.h needs the Vulkan header
     target_link_libraries(he_xess PRIVATE Vulkan::Vulkan dxgi)   # dxgi: XeSS-FG's swapchain from a native factory
 endif()
 
-# ─── D3D12 Backend ─────────────────────────────────────────────────────────────
+# â”€â”€â”€ D3D12 Backend â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 if(WIN32)
     add_library(RendererD3D12 STATIC
         src/Backends/D3D12/D3D12Renderer.cpp
@@ -371,8 +371,8 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D12 PRIVATE d3d12 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_xess he_fsr1)
-    # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
+    target_link_libraries(RendererD3D12 PRIVATE d3d12 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_xess he_fsr1 he_antilag2)
+    # A4: shared material-graph shader layer (GLSLâ†’HLSL via glslang/SPIRV-Cross) so the
     # D3D12 backend can build per-material PSOs from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors what RendererVulkan added).
     if(TARGET he_materialshader)
@@ -380,9 +380,9 @@ if(WIN32)
     endif()
     target_compile_definitions(RendererD3D12 PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE HE_RENDERING_BUILD_DLL)
 
-    # ── GI hardware ray-tracing kernels (DXR 1.1 inline RayQuery, SM 6.5) ────
+    # â”€â”€ GI hardware ray-tracing kernels (DXR 1.1 inline RayQuery, SM 6.5) â”€â”€â”€â”€
     # FXC (D3DCompile) cannot target SM 6, so the two RayQuery compute kernels
-    # are compiled OFFLINE by dxc into <build>/Shaders/*.cso — the same folder
+    # are compiled OFFLINE by dxc into <build>/Shaders/*.cso â€” the same folder
     # the Vulkan .spv land in; the editor deploy step copies it next to the exe
     # and the D3D12 backend loads <exe dir>/Shaders/gi_*_hw.cso at runtime.
     # dxc ships with recent Windows 10/11 SDKs (and the Vulkan SDK). If it is
@@ -411,12 +411,12 @@ if(WIN32)
         set(HE_D3D12_GI_SHADERS TRUE CACHE INTERNAL "D3D12 DXR GI kernels compiled")
         message(STATUS "HorizonRendering: D3D12 DXR GI kernels enabled (dxc: ${DXC_EXECUTABLE})")
     else()
-        message(WARNING "HorizonRendering: dxc not found — D3D12 GI hardware ray-tracing "
+        message(WARNING "HorizonRendering: dxc not found â€” D3D12 GI hardware ray-tracing "
                         "kernels not compiled (runtime falls back to software GI)")
     endif()
 endif()
 
-# ─── HorizonRendering DLL ──────────────────────────────────────────────────────
+# â”€â”€â”€ HorizonRendering DLL â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 add_library(HorizonRendering SHARED
     src/RenderExtractor.cpp
     src/FoliageExtract.cpp
@@ -427,7 +427,7 @@ add_library(HorizonRendering SHARED
     src/RenderSorter.cpp
     src/ScenePick.cpp
     # Cross-backend shared renderer helpers (audit 1a). The backend static libs
-    # only reuse this target's PUBLIC include path — they do not link it — but
+    # only reuse this target's PUBLIC include path â€” they do not link it â€” but
     # they are linked INTO HorizonRendering (and, for the editor, alongside it),
     # so these definitions resolve at the final link exactly like RenderGraph /
     # CommandBuffer already do.
@@ -453,8 +453,8 @@ target_include_directories(HorizonRendering
             ${CMAKE_CURRENT_SOURCE_DIR}/glad/include
 )
 
-# ─── Which backends this runtime carries (docs/he-apps-plan.md A3b) ───────────
-# All backend libraries are still BUILT above — the editor links several of them
+# â”€â”€â”€ Which backends this runtime carries (docs/he-apps-plan.md A3b) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# All backend libraries are still BUILT above â€” the editor links several of them
 # by name, and a target that exists costs nothing until something links it. What
 # the runtime flavour decides is which ones end up INSIDE HorizonRendering:
 #
@@ -495,7 +495,7 @@ else()
 endif()
 message(STATUS "HorizonRendering: backends linked (${HE_RUNTIME_FLAVOR}): ${HR_BACKENDS}")
 
-# HorizonScene is PRIVATE: only RenderExtractor.cpp touches the ECS —
+# HorizonScene is PRIVATE: only RenderExtractor.cpp touches the ECS â€”
 # the dependency must never leak to consumers of HorizonRendering.
 target_link_libraries(HorizonRendering
     PUBLIC  HorizonCore
@@ -558,13 +558,13 @@ if(HE_HAVE_XESS)
         VERBATIM)
 endif()
 
-# ─── Embedded-shader validation ────────────────────────────────────────────────
+# â”€â”€â”€ Embedded-shader validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # The D3D and GL backends hold most of their shaders as string literals compiled at
 # RUNTIME (D3DCompile / glCompileShader), so the C++ build never type-checks them.
 # Worse, both backends answer a compile failure by logging once and disabling the
-# feature for the session — a broken shader reads as "the toggle does nothing".
+# feature for the session â€” a broken shader reads as "the toggle does nothing".
 # That is how a non-compiling GI kernel silently killed the whole GI stack on both
-# D3D backends, DXR included (docs/backend-parity-plan.md §1.1).
+# D3D backends, DXR included (docs/backend-parity-plan.md Â§1.1).
 #
 # This target extracts those strings, reassembles them exactly as the call sites do
 # and runs fxc / glslangValidator over them (~3 s for 75 shaders). The script skips
@@ -583,5 +583,5 @@ if(HE_VALIDATE_SHADERS AND Python3_Interpreter_FOUND)
         VERBATIM)
     message(STATUS "HorizonRendering: embedded-shader validation enabled")
 elseif(HE_VALIDATE_SHADERS)
-    message(STATUS "HorizonRendering: no Python3 interpreter — embedded-shader validation skipped")
+    message(STATUS "HorizonRendering: no Python3 interpreter â€” embedded-shader validation skipped")
 endif()

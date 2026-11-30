@@ -40,6 +40,7 @@ private:
     enum class Api { None, D3D11, D3D12, Vulkan };
     Api      m_api = Api::None;
     bool     m_enabled = false;
+    bool     m_logged = false, m_failLogged = false;   // the last state logged; an Update failure said once
     void*    m_ctx = nullptr;        // AMD::AntiLag2DX12::Context* / AntiLag2DX11::Context*
     void*    m_vkDevice = nullptr;
     void*    m_vkUpdate = nullptr;   // PFN_vkAntiLagUpdateAMD

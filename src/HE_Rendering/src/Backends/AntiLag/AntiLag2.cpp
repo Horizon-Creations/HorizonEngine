@@ -124,10 +124,21 @@ void AntiLag2::shutdown()
 void AntiLag2::inputPoint()
 {
     ++m_frame;
+    if (m_api != Api::None && m_enabled != m_logged)
+    {
+        m_logged = m_enabled;
+        HE_LOG_INFO(RHI, "AMD Anti-Lag 2 %s", m_enabled ? "on" : "off");
+    }
 #ifdef _WIN32
-    // AMD's Update: the state only when it changed, then the delay (a no-op while disabled).
-    if (m_api == Api::D3D12) AMD::AntiLag2DX12::Update(static_cast<AMD::AntiLag2DX12::Context*>(m_ctx), m_enabled, 0);
-    else if (m_api == Api::D3D11) AMD::AntiLag2DX11::Update(static_cast<AMD::AntiLag2DX11::Context*>(m_ctx), m_enabled, 0);
+    // AMD's Update: the state only when it changed, then the delay (a no-op while disabled). A failure is said once.
+    long hr = 0;
+    if (m_api == Api::D3D12) hr = AMD::AntiLag2DX12::Update(static_cast<AMD::AntiLag2DX12::Context*>(m_ctx), m_enabled, 0);
+    else if (m_api == Api::D3D11) hr = AMD::AntiLag2DX11::Update(static_cast<AMD::AntiLag2DX11::Context*>(m_ctx), m_enabled, 0);
+    if (hr != 0 && !m_failLogged)
+    {
+        m_failLogged = true;
+        HE_LOG_WARN(RHI, "AMD Anti-Lag 2: Update failed (0x%08lx)", static_cast<unsigned long>(hr));
+    }
 #endif
 #ifdef HE_ANTILAG2_VK
     if (m_api == Api::Vulkan)

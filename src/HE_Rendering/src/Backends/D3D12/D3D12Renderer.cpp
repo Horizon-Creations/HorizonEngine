@@ -73,6 +73,7 @@
 #include "Backends/Streamline/StreamlineDlss.h"       // NVIDIA DLSS through Streamline (AAMethod::DLSS)
 #include "Backends/Xess/XessSr.h"                     // Intel XeSS Super Resolution (AAMethod::XeSS)
 #include "Backends/Xess/XessFg.h"                     // Intel XeSS Frame Generation + XeLL (with XeSS)
+#include "Backends/AntiLag/AntiLag2.h"                // AMD Anti-Lag 2 (low latency on Radeon)
 #include <SDL3/SDL.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -2012,6 +2013,8 @@ struct D3D12RendererImpl
     // TAA's, every DrawScene pass — are sceneW x sceneH, fsrOut is the viewport size and the tail of the post chain
     // (motion blur, bloom, tonemap; slot 1 and k_mbSrvBlur) reads it instead of hdrRT, so FSR runs in every such frame.
     HE::D3D12Fsr           fsr;
+    // AMD Anti-Lag 2 on an AMD adapter (SetLowLatencyMode >= 1); its sleep runs at IRenderer::LatencyInputPoint.
+    HE::AntiLag2           antiLag;
     ComPtr<ID3D12Resource> fsrOut;                 // RGBA16F + UAV, display size
     D3D12_RESOURCE_STATES  fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     glm::vec2              fsrJitter{ 0.0f };      // this frame's, as FSR gave it (taaJitter holds the engine's sign)
@@ -12857,7 +12860,7 @@ void D3D12Renderer::Initialize(HE::Window* window)
                 (m_impl->gpuDebug && std::getenv("HE_GPU_GBV")) ? 1 : 0);
     laps.mark("debugLayerSetup");
 
-    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_impl->device))))
+    if (FAILED(D3D12CreateDevice(HE::d3d::adapterFromEnv("D3D12Renderer").Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_impl->device))))
         throw std::runtime_error("D3D12Renderer: D3D12CreateDevice failed");
     laps.mark("D3D12CreateDevice");
     {   // Which adapter the default device landed on (a laptop's iGPU vs its dGPU, WARP).
@@ -12876,6 +12879,9 @@ void D3D12Renderer::Initialize(HE::Window* window)
             if (sl.init(HE::StreamlineDlss::Api::D3D12) && !sl.setD3DDevice(m_impl->device.Get(), &luid, sizeof(luid)))
                 sl.shutdown();   // no DLSS on this GPU: nothing of Streamline stays in the way
         }
+        // AMD Anti-Lag 2 on an AMD adapter: the driver's interface, asked once; the sleep before each frame's input.
+        if (adapter && ad.VendorId == 0x1002 && m_impl->antiLag.initD3D12(m_impl->device.Get()))
+            SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); });
     }
     {   // Hull/domain shaders come with feature level 11_0, the floor above.
         const char* tessEnv = std::getenv("HE_TESSELLATION");
@@ -13079,6 +13085,8 @@ void D3D12Renderer::Shutdown()
     HE_LOG_INFO(RHI, "%s", "D3D12Renderer: shutdown — waiting for GPU");
     HE::d3dprefetch::drain();   // no prefetch job may outlive the renderer
     m_impl->waitForAllFrames();
+    SetLatencyInputPointHook({});
+    m_impl->antiLag.shutdown();     // the driver interface, before the device goes
     m_impl->landscape.shutdown();   // its images and buffers, while the fence it waits on is still usable
     m_impl->landscapeFrame = HE::LandscapeRenderFrame{};
     m_impl->landscapeFrameLive = false;
@@ -16142,6 +16150,13 @@ void D3D12Renderer::Render()
     {
         HE_PROFILE_SCOPE_N("SubmitPresent");
         p.cmdQueue->ExecuteCommandLists(1, lists);
+        // Anti-Lag 2 with FSR frame generation (AMD's README): the frame's rendering is submitted; the swapchain FFX
+        // presents through carries the context, so FSR 3.1.1+ marks the interpolated frames itself.
+        if (p.fsr.swapchainReplaced() && p.antiLag.available())
+        {
+            p.antiLag.markEndOfFrameRendering();
+            p.antiLag.tagSwapchainForFsrFg(p.swapchain.Get());
+        }
         sl.marker(HE::StreamlineDlss::Marker::RenderSubmitEnd);
         sl.marker(HE::StreamlineDlss::Marker::PresentStart);
         xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitEnd);
@@ -16290,6 +16305,7 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     // Intel XeSS-FG (with XeSS as the upscaler): 2x on a non-Intel GPU, more on Arc.
     c.maxFrameGenerationXeSS = (c.supportsXeSS && HE::XessFg::instance().available()) ? HE::XessFg::instance().maxMultiplier() : 1;
     c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
+    c.supportsAntiLag = m_impl->antiLag.available();
     // Deferred (Thema 150): G-buffer PSOs + resolve built at Initialize. Like
     // SSR/TAA it lives on the viewport frame's HDR target (Render()'s
     // usingHDR branch); the LDR viewport branch, the direct-swapchain branch
@@ -17993,6 +18009,7 @@ void D3D12Renderer::SetFrameGeneration(int multiplier)
 void D3D12Renderer::SetLowLatencyMode(int mode)
 {
     HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
+    m_impl->antiLag.setEnabled(mode >= 1);                // AMD Anti-Lag 2: on / off (no boost); a no-op without it
 }
 
 void D3D12Renderer::InvalidateMaterial(const HE::UUID& materialId)
