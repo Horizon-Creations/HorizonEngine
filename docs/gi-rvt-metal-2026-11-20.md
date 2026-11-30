@@ -1,6 +1,7 @@
 # GI-Reflexionen: Himmels-Bake einmal je Frame, Landschaftsfarbe aus der RVT (Metal, 2026-11-20)
 
-Referenz für den Windows-Nachzug (D3D11, D3D12, Vulkan). Bilder in `docs/gi-rvt-metal-2026-11-20/`.
+Referenz für den Windows-Nachzug (D3D11, D3D12, Vulkan). Bilder in `docs/gi-rvt-metal-2026-11-20/`
+(Metal); Windows-Bilder der Schritte 2-3 in `docs/gi-rvt-windows-2026-11-30/`.
 
 ## 1. Himmels-Cubemap der Reflexionen (Commit 16335996d)
 
@@ -110,7 +111,13 @@ Wasser-Trace) existiert hier nicht, erneut per Dump-Zählung bestätigt.
 Vulkans reine Bake-Kosten fallen um 78 %, GPU-Frame auf beiden Backends um 23-24 %.
 Spiegel-Zeuge (Himmel+Wolken, `HE_DUMP_AUTOLANDMIRROR`-Panel) vorher/nachher: max.
 Pixeldifferenz 4/765 (D3D12) bzw. 6/765 (Vulkan) über 2880 Pixel — Rauschniveau, derselbe
-Himmel. Bilder `before/afterclouds-{D3D12,Vulkan}.png` (Hive-Attachment, Schritt 2).
+Himmel. **Keine Bilder verfügbar:** Schritt 2 behauptete, `before/afterclouds-{D3D12,Vulkan}.png`
+seien ans Thema angehängt (auch in `docs/gi-rvt-windows-skybake-2026-11-30.md:60`), das ist
+falsch — weder im Hive-Dateianhang des Themas (geprüft per `hive_read_topic`/`hive_file`)
+noch irgendwo im Worktree oder dessen Scratch-Verzeichnissen liegt ein solches Bildpaar.
+Reproduzieren hieße Schritt 2 wiederholen (Konstanten zurücksetzen, neu bauen, Zeuge
+aufnehmen, zurücksetzen, neu bauen) — außerhalb des Umfangs dieses Paket-Schritts. Beleg
+bleibt die Pixeldifferenz-Tabelle oben.
 
 **Schritt 3 (RVT-Landschaftsfarbe, D3D12+Vulkan):** `giRvtAlbedo`/`giRvtStretch` aus der
 aktuellen Metal-Quelle (nicht aus dem älteren Schritt-Text) nach `kGiReflCSHLSL`
@@ -130,8 +137,11 @@ nicht betroffen.
 Spiegel-Zeuge (`HE_DUMP_RVTDRIVER_MIRRORSHOT`, AUTOLAND/RVTDRIVER-Szene, beide Backends):
 Magenta-Nachweis auf D3D12 (vier Debug-Farben je Zweig, fand den Bug oben), danach die
 echte Fassung — `.own.bmp` flache Mittelfarbe, `.rvt.bmp` sichtbares Seiten-Rauschen, auf
-D3D12 UND Vulkan. Bilder `5-gi-rvt-nachweis-magenta-d3d12.png`,
-`own-vs-rvt-{d3d12,vulkan}.png` (Hive-Attachment, Schritt 3). GIRefl-p50 auf dem
+D3D12 UND Vulkan. Bilder (`docs/gi-rvt-windows-2026-11-30/`):
+`5-gi-rvt-nachweis-magenta-d3d12.png` (Tausch an, Magenta-Debug-Fassung) /
+`5b-gi-rvt-nachweis-magenta-d3d12-own.png` (Tausch pausiert, Rot-Debug-Fassung, Kontrast);
+`6-own-vs-rvt-d3d12-{rvt,own}.png`, `7-own-vs-rvt-vulkan-{rvt,own}.png` (echte Fassung ohne
+Debug-Farben, je Backend Tausch an gegen pausiert). GIRefl-p50 auf dem
 Nicht-RVT-Pfad unverändert (0,358-0,364 ms D3D12, 0,186-0,192 ms Vulkan, Rauschniveau
 ≤0,005 ms) — der frühe `return false` bei `rvtB.w < 0.5` kostet nichts Messbares. Der
 echte Seiten-Lese-Pfad selbst wurde NICHT isoliert gemessen (keine Szene, in der ein echter
