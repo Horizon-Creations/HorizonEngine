@@ -7210,6 +7210,8 @@ void MetalRenderer::Shutdown()
 	m_uiTexCache.clear();
 
 	DestroyViewportTarget();
+	RetireTexture(m_rvtPageColor); m_rvtPageColor = nullptr;
+	RetireTexture(m_rvtPageDepth); m_rvtPageDepth = nullptr;
 	DestroyHDRTarget();
 	DestroyGBufferTargets();
 	if (m_gbufferPipeline)            { CFBridgingRelease(m_gbufferPipeline);             m_gbufferPipeline = nullptr; }
@@ -12387,8 +12389,12 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	const uint32_t             liveReqH  = m_viewportReqH;
 	const EditorCameraOverride liveCam   = m_editorCamera;
 
-	m_viewportColor = nullptr;
-	m_viewportDepth = nullptr;
+	// A virtual texture page is drawn into the SAME pair as the page before it (EnsureViewportTarget keeps a pair of the right
+	// size): 24 page renders a frame each made and retired two textures, 15 % of the painting's main-thread time (sample of a
+	// flight, 30.11.). The copies into the pool ride the queue between the renders, so each reads its own picture.
+	const bool pageTarget = camera.rvtSlot >= 0;
+	m_viewportColor = pageTarget ? m_rvtPageColor : nullptr;
+	m_viewportDepth = pageTarget ? m_rvtPageDepth : nullptr;
 	m_viewportReqW  = width;
 	m_viewportReqH  = height;
 	m_editorCamera  = camera;
@@ -12505,7 +12511,8 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	// The screenshot pair goes the retired way (the command buffer that drew it
 	// is complete — CaptureViewport waited — but the convention is one release
 	// path for viewport textures, not two). The live pair comes straight back.
-	DestroyViewportTarget();
+	if (pageTarget) { m_rvtPageColor = m_viewportColor; m_rvtPageDepth = m_viewportDepth; }   // kept for the next page
+	else            DestroyViewportTarget();
 	m_viewportColor = liveColor;
 	m_viewportDepth = liveDepth;
 	m_viewportReqW  = liveReqW;

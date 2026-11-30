@@ -605,7 +605,9 @@ void LandscapeRuntime::buildFrame(const glm::dmat4& viewProjRelative, const glm:
 			// the ground's fine pattern at eye height came out in rows (the same frame with and without: 11 % of the ground's
 			// pixels off by more than 8/255; at 32 m not one, at four camera positions down to 0.6 m above the ground). What a
 			// fragment is given per pixel is interpolated over the triangle, and over one that large not finely enough.
-			if (m_quadtree.cellSize(level) > m_config.reliefMaxCellM * 1.001f) return false;
+			// HE_LANDSCAPE_RELIEF_MAX_CELL=<metres>: another limit, for the comparison.
+			static const float maxCellEnv = [] { const char* e = std::getenv("HE_LANDSCAPE_RELIEF_MAX_CELL"); return e && *e ? static_cast<float>(std::atof(e)) : 0.0f; }();
+			if (m_quadtree.cellSize(level) > (maxCellEnv > 0.0f ? maxCellEnv : m_config.reliefMaxCellM) * 1.001f) return false;
 			const float tolSteps = reliefToleranceSteps();
 			const int hCells = m_source->geometry().hCells;
 			// A node that crosses the edge of a virtual texture tier is split there (setTierRects).

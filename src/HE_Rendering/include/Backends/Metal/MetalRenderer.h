@@ -1620,6 +1620,8 @@ private:
 	uint32_t m_viewportReqH    = 0;
 	void*    m_viewportColor   = nullptr; // id<MTLTexture> (retained), doubles as ImTextureID
 	void*    m_viewportDepth   = nullptr; // id<MTLTexture> (retained)
+	void*    m_rvtPageColor    = nullptr; // the pair virtual texture pages are drawn into, one after the other (RenderSceneImage)
+	void*    m_rvtPageDepth    = nullptr;
 	// Set for the one EncodeFrame RenderSceneImage drives: the scene goes into
 	// the offscreen target as always, but the swapchain pass (drawable, ImGui
 	// overlay, present) is skipped — a still on request must not flash a black
