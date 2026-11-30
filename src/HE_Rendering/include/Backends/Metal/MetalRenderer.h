@@ -1100,6 +1100,9 @@ private:
 	bool  m_taaHistoryValid = false;  // false after resize / camera jump → first frame takes current only
 	uint32_t  m_taaFrameIndex = 0;    // drives the Halton sequence
 	glm::vec2 m_taaJitter{0.0f};      // this frame's offset, NDC units
+	float     m_texMipBias = 0.0f;    // texture mip bias while MetalFX upscales (scene albedo + HE_TEX_BIAS), 0 otherwise
+	int       m_texMipBiasW = 0;      // the scene width it was set for: any other pass (stills, previews, fog grid) reads 0
+	float     TexMipBias(int width) const { return width == m_texMipBiasW ? m_texMipBias : 0.0f; }
 	glm::mat4 m_taaPrevViewProj{1.0f};// LAST frame's UNJITTERED view-proj (velocity + reprojection)
 	// Per-entity world transform of the LAST frame. Kept HERE and not in the
 	// extractor because the extractor runs more than once per frame — advancing
@@ -1178,6 +1181,21 @@ private:
 	void  EnsureLdrTarget(int width, int height);
 	void  DestroyLdrTarget();
 	void  EncodeFxaa(void* renderEncoder, int width, int height, void* ldrOverride = nullptr); // FXAA of m_ldrColor (or ldrOverride)
+	// FSR 1 (EASU + RCAS) for render scale < 1 without MetalFX (topic 356, the 30.11. contract): the AA slot writes the
+	// render-size m_fsr1In, EASU scales it into the display-size m_fsr1Easu, RCAS takes the AA slot's place before the UI.
+	// AMD's GLSL, translated to MSL at first use (he::shaderc); without the translator the old bilinear stretch stays.
+	void* m_fsr1EasuPipeline = nullptr; // id<MTLRenderPipelineState>, no depth (its own pass)
+	void* m_fsr1RcasPipeline = nullptr; // id<MTLRenderPipelineState>, the AA slot's attachments (colour + depth)
+	void* m_fsr1Sampler      = nullptr; // id<MTLSamplerState>, linear clamp (EASU gathers, RCAS fetches)
+	bool  m_fsr1Tried        = false;   // one translate/compile attempt per run
+	void* m_fsr1In   = nullptr;         // id<MTLTexture>, render size, the anti-aliased LDR
+	void* m_fsr1Easu = nullptr;         // id<MTLTexture>, display size, EASU's output
+	int   m_fsr1InW = 0, m_fsr1InH = 0, m_fsr1OutW = 0, m_fsr1OutH = 0;
+	bool  EnsureFsr1Pipelines();
+	void  EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH);
+	void  DestroyFsr1Targets();
+	void  EncodeFsr1(void* cmdBuf, int renderW, int renderH, int displayW, int displayH); // AA slot → m_fsr1In → EASU
+	void  EncodeFsr1Rcas(void* renderEncoder);                                          // RCAS of m_fsr1Easu
 
 	// ── In-Game UI (2D canvas elements, drawn after FXAA) ───────────────────
 	void* m_uiPipeline = nullptr; // id<MTLRenderPipelineState>

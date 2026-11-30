@@ -285,7 +285,7 @@ if(APPLE)
     target_link_libraries(RendererMetal
         PUBLIC  "-framework Metal" "-framework QuartzCore" "-framework Foundation"
                 "-weak_framework MetalFX"
-        PRIVATE glm::glm HorizonCore SDL3::SDL3)
+        PRIVATE glm::glm HorizonCore SDL3::SDL3 he_fsr1)   # FSR 1 for render scale < 1 without MetalFX
     target_compile_definitions(RendererMetal PRIVATE HE_RENDERING_BUILD_DLL)
     # Cross-backend shader codegen (material system M1). The shared material shader
     # layer (he_materialshader) turns MaterialAsset GLSL into MSL; RendererMetal builds

@@ -31,6 +31,8 @@
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <material/PreviewMesh.h> // shared preview primitives (sphere/cube/plane)
+#include <HorizonRendering/Fsr1.h>       // FSR 1's constant blocks and AMD's header text (render scale < 1)
+#include "ShaderCompiler.h"              // he::shaderc: FSR 1's GLSL → MSL at first use
 #include <Diagnostics/Logger.h>
 #include <cstdlib> // std::getenv / atoi / atof (HE_* debug + capture knobs)
 #include <Diagnostics/EngineProfiler.h>
@@ -765,7 +767,7 @@ fragment float4 fragmentMain(VSOut in [[stage_in]],
                              const device uint*   clIdx    [[buffer(6)]])
 {
 	float3 albedo = (in.hasTexture > 0.5)
-		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y)).rgb * in.color
+		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y), bias(scene.aaParams.y)).rgb * in.color
 		: in.color;
 	// Unlit view mode: the material's base colour and nothing else — before
 	// the weather, which is lighting's business too. Twin of GL's uUnlit.
@@ -1010,7 +1012,7 @@ fragment GBufOut gbufferMain(VSOut in [[stage_in]],
                              constant SceneUniforms& scene [[buffer(0)]])
 {
 	float3 albedo = (in.hasTexture > 0.5)
-		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y)).rgb * in.color
+		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y), bias(scene.aaParams.y)).rgb * in.color
 		: in.color;
 	float3 N = normalize(in.normal);
 	GBufOut o;
@@ -6942,6 +6944,7 @@ struct SceneUniforms
 	glm::vec4 cloudShadowB = glm::vec4(0.0f);
 	// Specular AA (docs/anti-aliasing-plan.md A6): x = strength (0 = off). Every
 	// fill site that leaves this zero keeps its image byte-identical.
+	// y = the albedo read's mip bias while MetalFX upscales (m_texMipBias), 0 otherwise.
 	glm::vec4 aaParams = glm::vec4(0.0f);
 	// CSM receiver depth bias (x = slope factor, y = minimum), from the
 	// project's ShadowSettings. Defaulted to the old shader literals so a fill
@@ -7330,6 +7333,9 @@ void MetalRenderer::Shutdown()
 	if (m_fxaaPipeline)         { CFBridgingRelease(m_fxaaPipeline);         m_fxaaPipeline = nullptr; }
 	if (m_aaBlitPipeline)       { CFBridgingRelease(m_aaBlitPipeline);       m_aaBlitPipeline = nullptr; }
 	if (m_smaaPipeline)         { CFBridgingRelease(m_smaaPipeline);         m_smaaPipeline = nullptr; }
+	for (void** p : { &m_fsr1EasuPipeline, &m_fsr1RcasPipeline, &m_fsr1Sampler })
+		if (*p) { CFBridgingRelease(*p); *p = nullptr; }
+	DestroyFsr1Targets();
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
 	if (m_taaSharpenPipeline)   { CFBridgingRelease(m_taaSharpenPipeline);   m_taaSharpenPipeline = nullptr; }
@@ -15915,6 +15921,158 @@ void MetalRenderer::EncodeFxaa(void* renderEncoderPtr, int width, int height, vo
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
 
+// ── FSR 1 (EASU + RCAS) for render scale < 1 without MetalFX ─────────────
+// The same GLSL as Vulkan's shaders/fsr1_easu.frag / fsr1_rcas.frag, with AMD's headers spliced in where those
+// #include them (glslang gets a string, no include path). Translated to MSL once, at the first scaled frame: SPIRV-Cross
+// puts the push constant at [[buffer(0)]], InputTex at [[texture(0)]] / [[sampler(0)]], entry point main0, and
+// gl_FragCoord shares Metal's top-left origin with the texture, so nothing is flipped.
+static std::string Fsr1Glsl(bool easu)
+{
+	std::string s =
+		"#version 450\n"
+		"layout(location=0) out vec4 outColor;\n"
+		"layout(set=0, binding=0) uniform sampler2D InputTex;\n";
+	s += easu ? "layout(push_constant) uniform Fsr1Con { uvec4 con0, con1, con2, con3; } pc;\n"
+	          : "layout(push_constant) uniform Fsr1Con { uvec4 con0; } pc;\n";
+	s += "#define A_GPU 1\n#define A_GLSL 1\n";
+	s += HE::Fsr1::headerText("ffx_a.h");
+	s += easu ? "\n#define FSR_EASU_F 1\n"
+	            "AF4 FsrEasuRF(AF2 p) { return textureGather(InputTex, p, 0); }\n"
+	            "AF4 FsrEasuGF(AF2 p) { return textureGather(InputTex, p, 1); }\n"
+	            "AF4 FsrEasuBF(AF2 p) { return textureGather(InputTex, p, 2); }\n"
+	          : "\n#define FSR_RCAS_F 1\n"
+	            "AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(InputTex, p, 0); }\n"
+	            "void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}\n";
+	s += HE::Fsr1::headerText("ffx_fsr1.h");
+	s += easu ? "\nvoid main() { AF3 c; FsrEasuF(c, AU2(gl_FragCoord.xy), pc.con0, pc.con1, pc.con2, pc.con3); outColor = AF4(c, 1.0); }\n"
+	          : "\nvoid main() { AF3 c; FsrRcasF(c.r, c.g, c.b, AU2(gl_FragCoord.xy), pc.con0); outColor = AF4(c, 1.0); }\n";
+	return s;
+}
+
+bool MetalRenderer::EnsureFsr1Pipelines()
+{
+	if (m_fsr1EasuPipeline && m_fsr1RcasPipeline) return true;
+	if (m_fsr1Tried) return false;
+	m_fsr1Tried = true;
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	NSError* err = nil;
+	// The fullscreen triangle of the AA slot; the FSR fragments read only [[position]], so it pairs with any of them.
+	id<MTLLibrary> vsLib = [device newLibraryWithSource:[NSString stringWithUTF8String:kFxaaMSL] options:nil error:&err];
+	id<MTLFunction> vs = vsLib ? [vsLib newFunctionWithName:@"fxaaVertex"] : nil;
+	auto build = [&](bool easu) -> id<MTLRenderPipelineState> {
+		const he::shaderc::Result r = he::shaderc::compile(Fsr1Glsl(easu), he::shaderc::Stage::Fragment, he::shaderc::Target::Msl);
+		if (!r.ok)
+		{
+			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s not translated, render scale stays a bilinear stretch: %s",
+			            easu ? "EASU" : "RCAS", r.log.c_str());
+			return nil;
+		}
+		NSError* e = nil;
+		id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:r.source.c_str()] options:nil error:&e];
+		id<MTLFunction> fs = lib ? [lib newFunctionWithName:@"main0"] : nil;
+		if (!fs || !vs)
+		{
+			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s MSL compile failed: %s", easu ? "EASU" : "RCAS",
+			            e ? [[e localizedDescription] UTF8String] : "no entry point");
+			return nil;
+		}
+		MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+		d.vertexFunction   = vs;
+		d.fragmentFunction = fs;
+		d.colorAttachments[0].pixelFormat = kSwapchainFormat;
+		// RCAS runs in the AA slot (viewport / drawable pass, both carry depth); EASU in a pass of its own.
+		if (!easu) d.depthAttachmentPixelFormat = kDepthFormat;
+		id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:d error:&e];
+		if (!pso)
+			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s pipeline failed: %s", easu ? "EASU" : "RCAS",
+			            e ? [[e localizedDescription] UTF8String] : "unknown");
+		return pso;
+	};
+	id<MTLRenderPipelineState> easu = build(true);
+	id<MTLRenderPipelineState> rcas = easu ? build(false) : nil;
+	if (!easu || !rcas) return false;
+	MTLSamplerDescriptor* sd = [[MTLSamplerDescriptor alloc] init];
+	sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+	sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+	m_fsr1Sampler      = (void*)CFBridgingRetain([device newSamplerStateWithDescriptor:sd]);
+	m_fsr1EasuPipeline = (void*)CFBridgingRetain(easu);
+	m_fsr1RcasPipeline = (void*)CFBridgingRetain(rcas);
+	return true;
+}
+
+void MetalRenderer::EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH)
+{
+	if (m_fsr1In && m_fsr1InW == renderW && m_fsr1InH == renderH && m_fsr1OutW == displayW && m_fsr1OutH == displayH)
+		return;
+	DestroyFsr1Targets();
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	auto make = [&](int w, int h) {
+		MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
+		                                                                              width:w height:h mipmapped:NO];
+		td.usage       = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+		td.storageMode = MTLStorageModePrivate;
+		return (void*)CFBridgingRetain([device newTextureWithDescriptor:td]);
+	};
+	m_fsr1In   = make(renderW, renderH);
+	m_fsr1Easu = make(displayW, displayH);
+	m_fsr1InW = renderW; m_fsr1InH = renderH; m_fsr1OutW = displayW; m_fsr1OutH = displayH;
+	HE_LOG_INFO(RHI, "MetalRenderer: FSR 1 (EASU + RCAS) %dx%d -> %dx%d", renderW, renderH, displayW, displayH);
+}
+
+void MetalRenderer::DestroyFsr1Targets()
+{
+	if (m_fsr1In)   { CFBridgingRelease(m_fsr1In);   m_fsr1In   = nullptr; }
+	if (m_fsr1Easu) { CFBridgingRelease(m_fsr1Easu); m_fsr1Easu = nullptr; }
+	m_fsr1InW = m_fsr1InH = m_fsr1OutW = m_fsr1OutH = 0;
+}
+
+void MetalRenderer::EncodeFsr1(void* cmdBufPtr, int renderW, int renderH, int displayW, int displayH)
+{
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	EnsureFsr1Targets(renderW, renderH, displayW, displayH);
+	// AMD's order: the AA resolve (FXAA / SMAA / TAA's sharpen / blit) at the render size first...
+	{
+		MTLRenderPassDescriptor* p = [MTLRenderPassDescriptor renderPassDescriptor];
+		p.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_fsr1In;
+		p.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+		p.colorAttachments[0].storeAction = MTLStoreActionStore;
+		p.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;   // render-sized, the AA pipelines carry depth
+		p.depthAttachment.loadAction  = MTLLoadActionDontCare;
+		p.depthAttachment.storeAction = MTLStoreActionDontCare;
+		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:p];
+		enc.label = @"FSR 1 input (AA)";
+		EncodeFxaa((__bridge void*)enc, renderW, renderH);
+		[enc endEncoding];
+	}
+	// ...then EASU to the display size.
+	MTLRenderPassDescriptor* p = [MTLRenderPassDescriptor renderPassDescriptor];
+	p.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_fsr1Easu;
+	p.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+	p.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:p];
+	enc.label = @"FSR 1 EASU";
+	const HE::Fsr1::EasuConstants con = HE::Fsr1::easu(float(renderW), float(renderH), float(renderW), float(renderH),
+	                                                   float(displayW), float(displayH));
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_fsr1EasuPipeline];
+	[enc setFragmentTexture:(__bridge id<MTLTexture>)m_fsr1In atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_fsr1Sampler atIndex:0];
+	[enc setFragmentBytes:&con length:sizeof(con) atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[enc endEncoding];
+}
+
+void MetalRenderer::EncodeFsr1Rcas(void* renderEncoderPtr)
+{
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)renderEncoderPtr;
+	const HE::Fsr1::RcasConstants con = HE::Fsr1::rcas(HE::Fsr1::rcasStops(m_aaSharpness));
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_fsr1RcasPipeline];
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
+	[enc setFragmentTexture:(__bridge id<MTLTexture>)m_fsr1Easu atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_fsr1Sampler atIndex:0];
+	[enc setFragmentBytes:&con length:sizeof(con) atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
 // 2D UI quads (solid color) into the bound render encoder's target.
 // Build (or fetch) the pipeline that draws a UI quad with a node-graph material:
 // the material's shared fragment MSL paired with the screen-space uiVertex, alpha-
@@ -17133,7 +17291,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
 	scene.cloudShadowB = m_cloudShadowTex ? m_cloudShadowParamsB : glm::vec4(0.0f);
 	// Specular AA (A6): valid in this forward pass — it shades from the
 	// fragment's own interpolated normal. 0 = off, image identical to before.
-	scene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, 0.0f, 0.0f, 0.0f);
+	scene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, TexMipBias(width), 0.0f, 0.0f);
 	// Clustered point/spot lights (Thema 117): ONE build serves the built-in
 	// fragmentMain (gate in scene.clusterParams), the forward graph materials
 	// (fragmentClustered, gate in matLight.clusterParams below) and the
@@ -17840,6 +17998,7 @@ void MetalRenderer::FillMaterialLighting(HE::MaterialShaderLibrary::Lighting& ma
 	matLight.giRefl[2] = m_fwdReflGiTex ? 1.0f : 0.0f;
 	matLight.giRefl[3] = m_giReflBlurFloor; // resolution blur floor (deferred composite)
 	matLight.giParams[2] = giActive ? 1.0f : 0.0f;
+	matLight.giParams[3] = TexMipBias(width);   // graph materials' texture reads (HE_TEX_BIAS)
 	// Full light window for heLitP() — same first-8 order as the built-in
 	// PBR shaders. Shared fill (HE::FillMaterialLightWindow); it also writes
 	// the per-light atlas layer into lightParams[i].y when the local shadow
@@ -19214,6 +19373,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		matLight.ambient[0]  = am.r;          matLight.ambient[1]  = am.g;          matLight.ambient[2]  = am.b;
 		matLight.giParams[0] = static_cast<float>(width);
 		matLight.giParams[1] = static_cast<float>(height);
+		matLight.giParams[3] = TexMipBias(width);   // graph materials' texture reads (HE_TEX_BIAS)
 		// The floating origin: a graph's World Position is evaluated HERE on the deferred path (FillMaterialLightWindow, which
 		// sets it for the lit passes, is not called for this reduced block).
 		matLight.worldOrigin[0] = static_cast<float>(m_renderWorld.worldOrigin.x);
@@ -19243,7 +19403,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// matters here — the G-buffer writes attributes, it does not shade.
 	{
 		SceneUniforms gbScene{};
-		gbScene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, 0.0f, 0.0f, 0.0f);
+		gbScene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, TexMipBias(width), 0.0f, 0.0f);
 		[encoder setFragmentBytes:&gbScene length:sizeof(gbScene) atIndex:0];
 	}
 
@@ -19946,6 +20106,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 
 		const bool offscreen = isPrimary && m_viewportReqW > 0 && m_viewportReqH > 0;
 		void* fgLdr = nullptr;   // this frame's interpolated image, tonemapped: the first of the two presents (null = one present)
+		bool  fsr1Frame = false; // FSR 1 scaled this frame: the AA slot draws RCAS over m_fsr1Easu instead of FXAA
 		if (sceneWork)
 		{
 			// Output size (what the user sees) vs. RENDER size (what the scene is
@@ -19993,12 +20154,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// pixel evenly in few frames, where a random offset clumps and a
 			// regular grid re-aliases. Chosen BEFORE anything builds a matrix,
 			// because every rasterising pass this frame must share one offset.
+			bool mfxFrame = false;
 			if (TemporalActive())
 			{
 				EnsureTaaTargets(sceneW, sceneH);
 				// Which MetalFX scaler this size gets is settled before the frame is rasterised: the spatial one
 				// (the temporal one stops at 3x per axis) wants no jitter, a jittered frame upscaled without history shimmers.
-				const bool mfxFrame = MetalFxActive();
+				mfxFrame = MetalFxActive();
 				if (mfxFrame) EnsureMetalFX(sceneW, sceneH, outW, outH);
 				auto halton = [](uint32_t i, uint32_t base) {
 					float f = 1.0f, r = 0.0f;
@@ -20018,6 +20180,23 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				DestroyTaaTargets();
 				DestroyMetalFX();
 				m_taaJitter = glm::vec2(0.0f);
+			}
+			// Below the display size the image is scaled up by MetalFX (when it is the AA method and a scaler exists) or
+			// else by FSR 1 (the 30.11. contract); without either it is the old bilinear stretch of the AA slot.
+			// HE_FSR1=0: the old bilinear stretch, the witness's control.
+			static const bool s_noFsr1 = [] { const char* e = std::getenv("HE_FSR1"); return e && *e == '0'; }();
+			const bool mfxScaled  = mfxFrame && m_mfxScaler;
+			const bool fsr1Scaled = !mfxScaled && !s_noFsr1 && (sceneW < outW || sceneH < outH) && EnsureFsr1Pipelines();
+			if (!fsr1Scaled && m_fsr1In) DestroyFsr1Targets();
+			// Either way texture reads pick the mip for the display pixel, not the render one: log2(render / display),
+			// without AMD's extra -1 for its temporal upscaler (FSR 1 contract; XeSS does the same). 0 at native size.
+			// HE_MFX_MIPBIAS=0 is the control.
+			m_texMipBias = 0.0f; m_texMipBiasW = 0;
+			static const bool s_noMipBias = [] { const char* e = std::getenv("HE_MFX_MIPBIAS"); return e && *e == '0'; }();
+			if ((mfxScaled || fsr1Scaled) && sceneW < outW && !s_noMipBias)
+			{
+				m_texMipBias  = IRenderer::UpscaleMipBias(uint32_t(sceneW), uint32_t(outW)) + 1.0f;
+				m_texMipBiasW = sceneW;
 			}
 			const bool deferredTile = deferredActive && m_deferredTileMode;
 			// SSR: deferred TILE mode traces the stored G-buffer + this frame's
@@ -20497,6 +20676,9 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// TAA is the active mode; the AA-resolve slot below then reads
 			// m_taaResolved instead of m_ldrColor.
 			EncodeTaa((__bridge void*)cmdBuf, postW, postH);
+			// FSR 1: the AA resolve at the render size, then EASU to the output size; RCAS takes the AA slot below.
+			fsr1Frame = fsr1Scaled && !mfxHdr;
+			if (fsr1Frame) EncodeFsr1((__bridge void*)cmdBuf, postW, postH, outW, outH);
 
 			// FXAA LDR → offscreen viewport texture (shown by the editor).
 			if (offscreen)
@@ -20513,7 +20695,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					[cmdBuf renderCommandEncoderWithDescriptor:fxPass];
 				// Source resolution, not output: the spatial filters step in
 				// TEXELS of the image they read.
-				EncodeFxaa((__bridge void*)fxEncoder, postW, postH);
+				if (fsr1Frame) EncodeFsr1Rcas((__bridge void*)fxEncoder);
+				else           EncodeFxaa((__bridge void*)fxEncoder, postW, postH);
 				// UI is laid out in OUTPUT pixels — it is drawn onto the viewport
 				// texture after the rescale, so a render scale must not reach it
 				// (or every widget would be placed as if the screen were smaller).
@@ -20559,6 +20742,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// With frame generation two images go out per rendered frame: the interpolated one first (fgLdr), then the real one.
 		// Each is the same pass over its own tonemapped image — AA, then the in-game UI, which is laid out for the screen and
 		// so is drawn onto both images and never interpolated — and the real one also gets the overlay.
+		static const bool s_fgStats = [] { const char* e = std::getenv("HE_MFX_FG_STATS"); return e && *e == '1'; }();
 		for (int shown = fgLdr ? 0 : 1; drawable && shown < 2; ++shown)
 		{
 			const bool generated = shown == 0;
@@ -20586,7 +20770,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 
 			// Direct-to-window (game/no editor viewport): FXAA the tonemapped LDR → drawable.
 			if (isPrimary && !offscreen)
-				EncodeFxaa((__bridge void*)encoder, pw, ph, generated ? fgLdr : nullptr);
+			{
+				if (fsr1Frame) EncodeFsr1Rcas((__bridge void*)encoder);   // never with fgLdr: that needs MetalFX
+				else           EncodeFxaa((__bridge void*)encoder, pw, ph, generated ? fgLdr : nullptr);
+			}
 
 			// ── In-Game UI ──────────────────────────────────────────────────
 			if (isPrimary && !offscreen)
@@ -20639,14 +20826,17 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			if (fgLdr)
 			{
 				// What the display took, counted by it (a presented drawable has a time), against what was drawn.
-				std::shared_ptr<std::atomic<uint64_t>> presented = m_fgPresented;
-				[drawable addPresentedHandler:^(id<MTLDrawable> d) { if (d.presentedTime > 0.0) presented->fetch_add(1, std::memory_order_relaxed); }];
+				// Only with the stats switch: the handler is a block allocation per drawable that nobody reads otherwise.
+				if (s_fgStats)
+				{
+					std::shared_ptr<std::atomic<uint64_t>> presented = m_fgPresented;
+					[drawable addPresentedHandler:^(id<MTLDrawable> d) { if (d.presentedTime > 0.0) presented->fetch_add(1, std::memory_order_relaxed); }];
+				}
 				++(generated ? m_fgGenerated : m_fgRendered);
 			}
 		}
 		if (fgLdr && m_fgRendered % 240 == 0)
 		{
-			static const bool s_fgStats = [] { const char* e = std::getenv("HE_MFX_FG_STATS"); return e && *e == '1'; }();
 			if (s_fgStats)
 				HE_LOG_INFO(RHI, "MetalRenderer: frames (FG on): %llu generated / %llu rendered = %.2f; the display took %llu drawables",
 				            static_cast<unsigned long long>(m_fgGenerated), static_cast<unsigned long long>(m_fgRendered),
