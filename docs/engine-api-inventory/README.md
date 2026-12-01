@@ -105,6 +105,11 @@ Numbers refer to the question list given in chat. Where an answer is not listed,
 | 62 | kick | One `kick(player, reasonCode = 0)`. |
 | 104 | Duplicate events | Merged: `onCollisionEnter/Exit` (was also OnHit/OnHitEnd), `onHoverEnter/Exit` (was also OnHovered/OnMouseEnter pairs), after checking that both fire at the same moment. |
 | 38 | forward/right amount | Fixed: world facing instead of local rotation (`EngineApi.cpp` `localTravel`, test in `test_movement.cpp`). |
+| 55 | Widget element / property / list mode | Typed: a `WidgetElement` handle in widget events, a `WidgetProperty` enum for `animate*` and `onAnimationFinished`, a `ListSelectionMode` enum (None, Single, Multiple). |
+| 70 | `AntiCheat::check` | Left out of the public API until the rule table exists (it always returns true today). |
+| 80 | `Storage::Prefs` | No disk write per `set`. Values live in memory and are written at most once per interval (2 s) when something changed, on quit, and on an explicit `Prefs::save()`. |
+| 100 | Game Instance | A shared `Object` type for every HorizonCode object (on an entity or the Game Instance) plus `Scripting::gameInstance()`. `watchVariable(target: Object, ...)` and friends take it. |
+| - | Native C++ GameLogic | Variant (a): the C ABI (`HorizonGameServices.h`, `he::` wrappers) is removed. GameLogic libraries link against the engine libraries and call the exported `Engine::` functions directly; a game library is rebuilt with each engine update. |
 | - | Generated HorizonCode C++ | hc_codegen emits calls to the new `Engine::` functions, so generated code reads like hand-written code. |
 
 ## Follow-ups after the rework (do not forget)
