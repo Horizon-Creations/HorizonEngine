@@ -3442,6 +3442,11 @@ bool isEngineApiId(std::string_view id);
 // handle first is a view (World.Transform → e:transform()). One table, so a new
 // handle (Sound → Audio.Playback, Connection → Storage.Database) is one line.
 struct EngineHandle { const char* name; const char* ownPath; };
+// For an id the registry no longer knows (a graph saved before Thema 360): what to
+// use instead, as a sentence — "now Rendering.DLSS.Upscaling.setMode" or "removed
+// without replacement". Empty when the id was never a row. Old projects are NOT
+// migrated (owner decision); this only tells their author where a node went.
+std::string replacementHint(std::string_view oldId);
 const std::vector<EngineHandle>& engineHandles();
 bool isScriptGroup(std::string_view group);
 

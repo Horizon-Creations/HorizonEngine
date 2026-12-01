@@ -716,7 +716,13 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 	PyObject* idObj = PyTuple_GetItem(args, 0);
 	const char* id = idObj ? PyUnicode_AsUTF8(idObj) : nullptr;
 	const HE::api::ApiFn* fn = id ? HE::api::find(id) : nullptr;
-	if (!fn) { PyErr_Format(PyExc_KeyError, "unknown engine function '%s'", id ? id : "?"); return nullptr; }
+	if (!fn)
+	{
+		const std::string hint = HE::api::replacementHint(id ? id : "");
+		PyErr_Format(PyExc_KeyError, "unknown engine function '%s'%s%s%s", id ? id : "?",
+		             hint.empty() ? "" : " (", hint.c_str(), hint.empty() ? "" : ")");
+		return nullptr;
+	}
 
 	HE::api::Ctx c = apiCtx();
 	std::vector<HorizonCode::Value> in; in.reserve(fn->params.size());

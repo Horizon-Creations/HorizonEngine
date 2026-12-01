@@ -1416,7 +1416,11 @@ private:
         {
             if (n.type != NT::EngineCall) continue;
             const HE::api::ApiFn* fn = HE::api::find(n.s);
-            if (!fn) throw FallbackError{ "unknown engine api '" + n.s + "'", n.id };
+            if (!fn)
+            {
+                const std::string hint = HE::api::replacementHint(n.s);
+                throw FallbackError{ "unknown engine api '" + n.s + "'" + (hint.empty() ? "" : " (" + hint + ")"), n.id };
+            }
             auto mirrors = [](const std::vector<HorizonCode::FuncParam>& have,
                               const std::vector<HE::api::ApiParam>& want)
             {

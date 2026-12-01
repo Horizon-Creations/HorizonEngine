@@ -2218,7 +2218,11 @@ void EditorApplication::OnInit()
 			// ordinary control flow for its other callers, which run per frame
 			// while drawing.
 			if (!fn) {
-				HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (removed or renamed?) - call skipped", id.c_str());
+				{
+					const std::string hint = HE::api::replacementHint(id);
+					HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (%s) - call skipped", id.c_str(),
+					            hint.empty() ? "removed or renamed?" : hint.c_str());
+				}
 				return {};
 			}
 			HE::api::Ctx c = callCtx(self);

@@ -1359,7 +1359,11 @@ void GameApplication::OnInit()
 			// Unknown id — an old graph naming a row that was removed or renamed.
 			// See the editor's twin for why this is said here and not in find().
 			if (!fn) {
-				HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (removed or renamed?) - call skipped", id.c_str());
+				{
+					const std::string hint = HE::api::replacementHint(id);
+					HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (%s) - call skipped", id.c_str(),
+					            hint.empty() ? "removed or renamed?" : hint.c_str());
+				}
 				return {};
 			}
 			// The caller travels along — see the editor's twin — and so does the

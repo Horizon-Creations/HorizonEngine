@@ -9335,6 +9335,18 @@ bool isEngineApiId(std::string_view id)
     return !id.empty() && id[0] >= 'A' && id[0] <= 'Z';
 }
 
+std::string replacementHint(std::string_view oldId)
+{
+    struct Rename { const char* old; const char* now; };
+    static constexpr Rename kRenames[] = {
+#include "EngineApiRenames.inc"
+    };
+    for (const Rename& r : kRenames)
+        if (oldId == r.old)
+            return *r.now ? std::string("now ") + r.now : std::string("removed without replacement");
+    return {};
+}
+
 const std::vector<EngineHandle>& engineHandles()
 {
     static const std::vector<EngineHandle> k = {

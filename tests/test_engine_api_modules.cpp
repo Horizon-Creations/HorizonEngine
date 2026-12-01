@@ -260,3 +260,13 @@ TEST_CASE("Engine API handles: an Entity is an object with methods in Lua, as in
     CHECK(engine.getGlobalNumber("_viaId") == doctest::Approx(-1.0));
     CHECK(engine.getGlobalNumber("_none") == doctest::Approx(0.0));
 }
+
+TEST_CASE("Engine API: an old id says where it went (no automatic rewrite)")
+{
+    const std::string split = HE::api::replacementHint("settings.setUpscalerMode");
+    CHECK(split.find("Rendering.DLSS.Upscaling.setMode") != std::string::npos);
+    CHECK(split.find("Rendering.FSR.Upscaling.setMode") != std::string::npos);
+    CHECK(HE::api::replacementHint("transform.getPosition") == "now World.Transform.position");
+    CHECK(HE::api::replacementHint("anticheat.check") == "removed without replacement");
+    CHECK(HE::api::replacementHint("not.aRow").empty());
+}

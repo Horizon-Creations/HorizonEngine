@@ -297,6 +297,15 @@ std::string drawNodeDoc(const HorizonCode::Node& n)
 			body = HE::Ed::NodeDocs::engineCall(fn->id);
 			if (body.empty()) body = "No description yet for this engine call.";
 		}
+		else if (n.type == T::EngineCall && !n.s.empty())
+		{
+			// An old graph's node: the engine API was rebuilt (Thema 360) and old
+			// projects are not converted; say what to use instead.
+			const std::string hint = HE::api::replacementHint(n.s);
+			body = "This engine call no longer exists (" +
+			       (hint.empty() ? std::string("removed or renamed") : hint) +
+			       "). Replace the node with the new one.";
+		}
 		else if (const char* d = HorizonCode::nodeTooltip(n.type); d && *d)
 		{
 			body = d;
@@ -1409,7 +1418,10 @@ std::string engineCallTitle(const std::string& apiId)
 {
 	if (const HE::api::ApiFn* fn = HE::api::find(apiId))
 		if (fn->displayName) return fn->displayName;
-	return apiId.empty() ? std::string("Engine Call") : apiId;
+	if (apiId.empty()) return "Engine Call";
+	// A node of an old graph: say where it went (no automatic rewrite).
+	const std::string hint = HE::api::replacementHint(apiId);
+	return hint.empty() ? apiId : apiId + " (" + hint + ")";
 }
 
 std::string castTargetLabel(const std::string& targetKey)
