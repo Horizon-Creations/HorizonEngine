@@ -1,0 +1,309 @@
+# Engine::UI — API inventory (Thema 360)
+
+All UI-facing rows: entity UI (old `ui.*`), in-game widgets (`widget.*`), themes, the mouse cursor and native OS dialogs. C++ `Engine::UI::<Submodule>::fn`, Lua/Python `horizon.ui.<submodule>.fn`, lowerCamelCase functions.
+
+Conventions used in this file:
+- **Hud** = old entity-based UI (`UIElementComponent`, params are `Entity`). **Widget** = the in-game UIWidget system. The `Widget` handle type lives in submodule `Widget`; a method row is written `Engine::UI::Widget::name(widget: Widget, ...)` and is called as `widget.name(...)` in C++/Lua/Python (receiver = first parameter). Rows without a `widget` parameter are static.
+- Flat `lua:*` / `python:*` / `cpp:ScriptApi::*` / `cpp:HE::api::widget::*` rows are the same functions as the registry rows. They disappear (no aliases); the `merge` rows point at the survivor. `ScriptApi::*` stays only as HE-internal implementation.
+- Widget handles are always `Widget` (children and list rows included, they are live widgets); no separate `WidgetChild` type. An invalid handle (`isValid() == false`, old id 0) means failure.
+- Widget asset parameters are `Asset<WidgetAsset>`, theme assets `Asset<ThemeAsset>`.
+- "Duplicate id" note: some old ids occur in several sources (Lua file halves, Python file halves, EngineApi.cpp vs EngineApi.h); each occurrence is its own row, the source is given in Notes.
+
+## Hud
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| ui.getText | getText(entity: Int) -> text: String; pure | Engine::UI::Hud::text | text(entity: Entity) -> String | Get UI Text | rename | Empty string when the element is not a Text. |
+| ui.setText | setText(entity: Int, text: String) -> void; exec | Engine::UI::Hud::setText | setText(entity: Entity, text: String) -> void | Set UI Text | keep | Not a duplicate of Widget text; different system. |
+| ui.getColor | getColor(entity: Int) -> color: Color; pure | Engine::UI::Hud::color | color(entity: Entity) -> Color | Get UI Color | rename | Image tint, else Text color, else Button normalColor; white when none. |
+| ui.setColor | setColor(entity: Int, color: Color) -> void; exec | Engine::UI::Hud::setColor | setColor(entity: Entity, color: Color) -> void | Set UI Color | keep | Same precedence as `color`; ignored on other elements. |
+| ui.getVisible | getVisible(entity: Int) -> visible: Bool; pure | Engine::UI::Hud::isVisible | isVisible(entity: Entity) -> bool | Get UI Visible | rename | is-prefix for bool getter; false without UIElementComponent. |
+| ui.setVisible | setVisible(entity: Int, visible: Bool) -> void; exec | Engine::UI::Hud::setVisible | setVisible(entity: Entity, visible: bool) -> void | Set UI Visible | keep | Writes `active`; hiding a container hides children. |
+| ui.getPosition | getPosition(entity: Int) -> position: Vec2; pure | Engine::UI::Hud::position | position(entity: Entity) -> Vec2 | Get UI Position | rename | Canvas units from the element anchor. |
+| ui.setPosition | setPosition(entity: Int, position: Vec2) -> void; exec | Engine::UI::Hud::setPosition | setPosition(entity: Entity, position: Vec2) -> void | Set UI Position | keep | |
+| ui.getSize | getSize(entity: Int) -> size: Vec2; pure | Engine::UI::Hud::size | size(entity: Entity) -> Vec2 | Get UI Size | rename | |
+| ui.setSize | setSize(entity: Int, size: Vec2) -> void; exec | Engine::UI::Hud::setSize | setSize(entity: Entity, size: Vec2) -> void | Set UI Size | keep | Stretched anchor overrides size on stretched axes. |
+| ui.setMaterialParam | setMaterialParam(entity: Int, name: String, value: Color) -> ok: Bool; exec | Engine::UI::Hud::setMaterialParam | setMaterialParam(entity: Entity, name: String, value: Color) -> bool | Set UI Material Param | keep | Writes the shared MATERIAL ASSET of the UIImage, not the element; false when no material or undeclared param. Overlaps Rendering::Material param setters, see open questions. |
+| lua:setUIText | horizon.setUIText(id: int, text: string) (ScriptContext 1-640) | Engine::UI::Hud::setText | — | — | merge into Engine::UI::Hud::setText | Flat Lua shim removed. |
+| lua:getUIText | horizon.getUIText(id: int) -> string (ScriptContext 1-640) | Engine::UI::Hud::text | — | — | merge into Engine::UI::Hud::text | |
+| lua:setUIColor | horizon.setUIColor(id, r,g,b, a=1) (ScriptContext 1-640) | Engine::UI::Hud::setColor | — | — | merge into Engine::UI::Hud::setColor | Alpha default 1 gone; Color always carries alpha (Color constructor defaults alpha to 1). |
+| lua:getUIColor | horizon.getUIColor(id) -> r,g,b,a (ScriptContext 1-640) | Engine::UI::Hud::color | — | — | merge into Engine::UI::Hud::color | |
+| lua:setUIVisible | horizon.setUIVisible(id, visible) (ScriptContext 1-640) | Engine::UI::Hud::setVisible | — | — | merge into Engine::UI::Hud::setVisible | |
+| lua:isUIVisible | horizon.isUIVisible(id) -> bool (ScriptContext 1-640) | Engine::UI::Hud::isVisible | — | — | merge into Engine::UI::Hud::isVisible | |
+| lua:setUIPosition | horizon.setUIPosition(id, x, y) (ScriptContext 1-640) | Engine::UI::Hud::setPosition | — | — | merge into Engine::UI::Hud::setPosition | x,y become Vec2. |
+| lua:getUIPosition | horizon.getUIPosition(id) -> x,y (ScriptContext 1-640) | Engine::UI::Hud::position | — | — | merge into Engine::UI::Hud::position | |
+| lua:setUISize | horizon.setUISize(id, w, h) (ScriptContext 1-640) | Engine::UI::Hud::setSize | — | — | merge into Engine::UI::Hud::setSize | |
+| lua:getUISize | horizon.getUISize(id) -> w,h (ScriptContext 1-640) | Engine::UI::Hud::size | — | — | merge into Engine::UI::Hud::size | |
+| lua:setUIMaterialParam | horizon.setUIMaterialParam(id, name, x, y=0, z=0, w=0) -> bool (ScriptContext 1-640) | Engine::UI::Hud::setMaterialParam | — | — | merge into Engine::UI::Hud::setMaterialParam | Optional components replaced by Color. |
+| lua:setUIText | horizon.setUIText(entityId, text) (ScriptContext 641-1280) | Engine::UI::Hud::setText | — | — | merge into Engine::UI::Hud::setText | Duplicate id, second Lua listing. |
+| lua:getUIText | horizon.getUIText(entityId) -> string (ScriptContext 641-1280) | Engine::UI::Hud::text | — | — | merge into Engine::UI::Hud::text | Duplicate id, second listing. |
+| lua:setUIColor | horizon.setUIColor(entityId, r,g,b, a=1) (ScriptContext 641-1280) | Engine::UI::Hud::setColor | — | — | merge into Engine::UI::Hud::setColor | Duplicate id, second listing. Decision: Color value only, no loose r,g,b. |
+| lua:getUIColor | horizon.getUIColor(entityId) -> r,g,b,a (ScriptContext 641-1280) | Engine::UI::Hud::color | — | — | merge into Engine::UI::Hud::color | Duplicate id, second listing. |
+| lua:setUIVisible | horizon.setUIVisible(entityId, visible) (ScriptContext 641-1280) | Engine::UI::Hud::setVisible | — | — | merge into Engine::UI::Hud::setVisible | Duplicate id, second listing. |
+| lua:isUIVisible | horizon.isUIVisible(entityId) -> bool (ScriptContext 641-1280) | Engine::UI::Hud::isVisible | — | — | merge into Engine::UI::Hud::isVisible | Duplicate id, second listing. |
+| lua:setUIPosition | horizon.setUIPosition(entityId, x, y) (ScriptContext 641-1280) | Engine::UI::Hud::setPosition | — | — | merge into Engine::UI::Hud::setPosition | Duplicate id, second listing. |
+| lua:getUIPosition | horizon.getUIPosition(entityId) -> x,y (ScriptContext 641-1280) | Engine::UI::Hud::position | — | — | merge into Engine::UI::Hud::position | Duplicate id, second listing. |
+| lua:setUISize | horizon.setUISize(entityId, w, h) (ScriptContext 641-1280) | Engine::UI::Hud::setSize | — | — | merge into Engine::UI::Hud::setSize | Duplicate id, second listing. |
+| lua:getUISize | horizon.getUISize(entityId) -> w,h (ScriptContext 641-1280) | Engine::UI::Hud::size | — | — | merge into Engine::UI::Hud::size | Duplicate id, second listing. |
+| lua:setUIMaterialParam | horizon.setUIMaterialParam(entityId, name, x, y=0, z=0, w=0) -> bool (ScriptContext 641-1280) | Engine::UI::Hud::setMaterialParam | — | — | merge into Engine::UI::Hud::setMaterialParam | Duplicate id, second listing. |
+| python:setUIText | setUIText(entity: long, text: str) (PyScriptBackend 1-580) | Engine::UI::Hud::setText | — | — | merge into Engine::UI::Hud::setText | |
+| python:getUIText | getUIText(entity: long) -> str (PyScriptBackend 1-580) | Engine::UI::Hud::text | — | — | merge into Engine::UI::Hud::text | |
+| python:setUIColor | setUIColor(entity, r,g,b, a=1.0) (PyScriptBackend 1-580) | Engine::UI::Hud::setColor | — | — | merge into Engine::UI::Hud::setColor | |
+| python:getUIColor | getUIColor(entity) -> (r,g,b,a) (PyScriptBackend 1-580) | Engine::UI::Hud::color | — | — | merge into Engine::UI::Hud::color | |
+| python:setUIVisible | setUIVisible(entity, visible) (PyScriptBackend 1-580) | Engine::UI::Hud::setVisible | — | — | merge into Engine::UI::Hud::setVisible | |
+| python:isUIVisible | isUIVisible(entity) -> bool (PyScriptBackend 1-580) | Engine::UI::Hud::isVisible | — | — | merge into Engine::UI::Hud::isVisible | |
+| python:setUIPosition | setUIPosition(entity, x, y) (PyScriptBackend 1-580) | Engine::UI::Hud::setPosition | — | — | merge into Engine::UI::Hud::setPosition | |
+| python:getUIPosition | getUIPosition(entity) -> (x,y) (PyScriptBackend 1-580) | Engine::UI::Hud::position | — | — | merge into Engine::UI::Hud::position | |
+| python:setUISize | setUISize(entity, w, h) (PyScriptBackend 1-580) | Engine::UI::Hud::setSize | — | — | merge into Engine::UI::Hud::setSize | |
+| python:getUISize | getUISize(entity) -> (w,h) (PyScriptBackend 1-580) | Engine::UI::Hud::size | — | — | merge into Engine::UI::Hud::size | |
+| python:setUIMaterialParam | setUIMaterialParam(entity, name, x, y=0, z=0, w=0) -> bool (PyScriptBackend 1-580) | Engine::UI::Hud::setMaterialParam | — | — | merge into Engine::UI::Hud::setMaterialParam | |
+| python:setUIText | setUIText(entity: int, text: str) (PyScriptBackend 581-1160) | Engine::UI::Hud::setText | — | — | merge into Engine::UI::Hud::setText | Duplicate id, second listing. |
+| python:getUIText | getUIText(entity: int) -> str (PyScriptBackend 581-1160) | Engine::UI::Hud::text | — | — | merge into Engine::UI::Hud::text | Duplicate id, second listing. |
+| python:setUIColor | setUIColor(entity, r,g,b, a=1.0) (PyScriptBackend 581-1160) | Engine::UI::Hud::setColor | — | — | merge into Engine::UI::Hud::setColor | Duplicate id, second listing. |
+| python:getUIColor | getUIColor(entity) -> (r,g,b,a) (PyScriptBackend 581-1160) | Engine::UI::Hud::color | — | — | merge into Engine::UI::Hud::color | Duplicate id, second listing. |
+| python:setUIVisible | setUIVisible(entity, visible) (PyScriptBackend 581-1160) | Engine::UI::Hud::setVisible | — | — | merge into Engine::UI::Hud::setVisible | Duplicate id, second listing. |
+| python:isUIVisible | isUIVisible(entity) -> bool (PyScriptBackend 581-1160) | Engine::UI::Hud::isVisible | — | — | merge into Engine::UI::Hud::isVisible | Duplicate id, second listing. |
+| python:setUIPosition | setUIPosition(entity, x, y) (PyScriptBackend 581-1160) | Engine::UI::Hud::setPosition | — | — | merge into Engine::UI::Hud::setPosition | Duplicate id, second listing. |
+| python:getUIPosition | getUIPosition(entity) -> (x,y) (PyScriptBackend 581-1160) | Engine::UI::Hud::position | — | — | merge into Engine::UI::Hud::position | Duplicate id, second listing. |
+| python:setUISize | setUISize(entity, w, h) (PyScriptBackend 581-1160) | Engine::UI::Hud::setSize | — | — | merge into Engine::UI::Hud::setSize | Duplicate id, second listing. |
+| python:getUISize | getUISize(entity) -> (w,h) (PyScriptBackend 581-1160) | Engine::UI::Hud::size | — | — | merge into Engine::UI::Hud::size | Duplicate id, second listing. |
+| python:setUIMaterialParam | setUIMaterialParam(entity, name, x, ...) -> bool (PyScriptBackend 581-1160) | Engine::UI::Hud::setMaterialParam | — | — | merge into Engine::UI::Hud::setMaterialParam | Duplicate id, second listing. |
+| cpp:ScriptApi::setUIText | setUIText(world, entityId: uint32_t, text) | Engine::UI::Hud::setText | — | — | merge into Engine::UI::Hud::setText | Becomes HE-internal implementation; world param vanishes. |
+| cpp:ScriptApi::getUIText | getUIText(world, entityId) -> std::string | Engine::UI::Hud::text | — | — | merge into Engine::UI::Hud::text | |
+| cpp:ScriptApi::setUIColor | setUIColor(world, entityId, c: vec4) | Engine::UI::Hud::setColor | — | — | merge into Engine::UI::Hud::setColor | Document precedence UIImage tint, UIText color, UIButton normalColor. |
+| cpp:ScriptApi::getUIColor | getUIColor(world, entityId) -> vec4 | Engine::UI::Hud::color | — | — | merge into Engine::UI::Hud::color | White when none. |
+| cpp:ScriptApi::setUIVisible | setUIVisible(world, entityId, visible) | Engine::UI::Hud::setVisible | — | — | merge into Engine::UI::Hud::setVisible | |
+| cpp:ScriptApi::isUIVisible | isUIVisible(world, entityId) -> bool | Engine::UI::Hud::isVisible | — | — | merge into Engine::UI::Hud::isVisible | |
+| cpp:ScriptApi::setUIPosition | setUIPosition(world, entityId, p: vec2) | Engine::UI::Hud::setPosition | — | — | merge into Engine::UI::Hud::setPosition | |
+| cpp:ScriptApi::getUIPosition | getUIPosition(world, entityId) -> vec2 | Engine::UI::Hud::position | — | — | merge into Engine::UI::Hud::position | |
+| cpp:ScriptApi::setUISize | setUISize(world, entityId, sz: vec2) | Engine::UI::Hud::setSize | — | — | merge into Engine::UI::Hud::setSize | |
+| cpp:ScriptApi::getUISize | getUISize(world, entityId) -> vec2 | Engine::UI::Hud::size | — | — | merge into Engine::UI::Hud::size | |
+| cpp:ScriptApi::setUIMaterialParam | setUIMaterialParam(world, content, entityId, name, value: vec4) -> bool | Engine::UI::Hud::setMaterialParam | — | — | merge into Engine::UI::Hud::setMaterialParam | Value type is Color (not Vec4) for consistency with setColor. |
+
+## Widget
+
+Lifecycle and layers. The layer stack (modal, popup, dropdown) is Widget-owned; native OS dialogs stay in `Dialog`.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| cpp:HE::api::widget::create | create(Ctx&, path: string) -> int (EngineApi.cpp 1681-2100) | Engine::UI::Widget::create | create(asset: Asset<WidgetAsset>) -> Widget | Create Widget | keep | No registry row today (only the HC built-in node); becomes a real row. Invalid handle on failure or without a world. Survivor of all `create` rows. |
+| cpp:HE::api::widget::destroy | destroy(Ctx&, id: int) (EngineApi.cpp 1681-2100) | Engine::UI::Widget::destroy | destroy(widget: Widget) -> void | Destroy Widget | keep | Survivor of all `destroy` rows. |
+| cpp:HE::api::widget::show | show(Ctx&, id: int) (EngineApi.cpp 1681-2100) | Engine::UI::Widget::show | show(widget: Widget) -> void | Show Widget | keep | show/hide pair kept (mirrors HC nodes) next to isVisible; no setVisible(Widget,bool). Survivor of all `show` rows. |
+| cpp:HE::api::widget::hide | hide(Ctx&, id: int) (EngineApi.cpp 1681-2100) | Engine::UI::Widget::hide | hide(widget: Widget) -> void | Hide Widget | keep | Also closes a dialog/popup (same as closeTopLayer for the top layer). Survivor of all `hide` rows. |
+| cpp:HE::api::widget::create | int create(Ctx&, path) (EngineApi.h 871-1305) | Engine::UI::Widget::create | — | — | merge into Engine::UI::Widget::create | Duplicate id: header declaration of the row above. |
+| cpp:HE::api::widget::destroy | void destroy(Ctx&, id) (EngineApi.h 871-1305) | Engine::UI::Widget::destroy | — | — | merge into Engine::UI::Widget::destroy | Duplicate id: header declaration. |
+| cpp:HE::api::widget::show | void show(Ctx&, id) (EngineApi.h 871-1305) | Engine::UI::Widget::show | — | — | merge into Engine::UI::Widget::show | Duplicate id: header declaration. |
+| cpp:HE::api::widget::hide | void hide(Ctx&, id) (EngineApi.h 871-1305) | Engine::UI::Widget::hide | — | — | merge into Engine::UI::Widget::hide | Duplicate id: header declaration. |
+| lua:createWidget | horizon.createWidget(assetPath) -> int (ScriptContext 1-640) | Engine::UI::Widget::create | — | — | merge into Engine::UI::Widget::create | |
+| lua:destroyWidget | horizon.destroyWidget(widgetId) (ScriptContext 1-640) | Engine::UI::Widget::destroy | — | — | merge into Engine::UI::Widget::destroy | |
+| lua:showWidget | horizon.showWidget(widgetId) (ScriptContext 1-640) | Engine::UI::Widget::show | — | — | merge into Engine::UI::Widget::show | |
+| lua:hideWidget | horizon.hideWidget(widgetId) (ScriptContext 1-640) | Engine::UI::Widget::hide | — | — | merge into Engine::UI::Widget::hide | |
+| lua:setWidgetZOrder | horizon.setWidgetZOrder(widgetId, z) (ScriptContext 1-640) | Engine::UI::Widget::setZOrder | — | — | merge into Engine::UI::Widget::setZOrder | |
+| lua:isWidgetVisible | horizon.isWidgetVisible(widgetId) -> bool (ScriptContext 1-640) | Engine::UI::Widget::isVisible | — | — | merge into Engine::UI::Widget::isVisible | |
+| lua:callWidgetFunction | horizon.callWidgetFunction(widgetId, name) -> bool (ScriptContext 1-640) | Engine::UI::Widget::callFunction | — | — | merge into Engine::UI::Widget::callFunction | |
+| lua:createWidget | horizon.createWidget(assetPath) -> int (ScriptContext 641-1280) | Engine::UI::Widget::create | — | — | merge into Engine::UI::Widget::create | Duplicate id, second listing. |
+| lua:destroyWidget | horizon.destroyWidget(widgetId) (ScriptContext 641-1280) | Engine::UI::Widget::destroy | — | — | merge into Engine::UI::Widget::destroy | Duplicate id, second listing. |
+| lua:showWidget | horizon.showWidget(widgetId) (ScriptContext 641-1280) | Engine::UI::Widget::show | — | — | merge into Engine::UI::Widget::show | Duplicate id, second listing. |
+| lua:hideWidget | horizon.hideWidget(widgetId) (ScriptContext 641-1280) | Engine::UI::Widget::hide | — | — | merge into Engine::UI::Widget::hide | Duplicate id, second listing. |
+| lua:setWidgetZOrder | horizon.setWidgetZOrder(widgetId, z) (ScriptContext 641-1280) | Engine::UI::Widget::setZOrder | — | — | merge into Engine::UI::Widget::setZOrder | Duplicate id, second listing. |
+| lua:isWidgetVisible | horizon.isWidgetVisible(widgetId) -> bool (ScriptContext 641-1280) | Engine::UI::Widget::isVisible | — | — | merge into Engine::UI::Widget::isVisible | Duplicate id, second listing. |
+| lua:callWidgetFunction | horizon.callWidgetFunction(widgetId, name) -> bool (ScriptContext 641-1280) | Engine::UI::Widget::callFunction | — | — | merge into Engine::UI::Widget::callFunction | Duplicate id, second listing. |
+| python:createWidget | createWidget(path: str) -> int (PyScriptBackend 1-580) | Engine::UI::Widget::create | — | — | merge into Engine::UI::Widget::create | |
+| python:destroyWidget | destroyWidget(widgetId) (PyScriptBackend 1-580) | Engine::UI::Widget::destroy | — | — | merge into Engine::UI::Widget::destroy | |
+| python:showWidget | showWidget(widgetId) (PyScriptBackend 1-580) | Engine::UI::Widget::show | — | — | merge into Engine::UI::Widget::show | |
+| python:hideWidget | hideWidget(widgetId) (PyScriptBackend 1-580) | Engine::UI::Widget::hide | — | — | merge into Engine::UI::Widget::hide | |
+| python:setWidgetZOrder | setWidgetZOrder(widgetId, z) (PyScriptBackend 1-580) | Engine::UI::Widget::setZOrder | — | — | merge into Engine::UI::Widget::setZOrder | |
+| python:isWidgetVisible | isWidgetVisible(widgetId) -> bool (PyScriptBackend 1-580) | Engine::UI::Widget::isVisible | — | — | merge into Engine::UI::Widget::isVisible | |
+| python:callWidgetFunction | callWidgetFunction(widgetId, name) -> bool (PyScriptBackend 1-580) | Engine::UI::Widget::callFunction | — | — | merge into Engine::UI::Widget::callFunction | |
+| python:createWidget | createWidget(assetPath) -> int (PyScriptBackend 581-1160) | Engine::UI::Widget::create | — | — | merge into Engine::UI::Widget::create | Duplicate id, second listing. |
+| python:destroyWidget | destroyWidget(widgetId) (PyScriptBackend 581-1160) | Engine::UI::Widget::destroy | — | — | merge into Engine::UI::Widget::destroy | Duplicate id, second listing. |
+| python:showWidget | showWidget(widgetId) (PyScriptBackend 581-1160) | Engine::UI::Widget::show | — | — | merge into Engine::UI::Widget::show | Duplicate id, second listing. |
+| python:hideWidget | hideWidget(widgetId) (PyScriptBackend 581-1160) | Engine::UI::Widget::hide | — | — | merge into Engine::UI::Widget::hide | Duplicate id, second listing. |
+| python:setWidgetZOrder | setWidgetZOrder(widgetId, z) (PyScriptBackend 581-1160) | Engine::UI::Widget::setZOrder | — | — | merge into Engine::UI::Widget::setZOrder | Duplicate id, second listing. |
+| python:isWidgetVisible | isWidgetVisible(widgetId) -> bool (PyScriptBackend 581-1160) | Engine::UI::Widget::isVisible | — | — | merge into Engine::UI::Widget::isVisible | Duplicate id, second listing. |
+| python:callWidgetFunction | callWidgetFunction(widgetId, name) -> bool (PyScriptBackend 581-1160) | Engine::UI::Widget::callFunction | — | — | merge into Engine::UI::Widget::callFunction | Duplicate id, second listing. |
+| cpp:ScriptApi::createWidget | createWidget(world, content, path) -> int | Engine::UI::Widget::create | — | — | merge into Engine::UI::Widget::create | HE-internal implementation. |
+| cpp:ScriptApi::destroyWidget | destroyWidget(world, widgetId) | Engine::UI::Widget::destroy | — | — | merge into Engine::UI::Widget::destroy | |
+| cpp:ScriptApi::showWidget | showWidget(world, widgetId) | Engine::UI::Widget::show | — | — | merge into Engine::UI::Widget::show | |
+| cpp:ScriptApi::hideWidget | hideWidget(world, widgetId) | Engine::UI::Widget::hide | — | — | merge into Engine::UI::Widget::hide | |
+| cpp:ScriptApi::setWidgetZOrder | setWidgetZOrder(world, widgetId, z) | Engine::UI::Widget::setZOrder | — | — | merge into Engine::UI::Widget::setZOrder | |
+| cpp:ScriptApi::isWidgetVisible | isWidgetVisible(world, widgetId) -> bool | Engine::UI::Widget::isVisible | — | — | merge into Engine::UI::Widget::isVisible | |
+| cpp:ScriptApi::callWidgetFunction | callWidgetFunction(world, widgetId, fn) -> bool | Engine::UI::Widget::callFunction | — | — | merge into Engine::UI::Widget::callFunction | |
+| widget.setZOrder | setZOrder(widget: Ref, z: Int); exec | Engine::UI::Widget::setZOrder | setZOrder(widget: Widget, z: int) -> void | Set Widget Z-Order | rename | Higher = nearer front. Ref becomes Widget handle. |
+| widget.isVisible | isVisible(widget: Ref) -> visible: Bool; pure | Engine::UI::Widget::isVisible | isVisible(widget: Widget) -> bool | Is Widget Visible | keep | False until show/showModal/openPopup; false after hide or destroy. |
+| widget.callFunction | callFunction(widget: Ref, function: String) -> ok: Bool; exec | Engine::UI::Widget::callFunction | callFunction(widget: Widget, name: String) -> bool | Call Widget Function | rename | Param `function` renamed `name` (keyword risk in Lua/Python); public functions only. |
+| widget.isDesignTime | isDesignTime() -> designTime: Bool; pure | Engine::UI::Widget::isDesignTime | isDesignTime() -> bool | Is Design Time | keep | Static; true only while the widget designer runs Pre Construct. |
+| widget.showModal | showModal(widget: Ref); exec | Engine::UI::Widget::showModal | showModal(widget: Widget) -> void | Show Modal Widget | keep | Dims background, blocks input beneath; closes via closeTopLayer, Escape or Back. Kept in Widget (shares layer stack with popups); not Dialog. |
+| widget.openPopup | openPopup(widget: Ref, x: Float, y: Float); exec | Engine::UI::Widget::openPopup | openPopup(widget: Widget, position: Vec2) -> void | Open Popup | rename | x,y collapse to Vec2 (render-target pixels). |
+| widget.openPopupAtPointer | openPopupAtPointer(widget: Ref); exec | Engine::UI::Widget::openPopupAtPointer | openPopupAtPointer(widget: Widget) -> void | Open Popup At Pointer | keep | Context-menu pattern. Kept separate from openPopup (no optional-position overload, Lua/Python have none). |
+| widget.closeTopLayer | closeTopLayer() -> closed: Bool; exec | Engine::UI::Widget::closeTopLayer | closeTopLayer() -> bool | Close Top Layer | keep | Static; false if no layer was open. Closed widget receives onDismissed. |
+| cpp:ScriptApi::showModalWidget | showModalWidget(world, widgetId) | Engine::UI::Widget::showModal | — | — | merge into Engine::UI::Widget::showModal | Dialog home dropped, Widget owns layers. |
+| cpp:ScriptApi::openWidgetPopup | openWidgetPopup(world, widgetId, x, y) | Engine::UI::Widget::openPopup | — | — | merge into Engine::UI::Widget::openPopup | |
+| cpp:ScriptApi::openWidgetPopupAtPointer | openWidgetPopupAtPointer(world, widgetId) | Engine::UI::Widget::openPopupAtPointer | — | — | merge into Engine::UI::Widget::openPopupAtPointer | |
+| cpp:ScriptApi::closeTopLayer | closeTopLayer(world) -> bool | Engine::UI::Widget::closeTopLayer | — | — | merge into Engine::UI::Widget::closeTopLayer | |
+| cpp:ScriptApi::widgetOfScript | widgetOfScript(world, scriptId: uint32_t) -> int | Engine::UI::Widget::ofScript | ofScript(scriptEntity: Entity) -> Widget | — | rename | Static; widget bound to a script instance, invalid handle if none. No registry row today; see open questions. |
+
+Children and lists.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| widget.addChild | addChild(widget: Ref, parent: String, widgetAsset: String) -> child: Ref; exec | Engine::UI::Widget::addChild | addChild(widget: Widget, parent: String, asset: Asset<WidgetAsset>) -> Widget | Add Widget Child | rename | Grafts asset under the named element; child is a live Widget (invalid handle on failure). `parent` stays an element name. |
+| widget.removeChild | removeChild(widget: Ref, child: Ref) -> ok: Bool; exec | Engine::UI::Widget::removeChild | removeChild(widget: Widget, child: Widget) -> bool | Remove Widget Child | keep | False when not a child. |
+| widget.clearChildren | clearChildren(widget: Ref, parent: String) -> removed: Int; exec | Engine::UI::Widget::clearChildren | clearChildren(widget: Widget, parent: String) -> int | Clear Widget Children | keep | |
+| widget.childRef | childRef(widget: Ref, element: String) -> child: Ref; pure | Engine::UI::Widget::child | child(widget: Widget, element: String) -> Widget | Get Child Widget | rename | Component widget in a named slot; invalid handle when empty. |
+| cpp:ScriptApi::addWidgetChild | addWidgetChild(world, content, widgetId, parentName, assetPath) -> int | Engine::UI::Widget::addChild | — | — | merge into Engine::UI::Widget::addChild | 64-bit InstanceId no longer narrowed: handle holds it. |
+| cpp:ScriptApi::removeWidgetChild | removeWidgetChild(world, widgetId, childId) -> bool | Engine::UI::Widget::removeChild | — | — | merge into Engine::UI::Widget::removeChild | |
+| cpp:ScriptApi::clearWidgetChildren | clearWidgetChildren(world, widgetId, parentName) -> int | Engine::UI::Widget::clearChildren | — | — | merge into Engine::UI::Widget::clearChildren | |
+| cpp:ScriptApi::childWidget | childWidget(world, widgetId, element) -> uint32_t | Engine::UI::Widget::child | — | — | merge into Engine::UI::Widget::child | Returned an instance id typed uint32_t; now a Widget handle. |
+| widget.setListCount | setListCount(widget: Ref, list: String, count: Int) -> ok: Bool; exec | Engine::UI::Widget::setListCount | setListCount(widget: Widget, list: String, count: int) -> bool | Set List Count | keep | ListView virtualization; rows filled via onRowBind; safe inside onRowBind (next frame). |
+| widget.listCount | listCount(widget: Ref, list: String) -> count: Int; pure | Engine::UI::Widget::listCount | listCount(widget: Widget, list: String) -> int | Get List Count | keep | Last count passed to setListCount. |
+| widget.listRow | listRow(widget: Ref, list: String, index: Int) -> row: Ref; pure | Engine::UI::Widget::listRow | listRow(widget: Widget, list: String, index: int) -> Widget | Get List Row | keep | Invalid handle when scrolled out; do not cache (rows are reused). |
+| widget.refreshList | refreshList(widget: Ref, list: String) -> ok: Bool; exec | Engine::UI::Widget::refreshList | refreshList(widget: Widget, list: String) -> bool | Refresh List | keep | Selection is by index and does not follow data after sort/filter. |
+| widget.setListSelected | setListSelected(widget: Ref, list: String, index: Int, selected: Bool) -> ok: Bool; exec | Engine::UI::Widget::setListSelected | setListSelected(widget: Widget, list: String, index: int, selected: bool) -> bool | Set List Selected | keep | Index -1 clears; no-op when list Selection=None. |
+| widget.listSelected | listSelected(widget: Ref, list: String) -> index: Int; pure | Engine::UI::Widget::selectedIndex | selectedIndex(widget: Widget, list: String) -> int | Get List Selected | rename | -1 when none (verified in EngineApi.h); lowest index with Multiple selection. |
+| widget.scrollListToItem | scrollListToItem(widget: Ref, list: String, index: Int) -> ok: Bool; exec | Engine::UI::Widget::scrollListToItem | scrollListToItem(widget: Widget, list: String, index: int) -> bool | Scroll List To Item | keep | |
+| cpp:ScriptApi::setListCount | setListCount(world, widgetId, listName, count) -> bool | Engine::UI::Widget::setListCount | — | — | merge into Engine::UI::Widget::setListCount | |
+| cpp:ScriptApi::listCount | listCount(world, widgetId, listName) -> int | Engine::UI::Widget::listCount | — | — | merge into Engine::UI::Widget::listCount | |
+| cpp:ScriptApi::listRow | listRow(world, widgetId, listName, index) -> int | Engine::UI::Widget::listRow | — | — | merge into Engine::UI::Widget::listRow | |
+| cpp:ScriptApi::refreshList | refreshList(world, widgetId, listName) -> bool | Engine::UI::Widget::refreshList | — | — | merge into Engine::UI::Widget::refreshList | |
+| cpp:ScriptApi::setListSelected | setListSelected(world, widgetId, listName, index, selected) -> bool | Engine::UI::Widget::setListSelected | — | — | merge into Engine::UI::Widget::setListSelected | |
+| cpp:ScriptApi::listSelected | listSelected(world, widgetId, listName) -> int | Engine::UI::Widget::selectedIndex | — | — | merge into Engine::UI::Widget::selectedIndex | Proposals suggested selectedRow; `selectedIndex` chosen (matches the setter's `index`). |
+| cpp:ScriptApi::scrollListToItem | scrollListToItem(world, widgetId, listName, index) -> bool | Engine::UI::Widget::scrollListToItem | — | — | merge into Engine::UI::Widget::scrollListToItem | |
+
+Animation. Two families with distinct names: property tweens (`animate*`, `stopPropertyAnimation`) and authored timeline clips (`playClip*`, `stopClip`, `isClipPlaying`). `stopAllAnimations` stops both, `restoreOriginalState` reverts.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| widget.animate | animate(widget: Ref, element: String, property: String, to: Float, seconds: Float, easing: String) -> ok: Bool; exec | Engine::UI::Widget::animate | animate(widget: Widget, element: String, property: String, to: float, seconds: float, easing: UIEase) -> bool | Animate Number | rename | Easing string becomes `UIEase`. `property` stays String (open per element type). Seconds 0 writes immediately; new tween replaces the old from the current value. |
+| widget.animateColor | animateColor(widget: Ref, element, property, to: Color, seconds, easing: String) -> ok: Bool | Engine::UI::Widget::animateColor | animateColor(widget: Widget, element: String, property: String, to: Color, seconds: float, easing: UIEase) -> bool | Animate Color | rename | Kept as separate name (Lua/Python have no overloads); C++ may also offer `animate` overloads. |
+| widget.animateVec2 | animateVec2(widget: Ref, element, property, to: Vec2, seconds, easing: String) -> ok: Bool | Engine::UI::Widget::animateVec2 | animateVec2(widget: Widget, element: String, property: String, to: Vec2, seconds: float, easing: UIEase) -> bool | Animate Position | rename | HC display name misleading (also Size); open question. |
+| widget.stopAnimation | stopAnimation(widget: Ref, element: String, property: String) -> stopped: Int; exec | Engine::UI::Widget::stopPropertyAnimation | stopPropertyAnimation(widget: Widget, element: String, property: String) -> int | Stop Animating Property | rename | Renamed to avoid clashing with the clip stop; empty property = whole element; no finished event; value stays. |
+| widget.playAnimation | playAnimation(widget: Ref, animation: String, restoreAfterCompleted: Bool, direction: String) -> ok: Bool; exec | Engine::UI::Widget::playClip | playClip(widget: Widget, clip: String, restoreAfterCompleted: bool, direction: WidgetAnimDirection) -> bool | Play Animation | rename | Clip's own Loop flag decides. Direction string today "Forward"/"Backward"/"Ping Pong", unknown fell back to Forward. |
+| widget.playAnimationLooped | playAnimationLooped(widget: Ref, animation: String, loop: Bool, direction: String) -> ok: Bool; exec | Engine::UI::Widget::playClipLooped | playClipLooped(widget: Widget, clip: String, loop: bool, direction: WidgetAnimDirection) -> bool | Play Animation Looped | rename | Explicit loop override; kept separate from playClip to preserve the no-override semantics. |
+| widget.stopAnimationClip | stopAnimationClip(widget: Ref, animation: String) -> stopped: Int; exec | Engine::UI::Widget::stopClip | stopClip(widget: Widget, clip: String) -> int | Stop Animation | rename | Empty name stops all clips of the widget; no finished event. |
+| widget.isPlayingAnimation | isPlayingAnimation(widget: Ref, animation: String) -> playing: Bool; pure | Engine::UI::Widget::isClipPlaying | isClipPlaying(widget: Widget, clip: String) -> bool | Is Animation Playing | rename | |
+| widget.stopAllAnimations | stopAllAnimations(widget: Ref) -> stopped: Int; exec | Engine::UI::Widget::stopAllAnimations | stopAllAnimations(widget: Widget) -> int | Stop All Animations | keep | Equals stopClip("") + stopPropertyAnimation per element; values stay. |
+| widget.restoreOriginalState | restoreOriginalState(widget: Ref) -> restored: Int; exec | Engine::UI::Widget::restoreOriginalState | restoreOriginalState(widget: Widget) -> int | Restore Original State | keep | Stops everything and restores pre-animation values. |
+| cpp:ScriptApi::animateNumber | animateNumber(world, widgetId, elemName, prop, to: float, seconds, easing: string) -> bool | Engine::UI::Widget::animate | — | — | merge into Engine::UI::Widget::animate | `animateFloat` rename dropped, registry name `animate` kept. |
+| cpp:ScriptApi::animateColor | animateColor(world, widgetId, elemName, prop, to: vec4, seconds, easing) -> bool | Engine::UI::Widget::animateColor | — | — | merge into Engine::UI::Widget::animateColor | |
+| cpp:ScriptApi::animateVec2 | animateVec2(world, widgetId, elemName, prop, to: vec2, seconds, easing) -> bool | Engine::UI::Widget::animateVec2 | — | — | merge into Engine::UI::Widget::animateVec2 | |
+| cpp:ScriptApi::stopAnimation | stopAnimation(world, widgetId, elemName, prop) -> int | Engine::UI::Widget::stopPropertyAnimation | — | — | merge into Engine::UI::Widget::stopPropertyAnimation | |
+| cpp:ScriptApi::stopAllAnimations | stopAllAnimations(world, widgetId) -> int | Engine::UI::Widget::stopAllAnimations | — | — | merge into Engine::UI::Widget::stopAllAnimations | |
+| cpp:ScriptApi::restoreOriginalState | restoreOriginalState(world, widgetId) -> int | Engine::UI::Widget::restoreOriginalState | — | — | merge into Engine::UI::Widget::restoreOriginalState | |
+| cpp:ScriptApi::playClip | playClip(world, widgetId, clip, loop: bool, direction: string) -> bool | Engine::UI::Widget::playClipLooped | — | — | merge into Engine::UI::Widget::playClipLooped | This one passes the loop override, so it is the `Looped` survivor (not `playClip`). |
+| cpp:ScriptApi::playClipAsAuthored | playClipAsAuthored(world, widgetId, clip, restore, direction) -> bool | Engine::UI::Widget::playClip | — | — | merge into Engine::UI::Widget::playClip | |
+| cpp:ScriptApi::stopClip | stopClip(world, widgetId, clip) -> int | Engine::UI::Widget::stopClip | — | — | merge into Engine::UI::Widget::stopClip | |
+| cpp:ScriptApi::isClipPlaying | isClipPlaying(world, widgetId, clip) -> bool | Engine::UI::Widget::isClipPlaying | — | — | merge into Engine::UI::Widget::isClipPlaying | |
+
+Widget events (HorizonCode engine events, hook `onX`, delivered to the widget graph). `element` is the widget element index (`elem=true` rows); kept as `int` until an element handle exists. Exec events carry no payload; `elem=false` events go to the whole graph.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| event:PreConstruct | onPreConstruct() exec, elem=false | Engine::UI::Widget::onPreConstruct | onPreConstruct() -> void | PreConstruct | keep | Runs before any Construct of host and embeds. |
+| event:OnClicked | onClicked() exec, elem=true | Engine::UI::Widget::onClicked | onClicked(element: int) -> void | OnClicked | keep | |
+| event:OnPressed | onPressed() exec, elem=true | Engine::UI::Widget::onPressed | onPressed(element: int) -> void | OnPressed | keep | |
+| event:OnReleased | onReleased() exec, elem=true | Engine::UI::Widget::onReleased | onReleased(element: int) -> void | OnReleased | keep | |
+| event:OnHovered | onHovered() exec, elem=true | Engine::UI::Widget::onHovered | onHovered(element: int) -> void | OnHovered | keep | Possible duplicate of onMouseEnter, see open questions. |
+| event:OnUnhovered | onUnhovered() exec, elem=true | Engine::UI::Widget::onUnhovered | onUnhovered(element: int) -> void | OnUnhovered | keep | Possible duplicate of onMouseLeave. |
+| event:OnMouseEnter | onMouseEnter() exec, elem=true | Engine::UI::Widget::onMouseEnter | onMouseEnter(element: int) -> void | OnMouseEnter | keep | Not merged: unverified whether both fire. |
+| event:OnMouseLeave | onMouseLeave() exec, elem=true | Engine::UI::Widget::onMouseLeave | onMouseLeave(element: int) -> void | OnMouseLeave | keep | |
+| event:OnFocused | onFocused() exec, elem=true | Engine::UI::Widget::onFocused | onFocused(element: int) -> void | OnFocused | keep | |
+| event:OnUnfocused | onUnfocused() exec, elem=true | Engine::UI::Widget::onUnfocused | onUnfocused(element: int) -> void | OnUnfocused | keep | |
+| event:OnTextChanged | onTextChanged(String) elem=true | Engine::UI::Widget::onTextChanged | onTextChanged(element: int, text: String) -> void | OnTextChanged | keep | |
+| event:OnTextCommitted | onTextCommitted(String) elem=true | Engine::UI::Widget::onTextCommitted | onTextCommitted(element: int, text: String) -> void | OnTextCommitted | keep | Enter or blur. |
+| event:OnValueChanged | onValueChanged(Float) elem=true | Engine::UI::Widget::onValueChanged | onValueChanged(element: int, value: float) -> void | OnValueChanged | keep | |
+| event:OnCheckChanged | onCheckChanged(Bool) elem=true | Engine::UI::Widget::onCheckChanged | onCheckChanged(element: int, checked: bool) -> void | OnCheckChanged | keep | |
+| event:OnSelectionChanged | onSelectionChanged(Int) elem=true | Engine::UI::Widget::onSelectionChanged | onSelectionChanged(element: int, index: int) -> void | OnSelectionChanged | keep | |
+| event:OnDateChanged | onDateChanged(String) elem=true | Engine::UI::Widget::onDateChanged | onDateChanged(element: int, date: String) -> void | OnDateChanged | keep | ISO "YYYY-MM-DD"; switch to a Core::DateTime date type if one appears. |
+| event:OnColorChanged | onColorChanged(Color) elem=true | Engine::UI::Widget::onColorChanged | onColorChanged(element: int, color: Color) -> void | OnColorChanged | keep | |
+| event:OnAnimationFinished | onAnimationFinished(String) elem=true | Engine::UI::Widget::onAnimationFinished | onAnimationFinished(element: int, property: String) -> void | OnAnimationFinished | keep | Property tween finished (not Animation::Animator). |
+| event:OnClipFinished | onClipFinished(String) elem=false | Engine::UI::Widget::onClipFinished | onClipFinished(clip: String) -> void | OnClipFinished | keep | No element by design. |
+| event:OnRowBind | onRowBind(Int) elem=true | Engine::UI::Widget::onRowBind | onRowBind(element: int, item: int) -> void | OnRowBind | keep | ListView asks to fill one row (item index). |
+| event:OnRowActivated | onRowActivated(Int) elem=true | Engine::UI::Widget::onRowActivated | onRowActivated(element: int, item: int) -> void | OnRowActivated | keep | |
+| event:OnHeaderClicked | onHeaderClicked(Int) elem=true | Engine::UI::Widget::onHeaderClicked | onHeaderClicked(element: int, column: int) -> void | OnHeaderClicked | keep | |
+| event:OnNodeToggled | onNodeToggled(Int) elem=true | Engine::UI::Widget::onNodeToggled | onNodeToggled(element: int, node: int) -> void | OnNodeToggled | keep | |
+| event:OnRightClicked | onRightClicked() exec, elem=true | Engine::UI::Widget::onRightClicked | onRightClicked(element: int) -> void | OnRightClicked | keep | |
+| event:OnFileDropped | onFileDropped(String) elem=true | Engine::UI::Widget::onFileDropped | onFileDropped(element: int, path: String) -> void | OnFileDropped | keep | One event per file; bubbles. |
+| event:OnLinkClicked | onLinkClicked(String) elem=true | Engine::UI::Widget::onLinkClicked | onLinkClicked(element: int, linkId: String) -> void | OnLinkClicked | keep | |
+| event:OnDragStarted | onDragStarted() exec, elem=true | Engine::UI::Widget::onDragStarted | onDragStarted(element: int) -> void | OnDragStarted | keep | |
+| event:OnDragMoved | onDragMoved(Vec2) elem=true | Engine::UI::Widget::onDragMoved | onDragMoved(element: int, position: Vec2) -> void | OnDragMoved | keep | Pointer in source canvas units. |
+| event:OnDragEnded | onDragEnded(Bool) elem=true | Engine::UI::Widget::onDragEnded | onDragEnded(element: int, accepted: bool) -> void | OnDragEnded | keep | |
+| event:OnDragEnter | onDragEnter(String) elem=true | Engine::UI::Widget::onDragEnter | onDragEnter(element: int, payload: String) -> void | OnDragEnter | keep | |
+| event:OnDragLeave | onDragLeave() exec, elem=true | Engine::UI::Widget::onDragLeave | onDragLeave(element: int) -> void | OnDragLeave | keep | |
+| event:OnDrop | onDrop(String) elem=true | Engine::UI::Widget::onDrop | onDrop(element: int, payload: String) -> void | OnDrop | keep | |
+| event:OnDismissed | onDismissed() exec, elem=false | Engine::UI::Widget::onDismissed | onDismissed() -> void | OnDismissed | keep | Moved from the proposed Dialog home: fires on the widget's own graph when a modal/popup/menu layer closes. |
+
+## Theme
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| theme.set | set(themeAsset: String) -> ok: Bool; exec | Engine::UI::Theme::set | set(theme: Asset<ThemeAsset>) -> bool | Set Theme | rename | Colour-role bindings update immediately; false if asset missing/unreadable. Log prefix "theme.set:" must follow the new path. |
+| theme.setMode | setMode(mode: String) -> void; exec | Engine::UI::Theme::setPreference | setPreference(preference: ThemePreference) -> void | Set Theme Mode | rename | Sets the PREFERENCE (rule), pairs with `preference()`. Invalid-string case disappears. Persisted by NAME, keep the name mapping for save files. |
+| theme.getMode | mode() -> mode: String; pure (default "Dark") | Engine::UI::Theme::mode | mode() -> ThemeMode | Get Theme Mode | keep | Resolved mode, never System. |
+| theme.getPreference | preference() -> preference: String; pure (default "System") | Engine::UI::Theme::preference | preference() -> ThemePreference | Get Theme Preference | keep | |
+| theme.setFontScale | setFontScale(scale: Float) -> void; exec | Engine::UI::Theme::setFontScale | setFontScale(scale: float) -> void | Set Text Size | keep | 1 = authored, clamped 0.5..3; scales text only. |
+| theme.getFontScale | fontScale() -> scale: Float; pure (default 1.0) | Engine::UI::Theme::fontScale | fontScale() -> float | Get Text Size | keep | Returns the clamped value in effect. |
+| cpp:ScriptApi::setTheme | setTheme(world, content, path) -> bool | Engine::UI::Theme::set | — | — | merge into Engine::UI::Theme::set | |
+| cpp:ScriptApi::setThemeMode | setThemeMode(world, mode: string) | Engine::UI::Theme::setPreference | — | — | merge into Engine::UI::Theme::setPreference | Also used by the editor dropdown (HcEditorUtil.cpp:1938). |
+| cpp:ScriptApi::themeMode | themeMode(world) -> string | Engine::UI::Theme::mode | — | — | merge into Engine::UI::Theme::mode | |
+| cpp:ScriptApi::themePreference | themePreference(world) -> string | Engine::UI::Theme::preference | — | — | merge into Engine::UI::Theme::preference | |
+| cpp:ScriptApi::setFontScale | setFontScale(world, scale) | Engine::UI::Theme::setFontScale | — | — | merge into Engine::UI::Theme::setFontScale | |
+| cpp:ScriptApi::fontScale | fontScale(world) -> float | Engine::UI::Theme::fontScale | — | — | merge into Engine::UI::Theme::fontScale | |
+
+## Cursor
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| cursor.setVisible | setVisible(show: Bool) -> void; exec | Engine::UI::Cursor::setVisible | setVisible(visible: bool) -> void | Set Cursor Visible | rename | Process-wide (not per window). Param `show` becomes `visible`. Survivor of all show/hide cursor rows. Check overlap with Input::Mouse capture/lock. |
+| lua:showCursor | horizon.showCursor() (ScriptContext 1-640) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | showCursor/hideCursor collapse into setVisible(bool). |
+| lua:hideCursor | horizon.hideCursor() (ScriptContext 1-640) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | |
+| lua:showCursor | horizon.showCursor() (ScriptContext 641-1280) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | Duplicate id, second listing. |
+| lua:hideCursor | horizon.hideCursor() (ScriptContext 641-1280) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | Duplicate id, second listing. |
+| python:showCursor | showCursor() (PyScriptBackend 1-580) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | |
+| python:hideCursor | hideCursor() (PyScriptBackend 1-580) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | |
+| python:showCursor | showCursor() (PyScriptBackend 581-1160) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | Duplicate id, second listing. |
+| python:hideCursor | hideCursor() (PyScriptBackend 581-1160) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | Duplicate id, second listing. |
+| cpp:ScriptApi::setCursorVisible | setCursorVisible(show: bool) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | No-op without a host hook. |
+| cpp:ScriptApi::setCursorHook | setCursorHook(hook: std::function<void(bool)>) | (HE-internal) | — | — | remove | Host wiring (GameApplication, EditorApplication); stays HE-internal, not in Engine::. |
+| ui.pointerOverUI | pointerOverUI() -> over: Bool; pure | Engine::UI::Cursor::isPointerOverUI | isPointerOverUI() -> bool | Is Pointer Over UI | rename | Placed in Cursor: it covers entity UI and widgets, so neither Hud nor Widget fits. Per-frame snapshot; false without world or while the mouse is captured. Survivor of both pointerOverUI rows. |
+| cpp:ScriptApi::pointerOverUI | pointerOverUI(world) -> bool | Engine::UI::Cursor::isPointerOverUI | — | — | merge into Engine::UI::Cursor::isPointerOverUI | Proposed as Widget::isPointerOver; unified here. |
+
+## Dialog
+
+Native blocking OS dialogs (script thread blocks, SDL events pumped). Widget layers are in `Widget`.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| dialog.message | message(title: String, text: String, kind: Int) -> void; exec, blocking | Engine::UI::Dialog::showMessage | showMessage(title: String, text: String, kind: MessageKind) -> void | Show Message Dialog | rename | `kind` int 0/1/2 becomes `MessageKind`; any other int used to mean info. Hidden mode (HE_HIDDEN_WINDOW): only logs. |
+| dialog.confirm | confirm(title, text, affirmative, negative) -> confirmed: Bool; exec, blocking | Engine::UI::Dialog::confirm | confirm(title: String, text: String, affirmative: String, negative: String) -> bool | Show Confirm Dialog | keep | Empty labels default "OK"/"Cancel"; true = first button (Return); hidden mode and SDL failure answer false. |
+| dialog.openFile | openFile(filter: String) -> path: String; exec, blocking | Engine::UI::Dialog::openFile | openFile(filter: String) -> String | Open File Dialog | keep | Filter "Name:ext1;ext2" or empty (free-form, not an enum). Empty string on cancel/error/5 min timeout. SIDE EFFECT: result is granted to FileSystem rows for the session (fs::grantPath); keep grantPath tied to the pickers only. Hidden mode is not handled (waits up to 5 min). |
+| dialog.saveFile | saveFile(filter: String) -> path: String; exec, blocking | Engine::UI::Dialog::saveFile | saveFile(filter: String) -> String | Save File Dialog | keep | Same grant side effect and filter format as openFile. |
+| dialog.pickFolder | pickFolder() -> path: String; exec, blocking | Engine::UI::Dialog::pickFolder | pickFolder() -> String | Pick Folder Dialog | keep | Everything inside the folder becomes reachable to FileSystem rows. |
+
+## New enums
+
+- `UIEase`: Linear, InQuad, OutQuad, InOutQuad, InCubic, OutCubic, InOutCubic, OutBack (matches engine `UIEase` order; old strings "Linear", "In Quad", ... "Out Back"; unknown name used to fall back to Linear). Used by `Widget::animate/animateColor/animateVec2`.
+- `WidgetAnimDirection`: Forward, Backward, PingPong (old strings "Forward", "Backward", "Ping Pong"). Used by `Widget::playClip/playClipLooped`.
+- `ThemePreference`: Light, Dark, System. Used by `Theme::setPreference/preference`.
+- `ThemeMode`: Light, Dark (resolved mode, never System). Used by `Theme::mode`.
+- `MessageKind`: Info (0, also any other int before), Warning (1), Error (2). Used by `Dialog::showMessage`.
+
+New handle type: `Engine::UI::Widget` (replaces P::Ref/int widget ids; has `isValid()`).
+
+## Moved to other modules
+
+None. `Hud::setMaterialParam` stays in UI (it targets the UIImage's material) but is a merge candidate with Rendering::Material, see below.
+
+## Open questions for the owner
+
+1. `Cursor::isPointerOverUI` (from `ui.pointerOverUI`): kept in Cursor because it spans entity UI and widgets; alternative is Input::Mouse. Which?
+2. `Hud::setMaterialParam` mutates the shared material asset. Keep as a Hud row, or merge into a Rendering::Material setter taking an Entity/UIImage target?
+3. Layer functions (`showModal`, `openPopup*`, `closeTopLayer`, `onDismissed`) were proposed for Dialog by some readers and Widget by others; this file puts them in Widget and keeps Dialog for native OS dialogs. Confirm.
+4. File pickers (`openFile`, `saveFile`, `pickFolder`) stay in `Dialog` but have a permission side effect on Storage::FileSystem; move to FileSystem instead?
+5. `onHovered`/`onMouseEnter` and `onUnhovered`/`onMouseLeave` look like duplicates; not merged because it is unverified whether both fire. Verify and merge.
+6. Event `element: int` could become a `WidgetElement` handle; `property` in `animate*`/`onAnimationFinished` could become a `WidgetProperty` enum; list selection mode (None/Single/Multiple) could become `ListSelectionMode`. All deferred (open sets today / designer-set).
+7. `Widget::ofScript(Entity)` has no registry row today (only `ScriptApi::widgetOfScript`); expose it as a real row or keep HE-internal? Its argument is a script-instance id, verify it is an Entity.
+8. `Cursor` has no getter; add `isVisible()`? Also the `cursor` group is reportedly missing from `isScriptGroup`, so Lua/Python only reached it through the flat `showCursor/hideCursor`; the new row must be exposed to scripts.
+9. HC display name "Animate Position" for `animateVec2` is misleading (also Size); rename to "Animate Vec2"?
+10. `Theme::set` was also proposed as `setTheme`; `set` chosen because the path already says Theme.
+11. Hud colour setters: Lua/Python flat `setUIColor(id, r,g,b[,a=1])` loses the optional alpha; the typed `Color` always carries alpha. Accept?

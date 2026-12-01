@@ -1,0 +1,175 @@
+# Engine::Platform — API inventory (Thema 360)
+
+Everything that talks to the operating system: the application lifecycle, windows, menu bar, tray, notifications, clipboard, child processes, printing and hardware queries. Old rows `app.*`, `window.*`, `clipboard.*`, `hardware.*`, `print.*`, `process.*` are split by topic. No compatibility aliases are kept.
+
+Conventions used below: main-window functions are free functions in `Window`; secondary windows are the handle `Engine::Platform::Window::Window` (obtained from `Window::open` or `Window::main()`). Sizes are `Vec2` in logical points everywhere. Getters are plain nouns or `is`/`has`. Permission-gated rows (files, processes) keep their gating; the permission model itself stays engine-internal.
+
+## App
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| app.quit | quit() -> void, exec | Engine::Platform::App::quit | quit() -> void | Quit Application | keep | In the editor stops play mode. Unbound host: warn once. |
+| app.requestRedraw | requestRedraw() -> void, exec | Engine::Platform::App::requestRedraw | requestRedraw() -> void | Request Redraw | keep | Silent no-op when unbound (games redraw every frame). |
+| app.setAutostart | setAutostart(enabled: Bool) -> void, exec | Engine::Platform::App::setAutostart | setAutostart(enabled: bool) -> void | Set Start at Login | keep | Needs the "Run other programs" permission (checked first, silent when denied). |
+| app.autostart | autostart() -> enabled: Bool | Engine::Platform::App::isAutostartEnabled | isAutostartEnabled() -> bool | Starts at Login | rename | Reads the OS registration. No permission check. |
+| cpp:HE::api::settings::install | install(host: Host) -> void | (internal) HE::installSettingsHost | not public | n/a | remove | Host plumbing, not scripted. Stays in HE::. Settings store has no Platform owner (see open questions). |
+| cpp:HE::api::settings::uninstall | uninstall() -> void | (internal) HE::uninstallSettingsHost | not public | n/a | remove | Same group as install. Original proposal said "merge"; there is no public survivor, so internal. |
+| cpp:HE::api::settings::installed | installed() -> bool | (internal) HE::hasSettingsHost | not public | n/a | remove | Host only. |
+| cpp:HE::api::settings::values | values() -> const Values& | (internal) HE::settingsValues | not public | n/a | remove | Host only (camera rig reads it). Type Values becomes PlayerSettings internally. |
+| cpp:HE::api::settings::set | set(v: const Values&) -> void | (internal) HE::setSettingsValues | not public | n/a | remove | Host/test only. |
+| event:OnInit | onInit() exec, elem=false | Engine::Platform::App::onInit | onInit() -> void | On Init | keep | Application (Game Instance) initialised. Semantics inferred, verify. |
+| event:OnShutdown | onShutdown() exec, elem=false | Engine::Platform::App::onShutdown | onShutdown() -> void | On Shutdown | keep | Application shutting down. Inferred, verify. |
+
+## Window
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| app.setTitle | setTitle(title: String) -> void, exec | Engine::Platform::Window::Window::setTitle | Window.setTitle(title: String) -> void (main window: `Window::main().setTitle(t)`) | Set Window Title | merge | Merge into window.setTitle (main window = id 0, identical behaviour). Ignored in editor; warn once unbound in game. |
+| app.setSize | setSize(width: Int, height: Int) -> void, exec | Engine::Platform::Window::Window::setSize | Window.setSize(size: Vec2) -> void (main window via `Window::main()`) | Set Window Size | merge | Merge into window.setSize. Unified on Vec2 logical points to match size(). width/height <= 0 refused with warning. |
+| app.size | size() -> size: Vec2 | Engine::Platform::Window::Window::size | Window.size() -> Vec2 | Get Window Size | merge | Merged as handle getter (main window via `Window::main()`). Logical points; (0,0) when unbound. |
+| app.minimize | minimize() -> void, exec | Engine::Platform::Window::minimize | minimize() -> void | Minimize Window | keep | Main window only. Moved from App. |
+| app.maximize | maximize(maximized: Bool) -> void, exec | Engine::Platform::Window::setMaximized | setMaximized(maximized: bool) -> void | Maximize Window | rename | false restores. Setter naming, pairs with isMaximized. |
+| app.isMaximized | isMaximized() -> Bool | Engine::Platform::Window::isMaximized | isMaximized() -> bool | Is Window Maximized | keep | Silent false when unbound (polled every frame). |
+| app.setFullscreen | setFullscreen(fullscreen: Bool) -> void, exec | Engine::Platform::Window::setFullscreen | setFullscreen(fullscreen: bool) -> void | Set Fullscreen | rename | Player choice, persisted by Quality/settings save; editor preview only remembers. Module changes App -> Window. |
+| app.isFullscreen | isFullscreen() -> Bool | Engine::Platform::Window::isFullscreen | isFullscreen() -> bool | Is Fullscreen | rename | Module changes only. |
+| window.open | open(title: String, width: Int, height: Int) -> window: Int | Engine::Platform::Window::open | open(title: String, size: Vec2) -> Window | Open Window | rename | Returns handle Window; invalid handle (isValid() == false) when refused (editor, renderer without multi-window; today id 0). size <= 0 clamps to 640x480. |
+| window.close | close(window: Int) -> void | Engine::Platform::Window::Window::close | Window.close() -> void | Close Window | rename | Fires OnWindowClosed, destroys hung widgets. Closing the main window is refused with a warning (use App::quit). |
+| window.setTitle | setTitle(window: Int, title: String) -> void | Engine::Platform::Window::Window::setTitle | Window.setTitle(title: String) -> void | Set Title Of Window | rename | Survivor of window.setTitle / app.setTitle. |
+| window.setSize | setSize(window: Int, width: Int, height: Int) -> void | Engine::Platform::Window::Window::setSize | Window.setSize(size: Vec2) -> void | Set Size Of Window | rename | Survivor of window.setSize / app.setSize. Logical points, both positive. |
+| window.show | show(window: Int, widget: Ref) -> void | Engine::Platform::Window::Window::show | Window.show(widget: Widget) -> void | Show Widget In Window | rename | Real move; main window moves a widget back. Sets the window before showing (avoids one frame in the old window). |
+| cpp:ScriptApi::showWidgetInWindow | showWidgetInWindow(world, widgetId: int, windowId: uint32_t) -> void | Engine::Platform::Window::Window::show | merge into Window.show(widget: Widget) | n/a | merge | Internal helper behind window.show; no separate public function. Order setWidgetWindow then showWidget must be kept inside. |
+| event:OnWindowClosed | onWindowClosed(Int) elem=true | Engine::Platform::Window::onWindowClosed | onWindowClosed(element: int, window: Window) -> void | On Window Closed | keep | Payload typed as Window handle. Fires while the window exists; its widgets are already gone. |
+| event:OnWindowFocusChanged | onWindowFocusChanged(Bool) elem=false | Engine::Platform::Window::onWindowFocusChanged | onWindowFocusChanged(focused: bool) -> void | On Window Focus Changed | keep | Main window gained/lost OS focus. |
+
+Handle `Engine::Platform::Window::Window`: methods `isValid()`, `close()`, `setTitle`, `setSize`, `size`, `show(Widget)`; `Window::main()` returns the main window (id 0, `close()` refused).
+
+## Tray
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| app.showTray | showTray(tooltip: String) -> void | Engine::Platform::Tray::show | show(tooltip: String) -> void | Show Tray Icon | rename | Again only updates the tooltip. Packaged app only; editor logs once. |
+| app.hideTray | hideTray() -> void | Engine::Platform::Tray::hide | hide() -> void | Hide Tray Icon | rename | Also removed on exit. |
+| app.addTrayItem | addTrayItem(id: String, label: String) -> void | Engine::Platform::Tray::addItem | addItem(id: String, label: String) -> void | Add Tray Item | rename | Empty id rejected; empty label uses id. |
+| app.clearTrayMenu | clearTrayMenu() -> void | Engine::Platform::Tray::clearMenu | clearMenu() -> void | Clear Tray Menu | rename | Keeps the icon. |
+| event:OnTrayItem | onTrayItem(String) elem=true | Engine::Platform::Tray::onTrayItem | onTrayItem(element: int, id: String) -> void | On Tray Item | keep | Delivers entry id, not label. |
+
+## Menu
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| app.addMenu | addMenu(id: String, label: String) -> void | Engine::Platform::Menu::add | add(id: String, label: String) -> void | Add Menu | rename | Drops the redundant "Menu" in the name. Same id twice = one menu. macOS: system bar. |
+| app.addMenuItem | addMenuItem(menu: String, id: String, label: String, shortcut: String) -> void | Engine::Platform::Menu::addItem | addItem(menu: String, id: String, label: String, shortcut: String) -> void | Add Menu Item | rename | Shortcut stays last, empty = none. Chord string like "Ctrl+Shift+S" (Ctrl = Command on macOS). Unparsable chord dropped with warning. |
+| app.addMenuSeparator | addMenuSeparator(menu: String) -> void | Engine::Platform::Menu::addSeparator | addSeparator(menu: String) -> void | Add Menu Separator | rename | |
+| app.clearMenuBar | clearMenuBar() -> void | Engine::Platform::Menu::clear | clear() -> void | Clear Menu Bar | rename | Rebuild menus by clear + add. |
+| app.setMenuItemEnabled | setMenuItemEnabled(id: String, enabled: Bool) -> void | Engine::Platform::Menu::setItemEnabled | setItemEnabled(id: String, enabled: bool) -> void | Set Menu Item Enabled | rename | By entry id. Disabled row blocks its shortcut. |
+| app.setMenuItemChecked | setMenuItemChecked(id: String, checked: Bool) -> void | Engine::Platform::Menu::setItemChecked | setItemChecked(id: String, checked: bool) -> void | Set Menu Item Checked | rename | Choosing a row does not toggle the mark. |
+| app.menuItemEnabled | menuItemEnabled(id: String) -> Bool | Engine::Platform::Menu::isItemEnabled | isItemEnabled(id: String) -> bool | Is Menu Item Enabled | rename | False for unknown id. |
+| app.menuItemChecked | menuItemChecked(id: String) -> Bool | Engine::Platform::Menu::isItemChecked | isItemChecked(id: String) -> bool | Is Menu Item Checked | rename | False for unknown id. |
+| event:OnMenuItem | onMenuItem(String) elem=true | Engine::Platform::Menu::onMenuItem | onMenuItem(element: int, id: String) -> void | On Menu Item | keep | Fires for clicks and shortcuts. |
+
+## Notification
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| app.notify | notify(title: String, text: String) -> Bool | Engine::Platform::Notification::show | show(title: String, text: String) -> bool | Notify | rename | True = system accepted it, not read. False + warning if unbound or both strings empty. macOS needs the packaged app. |
+| app.notifyAvailable | notifyAvailable() -> Bool | Engine::Platform::Notification::isAvailable | isAvailable() -> bool | Notifications Available | rename | False in editor preview and Linux without notify-send. |
+
+## Clipboard
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| clipboard.getText | getText() -> String | Engine::Platform::Clipboard::text | text() -> String | Get Clipboard Text | rename | Empty on failure or empty clipboard (indistinguishable; use hasText). |
+| clipboard.setText | setText(text: String) -> void | Engine::Platform::Clipboard::setText | setText(text: String) -> void | Set Clipboard Text | keep | Warns on failure. |
+| clipboard.hasText | hasText() -> Bool | Engine::Platform::Clipboard::hasText | hasText() -> bool | Has Clipboard Text | keep | |
+
+## Process
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| process.run | run(exe: String, args: String[], timeoutSeconds: Float) -> ok, exitCode, out, err | Engine::Platform::Process::run | run(exe: String, args: String[], timeoutSeconds: float) -> ProcessResult | Run Program | keep | Blocks the frame. timeoutSeconds <= 0 means 30 s default (not infinite). Permission "Run other programs". Struct ProcessResult{ok, exitCode, out, err} (HC keeps four result pins). |
+| process.openUrl | openUrl(url: String) -> Bool | Engine::Platform::Process::openUrl | openUrl(url: String) -> bool | Open URL | keep | SDL_OpenURL, no shell. Permission-gated. |
+| process.which | which(exe: String) -> String | Engine::Platform::Process::which | which(exe: String) -> String | Find Program | keep | Not permission-gated (runs nothing). |
+| cpp:HE::api::perm::set | set(g: const Grants&) -> void | (internal) HE::perm::set | not public | n/a | remove | Permission host hook; stays in HE::. |
+| cpp:HE::api::perm::get | get() -> const Grants& | (internal) HE::perm::get | not public | n/a | remove | Optional later: Engine::Platform::Permissions read-only getters (open question). |
+| cpp:HE::api::perm::allowed | allowed(granted: bool, row: const char*) -> bool | (internal) HE::perm::allowed | not public | n/a | remove | Row argument (log text) must switch from old registry id to the new function path. |
+
+## Printing
+
+NEW-SUBMODULE: Platform::Printing (no existing submodule fits printing).
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| print.toPdf | toPdf(path: String, text: String, title: String) -> Bool | Engine::Platform::Printing::toPdf | toPdf(path: String, text: String, title: String) -> bool | Write PDF | rename | NEW-SUBMODULE: Platform::Printing. Permission "Files outside the project" for every path. Courier 10pt A4 text-only, non-Latin-1 becomes '?'. |
+| print.file | file(path: String) -> Bool | Engine::Platform::Printing::printFile | printFile(path: String) -> bool | Print File | rename | NEW-SUBMODULE: Platform::Printing. Needs "Run other programs" (runs `lp`). True = handed over, not printed. Default printer only. |
+| print.available | available() -> Bool | Engine::Platform::Printing::isAvailable | isAvailable() -> bool | Printing Available | rename | NEW-SUBMODULE: Platform::Printing. Ungated; false on Windows. |
+
+## Hardware
+
+All read-only, pure, no permission. Missing values read as empty/0, never a guess. Overloads `gpuName()`/`gpuName(index)` and `displayName()`/`displayName(index)` are intended (active vs. by index).
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| hardware.cpuName | cpuName() -> String | Engine::Platform::Hardware::cpuName | cpuName() -> String | Get CPU Name | keep | |
+| hardware.cpuCores | cpuCores() -> Int | Engine::Platform::Hardware::cpuCores | cpuCores() -> int | Get CPU Cores | keep | Physical cores, 0 unknown. |
+| hardware.cpuThreads | cpuThreads() -> Int | Engine::Platform::Hardware::cpuThreads | cpuThreads() -> int | Get CPU Threads | keep | Logical processors. |
+| hardware.cpuArch | cpuArch() -> String | Engine::Platform::Hardware::cpuArchitecture | cpuArchitecture() -> CpuArchitecture | Get CPU Architecture | rename | Closed set x64/arm64/x86 verified in header docs. Enum CpuArchitecture. |
+| hardware.ramTotalMB | ramTotalMB() -> Int | Engine::Platform::Hardware::ramTotalMB | ramTotalMB() -> int | Get RAM Total | keep | Unit suffix kept. |
+| hardware.ramFreeMB | ramFreeMB() -> Int | Engine::Platform::Hardware::ramFreeMB | ramFreeMB() -> int | Get RAM Free | keep | Live read each call. |
+| hardware.gpuName | gpuName() -> String | Engine::Platform::Hardware::gpuName | gpuName() -> String | Get GPU Name | keep | Active renderer GPU. Overloaded with gpuName(index). |
+| hardware.gpuVendor | gpuVendor() -> String | Engine::Platform::Hardware::gpuVendor | gpuVendor() -> GpuVendor | Get GPU Vendor | keep | Enum GpuVendor; Unknown when empty. Handy for Upscaling availability checks. |
+| hardware.gpuDriver | gpuDriver() -> String | Engine::Platform::Hardware::gpuDriver | gpuDriver() -> String | Get GPU Driver | keep | |
+| hardware.gpuVramMB | gpuVramMB() -> Int | Engine::Platform::Hardware::gpuVramMB | gpuVramMB() -> int | Get GPU Memory | keep | 0 unknown. |
+| hardware.graphicsApi | graphicsApi() -> String | Engine::Platform::Hardware::graphicsApi | graphicsApi() -> GraphicsApi | Get Graphics API | keep | Enum GraphicsApi (six values verified in header docs). Stays here (not Rendering::Display) since it is a machine/backend fact. |
+| hardware.osName | osName() -> String | Engine::Platform::Hardware::osName | osName() -> String | Get OS Name | keep | Free text ("Windows 11"). No OperatingSystem enum (names carry versions). Platform::Environment is only OS env vars. |
+| hardware.osVersion | osVersion() -> String | Engine::Platform::Hardware::osVersion | osVersion() -> String | Get OS Version | keep | Superset of osName with build number. |
+| hardware.displayWidth | displayWidth() -> Int | Engine::Platform::Hardware::displayWidth | displayWidth() -> int | Get Display Width | keep | Pixels, current display. See open question on displaySize(). |
+| hardware.displayHeight | displayHeight() -> Int | Engine::Platform::Hardware::displayHeight | displayHeight() -> int | Get Display Height | keep | |
+| hardware.displayRefreshHz | displayRefreshHz() -> Float | Engine::Platform::Hardware::displayRefreshRate | displayRefreshRate() -> float | Get Display Refresh Rate | rename | Hertz, fractional, 0 unknown. |
+| hardware.displayScale | displayScale() -> Float | Engine::Platform::Hardware::displayScale | displayScale() -> float | Get Display Scale | keep | 1.0 = 100 %. 0 when display invalid. |
+| hardware.displayName | displayName() -> String | Engine::Platform::Hardware::displayName | displayName() -> String | Get Display Name | keep | Current display. Overloaded with displayName? No: by-index text is displayDescription. |
+| hardware.hasBattery | hasBattery() -> Bool | Engine::Platform::Hardware::hasBattery | hasBattery() -> bool | Has Battery | keep | |
+| hardware.onBattery | onBattery() -> Bool | Engine::Platform::Hardware::isOnBattery | isOnBattery() -> bool | Is On Battery | rename | Live read. |
+| hardware.summary | summary() -> String | Engine::Platform::Hardware::summary | summary() -> String | Get Hardware Summary | keep | Multi-line text for an about box. |
+| hardware.displayNames | displayNames() -> String[] | Engine::Platform::Hardware::displayNames | displayNames() -> String[] | Display Names | keep | displayCount() equals its length. |
+| hardware.displayAt | displayAt(index: Int) -> String | Engine::Platform::Hardware::displayDescription | displayDescription(index: int) -> String | Get Display Description | rename | Returns a description line, not just the name, so it must not share the name displayName. Empty past the end. Candidate DisplayInfo struct later. |
+| hardware.setPreferredGpu | setPreferredGpu(id: String) -> Bool | Engine::Platform::Hardware::setPreferredGpu | setPreferredGpu(id: String) -> bool | Set Preferred GPU | keep | Takes effect next start; empty id = default; false if id not in gpuIds() or save failed. |
+| hardware.gpuNames | gpuNames() -> String[] | Engine::Platform::Hardware::gpuNames | gpuNames() -> String[] | GPU Names | keep | Parallel to gpuIds(). |
+| hardware.gpuIds | gpuIds() -> String[] | Engine::Platform::Hardware::gpuIds | gpuIds() -> String[] | GPU Ids | keep | Stable ids like "10de:2786:0"; runtime strings, no enum. |
+| hardware.gpuAt | gpuAt(index: Int) -> String | Engine::Platform::Hardware::gpuDescription | gpuDescription(index: int) -> String | Get GPU Description | rename | Description line (name, VRAM, driver), mirror of displayDescription. Empty past the end. |
+| hardware.fields | fields() -> String[] | Engine::Platform::Hardware::HardwareProperty | merge into enum HardwareProperty | Hardware Fields | merge | The enum replaces the string list. |
+| hardware.value | value(field: String) -> String | Engine::Platform::Hardware::info | merge into info(property: HardwareProperty) -> String | Get Hardware Value | merge | By-name twin of info; unknown names become impossible. |
+| hardware.info | info(property: int) -> String | Engine::Platform::Hardware::info | info(property: HardwareProperty) -> String | Get Hardware Info | keep | Survivor of fields/value/info. Enum already exists (HardwareInfo.h:181). Empty when unknown, bools "true"/"false". |
+| hardware.recommendedPreset | recommendedPreset() -> String | Engine::Rendering::Quality::recommendedLevel | recommendedLevel() -> QualityLevel | Get Recommended Quality Preset | rename | MOVED to Rendering::Quality (it feeds quality; never returns Custom). See "Moved to other modules". |
+| hardware.recommendedPresetReason | recommendedPresetReason() -> String | Engine::Rendering::Quality::recommendedLevelReason | recommendedLevelReason() -> String | Get Recommended Preset Reason | rename | MOVED with recommendedLevel. |
+
+Additional registry rows that are not in the proposal list (registered through helper lambdas) and must still move unchanged: `hardware.gpuCount` -> `gpuCount() -> int`, `activeGpuId` -> `activeGpuId() -> String`, `displayCount` -> `displayCount() -> int`, `currentDisplayIndex` -> `currentDisplayIndex() -> int` (-1 unknown), `preferredGpu` -> `preferredGpu() -> String`, `gpuChoiceNote` -> `gpuChoiceNote() -> String`, all under `Engine::Platform::Hardware`.
+
+## Moved to other modules
+
+| Old id | New path | Reason |
+|---|---|---|
+| hardware.recommendedPreset | Engine::Rendering::Quality::recommendedLevel() -> QualityLevel | Result is a quality level and feeds Quality. |
+| hardware.recommendedPresetReason | Engine::Rendering::Quality::recommendedLevelReason() -> String | Explains the recommendation above. |
+
+Not in the proposals but related: `app.setVSync` / `app.vsync` belong to `Engine::Rendering::Display::setVSync` / `isVSyncEnabled` (not inventoried here).
+
+## New enums
+
+- CpuArchitecture: X64, Arm64, X86
+- GpuVendor: Nvidia, Amd, Intel, Apple, Unknown
+- GraphicsApi: D3D11, D3D12, OpenGL, Vulkan, Metal, Software
+- HardwareProperty (exists as engine:HardwareProperty): CpuName, CpuCores, CpuThreads, CpuArchitecture, RamTotalMB, RamFreeMB, GpuName, GpuVendor, GpuDriver, GpuVramMB, GraphicsApi, OsName, OsVersion, DisplayWidth, DisplayHeight, DisplayRefreshHz, DisplayScale, DisplayName, HasBattery, OnBattery
+- QualityLevel (owned by Rendering::Quality, used by the moved rows): Low, Medium, High, Ultra, Custom
+- New handle/struct types: Engine::Platform::Window::Window (handle), Engine::Platform::Process::ProcessResult {ok, exitCode, out, err}
+
+## Open questions for the owner
+
+1. Settings host (`settings::install/values/set`) has no Platform owner; proposed as internal HE:: only. Confirm, or give it a home (Storage::Prefs?).
+2. Should scripts be able to read project permissions (`Engine::Platform::Permissions::isFilesGranted()/isProcessesGranted()/isNetworkGranted()`)? Proposed internal for now.
+3. Confirm new submodule Platform::Printing (alternative: Storage::FileSystem for toPdf, Process for printFile).
+4. Window sizes unified to Vec2 (logical points); `displayWidth/Height` stay int pixels. Alternative: one `displaySize() -> Vec2` replacing both.
+5. `Window::main()` plus handle methods replaces `app.setTitle/setSize/size`; minimize/maximize/fullscreen stay free functions on the main window. Prefer handle methods for these too?
+6. `onInit`/`onShutdown` and the Platform events could live in Scripting::Events instead; kept with their submodules. onInit/onShutdown semantics are inferred, not verified.
+7. `process.run` timeout 0 means 30 s (not infinite as in HE::Proc). Keep, or make 0 infinite?
+8. `gpuVendor` Unknown mapping and `osName` as free text (no enum) are assumptions; verify against `HardwareInfo`.
+9. `Window.close()` on the main window: refused with a warning today; keep.
