@@ -38,6 +38,13 @@ public:
     {
         uint32_t entityA = 0;
         uint32_t entityB = 0;
+        // Where the pair first touched (world space), the normal pointing from A
+        // towards B, and B's velocity relative to A at that moment. From the
+        // first sub-shape contact of the pair; zero on an exit (the bodies may be
+        // gone by then) and on joint events.
+        glm::vec3 point            = glm::vec3(0.0f);
+        glm::vec3 normal           = glm::vec3(0.0f);
+        glm::vec3 relativeVelocity = glm::vec3(0.0f);
     };
 
     // Result of a single raycast. `hit` is false when no body was intersected.

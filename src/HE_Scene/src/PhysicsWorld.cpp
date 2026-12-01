@@ -242,11 +242,22 @@ public:
     }
 
     void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
-                        const JPH::ContactManifold&, JPH::ContactSettings&) override
+                        const JPH::ContactManifold& manifold, JPH::ContactSettings&) override
     {
         PhysicsWorld::CollisionEvent ev;
         ev.entityA = static_cast<uint32_t>(b1.GetUserData());
         ev.entityB = static_cast<uint32_t>(b2.GetUserData());
+        // What a hit handler wants besides "who": where, which way, how hard.
+        // The bodies may be read here (they are locked for this callback).
+        if (manifold.mRelativeContactPointsOn1.size() > 0)
+        {
+            const JPH::RVec3 p = manifold.GetWorldSpaceContactPointOn1(0);
+            ev.point = { static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()) };
+        }
+        const JPH::Vec3 n = manifold.mWorldSpaceNormal;
+        ev.normal = { n.GetX(), n.GetY(), n.GetZ() };
+        const JPH::Vec3 rv = b2.GetLinearVelocity() - b1.GetLinearVelocity();
+        ev.relativeVelocity = { rv.GetX(), rv.GetY(), rv.GetZ() };
 
         // A contact involving a SENSOR is an overlap, everything else a blocking
         // hit. The split lives here because it is the only place that can see

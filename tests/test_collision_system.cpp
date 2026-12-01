@@ -140,14 +140,18 @@ TEST_CASE("PhysicsWorld: collision exit fires exactly once when bodies separate"
 
     int enterCount = 0;
     int exitCount  = 0;
-    PhysicsWorld::CollisionEvent exitEvent{};
+    PhysicsWorld::CollisionEvent exitEvent{}, enterEvent{};
 
     // ~5 s at 60 Hz: the fall, the impact and the rebound all fit comfortably.
     // Stop at the first separation so a later bounce cannot inflate the counts.
     for (int i = 0; i < 300 && exitCount == 0; ++i)
     {
         phys.step(world, kDt);
-        enterCount += static_cast<int>(phys.pollCollisionEnter().size());
+        for (const auto& ev : phys.pollCollisionEnter())
+        {
+            ++enterCount;
+            enterEvent = ev;
+        }
         for (const auto& ev : phys.pollCollisionExit())
         {
             ++exitCount;
@@ -157,6 +161,11 @@ TEST_CASE("PhysicsWorld: collision exit fires exactly once when bodies separate"
 
     // One enter (the landing) and exactly one exit (the rebound) for the pair.
     CHECK(enterCount == 1);
+    // The enter carries where and how: a vertical normal (the floor is flat), a
+    // contact point near the floor's top, and the box arriving from above.
+    CHECK(std::abs(enterEvent.normal.y) == doctest::Approx(1.0f).epsilon(0.01));
+    CHECK(glm::length(enterEvent.point) > 0.0f);
+    CHECK(glm::length(enterEvent.relativeVelocity) > 1.0f);
     REQUIRE(exitCount == 1);
 
     const uint32_t rawFloor = static_cast<uint32_t>(floor);
