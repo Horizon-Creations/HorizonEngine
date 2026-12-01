@@ -3436,6 +3436,13 @@ uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row);
 // True for a row of the public engine API (Thema 360): its id is the C++ path
 // "Module.Submodule.fn", reached from Lua/Python as Engine.Module.Submodule.fn.
 bool isEngineApiId(std::string_view id);
+// The public API's handles (ApiParam::handle) and the submodule each belongs to:
+// that submodule's rows are the handle's methods in Lua and Python
+// (World.Entity.isValid → e:isValid()); every other submodule whose rows take the
+// handle first is a view (World.Transform → e:transform()). One table, so a new
+// handle (Sound → Audio.Playback, Connection → Storage.Database) is one line.
+struct EngineHandle { const char* name; const char* ownPath; };
+const std::vector<EngineHandle>& engineHandles();
 bool isScriptGroup(std::string_view group);
 
 // Is `apiId`'s group ("player.character" → "player") in `allowed`? An EMPTY list

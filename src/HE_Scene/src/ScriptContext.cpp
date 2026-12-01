@@ -1120,10 +1120,11 @@ static void registerEngineApi(lua_State* L)
         lua_setfield(L, -2, id.substr(dot + 1).c_str());
         lua_pop(L, 1);                                     // [Engine]
     }
-    // Handles: Engine.Entity is the object a script holds for an entity. Its own
-    // submodule's rows (World.Entity.isValid …) are methods; every other
-    // submodule whose rows take the entity first is a view, as in C++:
-    // e:transform():forward() == Engine.World.Transform.forward(e).
+    // Engine.Vec3, then the handles (HE::api::engineHandles): Engine.Entity is the
+    // object a script holds for an entity. Its own submodule's rows
+    // (World.Entity.isValid …) are methods; every other submodule whose rows take
+    // it first is a view, as in C++: e:transform():forward() ==
+    // Engine.World.Transform.forward(e).
     {
         std::string src =
             "local V = Engine.Vec3 or {}\n"
@@ -1147,12 +1148,6 @@ static void registerEngineApi(lua_State* L)
             "function V:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end\n"
             "function V:cross(b) return V.new(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end\n"
             "function V:normalized() local l = self:length(); if l == 0 then return V.new() end; return self / l end\n"
-            "local E = Engine.Entity or {}\n"
-            "Engine.Entity = E\n"
-            "E.__index = E\n"
-            "E.__eq = function(a, b) return a.id == b.id end\n"
-            "E.__tostring = function(a) return 'Entity(' .. tostring(a.id) .. ')' end\n"
-            "function E.new(id) return setmetatable({ id = id }, E) end\n"
             "local function view(owner, module)\n"
             "  return setmetatable({}, { __index = function(_, k)\n"
             "    local f = module[k]\n"
@@ -1160,25 +1155,36 @@ static void registerEngineApi(lua_State* L)
             "    return function(_, ...) return f(owner, ...) end\n"
             "  end })\n"
             "end\n";
-        std::vector<std::string> views;
-        for (const HE::api::ApiFn& fn : HE::api::registry())
+        for (const HE::api::EngineHandle& h : HE::api::engineHandles())
         {
-            if (!HE::api::isEngineApiId(fn.id) || fn.params.empty()) continue;
-            const char* h = fn.params[0].handle;
-            if (!h || std::string(h) != "Entity") continue;
-            const std::string id = fn.id;
-            const auto last = id.rfind('.');
-            const std::string path = id.substr(0, last), name = id.substr(last + 1);
-            const std::string sub = path.substr(path.rfind('.') + 1);
-            if (sub == "Entity")
-                src += "E." + name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
-            else if (std::find(views.begin(), views.end(), path) == views.end())
+            const std::string H = h.name;
+            src += "do\n"
+                   "  local E = Engine." + H + " or {}\n"
+                   "  Engine." + H + " = E\n"
+                   "  E.__index = E\n"
+                   "  E.__eq = function(a, b) return a.id == b.id end\n"
+                   "  E.__tostring = function(a) return '" + H + "(' .. tostring(a.id) .. ')' end\n"
+                   "  function E.new(id) return setmetatable({ id = id }, E) end\n";
+            std::vector<std::string> views;
+            for (const HE::api::ApiFn& fn : HE::api::registry())
             {
-                views.push_back(path);
-                std::string method = sub;
-                method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
-                src += "E." + method + " = function(self) return view(self, Engine." + path + ") end\n";
+                if (!HE::api::isEngineApiId(fn.id) || fn.params.empty()) continue;
+                const char* ph = fn.params[0].handle;
+                if (!ph || H != ph) continue;
+                const std::string id = fn.id;
+                const auto last = id.rfind('.');
+                const std::string path = id.substr(0, last), name = id.substr(last + 1);
+                if (path == h.ownPath)
+                    src += "  E." + name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
+                else if (std::find(views.begin(), views.end(), path) == views.end())
+                {
+                    views.push_back(path);
+                    std::string method = path.substr(path.rfind('.') + 1);
+                    method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
+                    src += "  E." + method + " = function(self) return view(self, Engine." + path + ") end\n";
+                }
             }
+            src += "end\n";
         }
         if (luaL_dostring(L, src.c_str()) != LUA_OK)
         {

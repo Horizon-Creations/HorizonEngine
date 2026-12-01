@@ -1004,9 +1004,12 @@ void bootstrapEngineApiGroups()
 	       "    def __getattr__(self, name):\n"
 	       "        f = getattr(self._module, name)\n"
 	       "        return lambda *a: f(self._owner, *a)\n"
-	       "class Entity(int):\n"
-	       "    def __repr__(self): return 'Entity(%d)' % int(self)\n"
-	       "_he_engine.Entity = Entity\n";
+	       "def _he_handle(name):\n"
+	       "    cls = type(name, (int,), {'__repr__': lambda self: '%s(%d)' % (name, int(self))})\n"
+	       "    setattr(_he_engine, name, cls)\n"
+	       "    return cls\n";
+	for (const HE::api::EngineHandle& h : HE::api::engineHandles())
+		src += std::string("_he_handle('") + h.name + "')\n";
 	std::vector<std::string> views;
 	for (const HE::api::ApiFn& fn : HE::api::registry())
 	{
@@ -1024,17 +1027,21 @@ void bootstrapEngineApiGroups()
 		       (wrap   ? "_he_engine." + std::string(fn.results[0].handle) + "(" + callExpr + ")"
 		        : vec3 ? "Vec3(*" + callExpr + ")"
 		               : callExpr) + ")\n";
-		if (fn.params.empty() || !fn.params[0].handle || std::string(fn.params[0].handle) != "Entity") continue;
-		const std::string sub = path.substr(path.rfind('.') + 1);
-		if (sub == "Entity")
-			src += "setattr(Entity, '" + name + "', lambda self, *a, _p='" + path + "', _n='" + name +
+		if (fn.params.empty() || !fn.params[0].handle || !*fn.params[0].handle) continue;
+		const HE::api::EngineHandle* h = nullptr;
+		for (const HE::api::EngineHandle& e : HE::api::engineHandles())
+			if (std::string(e.name) == fn.params[0].handle) h = &e;
+		if (!h) continue;
+		const std::string cls = std::string("_he_engine.") + h->name;
+		if (path == h->ownPath)
+			src += "setattr(" + cls + ", '" + name + "', lambda self, *a, _p='" + path + "', _n='" + name +
 			       "': getattr(_he_path(_p), _n)(self, *a))\n";
-		else if (std::find(views.begin(), views.end(), path) == views.end())
+		else if (std::find(views.begin(), views.end(), h->name + std::string(":") + path) == views.end())
 		{
-			views.push_back(path);
-			std::string method = sub;
+			views.push_back(h->name + std::string(":") + path);
+			std::string method = path.substr(path.rfind('.') + 1);
 			method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
-			src += "setattr(Entity, '" + method + "', lambda self, _p='" + path +
+			src += "setattr(" + cls + ", '" + method + "', lambda self, _p='" + path +
 			       "': _HeView(self, _he_path(_p)))\n";
 		}
 	}

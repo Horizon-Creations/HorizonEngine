@@ -9335,6 +9335,14 @@ bool isEngineApiId(std::string_view id)
     return !id.empty() && id[0] >= 'A' && id[0] <= 'Z';
 }
 
+const std::vector<EngineHandle>& engineHandles()
+{
+    static const std::vector<EngineHandle> k = {
+        { "Entity", "World.Entity" },
+    };
+    return k;
+}
+
 bool isScriptGroup(std::string_view group)
 {
     static constexpr std::string_view kGroups[] = { "math", "random", "time", "input",
