@@ -6,7 +6,7 @@ Conventions used in this module:
 - **PlayerId** (roster id, `int` alias, 0 = none, 1 = host/offline) is the only player id in the public API. The transport **ConnectionId** (a different id space, <=0 invalid) stays engine-internal; the anti-cheat functions take a PlayerId and look the connection up.
 - Entity parameters are `Entity`. Handles: `HttpRequest` (was int ticket), `AntiCheatReport` (was int reportId), `LanSession` (new).
 - One survivor per function. Registry rows survive; `lua:`/`python:`/`cabi:` duplicates are merged into them. Typed overloads (`declareVariable`, `setVariable`) are one C++/Lua/Python function, HorizonCode keeps one typed node per type.
-- Net events (`onPlayerJoined` ...) are engine events and live in `Engine::Scripting::Events` (see "Moved to other modules").
+- Net events (`onPlayerJoined` ...) live in the Net module they come from (`Net::Session`, `Net::Http`, `Net::AntiCheat`, `Net::Replication`), not in `Scripting::Events`.
 
 ## Http
 
@@ -188,19 +188,19 @@ New id/handle types (not enums): `PlayerId` (int alias, roster id), `HttpRequest
 
 ## Moved to other modules
 
-Engine events belong to `Engine::Scripting::Events` (decided module tree). The payload types stay Net types.
+Net events live in their Net submodules (owner answer "Where events live"). The payload types stay Net types.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| event:OnHttpResponse | onHttpResponse(Int) -> int payload (ticket), elem=true | Engine::Scripting::Events::onHttpResponse | onHttpResponse(element: int, request: Engine::Net::Http::HttpRequest) -> void | On Http Response | moved | Fires exactly when `isDone` turns true. |
-| event:OnCheatDetected | onCheatDetected(Int) -> int payload (report ticket), elem=false | Engine::Scripting::Events::onCheatDetected | onCheatDetected(report: Engine::Net::AntiCheat::AntiCheatReport) -> void | On Cheat Detected | moved | Also listed on class Entity. `respond` only valid inside. |
-| event:OnPlayerJoined | onPlayerJoined(Int) -> int payload (PlayerId), elem=false | Engine::Scripting::Events::onPlayerJoined | onPlayerJoined(player: Engine::Net::PlayerId) -> void | On Player Joined | moved | Host only. |
-| event:OnPlayerLeft | onPlayerLeft(Int) -> int payload (PlayerId), elem=false | Engine::Scripting::Events::onPlayerLeft | onPlayerLeft(player: Engine::Net::PlayerId) -> void | On Player Left | moved | Host only. |
-| event:OnConnected | onConnected() -> exec, elem=false | Engine::Scripting::Events::onConnected | onConnected() -> void | On Connected | moved | Client connected. |
-| event:OnDisconnected | onDisconnected(Int) -> int payload (reason 0..5), elem=false | Engine::Scripting::Events::onDisconnected | onDisconnected(reason: Engine::Net::Session::DisconnectReason) -> void | On Disconnected | moved | Uses new enum DisconnectReason. A kick fires onCheatDetected first. |
-| event:OnSessionStarted | onSessionStarted() -> exec, elem=false | Engine::Scripting::Events::onSessionStarted | onSessionStarted() -> void | On Session Started | moved | Host only. |
-| event:OnSessionEnded | onSessionEnded() -> exec, elem=false | Engine::Scripting::Events::onSessionEnded | onSessionEnded() -> void | On Session Ended | moved | Both sides. |
-| (new) lanSessionChanged | - (today `refreshLan` then repeated reads of `lanSessionCount`) | Engine::Scripting::Events::onLanSessionsChanged | onLanSessionsChanged() -> void | On LAN Sessions Changed | replaced by event | Fires when the LAN discovery list gained, lost or updated an entry after `refreshLan()`; read it with `lanSessionCount/Name/Players`. Replaces the poll-after-refresh pattern. Payload-free, so the list is read fresh. |
+| event:OnHttpResponse | onHttpResponse(Int) -> int payload (ticket), elem=true | Engine::Net::Http::onHttpResponse | onHttpResponse(element: int, request: Engine::Net::Http::HttpRequest) -> void | On Http Response | moved | Fires exactly when `isDone` turns true. |
+| event:OnCheatDetected | onCheatDetected(Int) -> int payload (report ticket), elem=false | Engine::Net::AntiCheat::onCheatDetected | onCheatDetected(report: Engine::Net::AntiCheat::AntiCheatReport) -> void | On Cheat Detected | moved | Also listed on class Entity. `respond` only valid inside. |
+| event:OnPlayerJoined | onPlayerJoined(Int) -> int payload (PlayerId), elem=false | Engine::Net::Session::onPlayerJoined | onPlayerJoined(player: Engine::Net::PlayerId) -> void | On Player Joined | moved | Host only. |
+| event:OnPlayerLeft | onPlayerLeft(Int) -> int payload (PlayerId), elem=false | Engine::Net::Session::onPlayerLeft | onPlayerLeft(player: Engine::Net::PlayerId) -> void | On Player Left | moved | Host only. |
+| event:OnConnected | onConnected() -> exec, elem=false | Engine::Net::Session::onConnected | onConnected() -> void | On Connected | moved | Client connected. |
+| event:OnDisconnected | onDisconnected(Int) -> int payload (reason 0..5), elem=false | Engine::Net::Session::onDisconnected | onDisconnected(reason: Engine::Net::Session::DisconnectReason) -> void | On Disconnected | moved | Uses new enum DisconnectReason. A kick fires onCheatDetected first. |
+| event:OnSessionStarted | onSessionStarted() -> exec, elem=false | Engine::Net::Session::onSessionStarted | onSessionStarted() -> void | On Session Started | moved | Host only. |
+| event:OnSessionEnded | onSessionEnded() -> exec, elem=false | Engine::Net::Session::onSessionEnded | onSessionEnded() -> void | On Session Ended | moved | Both sides. |
+| (new) lanSessionChanged | - (today `refreshLan` then repeated reads of `lanSessionCount`) | Engine::Net::Session::onLanSessionsChanged | onLanSessionsChanged() -> void | On LAN Sessions Changed | replaced by event | Fires when the LAN discovery list gained, lost or updated an entry after `refreshLan()`; read it with `lanSessionCount/Name/Players`. Replaces the poll-after-refresh pattern. Payload-free, so the list is read fresh. |
 
 ## Handles (member functions)
 
@@ -215,6 +215,6 @@ The free functions stay; the member form is the second door in.
 
 ## Open questions for the owner
 
-1. **Event home**: events moved to `Scripting::Events`. Alternative is `Net::Session::onPlayerJoined` etc. (per module vs `Scripting::Events`); the Scripting owner must agree. The owner has not answered yet. **Recommendation:** keep them in `Scripting::Events` so every event has one home.
+1. **Event home**: decided by the owner, events live in their module (`Net::Session::onPlayerJoined` etc.). Closed.
 
 Decided (no question left): one `kick(player, reasonCode = 0)` in `Session` (answer 62); `AntiCheat::check` left out (answer 70); PlayerId everywhere, ConnectionId internal; `HttpRequest::isValid()`; `LanSession` handle with the index family kept only as HorizonCode nodes; typed replication getters kept; `Replication::localCharacter` removed in favour of Gameplay::Player; `setAllowAnyClient`; permission keys renamed and migrated on load; `isDone` kept as a read.

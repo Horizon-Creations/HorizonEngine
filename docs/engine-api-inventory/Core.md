@@ -54,7 +54,7 @@ Conventions applied in this module: units are seconds (float) unless noted; angl
 | cpp:HE::api::timer::nextDueSeconds | nextDueSeconds() -> double (host-only) | (none) | internal HE:: | - | remove | Idle-wait shortening for GameApplication; not public. Row 1 of 2 (EngineApi.cpp inventory). |
 | cpp:HE::api::timer::nextDueSeconds | nextDueSeconds() -> double (host-only, EngineApi.h) | (none) | internal HE:: | - | remove | Duplicate of the row above (EngineApi.h inventory). Not public. |
 | cpp:HE::api::timer::poll | poll(dtSeconds: double) -> void | (none) | internal HE:: | - | remove | Host frame pump. Not public. |
-| cpp:HE::api::timer::takeFired | takeFired(handle: int&) -> bool | Engine::Scripting::Events::onTimer | onTimer(element: int, timer: Timer::Handle) -> void | On Timer | replaced by event | Drain-once poll; scripts get the existing onTimer event instead. The drain itself stays HE-internal. |
+| cpp:HE::api::timer::takeFired | takeFired(handle: int&) -> bool | Engine::Core::Timer::onTimer | onTimer(element: int, timer: Timer::Handle) -> void | On Timer | replaced by event | Drain-once poll; scripts get the existing onTimer event instead. The drain itself stays HE-internal. |
 
 ## Math
 
@@ -196,7 +196,7 @@ Host plumbing of the player-settings store. It stays in `HE::PlayerSettings`; th
 
 | Old id | Target | Notes |
 |---|---|---|
-| event:OnTimer | Engine::Scripting::Events::onTimer | `onTimer(element: int, timer: Timer::Handle) -> void`, HC "On Timer". Payload int becomes `Engine::Core::Timer::Handle`. Event hook names stay lowerCamelCase. |
+| event:OnTimer | Engine::Core::Timer::onTimer | `onTimer(element: int, timer: Timer::Handle) -> void`, HC "On Timer". Payload int becomes `Engine::Core::Timer::Handle`. Event hook names stay lowerCamelCase. |
 
 ## New enums
 

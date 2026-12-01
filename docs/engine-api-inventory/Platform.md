@@ -180,5 +180,5 @@ Not in the proposals but related: the player's VSync (`app.setVSync` / `app.vsyn
 
 ## Open questions for the owner
 
-1. `onInit`/`onShutdown` and the Platform events could live in Scripting::Events instead; kept with their submodules. onInit/onShutdown semantics are inferred, not verified. **Recommendation:** keep them in Platform::App and verify the semantics against the application loop before implementing. (deferred, recommendation accepted)
+1. `onInit`/`onShutdown` and the Platform events live in their Platform submodules (owner answer "Where events live"). onInit/onShutdown semantics are inferred, not verified. **Recommendation:** keep them in Platform::App and verify the semantics against the application loop before implementing. (deferred, recommendation accepted)
 2. `gpuVendor` Unknown mapping and `osName` as free text (no enum) are assumptions. **Recommendation:** keep as written and verify against `HardwareInfo` when implementing. (deferred, recommendation accepted)

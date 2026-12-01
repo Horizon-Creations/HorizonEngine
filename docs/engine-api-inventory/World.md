@@ -228,8 +228,8 @@ NEW-SUBMODULE: `World::Trails` — ground deformation in snow/sand (footprints, 
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| event:OnLevelLoaded | onLevelLoaded() -> exec, elem=false | Engine::Scripting::Events::onLevelLoaded | onLevelLoaded() -> void | On Level Loaded | keep | Engine event belongs in Scripting::Events. Payload suggestion: level as Asset<Level>. |
-| event:OnLevelUnloaded | onLevelUnloaded() -> exec, elem=false | Engine::Scripting::Events::onLevelUnloaded | onLevelUnloaded() -> void | On Level Unloaded | keep | Same. |
+| event:OnLevelLoaded | onLevelLoaded() -> exec, elem=false | Engine::World::Level::onLevelLoaded | onLevelLoaded() -> void | On Level Loaded | keep | Lives in World::Level (owner answer "Where events live"). Payload suggestion: level as Asset<Level>. |
+| event:OnLevelUnloaded | onLevelUnloaded() -> exec, elem=false | Engine::World::Level::onLevelUnloaded | onLevelUnloaded() -> void | On Level Unloaded | keep | Same. |
 
 ## Handles (member functions)
 

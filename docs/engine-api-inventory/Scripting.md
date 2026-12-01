@@ -1,6 +1,6 @@
 # Engine::Scripting — API inventory (Thema 360)
 
-Scripting holds the bridge between engine and user logic: the HorizonCode variable watch (`HorizonCode`) and every callback the engine invokes on a script or native module (`Events`). C++ is `Engine::Scripting::<Submodule>::fn`, Lua/Python `horizon.scripting.<submodule>.fn`.
+Scripting holds the bridge between engine and user logic: the HorizonCode variable watch (`HorizonCode`) and the lifecycle callbacks every object has (`Events`; all other events live in their own module). C++ is `Engine::Scripting::<Submodule>::fn`, Lua/Python `horizon.scripting.<submodule>.fn`.
 Conventions used here: no `get` prefix (HC display names keep it), `Entity` instead of raw ints, the HorizonCode owner of a variable is an `Object` (an entity or the Game Instance, owner answer 100), `Scripting::gameInstance()` returns the Game Instance, hook names are lowerCamelCase `onX` in Lua and Python alike, and generated HorizonCode C++ (hc_codegen) emits calls to the new `Engine::` functions, so it reads like hand-written code, and everything that is host plumbing (tokens, registry, codegen helpers, timer tick) stays `HE::` internal and is not script-visible. "internal" rows keep working code but leave the public `Engine/` headers.
 
 ## HorizonCode
@@ -56,7 +56,25 @@ Conventions used here: no `get` prefix (HC display names keep it), `Entity` inst
 
 ## Events
 
-All hooks are optional callbacks the engine invokes on a Lua/Python `Behavior`, a native module (`IGameLogic`) or a HorizonCode graph. Python hooks drop snake_case and match the Lua and HC spelling (`onX`). The four HC engine events listed here are the survivors where a Python hook duplicates them.
+`Scripting::Events` keeps only the lifecycle hooks every object has: `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick`, plus the `Behavior` base class. All other events live in the module they come from (owner answer "Where events live"). The rows below keep the old Python/Lua/C ABI hooks for traceability; their New path already names the owning module, and rows that merge into an event point at it. Hooks are optional callbacks the engine invokes on a Lua/Python `Behavior`, a native module (native classes derive from the engine classes and override them) or a HorizonCode graph; Python hooks drop snake_case and match the Lua and HC spelling (`onX`).
+
+| Event | Module |
+|---|---|
+| onPlayerJoined, onPlayerLeft, onConnected, onDisconnected, onSessionStarted, onSessionEnded, onLanSessionsChanged | Engine::Net::Session |
+| onHttpResponse | Engine::Net::Http |
+| onCheatDetected | Engine::Net::AntiCheat |
+| onRep_`<name>` | Engine::Net::Replication |
+| onBeginOverlap, onEndOverlap, onCollisionEnter, onCollisionExit | Engine::Physics::Body |
+| onJointBroken | Engine::Physics::Joint |
+| onAnimationNotify, onAnimationNotifyBegin, onAnimationNotifyEnd | Engine::Animation::Animator |
+| onInputPressed, onInputReleased, onInputAxis, onInputAxis2D | Engine::Input::Actions |
+| onTimer | Engine::Core::Timer |
+| onChanged_`<name>` | Engine::Scripting::HorizonCode |
+| onClick, onHoverEnter, onHoverExit (entity UI) | Engine::UI::Hud |
+| widget events (onClicked, onHovered...) | Engine::UI::Widget |
+| onLevelLoaded, onLevelUnloaded | Engine::World::Level |
+| onFileChanged | Engine::Storage::FileSystem |
+| app, window, menu, tray events | Engine::Platform::{App,Window,Menu,Tray} |
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -64,30 +82,30 @@ All hooks are optional callbacks the engine invokes on a Lua/Python `Behavior`, 
 | python:_engineCall | `_engineCall(id: str, *args) -> scalar or tuple or None` | n/a | internal dispatcher | n/a | remove | Replaced by generated per-function bindings to `Engine::<Module>::<Submodule>::fn`. |
 | python:on_start | `on_start(self) -> None` | Engine::Scripting::Events::onBeginPlay | `onBeginPlay() -> void` | BeginPlay | merge | merge into Engine::Scripting::Events::onBeginPlay. Lua uses the same name (one name per hook in every language). |
 | python:on_update | `on_update(self, dt: float)` | Engine::Scripting::Events::onTick | `onTick(deltaTime: float) -> void` | Tick | merge | merge into Engine::Scripting::Events::onTick (duplicates the engine Tick event). Lua uses the same name (one name per hook in every language). |
-| python:on_collision_enter | `on_collision_enter(self, other: int)` | Engine::Scripting::Events::onCollisionEnter | `onCollisionEnter(other: Entity) -> void` | OnHit | merge | HC OnHit merged into this hook (owner answer 104, checked that both fire at the same moment). |
-| python:on_collision_exit | `on_collision_exit(self, other: int)` | Engine::Scripting::Events::onCollisionExit | `onCollisionExit(other: Entity) -> void` | OnHitEnd | merge | HC OnHitEnd merged into this hook (owner answer 104). |
-| python:on_begin_overlap | `on_begin_overlap(self, other: int)` | Engine::Scripting::Events::onBeginOverlap | `onBeginOverlap(other: Entity) -> void` | OnBeginOverlap | rename | |
-| python:on_end_overlap | `on_end_overlap(self, other: int)` | Engine::Scripting::Events::onEndOverlap | `onEndOverlap(other: Entity) -> void` | OnEndOverlap | rename | |
-| python:on_animation_notify | `on_animation_notify(self, name: str)` | Engine::Scripting::Events::onAnimationNotify | `onAnimationNotify(name: String) -> void` | OnAnimationNotify | rename | Name is a free-form user notify, stays String. |
-| python:on_animation_notify_begin | `on_animation_notify_begin(self, name: str)` | Engine::Scripting::Events::onAnimationNotifyBegin | `onAnimationNotifyBegin(name: String) -> void` | OnAnimationNotifyBegin | rename | |
-| python:on_animation_notify_end | `on_animation_notify_end(self, name: str)` | Engine::Scripting::Events::onAnimationNotifyEnd | `onAnimationNotifyEnd(name: String) -> void` | OnAnimationNotifyEnd | rename | |
-| python:on_input_pressed | `on_input_pressed(self, action: str)` | Engine::Scripting::Events::onInputPressed | `onInputPressed(action: String) -> void` | n/a | rename | Action names are project-defined (Input::Actions), so String, not an enum. |
-| python:on_input_released | `on_input_released(self, action: str)` | Engine::Scripting::Events::onInputReleased | `onInputReleased(action: String) -> void` | n/a | rename | |
-| python:on_input_axis | `on_input_axis(self, action: str, value: float)` | Engine::Scripting::Events::onInputAxis | `onInputAxis(action: String, value: float) -> void` | n/a | rename | |
-| python:on_input_axis2d | `on_input_axis2d(self, action: str, x: float, y: float)` | Engine::Scripting::Events::onInputAxis2D | `onInputAxis2D(action: String, value: Vec2) -> void` | n/a | rename | Two floats collapse into Vec2 (typed-parameter rule). Breaking for existing scripts, accepted. |
-| python:on_timer | `on_timer(self, handle: int)` | Engine::Scripting::Events::onTimer | `onTimer(handle: TimerHandle) -> void` | OnTimer | rename | TimerHandle is the handle type of Core::Timer (name to be fixed by the Core inventory). |
-| python:on_cheat_detected | `on_cheat_detected(self, reportId: int)` | Engine::Scripting::Events::onCheatDetected | `onCheatDetected(report: AntiCheatReport) -> void` | OnCheatDetected | rename | AntiCheatReport is the `Engine::Net::AntiCheat` handle (replaces the reportId int; named as in Net.md). Hook kept here for one hook surface. |
-| python:on_player_joined | `on_player_joined(self, arg: int)` | Engine::Scripting::Events::onPlayerJoined | `onPlayerJoined(player: PlayerId) -> void` | OnPlayerJoined | rename | PlayerId is the Net player type. All six net hooks go through callOnNetEvent. |
-| python:on_player_left | `on_player_left(self, arg: int)` | Engine::Scripting::Events::onPlayerLeft | `onPlayerLeft(player: PlayerId) -> void` | OnPlayerLeft | rename | |
-| python:on_connected | `on_connected(self)` | Engine::Scripting::Events::onConnected | `onConnected() -> void` | OnConnected | rename | |
-| python:on_disconnected | `on_disconnected(self, arg: int)` | Engine::Scripting::Events::onDisconnected | `onDisconnected(reason: DisconnectReason) -> void` | OnDisconnected | rename | DisconnectReason is `Engine::Net::Session::DisconnectReason`, see New enums. |
-| python:on_session_started | `on_session_started(self)` | Engine::Scripting::Events::onSessionStarted | `onSessionStarted() -> void` | OnSessionStarted | rename | |
-| python:on_session_ended | `on_session_ended(self)` | Engine::Scripting::Events::onSessionEnded | `onSessionEnded() -> void` | OnSessionEnded | rename | |
-| python:on_rep_`<name>` | `on_rep_<varName>(self, oldValue: Value)` | Engine::Scripting::Events::onRep_`<name>` | `onRep_<name>(oldValue: Value) -> void` | n/a | rename | Dynamic per-variable hook (naming convention, not an enum). Must match the Lua twin; variable name used verbatim. Owned conceptually by Net::Replication. |
-| python:on_changed_`<name>` | `on_changed_<varName>(self, source: int, old: Value, new: Value)` | Engine::Scripting::Events::onChanged_`<name>` | `onChanged_<name>(source: Entity, oldValue: Value, newValue: Value) -> void` | n/a | rename | Delivered by `HorizonCode::watchVariable`. Matches Lua `onChanged_<Var>`. |
-| python:on_click | `on_click(self)` | Engine::Scripting::Events::onClick | `onClick() -> void` | n/a | rename | Old entity UI (UI::Hud) event, kept in Events. |
-| python:on_hover_enter | `on_hover_enter(self)` | Engine::Scripting::Events::onHoverEnter | `onHoverEnter() -> void` | n/a | merge | HC OnHovered / OnMouseEnter merged into this hook (owner answer 104, checked that both fire at the same moment). |
-| python:on_hover_exit | `on_hover_exit(self)` | Engine::Scripting::Events::onHoverExit | `onHoverExit() -> void` | n/a | merge | HC counterpart of the OnHovered / OnMouseEnter pairs merged into this hook (owner answer 104). |
+| python:on_collision_enter | `on_collision_enter(self, other: int)` | Engine::Physics::Body::onCollisionEnter | `onCollisionEnter(other: Entity) -> void` | OnHit | merge | HC OnHit merged into this hook (owner answer 104, checked that both fire at the same moment). (lives in Physics::Body). |
+| python:on_collision_exit | `on_collision_exit(self, other: int)` | Engine::Physics::Body::onCollisionExit | `onCollisionExit(other: Entity) -> void` | OnHitEnd | merge | HC OnHitEnd merged into this hook (owner answer 104). (lives in Physics::Body). |
+| python:on_begin_overlap | `on_begin_overlap(self, other: int)` | Engine::Physics::Body::onBeginOverlap | `onBeginOverlap(other: Entity) -> void` | OnBeginOverlap | rename | (lives in Physics::Body). |
+| python:on_end_overlap | `on_end_overlap(self, other: int)` | Engine::Physics::Body::onEndOverlap | `onEndOverlap(other: Entity) -> void` | OnEndOverlap | rename | (lives in Physics::Body). |
+| python:on_animation_notify | `on_animation_notify(self, name: str)` | Engine::Animation::Animator::onAnimationNotify | `onAnimationNotify(name: String) -> void` | OnAnimationNotify | rename | Name is a free-form user notify, stays String. (lives in Animation::Animator). |
+| python:on_animation_notify_begin | `on_animation_notify_begin(self, name: str)` | Engine::Animation::Animator::onAnimationNotifyBegin | `onAnimationNotifyBegin(name: String) -> void` | OnAnimationNotifyBegin | rename | (lives in Animation::Animator). |
+| python:on_animation_notify_end | `on_animation_notify_end(self, name: str)` | Engine::Animation::Animator::onAnimationNotifyEnd | `onAnimationNotifyEnd(name: String) -> void` | OnAnimationNotifyEnd | rename | (lives in Animation::Animator). |
+| python:on_input_pressed | `on_input_pressed(self, action: str)` | Engine::Input::Actions::onInputPressed | `onInputPressed(action: String) -> void` | n/a | rename | Action names are project-defined (Input::Actions), so String, not an enum. (lives in Input::Actions). |
+| python:on_input_released | `on_input_released(self, action: str)` | Engine::Input::Actions::onInputReleased | `onInputReleased(action: String) -> void` | n/a | rename | (lives in Input::Actions). |
+| python:on_input_axis | `on_input_axis(self, action: str, value: float)` | Engine::Input::Actions::onInputAxis | `onInputAxis(action: String, value: float) -> void` | n/a | rename | (lives in Input::Actions). |
+| python:on_input_axis2d | `on_input_axis2d(self, action: str, x: float, y: float)` | Engine::Input::Actions::onInputAxis2D | `onInputAxis2D(action: String, value: Vec2) -> void` | n/a | rename | Two floats collapse into Vec2 (typed-parameter rule). Breaking for existing scripts, accepted. (lives in Input::Actions). |
+| python:on_timer | `on_timer(self, handle: int)` | Engine::Core::Timer::onTimer | `onTimer(handle: TimerHandle) -> void` | OnTimer | rename | TimerHandle is the handle type of Core::Timer (name to be fixed by the Core inventory). (lives in Core::Timer). |
+| python:on_cheat_detected | `on_cheat_detected(self, reportId: int)` | Engine::Net::AntiCheat::onCheatDetected | `onCheatDetected(report: AntiCheatReport) -> void` | OnCheatDetected | rename | AntiCheatReport is the `Engine::Net::AntiCheat` handle (replaces the reportId int; named as in Net.md). Hook kept here for one hook surface. (lives in Net::AntiCheat). |
+| python:on_player_joined | `on_player_joined(self, arg: int)` | Engine::Net::Session::onPlayerJoined | `onPlayerJoined(player: PlayerId) -> void` | OnPlayerJoined | rename | PlayerId is the Net player type. All six net hooks go through callOnNetEvent. (lives in Net::Session). |
+| python:on_player_left | `on_player_left(self, arg: int)` | Engine::Net::Session::onPlayerLeft | `onPlayerLeft(player: PlayerId) -> void` | OnPlayerLeft | rename | (lives in Net::Session). |
+| python:on_connected | `on_connected(self)` | Engine::Net::Session::onConnected | `onConnected() -> void` | OnConnected | rename | (lives in Net::Session). |
+| python:on_disconnected | `on_disconnected(self, arg: int)` | Engine::Net::Session::onDisconnected | `onDisconnected(reason: DisconnectReason) -> void` | OnDisconnected | rename | DisconnectReason is `Engine::Net::Session::DisconnectReason`, see New enums. (lives in Net::Session). |
+| python:on_session_started | `on_session_started(self)` | Engine::Net::Session::onSessionStarted | `onSessionStarted() -> void` | OnSessionStarted | rename | (lives in Net::Session). |
+| python:on_session_ended | `on_session_ended(self)` | Engine::Net::Session::onSessionEnded | `onSessionEnded() -> void` | OnSessionEnded | rename | (lives in Net::Session). |
+| python:on_rep_`<name>` | `on_rep_<varName>(self, oldValue: Value)` | Engine::Net::Replication::onRep_`<name>` | `onRep_<name>(oldValue: Value) -> void` | n/a | rename | Dynamic per-variable hook (naming convention, not an enum). Must match the Lua twin; variable name used verbatim. Owned conceptually by Net::Replication. (lives in Net::Replication). |
+| python:on_changed_`<name>` | `on_changed_<varName>(self, source: int, old: Value, new: Value)` | Engine::Scripting::HorizonCode::onChanged_`<name>` | `onChanged_<name>(source: Entity, oldValue: Value, newValue: Value) -> void` | n/a | rename | Delivered by `HorizonCode::watchVariable`. Matches Lua `onChanged_<Var>`. |
+| python:on_click | `on_click(self)` | Engine::UI::Hud::onClick | `onClick() -> void` | n/a | rename | Old entity UI (UI::Hud) event; lives in UI::Hud. (lives in UI::Hud). |
+| python:on_hover_enter | `on_hover_enter(self)` | Engine::UI::Hud::onHoverEnter | `onHoverEnter() -> void` | n/a | rename | Entity UI hover event (UI::Hud). The in-game widget events keep their own `Widget::onHoverEnter` (UI.md). (lives in UI::Hud). |
+| python:on_hover_exit | `on_hover_exit(self)` | Engine::UI::Hud::onHoverExit | `onHoverExit() -> void` | n/a | rename | Entity UI hover event (UI::Hud). The in-game widget events keep their own `Widget::onHoverExit` (UI.md). (lives in UI::Hud). |
 | python:Behavior | `class horizon.Behavior: entity_id = 0` | Engine::Scripting::Events::Behavior | `class Behavior { entity: Entity }` | n/a | rename | Prelude-defined base class, exactly one subclass per script. Attribute `entity_id` becomes `entity`. |
 | cabi:HeEngineServices | `struct HeEngineServices {abiVersion; save; physics; input; content; anticheat; net; hc}` plus HE_IMPLEMENT_ENGINE_SERVICES, HE_SetEngineServices, he::detail accessors | n/a | removed | n/a | remove | Whole injection mechanism and ABI version macros go (GameLogic links the engine instead, see the fillSaveServices row). he::Vec3/Vec2 become Engine Vec3/Vec2, he::AssetId becomes `Engine::Content::AssetId` (keep valid() and ==), HeRaycastHit becomes `Engine::Physics::Query::RaycastHit`. |
 | event:Construct | `onConstruct() -> exec, elem=false` | Engine::Scripting::Events::onConstruct | `onConstruct() -> void` | Construct | keep | Object/widget created; on class Object, so generic. |
@@ -102,18 +120,18 @@ Host-internal timer tick, belongs to Core::Timer and stays `HE::` internal (not 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
 | cpp:HE::api::timer::poll | `poll(double dtSeconds) -> void (exec; host-only)` | HE::Core::Timer::pollTimers (internal) | `pollTimers(dt: float) -> void` | n/a | internal | Called only by TimerSystem.h:39. Ignores dt <= 0 and NaN. |
-| cpp:HE::api::timer::takeFired | `takeFired(int& handle) -> bool (exec; host-only)` | HE::Core::Timer::takeFired (internal) | `takeFired() -> optional<TimerHandle>` | n/a | internal | Drain loop in TimerSystem.h:41 dispatches `Events::onTimer`. Out-param replaced by optional. |
+| cpp:HE::api::timer::takeFired | `takeFired(int& handle) -> bool (exec; host-only)` | HE::Core::Timer::takeFired (internal) | `takeFired() -> optional<TimerHandle>` | n/a | internal | Drain loop in TimerSystem.h:41 dispatches `Core::Timer::onTimer`. Out-param replaced by optional. |
 
 ## New enums
 
-- `DisconnectReason` (`Engine::Net::Session`, defined by the Net inventory, used by `Events::onDisconnected`): Leave, Timeout, Kicked, Rejected, VersionMismatch, WrongProject (0..5).
+- `DisconnectReason` (`Engine::Net::Session`, defined by the Net inventory, used by `Net::Session::onDisconnected`): Leave, Timeout, Kicked, Rejected, VersionMismatch, WrongProject (0..5).
 - No Scripting-owned enum. New type owned here: `Object` (shared HorizonCode owner type, owner answer 100). New types referenced: `Entity`, `Vec2`, `Value`, `Json`, `TimerHandle` (Core::Timer), `PlayerId` and `AntiCheatReport` (Net), all owned by their modules.
 
 ## Level events and events owned by other modules
 
 - `onLevelLoaded` / `onLevelUnloaded` (and any hook that names a level) keep "Level"; no hook here says "scene". They are owned by World::Level and are not Scripting rows.
 - Polling became events (owner decision 4). The new events live in their own modules, not in `Scripting::Events`: `onJointBroken` in `Engine::Physics::Joint` (replaces `pollBroken`), `onEnterWater` / `onLeaveWater` in `Engine::World::Water` (replace `pollImmersion`).
-- The only poll in this file is `timer::poll` (row above). It is the host-internal timer tick, not script API, and its result already reaches scripts as `Events::onTimer`; no new event needed.
+- The only poll in this file is `timer::poll` (row above). It is the host-internal timer tick, not script API, and its result already reaches scripts as `Core::Timer::onTimer`; no new event needed.
 
 ## Handles (member functions)
 
@@ -125,6 +143,6 @@ Free functions stay; methods are the second door in.
 
 ## Open questions for the owner
 
-1. **Where do events live?** Should net, cheat, timer and UI hooks stay in `Scripting::Events` (one hook surface) or move to their owning module (`Net::*`, `Core::Timer`, `UI::Hud`)? Owner decision 4 already put the new physics/water events (`onJointBroken`, `onEnterWater`) in their modules. The owner has not answered yet. **Recommendation:** keep them in `Scripting::Events` for one hook surface, with the owning module named in the docs.
+1. **Where do events live?** Decided by the owner: every event lives in its module, `Scripting::Events` keeps only the lifecycle hooks. Closed.
 
 Decided (no question left): `Object` type and `gameInstance()` (answer 100); duplicate events merged (answer 104); ctx-free `Engine::` functions; per-module Lua enum tables; Lua uses the same hook names as Python (`onBeginPlay`, `onTick`); hook argument types follow the Net and Core inventories; `onRep_<name>` / `onChanged_<name>` keep their underscore as the one exception to lowerCamelCase.
