@@ -74,6 +74,7 @@ These apply on top of the module files. Step 3 carries them into the tables.
    - Each technology has its own enum per feature, for example `DLSSUpscalingMode`, `DLSSFrameGenMode` and `DLSSLowLatencyMode`.
    - A feature that a technology does not have does not exist on it: XeSS and MetalFX have no LowLatency.
    - This replaces `Rendering::Upscaling`, `Rendering::FrameGeneration` and `Rendering::LowLatency` from Rendering.md.
+7. **New quality area VFX.** `QualitySetting` gets a `VFX` area: particle effects, weather particles and trails. Which values it scales still has to be decided in the renderer.
 5. **"Level" is the only name.** `World::Scene` becomes `World::Level`, and every "scene" in a name becomes "level".
 
 ## Open questions
