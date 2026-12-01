@@ -187,8 +187,14 @@ jobs:
       #
       # Not on NN-WS03: its build tree stays, Ninja recompiles only what
       # changed — and the action needs `sh`, which a Windows PC needn't have.
+      # Optional: the action downloads sccache from a GitHub release, and that
+      # download fails now and then (an error page instead of the archive). A
+      # build without the cache is slower, not wrong — so a failure here only
+      # skips the launcher below instead of failing the job.
       - name: Compiler cache
+        id: compiler-cache
         if: runner.environment != 'self-hosted'
+        continue-on-error: true
         uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: ${{ matrix.name }}
@@ -202,7 +208,7 @@ jobs:
       # for CMAKE_<LANG>_COMPILER_LAUNCHER (checked: OBJCXX too, so
       # MetalRenderer.mm and the other .mm files are cached as well).
       - name: Compile through the cache
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && steps.compiler-cache.outcome == 'success'
         shell: bash
         run: |
           for lang in C CXX OBJC OBJCXX; do
