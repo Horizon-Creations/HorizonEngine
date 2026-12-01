@@ -120,3 +120,34 @@ Numbers refer to the question list given in chat. Where an answer is not listed,
 ## Open questions
 
 Every module file ends with "Open questions for the owner". The cross-module questions from the first pass are answered above.
+
+## Handoff
+
+- **Topic / step:** 360, step 2 of 11 (inventory) done. Step 3 (scaffold) is next.
+- **Branch / commit:** claude/engine-api-modules (pushed). It also carries the forwardAmount/rightAmount world-facing fix (`EngineApi.cpp` `localTravel`, `tests/test_movement.cpp`).
+- **Done:** every API function is inventoried with its module, new name and signature (`docs/engine-api-inventory/*.md`, one file per module plus `Settings.md`). The owner decisions are in this README in three rounds.
+- **How it was made:** a workflow ran 70 slice readers plus 15 consolidators. After that, sonnet agents folded the decisions into the files.
+- **Verified:**
+  - By script: all 564 registry ids, 35/35 hand-bound Lua functions and 39/39 hand-bound Python functions appear as table rows.
+  - `test_movement` passes: 6 cases, including a new test for a character under a rotated parent.
+- **Not verified:**
+  - Row contents (signatures, values) were written by sonnet agents and are not line-checked against the source.
+  - Enum value lists per upscaling technology are provisional.
+  - The Settings::* names in the Input and Audio files may not match `Settings.md`.
+- **Decisions taken:** see "Owner decisions" and "Owner answers" above. Native GameLogic links the engine (variant a), and the C ABI is removed.
+- **Decisions suggested, not taken:**
+  - Where events live: in their modules or centrally in Scripting::Events. Still open.
+  - Lua/Python casing of technology segments: proposed `horizon.rendering.dlss.upscaling`, all lower case.
+- **Pending:** Hive steps 3-11 (re-planned 2026-12-01).
+- **Traps:**
+  - `EngineApi.cpp` and `EngineApi.h` are huge. Grep, then read 100-line windows.
+  - Native GameLogic links nothing today: `HorizonGameServices.h` is the only header it sees.
+  - MSVC rejects a dll-exported `thread_local`. Reach the ambient Ctx through an exported accessor function.
+  - The all-rows tests (`test_engine_api*`, `hc_codegen --api-direct`, HcNodeDocs, display names, script docs) decide what a new row must carry.
+- **Next steps:**
+  1. Write a script that checks every "moved to"/"merge into" target exists as a row.
+  2. Vertical slice: one free function with an engine enum, one handle method (Timer or Sound), one event, each through C++, HorizonCode, Lua and Python. Run the all-rows tests right after adding the first new-style row.
+  3. Ambient scoped Ctx stack, installed at every entry into user code.
+  4. One source per enum (C++ enum, TypeRegistry entry, Lua/Python table).
+  5. A machine-readable old-id → new-id map, used for a temporary load-time remap until step 10.
+  6. Split asset pins and Design B into their own Hive steps (serialization needs an old-form load test; Design B needs help entries and a UI test).
