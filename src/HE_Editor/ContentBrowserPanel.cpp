@@ -788,6 +788,9 @@ static std::vector<std::string> s_pendingOpenFullPaths;
 // class name here, then this popup writes Source/<Name>.{h,cpp}.
 static bool        s_openCppClassPopup = false;
 static char        s_cppClassName[128] = "GameplayClass";
+// The engine class a new native C++ class derives from (Thema 360).
+static int         s_cppClassBase = 1;
+static const char* const kCppClassBases[] = { "Object", "Entity", "PlayerCharacter", "GameInstance" };
 
 static void drawRenameDialog(AppContext& ctx)
 {
@@ -2002,7 +2005,9 @@ static void drawCppClassDialog(AppContext& ctx)
 			ImGui::SetNextItemWidth(-1.0f);
 			confirm = ImGui::InputText("##cpp_class_input", s_cppClassName, sizeof(s_cppClassName),
 				ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-			ImGui::TextDisabled("Creates Source/<Name>.h and .cpp");
+			EditorWidgets::Row::combo("Base class##cpp_class_base", &s_cppClassBase, kCppClassBases,
+			                     static_cast<int>(IM_ARRAYSIZE(kCppClassBases)));
+			ImGui::TextDisabled("Creates Source/<Name>.h and .cpp and its class asset");
 			ImGui::Spacing();
 		}
 		const bool canCreate = s_cppClassName[0] != '\0' && ctx.projectManager &&
@@ -2012,10 +2017,12 @@ static void drawCppClassDialog(AppContext& ctx)
 			const std::filesystem::path projRoot =
 				std::filesystem::path(ctx.projectManager->currentProject().path).parent_path();
 			std::string created;
-			if (writeCppClass(projRoot.string(), s_cppClassName, &created))
+			if (writeNativeClass(projRoot.string(), s_cppClassName, kCppClassBases[s_cppClassBase], &created))
 			{
 				HE_LOG_INFO(Editor, "%s",
 					("Editor: created C++ class at " + created).c_str());
+				// Its class asset is in Content/: show it.
+				ctx.contentRefreshPending = true;
 				// BOTH halves. A class is a .h and a .cpp, and a peer that
 				// received only the header would have a declaration with
 				// nothing behind it — which compiles right up until it does

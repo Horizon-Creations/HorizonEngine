@@ -176,6 +176,14 @@ HE_TOOLS_API bool writeCppLevelScript(const std::string& projectRoot,
 HE_TOOLS_API bool writeCppClass(const std::string& projectRoot,
                                 const std::string& className,
                                 std::string* outCreatedHeaderPath = nullptr);
+// A NATIVE class (Thema 360): Source/<Class>.{h,cpp} deriving from the engine class
+// `baseClass` ("Object", "Entity", "PlayerCharacter", "GameInstance") AND its class
+// asset Content/<Class>.hasset (CHUNK_HCNC names the C++ class), from which the
+// engine writes the registration before each build. Auto-uniquifies the name.
+HE_TOOLS_API bool writeNativeClass(const std::string& projectRoot,
+                                   const std::string& className,
+                                   const std::string& baseClass,
+                                   std::string* outCreatedHeaderPath = nullptr);
 
 // A named, persisted packaging preset (Build > Export Project). Stored in the
 // .heproj manifest so export settings survive editor restarts. The editor maps

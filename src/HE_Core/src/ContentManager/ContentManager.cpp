@@ -467,6 +467,13 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			a.baseClass.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCCP)) // absent → no components
 			a.componentBlob = c->data;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCNC)) // absent → a graph class
+		{
+			const std::string v(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+			const auto nl = v.find('\n');
+			a.nativeClass  = v.substr(0, nl);
+			a.nativeHeader = nl == std::string::npos ? std::string() : v.substr(nl + 1);
+		}
 		handle = m_hcClassAssets.insert(std::move(a)); break;
 	}
 	case HE::AssetType::InputAction:
@@ -2421,6 +2428,11 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 			w.addChunk(HAsset::CHUNK_HCBC, a.baseClass.data(), a.baseClass.size());
 		if (!a.componentBlob.empty())
 			w.addChunk(HAsset::CHUNK_HCCP, a.componentBlob.data(), a.componentBlob.size());
+		if (!a.nativeClass.empty())
+		{
+			const std::string v = a.nativeClass + "\n" + a.nativeHeader;
+			w.addChunk(HAsset::CHUNK_HCNC, v.data(), v.size());
+		}
 		break;
 	}
 	case HE::AssetType::InputAction:

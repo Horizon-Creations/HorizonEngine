@@ -167,6 +167,10 @@ inline constexpr uint32_t CHUNK_UIWT = makeChunkId('U','I','W','T'); // UI widge
 inline constexpr uint32_t CHUNK_UIWG = makeChunkId('U','I','W','G'); // UI widget logic graph (JSON)
 inline constexpr uint32_t CHUNK_HCGR = makeChunkId('H','C','G','R'); // HorizonCode class graph (JSON)
 inline constexpr uint32_t CHUNK_HCBC = makeChunkId('H','C','B','C'); // HorizonCode base class name (UTF-8; absent → plain Object)
+// A NATIVE class (Thema 360): the C++ class this asset is, "<ClassName>\n<header, relative to Source/>"
+// (UTF-8). Absent → a HorizonCode graph class. The engine generates the class
+// registration from these before it compiles a project's Source/ (HcCodegen).
+inline constexpr uint32_t CHUNK_HCNC = makeChunkId('H','C','N','C');
 // The class's authored COMPONENTS, in exactly the prefab payload format
 // (CHUNK_PFAB): an entity subtree from SceneSerializer::serializeSubtree,
 // instantiated by instantiatePrefab when the class is spawned. Same bytes on

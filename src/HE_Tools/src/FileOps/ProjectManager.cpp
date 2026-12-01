@@ -1247,6 +1247,7 @@ std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 	return HE::uiWidgetTreeToJson(t);
 }
 
+
 std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 {
 	using HorizonCode::Value;
@@ -1569,6 +1570,39 @@ std::string controllerGraphWithMenu(bool& ok)
 	return HorizonCode::toJson(b.g);
 }
 } // namespace
+
+bool writeNativeClass(const std::string& projectRoot, const std::string& className,
+                      const std::string& baseClass, std::string* outCreatedHeaderPath)
+{
+	const fs::path source  = fs::path(projectRoot) / "Source";
+	const fs::path content = fs::path(projectRoot) / "Content";
+	const std::string base = HE::tools::cppIdentifier(className);
+	std::string name = base;
+	int counter = 1;
+	while (fs::exists(source / (name + ".h")) || fs::exists(source / (name + ".cpp")) ||
+	       fs::exists(content / (name + ".hasset")))
+		name = base + std::to_string(counter++);
+	const fs::path header = source / (name + ".h");
+	const fs::path body   = source / (name + ".cpp");
+	std::error_code ec;
+	fs::create_directories(source, ec);
+	if (!writeTextFile(header, CppScaffold::nativeClassHeader(name, baseClass))) return false;
+	if (!writeTextFile(body,   CppScaffold::nativeClassSource(name, baseClass))) return false;
+	// The class asset: what a Script component, the player setup and the build's
+	// registration name the class by. An empty graph — the class is the C++ one.
+	std::vector<std::pair<uint32_t, std::string>> chunks = {
+		{ HAsset::CHUNK_HCGR, HorizonCode::toJson(HorizonCode::Graph{}) },
+		{ HAsset::CHUNK_HCNC, name + "\n" + name + ".h" },
+	};
+	if (!baseClass.empty() && baseClass != "Object")
+		chunks.push_back({ HAsset::CHUNK_HCBC, baseClass });
+	if (!writeChunkedAsset(content / (name + ".hasset"), name + ".hasset", name,
+	                       HE::AssetType::HorizonCodeClass, chunks))
+		return false;
+	if (outCreatedHeaderPath) *outCreatedHeaderPath = header.string();
+	return true;
+}
+
 
 bool scaffoldThirdPersonProject(const std::string& projectRoot)
 {

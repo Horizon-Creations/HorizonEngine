@@ -89,6 +89,11 @@ bool writeAssetStub(const std::string& absolutePath,
 		if (!spec.horizonCodeBaseClass.empty())
 			w.addChunk(HAsset::CHUNK_HCBC, spec.horizonCodeBaseClass.data(),
 			           spec.horizonCodeBaseClass.size());
+		if (!spec.nativeClass.empty())
+		{
+			const std::string v = spec.nativeClass + "\n" + spec.nativeHeader;
+			w.addChunk(HAsset::CHUNK_HCNC, v.data(), v.size());
+		}
 	}
 	// Input assets are born with valid minimal JSON so their editors and the
 	// runtime parser never see an empty payload.

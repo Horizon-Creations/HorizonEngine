@@ -38,5 +38,10 @@ namespace CppScaffold
 	// Source/CMakeLists.txt (globs every *.cpp into the GameLogic library) and
 	// Source/README.md.
 	HE_TOOLS_API std::string cmakeLists(const std::string& projectName);
+	// A NATIVE class (Thema 360): derives from the engine class `baseClass`
+	// names ("Object", "Entity", "PlayerCharacter", "GameInstance").
+	HE_TOOLS_API std::string nativeClassBase(const std::string& baseClass);
+	HE_TOOLS_API std::string nativeClassHeader(const std::string& className, const std::string& baseClass);
+	HE_TOOLS_API std::string nativeClassSource(const std::string& className, const std::string& baseClass);
 	HE_TOOLS_API std::string readme(const std::string& projectName);
 }

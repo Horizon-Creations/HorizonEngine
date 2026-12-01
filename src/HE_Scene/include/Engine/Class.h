@@ -119,6 +119,17 @@ struct NativeClassRegistrar
         },                                                                                 \
         [](::HorizonCode::CompiledInstance* p) { delete p; });
 
+// The same class under a second key (the generated file registers a GameInstance
+// class also as "__game_instance__", the key the hosts ask for). `Tag` keeps the
+// registrar's name unique.
+#define HE_ENGINE_CLASS_AS(Class, Tag, Key)                                                \
+    static ::Engine::detail::NativeClassRegistrar s_heNativeClass_##Tag##Class(            \
+        Key,                                                                               \
+        []() -> ::HorizonCode::CompiledInstance* {                                         \
+            return new ::Engine::detail::NativeInstance<Class>(Key);                       \
+        },                                                                                 \
+        [](::HorizonCode::CompiledInstance* p) { delete p; });
+
 #define HE_IMPLEMENT_NATIVE_CLASSES()                                                      \
     std::vector<::HorizonCode::CompiledClassEntry>& ::Engine::detail::nativeClassRows()    \
     {                                                                                      \

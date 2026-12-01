@@ -317,7 +317,76 @@ std::string cmakeLists(const std::string& projectName)
 "\tmessage(WARNING\n"
 "\t\t\"HORIZON_ENGINE_DIR is not set; <IGameLogic.h> will not be found. \"\n"
 "\t\t\"Configure with -DHORIZON_ENGINE_DIR=/path/to/HorizonEngine.\")\n"
+"endif()\n"
+"\n"
+"# Native classes: C++ classes deriving from the engine's classes (Engine::Gameplay::\n"
+"# PlayerCharacter, ...). Each has a class asset under Content/ naming it; the editor\n"
+"# writes their registration from those assets before every build and hands it in\n"
+"# as HORIZON_NATIVE_CLASSES_SOURCE, together with where the engine's headers and\n"
+"# libraries are (an installed SDK package, or include/lib dirs). Nothing to edit here.\n"
+"if(DEFINED HORIZON_NATIVE_CLASSES_SOURCE AND (DEFINED HorizonEngine_DIR OR DEFINED HE_SDK_INCLUDE_DIRS))\n"
+"\ttarget_sources(GameLogic PRIVATE \"${HORIZON_NATIVE_CLASSES_SOURCE}\")\n"
+"\ttarget_include_directories(GameLogic PRIVATE \"${CMAKE_CURRENT_SOURCE_DIR}\")\n"
+"\tset_target_properties(GameLogic PROPERTIES CXX_STANDARD 20)\n"
+"\tif(DEFINED HorizonEngine_DIR)\n"
+"\t\tfind_package(HorizonEngine REQUIRED CONFIG)\n"
+"\t\ttarget_link_libraries(GameLogic PRIVATE HorizonEngine::HorizonEngine)\n"
+"\telse()\n"
+"\t\ttarget_include_directories(GameLogic PRIVATE ${HE_SDK_INCLUDE_DIRS})\n"
+"\t\ttarget_link_directories(GameLogic PRIVATE ${HE_SDK_LIB_DIR})\n"
+"\t\ttarget_link_libraries(GameLogic PRIVATE HorizonScene HorizonCore)\n"
+"\tendif()\n"
 "endif()\n";
+}
+
+std::string nativeClassBase(const std::string& baseClass)
+{
+	if (baseClass == "PlayerCharacter") return "Engine::Gameplay::PlayerCharacter";
+	if (baseClass == "GameInstance")    return "Engine::Scripting::GameInstance";
+	if (baseClass == "Entity")          return "Engine::World::EntityObject";
+	return "Engine::Scripting::Object";
+}
+
+std::string nativeClassHeader(const std::string& className, const std::string& baseClass)
+{
+	const bool entity = baseClass == "Entity" || baseClass == "PlayerCharacter";
+	return
+"#pragma once\n"
+"#include <Engine/Engine.h>\n"
+"\n"
+"// A native class: the engine creates it wherever its class asset is used\n"
+"// (Content/" + className + ".hasset). Override the events it handles; inside them\n"
+"// every Engine:: function acts for this object.\n"
+"class " + className + " : public " + nativeClassBase(baseClass) + "\n"
+"{\n"
+"public:\n"
+"\tvoid onBeginPlay() override;\n"
+"\tvoid onTick(float deltaTime) override;\n" +
+(entity ?
+"\tvoid onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact) override;\n" : "") +
+"};\n";
+}
+
+std::string nativeClassSource(const std::string& className, const std::string& baseClass)
+{
+	const bool entity = baseClass == "Entity" || baseClass == "PlayerCharacter";
+	return
+"#include \"" + className + ".h\"\n"
+"\n"
+"void " + className + "::onBeginPlay()\n"
+"{\n"
+"}\n"
+"\n"
+"void " + className + "::onTick(float deltaTime)\n"
+"{\n"
+"\t(void)deltaTime;\n"
+"}\n" +
+(entity ?
+"\n"
+"void " + className + "::onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact)\n"
+"{\n"
+"\t(void)other; (void)contact;\n"
+"}\n" : "");
 }
 
 std::string readme(const std::string& projectName)

@@ -37,6 +37,10 @@ struct AssetStubSpec
 	// identity from birth. Empty = a plain Object, the spelling every asset
 	// predating the taxonomy already carries.
 	std::string horizonCodeBaseClass;
+	// HorizonCode class only: a NATIVE class (CHUNK_HCNC) — the C++ class name and
+	// its header relative to Source/. Empty = a graph class.
+	std::string nativeClass;
+	std::string nativeHeader;
 };
 
 // Write a minimal .hasset at `absolutePath`. `contentRelativePath` is what goes

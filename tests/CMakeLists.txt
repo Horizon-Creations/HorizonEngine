@@ -1528,6 +1528,9 @@ target_compile_definitions(he_tests PRIVATE
 # test writes the he_sdk_config.json a development editor writes beside itself
 # (src/HE_Editor/CMakeLists.txt), so it needs the same three values.
 target_sources(he_tests PRIVATE test_hc_codegen_export_build.cpp)
+# …and the native-class build of test_gamelogic_build.cpp needs the same three.
+set_source_files_properties(test_gamelogic_build.cpp PROPERTIES
+    COMPILE_DEFINITIONS "HE_TEST_GLM_DIR=\"${glm_SOURCE_DIR}\";HE_TEST_CORE_LIB_DIR=\"$<TARGET_FILE_DIR:HorizonCore>\";HE_TEST_SCENE_LIB_DIR=\"$<TARGET_LINKER_FILE_DIR:HorizonScene>\"")
 set_source_files_properties(test_hc_codegen_export_build.cpp PROPERTIES
     COMPILE_DEFINITIONS "HE_TEST_GLM_DIR=\"${glm_SOURCE_DIR}\";HE_TEST_CORE_LIB_DIR=\"$<TARGET_FILE_DIR:HorizonCore>\";HE_TEST_SCENE_LIB_DIR=\"$<TARGET_LINKER_FILE_DIR:HorizonScene>\"")
 

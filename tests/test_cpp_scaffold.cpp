@@ -225,3 +225,44 @@ TEST_CASE("CppTypesHeaderGen: enums, structs, defaults and dependency order")
 	reg.removeType(inner.assetPath);
 	reg.removeType(outer.assetPath);
 }
+
+// ── Native classes (Thema 360) ───────────────────────────────────────────────
+#include <HorizonScene/HcCodegen.h>
+
+TEST_CASE("writeNativeClass: Source files, the class asset, and the generated registration")
+{
+	const fs::path root = fs::temp_directory_path() / "he_native_class_scaffold";
+	he_test::removeAllQuiet(root);
+	fs::create_directories(root);
+
+	std::string header;
+	REQUIRE(writeNativeClass(root.string(), "Hero", "PlayerCharacter", &header));
+	REQUIRE(writeNativeClass(root.string(), "MyGame", "GameInstance"));
+	CHECK(fs::path(header) == root / "Source" / "Hero.h");
+	CHECK(fs::exists(root / "Source" / "Hero.cpp"));
+	CHECK(fs::exists(root / "Content" / "Hero.hasset"));
+	const std::string h = readFile(root / "Source" / "Hero.h");
+	CHECK(h.find("class Hero : public Engine::Gameplay::PlayerCharacter") != std::string::npos);
+	CHECK(h.find("onCollisionEnter(Engine::Entity other") != std::string::npos);
+	CHECK(h.find("HE_ENGINE_CLASS") == std::string::npos);   // nothing to maintain by hand
+
+	// The engine's side: the class assets are the list, the registration is generated.
+	const auto classes = HE::hccg::findNativeClasses(root);
+	REQUIRE(classes.size() == 2);
+	CHECK(classes[0].assetKey == "Hero.hasset");
+	CHECK(classes[0].className == "Hero");
+	CHECK(classes[0].header == "Hero.h");
+	CHECK(classes[0].baseClass == "PlayerCharacter");
+	const std::string gen = HE::hccg::nativeClassesSource(classes);
+	CHECK(gen.find("#include \"Hero.h\"") != std::string::npos);
+	CHECK(gen.find("HE_ENGINE_CLASS(Hero, \"Hero.hasset\")") != std::string::npos);
+	CHECK(gen.find("HE_ENGINE_CLASS_AS(MyGame, GameInstance_, \"__game_instance__\")") != std::string::npos);
+	CHECK(gen.find("HE_IMPLEMENT_NATIVE_CLASSES()") != std::string::npos);
+
+	// A name that is taken gets a fresh one, files and asset alike.
+	REQUIRE(writeNativeClass(root.string(), "Hero", "Entity", &header));
+	CHECK(fs::path(header).filename() == "Hero1.h");
+	CHECK(fs::exists(root / "Content" / "Hero1.hasset"));
+
+	he_test::removeAllQuiet(root);
+}

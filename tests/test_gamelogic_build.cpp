@@ -13,10 +13,12 @@
 // Skipped rather than failed without a toolchain: a machine with no cmake or no
 // C++ compiler cannot answer this question, and the answer it would give is
 // about the machine, not about the engine.
+#include <HorizonCode/HcCompiledLoader.h>
 #include "doctest.h"
 #include "TestFsUtil.h"
 #include <Application/GameLogicLoader.h>
 #include <CppScaffoldTemplates.h>
+#include <ProjectManager.h>   // writeNativeClass
 #include <HorizonScene/HcCodegen.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/NameComponent.h>
@@ -149,6 +151,68 @@ TEST_CASE("Game logic build: the editor's build path compiles and loads a real m
     CHECK(again.artifact == out.artifact);
 
     he_test::removeAllQuiet(root);
+}
+
+// Native classes (Thema 360), all the way: a class written by "New C++ Class"
+// (writeNativeClass), its registration generated from its class asset by the
+// build (gameLogicSpec), compiled against the engine with the editor's own build,
+// loaded by the loader into the compiled-class table, and created from it the
+// way every host creates a class.
+TEST_CASE("Game logic build: a native class builds, loads and is created by its class asset")
+{
+#if defined(HE_TEST_GLM_DIR) && defined(HE_TEST_CORE_LIB_DIR) && defined(HE_TEST_SCENE_LIB_DIR)
+    const std::filesystem::path engineRoot = HE_TEST_ENGINE_ROOT;
+    REQUIRE(!engineRoot.empty());
+    const HE::hccg::ToolchainProbe probe = HE::hccg::probeToolchain();
+    if (!probe.cmakeFound || !probe.compilerFound)
+    {
+        MESSAGE("no C++ toolchain on this machine — the native-class build cannot be exercised here");
+        return;
+    }
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "he_native_class_build";
+    he_test::removeAllQuiet(root);
+    const std::filesystem::path projectFile = root / "Native.heproj";
+    const std::filesystem::path source      = root / "Source";
+    std::filesystem::create_directories(source);
+    writeFile(projectFile, "{}");
+    writeFile(source / "CMakeLists.txt", CppScaffold::cmakeLists("Native"));
+    REQUIRE(writeNativeClass(root.string(), "Hero", "PlayerCharacter"));
+    // A class body that calls the engine: linking it is the point.
+    writeFile(source / "Hero.cpp",
+              "#include \"Hero.h\"\n"
+              "void Hero::onBeginPlay() { (void)transform().forward(); }\n"
+              "void Hero::onTick(float) {}\n"
+              "void Hero::onCollisionEnter(Engine::Entity, const Engine::Physics::Contact&) {}\n");
+
+    HE::hccg::SdkInfo sdk;
+    sdk.includeDirs  = { engineRoot / "src" / "HE_Core" / "include", engineRoot / "src" / "HE_Scene" / "include",
+                         HE_TEST_GLM_DIR };
+    sdk.libDir       = HE_TEST_CORE_LIB_DIR;
+    sdk.extraLibDirs = { HE_TEST_SCENE_LIB_DIR };
+    const HE::hccg::DylibBuildSpec spec = HE::hccg::gameLogicSpec(projectFile, engineRoot, &sdk);
+    CHECK(std::filesystem::exists(spec.buildDir / "HorizonNativeClasses.gen.cpp"));
+
+    std::string lastError;
+    const HE::hccg::BuildOutcome out = HE::hccg::buildDylib(spec,
+        [&lastError](const std::string& line) { if (line.find("rror") != std::string::npos) lastError = line; });
+    INFO("build message: " << out.message << "  |  last error line: " << lastError);
+    REQUIRE(out.ok);
+
+    {
+        HorizonWorld world;
+        HE::GameLogicLoader loader;
+        REQUIRE(loader.loadAndStart(out.artifact, world, nullptr));
+        auto hero = HorizonCode::compiledClasses().create("Hero.hasset");
+        REQUIRE(hero);
+        CHECK(std::string(hero->baseClassKey()) == "PlayerCharacter");
+        hero.reset();   // before the library goes
+        loader.unload(world);
+        CHECK_FALSE(HorizonCode::compiledClasses().create("Hero.hasset"));
+    }
+    he_test::removeAllQuiet(root);
+#else
+    MESSAGE("built without the SDK paths this test needs");
+#endif
 }
 
 // The codegen SDK a deployed editor ships (src/HE_Editor/CMakeLists.txt stages

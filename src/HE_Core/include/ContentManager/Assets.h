@@ -529,6 +529,10 @@ struct HorizonCodeClassAsset : public RuntimeAsset
 	// binds its root to the new instance. Empty = the class has no body of its
 	// own, which is what a plain Object and a PlayerController normally are.
 	std::vector<uint8_t> componentBlob;
+	// A native C++ class (CHUNK_HCNC): its class name and its header, relative to
+	// the project's Source/. Both empty = a HorizonCode graph class.
+	std::string nativeClass;
+	std::string nativeHeader;
 };
 
 // A named logical input (e.g. "Jump", "MoveForward"). JSON payload:
