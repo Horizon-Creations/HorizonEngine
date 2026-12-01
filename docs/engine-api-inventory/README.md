@@ -58,12 +58,19 @@ Rows with the same old id can appear more than once when two surfaces bind the s
 These apply on top of the module files. Step 3 carries them into the tables.
 
 1. **Ground contact:** `isGrounded` lives only in `Gameplay::Movement`, the character's movement.
-2. **Player settings get their own home, `Storage::PlayerSettings`.**
-   - It holds saving and resetting.
-   - It also holds the player's quality choices: the levels per area (Shadows, Textures, Materials and the others), the single values, automatic quality and the recommendation.
-   - `Rendering::Quality` goes away.
-   - The engine loads the settings automatically at start, as it already does, so there is no public `load`.
-   - `reset` returns to the project's own settings.
+2. **Player settings are their own module, `Engine::Settings`, laid out like an options menu (variant B).**
+   - `Settings::Graphics`: the quality levels per area (including VFX), the single values, automatic quality and the recommendation.
+   - `Settings::Audio`: the player's bus volumes.
+   - `Settings::Display`: VSync and fullscreen.
+   - `Settings::Controls`: the stick settings.
+   - `Settings` itself holds only `save()` and `reset()`.
+   - Loading happens automatically at start. `reset` returns to the project's values.
+   - `Rendering::Quality` goes away. The upscaler technologies stay under Rendering (decision 6) and are saved along with the settings.
+   - **Bus volumes come in three layers, multiplied together:** the project's bus volume × the player's setting (`Settings::Audio::setVolume`) × the game's runtime value (`Audio::Mixer::setVolume`, for ducking and fades, never saved).
+     - Today the player setting and `audio.setBusVolume` write the same value and overwrite each other.
+   - **Buses are named by the project** (`AudioBusConfig`).
+     - The type is an `AudioBus` handle with `Master` built in, plus `Settings::Audio::buses()`.
+     - In HorizonCode it is a dropdown fed from the project's bus list. Lua and Python pass the name, and an unknown name logs a warning.
 3. **Handles get member functions.** Entity, Widget, Sound, Joint and the like get methods (`entity.animator().setParam(...)`), not only free functions.
 4. **Polling becomes events.**
    - `Water::pollImmersion` becomes enter and leave events.
@@ -79,10 +86,4 @@ These apply on top of the module files. Step 3 carries them into the tables.
 
 ## Open questions
 
-Every module file ends with "Open questions for the owner". The decisions that cut across modules are these:
-
-1. Where does `isGrounded` live? The proposal puts it in Gameplay::Movement.
-2. Where do the save/load/reset functions for player settings live? The proposal puts them in Rendering::Quality. The alternative is a new Storage::PlayerSettings.
-3. Should entity and widget handles get member functions (`entity.animator().setParam`) on top of the free functions?
-4. Should polling functions become events (`Water::pollImmersion`, `Joint::pollBroken`)?
-5. Should "Level" and "Scene" share one name?
+Every module file ends with "Open questions for the owner". The cross-module questions from the first pass are answered above.
