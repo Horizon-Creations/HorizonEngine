@@ -39,17 +39,26 @@ std::string groupOf(const char* id)
     const std::string s = id;
     return s.substr(0, s.find('.'));
 }
+// A public row's module and submodule ("Core.Timer" of "Core.Timer.after").
+std::string subgroupOf(const char* id)
+{
+    const std::string s = id;
+    const size_t dot = s.find('.');
+    return dot == std::string::npos ? s : s.substr(0, s.find('.', dot + 1));
+}
 
 // Groups whose rows are compiled but not RUN here, because running them does
 // something to the machine (dialogs, processes, files, the network, the window)
 // or reads process-wide state that two consecutive calls see differently (a
-// timer handle, a random draw, the clock). The list is asserted below, so it
-// cannot grow without somebody reading this.
+// timer handle, a random draw, the clock). A group is a registry group or a
+// public Module.Submodule. The list is asserted below, so it cannot grow
+// without somebody reading this.
 const std::set<std::string> kNotRun = {
-    "anticheat", "app", "clipboard", "cursor", "datetime", "db", "dialog", "fs",
-    "http", "log", "net", "prefs", "print", "process", "random", "save", "scene",
-    "Settings", "streaming", "time", "timer", "window",
+    "anticheat", "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
+    "Core.Timer", "cursor", "db", "dialog", "fs", "http", "net", "prefs", "print", "process",
+    "save", "scene", "Settings", "streaming", "window",
 };
+bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 
 // A deterministic argument of the pin's type. Ints are the probe entity, so the
 // rows that act on an entity act on a real one in the world pass.
@@ -172,7 +181,7 @@ std::vector<std::pair<const HE::api::ApiFn*, const he_api_direct::Row*>> runnabl
     for (const he_api_direct::Row& r : he_api_direct::rows())
     {
         const HE::api::ApiFn* fn = HE::api::find(r.id);
-        if (!fn || kNotRun.count(groupOf(r.id))) continue;
+        if (!fn || notRun(r.id)) continue;
         (std::strstr(r.id, "destroy") ? last : out).push_back({ fn, &r });
     }
     out.insert(out.end(), last.begin(), last.end());
@@ -213,7 +222,7 @@ TEST_CASE("Engine API direct: every engine event's hook has the signature the em
 TEST_CASE("Engine API direct: the groups that are compiled but not run are real groups")
 {
     std::set<std::string> groups;
-    for (const auto& fn : HE::api::registry()) groups.insert(groupOf(fn.id));
+    for (const auto& fn : HE::api::registry()) { groups.insert(groupOf(fn.id)); groups.insert(subgroupOf(fn.id)); }
     for (const std::string& g : kNotRun)
     {
         INFO("group: " << g);
@@ -326,10 +335,10 @@ TEST_CASE("Engine API direct: 0 for a self-default pin is the caller, through en
     REQUIRE(jump->params[0].selfDefault);
     CHECK(HE::api::cpp::callExpr(*jump, "api", { "e", "p" }) ==
           "HE::api::transform::setPosition(api, HE::api::entityOrSelf(api, e, \"transform.setPosition\"), p)");
-    const HE::api::ApiFn* sine = HE::api::find("math.sin");
+    const HE::api::ApiFn* sine = HE::api::find("Core.Math.sin");
     REQUIRE(sine != nullptr);
     CHECK(sine->cppForm == CppForm::Free);
-    CHECK(HE::api::cpp::callExpr(*sine, "api", { "x" }) == "HE::api::math::sin(x)");
+    CHECK(HE::api::cpp::callExpr(*sine, "api", { "x" }) == "Engine::Core::Math::sin(x)");
     const HE::api::ApiFn* all = HE::api::find("physics.raycastAll");
     REQUIRE(all != nullptr);
     CHECK(HE::api::cpp::callExpr(*all, "api", { "o", "d", "m" }).empty());

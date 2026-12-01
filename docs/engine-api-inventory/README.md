@@ -276,7 +276,7 @@ Every module file ends with "Open questions for the owner". The cross-module que
 One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/ScriptContext, one build tree); commit + push after each agent; at most ~50 new rows per agent. Old rows of a module go when it moves.
 1. done — Rendering (333fc440d, 6917e222e), Camera Shake asset (8b78222e9)
 2. done — Settings complete (Settings.md) + the rows it absorbs: camera stick rows, app.vsync/fullscreen, settings.volume, hardware.recommended*, input deadzone; template settings menu. Full suite + CI checkpoint after it.
-3. Core (math, time, datetime, string, json, random, timer, print/log, debug)
+3. done — Core (math, time, datetime, string, json, random, timer, print/log, debug), step 5a
 4. World + Content (Level instead of Scene, entity, transform, streaming, water, trail, content)
 5. Physics + Animation
 6. Gameplay (automatic Player, PlayerId goes)
@@ -295,3 +295,10 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Store:** `Values::fullscreen` → `windowMode` + `resolution` (old `"fullscreen"` key still read); `Host::applyFullscreen/currentVolume` → `applyDisplay/displayModes/windowResolution/buses`. Player volume is a separate factor (`AudioEngine::setBusPlayerGain`), so `volume()` is 1 when unset.
 - **Exclusive fullscreen:** `Window::GetFullscreenModes/SetFullscreenMode` (SDL3 display modes), applied by the game; the editor's Play lists modes, records only. Not tried on a real display.
 - **Open:** VSync/window mode in PIE are recorded only (as before). VFX has no quality fields (setLevel(VFX) warns, false). Project × runtime volume split is the Audio step's (`Mixer::setVolume`). The built-in `engine:QualityLevel/QualitySetting` enums stay for now (no row uses them).
+
+### Done: Core module, step 5a
+- **Rows (100):** `Core.Log.{info,warning,error}`, `Core.Time.*` (13), `Core.Timer.{after,every,cancel,isActive,cancelAll}`, `Core.Math.*` (31; the Vec3 `length`/`distance` overloads are the row twins `length3`/`distance3`), `Core.Random.*` (5, `seed` → `setSeed`), `Core.String.*` (13 with `byteLength`), `Core.Json.*` (8, `get*` → `string/number/boolean`, `set*` → `with*`), `Core.DateTime.*` (17 with the `utc*` twins), `Core.Debug.{drawLine,drawSphere,drawBox,clearDrawings,trailPageCount}`. Headers `Engine/Core/*.h`, impl `src/Engine/Core.cpp`.
+- **Gone:** every `math/time/datetime/string/json/random/timer/debug.*` row, `log`, `trail.pageCount`; flat Lua `horizon.log` / Python `log`; `HE::api::log`. The groups left `kFreeGroups` and `isScriptGroup` (scripts use `Engine.Core.*`).
+- **Handle:** `::Engine::Timer` (own path `Core.Timer`, `t:cancel()`, `t:isActive()`). **Enum:** `Core.DateTime.Weekday`. Debug positions are Vec3 pins now (were Color).
+- **Behaviour:** String counts UTF-8 code points (case mapping Latin/Greek/Cyrillic, `shortcut:` in `HE::api::str`); `DateTime.now` has the fraction; `Time.elapsed/unscaledElapsed` are Double (pins too); `groupAllowed` takes `Module.Submodule` groups (design-time pure groups, animator graph menu).
+- **Open:** On Timer still carries the Int id (not a typed `Timer` payload; Lua compares `t.id == handle`). `Core.Value.*` (watch payload accessors) and a C++ `Json` document class are left for the Scripting step. The website manual's Water example still says `horizon.log`.

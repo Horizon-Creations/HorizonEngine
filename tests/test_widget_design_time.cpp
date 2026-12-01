@@ -139,10 +139,10 @@ TEST_CASE("Is Design Time: a pure Widget row, false unless the Ctx says design t
 TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touches the machine")
 {
     using HE::api::designTimeAllows;
-    CHECK(designTimeAllows("math.clamp"));
-    CHECK(designTimeAllows("string.length"));
-    CHECK(designTimeAllows("json.getString"));
-    CHECK(designTimeAllows("datetime.format"));
+    CHECK(designTimeAllows("Core.Math.clamp"));
+    CHECK(designTimeAllows("Core.String.length"));
+    CHECK(designTimeAllows("Core.Json.string"));
+    CHECK(designTimeAllows("Core.DateTime.format"));
     CHECK(designTimeAllows("widget.isDesignTime"));
     CHECK(designTimeAllows("widget.childRef"));
 
@@ -152,7 +152,7 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     CHECK_FALSE(designTimeAllows("fs.exists"));
     CHECK_FALSE(designTimeAllows("fs.writeText"));
     CHECK_FALSE(designTimeAllows("fs.readText"));
-    CHECK_FALSE(designTimeAllows("random.value"));     // turns the process-wide generator
+    CHECK_FALSE(designTimeAllows("Core.Random.value"));     // turns the process-wide generator
     CHECK_FALSE(designTimeAllows("print.file"));
     CHECK_FALSE(designTimeAllows("widget.addChild"));
     CHECK_FALSE(designTimeAllows("widget.isVisible"));
@@ -168,11 +168,11 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
         if (!designTimeAllows(fn.id)) continue;
         ++allowed;
         const std::string id = fn.id;
-        const std::string group = id.substr(0, id.find('.'));
+        const std::string group = id.substr(0, id.rfind('.'));
         INFO(id);
         const bool named = id == "widget.isDesignTime" || id == "widget.childRef";
-        CHECK((named || ((group == "math" || group == "string" || group == "json" ||
-                          group == "datetime") && !fn.isExec)));
+        CHECK((named || ((group == "Core.Math" || group == "Core.String" || group == "Core.Json" ||
+                          group == "Core.DateTime") && !fn.isExec)));
     }
     CHECK(allowed > 20);   // the math library alone is more than that
 }
@@ -182,7 +182,7 @@ TEST_CASE("Design-time callApi: allowed rows answer, refused ones are listed onc
     std::vector<std::string> refused;
     const auto call = HE::api::designTimeCallApi(nullptr, &refused);
 
-    const auto r = call(0, "math.clamp", { HorizonCode::Value::ofFloat(5.0f),
+    const auto r = call(0, "Core.Math.clamp", { HorizonCode::Value::ofFloat(5.0f),
                                            HorizonCode::Value::ofFloat(0.0f),
                                            HorizonCode::Value::ofFloat(1.0f) });
     REQUIRE(r.size() == 1);

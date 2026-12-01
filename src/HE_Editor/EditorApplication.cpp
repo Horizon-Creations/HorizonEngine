@@ -3114,7 +3114,7 @@ void EditorApplication::appendPlayLog(HE::LogLevel level, const char* message)
 		return;
 	}
 	if (m_playLog.size() >= 2000) return; // cap a runaway error loop of DISTINCT messages
-	m_playLog.push_back({ level, msg, HE::api::time::elapsed(), 1 });
+	m_playLog.push_back({ level, msg, static_cast<float>(HE::api::time::elapsed()), 1 });
 }
 
 #ifdef HE_IMGUI_ENABLED

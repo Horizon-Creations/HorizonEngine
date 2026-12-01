@@ -210,7 +210,7 @@ NEW-SUBMODULE: `World::Trails` — ground deformation in snow/sand (footprints, 
 | trail.clear | clear() -> void; exec | Engine::World::Trails::clear | clear() -> void | Clear Trails | keep | Wipes the whole field. |
 | trail.save | save() -> ok: Bool; exec | Engine::World::Trails::saveToSaveGame | saveToSaveGame() -> bool | Save Trails | rename | Writes TrailSystem::toJson to entity-state slot "__trails__" of the active save (call Storage::SaveGame write afterwards). Slot name stays internal. |
 | trail.load | load(elapsedSeconds: Float) -> ok: Bool; exec | Engine::World::Trails::loadFromSaveGame | loadFromSaveGame(elapsedSeconds: float) -> bool | Load Trails | rename | Empty slot clears and returns true; damaged JSON warns and returns false. elapsedSeconds heals trails with current weather (capped at one day). |
-| trail.pageCount | pageCount() -> pages: Int; pure | Engine::Core::Debug::trailPageCount | trailPageCount() -> int | Trail Page Count | moved to Core | Diagnostic: allocated 128 m pages. Moved to Core::Debug (recommendation applied); it is not a gameplay function. |
+| trail.pageCount | pageCount() -> pages: Int; pure | Engine::Core::Debug::trailPageCount | trailPageCount() -> int | Trail Page Count | moved to Core (done, step 5a) | Diagnostic: allocated 128 m pages. Moved to Core::Debug (recommendation applied); it is not a gameplay function. |
 
 ### Additions the examples need (owner: add them)
 

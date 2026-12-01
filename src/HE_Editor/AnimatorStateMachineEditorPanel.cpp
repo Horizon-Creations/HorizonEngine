@@ -352,7 +352,7 @@ const HcGraphHost::MenuOpts& syncMenus()
 			"movement",   // what that character is doing: speed, grounded, direction
 			"transform",  // where it is and how it is turned
 			"physics",    // a ray under the feet, when speed and grounded aren't enough
-			"math",       // turning those into the numbers a transition wants
+			"Core.Math",  // turning those into the numbers a transition wants
 			// NOT "locomotion": those move the character, and this graph runs in
 			// the animation phase — a transform write from here lands after
 			// physics has already run.

@@ -139,7 +139,7 @@ TEST_CASE("EngineApi: cppCall names one real, distinct callee per row")
 TEST_CASE("EngineApi: find() resolves ids, rejects unknown")
 {
     CHECK(HE::api::find("transform.setPosition") != nullptr);
-    CHECK(HE::api::find("math.clamp") != nullptr);
+    CHECK(HE::api::find("Core.Math.clamp") != nullptr);
     CHECK(HE::api::find("does.not.exist") == nullptr);
     CHECK(HE::api::find("") == nullptr);
 }
@@ -185,9 +185,9 @@ TEST_CASE("EngineApi: side-effect classification is correct")
     CHECK(HE::api::find("transform.getPosition")->isExec == false);
     CHECK(HE::api::find("transform.setPosition")->isExec == true);
     CHECK(HE::api::find("physics.raycast")->isExec == false);
-    CHECK(HE::api::find("math.clamp")->isExec == false);
+    CHECK(HE::api::find("Core.Math.clamp")->isExec == false);
     CHECK(HE::api::find("entity.spawn")->isExec == true);
-    CHECK(HE::api::find("log")->isExec == true);
+    CHECK(HE::api::find("Core.Log.info")->isExec == true);
 
     // Signatures carry typed params + results.
     const auto* setPos = HE::api::find("transform.setPosition");
@@ -596,23 +596,23 @@ TEST_CASE("EngineApi: pure math thunks compute correctly")
     auto call2 = [&](const char* id, float a, float b) {
         return HE::api::find(id)->invoke(c, { Value::ofFloat(a), Value::ofFloat(b) })[0].f; };
 
-    CHECK(call1("math.sqrt", 16.0f) == doctest::Approx(4.0f));
-    CHECK(call1("math.abs", -3.0f) == doctest::Approx(3.0f));
-    CHECK(call1("math.floor", 2.9f) == doctest::Approx(2.0f));
-    CHECK(call1("math.sign", -7.0f) == doctest::Approx(-1.0f));
-    CHECK(call2("math.pow", 2.0f, 10.0f) == doctest::Approx(1024.0f));
-    CHECK(call2("math.max", 3.0f, 8.0f) == doctest::Approx(8.0f));
-    CHECK(call2("math.mod", 7.0f, 0.0f) == doctest::Approx(0.0f));   // div-by-zero guard
+    CHECK(call1("Core.Math.sqrt", 16.0f) == doctest::Approx(4.0f));
+    CHECK(call1("Core.Math.abs", -3.0f) == doctest::Approx(3.0f));
+    CHECK(call1("Core.Math.floor", 2.9f) == doctest::Approx(2.0f));
+    CHECK(call1("Core.Math.sign", -7.0f) == doctest::Approx(-1.0f));
+    CHECK(call2("Core.Math.pow", 2.0f, 10.0f) == doctest::Approx(1024.0f));
+    CHECK(call2("Core.Math.max", 3.0f, 8.0f) == doctest::Approx(8.0f));
+    CHECK(call2("Core.Math.mod", 7.0f, 0.0f) == doctest::Approx(0.0f));   // div-by-zero guard
 
-    auto clamp = HE::api::find("math.clamp")->invoke(c,
+    auto clamp = HE::api::find("Core.Math.clamp")->invoke(c,
         { Value::ofFloat(5.0f), Value::ofFloat(0.0f), Value::ofFloat(3.0f) });
     CHECK(clamp[0].f == doctest::Approx(3.0f));
 
-    auto lerp = HE::api::find("math.lerp")->invoke(c,
+    auto lerp = HE::api::find("Core.Math.lerp")->invoke(c,
         { Value::ofFloat(0.0f), Value::ofFloat(10.0f), Value::ofFloat(0.5f) });
     CHECK(lerp[0].f == doctest::Approx(5.0f));
 
-    auto dist = HE::api::find("math.distance")->invoke(c,
+    auto dist = HE::api::find("Core.Math.distance")->invoke(c,
         { Value::ofVec2(glm::vec2(0.0f)), Value::ofVec2(glm::vec2(3.0f, 4.0f)) });
     CHECK(dist[0].f == doctest::Approx(5.0f));
 }
@@ -625,24 +625,24 @@ TEST_CASE("EngineApi: bitwise math is exact on Int pins and defined for every sh
     Ctx c{};
     auto call2 = [&](const char* id, int a, int b) {
         return HE::api::find(id)->invoke(c, { Value::ofInt(a), Value::ofInt(b) })[0]; };
-    for (const char* id : { "math.bitAnd", "math.bitOr", "math.bitXor", "math.bitNot",
-                            "math.shiftLeft", "math.shiftRight" })
+    for (const char* id : { "Core.Math.bitAnd", "Core.Math.bitOr", "Core.Math.bitXor", "Core.Math.bitNot",
+                            "Core.Math.shiftLeft", "Core.Math.shiftRight" })
     {
         INFO("row: " << id);
         const HE::api::ApiFn* fn = HE::api::find(id);
         REQUIRE(fn != nullptr);
         CHECK(fn->isExec == false);
-        CHECK(std::string(fn->category) == "Math");
+        CHECK(std::string(fn->category) == "Core » Math");
         REQUIRE(fn->results.size() == 1);
         CHECK(fn->results[0].type == P::Int);
         for (const auto& p : fn->params) CHECK(p.type == P::Int);
     }
-    CHECK(call2("math.bitAnd", 0x5A5A5A5A, 0x0FF00FF0).type == P::Int);
-    CHECK(call2("math.bitAnd", 0x5A5A5A5A, 0x0FF00FF0).i == 0x0A500A50);
-    CHECK(call2("math.bitOr",  0x12340000, 0x00005678).i == 0x12345678);
-    CHECK(call2("math.bitXor", -1, 0x0F).i == -16);
-    CHECK(HE::api::find("math.bitNot")->invoke(c, { Value::ofInt(0) })[0].i == -1);
-    CHECK(HE::api::find("math.bitNot")->invoke(c, { Value::ofInt(0x7FFFFFFF) })[0].i == INT_MIN);
+    CHECK(call2("Core.Math.bitAnd", 0x5A5A5A5A, 0x0FF00FF0).type == P::Int);
+    CHECK(call2("Core.Math.bitAnd", 0x5A5A5A5A, 0x0FF00FF0).i == 0x0A500A50);
+    CHECK(call2("Core.Math.bitOr",  0x12340000, 0x00005678).i == 0x12345678);
+    CHECK(call2("Core.Math.bitXor", -1, 0x0F).i == -16);
+    CHECK(HE::api::find("Core.Math.bitNot")->invoke(c, { Value::ofInt(0) })[0].i == -1);
+    CHECK(HE::api::find("Core.Math.bitNot")->invoke(c, { Value::ofInt(0x7FFFFFFF) })[0].i == INT_MIN);
 
     // Shifts: what C++ leaves undefined (count < 0, count >= 32) has ONE answer
     // here, the same one the docs promise, and it never traps or reads a
@@ -688,7 +688,7 @@ TEST_CASE("EngineApi: null handles return neutral defaults, never crash")
     CHECK(name[0].s == "");
 
     // log with a null ctx must be safe too
-    CHECK_NOTHROW(HE::api::find("log")->invoke(c, { Value::ofString("hello from a null ctx") }));
+    CHECK_NOTHROW(HE::api::find("Core.Log.info")->invoke(c, { Value::ofString("hello from a null ctx") }));
 }
 
 // ═══ Physics surface ══════════════════════════════════════════════════════════
@@ -1154,7 +1154,7 @@ TEST_CASE("EngineCall: a pure engine call evaluates on demand (no exec pin)")
     HC::Node lo; lo.type = NT::ConstFloat; lo.f[0] = 0.0f; const int loId = g.addNode(lo);
     HC::Node hi; hi.type = NT::ConstFloat; hi.f[0] = 3.0f; const int hiId = g.addNode(hi);
     // Pure EngineCall math.clamp: no exec pins → dataIns [x 0][lo 1][hi 2], dataOut [result 3]
-    HC::Node ec; ec.type = NT::EngineCall; ec.s = "math.clamp"; ec.hasArg = false;
+    HC::Node ec; ec.type = NT::EngineCall; ec.s = "Core.Math.clamp"; ec.hasArg = false;
     ec.params  = { { "x", P::Float }, { "lo", P::Float }, { "hi", P::Float } };
     ec.results = { { "result", P::Float } };
     const int ecId = g.addNode(ec);
@@ -1221,28 +1221,28 @@ TEST_CASE("Random: seeded → reproducible; ranges bounded; chance extremes")
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
 
     // Same seed → same sequence.
-    call("random.seed", { Value::ofInt(1234) });
-    const float a0 = call("random.value", {})[0].f;
-    const float a1 = call("random.value", {})[0].f;
-    call("random.seed", { Value::ofInt(1234) });
-    CHECK(call("random.value", {})[0].f == doctest::Approx(a0));
-    CHECK(call("random.value", {})[0].f == doctest::Approx(a1));
+    call("Core.Random.setSeed", { Value::ofInt(1234) });
+    const float a0 = call("Core.Random.value", {})[0].f;
+    const float a1 = call("Core.Random.value", {})[0].f;
+    call("Core.Random.setSeed", { Value::ofInt(1234) });
+    CHECK(call("Core.Random.value", {})[0].f == doctest::Approx(a0));
+    CHECK(call("Core.Random.value", {})[0].f == doctest::Approx(a1));
 
     // value() ∈ [0, 1).
     for (int i = 0; i < 200; ++i)
-    { const float v = call("random.value", {})[0].f; CHECK(v >= 0.0f); CHECK(v < 1.0f); }
+    { const float v = call("Core.Random.value", {})[0].f; CHECK(v >= 0.0f); CHECK(v < 1.0f); }
 
     // Degenerate ranges collapse to the endpoint.
-    CHECK(call("random.range",    { Value::ofFloat(5.0f), Value::ofFloat(5.0f) })[0].f == doctest::Approx(5.0f));
-    CHECK(call("random.rangeInt", { Value::ofInt(7),      Value::ofInt(7) })[0].i == 7);
+    CHECK(call("Core.Random.range",    { Value::ofFloat(5.0f), Value::ofFloat(5.0f) })[0].f == doctest::Approx(5.0f));
+    CHECK(call("Core.Random.rangeInt", { Value::ofInt(7),      Value::ofInt(7) })[0].i == 7);
 
     // rangeInt is inclusive on both ends; swaps reversed bounds.
     for (int i = 0; i < 200; ++i)
-    { const int v = call("random.rangeInt", { Value::ofInt(6), Value::ofInt(1) })[0].i; CHECK(v >= 1); CHECK(v <= 6); }
+    { const int v = call("Core.Random.rangeInt", { Value::ofInt(6), Value::ofInt(1) })[0].i; CHECK(v >= 1); CHECK(v <= 6); }
 
     // chance(1) always true, chance(0) always false.
-    CHECK(call("random.chance", { Value::ofFloat(1.0f) })[0].b == true);
-    CHECK(call("random.chance", { Value::ofFloat(0.0f) })[0].b == false);
+    CHECK(call("Core.Random.chance", { Value::ofFloat(1.0f) })[0].b == true);
+    CHECK(call("Core.Random.chance", { Value::ofFloat(0.0f) })[0].b == false);
 }
 
 // ═══ Time / frame clock ═══════════════════════════════════════════════════════
@@ -1253,55 +1253,55 @@ TEST_CASE("Time: advancing the clock reflects through the registry")
     auto call = [&](const char* id){ return HE::api::find(id)->invoke(c, {}); };
 
     HE::api::time::reset();
-    CHECK(call("time.frameCount")[0].i == 0);
-    CHECK(call("time.elapsed")[0].f == doctest::Approx(0.0f));
+    CHECK(call("Core.Time.frameCount")[0].i == 0);
+    CHECK(call("Core.Time.elapsed")[0].d == doctest::Approx(0.0f));
 
     HE::api::time::advance(0.5f);
     HE::api::time::advance(0.25f);
-    CHECK(call("time.deltaTime")[0].f  == doctest::Approx(0.25f)); // last dt
-    CHECK(call("time.elapsed")[0].f    == doctest::Approx(0.75f)); // accumulated
-    CHECK(call("time.frameCount")[0].i == 2);
+    CHECK(call("Core.Time.deltaTime")[0].f  == doctest::Approx(0.25f)); // last dt
+    CHECK(call("Core.Time.elapsed")[0].d    == doctest::Approx(0.75f)); // accumulated
+    CHECK(call("Core.Time.frameCount")[0].i == 2);
 
     HE::api::time::reset();
-    CHECK(call("time.elapsed")[0].f    == doctest::Approx(0.0f));
-    CHECK(call("time.frameCount")[0].i == 0);
+    CHECK(call("Core.Time.elapsed")[0].d    == doctest::Approx(0.0f));
+    CHECK(call("Core.Time.frameCount")[0].i == 0);
 }
 
 TEST_CASE("Time: the time scale dilates delta and elapsed, never the raw frame time")
 {
     Ctx c{};
     auto call    = [&](const char* id){ return HE::api::find(id)->invoke(c, {}); };
-    auto setScale = [&](float s){ HE::api::find("time.setTimeScale")->invoke(c, { Value::ofFloat(s) }); };
+    auto setScale = [&](float s){ HE::api::find("Core.Time.setTimeScale")->invoke(c, { Value::ofFloat(s) }); };
 
     HE::api::time::reset();
-    CHECK(call("time.timeScale")[0].f == doctest::Approx(1.0f)); // play never starts scaled
+    CHECK(call("Core.Time.timeScale")[0].f == doctest::Approx(1.0f)); // play never starts scaled
 
     // Fast-forward: gameplay sees 2× the time, the app's own frame time is untouched.
     setScale(2.0f);
     HE::api::time::advance(0.5f);
-    CHECK(call("time.deltaTime")[0].f         == doctest::Approx(1.0f));
-    CHECK(call("time.unscaledDeltaTime")[0].f == doctest::Approx(0.5f));
-    CHECK(call("time.elapsed")[0].f           == doctest::Approx(1.0f)); // scaled, like deltaTime
+    CHECK(call("Core.Time.deltaTime")[0].f         == doctest::Approx(1.0f));
+    CHECK(call("Core.Time.unscaledDeltaTime")[0].f == doctest::Approx(0.5f));
+    CHECK(call("Core.Time.elapsed")[0].d           == doctest::Approx(1.0f)); // scaled, like deltaTime
 
     // Pause: the game clock stands still while frames keep coming.
     setScale(0.0f);
     HE::api::time::advance(0.5f);
-    CHECK(call("time.deltaTime")[0].f         == doctest::Approx(0.0f));
-    CHECK(call("time.unscaledDeltaTime")[0].f == doctest::Approx(0.5f));
-    CHECK(call("time.elapsed")[0].f           == doctest::Approx(1.0f)); // did not move
-    CHECK(call("time.frameCount")[0].i        == 2);                     // frames still count
+    CHECK(call("Core.Time.deltaTime")[0].f         == doctest::Approx(0.0f));
+    CHECK(call("Core.Time.unscaledDeltaTime")[0].f == doctest::Approx(0.5f));
+    CHECK(call("Core.Time.elapsed")[0].d           == doctest::Approx(1.0f)); // did not move
+    CHECK(call("Core.Time.frameCount")[0].i        == 2);                     // frames still count
 
     // Clamped in the C++ setter, so every frontend inherits the same bounds.
     setScale(-3.0f);
-    CHECK(call("time.timeScale")[0].f == doctest::Approx(0.0f));
+    CHECK(call("Core.Time.timeScale")[0].f == doctest::Approx(0.0f));
     setScale(1000.0f);
-    CHECK(call("time.timeScale")[0].f == doctest::Approx(HE::api::time::kMaxTimeScale));
+    CHECK(call("Core.Time.timeScale")[0].f == doctest::Approx(HE::api::time::kMaxTimeScale));
 
     // A play-start reset lifts a pause: nobody may inherit the last session's scale.
     HE::api::time::reset();
-    CHECK(call("time.timeScale")[0].f == doctest::Approx(1.0f));
+    CHECK(call("Core.Time.timeScale")[0].f == doctest::Approx(1.0f));
     HE::api::time::advance(0.25f);
-    CHECK(call("time.deltaTime")[0].f == doctest::Approx(0.25f));
+    CHECK(call("Core.Time.deltaTime")[0].f == doctest::Approx(0.25f));
 }
 
 // ═══ Input snapshot ═══════════════════════════════════════════════════════════
@@ -1783,26 +1783,26 @@ TEST_CASE("String: the registry's string library evaluates correctly")
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
     auto S = [](const char* s){ return Value::ofString(s); };
 
-    CHECK(call("string.length",    { S("hello") })[0].i == 5);
+    CHECK(call("Core.String.length",    { S("hello") })[0].i == 5);
     // Exact and case-sensitive, and — the whole reason it exists — it tells two
     // DIFFERENT texts apart, which the Equals operator node cannot: that one
     // compares floats, and every string coerces to 0 on the way in.
-    CHECK(call("string.equals",    { S("open"), S("open") })[0].b == true);
-    CHECK(call("string.equals",    { S("open"), S("quit") })[0].b == false);
-    CHECK(call("string.equals",    { S("Open"), S("open") })[0].b == false);
-    CHECK(call("string.equals",    { S(""),     S("") })[0].b == true);
-    CHECK(call("string.substring", { S("hello world"), Value::ofInt(6), Value::ofInt(5) })[0].s == "world");
-    CHECK(call("string.contains",  { S("hello"), S("ell") })[0].b == true);
-    CHECK(call("string.find",      { S("hello"), S("lo") })[0].i == 3);
-    CHECK(call("string.find",      { S("hello"), S("xyz") })[0].i == -1);
-    CHECK(call("string.replace",   { S("a-b-c"), S("-"), S("+") })[0].s == "a+b+c");
-    CHECK(call("string.toUpper",   { S("MiXeD") })[0].s == "MIXED");
-    CHECK(call("string.toLower",   { S("MiXeD") })[0].s == "mixed");
-    CHECK(call("string.trim",      { S("  pad  ") })[0].s == "pad");
-    CHECK(call("string.startsWith",{ S("hello"), S("he") })[0].b == true);
-    CHECK(call("string.endsWith",  { S("hello"), S("lo") })[0].b == true);
-    CHECK(call("string.toNumber",  { S("3.5") })[0].f == doctest::Approx(3.5f));
-    CHECK(call("string.toNumber",  { S("nope") })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Core.String.equals",    { S("open"), S("open") })[0].b == true);
+    CHECK(call("Core.String.equals",    { S("open"), S("quit") })[0].b == false);
+    CHECK(call("Core.String.equals",    { S("Open"), S("open") })[0].b == false);
+    CHECK(call("Core.String.equals",    { S(""),     S("") })[0].b == true);
+    CHECK(call("Core.String.substring", { S("hello world"), Value::ofInt(6), Value::ofInt(5) })[0].s == "world");
+    CHECK(call("Core.String.contains",  { S("hello"), S("ell") })[0].b == true);
+    CHECK(call("Core.String.find",      { S("hello"), S("lo") })[0].i == 3);
+    CHECK(call("Core.String.find",      { S("hello"), S("xyz") })[0].i == -1);
+    CHECK(call("Core.String.replace",   { S("a-b-c"), S("-"), S("+") })[0].s == "a+b+c");
+    CHECK(call("Core.String.toUpper",   { S("MiXeD") })[0].s == "MIXED");
+    CHECK(call("Core.String.toLower",   { S("MiXeD") })[0].s == "mixed");
+    CHECK(call("Core.String.trim",      { S("  pad  ") })[0].s == "pad");
+    CHECK(call("Core.String.startsWith",{ S("hello"), S("he") })[0].b == true);
+    CHECK(call("Core.String.endsWith",  { S("hello"), S("lo") })[0].b == true);
+    CHECK(call("Core.String.toNumber",  { S("3.5") })[0].f == doctest::Approx(3.5f));
+    CHECK(call("Core.String.toNumber",  { S("nope") })[0].f == doctest::Approx(0.0f));
 }
 
 TEST_CASE("Camera + Environment: registry knobs reach the world's components")
@@ -2916,30 +2916,30 @@ TEST_CASE("timer: the rows are in the registry, unpermissioned, and reach every 
         for (const HE::api::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
         return nullptr;
     };
-    for (const char* id : { "timer.after", "timer.every", "timer.cancel",
-                            "timer.active", "timer.cancelAll" })
+    for (const char* id : { "Core.Timer.after", "Core.Timer.every", "Core.Timer.cancel",
+                            "Core.Timer.isActive", "Core.Timer.cancelAll" })
         CHECK_MESSAGE(row(id) != nullptr, id);
 
     HE::api::Ctx c;
-    const HE::api::ApiFn* after = row("timer.after");
+    const HE::api::ApiFn* after = row("Core.Timer.after");
     REQUIRE(after);
     const auto made = after->invoke(c, { HorizonCode::Value::ofFloat(0.5f) });
     REQUIRE(made.size() == 1);
     const int h = made[0].i;
     CHECK(h != 0);
 
-    const HE::api::ApiFn* act = row("timer.active");
+    const HE::api::ApiFn* act = row("Core.Timer.isActive");
     REQUIRE(act);
     CHECK(act->invoke(c, { HorizonCode::Value::ofInt(h) })[0].b);
-    const HE::api::ApiFn* can = row("timer.cancel");
+    const HE::api::ApiFn* can = row("Core.Timer.cancel");
     REQUIRE(can);
     CHECK(can->invoke(c, { HorizonCode::Value::ofInt(h) })[0].b);
     CHECK_FALSE(act->invoke(c, { HorizonCode::Value::ofInt(h) })[0].b);
 
-    // The group is on the list the flat frontends build their tables from, so
-    // a Lua or Python script reaches it too — without that a text script can
-    // sleep a coroutine but never ask to be called back.
-    CHECK(HE::api::isScriptGroup("timer"));
+    // A public row, so a Lua or Python script reaches it too (Engine.Core.Timer)
+    // — without that a text script can sleep a coroutine but never ask to be
+    // called back.
+    CHECK(HE::api::isEngineApiId("Core.Timer.after"));
     HE::api::timer::cancelAll();
 }
 
@@ -4383,7 +4383,7 @@ TEST_CASE("datetime: the registry rows carry whole seconds (Double pins)")
 
     // now() against the wall clock. BEFORE THE CHANGE: off by up to 64 s,
     // and 8 s in the probe that found it.
-    const auto nowR = call("datetime.now", {});
+    const auto nowR = call("Core.DateTime.now", {});
     REQUIRE(nowR.size() == 1);
     CHECK(nowR[0].type == P::Double);
     const double wall = static_cast<double>(std::time(nullptr));
@@ -4399,11 +4399,11 @@ TEST_CASE("datetime: the registry rows carry whole seconds (Double pins)")
 #else
     localtime_r(&tt, &parts);
 #endif
-    CHECK(call("datetime.second", { Value::ofDouble(T) })[0].i == parts.tm_sec);
-    CHECK(call("datetime.minute", { Value::ofDouble(T) })[0].i == parts.tm_min);
+    CHECK(call("Core.DateTime.second", { Value::ofDouble(T) })[0].i == parts.tm_sec);
+    CHECK(call("Core.DateTime.minute", { Value::ofDouble(T) })[0].i == parts.tm_min);
     char two[4];
     std::snprintf(two, sizeof two, "%02d", parts.tm_sec);
-    CHECK(call("datetime.format", { Value::ofDouble(T), Value::ofString("%S") })[0].s == two);
+    CHECK(call("Core.DateTime.format", { Value::ofDouble(T), Value::ofString("%S") })[0].s == two);
     // now() → second() through the pins agrees with the clock it came from.
     const double n = nowR[0].d;
     const std::time_t nt = static_cast<std::time_t>(n);
@@ -4413,11 +4413,11 @@ TEST_CASE("datetime: the registry rows carry whole seconds (Double pins)")
 #else
     localtime_r(&nt, &nowParts);
 #endif
-    CHECK(call("datetime.second", { nowR[0] })[0].i == nowParts.tm_sec);
+    CHECK(call("Core.DateTime.second", { nowR[0] })[0].i == nowParts.tm_sec);
 
     // Every parameter is Double, every seconds result is Double.
-    for (const char* id : { "datetime.format", "datetime.year", "datetime.month", "datetime.day",
-                            "datetime.hour", "datetime.minute", "datetime.second", "datetime.weekday" })
+    for (const char* id : { "Core.DateTime.format", "Core.DateTime.year", "Core.DateTime.month", "Core.DateTime.day",
+                            "Core.DateTime.hour", "Core.DateTime.minute", "Core.DateTime.second", "Core.DateTime.weekday" })
     {
         const HE::api::ApiFn* fn = HE::api::find(id);
         REQUIRE(fn);
@@ -4430,8 +4430,8 @@ TEST_CASE("datetime: the registry rows carry whole seconds (Double pins)")
     // A caller still handing over a Float or an Int means that number — the
     // reader goes by the value's own type rather than reading `.d` blind.
     // 1e9 is exact in a float (a multiple of 64): 2001-09-09 everywhere on Earth.
-    CHECK(call("datetime.year", { Value::ofFloat(1.0e9f) })[0].i == 2001);
-    CHECK(call("datetime.year", { Value::ofInt(1000000000) })[0].i == 2001);
+    CHECK(call("Core.DateTime.year", { Value::ofFloat(1.0e9f) })[0].i == 2001);
+    CHECK(call("Core.DateTime.year", { Value::ofInt(1000000000) })[0].i == 2001);
 }
 
 // A graph saved BEFORE the Double pins still carries `results = [Float]` on its
@@ -4447,11 +4447,11 @@ TEST_CASE("datetime: a graph saved with Float pins still reads the clock")
         HC::Graph g;
         HC::Node ev; ev.type = NT::Event; ev.s = "Run"; const int evId = g.addNode(ev);
         // Pure datetime.now: dataOut [epochSeconds 0]
-        HC::Node now; now.type = NT::EngineCall; now.s = "datetime.now"; now.hasArg = false;
+        HC::Node now; now.type = NT::EngineCall; now.s = "Core.DateTime.now"; now.hasArg = false;
         now.results = { { "epochSeconds", pinType } };
         const int nowId = g.addNode(now);
         // Pure datetime.second: dataIn [epochSeconds 0], dataOut [value 1]
-        HC::Node sec; sec.type = NT::EngineCall; sec.s = "datetime.second"; sec.hasArg = false;
+        HC::Node sec; sec.type = NT::EngineCall; sec.s = "Core.DateTime.second"; sec.hasArg = false;
         sec.params  = { { "epochSeconds", pinType } };
         sec.results = { { "value", P::Int } };
         const int secId = g.addNode(sec);
@@ -4849,10 +4849,10 @@ TEST_CASE("EngineApi: the application groups are script groups")
     // lights up in HorizonCode, Lua and Python at the same time, and the first
     // eight of these were HorizonCode-only. The last three arrived already on
     // the list. The language halves are in test_scripting_binding and
-    // test_python_scripting; this is the predicate they both hang on.
+    // test_python_scripting; this is the predicate they both hang on. (json,
+    // datetime and timer are Engine.Core public rows now, reached by path.)
     for (const char* g : { "widget", "theme", "dialog", "clipboard",
-                           "process", "json", "prefs", "datetime",
-                           "timer", "db", "print",
+                           "process", "prefs", "db", "print",
                            // …and the second window (A5), which arrived with
                            // the same promise attached.
                            "window" })

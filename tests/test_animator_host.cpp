@@ -150,13 +150,13 @@ TEST_CASE("A sync graph's palette is restricted by GROUP, not by wishful thinkin
 	// filtering the add menu and forgetting the drag-off menu leaves a
 	// restriction you can drag around.
 	const std::vector<const char*> allowed = {
-		"animator", "entity", "transform", "physics", "player", "math", "time",
+		"animator", "entity", "transform", "physics", "player", "Core.Math", "Core.Time",
 	};
 
 	CHECK(HE::api::groupAllowed("animator.setParam", allowed));
 	CHECK(HE::api::groupAllowed("entity.self", allowed));
 	CHECK(HE::api::groupAllowed("physics.isGrounded", allowed));
-	CHECK(HE::api::groupAllowed("math.length3", allowed));
+	CHECK(HE::api::groupAllowed("Core.Math.length3", allowed));
 
 	// The ones a sync graph has no business doing from inside the animation pass.
 	CHECK_FALSE(HE::api::groupAllowed("scene.load", allowed));

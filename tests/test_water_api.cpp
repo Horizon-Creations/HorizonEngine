@@ -718,7 +718,7 @@ function M.onUpdate(self, dt)
         if entered[i] and speed[i] > 2.0 then
             local at = where[i]                      -- a vec3 in a list is {x, y, z}
             horizon.water.disturb(at[1], at[3], 1.0, math.min(1.0, speed[i] / 6.0))
-            horizon.log(string.format("entity %d hit the water at %.1f m/s", who[i], speed[i]))
+            Engine.Core.Log.info(string.format("entity %d hit the water at %.1f m/s", who[i], speed[i]))
         end
     end
 

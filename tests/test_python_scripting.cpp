@@ -426,13 +426,13 @@ TEST_CASE("ScriptContext: Python script routes and reaches the world")
 
 // Behavior that writes math-library results into its entity's position.
 static const char* kPyMath = R"py(
-import horizon
+import horizon, Engine
 
 class MathUser(horizon.Behavior):
     def on_start(self):
-        c  = horizon.math.clamp(5, 0, 3)
-        l  = horizon.math.lerp(0, 10, 0.5)
-        mx = horizon.math.max(2, 9)
+        c  = Engine.Core.Math.clamp(5, 0, 3)
+        l  = Engine.Core.Math.lerp(0, 10, 0.5)
+        mx = Engine.Core.Math.max(2, 9)
         horizon.setPosition(self.entity_id, c, l, mx)
 )py";
 
@@ -677,7 +677,7 @@ TEST_CASE("ScriptContext: a CameraShake asset played by path (Python)")
 // values never leave Python's exact ints — the position detour the math case
 // above takes would round anything past 2^24 through a float.
 static const char* kPyBitwise = R"py(
-import horizon
+import horizon, Engine
 
 class BitUser(horizon.Behavior):
     def on_start(self):
@@ -686,14 +686,14 @@ class BitUser(horizon.Behavior):
         assert (6 ^ 3) == 5 and ~0 == -1 and (1 << 4) == 16 and (256 >> 4) == 16
         # The registry rows: Int in, Int out, bit-exact above 2^24, and the
         # engine's 32-bit semantics (arithmetic shift, guarded counts).
-        assert horizon.math.bitAnd(0x5A5A5A5A, 0x0FF00FF0) == 173017680
-        assert horizon.math.bitOr(0x12340000, 0x5678) == 305419896
-        assert horizon.math.bitXor(-1, 0x0F) == -16
-        assert horizon.math.bitNot(5) == -6
-        assert horizon.math.shiftLeft(3, 4) == 48
-        assert horizon.math.shiftRight(-8, 1) == -4
-        assert horizon.math.shiftRight(-1, 40) == -1
-        assert type(horizon.math.bitAnd(1, 1)) is int
+        assert Engine.Core.Math.bitAnd(0x5A5A5A5A, 0x0FF00FF0) == 173017680
+        assert Engine.Core.Math.bitOr(0x12340000, 0x5678) == 305419896
+        assert Engine.Core.Math.bitXor(-1, 0x0F) == -16
+        assert Engine.Core.Math.bitNot(5) == -6
+        assert Engine.Core.Math.shiftLeft(3, 4) == 48
+        assert Engine.Core.Math.shiftRight(-8, 1) == -4
+        assert Engine.Core.Math.shiftRight(-1, 40) == -1
+        assert type(Engine.Core.Math.bitAnd(1, 1)) is int
         horizon.setPosition(self.entity_id, 1.0, 0.0, 0.0)
 )py";
 
@@ -718,10 +718,10 @@ TEST_CASE("ScriptContext: bitwise — Python's native operators AND the registry
     // Negative control: an assert that must fail DOES reach lastError, so the
     // green run above was the asserts passing, not the asserts being ignored.
     static const char* kPyBitwiseWrong = R"py(
-import horizon
+import horizon, Engine
 class Wrong(horizon.Behavior):
     def on_start(self):
-        assert horizon.math.shiftRight(-8, 1) == 2147483644, "logical shift"
+        assert Engine.Core.Math.shiftRight(-8, 1) == 2147483644, "logical shift"
 )py";
     REQUIRE(ctx.loadScript("pybitswrong", kPyBitwiseWrong, HE::ScriptLanguage::Python));
     auto e2  = makeEntity(world, "BitVillain");
@@ -734,14 +734,14 @@ class Wrong(horizon.Behavior):
 
 // Behavior that writes random-library results into its entity's position.
 static const char* kPyRandom = R"py(
-import horizon
+import horizon, Engine
 
 class RandUser(horizon.Behavior):
     def on_start(self):
-        horizon.random.seed(5)
-        x = 1.0 if horizon.random.chance(1.0) else 0.0   # always true
-        y = horizon.random.range(2, 2)                   # degenerate → 2
-        z = float(horizon.random.rangeInt(7, 7))         # degenerate → 7
+        Engine.Core.Random.setSeed(5)
+        x = 1.0 if Engine.Core.Random.chance(1.0) else 0.0   # always true
+        y = Engine.Core.Random.range(2, 2)                   # degenerate → 2
+        z = float(Engine.Core.Random.rangeInt(7, 7))         # degenerate → 7
         horizon.setPosition(self.entity_id, x, y, z)
 )py";
 
@@ -821,11 +821,11 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
 
 // Behavior that reads the time + input snapshot into its entity's position.
 static const char* kPyTimeInput = R"py(
-import horizon
+import horizon, Engine
 
 class TimeInputUser(horizon.Behavior):
     def on_start(self):
-        dt = horizon.time.deltaTime()
+        dt = Engine.Core.Time.deltaTime()
         sp = 1.0 if horizon.input.keyDown("Space") else 0.0
         mx, my = horizon.input.mousePosition()
         horizon.setPosition(self.entity_id, dt, sp, mx)
@@ -1217,18 +1217,18 @@ class Bagger(horizon.Behavior):
 }
 
 // The Python half of "the application groups reach both text languages" (the Lua
-// half lives in test_scripting_binding.cpp). Same eleven, same one function
-// each, same reason for checking presence rather than effect.
+// half lives in test_scripting_binding.cpp). Same nine, same one function
+// each, same reason for checking presence rather than effect. (json, datetime
+// and timer moved to Engine.Core, which the last line reaches.)
 static const char* kPyAppGroups = R"py(
-import horizon
+import horizon, Engine
 
 class AppGroups(horizon.Behavior):
     def on_start(self):
         names = [('widget', 'setListCount'), ('theme', 'getMode'),
                  ('dialog', 'confirm'),      ('clipboard', 'hasText'),
-                 ('process', 'which'),       ('json', 'getNumber'),
-                 ('prefs', 'has'),           ('datetime', 'year'),
-                 ('timer', 'cancel'),        ('db', 'lastError'),
+                 ('process', 'which'),       ('prefs', 'has'),
+                 ('db', 'lastError'),
                  ('print', 'available'),     ('window', 'open')]
         found = 0
         for g, f in names:
@@ -1236,7 +1236,7 @@ class AppGroups(horizon.Behavior):
             if ns is not None and callable(getattr(ns, f, None)):
                 found += 1
         horizon.setPosition(self.entity_id, found,
-                            horizon.json.getNumber('{"a":42}', 'a', 0), 0)
+                            Engine.Core.Json.number('{"a":42}', 'a', 0), 0)
 )py";
 
 TEST_CASE("ScriptContext: the application groups reach Python")
@@ -1253,23 +1253,23 @@ TEST_CASE("ScriptContext: the application groups reach Python")
     const auto& t = world.registry().get<TransformComponent>(e);
     // BEFORE THE CHANGE: 0 — bootstrapEngineApiGroups skipped every one of
     // their rows, exactly as the Lua side did.
-    CHECK(t.position.x == doctest::Approx(12.0f));
-    CHECK(t.position.y == doctest::Approx(42.0f));   // …and one of them dispatches
+    CHECK(t.position.x == doctest::Approx(9.0f));
+    CHECK(t.position.y == doctest::Approx(42.0f));   // …and Engine.Core.Json dispatches
 }
 
 // The Python half of the datetime precision probe (Lua: test_scripting_binding).
 // A transform carries floats, so the script does the comparing itself and only
 // hands out small numbers: the drift against time.time() and two match flags.
 static const char* kPyDatetimePrecision = R"py(
-import horizon, time
+import horizon, time, Engine
 
 class DtProbe(horizon.Behavior):
     def on_start(self):
         T = 1758800007  # float(T) would be 1758800000: second 20, not 27
         want = time.localtime(T).tm_sec
-        sec_ok = 1 if horizon.datetime.second(T) == want else 0
-        fmt_ok = 1 if horizon.datetime.format(float(T), '%S') == '%02d' % want else 0
-        drift = abs(horizon.datetime.now() - time.time())
+        sec_ok = 1 if Engine.Core.DateTime.second(T) == want else 0
+        fmt_ok = 1 if Engine.Core.DateTime.format(float(T), '%S') == '%02d' % want else 0
+        drift = abs(Engine.Core.DateTime.now() - time.time())
         horizon.setPosition(self.entity_id, sec_ok, fmt_ok, drift)
 )py";
 
@@ -1690,7 +1690,7 @@ TEST_CASE("ScriptContext: registry-driven horizon.water.* physics rows (Python)"
 
 // The Python example of the manual (Systems, Water Physics), word for word: the text a reader
 // copies is a script that runs. (The Lua one is in test_water_api.cpp.)
-static const char* kPyManualSplash = R"py(import horizon
+static const char* kPyManualSplash = R"py(import horizon, Engine
 
 class Splash(horizon.Behavior):
     # Rings and a log line where something heavy hits the water, and a wading check.
@@ -1700,7 +1700,7 @@ class Splash(horizon.Behavior):
             if entered[i] and speed[i] > 2.0:
                 x, y, z = where[i]                   # a vec3 in a list is [x, y, z]
                 horizon.water.disturb(x, z, 1.0, min(1.0, speed[i] / 6.0))
-                horizon.log(f"entity {who[i]} hit the water at {speed[i]:.1f} m/s")
+                Engine.Core.Log.info(f"entity {who[i]} hit the water at {speed[i]:.1f} m/s")
 
         x, y, z = horizon.getPosition(self.entity_id)
         wet, surface = horizon.water.surfaceAt(x, z)

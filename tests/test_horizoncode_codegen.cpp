@@ -619,7 +619,7 @@ TEST_CASE("HE::api::math::mod: a zero divisor is an error, a non-zero one is sil
 	CHECK(HE::api::math::mod(7.0f, 3.0f) == 1.0f);
 	CHECK(seen.count("", HE::LogLevel::Warning) == 0);
 	CHECK(HE::api::math::mod(7.0f, 0.0f) == 0.0f);   // 0, not NaN
-	CHECK(seen.count("math.mod: modulo by zero", HE::LogLevel::Error) == 1);
+	CHECK(seen.count("Core.Math.mod: modulo by zero", HE::LogLevel::Error) == 1);
 }
 
 TEST_CASE("codegen parity: bitwise_ops — Int bit operations, full 32-bit patterns, guarded shifts")
@@ -647,7 +647,7 @@ TEST_CASE("codegen parity: bitwise_ops — Int bit operations, full 32-bit patte
 	CHECK(p.var("shrCountNeg").i == 48);     // count -4 → shiftLeft(3, 4)
 	// Thirteen pure calls, thirteen dispatches per backend — no caching, no
 	// extra reads, and every one went through the registry seam.
-	const auto isBit = [](const std::string& t) { return t.rfind("callApi math.", 0) == 0; };
+	const auto isBit = [](const std::string& t) { return t.rfind("callApi Core.Math.", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isBit) == 13);
 }
 
@@ -1314,7 +1314,7 @@ TEST_CASE("codegen parity: datetime_double (epoch seconds on Double pins, no nar
 	CHECK(p.var("narrow").f == static_cast<float>(T));
 	// The engine saw the whole number: the argument travels as a Double.
 	const auto sawT = [](const std::string& t)
-	{ return t.rfind("callApi datetime.second(d:1758800007)", 0) == 0; };
+	{ return t.rfind("callApi Core.DateTime.second(d:1758800007)", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), sawT) == 2);
 }
 
@@ -1568,12 +1568,12 @@ TEST_CASE("codegen parity: engine_exec_cached (one dispatch, cached reads, save 
 	ParityPair p("fix/engine_exec_cached");
 	p.fire("Roll");
 	// Exec EngineCalls dispatch exactly once; both value reads hit the cache.
-	const auto isValue = [](const std::string& t) { return t.rfind("callApi random.value", 0) == 0; };
+	const auto isValue = [](const std::string& t) { return t.rfind("callApi Core.Random.value", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isValue) == 1);
 	CHECK(p.var("v1").f == p.var("v1b").f);
 	// The seed arg coerced Float(42.7) → Int(42) — visible in the trace.
 	REQUIRE(!p.interp.trace.empty());
-	CHECK(p.interp.trace[0] == "callApi random.seed(i:42) -> ()");
+	CHECK(p.interp.trace[0] == "callApi Core.Random.setSeed(i:42) -> ()");
 	// save v2: with no active save the set fails and the get returns its
 	// default (-1) — identically on both backends. The VALUE round-trip lives
 	// in test_engine_api's save-v2 cases.

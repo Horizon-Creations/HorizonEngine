@@ -114,12 +114,6 @@ static HE::api::Ctx apiCtx(lua_State* L)
 // Thin marshalling shims: all behavior lives in the language-neutral ScriptApi
 // (shared 1:1 with the Python backend).
 
-static int lua_horizon_log(lua_State* L)
-{
-    ScriptApi::log(luaL_checkstring(L, 1));
-    return 0;
-}
-
 static int lua_horizon_getName(lua_State* L)
 {
     const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
@@ -1300,7 +1294,6 @@ static void registerUserTypes(lua_State* L)
 // ─── Registration table ──────────────────────────────────────────────────────
 
 static const luaL_Reg kHorizonFuncs[] = {
-    { "log",         lua_horizon_log         },
     { "getName",     lua_horizon_getName     },
     { "getPosition", lua_horizon_getPosition },
     { "setPosition", lua_horizon_setPosition },

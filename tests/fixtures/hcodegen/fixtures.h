@@ -521,19 +521,19 @@ inline HE::hccg::ClassSource fxBitwise()
         f.exec(prev, s);
         prev = s;
     };
-    call("math.bitAnd",     0x5A5A5A5A, 0x0FF00FF0, "andv");          // 173017680, above 2^24
-    call("math.bitOr",      0x12340000, 0x00005678, "orv");           // 305419896
-    call("math.bitXor",     -1,         0x0F,       "xorv");          // -16
-    call("math.bitNot",     5,          0,          "notv", true);    // -6
-    call("math.shiftLeft",  3,          4,          "shl");           // 48
-    call("math.shiftLeft",  1,          31,         "shlTop");        // INT_MIN: the sign bit is just a bit
-    call("math.shiftLeft",  1,          32,         "shlBig");        // 0, not UB
-    call("math.shiftLeft",  -8,         -1,         "shlNeg");        // = shiftRight(-8, 1) = -4
-    call("math.shiftRight", 0x7FFFFFFF, 31,         "shr");           // 0
-    call("math.shiftRight", -8,         1,          "shrNeg");        // -4: arithmetic
-    call("math.shiftRight", 0x7FFFFFFF, 40,         "shrBig");        // 0
-    call("math.shiftRight", -1,         40,         "shrBigNeg");     // -1: the sign kept sliding in
-    call("math.shiftRight", 3,          -4,         "shrCountNeg");   // = shiftLeft(3, 4) = 48
+    call("Core.Math.bitAnd",     0x5A5A5A5A, 0x0FF00FF0, "andv");          // 173017680, above 2^24
+    call("Core.Math.bitOr",      0x12340000, 0x00005678, "orv");           // 305419896
+    call("Core.Math.bitXor",     -1,         0x0F,       "xorv");          // -16
+    call("Core.Math.bitNot",     5,          0,          "notv", true);    // -6
+    call("Core.Math.shiftLeft",  3,          4,          "shl");           // 48
+    call("Core.Math.shiftLeft",  1,          31,         "shlTop");        // INT_MIN: the sign bit is just a bit
+    call("Core.Math.shiftLeft",  1,          32,         "shlBig");        // 0, not UB
+    call("Core.Math.shiftLeft",  -8,         -1,         "shlNeg");        // = shiftRight(-8, 1) = -4
+    call("Core.Math.shiftRight", 0x7FFFFFFF, 31,         "shr");           // 0
+    call("Core.Math.shiftRight", -8,         1,          "shrNeg");        // -4: arithmetic
+    call("Core.Math.shiftRight", 0x7FFFFFFF, 40,         "shrBig");        // 0
+    call("Core.Math.shiftRight", -1,         40,         "shrBigNeg");     // -1: the sign kept sliding in
+    call("Core.Math.shiftRight", 3,          -4,         "shrCountNeg");   // = shiftLeft(3, 4) = 48
     return f.done("bitwise_ops");
 }
 
@@ -603,17 +603,17 @@ inline HE::hccg::ClassSource fxVectorOps()
     }
     // Angle conversion, both directions, and degrees(radians(x)) back to x.
     {
-        const int r = f.engineCall("math.radians");
+        const int r = f.engineCall("Core.Math.radians");
         f.g.findNode(r)->pinDefaults[0] = Value::ofFloat(180.0f);
         chainSet("rad", r, 0);
 
-        const int d = f.engineCall("math.degrees");
+        const int d = f.engineCall("Core.Math.degrees");
         f.g.findNode(d)->pinDefaults[0] = Value::ofFloat(3.14159265f);
         chainSet("deg", d, 0);
 
-        const int r2 = f.engineCall("math.radians");
+        const int r2 = f.engineCall("Core.Math.radians");
         f.g.findNode(r2)->pinDefaults[0] = Value::ofFloat(57.5f);
-        const int d2 = f.engineCall("math.degrees");
+        const int d2 = f.engineCall("Core.Math.degrees");
         f.data(r2, 0, d2, 0);
         chainSet("roundTrip", d2, 0);
     }
@@ -631,27 +631,27 @@ inline HE::hccg::ClassSource fxVectorOps()
         const int a = mk3(3.0f, 4.0f, 0.0f);     // length 5
         const int b = mk3(0.0f, 0.0f, 2.0f);
 
-        const int len = f.engineCall("math.length3");
+        const int len = f.engineCall("Core.Math.length3");
         f.data(a, 0, len, 0);
         chainSet("len3", len, 0);
 
-        const int dist = f.engineCall("math.distance3");
+        const int dist = f.engineCall("Core.Math.distance3");
         f.data(a, 0, dist, 0); f.data(b, 0, dist, 1);
         chainSet("dist3", dist, 0);
 
-        const int dot = f.engineCall("math.dot3");
+        const int dot = f.engineCall("Core.Math.dot");
         f.data(a, 0, dot, 0); f.data(b, 0, dot, 1);
         chainSet("dot", dot, 0);
 
         // normalize3 returns a Vec3 → straight back through a Break Vector 3.
-        const int nrm = f.engineCall("math.normalize3");
+        const int nrm = f.engineCall("Core.Math.normalize");
         f.data(a, 0, nrm, 0);
         const int bn = f.op(NT::BreakVector3);
         f.data(nrm, 0, bn, 0);
         chainSet("nx", bn, 0);                   // 3/5
 
         // cross((3,4,0), (0,0,2)) = (8, -6, 0)
-        const int crs = f.engineCall("math.cross");
+        const int crs = f.engineCall("Core.Math.cross");
         f.data(a, 0, crs, 0); f.data(b, 0, crs, 1);
         const int bc = f.op(NT::BreakVector3);
         f.data(crs, 0, bc, 0);
@@ -1205,7 +1205,7 @@ inline HE::hccg::ClassSource fxEnginePureMultiout()
     chainSet("dist", PT::Float, rc, 4);   // dispatch 2
     chainSet("pt", PT::Color, rc, 2);     // dispatch 3
     chainSet("hit2", PT::Bool, rc, 0);    // SAME output read again → dispatch 4
-    const int sin = f.engineCall("math.sin");
+    const int sin = f.engineCall("Core.Math.sin");
     f.g.findNode(sin)->pinDefaults[0] = Value::ofFloat(0.5f);
     chainSet("sinv", PT::Float, sin, 0);  // dispatch 5
     return f.done("engine_pure_multiout");
@@ -1316,7 +1316,7 @@ inline HE::hccg::ClassSource fxSequenceTransport()
 
     // The end: one notify handler, told apart by name.
     const int evN = f.event("OnAnimationNotify", 0, true, PT::String);
-    const int eq  = f.engineCall("string.equals");
+    const int eq  = f.engineCall("Core.String.equals");
     f.data(evN, 0, eq, 0);
     f.data(f.constS("SequenceFinished"), 0, eq, 1);
     const int br = f.branch();
@@ -1344,10 +1344,10 @@ inline HE::hccg::ClassSource fxEngineExecCached()
     f.var("saved", PT::Float);
 
     const int ev = f.event("Roll");
-    const int seed = f.engineCall("random.seed");
+    const int seed = f.engineCall("Core.Random.setSeed");
     f.g.findNode(seed)->pinDefaults[0] = Value::ofFloat(42.7f);   // Float → Int arg coercion
     f.exec(ev, seed);
-    const int roll = f.engineCall("random.value");
+    const int roll = f.engineCall("Core.Random.value");
     f.exec(seed, roll);
     const int s1 = f.setVar("v1", PT::Float);
     f.data(roll, 0, s1, 0);      // cached read — no re-dispatch
@@ -1355,7 +1355,7 @@ inline HE::hccg::ClassSource fxEngineExecCached()
     const int s1b = f.setVar("v1b", PT::Float);
     f.data(roll, 0, s1b, 0);     // second cached read — still no dispatch
     f.exec(s1, s1b);
-    const int range = f.engineCall("random.range");
+    const int range = f.engineCall("Core.Random.range");
     { Node* n = f.g.findNode(range);
       n->pinDefaults[0] = Value::ofFloat(0.0f);
       n->pinDefaults[1] = Value::ofFloat(10.0f); }
@@ -2864,12 +2864,12 @@ inline HE::hccg::ClassSource fxDatetimeDouble()
     };
 
     // A Double literal on a Double parameter pin → Int result.
-    const int sec = f.engineCall("datetime.second");
+    const int sec = f.engineCall("Core.DateTime.second");
     f.g.findNode(sec)->pinDefaults[0] = Value::ofDouble(kFixEpoch);
     chainSet("sec", PT::Int, sec, 0);
 
     // …and into the formatter, which shares the parameter shape.
-    const int fmt = f.engineCall("datetime.format");
+    const int fmt = f.engineCall("Core.DateTime.format");
     { Node* n = f.g.findNode(fmt);
       n->pinDefaults[0] = Value::ofDouble(kFixEpoch);
       n->pinDefaults[1] = Value::ofString("%S"); }
@@ -2880,7 +2880,7 @@ inline HE::hccg::ClassSource fxDatetimeDouble()
     f.g.findNode(setStamp)->pinDefaults[0] = Value::ofDouble(kFixEpoch);
     f.exec(prev, setStamp);
     prev = setStamp;
-    const int sec2 = f.engineCall("datetime.second");
+    const int sec2 = f.engineCall("Core.DateTime.second");
     f.data(f.getVar("stamp", PT::Double), 0, sec2, 0);
     chainSet("sec2", PT::Int, sec2, 0);
 

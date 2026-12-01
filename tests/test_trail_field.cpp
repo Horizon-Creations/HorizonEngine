@@ -476,7 +476,7 @@ TEST_CASE("Trail API: press leaves a pit, drag a groove with heaps, queries answ
 		return nullptr;
 	};
 	for (const char* id : { "trail.footprint", "trail.press", "trail.drag", "trail.depthAt", "trail.heightAt",
-	                        "trail.clear", "trail.save", "trail.load", "trail.pageCount" })
+	                        "trail.clear", "trail.save", "trail.load", "Core.Debug.trailPageCount" })
 		CHECK_MESSAGE(row(id) != nullptr, id);
 	CHECK(HE::api::isScriptGroup("trail"));
 	using V = HorizonCode::Value;

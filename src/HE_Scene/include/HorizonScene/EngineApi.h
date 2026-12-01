@@ -221,9 +221,6 @@ struct Ctx
     bool designTime = false;
 };
 
-// ── Debug ────────────────────────────────────────────────────────────────────
-void log(Ctx&, const std::string& message);
-
 // ── Entities: identity / lifecycle / query ───────────────────────────────────
 namespace entity {
     std::string getName(Ctx&, Entity e);                              // "" if invalid
@@ -2715,20 +2712,22 @@ namespace hardware {
 // showing "last saved 14:32" needs the one that keeps running when the game is
 // paused and matches what the operating system says.
 namespace datetime {
-    // Seconds since the Unix epoch. A double, and a Double pin in the registry:
-    // a Float pin cannot hold it (128 s steps at today's epoch).
+    // Seconds since the Unix epoch, with the fraction (Thema 360: sub-second).
+    // A double, and a Double pin in the registry: a Float pin cannot hold it
+    // (128 s steps at today's epoch).
     double      now(Ctx&);
-    // strftime format ("%Y-%m-%d %H:%M:%S" and friends), in LOCAL time.
-    std::string format(Ctx&, double epochSeconds, const std::string& fmt);
-    // Individual fields of the local time, since a graph pulling one number out
-    // of a formatted string is a parser nobody wanted to write.
-    int         year  (Ctx&, double epochSeconds);
-    int         month (Ctx&, double epochSeconds);   // 1..12
-    int         day   (Ctx&, double epochSeconds);   // 1..31
-    int         hour  (Ctx&, double epochSeconds);   // 0..23
-    int         minute(Ctx&, double epochSeconds);   // 0..59
-    int         second(Ctx&, double epochSeconds);   // 0..60 (leap second)
-    int         weekday(Ctx&, double epochSeconds);  // 0 = Sunday
+    // strftime format ("%Y-%m-%d %H:%M:%S" and friends), in LOCAL time, or in
+    // UTC with `utc` (the same instant, only the decomposition differs).
+    std::string format(Ctx&, double epochSeconds, const std::string& fmt, bool utc = false);
+    // Individual fields of the local (or UTC) time, since a graph pulling one
+    // number out of a formatted string is a parser nobody wanted to write.
+    int         year  (Ctx&, double epochSeconds, bool utc = false);
+    int         month (Ctx&, double epochSeconds, bool utc = false);   // 1..12
+    int         day   (Ctx&, double epochSeconds, bool utc = false);   // 1..31
+    int         hour  (Ctx&, double epochSeconds, bool utc = false);   // 0..23
+    int         minute(Ctx&, double epochSeconds, bool utc = false);   // 0..59
+    int         second(Ctx&, double epochSeconds, bool utc = false);   // 0..60 (leap second)
+    int         weekday(Ctx&, double epochSeconds, bool utc = false);  // 0 = Sunday
 }
 // ── Savegames: one ACTIVE, template-shaped save document ─────────────────────
 // A save is { id, templateRef, fields, entities }: its fields are declared by a
@@ -2954,10 +2953,13 @@ namespace scene {
 }
 
 // ── String library (pure; complements the Concat/ToString nodes) ─────────────
-// C++ namespace `str`, registry ids "string.*" (namespace `string` would shadow
+// C++ namespace `str`, behind the Core.String.* rows (namespace `string` would shadow
 // std::string in this header's users).
+// Strings are UTF-8 (Thema 360, owner answer 95): length, substring and find
+// count code points, not bytes; an invalid byte counts as one character.
 namespace str {
     int         length(const std::string& s);
+    int         byteLength(const std::string& s);   // the UTF-8 byte count
     // Exact, case-sensitive. The node HorizonCode was missing: its Equals is
     // Float (the interpreter compares |a-b| < 1e-6), so two strings arriving
     // there both coerce to 0 and every id equals every other one. Anything that
@@ -2969,8 +2971,8 @@ namespace str {
     bool        contains(const std::string& s, const std::string& needle);
     int         find(const std::string& s, const std::string& needle);   // -1 if absent
     std::string replace(const std::string& s, const std::string& from, const std::string& to); // all
-    std::string toUpper(const std::string& s);   // ASCII
-    std::string toLower(const std::string& s);   // ASCII
+    std::string toUpper(const std::string& s);   // Latin, Greek, Cyrillic letters (see EngineApi.cpp)
+    std::string toLower(const std::string& s);
     std::string trim(const std::string& s);      // ASCII whitespace both ends
     bool        startsWith(const std::string& s, const std::string& prefix);
     bool        endsWith(const std::string& s, const std::string& suffix);
@@ -3073,8 +3075,9 @@ namespace time {
     void  resetControls();
     float deltaTime();                   // last frame's dt (seconds), SCALED
     float unscaledDeltaTime();           // last frame's dt as the app measured it
-    float elapsed();                     // scaled seconds since reset
-    float unscaledElapsed();             // raw seconds since reset — runs through pause and hit-stop
+    // Double: a float clock steps in ~2 ms after a day of uptime (Thema 360).
+    double elapsed();                    // scaled seconds since reset
+    double unscaledElapsed();            // raw seconds since reset — runs through pause and hit-stop
     int   frameCount();                  // frames since reset
     // 0 = paused, 1 = normal, up to kMaxTimeScale. Clamped HERE so every
     // frontend (Lua, Python, HorizonCode, C++) inherits the same bounds.

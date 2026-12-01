@@ -546,3 +546,81 @@ TEST_CASE("Engine API handles in HorizonCode: an emitter wire does not land on a
     const int konst = g.addNode(k);
     CHECK(g.connect(konst, 0, valid, 0));
 }
+
+TEST_CASE("Engine::Core::String: UTF-8 characters, not bytes, from C++ and the registry")
+{
+    namespace Str = Engine::Core::String;
+    const std::string s = "Gr\xC3\xBC\xC3\x9F" "e \xE6\x97\xA5";   // "Grüße 日"
+    CHECK(Str::length(s) == 7);
+    CHECK(Str::byteLength(s) == 11);
+    CHECK(Str::substring(s, 2, 2) == "\xC3\xBC\xC3\x9F");           // "üß", never half of one
+    CHECK(Str::find(s, "e") == 4);
+    CHECK(Str::find(s, "\xE6\x97\xA5") == 6);
+    CHECK(Str::toUpper(s) == "GR\xC3\x9C\xC3\x9F" "E \xE6\x97\xA5"); // ß has no simple capital
+    CHECK(Str::toLower("\xD0\x9F\xD0\xA0\xCE\xA3\xC3\x89") == "\xD0\xBF\xD1\x80\xCF\x83\xC3\xA9"); // ПРΣÉ
+    CHECK(Str::toUpper("\xC4\x8D\xC5\xBE") == "\xC4\x8C\xC5\xBD");   // čž: both Latin Extended-A parities
+    // An invalid byte is one character and passes through unchanged.
+    const std::string bad = "a\xFF" "b";
+    CHECK(Str::length(bad) == 3);
+    CHECK(Str::toUpper(bad) == "A\xFF" "B");
+    CHECK(Str::substring(bad, 1, 1) == "\xFF");
+    CHECK(call("Core.String.length", { Value::ofString(s) })[0].i == 7);
+    CHECK(call("Core.String.byteLength", { Value::ofString(s) })[0].i == 11);
+}
+
+TEST_CASE("Engine::Core::DateTime: UTC twins, a Weekday enum and a sub-second now")
+{
+    namespace Dt = Engine::Core::DateTime;
+    const double T = 1000000000.5;   // 2001-09-09 01:46:40.5 UTC, a Sunday
+    CHECK(Dt::utcYear(T) == 2001);
+    CHECK(Dt::utcMonth(T) == 9);
+    CHECK(Dt::utcDay(T) == 9);
+    CHECK(Dt::utcHour(T) == 1);
+    CHECK(Dt::utcMinute(T) == 46);
+    CHECK(Dt::utcSecond(T) == 40);
+    CHECK(Dt::utcWeekday(T) == Dt::Weekday::Sunday);
+    CHECK(Dt::utcFormat(T, "%Y-%m-%d %H:%M:%S") == "2001-09-09 01:46:40");
+    const auto wd = call("Core.DateTime.utcWeekday", { Value::ofDouble(T) });
+    REQUIRE(wd.size() == 1);
+    CHECK(wd[0].i == 0);
+    CHECK(std::string(wd[0].typeName) == "engine:Core.DateTime.Weekday");
+    // Two reads a few ms apart differ: the fraction is there.
+    const double a = Dt::now();
+    double b = a;
+    for (int i = 0; i < 1000000 && b == a; ++i) b = Dt::now();
+    CHECK(b > a);
+    CHECK(b - a < 1.0);
+}
+
+TEST_CASE("Engine::Core::Timer: a Timer handle in C++ and Lua, logs at three levels")
+{
+    HE::api::timer::cancelAll();
+    const Engine::Timer t = Engine::Core::Timer::after(5.0f);
+    CHECK(t.id() != 0);
+    CHECK(t.isActive());
+    CHECK(t.cancel());
+    CHECK_FALSE(t.isActive());
+    CHECK_FALSE(Engine::Timer().isActive());
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local t = Engine.Core.Timer.every(1)\n"
+        "_G._active = t:isActive() and 1 or 0\n"
+        "_G._id = t.id\n"
+        "_G._cancel = t:cancel() and 1 or 0\n"
+        "_G._after = Engine.Core.Timer.isActive(t) and 1 or 0\n"
+        "Engine.Core.Log.info('core info')\n"
+        "Engine.Core.Log.warning('core warning')\n"
+        "Engine.Core.Log.error('core error')\n"
+        "_G._len = Engine.Core.String.length('\xC3\xA4\xC3\xB6')\n"
+        "_G._wd = Engine.Core.DateTime.Weekday.Saturday\n"));
+    CHECK(engine.getGlobalNumber("_active") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_id") > 0.0);
+    CHECK(engine.getGlobalNumber("_cancel") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_after") == doctest::Approx(0.0));
+    CHECK(engine.getGlobalNumber("_len") == doctest::Approx(2.0));
+    CHECK(engine.getGlobalNumber("_wd") == doctest::Approx(6.0));
+    HE::api::timer::cancelAll();
+}

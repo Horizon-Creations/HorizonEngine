@@ -159,11 +159,11 @@ TEST_CASE("ScriptContext: registry-driven horizon.math.* (Lua)")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "_G._c = horizon.math.clamp(5, 0, 3)\n"
-        "_G._l = horizon.math.lerp(0, 10, 0.5)\n"
-        "_G._m = horizon.math.max(2, 9)\n"
-        "_G._s = horizon.math.sqrt(16)\n"
-        "_G._d = horizon.math.distance(0, 0, 3, 4)\n"));   // vec2 spread: (0,0)-(3,4)=5
+        "_G._c = Engine.Core.Math.clamp(5, 0, 3)\n"
+        "_G._l = Engine.Core.Math.lerp(0, 10, 0.5)\n"
+        "_G._m = Engine.Core.Math.max(2, 9)\n"
+        "_G._s = Engine.Core.Math.sqrt(16)\n"
+        "_G._d = Engine.Core.Math.distance(0, 0, 3, 4)\n"));   // vec2 spread: (0,0)-(3,4)=5
     CHECK(engine.getGlobalNumber("_c") == doctest::Approx(3.0));
     CHECK(engine.getGlobalNumber("_l") == doctest::Approx(5.0));
     CHECK(engine.getGlobalNumber("_m") == doctest::Approx(9.0));
@@ -241,13 +241,13 @@ TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registr
     CHECK(engine.getGlobalNumber("_nShr") == 16.0);
 
     REQUIRE(engine.exec(
-        "_G._rAnd = horizon.math.bitAnd(0x5A5A5A5A, 0x0FF00FF0)\n"
-        "_G._rOr  = horizon.math.bitOr(0x12340000, 0x5678)\n"
-        "_G._rXor = horizon.math.bitXor(-1, 0x0F)\n"
-        "_G._rNot = horizon.math.bitNot(5)\n"
-        "_G._rShl = horizon.math.shiftLeft(3, 4)\n"
-        "_G._rShr = horizon.math.shiftRight(-8, 1)\n"      // arithmetic on the engine's 32-bit Int
-        "_G._rBig = horizon.math.shiftRight(-1, 40)\n"));  // the guarded count, -1 not garbage
+        "_G._rAnd = Engine.Core.Math.bitAnd(0x5A5A5A5A, 0x0FF00FF0)\n"
+        "_G._rOr  = Engine.Core.Math.bitOr(0x12340000, 0x5678)\n"
+        "_G._rXor = Engine.Core.Math.bitXor(-1, 0x0F)\n"
+        "_G._rNot = Engine.Core.Math.bitNot(5)\n"
+        "_G._rShl = Engine.Core.Math.shiftLeft(3, 4)\n"
+        "_G._rShr = Engine.Core.Math.shiftRight(-8, 1)\n"      // arithmetic on the engine's 32-bit Int
+        "_G._rBig = Engine.Core.Math.shiftRight(-1, 40)\n"));  // the guarded count, -1 not garbage
     CHECK(engine.getGlobalNumber("_rAnd") == 173017680.0);   // bit-exact above 2^24
     CHECK(engine.getGlobalNumber("_rOr")  == 305419896.0);
     CHECK(engine.getGlobalNumber("_rXor") == -16.0);
@@ -264,12 +264,12 @@ TEST_CASE("ScriptContext: registry-driven horizon.random.* (Lua)")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "horizon.random.seed(99)\n"
-        "_G._rr = horizon.random.range(3, 3)\n"       // degenerate → 3
-        "_G._ri = horizon.random.rangeInt(4, 4)\n"    // degenerate → 4
-        "_G._ct = horizon.random.chance(1.0) and 1 or 0\n"
-        "_G._cf = horizon.random.chance(0.0) and 1 or 0\n"
-        "_G._v  = horizon.random.value()\n"));
+        "Engine.Core.Random.setSeed(99)\n"
+        "_G._rr = Engine.Core.Random.range(3, 3)\n"       // degenerate → 3
+        "_G._ri = Engine.Core.Random.rangeInt(4, 4)\n"    // degenerate → 4
+        "_G._ct = Engine.Core.Random.chance(1.0) and 1 or 0\n"
+        "_G._cf = Engine.Core.Random.chance(0.0) and 1 or 0\n"
+        "_G._v  = Engine.Core.Random.value()\n"));
     CHECK(engine.getGlobalNumber("_rr") == doctest::Approx(3.0));
     CHECK(engine.getGlobalNumber("_ri") == doctest::Approx(4.0));
     CHECK(engine.getGlobalNumber("_ct") == doctest::Approx(1.0));
@@ -291,7 +291,7 @@ TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Lua)")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "_G._dt = horizon.time.deltaTime()\n"
+        "_G._dt = Engine.Core.Time.deltaTime()\n"
         "_G._sp = horizon.input.keyDown('Space') and 1 or 0\n"
         "_G._rb = horizon.input.mouseButton(1) and 1 or 0\n"
         "_G._mx, _G._my = horizon.input.mousePosition()\n"));   // Vec2 → 2 return values
@@ -313,19 +313,19 @@ TEST_CASE("ScriptContext: horizon.time.setTimeScale drives the game clock (Lua)"
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
 
-    REQUIRE(engine.exec("horizon.time.setTimeScale(0.25)\n"
-                        "_G._s = horizon.time.timeScale()\n"));
+    REQUIRE(engine.exec("Engine.Core.Time.setTimeScale(0.25)\n"
+                        "_G._s = Engine.Core.Time.timeScale()\n"));
     CHECK(engine.getGlobalNumber("_s") == doctest::Approx(0.25));
 
     HE::api::time::advance(0.4f);
-    REQUIRE(engine.exec("_G._dt = horizon.time.deltaTime()\n"
-                        "_G._raw = horizon.time.unscaledDeltaTime()\n"));
+    REQUIRE(engine.exec("_G._dt = Engine.Core.Time.deltaTime()\n"
+                        "_G._raw = Engine.Core.Time.unscaledDeltaTime()\n"));
     CHECK(engine.getGlobalNumber("_dt")  == doctest::Approx(0.1));  // slow motion
     CHECK(engine.getGlobalNumber("_raw") == doctest::Approx(0.4));  // real frame
 
     // The clamp lives in C++, so a script cannot fast-forward past the cap.
-    REQUIRE(engine.exec("horizon.time.setTimeScale(99)\n"
-                        "_G._s = horizon.time.timeScale()\n"));
+    REQUIRE(engine.exec("Engine.Core.Time.setTimeScale(99)\n"
+                        "_G._s = Engine.Core.Time.timeScale()\n"));
     CHECK(engine.getGlobalNumber("_s") == doctest::Approx(HE::api::time::kMaxTimeScale));
 
     HE::api::time::reset();
@@ -916,13 +916,13 @@ TEST_CASE("ScriptContext: horizon.entity.spawnClass spawns a furnished entity (L
 // HorizonCode only until isScriptGroup learned them; this is the test that says
 // both text languages reach them, one function per group. Presence, not effect:
 // dialog.confirm and process.which want a host and a machine, db.open wants a
-// permission, and this test wants none of the three.
+// permission, and this test wants none of the three. json, datetime and timer
+// have moved to Engine.Core (Thema 360); the last line reaches one of them.
 static const char* kLuaAppGroups = R"lua(
 local names = { { 'widget', 'setListCount' }, { 'theme', 'getMode' },
                 { 'dialog', 'confirm' },      { 'clipboard', 'hasText' },
-                { 'process', 'which' },       { 'json', 'getNumber' },
-                { 'prefs', 'has' },           { 'datetime', 'year' },
-                { 'timer', 'cancel' },        { 'db', 'lastError' },
+                { 'process', 'which' },       { 'prefs', 'has' },
+                { 'db', 'lastError' },
                 { 'print', 'available' },     { 'window', 'open' } }
 local found = 0
 for _, n in ipairs(names) do
@@ -930,7 +930,7 @@ for _, n in ipairs(names) do
     if type(t) == 'table' and type(t[n[2]]) == 'function' then found = found + 1 end
 end
 _G._found = found
-_G._json  = horizon.json.getNumber('{"a":42}', 'a', 0)
+_G._json  = Engine.Core.Json.number('{"a":42}', 'a', 0)
 )lua";
 
 // horizon.datetime against Lua's own clock. The rows carried epoch seconds on
@@ -939,11 +939,11 @@ _G._json  = horizon.json.getNumber('{"a":42}', 'a', 0)
 // 1758800007 is such an instant — (float) of it is 1758800000.
 static const char* kLuaDatetimePrecision = R"lua(
 local T = 1758800007
-_G._sec     = horizon.datetime.second(T)
+_G._sec     = Engine.Core.DateTime.second(T)
 _G._wantSec = os.date('*t', T).sec
-_G._fmtOk   = (horizon.datetime.format(T, '%S') == string.format('%02d', _G._wantSec)) and 1 or 0
-_G._drift   = math.abs(horizon.datetime.now() - os.time())
-_G._nowType = math.type(horizon.datetime.now()) == 'float' and 1 or 0
+_G._fmtOk   = (Engine.Core.DateTime.format(T, '%S') == string.format('%02d', _G._wantSec)) and 1 or 0
+_G._drift   = math.abs(Engine.Core.DateTime.now() - os.time())
+_G._nowType = math.type(Engine.Core.DateTime.now()) == 'float' and 1 or 0
 )lua";
 
 TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Lua")
@@ -967,7 +967,7 @@ TEST_CASE("ScriptContext: the application groups reach Lua")
     REQUIRE(engine.exec(kLuaAppGroups));
     // BEFORE THE CHANGE: 0 — isScriptGroup knew none of them, so
     // registerEngineApiGroups skipped every one of their rows.
-    CHECK(engine.getGlobalNumber("_found") == doctest::Approx(12.0));
+    CHECK(engine.getGlobalNumber("_found") == doctest::Approx(9.0));
     // …and one of them actually dispatches, not just exists.
     CHECK(engine.getGlobalNumber("_json") == doctest::Approx(42.0));
 }

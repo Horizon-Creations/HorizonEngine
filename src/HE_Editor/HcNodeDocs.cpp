@@ -18,18 +18,24 @@ namespace
 	constexpr Row kDocs[] = {
 
 	// ── Debug ────────────────────────────────────────────────────────────────
-	{ "log",
+	{ "Core.Log.info",
 	  "Writes a line to the editor's Console panel and to HorizonEngine.log. The "
 	  "cheapest way to find out whether an exec chain ran at all." },
-	{ "debug.line",
+	{ "Core.Log.warning",
+	  "Writes a warning line to the Console and HorizonEngine.log: something is "
+	  "off, but the game can carry on." },
+	{ "Core.Log.error",
+	  "Writes an error line to the Console and HorizonEngine.log, for what should "
+	  "never happen. It does not stop the graph." },
+	{ "Core.Debug.drawLine",
 	  "Draws a line in the world for Seconds (0 = this frame only). A packaged "
 	  "game draws it too, so take debug drawing out before you ship." },
-	{ "debug.sphere",
+	{ "Core.Debug.drawSphere",
 	  "Draws a wireframe sphere in the world for Seconds. Useful for showing what "
 	  "an overlap or sphere cast actually covered." },
-	{ "debug.box",
+	{ "Core.Debug.drawBox",
 	  "Draws a wireframe box between two world corners for Seconds." },
-	{ "debug.clear",
+	{ "Core.Debug.clearDrawings",
 	  "Removes every debug shape drawn so far, including ones whose time has not "
 	  "run out." },
 
@@ -963,30 +969,30 @@ namespace
 	  "0 for information, 1 for a warning, 2 for an error. Blocking on purpose: "
 	  "it is for what must be read before anything else happens." },
 	// ── JSON ─────────────────────────────────────────────────────────────────
-	{ "json.getString",
+	{ "Core.Json.string",
 	  "Reads a text value out of JSON. The path is dotted, with [i] for array "
 	  "elements: \"user.name\", \"items[2].id\". Missing, wrong type or unparsable "
 	  "text all give you the fallback." },
-	{ "json.getNumber",
+	{ "Core.Json.number",
 	  "Reads a number out of JSON at a dotted path. Missing, wrong type or "
 	  "unparsable text all give you the fallback rather than an error." },
-	{ "json.getBool",
+	{ "Core.Json.boolean",
 	  "Reads a true/false value out of JSON at a dotted path. Falls back to the "
 	  "given value when the path is missing or holds something else." },
-	{ "json.has",
+	{ "Core.Json.has",
 	  "True when the dotted path exists in the JSON text. Says nothing about what "
 	  "type the value has, only that something is there." },
-	{ "json.count",
+	{ "Core.Json.count",
 	  "How many elements the array at this path has, or zero when the path is not "
 	  "an array. Use it to walk items[0], items[1] without guessing the end." },
-	{ "json.setString",
+	{ "Core.Json.withString",
 	  "Writes a text value into JSON and returns the whole document as new text. "
 	  "Missing objects along the path are created; an empty input starts a new "
 	  "document." },
-	{ "json.setNumber",
+	{ "Core.Json.withNumber",
 	  "Writes a number into JSON at a dotted path and returns the whole document "
 	  "as new text. Missing objects along the path are created." },
-	{ "json.setBool",
+	{ "Core.Json.withBoolean",
 	  "Writes a true/false value into JSON at a dotted path and returns the whole "
 	  "document as new text. Missing objects along the path are created." },
 
@@ -1357,24 +1363,33 @@ namespace
 	  "The entity's up (+Y) in the world, through its parents, as a unit vector." },
 
 	// ── Date and time ────────────────────────────────────────────────────────
-	{ "datetime.now",
-	  "The current wall-clock time as seconds since 1970. This is the clock the "
-	  "operating system shows, not the game clock: pausing does not stop it. It "
-	  "comes out on a Double pin, because a Float can only count this far in "
-	  "steps of two minutes: keep it Double all the way into Format or the field "
-	  "nodes, and it stays exact to the second." },
-	{ "datetime.format",
+	{ "Core.DateTime.now",
+	  "The current wall-clock time as seconds since 1970, with the fraction of a "
+	  "second. This is the clock the operating system shows, not the game clock: "
+	  "pausing does not stop it. It comes out on a Double pin, because a Float can "
+	  "only count this far in steps of two minutes: keep it Double all the way into "
+	  "Format or the field nodes." },
+	{ "Core.DateTime.format",
 	  "Turns a time into text using a strftime pattern, in local time. "
 	  "\"%Y-%m-%d %H:%M\" gives you 2026-08-27 14:32." },
-	{ "datetime.year",   "The year of that time, in local time, as a full number like 2026." },
-	{ "datetime.month",  "The month of that time in local time, 1 for January through 12." },
-	{ "datetime.day",    "The day of the month of that time, in local time, from 1 to 31." },
-	{ "datetime.hour",   "The hour of that time in local time, from 0 to 23." },
-	{ "datetime.minute", "The minute of that time in local time, from 0 to 59." },
-	{ "datetime.second", "The second of that time in local time, 0 to 60 (leap seconds)." },
-	{ "datetime.weekday",
-	  "The day of the week of that time in local time, with 0 for Sunday through "
-	  "6 for Saturday." },
+	{ "Core.DateTime.year",   "The year of that time, in local time, as a full number like 2026." },
+	{ "Core.DateTime.month",  "The month of that time in local time, 1 for January through 12." },
+	{ "Core.DateTime.day",    "The day of the month of that time, in local time, from 1 to 31." },
+	{ "Core.DateTime.hour",   "The hour of that time in local time, from 0 to 23." },
+	{ "Core.DateTime.minute", "The minute of that time in local time, from 0 to 59." },
+	{ "Core.DateTime.second", "The second of that time in local time, 0 to 60 (leap seconds)." },
+	{ "Core.DateTime.weekday",
+	  "The day of the week of that time in local time, Sunday through Saturday." },
+	{ "Core.DateTime.utcFormat",
+	  "Like Format Time, but in UTC: the same text on every machine, whatever its "
+	  "time zone. Good for log lines and server timestamps." },
+	{ "Core.DateTime.utcYear",    "The year of that time in UTC, as a full number like 2026." },
+	{ "Core.DateTime.utcMonth",   "The month of that time in UTC, 1 for January through 12." },
+	{ "Core.DateTime.utcDay",     "The day of the month of that time in UTC, from 1 to 31." },
+	{ "Core.DateTime.utcHour",    "The hour of that time in UTC, from 0 to 23." },
+	{ "Core.DateTime.utcMinute",  "The minute of that time in UTC, from 0 to 59." },
+	{ "Core.DateTime.utcSecond",  "The second of that time in UTC, 0 to 60 (leap seconds)." },
+	{ "Core.DateTime.utcWeekday", "The day of the week of that time in UTC, Sunday through Saturday." },
 
 	{ "dialog.confirm",
 	  "Asks a yes/no question in a native dialog and returns true for the first "
@@ -1402,165 +1417,165 @@ namespace
 	// The trigonometry and rounding rows are registered through a helper rather
 	// than written out one by one in EngineApi.cpp — which is exactly why the
 	// coverage test walks the LIVE registry: reading the source file misses them.
-	{ "math.sin",
+	{ "Core.Math.sin",
 	  "The sine of an angle given in RADIANS. Feed degrees through To Radians "
 	  "first — this is the one that catches everyone." },
-	{ "math.cos",
+	{ "Core.Math.cos",
 	  "The cosine of an angle in radians. Paired with Sine it turns an angle into "
 	  "a direction: cos for X, sin for Z." },
-	{ "math.tan",
+	{ "Core.Math.tan",
 	  "The tangent of an angle in radians. Runs off to infinity near 90 degrees, "
 	  "so keep the input away from it." },
-	{ "math.sqrt",
+	{ "Core.Math.sqrt",
 	  "The square root. A negative input has none and yields NaN, which then "
 	  "spreads silently through everything downstream — clamp at 0 first if the "
 	  "value can go negative." },
-	{ "math.abs",
+	{ "Core.Math.abs",
 	  "Drops the sign: -3 and 3 both come out as 3. How a distance is made out of "
 	  "a difference." },
-	{ "math.floor",
+	{ "Core.Math.floor",
 	  "Rounds DOWN to a whole number: 2.9 becomes 2, and -2.1 becomes -3." },
-	{ "math.ceil",
+	{ "Core.Math.ceil",
 	  "Rounds UP to a whole number: 2.1 becomes 3." },
-	{ "math.round",
+	{ "Core.Math.round",
 	  "Rounds to the nearest whole number, halves away from zero: 2.5 becomes 3, "
 	  "-2.5 becomes -3." },
-	{ "math.sign",
+	{ "Core.Math.sign",
 	  "-1 for a negative number, 1 for a positive one, 0 for zero. Which way, "
 	  "without how far." },
-	{ "math.pow",
+	{ "Core.Math.pow",
 	  "Raises the base to the exponent." },
-	{ "math.mod",
+	{ "Core.Math.mod",
 	  "The remainder after division, for doing something every Nth item. It keeps "
 	  "the sign of A: -1 mod 360 is -1, not 359, so wrapping an angle into 0..360 "
 	  "takes a second Modulo of the result plus 360. A divisor of 0 is a runtime "
 	  "error: it is logged and the result is 0 rather than a NaN." },
-	{ "math.bitAnd",
+	{ "Core.Math.bitAnd",
 	  "Keeps only the bits set in BOTH integers. Testing a flag: AND the flags "
 	  "with the one you ask about, and the result is non-zero when it is set. Not "
 	  "the bool And — this works on the bits of an Int." },
-	{ "math.bitOr",
+	{ "Core.Math.bitOr",
 	  "Sets every bit set in EITHER integer. Adding a flag to a set of flags." },
-	{ "math.bitXor",
+	{ "Core.Math.bitXor",
 	  "Sets the bits that differ between the two integers. Toggling a flag: XOR "
 	  "with it once turns it on, XOR again turns it off." },
-	{ "math.bitNot",
+	{ "Core.Math.bitNot",
 	  "Flips every bit of the integer (two's complement, so 0 becomes -1). "
 	  "Clearing a flag: AND with the NOT of it." },
-	{ "math.shiftLeft",
+	{ "Core.Math.shiftLeft",
 	  "Moves the bits of X toward the high end by Count places, filling with "
 	  "zeros: each place doubles the value (1 shifted by 3 is 8). Packing two "
 	  "small numbers into one Int. A negative count shifts right instead; a "
 	  "count of 32 or more shifts everything out and gives 0." },
-	{ "math.shiftRight",
+	{ "Core.Math.shiftRight",
 	  "Moves the bits of X toward the low end by Count places: each place halves "
 	  "the value, rounding toward minus infinity. The sign is kept (-8 shifted by "
 	  "1 is -4), so a negative value never turns positive. A negative count "
 	  "shifts left instead; a count of 32 or more leaves 0 (or -1 for a negative "
 	  "value)." },
-	{ "math.min",
+	{ "Core.Math.min",
 	  "The smaller of the two values." },
-	{ "math.max",
+	{ "Core.Math.max",
 	  "The larger of the two values. Max with 0 is the usual way to stop a value "
 	  "going negative." },
-	{ "math.radians",
+	{ "Core.Math.radians",
 	  "Converts degrees to radians. The engine's rotations are in degrees and the "
 	  "trigonometry is in radians, so this sits between them." },
-	{ "math.degrees",
+	{ "Core.Math.degrees",
 	  "Converts radians back to degrees — the direction to use before writing an "
 	  "angle into a transform." },
-	{ "math.atan2",
+	{ "Core.Math.atan2",
 	  "The angle of the vector (X, Y) in radians, over the full circle. This is "
 	  "how a direction becomes a heading, and it gets the quadrant right where "
 	  "plain arctangent cannot." },
-	{ "math.clamp",
+	{ "Core.Math.clamp",
 	  "Keeps a value inside Lo..Hi. Below Lo it becomes Lo, above Hi it becomes "
 	  "Hi." },
-	{ "math.lerp",
+	{ "Core.Math.lerp",
 	  "Blends from A to B by T: 0 gives A, 1 gives B, 0.5 the middle. T outside "
 	  "0..1 is not clamped — it keeps going past either end." },
-	{ "math.length",
+	{ "Core.Math.length",
 	  "The length of a 2D vector." },
-	{ "math.distance",
+	{ "Core.Math.distance",
 	  "The distance between two 2D points." },
-	{ "math.length3",
+	{ "Core.Math.length3",
 	  "The length of a 3D vector — how far it reaches, regardless of direction." },
-	{ "math.distance3",
+	{ "Core.Math.distance3",
 	  "The distance between two 3D points in metres." },
-	{ "math.normalize3",
+	{ "Core.Math.normalize",
 	  "The same direction at length 1. A zero vector has no direction and stays "
 	  "zero rather than becoming a NaN." },
-	{ "math.dot3",
+	{ "Core.Math.dot",
 	  "The dot product: how much two directions agree. 1 means the same way, 0 "
 	  "perpendicular, -1 opposite. With normalised vectors it is the cosine of the "
 	  "angle between them, which is how a field-of-view check is written." },
-	{ "math.cross",
+	{ "Core.Math.cross",
 	  "A vector perpendicular to both inputs. Forward crossed with up gives right, "
 	  "which is how a local axis is built from a facing." },
 
 	// ── Random ───────────────────────────────────────────────────────────────
-	{ "random.seed",
+	{ "Core.Random.setSeed",
 	  "Restarts the random sequence from this seed, so a run can be repeated "
 	  "exactly. Without it the sequence starts from the same built-in seed at every "
 	  "launch, so a game that should differ each time seeds once at start, from "
 	  "the clock." },
-	{ "random.value",
+	{ "Core.Random.value",
 	  "A random number from 0 up to (but not including) 1. An exec node, not a "
 	  "pure one, precisely because it changes every call: a pure node would be "
 	  "re-evaluated per reader and hand two of them different numbers." },
-	{ "random.range",
+	{ "Core.Random.range",
 	  "A random number between Min and Max." },
-	{ "random.rangeInt",
+	{ "Core.Random.rangeInt",
 	  "A random whole number from Min to Max, both ends included." },
-	{ "random.chance",
+	{ "Core.Random.chance",
 	  "True with probability P (0 never, 1 always). The coin flip, spelled out." },
 
 	// ── Time ─────────────────────────────────────────────────────────────────
-	{ "time.deltaTime",
+	{ "Core.Time.deltaTime",
 	  "Seconds since the previous frame, scaled by the time scale. Multiply "
 	  "anything per-second by it and the motion stays the same on a fast machine "
 	  "and a slow one." },
-	{ "time.unscaledDeltaTime",
+	{ "Core.Time.unscaledDeltaTime",
 	  "The same, but ignoring Set Time Scale — so a UI animation keeps running at "
 	  "normal speed while the game is in slow motion or paused." },
-	{ "time.elapsed",
+	{ "Core.Time.elapsed",
 	  "Seconds since the game started, scaled." },
-	{ "time.frameCount",
+	{ "Core.Time.frameCount",
 	  "How many frames have been drawn. For \"every Nth frame\" work; frames are "
 	  "not a unit of time, so do not pace anything with it." },
-	{ "time.unscaledElapsed",
+	{ "Core.Time.unscaledElapsed",
 	  "Real seconds since the game started — it keeps counting through slow "
 	  "motion, a pause and a hit stop, which is what a pause menu needs to time "
 	  "anything at all." },
-	{ "time.setTimeScale",
+	{ "Core.Time.setTimeScale",
 	  "Slows down or speeds up game time: 0.5 is half speed, 0 is slow motion "
 	  "down to a standstill, 1 is normal. This is the scale you asked for; a "
 	  "Pause Game or a Hit Stop overrides it without erasing it. Real-time Delay "
 	  "nodes and Unscaled Delta Time are deliberately unaffected." },
-	{ "time.timeScale",
+	{ "Core.Time.timeScale",
 	  "The time scale that was asked for — what Set Time Scale last wrote, even "
 	  "while a pause or a hit stop is holding the clock at zero. Effective Time "
 	  "Scale is the one actually in effect." },
-	{ "time.pause",
+	{ "Core.Time.pause",
 	  "Pauses the game: Delta Time goes to zero and the player's input stops "
 	  "being delivered, which is what makes a pause menu a pause menu. The time "
 	  "scale is left alone, so resuming returns to the slow motion it came from." },
-	{ "time.resume",
+	{ "Core.Time.resume",
 	  "Lifts the pause this script asked for. It cannot lift the one the window "
 	  "put in place when the game lost focus — those are separate reasons, and "
 	  "the game runs again only once none of them is left." },
-	{ "time.isPaused",
+	{ "Core.Time.isPaused",
 	  "True while the game is paused. Note it stays FALSE during a hit stop: a "
 	  "freeze stops the world, it does not stop the player being heard." },
-	{ "time.hitStop",
+	{ "Core.Time.hitStop",
 	  "Freezes the game for a moment of real time — 0.08 to 0.12 seconds is the "
 	  "usual weight for a landed hit. It returns to exactly the speed it came "
 	  "from, slow motion included, and input is never swallowed. Triggering it "
 	  "again takes the longer of the two windows rather than adding them up." },
-	{ "time.isFrozen",
+	{ "Core.Time.isFrozen",
 	  "True while a Hit Stop is still running. For the effect that spawned it, "
 	  "not for gameplay logic." },
-	{ "time.effectiveScale",
+	{ "Core.Time.effectiveScale",
 	  "What actually multiplies Delta Time this frame: the time scale, or zero "
 	  "while a pause or a hit stop is on. The number to put on a debug HUD." },
 
@@ -1994,22 +2009,22 @@ namespace
 	// ── Timers ───────────────────────────────────────────────────────────────
 	// None of these need a permission: a timer cannot reach anything, and what
 	// it fires is this application's own graph.
-	{ "timer.after",
+	{ "Core.Timer.after",
 	  "Fires On Timer once, after the seconds you give it, and hands back a "
 	  "handle so you can tell it apart from other timers (and cancel it before "
 	  "it goes off). Unlike Delay it does not park the graph: everything carries "
 	  "on and the event arrives later. 0 means it did not start." },
-	{ "timer.every",
+	{ "Core.Timer.every",
 	  "The same, but it keeps firing until you cancel it — a clock, an autosave, "
 	  "a poll. If the application was busy or away it fires ONCE when it comes "
 	  "back, not once for every tick it missed." },
-	{ "timer.cancel",
+	{ "Core.Timer.cancel",
 	  "Stops a timer, using the handle it gave you. Ok is false when there was "
 	  "no such timer running — it already fired, or it was cancelled before." },
-	{ "timer.active",
+	{ "Core.Timer.isActive",
 	  "Is this timer still running? False for a one-shot that has already gone "
 	  "off, for a cancelled one, and for a handle that never existed." },
-	{ "timer.cancelAll",
+	{ "Core.Timer.cancelAll",
 	  "Stops every timer this application started. They also all stop when it "
 	  "closes." },
 
@@ -2352,7 +2367,7 @@ namespace
 	{ "trail.load",
 	  "Reads the trails back from the active save and applies Elapsed Seconds of healing in one go (game time since the "
 	  "save was written, at most one day, with the current weather). A save without trails clears them." },
-	{ "trail.pageCount",
+	{ "Core.Debug.trailPageCount",
 	  "How many 128 m pages of trodden ground exist right now (0 = untouched world)." },
 	{ "save.setNumber",
 	  "Writes a Float, Int or Enum field of the active save. The field is picked "
@@ -2409,38 +2424,42 @@ namespace
 	  "does not have to hardcode the list." },
 
 	// ── String ───────────────────────────────────────────────────────────────
-	{ "string.equals",
+	{ "Core.String.equals",
 	  "Are the two texts the same? Exact and case-sensitive — put To Lower on "
 	  "both sides when case should not matter. This is what to branch on after "
 	  "On Menu Item or On Tray Item: the Equals node next door compares NUMBERS, "
 	  "and two texts arriving there both count as 0, so every id would match "
 	  "every other one." },
-	{ "string.length",
-	  "How long the text is in bytes. Plain letters and digits are one byte each, "
-	  "but an accented or non-Latin letter takes two to four (\"ä\" is 2)." },
-	{ "string.substring",
-	  "Count bytes starting at Start (counting from 0). A range past the end is "
-	  "clamped rather than an error." },
-	{ "string.contains",
+	{ "Core.String.length",
+	  "How many characters the text has. \"ä\" counts one, though it takes two "
+	  "bytes; String Byte Length gives the bytes." },
+	{ "Core.String.byteLength",
+	  "How many bytes the text takes as UTF-8. Plain letters and digits are one "
+	  "byte each, an accented or non-Latin letter two to four (\"ä\" is 2)." },
+	{ "Core.String.substring",
+	  "Count characters starting at Start (counting from 0). A range past the end "
+	  "is clamped rather than an error, and a character is never cut in half." },
+	{ "Core.String.contains",
 	  "Does the text contain this piece? Case-sensitive." },
-	{ "string.find",
-	  "Where the piece first occurs, counting from 0, or -1 when it does not." },
-	{ "string.replace",
+	{ "Core.String.find",
+	  "Where the piece first occurs, in characters counting from 0, or -1 when it "
+	  "does not." },
+	{ "Core.String.replace",
 	  "Replaces every occurrence of From with To." },
-	{ "string.toUpper",
-	  "The text in upper case. Only A to Z change; accented letters stay as they "
-	  "are." },
-	{ "string.toLower",
-	  "The text in lower case. Only A to Z change; accented letters stay as they "
-	  "are." },
-	{ "string.trim",
+	{ "Core.String.toUpper",
+	  "The text in upper case: Latin (accents included), Greek and Cyrillic "
+	  "letters change, everything else stays as it is." },
+	{ "Core.String.toLower",
+	  "The text in lower case: Latin (accents included), Greek and Cyrillic "
+	  "letters change, everything else stays as it is." },
+	{ "Core.String.trim",
 	  "Removes whitespace from both ends — what a text input needs before it is "
 	  "compared to anything." },
-	{ "string.startsWith",
+	{ "Core.String.startsWith",
 	  "Does the text begin with this piece?" },
-	{ "string.endsWith",
+	{ "Core.String.endsWith",
 	  "Does the text end with this piece?" },
-	{ "string.toNumber",
+	{ "Core.String.toNumber",
 	  "Parses the text as a number. Text that is not one yields 0, so this cannot "
 	  "tell \"0\" from nonsense — validate first if that matters." },
 	};

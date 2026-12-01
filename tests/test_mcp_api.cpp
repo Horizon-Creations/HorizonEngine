@@ -137,7 +137,7 @@ TEST_CASE("Rows that change the world get no tool")
 TEST_CASE("A pure call reaches the engine and comes back typed")
 {
 	Fixture f;
-	const ToolResult r = f.call("api_math_clamp", json{ { "x", 12.0 }, { "lo", 0.0 },
+	const ToolResult r = f.call("api_Core_Math_clamp", json{ { "x", 12.0 }, { "lo", 0.0 },
 	                                                    { "hi", 5.0 } });
 	REQUIRE_FALSE(r.isError);
 	CHECK(r.content["result"].get<float>() == doctest::Approx(5.0f));
@@ -190,13 +190,13 @@ TEST_CASE("A wrong call is told what is wrong instead of acting on entity 0")
 	}
 	SUBCASE("a missing parameter")
 	{
-		const ToolResult r = f.call("api_math_clamp", json{ { "x", 1.0 }, { "lo", 0.0 } });
+		const ToolResult r = f.call("api_Core_Math_clamp", json{ { "x", 1.0 }, { "lo", 0.0 } });
 		CHECK(r.isError);
 		CHECK(r.errorCode == "invalid_argument");
 	}
 	SUBCASE("a parameter of the wrong shape")
 	{
-		const ToolResult r = f.call("api_math_clamp",
+		const ToolResult r = f.call("api_Core_Math_clamp",
 		                            json{ { "x", "twelve" }, { "lo", 0.0 }, { "hi", 5.0 } });
 		CHECK(r.isError);
 		CHECK(r.errorCode == "invalid_argument");
@@ -205,7 +205,7 @@ TEST_CASE("A wrong call is told what is wrong instead of acting on entity 0")
 	{
 		McpToolRegistry reg;
 		HE::Ed::registerApiTools(reg, HE::Ed::McpApiHooks{});   // no makeCtx
-		const McpTool* t = reg.find("api_math_clamp");
+		const McpTool* t = reg.find("api_Core_Math_clamp");
 		REQUIRE(t != nullptr);
 		const ToolResult r = t->handler(json{ { "x", 1.0 }, { "lo", 0.0 }, { "hi", 5.0 } });
 		CHECK(r.isError);
@@ -240,11 +240,11 @@ TEST_CASE("api_list explains the rows it will not run")
 	REQUIRE_FALSE(pure.isError);
 	bool sawClamp = false;
 	for (const json& row : pure.content["functions"])
-		if (row["id"] == "math.clamp")
+		if (row["id"] == "Core.Math.clamp")
 		{
 			sawClamp = true;
 			CHECK(row["callable"] == true);
-			CHECK(row["tool"] == "api_math_clamp");
+			CHECK(row["tool"] == "api_Core_Math_clamp");
 		}
 	CHECK(sawClamp);
 }

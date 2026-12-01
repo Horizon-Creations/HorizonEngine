@@ -166,14 +166,14 @@ TEST_CASE("Add menu: engine-call categories are listed once, filtered, and hide 
 	CHECK(has(onlyPhysics, "Physics"));
 	CHECK_FALSE(has(onlyPhysics, "Transform"));
 
-	// "log" is deliberately not in the palette: the Print node does that job,
-	// and two entries for one thing is what the hidden list exists to stop. The
-	// row itself stays — Lua and Python call it as horizon.log — so this can only
-	// be checked through the menu, which is what makes the assertion worth having.
-	// The proof is that "Debug" does not appear. It used to be "the result is
-	// empty", which stopped being true the day a Dialog group arrived: "dialog"
-	// contains "log", and matching it is correct behaviour, not a regression.
-	CHECK_FALSE(has(HcEditorUtil::engineApiCategories("log"), "Debug"));
+	// "Core.Log.info" is deliberately not in the palette: the Print node does
+	// that job, and two entries for one thing is what the hidden list exists to
+	// stop. The row itself stays — Lua and Python call it as Engine.Core.Log.info
+	// — so this can only be checked through the menu, which is what makes the
+	// assertion worth having. Its warning and error siblings have no Print twin
+	// and are offered.
+	CHECK_FALSE(has(HcEditorUtil::engineApiCategories("core.log.info"), "Core » Log"));
+	CHECK(has(HcEditorUtil::engineApiCategories("core.log.warning"), "Core » Log"));
 	CHECK_FALSE(HcEditorUtil::engineApiCategories("physics").empty());
 }
 

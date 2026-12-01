@@ -4446,9 +4446,9 @@
  },
  "math.distance3": {
   "targets": [
-   "Core.Math.distance"
+   "Core.Math.distance3"
   ],
-  "action": "merge"
+  "action": "rename"
  },
  "math.dot3": {
   "targets": [
@@ -4470,9 +4470,9 @@
  },
  "math.length3": {
   "targets": [
-   "Core.Math.length"
+   "Core.Math.length3"
   ],
-  "action": "merge"
+  "action": "rename"
  },
  "math.lerp": {
   "targets": [
@@ -6388,7 +6388,7 @@
  },
  "timer.active": {
   "targets": [
-   "Core.Timer.Handle.isActive"
+   "Core.Timer.isActive"
   ],
   "action": "rename"
  },
@@ -6400,7 +6400,7 @@
  },
  "timer.cancel": {
   "targets": [
-   "Core.Timer.Handle.cancel"
+   "Core.Timer.cancel"
   ],
   "action": "rename"
  },

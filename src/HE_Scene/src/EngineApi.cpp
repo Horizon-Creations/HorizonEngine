@@ -107,9 +107,6 @@ namespace fs = std::filesystem;
 namespace HE::api {
 
 
-// ── Debug ────────────────────────────────────────────────────────────────────
-void log(Ctx&, const std::string& message) { ScriptApi::log(message.c_str()); }
-
 namespace {
 // Flip every renderable component the entity carries. One definition for all
 // callers — the per-entity toggle (entity::setVisible), zone hiding
@@ -5044,14 +5041,15 @@ namespace {
 // localtime_r/localtime_s rather than localtime: this is called from script
 // threads and the shared static buffer is exactly the kind of race that shows up
 // once a month as a wrong timestamp.
-std::tm localParts(double epochSeconds)
+std::tm localParts(double epochSeconds, bool utc)
 {
-    const std::time_t t = static_cast<std::time_t>(epochSeconds);
+    // floor, not a cast: a cast rounds -0.5 (half a second before 1970) up into 1970.
+    const std::time_t t = static_cast<std::time_t>(std::floor(epochSeconds));
     std::tm out{};
 #ifdef _WIN32
-    localtime_s(&out, &t);
+    if (utc) gmtime_s(&out, &t); else localtime_s(&out, &t);
 #else
-    localtime_r(&t, &out);
+    if (utc) gmtime_r(&t, &out); else localtime_r(&t, &out);
 #endif
     return out;
 }
@@ -5059,14 +5057,13 @@ std::tm localParts(double epochSeconds)
 
 double now(Ctx&)
 {
-    return static_cast<double>(std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::string format(Ctx&, double epochSeconds, const std::string& fmt)
+std::string format(Ctx&, double epochSeconds, const std::string& fmt, bool utc)
 {
     if (fmt.empty()) return {};
-    const std::tm parts = localParts(epochSeconds);
+    const std::tm parts = localParts(epochSeconds, utc);
     // 512 is generous for a timestamp; a format that still overruns it gets an
     // empty string rather than a truncated half-date pretending to be one.
     char buf[512];
@@ -5074,13 +5071,13 @@ std::string format(Ctx&, double epochSeconds, const std::string& fmt)
     return n > 0 ? std::string(buf, n) : std::string();
 }
 
-int year   (Ctx&, double s) { return localParts(s).tm_year + 1900; }
-int month  (Ctx&, double s) { return localParts(s).tm_mon + 1; }
-int day    (Ctx&, double s) { return localParts(s).tm_mday; }
-int hour   (Ctx&, double s) { return localParts(s).tm_hour; }
-int minute (Ctx&, double s) { return localParts(s).tm_min; }
-int second (Ctx&, double s) { return localParts(s).tm_sec; }
-int weekday(Ctx&, double s) { return localParts(s).tm_wday; }
+int year   (Ctx&, double s, bool utc) { return localParts(s, utc).tm_year + 1900; }
+int month  (Ctx&, double s, bool utc) { return localParts(s, utc).tm_mon + 1; }
+int day    (Ctx&, double s, bool utc) { return localParts(s, utc).tm_mday; }
+int hour   (Ctx&, double s, bool utc) { return localParts(s, utc).tm_hour; }
+int minute (Ctx&, double s, bool utc) { return localParts(s, utc).tm_min; }
+int second (Ctx&, double s, bool utc) { return localParts(s, utc).tm_sec; }
+int weekday(Ctx&, double s, bool utc) { return localParts(s, utc).tm_wday; }
 } // namespace datetime
 
 namespace save {
@@ -5789,12 +5786,117 @@ std::vector<std::string> availableScenes(Ctx& c)
 
 // ── String library ───────────────────────────────────────────────────────────
 namespace str {
-int length(const std::string& s) { return (int)s.size(); }
+namespace {
+// Bytes of the UTF-8 character at s[i]: 1..4, and 1 for a byte that does not
+// start a well-formed sequence (a stray continuation, a truncated tail, an
+// overlong lead), so invalid input still moves forward one character per byte.
+size_t charLen(const std::string& s, size_t i, uint32_t* cp = nullptr)
+{
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    const unsigned char c = b(i);
+    size_t n = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3
+             : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+    if (n == 0 || i + n > s.size()) { if (cp) *cp = 0xFFFFFFFFu; return 1; }
+    uint32_t v = n == 1 ? c : c & (0x7F >> n);
+    for (size_t k = 1; k < n; ++k)
+    {
+        if ((b(i + k) & 0xC0) != 0x80) { if (cp) *cp = 0xFFFFFFFFu; return 1; }
+        v = (v << 6) | (b(i + k) & 0x3F);
+    }
+    if (cp) *cp = v;
+    return n;
+}
+// Byte offset of code point `index` (clamped to the end).
+size_t byteOffset(const std::string& s, int index)
+{
+    size_t i = 0;
+    for (int k = 0; k < index && i < s.size(); ++k) i += charLen(s, i);
+    return i;
+}
+void append(std::string& out, uint32_t v)
+{
+    if (v < 0x80) out += static_cast<char>(v);
+    else if (v < 0x800) { out += static_cast<char>(0xC0 | (v >> 6)); out += static_cast<char>(0x80 | (v & 0x3F)); }
+    else if (v < 0x10000) { out += static_cast<char>(0xE0 | (v >> 12)); out += static_cast<char>(0x80 | ((v >> 6) & 0x3F));
+                            out += static_cast<char>(0x80 | (v & 0x3F)); }
+    else { out += static_cast<char>(0xF0 | (v >> 18)); out += static_cast<char>(0x80 | ((v >> 12) & 0x3F));
+           out += static_cast<char>(0x80 | ((v >> 6) & 0x3F)); out += static_cast<char>(0x80 | (v & 0x3F)); }
+}
+// Simple (one-to-one) case mapping, locale-independent on purpose: std::toupper
+// follows the process locale and would change bytes inside a UTF-8 sequence.
+// shortcut: ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic only; the
+// rest of Unicode passes through unchanged. Upgrade to a generated table from
+// UnicodeData.txt when a game needs another script's case.
+uint32_t toUpperCp(uint32_t c)
+{
+    if (c >= 'a' && c <= 'z') return c - 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7)) return c - 32;
+    if (c == 0xFF) return 0x178;
+    if (c >= 0x100 && c <= 0x17F)
+    {
+        if (c == 0x131) return 'I';
+        if (c == 0x17F) return 'S';
+        const bool oddUpper = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+        if (c == 0x138 || c == 0x149) return c;                 // no capital
+        return oddUpper ? ((c & 1) ? c : c - 1) : ((c & 1) ? c - 1 : c);
+    }
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) return c - 32;  // Greek; final sigma stays
+    if (c == 0x3C2) return 0x3A3;
+    if (c >= 0x430 && c <= 0x44F) return c - 32;               // Cyrillic
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    return c;
+}
+uint32_t toLowerCp(uint32_t c)
+{
+    if (c >= 'A' && c <= 'Z') return c + 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7)) return c + 32;
+    if (c == 0x178) return 0xFF;
+    if (c >= 0x100 && c <= 0x17F)
+    {
+        if (c == 0x130) return 'i';
+        if (c == 0x138 || c == 0x149 || c == 0x17F || c == 0x131) return c;
+        const bool oddUpper = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+        return oddUpper ? ((c & 1) ? c + 1 : c) : ((c & 1) ? c : c + 1);
+    }
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 32;
+    if (c >= 0x410 && c <= 0x42F) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    return c;
+}
+std::string mapCase(const std::string& s, uint32_t (*fn)(uint32_t))
+{
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();)
+    {
+        uint32_t cp = 0;
+        const size_t n = charLen(s, i, &cp);
+        if (cp == 0xFFFFFFFFu) out.append(s, i, n);   // an invalid byte stays as it was
+        else append(out, fn(cp));
+        i += n;
+    }
+    return out;
+}
+} // namespace
+
+int length(const std::string& s)
+{
+    int n = 0;
+    for (size_t i = 0; i < s.size(); i += charLen(s, i)) ++n;
+    return n;
+}
+int byteLength(const std::string& s) { return (int)s.size(); }
 std::string substring(const std::string& s, int start, int count)
 {
     if (start < 0) { count += start; start = 0; }
-    if (start >= (int)s.size() || count <= 0) return {};
-    return s.substr((size_t)start, (size_t)count);
+    if (count <= 0) return {};
+    const size_t b = byteOffset(s, start);
+    if (b >= s.size()) return {};
+    size_t e = b;
+    for (int k = 0; k < count && e < s.size(); ++k) e += charLen(s, e);
+    return s.substr(b, e - b);
 }
 bool equals(const std::string& a, const std::string& b)
 { return a == b; }
@@ -5803,7 +5905,12 @@ bool contains(const std::string& s, const std::string& needle)
 int find(const std::string& s, const std::string& needle)
 {
     const size_t p = s.find(needle);
-    return p == std::string::npos ? -1 : (int)p;
+    if (p == std::string::npos) return -1;
+    // A byte match that starts inside a character is still a match of the same
+    // bytes; count the characters before it.
+    int n = 0;
+    for (size_t i = 0; i < p; i += charLen(s, i)) ++n;
+    return n;
 }
 std::string replace(const std::string& s, const std::string& from, const std::string& to)
 {
@@ -5819,10 +5926,8 @@ std::string replace(const std::string& s, const std::string& from, const std::st
         pos = hit + from.size();
     }
 }
-std::string toUpper(std::string const& s)
-{ std::string r = s; for (char& ch : r) ch = (char)std::toupper((unsigned char)ch); return r; }
-std::string toLower(std::string const& s)
-{ std::string r = s; for (char& ch : r) ch = (char)std::tolower((unsigned char)ch); return r; }
+std::string toUpper(std::string const& s) { return mapCase(s, &toUpperCp); }
+std::string toLower(std::string const& s) { return mapCase(s, &toLowerCp); }
 std::string trim(const std::string& s)
 {
     size_t b = 0, e = s.size();
@@ -5864,7 +5969,7 @@ float mod(float a, float b)
     // Under Script like the rest of the API — a
     // HorizonCode caller is attributed to its node by the exec site, not by
     // the category; a Lua caller must not read as HorizonCode.
-    HE_LOG_ERROR(Script, "%s", "math.mod: modulo by zero — the result is 0");
+    HE_LOG_ERROR(Script, "%s", "Core.Math.mod: modulo by zero — the result is 0");
     return 0.0f;
 }
 float atan2(float y, float x) { return std::atan2(y, x); }
@@ -5982,8 +6087,8 @@ void  resetControls()
 }
 float deltaTime()                { return clk().delta; }
 float unscaledDeltaTime()        { return clk().unscaledDelta; }
-float elapsed()                  { return (float)clk().elapsed; }
-float unscaledElapsed()          { return (float)clk().unscaledElapsed; }
+double elapsed()                 { return clk().elapsed; }
+double unscaledElapsed()         { return clk().unscaledElapsed; }
 int   frameCount()               { return (int)clk().frame; }
 void  setTimeScale(float scale)  { clk().scale = std::clamp(scale, 0.0f, kMaxTimeScale); }
 float timeScale()                { return clk().scale; }
@@ -6429,10 +6534,6 @@ const std::vector<ApiFn>& registry()
     static const std::vector<ApiFn> table = []
     {
         std::vector<ApiFn> t;
-
-        // Debug
-        t.push_back({ "log", "Debug", true, {{"message", P::String}}, {}, "HE::api::log",
-            [](Ctx& c, const VV& a){ log(c, aS(a, 0)); return VV{}; } });
 
         // Entities
         t.push_back({ "entity.getName", "Entity", false, {{"entity", P::Int}}, {{"name", P::String}}, "HE::api::entity::getName",
@@ -7323,39 +7424,6 @@ const std::vector<ApiFn>& registry()
             "HE::api::dialog::pickFolder",
             [](Ctx& c, const VV&){ return VV{ Value::ofString(dialog::pickFolder(c)) }; } });
 
-        // JSON — text in, text out, addressed by a dotted path. Numbers cross as
-        // Float, which is what every numeric pin in a graph already is.
-        t.push_back({ "json.getString", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"fallback", P::String}},
-            {{"value", P::String}}, "HE::api::json::getString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::getString(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "json.getNumber", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"fallback", P::Float}},
-            {{"value", P::Float}}, "HE::api::json::getNumber",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat((float)json::getNumber(c, aS(a, 0), aS(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "json.getBool", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"fallback", P::Bool}},
-            {{"value", P::Bool}}, "HE::api::json::getBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(json::getBool(c, aS(a, 0), aS(a, 1), aB(a, 2))) }; } });
-        t.push_back({ "json.has", "JSON", false,
-            {{"text", P::String}, {"path", P::String}}, {{"present", P::Bool}}, "HE::api::json::has",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(json::has(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "json.count", "JSON", false,
-            {{"text", P::String}, {"path", P::String}}, {{"count", P::Int}}, "HE::api::json::count",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(json::count(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "json.setString", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"value", P::String}},
-            {{"result", P::String}}, "HE::api::json::setString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::setString(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "json.setNumber", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"value", P::Float}},
-            {{"result", P::String}}, "HE::api::json::setNumber",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::setNumber(c, aS(a, 0), aS(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "json.setBool", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"value", P::Bool}},
-            {{"result", P::String}}, "HE::api::json::setBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::setBool(c, aS(a, 0), aS(a, 1), aB(a, 2))) }; } });
-
         // Preferences — small persistent settings, separate from the save system.
         t.push_back({ "prefs.getString", "Prefs", false,
             {{"key", P::String}, {"fallback", P::String}}, {{"value", P::String}},
@@ -7632,6 +7700,232 @@ const std::vector<ApiFn>& registry()
                       &Co::setMouseLookSensitivity, &Co::mouseLookSensitivity);
             boolPair("setMouseLookInvertY", "isMouseLookInvertY", &Co::setMouseLookInvertY, &Co::isMouseLookInvertY);
         }
+        // Engine::Core: the language-level utilities (Core.md). Rows built from
+        // one function each share a helper per shape; the id and the C++ path are
+        // spelled once, "Core.<Sub>.<fn>" ↔ "Engine::Core::<Sub>::<fn>".
+        {
+            auto cpp = [](const char* id) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t p; (p = s.find('.')) != std::string::npos;) s.replace(p, 1, "::");
+                return internStr(s);
+            };
+            auto row = [&](const char* id, bool exec, std::vector<ApiParam> in, std::vector<ApiParam> out,
+                           std::function<VV(Ctx&, const VV&)> fn) {
+                const char* sub = internStr(std::string(id).substr(5, std::string(id).find('.', 5) - 5));
+                t.push_back({ id, sub, exec, std::move(in), std::move(out), cpp(id), std::move(fn) });
+            };
+
+            namespace Lg = ::Engine::Core::Log;
+            row("Core.Log.info", true, {{"message", P::String}}, {},
+                [](Ctx&, const VV& a){ Lg::info(aS(a, 0)); return VV{}; });
+            row("Core.Log.warning", true, {{"message", P::String}}, {},
+                [](Ctx&, const VV& a){ Lg::warning(aS(a, 0)); return VV{}; });
+            row("Core.Log.error", true, {{"message", P::String}}, {},
+                [](Ctx&, const VV& a){ Lg::error(aS(a, 0)); return VV{}; });
+
+            // Time: the getters are pure (constant within a frame); whatever changes
+            // the clock is exec. Pause/resume take no reason: a script's pause must
+            // not be able to lift the one the window set when it lost focus.
+            namespace Tm = ::Engine::Core::Time;
+            auto timeF = [&](const char* id, const char* out, float (*fn)()) {
+                row(id, false, {}, {{out, P::Float}}, [fn](Ctx&, const VV&){ return VV{ Value::ofFloat(fn()) }; }); };
+            auto timeB = [&](const char* id, const char* out, bool (*fn)()) {
+                row(id, false, {}, {{out, P::Bool}}, [fn](Ctx&, const VV&){ return VV{ Value::ofBool(fn()) }; }); };
+            timeF("Core.Time.deltaTime", "dt", &Tm::deltaTime);
+            timeF("Core.Time.unscaledDeltaTime", "dt", &Tm::unscaledDeltaTime);
+            row("Core.Time.elapsed", false, {}, {{"seconds", P::Double}},
+                [](Ctx&, const VV&){ return VV{ Value::ofDouble(Tm::elapsed()) }; });
+            row("Core.Time.unscaledElapsed", false, {}, {{"seconds", P::Double}},
+                [](Ctx&, const VV&){ return VV{ Value::ofDouble(Tm::unscaledElapsed()) }; });
+            row("Core.Time.frameCount", false, {}, {{"frame", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(Tm::frameCount()) }; });
+            row("Core.Time.setTimeScale", true, {{"scale", P::Float}}, {},
+                [](Ctx&, const VV& a){ Tm::setTimeScale(aF(a, 0)); return VV{}; });
+            timeF("Core.Time.timeScale", "scale", &Tm::timeScale);
+            timeF("Core.Time.effectiveScale", "scale", &Tm::effectiveScale);
+            row("Core.Time.pause", true, {}, {}, [](Ctx&, const VV&){ Tm::pause(); return VV{}; });
+            row("Core.Time.resume", true, {}, {}, [](Ctx&, const VV&){ Tm::resume(); return VV{}; });
+            timeB("Core.Time.isPaused", "paused", &Tm::isPaused);
+            row("Core.Time.hitStop", true, {{"seconds", P::Float}}, {},
+                [](Ctx&, const VV& a){ Tm::hitStop(aF(a, 0)); return VV{}; });
+            timeB("Core.Time.isFrozen", "frozen", &Tm::isFrozen);
+
+            // Timers: unpermissioned on purpose (a timer reaches nothing; what it
+            // fires is this application's own graph). On Timer carries the id back.
+            namespace Ti = ::Engine::Core::Timer;
+            ApiParam timerIn{ "timer", P::Int };
+            timerIn.handle = "Timer";
+            const ApiParam timerOut = timerIn;
+            row("Core.Timer.after", true, {{"seconds", P::Float}}, { timerOut },
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Ti::after(aF(a, 0)).id())) }; });
+            row("Core.Timer.every", true, {{"seconds", P::Float}}, { timerOut },
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Ti::every(aF(a, 0)).id())) }; });
+            row("Core.Timer.cancel", true, { timerIn }, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Ti::cancel(static_cast<uint32_t>(aI(a, 0)))) }; });
+            row("Core.Timer.isActive", false, { timerIn }, {{"active", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Ti::isActive(static_cast<uint32_t>(aI(a, 0)))) }; });
+            row("Core.Timer.cancelAll", true, {}, {}, [](Ctx&, const VV&){ Ti::cancelAll(); return VV{}; });
+
+            // Math (pure). Bitwise rows stay on Int pins: a Float pin would round
+            // every pattern above 2^24.
+            namespace Ma = ::Engine::Core::Math;
+            auto unary = [&](const char* id, float (*fn)(float), const char* p0 = "x") {
+                row(id, false, {{p0, P::Float}}, {{"result", P::Float}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0))) }; }); };
+            auto binary = [&](const char* id, float (*fn)(float, float), const char* p0, const char* p1) {
+                row(id, false, {{p0, P::Float}, {p1, P::Float}}, {{"result", P::Float}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0), aF(a, 1))) }; }); };
+            auto binaryI = [&](const char* id, int (*fn)(int, int), const char* p0, const char* p1) {
+                row(id, false, {{p0, P::Int}, {p1, P::Int}}, {{"result", P::Int}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aI(a, 0), aI(a, 1))) }; }); };
+            unary("Core.Math.sin", &Ma::sin);     unary("Core.Math.cos", &Ma::cos);
+            unary("Core.Math.tan", &Ma::tan);     unary("Core.Math.sqrt", &Ma::sqrt);
+            unary("Core.Math.abs", &Ma::abs);     unary("Core.Math.floor", &Ma::floor);
+            unary("Core.Math.ceil", &Ma::ceil);   unary("Core.Math.round", &Ma::round);
+            unary("Core.Math.sign", &Ma::sign);
+            unary("Core.Math.radians", &Ma::radians, "degrees");
+            unary("Core.Math.degrees", &Ma::degrees, "radians");
+            binary("Core.Math.atan2", &Ma::atan2, "y", "x");
+            binary("Core.Math.pow", &Ma::pow, "base", "exp");
+            binary("Core.Math.mod", &Ma::mod, "a", "b");
+            binary("Core.Math.min", &Ma::min, "a", "b");
+            binary("Core.Math.max", &Ma::max, "a", "b");
+            row("Core.Math.clamp", false, {{"x", P::Float}, {"lo", P::Float}, {"hi", P::Float}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::clamp(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Core.Math.lerp", false, {{"a", P::Float}, {"b", P::Float}, {"t", P::Float}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::lerp(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            binaryI("Core.Math.bitAnd", &Ma::bitAnd, "a", "b");
+            binaryI("Core.Math.bitOr", &Ma::bitOr, "a", "b");
+            binaryI("Core.Math.bitXor", &Ma::bitXor, "a", "b");
+            row("Core.Math.bitNot", false, {{"x", P::Int}}, {{"result", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Ma::bitNot(aI(a, 0))) }; });
+            binaryI("Core.Math.shiftLeft", &Ma::shiftLeft, "x", "count");
+            binaryI("Core.Math.shiftRight", &Ma::shiftRight, "x", "count");
+            // length/distance are Vec2/Vec3 overloads in C++; a row names one
+            // function, so the Vec3 rows are their length3/distance3 twins.
+            row("Core.Math.length", false, {{"v", P::Vec2}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::length(aV2(a, 0))) }; });
+            row("Core.Math.distance", false, {{"a", P::Vec2}, {"b", P::Vec2}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::distance(aV2(a, 0), aV2(a, 1))) }; });
+            row("Core.Math.length3", false, {{"v", P::Vec3}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::length3(aV3(a, 0))) }; });
+            row("Core.Math.distance3", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::distance3(aV3(a, 0), aV3(a, 1))) }; });
+            row("Core.Math.normalize", false, {{"v", P::Vec3}}, {{"result", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ v3(Ma::normalize(aV3(a, 0))) }; });
+            row("Core.Math.dot", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::dot(aV3(a, 0), aV3(a, 1))) }; });
+            row("Core.Math.cross", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ v3(Ma::cross(aV3(a, 0), aV3(a, 1))) }; });
+
+            // Random: stateful, so exec, and a HorizonCode node caches one draw per run.
+            namespace Rn = ::Engine::Core::Random;
+            row("Core.Random.setSeed", true, {{"seed", P::Int}}, {},
+                [](Ctx&, const VV& a){ Rn::setSeed(aI(a, 0)); return VV{}; });
+            row("Core.Random.value", true, {}, {{"value", P::Float}},
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Rn::value()) }; });
+            row("Core.Random.range", true, {{"min", P::Float}, {"max", P::Float}}, {{"value", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Rn::range(aF(a, 0), aF(a, 1))) }; });
+            row("Core.Random.rangeInt", true, {{"min", P::Int}, {"max", P::Int}}, {{"value", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Rn::rangeInt(aI(a, 0), aI(a, 1))) }; });
+            row("Core.Random.chance", true, {{"probability", P::Float}}, {{"value", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Rn::chance(aF(a, 0))) }; });
+
+            // String (pure, UTF-8). String Equals is its own row because the
+            // Equals operator node is Float on both sides.
+            namespace St = ::Engine::Core::String;
+            auto strS = [&](const char* id, std::string (*fn)(const std::string&)) {
+                row(id, false, {{"s", P::String}}, {{"result", P::String}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofString(fn(aS(a, 0))) }; }); };
+            auto strB = [&](const char* id, bool (*fn)(const std::string&, const std::string&),
+                            const char* p0, const char* p1, const char* out) {
+                row(id, false, {{p0, P::String}, {p1, P::String}}, {{out, P::Bool}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofBool(fn(aS(a, 0), aS(a, 1))) }; }); };
+            row("Core.String.length", false, {{"s", P::String}}, {{"length", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(St::length(aS(a, 0))) }; });
+            row("Core.String.byteLength", false, {{"s", P::String}}, {{"length", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(St::byteLength(aS(a, 0))) }; });
+            strB("Core.String.equals", &St::equals, "a", "b", "result");
+            row("Core.String.substring", false, {{"s", P::String}, {"start", P::Int}, {"count", P::Int}}, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(St::substring(aS(a, 0), aI(a, 1), aI(a, 2))) }; });
+            strB("Core.String.contains", &St::contains, "s", "needle", "contains");
+            row("Core.String.find", false, {{"s", P::String}, {"needle", P::String}}, {{"index", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(St::find(aS(a, 0), aS(a, 1))) }; });
+            row("Core.String.replace", false, {{"s", P::String}, {"from", P::String}, {"to", P::String}}, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(St::replace(aS(a, 0), aS(a, 1), aS(a, 2))) }; });
+            strS("Core.String.toUpper", &St::toUpper);
+            strS("Core.String.toLower", &St::toLower);
+            strS("Core.String.trim", &St::trim);
+            strB("Core.String.startsWith", &St::startsWith, "s", "prefix", "result");
+            strB("Core.String.endsWith", &St::endsWith, "s", "suffix", "result");
+            row("Core.String.toNumber", false, {{"s", P::String}}, {{"number", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(St::toNumber(aS(a, 0))) }; });
+
+            // Json: text in, text out, addressed by a dotted path.
+            namespace Js = ::Engine::Core::Json;
+            const ApiParam jText{ "text", P::String }, jPath{ "path", P::String };
+            row("Core.Json.string", false, { jText, jPath, {"fallback", P::String} }, {{"value", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::string(aS(a, 0), aS(a, 1), aS(a, 2))) }; });
+            row("Core.Json.number", false, { jText, jPath, {"fallback", P::Float} }, {{"value", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Js::number(aS(a, 0), aS(a, 1), aF(a, 2))) }; });
+            row("Core.Json.boolean", false, { jText, jPath, {"fallback", P::Bool} }, {{"value", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Js::boolean(aS(a, 0), aS(a, 1), aB(a, 2))) }; });
+            row("Core.Json.has", false, { jText, jPath }, {{"present", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Js::has(aS(a, 0), aS(a, 1))) }; });
+            row("Core.Json.count", false, { jText, jPath }, {{"count", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Js::count(aS(a, 0), aS(a, 1))) }; });
+            row("Core.Json.withString", false, { jText, jPath, {"value", P::String} }, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::withString(aS(a, 0), aS(a, 1), aS(a, 2))) }; });
+            row("Core.Json.withNumber", false, { jText, jPath, {"value", P::Float} }, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::withNumber(aS(a, 0), aS(a, 1), aF(a, 2))) }; });
+            row("Core.Json.withBoolean", false, { jText, jPath, {"value", P::Bool} }, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::withBoolean(aS(a, 0), aS(a, 1), aB(a, 2))) }; });
+
+            // DateTime: the WALL clock, on Double pins (a Float steps 128 s at
+            // today's epoch). One row per field and zone, all the same shape.
+            namespace Dt = ::Engine::Core::DateTime;
+            row("Core.DateTime.now", false, {}, {{"epochSeconds", P::Double}},
+                [](Ctx&, const VV&){ return VV{ Value::ofDouble(Dt::now()) }; });
+            const ApiParam epochIn{ "epochSeconds", P::Double };
+            row("Core.DateTime.format", false, { epochIn, {"pattern", P::String} }, {{"text", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dt::format(aD(a, 0), aS(a, 1))) }; });
+            row("Core.DateTime.utcFormat", false, { epochIn, {"pattern", P::String} }, {{"text", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dt::utcFormat(aD(a, 0), aS(a, 1))) }; });
+            struct Part { const char* id; int (*fn)(double); };
+            static const Part kParts[] = {
+                { "Core.DateTime.year", &Dt::year },      { "Core.DateTime.utcYear", &Dt::utcYear },
+                { "Core.DateTime.month", &Dt::month },    { "Core.DateTime.utcMonth", &Dt::utcMonth },
+                { "Core.DateTime.day", &Dt::day },        { "Core.DateTime.utcDay", &Dt::utcDay },
+                { "Core.DateTime.hour", &Dt::hour },      { "Core.DateTime.utcHour", &Dt::utcHour },
+                { "Core.DateTime.minute", &Dt::minute },  { "Core.DateTime.utcMinute", &Dt::utcMinute },
+                { "Core.DateTime.second", &Dt::second },  { "Core.DateTime.utcSecond", &Dt::utcSecond },
+            };
+            for (const Part& p : kParts)
+                row(p.id, false, { epochIn }, {{"value", P::Int}},
+                    [fn = p.fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aD(a, 0))) }; });
+            row("Core.DateTime.weekday", false, { epochIn }, { engineEnumP<Dt::Weekday>("weekday") },
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(Dt::weekday(aD(a, 0))) }; });
+            row("Core.DateTime.utcWeekday", false, { epochIn }, { engineEnumP<Dt::Weekday>("weekday") },
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(Dt::utcWeekday(aD(a, 0))) }; });
+
+            // Debug draw: timed world-space shapes the app drains each frame.
+            // Missing colour/seconds fall back to the C++ defaults (yellow, one frame).
+            namespace Db = ::Engine::Core::Debug;
+            auto colorOr = [](const VV& a, size_t k) { return k < a.size() ? aV4(a, k) : ::Engine::Color(1, 1, 0, 1); };
+            row("Core.Debug.drawLine", true,
+                {{"from", P::Vec3}, {"to", P::Vec3}, {"color", P::Color}, {"seconds", P::Float}}, {},
+                [colorOr](Ctx&, const VV& a){ Db::drawLine(aV3(a, 0), aV3(a, 1), colorOr(a, 2), aF(a, 3)); return VV{}; });
+            row("Core.Debug.drawSphere", true,
+                {{"center", P::Vec3}, {"radius", P::Float}, {"color", P::Color}, {"seconds", P::Float}}, {},
+                [colorOr](Ctx&, const VV& a){
+                    Db::drawSphere(aV3(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f, colorOr(a, 2), aF(a, 3)); return VV{}; });
+            row("Core.Debug.drawBox", true,
+                {{"min", P::Vec3}, {"max", P::Vec3}, {"color", P::Color}, {"seconds", P::Float}}, {},
+                [colorOr](Ctx&, const VV& a){ Db::drawBox(aV3(a, 0), aV3(a, 1), colorOr(a, 2), aF(a, 3)); return VV{}; });
+            row("Core.Debug.clearDrawings", true, {}, {}, [](Ctx&, const VV&){ Db::clearDrawings(); return VV{}; });
+            row("Core.Debug.trailPageCount", false, {}, {{"pages", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(Db::trailPageCount()) }; });
+        }
         {
             namespace Tr = ::Engine::World::Transform;
             namespace En = ::Engine::World::Entity;
@@ -7802,144 +8096,6 @@ const std::vector<ApiFn>& registry()
                 "Engine::Rendering::Effects::ParticleEmitter::isPlaying",
                 [](Ctx&, const VV& a){ return VV{ Value::ofBool(Fx::ParticleEmitter::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
         }
-
-        // Date and time — the WALL clock, unlike the time group. Double pins:
-        // at today's epoch a float steps in 128 s, so on a Float pin `now` read
-        // up to a minute wrong and `second(now())` was noise.
-        t.push_back({ "datetime.now", "DateTime", false, {}, {{"epochSeconds", P::Double}},
-            "HE::api::datetime::now",
-            [](Ctx& c, const VV&){ return VV{ Value::ofDouble(datetime::now(c)) }; } });
-        t.push_back({ "datetime.format", "DateTime", false,
-            {{"epochSeconds", P::Double}, {"format", P::String}}, {{"text", P::String}},
-            "HE::api::datetime::format",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(datetime::format(c, aD(a, 0), aS(a, 1))) }; } });
-        {
-            // One row per field, all the same shape.
-            struct Part { const char* id; const char* cpp; int (*fn)(Ctx&, double); };
-            static const Part kParts[] = {
-                { "datetime.year",    "HE::api::datetime::year",    &datetime::year    },
-                { "datetime.month",   "HE::api::datetime::month",   &datetime::month   },
-                { "datetime.day",     "HE::api::datetime::day",     &datetime::day     },
-                { "datetime.hour",    "HE::api::datetime::hour",    &datetime::hour    },
-                { "datetime.minute",  "HE::api::datetime::minute",  &datetime::minute  },
-                { "datetime.second",  "HE::api::datetime::second",  &datetime::second  },
-                { "datetime.weekday", "HE::api::datetime::weekday", &datetime::weekday },
-            };
-            for (const Part& p : kParts)
-                t.push_back({ p.id, "DateTime", false, {{"epochSeconds", P::Double}},
-                    {{"value", P::Int}}, p.cpp,
-                    [fn = p.fn](Ctx& c, const VV& a){ return VV{ Value::ofInt(fn(c, aD(a, 0))) }; } });
-        }
-
-        // Math (pure)
-        auto unary  = [&](const char* id, const char* cpp, float(*fn)(float)) {
-            t.push_back({ id, "Math", false, {{"x", P::Float}}, {{"result", P::Float}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0))) }; } }); };
-        auto binary = [&](const char* id, const char* cpp, float(*fn)(float, float),
-                          const char* p0, const char* p1) {
-            t.push_back({ id, "Math", false, {{p0, P::Float}, {p1, P::Float}}, {{"result", P::Float}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0), aF(a, 1))) }; } }); };
-
-        unary("math.sin",   "HE::api::math::sin",   math::sin);
-        unary("math.cos",   "HE::api::math::cos",   math::cos);
-        unary("math.tan",   "HE::api::math::tan",   math::tan);
-        unary("math.sqrt",  "HE::api::math::sqrt",  math::sqrt);
-        unary("math.abs",   "HE::api::math::abs",   math::abs);
-        unary("math.floor", "HE::api::math::floor", math::floor);
-        unary("math.ceil",  "HE::api::math::ceil",  math::ceil);
-        unary("math.round", "HE::api::math::round", math::round);
-        unary("math.sign",  "HE::api::math::sign",  math::sign);
-        unary("math.radians", "HE::api::math::radians", math::radians);
-        unary("math.degrees", "HE::api::math::degrees", math::degrees);
-        binary("math.pow",   "HE::api::math::pow",   math::pow,   "base", "exp");
-        binary("math.mod",   "HE::api::math::mod",   math::mod,   "a", "b");
-        // Bitwise, on Int pins. NOT through the float helpers above: a Float
-        // pin would round every pattern above 2^24 and mislabel the node.
-        auto unaryI  = [&](const char* id, const char* cpp, int(*fn)(int)) {
-            t.push_back({ id, "Math", false, {{"x", P::Int}}, {{"result", P::Int}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aI(a, 0))) }; } }); };
-        auto binaryI = [&](const char* id, const char* cpp, int(*fn)(int, int),
-                           const char* p0, const char* p1) {
-            t.push_back({ id, "Math", false, {{p0, P::Int}, {p1, P::Int}}, {{"result", P::Int}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aI(a, 0), aI(a, 1))) }; } }); };
-        binaryI("math.bitAnd",     "HE::api::math::bitAnd",     math::bitAnd,     "a", "b");
-        binaryI("math.bitOr",      "HE::api::math::bitOr",      math::bitOr,      "a", "b");
-        binaryI("math.bitXor",     "HE::api::math::bitXor",     math::bitXor,     "a", "b");
-        unaryI ("math.bitNot",     "HE::api::math::bitNot",     math::bitNot);
-        binaryI("math.shiftLeft",  "HE::api::math::shiftLeft",  math::shiftLeft,  "x", "count");
-        binaryI("math.shiftRight", "HE::api::math::shiftRight", math::shiftRight, "x", "count");
-        binary("math.atan2", "HE::api::math::atan2", math::atan2, "y", "x");
-        binary("math.min",   "HE::api::math::min",   math::min,   "a", "b");
-        binary("math.max",   "HE::api::math::max",   math::max,   "a", "b");
-        t.push_back({ "math.clamp", "Math", false, {{"x", P::Float}, {"lo", P::Float}, {"hi", P::Float}}, {{"result", P::Float}}, "HE::api::math::clamp",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::clamp(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "math.lerp", "Math", false, {{"a", P::Float}, {"b", P::Float}, {"t", P::Float}}, {{"result", P::Float}}, "HE::api::math::lerp",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::lerp(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "math.length", "Math", false, {{"v", P::Vec2}}, {{"result", P::Float}}, "HE::api::math::length",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::length(aV2(a, 0))) }; } });
-        t.push_back({ "math.distance", "Math", false, {{"a", P::Vec2}, {"b", P::Vec2}}, {{"result", P::Float}}, "HE::api::math::distance",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::distance(aV2(a, 0), aV2(a, 1))) }; } });
-        t.push_back({ "math.length3", "Math", false, {{"v", P::Vec3}}, {{"result", P::Float}}, "HE::api::math::length3",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::length3(aV3(a, 0))) }; } });
-        t.push_back({ "math.distance3", "Math", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}}, "HE::api::math::distance3",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::distance3(aV3(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "math.normalize3", "Math", false, {{"v", P::Vec3}}, {{"result", P::Vec3}}, "HE::api::math::normalize3",
-            [](Ctx&, const VV& a){ return VV{ v3(math::normalize3(aV3(a, 0))) }; } });
-        t.push_back({ "math.dot3", "Math", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}}, "HE::api::math::dot3",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::dot3(aV3(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "math.cross", "Math", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Vec3}}, "HE::api::math::cross",
-            [](Ctx&, const VV& a){ return VV{ v3(math::cross(aV3(a, 0), aV3(a, 1))) }; } });
-
-        // Random (stateful → isExec, so a HorizonCode node caches one draw per run)
-        t.push_back({ "random.seed", "Random", true, {{"seed", P::Int}}, {}, "HE::api::random::seed",
-            [](Ctx&, const VV& a){ random::seed((uint32_t)aI(a, 0)); return VV{}; } });
-        t.push_back({ "random.value", "Random", true, {}, {{"value", P::Float}}, "HE::api::random::value",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(random::value()) }; } });
-        t.push_back({ "random.range", "Random", true, {{"min", P::Float}, {"max", P::Float}}, {{"value", P::Float}}, "HE::api::random::range",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(random::range(aF(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "random.rangeInt", "Random", true, {{"min", P::Int}, {"max", P::Int}}, {{"value", P::Int}}, "HE::api::random::rangeInt",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(random::rangeInt(aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "random.chance", "Random", true, {{"p", P::Float}}, {{"value", P::Bool}}, "HE::api::random::chance",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(random::chance(aF(a, 0))) }; } });
-
-        // Time / frame (pure getters; the app advances the clock each frame)
-        t.push_back({ "time.deltaTime", "Time", false, {}, {{"dt", P::Float}}, "HE::api::time::deltaTime",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::deltaTime()) }; } });
-        t.push_back({ "time.elapsed", "Time", false, {}, {{"seconds", P::Float}}, "HE::api::time::elapsed",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::elapsed()) }; } });
-        t.push_back({ "time.frameCount", "Time", false, {}, {{"frame", P::Int}}, "HE::api::time::frameCount",
-            [](Ctx&, const VV&){ return VV{ Value::ofInt(time::frameCount()) }; } });
-        // Time control: three independent channels, one row each way in.
-        // setTimeScale/pause/resume/hitStop change the clock and are therefore
-        // exec nodes; everything that only asks it a question is a pure data
-        // node, constant within a frame like the rest of the group.
-        t.push_back({ "time.setTimeScale", "Time", true, {{"scale", P::Float}}, {}, "HE::api::time::setTimeScale",
-            [](Ctx&, const VV& a){ time::setTimeScale(aF(a, 0)); return VV{}; } });
-        t.push_back({ "time.timeScale", "Time", false, {}, {{"scale", P::Float}}, "HE::api::time::timeScale",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::timeScale()) }; } });
-        t.push_back({ "time.unscaledDeltaTime", "Time", false, {}, {{"dt", P::Float}}, "HE::api::time::unscaledDeltaTime",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::unscaledDeltaTime()) }; } });
-        t.push_back({ "time.unscaledElapsed", "Time", false, {}, {{"seconds", P::Float}}, "HE::api::time::unscaledElapsed",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::unscaledElapsed()) }; } });
-        // Pause and resume take no reason from a script: PauseReason stays a C++
-        // type, and every frontend shares the one Script channel. That is the
-        // point of the channel — a script's pause must not lift the one the
-        // window put in place when it lost focus, and a script that could name
-        // FocusLost could do exactly that.
-        t.push_back({ "time.pause", "Time", true, {}, {}, "HE::api::time::pause",
-            [](Ctx&, const VV&){ time::pause(); return VV{}; } });
-        t.push_back({ "time.resume", "Time", true, {}, {}, "HE::api::time::resume",
-            [](Ctx&, const VV&){ time::resume(); return VV{}; } });
-        // Not `timeScale() <= 0`: a hit-stop stops the clock without being a
-        // pause, and this is the predicate that decides whether input is heard.
-        t.push_back({ "time.isPaused", "Time", false, {}, {{"paused", P::Bool}}, "HE::api::time::isPaused",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(time::isPaused()) }; } });
-        t.push_back({ "time.hitStop", "Time", true, {{"seconds", P::Float}}, {}, "HE::api::time::hitStop",
-            [](Ctx&, const VV& a){ time::hitStop(aF(a, 0)); return VV{}; } });
-        t.push_back({ "time.isFrozen", "Time", false, {}, {{"frozen", P::Bool}}, "HE::api::time::isFrozen",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(time::isFrozen()) }; } });
-        t.push_back({ "time.effectiveScale", "Time", false, {}, {{"scale", P::Float}}, "HE::api::time::effectiveScale",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::effectiveScale()) }; } });
 
         // Player possession. The two that TAKE a controller are also the
         // PlayerController base class's member surface (HorizonCode.h
@@ -8160,22 +8316,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "audio.getLength", "Audio", false, {{"handle", P::Int}}, {{"seconds", P::Float}}, "HE::api::audio::getLength",
             [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getLength(c, aI(a, 0))) }; } });
 
-        // Debug draw (timed world-space primitives; drained by the app per frame)
-        t.push_back({ "debug.line", "Debug", true,
-            {{"from", P::Color}, {"to", P::Color}, {"color", P::Color}, {"seconds", P::Float}}, {}, "HE::api::debug::line",
-            [](Ctx&, const VV& a){ debug::line(aV3(a, 0), aV3(a, 1),
-                a.size() > 2 ? aV3(a, 2) : glm::vec3(1.0f, 1.0f, 0.0f), aF(a, 3)); return VV{}; } });
-        t.push_back({ "debug.sphere", "Debug", true,
-            {{"center", P::Color}, {"radius", P::Float}, {"color", P::Color}, {"seconds", P::Float}}, {}, "HE::api::debug::sphere",
-            [](Ctx&, const VV& a){ debug::sphere(aV3(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f,
-                a.size() > 2 ? aV3(a, 2) : glm::vec3(1.0f, 1.0f, 0.0f), aF(a, 3)); return VV{}; } });
-        t.push_back({ "debug.box", "Debug", true,
-            {{"min", P::Color}, {"max", P::Color}, {"color", P::Color}, {"seconds", P::Float}}, {}, "HE::api::debug::box",
-            [](Ctx&, const VV& a){ debug::box(aV3(a, 0), aV3(a, 1),
-                a.size() > 2 ? aV3(a, 2) : glm::vec3(1.0f, 1.0f, 0.0f), aF(a, 3)); return VV{}; } });
-        t.push_back({ "debug.clear", "Debug", true, {}, {}, "HE::api::debug::clear",
-            [](Ctx&, const VV&){ debug::clear(); return VV{}; } });
-
         // Sandboxed file I/O
         t.push_back({ "fs.writeText", "File", true, {{"path", P::String}, {"text", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::writeText",
             [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::writeText(aS(a, 0), aS(a, 1))) }; } });
@@ -8266,26 +8406,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "db.lastError", "Database", false, {{"handle", P::Int}}, {{"error", P::String}},
             "HE::api::db::lastError",
             [](Ctx& c, const VV& a){ return VV{ Value::ofString(db::lastError(c, aI(a, 0))) }; } });
-
-        // ── Timers ───────────────────────────────────────────────────────────
-        // Unpermissioned on purpose: a timer cannot read, start or reach
-        // anything, and what it fires is this application's own graph. The
-        // handle comes back with On Timer, which is what tells two of them
-        // apart — the shape fs.watch and the HTTP ticket already use.
-        t.push_back({ "timer.after", "Timer", true, {{"seconds", P::Float}}, {{"handle", P::Int}},
-            "HE::api::timer::after",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(timer::after(aF(a, 0))) }; } });
-        t.push_back({ "timer.every", "Timer", true, {{"seconds", P::Float}}, {{"handle", P::Int}},
-            "HE::api::timer::every",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(timer::every(aF(a, 0))) }; } });
-        t.push_back({ "timer.cancel", "Timer", true, {{"handle", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::timer::cancel",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(timer::cancel(aI(a, 0))) }; } });
-        t.push_back({ "timer.active", "Timer", false, {{"handle", P::Int}}, {{"active", P::Bool}},
-            "HE::api::timer::active",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(timer::active(aI(a, 0))) }; } });
-        t.push_back({ "timer.cancelAll", "Timer", true, {}, {}, "HE::api::timer::cancelAll",
-            [](Ctx&, const VV&){ timer::cancelAll(); return VV{}; } });
 
         // ── Running another program ──────────────────────────────────────────
         // run() returns FOUR values rather than one: a caller that only wanted
@@ -8695,8 +8815,6 @@ const std::vector<ApiFn>& registry()
             [](Ctx& c, const VV&){ return VV{ Value::ofBool(trail::save(c)) }; } });
         t.push_back({ "trail.load", "Trail", true, {{"elapsedSeconds", P::Float}}, {{"ok", P::Bool}}, "HE::api::trail::load",
             [](Ctx& c, const VV& a){ return VV{ Value::ofBool(trail::load(c, aF(a,0))) }; } });
-        t.push_back({ "trail.pageCount", "Trail", false, {}, {{"pages", P::Int}}, "HE::api::trail::pageCount",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(trail::pageCount(c)) }; } });
 
         // Scene transitions (deferred; the app runtime executes the requests).
         // "hidden": unwired = false = present immediately (today's behavior); true
@@ -8735,43 +8853,6 @@ const std::vector<ApiFn>& registry()
                 Value arr; arr.isArray = true; arr.type = P::String;
                 for (auto& s : scene::availableScenes(c)) arr.items.push_back(Value::ofString(std::move(s)));
                 return VV{ std::move(arr) }; } });
-
-        // String library (pure)
-        t.push_back({ "string.length", "String", false, {{"s", P::String}}, {{"length", P::Int}}, "HE::api::str::length",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(str::length(aS(a, 0))) }; } });
-        // The one a graph reaches for to route on an id. Its own row rather than
-        // an "Equals accepts strings too": the operator node's pins are Float on
-        // both sides, and widening them would change how every existing Equals
-        // in every project reads.
-        t.push_back({ "string.equals", "String", false,
-            {{"a", P::String}, {"b", P::String}}, {{"result", P::Bool}}, "HE::api::str::equals",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::equals(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.substring", "String", false,
-            {{"s", P::String}, {"start", P::Int}, {"count", P::Int}}, {{"result", P::String}}, "HE::api::str::substring",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::substring(aS(a, 0), aI(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "string.contains", "String", false,
-            {{"s", P::String}, {"needle", P::String}}, {{"contains", P::Bool}}, "HE::api::str::contains",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::contains(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.find", "String", false,
-            {{"s", P::String}, {"needle", P::String}}, {{"index", P::Int}}, "HE::api::str::find",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(str::find(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.replace", "String", false,
-            {{"s", P::String}, {"from", P::String}, {"to", P::String}}, {{"result", P::String}}, "HE::api::str::replace",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::replace(aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "string.toUpper", "String", false, {{"s", P::String}}, {{"result", P::String}}, "HE::api::str::toUpper",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::toUpper(aS(a, 0))) }; } });
-        t.push_back({ "string.toLower", "String", false, {{"s", P::String}}, {{"result", P::String}}, "HE::api::str::toLower",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::toLower(aS(a, 0))) }; } });
-        t.push_back({ "string.trim", "String", false, {{"s", P::String}}, {{"result", P::String}}, "HE::api::str::trim",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::trim(aS(a, 0))) }; } });
-        t.push_back({ "string.startsWith", "String", false,
-            {{"s", P::String}, {"prefix", P::String}}, {{"result", P::Bool}}, "HE::api::str::startsWith",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::startsWith(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.endsWith", "String", false,
-            {{"s", P::String}, {"suffix", P::String}}, {{"result", P::Bool}}, "HE::api::str::endsWith",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::endsWith(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.toNumber", "String", false, {{"s", P::String}}, {{"number", P::Float}}, "HE::api::str::toNumber",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(str::toNumber(aS(a, 0))) }; } });
 
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
@@ -8865,7 +8946,12 @@ const std::vector<ApiFn>& registry()
             { "Rendering.Effects.ParticleEmitter.stop", "Stop Effect" },
             { "Rendering.Effects.ParticleEmitter.burst", "Burst Particles" },
             { "Rendering.Effects.ParticleEmitter.isPlaying", "Is Effect Playing" },
-            { "log", "Log" },
+            { "Core.Log.info", "Log" }, { "Core.Log.warning", "Log Warning" }, { "Core.Log.error", "Log Error" },
+            { "Core.String.byteLength", "String Byte Length" },
+            { "Core.DateTime.utcFormat", "Format Time UTC" }, { "Core.DateTime.utcYear", "Year UTC" },
+            { "Core.DateTime.utcMonth", "Month UTC" }, { "Core.DateTime.utcDay", "Day UTC" },
+            { "Core.DateTime.utcHour", "Hour UTC" }, { "Core.DateTime.utcMinute", "Minute UTC" },
+            { "Core.DateTime.utcSecond", "Second UTC" }, { "Core.DateTime.utcWeekday", "Weekday UTC" },
             { "entity.getName", "Get Name" },       { "entity.spawn", "Spawn Entity" },
             { "entity.destroy", "Destroy Entity" }, { "entity.distance", "Distance Between" },
             { "entity.spawnClass", "Spawn Class" },
@@ -9051,11 +9137,11 @@ const std::vector<ApiFn>& registry()
             { "dialog.openFile", "Open File Dialog" },
             { "dialog.saveFile", "Save File Dialog" },
             { "dialog.pickFolder", "Pick Folder Dialog" },
-            { "json.getString", "JSON Get String" }, { "json.getNumber", "JSON Get Number" },
-            { "json.getBool", "JSON Get Bool" },     { "json.has", "JSON Has" },
-            { "json.count", "JSON Array Count" },
-            { "json.setString", "JSON Set String" }, { "json.setNumber", "JSON Set Number" },
-            { "json.setBool", "JSON Set Bool" },
+            { "Core.Json.string", "JSON Get String" }, { "Core.Json.number", "JSON Get Number" },
+            { "Core.Json.boolean", "JSON Get Bool" },     { "Core.Json.has", "JSON Has" },
+            { "Core.Json.count", "JSON Array Count" },
+            { "Core.Json.withString", "JSON Set String" }, { "Core.Json.withNumber", "JSON Set Number" },
+            { "Core.Json.withBoolean", "JSON Set Bool" },
             { "prefs.getString", "Get Pref String" }, { "prefs.getNumber", "Get Pref Number" },
             { "prefs.getBool", "Get Pref Bool" },     { "prefs.setString", "Set Pref String" },
             { "prefs.setNumber", "Set Pref Number" }, { "prefs.setBool", "Set Pref Bool" },
@@ -9129,42 +9215,42 @@ const std::vector<ApiFn>& registry()
             
             
             
-            { "datetime.now", "Now" }, { "datetime.format", "Format Time" },
-            { "datetime.year", "Year" }, { "datetime.month", "Month" }, { "datetime.day", "Day" },
-            { "datetime.hour", "Hour" }, { "datetime.minute", "Minute" },
-            { "datetime.second", "Second" }, { "datetime.weekday", "Weekday" },
-            { "math.sin", "Sine" },   { "math.cos", "Cosine" }, { "math.tan", "Tangent" },
-            { "math.sqrt", "Square Root" }, { "math.abs", "Absolute" },
-            { "math.floor", "Floor" }, { "math.ceil", "Ceil" }, { "math.round", "Round" },
-            { "math.sign", "Sign" },   { "math.pow", "Power" }, { "math.mod", "Modulo" },
+            { "Core.DateTime.now", "Now" }, { "Core.DateTime.format", "Format Time" },
+            { "Core.DateTime.year", "Year" }, { "Core.DateTime.month", "Month" }, { "Core.DateTime.day", "Day" },
+            { "Core.DateTime.hour", "Hour" }, { "Core.DateTime.minute", "Minute" },
+            { "Core.DateTime.second", "Second" }, { "Core.DateTime.weekday", "Weekday" },
+            { "Core.Math.sin", "Sine" },   { "Core.Math.cos", "Cosine" }, { "Core.Math.tan", "Tangent" },
+            { "Core.Math.sqrt", "Square Root" }, { "Core.Math.abs", "Absolute" },
+            { "Core.Math.floor", "Floor" }, { "Core.Math.ceil", "Ceil" }, { "Core.Math.round", "Round" },
+            { "Core.Math.sign", "Sign" },   { "Core.Math.pow", "Power" }, { "Core.Math.mod", "Modulo" },
             // "Bitwise" spelled out: bare And/Or/Not are the bool logic nodes
             // one menu over, and a palette search for "and" must tell them apart.
-            { "math.bitAnd", "Bitwise AND" }, { "math.bitOr", "Bitwise OR" },
-            { "math.bitXor", "Bitwise XOR" }, { "math.bitNot", "Bitwise NOT" },
-            { "math.shiftLeft", "Shift Left" }, { "math.shiftRight", "Shift Right" },
+            { "Core.Math.bitAnd", "Bitwise AND" }, { "Core.Math.bitOr", "Bitwise OR" },
+            { "Core.Math.bitXor", "Bitwise XOR" }, { "Core.Math.bitNot", "Bitwise NOT" },
+            { "Core.Math.shiftLeft", "Shift Left" }, { "Core.Math.shiftRight", "Shift Right" },
             // Spelled out both ways round: "Radians" alone says nothing about
             // which direction it converts when you meet it in the add menu.
-            { "math.radians", "Degrees to Radians" }, { "math.degrees", "Radians to Degrees" },
-            { "math.atan2", "Atan2" }, { "math.min", "Min" },   { "math.max", "Max" },
-            { "math.clamp", "Clamp" }, { "math.lerp", "Lerp" },
-            { "math.length", "Length (Vec2)" }, { "math.distance", "Distance (Vec2)" },
-            { "math.length3", "Length (Vec3)" }, { "math.distance3", "Distance (Vec3)" },
-            { "math.normalize3", "Normalize (Vec3)" }, { "math.dot3", "Dot Product" },
-            { "math.cross", "Cross Product" },
-            { "random.seed", "Seed Random" },   { "random.value", "Random Value" },
-            { "random.range", "Random Range" }, { "random.rangeInt", "Random Range (Int)" },
-            { "random.chance", "Random Chance" },
-            { "time.deltaTime", "Delta Time" }, { "time.elapsed", "Elapsed Time" },
-            { "time.frameCount", "Frame Count" },
-            { "time.setTimeScale", "Set Time Scale" }, { "time.timeScale", "Get Time Scale" },
-            { "time.unscaledDeltaTime", "Unscaled Delta Time" },
-            { "time.unscaledElapsed", "Unscaled Elapsed Time" },
+            { "Core.Math.radians", "Degrees to Radians" }, { "Core.Math.degrees", "Radians to Degrees" },
+            { "Core.Math.atan2", "Atan2" }, { "Core.Math.min", "Min" },   { "Core.Math.max", "Max" },
+            { "Core.Math.clamp", "Clamp" }, { "Core.Math.lerp", "Lerp" },
+            { "Core.Math.length", "Length (Vec2)" }, { "Core.Math.distance", "Distance (Vec2)" },
+            { "Core.Math.length3", "Length (Vec3)" }, { "Core.Math.distance3", "Distance (Vec3)" },
+            { "Core.Math.normalize", "Normalize (Vec3)" }, { "Core.Math.dot", "Dot Product" },
+            { "Core.Math.cross", "Cross Product" },
+            { "Core.Random.setSeed", "Seed Random" },   { "Core.Random.value", "Random Value" },
+            { "Core.Random.range", "Random Range" }, { "Core.Random.rangeInt", "Random Range (Int)" },
+            { "Core.Random.chance", "Random Chance" },
+            { "Core.Time.deltaTime", "Delta Time" }, { "Core.Time.elapsed", "Elapsed Time" },
+            { "Core.Time.frameCount", "Frame Count" },
+            { "Core.Time.setTimeScale", "Set Time Scale" }, { "Core.Time.timeScale", "Get Time Scale" },
+            { "Core.Time.unscaledDeltaTime", "Unscaled Delta Time" },
+            { "Core.Time.unscaledElapsed", "Unscaled Elapsed Time" },
             // "Pause Game", not "Pause": in a palette next to Delay and Play
             // Animation the bare word reads as "pause this chain".
-            { "time.pause", "Pause Game" }, { "time.resume", "Resume Game" },
-            { "time.isPaused", "Is Paused" },
-            { "time.hitStop", "Hit Stop" }, { "time.isFrozen", "Is Frozen" },
-            { "time.effectiveScale", "Effective Time Scale" },
+            { "Core.Time.pause", "Pause Game" }, { "Core.Time.resume", "Resume Game" },
+            { "Core.Time.isPaused", "Is Paused" },
+            { "Core.Time.hitStop", "Hit Stop" }, { "Core.Time.isFrozen", "Is Frozen" },
+            { "Core.Time.effectiveScale", "Effective Time Scale" },
             { "player.possess", "Possess" },          { "player.unpossess", "Un Possess" },
             { "player.possessed", "Get Possessed Character" },
             { "player.controllerOf", "Get Controller" },
@@ -9218,13 +9304,13 @@ const std::vector<ApiFn>& registry()
             { "audio.play", "Play Sound" },        { "audio.playAt", "Play Sound At" },
             { "audio.stop", "Stop Sound" },        { "audio.stopAll", "Stop All Sounds" },
             { "audio.isPlaying", "Is Sound Playing" }, { "audio.setBusVolume", "Set Bus Volume (Runtime)" },
-            { "string.equals", "String Equals" },
-            { "string.length", "String Length" },  { "string.substring", "Substring" },
-            { "string.contains", "String Contains" }, { "string.find", "String Find" },
-            { "string.replace", "String Replace" },   { "string.toUpper", "To Upper" },
-            { "string.toLower", "To Lower" },         { "string.trim", "Trim" },
-            { "string.startsWith", "Starts With" },   { "string.endsWith", "Ends With" },
-            { "string.toNumber", "To Number" },
+            { "Core.String.equals", "String Equals" },
+            { "Core.String.length", "String Length" },  { "Core.String.substring", "Substring" },
+            { "Core.String.contains", "String Contains" }, { "Core.String.find", "String Find" },
+            { "Core.String.replace", "String Replace" },   { "Core.String.toUpper", "To Upper" },
+            { "Core.String.toLower", "To Lower" },         { "Core.String.trim", "Trim" },
+            { "Core.String.startsWith", "Starts With" },   { "Core.String.endsWith", "Ends With" },
+            { "Core.String.toNumber", "To Number" },
             { "audio.setSoundPosition", "Set Sound Position" },
             { "audio.pause", "Pause Sound" },      { "audio.resume", "Resume Sound" },
             { "audio.isPaused", "Is Sound Paused" },
@@ -9233,8 +9319,8 @@ const std::vector<ApiFn>& registry()
             { "audio.setLooping", "Set Sound Looping" },
             { "audio.seek", "Seek Sound" },        { "audio.getTime", "Get Sound Time" },
             { "audio.getLength", "Get Sound Length" },
-            { "debug.line", "Draw Debug Line" },   { "debug.sphere", "Draw Debug Sphere" },
-            { "debug.box", "Draw Debug Box" },     { "debug.clear", "Clear Debug Draw" },
+            { "Core.Debug.drawLine", "Draw Debug Line" },   { "Core.Debug.drawSphere", "Draw Debug Sphere" },
+            { "Core.Debug.drawBox", "Draw Debug Box" },     { "Core.Debug.clearDrawings", "Clear Debug Draw" },
             { "fs.writeText", "Write Text File" }, { "fs.readText", "Read Text File" },
             { "fs.exists", "File Exists" },        { "fs.remove", "Delete File" },
             { "fs.makeDir", "Make Directory" },
@@ -9248,9 +9334,9 @@ const std::vector<ApiFn>& registry()
             { "db.exec", "Run SQL" },              { "db.query", "Query SQL" },
             { "db.changes", "Rows Changed" },      { "db.lastInsertId", "Last Insert Id" },
             { "db.lastError", "Database Error" },
-            { "timer.after", "Timer After" },      { "timer.every", "Timer Every" },
-            { "timer.cancel", "Cancel Timer" },    { "timer.active", "Timer Is Running" },
-            { "timer.cancelAll", "Cancel All Timers" },
+            { "Core.Timer.after", "Timer After" },      { "Core.Timer.every", "Timer Every" },
+            { "Core.Timer.cancel", "Cancel Timer" },    { "Core.Timer.isActive", "Timer Is Running" },
+            { "Core.Timer.cancelAll", "Cancel All Timers" },
             { "process.run", "Run Program" },      { "process.openUrl", "Open URL" },
             { "process.which", "Find Program" },
             { "http.get", "HTTP Get" },              { "http.post", "HTTP Post" },
@@ -9325,7 +9411,7 @@ const std::vector<ApiFn>& registry()
             { "trail.drag", "Trail Drag" },           { "trail.depthAt", "Trail Depth At" },
             { "trail.heightAt", "Trail Height At" },  { "trail.clear", "Clear Trails" },
             { "trail.save", "Save Trails" },          { "trail.load", "Load Trails" },
-            { "trail.pageCount", "Trail Page Count" },
+            { "Core.Debug.trailPageCount", "Trail Page Count" },
             { "scene.load", "Load Scene" },          { "scene.loadAdditive", "Load Scene Additive" },
             { "scene.unloadZone", "Unload Zone" },   { "scene.activate", "Activate Loaded Scene" },
             { "scene.hasPendingLevel", "Has Pending Scene" },
@@ -9514,8 +9600,7 @@ const std::vector<ApiFn>& registry()
         // mistake: test_engine_api_direct.cpp calls every row in the form named
         // here, so it stops compiling.
         static constexpr const char* kFreeGroups[] = {
-            "debug", "fs", "input", "math", "player", "random", "save",
-            "string", "time", "timer", "hardware",
+            "fs", "input", "player", "save", "hardware",
         };
         static constexpr const char* kFreeRows[] = {
             "scene.load", "scene.loadAdditive", "scene.unloadZone", "scene.activate",
@@ -9625,6 +9710,7 @@ const std::vector<EngineHandle>& engineHandles()
         { "Entity", "World.Entity", { "World.Transform", "Rendering.Material" } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
+        { "Timer", "Core.Timer", {} },
     };
     return k;
 }
@@ -9650,9 +9736,9 @@ HandleRole handleRoleOf(const ApiFn& fn)
 
 bool isScriptGroup(std::string_view group)
 {
-    static constexpr std::string_view kGroups[] = { "math", "random", "time", "input",
-                                                    "string", "camera", "env", "entity", "audio",
-                                                    "debug", "fs", "save", "trail", "scene", "player",
+    static constexpr std::string_view kGroups[] = { "input",
+                                                    "camera", "env", "entity", "audio",
+                                                    "fs", "save", "trail", "scene", "player",
                                                     "animator", "movement", "locomotion",
                                                     // "nav" has no flat hand-written
                                                     // twin at all: leaving it off this
@@ -9703,26 +9789,15 @@ bool isScriptGroup(std::string_view group)
                                                     // way (perm::allowed), so listing them here
                                                     // opens no door the project did not open.
                                                     "dialog", "clipboard", "process",
-                                                    // "json" and "prefs" are pure text and a
-                                                    // key/value store — the two things every
-                                                    // application script reaches for first.
-                                                    "json", "prefs",
+                                                    // "prefs" is a key/value store, the thing
+                                                    // every application script reaches for first.
+                                                    "prefs",
                                                     // "settings" is the store behind a settings
                                                     // menu: volume, save and reset. Its other
                                                     // rows are filed under input, camera and app.
                                                     "settings",
                                                     // "hardware": what a settings or about screen shows about the machine
                                                     "hardware",
-                                                    // "datetime" has no flat twin at all: without
-                                                    // it a text script can read the clock as a
-                                                    // number of seconds and never say what day
-                                                    // that is.
-                                                    "datetime",
-                                                    // "timer" is the repeating half of Delay, and
-                                                    // a text script has no twin for it either:
-                                                    // without this a Lua script can sleep a
-                                                    // coroutine but never ask to be called back.
-                                                    "timer",
                                                     // "db" has no flat twin either, and it is the
                                                     // one group a text script would otherwise have
                                                     // to reimplement rather than route around.
@@ -9785,11 +9860,16 @@ bool isScriptGroup(std::string_view group)
 bool groupAllowed(std::string_view apiId, const std::vector<const char*>& allowed)
 {
     if (allowed.empty()) return true;
-    // The group is the id up to the first dot. Comparing the whole segment, not
-    // a prefix — "entityfoo.bar" must not pass as "entity".
-    const size_t dot = apiId.find('.');
-    const std::string_view group = apiId.substr(0, dot == std::string_view::npos ? apiId.size() : dot);
-    for (const char* g : allowed) if (g && group == g) return true;
+    // A group is a leading run of whole segments: "entity", or "Core.Math" for a
+    // public submodule. Whole segments, not a prefix — "entityfoo.bar" must not
+    // pass as "entity".
+    for (const char* g : allowed)
+    {
+        if (!g) continue;
+        const std::string_view gv = g;
+        if (apiId.substr(0, gv.size()) == gv && (apiId.size() == gv.size() || apiId[gv.size()] == '.'))
+            return true;
+    }
     return false;
 }
 
@@ -9799,7 +9879,7 @@ bool designTimeAllows(const std::string& apiId)
     // Groups whose pure rows compute from their arguments alone (datetime: and
     // the clock). Exec rows stay out even here — random's are exec because
     // they turn the process-wide generator, which is a side effect too.
-    static const std::vector<const char*> kPureGroups = { "math", "string", "json", "datetime" };
+    static const std::vector<const char*> kPureGroups = { "Core.Math", "Core.String", "Core.Json", "Core.DateTime" };
     if (!groupAllowed(apiId, kPureGroups)) return false;
     const ApiFn* fn = find(apiId);
     return fn && !fn->isExec;

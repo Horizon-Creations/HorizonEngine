@@ -80,13 +80,6 @@ HE::api::Ctx apiCtx()
 }
 
 // ── horizon.* native functions (thin shims over ScriptApi) ──────────────────
-PyObject* py_log(PyObject*, PyObject* args)
-{
-	const char* msg = nullptr;
-	if (!PyArg_ParseTuple(args, "s", &msg)) return nullptr;
-	ScriptApi::log(msg);
-	Py_RETURN_NONE;
-}
 PyObject* py_getName(PyObject*, PyObject* args)
 {
 	long id; if (!PyArg_ParseTuple(args, "l", &id)) return nullptr;
@@ -860,7 +853,6 @@ PyObject* py_netCallAllClients(PyObject*, PyObject* args)
 }
 
 PyMethodDef kHorizonMethods[] = {
-	{"log",         py_log,         METH_VARARGS, "log(message)"},
 	{"_netCallServer",     py_netCallServer,     METH_VARARGS,
 	 "_netCallServer(entity, name, *args) -> bool"},
 	{"_netCallClient",     py_netCallClient,     METH_VARARGS,

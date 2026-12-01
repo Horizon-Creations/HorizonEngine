@@ -109,7 +109,7 @@ const char* asPinHelper(const ApiFn& fn, size_t k)
             // The rows that store a number as double and hand it to a Float
             // pin. The static_assert in directCallsSource() is what keeps this
             // list complete: a new one fails the he_tests build at its row.
-            static const char* const kDoubleOnFloat[] = { "json.getNumber", "prefs.getNumber" };
+            static const char* const kDoubleOnFloat[] = { "prefs.getNumber" };
             for (const char* id : kDoubleOnFloat)
                 if (std::string(fn.id) == id) return "asFloat";
             return nullptr;

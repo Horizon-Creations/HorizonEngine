@@ -2956,7 +2956,7 @@ namespace
 	  "", "editor#viewport" },
 	{ "Viewport Show/Script Debug", "",
 	  "The lines, boxes and spheres a script or HorizonCode graph draws through "
-	  "debug.line / debug.box / debug.sphere. They keep ageing while hidden, so "
+	  "Core.Debug.drawLine / drawBox / drawSphere. They keep ageing while hidden, so "
 	  "switching them back on shows only what is still alive.",
 	  "", "editor#viewport" },
 	{ "Viewport Show/Collaborators", "",

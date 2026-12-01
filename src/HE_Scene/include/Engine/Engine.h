@@ -3,6 +3,15 @@
 // Engine/<Module>/; include this one to get them all.
 #include <Engine/EngineTypes.h>
 #include <Engine/Context.h>
+#include <Engine/Core/Log.h>
+#include <Engine/Core/Time.h>
+#include <Engine/Core/Timer.h>
+#include <Engine/Core/Math.h>
+#include <Engine/Core/Random.h>
+#include <Engine/Core/String.h>
+#include <Engine/Core/Json.h>
+#include <Engine/Core/DateTime.h>
+#include <Engine/Core/Debug.h>
 #include <Engine/World/Entity.h>
 #include <Engine/World/Transform.h>
 #include <Engine/World/Level.h>

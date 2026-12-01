@@ -1340,11 +1340,11 @@ namespace
 	// Registry rows the PALETTE does not offer, though the row itself stays —
 	// scripts and saved graphs still call them.
 	//
-	// "log" is the one case: the Print node does the same job, is a proper node
-	// with an exec pass-through, and Lua/Python reach the row directly as
-	// horizon.log. Two entries doing one thing is what this list exists to stop;
-	// deleting the row instead would take the script binding with it.
-	constexpr const char* kPaletteHidden[] = { "log" };
+	// "Core.Log.info" is the one case: the Print node does the same job, is a
+	// proper node with an exec pass-through, and Lua/Python reach the row directly
+	// as Engine.Core.Log.info. Two entries doing one thing is what this list
+	// exists to stop; deleting the row instead would take the script binding with it.
+	constexpr const char* kPaletteHidden[] = { "Core.Log.info" };
 
 	bool paletteHidden(const char* id)
 	{

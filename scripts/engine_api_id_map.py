@@ -43,7 +43,8 @@ json.dump(dict(sorted(out.items())), open('docs/engine-api-inventory/id-map.json
 # The registry's ids today, plus every old registry id the inventory lists: a row
 # that a module step has already removed still needs its hint.
 ids = set(re.findall(r't\.push_back\(\{ *"([^"]+)"', open('src/HE_Scene/src/EngineApi.cpp', encoding='utf-8').read()))
-ids |= {o for o in out if re.fullmatch(r'[a-z][A-Za-z]*\.[A-Za-z]+', o)}
+# Digits too (math.length3), and the one undotted id ("log").
+ids |= {o for o in out if re.fullmatch(r'[a-z][A-Za-z]*\.[A-Za-z0-9]+|log', o)}
 def cstr(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 with open('src/HE_Scene/src/EngineApiRenames.inc', 'w', encoding='utf-8') as inc:
