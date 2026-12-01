@@ -69,6 +69,11 @@ These apply on top of the module files. Step 3 carries them into the tables.
    - `Water::pollImmersion` becomes enter and leave events.
    - `Joint::pollBroken` becomes `onJointBroken`.
    - The same applies to every other poll function.
+6. **Rendering is grouped by vendor technology, not by feature.**
+   - The paths are `Engine::Rendering::<DLSS|FSR|XeSS|MetalFX>::<Upscaling|FrameGen|LowLatency>`.
+   - Each technology has its own enum per feature, for example `DLSSUpscalingMode`, `DLSSFrameGenMode` and `DLSSLowLatencyMode`.
+   - A feature that a technology does not have does not exist on it: XeSS and MetalFX have no LowLatency.
+   - This replaces `Rendering::Upscaling`, `Rendering::FrameGeneration` and `Rendering::LowLatency` from Rendering.md.
 5. **"Level" is the only name.** `World::Scene` becomes `World::Level`, and every "scene" in a name becomes "level".
 
 ## Open questions
