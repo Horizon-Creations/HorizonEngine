@@ -517,6 +517,19 @@ endif()
 # Set PRIVATE on HorizonCore so the flag is baked into the DLL's own translation
 # units but NOT propagated to consumers (HorizonGame must not see HE_EDITOR).
 target_compile_definitions(HorizonEditor PRIVATE HE_EDITOR)
+# The About box credits only the upscaler / latency SDKs this build carries (their licences ask for the attribution).
+if(HE_HAVE_STREAMLINE)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_STREAMLINE)
+endif()
+if(HE_HAVE_FSR)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_FSR)
+endif()
+if(HE_HAVE_XESS)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_XESS)
+endif()
+if(WIN32 OR HE_VULKAN_ENABLED)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_ANTILAG2)   # D3D11/D3D12 SDK, Vulkan's VK_AMD_anti_lag
+endif()
 target_compile_definitions(HorizonCore   PRIVATE HE_EDITOR)
 
 # EditorApplication.cpp outgrew the 2^16 COFF sections of a Debug MSVC object

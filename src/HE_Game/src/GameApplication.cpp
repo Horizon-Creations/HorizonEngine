@@ -3425,10 +3425,21 @@ void GameApplication::OnRender(float deltaTime)
 	if (s_camSweep > 0.0f && m_world && !m_appMode)
 		for (auto e : m_world->registry().view<TransformComponent, CameraComponent>())
 		{
-			static float s_baseYaw = m_world->registry().get<TransformComponent>(e).rotation.y;
+			// The base yaw and the clock belong to ONE camera: a scene switch (new world) or another camera entity
+			// takes its own yaw as the new base, or the sweep would swing around the old camera's heading.
+			static const void* s_world = nullptr;
+			static entt::entity s_cam = entt::null;
+			static float s_baseYaw = 0.0f;
 			static double s_t = 0.0;
-			s_t += deltaTime;
 			auto& tc = m_world->registry().get<TransformComponent>(e);
+			if (s_world != &*m_world || s_cam != e)
+			{
+				s_world = &*m_world;
+				s_cam = e;
+				s_baseYaw = tc.rotation.y;
+				s_t = 0.0;
+			}
+			s_t += deltaTime;
 			tc.rotation.y = s_baseYaw + s_camSweep * float(std::sin(s_t * 6.283185307 / 4.0));
 			tc.dirty = true;
 			break;

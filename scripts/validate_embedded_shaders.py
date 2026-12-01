@@ -93,8 +93,7 @@ PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLS
             "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude", "kFsr1ShimGLSL"}
 
 # FSR 1 on GL (topic 356, OpenGLRenderer.cpp fsr1Source): kFsr1ShimGLSL + AMD's ffx_a.h at //#FSR1_PRE#, ffx_fsr1.h at
-# //#FFX_FSR1#. The headers come from the vendor directory he_fsr1 embeds them from (Fsr1::headerText).
-FSR1_DIR = REPO / "src" / "HE_Rendering" / "vendor" / "fidelityfx-fsr1"
+# //#FFX_FSR1#. The headers are FSR1_DIR's above, the vendor directory he_fsr1 embeds them from (Fsr1::headerText).
 
 # What each call site prepends before compiling. Mirrors the C++ verbatim:
 #   D3D11Renderer.cpp:2309  std::string(kSkyFuncHLSL) + kSceneHLSL

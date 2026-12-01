@@ -50,7 +50,6 @@ elseif(HE_ENABLE_FSR AND WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "(AMD64|x86_64
     if(NOT _fsr_root)
         set(_fsr_root "${CMAKE_BINARY_DIR}/_deps/fsr-sdk-${HE_FSR_SDK_VERSION}")
         set(_fsr_base "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/${HE_FSR_SDK_COMMIT}/Kits/FidelityFX")
-        set(_fsr_ok TRUE)
         list(APPEND _fsr_files ${_fsr_fg_files})   # one loop; a failed FG file only leaves FG out (checked below)
         list(LENGTH _fsr_files _fsr_n)
         math(EXPR _fsr_last "${_fsr_n} - 1")
@@ -78,7 +77,6 @@ elseif(HE_ENABLE_FSR AND WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "(AMD64|x86_64
                 message(WARNING "HorizonEngine: FSR SDK download of ${_f} failed (${_msg}) — ${_fsr_what} left out. "
                                 "Configure with -DHE_FSR_SDK_ROOT=<Kits/FidelityFX of the SDK> or -DHE_ENABLE_FSR=OFF.")
                 file(REMOVE "${_fsr_root}/${_f}")
-                set(_fsr_ok FALSE)
                 break()
             endif()
         endforeach()
