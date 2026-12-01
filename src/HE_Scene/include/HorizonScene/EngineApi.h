@@ -1392,6 +1392,12 @@ namespace camera {
     void  setRigMode(Ctx&, int mode);          // 0 = first person, 1 = third person
     int   getRigMode(Ctx&);
     void  setRigTarget(Ctx&, int entityId);    // 0 / invalid = follow the possessed player
+    // The explicit target; 0 while the rig follows the possessed player (or
+    // there is no rig, or the target is gone).
+    Entity getRigTarget(Ctx&);
+    // Whether the main camera carries a rig at all: getRigMode answers first
+    // person both with a first-person rig and without one.
+    bool  hasRig(Ctx&);
     void  setArmLength(Ctx&, float length);
     float getArmLength(Ctx&);
     void  setTargetYawMode(Ctx&, int mode);    // 0 = free, 1 = follow camera
@@ -1421,6 +1427,8 @@ namespace camera {
     int   playShake(Ctx&, float posAmplitude, float rotAmplitude,
                     float frequency, float duration);
     void  stopShake(Ctx&, int handle);
+    // True until the shake ran out or was stopped (the rig frees its slot then).
+    bool  isShakePlaying(Ctx&, int handle);
     void  stopAllShakes(Ctx&);
 
     // ── FOV kick ─────────────────────────────────────────────────────────────
@@ -3367,6 +3375,9 @@ inline HorizonCode::FuncParam toFuncParam(const ApiParam& p)
     f.type    = p.type;
     f.isArray = p.isArray;
     f.typeName = p.typeName ? p.typeName : "";
+    // A handle pin stays an Int but says which handle it carries, so a
+    // ParticleEmitter wire cannot land on an Entity pin (dataWireAllowed).
+    if (f.typeName.empty() && p.handle && *p.handle) f.typeName = std::string("handle:") + p.handle;
     return f;
 }
 
@@ -3438,16 +3449,27 @@ uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row);
 bool isEngineApiId(std::string_view id);
 // The public API's handles (ApiParam::handle) and the submodule each belongs to:
 // that submodule's rows are the handle's methods in Lua and Python
-// (World.Entity.isValid → e:isValid()); every other submodule whose rows take the
-// handle first is a view (World.Transform → e:transform()). One table, so a new
+// (World.Entity.isValid → e:isValid()); the submodules in `views` are views
+// (World.Transform → e:transform()). Listed, not inferred: Rendering.Camera.blendTo
+// takes an Entity first and is still no method of it. One table, so a new
 // handle (Sound → Audio.Playback, Connection → Storage.Database) is one line.
-struct EngineHandle { const char* name; const char* ownPath; };
+// In C++ a handle is the class ::Engine::<name>, as Engine::Entity is.
+struct EngineHandle { const char* name; const char* ownPath; std::vector<const char*> views; };
+// How a public row reaches a handle's object, the one answer Lua, Python and the
+// C++ member check (EngineApiCpp.cpp) all read. Method: a member named after the
+// row — the rows of the handle's own submodule, and an accessor elsewhere that
+// returns another handle (Rendering.Effects.particleEmitter → e:particleEmitter()).
+// View: a member of the view named after the row's submodule (e:transform():forward()).
+// None: a plain function that only takes the handle.
+enum class HandleForm { None, Method, View };
+struct HandleRole { const EngineHandle* handle = nullptr; HandleForm form = HandleForm::None; };
 // For an id the registry no longer knows (a graph saved before Thema 360): what to
 // use instead, as a sentence — "now Rendering.DLSS.Upscaling.setMode" or "removed
 // without replacement". Empty when the id was never a row. Old projects are NOT
 // migrated (owner decision); this only tells their author where a node went.
 std::string replacementHint(std::string_view oldId);
 const std::vector<EngineHandle>& engineHandles();
+HandleRole handleRoleOf(const ApiFn& fn);
 bool isScriptGroup(std::string_view group);
 
 // Is `apiId`'s group ("player.character" → "player") in `allowed`? An EMPTY list

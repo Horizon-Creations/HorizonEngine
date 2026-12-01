@@ -197,8 +197,8 @@ public:
     // Pass nullptr to disable raycasting (default, and safe for editor prop inspection).
     void setPhysicsWorld(PhysicsWorld* pw);
 
-    // Provide the ContentManager so scripts can call horizon.setMaterialParam /
-    // getMaterialParam. Pass nullptr to disable (default) — those calls then no-op.
+    // Provide the ContentManager so scripts can call Engine.Rendering.Material.setParam /
+    // param. Pass nullptr to disable (default) — those calls then no-op.
     void setContentManager(ContentManager* cm);
 
     // What "quit" means to the host: this is what horizon.app.quit calls, in Lua

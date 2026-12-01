@@ -286,3 +286,158 @@ TEST_CASE("Engine API asset pins: a typed path, offered by kind in the editor, a
     CHECK(arena.path() == "Levels/Arena.hescene");
     CHECK_FALSE(Engine::Content::LevelAsset{}.isValid());
 }
+
+// ── Engine::Rendering::{Camera, Material, Effects} (Rendering.md) ────────────
+#include <HorizonScene/Components/CameraComponent.h>
+#include <HorizonScene/Components/CameraRigComponent.h>
+#include <HorizonScene/Components/ParticleSystemComponent.h>
+#include <HorizonCode/HorizonCode.h>
+#include <ContentManager/ContentManager.h>
+
+namespace {
+// A main camera; with a rig when asked.
+entt::entity mainCamera(HorizonWorld& world, bool rig)
+{
+    const auto cam = world.createEntity("Cam");
+    world.addComponent(cam, TransformComponent{});
+    CameraComponent cc;
+    cc.isMain = true;
+    world.registry().emplace<CameraComponent>(cam, cc);
+    if (rig) world.registry().emplace<CameraRigComponent>(cam);
+    return cam;
+}
+} // namespace
+
+TEST_CASE("Engine::Rendering::Camera: enums for the rig, a CameraShake handle for a shake")
+{
+    namespace Cam = Engine::Rendering::Camera;
+    HorizonWorld world;
+    const auto cam = mainCamera(world, true);
+    const auto hero = world.createEntity("Hero");
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(Cam::hasRig());
+        Cam::setRigMode(Cam::CameraRigMode::ThirdPerson);
+        CHECK(Cam::rigMode() == Cam::CameraRigMode::ThirdPerson);
+        CHECK(world.registry().get<CameraRigComponent>(cam).mode == CameraRigComponent::Mode::ThirdPerson);
+        Cam::setTargetYawMode(Cam::CameraTargetYawMode::FollowSmoothed);
+        CHECK(Cam::targetYawMode() == Cam::CameraTargetYawMode::FollowSmoothed);
+
+        // The target round-trips; an invalid Entity puts the rig back on the player.
+        Cam::setRigTarget(Engine::Entity(static_cast<uint32_t>(hero)));
+        CHECK(Cam::rigTarget().id() == static_cast<uint32_t>(hero));
+        Cam::setRigTarget(Engine::Entity{});
+        CHECK_FALSE(Cam::rigTarget().isValid());
+
+        // A shake is a handle with methods; it ends when stopped.
+        const Engine::CameraShake s = Cam::playShake(Cam::ShakePreset::Explosion);
+        CHECK(s.id() != 0u);
+        CHECK(s.isPlaying());
+        s.stop();
+        CHECK_FALSE(s.isPlaying());
+        CHECK_FALSE(Cam::CameraShake::isPlaying(s));
+    }
+
+    // The registry: enum pins and results, the handle as an Int pin typed for the editor.
+    const HE::api::ApiFn* play = HE::api::find("Rendering.Camera.playShake");
+    REQUIRE(play != nullptr);
+    CHECK(std::string(play->params[0].typeName) == "engine:Rendering.Camera.ShakePreset");
+    CHECK(std::string(play->results[0].handle) == "CameraShake");
+    CHECK(HE::api::toFuncParam(play->results[0]).typeName == "handle:CameraShake");
+    const auto shake = play->invoke(c, { Value::ofInt(static_cast<int>(Cam::ShakePreset::Small)) });
+    REQUIRE(shake.size() == 1);
+    CHECK(HE::api::find("Rendering.Camera.CameraShake.isPlaying")->invoke(c, shake)[0].b);
+    const auto mode = HE::api::find("Rendering.Camera.rigMode")->invoke(c, {});
+    CHECK(mode[0].type == HorizonCode::PinType::Enum);
+    CHECK(mode[0].i == static_cast<int>(Cam::CameraRigMode::ThirdPerson));
+    // 0 is "follow the player" here, never Self.
+    CHECK_FALSE(HE::api::find("Rendering.Camera.setRigTarget")->params[0].selfDefault);
+    CHECK(HE::api::cpp::callExpr(*play, "api", { "p" }) ==
+          "Engine::Rendering::Camera::playShake(static_cast<::Engine::Rendering::Camera::ShakePreset>(p))");
+
+    // Without a rig: nothing shakes, and the handle says so.
+    HorizonWorld bare;
+    mainCamera(bare, false);
+    HE::api::Ctx b{ &bare, nullptr, nullptr };
+    Engine::detail::CallerScope scope(b);
+    CHECK_FALSE(Cam::hasRig());
+    CHECK(Cam::rigMode() == Cam::CameraRigMode::FirstPerson);
+    CHECK(Cam::playShake(Cam::ShakePreset::Small).id() == 0u);
+}
+
+TEST_CASE("Engine::Rendering::Effects and Material: the entity's emitter and material, as members")
+{
+    ContentManager cm;
+    HorizonWorld world;
+    const auto fx = world.createEntity("Fx");
+    world.addComponent(fx, TransformComponent{});
+    world.registry().emplace<ParticleSystemComponent>(fx, ParticleSystemComponent{});
+    const auto plain = world.createEntity("Plain");
+    HE::api::Ctx c{ &world, nullptr, &cm };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(static_cast<uint32_t>(fx));
+        const Engine::ParticleEmitter em = e.particleEmitter();
+        CHECK(em.id() == e.id());
+        CHECK(em.burst(7) == 7);
+        CHECK(em.isPlaying());
+        em.stop();
+        CHECK(world.registry().get<ParticleSystemComponent>(fx).stopping);
+        em.play();
+        CHECK_FALSE(world.registry().get<ParticleSystemComponent>(fx).stopping);
+        // No emitter, no material: silent zeros.
+        const Engine::Entity p(static_cast<uint32_t>(plain));
+        CHECK(p.particleEmitter().burst(3) == 0);
+        CHECK_FALSE(p.material().setParam("Tint", Engine::Color(1.0f)));
+        CHECK(p.material().param("Tint") == Engine::Color(0.0f));
+    }
+
+    // Lua: the accessor hands out an Engine.ParticleEmitter with its methods.
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local e = Engine.World.Entity.findByName('Fx')\n"
+        "local em = e:particleEmitter()\n"
+        "_G._n = em:burst(4)\n"
+        "_G._playing = em:isPlaying() and 1 or 0\n"
+        "_G._same = (em.id == e.id) and 1 or 0\n"
+        "_G._ok = e:material():setParam('Tint', 1, 0, 0, 1) and 1 or 0\n"));
+    CHECK(engine.getGlobalNumber("_n") == doctest::Approx(4.0));
+    CHECK(engine.getGlobalNumber("_playing") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_same") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(0.0));   // no material on it
+    // No e:effects() view and no e:camera(): accessors are members, Camera takes no handle.
+    REQUIRE(engine.exec("local e = Engine.World.Entity.findByName('Fx')\n"
+                        "_G._views = (e.effects == nil and e.camera == nil and e.material ~= nil) and 1 or 0\n"));
+    CHECK(engine.getGlobalNumber("_views") == doctest::Approx(1.0));
+}
+
+TEST_CASE("Engine API handles in HorizonCode: an emitter wire does not land on an Entity pin")
+{
+    auto engineNode = [](const char* id)
+    {
+        const HE::api::ApiFn* fn = HE::api::find(id);
+        REQUIRE(fn != nullptr);
+        HorizonCode::Node n;
+        n.type = HorizonCode::NodeType::EngineCall;
+        n.s = fn->id;
+        n.hasArg = fn->isExec;
+        for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
+        for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+        return n;
+    };
+    HorizonCode::Graph g;
+    // Pure nodes: data-in 0, data-out 1.
+    const int get = g.addNode(engineNode("Rendering.Effects.particleEmitter"));
+    const int valid = g.addNode(engineNode("World.Entity.isValid"));
+    const int playing = g.addNode(engineNode("Rendering.Effects.ParticleEmitter.isPlaying"));
+    CHECK_FALSE(g.connect(get, 1, valid, 0));
+    CHECK(g.connect(get, 1, playing, 0));
+    // An untyped Int (a constant) still feeds a handle pin.
+    HorizonCode::Node k;
+    k.type = HorizonCode::NodeType::ConstInt;
+    const int konst = g.addNode(k);
+    CHECK(g.connect(konst, 0, valid, 0));
+}

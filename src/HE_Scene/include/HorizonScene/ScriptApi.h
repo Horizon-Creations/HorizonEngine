@@ -51,16 +51,6 @@ namespace ScriptApi
 	void setVelocity(PhysicsWorld* physics, uint32_t entityId, const glm::vec3& v);
 	bool isGrounded(PhysicsWorld* physics, uint32_t entityId);
 
-	// Set/get a node-graph material parameter BY NAME on the entity's material at
-	// runtime (the MaterialComponent's asset). All 4 vec4 components are written;
-	// the shader reads only those its Param node uses, so passing a scalar as
-	// (x,0,0,0) is safe. content may be null (no-op / false). Returns false if the
-	// entity has no material or the parameter name is unknown.
-	bool setMaterialParam(HorizonWorld& world, ContentManager* content,
-	                      uint32_t entityId, const std::string& name, const glm::vec4& value);
-	glm::vec4 getMaterialParam(HorizonWorld& world, ContentManager* content,
-	                           uint32_t entityId, const std::string& name); // default (0,0,0,0)
-
 	// ── In-game UI (entities carrying UI components) ───────────────────────
 	// Text of a UITextComponent. Getter returns "" without one.
 	void        setUIText(HorizonWorld& world, uint32_t entityId, const std::string& text);
@@ -78,7 +68,7 @@ namespace ScriptApi
 	void      setUISize(HorizonWorld& world, uint32_t entityId, const glm::vec2& s);
 	glm::vec2 getUISize(HorizonWorld& world, uint32_t entityId);
 	// Set a node-graph material parameter on the entity's UI IMAGE material
-	// (UIImageComponent.materialAssetId) — the UI counterpart of setMaterialParam.
+	// (UIImageComponent.materialAssetId) — the UI counterpart of Rendering.Material.setParam.
 	bool setUIMaterialParam(HorizonWorld& world, ContentManager* content,
 	                        uint32_t entityId, const std::string& name, const glm::vec4& value);
 

@@ -268,12 +268,12 @@ namespace
 	  "without a physics world, and the honest answer to why a force did nothing." },
 
 	// ── Material ─────────────────────────────────────────────────────────────
-	{ "material.getParam",
+	{ "Rendering.Material.param",
 	  "Reads one named parameter of the entity's material as a colour. The name is "
 	  "the one the material graph's Param node declares; all four components are "
 	  "stored, whatever the shader reads. It reads the material asset's value, not "
 	  "an override set on this entity's Details panel." },
-	{ "material.setParam",
+	{ "Rendering.Material.setParam",
 	  "Writes one named parameter of the entity's material. It writes the material "
 	  "ASSET, not this entity: every entity using the same material changes with "
 	  "it, while an entity whose Details panel overrides this parameter keeps its "
@@ -348,25 +348,28 @@ namespace
 	  "actor back." },
 
 	// ── Particles ────────────────────────────────────────────────────────────
-	{ "particle.burst",
+	{ "Rendering.Effects.particleEmitter",
+	  "The particle emitter on an entity, for Play Effect, Stop Effect and Burst "
+	  "Particles. Those do nothing when the entity has no Particle System." },
+	{ "Rendering.Effects.ParticleEmitter.burst",
 	  "Emits a number of particles at once from an entity's Particle System, "
 	  "ignoring its emit rate entirely. This is what a hit, a muzzle flash or a "
 	  "footstep is: so many at a moment, which a rate cannot express — an emit "
 	  "rate high enough to look instant depends on the frame rate. It answers how "
 	  "many were actually made, which can be fewer than asked for when the "
 	  "emitter's Max Particles is already reached." },
-	{ "particle.play",
+	{ "Rendering.Effects.ParticleEmitter.play",
 	  "Starts the emitter, or starts it again from the beginning. A one-shot that "
 	  "has already run needs this to run a second time: it resets the burst it has "
 	  "emitted, so firing the same effect twice fires it twice. Particles still in "
 	  "the air are left alone, which is what lets a fast repeat overlap its own "
 	  "tail." },
-	{ "particle.stop",
+	{ "Rendering.Effects.ParticleEmitter.stop",
 	  "Stops the emitter producing anything more, while the particles already out "
 	  "live out their lifetime and fade normally. Deliberately not the same as "
 	  "hiding the entity, which leaves it simulating unseen, nor the same as a "
 	  "pause, which would freeze a cloud of smoke in mid-air." },
-	{ "particle.isPlaying",
+	{ "Rendering.Effects.ParticleEmitter.isPlaying",
 	  "Whether the effect is still running — either still emitting, or with "
 	  "particles still alive. It goes false the moment a one-shot has completely "
 	  "finished, which is how a graph waits for an effect instead of guessing a "
@@ -1683,91 +1686,100 @@ namespace
 	  "Which input mode is active: \"GameOnly\", \"GameAndUI\" or \"UIOnly\"." },
 
 	// ── Camera ───────────────────────────────────────────────────────────────
-	{ "camera.getPosition",
+	{ "Rendering.Camera.position",
 	  "The active camera's position, read from its own transform: relative to its "
 	  "parent when it has one, so it is the world position only for a camera at "
 	  "the top of the hierarchy. The active camera is the one marked Main, else "
 	  "the first camera in the scene." },
-	{ "camera.setPosition",
+	{ "Rendering.Camera.setPosition",
 	  "Moves the active camera. Ignored the moment a camera rig is driving it — "
 	  "the rig recomputes the position from its target every frame." },
-	{ "camera.getRotation",
+	{ "Rendering.Camera.rotation",
 	  "The active camera's rotation as euler degrees, from its own transform — "
 	  "relative to its parent, like Get Camera Position." },
-	{ "camera.setRotation",
+	{ "Rendering.Camera.setRotation",
 	  "Turns the active camera. Same caveat as Set Position: a rig overrides it." },
-	{ "camera.getFov",
+	{ "Rendering.Camera.fov",
 	  "The vertical field of view in degrees." },
-	{ "camera.setFov",
+	{ "Rendering.Camera.setFov",
 	  "Sets the vertical field of view in degrees. Widening it while sprinting is "
 	  "the classic speed cue; animate it rather than snapping." },
-	{ "camera.setRigMode",
-	  "Switches the camera rig between first person (0) and third person (1). "
-	  "First person is the same rig with an arm length of zero." },
-	{ "camera.getRigMode",
-	  "0 first person, 1 third person. 0 when there is no rig at all." },
-	{ "camera.setRigTarget",
+	{ "Rendering.Camera.setRigMode",
+	  "Switches the camera rig between First Person and Third Person. First "
+	  "person is the same rig with an arm length of zero." },
+	{ "Rendering.Camera.rigMode",
+	  "First Person or Third Person. First Person also when there is no rig at "
+	  "all; Has Camera Rig tells the two apart." },
+	{ "Rendering.Camera.hasRig",
+	  "Whether the main camera carries a camera rig. Without one every rig node "
+	  "does nothing and every rig getter answers zero." },
+	{ "Rendering.Camera.setRigTarget",
 	  "Points the rig at an entity to follow. Setting it to nothing puts the rig "
 	  "back on whichever character the player possesses." },
-	{ "camera.setArmLength",
+	{ "Rendering.Camera.rigTarget",
+	  "The entity the rig was pointed at with Set Camera Target. Nothing while "
+	  "it follows the possessed character, or when there is no rig." },
+	{ "Rendering.Camera.setArmLength",
 	  "How far behind the target the third-person camera sits, in metres. 0 puts "
 	  "it in the target's head." },
-	{ "camera.getArmLength",
+	{ "Rendering.Camera.armLength",
 	  "The rig's current arm length in metres." },
-	{ "camera.setTargetYawMode",
-	  "Free (0) lets the character face where it walks while the camera looks "
-	  "elsewhere. Follow (1) turns the character with the camera, which is what "
-	  "makes strafing and walking backwards work. Follow Smoothed (2) does the "
+	{ "Rendering.Camera.setTargetYawMode",
+	  "Free lets the character face where it walks while the camera looks "
+	  "elsewhere. Follow turns the character with the camera, which is what "
+	  "makes strafing and walking backwards work. Follow Smoothed does the "
 	  "same, but swings the body after the camera at the rig's turn rate." },
-	{ "camera.getTargetYawMode",
-	  "0 Free (the character faces where it walks), 1 Follow (it turns with the "
-	  "camera), 2 Follow Smoothed (it swings after the camera)." },
-	{ "camera.getRigYaw",
+	{ "Rendering.Camera.targetYawMode",
+	  "Free (the character faces where it walks), Follow (it turns with the "
+	  "camera) or Follow Smoothed (it swings after the camera)." },
+	{ "Rendering.Camera.rigYaw",
 	  "Which way the rig is looking, in degrees." },
-	{ "camera.getRigPitch",
+	{ "Rendering.Camera.rigPitch",
 	  "How far up or down the rig is looking, in degrees." },
-	{ "camera.addYawPitch",
+	{ "Rendering.Camera.addYawPitch",
 	  "Turns the rig by these degrees, clamped to the pitch limits the rig "
 	  "carries. This is what a look input drives — adding to the angles rather "
 	  "than setting them is what keeps two input sources from fighting." },
-	{ "camera.setLagEnabled",
+	{ "Rendering.Camera.setLagEnabled",
 	  "Switches camera lag on or off. With it on the camera eases after its "
 	  "target instead of being welded to it; off is the default, so an existing "
 	  "scene looks exactly as it did." },
-	{ "camera.getLagEnabled",
+	{ "Rendering.Camera.isLagEnabled",
 	  "Whether the rig is easing after its target rather than following it "
 	  "rigidly." },
-	{ "camera.setLagSpeeds",
+	{ "Rendering.Camera.setLagSpeeds",
 	  "How quickly the camera catches up, per second: the first number moves the "
 	  "camera to its target, the second swings the boom round to the look "
 	  "direction. Larger is tighter; 0 never catches up at all." },
-	{ "camera.snapRig",
+	{ "Rendering.Camera.snapRig",
 	  "Puts the camera exactly where it belongs on the next frame instead of "
 	  "easing into it. This is what a teleport, a respawn or a cut needs — "
 	  "without it the camera sails across the level to catch up." },
-	{ "camera.playShake",
-	  "Shakes the camera: a position amplitude in metres, a rotation amplitude "
-	  "in degrees, a frequency in shakes per second and a duration. A duration "
-	  "of 0 or less runs until it is stopped, which is what the handle it "
-	  "returns is for; a one-shot can drop it." },
-	{ "camera.stopShake",
-	  "Ends one running shake by the handle Play Camera Shake gave out. An "
-	  "unknown or already-finished handle does nothing." },
-	{ "camera.stopAllShakes",
+	{ "Rendering.Camera.playShake",
+	  "Shakes the camera, from a small footstep tremor to an explosion. It "
+	  "answers the shake, which Stop Camera Shake ends early; a one-shot can "
+	  "drop it. Without a camera rig nothing shakes and the shake is empty." },
+	{ "Rendering.Camera.CameraShake.stop",
+	  "Ends one running shake that Play Camera Shake gave out. A shake that has "
+	  "already finished, or an empty one, does nothing." },
+	{ "Rendering.Camera.CameraShake.isPlaying",
+	  "Whether this shake is still running: false once it has run its course "
+	  "or was stopped." },
+	{ "Rendering.Camera.stopAllShakes",
 	  "Ends every shake on the camera at once — what a cutscene or a death "
 	  "screen wants, rather than remembering each handle." },
-	{ "camera.kickFov",
+	{ "Rendering.Camera.kickFov",
 	  "Pushes the field of view by these degrees and lets it fall back: attack, "
 	  "hold and decay in seconds. Negative degrees zoom in. It never changes the "
 	  "camera's own FOV setting, so Get Camera FOV keeps answering what the "
 	  "author set." },
-	{ "camera.blendTo",
-	  "Hands the view to another camera over a number of seconds. Curve 0 is "
-	  "linear, 1 smoothstep, 2 ease-out. 0 seconds is a straight cut, and so is "
+	{ "Rendering.Camera.blendTo",
+	  "Hands the view to another camera over a number of seconds, along the "
+	  "chosen curve. 0 seconds is a straight cut, and so is "
 	  "switching the main camera by hand — a blend only ever starts here. The "
 	  "camera blended to needs a camera rig of its own; to a camera without one "
 	  "this is always a cut." },
-	{ "camera.isBlending",
+	{ "Rendering.Camera.isBlending",
 	  "Whether the picture is currently easing in from another camera. True "
 	  "until the blend has fully arrived." },
 	{ "camera.setStickSensitivityScale",

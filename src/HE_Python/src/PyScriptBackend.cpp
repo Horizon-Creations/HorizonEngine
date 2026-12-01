@@ -163,23 +163,6 @@ PyObject* py_isGrounded(PyObject*, PyObject* args)
 	if (ScriptApi::isGrounded(g_physics, (uint32_t)id)) Py_RETURN_TRUE;
 	Py_RETURN_FALSE;
 }
-// setMaterialParam(entity, name, x [, y, z, w]) — 1..4 components; missing → 0.
-PyObject* py_setMaterialParam(PyObject*, PyObject* args)
-{
-	long id; const char* name = nullptr; float x = 0, y = 0, z = 0, w = 0;
-	if (!PyArg_ParseTuple(args, "lsf|fff", &id, &name, &x, &y, &z, &w)) return nullptr;
-	const bool ok = ScriptApi::setMaterialParam(*g_world, g_content, (uint32_t)id, name, {x, y, z, w});
-	if (ok) Py_RETURN_TRUE;
-	Py_RETURN_FALSE;
-}
-// getMaterialParam(entity, name) -> (x, y, z, w)
-PyObject* py_getMaterialParam(PyObject*, PyObject* args)
-{
-	long id; const char* name = nullptr;
-	if (!PyArg_ParseTuple(args, "ls", &id, &name)) return nullptr;
-	const glm::vec4 v = ScriptApi::getMaterialParam(*g_world, g_content, (uint32_t)id, name);
-	return Py_BuildValue("(ffff)", v.x, v.y, v.z, v.w);
-}
 
 // ── In-game UI ────────────────────────────────────────────────────────────────
 PyObject* py_setUIText(PyObject*, PyObject* args)
@@ -889,8 +872,6 @@ PyMethodDef kHorizonMethods[] = {
 	{"raycast",     py_raycast,     METH_VARARGS, "raycast(ox,oy,oz,dx,dy,dz,maxDist) -> dict|None"},
 	{"setVelocity", py_setVelocity, METH_VARARGS, "setVelocity(entity, vx, vy, vz)"},
 	{"isGrounded",  py_isGrounded,  METH_VARARGS, "isGrounded(entity) -> bool"},
-	{"setMaterialParam", py_setMaterialParam, METH_VARARGS, "setMaterialParam(entity, name, x[,y,z,w]) -> bool"},
-	{"getMaterialParam", py_getMaterialParam, METH_VARARGS, "getMaterialParam(entity, name) -> (x,y,z,w)"},
 	{"setUIText",     py_setUIText,     METH_VARARGS, "setUIText(entity, text)"},
 	{"getUIText",     py_getUIText,     METH_VARARGS, "getUIText(entity) -> str"},
 	{"setUIColor",    py_setUIColor,    METH_VARARGS, "setUIColor(entity, r, g, b[, a])"},
@@ -1033,13 +1014,11 @@ void bootstrapEngineApiGroups()
 		       (wrap   ? "_he_engine." + std::string(fn.results[0].handle) + "(" + callExpr + ")"
 		        : vec3 ? "Vec3(*" + callExpr + ")"
 		               : callExpr) + ")\n";
-		if (fn.params.empty() || !fn.params[0].handle || !*fn.params[0].handle) continue;
-		const HE::api::EngineHandle* h = nullptr;
-		for (const HE::api::EngineHandle& e : HE::api::engineHandles())
-			if (std::string(e.name) == fn.params[0].handle) h = &e;
-		if (!h) continue;
+		const HE::api::HandleRole role = HE::api::handleRoleOf(fn);
+		if (role.form == HE::api::HandleForm::None) continue;
+		const HE::api::EngineHandle* h = role.handle;
 		const std::string cls = std::string("_he_engine.") + h->name;
-		if (path == h->ownPath)
+		if (role.form == HE::api::HandleForm::Method)
 			src += "setattr(" + cls + ", '" + name + "', lambda self, *a, _p='" + path + "', _n='" + name +
 			       "': getattr(_he_path(_p), _n)(self, *a))\n";
 		else if (std::find(views.begin(), views.end(), h->name + std::string(":") + path) == views.end())

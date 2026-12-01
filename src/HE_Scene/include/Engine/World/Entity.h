@@ -8,6 +8,8 @@
 namespace Engine {
 
 namespace World { class EntityTransform; }
+namespace Rendering { class EntityMaterial; }
+class ParticleEmitter;
 
 class Entity
 {
@@ -24,6 +26,10 @@ public:
 
     // Its transform, read and written in place: entity.transform().forward().
     World::EntityTransform transform() const;
+    // Its material's parameters: entity.material().setParam("Tint", c).
+    Rendering::EntityMaterial material() const;
+    // Its particle emitter: entity.particleEmitter().burst(20).
+    ParticleEmitter particleEmitter() const;
 
 private:
     uint32_t m_id = 0;
@@ -32,9 +38,13 @@ private:
 } // namespace Engine
 
 #include <Engine/World/Transform.h>
+#include <Engine/Rendering/Material.h>
+#include <Engine/Rendering/Effects.h>
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
+inline Rendering::EntityMaterial Entity::material() const { return Rendering::EntityMaterial(*this); }
+inline ParticleEmitter Entity::particleEmitter() const { return Rendering::Effects::particleEmitter(*this); }
 
 // Engine::World::Entity: finding and checking entities (World.md). The submodule
 // shares its name with the handle; inside Engine::World the handle is ::Engine::Entity.

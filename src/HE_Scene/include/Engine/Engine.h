@@ -12,6 +12,9 @@
 #include <Engine/Rendering/FSR.h>
 #include <Engine/Rendering/XeSS.h>
 #include <Engine/Rendering/MetalFX.h>
+#include <Engine/Rendering/Camera.h>
+#include <Engine/Rendering/Material.h>
+#include <Engine/Rendering/Effects.h>
 #include <Engine/Physics/Contact.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>

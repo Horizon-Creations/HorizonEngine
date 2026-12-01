@@ -1821,11 +1821,11 @@ TEST_CASE("Camera + Environment: registry knobs reach the world's components")
 
     // Camera transform + fov round-trip through the registry. The setter is fed a
     // COLOR on purpose — that is the shape a pre-Vec3 graph still sends.
-    CHECK(call("camera.getPosition", {})[0].v3.y == doctest::Approx(2.0f));
-    call("camera.setPosition", { Value::ofColor({ 9, 8, 7, 0 }) });
+    CHECK(call("Rendering.Camera.position", {})[0].v3.y == doctest::Approx(2.0f));
+    call("Rendering.Camera.setPosition", { Value::ofColor({ 9, 8, 7, 0 }) });
     CHECK(world.registry().get<TransformComponent>(camE).position.x == doctest::Approx(9.0f));
-    call("camera.setFov", { Value::ofFloat(90.0f) });
-    CHECK(call("camera.getFov", {})[0].f == doctest::Approx(90.0f));
+    call("Rendering.Camera.setFov", { Value::ofFloat(90.0f) });
+    CHECK(call("Rendering.Camera.fov", {})[0].f == doctest::Approx(90.0f));
 
     // Environment knobs write into the EnvironmentComponent.
     call("env.setTimeOfDay",     { Value::ofFloat(0.25f) });
@@ -4768,7 +4768,7 @@ TEST_CASE("EngineApi: locomotion.jump lifts a grounded character and refuses an 
 // MUTATION: in particle::burst, drop the ParticleSystem::burst call — the row
 // answers 0 and no particle appears, which is what "there is no burst" looked
 // like before this group existed.
-TEST_CASE("EngineApi: the particle group fires, stops and restarts an effect")
+TEST_CASE("EngineApi: the particle emitter rows fire, stop and restart an effect")
 {
     ContentManager cm;
     HorizonWorld world;
@@ -4786,7 +4786,7 @@ TEST_CASE("EngineApi: the particle group fires, stops and restarts an effect")
 
     // A burst is N at a moment, with no time passing at all — the thing the
     // rate-driven loop could never express.
-    CHECK(call("particle.burst", { id, Value::ofInt(12) })[0].i == 12);
+    CHECK(call("Rendering.Effects.ParticleEmitter.burst", { id, Value::ofInt(12) })[0].i == 12);
     REQUIRE(reg.get<ParticleSystemComponent>(e).particles.size() == 12);
     // At the emitter, not at the origin: this emitter's worldMatrix has never
     // been propagated, exactly like an effect spawned this frame.
@@ -4795,13 +4795,13 @@ TEST_CASE("EngineApi: the particle group fires, stops and restarts an effect")
     // Max Particles is a real cap, and the answer says so rather than pretending.
     const int cap = reg.get<ParticleSystemComponent>(e).resolvedConfig.maxParticles;
     const int room = cap - 12;
-    CHECK(call("particle.burst", { id, Value::ofInt(room + 50) })[0].i == room);
+    CHECK(call("Rendering.Effects.ParticleEmitter.burst", { id, Value::ofInt(room + 50) })[0].i == room);
 
-    CHECK(call("particle.isPlaying", { id })[0].b);
+    CHECK(call("Rendering.Effects.ParticleEmitter.isPlaying", { id })[0].b);
 
     // Stop is soft: nothing more is emitted, what is out stays out. The hard
     // alternative would freeze a cloud of smoke in mid-air.
-    call("particle.stop", { id });
+    call("Rendering.Effects.ParticleEmitter.stop", { id });
     CHECK(reg.get<ParticleSystemComponent>(e).stopping);
     CHECK(reg.get<ParticleSystemComponent>(e).particles.size() == static_cast<size_t>(cap));
     ParticleSystem::update(world, cm, 0.1f);
@@ -4809,7 +4809,7 @@ TEST_CASE("EngineApi: the particle group fires, stops and restarts an effect")
 
     // Play is a restart, which is the half a one-shot needs to fire twice.
     reg.get<ParticleSystemComponent>(e).emitted = 999;
-    call("particle.play", { id });
+    call("Rendering.Effects.ParticleEmitter.play", { id });
     CHECK(reg.get<ParticleSystemComponent>(e).emitted == 0);
     CHECK_FALSE(reg.get<ParticleSystemComponent>(e).stopping);
     CHECK(reg.get<ParticleSystemComponent>(e).playing);
@@ -4817,7 +4817,7 @@ TEST_CASE("EngineApi: the particle group fires, stops and restarts an effect")
 
 // The self-default convention reaches the new group too — which is the point of
 // making it a rule instead of a list.
-TEST_CASE("EngineApi: particle rows are safe on an entity with no emitter, and default to self")
+TEST_CASE("EngineApi: particle emitter rows are safe on an entity with no emitter")
 {
     HorizonWorld world;
     const auto bare = world.createEntity("no emitter");
@@ -4827,15 +4827,17 @@ TEST_CASE("EngineApi: particle rows are safe on an entity with no emitter, and d
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
     const auto id = Value::ofInt(static_cast<int>(bare));
 
-    CHECK(call("particle.burst", { id, Value::ofInt(5) })[0].i == 0);
-    CHECK_FALSE(call("particle.isPlaying", { id })[0].b);
-    call("particle.play", { id });   // must not crash
-    call("particle.stop", { id });   // must not crash
+    CHECK(call("Rendering.Effects.ParticleEmitter.burst", { id, Value::ofInt(5) })[0].i == 0);
+    CHECK_FALSE(call("Rendering.Effects.ParticleEmitter.isPlaying", { id })[0].b);
+    call("Rendering.Effects.ParticleEmitter.play", { id });   // must not crash
+    call("Rendering.Effects.ParticleEmitter.stop", { id });   // must not crash
 
-    for (const char* row : { "particle.play", "particle.stop", "particle.burst",
-                             "particle.isPlaying" })
-        CHECK(HE::api::find(row)->params[0].selfDefault);
-    CHECK(HE::api::isScriptGroup("particle"));
+    // The self-default sits on the accessor (Get Particle Emitter of Self); the
+    // emitter's own rows take the handle it answers, never "self".
+    CHECK(HE::api::find("Rendering.Effects.particleEmitter")->params[0].selfDefault);
+    for (const char* row : { "Rendering.Effects.ParticleEmitter.play", "Rendering.Effects.ParticleEmitter.stop",
+                             "Rendering.Effects.ParticleEmitter.burst", "Rendering.Effects.ParticleEmitter.isPlaying" })
+        CHECK_FALSE(HE::api::find(row)->params[0].selfDefault);
 }
 
 // MUTATION: remove any of these names from isScriptGroup's list in

@@ -20,6 +20,7 @@
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/AudioEngine.h>   // a host service the plugin can only read across the module boundary
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/ParticleSystemComponent.h>   // the emitter handle
 #include <HorizonScene/Components/TerrainComponent.h>   // the water group's landscape
 #include <HorizonScene/Components/RigidBodyComponent.h> // … and a body that floats on its lake
 #include <HorizonScene/Components/ColliderComponent.h>
@@ -565,6 +566,41 @@ TEST_CASE("ScriptContext: Engine.Entity handles carry their methods (Python)")
     REQUIRE(ctx.loadScript("pyhandles", kPyEngineHandles, HE::ScriptLanguage::Python));
     auto e  = makeEntity(world, "HandleHero");
     auto id = ctx.createInstance("pyhandles", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+}
+
+// A handle that answers another handle (entity.particleEmitter()), and a Color
+// travelling both ways (entity.material()).
+static const char* kPyEngineEffects = R"py(
+import horizon
+import Engine
+
+class FxUser(horizon.Behavior):
+    def on_start(self):
+        e = Engine.World.Entity.findByName("FxHero")
+        em = e.particleEmitter()
+        assert isinstance(em, Engine.ParticleEmitter)
+        assert em == e
+        assert em.burst(3) == 3
+        assert em.isPlaying() is True
+        assert Engine.Rendering.Effects.ParticleEmitter.burst(em, 2) == 2
+        assert e.material().setParam("Tint", 1.0, 0.0, 0.0, 1.0) is False   # no material
+        assert tuple(e.material().param("Tint")) == (0.0, 0.0, 0.0, 0.0)
+        horizon.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: a ParticleEmitter handle from an Entity, and Material colours (Python)")
+{
+    ContentManager cm;
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    REQUIRE(ctx.loadScript("pyfx", kPyEngineEffects, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "FxHero");
+    world.registry().emplace<ParticleSystemComponent>(e, ParticleSystemComponent{});
+    auto id = ctx.createInstance("pyfx", e);
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
     CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));

@@ -43,6 +43,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include "HorizonScene/Components/LightComponent.h"
 #include "HorizonScene/Components/ParticleSystemComponent.h"
+#include "HorizonScene/Components/MaterialComponent.h"
 #include "HorizonScene/ParticleSystem.h"        // the particle group drives the same pool
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/Components/EntityIdComponent.h"
@@ -966,8 +967,34 @@ std::vector<BrokenJoint> pollJointBroken(Ctx& c)
 
 // ── Materials ────────────────────────────────────────────────────────────────
 namespace material {
-glm::vec4 getParam(Ctx& c, Entity e, const std::string& n)                     { return c.world ? ScriptApi::getMaterialParam(*c.world, c.content, e, n) : glm::vec4(0.0f); }
-bool      setParam(Ctx& c, Entity e, const std::string& n, const glm::vec4& v) { return c.world ? ScriptApi::setMaterialParam(*c.world, c.content, e, n, v) : false; }
+namespace {
+// The entity's MaterialComponent asset, or a zero UUID (no world, content,
+// entity or material).
+HE::UUID materialAssetOf(Ctx& c, Entity e)
+{
+    if (!c.world || !c.content) return {};
+    auto& reg = c.world->registry();
+    const auto id = static_cast<entt::entity>(e);
+    const auto* mc = reg.valid(id) ? reg.try_get<MaterialComponent>(id) : nullptr;
+    return mc ? mc->materialAssetId : HE::UUID{};
+}
+} // namespace
+// All four components travel; the shader reads only those its Param node uses,
+// so a scalar as (x, 0, 0, 0) is safe.
+glm::vec4 getParam(Ctx& c, Entity e, const std::string& n)
+{
+    const HE::UUID mat = materialAssetOf(c, e);
+    float out[4] = { 0, 0, 0, 0 };
+    if (mat == HE::UUID{}) return glm::vec4(0.0f);
+    c.content->getMaterialParam(mat, n, out);
+    return glm::vec4(out[0], out[1], out[2], out[3]);
+}
+bool setParam(Ctx& c, Entity e, const std::string& n, const glm::vec4& v)
+{
+    const HE::UUID mat = materialAssetOf(c, e);
+    const float f[4] = { v.x, v.y, v.z, v.w };
+    return mat != HE::UUID{} && c.content->setMaterialParam(mat, n, f, 4);
+}
 } // namespace material
 
 // ── Animator ─────────────────────────────────────────────────────────────────
@@ -1170,7 +1197,7 @@ ParticleSystemComponent* psOf(Ctx& c, Entity e, const char* who)
 namespace particle {
 void play(Ctx& c, Entity e)
 {
-    ParticleSystemComponent* ps = psOf(c, e, "particle.play");
+    ParticleSystemComponent* ps = psOf(c, e, "Rendering.Effects.ParticleEmitter.play");
     if (!ps) return;
     // A restart, not a resume: the counter and the accumulator are this run's,
     // and leaving them would make the second firing of a one-shot emit nothing
@@ -1188,7 +1215,7 @@ void stop(Ctx& c, Entity e)
     // lifetime. Clearing `playing` here instead would freeze a smoke cloud
     // mid-frame, and setting `visible` would only hide it while it kept
     // simulating and allocating.
-    if (ParticleSystemComponent* ps = psOf(c, e, "particle.stop")) ps->stopping = true;
+    if (ParticleSystemComponent* ps = psOf(c, e, "Rendering.Effects.ParticleEmitter.stop")) ps->stopping = true;
 }
 bool isPlaying(Ctx& c, Entity e)
 {
@@ -1204,7 +1231,7 @@ bool isPlaying(Ctx& c, Entity e)
 }
 int burst(Ctx& c, Entity e, int count)
 {
-    ParticleSystemComponent* ps = psOf(c, e, "particle.burst");
+    ParticleSystemComponent* ps = psOf(c, e, "Rendering.Effects.ParticleEmitter.burst");
     if (!ps || count <= 0) return 0;
     const size_t before = ps->particles.size();
     // The emitter's own place in the world, composed rather than read out of the
@@ -2517,6 +2544,14 @@ void setRigTarget(Ctx& c, int entityId)
     r->target = (entityId > 0 && c.world->registry().valid(e)) ? c.world->entityId(e)
                                                                : HE::UUID{};
 }
+Entity getRigTarget(Ctx& c)
+{
+    auto* r = rigOf(c);
+    if (!r || r->target == HE::UUID{}) return 0;
+    const entt::entity e = c.world->findByEntityId(r->target);
+    return e == entt::null ? 0u : static_cast<Entity>(e);
+}
+bool hasRig(Ctx& c) { return rigOf(c) != nullptr; }
 void setArmLength(Ctx& c, float length)
 {
     if (auto* r = rigOf(c)) r->armLength = length;
@@ -2606,6 +2641,14 @@ void stopShake(Ctx& c, int handle)
 {
     if (handle <= 0) return;
     if (auto* r = rigOf(c)) r->stopShake(static_cast<uint32_t>(handle));
+}
+bool isShakePlaying(Ctx& c, int handle)
+{
+    auto* r = rigOf(c);
+    if (!r || handle <= 0) return false;
+    for (const auto& s : r->shakes)
+        if (s.id == static_cast<uint32_t>(handle)) return true;
+    return false;
 }
 void stopAllShakes(Ctx& c)
 {
@@ -6660,25 +6703,6 @@ const std::vector<ApiFn>& registry()
                 }
                 return VV{ std::move(as), std::move(bs) }; } });
 
-        // Materials
-        t.push_back({ "material.getParam", "Material", false, {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Color}}, "HE::api::material::getParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofColor(material::getParam(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "material.setParam", "Material", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Color}}, {{"ok", P::Bool}}, "HE::api::material::setParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(material::setParam(c, (Entity)aI(a, 0), aS(a, 1), aV4(a, 2))) }; } });
-
-        // Particles — the four rows that make an emitter an effect rather than
-        // scenery. Burst is the one the others exist around: a hit, a muzzle
-        // flash and a footstep are all N particles at a moment, and a rate could
-        // never say "at a moment".
-        t.push_back({ "particle.play", "Particles", true, {{"entity", P::Int}}, {}, "HE::api::particle::play",
-            [](Ctx& c, const VV& a){ particle::play(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "particle.stop", "Particles", true, {{"entity", P::Int}}, {}, "HE::api::particle::stop",
-            [](Ctx& c, const VV& a){ particle::stop(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "particle.burst", "Particles", true, {{"entity", P::Int}, {"count", P::Int}}, {{"emitted", P::Int}}, "HE::api::particle::burst",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(particle::burst(c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "particle.isPlaying", "Particles", false, {{"entity", P::Int}}, {{"playing", P::Bool}}, "HE::api::particle::isPlaying",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(particle::isPlaying(c, (Entity)aI(a, 0))) }; } });
-
         // Animator — the state machine's parameters, and the only way to steer it
         t.push_back({ "animator.setParam", "Animator", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Float}}, {}, "HE::api::animator::setParam",
             [](Ctx& c, const VV& a){ animator::setParam(c, (Entity)aI(a, 0), aS(a, 1), aF(a, 2)); return VV{}; } });
@@ -7561,6 +7585,144 @@ const std::vector<ApiFn>& registry()
                 "Engine::World::Transform::up",
                 [](Ctx&, const VV& a){ return VV{ v3(Tr::up(static_cast<uint32_t>(aI(a, 0)))) }; } });
         }
+        {
+            // Rendering: the main camera, materials and particle effects (Rendering.md).
+            namespace Cam = ::Engine::Rendering::Camera;
+            namespace Mat = ::Engine::Rendering::Material;
+            namespace Fx  = ::Engine::Rendering::Effects;
+            auto handleP = [](const char* name, const char* handle)
+            {
+                ApiParam p{ name, P::Int };
+                p.handle = handle;
+                return p;
+            };
+            // The rig's target and a blend's camera are Entities, but not named
+            // "entity": 0 there means "the possessed player" / nothing, never Self.
+            const ApiParam entityIn  = handleP("entity", "Entity");
+            const ApiParam targetIn  = handleP("target", "Entity");
+            const ApiParam cameraIn  = handleP("camera", "Entity");
+            const ApiParam targetOut = handleP("target", "Entity");
+            const ApiParam shakeIn   = handleP("shake", "CameraShake");
+            const ApiParam shakeOut  = handleP("shake", "CameraShake");
+            const ApiParam emitterIn  = handleP("emitter", "ParticleEmitter");
+            const ApiParam emitterOut = handleP("emitter", "ParticleEmitter");
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+
+            t.push_back({ "Rendering.Camera.position", "Camera", false, {}, {{"position", P::Vec3}},
+                "Engine::Rendering::Camera::position",
+                [](Ctx&, const VV&){ return VV{ v3(Cam::position()) }; } });
+            t.push_back({ "Rendering.Camera.setPosition", "Camera", true, {{"position", P::Vec3}}, {},
+                "Engine::Rendering::Camera::setPosition",
+                [](Ctx&, const VV& a){ Cam::setPosition(aV3(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rotation", "Camera", false, {}, {{"rotation", P::Vec3}},
+                "Engine::Rendering::Camera::rotation",
+                [](Ctx&, const VV&){ return VV{ v3(Cam::rotation()) }; } });
+            t.push_back({ "Rendering.Camera.setRotation", "Camera", true, {{"rotation", P::Vec3}}, {},
+                "Engine::Rendering::Camera::setRotation",
+                [](Ctx&, const VV& a){ Cam::setRotation(aV3(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.fov", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::fov",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::fov()) }; } });
+            t.push_back({ "Rendering.Camera.setFov", "Camera", true, {{"degrees", P::Float}}, {},
+                "Engine::Rendering::Camera::setFov",
+                [](Ctx&, const VV& a){ Cam::setFov(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.hasRig", "Camera", false, {}, {{"has", P::Bool}},
+                "Engine::Rendering::Camera::hasRig",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::hasRig()) }; } });
+            t.push_back({ "Rendering.Camera.setRigMode", "Camera", true, { engineEnumP<Cam::CameraRigMode>("mode") }, {},
+                "Engine::Rendering::Camera::setRigMode",
+                [](Ctx&, const VV& a){ Cam::setRigMode(aE<Cam::CameraRigMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rigMode", "Camera", false, {}, { engineEnumP<Cam::CameraRigMode>("mode") },
+                "Engine::Rendering::Camera::rigMode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Cam::rigMode()) }; } });
+            t.push_back({ "Rendering.Camera.setRigTarget", "Camera", true, { targetIn }, {},
+                "Engine::Rendering::Camera::setRigTarget",
+                [ent](Ctx&, const VV& a){ Cam::setRigTarget(ent(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rigTarget", "Camera", false, {}, { targetOut },
+                "Engine::Rendering::Camera::rigTarget",
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(static_cast<int>(Cam::rigTarget().id())) }; } });
+            t.push_back({ "Rendering.Camera.setArmLength", "Camera", true, {{"length", P::Float}}, {},
+                "Engine::Rendering::Camera::setArmLength",
+                [](Ctx&, const VV& a){ Cam::setArmLength(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.armLength", "Camera", false, {}, {{"length", P::Float}},
+                "Engine::Rendering::Camera::armLength",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::armLength()) }; } });
+            t.push_back({ "Rendering.Camera.setTargetYawMode", "Camera", true, { engineEnumP<Cam::CameraTargetYawMode>("mode") }, {},
+                "Engine::Rendering::Camera::setTargetYawMode",
+                [](Ctx&, const VV& a){ Cam::setTargetYawMode(aE<Cam::CameraTargetYawMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.targetYawMode", "Camera", false, {}, { engineEnumP<Cam::CameraTargetYawMode>("mode") },
+                "Engine::Rendering::Camera::targetYawMode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Cam::targetYawMode()) }; } });
+            t.push_back({ "Rendering.Camera.rigYaw", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::rigYaw",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::rigYaw()) }; } });
+            t.push_back({ "Rendering.Camera.rigPitch", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::rigPitch",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::rigPitch()) }; } });
+            t.push_back({ "Rendering.Camera.addYawPitch", "Camera", true, {{"deltaYaw", P::Float}, {"deltaPitch", P::Float}}, {},
+                "Engine::Rendering::Camera::addYawPitch",
+                [](Ctx&, const VV& a){ Cam::addYawPitch(aF(a, 0), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.setLagEnabled", "Camera", true, {{"enabled", P::Bool}}, {},
+                "Engine::Rendering::Camera::setLagEnabled",
+                [](Ctx&, const VV& a){ Cam::setLagEnabled(aB(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.isLagEnabled", "Camera", false, {}, {{"enabled", P::Bool}},
+                "Engine::Rendering::Camera::isLagEnabled",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::isLagEnabled()) }; } });
+            t.push_back({ "Rendering.Camera.setLagSpeeds", "Camera", true, {{"position", P::Float}, {"rotation", P::Float}}, {},
+                "Engine::Rendering::Camera::setLagSpeeds",
+                [](Ctx&, const VV& a){ Cam::setLagSpeeds(aF(a, 0), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.snapRig", "Camera", true, {}, {},
+                "Engine::Rendering::Camera::snapRig",
+                [](Ctx&, const VV&){ Cam::snapRig(); return VV{}; } });
+            t.push_back({ "Rendering.Camera.playShake", "Camera", true, { engineEnumP<Cam::ShakePreset>("preset") }, { shakeOut },
+                "Engine::Rendering::Camera::playShake",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Cam::playShake(aE<Cam::ShakePreset>(a, 0)).id())) }; } });
+            t.push_back({ "Rendering.Camera.stopAllShakes", "Camera", true, {}, {},
+                "Engine::Rendering::Camera::stopAllShakes",
+                [](Ctx&, const VV&){ Cam::stopAllShakes(); return VV{}; } });
+            t.push_back({ "Rendering.Camera.kickFov", "Camera", true, {{"degrees", P::Float}, {"attack", P::Float}, {"hold", P::Float}, {"decay", P::Float}}, {},
+                "Engine::Rendering::Camera::kickFov",
+                [](Ctx&, const VV& a){ Cam::kickFov(aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.blendTo", "Camera", true,
+                { cameraIn, {"seconds", P::Float}, engineEnumP<Cam::CameraBlendCurve>("curve") }, {},
+                "Engine::Rendering::Camera::blendTo",
+                [ent](Ctx&, const VV& a){ Cam::blendTo(ent(a, 0), aF(a, 1), aE<Cam::CameraBlendCurve>(a, 2)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.isBlending", "Camera", false, {}, {{"blending", P::Bool}},
+                "Engine::Rendering::Camera::isBlending",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::isBlending()) }; } });
+            t.push_back({ "Rendering.Camera.CameraShake.stop", "Camera", true, { shakeIn }, {},
+                "Engine::Rendering::Camera::CameraShake::stop",
+                [](Ctx&, const VV& a){ Cam::CameraShake::stop(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
+            t.push_back({ "Rendering.Camera.CameraShake.isPlaying", "Camera", false, { shakeIn }, {{"playing", P::Bool}},
+                "Engine::Rendering::Camera::CameraShake::isPlaying",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Cam::CameraShake::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
+
+            t.push_back({ "Rendering.Material.param", "Material", false, { entityIn, {"name", P::String} }, {{"value", P::Color}},
+                "Engine::Rendering::Material::param",
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofColor(Mat::param(ent(a, 0), aS(a, 1))) }; } });
+            t.push_back({ "Rendering.Material.setParam", "Material", true,
+                { entityIn, {"name", P::String}, {"value", P::Color} }, {{"ok", P::Bool}},
+                "Engine::Rendering::Material::setParam",
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Mat::setParam(ent(a, 0), aS(a, 1), aV4(a, 2))) }; } });
+
+            // Effects: the emitter is a handle (its id is the entity's), so a
+            // trail's play next to it can never be the same node.
+            t.push_back({ "Rendering.Effects.particleEmitter", "Effects", false, { entityIn }, { emitterOut },
+                "Engine::Rendering::Effects::particleEmitter",
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Fx::particleEmitter(ent(a, 0)).id())) }; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.play", "Effects", true, { emitterIn }, {},
+                "Engine::Rendering::Effects::ParticleEmitter::play",
+                [](Ctx&, const VV& a){ Fx::ParticleEmitter::play(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.stop", "Effects", true, { emitterIn }, {},
+                "Engine::Rendering::Effects::ParticleEmitter::stop",
+                [](Ctx&, const VV& a){ Fx::ParticleEmitter::stop(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.burst", "Effects", true, { emitterIn, {"count", P::Int} }, {{"emitted", P::Int}},
+                "Engine::Rendering::Effects::ParticleEmitter::burst",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Fx::ParticleEmitter::burst(static_cast<uint32_t>(aI(a, 0)), aI(a, 1))) }; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.isPlaying", "Effects", false, { emitterIn }, {{"playing", P::Bool}},
+                "Engine::Rendering::Effects::ParticleEmitter::isPlaying",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Fx::ParticleEmitter::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
+        }
 
         // Date and time — the WALL clock, unlike the time group. Double pins:
         // at today's epoch a float steps in 128 s, so on a Float pin `now` read
@@ -7810,64 +7972,6 @@ const std::vector<ApiFn>& registry()
             [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::applySavedState(c, (Entity)aI(a, 0))) }; } });
         t.push_back({ "entity.getVisible", "Entity", false, {{"entity", P::Int}}, {{"visible", P::Bool}}, "HE::api::entity::getVisible",
             [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::getVisible(c, (Entity)aI(a, 0))) }; } });
-
-        // Camera (the world's main camera)
-        t.push_back({ "camera.getPosition", "Camera", false, {}, {{"position", P::Vec3}}, "HE::api::camera::getPosition",
-            [](Ctx& c, const VV&){ return VV{ v3(camera::getPosition(c)) }; } });
-        t.push_back({ "camera.setPosition", "Camera", true, {{"position", P::Vec3}}, {}, "HE::api::camera::setPosition",
-            [](Ctx& c, const VV& a){ camera::setPosition(c, aV3(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getRotation", "Camera", false, {}, {{"rotation", P::Vec3}}, "HE::api::camera::getRotation",
-            [](Ctx& c, const VV&){ return VV{ v3(camera::getRotation(c)) }; } });
-        t.push_back({ "camera.setRotation", "Camera", true, {{"rotation", P::Vec3}}, {}, "HE::api::camera::setRotation",
-            [](Ctx& c, const VV& a){ camera::setRotation(c, aV3(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getFov", "Camera", false, {}, {{"degrees", P::Float}}, "HE::api::camera::getFov",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getFov(c)) }; } });
-        t.push_back({ "camera.setFov", "Camera", true, {{"degrees", P::Float}}, {}, "HE::api::camera::setFov",
-            [](Ctx& c, const VV& a){ camera::setFov(c, aF(a, 0)); return VV{}; } });
-
-        // Camera rig (CameraRigComponent on that same main camera)
-        t.push_back({ "camera.setRigMode", "Camera", true, {{"mode", P::Int}}, {}, "HE::api::camera::setRigMode",
-            [](Ctx& c, const VV& a){ camera::setRigMode(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getRigMode", "Camera", false, {}, {{"mode", P::Int}}, "HE::api::camera::getRigMode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(camera::getRigMode(c)) }; } });
-        t.push_back({ "camera.setRigTarget", "Camera", true, {{"entity", P::Int}}, {}, "HE::api::camera::setRigTarget",
-            [](Ctx& c, const VV& a){ camera::setRigTarget(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.setArmLength", "Camera", true, {{"length", P::Float}}, {}, "HE::api::camera::setArmLength",
-            [](Ctx& c, const VV& a){ camera::setArmLength(c, aF(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getArmLength", "Camera", false, {}, {{"length", P::Float}}, "HE::api::camera::getArmLength",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getArmLength(c)) }; } });
-        t.push_back({ "camera.setTargetYawMode", "Camera", true, {{"mode", P::Int}}, {}, "HE::api::camera::setTargetYawMode",
-            [](Ctx& c, const VV& a){ camera::setTargetYawMode(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getTargetYawMode", "Camera", false, {}, {{"mode", P::Int}}, "HE::api::camera::getTargetYawMode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(camera::getTargetYawMode(c)) }; } });
-        t.push_back({ "camera.getRigYaw", "Camera", false, {}, {{"degrees", P::Float}}, "HE::api::camera::getRigYaw",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getRigYaw(c)) }; } });
-        t.push_back({ "camera.getRigPitch", "Camera", false, {}, {{"degrees", P::Float}}, "HE::api::camera::getRigPitch",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getRigPitch(c)) }; } });
-        t.push_back({ "camera.addYawPitch", "Camera", true, {{"deltaYaw", P::Float}, {"deltaPitch", P::Float}}, {}, "HE::api::camera::addYawPitch",
-            [](Ctx& c, const VV& a){ camera::addYawPitch(c, aF(a, 0), aF(a, 1)); return VV{}; } });
-
-        // Rig lag, shake, FOV kick and blending — all runtime, none of it saved.
-        t.push_back({ "camera.setLagEnabled", "Camera", true, {{"enabled", P::Bool}}, {}, "HE::api::camera::setLagEnabled",
-            [](Ctx& c, const VV& a){ camera::setLagEnabled(c, aB(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getLagEnabled", "Camera", false, {}, {{"enabled", P::Bool}}, "HE::api::camera::getLagEnabled",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(camera::getLagEnabled(c)) }; } });
-        t.push_back({ "camera.setLagSpeeds", "Camera", true, {{"position", P::Float}, {"rotation", P::Float}}, {}, "HE::api::camera::setLagSpeeds",
-            [](Ctx& c, const VV& a){ camera::setLagSpeeds(c, aF(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "camera.snapRig", "Camera", true, {}, {}, "HE::api::camera::snapRig",
-            [](Ctx& c, const VV&){ camera::snapRig(c); return VV{}; } });
-        t.push_back({ "camera.playShake", "Camera", true, {{"positionAmplitude", P::Float}, {"rotationAmplitude", P::Float}, {"frequency", P::Float}, {"duration", P::Float}}, {{"handle", P::Int}}, "HE::api::camera::playShake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(camera::playShake(c, aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3))) }; } });
-        t.push_back({ "camera.stopShake", "Camera", true, {{"handle", P::Int}}, {}, "HE::api::camera::stopShake",
-            [](Ctx& c, const VV& a){ camera::stopShake(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.stopAllShakes", "Camera", true, {}, {}, "HE::api::camera::stopAllShakes",
-            [](Ctx& c, const VV&){ camera::stopAllShakes(c); return VV{}; } });
-        t.push_back({ "camera.kickFov", "Camera", true, {{"degrees", P::Float}, {"attack", P::Float}, {"hold", P::Float}, {"decay", P::Float}}, {}, "HE::api::camera::kickFov",
-            [](Ctx& c, const VV& a){ camera::kickFov(c, aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3)); return VV{}; } });
-        t.push_back({ "camera.blendTo", "Camera", true, {{"camera", P::Int}, {"seconds", P::Float}, {"curve", P::Int}}, {}, "HE::api::camera::blendTo",
-            [](Ctx& c, const VV& a){ camera::blendTo(c, (Entity)aI(a, 0), aF(a, 1), aI(a, 2)); return VV{}; } });
-        t.push_back({ "camera.isBlending", "Camera", false, {}, {{"blending", P::Bool}}, "HE::api::camera::isBlending",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(camera::isBlending(c)) }; } });
 
         // The player's stick look over every rig (settings, PlayerSettings.cpp).
         t.push_back({ "camera.setStickSensitivityScale", "Camera", true, {{"scale", P::Float}}, {}, "HE::api::camera::setStickSensitivityScale",
@@ -8660,6 +8764,42 @@ const std::vector<ApiFn>& registry()
             { "World.Transform.forward", "Get Forward Vector" },
             { "World.Transform.right",   "Get Right Vector" },
             { "World.Transform.up",      "Get Up Vector" },
+            { "Rendering.Camera.position", "Get Camera Position" },
+            { "Rendering.Camera.setPosition", "Set Camera Position" },
+            { "Rendering.Camera.rotation", "Get Camera Rotation" },
+            { "Rendering.Camera.setRotation", "Set Camera Rotation" },
+            { "Rendering.Camera.fov", "Get Camera FOV" },
+            { "Rendering.Camera.setFov", "Set Camera FOV" },
+            { "Rendering.Camera.hasRig", "Has Camera Rig" },
+            { "Rendering.Camera.setRigMode", "Set Camera Mode" },
+            { "Rendering.Camera.rigMode", "Get Camera Mode" },
+            { "Rendering.Camera.setRigTarget", "Set Camera Target" },
+            { "Rendering.Camera.rigTarget", "Get Camera Target" },
+            { "Rendering.Camera.setArmLength", "Set Camera Distance" },
+            { "Rendering.Camera.armLength", "Get Camera Distance" },
+            { "Rendering.Camera.setTargetYawMode", "Set Target Rotation Mode" },
+            { "Rendering.Camera.targetYawMode", "Get Target Rotation Mode" },
+            { "Rendering.Camera.rigYaw", "Get Camera Yaw" },
+            { "Rendering.Camera.rigPitch", "Get Camera Pitch" },
+            { "Rendering.Camera.addYawPitch", "Turn Camera" },
+            { "Rendering.Camera.setLagEnabled", "Set Camera Lag" },
+            { "Rendering.Camera.isLagEnabled", "Get Camera Lag" },
+            { "Rendering.Camera.setLagSpeeds", "Set Camera Lag Speeds" },
+            { "Rendering.Camera.snapRig", "Snap Camera" },
+            { "Rendering.Camera.playShake", "Play Camera Shake" },
+            { "Rendering.Camera.stopAllShakes", "Stop All Camera Shakes" },
+            { "Rendering.Camera.kickFov", "Kick Camera FOV" },
+            { "Rendering.Camera.blendTo", "Blend To Camera" },
+            { "Rendering.Camera.isBlending", "Is Camera Blending" },
+            { "Rendering.Camera.CameraShake.stop", "Stop Camera Shake" },
+            { "Rendering.Camera.CameraShake.isPlaying", "Is Camera Shake Playing" },
+            { "Rendering.Material.param", "Get Material Param" },
+            { "Rendering.Material.setParam", "Set Material Param" },
+            { "Rendering.Effects.particleEmitter", "Get Particle Emitter" },
+            { "Rendering.Effects.ParticleEmitter.play", "Play Effect" },
+            { "Rendering.Effects.ParticleEmitter.stop", "Stop Effect" },
+            { "Rendering.Effects.ParticleEmitter.burst", "Burst Particles" },
+            { "Rendering.Effects.ParticleEmitter.isPlaying", "Is Effect Playing" },
             { "log", "Log" },
             { "entity.getName", "Get Name" },       { "entity.spawn", "Spawn Entity" },
             { "entity.destroy", "Destroy Entity" }, { "entity.distance", "Distance Between" },
@@ -8678,9 +8818,6 @@ const std::vector<ApiFn>& registry()
             { "transform.setWorldPosition", "Set World Position" },
             { "transform.getRotation", "Get Rotation" }, { "transform.setRotation", "Set Rotation" },
             { "transform.getScale", "Get Scale" },       { "transform.setScale", "Set Scale" },
-            { "particle.play", "Play Effect" },   { "particle.stop", "Stop Effect" },
-            { "particle.burst", "Burst Particles" },
-            { "particle.isPlaying", "Is Effect Playing" },
             { "animator.setParam", "Set Animator Param" }, { "animator.getParam", "Get Animator Param" },
             { "animator.getState", "Get Animator State" },
             { "animator.notifiesOf", "Get Clip Notifies" },
@@ -8774,7 +8911,6 @@ const std::vector<ApiFn>& registry()
             // owns a "Get Velocity", and the drag-off menu lists the registry
             // flat, where two identically named rows are a coin toss.
             { "physics.getVelocity", "Get Velocity (Physics)" },
-            { "material.getParam", "Get Material Param" }, { "material.setParam", "Set Material Param" },
             { "ui.getText", "Get UI Text" },        { "ui.setText", "Set UI Text" },
             { "ui.getColor", "Get UI Color" },      { "ui.setColor", "Set UI Color" },
             { "ui.getVisible", "Get UI Visible" },  { "ui.setVisible", "Set UI Visible" },
@@ -8994,23 +9130,6 @@ const std::vector<ApiFn>& registry()
             { "entity.saveState", "Save Entity State" },
             { "entity.hasSavedState", "Has Saved State" },
             { "entity.applySavedState", "Apply Saved State" },
-            { "camera.getPosition", "Get Camera Position" }, { "camera.setPosition", "Set Camera Position" },
-            { "camera.getRotation", "Get Camera Rotation" }, { "camera.setRotation", "Set Camera Rotation" },
-            { "camera.getFov", "Get Camera FOV" },           { "camera.setFov", "Set Camera FOV" },
-            { "camera.setRigMode", "Set Camera Mode" },      { "camera.getRigMode", "Get Camera Mode" },
-            { "camera.setRigTarget", "Set Camera Target" },
-            { "camera.setArmLength", "Set Camera Distance" },{ "camera.getArmLength", "Get Camera Distance" },
-            { "camera.setTargetYawMode", "Set Target Rotation Mode" },
-            { "camera.getTargetYawMode", "Get Target Rotation Mode" },
-            { "camera.getRigYaw", "Get Camera Yaw" },        { "camera.getRigPitch", "Get Camera Pitch" },
-            { "camera.addYawPitch", "Turn Camera" },
-            { "camera.setLagEnabled", "Set Camera Lag" },    { "camera.getLagEnabled", "Get Camera Lag" },
-            { "camera.setLagSpeeds", "Set Camera Lag Speeds" },
-            { "camera.snapRig", "Snap Camera" },
-            { "camera.playShake", "Play Camera Shake" },     { "camera.stopShake", "Stop Camera Shake" },
-            { "camera.stopAllShakes", "Stop All Camera Shakes" },
-            { "camera.kickFov", "Kick Camera FOV" },
-            { "camera.blendTo", "Blend To Camera" },         { "camera.isBlending", "Is Camera Blending" },
             { "camera.setStickSensitivityScale", "Set Stick Look Sensitivity" },
             { "camera.stickSensitivityScale", "Get Stick Look Sensitivity" },
             { "camera.setStickInvertY", "Set Invert Stick Look" },
@@ -9429,9 +9548,30 @@ std::string replacementHint(std::string_view oldId)
 const std::vector<EngineHandle>& engineHandles()
 {
     static const std::vector<EngineHandle> k = {
-        { "Entity", "World.Entity" },
+        { "Entity", "World.Entity", { "World.Transform", "Rendering.Material" } },
+        { "CameraShake", "Rendering.Camera.CameraShake", {} },
+        { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
     };
     return k;
+}
+
+HandleRole handleRoleOf(const ApiFn& fn)
+{
+    HandleRole r;
+    if (!isEngineApiId(fn.id) || fn.params.empty() || !fn.params[0].handle || !*fn.params[0].handle)
+        return r;
+    for (const EngineHandle& h : engineHandles())
+        if (std::string_view(h.name) == fn.params[0].handle) r.handle = &h;
+    if (!r.handle) return r;
+    const std::string_view id = fn.id;
+    const std::string_view path = id.substr(0, id.rfind('.'));
+    const bool accessor = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
+    if (path == r.handle->ownPath || accessor)
+        r.form = HandleForm::Method;
+    else
+        for (const char* v : r.handle->views)
+            if (path == v) r.form = HandleForm::View;
+    return r;
 }
 
 bool isScriptGroup(std::string_view group)
@@ -9440,12 +9580,6 @@ bool isScriptGroup(std::string_view group)
                                                     "string", "camera", "env", "entity", "audio",
                                                     "debug", "fs", "save", "trail", "scene", "player",
                                                     "animator", "movement", "locomotion",
-                                                    // "particle" has no flat twin either:
-                                                    // without it on this list a text script
-                                                    // can spawn an effect entity but never
-                                                    // fire it, which is the state B6 exists
-                                                    // to end.
-                                                    "particle",
                                                     // "nav" has no flat hand-written
                                                     // twin at all: leaving it off this
                                                     // list would mean the pathfinder

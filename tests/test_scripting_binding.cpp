@@ -501,7 +501,7 @@ TEST_CASE("ScriptContext: invalid entity operations are safe (no crash)")
 
 // ─── Material parameters from scripts ──────────────────────────────────────────
 
-TEST_CASE("ScriptContext: horizon.setMaterialParam drives the entity's material")
+TEST_CASE("ScriptContext: Engine.Rendering.Material.setParam drives the entity's material")
 {
     // A node-graph material with two exposed params, referenced by an entity.
     ContentManager cm;
@@ -513,7 +513,7 @@ TEST_CASE("ScriptContext: horizon.setMaterialParam drives the entity's material"
 
     HorizonWorld world;
     ScriptContext ctx(world);
-    ctx.setContentManager(&cm); // enable horizon.setMaterialParam / getMaterialParam
+    ctx.setContentManager(&cm); // enable Engine.Rendering.Material.setParam / param
 
     auto entity = world.createEntity("Painted");
     world.registry().emplace<MaterialComponent>(entity, MaterialComponent{ matId });
@@ -522,8 +522,8 @@ TEST_CASE("ScriptContext: horizon.setMaterialParam drives the entity's material"
     // style, matching the other binding tests — self.entityId is injected).
     const char* kPainter = R"lua(
 local M = {}
-function M.onStart(self) horizon.setMaterialParam(self.entityId, 'K', 0.7) end
-function M.onUpdate(self, dt) horizon.setMaterialParam(self.entityId, 'Tint', 0.1, 0.9, 0.2, 1.0) end
+function M.onStart(self) Engine.Rendering.Material.setParam(self.entityId, 'K', 0.7, 0, 0, 0) end
+function M.onUpdate(self, dt) Engine.Entity.new(self.entityId):material():setParam('Tint', 0.1, 0.9, 0.2, 1.0) end
 return M
 )lua";
     REQUIRE(ctx.loadScript("painter", kPainter));
@@ -539,19 +539,19 @@ return M
     CHECK(tint[1] == doctest::Approx(0.9f)); // 'Tint' green
     CHECK(tint[3] == doctest::Approx(1.0f));
 
-    // getMaterialParam round-trips back into the script.
+    // Material.param round-trips back into the script.
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("_k = ({horizon.getMaterialParam(" + std::to_string(eId) + ", 'K')})[1]");
+    engine.exec("_k = ({Engine.Rendering.Material.param(" + std::to_string(eId) + ", 'K')})[1]");
     CHECK(engine.getGlobalNumber("_k") == doctest::Approx(0.7));
 }
 
-TEST_CASE("ScriptContext: setMaterialParam is safe without a ContentManager")
+TEST_CASE("ScriptContext: Material.setParam is safe without a ContentManager")
 {
     HorizonWorld world;
     ScriptContext ctx(world); // no setContentManager → calls must no-op, not crash
     auto& engine = ctx.engine();
-    engine.exec("_ok = horizon.setMaterialParam(1, 'K', 0.5) and 1 or 0");
+    engine.exec("_ok = Engine.Rendering.Material.setParam(1, 'K', 0.5, 0, 0, 0) and 1 or 0");
     CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(0.0)); // false, no crash
 }
 

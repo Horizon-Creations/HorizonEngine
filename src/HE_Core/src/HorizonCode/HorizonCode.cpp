@@ -1662,6 +1662,18 @@ bool dataWireAllowed(const Node& s, int si, const Node& d, int di)
             const std::string_view b = dd.typeName ? dd.typeName : "";
             if (!a.empty() && !b.empty() && a != b) return false;
         }
+        // The public API's handles are Int pins typed "handle:<Name>"
+        // (HE::api::toFuncParam): an Entity is no ParticleEmitter. An untyped
+        // Int (a constant, an older row's entity id) still connects to either.
+        if (pt == P::Int && dataPinType(d, true, di) == P::Int)
+        {
+            PinDesc sd{}, dd{};
+            dataPinDescOf(s, false, si, sd);
+            dataPinDescOf(d, true,  di, dd);
+            const std::string_view a = sd.typeName ? sd.typeName : "";
+            const std::string_view b = dd.typeName ? dd.typeName : "";
+            if (a.rfind("handle:", 0) == 0 && b.rfind("handle:", 0) == 0 && a != b) return false;
+        }
     }
     return true;
 }

@@ -6239,7 +6239,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 
 		// Witness the runtime scripting param path (HE_DUMP_SETPARAM="Name,r,g,b"):
 		// set a named graph parameter BY NAME exactly as a script's
-		// horizon.setMaterialParam would, so the capture reflects the override
+		// Engine.Rendering.Material.setParam would, so the capture reflects the override
 		// (the harness graph exposes ParamColor "BaseTint").
 		if (const char* sp = std::getenv("HE_DUMP_SETPARAM"); sp && *sp)
 		{
@@ -16784,7 +16784,7 @@ void EditorApplication::setPlayMode(bool play)
 		// Initialise script context and start all enabled scripts
 		m_scriptContext = std::make_unique<ScriptContext>(*m_editorWorld);
 		m_scriptContext->setPhysicsWorld(m_physicsWorld.get());
-		m_scriptContext->setContentManager(&contentManager()); // horizon.setMaterialParam
+		m_scriptContext->setContentManager(&contentManager()); // Rendering.Material.setParam
 		// horizon.app.quit from Lua/Python, and the same answer the HorizonCode
 		// services give in OnInit: in the editor "quit" ends the PREVIEW, not the
 		// tool. Parked rather than acted on — the call arrives from inside a

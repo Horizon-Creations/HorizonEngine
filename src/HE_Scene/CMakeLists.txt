@@ -115,6 +115,7 @@ add_library(HorizonScene SHARED
     src/EngineApiCpp.cpp
     src/PlayerSettings.cpp
     src/Engine/RenderingUpscalers.cpp
+    src/Engine/Rendering.cpp
     src/Engine/Context.cpp
     src/Engine/World.cpp
     src/HcCodegen.cpp

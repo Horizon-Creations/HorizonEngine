@@ -248,33 +248,6 @@ static int lua_horizon_isGrounded(lua_State* L)
     return 1;
 }
 
-// horizon.setMaterialParam(entityId, name, x [, y, z, w]) — 1..4 numeric components;
-// omitted components default to 0. Returns true if the parameter was found.
-static int lua_horizon_setMaterialParam(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name = luaL_checkstring(L, 2);
-    glm::vec4 v(0.0f);
-    v.x = static_cast<float>(luaL_checknumber(L, 3));
-    v.y = static_cast<float>(luaL_optnumber(L, 4, 0.0));
-    v.z = static_cast<float>(luaL_optnumber(L, 5, 0.0));
-    v.w = static_cast<float>(luaL_optnumber(L, 6, 0.0));
-    const bool ok = ScriptApi::setMaterialParam(*getWorld(L), getContent(L), id, name, v);
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-// horizon.getMaterialParam(entityId, name) → x, y, z, w (four numbers).
-static int lua_horizon_getMaterialParam(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name = luaL_checkstring(L, 2);
-    const glm::vec4 v = ScriptApi::getMaterialParam(*getWorld(L), getContent(L), id, name);
-    lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
-    lua_pushnumber(L, v.z); lua_pushnumber(L, v.w);
-    return 4;
-}
-
 // ── In-game UI ────────────────────────────────────────────────────────────────
 
 // horizon.setUIText(entityId, text)
@@ -1168,13 +1141,12 @@ static void registerEngineApi(lua_State* L)
             std::vector<std::string> views;
             for (const HE::api::ApiFn& fn : HE::api::registry())
             {
-                if (!HE::api::isEngineApiId(fn.id) || fn.params.empty()) continue;
-                const char* ph = fn.params[0].handle;
-                if (!ph || H != ph) continue;
+                const HE::api::HandleRole role = HE::api::handleRoleOf(fn);
+                if (role.handle != &h || role.form == HE::api::HandleForm::None) continue;
                 const std::string id = fn.id;
                 const auto last = id.rfind('.');
                 const std::string path = id.substr(0, last), name = id.substr(last + 1);
-                if (path == h.ownPath)
+                if (role.form == HE::api::HandleForm::Method)
                     src += "  E." + name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
                 else if (std::find(views.begin(), views.end(), path) == views.end())
                 {
@@ -1334,8 +1306,6 @@ static const luaL_Reg kHorizonFuncs[] = {
     { "raycast",     lua_horizon_raycast     },
     { "setVelocity", lua_horizon_setVelocity },
     { "isGrounded",  lua_horizon_isGrounded  },
-    { "setMaterialParam", lua_horizon_setMaterialParam },
-    { "getMaterialParam", lua_horizon_getMaterialParam },
     { "setUIText",     lua_horizon_setUIText     },
     { "getUIText",     lua_horizon_getUIText     },
     { "setUIColor",    lua_horizon_setUIColor    },
