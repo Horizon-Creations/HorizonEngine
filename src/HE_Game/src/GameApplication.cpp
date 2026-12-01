@@ -3282,7 +3282,8 @@ void GameApplication::OnRender(float deltaTime)
 	// Feed the per-frame engine clock + input snapshot so time.*/input.* nodes and
 	// scripts read fresh values this frame (before the ECS/script updates below).
 	HE::api::time::advance(deltaTime);
-	HE::api::input::pushSdlSnapshot(input().mouse().dx, input().mouse().dy);
+	HE::api::input::pushSdlSnapshot(input().mouse().dx, input().mouse().dy,
+	                                glm::vec2(input().mouse().wheelX, input().mouse().wheel));
 	// A click that landed on a UI element belongs to the UI alone. Swallowing it
 	// at the widget call site would not be enough — scripts poll the buttons
 	// straight out of this snapshot — so they are masked out of the snapshot
@@ -3297,7 +3298,7 @@ void GameApplication::OnRender(float deltaTime)
 		// graph asking where the pointer is deserves the truth and a position on
 		// its own moves nothing.
 		HE::api::input::setKeysDown({});
-		HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, 0.0f);
+		HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
 	}
 	else if (m_uiWantsPointer)
 		HE::api::input::setMouse(HE::api::input::mousePosition(),

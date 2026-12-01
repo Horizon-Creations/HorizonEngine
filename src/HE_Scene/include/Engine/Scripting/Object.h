@@ -8,7 +8,7 @@
 #include <Engine/EngineTypes.h>
 #include <string>
 
-namespace Engine { class Entity; }
+namespace Engine { class Entity; class Player; }
 
 namespace Engine::Scripting {
 
@@ -25,12 +25,16 @@ public:
     virtual void onTick(float deltaTime) { (void)deltaTime; }
 
     // Input.Actions' events (Input.md), for a class the input reaches: the Player,
-    // the character it possesses, a text script's object. `action` is the
-    // InputAction's name.
-    virtual void onInputPressed(const std::string& action)  { (void)action; }
-    virtual void onInputReleased(const std::string& action) { (void)action; }
-    virtual void onInputAxis(const std::string& action, float value) { (void)action; (void)value; }
-    virtual void onInputAxis2D(const std::string& action, Vec2 value) { (void)action; (void)value; }
+    // the character it possesses, a text script's object. `player` is the local
+    // player the input came from, `action` the InputAction's name.
+    virtual void onInputPressed(const ::Engine::Player& player, const std::string& action)
+    { (void)player; (void)action; }
+    virtual void onInputReleased(const ::Engine::Player& player, const std::string& action)
+    { (void)player; (void)action; }
+    virtual void onInputAxis(const ::Engine::Player& player, const std::string& action, float value)
+    { (void)player; (void)action; (void)value; }
+    virtual void onInputAxis2D(const ::Engine::Player& player, const std::string& action, Vec2 value)
+    { (void)player; (void)action; (void)value; }
 
     // World::Water's events: a body went into the water / came out of it. They
     // reach the Game Instance, the level script and the class on that entity.

@@ -53,9 +53,9 @@ std::vector<Docs::Page> shippingPages()
 		secs.push_back(section("input", "Step 3", "Who gets the input", {
 			lead("A menu that does not stop the game is a menu the player fights."),
 			table({ "Node", "For" }, {
-				{ "Set Input Mode: Game Only", "Normal play. The HUD is visible and receives nothing" },
-				{ "Set Input Mode: Game and UI", "A HUD with buttons. A click on a widget is consumed by it" },
-				{ "Set Input Mode: UI Only", "Pause menus. The game receives nothing" },
+				{ "Set Input Mode (Game Only)", "Normal play. The HUD is visible and receives nothing" },
+				{ "Set Input Mode (Game and UI)", "A HUD with buttons. A click on a widget is consumed by it" },
+				{ "Set Input Mode (UI Only)", "Pause menus. The game receives nothing" },
 			}),
 			para("Set Cursor Visible goes with them: a mouse pointer belongs to a menu, "
 			     "not to a shooter."),

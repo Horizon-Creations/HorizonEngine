@@ -238,9 +238,9 @@ std::vector<Docs::Page> firstStepsPages()
 			lead("When a menu is open, the game should stop reacting to clicks. That "
 			     "is what the input modes are for."),
 			table({ "Node", "What it does" }, {
-				{ "Set Input Mode: Game Only", "UI is visible but receives nothing" },
-				{ "Set Input Mode: Game and UI", "Both react; a click on a widget is consumed by it" },
-				{ "Set Input Mode: UI Only", "The game receives nothing — pause menus" },
+				{ "Set Input Mode (Game Only)", "UI is visible but receives nothing" },
+				{ "Set Input Mode (Game and UI)", "Both react; a click on a widget is consumed by it" },
+				{ "Set Input Mode (UI Only)", "The game receives nothing — pause menus" },
 			}),
 			para("Is Pointer Over UI answers the same question for a single case, when "
 			     "you want to keep Game and UI but skip one particular click."),

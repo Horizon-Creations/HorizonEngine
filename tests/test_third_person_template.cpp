@@ -232,10 +232,10 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 
 	// Every node survived the round trip. fromJson drops an unrecognised type
 	// silently, so the count IS the assertion. 5 + 5 are the spawn-and-possess
-	// literal; 8 nodes and 9 links more are the settings menu (created after
+	// literal; 9 nodes and 10 links more are the settings menu (created after
 	// Possess, shown by the Menu action — see the settings-menu case below).
-	CHECK(g.nodes.size() == 5 + 8);
-	CHECK(g.links.size() == 5 + 9);
+	CHECK(g.nodes.size() == 5 + 9);   // the UI Only mode is a constant wired in
+	CHECK(g.links.size() == 5 + 10);
 
 	const HorizonCode::Node* spawn = nullptr;
 	const HorizonCode::Node* possess = nullptr;
@@ -752,14 +752,14 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	bool listening = false;
 	std::string kbName = "Space";
 	api::input::setBindingService({
-		[&](const std::string& a, const std::string& d)
+		[&](const std::string& a, const std::string& d, size_t)
 		{ bindCalls.push_back("begin " + a + " " + d); listening = true; return true; },
 		[&]() { listening = false; },
 		[&]() { return listening; },
-		[&]() { return std::string(); },
-		[&](const std::string& a, const std::string& d)
+		[&](size_t) { return std::string(); },
+		[&](const std::string& a, const std::string& d, size_t)
 		{ return a == "Jump" ? (d == "keyboard" ? kbName : std::string("A (South)")) : std::string(); },
-		[&]() { bindCalls.push_back("reset"); },
+		[&](size_t) { bindCalls.push_back("reset"); },
 		[&]() { bindCalls.push_back("save"); return true; } });
 
 	WidgetManager& wm = world.widgets();
@@ -832,7 +832,7 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	listening = false;
 
 	// Back: settings and bindings saved, the game's input back, the menu gone.
-	api::input::setModeUIOnly();
+	api::input::setMode(api::input::Mode::UIOnly);
 	runtime.fireOnClicked(menu, back);
 	CHECK(api::prefs::has(ctx, api::settings::kPrefsKey));
 	CHECK(bindCalls.back() == "save");
@@ -1047,6 +1047,15 @@ TEST_CASE("third person: the Menu action opens the settings menu")
 	for (const HorizonCode::Node& n : g.nodes)
 		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Player.possess") possess = n.id;
 	CHECK(linked(possess, 1, create->id));
+	// Opening the menu routes input to the UI: Set Input Mode fed UI Only (2).
+	bool uiOnly = false;
+	for (const HorizonCode::Node& n : g.nodes)
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Input.Routing.setMode")
+			for (const HorizonCode::Node& c : g.nodes)
+				if (c.type == HorizonCode::NodeType::ConstEnum && c.typeName == "engine:Input.InputMode" &&
+				    c.f[0] == 2.0f && linked(c.id, 0, n.id))
+					uiOnly = true;
+	CHECK(uiOnly);
 
 	// …and the action is bound, on both devices, through the real loader.
 	const InputMappingContextAsset* ctx =

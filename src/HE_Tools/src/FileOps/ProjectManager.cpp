@@ -1058,6 +1058,25 @@ struct GraphBuilder
 	{ g.findNode(node)->pinDefaults[dataInIndex] = std::move(v); }
 };
 
+// Engine.Input's pins (Input.md): the enums by their registry key, the player an
+// object reference left unwired (= local player 1).
+const char* const kInputDeviceEnum = "engine:Input.InputDevice";
+const char* const kInputModeEnum   = "engine:Input.InputMode";
+constexpr int kKeyboardDevice = 0, kGamepadDevice = 1;   // InputDevice
+constexpr int kGameOnly = 0, kUIOnly = 2;                 // InputMode
+const HorizonCode::FuncParam kDeviceParam{ "device", HcPin::Enum, false, kInputDeviceEnum };
+const HorizonCode::FuncParam kModeParam{ "mode", HcPin::Enum, false, kInputModeEnum };
+const HorizonCode::FuncParam kPlayerParam{ "player", HcPin::Ref, false, "handle:Player" };
+// An enum argument as a constant node wired in, below the call it feeds (a pin
+// default of an enum is stored by entry name and would need the pin's key).
+void enumInto(GraphBuilder& b, int to, int kIn, int entry, const char* key)
+{
+	const HorizonCode::Node* t = b.g.findNode(to);
+	HorizonCode::Node n;
+	n.type = HorizonCode::NodeType::ConstEnum; n.typeName = key; n.f[0] = (float)entry;
+	b.data(b.add(std::move(n), t->x, t->y + 120.0f), 0, to, kIn);
+}
+
 // The elements the graph talks to, by id.
 struct SettingsMenuIds
 {
@@ -1392,14 +1411,14 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	{
 		int prev = refreshBind;
 		float x = 260.0f;
-		for (const auto& [device, labelElem] : { std::pair<const char*, int>{ "keyboard", ids.bindKeyboardLabel },
-		                                        std::pair<const char*, int>{ "gamepad",  ids.bindGamepadLabel } })
+		for (const auto& [device, labelElem] : { std::pair<int, int>{ kKeyboardDevice, ids.bindKeyboardLabel },
+		                                        std::pair<int, int>{ kGamepadDevice,  ids.bindGamepadLabel } })
 		{
-			const int name = b.call("input.bindingName", false,
-			                        { { "action", HcPin::String }, { "device", HcPin::String } },
+			const int name = b.call("Input.Actions.bindingName", false,
+			                        { { "action", HcPin::String }, kDeviceParam, kPlayerParam },
 			                        { { "name", HcPin::String } }, x, 560.0f);
 			b.def(name, 0, Value::ofString("Jump"));
-			b.def(name, 1, Value::ofString(device));
+			enumInto(b, name, 1, device, kInputDeviceEnum);
 			const int set = b.setProp(labelElem, "Text", HcPin::String, x, 400.0f);
 			b.data(name, 0, set, 0);
 			b.exec(prev, set);
@@ -1423,7 +1442,8 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	// listens, the new binding once the key is let go.
 	{
 		const int ev = b.event("Tick", 0, 0.0f, y);
-		const int busy = b.call("input.isRebinding", false, {}, { { "rebinding", HcPin::Bool } }, 0.0f, y + 100.0f);
+		const int busy = b.call("Input.Actions.isRebinding", false, { kPlayerParam },
+		                        { { "rebinding", HcPin::Bool } }, 0.0f, y + 100.0f);
 		HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
 		const int branch = b.add(std::move(br), 260.0f, y);
 		const int r = b.callFn("RefreshBindings", 500.0f, y);
@@ -1541,27 +1561,27 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	}
 
 	// A rebind button: start listening on its device, and say so on the button.
-	auto rebind = [&](int button, int labelElem, const char* device, const char* prompt)
+	auto rebind = [&](int button, int labelElem, int device, const char* prompt)
 	{
 		const int ev = b.event("OnClicked", button, 0.0f, y);
-		const int c  = b.call("input.rebindBegin", true,
-		                      { { "action", HcPin::String }, { "device", HcPin::String } },
+		const int c  = b.call("Input.Actions.beginRebind", true,
+		                      { { "action", HcPin::String }, kDeviceParam, kPlayerParam },
 		                      { { "ok", HcPin::Bool } }, 300.0f, y);
 		b.def(c, 0, Value::ofString("Jump"));
-		b.def(c, 1, Value::ofString(device));
+		enumInto(b, c, 1, device, kInputDeviceEnum);
 		const int set = b.setProp(labelElem, "Text", HcPin::String, 600.0f, y);
 		b.def(set, 0, Value::ofString(prompt));
 		b.exec(ev, c); b.exec(c, set);
 		y += 160.0f;
 	};
-	rebind(ids.bindKeyboard, ids.bindKeyboardLabel, "keyboard", "Press a key...");
-	rebind(ids.bindGamepad,  ids.bindGamepadLabel,  "gamepad",  "Press a button...");
+	rebind(ids.bindKeyboard, ids.bindKeyboardLabel, kKeyboardDevice, "Press a key...");
+	rebind(ids.bindGamepad,  ids.bindGamepadLabel,  kGamepadDevice,  "Press a button...");
 
 	// Reset: the project's settings and bindings again (applied, not yet saved).
 	{
 		const int ev = b.event("OnClicked", ids.reset, 0.0f, y);
 		const int c1 = b.call("Settings.reset", true, {}, {}, 300.0f, y);
-		const int c2 = b.call("input.resetBindings", true, {}, {}, 560.0f, y);
+		const int c2 = b.call("Input.Actions.resetBindings", true, { kPlayerParam }, {}, 560.0f, y);
 		const int r1 = b.callFn("Refresh", 820.0f, y);
 		const int r2 = b.callFn("RefreshBindings", 1060.0f, y);
 		b.exec(ev, c1); b.exec(c1, c2); b.exec(c2, r1); b.exec(r1, r2);
@@ -1573,8 +1593,9 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	{
 		const int ev = b.event("OnClicked", ids.back, 0.0f, y);
 		const int s1 = b.call("Settings.save", true, {}, { { "ok", HcPin::Bool } }, 300.0f, y);
-		const int s2 = b.call("input.saveBindings", true, {}, { { "ok", HcPin::Bool } }, 560.0f, y);
-		const int m  = b.call("input.setModeGameOnly", true, {}, {}, 820.0f, y);
+		const int s2 = b.call("Input.Actions.saveBindings", true, { kPlayerParam }, { { "ok", HcPin::Bool } }, 560.0f, y);
+		const int m  = b.call("Input.Routing.setMode", true, { kModeParam }, {}, 820.0f, y);
+		enumInto(b, m, 0, kGameOnly, kInputModeEnum);
 		const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 1080.0f, y);
 		b.def(cur, 0, Value::ofBool(false));
 		HorizonCode::Node self; self.type = HorizonCode::NodeType::GetSelf;
@@ -1629,7 +1650,8 @@ std::string controllerGraphWithMenu(bool& ok)
 	                           { { "widget", HcPin::Ref }, { "function", HcPin::String } },
 	                           { { "ok", HcPin::Bool } }, 260.0f, 360.0f);
 	b.def(refresh, 1, Value::ofString("Refresh"));
-	const int ui  = b.call("input.setModeUIOnly", true, {}, {}, 520.0f, 360.0f);
+	const int ui  = b.call("Input.Routing.setMode", true, { kModeParam }, {}, 520.0f, 360.0f);
+	enumInto(b, ui, 0, kUIOnly, kInputModeEnum);
 	const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 780.0f, 360.0f);
 	b.def(cur, 0, Value::ofBool(true));
 	b.exec(menuId, showId, /*Pressed*/ 0);

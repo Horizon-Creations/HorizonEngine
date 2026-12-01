@@ -162,9 +162,9 @@ public:
     { if constexpr (kLevel) { HE::api::Scope s(m_ctx); m_obj.onLevelUnloaded(); } }
 
     // ── Input: the host sends Input.<Action>.<Kind> by name (PlayerHost) ──
+    // The elem is the Player the input came from (PlayerHost::fireInputEvent).
     void fireEvent(const std::string& name, int elem, const HorizonCode::Value& arg) override
     {
-        (void)elem;
         static constexpr std::string_view kPrefix = "Input.";
         if (name.rfind(kPrefix, 0) != 0) return;
         const auto dot = name.rfind('.');
@@ -172,10 +172,11 @@ public:
         const std::string action = name.substr(kPrefix.size(), dot - kPrefix.size());
         const std::string_view kind = std::string_view(name).substr(dot + 1);
         HE::api::Scope s(m_ctx);
-        if (kind == "Pressed")       m_obj.onInputPressed(action);
-        else if (kind == "Released") m_obj.onInputReleased(action);
-        else if (kind == "Axis")     m_obj.onInputAxis(action, arg.f);
-        else if (kind == "Axis2D")   m_obj.onInputAxis2D(action, arg.v2);
+        const ::Engine::Player player(static_cast<uint32_t>(elem));
+        if (kind == "Pressed")       m_obj.onInputPressed(player, action);
+        else if (kind == "Released") m_obj.onInputReleased(player, action);
+        else if (kind == "Axis")     m_obj.onInputAxis(player, action, arg.f);
+        else if (kind == "Axis2D")   m_obj.onInputAxis2D(player, action, arg.v2);
     }
 
     T&       object()       { return m_obj; }

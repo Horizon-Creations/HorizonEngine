@@ -1731,7 +1731,9 @@ nlohmann::json scalarValueToJson(const Value& v, PinType t)
         case P::Vec3:   return nlohmann::json::array({ v.v3.x, v.v3.y, v.v3.z });
         case P::Vec4:   return nlohmann::json::array({ v.v4.x, v.v4.y, v.v4.z, v.v4.w });
         case P::Ref:    return v.ref;
-        case P::Enum:   return v.s;   // the entry NAME (renumber-safe)
+        // The entry NAME (renumber-safe); a pin default the editor picked holds
+        // only the number, which is written as one rather than lost.
+        case P::Enum:   return v.s.empty() ? nlohmann::json(v.i) : nlohmann::json(v.s);
         case P::Struct:
         {
             // Name-keyed field object, like everything else about user types.
@@ -1768,7 +1770,8 @@ Value scalarValueFromJson(const nlohmann::json& j, PinType t)
         case P::Vec4:   if (j.is_array() && j.size() >= 4)
                             v.v4 = { j[0].get<float>(), j[1].get<float>(), j[2].get<float>(), j[3].get<float>() }; break;
         case P::Ref:    if (j.is_number()) v.ref = j.get<uint32_t>(); break;
-        case P::Enum:   if (j.is_string()) v.s = j.get<std::string>(); break;  // entry NAME
+        case P::Enum:   if (j.is_string()) v.s = j.get<std::string>();          // entry NAME
+                        else if (j.is_number()) v.i = j.get<int>(); break;      // a pin default's number
         case P::Transform:
             if (j.is_array() && j.size() >= 9)
             {

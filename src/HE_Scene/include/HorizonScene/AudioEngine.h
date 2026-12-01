@@ -70,6 +70,16 @@ public:
     void  setMasterPlayerGain(float gain);
     void  resetPlayerGains();
 
+    // The GAME's runtime value (Engine::Audio::Mixer), the third factor: the
+    // bus plays at fader × player gain × runtime gain. For ducking and fades,
+    // never saved; the getters answer this factor alone (1 when unset or for an
+    // unknown bus). resetRuntimeGains puts every one back to 1 (Play stop).
+    void  setBusRuntimeGain(const std::string& name, float gain);
+    float getBusRuntimeGain(const std::string& name) const;
+    void  setMasterRuntimeGain(float gain);
+    float getMasterRuntimeGain() const;
+    void  resetRuntimeGains();
+
     // Voices alive on a bus right now ("" = the ones on master). Finished
     // voices are still counted until something stops or reaps them; it is what
     // the mixer shows as activity, not an exact "audible now".
@@ -285,6 +295,10 @@ public:
 
     // Change what play() set up, on a sound that is already running.
     void setSoundLooping(uint64_t handle, bool loop);
+    bool isSoundLooping(uint64_t handle) const;
+    // Where a spatial sound is (its last play/setSoundPosition); false, and the
+    // outputs untouched, for an unknown handle or a 2D voice.
+    bool getSoundPosition(uint64_t handle, float& x, float& y, float& z) const;
     void setSoundVolume(uint64_t handle, float volume);
     void setSoundPitch(uint64_t handle, float pitch);
     // Read back what play()/the setters above left on the voice. Unknown handle:

@@ -19,7 +19,8 @@
 struct MouseFrame
 {
     float dx = 0.0f, dy = 0.0f;
-    float wheel = 0.0f;
+    float wheel = 0.0f;    // vertical, positive away from the user
+    float wheelX = 0.0f;   // horizontal (a tilting wheel, a trackpad)
     uint32_t buttons = 0;
 };
 

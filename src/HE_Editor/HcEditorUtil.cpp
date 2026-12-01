@@ -13,7 +13,6 @@
 #include <HorizonScene/EngineApi.h>
 #include <UIWidget/UIWidgetAnim.h>   // the easing + direction vocabularies, for their dropdowns
 #include <UIWidget/UIElement.h>      // control classes in the type picker
-#include <SDL3/SDL_gamepad.h>        // …and SDL's own spelling of the pad buttons and axes
 #include <Types/Enums.h>
 #include <filesystem>
 #include <algorithm>
@@ -1910,7 +1909,10 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 			// and a stale index from the old one is worse read as "(pick)" again than as
 			// whatever entry happens to share its number in the new definition.
 			const std::string tn = pd.typeName ? pd.typeName : std::string();
-			if (v.typeName != tn) { v = V{}; v.type = P::Enum; v.typeName = tn; }
+			// A default loaded from disk carries no typeName (the file keeps the
+			// number only): it adopts the pin's rather than being wiped.
+			if (v.typeName.empty()) v.typeName = tn;
+			else if (v.typeName != tn) { v = V{}; v.type = P::Enum; v.typeName = tn; }
 			if (tn.empty()) { ImGui::TextDisabled("(no type)"); break; }
 			HE::EnumDef def;
 			if (!HE::TypeRegistry::instance().getEnum(tn, def) || def.entries.empty())
@@ -1979,14 +1981,11 @@ namespace
 		}
 		auto startsWith = [&row](const char* p){ return row.rfind(p, 0) == 0; };
 		if (param == "easing" || param == "direction" ||
-		    (param == "mode" && row == "theme.setMode") ||
-		    (param == "button" && row == "input.gamepadButton") ||
-		    (param == "axis" && row == "input.gamepadAxis"))
+		    (param == "mode" && row == "theme.setMode"))
 			return { S::Vocabulary };
 		if (param == "class")       return { S::Assets, HE::AssetType::HorizonCodeClass };
 		if (param == "widgetAsset") return { S::Assets, HE::AssetType::Widget };
 		if (param == "themeAsset")  return { S::Assets, HE::AssetType::Theme };
-		if (param == "asset" && startsWith("audio.")) return { S::Assets, HE::AssetType::Audio };
 		if (param == "field" && startsWith("save.")) return { S::SaveFields };
 		return {};
 	}
@@ -2010,18 +2009,6 @@ namespace
 			// The three ScriptApi::setThemeMode accepts, and the third is the point:
 			// "System" is a rule, not a colour.
 			out = { "Light", "Dark", "System" };
-		}
-		// Asked of SDL rather than written out here: these names are ITS spelling
-		// ("dpup", "lefttrigger"), and a second copy would be a list that drifts.
-		else if (param == "button" && row == "input.gamepadButton")
-		{
-			for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-				if (const char* s = SDL_GetGamepadStringForButton((SDL_GamepadButton)i)) out.push_back(s);
-		}
-		else if (param == "axis" && row == "input.gamepadAxis")
-		{
-			for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i)
-				if (const char* s = SDL_GetGamepadStringForAxis((SDL_GamepadAxis)i)) out.push_back(s);
 		}
 		return out;
 	}
@@ -2088,7 +2075,7 @@ namespace
 	}
 
 	// Same answer as !vocabularyChoices(...).empty(). The UI vocabularies are
-	// closed enums, so only SDL's spellings still need asking.
+	// closed enums.
 	bool hasVocabulary(const std::string& row, const std::string& param)
 	{
 		if (param == "easing")    return (int)HE::UIEase::COUNT > 0;

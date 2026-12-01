@@ -2843,15 +2843,39 @@ int playAt(Ctx& c, const std::string& path, const glm::vec3& pos,
 void stop(Ctx& c, int handle)      { if (c.audio) c.audio->stop((uint64_t)(uint32_t)handle); }
 void stopAll(Ctx& c)               { if (c.audio) c.audio->stopAll(); }
 bool isPlaying(Ctx& c, int handle) { return c.audio && c.audio->isPlaying((uint64_t)(uint32_t)handle); }
-void setBusVolume(Ctx& c, const std::string& bus, float volume)
+void setRuntimeBusVolume(Ctx& c, const std::string& bus, float volume)
 {
     if (!c.audio || !c.audio->isInitialized()) return;
-    if (!c.audio->hasBus(bus)) c.audio->createBus(bus, volume);
-    c.audio->setBusVolume(bus, volume);
+    if (!std::isfinite(volume))
+    {
+        HE_LOG_WARN(Script, "Audio.Mixer.setVolume: volume for \"%s\" is not a number — ignored", bus.c_str());
+        return;
+    }
+    volume = std::clamp(volume, 0.0f, 2.0f);
+    if (bus.empty() || bus == "Master") { c.audio->setMasterRuntimeGain(volume); return; }
+    // No bus on demand any more: a typo would have made a silent new bus.
+    if (!c.audio->hasBus(bus))
+    {
+        HE_LOG_WARN(Script, "Audio.Mixer.setVolume: \"%s\" is not one of the project's audio buses — ignored",
+                    bus.c_str());
+        return;
+    }
+    c.audio->setBusRuntimeGain(bus, volume);
+}
+float runtimeBusVolume(Ctx& c, const std::string& bus)
+{
+    if (!c.audio) return 1.0f;
+    return bus.empty() || bus == "Master" ? c.audio->getMasterRuntimeGain() : c.audio->getBusRuntimeGain(bus);
 }
 void setSoundPosition(Ctx& c, int handle, const glm::vec3& pos)
 {
     if (c.audio) c.audio->setSoundPosition((uint64_t)(uint32_t)handle, pos.x, pos.y, pos.z);
+}
+glm::vec3 soundPosition(Ctx& c, int handle)
+{
+    glm::vec3 p(0.0f);
+    if (c.audio) c.audio->getSoundPosition((uint64_t)(uint32_t)handle, p.x, p.y, p.z);
+    return p;
 }
 
 // Per-instance transport. The engine already treats an unknown handle as a
@@ -2867,6 +2891,7 @@ float getVolume(Ctx& c, int handle) { return c.audio ? c.audio->getSoundVolume(h
 void  setPitch(Ctx& c, int handle, float pitch)   { if (c.audio) c.audio->setSoundPitch(hnd(handle), pitch); }
 float getPitch(Ctx& c, int handle)  { return c.audio ? c.audio->getSoundPitch(hnd(handle)) : 1.0f; }
 void  setLooping(Ctx& c, int handle, bool loop)   { if (c.audio) c.audio->setSoundLooping(hnd(handle), loop); }
+bool  isLooping(Ctx& c, int handle)  { return c.audio && c.audio->isSoundLooping(hnd(handle)); }
 void seek(Ctx& c, int handle, float seconds)
 {
     if (!c.audio) return;
@@ -6149,15 +6174,14 @@ struct Snapshot
 {
     std::unordered_set<std::string> keys;
     uint32_t buttons = 0;
-    glm::vec2 pos{0.0f}, delta{0.0f};
-    float scroll = 0.0f;
+    glm::vec2 pos{0.0f}, delta{0.0f}, scroll{0.0f};
     bool  padConnected = false;
     float padAxes[SDL_GAMEPAD_AXIS_COUNT] = {};
     bool  padButtons[SDL_GAMEPAD_BUTTON_COUNT] = {};
 };
 Snapshot& snap() { static Snapshot s; return s; }
 }
-void setMouse(const glm::vec2& p, const glm::vec2& d, uint32_t mask, float sc)
+void setMouse(const glm::vec2& p, const glm::vec2& d, uint32_t mask, const glm::vec2& sc)
 { Snapshot& s = snap(); s.pos = p; s.delta = d; s.buttons = mask; s.scroll = sc; }
 void setKeysDown(const std::vector<std::string>& names)
 { Snapshot& s = snap(); s.keys.clear(); for (const auto& n : names) s.keys.insert(n); }
@@ -6166,8 +6190,8 @@ bool      keyDown(const std::string& n) { return snap().keys.count(n) != 0; }
 bool      mouseButton(int i)            { return i >= 0 && i < 32 && (snap().buttons & (1u << i)) != 0; }
 glm::vec2 mousePosition()               { return snap().pos; }
 glm::vec2 mouseDelta()                  { return snap().delta; }
-float     scrollDelta()                 { return snap().scroll; }
-void pushSdlSnapshot(float dx, float dy)
+glm::vec2 scrollDelta()                 { return snap().scroll; }
+void pushSdlSnapshot(float dx, float dy, const glm::vec2& wheel)
 {
     int n = 0;
     const bool* ks = SDL_GetKeyboardState(&n);
@@ -6181,7 +6205,9 @@ void pushSdlSnapshot(float dx, float dy)
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_LEFT))   buttons |= 1u << 0;
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_RIGHT))  buttons |= 1u << 1;
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_MIDDLE)) buttons |= 1u << 2;
-    setMouse({ mx, my }, { dx, dy }, buttons, 0.0f);
+    if (mb & SDL_BUTTON_MASK(SDL_BUTTON_X1))     buttons |= 1u << 3;
+    if (mb & SDL_BUTTON_MASK(SDL_BUTTON_X2))     buttons |= 1u << 4;
+    setMouse({ mx, my }, { dx, dy }, buttons, wheel);
     setKeysDown(down);
 }
 void setGamepad(bool connected,
@@ -6274,10 +6300,10 @@ BindingService& bindingService() { static BindingService s; return s; }
 
 void setBindingService(BindingService service) { bindingService() = std::move(service); }
 
-bool rebindBegin(const std::string& action, const std::string& device)
+bool rebindBegin(const std::string& action, const std::string& device, size_t player)
 {
     const BindingService& s = bindingService();
-    return s.rebindBegin && s.rebindBegin(action, device);
+    return s.rebindBegin && s.rebindBegin(action, device, player);
 }
 void rebindCancel()
 {
@@ -6288,19 +6314,19 @@ bool isRebinding()
     const BindingService& s = bindingService();
     return s.isRebinding && s.isRebinding();
 }
-std::string rebindConflict()
+std::string rebindConflict(size_t player)
 {
     const BindingService& s = bindingService();
-    return s.rebindConflict ? s.rebindConflict() : std::string();
+    return s.rebindConflict ? s.rebindConflict(player) : std::string();
 }
-std::string bindingName(const std::string& action, const std::string& device)
+std::string bindingName(const std::string& action, const std::string& device, size_t player)
 {
     const BindingService& s = bindingService();
-    return s.bindingName ? s.bindingName(action, device) : std::string();
+    return s.bindingName ? s.bindingName(action, device, player) : std::string();
 }
-void resetBindings()
+void resetBindings(size_t player)
 {
-    if (const BindingService& s = bindingService(); s.resetBindings) s.resetBindings();
+    if (const BindingService& s = bindingService(); s.resetBindings) s.resetBindings(player);
 }
 bool saveBindings()
 {
@@ -6314,22 +6340,27 @@ bool saveBindings()
 // than the one that knows the actions (PlayerHost::tick). Two writers into one
 // struct would have each wiping the other's half.
 namespace {
-std::vector<ActionState>& actions() { static std::vector<ActionState> a; return a; }
-const ActionState* findAction(const std::string& name)
+std::vector<std::vector<ActionState>>& actions() { static std::vector<std::vector<ActionState>> a; return a; }
+const ActionState* findAction(const std::string& name, size_t player)
 {
-    for (const ActionState& a : actions())
+    if (player >= actions().size()) return nullptr;
+    for (const ActionState& a : actions()[player])
         if (a.name == name) return &a;
     return nullptr;
 }
 }
-void setActions(std::vector<ActionState> states) { actions() = std::move(states); }
-void clearActions()                              { actions().clear(); }
-bool actionDown(const std::string& n)     { const ActionState* a = findAction(n); return a && a->down; }
-bool actionPressed(const std::string& n)  { const ActionState* a = findAction(n); return a && a->pressed; }
-bool actionReleased(const std::string& n) { const ActionState* a = findAction(n); return a && a->released; }
-float actionAxis(const std::string& n)    { const ActionState* a = findAction(n); return a ? a->x : 0.0f; }
-glm::vec2 actionAxis2D(const std::string& n)
-{ const ActionState* a = findAction(n); return a ? glm::vec2(a->x, a->y) : glm::vec2(0.0f); }
+void setActions(std::vector<ActionState> states, size_t player)
+{
+    if (actions().size() <= player) actions().resize(player + 1);
+    actions()[player] = std::move(states);
+}
+void clearActions() { actions().clear(); }
+bool actionDown(const std::string& n, size_t p)     { const ActionState* a = findAction(n, p); return a && a->down; }
+bool actionPressed(const std::string& n, size_t p)  { const ActionState* a = findAction(n, p); return a && a->pressed; }
+bool actionReleased(const std::string& n, size_t p) { const ActionState* a = findAction(n, p); return a && a->released; }
+float actionAxis(const std::string& n, size_t p)    { const ActionState* a = findAction(n, p); return a ? a->x : 0.0f; }
+glm::vec2 actionAxis2D(const std::string& n, size_t p)
+{ const ActionState* a = findAction(n, p); return a ? glm::vec2(a->x, a->y) : glm::vec2(0.0f); }
 
 // Deliberately NOT part of Snapshot: the snapshot is this frame's readings and
 // is overwritten wholesale every frame, while the mode is a decision that has to
@@ -6339,21 +6370,6 @@ Mode& modeState() { static Mode m = Mode::GameAndUI; return m; }
 
 void setMode(Mode m) { modeState() = m; }
 Mode mode()          { return modeState(); }
-
-void setModeGameOnly()  { setMode(Mode::GameOnly); }
-void setModeGameAndUI() { setMode(Mode::GameAndUI); }
-void setModeUIOnly()    { setMode(Mode::UIOnly); }
-
-std::string modeName()
-{
-    switch (mode())
-    {
-    case Mode::GameOnly:  return "GameOnly";
-    case Mode::UIOnly:    return "UIOnly";
-    case Mode::GameAndUI: break;
-    }
-    return "GameAndUI";
-}
 } // namespace input
 
 // ── Registry ─────────────────────────────────────────────────────────────────
@@ -8161,123 +8177,174 @@ const std::vector<ApiFn>& registry()
                 [](Ctx&, const VV& a){ return VV{ Value::ofBool(Fx::ParticleEmitter::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
         }
 
-        // Input (pure getters; the app pushes the snapshot each frame)
-        t.push_back({ "input.keyDown", "Input", false, {{"key", P::String}}, {{"down", P::Bool}}, "HE::api::input::keyDown",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::keyDown(aS(a, 0))) }; } });
-        t.push_back({ "input.mouseButton", "Input", false, {{"button", P::Int}}, {{"down", P::Bool}}, "HE::api::input::mouseButton",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::mouseButton(aI(a, 0))) }; } });
-        t.push_back({ "input.mousePosition", "Input", false, {}, {{"position", P::Vec2}}, "HE::api::input::mousePosition",
-            [](Ctx&, const VV&){ return VV{ Value::ofVec2(input::mousePosition()) }; } });
-        t.push_back({ "input.mouseDelta", "Input", false, {}, {{"delta", P::Vec2}}, "HE::api::input::mouseDelta",
-            [](Ctx&, const VV&){ return VV{ Value::ofVec2(input::mouseDelta()) }; } });
-        t.push_back({ "input.scrollDelta", "Input", false, {}, {{"scroll", P::Float}}, "HE::api::input::scrollDelta",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(input::scrollDelta()) }; } });
-        // Gamepad (names are SDL's mapping strings, Xbox layout: buttons
-        // "a"/"leftshoulder"/"dpup"/…, axes "leftx"/"righty"/"lefttrigger"/…).
-        // Axes come deadzone-filtered from the app; a resting stick reads 0.0.
-        t.push_back({ "input.gamepadConnected", "Input", false, {}, {{"connected", P::Bool}}, "HE::api::input::gamepadConnected",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(input::gamepadConnected()) }; } });
-        t.push_back({ "input.gamepadButton", "Input", false, {{"button", P::String}}, {{"down", P::Bool}}, "HE::api::input::gamepadButton",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::gamepadButton(aS(a, 0))) }; } });
-        t.push_back({ "input.gamepadAxis", "Input", false, {{"axis", P::String}}, {{"value", P::Float}}, "HE::api::input::gamepadAxis",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(input::gamepadAxis(aS(a, 0))) }; } });
-        t.push_back({ "input.rumble", "Input", true, {{"low", P::Float}, {"high", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}}, "HE::api::input::rumble",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::rumble(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "input.rumbleTriggers", "Input", true, {{"left", P::Float}, {"right", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}}, "HE::api::input::rumbleTriggers",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::rumbleTriggers(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "input.stopRumble", "Input", true, {}, {}, "HE::api::input::stopRumble",
-            [](Ctx&, const VV&){ input::stopRumble(); return VV{}; } });
+        // Engine::Input: the devices of this frame, the project's actions per
+        // player, and the routing between game and UI (Input.md). The apps push
+        // the snapshot each frame, so the getters are pure.
+        {
+            namespace In = ::Engine::Input;
+            namespace Ac = ::Engine::Input::Actions;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto en = [](const VV& a, size_t k) { return aI(a, k); };
+            row("Input.Keyboard.isDown", "Keyboard", false, { engineEnumP<In::Key>("key") }, {{"down", P::Bool}},
+                [en](Ctx&, const VV& a){ return VV{ Value::ofBool(In::Keyboard::isDown(static_cast<In::Key>(en(a, 0)))) }; });
 
-        // Rebinding: the player's own bindings over the project's, answered by
-        // the session's PlayerHost (see input::BindingService).
-        t.push_back({ "input.rebindBegin", "Input", true, {{"action", P::String}, {"device", P::String}}, {{"ok", P::Bool}}, "HE::api::input::rebindBegin",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::rebindBegin(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "input.rebindCancel", "Input", true, {}, {}, "HE::api::input::rebindCancel",
-            [](Ctx&, const VV&){ input::rebindCancel(); return VV{}; } });
-        t.push_back({ "input.isRebinding", "Input", false, {}, {{"rebinding", P::Bool}}, "HE::api::input::isRebinding",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(input::isRebinding()) }; } });
-        t.push_back({ "input.rebindConflict", "Input", false, {}, {{"actions", P::String}}, "HE::api::input::rebindConflict",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(input::rebindConflict()) }; } });
-        t.push_back({ "input.bindingName", "Input", false, {{"action", P::String}, {"device", P::String}}, {{"name", P::String}}, "HE::api::input::bindingName",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(input::bindingName(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "input.resetBindings", "Input", true, {}, {}, "HE::api::input::resetBindings",
-            [](Ctx&, const VV&){ input::resetBindings(); return VV{}; } });
-        t.push_back({ "input.saveBindings", "Input", true, {}, {{"ok", P::Bool}}, "HE::api::input::saveBindings",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(input::saveBindings()) }; } });
+            row("Input.Mouse.isDown", "Mouse", false, { engineEnumP<In::MouseButton>("button") }, {{"down", P::Bool}},
+                [en](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(In::Mouse::isDown(static_cast<In::MouseButton>(en(a, 0)))) }; });
+            row("Input.Mouse.position", "Mouse", false, {}, {{"position", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::position()) }; });
+            row("Input.Mouse.delta", "Mouse", false, {}, {{"delta", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::delta()) }; });
+            row("Input.Mouse.scrollDelta", "Mouse", false, {}, {{"scroll", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::scrollDelta()) }; });
 
-        // Input actions by name — the polling twin of the Input.<Action>.*
-        // events, pushed by PlayerHost each frame (see input::ActionState).
-        t.push_back({ "input.actionDown", "Input", false, {{"action", P::String}}, {{"down", P::Bool}}, "HE::api::input::actionDown",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::actionDown(aS(a, 0))) }; } });
-        t.push_back({ "input.actionPressed", "Input", false, {{"action", P::String}}, {{"pressed", P::Bool}}, "HE::api::input::actionPressed",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::actionPressed(aS(a, 0))) }; } });
-        t.push_back({ "input.actionReleased", "Input", false, {{"action", P::String}}, {{"released", P::Bool}}, "HE::api::input::actionReleased",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::actionReleased(aS(a, 0))) }; } });
-        t.push_back({ "input.actionAxis", "Input", false, {{"action", P::String}}, {{"value", P::Float}}, "HE::api::input::actionAxis",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(input::actionAxis(aS(a, 0))) }; } });
-        t.push_back({ "input.actionAxis2D", "Input", false, {{"action", P::String}}, {{"value", P::Vec2}}, "HE::api::input::actionAxis2D",
-            [](Ctx&, const VV& a){ return VV{ Value::ofVec2(input::actionAxis2D(aS(a, 0))) }; } });
+            row("Input.Gamepad.isConnected", "Gamepad", false, {}, {{"connected", P::Bool}},
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(In::Gamepad::isConnected()) }; });
+            row("Input.Gamepad.isDown", "Gamepad", false, { engineEnumP<In::GamepadButton>("button") }, {{"down", P::Bool}},
+                [en](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(In::Gamepad::isDown(static_cast<In::GamepadButton>(en(a, 0)))) }; });
+            row("Input.Gamepad.axis", "Gamepad", false, { engineEnumP<In::GamepadAxis>("axis") }, {{"value", P::Float}},
+                [en](Ctx&, const VV& a){
+                    return VV{ Value::ofFloat(In::Gamepad::axis(static_cast<In::GamepadAxis>(en(a, 0)))) }; });
+            row("Input.Gamepad.rumble", "Gamepad", true,
+                {{"low", P::Float}, {"high", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(In::Gamepad::rumble(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Input.Gamepad.rumbleTriggers", "Gamepad", true,
+                {{"left", P::Float}, {"right", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(In::Gamepad::rumbleTriggers(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Input.Gamepad.stopRumble", "Gamepad", true, {}, {},
+                [](Ctx&, const VV&){ In::Gamepad::stopRumble(); return VV{}; });
 
-        // Input routing — see input::Mode in the header for what each one gates.
-        // Three rows rather than one taking a number: the palette entry has to
-        // say which mode it sets, and the registry's one-callee-per-row rule
-        // wants three functions anyway.
-        t.push_back({ "input.setModeGameOnly", "Input", true, {}, {}, "HE::api::input::setModeGameOnly",
-            [](Ctx&, const VV&){ input::setModeGameOnly(); return VV{}; } });
-        t.push_back({ "input.setModeGameAndUI", "Input", true, {}, {}, "HE::api::input::setModeGameAndUI",
-            [](Ctx&, const VV&){ input::setModeGameAndUI(); return VV{}; } });
-        t.push_back({ "input.setModeUIOnly", "Input", true, {}, {}, "HE::api::input::setModeUIOnly",
-            [](Ctx&, const VV&){ input::setModeUIOnly(); return VV{}; } });
-        t.push_back({ "input.mode", "Input", false, {}, {{"mode", P::String}}, "HE::api::input::modeName",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(input::modeName()) }; } });
+            // Actions: the player comes last, an object reference (Ref pin);
+            // unwired or left off in Lua/Python it is local player 1.
+            ApiParam playerIn{ "player", P::Ref };
+            playerIn.handle = "Player";
+            const ApiParam actionIn{ "action", P::String };
+            const ApiParam deviceIn = engineEnumP<In::InputDevice>("device");
+            auto pl = [](const VV& a, size_t k) { return ::Engine::Player(aR(a, k)); };
+            row("Input.Actions.isDown", "Actions", false, { actionIn, playerIn }, {{"down", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::isDown(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.wasPressed", "Actions", false, { actionIn, playerIn }, {{"pressed", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::wasPressed(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.wasReleased", "Actions", false, { actionIn, playerIn }, {{"released", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::wasReleased(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.axis", "Actions", false, { actionIn, playerIn }, {{"value", P::Float}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ac::axis(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.axis2D", "Actions", false, { actionIn, playerIn }, {{"value", P::Vec2}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofVec2(Ac::axis2D(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.beginRebind", "Actions", true, { actionIn, deviceIn, playerIn }, {{"ok", P::Bool}},
+                [pl, en](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(Ac::beginRebind(aS(a, 0), static_cast<In::InputDevice>(en(a, 1)), pl(a, 2))) }; });
+            row("Input.Actions.cancelRebind", "Actions", true, { playerIn }, {},
+                [pl](Ctx&, const VV& a){ Ac::cancelRebind(pl(a, 0)); return VV{}; });
+            row("Input.Actions.isRebinding", "Actions", false, { playerIn }, {{"rebinding", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::isRebinding(pl(a, 0))) }; });
+            row("Input.Actions.rebindConflicts", "Actions", false, { playerIn }, {{"actions", P::String, /*isArray=*/true}},
+                [pl](Ctx&, const VV& a){
+                    Value arr = Value::ofArray(P::String);
+                    for (const std::string& s : Ac::rebindConflicts(pl(a, 0))) arr.items.push_back(Value::ofString(s));
+                    return VV{ std::move(arr) }; });
+            row("Input.Actions.bindingName", "Actions", false, { actionIn, deviceIn, playerIn }, {{"name", P::String}},
+                [pl, en](Ctx&, const VV& a){
+                    return VV{ Value::ofString(Ac::bindingName(aS(a, 0), static_cast<In::InputDevice>(en(a, 1)), pl(a, 2))) }; });
+            row("Input.Actions.resetBindings", "Actions", true, { playerIn }, {},
+                [pl](Ctx&, const VV& a){ Ac::resetBindings(pl(a, 0)); return VV{}; });
+            row("Input.Actions.saveBindings", "Actions", true, { playerIn }, {{"ok", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::saveBindings(pl(a, 0))) }; });
 
+            // One node with the mode as an enum pin replaces the three "Set Input Mode: …".
+            row("Input.Routing.setMode", "Routing", true, { engineEnumP<In::InputMode>("mode") }, {},
+                [en](Ctx&, const VV& a){ In::Routing::setMode(static_cast<In::InputMode>(en(a, 0))); return VV{}; });
+            row("Input.Routing.mode", "Routing", false, {}, { engineEnumP<In::InputMode>("mode") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(In::Routing::mode()) }; });
+        }
 
-        // Audio
-        t.push_back({ "audio.play", "Audio", true,
-            {{"asset", P::String}, {"volume", P::Float}, {"pitch", P::Float}, {"loop", P::Bool}},
-            {{"handle", P::Int}}, "HE::api::audio::play",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(audio::play(c, aS(a, 0),
-                a.size() > 1 ? aF(a, 1) : 1.0f, a.size() > 2 ? aF(a, 2) : 1.0f, aB(a, 3))) }; } });
-        t.push_back({ "audio.playAt", "Audio", true,
-            {{"asset", P::String}, {"position", P::Vec3}, {"volume", P::Float}, {"pitch", P::Float},
-             {"loop", P::Bool}, {"minDist", P::Float}, {"maxDist", P::Float}},
-            {{"handle", P::Int}}, "HE::api::audio::playAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(audio::playAt(c, aS(a, 0), aV3(a, 1),
-                a.size() > 2 ? aF(a, 2) : 1.0f, a.size() > 3 ? aF(a, 3) : 1.0f, aB(a, 4),
-                a.size() > 5 ? aF(a, 5) : 1.0f, a.size() > 6 ? aF(a, 6) : 20.0f)) }; } });
-        t.push_back({ "audio.stop", "Audio", true, {{"handle", P::Int}}, {}, "HE::api::audio::stop",
-            [](Ctx& c, const VV& a){ audio::stop(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "audio.stopAll", "Audio", true, {}, {}, "HE::api::audio::stopAll",
-            [](Ctx& c, const VV&){ audio::stopAll(c); return VV{}; } });
-        t.push_back({ "audio.isPlaying", "Audio", false, {{"handle", P::Int}}, {{"playing", P::Bool}}, "HE::api::audio::isPlaying",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(audio::isPlaying(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setBusVolume", "Audio", true, {{"bus", P::String}, {"volume", P::Float}}, {}, "HE::api::audio::setBusVolume",
-            [](Ctx& c, const VV& a){ audio::setBusVolume(c, aS(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "audio.setSoundPosition", "Audio", true, {{"handle", P::Int}, {"position", P::Vec3}}, {}, "HE::api::audio::setSoundPosition",
-            [](Ctx& c, const VV& a){ audio::setSoundPosition(c, aI(a, 0), aV3(a, 1)); return VV{}; } });
-        // Per-instance transport on a play()/playAt() handle.
-        t.push_back({ "audio.pause", "Audio", true, {{"handle", P::Int}}, {}, "HE::api::audio::pause",
-            [](Ctx& c, const VV& a){ audio::pause(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "audio.resume", "Audio", true, {{"handle", P::Int}}, {}, "HE::api::audio::resume",
-            [](Ctx& c, const VV& a){ audio::resume(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "audio.isPaused", "Audio", false, {{"handle", P::Int}}, {{"paused", P::Bool}}, "HE::api::audio::isPaused",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(audio::isPaused(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setVolume", "Audio", true, {{"handle", P::Int}, {"volume", P::Float}}, {}, "HE::api::audio::setVolume",
-            [](Ctx& c, const VV& a){ audio::setVolume(c, aI(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f); return VV{}; } });
-        t.push_back({ "audio.getVolume", "Audio", false, {{"handle", P::Int}}, {{"volume", P::Float}}, "HE::api::audio::getVolume",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getVolume(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setPitch", "Audio", true, {{"handle", P::Int}, {"pitch", P::Float}}, {}, "HE::api::audio::setPitch",
-            [](Ctx& c, const VV& a){ audio::setPitch(c, aI(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f); return VV{}; } });
-        t.push_back({ "audio.getPitch", "Audio", false, {{"handle", P::Int}}, {{"pitch", P::Float}}, "HE::api::audio::getPitch",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getPitch(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setLooping", "Audio", true, {{"handle", P::Int}, {"loop", P::Bool}}, {}, "HE::api::audio::setLooping",
-            [](Ctx& c, const VV& a){ audio::setLooping(c, aI(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "audio.seek", "Audio", true, {{"handle", P::Int}, {"seconds", P::Float}}, {}, "HE::api::audio::seek",
-            [](Ctx& c, const VV& a){ audio::seek(c, aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "audio.getTime", "Audio", false, {{"handle", P::Int}}, {{"seconds", P::Float}}, "HE::api::audio::getTime",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getTime(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.getLength", "Audio", false, {{"handle", P::Int}}, {{"seconds", P::Float}}, "HE::api::audio::getLength",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getLength(c, aI(a, 0))) }; } });
+        // Engine::Audio: sounds by handle and the runtime bus layer (Audio.md).
+        {
+            namespace Pb = ::Engine::Audio::Playback;
+            namespace Sn = ::Engine::Audio::Playback::Sound;
+            namespace Mx = ::Engine::Audio::Mixer;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            ApiParam soundIn{ "sound", P::Int };
+            soundIn.handle = "Sound";
+            auto snd = [](const VV& a) { return ::Engine::Sound(static_cast<uint32_t>(aI(a, 0))); };
+            // Two results (answer 39): the Sound, invalid on failure, and whether it started.
+            auto played = [](const Pb::PlayResult& r) {
+                return VV{ Value::ofInt(static_cast<int>(r.sound.id())), Value::ofBool(r.success) };
+            };
+            // Lua/Python may leave the trailing arguments off; each answers its default.
+            auto fOr = [](const VV& a, size_t k, float d) { return a.size() > k ? aF(a, k) : d; };
+            row("Audio.Playback.play", "Playback", true,
+                { assetP("asset", HE::AssetType::Audio), {"volume", P::Float}, {"pitch", P::Float}, {"loop", P::Bool} },
+                { soundIn, {"success", P::Bool} },
+                [played, fOr](Ctx&, const VV& a){
+                    return played(Pb::play(aS(a, 0), fOr(a, 1, 1.0f), fOr(a, 2, 1.0f), aB(a, 3))); });
+            row("Audio.Playback.playAt", "Playback", true,
+                { assetP("asset", HE::AssetType::Audio), {"position", P::Vec3}, {"volume", P::Float},
+                  {"pitch", P::Float}, {"loop", P::Bool}, {"minDistance", P::Float}, {"maxDistance", P::Float} },
+                { soundIn, {"success", P::Bool} },
+                [played, fOr](Ctx&, const VV& a){
+                    return played(Pb::playAt(aS(a, 0), aV3(a, 1), fOr(a, 2, 1.0f), fOr(a, 3, 1.0f), aB(a, 4),
+                                             fOr(a, 5, 1.0f), fOr(a, 6, 20.0f))); });
+            row("Audio.Playback.stopAll", "Playback", true, {}, {},
+                [](Ctx&, const VV&){ Pb::stopAll(); return VV{}; });
+
+            // The Sound's own functions (sound:pause() in Lua and Python).
+            auto act = [&](const char* id, void (*fn)(::Engine::Sound)) {
+                row(id, "Sound", true, { soundIn }, {}, [snd, fn](Ctx&, const VV& a){ fn(snd(a)); return VV{}; });
+            };
+            auto askB = [&](const char* id, const char* out, bool (*fn)(::Engine::Sound)) {
+                row(id, "Sound", false, { soundIn }, {{out, P::Bool}},
+                    [snd, fn](Ctx&, const VV& a){ return VV{ Value::ofBool(fn(snd(a))) }; });
+            };
+            auto askF = [&](const char* id, const char* out, float (*fn)(::Engine::Sound)) {
+                row(id, "Sound", false, { soundIn }, {{out, P::Float}},
+                    [snd, fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(snd(a))) }; });
+            };
+            auto setF = [&](const char* id, const char* in, void (*fn)(::Engine::Sound, float)) {
+                row(id, "Sound", true, { soundIn, {in, P::Float} }, {},
+                    [snd, fn](Ctx&, const VV& a){ fn(snd(a), aF(a, 1)); return VV{}; });
+            };
+            act("Audio.Playback.Sound.stop", &Sn::stop);
+            act("Audio.Playback.Sound.pause", &Sn::pause);
+            act("Audio.Playback.Sound.resume", &Sn::resume);
+            askB("Audio.Playback.Sound.isPlaying", "playing", &Sn::isPlaying);
+            askB("Audio.Playback.Sound.isPaused", "paused", &Sn::isPaused);
+            setF("Audio.Playback.Sound.setVolume", "volume", &Sn::setVolume);
+            askF("Audio.Playback.Sound.volume", "volume", &Sn::volume);
+            setF("Audio.Playback.Sound.setPitch", "pitch", &Sn::setPitch);
+            askF("Audio.Playback.Sound.pitch", "pitch", &Sn::pitch);
+            row("Audio.Playback.Sound.setLooping", "Sound", true, { soundIn, {"loop", P::Bool} }, {},
+                [snd](Ctx&, const VV& a){ Sn::setLooping(snd(a), aB(a, 1)); return VV{}; });
+            askB("Audio.Playback.Sound.isLooping", "looping", &Sn::isLooping);
+            row("Audio.Playback.Sound.setPosition", "Sound", true, { soundIn, {"position", P::Vec3} }, {},
+                [snd](Ctx&, const VV& a){ Sn::setPosition(snd(a), aV3(a, 1)); return VV{}; });
+            row("Audio.Playback.Sound.position", "Sound", false, { soundIn }, {{"position", P::Vec3}},
+                [snd](Ctx&, const VV& a){ return VV{ v3(Sn::position(snd(a))) }; });
+            setF("Audio.Playback.Sound.seek", "seconds", &Sn::seek);
+            askF("Audio.Playback.Sound.time", "seconds", &Sn::time);
+            askF("Audio.Playback.Sound.length", "seconds", &Sn::length);
+
+            // The runtime layer; the bus is its name, a String pin typed for the
+            // project-bus dropdown (as Settings.Audio's).
+            ApiParam busIn{ "bus", P::String };
+            busIn.typeName = kAudioBusTypeName;
+            row("Audio.Mixer.setVolume", "Mixer", true, { busIn, {"volume", P::Float} }, {},
+                [](Ctx&, const VV& a){ Mx::setVolume(aS(a, 0), aF(a, 1)); return VV{}; });
+            row("Audio.Mixer.volume", "Mixer", false, { busIn }, {{"volume", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(aS(a, 0))) }; });
+        }
 
         // Sandboxed file I/O
         t.push_back({ "fs.writeText", "File", true, {{"path", P::String}, {"text", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::writeText",
@@ -9171,36 +9238,31 @@ const std::vector<ApiFn>& registry()
             { "Core.Time.isPaused", "Is Paused" },
             { "Core.Time.hitStop", "Hit Stop" }, { "Core.Time.isFrozen", "Is Frozen" },
             { "Core.Time.effectiveScale", "Effective Time Scale" },
-            { "input.keyDown", "Key Down" },          { "input.mouseButton", "Mouse Button" },
-            { "input.mousePosition", "Mouse Position" }, { "input.mouseDelta", "Mouse Delta" },
-            { "input.scrollDelta", "Scroll Delta" },
-            { "input.gamepadConnected", "Gamepad Connected" },
-            { "input.gamepadButton", "Gamepad Button" },
-            { "input.gamepadAxis", "Gamepad Axis" },
-            { "input.rumble", "Rumble Gamepad" },
-            { "input.rumbleTriggers", "Rumble Gamepad Triggers" },
-            { "input.stopRumble", "Stop Gamepad Rumble" },
-            { "input.rebindBegin", "Rebind Input Action" },
-            { "input.rebindCancel", "Cancel Rebind" },
-            { "input.isRebinding", "Is Rebinding" },
-            { "input.rebindConflict", "Rebind Conflict" },
-            { "input.bindingName", "Input Binding Name" },
-            { "input.resetBindings", "Reset Input Bindings" },
-            { "input.saveBindings", "Save Input Bindings" },
-            { "input.actionDown", "Input Action Down" },
-            { "input.actionPressed", "Input Action Pressed" },
-            { "input.actionReleased", "Input Action Released" },
-            { "input.actionAxis", "Input Action Axis" },
-            { "input.actionAxis2D", "Input Action Axis 2D" },
-            { "input.setModeGameOnly", "Set Input Mode: Game Only" },
-            { "input.setModeGameAndUI", "Set Input Mode: Game and UI" },
-            { "input.setModeUIOnly", "Set Input Mode: UI Only" },
-            { "input.mode", "Input Mode" },
+            { "Input.Keyboard.isDown", "Key Down" },    { "Input.Mouse.isDown", "Mouse Button" },
+            { "Input.Mouse.position", "Mouse Position" }, { "Input.Mouse.delta", "Mouse Delta" },
+            { "Input.Mouse.scrollDelta", "Scroll Delta" },
+            { "Input.Gamepad.isConnected", "Gamepad Connected" },
+            { "Input.Gamepad.isDown", "Gamepad Button" },
+            { "Input.Gamepad.axis", "Gamepad Axis" },
+            { "Input.Gamepad.rumble", "Rumble Gamepad" },
+            { "Input.Gamepad.rumbleTriggers", "Rumble Gamepad Triggers" },
+            { "Input.Gamepad.stopRumble", "Stop Gamepad Rumble" },
+            { "Input.Actions.beginRebind", "Rebind Input Action" },
+            { "Input.Actions.cancelRebind", "Cancel Rebind" },
+            { "Input.Actions.isRebinding", "Is Rebinding" },
+            { "Input.Actions.rebindConflicts", "Rebind Conflicts" },
+            { "Input.Actions.bindingName", "Input Binding Name" },
+            { "Input.Actions.resetBindings", "Reset Input Bindings" },
+            { "Input.Actions.saveBindings", "Save Input Bindings" },
+            { "Input.Actions.isDown", "Input Action Down" },
+            { "Input.Actions.wasPressed", "Input Action Pressed" },
+            { "Input.Actions.wasReleased", "Input Action Released" },
+            { "Input.Actions.axis", "Input Action Axis" },
+            { "Input.Actions.axis2D", "Input Action Axis 2D" },
+            { "Input.Routing.setMode", "Set Input Mode" },
+            { "Input.Routing.mode", "Input Mode" },
             // Environment display names — generated from the same X-lists as
             // the functions ("Get "/"Set " + the display string per field).
-            { "audio.play", "Play Sound" },        { "audio.playAt", "Play Sound At" },
-            { "audio.stop", "Stop Sound" },        { "audio.stopAll", "Stop All Sounds" },
-            { "audio.isPlaying", "Is Sound Playing" }, { "audio.setBusVolume", "Set Bus Volume (Runtime)" },
             { "Core.String.equals", "String Equals" },
             { "Core.String.length", "String Length" },  { "Core.String.substring", "Substring" },
             { "Core.String.contains", "String Contains" }, { "Core.String.find", "String Find" },
@@ -9208,14 +9270,25 @@ const std::vector<ApiFn>& registry()
             { "Core.String.toLower", "To Lower" },         { "Core.String.trim", "Trim" },
             { "Core.String.startsWith", "Starts With" },   { "Core.String.endsWith", "Ends With" },
             { "Core.String.toNumber", "To Number" },
-            { "audio.setSoundPosition", "Set Sound Position" },
-            { "audio.pause", "Pause Sound" },      { "audio.resume", "Resume Sound" },
-            { "audio.isPaused", "Is Sound Paused" },
-            { "audio.setVolume", "Set Sound Volume" }, { "audio.getVolume", "Get Sound Volume" },
-            { "audio.setPitch", "Set Sound Pitch" },   { "audio.getPitch", "Get Sound Pitch" },
-            { "audio.setLooping", "Set Sound Looping" },
-            { "audio.seek", "Seek Sound" },        { "audio.getTime", "Get Sound Time" },
-            { "audio.getLength", "Get Sound Length" },
+            { "Audio.Playback.play", "Play Sound" },  { "Audio.Playback.playAt", "Play Sound At" },
+            { "Audio.Playback.stopAll", "Stop All Sounds" },
+            { "Audio.Playback.Sound.stop", "Stop Sound" },
+            { "Audio.Playback.Sound.pause", "Pause Sound" }, { "Audio.Playback.Sound.resume", "Resume Sound" },
+            { "Audio.Playback.Sound.isPlaying", "Is Sound Playing" },
+            { "Audio.Playback.Sound.isPaused", "Is Sound Paused" },
+            { "Audio.Playback.Sound.setVolume", "Set Sound Volume" },
+            { "Audio.Playback.Sound.volume", "Get Sound Volume" },
+            { "Audio.Playback.Sound.setPitch", "Set Sound Pitch" },
+            { "Audio.Playback.Sound.pitch", "Get Sound Pitch" },
+            { "Audio.Playback.Sound.setLooping", "Set Sound Looping" },
+            { "Audio.Playback.Sound.isLooping", "Is Sound Looping" },
+            { "Audio.Playback.Sound.setPosition", "Set Sound Position" },
+            { "Audio.Playback.Sound.position", "Get Sound Position" },
+            { "Audio.Playback.Sound.seek", "Seek Sound" },
+            { "Audio.Playback.Sound.time", "Get Sound Time" },
+            { "Audio.Playback.Sound.length", "Get Sound Length" },
+            { "Audio.Mixer.setVolume", "Set Bus Volume (Runtime)" },
+            { "Audio.Mixer.volume", "Get Bus Volume (Runtime)" },
             { "Core.Debug.drawLine", "Draw Debug Line" },   { "Core.Debug.drawSphere", "Draw Debug Sphere" },
             { "Core.Debug.drawBox", "Draw Debug Box" },     { "Core.Debug.clearDrawings", "Clear Debug Draw" },
             { "fs.writeText", "Write Text File" }, { "fs.readText", "Read Text File" },
@@ -9319,11 +9392,12 @@ const std::vector<ApiFn>& registry()
         {
             struct Def { const char* fn; const char* param; float v; };
             static constexpr Def kDefs[] = {
-                { "audio.play",          "volume",  1.0f }, { "audio.play",   "pitch", 1.0f },
-                { "audio.playAt",        "volume",  1.0f }, { "audio.playAt", "pitch", 1.0f },
-                { "audio.playAt",        "minDist", 1.0f }, { "audio.playAt", "maxDist", 20.0f },
-                { "audio.setVolume",     "volume",  1.0f }, { "audio.setPitch", "pitch", 1.0f },
-                { "audio.setBusVolume",  "volume",  1.0f },
+                { "Audio.Playback.play",   "volume", 1.0f }, { "Audio.Playback.play",   "pitch", 1.0f },
+                { "Audio.Playback.playAt", "volume", 1.0f }, { "Audio.Playback.playAt", "pitch", 1.0f },
+                { "Audio.Playback.playAt", "minDistance", 1.0f }, { "Audio.Playback.playAt", "maxDistance", 20.0f },
+                { "Audio.Playback.Sound.setVolume", "volume", 1.0f },
+                { "Audio.Playback.Sound.setPitch",  "pitch",  1.0f },
+                { "Audio.Mixer.setVolume", "volume", 1.0f },
                 { "Settings.Audio.setVolume",                   "volume", 1.0f },
                 { "Settings.Graphics.setRenderScale",           "scale",  1.0f },
                 { "Settings.Controls.setStickLookSensitivity",  "scale",  1.0f },
@@ -9493,7 +9567,7 @@ const std::vector<ApiFn>& registry()
         // mistake: test_engine_api_direct.cpp calls every row in the form named
         // here, so it stops compiling.
         static constexpr const char* kFreeGroups[] = {
-            "fs", "input", "save", "hardware",
+            "fs", "save", "hardware",
         };
         // `invoke` does more than forward, so a direct call would need a second
         // marshalling written somewhere else — exactly what this table exists to
@@ -9604,6 +9678,7 @@ const std::vector<EngineHandle>& engineHandles()
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
+        { "Sound", "Audio.Playback.Sound", {} },
         { "Zone", "World.Level.Zone", {} },
         { "StreamingPin", "World.Streaming.StreamingPin", {} },
         { "WaterBody", "World.Water.WaterBody", {} },
@@ -9641,8 +9716,8 @@ HandleRole handleRoleOf(const ApiFn& fn)
 
 bool isScriptGroup(std::string_view group)
 {
-    static constexpr std::string_view kGroups[] = { "input",
-                                                    "camera", "audio",
+    static constexpr std::string_view kGroups[] = {
+                                                    "camera",
                                                     "fs", "save",
                                                     // "ui" adds no capability the flat
                                                     // setUIText/… bindings lack — except
@@ -9998,7 +10073,7 @@ void fillInputServices(::HeInputServices& out, GameServicesBinding* binding)
     out.mouseButton   = [](void*, int index) { return input::mouseButton(index); };
     out.mousePosition = [](void*, float o[2]) { copyVec2(input::mousePosition(), o); };
     out.mouseDelta    = [](void*, float o[2]) { copyVec2(input::mouseDelta(), o); };
-    out.scrollDelta   = [](void*) { return input::scrollDelta(); };
+    out.scrollDelta   = [](void*) { return input::scrollDelta().y; };   // the C ABI has the vertical wheel only
 
     out.gamepadConnected = [](void*) { return input::gamepadConnected(); };
     out.gamepadButton = [](void*, const char* name) {

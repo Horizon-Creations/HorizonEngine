@@ -275,37 +275,6 @@ bool ScriptEngine::callOnAnimationNotifyBegin(InstanceId id, const std::string& 
 bool ScriptEngine::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
 { return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
 
-// The input handlers share the notify body: a string is the whole payload of
-// the button pair, and the axis forms only append their numbers.
-bool ScriptEngine::callOnInputPressed(InstanceId id, const std::string& action)
-{ return callNotifyMethod(id, "onInputPressed", action); }
-
-bool ScriptEngine::callOnInputReleased(InstanceId id, const std::string& action)
-{ return callNotifyMethod(id, "onInputReleased", action); }
-
-bool ScriptEngine::callOnInputAxis(InstanceId id, const std::string& action, float value)
-{
-    InstanceRef* inst = requireInstance(id);
-    if (!inst) return false;
-
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onInputAxis")) return true;
-    lua_pushlstring(m_L, action.c_str(), action.size());
-    lua_pushnumber(m_L, static_cast<lua_Number>(value));
-    return pcall(3, 0);
-}
-
-bool ScriptEngine::callOnInputAxis2D(InstanceId id, const std::string& action, float x, float y)
-{
-    InstanceRef* inst = requireInstance(id);
-    if (!inst) return false;
-
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onInputAxis2D")) return true;
-    lua_pushlstring(m_L, action.c_str(), action.size());
-    lua_pushnumber(m_L, static_cast<lua_Number>(x));
-    lua_pushnumber(m_L, static_cast<lua_Number>(y));
-    return pcall(4, 0);
-}
-
 bool ScriptEngine::callOnTimer(InstanceId id, int handle)
 { return callIntegerMethod(id, "onTimer", handle); }
 

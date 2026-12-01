@@ -163,7 +163,7 @@ TEST_CASE("A sync graph's palette is restricted by GROUP, not by wishful thinkin
 	CHECK_FALSE(HE::api::groupAllowed("World.Level.load", allowed));
 	CHECK_FALSE(HE::api::groupAllowed("save.setNumber", allowed));
 	CHECK_FALSE(HE::api::groupAllowed("widget.setZOrder", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("audio.play", allowed));
+	CHECK_FALSE(HE::api::groupAllowed("Audio.Playback.play", allowed));
 
 	// A prefix that merely starts the same must not slip through — the group is
 	// the id up to the first dot, not a string prefix.

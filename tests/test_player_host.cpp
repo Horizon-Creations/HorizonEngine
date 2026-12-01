@@ -247,7 +247,7 @@ namespace
 		// And the frame agrees: J alone is a jump (Z's binding survived A), and
 		// ten pixels of mouse are ten units of look, not twenty.
 		HE::api::time::resume();
-		HE::api::input::setModeGameAndUI();
+		HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
 		Input input;
 		SDL_Event down{};
 		down.type         = SDL_EVENT_KEY_DOWN;
@@ -320,9 +320,9 @@ namespace
 	const char* kListener = R"lua(
 local M = {}
 function M.onStart(self) _heIn = "" _heAxis = 0 end
-function M.onInputPressed(self, action)  _heIn = _heIn .. "+" .. action end
-function M.onInputReleased(self, action) _heIn = _heIn .. "-" .. action end
-function M.onInputAxis(self, action, v)  _heAxis = v end
+function M.onInputPressed(self, player, action)  _heIn = _heIn .. "+" .. action _hePlayer = player end
+function M.onInputReleased(self, player, action) _heIn = _heIn .. "-" .. action end
+function M.onInputAxis(self, player, action, v)  _heAxis = v end
 function M.onTimer(self, handle)         _heTimer = handle end
 return M
 )lua";
@@ -349,7 +349,7 @@ TEST_CASE("PlayerHost: Lua instances receive the action events and the poll agre
 	host.begin(rt, cm);
 	host.setTextScripts(&scripts, &instances);
 	HE::api::time::resume();
-	HE::api::input::setModeGameAndUI();
+	HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
 
 	Input input;
 	host.tick(input, 1.0f / 60.0f);
@@ -362,6 +362,10 @@ TEST_CASE("PlayerHost: Lua instances receive the action events and the poll agre
 	host.tick(input, 1.0f / 60.0f);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Jump");
 	CHECK(scripts.engine().getGlobalNumber("_heAxis") == doctest::Approx(1.0));
+	// The event carries the Player: here the engine's own, made for a project without one.
+	REQUIRE(host.controllers().size() == 1);
+	CHECK(host.controllers()[0] != 0u);
+	CHECK(scripts.engine().getGlobalNumber("_hePlayer") == doctest::Approx((double)host.controllers()[0]));
 	CHECK(HE::api::input::actionDown("Jump"));
 	CHECK(HE::api::input::actionPressed("Jump"));
 	CHECK_FALSE(HE::api::input::actionReleased("Jump"));
@@ -439,7 +443,7 @@ TEST_CASE("PlayerHost: a locked frame is silenced like a pause, run-while-paused
 	host.begin(rt, cm);
 	host.setTextScripts(&scripts, &instances);
 	HE::api::time::resume();
-	HE::api::input::setModeGameAndUI();
+	HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
 
 	Input input;
 	host.tick(input, 1.0f / 60.0f, {}, true);

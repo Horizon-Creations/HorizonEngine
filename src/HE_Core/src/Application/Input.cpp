@@ -76,7 +76,8 @@ void Input::ProcessMouseEvent(const SDL_Event& event)
         m_mouse.dy += event.motion.yrel;
         break;
     case SDL_EVENT_MOUSE_WHEEL:
-        m_mouse.wheel += event.wheel.y;
+        m_mouse.wheel  += event.wheel.y;
+        m_mouse.wheelX += event.wheel.x;
         break;
     // Held mask, assigned not accumulated. The bit index is OUR MouseButton
     // order (left, right, middle — the order input.mouseButton has always

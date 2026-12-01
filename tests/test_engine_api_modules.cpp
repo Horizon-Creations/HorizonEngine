@@ -1013,3 +1013,138 @@ TEST_CASE("Engine::Gameplay: entity views, one jump, look pitch on the rig, Play
     CHECK(HE::api::player::possessed(7) == 8u);
     HE::api::player::clear();
 }
+
+// ── Engine::Audio (Audio.md): Playback with a Sound handle, the runtime Mixer ──
+#include <HorizonScene/AudioEngine.h>
+
+TEST_CASE("Engine::Audio: play answers a Sound and success, the Mixer is its own layer")
+{
+    ContentManager cm;
+    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
+    AudioEngine engine;
+    REQUIRE(engine.init(/*noDevice=*/true));
+    REQUIRE(engine.createBus("Music", 0.8f));
+    HE::api::Ctx c{};
+    c.audio = &engine; c.content = &cm;
+    const std::string clip = "Engine/Audio/Weather/Thunder.hasset";
+    {
+        Engine::detail::CallerScope scope(c);
+        namespace Pb = Engine::Audio::Playback;
+        const Pb::PlayResult r = Pb::playAt(clip, Engine::Vec3(1.0f, 2.0f, 3.0f), 1.0f, 1.0f, true);
+        REQUIRE(r.success);
+        CHECK(r.sound.isPlaying());
+        CHECK(r.sound.isLooping());
+        CHECK(r.sound.position() == Engine::Vec3(1.0f, 2.0f, 3.0f));
+        r.sound.setLooping(false);
+        CHECK_FALSE(r.sound.isLooping());
+        r.sound.stop();
+        CHECK_FALSE(r.sound.isPlaying());
+        CHECK(r.sound.pitch() == doctest::Approx(1.0f));   // gone: the neutral answer
+
+        const Pb::PlayResult miss = Pb::play("Sounds/NotThere.hasset");
+        CHECK_FALSE(miss.success);
+        CHECK_FALSE(miss.sound.isValid());
+
+        // Three layers: project fader × player × runtime, none overwriting another.
+        const Engine::Audio::AudioBus music("Music");
+        CHECK(music.isValid() == false);   // no Settings host: only Master is known
+        music.setVolume(0.5f);
+        CHECK(music.volume() == doctest::Approx(0.5f));
+        CHECK(engine.getBusVolume("Music") == doctest::Approx(0.8f));
+        engine.setBusPlayerGain("Music", 0.25f);
+        CHECK(Engine::Audio::Mixer::volume("Music") == doctest::Approx(0.5f));
+        Engine::Audio::Mixer::setVolume("Music", 9.0f);     // clamped to 2
+        CHECK(Engine::Audio::Mixer::volume("Music") == doctest::Approx(2.0f));
+        Engine::Audio::Mixer::setVolume("Nope", 0.1f);      // unknown: warned, not created
+        CHECK_FALSE(engine.hasBus("Nope"));
+        Engine::Audio::Mixer::setVolume(Engine::Audio::AudioBus::Master, 0.75f);
+        CHECK(engine.getMasterRuntimeGain() == doctest::Approx(0.75f));
+        CHECK(engine.getMasterVolume() == doctest::Approx(1.0f));
+        engine.resetRuntimeGains();
+        CHECK(Engine::Audio::Mixer::volume("Music") == doctest::Approx(1.0f));
+    }
+
+    // The registry: two results, the Sound pin a handle.
+    const HE::api::ApiFn* play = HE::api::find("Audio.Playback.play");
+    REQUIRE(play != nullptr);
+    REQUIRE(play->results.size() == 2);
+    CHECK(std::string(play->results[0].handle) == "Sound");
+    CHECK(HE::api::find("audio.play") == nullptr);
+    CHECK(HE::api::replacementHint("audio.getTime") == "now Audio.Playback.Sound.time");
+    CHECK(HE::api::replacementHint("audio.setBusVolume") == "now Audio.Mixer.setVolume");
+
+    // Lua: two returns, the first a Sound with its methods.
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    ScriptContext::HostServices hs;
+    hs.audio = &engine;
+    ctx.setHostServices(std::move(hs));
+    const bool ran = ctx.engine().exec(
+        "local s, ok = Engine.Audio.Playback.play('" + clip + "', 1, 1, true)\n"
+        "_G._ok = ok and 1 or 0\n"
+        "_G._loop = s:isLooping() and 1 or 0\n"
+        "s:setVolume(0.5)\n"
+        "_G._vol = s:volume()\n"
+        "s:stop()\n"
+        "_G._after = s:isPlaying() and 1 or 0\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_ok") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_loop") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_vol") == doctest::Approx(0.5));
+    CHECK(ctx.engine().getGlobalNumber("_after") == 0.0);
+    engine.shutdown();
+}
+
+// ── Engine::Input (Input.md) ──────────────────────────────────────────────────
+#include <Application/InputAssets.h>
+TEST_CASE("Engine::Input: an enum pin default survives the file, Lua reads the devices by enum")
+{
+    // Set Input Mode is one node with the mode as an enum pin: the editor's pick
+    // (the entry's number) has to come back from disk, or every saved graph
+    // would set Game Only.
+    HorizonCode::Graph g;
+    HorizonCode::Node n;
+    n.type = HorizonCode::NodeType::EngineCall;
+    n.s = "Input.Routing.setMode";
+    n.hasArg = true;
+    for (const auto& p : HE::api::find(n.s)->params) n.params.push_back(HE::api::toFuncParam(p));
+    Value ui = Value::ofInt(static_cast<int>(Engine::Input::InputMode::UIOnly));
+    ui.type = HorizonCode::PinType::Enum;
+    ui.typeName = "engine:Input.InputMode";
+    n.pinDefaults[0] = ui;
+    const int id = g.addNode(n);
+    HorizonCode::Graph back;
+    REQUIRE(HorizonCode::fromJson(HorizonCode::toJson(g), back));
+    CHECK(back.findNode(id)->pinDefaults.at(0).i == static_cast<int>(Engine::Input::InputMode::UIOnly));
+
+    // Every mouse input binds (answer 48): the sideways wheel is an axis source too.
+    CHECK(HE::axisSourceFromName(HE::axisSourceName(AxisSource::MouseWheelX)) == AxisSource::MouseWheelX);
+    CHECK(axisSourceIsDelta(AxisSource::MouseWheelX));
+
+    // Lua: the enums are tables of numbers, the rows take them.
+    HE::api::input::clear();
+    HE::api::input::setKeysDown({ "Left Shift" });
+    float axes[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f };
+    bool buttons[16] = {};
+    buttons[2] = true;   // West
+    HE::api::input::setGamepad(true, axes, 6, buttons, 16);
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    const bool ran = ctx.engine().exec(
+        "local I = Engine.Input\n"
+        "_G._shift = I.Keyboard.isDown(I.Key.LeftShift) and 1 or 0\n"
+        "_G._west = I.Gamepad.isDown(I.GamepadButton.West) and 1 or 0\n"
+        "_G._rt = I.Gamepad.axis(I.GamepadAxis.RightTrigger)\n"
+        "I.Routing.setMode(I.InputMode.UIOnly)\n"
+        "_G._mode = I.Routing.mode()\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_shift") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_west") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_rt") == doctest::Approx(0.5));
+    CHECK(ctx.engine().getGlobalNumber("_mode") == 2.0);
+    HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
+    HE::api::input::clear();
+}

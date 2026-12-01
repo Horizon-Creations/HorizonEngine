@@ -776,7 +776,7 @@ void registerInputTools(McpToolRegistry& registry, ContentManager& content,
 				  "DOWNWARD)." },
 				{ "properties", json{
 					{ "source",         stringProp("'Key' (default), 'MouseX', 'MouseY', "
-					                               "'MouseWheel', 'GamepadLeftX', "
+					                               "'MouseWheel', 'MouseWheelX', 'GamepadLeftX', "
 					                               "'GamepadLeftY', 'GamepadRightX', "
 					                               "'GamepadRightY', 'GamepadLeftTrigger' "
 					                               "or 'GamepadRightTrigger'.") },

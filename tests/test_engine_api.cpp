@@ -1,5 +1,6 @@
 #include "doctest.h"
 #include <climits>   // INT_MIN: the bitwise rows' edge operand
+#include <SDL3/SDL.h>   // the Key enum is checked against SDL's scancode names
 #include <map>
 #include <set>
 #include <nlohmann/json.hpp>   // db.query hands its rows back as JSON text
@@ -1184,37 +1185,87 @@ TEST_CASE("Time: the time scale dilates delta and elapsed, never the raw frame t
 
 // ═══ Input snapshot ═══════════════════════════════════════════════════════════
 
+namespace {
+Value enumArg(int v) { Value e = Value::ofInt(v); e.type = P::Enum; return e; }
+}
+
 TEST_CASE("Input: the pushed snapshot reflects through the registry")
 {
+    using Engine::Input::Key;
+    using Engine::Input::MouseButton;
     Ctx c{};
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
+    auto key = [](Key k) { return enumArg(static_cast<int>(k)); };
+    auto btn = [](MouseButton b) { return enumArg(static_cast<int>(b)); };
 
     HE::api::input::clear();
-    CHECK(call("input.keyDown", { Value::ofString("W") })[0].b == false);
+    CHECK(call("Input.Keyboard.isDown", { key(Key::W) })[0].b == false);
 
-    HE::api::input::setKeysDown({ "W", "Space" });
-    HE::api::input::setMouse({ 12.0f, 34.0f }, { 1.0f, -2.0f }, (1u << 0) | (1u << 2), 3.0f);
+    // The snapshot is keyed by SDL's scancode names; Key names the same keys.
+    HE::api::input::setKeysDown({ "W", "Space", "Left Shift" });
+    HE::api::input::setMouse({ 12.0f, 34.0f }, { 1.0f, -2.0f }, (1u << 0) | (1u << 2) | (1u << 4),
+                             { -1.0f, 3.0f });
 
-    CHECK(call("input.keyDown", { Value::ofString("W") })[0].b     == true);
-    CHECK(call("input.keyDown", { Value::ofString("Space") })[0].b == true);
-    CHECK(call("input.keyDown", { Value::ofString("A") })[0].b     == false);
-    CHECK(call("input.mouseButton", { Value::ofInt(0) })[0].b == true);   // left
-    CHECK(call("input.mouseButton", { Value::ofInt(1) })[0].b == false);  // right
-    CHECK(call("input.mouseButton", { Value::ofInt(2) })[0].b == true);   // middle
+    CHECK(call("Input.Keyboard.isDown", { key(Key::W) })[0].b         == true);
+    CHECK(call("Input.Keyboard.isDown", { key(Key::Space) })[0].b     == true);
+    CHECK(call("Input.Keyboard.isDown", { key(Key::LeftShift) })[0].b == true);
+    CHECK(call("Input.Keyboard.isDown", { key(Key::A) })[0].b         == false);
+    CHECK(call("Input.Mouse.isDown", { btn(MouseButton::Left) })[0].b   == true);
+    CHECK(call("Input.Mouse.isDown", { btn(MouseButton::Right) })[0].b  == false);
+    CHECK(call("Input.Mouse.isDown", { btn(MouseButton::Middle) })[0].b == true);
+    CHECK(call("Input.Mouse.isDown", { btn(MouseButton::X1) })[0].b     == false);
+    CHECK(call("Input.Mouse.isDown", { btn(MouseButton::X2) })[0].b     == true);
 
-    const Value pos = call("input.mousePosition", {})[0];
+    const Value pos = call("Input.Mouse.position", {})[0];
     CHECK(pos.v2.x == doctest::Approx(12.0f));
     CHECK(pos.v2.y == doctest::Approx(34.0f));
-    const Value d = call("input.mouseDelta", {})[0];
+    const Value d = call("Input.Mouse.delta", {})[0];
     CHECK(d.v2.x == doctest::Approx(1.0f));
     CHECK(d.v2.y == doctest::Approx(-2.0f));
-    CHECK(call("input.scrollDelta", {})[0].f == doctest::Approx(3.0f));
+    const Value sc = call("Input.Mouse.scrollDelta", {})[0];   // both wheel axes
+    CHECK(sc.v2.x == doctest::Approx(-1.0f));
+    CHECK(sc.v2.y == doctest::Approx(3.0f));
 
     HE::api::input::clear();
 }
 
-TEST_CASE("Input mode: three exec rows, a readable name, and GameAndUI by default")
+TEST_CASE("Input: every Key is one SDL scancode with a name, none twice")
 {
+    using Engine::Input::Key;
+    const auto& d = enumDesc(Key{});
+    // Hold each named SDL scancode alone: every Key answers to one name, and no
+    // two Keys to the same name. (SDL names a few scancodes alike — Return and
+    // Return2 — and the snapshot is keyed by name, so those read as one key.)
+    std::set<std::string> taken;
+    for (size_t i = 0; i < d.entries.size(); ++i)
+    {
+        std::set<std::string> names;
+        for (int sc = 0; sc < SDL_SCANCODE_COUNT; ++sc)
+        {
+            const char* n = SDL_GetScancodeName(static_cast<SDL_Scancode>(sc));
+            if (!n || !*n) continue;
+            HE::api::input::setKeysDown({ n });
+            if (Engine::Input::Keyboard::isDown(static_cast<Key>(i))) names.insert(n);
+        }
+        CHECK_MESSAGE(names.size() == 1, d.entries[i]);
+        if (!names.empty()) CHECK_MESSAGE(taken.insert(*names.begin()).second, d.entries[i]);
+    }
+    // The few the old string rows were written with, by their old SDL spelling.
+    const std::pair<Key, const char*> spellings[] = {
+        { Key::W, "W" }, { Key::Space, "Space" }, { Key::LeftShift, "Left Shift" }, { Key::Enter, "Return" },
+        { Key::Num1, "1" }, { Key::Keypad5, "Keypad 5" }, { Key::Escape, "Escape" }, { Key::Up, "Up" },
+    };
+    for (const auto& [k, name] : spellings)
+    {
+        HE::api::input::setKeysDown({ name });
+        CHECK_MESSAGE(Engine::Input::Keyboard::isDown(k), name);
+    }
+    HE::api::input::clear();
+}
+
+TEST_CASE("Input mode: one exec row with the enum, and GameAndUI by default")
+{
+    using Engine::Input::InputMode;
     Ctx c{};
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
 
@@ -1222,24 +1273,20 @@ TEST_CASE("Input mode: three exec rows, a readable name, and GameAndUI by defaul
     // never touches the mode gets, and it has to be the behaviour that existed
     // before modes did, or upgrading changes a game nobody edited.
     HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
-    CHECK(HE::api::input::mode() == HE::api::input::Mode::GameAndUI);
-    CHECK(call("input.mode", {})[0].s == "GameAndUI");
+    CHECK(call("Input.Routing.mode", {})[0].i == static_cast<int>(InputMode::GameAndUI));
 
-    call("input.setModeUIOnly", {});
+    call("Input.Routing.setMode", { enumArg(static_cast<int>(InputMode::UIOnly)) });
     CHECK(HE::api::input::mode() == HE::api::input::Mode::UIOnly);
-    CHECK(call("input.mode", {})[0].s == "UIOnly");
+    CHECK(Engine::Input::Routing::mode() == InputMode::UIOnly);
 
-    call("input.setModeGameOnly", {});
+    call("Input.Routing.setMode", { enumArg(static_cast<int>(InputMode::GameOnly)) });
     CHECK(HE::api::input::mode() == HE::api::input::Mode::GameOnly);
-    CHECK(call("input.mode", {})[0].s == "GameOnly");
-
-    call("input.setModeGameAndUI", {});
-    CHECK(HE::api::input::mode() == HE::api::input::Mode::GameAndUI);
+    CHECK(call("Input.Routing.mode", {})[0].type == P::Enum);
 
     // The mode is a decision, the snapshot is this frame's readings. Pushing a
     // frame must not undo the decision — the reason the mode does not live in
     // Snapshot, and the regression this check exists for.
-    call("input.setModeUIOnly", {});
+    Engine::Input::Routing::setMode(InputMode::UIOnly);
     HE::api::input::clear();
     CHECK(HE::api::input::mode() == HE::api::input::Mode::UIOnly);
 
@@ -1248,55 +1295,57 @@ TEST_CASE("Input mode: three exec rows, a readable name, and GameAndUI by defaul
 
 TEST_CASE("Input: the pushed gamepad state reflects through the registry")
 {
+    using Engine::Input::GamepadButton;
+    using Engine::Input::GamepadAxis;
     Ctx c{};
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
+    auto btn = [](GamepadButton b) { return enumArg(static_cast<int>(b)); };
+    auto ax  = [](GamepadAxis a) { return enumArg(static_cast<int>(a)); };
 
     HE::api::input::clear();
-    CHECK(call("input.gamepadConnected", {})[0].b == false);
-    CHECK(call("input.gamepadButton", { Value::ofString("a") })[0].b == false);
-    CHECK(call("input.gamepadAxis", { Value::ofString("leftx") })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Input.Gamepad.isConnected", {})[0].b == false);
+    CHECK(call("Input.Gamepad.isDown", { btn(GamepadButton::South) })[0].b == false);
+    CHECK(call("Input.Gamepad.axis", { ax(GamepadAxis::LeftX) })[0].f == doctest::Approx(0.0f));
 
     // SDL axis order: leftx, lefty, rightx, righty, lefttrigger, righttrigger.
     float axes[6] = { 0.5f, -0.25f, 0.0f, 0.0f, 1.0f, 0.0f };
     bool  buttons[16] = {};
-    buttons[0]  = true; // "a" (south)
-    buttons[11] = true; // "dpup"
+    buttons[0]  = true; // south
+    buttons[11] = true; // dpad up
     HE::api::input::setGamepad(true, axes, 6, buttons, 16);
 
-    CHECK(call("input.gamepadConnected", {})[0].b == true);
-    CHECK(call("input.gamepadButton", { Value::ofString("a") })[0].b    == true);
-    CHECK(call("input.gamepadButton", { Value::ofString("dpup") })[0].b == true);
-    CHECK(call("input.gamepadButton", { Value::ofString("b") })[0].b    == false);
-    CHECK(call("input.gamepadButton", { Value::ofString("not_a_button") })[0].b == false);
-    CHECK(call("input.gamepadAxis", { Value::ofString("leftx") })[0].f == doctest::Approx(0.5f));
-    CHECK(call("input.gamepadAxis", { Value::ofString("lefty") })[0].f == doctest::Approx(-0.25f));
-    CHECK(call("input.gamepadAxis", { Value::ofString("lefttrigger") })[0].f == doctest::Approx(1.0f));
-    CHECK(call("input.gamepadAxis", { Value::ofString("bogus") })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Input.Gamepad.isConnected", {})[0].b == true);
+    CHECK(call("Input.Gamepad.isDown", { btn(GamepadButton::South) })[0].b  == true);
+    CHECK(call("Input.Gamepad.isDown", { btn(GamepadButton::DPadUp) })[0].b == true);
+    CHECK(call("Input.Gamepad.isDown", { btn(GamepadButton::East) })[0].b   == false);
+    CHECK(call("Input.Gamepad.axis", { ax(GamepadAxis::LeftX) })[0].f       == doctest::Approx(0.5f));
+    CHECK(call("Input.Gamepad.axis", { ax(GamepadAxis::LeftY) })[0].f       == doctest::Approx(-0.25f));
+    CHECK(call("Input.Gamepad.axis", { ax(GamepadAxis::LeftTrigger) })[0].f == doctest::Approx(1.0f));
 
     // clear() wipes the pad too — a stale stick must not survive a session end.
     HE::api::input::clear();
-    CHECK(call("input.gamepadConnected", {})[0].b == false);
-    CHECK(call("input.gamepadAxis", { Value::ofString("leftx") })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Input.Gamepad.isConnected", {})[0].b == false);
+    CHECK(call("Input.Gamepad.axis", { ax(GamepadAxis::LeftX) })[0].f == doctest::Approx(0.0f));
 }
 
-TEST_CASE("Input: the pushed action states reflect through the registry")
+TEST_CASE("Input: the pushed action states reflect through the registry, per player")
 {
     Ctx c{};
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
 
-    // Every row exists and is a pure getter — a data node in HorizonCode, a
-    // function in horizon.input for Lua and Python.
-    for (const char* id : { "input.actionDown", "input.actionPressed", "input.actionReleased",
-                            "input.actionAxis", "input.actionAxis2D" })
+    // Every polling row exists and is a pure getter, the player its last pin.
+    for (const char* id : { "Input.Actions.isDown", "Input.Actions.wasPressed", "Input.Actions.wasReleased",
+                            "Input.Actions.axis", "Input.Actions.axis2D" })
     {
         const HE::api::ApiFn* fn = HE::api::find(id);
         REQUIRE_MESSAGE(fn != nullptr, id);
         CHECK_FALSE(fn->isExec);
+        CHECK(std::string(fn->params.back().handle) == "Player");
     }
 
     HE::api::input::clearActions();
-    CHECK(call("input.actionDown", { Value::ofString("Jump") })[0].b == false);
-    CHECK(call("input.actionAxis", { Value::ofString("Move") })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Input.Actions.isDown", { Value::ofString("Jump") })[0].b == false);
+    CHECK(call("Input.Actions.axis", { Value::ofString("Move") })[0].f == doctest::Approx(0.0f));
 
     std::vector<HE::api::input::ActionState> states(3);
     states[0].name = "Jump"; states[0].down = true; states[0].pressed = true;
@@ -1304,23 +1353,36 @@ TEST_CASE("Input: the pushed action states reflect through the registry")
     states[2].name = "Look"; states[2].x = 0.25f; states[2].y = 1.0f;
     HE::api::input::setActions(states);
 
-    CHECK(call("input.actionDown",     { Value::ofString("Jump") })[0].b == true);
-    CHECK(call("input.actionPressed",  { Value::ofString("Jump") })[0].b == true);
-    CHECK(call("input.actionReleased", { Value::ofString("Jump") })[0].b == false);
-    CHECK(call("input.actionAxis",     { Value::ofString("Move") })[0].f == doctest::Approx(-0.5f));
-    const glm::vec2 look = call("input.actionAxis2D", { Value::ofString("Look") })[0].v2;
+    // The player left off is local player 1.
+    CHECK(call("Input.Actions.isDown",      { Value::ofString("Jump") })[0].b == true);
+    CHECK(call("Input.Actions.wasPressed",  { Value::ofString("Jump") })[0].b == true);
+    CHECK(call("Input.Actions.wasReleased", { Value::ofString("Jump") })[0].b == false);
+    CHECK(call("Input.Actions.axis",        { Value::ofString("Move") })[0].f == doctest::Approx(-0.5f));
+    const glm::vec2 look = call("Input.Actions.axis2D", { Value::ofString("Look") })[0].v2;
     CHECK(look.x == doctest::Approx(0.25f));
     CHECK(look.y == doctest::Approx(1.0f));
     // An action the project does not have: false and zero, never an error.
-    CHECK(call("input.actionDown", { Value::ofString("Nope") })[0].b == false);
-    CHECK(call("input.actionAxis2D", { Value::ofString("Nope") })[0].v2.x == doctest::Approx(0.0f));
+    CHECK(call("Input.Actions.isDown", { Value::ofString("Nope") })[0].b == false);
+    CHECK(call("Input.Actions.axis2D", { Value::ofString("Nope") })[0].v2.x == doctest::Approx(0.0f));
+
+    // Player 2 has its own states; a player that is not local reads nothing.
+    HE::api::player::clear();
+    HE::api::player::setControllers({ 7, 8 });
+    std::vector<HE::api::input::ActionState> second(1);
+    second[0].name = "Jump"; second[0].released = true;
+    HE::api::input::setActions(second, 1);
+    CHECK(call("Input.Actions.wasReleased", { Value::ofString("Jump"), Value::ofRef(8) })[0].b == true);
+    CHECK(call("Input.Actions.isDown",      { Value::ofString("Jump"), Value::ofRef(8) })[0].b == false);
+    CHECK(call("Input.Actions.isDown",      { Value::ofString("Jump"), Value::ofRef(7) })[0].b == true);
+    CHECK(call("Input.Actions.isDown",      { Value::ofString("Jump"), Value::ofRef(99) })[0].b == false);
+    HE::api::player::clear();
 
     // The per-frame snapshot clear must NOT wipe the actions (two writers, two
     // tables — see the implementation note), the session end does.
     HE::api::input::clear();
-    CHECK(call("input.actionDown", { Value::ofString("Jump") })[0].b == true);
+    CHECK(call("Input.Actions.isDown", { Value::ofString("Jump") })[0].b == true);
     HE::api::input::clearActions();
-    CHECK(call("input.actionDown", { Value::ofString("Jump") })[0].b == false);
+    CHECK(call("Input.Actions.isDown", { Value::ofString("Jump") })[0].b == false);
 }
 
 // ═══ Transform value type ═════════════════════════════════════════════════════
@@ -1890,18 +1952,18 @@ TEST_CASE("Audio: null-tolerant without an engine; headless engine answers queri
     // No engine bound → everything no-ops / returns neutral.
     Ctx none{};
     auto calln = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(none, a); };
-    CHECK(calln("audio.play", { Value::ofString("Sounds/x.hasset") })[0].i == 0);
-    CHECK(calln("audio.isPlaying", { Value::ofInt(1) })[0].b == false);
-    CHECK_NOTHROW(calln("audio.stopAll", {}));
+    CHECK(calln("Audio.Playback.play", { Value::ofString("Sounds/x.hasset") })[0].i == 0);
+    CHECK(calln("Audio.Playback.Sound.isPlaying", { Value::ofInt(1) })[0].b == false);
+    CHECK_NOTHROW(calln("Audio.Playback.stopAll", {}));
 
     // Headless engine (no device): bus + query paths run without touching assets.
     AudioEngine engine;
     REQUIRE(engine.init(/*noDevice=*/true));
     Ctx c{}; c.audio = &engine;
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
-    CHECK_NOTHROW(call("audio.setBusVolume", { Value::ofString("SFX"), Value::ofFloat(0.5f) }));
-    CHECK(call("audio.isPlaying", { Value::ofInt(42) })[0].b == false);
-    CHECK_NOTHROW(call("audio.stopAll", {}));
+    CHECK_NOTHROW(call("Audio.Mixer.setVolume", { Value::ofString("SFX"), Value::ofFloat(0.5f) }));
+    CHECK(call("Audio.Playback.Sound.isPlaying", { Value::ofInt(42) })[0].b == false);
+    CHECK_NOTHROW(call("Audio.Playback.stopAll", {}));
     engine.shutdown();
 }
 
@@ -1946,55 +2008,59 @@ TEST_CASE("Audio: per-instance transport rows drive a voice the engine started")
     REQUIRE(h != 0);
 
     // Length and playhead are seconds of the clip.
-    CHECK(call("audio.getLength", { Value::ofInt(h) })[0].f == doctest::Approx(2.0f));
-    CHECK(call("audio.getTime",   { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
-    call("audio.seek", { Value::ofInt(h), Value::ofFloat(0.5f) });
-    CHECK(call("audio.getTime",   { Value::ofInt(h) })[0].f == doctest::Approx(0.5f));
+    CHECK(call("Audio.Playback.Sound.length", { Value::ofInt(h) })[0].f == doctest::Approx(2.0f));
+    CHECK(call("Audio.Playback.Sound.time",   { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
+    call("Audio.Playback.Sound.seek", { Value::ofInt(h), Value::ofFloat(0.5f) });
+    CHECK(call("Audio.Playback.Sound.time",   { Value::ofInt(h) })[0].f == doctest::Approx(0.5f));
     // Seek is clamped, not rejected: past the end lands at the end, negative at 0.
-    call("audio.seek", { Value::ofInt(h), Value::ofFloat(99.0f) });
-    CHECK(call("audio.getTime",   { Value::ofInt(h) })[0].f == doctest::Approx(2.0f));
-    call("audio.seek", { Value::ofInt(h), Value::ofFloat(-3.0f) });
-    CHECK(call("audio.getTime",   { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
+    call("Audio.Playback.Sound.seek", { Value::ofInt(h), Value::ofFloat(99.0f) });
+    CHECK(call("Audio.Playback.Sound.time",   { Value::ofInt(h) })[0].f == doctest::Approx(2.0f));
+    call("Audio.Playback.Sound.seek", { Value::ofInt(h), Value::ofFloat(-3.0f) });
+    CHECK(call("Audio.Playback.Sound.time",   { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
 
     // Pause keeps the voice: isPlaying false, isPaused true, cursor intact.
-    call("audio.seek", { Value::ofInt(h), Value::ofFloat(1.0f) });
-    call("audio.pause", { Value::ofInt(h) });
-    CHECK(call("audio.isPlaying", { Value::ofInt(h) })[0].b == false);
-    CHECK(call("audio.isPaused",  { Value::ofInt(h) })[0].b == true);
-    CHECK(call("audio.getTime",   { Value::ofInt(h) })[0].f == doctest::Approx(1.0f));
-    call("audio.resume", { Value::ofInt(h) });
-    CHECK(call("audio.isPlaying", { Value::ofInt(h) })[0].b == true);
-    CHECK(call("audio.isPaused",  { Value::ofInt(h) })[0].b == false);
+    call("Audio.Playback.Sound.seek", { Value::ofInt(h), Value::ofFloat(1.0f) });
+    call("Audio.Playback.Sound.pause", { Value::ofInt(h) });
+    CHECK(call("Audio.Playback.Sound.isPlaying", { Value::ofInt(h) })[0].b == false);
+    CHECK(call("Audio.Playback.Sound.isPaused",  { Value::ofInt(h) })[0].b == true);
+    CHECK(call("Audio.Playback.Sound.time",   { Value::ofInt(h) })[0].f == doctest::Approx(1.0f));
+    call("Audio.Playback.Sound.resume", { Value::ofInt(h) });
+    CHECK(call("Audio.Playback.Sound.isPlaying", { Value::ofInt(h) })[0].b == true);
+    CHECK(call("Audio.Playback.Sound.isPaused",  { Value::ofInt(h) })[0].b == false);
 
     // Live parameters read back through their getters.
-    CHECK(call("audio.getVolume", { Value::ofInt(h) })[0].f == doctest::Approx(0.8f));
-    call("audio.setVolume", { Value::ofInt(h), Value::ofFloat(0.25f) });
-    CHECK(call("audio.getVolume", { Value::ofInt(h) })[0].f == doctest::Approx(0.25f));
-    CHECK(call("audio.getPitch",  { Value::ofInt(h) })[0].f == doctest::Approx(1.0f));
-    call("audio.setPitch", { Value::ofInt(h), Value::ofFloat(1.5f) });
-    CHECK(call("audio.getPitch",  { Value::ofInt(h) })[0].f == doctest::Approx(1.5f));
-    CHECK_NOTHROW(call("audio.setLooping", { Value::ofInt(h), Value::ofBool(true) }));
+    CHECK(call("Audio.Playback.Sound.volume", { Value::ofInt(h) })[0].f == doctest::Approx(0.8f));
+    call("Audio.Playback.Sound.setVolume", { Value::ofInt(h), Value::ofFloat(0.25f) });
+    CHECK(call("Audio.Playback.Sound.volume", { Value::ofInt(h) })[0].f == doctest::Approx(0.25f));
+    CHECK(call("Audio.Playback.Sound.pitch",  { Value::ofInt(h) })[0].f == doctest::Approx(1.0f));
+    call("Audio.Playback.Sound.setPitch", { Value::ofInt(h), Value::ofFloat(1.5f) });
+    CHECK(call("Audio.Playback.Sound.pitch",  { Value::ofInt(h) })[0].f == doctest::Approx(1.5f));
+    CHECK(call("Audio.Playback.Sound.isLooping", { Value::ofInt(h) })[0].b == false);
+    call("Audio.Playback.Sound.setLooping", { Value::ofInt(h), Value::ofBool(true) });
+    CHECK(call("Audio.Playback.Sound.isLooping", { Value::ofInt(h) })[0].b == true);
+    // A flat sound has no place in the world.
+    CHECK(call("Audio.Playback.Sound.position", { Value::ofInt(h) })[0].v3 == glm::vec3(0.0f));
 
     // After stop the handle is gone: every row answers its neutral value.
-    call("audio.stop", { Value::ofInt(h) });
-    CHECK(call("audio.isPaused",  { Value::ofInt(h) })[0].b == false);
-    CHECK(call("audio.getVolume", { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
-    CHECK(call("audio.getPitch",  { Value::ofInt(h) })[0].f == doctest::Approx(1.0f));
-    CHECK(call("audio.getTime",   { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
-    CHECK(call("audio.getLength", { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
-    CHECK_NOTHROW(call("audio.pause",  { Value::ofInt(h) }));
-    CHECK_NOTHROW(call("audio.resume", { Value::ofInt(h) }));
-    CHECK_NOTHROW(call("audio.seek",   { Value::ofInt(h), Value::ofFloat(1.0f) }));
+    call("Audio.Playback.Sound.stop", { Value::ofInt(h) });
+    CHECK(call("Audio.Playback.Sound.isPaused",  { Value::ofInt(h) })[0].b == false);
+    CHECK(call("Audio.Playback.Sound.volume", { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Audio.Playback.Sound.pitch",  { Value::ofInt(h) })[0].f == doctest::Approx(1.0f));
+    CHECK(call("Audio.Playback.Sound.time",   { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Audio.Playback.Sound.length", { Value::ofInt(h) })[0].f == doctest::Approx(0.0f));
+    CHECK_NOTHROW(call("Audio.Playback.Sound.pause",  { Value::ofInt(h) }));
+    CHECK_NOTHROW(call("Audio.Playback.Sound.resume", { Value::ofInt(h) }));
+    CHECK_NOTHROW(call("Audio.Playback.Sound.seek",   { Value::ofInt(h), Value::ofFloat(1.0f) }));
     engine.shutdown();
 
     // And with no engine at all, the same neutral answers, no crash.
     Ctx none{};
     auto calln = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(none, a); };
-    CHECK(calln("audio.isPaused",  { Value::ofInt(1) })[0].b == false);
-    CHECK(calln("audio.getPitch",  { Value::ofInt(1) })[0].f == doctest::Approx(1.0f));
-    CHECK(calln("audio.getLength", { Value::ofInt(1) })[0].f == doctest::Approx(0.0f));
-    CHECK_NOTHROW(calln("audio.pause",     { Value::ofInt(1) }));
-    CHECK_NOTHROW(calln("audio.setVolume", { Value::ofInt(1), Value::ofFloat(0.5f) }));
+    CHECK(calln("Audio.Playback.Sound.isPaused",  { Value::ofInt(1) })[0].b == false);
+    CHECK(calln("Audio.Playback.Sound.pitch",  { Value::ofInt(1) })[0].f == doctest::Approx(1.0f));
+    CHECK(calln("Audio.Playback.Sound.length", { Value::ofInt(1) })[0].f == doctest::Approx(0.0f));
+    CHECK_NOTHROW(calln("Audio.Playback.Sound.pause",     { Value::ofInt(1) }));
+    CHECK_NOTHROW(calln("Audio.Playback.Sound.setVolume", { Value::ofInt(1), Value::ofFloat(0.5f) }));
 }
 
 // ═══ Debug draw queue ═════════════════════════════════════════════════════════
@@ -5373,9 +5439,9 @@ TEST_CASE("Engine API: audio rows give volume and pitch a default of 1, everythi
         FAIL("no parameter " << param << " on " << row);
         return -1.0f;
     };
-    CHECK(def("audio.play", "volume") == 1.0f);
-    CHECK(def("audio.play", "pitch") == 1.0f);
-    CHECK(def("audio.playAt", "maxDist") == 20.0f);
-    CHECK(def("audio.setPitch", "pitch") == 1.0f);
+    CHECK(def("Audio.Playback.play", "volume") == 1.0f);
+    CHECK(def("Audio.Playback.play", "pitch") == 1.0f);
+    CHECK(def("Audio.Playback.playAt", "maxDistance") == 20.0f);
+    CHECK(def("Audio.Playback.Sound.setPitch", "pitch") == 1.0f);
     CHECK(def("Gameplay.Locomotion.look", "pitchDegrees") == 0.0f);   // a camera pitch, not a sound's
 }

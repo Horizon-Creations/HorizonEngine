@@ -285,16 +285,16 @@ TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Lua)")
     HE::api::time::reset();
     HE::api::time::advance(0.5f);
     HE::api::input::setKeysDown({ "Space" });
-    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, (1u << 1), 0.0f); // right button
+    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, (1u << 1), { 0.0f, 0.0f }); // right button
 
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
         "_G._dt = Engine.Core.Time.deltaTime()\n"
-        "_G._sp = horizon.input.keyDown('Space') and 1 or 0\n"
-        "_G._rb = horizon.input.mouseButton(1) and 1 or 0\n"
-        "_G._mx, _G._my = horizon.input.mousePosition()\n"));   // Vec2 → 2 return values
+        "_G._sp = Engine.Input.Keyboard.isDown(Engine.Input.Key.Space) and 1 or 0\n"
+        "_G._rb = Engine.Input.Mouse.isDown(Engine.Input.MouseButton.Right) and 1 or 0\n"
+        "_G._mx, _G._my = Engine.Input.Mouse.position()\n"));   // Vec2 → 2 return values
     CHECK(engine.getGlobalNumber("_dt") == doctest::Approx(0.5));
     CHECK(engine.getGlobalNumber("_sp") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_rb") == doctest::Approx(1.0));
@@ -770,16 +770,16 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
 
 TEST_CASE("ScriptContext: an audio call from Lua reaches the host's engine")
 {
-    // audio.setBusVolume is the audio row that can be checked without a sound
-    // card: it creates the bus if it is missing and sets its volume, and the
-    // engine answers getBusVolume from its own table. Headless mode (init(true))
-    // is required, not incidental — the row early-outs on !isInitialized(), so a
-    // default-constructed engine would answer 1.0 whether the Ctx carried it or
-    // not, and the test would prove nothing.
+    // Audio.Mixer.setVolume is the audio row that can be checked without a
+    // sound card: the engine answers the bus's runtime layer from its own table.
+    // Headless mode (init(true)) is required, not incidental — the row early-outs
+    // on !isInitialized(), so a default-constructed engine would answer 1.0
+    // whether the Ctx carried it or not, and the test would prove nothing.
     HorizonWorld world;
     AudioEngine  audio;
     REQUIRE(audio.init(/*noDevice=*/true));
-    CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // nothing there yet
+    REQUIRE(audio.createBus("SFX"));
+    CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(1.0f));   // nothing set yet
 
     {
         ScriptContext ctx(world);
@@ -787,12 +787,12 @@ TEST_CASE("ScriptContext: an audio call from Lua reaches the host's engine")
         hs.audio = &audio;
         ctx.setHostServices(std::move(hs));
 
-        REQUIRE(ctx.engine().exec("horizon.audio.setBusVolume('SFX', 0.25)\n"
-                                  "horizon.audio.stopAll()\n"));
+        REQUIRE(ctx.engine().exec("Engine.Audio.Mixer.setVolume('SFX', 0.25)\n"
+                                  "Engine.Audio.Playback.stopAll()\n"));
         // BEFORE THE CHANGE: the Lua dispatcher's Ctx had audio == nullptr, the
         // row returned without touching anything, and this was still 1.0.
-        CHECK(audio.hasBus("SFX"));
-        CHECK(audio.getBusVolume("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // the project's fader untouched
     }
     // The publication is process-wide (the CPython plugin reads it across a
     // module boundary), so the context withdraws it on the way out — otherwise
@@ -822,19 +822,19 @@ TEST_CASE("ScriptContext: Lua drives one sound's transport through its handle")
         ctx.setHostServices(std::move(hs));
 
         const std::string script =
-            "local h = " + std::to_string(h) + "\n"
-            "horizon.audio.setVolume(h, 0.25)\n"
-            "horizon.audio.setPitch(h, 2.0)\n"
-            "horizon.audio.seek(h, 0.5)\n"
-            "horizon.audio.pause(h)\n"
-            "assert(horizon.audio.isPaused(h))\n"
-            "assert(not horizon.audio.isPlaying(h))\n"
-            "assert(math.abs(horizon.audio.getTime(h) - 0.5) < 0.001)\n"
-            "assert(math.abs(horizon.audio.getLength(h) - 1.0) < 0.001)\n"
-            "assert(math.abs(horizon.audio.getVolume(h) - 0.25) < 0.001)\n"
-            "assert(math.abs(horizon.audio.getPitch(h) - 2.0) < 0.001)\n"
-            "horizon.audio.resume(h)\n"
-            "assert(not horizon.audio.isPaused(h))\n";
+            "local h = Engine.Sound.new(" + std::to_string(h) + ")\n"
+            "h:setVolume(0.25)\n"
+            "h:setPitch(2.0)\n"
+            "h:seek(0.5)\n"
+            "h:pause()\n"
+            "assert(h:isPaused())\n"
+            "assert(not Engine.Audio.Playback.Sound.isPlaying(h))\n"
+            "assert(math.abs(h:time() - 0.5) < 0.001)\n"
+            "assert(math.abs(h:length() - 1.0) < 0.001)\n"
+            "assert(math.abs(h:volume() - 0.25) < 0.001)\n"
+            "assert(math.abs(h:pitch() - 2.0) < 0.001)\n"
+            "h:resume()\n"
+            "assert(not h:isPaused())\n";
         REQUIRE(ctx.engine().exec(script));
         CHECK(audio.isPlaying(h));
         CHECK(audio.getSoundVolume(h) == doctest::Approx(0.25f));

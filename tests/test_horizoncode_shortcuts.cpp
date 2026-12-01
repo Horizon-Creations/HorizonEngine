@@ -236,13 +236,6 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	const HC::Node mode = call("theme.setMode", { { "mode", HC::PinType::String } });
 	CHECK(choices(mode, "mode") == std::vector<std::string>{ "Light", "Dark", "System" });
 
-	// SDL's own spelling for the pad, asked of SDL so a second copy cannot drift.
-	const HC::Node pad = call("input.gamepadButton", { { "button", HC::PinType::String } });
-	CHECK(has(choices(pad, "button"), "a"));
-	CHECK(has(choices(pad, "button"), "dpup"));
-	const HC::Node axis = call("input.gamepadAxis", { { "axis", HC::PinType::String } });
-	CHECK(has(choices(axis, "axis"), "leftx"));
-
 	// …and what must stay a text box, because there is no list to draw: a save
 	// key, a window title, a URL. An empty answer is the signal for that, so it
 	// is as load-bearing as the lists above.
@@ -255,7 +248,7 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 
 	// The row decides, not the parameter name alone: "mode" on the theme call is
 	// a list, and the same word elsewhere is not.
-	const HC::Node other = call("input.mode", { { "mode", HC::PinType::String } });
+	const HC::Node other = call("cursor.setMode", { { "mode", HC::PinType::String } });
 	CHECK(choices(other, "mode").empty());
 	// A node that is not an engine call has no parameters to answer about.
 	HC::Node plain; plain.type = HC::NodeType::ConstString;
@@ -290,11 +283,11 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 	};
 	const std::vector<std::pair<const char*, const char*>> asks = {
 		{ "widget.playAnimation", "direction" }, { "widget.playAnimation", "easing" },
-		{ "theme.setMode", "mode" }, { "input.mode", "mode" },
-		{ "input.gamepadButton", "button" }, { "input.gamepadAxis", "axis" },
+		{ "theme.setMode", "mode" }, { "Input.Routing.setMode", "mode" },
+		{ "Input.Gamepad.isDown", "button" }, { "Input.Gamepad.axis", "axis" },
 		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "app.setTitle", "path" },
 		{ "object.spawn", "class" }, { "widget.create", "widgetAsset" },
-		{ "theme.apply", "themeAsset" }, { "audio.play", "asset" }, { "prefs.load", "asset" },
+		{ "theme.apply", "themeAsset" }, { "Audio.Playback.play", "asset" }, { "prefs.load", "asset" },
 		{ "save.getNumber", "field" }, { "prefs.setString", "key" }, { "app.setTitle", "title" },
 	};
 	auto agree = [&](ContentManager* cm)

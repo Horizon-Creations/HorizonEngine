@@ -60,6 +60,7 @@ std::string axisSourceName(AxisSource s)
 		case AxisSource::MouseX:              return "MouseX";
 		case AxisSource::MouseY:              return "MouseY";
 		case AxisSource::MouseWheel:          return "MouseWheel";
+		case AxisSource::MouseWheelX:         return "MouseWheelX";
 		case AxisSource::GamepadLeftX:        return "GamepadLeftX";
 		case AxisSource::GamepadLeftY:        return "GamepadLeftY";
 		case AxisSource::GamepadRightX:       return "GamepadRightX";
@@ -76,6 +77,7 @@ AxisSource axisSourceFromName(const std::string& name)
 	if (name == "MouseX")              return AxisSource::MouseX;
 	if (name == "MouseY")              return AxisSource::MouseY;
 	if (name == "MouseWheel")          return AxisSource::MouseWheel;
+	if (name == "MouseWheelX")         return AxisSource::MouseWheelX;
 	if (name == "GamepadLeftX")        return AxisSource::GamepadLeftX;
 	if (name == "GamepadLeftY")        return AxisSource::GamepadLeftY;
 	if (name == "GamepadRightX")       return AxisSource::GamepadRightX;

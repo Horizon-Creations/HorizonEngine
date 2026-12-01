@@ -54,10 +54,8 @@ class ScriptContext;
 // P2Controller deriving from one shared class); spawning a second instance of
 // ONE class at runtime is not there yet.
 //
-// What stays one-player, on purpose: the text-script events and the polling
-// rows (HE::api::input::setActions) carry player 0's actions — they have no
-// player parameter, and handing them everybody's would make player 2's jump
-// look like player 1's. The script rebinding rows act on player 0 as well.
+// Every input event carries the Player it came from (Engine::Input, Input.md),
+// and the polling rows take one (HE::api::input::setActions per player).
 //
 // A project with no PlayerController class still gets its player: the host
 // makes a bare engine Player (no graph), so Gameplay.Player.localPlayer(0), possession
@@ -75,8 +73,8 @@ class ScriptContext;
 // so the routing above says nothing about it — and until setTextScripts existed
 // it simply never heard an action: the pump ran in a Lua project like in any
 // other, with nobody listening. Now every text-script instance of the session
-// receives every action event (onInputPressed/… in Lua, on_input_pressed/… in
-// Python), under the same pause and UI-only silence the graphs get. Which of
+// receives every action event of every player (onInputPressed(self, player,
+// action) and friends, Lua and Python alike), under the same pause and UI-only silence the graphs get. Which of
 // them cares is the script's business: a handler that is not defined costs a
 // table lookup and nothing else. The same tick also publishes the frame's
 // action states to HE::api::input::setActions, the polling twin of the events.
@@ -208,8 +206,7 @@ public:
 	// `device` "keyboard" (keys + mouse buttons) or "gamepad". False when not
 	// running, for an unknown or non-Button action, a bad device name, an
 	// unknown player, or "keyboard" for a player who does not own the desk.
-	// A second call for the same player while one listens replaces it. The
-	// script rows always mean player 0.
+	// A second call for the same player while one listens replaces it.
 	bool        rebindBegin(const std::string& action, const std::string& device,
 	                        size_t player = 0);
 	// Every player's capture.
@@ -263,6 +260,8 @@ private:
 	// describes: to that player's controller, and additionally to whatever it
 	// possesses (no controller at all: to the fallback characters).
 	void fireInputEvent(size_t player, const std::string& event, const HorizonCode::Value& arg);
+	// The ::Engine::Player handle (object reference) of local player `player`.
+	uint32_t playerRef(size_t player) const;
 
 	// Drop fallback characters whose instance the runtime no longer has.
 	void pruneDeadCharacters();

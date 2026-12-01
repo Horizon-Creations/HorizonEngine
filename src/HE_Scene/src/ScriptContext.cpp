@@ -388,6 +388,7 @@ static void luaPushFieldValue(lua_State* L, const HorizonCode::Value& v, int dep
     case P::Double: lua_pushnumber(L, v.d); break;
     case P::Int:    lua_pushinteger(L, v.i); break;
     case P::Enum:   lua_pushinteger(L, v.i); break;
+    case P::Ref:    lua_pushinteger(L, static_cast<lua_Integer>(v.ref)); break;   // an object reference (a Player)
     case P::String: lua_pushstring(L, v.s.c_str()); break;
     case P::Vec2:
         lua_createtable(L, 2, 0);
@@ -1754,31 +1755,6 @@ bool ScriptContext::callOnUIEvent(ScriptEngine::InstanceId id, UIScriptEvent ev)
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b;
     HE_SCRIPT_CALL("onUIEvent", b->callOnUIEvent(rawId(id), ev));
-}
-
-bool ScriptContext::callOnInputPressed(ScriptEngine::InstanceId id, const std::string& action)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputPressed", b->callOnInputPressed(rawId(id), action));
-}
-
-bool ScriptContext::callOnInputReleased(ScriptEngine::InstanceId id, const std::string& action)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputReleased", b->callOnInputReleased(rawId(id), action));
-}
-
-bool ScriptContext::callOnInputAxis(ScriptEngine::InstanceId id, const std::string& action, float value)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputAxis", b->callOnInputAxis(rawId(id), action, value));
-}
-
-bool ScriptContext::callOnInputAxis2D(ScriptEngine::InstanceId id, const std::string& action,
-                                      float x, float y)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputAxis2D", b->callOnInputAxis2D(rawId(id), action, x, y));
 }
 
 bool ScriptContext::callOnTimer(ScriptEngine::InstanceId id, int handle)

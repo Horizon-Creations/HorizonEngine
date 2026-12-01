@@ -344,7 +344,7 @@ TEST_CASE("GameLogic services: input reaches a loaded C++ module through the C A
 
     HE::api::input::setKeysDown({ "W", "Space" });
     HE::api::input::setMouse({ 320.0f, 240.0f }, { -4.0f, 7.0f },
-                             (1u << 0) | (1u << 2), 2.5f);
+                             (1u << 0) | (1u << 2), { 0.0f, 2.5f });
     CHECK(probe->doKeyDown("W"));
     CHECK(probe->doKeyDown("Space"));
     CHECK_FALSE(probe->doKeyDown("Escape"));
@@ -408,14 +408,14 @@ TEST_CASE("GameLogic services: input reaches a loaded C++ module through the C A
         // half of the two-call fetch is what brings it across.
         const std::string longConflict(300, 'x');
         HE::api::input::setBindingService({
-            [&](const std::string& a, const std::string& d)
+            [&](const std::string& a, const std::string& d, size_t)
             { begunAction = a; begunDevice = d; listening = true; return true; },
             [&]() { ++cancels; listening = false; },
             [&]() { return listening; },
-            [&]() { return longConflict; },
-            [&](const std::string& a, const std::string& d)
+            [&](size_t) { return longConflict; },
+            [&](const std::string& a, const std::string& d, size_t)
             { namedAction = a; namedDevice = d; return std::string("Space / C"); },
-            [&]() { ++resets; },
+            [&](size_t) { ++resets; },
             [&]() { ++saves; return true; } });
 
         CHECK(probe->doRebindBegin("Jump", "gamepad"));

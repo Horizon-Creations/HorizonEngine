@@ -1361,12 +1361,12 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 	// call into the SAME one, one after the other.
 	std::vector<std::string> calls;
 	HE::api::input::setBindingService({
-		[&](const std::string& a, const std::string& d) { calls.push_back("begin " + a + " " + d); return true; },
+		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("begin " + a + " " + d); return true; },
 		[&]() { calls.push_back("cancel"); },
 		[&]() { calls.push_back("busy?"); return true; },
-		[&]() { calls.push_back("conflict?"); return std::string("Crouch, Use"); },
-		[&](const std::string& a, const std::string& d) { calls.push_back("name " + a + " " + d); return std::string("Left Mouse Button"); },
-		[&]() { calls.push_back("reset"); },
+		[&](size_t) { calls.push_back("conflict?"); return std::string("Crouch, Use"); },
+		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("name " + a + " " + d); return std::string("Left Mouse Button"); },
+		[&](size_t) { calls.push_back("reset"); },
 		[&]() { calls.push_back("save"); return true; } });
 
 	ParityPair p("fix/input_rebind");
@@ -1375,7 +1375,8 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 	CHECK(p.var("ok").b);
 	CHECK(p.var("busy").b);
 	CHECK(p.var("name").s == "Left Mouse Button");
-	CHECK(p.var("conflict").s == "Crouch, Use");
+	REQUIRE(p.var("conflict").items.size() == 2);   // the host's ", "-joined text, as a list
+	CHECK(p.var("conflict").items[1].s == "Use");
 	CHECK(p.var("saved").b);
 	const std::vector<std::string> one = {
 		"begin Jump gamepad", "busy?", "name Fire keyboard", "conflict?", "cancel", "reset", "save" };

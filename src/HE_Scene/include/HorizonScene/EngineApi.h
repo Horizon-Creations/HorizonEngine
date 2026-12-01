@@ -1541,8 +1541,13 @@ namespace audio {
     void stop(Ctx&, int handle);
     void stopAll(Ctx&);
     bool isPlaying(Ctx&, int handle);
-    void setBusVolume(Ctx&, const std::string& bus, float volume);
+    // The game's runtime layer of a bus (Engine::Audio::Mixer), "Master" = the
+    // master: multiplied with the project's and the player's volume, never saved.
+    // Clamped 0..2; an unknown bus or a non-finite value warns and changes nothing.
+    void  setRuntimeBusVolume(Ctx&, const std::string& bus, float volume);
+    float runtimeBusVolume(Ctx&, const std::string& bus);   // 1 when never set
     void setSoundPosition(Ctx&, int handle, const glm::vec3& pos); // move a spatial sound
+    glm::vec3 soundPosition(Ctx&, int handle);   // zero for a 2D or gone sound
     // While held, play()/playAt() start nothing and return 0. The editor holds
     // it for as long as an application's live preview runs: the preview plays
     // no sound (every edit re-runs its OnInit).
@@ -1567,6 +1572,7 @@ namespace audio {
     void  setPitch(Ctx&, int handle, float pitch);
     float getPitch(Ctx&, int handle);
     void  setLooping(Ctx&, int handle, bool loop);
+    bool  isLooping(Ctx&, int handle);
     // Playhead and length in SECONDS of the clip (its own sample rate, so pitch
     // does not distort them — see AudioEngine::getSoundCursorFrames). seek()
     // clamps to the clip; a negative time goes to the start. "Time", not
@@ -3054,7 +3060,9 @@ namespace player {
 // Getters are pure (constant within a frame) → pure data nodes in HorizonCode.
 namespace input {
     // App hooks (populate the snapshot).
-    void setMouse(const glm::vec2& pos, const glm::vec2& delta, uint32_t buttonMask, float scroll);
+    // `scroll` is the wheel's travel this frame: x horizontal, y vertical
+    // (positive away from the user).
+    void setMouse(const glm::vec2& pos, const glm::vec2& delta, uint32_t buttonMask, const glm::vec2& scroll);
     void setKeysDown(const std::vector<std::string>& downKeyNames);
     void clear();
     // Push the current SDL keyboard/mouse state into the snapshot above, so the
@@ -3069,8 +3077,9 @@ namespace input {
     // it only exists as motion events, accumulated by Input. Until this took a
     // parameter it was hardcoded to zero, which is why the "Mouse Delta" node
     // has always answered (0,0). Pass 0,0 where the mouse is not the caller's
-    // to give (the editor outside play mode).
-    void pushSdlSnapshot(float dx = 0.0f, float dy = 0.0f);
+    // to give (the editor outside play mode). `wheel` is the frame's wheel travel
+    // (both axes), handed in for the same reason.
+    void pushSdlSnapshot(float dx = 0.0f, float dy = 0.0f, const glm::vec2& wheel = glm::vec2(0.0f));
     // App hook: the merged gamepad state for this frame. PUSHED, not polled —
     // Input (HE_Core) owns the SDL devices, and this snapshot deliberately has
     // no second opinion about them (the mouse-delta ownership conflict that
@@ -3083,10 +3092,10 @@ namespace input {
                     const bool* buttons, size_t buttonCount);
     // Script queries.
     bool      keyDown(const std::string& name);
-    bool      mouseButton(int index);    // 0 = left, 1 = right, 2 = middle
+    bool      mouseButton(int index);    // 0 = left, 1 = right, 2 = middle, 3/4 = X1/X2
     glm::vec2 mousePosition();
     glm::vec2 mouseDelta();
-    float     scrollDelta();
+    glm::vec2 scrollDelta();
     // Gamepad queries. Names are SDL's mapping-string tables, Xbox layout:
     // buttons "a"/"b"/"x"/"y"/"leftshoulder"/"dpup"/…, axes "leftx"/"lefty"/
     // "rightx"/"righty"/"lefttrigger"/"righttrigger". Sticks read -1..+1
@@ -3136,12 +3145,13 @@ namespace input {
     // pull this one in (same shape as RumbleSink).
     struct BindingService
     {
-        std::function<bool(const std::string& action, const std::string& device)> rebindBegin;
+        // `player` is the local player's index (0 = player 1).
+        std::function<bool(const std::string& action, const std::string& device, size_t player)> rebindBegin;
         std::function<void()>                                                     rebindCancel;
         std::function<bool()>                                                     isRebinding;
-        std::function<std::string()>                                              rebindConflict;
-        std::function<std::string(const std::string& action, const std::string& device)> bindingName;
-        std::function<void()>                                                     resetBindings;
+        std::function<std::string(size_t player)>                                 rebindConflict;
+        std::function<std::string(const std::string& action, const std::string& device, size_t player)> bindingName;
+        std::function<void(size_t player)>                                        resetBindings;
         std::function<bool()>                                                     saveBindings;
     };
     void setBindingService(BindingService service);   // host hook; {} uninstalls
@@ -3165,15 +3175,15 @@ namespace input {
     //   "A (South)", "Left Mouse Button"); several joined with " / ", "" none.
     // resetBindings: drop every player binding (the project's again). Not saved
     //   until saveBindings.
-    // saveBindings: persist the player's bindings in prefs (key
-    //   "input.overrides.0"; a later per-player step adds 1, 2, …). Loaded
-    //   again at the start of every session.
-    bool        rebindBegin(const std::string& action, const std::string& device);
+    // saveBindings: persist every player's bindings in prefs (key
+    //   "input.overrides.<player>"). Loaded again at the start of every session.
+    // Cancel, isRebinding and save act on every player at once.
+    bool        rebindBegin(const std::string& action, const std::string& device, size_t player = 0);
     void        rebindCancel();
     bool        isRebinding();
-    std::string rebindConflict();
-    std::string bindingName(const std::string& action, const std::string& device);
-    void        resetBindings();
+    std::string rebindConflict(size_t player = 0);
+    std::string bindingName(const std::string& action, const std::string& device, size_t player = 0);
+    void        resetBindings(size_t player = 0);
     bool        saveBindings();
 
     // ── The player's stick deadzone (settings, see namespace settings) ───────
@@ -3204,14 +3214,15 @@ namespace input {
         bool  down = false, pressed = false, released = false;
         float x = 0.0f, y = 0.0f;   // Axis: x; Axis2D: x and y; Button: 0
     };
-    void setActions(std::vector<ActionState> states);
-    void clearActions();
-    // Script queries. Unknown name → false / 0.
-    bool      actionDown(const std::string& name);      // held this frame
-    bool      actionPressed(const std::string& name);   // went down this frame
-    bool      actionReleased(const std::string& name);  // went up this frame
-    float     actionAxis(const std::string& name);
-    glm::vec2 actionAxis2D(const std::string& name);
+    // One list per local player (`player` = its index, 0 = player 1).
+    void setActions(std::vector<ActionState> states, size_t player = 0);
+    void clearActions();   // every player's
+    // Script queries. Unknown name or player → false / 0.
+    bool      actionDown(const std::string& name, size_t player = 0);      // held this frame
+    bool      actionPressed(const std::string& name, size_t player = 0);   // went down this frame
+    bool      actionReleased(const std::string& name, size_t player = 0);  // went up this frame
+    float     actionAxis(const std::string& name, size_t player = 0);
+    glm::vec2 actionAxis2D(const std::string& name, size_t player = 0);
 
     // ── Input routing: whose input this frame is ─────────────────────────────
     // The switch a PlayerController flips between "the game is being played"
@@ -3240,21 +3251,11 @@ namespace input {
     // the two are separate decisions: a cutscene with no cursor is still
     // GameOnly, and a pause menu may want the cursor its game already showed.
     enum class Mode : std::uint8_t { GameOnly = 0, GameAndUI = 1, UIOnly = 2 };
-    // Host + C++ side. The apps read mode() every frame to route; setMode is
-    // what the three script functions below land on, and what an app calls to
-    // put the mode back to the default when a play session begins or ends.
+    // The apps read mode() every frame to route; setMode is what
+    // Engine::Input::Routing::setMode lands on, and what an app calls to put the
+    // mode back to the default when a play session begins or ends.
     void setMode(Mode m);
     Mode mode();
-
-    // Script side. Three functions rather than one taking a number, because
-    // that is what a node palette can read: "Set Input Mode: UI Only" says
-    // what it does, "Set Input Mode(2)" does not.
-    void setModeGameOnly();
-    void setModeGameAndUI();
-    void setModeUIOnly();
-    // "GameOnly" / "GameAndUI" / "UIOnly" — for a debug readout, and so a graph
-    // can branch on the state it did not set itself.
-    std::string modeName();
 }
 
 // ── Machine-readable registry ─────────────────────────────────────────────────

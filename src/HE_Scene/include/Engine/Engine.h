@@ -31,6 +31,13 @@
 #include <Engine/Rendering/Material.h>
 #include <Engine/Rendering/Effects.h>
 #include <Engine/Audio/AudioBus.h>
+#include <Engine/Audio/Playback.h>
+#include <Engine/Audio/Mixer.h>
+#include <Engine/Input/Keyboard.h>
+#include <Engine/Input/Mouse.h>
+#include <Engine/Input/Gamepad.h>
+#include <Engine/Input/Actions.h>
+#include <Engine/Input/Routing.h>
 #include <Engine/Settings/Settings.h>
 #include <Engine/Physics/Contact.h>
 #include <Engine/Physics/Body.h>

@@ -804,20 +804,26 @@ TEST_CASE("ScriptContext: registry-driven horizon.random.* (Python)")
 // inside Python — the point is entirely on the C++ side of the boundary.
 static const char* kPyAudio = R"py(
 import horizon
+import Engine
 
 class BusUser(horizon.Behavior):
     def on_start(self):
-        horizon.audio.setBusVolume("SFX", 0.25)
-        # The per-instance transport rows are bound from the same registry; a
-        # missing one is an AttributeError here, which fails on_start. Handle 0
-        # is nobody, so the answers are the neutral ones and nothing is touched.
-        assert horizon.audio.isPaused(0) is False
-        assert horizon.audio.getPitch(0) == 1.0
-        assert horizon.audio.getLength(0) == 0.0
-        horizon.audio.pause(0)
-        horizon.audio.resume(0)
-        horizon.audio.setVolume(0, 0.5)
-        horizon.audio.seek(0, 1.0)
+        Engine.Audio.Mixer.setVolume("SFX", 0.25)
+        assert Engine.Audio.Mixer.volume("SFX") == 0.25
+        # The Sound's rows are bound from the same registry; a missing one is an
+        # AttributeError here, which fails on_start. Sound 0 is nobody, so the
+        # answers are the neutral ones and nothing is touched.
+        s = Engine.Sound(0)
+        assert s.isPaused() is False
+        assert s.pitch() == 1.0
+        assert s.length() == 0.0
+        s.pause()
+        s.resume()
+        s.setVolume(0.5)
+        s.seek(1.0)
+        # Two results: the Sound and whether it started (a path that is no asset).
+        sound, ok = Engine.Audio.Playback.play("Sounds/missing.hasset")
+        assert ok is False and int(sound) == 0
 )py";
 
 TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine")
@@ -830,11 +836,12 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
     // ACROSS THE MODULE BOUNDARY, out of a dylib loaded at run time, exactly as
     // hostQuitHandler() already was. A missing export would not fail the build.
     //
-    // Headless mode is required, not incidental: setBusVolume early-outs on
+    // Headless mode is required, not incidental: Mixer.setVolume early-outs on
     // !isInitialized(), so an uninitialised engine answers 1.0 either way.
     HorizonWorld world;
     AudioEngine  audio;
     REQUIRE(audio.init(/*noDevice=*/true));
+    REQUIRE(audio.createBus("SFX"));
 
     {
         ScriptContext ctx(world);
@@ -850,8 +857,8 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
 
         // BEFORE THE CHANGE: the plugin's Ctx had audio == nullptr and this was
         // still 1.0 — a Python game with a full soundtrack and no sound.
-        CHECK(audio.hasBus("SFX"));
-        CHECK(audio.getBusVolume("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // the project's fader untouched
     }
     CHECK(ScriptContext::hostServices().audio == nullptr);   // withdrawn with the context
     audio.shutdown();
@@ -864,8 +871,8 @@ import horizon, Engine
 class TimeInputUser(horizon.Behavior):
     def on_start(self):
         dt = Engine.Core.Time.deltaTime()
-        sp = 1.0 if horizon.input.keyDown("Space") else 0.0
-        mx, my = horizon.input.mousePosition()
+        sp = 1.0 if Engine.Input.Keyboard.isDown(Engine.Input.Key.Space) else 0.0
+        mx, my = Engine.Input.Mouse.position()
         Engine.World.Transform.setPosition(self.entity_id, dt, sp, mx)
 )py";
 
@@ -874,7 +881,7 @@ TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Python)")
     HE::api::time::reset();
     HE::api::time::advance(0.5f);
     HE::api::input::setKeysDown({ "Space" });
-    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, 0u, 0.0f);
+    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, 0u, { 0.0f, 0.0f });
 
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1345,13 +1352,14 @@ class Ears(horizon.Behavior):
         self.ax = 0.0
         self.ay = 0.0
         self.timer = 0
-    def on_input_pressed(self, action):
-        self.log += "+" + action
-    def on_input_released(self, action):
+    # Input events carry the player first (the Ref of its Player object).
+    def onInputPressed(self, player, action):
+        self.log += "+" + action + str(player)
+    def onInputReleased(self, player, action):
         self.log += "-" + action
-    def on_input_axis(self, action, value):
+    def onInputAxis(self, player, action, value):
         self.axis = value
-    def on_input_axis2d(self, action, x, y):
+    def onInputAxis2D(self, player, action, x, y):
         self.ax = x
         self.ay = y
     def on_timer(self, handle):
@@ -1374,24 +1382,26 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
 
-    CHECK(ctx.callOnInputPressed(id, "Jump"));
-    CHECK(ctx.callOnInputReleased(id, "Jump"));
-    CHECK(ctx.callOnInputAxis(id, "Move", 0.5f));
-    CHECK(ctx.callOnInputAxis2D(id, "Look", 0.25f, 0.75f));
+    using HorizonCode::Value;
+    const Value player = Value::ofRef(7);
+    CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputReleased", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputAxis", { player, Value::ofString("Move"), Value::ofFloat(0.5f) }));
+    CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.25f),
+                                             Value::ofFloat(0.75f) }));
     CHECK(ctx.callOnTimer(id, 17));
     REQUIRE(ctx.callOnUpdate(id, 0.0f));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(10.0f));     // "+Jump-Jump"
+    CHECK(t.position.x == doctest::Approx(11.0f));     // "+Jump7-Jump"
     CHECK(t.position.y == doctest::Approx(0.5f + 2.5f + 75.0f));
     CHECK(t.position.z == doctest::Approx(17.0f));
 
-    // A script without the handlers is a no-op success, like every other
-    // optional callback — this is what lets the pump fire at EVERY instance.
+    // A script without the handlers does not claim the call (callRpc answers
+    // false), and nothing fails — this is what lets the pump fire at EVERY instance.
     REQUIRE(ctx.loadScript("deaf", kSpeedEcho, HE::ScriptLanguage::Python));
     auto d = ctx.createInstance("deaf", makeEntity(world, "Deaf"));
-    CHECK(ctx.callOnInputPressed(d, "Jump"));
-    CHECK(ctx.callOnInputAxis2D(d, "Look", 1.0f, 1.0f));
+    CHECK_FALSE(ctx.callRpc(d, "onInputPressed", { player, Value::ofString("Jump") }));
     CHECK(ctx.callOnTimer(d, 1));
     CHECK(ctx.callOnCheatDetected(d, 1));
 }

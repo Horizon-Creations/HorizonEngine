@@ -280,7 +280,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 4. done — World + Content: part A (step 5b: Level, Entity, Transform, Streaming, Content), part B (step 5c: Water, Weather, Environment, Trails)
 5. done — Physics + Animation, step 6a
 6. done — Gameplay (automatic Player), step 6b; PlayerId → Player is the Net step's
-7. Audio + Input (input events carry the Player). Checkpoint.
+7. done — Audio + Input (input events carry the Player), step 7a. Checkpoint.
 8. UI (widget, ui, theme, dialog, cursor)
 9. Net + Http
 10. AntiCheat + Storage (save, prefs, fs, db)
@@ -334,4 +334,13 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Events:** `OnPossessed(Character)` / `OnCharacterDestroyed(Character)` on the Player class (HC, compiled hook, native `Gameplay::Player`), fired by a per-tick possession diff in `PlayerHost::tick` (one frame late); a destroyed character is unpossessed. Not delivered to Lua/Python (they have no Player object).
 - **Look pitch** tilts the camera rig that follows the character (`CameraRigComponent::followedEntity`, applied in MovementSystem, clamped).
 - **Open:** the HorizonCode/on-disk class name stays `PlayerController` (renaming breaks every saved controller asset). One Player per Player class; a second instance of one class for couch co-op is not built. `Net::PlayerId` → `Player` belongs to the Net step. `local` is a Lua keyword: Lua writes `Engine.Gameplay.Player.localPlayer(0)` (rename if the owner prefers). Template graphs migrated (third person); `MoveSpace` enum deferred.
+
+### Done: Audio + Input, step 7a
+- **Rows (46):** `Audio.Playback.{play,playAt,stopAll}` + `Audio.Playback.Sound.*` (16, with `isLooping`/`position`), `Audio.Mixer.{setVolume,volume}`; `Input.Keyboard.isDown`, `Input.Mouse.{isDown,position,delta,scrollDelta}`, `Input.Gamepad.*` (6), `Input.Actions.*` (12, `rebindConflicts` a String list), `Input.Routing.{setMode,mode}`. Headers `Engine/Audio/{Playback,Mixer}.h`, `Engine/Input/{Keyboard,Mouse,Gamepad,Actions,Routing}.h`; impl `src/Engine/{Audio,Input}.cpp`.
+- **Gone:** every `audio.*` and `input.*` row; `HE::api::audio::setBusVolume`, `input::{setModeGameOnly,setModeGameAndUI,setModeUIOnly,modeName}`; the `IScriptBackend::callOnInput*` hooks (Lua, Python, ScriptContext); `audio`/`input` left `isScriptGroup`, `input` left `kFreeGroups`; the gamepad string dropdowns in HcEditorUtil.
+- **Handles/enums:** `::Engine::Sound` (`Audio.Playback.Sound`); `AudioBus` gains `isValid/setVolume/volume`. Enums `Input.Key` (scancode table in Input.cpp, append-only, tested one-to-one against SDL), `MouseButton` (X1/X2), `GamepadButton`/`GamepadAxis` (static_assert against SDL), `InputDevice`, `InputMode`. `play`/`playAt` answer `PlayResult{sound, success}`.
+- **Mixer:** a third factor `AudioEngine::setBusRuntimeGain`/`setMasterRuntimeGain` (fader × player × runtime), reset at editor Play stop; an unknown bus warns and is no longer created.
+- **Input feed:** the snapshot carries X1/X2 and both wheel axes (`MouseFrame::wheelX`, `pushSdlSnapshot(dx, dy, wheel)`); action states per local player (`setActions(states, player)`); `BindingService` takes the player index; new axis source `MouseWheelX` (X1/X2 were bindable already). Enum pin defaults now survive the file (number when no entry name; the editor adopts the pin's typeName) — they were lost on reload before.
+- **Events:** `onInputPressed/Released(player, action)`, `onInputAxis(player, action, v)`, `onInputAxis2D(player, action, x, y)` reach Lua/Python through `callRpc` for every local player (Ref crosses as an integer now); native `Object::onInput*` take `const Engine::Player&` (the event's elem). HorizonCode's `Input.<Action>.*` nodes have no Player pin (the receiving Player is self).
+- **Open:** `AudioBus(name)`/`name()` rows (the HC pin is the name already); cancel/isRebinding/save act on all players (`shortcut:` in Actions.h); wheel notches as button bindings; HorizonCode's Input nodes have no Player pin although `onInputPressed/Released` are marked done; script errors inside input handlers are not logged (as for the collision/water callRpc events); merged hover events belong to the UI step (UI.md); Lua/Python get the event Player as a number.
 

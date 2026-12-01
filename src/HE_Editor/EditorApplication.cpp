@@ -3444,10 +3444,11 @@ void EditorApplication::OnRender(float dt)
 		// otherwise jump the moment play resumes.
 		HE::api::time::advance(simulating ? dt : 0.0f);
 		// Same ownership rule as the player host below: the Mouse Delta node
-		// reads a movement only while play mode holds the mouse.
+		// reads a movement (and the wheel) only while play mode holds the mouse.
 		HE::api::input::pushSdlSnapshot(
 			m_playMouseCaptured ? input().mouse().dx : 0.0f,
-			m_playMouseCaptured ? input().mouse().dy : 0.0f);
+			m_playMouseCaptured ? input().mouse().dy : 0.0f,
+			m_playMouseCaptured ? glm::vec2(input().mouse().wheelX, input().mouse().wheel) : glm::vec2(0.0f));
 		// A click that landed on an in-game widget belongs to the UI alone.
 		// Swallowing it where the widgets are processed would not be enough —
 		// scripts poll the buttons straight out of this snapshot — so they are
@@ -3465,7 +3466,7 @@ void EditorApplication::OnRender(float dt)
 		if (inputMode == HE::api::input::Mode::UIOnly)
 		{
 			HE::api::input::setKeysDown({});
-			HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, 0.0f);
+			HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
 		}
 		else if (!m_playMouseCaptured && m_editorWorld &&
 		         m_editorWorld->widgets().pointerOverUI())
@@ -16961,6 +16962,7 @@ void EditorApplication::setPlayMode(bool play)
 			if (m_audioEngine.isInitialized())
 			{
 				m_audioEngine.resetPlayerGains();
+				m_audioEngine.resetRuntimeGains();
 				m_audioEngine.applyBusConfig(m_projectManager.currentProject().audioBuses);
 			}
 		}

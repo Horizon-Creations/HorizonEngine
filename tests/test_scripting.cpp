@@ -231,9 +231,6 @@ TEST_CASE("ScriptEngine: every handler on an unknown instance fails with the sam
     expectInvalid(engine.callOnStart(bad));
     expectInvalid(engine.callOnUpdate(bad, 0.016f));
     expectInvalid(engine.callOnAnimationNotify(bad, "n"));
-    expectInvalid(engine.callOnInputPressed(bad, "a"));
-    expectInvalid(engine.callOnInputAxis(bad, "a", 1.0f));
-    expectInvalid(engine.callOnInputAxis2D(bad, "a", 1.0f, 2.0f));
     expectInvalid(engine.callOnTimer(bad, 3));
     expectInvalid(engine.callOnCheatDetected(bad, 3));
     expectInvalid(engine.callOnNetEvent(bad, NetScriptEvent::Connected, 0));
@@ -632,47 +629,34 @@ TEST_CASE("ScriptEngine: injectProperties on invalid instance is a no-op")
     CHECK(engine.lastError().empty());
 }
 
-// ─── Input actions and timers ────────────────────────────────────────────────
-// The handlers the PlayerHost pump and TimerSystem reach; the two-dimensional
-// axis is the one shape the host-level test does not exercise.
+// ─── Timers ──────────────────────────────────────────────────────────────────
+// The handler TimerSystem reaches. (Input actions arrive through callRpc with
+// the player first: test_player_host.cpp, test_python_scripting.cpp.)
 static const char* kEarsScript = R"lua(
 local M = {}
-function M.onStart(self) self.log = "" self.x = 0 self.y = 0 self.timer = 0 end
-function M.onInputPressed(self, action)  self.log = self.log .. "+" .. action end
-function M.onInputReleased(self, action) self.log = self.log .. "-" .. action end
-function M.onInputAxis2D(self, action, x, y) self.x = x self.y = y end
+function M.onStart(self) self.timer = 0 end
 function M.onTimer(self, handle) self.timer = handle end
-function M.onUpdate(self, dt)
-    _log = self.log; _x = self.x; _y = self.y; _timer = self.timer
-end
+function M.onUpdate(self, dt) _timer = self.timer end
 return M
 )lua";
 
-TEST_CASE("ScriptEngine: input action and timer handlers receive their arguments")
+TEST_CASE("ScriptEngine: the timer handler receives its argument")
 {
     ScriptEngine engine;
     REQUIRE(engine.loadScript("ears", kEarsScript));
     const auto id = engine.createInstance("ears", 1);
     REQUIRE(engine.callOnStart(id));
 
-    CHECK(engine.callOnInputPressed(id, "Jump"));
-    CHECK(engine.callOnInputReleased(id, "Jump"));
-    CHECK(engine.callOnInputAxis2D(id, "Look", 0.25f, -1.0f));
     CHECK(engine.callOnTimer(id, 42));
     REQUIRE(engine.callOnUpdate(id, 0.0f));
-
-    CHECK(engine.getGlobalString("_log") == "+Jump-Jump");
-    CHECK(engine.getGlobalNumber("_x") == doctest::Approx(0.25));
-    CHECK(engine.getGlobalNumber("_y") == doctest::Approx(-1.0));
     CHECK(engine.getGlobalNumber("_timer") == doctest::Approx(42.0));
 
-    // Missing handlers are a no-op success: the pump fires at every instance.
+    // A missing handler is a no-op success: the pump fires at every instance.
     REQUIRE(engine.loadScript("counter", kCounterScript));
     const auto deaf = engine.createInstance("counter", 2);
-    CHECK(engine.callOnInputAxis(deaf, "Move", 1.0f));
     CHECK(engine.callOnTimer(deaf, 1));
     CHECK(engine.lastError().empty());
 
     // An unknown instance is the usual error, not a crash.
-    CHECK_FALSE(engine.callOnInputPressed(9999, "Jump"));
+    CHECK_FALSE(engine.callOnTimer(9999, 1));
 }

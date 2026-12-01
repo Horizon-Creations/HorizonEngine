@@ -1580,96 +1580,96 @@ namespace
 	  "-1 for a player that is not local." },
 
 	// ── Input ────────────────────────────────────────────────────────────────
-	{ "input.keyDown",
-	  "Is this key held down right now? The name is SDL's spelling (\"W\", "
-	  "\"Space\", \"Escape\"). True for as long as it is held, so use it for "
-	  "movement and put one-shot actions behind an Input Action instead." },
-	{ "input.mouseButton",
-	  "Is this mouse button held? 0 left, 1 right, 2 middle." },
-	{ "input.mousePosition",
+	{ "Input.Keyboard.isDown",
+	  "Is this key held down right now? The key is its place on the keyboard, so "
+	  "W stays where W is on any layout. True for as long as it is held, so use it "
+	  "for movement and put one-shot actions behind an Input Action instead." },
+	{ "Input.Mouse.isDown",
+	  "Is this mouse button held? Left, Right, Middle, and the two side buttons "
+	  "X1 and X2 (back and forward)." },
+	{ "Input.Mouse.position",
 	  "The pointer's position in window pixels, measured from the top-left." },
-	{ "input.mouseDelta",
+	{ "Input.Mouse.delta",
 	  "How far the pointer moved since the previous frame, in pixels. This is what "
 	  "mouse look reads — not the position, which stops changing once the cursor "
 	  "is captured." },
-	{ "input.scrollDelta",
-	  "How far the wheel turned this frame; positive is away from the user." },
-	{ "input.gamepadConnected",
+	{ "Input.Mouse.scrollDelta",
+	  "How far the wheel turned this frame: X sideways (a tilting wheel or a "
+	  "trackpad), Y up and down, positive away from the user." },
+	{ "Input.Gamepad.isConnected",
 	  "Is a gamepad plugged in? Worth checking before showing button prompts." },
-	{ "input.gamepadButton",
-	  "Is this gamepad button held? SDL's names, so \"a\", \"b\", \"dpup\" — not "
-	  "\"south\" and not \"cross\"." },
-	{ "input.gamepadAxis",
-	  "A gamepad axis from -1 to 1, deadzone already applied. Names are SDL's: "
-	  "\"leftx\", \"lefty\", \"righttrigger\"." },
-	{ "input.rumble",
+	{ "Input.Gamepad.isDown",
+	  "Is this gamepad button held? Buttons are named by where they sit: South is "
+	  "A on an Xbox pad and Cross on a PlayStation one." },
+	{ "Input.Gamepad.axis",
+	  "A stick from -1 to 1 (down is positive on the Y axes) or a trigger from 0 "
+	  "to 1, the stick deadzone already applied." },
+	{ "Input.Gamepad.rumble",
 	  "Vibrate every connected gamepad. Low is the heavy motor (explosions, "
 	  "engines), high the light one (footsteps, ticks), both 0 to 1. Duration in "
 	  "seconds; 0 or less keeps going until Stop Gamepad Rumble. A new call "
 	  "replaces the running rumble, it does not add to it. Stops by itself when "
 	  "the game pauses or play mode ends. Ok is false when no pad could rumble." },
-	{ "input.rumbleTriggers",
+	{ "Input.Gamepad.rumbleTriggers",
 	  "Vibrate the trigger motors (Xbox One/Series, DualSense only; elsewhere Ok "
 	  "is false and nothing happens). Left and right 0 to 1, duration as for "
 	  "Rumble Gamepad. Independent of the main motors." },
-	{ "input.stopRumble",
+	{ "Input.Gamepad.stopRumble",
 	  "Stop all gamepad rumble at once, main motors and triggers, on every pad." },
-	{ "input.rebindBegin",
+	{ "Input.Actions.beginRebind",
 	  "Let the player choose a new button for an input action (by the name of its "
-	  "InputAction asset, \"Jump\"). Device is \"keyboard\" (keys and mouse buttons) "
-	  "or \"gamepad\"; only that half of the action's bindings is replaced. The next "
-	  "press on that device is taken, not the one still held from the click that "
-	  "started it. Escape or the pad's Start button cancels. While it listens, "
-	  "gameplay actions and menu navigation are silent. Button actions only; Ok is "
-	  "false for an axis, an unknown action or outside a running game." },
-	{ "input.rebindCancel",
+	  "InputAction asset, \"Jump\"). Device Keyboard covers keys and mouse buttons; "
+	  "only that half of the action's bindings is replaced. The next press on that "
+	  "device is taken, not the one still held from the click that started it. "
+	  "Escape or the pad's Start button cancels. While it listens, gameplay "
+	  "actions and menu navigation are silent. Button actions only; Ok is false "
+	  "for an axis, an unknown action or outside a running game. Player unwired "
+	  "is player 1." },
+	{ "Input.Actions.cancelRebind",
 	  "Stop a running rebind without changing anything." },
-	{ "input.isRebinding",
+	{ "Input.Actions.isRebinding",
 	  "True from Rebind Input Action until the chosen button is let go again (or "
 	  "the rebind was cancelled). Poll it to know when to refresh the labels." },
-	{ "input.rebindConflict",
-	  "After a rebind: the other actions the new button also triggers, separated "
-	  "by commas, or empty when there are none. The binding is made anyway, so a "
-	  "settings menu can warn and let the player decide." },
-	{ "input.bindingName",
-	  "What an action is bound to on a device (\"keyboard\" or \"gamepad\"), "
-	  "readable: \"Space\", \"A (South)\", \"Left Mouse Button\". Several are joined "
-	  "with \" / \", nothing bound is empty. Keys use the player's keyboard layout." },
-	{ "input.resetBindings",
+	{ "Input.Actions.rebindConflicts",
+	  "After a rebind: the other actions the new button also triggers, as a list, "
+	  "empty when there are none. The binding is made anyway, so a settings menu "
+	  "can warn and let the player decide." },
+	{ "Input.Actions.bindingName",
+	  "What an action is bound to on a device, readable: \"Space\", \"A (South)\", "
+	  "\"Left Mouse Button\". Several are joined with \" / \", nothing bound is "
+	  "empty. Keys use the player's keyboard layout." },
+	{ "Input.Actions.resetBindings",
 	  "Throw away every binding the player chose and go back to the project's "
 	  "mapping contexts. Use Save Input Bindings to make that stick." },
-	{ "input.saveBindings",
-	  "Store the player's bindings in the preferences file, so the next start of "
+	{ "Input.Actions.saveBindings",
+	  "Store the players' bindings in the preferences file, so the next start of "
 	  "the game loads them again. Unsaved rebinds last until the game ends." },
-	{ "input.actionDown",
+	{ "Input.Actions.isDown",
 	  "Whether an input action (by the name of its InputAction asset, \"Jump\") "
-	  "is held this frame. The polling twin of the Input.<Action>.Pressed event: "
-	  "ask this inside Tick rather than keeping a flag yourself. Reads as "
-	  "released while the game is paused or the UI has the input." },
-	{ "input.actionPressed",
+	  "is held this frame for this player (unwired: player 1). The polling twin "
+	  "of the action's Pressed event: ask this inside Tick rather than keeping a "
+	  "flag yourself. Reads as released while the game is paused or the UI has "
+	  "the input." },
+	{ "Input.Actions.wasPressed",
 	  "Whether an input action went down THIS frame — true for one frame per "
-	  "press, the same moment Input.<Action>.Pressed fires." },
-	{ "input.actionReleased",
+	  "press, the same moment its Pressed event fires." },
+	{ "Input.Actions.wasReleased",
 	  "Whether an input action went up THIS frame — true for one frame per "
-	  "release, the same moment Input.<Action>.Released fires." },
-	{ "input.actionAxis",
+	  "release, the same moment its Released event fires." },
+	{ "Input.Actions.axis",
 	  "The value of a one-dimensional axis action this frame, as the mapping "
 	  "context resolved it (-1 to 1 for keys and sticks, a displacement for the "
 	  "mouse). Zero while silenced by a pause or the UI." },
-	{ "input.actionAxis2D",
+	{ "Input.Actions.axis2D",
 	  "The value of a two-dimensional axis action this frame, as a Vec2 — a "
 	  "stick, WASD, the mouse. Zero while silenced by a pause or the UI." },
-	{ "input.setModeGameOnly",
-	  "The game receives input and the UI does not: the cursor is captured and "
-	  "hidden, mouse look works, buttons cannot be clicked. First-person play." },
-	{ "input.setModeGameAndUI",
-	  "Both receive input — the cursor is visible, the UI is clickable, and the "
-	  "game still reads keys. Inventory screens and build modes." },
-	{ "input.setModeUIOnly",
-	  "Only the UI receives input; the game sees nothing. What a pause menu wants, "
-	  "so a click behind it cannot fire a weapon." },
-	{ "input.mode",
-	  "Which input mode is active: \"GameOnly\", \"GameAndUI\" or \"UIOnly\"." },
+	{ "Input.Routing.setMode",
+	  "Who receives input. Game Only: the cursor is captured and hidden, mouse "
+	  "look works, buttons cannot be clicked. Game and UI: the cursor is visible, "
+	  "the UI is clickable and the game still reads keys. UI Only: the game sees "
+	  "nothing, what a pause menu wants." },
+	{ "Input.Routing.mode",
+	  "Which input mode is active: Game Only, Game and UI or UI Only." },
 
 	// ── Camera ───────────────────────────────────────────────────────────────
 	{ "Rendering.Camera.position",
@@ -1824,62 +1824,77 @@ namespace
 	  "held." },
 
 	// ── Audio ────────────────────────────────────────────────────────────────
-	{ "audio.play",
+	{ "Audio.Playback.play",
 	  "Plays a sound flat — the same in both ears, wherever the listener is. "
-	  "Music, UI clicks, narration. The handle it returns is what Stop and Is "
-	  "Playing take; a one-shot can simply drop it." },
-	{ "audio.playAt",
+	  "Music, UI clicks, narration. Answers the Sound, which Stop, Pause and the "
+	  "other Sound nodes take, and Success. Success is false (and the Sound empty) "
+	  "outside Play, without an audio device, or when the asset holds no audio. A "
+	  "one-shot can simply drop the Sound." },
+	{ "Audio.Playback.playAt",
 	  "Plays a sound at a world position, quieter with distance. Full volume "
-	  "inside Min Dist, silent past Max Dist. Distance is measured from the "
-	  "scene's Audio Listener; without one the ears stay at the world origin." },
-	{ "audio.stop",
-	  "Stops one playing sound by handle. A handle that has already finished is "
-	  "harmless." },
-	{ "audio.stopAll",
-	  "Stops every sound at once — what a scene change or a hard cut wants." },
-	{ "audio.isPlaying",
-	  "Is this handle still sounding? False once it has finished or been stopped." },
-	{ "audio.setBusVolume",
-	  "Sets the volume of a mixer bus by name, so a whole group — music, sfx, "
-	  "voice — moves together. This is what a settings screen writes to." },
-	{ "audio.setSoundPosition",
-	  "Moves a playing spatial sound to a new world position. For a sound that "
-	  "has to follow something that moves while it plays." },
-	{ "audio.pause",
-	  "Pauses one sound by handle, keeping its place. Resume Sound picks up "
-	  "exactly there. Unlike Stop, the sound is still alive afterwards — a "
-	  "pause menu wants this, a scene change wants Stop." },
-	{ "audio.resume",
+	  "inside Min Distance, silent past Max Distance. Distance is measured from "
+	  "the level's Audio Listener; without one the ears stay at the world origin. "
+	  "Answers the Sound and Success like Play Sound." },
+	{ "Audio.Playback.stopAll",
+	  "Stops every sound at once — what a level change or a hard cut wants." },
+	{ "Audio.Playback.Sound.stop",
+	  "Stops this sound for good. A sound that has already finished is harmless; "
+	  "to hear it again, play it again." },
+	{ "Audio.Playback.Sound.pause",
+	  "Pauses this sound, keeping its place. Resume Sound picks up exactly there. "
+	  "Unlike Stop, the sound is still alive afterwards — a pause menu wants this, "
+	  "a level change wants Stop." },
+	{ "Audio.Playback.Sound.resume",
 	  "Continues a paused sound from where Pause Sound left it. Harmless on a "
 	  "sound that is not paused." },
-	{ "audio.isPaused",
-	  "Is this handle paused? Is Playing says false for a paused sound AND for "
-	  "one that has finished; this is how to tell them apart." },
-	{ "audio.setVolume",
-	  "Changes the volume of one playing sound. 1 is as played, 0 is silent; a "
-	  "fade is this called every tick with a shrinking value." },
-	{ "audio.getVolume",
-	  "The current volume of one playing sound — what Play or Set Sound Volume "
-	  "last gave it. 0 for a handle that is gone." },
-	{ "audio.setPitch",
-	  "Changes the pitch of one playing sound. 1 is as recorded, 2 is an octave "
-	  "up and twice as fast, 0.5 an octave down. An engine note or a slow-motion "
-	  "moment is this." },
-	{ "audio.getPitch",
-	  "The current pitch of one playing sound. 1 for a handle that is gone." },
-	{ "audio.setLooping",
-	  "Turns looping on or off for a sound that is already playing — a loop "
-	  "that should end after its current pass gets looping switched off, not "
-	  "Stop." },
-	{ "audio.seek",
-	  "Jumps a playing sound to a time in seconds from its start. Past the end "
-	  "goes to the end, below zero to the start. Works on a paused sound too." },
-	{ "audio.getTime",
+	{ "Audio.Playback.Sound.isPlaying",
+	  "Is this sound still sounding? False once it has finished or been stopped, "
+	  "and while it is paused." },
+	{ "Audio.Playback.Sound.isPaused",
+	  "Is this sound paused? Is Sound Playing says false for a paused sound AND "
+	  "for one that has finished; this is how to tell them apart." },
+	{ "Audio.Playback.Sound.setVolume",
+	  "Changes the volume of this sound alone. 1 is as played, 0 is silent; a "
+	  "fade is this called every tick with a shrinking value. A whole group "
+	  "moves with Set Bus Volume (Runtime)." },
+	{ "Audio.Playback.Sound.volume",
+	  "The current volume of this sound — what Play or Set Sound Volume last gave "
+	  "it. 0 for a sound that is gone." },
+	{ "Audio.Playback.Sound.setPitch",
+	  "Changes the pitch of this sound. 1 is as recorded, 2 is an octave up and "
+	  "twice as fast, 0.5 an octave down. An engine note or a slow-motion moment "
+	  "is this." },
+	{ "Audio.Playback.Sound.pitch",
+	  "The current pitch of this sound. 1 for a sound that is gone." },
+	{ "Audio.Playback.Sound.setLooping",
+	  "Turns looping on or off for a sound that is already playing — a loop that "
+	  "should end after its current pass gets looping switched off, not Stop." },
+	{ "Audio.Playback.Sound.isLooping",
+	  "Whether this sound starts over when it reaches its end, as Play or Set "
+	  "Sound Looping left it. False for a sound that is gone." },
+	{ "Audio.Playback.Sound.setPosition",
+	  "Moves a sound started with Play Sound At to a new world position. For a "
+	  "sound that has to follow something that moves while it plays." },
+	{ "Audio.Playback.Sound.position",
+	  "Where this sound is in the world: the position Play Sound At or Set Sound "
+	  "Position gave it. Zero for a flat sound or one that is gone." },
+	{ "Audio.Playback.Sound.seek",
+	  "Jumps this sound to a time in seconds from its start. Past the end goes to "
+	  "the end, below zero to the start. Works on a paused sound too." },
+	{ "Audio.Playback.Sound.time",
 	  "How far into the sound the playhead is, in seconds — of the clip itself, "
-	  "so pitch does not stretch it. 0 for a handle that is gone." },
-	{ "audio.getLength",
-	  "How long the sound is, in seconds. Together with Get Sound Time this is "
-	  "a progress bar. 0 for a handle that is gone." },
+	  "so pitch does not stretch it. 0 for a sound that is gone." },
+	{ "Audio.Playback.Sound.length",
+	  "How long the sound is, in seconds. Together with Get Sound Time this is a "
+	  "progress bar. 0 for a sound that is gone." },
+	{ "Audio.Mixer.setVolume",
+	  "The game's own volume for a mixer bus, so a whole group — music, effects, "
+	  "voice — moves together: ducking under dialogue, a fade-out. It multiplies "
+	  "with the project's bus volume and the player's setting (Set Bus Volume), "
+	  "overwrites neither and is never saved. 0 to 2, 1 changes nothing." },
+	{ "Audio.Mixer.volume",
+	  "The game's own volume for a bus, as Set Bus Volume (Runtime) left it — 1 "
+	  "when never set. Not the player's setting: that is Get Bus Volume." },
 
 	// ── File ─────────────────────────────────────────────────────────────────
 	{ "fs.writeText",

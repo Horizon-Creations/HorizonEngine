@@ -1134,6 +1134,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 				axisItem("Mouse X",         AxisSource::MouseX,              false, into, idSuffix);
 				axisItem("Mouse Y",         AxisSource::MouseY,              false, into, idSuffix);
 				axisItem("Mouse Wheel",     AxisSource::MouseWheel,          false, into, idSuffix);
+				axisItem("Mouse Wheel X",   AxisSource::MouseWheelX,         false, into, idSuffix);
 				axisItem("Key Pair",        AxisSource::Key,                 false, into, idSuffix);
 			};
 			// A composite drops a ready-made X+Y pair in one click — for the
