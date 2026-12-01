@@ -155,3 +155,57 @@ Every module file ends with "Open questions for the owner". The cross-module que
   4. One source per enum (C++ enum, TypeRegistry entry, Lua/Python table).
   5. A machine-readable old-id → new-id map, used for a temporary load-time remap until step 10.
   6. Split asset pins and Design B into their own Hive steps (serialization needs an old-form load test; Design B needs help entries and a UI test).
+
+## Handoff, step 3 (scaffold, in progress)
+
+- **Branch / PR:** claude/engine-api-modules, PR #238 into release/0.8.0. Status as of commit d6485b0a8:
+  - Enums.
+  - Rows with path ids.
+  - Lua and Python.
+  - CallerScope.
+  - The Entity handle.
+- **Verified:** the full `he_tests` on macOS passes (6727 cases).
+- **Not verified:** Windows and Linux. PR #238 exists so CI builds them.
+
+### How to add a public row (the brief for module agents)
+
+1. **Header** `src/HE_Scene/include/Engine/<Module>/<Submodule>.h`:
+   - Put it in `namespace Engine::<Module>::<Submodule>`, with no `HE_API`. HorizonScene exports everything.
+   - Enums use `HE_ENGINE_ENUM(Name, "<Module>.<Submodule>", A, B, C)`: values 0.. in order, no explicit values.
+   - Inside `Engine::World`, write the handle as `::Engine::Entity`, because `World::Entity` is a submodule.
+   - Add the header to `Engine/Engine.h`.
+2. **Implementation** `src/HE_Scene/src/Engine/<Module>.cpp`, listed in `src/HE_Scene/CMakeLists.txt`:
+   - Include `"EngineImpl.h"`.
+   - Get the caller with `detail::ctx()`. It has every handle null outside a scope, so return the neutral answer then.
+   - Forward to the existing `HE::api` function. Do not copy its logic.
+3. **Registry row** in `src/HE_Scene/src/EngineApi.cpp`, next to the "Public engine API" block:
+   - The id is the C++ path with dots, for example `"World.Transform.forward"`. The category is the submodule for now.
+   - `cppCall` is `"Engine::…"`.
+   - Enum pins use `engineEnumP<E>(name)`. Enum results use `ofEngineEnum(v)` or `ofEngineEnums(vec)`.
+   - Entity pins are `ApiParam{ "entity", P::Int }` with `.handle = "Entity"`.
+   - The rows are Free automatically. The registry wraps `invoke` in a CallerScope.
+   - Add the HC display name in `kNames`. A leading "entity" param gets the self-default unless listed in `kNoSelfDefault` and in `test_engine_api.cpp`.
+4. **Node doc** in `src/HE_Editor/HcNodeDocs.cpp`, at least 20 characters.
+5. **Test** in `tests/test_engine_api_modules.cpp`:
+   - C++ inside a `CallerScope`.
+   - `invoke`.
+   - Lua through `ScriptContext::engine().exec`.
+   - Python in `tests/test_python_scripting.cpp` when the shape is new.
+6. **Build:** this worktree has no build tree. Apply the diff to the configured one and build there:
+   - `git diff 84fb0524c -- src tests > p.patch`
+   - In `../claude-engine-quality-settings`: `git apply p.patch`, then `cmake --build cmake-build-release --target he_tests -j 8`, then run `cmake-build-release/tests/he_tests`.
+   - Afterwards `git checkout -- . && git clean -fd src tests` there.
+   - Run the full suite before each commit.
+
+### Next steps
+1. Script value shapes: Vec3 objects (`Engine.Vec3`, arithmetic) for Engine rows in Lua and Python, and handles wrapped inside lists and multi-result rows. This blocks the module fan-out.
+2. A table from each handle to its own path (Sound → Audio.Playback, Connection → Storage.Database, WidgetElement → UI.Widget) instead of the hard-coded "Entity".
+3. `--api-direct` emits the C++ member form of each handle view, so a missing member stops the build.
+4. One two-argument event (for example `onCollisionEnter(other, contact)`) through the interpreter, the compiled hook, Lua and Python.
+5. Native classes as compiled classes:
+   - Read `CppScaffoldTemplates.cpp`, `AssetStubWriter.h` and `HcCompiledLoader.cpp`.
+   - Key them by an asset path (a stub class asset).
+   - Load them through the generated library's path, with its engineVersion check.
+   - The base classes open the CallerScope in their adapter overrides.
+   - Automatic `Player` creation belongs to the Gameplay step.
+6. A machine-readable old-id → new-id map (JSON next to the inventory) for loading saved graphs and for the step-4 game template menu.
