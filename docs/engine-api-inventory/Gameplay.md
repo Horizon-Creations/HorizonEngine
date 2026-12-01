@@ -81,6 +81,10 @@ The free functions stay; methods are the second door in. Gameplay has one handle
 - `possessed()` returns a `PlayerCharacter`; `localCharacter()` and `controllerAt(index)` take no entity and stay free functions.
 - No handle: `localPlayerCount()` takes no entity and stays a free function only.
 
+## Classes
+
+- `Engine::Gameplay::PlayerCharacter`: the character a controller possesses; derives from the entity class (`Behavior`) and converts to `Entity`. Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`; `Physics::Body::onCollisionEnter(other: Entity, contact: Contact)`, `onCollisionExit`, `onBeginOverlap`, `onEndOverlap`; `Input` and `Net` events do not belong to it. Convenience accessors on it: `transform()`, `movement()`, `locomotion()`, `navigation()` (the Entity sub-handles). NEEDS ENGINE WORK: the native C++ class base (no class authoring exists; characters are entities with a Movement component today).
+
 ## New types
 
 - `PlayerCharacter` (Engine::Gameplay::PlayerCharacter, owner answer 32): handle for the character a controller possesses; used by `possess`, `possessed`, `localCharacter`, `controllerOf`. Whether it converts implicitly to `Entity` (so Movement/Locomotion calls accept it) is a suggestion, not yet decided: recommended yes.

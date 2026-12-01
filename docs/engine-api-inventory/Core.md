@@ -141,6 +141,14 @@ Pure text-in/text-out. Path syntax: dotted keys with `[i]` indices; empty path =
 | json.setNumber | setNumber(text, path, value: Float) -> String | Engine::Core::Json::withNumber | withNumber(text: String, path: String, value: float) -> String | JSON Set Number | rename | Written as double, may serialise as 5.0. |
 | json.setBool | setBool(text, path, value: Bool) -> String | Engine::Core::Json::withBoolean | withBoolean(text: String, path: String, value: bool) -> String | JSON Set Bool | rename | Pairs with `boolean`. |
 
+### Value accessors (the watch-event payload)
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::Core::Value::number | - | Engine::Core::Value::number | Value.number(fallback: float = 0) -> float | Value as Number | new (owner) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::number`. Used by `onChanged_<name>` payloads. |
+| new:Engine::Core::Value::string | - | Engine::Core::Value::string | Value.string(fallback: String = "") -> String | Value as String | new (owner) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::string`. Used by `onChanged_<name>` payloads. |
+| new:Engine::Core::Value::boolean | - | Engine::Core::Value::boolean | Value.boolean(fallback: bool = false) -> bool | Value as Boolean | new (owner) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::boolean`. Used by `onChanged_<name>` payloads. |
+
 ## DateTime
 
 Wall clock (not the game clock; pausing does not stop it). The plain functions use local time, the `utc*` functions use UTC (owner answer 94). `now()` is double with sub-second precision (float steps ~128 s at today's epoch); `now()` is the same instant in both zones, only the decomposition differs.

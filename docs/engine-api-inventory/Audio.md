@@ -46,6 +46,15 @@ Bus volumes come in three layers, multiplied together: the project's bus volume 
 
 - `settings.setVolume`, `settings.volume` to `Engine::Settings::Audio` (R1, see the Mixer table).
 
+### Additions the examples need (owner: add them)
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::Audio::AudioBus::name | - | Engine::Audio::AudioBus::name | AudioBus.name() -> String | Get Bus Name | new (owner) | Wraps `AudioBusConfig::buses` (AudioBusConfig.h:66; each `AudioBusDef` has a name, unique). `Master` is "Master" (EngineApi.h:2434 `kMaster`). |
+| new:Engine::Audio::AudioBus::AudioBus | - | Engine::Audio::AudioBus::AudioBus | AudioBus(name: String)  (constructor; Python/Lua `Engine.Audio.AudioBus(name)`) | Make Audio Bus | new (owner) | Builds the handle from a bus name; an unknown name gives an invalid handle (`isValid()` false) and logs a warning, as for Lua/Python string pins (README decision 2). Wraps the string-keyed lookup the registry does today for `settings.setVolume`. HorizonCode uses the project-bus dropdown instead. |
+
+`Asset<AudioClip>` is the sound asset type (engine `AssetType::Audio`, Types/Enums.h:94); there is no separate `SoundAsset` type. `Sound` is the playing instance (handle), `AudioClip` the asset.
+
 ## New enums
 
 None. New handle types: `Sound` (`Engine::Audio::Playback`) and `AudioBus` (project bus handle). `Asset<AudioClip>` replaces path strings.
@@ -53,7 +62,7 @@ None. New handle types: `Sound` (`Engine::Audio::Playback`) and `AudioBus` (proj
 ## Handles (member functions)
 
 - `Sound`: `sound.stop()` <= `Sound::stop(handle)`; likewise `pause()`, `resume()`, `isPlaying()`, `isPaused()`, `setVolume(v)`, `volume()`, `setPitch(p)`, `pitch()`, `setLooping(b)`, `isLooping()`, `setPosition(p)`, `position()`, `seek(s)`, `time()`, `length()`. These are the only door for per-instance rows (the old int handle is gone). The free functions `Playback::play`, `playAt`, `stopAll` return/act on `Sound` and stay free.
-- `AudioBus`: `bus.setVolume(v)` <= `Mixer::setVolume(bus, v)`, `bus.volume()` <= `Mixer::volume(bus)`. The free functions stay.
+- `AudioBus`: `bus.name()`, `bus.isValid()`, constructor `AudioBus(name)`; `bus.setVolume(v)` <= `Mixer::setVolume(bus, v)`, `bus.volume()` <= `Mixer::volume(bus)`. The free functions stay.
 
 ## Open questions for the owner
 

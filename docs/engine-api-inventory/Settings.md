@@ -130,7 +130,7 @@ Public enums live in `Engine::Settings` (header of the owning submodule), Pascal
 
 ## Handles (member functions)
 
-- `AudioBus`: `bus.setVolume(volume)` ⇐ `Settings::Audio::setVolume(bus, volume)`; `bus.volume()` ⇐ `Settings::Audio::volume(bus)`. `Settings::Audio::buses()` and `AudioBus::Master` stay static.
+- `AudioBus`: `bus.name()` (see Audio.md), `bus.setVolume(volume)` ⇐ `Settings::Audio::setVolume(bus, volume)`; `bus.volume()` ⇐ `Settings::Audio::volume(bus)`. `Settings::Audio::buses()` and `AudioBus::Master` stay static.
 
 No other function in this module takes a handle as its first parameter.
 

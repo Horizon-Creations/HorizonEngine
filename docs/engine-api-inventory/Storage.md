@@ -151,6 +151,18 @@ One active, template-shaped document (`SaveGameTemplate` asset), saved as `Saves
 | cabi:he::save::setStructJson | setStructJson(field, json) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge | merge into setStruct. |
 | cabi:he::save::getStructJson | getStructJson(field) -> String | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge | merge into structValue. |
 
+### Handle over the active document (owner: add it)
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::Storage::SaveGame::Save | - | Engine::Storage::SaveGame::Save | SaveGame::create(id) / load(id) -> Save   (handle; invalid on failure) | Create Save / Load Save | new (owner) | The examples read `auto save = SaveGame::load("main"); save.number("highScore")`. The handle refers to the one active document (there is still exactly one at a time, so a handle from an older `create`/`load` goes invalid). Today `create`/`load` return bool: keep `isValid()` for the old bool meaning. Wraps `HE::api::save::*` (the same functions the static rows wrap). |
+| new:Engine::Storage::SaveGame::Save::number | - | Engine::Storage::SaveGame::Save::number | Save.number(field: String, fallback: float = 0) -> float | (as the static row) | new (owner) | Method form of the static `SaveGame::number`; same behaviour, receiver instead of the implicit active document. |
+| new:Engine::Storage::SaveGame::Save::setNumber | - | Engine::Storage::SaveGame::Save::setNumber | Save.setNumber(field: String, value: float) -> bool | (as the static row) | new (owner) | Method form of the static `SaveGame::setNumber`; same behaviour, receiver instead of the implicit active document. |
+| new:Engine::Storage::SaveGame::Save::write | - | Engine::Storage::SaveGame::Save::write | Save.write() -> bool | (as the static row) | new (owner) | Method form of the static `SaveGame::write`; same behaviour, receiver instead of the implicit active document. |
+| new:Engine::Storage::SaveGame::Save::string | - | Engine::Storage::SaveGame::Save::string | Save.string(field: String, fallback: String = "") -> String | (as the static row) | new (owner) | Method form of the static `SaveGame::string`; same behaviour, receiver instead of the implicit active document. |
+| new:Engine::Storage::SaveGame::Save::setString | - | Engine::Storage::SaveGame::Save::setString | Save.setString(field: String, value: String) -> bool | (as the static row) | new (owner) | Method form of the static `SaveGame::setString`; same behaviour, receiver instead of the implicit active document. |
+| new:Engine::Storage::SaveGame::Save::close | - | Engine::Storage::SaveGame::Save::close | Save.close() -> void | (as the static row) | new (owner) | Method form of the static `SaveGame::close`; same behaviour, receiver instead of the implicit active document. |
+
 ## Moved to other modules
 
 | Old id | Current signature | Target | Notes |
@@ -171,7 +183,7 @@ Free functions stay; methods are the second door in.
 - **FileWatch**: `watch.isValid()`, `watch.stop()` ⇐ `FileSystem::FileWatch::stop(handle)`; returned by `FileSystem::watch(path)`.
 - **Connection**: `db.isValid()`, `db.close()`, `db.execute(sql, params)`, `db.query(sql, params)`, `db.changes()`, `db.lastInsertId()`, `db.lastError()` ⇐ `Database::Connection::*(handle, ...)`; returned by `Database::open(path)`.
 - **Entity**: `entity.saveState()` ⇐ `SaveGame::saveEntityState(entity)`; `entity.applySavedState()` ⇐ `SaveGame::applyEntityState(entity)`; `entity.hasSavedState()` ⇐ `SaveGame::hasEntityState(entity)`.
-- **SaveGame** has no handle: exactly one active document, so it stays a static API (`SaveGame::setNumber(field, v)`).
+- **Save** (owner: add): `SaveGame::create/load` return a `Save` handle with `number`, `setNumber`, `string`, `setString`, `write`, `close`; the static functions stay as the shortcut for the active document (`SaveGame::setNumber(field, v)`).
 
 ## Open questions for the owner
 

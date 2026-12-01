@@ -136,13 +136,13 @@ Moving, looking and jumping go through input actions. The player checks the grou
 ```cpp
 class MyPlayer : public Gameplay::PlayerCharacter               // (proposal: native class base)
 {
-    Content::Asset<Audio::SoundAsset> hitSound = Content::Assets::load<Audio::SoundAsset>("Sounds/Hit");
+    Content::Asset<Audio::AudioClip> hitSound = Content::Assets::load<Audio::AudioClip>("Sounds/Hit");
 
     void onTick(float dt) override
     {
         const Vec2 move = Input::Actions::axis2D("Move");
         const Vec2 look = Input::Actions::axis2D("Look");
-        Gameplay::Locomotion::move(*this, move);
+        Gameplay::Locomotion::move(*this, Vec3{move.x, 0, move.y});
         Gameplay::Locomotion::look(*this, look.x, look.y);     // pitch is applied
 
         if (Input::Actions::wasPressed("Jump") && movement().isGrounded())
@@ -153,7 +153,7 @@ class MyPlayer : public Gameplay::PlayerCharacter               // (proposal: na
         const auto hit = Physics::Query::raycast(ahead, Vec3{0, -1, 0}, 5.0f,
                                                  Physics::CollisionMask::All, { *this });
         if (!hit.hit)
-            Rendering::Camera::playShake(Rendering::Camera::ShakePreset::Small);
+            Rendering::Camera::playShake(0.05f, 0.5f, 20.0f, 0.3f);   // position amp, rotation amp, Hz, seconds
     }
 
     // Physics event, from Physics::Body.
@@ -185,7 +185,7 @@ class MyPlayer(Engine.Gameplay.PlayerCharacter):
     def onTick(self, dt):
         move = Engine.Input.Actions.axis2D("Move")
         look = Engine.Input.Actions.axis2D("Look")
-        self.locomotion().move(move)
+        self.locomotion().move(Vec3(move.x, 0, move.y))
         self.locomotion().look(look.x, look.y)
 
         if Engine.Input.Actions.wasPressed("Jump") and self.movement().isGrounded():
@@ -195,7 +195,7 @@ class MyPlayer(Engine.Gameplay.PlayerCharacter):
         hit = Engine.Physics.Query.raycast(ahead, Vec3(0, -1, 0), 5.0,
                                            CollisionMask.All, excluded=[self])
         if not hit.hit:
-            Engine.Rendering.Camera.playShake(Engine.Rendering.Camera.ShakePreset.Small)
+            Engine.Rendering.Camera.playShake(0.05, 0.5, 20.0, 0.3)
 
     def onCollisionEnter(self, other, contact):
         sound, ok = Engine.Audio.Playback.playAt(self.hitSound, contact.point)
@@ -213,7 +213,7 @@ local Player = {}
 
 function Player:onTick(dt)
     local move = Engine.Input.Actions.axis2D("Move")
-    self:locomotion():move(move)
+    self:locomotion():move(Engine.Vec3(move.x, 0, move.y))
     if Engine.Input.Actions.wasPressed("Jump") and self:movement():isGrounded() then
         self:locomotion():jump()
     end
@@ -262,7 +262,7 @@ class OptionsMenu(Engine.UI.Widget):
 
         # Volume sliders, one per bus of the project.
         for bus in Engine.Settings.Audio.buses():
-            row = self.addChild("VolumeRow")
+            row = self.addChild("VolumeList", "VolumeRow")   # parent element, widget asset
             row.element("Label").setText(bus.name())
             row.element("Slider").setValue(Engine.Settings.Audio.volume(bus))
 
@@ -295,11 +295,11 @@ class OptionsMenu(Engine.UI.Widget):
     def onClicked(self, element):
         if element.name() == "ApplyButton":
             Engine.Settings.save()
-            self.animate(Engine.UI.WidgetProperty.Opacity, 0.0, 0.25)
+            self.animate("Root", Engine.UI.WidgetProperty.Opacity, 0.0, 0.25, Engine.UI.UIEase.Linear)
         elif element.name() == "ResetButton":
             Engine.Settings.reset()
 
-    def onAnimationFinished(self, property):
+    def onAnimationFinished(self, element, property):
         if property == Engine.UI.WidgetProperty.Opacity:
             self.hide()
 ```
@@ -313,16 +313,18 @@ class Hud : public UI::Widget
     {
         Scripting::HorizonCode::watchVariable(*this, Scripting::gameInstance(), "score");
     }
-    void onChanged_score(const Core::Json& value) override      // fires when the score changes
+    void onChanged_score(Entity source, const Core::Value& oldValue, const Core::Value& newValue) override   // fires when the score changes
     {
-        element("ScoreText").setText("Score: " + std::to_string(value.number()));
+        element("ScoreText").setText("Score: " + std::to_string(int(newValue.number())));
     }
 };
 ```
 
 ## What the examples assume and is not decided yet
 
-- How native C++ classes derive from `Scripting::GameInstance`, `Gameplay::PlayerCharacter` and `UI::Widget`. Today native code has only the global `IGameLogic` hooks and no class authoring.
-- The script root name `Engine` for Python and Lua.
-- `transform().forward()`, `hasTag` and `element(...).setItems/selectedText`: these member names come from the handle sections and may still change in the module tables.
+- The script root name `Engine` for Python and Lua (decided, see README).
+- Rows added for these examples (marked "new (owner)" in the module files). Several need engine work first: entity tags (no tag component exists), `Physics::Contact` (the collision event holds only the entity pair), the `WidgetElement` setters, and native class bases for `GameInstance`, `PlayerCharacter` and `Widget`. Each row's Notes says which.
+- Camera shake takes amplitudes, frequency and duration (`playShake(posAmp, rotAmp, hz, seconds)`); there are no shake presets or shake assets today.
+- The sound asset type is `Asset<AudioClip>`; there is no `SoundAsset` type.
+- `Hud` in the C++ example subscribes with `watchVariable(*this, ...)`, but the table's subscriber is an `Entity`. A widget as subscriber still has to be decided.
 - `PlayerController` is not shown, because the owner wants to discuss it first.

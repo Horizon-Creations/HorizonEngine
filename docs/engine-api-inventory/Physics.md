@@ -95,6 +95,12 @@ Joints are addressed by the owning Entity (entity A). Handle methods: see "Handl
 | cabi:he::physics::getGravity | getGravity() -> Vec3 | Engine::Physics::Simulation::gravity | see physics.getGravity | n/a | merge into Engine::Physics::Simulation::gravity | |
 | cabi:he::physics::available | available() -> bool | none | none | n/a | remove | C ABI capability probe; with the ABI gone and null-tolerant calls, nothing needs it. |
 
+### Contact payload
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::Physics::Contact | - | Engine::Physics::Contact | struct Contact { point: Vec3; normal: Vec3; impulse: float; relativeVelocity: Vec3; } | Break Contact | new (owner) | Payload of `onCollisionEnter` (point and normal in world space, normal points from `other` toward the receiver; impulse is the normal impulse of the first manifold point). NEEDS ENGINE WORK: `PhysicsWorld::CollisionEvent` (PhysicsWorld.h:37) holds only the two entity ids. The data exists in Jolt's `OnContactAdded` (PhysicsWorld.cpp:244, `ContactManifold`), but the impulse is only known after the solve (use `OnContactPersisted`/post-step) and must be copied into the event queue; `fireOnHit` (HorizonCodeRuntime.h:503) and the `OnHit` pin set then need the new fields. Exit and overlap events carry no contact. |
+
 ## Moved to other modules
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
@@ -108,10 +114,12 @@ Joints are addressed by the owning Entity (entity A). Handle methods: see "Handl
 | event:OnEndOverlap | onEndOverlap(Int) | Engine::Physics::Body::onEndOverlap | onEndOverlap(other: Entity) -> void | On End Overlap | move | Trigger contact ended. |
 | event:OnHit | onHit(Int) | Engine::Physics::Body::onCollisionEnter | onCollisionEnter(other: Entity) -> void | On Collision Enter | merge into Engine::Physics::Body::onCollisionEnter | Blocking contact started. Merged with Python on_collision_enter (owner answer 104; both fire at the same moment). Survivor is the new row below. |
 | event:OnHitEnd | onHitEnd(Int) | Engine::Physics::Body::onCollisionExit | onCollisionExit(other: Entity) -> void | On Collision Exit | merge into Engine::Physics::Body::onCollisionExit | Blocking contact ended. Merged with Python on_collision_exit (owner answer 104). |
-| new:Engine::Physics::Body::onCollisionEnter | - | Engine::Physics::Body::onCollisionEnter | onCollisionEnter(other: Entity) -> void | On Collision Enter | new (owner) | Survivor of the merge of HC OnHit and Python on_collision_enter (owner answer 104). Lives in Physics::Body, not in Scripting::Events. |
+| new:Engine::Physics::Body::onCollisionEnter | - | Engine::Physics::Body::onCollisionEnter | onCollisionEnter(other: Entity, contact: Contact) -> void | On Collision Enter | new (owner) | Payload carries a `Contact` (see New types). Survivor of the merge of HC OnHit and Python on_collision_enter (owner answer 104). Lives in Physics::Body, not in Scripting::Events. |
 | new:Engine::Physics::Body::onCollisionExit | - | Engine::Physics::Body::onCollisionExit | onCollisionExit(other: Entity) -> void | On Collision Exit | new (owner) | Survivor of the merge of HC OnHitEnd and Python on_collision_exit (owner answer 104). |
 
 ## New enums
+
+- Types (not enums): `Contact` (see "Contact payload"), `RaycastHit` (`hit`, `entity`, `point`, `normal`, `distance`).
 
 - JointType (Engine::Physics::JointType, mirrors HE::JointType): Fixed, Point, Hinge, Slider, Distance (0..4).
 - CollisionMask (bitmask type, not a closed enum): bit N = collision channel N (channels 0..15, names set in Project Settings > Collision Layers); constants None = 0, All = every bit set (default for every layerMask parameter; 65535 in the old HC pin).

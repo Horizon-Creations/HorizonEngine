@@ -236,6 +236,23 @@ Widget events (HorizonCode engine events, hook `onX`, delivered to the widget gr
 | event:OnDrop | onDrop(String) elem=true | Engine::UI::Widget::onDrop | onDrop(element: WidgetElement, payload: String) -> void | OnDrop | keep | |
 | event:OnDismissed | onDismissed() exec, elem=false | Engine::UI::Widget::onDismissed | onDismissed() -> void | OnDismissed | keep | Moved from the proposed Dialog home: fires on the widget's own graph when a modal/popup/menu layer closes. |
 
+### WidgetElement methods (owner: add them)
+
+`WidgetElement` is the handle for one designer element inside a widget (owner answer 55). Obtained with `widget.element(name)` or as the first argument of every widget event. Wraps the designer element `HE::UIElement` (`name` at UIElement.h:393, `parentId` :392, ComboBox options in the property `list` :150). NEEDS ENGINE WORK for every row that writes: `WidgetManager` has no script-facing element setters today (the registry only has `widget.*` rows for children, lists and animation), so each row below needs a registry row plus read/write by property on the live element.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::UI::WidgetElement::name | - | Engine::UI::WidgetElement::name | WidgetElement.name() -> String | Get Element Name | new (owner) | The designer name; reads `UIElement::name`. No engine work. |
+| new:Engine::UI::WidgetElement::parent | - | Engine::UI::WidgetElement::parent | WidgetElement.parent() -> WidgetElement | Get Element Parent | new (owner) | Wraps `UIElement::parentId` (0 = direct child of the canvas, returns an invalid handle then). |
+| new:Engine::UI::WidgetElement::text | - | Engine::UI::WidgetElement::text | WidgetElement.text() -> String | Get Element Text | new (owner) | Text of a Text/Button/TextInput/Label element; empty for others. |
+| new:Engine::UI::WidgetElement::setText | - | Engine::UI::WidgetElement::setText | WidgetElement.setText(text: String) -> void | Set Element Text | new (owner) | Same elements as `text()`. Not the Hud `setText` (that one is an entity). |
+| new:Engine::UI::WidgetElement::setVisible | - | Engine::UI::WidgetElement::setVisible | WidgetElement.setVisible(visible: bool) -> void | Set Element Visible | new (owner) | Writes the element's visibility; hiding a container hides its children. |
+| new:Engine::UI::WidgetElement::setItems | - | Engine::UI::WidgetElement::setItems | WidgetElement.setItems(items: List<String>) -> void | Set Element Items | new (owner) | ComboBox options (property `list`); keeps the selection index if it still fits, else clears it. A ListView holds a count, not items: use `Widget::setListCount` there. |
+| new:Engine::UI::WidgetElement::selectedIndex | - | Engine::UI::WidgetElement::selectedIndex | WidgetElement.selectedIndex() -> int | Get Selected Index | new (owner) | ComboBox / ListView selection; -1 when nothing is selected. |
+| new:Engine::UI::WidgetElement::selectedText | - | Engine::UI::WidgetElement::selectedText | WidgetElement.selectedText() -> String | Get Selected Text | new (owner) | The ComboBox option at `selectedIndex()`; empty when none. |
+| new:Engine::UI::WidgetElement::value | - | Engine::UI::WidgetElement::value | WidgetElement.value() -> float | Get Element Value | new (owner) | Slider / ProgressBar / SpinBox value. |
+| new:Engine::UI::WidgetElement::setValue | - | Engine::UI::WidgetElement::setValue | WidgetElement.setValue(value: float) -> void | Set Element Value | new (owner) | Fires `onValueChanged` only for user input, not for this call (loop guard). Open question for the owner if it should fire. |
+
 ## Theme
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
@@ -300,6 +317,10 @@ New handle types: `Engine::UI::Widget` (replaces P::Ref/int widget ids; has `isV
 
 None. `Hud::setMaterialParam` stays in UI (it targets the UIImage's material) but is a merge candidate with Rendering::Material, see below.
 
+## Classes
+
+- `Engine::UI::Widget`: base class of every widget script (also the handle type). Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`, and every `Widget::on*` event (`onClicked(element)`, `onValueChanged(element, value)`, `onSelectionChanged(element, index)`, `onAnimationFinished(property)`, ...). Native C++ widgets derive from it directly (`class Hud : public UI::Widget`). NEEDS ENGINE WORK for the native base: a widget script today is a HorizonCode/Python/Lua instance only; `element(name)` and `addChild` are already method forms of the Widget rows.
+
 ## Handles (member functions)
 
 The free functions above stay. Methods are the second door in: same function, receiver = first parameter. Static rows (`create`, `isDesignTime`, `closeTopLayer`, `ofScript`, all Theme/Cursor/Dialog rows) have no receiver and stay free-only. No polling functions exist in this module (nothing for R4); the Widget events above are already events.
@@ -309,7 +330,7 @@ The free functions above stay. Methods are the second door in: same function, re
   - `entity.ui().color()` / `setColor(color)`, `isVisible()` / `setVisible(visible)`, `position()` / `setPosition(position)`, `size()` / `setSize(size)`, `setMaterialParam(name, value)`: same pattern for every other Hud row.
 - **Widget** (every `Widget::` row whose first parameter is `widget`):
   - Lifecycle and layers: `widget.destroy()`, `widget.show()`, `widget.hide()`, `widget.isVisible()`, `widget.setZOrder(z)`, `widget.callFunction(name)`, `widget.showModal()`, `widget.openPopup(position)`, `widget.openPopupAtPointer()`.
-  - Children: `widget.addChild(parent, asset)` <= `Widget::addChild(widget, parent, asset)`, `widget.removeChild(child)`, `widget.clearChildren(parent)`, `widget.child(element)`, `widget.element(name)` (returns a `WidgetElement`).
+  - Children: `widget.addChild(parent, asset)` <= `Widget::addChild(widget, parent, asset)`, `widget.removeChild(child)`, `widget.clearChildren(parent)`, `widget.child(element)`, `widget.element(name)` (returns a `WidgetElement`, see "WidgetElement methods"; the element methods are the second door for `name()`, `text()`, `setText(t)`, `setVisible(v)`, `setItems(list)`, `selectedIndex()`, `selectedText()`, `value()`, `setValue(v)`, `parent()`).
   - Lists: `widget.setListCount(list, count)`, `widget.listCount(list)`, `widget.listRow(list, index)`, `widget.refreshList(list)`, `widget.setListSelected(list, index, selected)`, `widget.selectedIndex(list)`, `widget.scrollListToItem(list, index)`, `widget.selectionMode(list)` / `widget.setSelectionMode(list, mode)`. A returned row is itself a Widget, so `widget.listRow("Items", 3).child("Title")` chains.
   - Animation: `widget.animate(element, property, to, seconds, easing)`, `animateColor(...)`, `animateVec2(...)`, `stopPropertyAnimation(element, property: WidgetProperty)`, `playClip(clip, restoreAfterCompleted, direction)`, `playClipLooped(clip, loop, direction)`, `stopClip(clip)`, `isClipPlaying(clip)`, `stopAllAnimations()`, `restoreOriginalState()`.
   - `widget.isValid()` is the handle's own method (invalid handle = failure, old id 0).

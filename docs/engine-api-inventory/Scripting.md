@@ -141,6 +141,19 @@ Free functions stay; methods are the second door in.
 - Entity: `subscriber.watchVariable(target, variable)` <= `HorizonCode::watchVariable(subscriber, target, variable)`; `subscriber.unwatchVariable(target, variable)` <= `unwatchVariable(subscriber, target, variable)`; `target.variable(name)` <= `HorizonCode::variable(target, name)`. `target` is an `Object` argument of the watch methods, so it can be the Game Instance (`gameInstance()`).
 - Widget: `widgetOrSelf` is internal, so no public Scripting function takes a Widget first; nothing to add here.
 
+### Additions the examples need (owner: add them)
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::Scripting::Object::as | - | Engine::Scripting::Object::as | template <class T> as() -> T&   (C++)   |   as(Class) -> instance or None   (Python/Lua) | Cast To <Class> | new (owner) | Casts an `Object` to the script/native class it is an instance of (`Scripting::gameInstance().as<MyGameInstance>()`). C++: checked, returns null/throws when the instance is of another class. Python and Lua need no cast: the `Object` already is the instance (a Python object, a Lua table), so `gi.addScore(10)` works directly; `as(Class)` exists only as an `isinstance` check that returns None on mismatch. HorizonCode: the existing "Cast to <Class>" node. NEEDS ENGINE WORK: C++ needs the class-authoring support (native classes deriving from engine classes, see Classes); the runtime lookup is `targetInstance` (Scripting row above). |
+
+## Classes
+
+Classes native C++, Python, Lua and HorizonCode code derive from (owner decision "Native classes"). Lifecycle events come from `Scripting::Events`; other events from their own modules.
+
+- `Engine::Scripting::GameInstance`: one per game, lives across levels, reached with `Scripting::gameInstance()`. Overridable: `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick`, plus `Net::Session` events (`onPlayerJoined(player: PlayerId)`, `onPlayerLeft`, `onConnected`, `onDisconnected`, `onSessionStarted`, `onSessionEnded`, `onLanSessionsChanged`), `Net::Http::onHttpResponse`, `World::Level::onLevelLoaded` / `onLevelUnloaded`, `Core::Timer::onTimer`. NEEDS ENGINE WORK for the native-class base: today native code has only the global `IGameLogic` hooks.
+- `Engine::Scripting::Events::Behavior`: base of an entity script (`entity: Entity`); Python/Lua base classes `Engine.Scripting.Behavior` are the same type.
+
 ## Open questions for the owner
 
 1. **Where do events live?** Decided by the owner: every event lives in its module, `Scripting::Events` keeps only the lifecycle hooks. Closed.
