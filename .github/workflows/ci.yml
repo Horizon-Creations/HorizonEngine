@@ -87,6 +87,13 @@ jobs:
 
       - name: Install Ninja
         uses: seanmiddleditch/gha-setup-ninja@v5
+        id: ninja1
+        # A truncated release zip from GitHub fails the action with no retry of its own.
+        continue-on-error: true
+
+      - name: Install Ninja (second try)
+        if: steps.ninja1.outcome == 'failure'
+        uses: seanmiddleditch/gha-setup-ninja@v5
 
       - name: Set up MSVC environment (Windows)
         if: runner.os == 'Windows'
@@ -825,6 +832,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+        id: ninja2
+        # A truncated release zip from GitHub fails the action with no retry of its own.
+        continue-on-error: true
+
+      - name: Install Ninja (second try)
+        if: steps.ninja2.outcome == 'failure'
         uses: seanmiddleditch/gha-setup-ninja@v5
 
       # The Linux job's packages, plus: the lavapipe ICD (mesa-vulkan-drivers),
