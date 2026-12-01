@@ -6,7 +6,7 @@ Conventions applied across this module: entities are `Entity`, never `int`; gett
 
 ## Level
 
-Level loading and additive zones. `Zone` (`Engine::World::Level::Zone`) is a handle wrapping the old int zone id: `isValid()`, `setVisible(bool)`, `unload()`, `position()`, `setPosition(Vec3)`, `level()`. All load/zone calls are deferred requests executed by the app at end of frame (ordering inside one exec chain is preserved; getters right after a setter still see the old value).
+Level loading and additive zones. `Zone` (`Engine::World::Level::Zone`) is a handle wrapping the old int zone id: `isValid()`, `setVisible(bool)`, `unload()`, `position()`, `setPosition(Vec3)`, `level()`. `Zone.isValid()` is true while the app still knows the zone id; ids are never reused, so a stale handle stays invalid. `Asset<Level>` is a real asset pin (owner answer 97): HorizonCode shows a dropdown of the project's levels, Lua and Python pass the asset by path or id. All load/zone calls are deferred requests executed by the app at end of frame (ordering inside one exec chain is preserved; getters right after a setter still see the old value).
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -34,7 +34,7 @@ Level loading and additive zones. `Zone` (`Engine::World::Level::Zone`) is a han
 
 ## Entity
 
-Entity lifecycle, lookup, visibility, object (HorizonCode class instance) mapping and per-entity save state. `Entity` is a uint32 handle, 0/null = none. `Object` is a distinct handle for HorizonCode instances (an object ref read as Int comes through as 0, so it must not alias Entity). Free functions take `entity` first; the `Entity` handle also exposes them as methods (R5).
+Entity lifecycle, lookup, visibility, object (HorizonCode class instance) mapping and per-entity save state. `Entity` is a uint32 handle, 0/null = none. `Object` is the shared type for every HorizonCode object, whether it sits on an entity or is the Game Instance (`Scripting::gameInstance()`, owner answer 100). It is a distinct handle for HorizonCode instances (an object ref read as Int comes through as 0, so it must not alias Entity). Free functions take `entity` first; the `Entity` handle also exposes them as methods (R5).
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -130,8 +130,8 @@ Cell streaming (`HE::CellRuntime`). Positions are world positions (floating orig
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| streaming.cellAt | cellAt(position: Vec3) -> x: Int, z: Int, exists: Bool; pure | Engine::World::Streaming::cellAt | cellAt(position: Vec3) -> StreamingCell | Cell At | keep | Without an active streamer returns {0,0,false}, indistinguishable from a real cell (0,0) outside the manifest; check `exists`. |
-| streaming.isLoaded | isLoaded(x: Int, z: Int) -> loaded: Bool; pure | Engine::World::Streaming::isLoaded | isLoaded(x: int, z: int) -> bool | Is Cell Loaded | keep | True only when the cell is fully built; false without a runtime. |
+| streaming.cellAt | cellAt(position: Vec3) -> x: Int, z: Int, exists: Bool; pure | Engine::World::Streaming::cellAt | cellAt(position: Vec3) -> StreamingCell | Cell At | keep | Without an active streamer returns an invalid cell (`exists = false`), as does a position outside the manifest. Check `exists`. |
+| streaming.isLoaded | isLoaded(x: Int, z: Int) -> loaded: Bool; pure | Engine::World::Streaming::isLoaded | isLoaded(cell: StreamingCell) -> bool | Is Cell Loaded | rename | True only when the cell is fully built; false without a runtime. |
 | streaming.isSettled | isSettled(position: Vec3, radius: Float) -> settled: Bool; pure | Engine::World::Streaming::isSettled | isSettled(position: Vec3, radius: float) -> bool | Is Area Settled | keep | TRUE when nothing streams (nothing to wait for). Use after teleports. |
 | streaming.pin | pin(position: Vec3, radius: Float) -> handle: Int; exec | Engine::World::Streaming::pin | pin(position: Vec3, radius: float) -> StreamingPin | Pin Cells | keep | radius <= 0 uses the level load radius. Null pin when nothing streams. |
 | streaming.unpin | unpin(handle: Int) -> ok: Bool; exec | Engine::World::Streaming::StreamingPin::unpin | unpin() -> bool (StreamingPin method) | Unpin Cells | rename | False if the pin is unknown. Optional C++ free form Streaming::unpin(StreamingPin). |
@@ -210,7 +210,7 @@ NEW-SUBMODULE: `World::Trails` — ground deformation in snow/sand (footprints, 
 | trail.clear | clear() -> void; exec | Engine::World::Trails::clear | clear() -> void | Clear Trails | keep | Wipes the whole field. |
 | trail.save | save() -> ok: Bool; exec | Engine::World::Trails::saveToSaveGame | saveToSaveGame() -> bool | Save Trails | rename | Writes TrailSystem::toJson to entity-state slot "__trails__" of the active save (call Storage::SaveGame write afterwards). Slot name stays internal. |
 | trail.load | load(elapsedSeconds: Float) -> ok: Bool; exec | Engine::World::Trails::loadFromSaveGame | loadFromSaveGame(elapsedSeconds: float) -> bool | Load Trails | rename | Empty slot clears and returns true; damaged JSON warns and returns false. elapsedSeconds heals trails with current weather (capped at one day). |
-| trail.pageCount | pageCount() -> pages: Int; pure | Engine::World::Trails::pageCount | pageCount() -> int | Trail Page Count | keep | Diagnostic: allocated 128 m pages; could live in Core::Debug (open question). |
+| trail.pageCount | pageCount() -> pages: Int; pure | Engine::Core::Debug::trailPageCount | trailPageCount() -> int | Trail Page Count | moved to Core | Diagnostic: allocated 128 m pages. Moved to Core::Debug (recommendation applied); it is not a gameplay function. |
 
 ## New enums
 
@@ -244,12 +244,4 @@ The free functions above stay; methods are the second door in.
 
 ## Open questions for the owner
 
-1. Entity save state (`saveState`/`hasSavedState`/`applySavedState`): keep in World::Entity (as here) or move to Storage::SaveGame as `saveEntityState` etc.? Same for Trails `saveToSaveGame`/`loadFromSaveGame`. **Recommendation:** keep them here; they act on an entity or on the world's trail field, and Storage::SaveGame only provides the slot.
-2. `createLake` + `createLakeAtGround` (LakeLevelMode {Absolute, AboveGround}) and `paint` + `erase` (WaterBrushMode): merge or keep separate (kept separate here)? **Recommendation:** keep both pairs separate, the names say what happens and the HorizonCode nodes stay simple.
-3. Weather vs Environment split of the six weather floats (here: Weather = rain, snow, wetness, flash, wind; the rest Environment). Accept, or put all env fields under Weather? **Recommendation:** accept the split; Weather is what changes during play, Environment is the authored sky.
-4. `Transform::distance` returns -1 without a world; keep the magic value or return an optional? **Recommendation:** keep -1 as a documented value; optionals do not exist in HorizonCode and Lua.
-5. `Level::load`/`available`/`Zone::level` use `Asset<Level>`; confirm levels are Asset-typed (else keep String paths). **Recommendation:** use `Asset<Level>`; levels are already listed in the packed index.
-6. `isLoaded(x, z)` could take a `StreamingCell`; `cellAt` returning `{0,0,false}` without a streamer is ambiguous. **Recommendation:** make `isLoaded` take a `StreamingCell` and let `cellAt` return an invalid cell (`exists=false`) without a streamer.
-7. `Trails::pageCount` fits Core::Debug better; `World::Trails` vs `Rendering::Effects` home. **Recommendation:** keep Trails in World (it changes the ground, not a visual effect) and move `pageCount` to Core::Debug.
-8. Env field counts (45 float / 6 bool / 7 int / 10 color) come from the proposals and were not re-counted against the macros. **Recommendation:** have the implementer count against the X-macros when generating the module; no decision needed from the owner beyond that.
-9. `Zone` has no `isValid()` source today (zones unknown to the app return empty/0); confirm the handle semantics. **Recommendation:** `isValid()` is true while the app still knows the zone id; ids are never reused, so a stale handle stays invalid.
+1. Env field counts (45 float / 6 bool / 7 int / 10 color) come from the proposals and were not re-counted against the macros. **Recommendation:** have the implementer count against the X-macros when generating the module; no decision needed from the owner beyond that. (deferred, recommendation accepted)

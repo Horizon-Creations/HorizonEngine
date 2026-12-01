@@ -17,8 +17,10 @@ All functions act on the world's main camera (isMain, else first CameraComponent
 | camera.getFov | getFov() -> degrees: float | Engine::Rendering::Camera::fov | fov() -> float | Get Camera FOV | rename | Vertical FOV, degrees; 0 without camera. kickFov does not change it. |
 | camera.setFov | setFov(degrees: float) | Engine::Rendering::Camera::setFov | setFov(degrees: float) -> void | Set Camera FOV | keep | Not clamped (as today). |
 | camera.setRigMode | setRigMode(mode: Int) | Engine::Rendering::Camera::setRigMode | setRigMode(mode: CameraRigMode) -> void | Set Camera Mode | rename | Old impl: 0 FirstPerson, any other int ThirdPerson. Enum removes the fallback. |
-| camera.getRigMode | getRigMode() -> Int | Engine::Rendering::Camera::rigMode | rigMode() -> CameraRigMode | Get Camera Mode | rename | FirstPerson without a rig (ambiguous; see open questions). |
-| camera.setRigTarget | setRigTarget(entity: Int) | Engine::Rendering::Camera::setRigTarget | setRigTarget(entity: Entity) -> void | Set Camera Target | rename | Null/invalid Entity resets to "follow the possessed player". No getter exists: add `rigTarget() -> Entity`. |
+| new:Engine::Rendering::Camera::hasRig | n/a | Engine::Rendering::Camera::hasRig | hasRig() -> bool | Has Camera Rig | new | True when the main camera has a CameraRigComponent; disambiguates `rigMode()` (FirstPerson without a rig). Recommendation applied. |
+| camera.getRigMode | getRigMode() -> Int | Engine::Rendering::Camera::rigMode | rigMode() -> CameraRigMode | Get Camera Mode | rename | FirstPerson without a rig (ambiguous; use `hasRig()`). |
+| camera.setRigTarget | setRigTarget(entity: Int) | Engine::Rendering::Camera::setRigTarget | setRigTarget(entity: Entity) -> void | Set Camera Target | rename | Null/invalid Entity resets to "follow the possessed player". Getter is the new `rigTarget()` row. |
+| new:Engine::Rendering::Camera::rigTarget | n/a | Engine::Rendering::Camera::rigTarget | rigTarget() -> Entity | Get Camera Target | new | The rig's explicit target; null Entity when it follows the possessed player or there is no rig. Recommendation applied. |
 | camera.setArmLength | setArmLength(length: float) | Engine::Rendering::Camera::setArmLength | setArmLength(length: float) -> void | Set Camera Distance | keep | Metres, not clamped; third person only. |
 | camera.getArmLength | getArmLength() -> length: float | Engine::Rendering::Camera::armLength | armLength() -> float | Get Camera Distance | rename | 0 without a rig. |
 | camera.setTargetYawMode | setTargetYawMode(mode: Int) | Engine::Rendering::Camera::setTargetYawMode | setTargetYawMode(mode: CameraTargetYawMode) -> void | Set Target Rotation Mode | rename | Old impl: 0 Free, 2 FollowSmoothed, else Follow. CameraRigComponent::TargetYaw is serialized as uint8_t, append-only: keep value order Free=0, Follow=1, FollowSmoothed=2. |
@@ -67,11 +69,11 @@ Four particle rows become one handle `Engine::Rendering::Effects::ParticleEmitte
 
 ## Display
 
-Only renderer-internal hooks remain here. The player's VSync rows moved to Engine::Settings::Display (see "Moved to Engine::Settings").
+Only renderer-internal hooks remain here. The player's render scale is `Settings::Graphics::setRenderScale` / `renderScale`. The player's VSync rows moved to Engine::Settings::Display (see "Moved to Engine::Settings").
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| cpp:HE::api::settings::renderScaleFor | renderScaleFor(configuredScale: float) -> float (EngineApi.h 2176-2610) | Engine::Rendering::Display::effectiveRenderScale | n/a | n/a | remove | Renderer-internal host hook; stays in `HE::` (not public). Script-facing renderScale()/setRenderScale are not in this inventory. |
+| cpp:HE::api::settings::renderScaleFor | renderScaleFor(configuredScale: float) -> float (EngineApi.h 2176-2610) | Engine::Rendering::Display::effectiveRenderScale | n/a | n/a | remove | Renderer-internal host hook; stays in `HE::` (not public). The script-facing render scale is `Engine::Settings::Graphics::setRenderScale` / `renderScale` (Settings.md, owner answer), not part of Rendering. |
 | cpp:HE::api::settings::renderScaleFor | renderScaleFor(configuredScale: float) -> float (PlayerSettings.cpp) | Engine::Rendering::Display::effectiveRenderScale | n/a | n/a | remove | Same function, implementation row; engine-internal. |
 
 ## Technologies: Upscaling, FrameGen, LowLatency
@@ -89,7 +91,8 @@ Rules (owner decision 6):
 - Choosing a technology: `<Tech>::Upscaling::setMode(m)` with any `m` other than Off makes that technology the active one and switches the other technologies' Upscaling off. `Engine::Rendering::activeUpscaler() -> Upscaler` (`Off, DLSS, FSR, XeSS, MetalFX`) is read-only; there is no `setUpscaler`.
 - `<Tech>::FrameGen::isAvailable()` is false unless that technology's upscaler is the active one.
 - The old `Rendering::Upscaling`, `Rendering::FrameGeneration` and `Rendering::LowLatency` paths disappear.
-- Mode values for FSR, XeSS and MetalFX are provisional until checked in the renderer (open question 3).
+- LowLatency is independent of the active upscaler (Reflex and Anti-Lag 2 work without one); `LowLatency::isAvailable()` depends only on the GPU.
+- Mode values for FSR, XeSS and MetalFX are provisional until checked in the renderer (open question 1).
 
 ### Upscaling (old rows)
 
@@ -142,7 +145,7 @@ Player settings that are saved leave Rendering (owner decision 2). The rows stay
 |---|---|---|---|---|---|---|
 | app.setVSync | setVSync(enabled: Bool) | Engine::Settings::Display::setVSync | setVSync(enabled: bool) -> void | Set VSync | moved to Settings | Player setting applied at once; persisted by Settings::save(); editor preview only remembers. |
 | app.vsync | vsync() -> Bool | Engine::Settings::Display::isVSyncEnabled | isVSyncEnabled() -> bool | Get VSync | moved to Settings | Player's choice, else exported setting. |
-| settings.save | save() -> Bool | Engine::Settings::save | save() -> bool | Save Settings | moved to Settings | Persists volume, quality, VSync, fullscreen and stick values. Writes prefs key "settings"; false without sandbox; removes the key when nothing is chosen. |
+| settings.save | save() -> Bool | Engine::Settings::save | save() -> bool | Save Settings | moved to Settings | Persists volume, quality, window mode, resolution, VSync, stick values and the upscaler choices. Writes prefs key "settings"; false without sandbox; removes the key when nothing is chosen. |
 | settings.resetToDefaults | resetToDefaults() | Engine::Settings::reset | reset() -> void | Reset Settings | moved to Settings | Back to project values, applied at once, not saved until save(). |
 | cpp:HE::api::settings::load | load() -> bool (host) | n/a | n/a | n/a | remove | `loadSettings` is gone: the engine loads the saved settings automatically at start. Bad JSON logs a warning and starts from project values. |
 | settings.setQualityPreset | setQualityPreset(preset: String) -> Bool | Engine::Settings::Graphics::setLevel | setLevel(area: QualitySetting::Overall, level: QualityLevel) -> bool | Set Quality Preset | moved to Settings | merge into Graphics::setLevel(Overall, level). Side effects kept: clears single values, turns auto quality off, restarts the governor. Custom is a no-op returning true. |
@@ -181,7 +184,7 @@ New handle types: Camera::CameraShake (stop, isPlaying), Effects::ParticleEmitte
 
 ## Moved to other modules
 
-Rows that only touch Rendering from outside this inventory (not rows here): `camera.setStickSensitivityScale`, `stickSensitivityScale`, `setStickInvertY`, `stickInvertY` go to Engine::Settings::Controls; `app.setFullscreen` / `isFullscreen` go to Engine::Settings::Display (player choice); `settings.setVolume` / `volume` go to Engine::Settings::Audio; `hardware.recommendedPreset*` go to Engine::Settings::Graphics (`recommendedLevel`, `recommendedLevelReason`). The rows themselves live in their own module files.
+Rows that only touch Rendering from outside this inventory (not rows here): `camera.setStickSensitivityScale`, `stickSensitivityScale`, `setStickInvertY`, `stickInvertY` go to Engine::Settings::Controls; `app.setFullscreen` / `isFullscreen` go to Engine::Settings::Display (`setWindowMode` / `windowMode`, player choice); `settings.setVolume` / `volume` go to Engine::Settings::Audio; `hardware.recommendedPreset*` go to Engine::Settings::Graphics (`recommendedLevel`, `recommendedLevelReason`). The rows themselves live in their own module files.
 
 ## Handles (member functions)
 
@@ -194,9 +197,4 @@ The free functions stay; the methods are the second door in.
 
 ## Open questions for the owner
 
-1. Material::setParam mutates the shared material asset, while the Lua/Python flat shims suggest per-entity overrides and `param` reads the asset. Keep (document) or add a per-entity override pair? Also: should Color readers default missing components to 0 so Lua/Python `setParam(entity, name, x)` keeps working, or add Float/Vec2/Vec3 overloads? **Recommendation:** keep the shared-asset behaviour documented, and let the Color reader default missing components to 0.
-2. Is LowLatency independent of the active upscaler? Decision 6 ties FrameGen to the active upscaler but says nothing about `DLSS::LowLatency` / `FSR::LowLatency`. **Recommendation:** keep LowLatency independent (Reflex and Anti-Lag 2 work without an upscaler); `isAvailable()` depends only on the GPU.
-3. Which upscaling modes does each technology really support (NativeAA for FSR/XeSS/MetalFX, frame generation X2 on XeSS/MetalFX)? The provisional enum values must be checked in the renderer; per-technology mode storage replaces today's single shared mode string. **Recommendation:** trim each enum to what its SDK exposes when implementing, and store one mode per technology.
-4. `Camera::rigMode()` returns FirstPerson without a rig (ambiguous). Add `Camera::hasRig() -> bool`? Also add `rigTarget() -> Entity` getter? **Recommendation:** add both.
-5. Camera functions all use the main camera. Add an explicit `Entity` overload / `Camera::main()` later? **Recommendation:** not now; keep main-camera-only until a split-screen need appears.
-6. The script rows `renderScale()` / `setRenderScale` are not inventoried in any module file. Where do they go (Settings::Graphics `RenderResolution` value, or Rendering::Display)? **Recommendation:** cover them through `Settings::Graphics::setValue(renderScale, v)` and add no separate function.
+1. Which upscaling modes does each technology really support (NativeAA for FSR/XeSS/MetalFX, frame generation X2 on XeSS/MetalFX)? The provisional enum values must be checked in the renderer; per-technology mode storage replaces today's single shared mode string. **Recommendation:** trim each enum to what its SDK exposes when implementing, and store one mode per technology. (deferred, recommendation accepted)

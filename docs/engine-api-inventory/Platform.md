@@ -30,8 +30,8 @@ Conventions used below: main-window functions are free functions in `Window`; se
 | app.minimize | minimize() -> void, exec | Engine::Platform::Window::minimize | minimize() -> void | Minimize Window | keep | Main window only. Moved from App. |
 | app.maximize | maximize(maximized: Bool) -> void, exec | Engine::Platform::Window::setMaximized | setMaximized(maximized: bool) -> void | Maximize Window | rename | false restores. Setter naming, pairs with isMaximized. |
 | app.isMaximized | isMaximized() -> Bool | Engine::Platform::Window::isMaximized | isMaximized() -> bool | Is Window Maximized | keep | Silent false when unbound (polled every frame). |
-| app.setFullscreen | setFullscreen(fullscreen: Bool) -> void, exec | Engine::Platform::Window::setFullscreen | setFullscreen(fullscreen: bool) -> void | Set Fullscreen | rename | Window control for the running app; editor preview only remembers. Module changes App -> Window. The player's persisted fullscreen choice is Engine::Settings::Display (Settings.md); this function applies the state, Settings::save() persists it. |
-| app.isFullscreen | isFullscreen() -> Bool | Engine::Platform::Window::isFullscreen | isFullscreen() -> bool | Is Fullscreen | rename | Module changes only. |
+| app.setFullscreen | setFullscreen(fullscreen: Bool) -> void, exec | Engine::Settings::Display::setWindowMode | setWindowMode(mode: WindowMode) -> void | Set Window Mode | moved to Settings | Merged into `setWindowMode(WindowMode {Windowed, Borderless, Fullscreen})` (owner answer, Settings.md "Owner answers"). Player choice, applied at once, persisted by `Settings::save()`; the editor preview only remembers it. `Platform::Window` keeps no fullscreen function (the editor uses the HE-internal one). |
+| app.isFullscreen | isFullscreen() -> Bool | Engine::Settings::Display::windowMode | windowMode() -> WindowMode | Get Window Mode | moved to Settings | Merged into `windowMode()`; "is fullscreen" is `windowMode() == WindowMode::Fullscreen`. Player's choice, else the application's own state. |
 | window.open | open(title: String, width: Int, height: Int) -> window: Int | Engine::Platform::Window::open | open(title: String, size: Vec2) -> Window | Open Window | rename | Returns handle Window; invalid handle (isValid() == false) when refused (editor, renderer without multi-window; today id 0). size <= 0 clamps to 640x480. |
 | window.close | close(window: Int) -> void | Engine::Platform::Window::Window::close | Window.close() -> void | Close Window | rename | Fires OnWindowClosed, destroys hung widgets. Closing the main window is refused with a warning (use App::quit). |
 | window.setTitle | setTitle(window: Int, title: String) -> void | Engine::Platform::Window::Window::setTitle | Window.setTitle(title: String) -> void | Set Title Of Window | rename | Survivor of window.setTitle / app.setTitle. |
@@ -90,8 +90,18 @@ Handle `Engine::Platform::Window::Window`: methods `isValid()`, `close()`, `setT
 | process.openUrl | openUrl(url: String) -> Bool | Engine::Platform::Process::openUrl | openUrl(url: String) -> bool | Open URL | keep | SDL_OpenURL, no shell. Permission-gated. |
 | process.which | which(exe: String) -> String | Engine::Platform::Process::which | which(exe: String) -> String | Find Program | keep | Not permission-gated (runs nothing). |
 | cpp:HE::api::perm::set | set(g: const Grants&) -> void | (internal) HE::perm::set | not public | n/a | remove | Permission host hook; stays in HE::. |
-| cpp:HE::api::perm::get | get() -> const Grants& | (internal) HE::perm::get | not public | n/a | remove | Optional later: Engine::Platform::Permissions read-only getters (open question). |
+| cpp:HE::api::perm::get | get() -> const Grants& | (internal) HE::perm::get | not public | n/a | remove | Host hook stays internal; scripts read the grants through the new `Platform::Permissions` rows below (owner answer 81). |
 | cpp:HE::api::perm::allowed | allowed(granted: bool, row: const char*) -> bool | (internal) HE::perm::allowed | not public | n/a | remove | Row argument (log text) must switch from old registry id to the new function path. |
+
+## Permissions
+
+Project permissions are readable from scripts (owner answer 81). Read-only; the permission model itself and the gating stay engine-internal (`HE::perm`).
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| new:Engine::Platform::Permissions::isFilesGranted | n/a | Engine::Platform::Permissions::isFilesGranted | isFilesGranted() -> bool | Is File Access Granted | new (owner) | "Files outside the project" granted. Reads `Grants` (HE::perm::get). |
+| new:Engine::Platform::Permissions::isProcessesGranted | n/a | Engine::Platform::Permissions::isProcessesGranted | isProcessesGranted() -> bool | Is Process Access Granted | new (owner) | "Run other programs" granted. |
+| new:Engine::Platform::Permissions::isNetworkGranted | n/a | Engine::Platform::Permissions::isNetworkGranted | isNetworkGranted() -> bool | Is Network Access Granted | new (owner) | Network permission granted. |
 
 ## Printing
 
@@ -122,8 +132,8 @@ All read-only, pure, no permission. Missing values read as empty/0, never a gues
 | hardware.graphicsApi | graphicsApi() -> String | Engine::Platform::Hardware::graphicsApi | graphicsApi() -> GraphicsApi | Get Graphics API | keep | Enum GraphicsApi (six values verified in header docs). Stays here (not Rendering::Display) since it is a machine/backend fact. |
 | hardware.osName | osName() -> String | Engine::Platform::Hardware::osName | osName() -> String | Get OS Name | keep | Free text ("Windows 11"). No OperatingSystem enum (names carry versions). Platform::Environment is only OS env vars. |
 | hardware.osVersion | osVersion() -> String | Engine::Platform::Hardware::osVersion | osVersion() -> String | Get OS Version | keep | Superset of osName with build number. |
-| hardware.displayWidth | displayWidth() -> Int | Engine::Platform::Hardware::displayWidth | displayWidth() -> int | Get Display Width | keep | Pixels, current display. See open question on displaySize(). |
-| hardware.displayHeight | displayHeight() -> Int | Engine::Platform::Hardware::displayHeight | displayHeight() -> int | Get Display Height | keep | |
+| hardware.displayWidth | displayWidth() -> Int | Engine::Platform::Hardware::displaySize | merge into displaySize() -> Vec2 | Get Display Size | merge | Merged with displayHeight into `displaySize() -> Vec2` (pixels, current display; consistent with Window::size). `HardwareProperty::DisplayWidth` / `DisplayHeight` stay in the info enum (HardwareInfo.h). |
+| hardware.displayHeight | displayHeight() -> Int | Engine::Platform::Hardware::displaySize | merge into displaySize() -> Vec2 | Get Display Size | merge | Merged into `displaySize()`, see displayWidth. |
 | hardware.displayRefreshHz | displayRefreshHz() -> Float | Engine::Platform::Hardware::displayRefreshRate | displayRefreshRate() -> float | Get Display Refresh Rate | rename | Hertz, fractional, 0 unknown. |
 | hardware.displayScale | displayScale() -> Float | Engine::Platform::Hardware::displayScale | displayScale() -> float | Get Display Scale | keep | 1.0 = 100 %. 0 when display invalid. |
 | hardware.displayName | displayName() -> String | Engine::Platform::Hardware::displayName | displayName() -> String | Get Display Name | keep | Current display. Overloaded with displayName? No: by-index text is displayDescription. |
@@ -150,6 +160,8 @@ Additional registry rows that are not in the proposal list (registered through h
 |---|---|---|
 | hardware.recommendedPreset | Engine::Settings::Graphics::recommendedLevel() -> QualityLevel | Result is a quality level and feeds the Graphics settings. |
 | hardware.recommendedPresetReason | Engine::Settings::Graphics::recommendedLevelReason() -> String | Explains the recommendation above. |
+| app.setFullscreen | Engine::Settings::Display::setWindowMode(mode: WindowMode) | The player's window mode (Windowed, Borderless, Fullscreen). |
+| app.isFullscreen | Engine::Settings::Display::windowMode() -> WindowMode | Same. |
 
 Not in the proposals but related: the player's VSync (`app.setVSync` / `app.vsync`) belongs to `Engine::Settings::Display` (see Settings.md), not inventoried here.
 
@@ -164,14 +176,9 @@ Not in the proposals but related: the player's VSync (`app.setVSync` / `app.vsyn
 
 ## Handles (member functions)
 
-- Window (`Engine::Platform::Window::Window`): `window.close()` <= `Window::close(window)`; `window.setTitle(title)` <= `Window::setTitle(window, title)`; `window.setSize(size)` <= `Window::setSize(window, width, height)`; `window.show(widget)` <= `Window::show(window, widget)`; plus `window.size()`, `window.isValid()`. Main window: `Window::main().setTitle(t)`, `.setSize(v)`, `.size()` (replaces app.setTitle/setSize/size). The free functions `minimize`, `setMaximized`, `isMaximized`, `setFullscreen`, `isFullscreen` stay main-window free functions; `Window::open(...)` returns the handle.
+- Window (`Engine::Platform::Window::Window`): `window.close()` <= `Window::close(window)`; `window.setTitle(title)` <= `Window::setTitle(window, title)`; `window.setSize(size)` <= `Window::setSize(window, width, height)`; `window.show(widget)` <= `Window::show(window, widget)`; plus `window.size()`, `window.isValid()`. Main window: `Window::main().setTitle(t)`, `.setSize(v)`, `.size()` (replaces app.setTitle/setSize/size). The free functions `minimize`, `setMaximized`, `isMaximized` stay main-window free functions (fullscreen is `Settings::Display::setWindowMode`); `Window::open(...)` returns the handle.
 
 ## Open questions for the owner
 
-1. Should scripts be able to read project permissions (`Engine::Platform::Permissions::isFilesGranted()/isProcessesGranted()/isNetworkGranted()`)? Proposed internal for now. **Recommendation:** keep internal; scripts have no use for it before a permission-denied event exists.
-2. Confirm new submodule Platform::Printing (alternative: Storage::FileSystem for toPdf, Process for printFile). **Recommendation:** keep Platform::Printing, since both functions are OS printing facilities.
-3. Window sizes unified to Vec2 (logical points); `displayWidth/Height` stay int pixels. Alternative: one `displaySize() -> Vec2` replacing both. **Recommendation:** replace both with `displaySize() -> Vec2` for consistency with Window::size.
-4. `onInit`/`onShutdown` and the Platform events could live in Scripting::Events instead; kept with their submodules. onInit/onShutdown semantics are inferred, not verified. **Recommendation:** keep them in Platform::App and verify the semantics against the application loop before implementing.
-5. `process.run` timeout 0 means 30 s (not infinite as in HE::Proc). **Recommendation:** keep 30 s so a script cannot hang the frame forever.
-6. `gpuVendor` Unknown mapping and `osName` as free text (no enum) are assumptions. **Recommendation:** keep as written and verify against `HardwareInfo` when implementing.
-7. `Window.close()` on the main window is refused with a warning today. **Recommendation:** keep the refusal; App::quit is the explicit way out.
+1. `onInit`/`onShutdown` and the Platform events could live in Scripting::Events instead; kept with their submodules. onInit/onShutdown semantics are inferred, not verified. **Recommendation:** keep them in Platform::App and verify the semantics against the application loop before implementing. (deferred, recommendation accepted)
+2. `gpuVendor` Unknown mapping and `osName` as free text (no enum) are assumptions. **Recommendation:** keep as written and verify against `HardwareInfo` when implementing. (deferred, recommendation accepted)

@@ -8,24 +8,26 @@ Conventions applied in this module: units are seconds (float) unless noted; angl
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| log | log(message: String) -> void (exec, Debug) | Engine::Core::Log::info | info(message: String) -> void | Log | rename | Survivor of all `log` rows. Writes to the editor Console and HorizonEngine.log. Level family `warning`/`error` proposed, see open questions. |
+| log | log(message: String) -> void (exec, Debug) | Engine::Core::Log::info | info(message: String) -> void | Log | rename | Survivor of all `log` rows. Writes to the editor Console and HorizonEngine.log. `warning` and `error` are separate functions (rows at the end of this table), no level parameter. |
 | lua:log | horizon.log(message: string) -> void [ScriptApi::log] | Engine::Core::Log::info | info(message: String) -> void | - | merge | merge into Engine::Core::Log::info (Lua twin, flat only today; becomes `horizon.core.log.info`). |
 | lua:log | horizon.log(message: string) -> void (ScriptApi::log; exec) | Engine::Core::Log::info | info(message: String) -> void | - | merge | merge into Engine::Core::Log::info (second inventory of the same Lua binding). |
 | python:log | log(message: str) -> None (ScriptApi::log; exec) | Engine::Core::Log::info | info(message: String) -> void | - | merge | merge into Engine::Core::Log::info (Python twin). |
 | python:log | log(message: str) -> None (PyArg "s", ScriptApi::log); exec | Engine::Core::Log::info | info(message: String) -> void | - | merge | merge into Engine::Core::Log::info (second inventory of the same Python binding). |
 | cpp:ScriptApi::log | log(const char* message) -> void (exec) | Engine::Core::Log::info | info(message: String) -> void | - | merge | merge into Engine::Core::Log::info. Shared exit via HE_LOG_INFO(Script, ...); helper stays HE-internal. |
+| new:Engine::Core::Log::warning | (none) | Engine::Core::Log::warning | warning(message: String) -> void | Log Warning | new (owner) | Same sinks as `info`, warning level. Separate function, no LogLevel enum. |
+| new:Engine::Core::Log::error | (none) | Engine::Core::Log::error | error(message: String) -> void | Log Error | new (owner) | Same sinks as `info`, error level. |
 
 ## Time
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
 | time.deltaTime | deltaTime() -> Float, pure | Engine::Core::Time::deltaTime | deltaTime() -> float | Delta Time | keep | Scaled; 0 while paused/hit-stopped. |
-| time.elapsed | elapsed() -> Float, pure | Engine::Core::Time::elapsed | elapsed() -> float | Elapsed Time | keep | Scaled seconds since start. Float loses precision at long uptimes (open question). |
+| time.elapsed | elapsed() -> Float, pure | Engine::Core::Time::elapsed | elapsed() -> double | Elapsed Time | rename | Scaled seconds since start. Returns double so precision holds at long uptimes (HC float pin converts). |
 | time.frameCount | frameCount() -> Int, pure | Engine::Core::Time::frameCount | frameCount() -> int | Frame Count | keep | |
 | time.setTimeScale | setTimeScale(scale: Float) -> void, exec | Engine::Core::Time::setTimeScale | setTimeScale(scale: float) -> void | Set Time Scale | keep | Clamped to [0, 5]. Stores the requested scale; pause/hit-stop override without erasing it. |
 | time.timeScale | timeScale() -> Float, pure | Engine::Core::Time::timeScale | timeScale() -> float | Get Time Scale | keep | Requested scale; `effectiveScale()` is the applied one. |
 | time.unscaledDeltaTime | unscaledDeltaTime() -> Float, pure | Engine::Core::Time::unscaledDeltaTime | unscaledDeltaTime() -> float | Unscaled Delta Time | keep | |
-| time.unscaledElapsed | unscaledElapsed() -> Float, pure | Engine::Core::Time::unscaledElapsed | unscaledElapsed() -> float | Unscaled Elapsed Time | keep | |
+| time.unscaledElapsed | unscaledElapsed() -> Float, pure | Engine::Core::Time::unscaledElapsed | unscaledElapsed() -> double | Unscaled Elapsed Time | rename | Double, same reason as `elapsed`. |
 | time.pause | pause() -> void, exec | Engine::Core::Time::pause | pause() -> void | Pause Game | keep | Survivor. Script reason only; PauseReason is not exposed so a script cannot lift the FocusLost pause. |
 | time.resume | resume() -> void, exec | Engine::Core::Time::resume | resume() -> void | Resume Game | keep | Survivor. Lifts only the Script reason. |
 | time.isPaused | isPaused() -> Bool, pure | Engine::Core::Time::isPaused | isPaused() -> bool | Is Paused | keep | Any pause reason set; false during hit-stop. Also decides whether input is heard. |
@@ -40,7 +42,7 @@ Conventions applied in this module: units are seconds (float) unless noted; angl
 
 ## Timer
 
-`after`/`every` return a `Timer::Handle` object (C++ `Engine::Core::Timer::Handle`); 0 / refusal becomes an invalid handle (`isValid()`-style check is open question). Timers are process-global, max 64, min interval 0.001 s, repeating timers do not catch up after a stall.
+`after`/`every` return a `Timer::Handle` object (C++ `Engine::Core::Timer::Handle`); a refused start (invalid interval, 64 timers) returns an invalid handle (`isActive()` false, `cancel()` a no-op) and logs a warning. Timers are process-global, max 64, min interval 0.001 s, repeating timers do not catch up after a stall.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -106,22 +108,23 @@ Single process-global mt19937, fixed default seed (reproducible unless `setSeed`
 
 ## String
 
-Byte-based, ASCII case mapping, no UTF-8 awareness. Result pin names are inconsistent today (length, result, contains, index, number); HC pins are serialized in graphs, so leave until a deliberate pin migration.
+UTF-8-aware (owner answer 95): strings are UTF-8, `length`, `substring` and `find` count code points (not bytes), case mapping covers Unicode letters, `byteLength` gives the byte count. Invalid UTF-8 bytes count as one character each. Result pin names are inconsistent today (length, result, contains, index, number); HC pins are serialized in graphs, so leave until a deliberate pin migration.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| string.length | length(s: String) -> Int | Engine::Core::String::length | length(s: String) -> int | String Length | keep | Bytes. |
+| string.length | length(s: String) -> Int | Engine::Core::String::length | length(s: String) -> int | String Length | keep | Code points (UTF-8 aware). |
 | string.equals | equals(a: String, b: String) -> Bool | Engine::Core::String::equals | equals(a: String, b: String) -> bool | String Equals | keep | Case-sensitive. HC Equals node is numeric only, so this stays its own row. |
-| string.substring | substring(s: String, start: Int, count: Int) -> String | Engine::Core::String::substring | substring(s: String, start: int, count: int) -> String | Substring | keep | (start, count), clamped; negative start eats into count. |
+| string.substring | substring(s: String, start: Int, count: Int) -> String | Engine::Core::String::substring | substring(s: String, start: int, count: int) -> String | Substring | keep | (start, count) in code points, clamped; negative start eats into count. Never cuts inside a multi-byte character. |
 | string.contains | contains(s: String, needle: String) -> Bool | Engine::Core::String::contains | contains(s: String, needle: String) -> bool | String Contains | keep | Empty needle is true. |
-| string.find | find(s: String, needle: String) -> Int | Engine::Core::String::find | find(s: String, needle: String) -> int | String Find | keep | 0-based index, -1 when absent. |
+| string.find | find(s: String, needle: String) -> Int | Engine::Core::String::find | find(s: String, needle: String) -> int | String Find | keep | 0-based code-point index, -1 when absent. |
 | string.replace | replace(s: String, from: String, to: String) -> String | Engine::Core::String::replace | replace(s: String, from: String, to: String) -> String | String Replace | keep | All occurrences; empty `from` returns s. |
-| string.toUpper | toUpper(s: String) -> String | Engine::Core::String::toUpper | toUpper(s: String) -> String | To Upper | keep | ASCII only. |
-| string.toLower | toLower(s: String) -> String | Engine::Core::String::toLower | toLower(s: String) -> String | To Lower | keep | ASCII only. |
+| string.toUpper | toUpper(s: String) -> String | Engine::Core::String::toUpper | toUpper(s: String) -> String | To Upper | keep | Unicode simple case mapping (UTF-8 aware). |
+| string.toLower | toLower(s: String) -> String | Engine::Core::String::toLower | toLower(s: String) -> String | To Lower | keep | Unicode simple case mapping (UTF-8 aware). |
 | string.trim | trim(s: String) -> String | Engine::Core::String::trim | trim(s: String) -> String | Trim | keep | |
 | string.startsWith | startsWith(s: String, prefix: String) -> Bool | Engine::Core::String::startsWith | startsWith(s: String, prefix: String) -> bool | Starts With | keep | |
 | string.endsWith | endsWith(s: String, suffix: String) -> Bool | Engine::Core::String::endsWith | endsWith(s: String, suffix: String) -> bool | Ends With | keep | |
 | string.toNumber | toNumber(s: String) -> Float | Engine::Core::String::toNumber | toNumber(s: String) -> float | To Number | keep | strtof; 0 on failure (indistinguishable from "0"). |
+| new:Engine::Core::String::byteLength | (none) | Engine::Core::String::byteLength | byteLength(s: String) -> int | String Byte Length | new (owner) | UTF-8 byte count; the old byte-based `length` behaviour, for buffer sizes and file formats. |
 
 ## Json
 
@@ -140,11 +143,11 @@ Pure text-in/text-out. Path syntax: dotted keys with `[i]` indices; empty path =
 
 ## DateTime
 
-Wall clock, local time only (not the game clock; pausing does not stop it). `now()` stays double: float steps ~128 s at today's epoch.
+Wall clock (not the game clock; pausing does not stop it). The plain functions use local time, the `utc*` functions use UTC (owner answer 94). `now()` is double with sub-second precision (float steps ~128 s at today's epoch); `now()` is the same instant in both zones, only the decomposition differs.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| datetime.now | now() -> Double | Engine::Core::DateTime::now | now() -> double | Now | keep | Whole seconds since 1970. |
+| datetime.now | now() -> Double | Engine::Core::DateTime::now | now() -> double | Now | rename | Seconds since 1970 with the fractional part (was whole seconds). Rename = behaviour change only, the path stays. |
 | datetime.format | format(epochSeconds: Double, format: String) -> String | Engine::Core::DateTime::format | format(epochSeconds: double, pattern: String) -> String | Format Time | keep | strftime, 512-byte buffer; empty on overflow. Param renamed `pattern`. |
 | datetime.year | year(epochSeconds: Double) -> Int | Engine::Core::DateTime::year | year(epochSeconds: double) -> int | Year | keep | |
 | datetime.month | month(epochSeconds: Double) -> Int | Engine::Core::DateTime::month | month(epochSeconds: double) -> int | Month | keep | 1..12. |
@@ -153,6 +156,14 @@ Wall clock, local time only (not the game clock; pausing does not stop it). `now
 | datetime.minute | minute(epochSeconds: Double) -> Int | Engine::Core::DateTime::minute | minute(epochSeconds: double) -> int | Minute | keep | |
 | datetime.second | second(epochSeconds: Double) -> Int | Engine::Core::DateTime::second | second(epochSeconds: double) -> int | Second | keep | 0..60. |
 | datetime.weekday | weekday(epochSeconds: Double) -> Int | Engine::Core::DateTime::weekday | weekday(epochSeconds: double) -> Weekday | Weekday | keep | Magic int 0..6 becomes enum `Weekday`. |
+| new:Engine::Core::DateTime::utcFormat | (none) | Engine::Core::DateTime::utcFormat | utcFormat(epochSeconds: double, pattern: String) -> String | Format Time UTC | new (owner) | Like `format`, in UTC. |
+| new:Engine::Core::DateTime::utcYear | (none) | Engine::Core::DateTime::utcYear | utcYear(epochSeconds: double) -> int | Year UTC | new (owner) | |
+| new:Engine::Core::DateTime::utcMonth | (none) | Engine::Core::DateTime::utcMonth | utcMonth(epochSeconds: double) -> int | Month UTC | new (owner) | 1..12. |
+| new:Engine::Core::DateTime::utcDay | (none) | Engine::Core::DateTime::utcDay | utcDay(epochSeconds: double) -> int | Day UTC | new (owner) | 1..31. |
+| new:Engine::Core::DateTime::utcHour | (none) | Engine::Core::DateTime::utcHour | utcHour(epochSeconds: double) -> int | Hour UTC | new (owner) | 0..23. |
+| new:Engine::Core::DateTime::utcMinute | (none) | Engine::Core::DateTime::utcMinute | utcMinute(epochSeconds: double) -> int | Minute UTC | new (owner) | |
+| new:Engine::Core::DateTime::utcSecond | (none) | Engine::Core::DateTime::utcSecond | utcSecond(epochSeconds: double) -> int | Second UTC | new (owner) | 0..60. |
+| new:Engine::Core::DateTime::utcWeekday | (none) | Engine::Core::DateTime::utcWeekday | utcWeekday(epochSeconds: double) -> Weekday | Weekday UTC | new (owner) | |
 
 ## Debug
 
@@ -165,10 +176,11 @@ Process-global timed queue, main thread; `seconds = 0` draws exactly one frame. 
 | debug.box | box(min: Color, max: Color, color: Color, seconds: Float) -> void | Engine::Core::Debug::drawBox | drawBox(min: Vec3, max: Vec3, color: Color = yellow, seconds: float = 0) -> void | Draw Debug Box | rename | World-space AABB corners. |
 | debug.clear | clear() -> void | Engine::Core::Debug::clearDrawings | clearDrawings() -> void | Clear Debug Draw | rename | Removes all pending shapes. |
 | cpp:HE::api::debug::collect | collect(dt: float, out: vector<DebugLine>&) -> void | (none) | internal HE:: | - | remove | App frame drain into the renderer. Not public. |
+| trail.pageCount | `pageCount() -> int` (pure) | Engine::Core::Debug::trailPageCount | trailPageCount() -> int | Get Trail Page Count | rename (moved here from World::Trails) | Diagnostic: resident trail pages. |
 
 ## Internal (not public API)
 
-Host plumbing of the player-settings store. It stays in `HE::PlayerSettings`; the script-facing settings rows are split into other modules (Audio::Mixer, Rendering::Quality, Upscaling, ...) by those inventories.
+Host plumbing of the player-settings store. It stays in `HE::PlayerSettings`; the script-facing settings rows live in `Engine::Settings` (Graphics, Audio, Display, Controls) and in Audio::Mixer, see Settings.md.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -190,7 +202,7 @@ Host plumbing of the player-settings store. It stays in `HE::PlayerSettings`; th
 
 - Weekday: Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday (value = tm_wday, 0 = Sunday).
 - PauseReason (engine-internal, `HE::`, not exposed to scripts): Menu = 1, FocusLost = 2, Debug = 4, Script = 8 (uint32 bitmask).
-- LogLevel (only if a level parameter is added, see open questions): Info, Warning, Error.
+- No LogLevel enum: `info`, `warning` and `error` are separate functions.
 
 New handle type: `Engine::Core::Timer::Handle` (cancel(), isActive()).
 
@@ -201,11 +213,4 @@ New handle type: `Engine::Core::Timer::Handle` (cancel(), isActive()).
 
 ## Open questions for the owner
 
-1. Log levels: only `info` exists today. Add `Engine::Core::Log::warning` and `error` (separate functions, no level param, so no LogLevel enum needed)? **Recommendation:** Yes, add both as separate functions; scripts need them and the cost is two one-line wrappers.
-2. Json naming: `with*` (pure, returns new document) vs `set*`, and getters `string/number/boolean` vs `stringAt/numberAt/booleanAt`. **Recommendation:** Keep `with*` and `string/number/boolean`; as methods (`doc.string(path, fallback)`) the short names read naturally and `with*` signals non-mutation.
-3. Refused timer start (invalid interval, 64 timers): how is it signalled by `Timer::Handle`? **Recommendation:** Return an invalid handle (`isActive()` false, `cancel()` a no-op) and log a warning; no optional needed.
-4. Math overloads (`length/distance` on Vec2 and Vec3): if overloads are unwanted in script bindings, keep `length3`/`distance3` as script-only names? **Recommendation:** Keep the overloads; Lua and Python resolve by argument type.
-5. `Time::elapsed`/`unscaledElapsed` return float; precision degrades at long uptimes. Switch to double? **Recommendation:** Switch to double (HC float pin converts), same reasoning as `DateTime::now`.
-6. Should scripts ever be allowed to name a PauseReason? **Recommendation:** No; keeps the window's FocusLost pause unliftable.
-7. DateTime has only local time and whole seconds; add UTC variants and sub-second `now`? **Recommendation:** Not now; add `utc*` variants only when a game asks for them.
-8. `String` functions are byte-based and ASCII-only; accept, or add UTF-8-aware variants? **Recommendation:** Accept for now and document it; add UTF-8 `length`/`substring` variants when localization needs them.
+None. Former questions 1-6 (Log levels, Json naming, refused timer start, Math overloads, `Time::elapsed` double, PauseReason not scriptable) are decided as recommended and folded into the tables; 7 (UTC and sub-second DateTime) and 8 (UTF-8 String) were answered by the owner (94, 95).

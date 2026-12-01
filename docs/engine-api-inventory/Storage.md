@@ -6,19 +6,20 @@ Conventions applied here: getters are plain nouns (`string`, `number`, `boolean`
 
 ## Prefs
 
-Global JSON file `Prefs.json` in the fs sandbox, written on every set. Same key is shared across types. Not for game progress (that is SaveGame).
+Global JSON file `Prefs.json` in the fs sandbox, kept in memory; a `set` does no disk write (owner answer 80). The file is written at most once per interval (2 s) when something changed, on quit, and on an explicit `Prefs::save()`. Same key is shared across types. Not for game progress (that is SaveGame).
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
 | prefs.getString | getString(key: String, fallback: String) -> String | Engine::Storage::Prefs::string | string(key: String, fallback: String) -> String | Get Pref String | rename | Drop get prefix. Fallback when missing or other type. |
 | prefs.getNumber | getNumber(key: String, fallback: Float) -> Float | Engine::Storage::Prefs::number | number(key: String, fallback: float) -> float | Get Pref Number | rename | Impl stores double, narrowed to float. |
 | prefs.getBool | getBool(key: String, fallback: Bool) -> Bool | Engine::Storage::Prefs::boolean | boolean(key: String, fallback: bool) -> bool | Get Pref Bool | rename | `boolean` matches SaveGame::boolean and Core::Json::boolean (`bool` is a keyword in Python/C++). |
-| prefs.setString | setString(key, value: String) -> void | Engine::Storage::Prefs::setString | setString(key: String, value: String) -> void | Set Pref String | keep | Written to disk immediately. |
+| prefs.setString | setString(key, value: String) -> void | Engine::Storage::Prefs::setString | setString(key: String, value: String) -> void | Set Pref String | keep | Memory only; flushed by the 2 s interval, on quit or by `save()`. |
 | prefs.setNumber | setNumber(key, value: Float) -> void | Engine::Storage::Prefs::setNumber | setNumber(key: String, value: float) -> void | Set Pref Number | keep | |
 | prefs.setBool | setBool(key, value: Bool) -> void | Engine::Storage::Prefs::setBool | setBool(key: String, value: bool) -> void | Set Pref Bool | keep | |
 | prefs.has | has(key: String) -> Bool | Engine::Storage::Prefs::has | has(key: String) -> bool | Has Pref | keep | |
 | prefs.remove | remove(key: String) -> Bool | Engine::Storage::Prefs::remove | remove(key: String) -> bool | Remove Pref | keep | False if absent. |
-| prefs.clear | clear() -> void | Engine::Storage::Prefs::clear | clear() -> void | Clear Prefs | keep | Also wipes the saved player-settings blob (stored under a prefs key). |
+| prefs.clear | clear() -> void | Engine::Storage::Prefs::clear | clear() -> void | Clear Prefs | keep | Also wipes the saved player-settings blob (stored under a prefs key); written on the next flush. |
+| new:Engine::Storage::Prefs::save | (none) | Engine::Storage::Prefs::save | save() -> void | Save Prefs | new (owner) | Writes pending changes to `Prefs.json` now (owner answer 80). Without it the file is written by the 2 s interval and on quit. |
 
 ## FileSystem
 
@@ -58,9 +59,9 @@ SQLite, gated by file permission, one statement per call, `?` placeholders bound
 | db.open | open(path: String) -> Int | Engine::Storage::Database::open | open(path: String) -> Connection | Open Database | rename | Int handle (0 on failure) becomes handle `Connection` with `isValid()`. Creates file if missing. |
 | db.close | close(handle: Int) -> void | Engine::Storage::Database::Connection::close | Connection.close() -> void | Close Database | merge | merge into Engine::Storage::Database::Connection::close. |
 | db.exec | exec(handle: Int, sql, params: String) -> Bool | Engine::Storage::Database::Connection::execute | Connection.execute(sql: String, params: Json = "[]") -> bool | Run SQL | rename | Spelled out. Params JSON array, never concatenate values. Reason via lastError(). |
-| db.query | query(handle: Int, sql, params: String) -> String | Engine::Storage::Database::Connection::query | Connection.query(sql: String, params: Json = "[]") -> Json | Query SQL | rename | Receiver is now the handle. Array of row objects; BLOB -> null; cut at 10000 rows with lastError set. Lua/Python should return a table/list. |
+| db.query | query(handle: Int, sql, params: String) -> String | Engine::Storage::Database::Connection::query | Connection.query(sql: String, params: Json = "[]") -> Json | Query SQL | rename | Receiver is now the handle. Array of row objects; BLOB -> null; cut at 10000 rows with lastError set. Lua/Python return a native table/list (and `execute` params take one); C++ and HC use Json. |
 | db.changes | changes(handle: Int) -> Int | Engine::Storage::Database::Connection::changes | Connection.changes() -> int | Rows Changed | rename | |
-| db.lastInsertId | lastInsertId(handle: Int) -> Int | Engine::Storage::Database::Connection::lastInsertId | Connection.lastInsertId() -> int | Last Insert Id | rename | Impl is int64 cast to int; ids above 2^31 truncate (open question). |
+| db.lastInsertId | lastInsertId(handle: Int) -> Int | Engine::Storage::Database::Connection::lastInsertId | Connection.lastInsertId() -> double | Last Insert Id | rename | Script API returns double (exact to 2^53), so ids above 2^31 no longer truncate; HC pin converts. `size`/`modifiedTime` stay double. |
 | db.lastError | lastError(handle: Int) -> String | Engine::Storage::Database::Connection::lastError | Connection.lastError() -> String | Database Error | rename | Empty if none. Reset at the start of each execute/query. |
 | cpp:HE::api::db::closeAll | closeAll() -> void | (internal) | stays HE::db::closeAll | - | remove | Shutdown / permission clear hook. |
 
@@ -79,7 +80,11 @@ One active, template-shaped document (`SaveGameTemplate` asset), saved as `Saves
 | save.exists | exists(id: String) -> Bool | Engine::Storage::SaveGame::exists | exists(id: String) -> bool | Save Exists | keep | |
 | save.delete | delete(id: String) -> Bool | Engine::Storage::SaveGame::remove | remove(id: String) -> bool | Delete Save | rename | `delete` is a C++ keyword; cppCall already used remove. Does not touch the active save. |
 | save.fields | fields() -> String[] | Engine::Storage::SaveGame::fields | fields() -> String[] | Save Fields | keep | Template field names, schema order. |
-| save.setNumber | setNumber(field: String, value: Float) -> Bool | Engine::Storage::SaveGame::setNumber | setNumber(field: String, value: float) -> bool | Set Saved Number | keep | Covers Float, Int and Enum fields (int truncated). |
+| save.setNumber | setNumber(field: String, value: Float) -> Bool | Engine::Storage::SaveGame::setNumber | setNumber(field: String, value: float) -> bool | Set Saved Number | keep | Covers Float and Int fields (int truncated); Enum fields use `setEnum`. |
+| new:Engine::Storage::SaveGame::vec3 | (none) | Engine::Storage::SaveGame::vec3 | vec3(field: String, fallback: Vec3) -> Vec3 | Get Saved Vec3 | new (owner) | Typed accessor for a Vec3 field (the codec already persists it). Fallback on unknown field / no active save. |
+| new:Engine::Storage::SaveGame::setVec3 | (none) | Engine::Storage::SaveGame::setVec3 | setVec3(field: String, value: Vec3) -> bool | Set Saved Vec3 | new (owner) | |
+| new:Engine::Storage::SaveGame::enumValue | (none) | Engine::Storage::SaveGame::enumValue | template <class T> enumValue(field: String, fallback: T) -> T | Get Saved Enum | new (owner) | Typed enum accessor; enum fields no longer go through `number`. Lua/Python return the enum member. |
+| new:Engine::Storage::SaveGame::setEnum | (none) | Engine::Storage::SaveGame::setEnum | template <class T> setEnum(field: String, value: T) -> bool | Set Saved Enum | new (owner) | Writes the enum field by value. Vec2, Color, Transform, arrays, maps and sets stay under `structValue`. |
 | save.getNumber | getNumber(field: String, default: Float) -> Float | Engine::Storage::SaveGame::number | number(field: String, fallback: float) -> float | Get Saved Number | rename | Fallback on unknown field / no active save. |
 | save.setString | setString(field, value: String) -> Bool | Engine::Storage::SaveGame::setString | setString(field: String, value: String) -> bool | Set Saved String | keep | |
 | save.getString | getString(field, default: String) -> String | Engine::Storage::SaveGame::string | string(field: String, fallback: String) -> String | Get Saved String | rename | Same noun as Prefs::string. |
@@ -95,13 +100,13 @@ One active, template-shaped document (`SaveGameTemplate` asset), saved as `Saves
 | cpp:HE::api::save::inPlayMode (EngineApi.cpp 5041-5460) | inPlayMode() -> bool | (internal) | stays HE::save::inPlayMode | - | remove | Counterpart. |
 | cpp:HE::api::save::setStructJson (EngineApi.cpp 5461-5880) | setStructJson(field, json: String) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge | merge into Engine::Storage::SaveGame::setStruct (JSON-text variant existed only for the C ABI). |
 | cpp:HE::api::save::getStructJson (EngineApi.cpp 5461-5880) | getStructJson(field: String) -> String | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge | merge into Engine::Storage::SaveGame::structValue. |
-| cpp:HE::api::save::setEntityState (EngineApi.cpp 5461-5880) | setEntityState(uuid, json: String) -> bool | Engine::Storage::SaveGame::setEntityState | setEntityState(entity: Entity, state: Json) -> bool | - | keep | Low-level raw blob under the entity UUID; needs an active save. Survivor is the Entity form. The uuid/String-key form (trail slot `__trails__`) stays HE-internal. |
-| cpp:HE::api::save::entityState (EngineApi.cpp 5461-5880) | entityState(uuid: String) -> String | Engine::Storage::SaveGame::entityState | entityState(entity: Entity) -> Json | - | keep | Empty when no active save or unknown. Same note as above. |
+| cpp:HE::api::save::setEntityState (EngineApi.cpp 5461-5880) | setEntityState(uuid, json: String) -> bool | (internal) | stays HE::SaveGame internal (entity UUID key) | - | remove | Module-file recommendation applied: the Entity-keyed raw state blob is not public (users are the `__trails__` slot and cell streaming, both internal). Public entity state goes through `saveEntityState` / `applyEntityState` / `hasEntityState`. |
+| cpp:HE::api::save::entityState (EngineApi.cpp 5461-5880) | entityState(uuid: String) -> String | (internal) | stays HE::SaveGame internal (entity UUID key) | - | remove | Module-file recommendation applied: the Entity-keyed raw state blob is not public (users are the `__trails__` slot and cell streaming, both internal). Public entity state goes through `saveEntityState` / `applyEntityState` / `hasEntityState`. |
 | cpp:HE::api::save::hasEntityState (EngineApi.cpp 5461-5880) | hasEntityState(uuid: String) -> bool | Engine::Storage::SaveGame::hasEntityState | hasEntityState(entity: Entity) -> bool | Has Saved State | keep | False without active save. |
 | cpp:HE::api::save::setStructJson (EngineApi.h 2611-3045) | setStructJson(field, json: String) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge | Duplicate of the setStructJson row above; merge into setStruct. |
 | cpp:HE::api::save::getStructJson (EngineApi.h 2611-3045) | getStructJson(field: String) -> String | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge | Duplicate; merge into structValue. |
-| cpp:HE::api::save::setEntityState (EngineApi.h 2611-3045) | setEntityState(uuid, json: String) -> bool | Engine::Storage::SaveGame::setEntityState | setEntityState(entity: Entity, state: Json) -> bool | - | merge | Duplicate of the row above; merge into the same function. |
-| cpp:HE::api::save::entityState (EngineApi.h 2611-3045) | entityState(uuid: String) -> String | Engine::Storage::SaveGame::entityState | entityState(entity: Entity) -> Json | - | merge | Duplicate; merge into the same function. |
+| cpp:HE::api::save::setEntityState (EngineApi.h 2611-3045) | setEntityState(uuid, json: String) -> bool | (internal) | stays HE::SaveGame internal (entity UUID key) | - | remove | Module-file recommendation applied: the Entity-keyed raw state blob is not public (users are the `__trails__` slot and cell streaming, both internal). Public entity state goes through `saveEntityState` / `applyEntityState` / `hasEntityState`. |
+| cpp:HE::api::save::entityState (EngineApi.h 2611-3045) | entityState(uuid: String) -> String | (internal) | stays HE::SaveGame internal (entity UUID key) | - | remove | Module-file recommendation applied: the Entity-keyed raw state blob is not public (users are the `__trails__` slot and cell streaming, both internal). Public entity state goes through `saveEntityState` / `applyEntityState` / `hasEntityState`. |
 | cpp:HE::api::save::hasEntityState (EngineApi.h 2611-3045) | hasEntityState(uuid: String) -> bool | Engine::Storage::SaveGame::hasEntityState | hasEntityState(entity: Entity) -> bool | Has Saved State | merge | Duplicate; merge into the same function. |
 | cpp:HE::api::save::setDefaultTemplate (EngineApi.h 2611-3045) | setDefaultTemplate(String) -> void | (internal) | stays HE::save::setDefaultTemplate | - | remove | Duplicate of the internal row above. |
 | cpp:HE::api::save::defaultTemplate (EngineApi.h 2611-3045) | defaultTemplate() -> String | (internal) | stays HE::save::defaultTemplate | - | remove | Duplicate. |
@@ -165,17 +170,9 @@ Free functions stay; methods are the second door in.
 
 - **FileWatch**: `watch.isValid()`, `watch.stop()` ⇐ `FileSystem::FileWatch::stop(handle)`; returned by `FileSystem::watch(path)`.
 - **Connection**: `db.isValid()`, `db.close()`, `db.execute(sql, params)`, `db.query(sql, params)`, `db.changes()`, `db.lastInsertId()`, `db.lastError()` ⇐ `Database::Connection::*(handle, ...)`; returned by `Database::open(path)`.
-- **Entity**: `entity.saveState()` ⇐ `SaveGame::saveEntityState(entity)`; `entity.applySavedState()` ⇐ `SaveGame::applyEntityState(entity)`; `entity.hasSavedState()` ⇐ `SaveGame::hasEntityState(entity)`; `entity.savedState()` / `entity.setSavedState(state)` ⇐ `SaveGame::entityState(entity)` / `setEntityState(entity, state)`.
+- **Entity**: `entity.saveState()` ⇐ `SaveGame::saveEntityState(entity)`; `entity.applySavedState()` ⇐ `SaveGame::applyEntityState(entity)`; `entity.hasSavedState()` ⇐ `SaveGame::hasEntityState(entity)`.
 - **SaveGame** has no handle: exactly one active document, so it stays a static API (`SaveGame::setNumber(field, v)`).
 
 ## Open questions for the owner
 
-1. Handle name `Database::Connection` instead of `Database::Database` (proposals said "Database"). **Recommendation:** keep `Connection`.
-2. `lastInsertId` stays `int` (HC pin is Int, float loses exactness above 2^24) but the impl truncates int64; `size`/`modifiedTime` are `double`. **Recommendation:** make `lastInsertId` `double` (exact to 2^53) in the script API and keep `size`/`modifiedTime` as `double`.
-3. Getter names `string` / `boolean` / `structValue` in Lua/Python (`horizon.storage.prefs.string`); alternatives `text` / `flag`. **Recommendation:** keep `string` / `boolean` / `structValue`, they match Core::Json.
-4. `onFileChanged` stays under FileSystem or moves to Scripting::Events with the other engine events? **Recommendation:** keep it under FileSystem, next to `watch`.
-5. `saveEntityState` / `applyEntityState` / `hasEntityState` stay in SaveGame or live in World::Entity delegating here (they are now also reachable as `entity.saveState()` etc.)? **Recommendation:** implement in SaveGame, expose via the Entity methods; the registry rows `entity.saveState` / `applySavedState` / `hasSavedState` point at them.
-6. Should the Entity-keyed low-level `setEntityState` / `entityState` be public at all? Only users are the `__trails__` slot and cell streaming, both internal. **Recommendation:** make them HE-internal.
-7. `Database.query` returns `Json`; Lua/Python could return a native table/list (same for `execute` params). **Recommendation:** return native table/list in Lua/Python, Json in C++/HC.
-8. Typed SaveGame accessors are missing for Vec2/Vec3/Color/Transform/arrays/maps/sets although the codec persists them; enum fields go through `number`. **Recommendation:** add `vec3`/`setVec3` and a typed enum accessor, leave the rest to `structValue`.
-9. `Prefs` writes synchronously on every set. **Recommendation:** leave as is; add `Prefs::flush` only if profiling shows hitches.
+None. Former questions 1-8 are decided as recommended (`Connection` stays, `lastInsertId` is double, getter names `string`/`boolean`/`structValue`, `onFileChanged` stays under FileSystem, Entity methods delegate to SaveGame, Entity-keyed raw state is internal, native tables in Lua/Python, `vec3`/enum accessors added). Question 9 was answered by the owner (80): `Prefs::save()` plus a 2 s interval flush.

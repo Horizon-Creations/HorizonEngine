@@ -151,6 +151,7 @@ Children and lists.
 | widget.removeChild | removeChild(widget: Ref, child: Ref) -> ok: Bool; exec | Engine::UI::Widget::removeChild | removeChild(widget: Widget, child: Widget) -> bool | Remove Widget Child | keep | False when not a child. |
 | widget.clearChildren | clearChildren(widget: Ref, parent: String) -> removed: Int; exec | Engine::UI::Widget::clearChildren | clearChildren(widget: Widget, parent: String) -> int | Clear Widget Children | keep | |
 | widget.childRef | childRef(widget: Ref, element: String) -> child: Ref; pure | Engine::UI::Widget::child | child(widget: Widget, element: String) -> Widget | Get Child Widget | rename | Component widget in a named slot; invalid handle when empty. |
+| new:Engine::UI::Widget::element | (none) | Engine::UI::Widget::element | element(widget: Widget, name: String) -> WidgetElement | Get Widget Element | new (owner) | Owner answer 55: the way to obtain the `WidgetElement` handle delivered by widget events, by designer element name. Invalid handle when no such element. |
 | cpp:ScriptApi::addWidgetChild | addWidgetChild(world, content, widgetId, parentName, assetPath) -> int | Engine::UI::Widget::addChild | — | — | merge into Engine::UI::Widget::addChild | 64-bit InstanceId no longer narrowed: handle holds it. |
 | cpp:ScriptApi::removeWidgetChild | removeWidgetChild(world, widgetId, childId) -> bool | Engine::UI::Widget::removeChild | — | — | merge into Engine::UI::Widget::removeChild | |
 | cpp:ScriptApi::clearWidgetChildren | clearWidgetChildren(world, widgetId, parentName) -> int | Engine::UI::Widget::clearChildren | — | — | merge into Engine::UI::Widget::clearChildren | |
@@ -159,9 +160,11 @@ Children and lists.
 | widget.listCount | listCount(widget: Ref, list: String) -> count: Int; pure | Engine::UI::Widget::listCount | listCount(widget: Widget, list: String) -> int | Get List Count | keep | Last count passed to setListCount. |
 | widget.listRow | listRow(widget: Ref, list: String, index: Int) -> row: Ref; pure | Engine::UI::Widget::listRow | listRow(widget: Widget, list: String, index: int) -> Widget | Get List Row | keep | Invalid handle when scrolled out; do not cache (rows are reused). |
 | widget.refreshList | refreshList(widget: Ref, list: String) -> ok: Bool; exec | Engine::UI::Widget::refreshList | refreshList(widget: Widget, list: String) -> bool | Refresh List | keep | Selection is by index and does not follow data after sort/filter. |
-| widget.setListSelected | setListSelected(widget: Ref, list: String, index: Int, selected: Bool) -> ok: Bool; exec | Engine::UI::Widget::setListSelected | setListSelected(widget: Widget, list: String, index: int, selected: bool) -> bool | Set List Selected | keep | Index -1 clears; no-op when list Selection=None. |
+| widget.setListSelected | setListSelected(widget: Ref, list: String, index: Int, selected: Bool) -> ok: Bool; exec | Engine::UI::Widget::setListSelected | setListSelected(widget: Widget, list: String, index: int, selected: bool) -> bool | Set List Selected | keep | Index -1 clears; no-op when the list mode is `ListSelectionMode::None` (see `selectionMode`). |
 | widget.listSelected | listSelected(widget: Ref, list: String) -> index: Int; pure | Engine::UI::Widget::selectedIndex | selectedIndex(widget: Widget, list: String) -> int | Get List Selected | rename | -1 when none (verified in EngineApi.h); lowest index with Multiple selection. |
 | widget.scrollListToItem | scrollListToItem(widget: Ref, list: String, index: Int) -> ok: Bool; exec | Engine::UI::Widget::scrollListToItem | scrollListToItem(widget: Widget, list: String, index: int) -> bool | Scroll List To Item | keep | |
+| new:Engine::UI::Widget::selectionMode | (none, designer-only property today) | Engine::UI::Widget::selectionMode | selectionMode(widget: Widget, list: String) -> ListSelectionMode | Get List Selection Mode | new (owner) | Owner answer 55: list mode is the typed enum `ListSelectionMode` (None, Single, Multiple) instead of the designer's string. |
+| new:Engine::UI::Widget::setSelectionMode | (none) | Engine::UI::Widget::setSelectionMode | setSelectionMode(widget: Widget, list: String, mode: ListSelectionMode) -> bool | Set List Selection Mode | new (owner) | Gives the enum a script-side use; switching to None clears the selection. False when the list is unknown. |
 | cpp:ScriptApi::setListCount | setListCount(world, widgetId, listName, count) -> bool | Engine::UI::Widget::setListCount | — | — | merge into Engine::UI::Widget::setListCount | |
 | cpp:ScriptApi::listCount | listCount(world, widgetId, listName) -> int | Engine::UI::Widget::listCount | — | — | merge into Engine::UI::Widget::listCount | |
 | cpp:ScriptApi::listRow | listRow(world, widgetId, listName, index) -> int | Engine::UI::Widget::listRow | — | — | merge into Engine::UI::Widget::listRow | |
@@ -174,10 +177,10 @@ Animation. Two families with distinct names: property tweens (`animate*`, `stopP
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| widget.animate | animate(widget: Ref, element: String, property: String, to: Float, seconds: Float, easing: String) -> ok: Bool; exec | Engine::UI::Widget::animate | animate(widget: Widget, element: String, property: String, to: float, seconds: float, easing: UIEase) -> bool | Animate Number | rename | Easing string becomes `UIEase`. `property` stays String (open per element type). Seconds 0 writes immediately; new tween replaces the old from the current value. |
-| widget.animateColor | animateColor(widget: Ref, element, property, to: Color, seconds, easing: String) -> ok: Bool | Engine::UI::Widget::animateColor | animateColor(widget: Widget, element: String, property: String, to: Color, seconds: float, easing: UIEase) -> bool | Animate Color | rename | Kept as separate name (Lua/Python have no overloads); C++ may also offer `animate` overloads. |
-| widget.animateVec2 | animateVec2(widget: Ref, element, property, to: Vec2, seconds, easing: String) -> ok: Bool | Engine::UI::Widget::animateVec2 | animateVec2(widget: Widget, element: String, property: String, to: Vec2, seconds: float, easing: UIEase) -> bool | Animate Position | rename | HC display name misleading (also Size); open question. |
-| widget.stopAnimation | stopAnimation(widget: Ref, element: String, property: String) -> stopped: Int; exec | Engine::UI::Widget::stopPropertyAnimation | stopPropertyAnimation(widget: Widget, element: String, property: String) -> int | Stop Animating Property | rename | Renamed to avoid clashing with the clip stop; empty property = whole element; no finished event; value stays. |
+| widget.animate | animate(widget: Ref, element: String, property: WidgetProperty, to: Float, seconds: Float, easing: String) -> ok: Bool; exec | Engine::UI::Widget::animate | animate(widget: Widget, element: String, property: WidgetProperty, to: float, seconds: float, easing: UIEase) -> bool | Animate Number | rename | Easing string becomes `UIEase`. `property` is a `WidgetProperty` (owner answer 55); `element` stays the element name String. Seconds 0 writes immediately; new tween replaces the old from the current value. |
+| widget.animateColor | animateColor(widget: Ref, element, property, to: Color, seconds, easing: String) -> ok: Bool | Engine::UI::Widget::animateColor | animateColor(widget: Widget, element: String, property: WidgetProperty, to: Color, seconds: float, easing: UIEase) -> bool | Animate Color | rename | Kept as separate name (Lua/Python have no overloads); C++ may also offer `animate` overloads. |
+| widget.animateVec2 | animateVec2(widget: Ref, element, property, to: Vec2, seconds, easing: String) -> ok: Bool | Engine::UI::Widget::animateVec2 | animateVec2(widget: Widget, element: String, property: WidgetProperty, to: Vec2, seconds: float, easing: UIEase) -> bool | Animate Vec2 | rename | HC display name was "Animate Position", misleading (also Size); renamed to "Animate Vec2". |
+| widget.stopAnimation | stopAnimation(widget: Ref, element: String, property: WidgetProperty) -> stopped: Int; exec | Engine::UI::Widget::stopPropertyAnimation | stopPropertyAnimation(widget: Widget, element: String, property: WidgetProperty) -> int | Stop Animating Property | rename | Renamed to avoid clashing with the clip stop; empty property = whole element; no finished event; value stays. |
 | widget.playAnimation | playAnimation(widget: Ref, animation: String, restoreAfterCompleted: Bool, direction: String) -> ok: Bool; exec | Engine::UI::Widget::playClip | playClip(widget: Widget, clip: String, restoreAfterCompleted: bool, direction: WidgetAnimDirection) -> bool | Play Animation | rename | Clip's own Loop flag decides. Direction string today "Forward"/"Backward"/"Ping Pong", unknown fell back to Forward. |
 | widget.playAnimationLooped | playAnimationLooped(widget: Ref, animation: String, loop: Bool, direction: String) -> ok: Bool; exec | Engine::UI::Widget::playClipLooped | playClipLooped(widget: Widget, clip: String, loop: bool, direction: WidgetAnimDirection) -> bool | Play Animation Looped | rename | Explicit loop override; kept separate from playClip to preserve the no-override semantics. |
 | widget.stopAnimationClip | stopAnimationClip(widget: Ref, animation: String) -> stopped: Int; exec | Engine::UI::Widget::stopClip | stopClip(widget: Widget, clip: String) -> int | Stop Animation | rename | Empty name stops all clips of the widget; no finished event. |
@@ -195,42 +198,42 @@ Animation. Two families with distinct names: property tweens (`animate*`, `stopP
 | cpp:ScriptApi::stopClip | stopClip(world, widgetId, clip) -> int | Engine::UI::Widget::stopClip | — | — | merge into Engine::UI::Widget::stopClip | |
 | cpp:ScriptApi::isClipPlaying | isClipPlaying(world, widgetId, clip) -> bool | Engine::UI::Widget::isClipPlaying | — | — | merge into Engine::UI::Widget::isClipPlaying | |
 
-Widget events (HorizonCode engine events, hook `onX`, delivered to the widget graph). `element` is the widget element index (`elem=true` rows); kept as `int` until an element handle exists. Exec events carry no payload; `elem=false` events go to the whole graph.
+Widget events (HorizonCode engine events, hook `onX`, delivered to the widget graph). `element` is a `WidgetElement` handle (`elem=true` rows, owner answer 55), replacing the old element index; compare it with `widget.element(name)`. Exec events carry no payload; `elem=false` events go to the whole graph.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
 | event:PreConstruct | onPreConstruct() exec, elem=false | Engine::UI::Widget::onPreConstruct | onPreConstruct() -> void | PreConstruct | keep | Runs before any Construct of host and embeds. |
-| event:OnClicked | onClicked() exec, elem=true | Engine::UI::Widget::onClicked | onClicked(element: int) -> void | OnClicked | keep | |
-| event:OnPressed | onPressed() exec, elem=true | Engine::UI::Widget::onPressed | onPressed(element: int) -> void | OnPressed | keep | |
-| event:OnReleased | onReleased() exec, elem=true | Engine::UI::Widget::onReleased | onReleased(element: int) -> void | OnReleased | keep | |
-| event:OnHovered | onHovered() exec, elem=true | Engine::UI::Widget::onHovered | onHovered(element: int) -> void | OnHovered | keep | Possible duplicate of onMouseEnter, see open questions. |
-| event:OnUnhovered | onUnhovered() exec, elem=true | Engine::UI::Widget::onUnhovered | onUnhovered(element: int) -> void | OnUnhovered | keep | Possible duplicate of onMouseLeave. |
-| event:OnMouseEnter | onMouseEnter() exec, elem=true | Engine::UI::Widget::onMouseEnter | onMouseEnter(element: int) -> void | OnMouseEnter | keep | Not merged: unverified whether both fire. |
-| event:OnMouseLeave | onMouseLeave() exec, elem=true | Engine::UI::Widget::onMouseLeave | onMouseLeave(element: int) -> void | OnMouseLeave | keep | |
-| event:OnFocused | onFocused() exec, elem=true | Engine::UI::Widget::onFocused | onFocused(element: int) -> void | OnFocused | keep | |
-| event:OnUnfocused | onUnfocused() exec, elem=true | Engine::UI::Widget::onUnfocused | onUnfocused(element: int) -> void | OnUnfocused | keep | |
-| event:OnTextChanged | onTextChanged(String) elem=true | Engine::UI::Widget::onTextChanged | onTextChanged(element: int, text: String) -> void | OnTextChanged | keep | |
-| event:OnTextCommitted | onTextCommitted(String) elem=true | Engine::UI::Widget::onTextCommitted | onTextCommitted(element: int, text: String) -> void | OnTextCommitted | keep | Enter or blur. |
-| event:OnValueChanged | onValueChanged(Float) elem=true | Engine::UI::Widget::onValueChanged | onValueChanged(element: int, value: float) -> void | OnValueChanged | keep | |
-| event:OnCheckChanged | onCheckChanged(Bool) elem=true | Engine::UI::Widget::onCheckChanged | onCheckChanged(element: int, checked: bool) -> void | OnCheckChanged | keep | |
-| event:OnSelectionChanged | onSelectionChanged(Int) elem=true | Engine::UI::Widget::onSelectionChanged | onSelectionChanged(element: int, index: int) -> void | OnSelectionChanged | keep | |
-| event:OnDateChanged | onDateChanged(String) elem=true | Engine::UI::Widget::onDateChanged | onDateChanged(element: int, date: String) -> void | OnDateChanged | keep | ISO "YYYY-MM-DD"; switch to a Core::DateTime date type if one appears. |
-| event:OnColorChanged | onColorChanged(Color) elem=true | Engine::UI::Widget::onColorChanged | onColorChanged(element: int, color: Color) -> void | OnColorChanged | keep | |
-| event:OnAnimationFinished | onAnimationFinished(String) elem=true | Engine::UI::Widget::onAnimationFinished | onAnimationFinished(element: int, property: String) -> void | OnAnimationFinished | keep | Property tween finished (not Animation::Animator). |
+| event:OnClicked | onClicked() exec, elem=true | Engine::UI::Widget::onClicked | onClicked(element: WidgetElement) -> void | OnClicked | keep | |
+| event:OnPressed | onPressed() exec, elem=true | Engine::UI::Widget::onPressed | onPressed(element: WidgetElement) -> void | OnPressed | keep | |
+| event:OnReleased | onReleased() exec, elem=true | Engine::UI::Widget::onReleased | onReleased(element: WidgetElement) -> void | OnReleased | keep | |
+| event:OnHovered | onHovered() exec, elem=true | Engine::UI::Widget::onHoverEnter | onHoverEnter(element: WidgetElement) -> void | OnHoverEnter | rename | Owner answer 104: merged with OnMouseEnter (both fire at the same moment, verified before the merge). The old HC names OnHovered/OnMouseEnter load as OnHoverEnter. |
+| event:OnUnhovered | onUnhovered() exec, elem=true | Engine::UI::Widget::onHoverExit | onHoverExit(element: WidgetElement) -> void | OnHoverExit | rename | Owner answer 104: merged with OnMouseLeave. The old HC names OnUnhovered/OnMouseLeave load as OnHoverExit. |
+| event:OnMouseEnter | onMouseEnter() exec, elem=true | Engine::UI::Widget::onHoverEnter | — | — | merge into Engine::UI::Widget::onHoverEnter | Owner answer 104: duplicate of OnHovered. |
+| event:OnMouseLeave | onMouseLeave() exec, elem=true | Engine::UI::Widget::onHoverExit | — | — | merge into Engine::UI::Widget::onHoverExit | Owner answer 104: duplicate of OnUnhovered. |
+| event:OnFocused | onFocused() exec, elem=true | Engine::UI::Widget::onFocused | onFocused(element: WidgetElement) -> void | OnFocused | keep | |
+| event:OnUnfocused | onUnfocused() exec, elem=true | Engine::UI::Widget::onUnfocused | onUnfocused(element: WidgetElement) -> void | OnUnfocused | keep | |
+| event:OnTextChanged | onTextChanged(String) elem=true | Engine::UI::Widget::onTextChanged | onTextChanged(element: WidgetElement, text: String) -> void | OnTextChanged | keep | |
+| event:OnTextCommitted | onTextCommitted(String) elem=true | Engine::UI::Widget::onTextCommitted | onTextCommitted(element: WidgetElement, text: String) -> void | OnTextCommitted | keep | Enter or blur. |
+| event:OnValueChanged | onValueChanged(Float) elem=true | Engine::UI::Widget::onValueChanged | onValueChanged(element: WidgetElement, value: float) -> void | OnValueChanged | keep | |
+| event:OnCheckChanged | onCheckChanged(Bool) elem=true | Engine::UI::Widget::onCheckChanged | onCheckChanged(element: WidgetElement, checked: bool) -> void | OnCheckChanged | keep | |
+| event:OnSelectionChanged | onSelectionChanged(Int) elem=true | Engine::UI::Widget::onSelectionChanged | onSelectionChanged(element: WidgetElement, index: int) -> void | OnSelectionChanged | keep | |
+| event:OnDateChanged | onDateChanged(String) elem=true | Engine::UI::Widget::onDateChanged | onDateChanged(element: WidgetElement, date: String) -> void | OnDateChanged | keep | ISO "YYYY-MM-DD"; switch to a Core::DateTime date type if one appears. |
+| event:OnColorChanged | onColorChanged(Color) elem=true | Engine::UI::Widget::onColorChanged | onColorChanged(element: WidgetElement, color: Color) -> void | OnColorChanged | keep | |
+| event:OnAnimationFinished | onAnimationFinished(String) elem=true | Engine::UI::Widget::onAnimationFinished | onAnimationFinished(element: WidgetElement, property: WidgetProperty) -> void | OnAnimationFinished | keep | Property tween finished (not Animation::Animator). `property` is a WidgetProperty (owner answer 55). |
 | event:OnClipFinished | onClipFinished(String) elem=false | Engine::UI::Widget::onClipFinished | onClipFinished(clip: String) -> void | OnClipFinished | keep | No element by design. |
-| event:OnRowBind | onRowBind(Int) elem=true | Engine::UI::Widget::onRowBind | onRowBind(element: int, item: int) -> void | OnRowBind | keep | ListView asks to fill one row (item index). |
-| event:OnRowActivated | onRowActivated(Int) elem=true | Engine::UI::Widget::onRowActivated | onRowActivated(element: int, item: int) -> void | OnRowActivated | keep | |
-| event:OnHeaderClicked | onHeaderClicked(Int) elem=true | Engine::UI::Widget::onHeaderClicked | onHeaderClicked(element: int, column: int) -> void | OnHeaderClicked | keep | |
-| event:OnNodeToggled | onNodeToggled(Int) elem=true | Engine::UI::Widget::onNodeToggled | onNodeToggled(element: int, node: int) -> void | OnNodeToggled | keep | |
-| event:OnRightClicked | onRightClicked() exec, elem=true | Engine::UI::Widget::onRightClicked | onRightClicked(element: int) -> void | OnRightClicked | keep | |
-| event:OnFileDropped | onFileDropped(String) elem=true | Engine::UI::Widget::onFileDropped | onFileDropped(element: int, path: String) -> void | OnFileDropped | keep | One event per file; bubbles. |
-| event:OnLinkClicked | onLinkClicked(String) elem=true | Engine::UI::Widget::onLinkClicked | onLinkClicked(element: int, linkId: String) -> void | OnLinkClicked | keep | |
-| event:OnDragStarted | onDragStarted() exec, elem=true | Engine::UI::Widget::onDragStarted | onDragStarted(element: int) -> void | OnDragStarted | keep | |
-| event:OnDragMoved | onDragMoved(Vec2) elem=true | Engine::UI::Widget::onDragMoved | onDragMoved(element: int, position: Vec2) -> void | OnDragMoved | keep | Pointer in source canvas units. |
-| event:OnDragEnded | onDragEnded(Bool) elem=true | Engine::UI::Widget::onDragEnded | onDragEnded(element: int, accepted: bool) -> void | OnDragEnded | keep | |
-| event:OnDragEnter | onDragEnter(String) elem=true | Engine::UI::Widget::onDragEnter | onDragEnter(element: int, payload: String) -> void | OnDragEnter | keep | |
-| event:OnDragLeave | onDragLeave() exec, elem=true | Engine::UI::Widget::onDragLeave | onDragLeave(element: int) -> void | OnDragLeave | keep | |
-| event:OnDrop | onDrop(String) elem=true | Engine::UI::Widget::onDrop | onDrop(element: int, payload: String) -> void | OnDrop | keep | |
+| event:OnRowBind | onRowBind(Int) elem=true | Engine::UI::Widget::onRowBind | onRowBind(element: WidgetElement, item: int) -> void | OnRowBind | keep | ListView asks to fill one row (item index). |
+| event:OnRowActivated | onRowActivated(Int) elem=true | Engine::UI::Widget::onRowActivated | onRowActivated(element: WidgetElement, item: int) -> void | OnRowActivated | keep | |
+| event:OnHeaderClicked | onHeaderClicked(Int) elem=true | Engine::UI::Widget::onHeaderClicked | onHeaderClicked(element: WidgetElement, column: int) -> void | OnHeaderClicked | keep | |
+| event:OnNodeToggled | onNodeToggled(Int) elem=true | Engine::UI::Widget::onNodeToggled | onNodeToggled(element: WidgetElement, node: int) -> void | OnNodeToggled | keep | |
+| event:OnRightClicked | onRightClicked() exec, elem=true | Engine::UI::Widget::onRightClicked | onRightClicked(element: WidgetElement) -> void | OnRightClicked | keep | |
+| event:OnFileDropped | onFileDropped(String) elem=true | Engine::UI::Widget::onFileDropped | onFileDropped(element: WidgetElement, path: String) -> void | OnFileDropped | keep | One event per file; bubbles. |
+| event:OnLinkClicked | onLinkClicked(String) elem=true | Engine::UI::Widget::onLinkClicked | onLinkClicked(element: WidgetElement, linkId: String) -> void | OnLinkClicked | keep | |
+| event:OnDragStarted | onDragStarted() exec, elem=true | Engine::UI::Widget::onDragStarted | onDragStarted(element: WidgetElement) -> void | OnDragStarted | keep | |
+| event:OnDragMoved | onDragMoved(Vec2) elem=true | Engine::UI::Widget::onDragMoved | onDragMoved(element: WidgetElement, position: Vec2) -> void | OnDragMoved | keep | Pointer in source canvas units. |
+| event:OnDragEnded | onDragEnded(Bool) elem=true | Engine::UI::Widget::onDragEnded | onDragEnded(element: WidgetElement, accepted: bool) -> void | OnDragEnded | keep | |
+| event:OnDragEnter | onDragEnter(String) elem=true | Engine::UI::Widget::onDragEnter | onDragEnter(element: WidgetElement, payload: String) -> void | OnDragEnter | keep | |
+| event:OnDragLeave | onDragLeave() exec, elem=true | Engine::UI::Widget::onDragLeave | onDragLeave(element: WidgetElement) -> void | OnDragLeave | keep | |
+| event:OnDrop | onDrop(String) elem=true | Engine::UI::Widget::onDrop | onDrop(element: WidgetElement, payload: String) -> void | OnDrop | keep | |
 | event:OnDismissed | onDismissed() exec, elem=false | Engine::UI::Widget::onDismissed | onDismissed() -> void | OnDismissed | keep | Moved from the proposed Dialog home: fires on the widget's own graph when a modal/popup/menu layer closes. |
 
 ## Theme
@@ -255,6 +258,7 @@ Widget events (HorizonCode engine events, hook `onX`, delivered to the widget gr
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
 | cursor.setVisible | setVisible(show: Bool) -> void; exec | Engine::UI::Cursor::setVisible | setVisible(visible: bool) -> void | Set Cursor Visible | rename | Process-wide (not per window). Param `show` becomes `visible`. Survivor of all show/hide cursor rows. Check overlap with Input::Mouse capture/lock. |
+| new:Engine::UI::Cursor::isVisible | (none) | Engine::UI::Cursor::isVisible | isVisible() -> bool | Is Cursor Visible | new (owner) | Getter paired with `setVisible`. The `cursor` group must also be registered in `isScriptGroup` so Lua/Python reach it (it was only reachable through the flat `showCursor`/`hideCursor`). |
 | lua:showCursor | horizon.showCursor() (ScriptContext 1-640) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | showCursor/hideCursor collapse into setVisible(bool). |
 | lua:hideCursor | horizon.hideCursor() (ScriptContext 1-640) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | |
 | lua:showCursor | horizon.showCursor() (ScriptContext 641-1280) | Engine::UI::Cursor::setVisible | — | — | merge into Engine::UI::Cursor::setVisible | Duplicate id, second listing. |
@@ -286,9 +290,11 @@ Native blocking OS dialogs (script thread blocks, SDL events pumped). Widget lay
 - `WidgetAnimDirection`: Forward, Backward, PingPong (old strings "Forward", "Backward", "Ping Pong"). Used by `Widget::playClip/playClipLooped`.
 - `ThemePreference`: Light, Dark, System. Used by `Theme::setPreference/preference`.
 - `ThemeMode`: Light, Dark (resolved mode, never System). Used by `Theme::mode`.
+- `WidgetProperty`: the animatable designer properties of a widget element (owner answer 55), generated from the designer's property table (examples: FontSize, Padding, Spacing, Corner Radius, Checked, plus opacity, colour and position/size properties). Replaces the `property: String` of `animate*`, `stopPropertyAnimation` and `onAnimationFinished`; the exact value list still has to be extracted from the element types.
+- `ListSelectionMode`: None, Single, Multiple. Used by `Widget::selectionMode/setSelectionMode`.
 - `MessageKind`: Info (0, also any other int before), Warning (1), Error (2). Used by `Dialog::showMessage`.
 
-New handle type: `Engine::UI::Widget` (replaces P::Ref/int widget ids; has `isValid()`).
+New handle types: `Engine::UI::Widget` (replaces P::Ref/int widget ids; has `isValid()`) and `Engine::UI::WidgetElement` (an element inside a widget, replaces the element index in widget events; has `isValid()`, obtained from `widget.element(name)`).
 
 ## Moved to other modules
 
@@ -303,21 +309,13 @@ The free functions above stay. Methods are the second door in: same function, re
   - `entity.ui().color()` / `setColor(color)`, `isVisible()` / `setVisible(visible)`, `position()` / `setPosition(position)`, `size()` / `setSize(size)`, `setMaterialParam(name, value)`: same pattern for every other Hud row.
 - **Widget** (every `Widget::` row whose first parameter is `widget`):
   - Lifecycle and layers: `widget.destroy()`, `widget.show()`, `widget.hide()`, `widget.isVisible()`, `widget.setZOrder(z)`, `widget.callFunction(name)`, `widget.showModal()`, `widget.openPopup(position)`, `widget.openPopupAtPointer()`.
-  - Children: `widget.addChild(parent, asset)` <= `Widget::addChild(widget, parent, asset)`, `widget.removeChild(child)`, `widget.clearChildren(parent)`, `widget.child(element)`.
-  - Lists: `widget.setListCount(list, count)`, `widget.listCount(list)`, `widget.listRow(list, index)`, `widget.refreshList(list)`, `widget.setListSelected(list, index, selected)`, `widget.selectedIndex(list)`, `widget.scrollListToItem(list, index)`. A returned row is itself a Widget, so `widget.listRow("Items", 3).child("Title")` chains.
-  - Animation: `widget.animate(element, property, to, seconds, easing)`, `animateColor(...)`, `animateVec2(...)`, `stopPropertyAnimation(element, property)`, `playClip(clip, restoreAfterCompleted, direction)`, `playClipLooped(clip, loop, direction)`, `stopClip(clip)`, `isClipPlaying(clip)`, `stopAllAnimations()`, `restoreOriginalState()`.
+  - Children: `widget.addChild(parent, asset)` <= `Widget::addChild(widget, parent, asset)`, `widget.removeChild(child)`, `widget.clearChildren(parent)`, `widget.child(element)`, `widget.element(name)` (returns a `WidgetElement`).
+  - Lists: `widget.setListCount(list, count)`, `widget.listCount(list)`, `widget.listRow(list, index)`, `widget.refreshList(list)`, `widget.setListSelected(list, index, selected)`, `widget.selectedIndex(list)`, `widget.scrollListToItem(list, index)`, `widget.selectionMode(list)` / `widget.setSelectionMode(list, mode)`. A returned row is itself a Widget, so `widget.listRow("Items", 3).child("Title")` chains.
+  - Animation: `widget.animate(element, property, to, seconds, easing)`, `animateColor(...)`, `animateVec2(...)`, `stopPropertyAnimation(element, property: WidgetProperty)`, `playClip(clip, restoreAfterCompleted, direction)`, `playClipLooped(clip, loop, direction)`, `stopClip(clip)`, `isClipPlaying(clip)`, `stopAllAnimations()`, `restoreOriginalState()`.
   - `widget.isValid()` is the handle's own method (invalid handle = failure, old id 0).
 
 ## Open questions for the owner
 
-1. `Cursor::isPointerOverUI` (from `ui.pointerOverUI`): kept in Cursor because it spans entity UI and widgets; alternative is Input::Mouse. Which? **Recommendation:** keep it in Cursor, it is a UI-hit question, not an input-device state.
-2. `Hud::setMaterialParam` mutates the shared material asset. Keep as a Hud row, or merge into a Rendering::Material setter taking an Entity/UIImage target? **Recommendation:** keep it in Hud for now and cross-reference Rendering::Material, since the target is the UIImage of an entity.
-3. Layer functions (`showModal`, `openPopup*`, `closeTopLayer`, `onDismissed`) were proposed for Dialog by some readers and Widget by others; this file puts them in Widget and keeps Dialog for native OS dialogs. Confirm. **Recommendation:** confirm Widget, they share one layer stack with widgets.
-4. File pickers (`openFile`, `saveFile`, `pickFolder`) stay in `Dialog` but have a permission side effect on Storage::FileSystem; move to FileSystem instead? **Recommendation:** keep them in Dialog (they are OS dialogs) and document the grant in the FileSystem rows.
-5. `onHovered`/`onMouseEnter` and `onUnhovered`/`onMouseLeave` look like duplicates; not merged because it is unverified whether both fire. Verify and merge. **Recommendation:** verify in WidgetManager, then keep onMouseEnter/onMouseLeave and drop the Hovered pair if both fire at the same moment.
-6. Event `element: int` could become a `WidgetElement` handle; `property` in `animate*`/`onAnimationFinished` could become a `WidgetProperty` enum; list selection mode (None/Single/Multiple) could become `ListSelectionMode`. All deferred (open sets today / designer-set). **Recommendation:** keep `int`/`String` now, add `ListSelectionMode` only when the list setters gain a mode parameter.
-7. `Widget::ofScript(Entity)` has no registry row today (only `ScriptApi::widgetOfScript`); expose it as a real row or keep HE-internal? Its argument is a script-instance id, verify it is an Entity. **Recommendation:** expose it as a real row once the argument is verified to be an Entity.
-8. `Cursor` has no getter; add `isVisible()`? Also the `cursor` group is reportedly missing from `isScriptGroup`, so Lua/Python only reached it through the flat `showCursor/hideCursor`; the new row must be exposed to scripts. **Recommendation:** add `isVisible()` and register the cursor group for scripts.
-9. HC display name "Animate Position" for `animateVec2` is misleading (also Size); rename to "Animate Vec2"? **Recommendation:** rename to "Animate Vec2".
-10. `Theme::set` was also proposed as `setTheme`; `set` chosen because the path already says Theme. **Recommendation:** keep `set`.
-11. Hud colour setters: Lua/Python flat `setUIColor(id, r,g,b[,a=1])` loses the optional alpha; the typed `Color` always carries alpha. Accept? **Recommendation:** accept, `Color` defaults alpha to 1.
+Closed: questions 1-4, 8-11 of the first pass follow the module recommendations (Cursor keeps `isPointerOverUI`, `Hud::setMaterialParam` stays in Hud, layers stay in Widget, file pickers stay in Dialog, `Cursor::isVisible` added, HC name "Animate Vec2", `Theme::set`, alpha defaults to 1). Questions 5 and 6 are answered by owner answers 104 and 55.
+
+1. (deferred, recommendation accepted) `Widget::ofScript(Entity)` has no registry row today (only `ScriptApi::widgetOfScript`); its argument is a script-instance id, verify it is an Entity. **Recommendation:** expose it as a real row once the argument is verified to be an Entity.
