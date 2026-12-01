@@ -9,8 +9,8 @@ Conventions used here: no `get` prefix (HC display names keep it), `Entity` inst
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| hc.watch | `watch(entity: P::Int, target: P::Int, variable: P::String) -> ok: P::Bool (exec)` | Engine::Scripting::HorizonCode::watchVariable | `watchVariable(subscriber: Entity, target: Object, variable: String) -> bool` | Watch Variable | rename | Subscriber (Self default) hears `onChanged_<Var>`. `target` is an `Object`, pass `gameInstance()` for the Game Instance (owner answer 100). Returns false if subscriber is none, no instance, empty variable or watch fails. Same parameter order, `entity` renamed `subscriber`. |
-| hc.unwatch | `unwatch(entity: P::Int, target: P::Int, variable: P::String) -> void (exec)` | Engine::Scripting::HorizonCode::unwatchVariable | `unwatchVariable(subscriber: Entity, target: Object, variable: String) -> void` | Stop Watching Variable | rename | No-op when not watching. |
+| hc.watch | `watch(entity: P::Int, target: P::Int, variable: P::String) -> ok: P::Bool (exec)` | Engine::Scripting::HorizonCode::watchVariable | `watchVariable(subscriber: Object, target: Object, variable: String) -> bool` | Watch Variable | rename | Subscriber (Self default) hears `onChanged_<Var>`. `target` is an `Object`, pass `gameInstance()` for the Game Instance (owner answer 100). Returns false if subscriber is none, no instance, empty variable or watch fails. Same parameter order, `entity` renamed `subscriber`. |
+| hc.unwatch | `unwatch(entity: P::Int, target: P::Int, variable: P::String) -> void (exec)` | Engine::Scripting::HorizonCode::unwatchVariable | `unwatchVariable(subscriber: Object, target: Object, variable: String) -> void` | Stop Watching Variable | rename | No-op when not watching. |
 | hc.getJson | `getJson(target: P::Int, variable: P::String) -> json: P::String (pure)` | Engine::Scripting::HorizonCode::variable | `variable(target: Object, name: String) -> Json` | Get Variable As JSON | rename | Survivor of all variable-read rows. Json is empty/null when no class or variable not public. HC pin stays String (JSON text). Same JSON shape as the save document. |
 | new:Scripting::gameInstance | - | Engine::Scripting::gameInstance | `gameInstance() -> Object` | Get Game Instance | new (owner) | The Game Instance as an `Object`, to pass as `target` of `watchVariable`/`unwatchVariable`/`variable`. Replaces the null-`Entity{}` convention. |
 | cpp:HE::api::hc::watchNative | `watchNative(Ctx&, int target, const std::string& variable) -> bool (exec)` | Engine::Scripting::HorizonCode::watchVariable | `watchVariable(target: Object, variable: String) -> bool` | n/a | merge | merge into Engine::Scripting::HorizonCode::watchVariable (overload without subscriber, native token). Duplicate proposal 1 of 2 for this id. Only caller was the removed C ABI. |
@@ -95,8 +95,8 @@ Conventions used here: no `get` prefix (HC display names keep it), `Entity` inst
 | python:on_input_axis2d | `on_input_axis2d(self, action: str, x: float, y: float)` | Engine::Input::Actions::onInputAxis2D | `onInputAxis2D(action: String, value: Vec2) -> void` | n/a | rename | Two floats collapse into Vec2 (typed-parameter rule). Breaking for existing scripts, accepted. (lives in Input::Actions). |
 | python:on_timer | `on_timer(self, handle: int)` | Engine::Core::Timer::onTimer | `onTimer(handle: TimerHandle) -> void` | OnTimer | rename | TimerHandle is the handle type of Core::Timer (name to be fixed by the Core inventory). (lives in Core::Timer). |
 | python:on_cheat_detected | `on_cheat_detected(self, reportId: int)` | Engine::Net::AntiCheat::onCheatDetected | `onCheatDetected(report: AntiCheatReport) -> void` | OnCheatDetected | rename | AntiCheatReport is the `Engine::Net::AntiCheat` handle (replaces the reportId int; named as in Net.md). Hook kept here for one hook surface. (lives in Net::AntiCheat). |
-| python:on_player_joined | `on_player_joined(self, arg: int)` | Engine::Net::Session::onPlayerJoined | `onPlayerJoined(player: PlayerId) -> void` | OnPlayerJoined | rename | PlayerId is the Net player type. All six net hooks go through callOnNetEvent. (lives in Net::Session). |
-| python:on_player_left | `on_player_left(self, arg: int)` | Engine::Net::Session::onPlayerLeft | `onPlayerLeft(player: PlayerId) -> void` | OnPlayerLeft | rename | (lives in Net::Session). |
+| python:on_player_joined | `on_player_joined(self, arg: int)` | Engine::Net::Session::onPlayerJoined | `onPlayerJoined(player: Player) -> void` | OnPlayerJoined | rename | `Player` (Gameplay) is the player type, a remote player on the host is one too. All six net hooks go through callOnNetEvent. (lives in Net::Session). |
+| python:on_player_left | `on_player_left(self, arg: int)` | Engine::Net::Session::onPlayerLeft | `onPlayerLeft(player: Player) -> void` | OnPlayerLeft | rename | (lives in Net::Session). |
 | python:on_connected | `on_connected(self)` | Engine::Net::Session::onConnected | `onConnected() -> void` | OnConnected | rename | (lives in Net::Session). |
 | python:on_disconnected | `on_disconnected(self, arg: int)` | Engine::Net::Session::onDisconnected | `onDisconnected(reason: DisconnectReason) -> void` | OnDisconnected | rename | DisconnectReason is `Engine::Net::Session::DisconnectReason`, see New enums. (lives in Net::Session). |
 | python:on_session_started | `on_session_started(self)` | Engine::Net::Session::onSessionStarted | `onSessionStarted() -> void` | OnSessionStarted | rename | (lives in Net::Session). |
@@ -125,7 +125,7 @@ Host-internal timer tick, belongs to Core::Timer and stays `HE::` internal (not 
 ## New enums
 
 - `DisconnectReason` (`Engine::Net::Session`, defined by the Net inventory, used by `Net::Session::onDisconnected`): Leave, Timeout, Kicked, Rejected, VersionMismatch, WrongProject (0..5).
-- No Scripting-owned enum. New type owned here: `Object` (shared HorizonCode owner type, owner answer 100). New types referenced: `Entity`, `Vec2`, `Value`, `Json`, `TimerHandle` (Core::Timer), `PlayerId` and `AntiCheatReport` (Net), all owned by their modules.
+- No Scripting-owned enum. New type owned here: `Object` (shared HorizonCode owner type, owner answer 100). New types referenced: `Entity`, `Vec2`, `Value`, `Json`, `TimerHandle` (Core::Timer), `Player` (Gameplay) and `AntiCheatReport` (Net), all owned by their modules.
 
 ## Level events and events owned by other modules
 
@@ -138,7 +138,7 @@ Host-internal timer tick, belongs to Core::Timer and stays `HE::` internal (not 
 Free functions stay; methods are the second door in.
 
 - Object (shared by entities and the Game Instance): `object.variable(name)` <= `HorizonCode::variable(object, name)`; `Entity` converts to `Object` implicitly, so `entity.variable(name)` works too.
-- Entity: `subscriber.watchVariable(target, variable)` <= `HorizonCode::watchVariable(subscriber, target, variable)`; `subscriber.unwatchVariable(target, variable)` <= `unwatchVariable(subscriber, target, variable)`; `target.variable(name)` <= `HorizonCode::variable(target, name)`. `target` is an `Object` argument of the watch methods, so it can be the Game Instance (`gameInstance()`).
+- Object (Entity, widgets, the Game Instance convert): `subscriber.watchVariable(target, variable)` <= `HorizonCode::watchVariable(subscriber, target, variable)`; `subscriber.unwatchVariable(target, variable)` <= `unwatchVariable(subscriber, target, variable)`; `target.variable(name)` <= `HorizonCode::variable(target, name)`. `target` is an `Object` argument of the watch methods, so it can be the Game Instance (`gameInstance()`).
 - Widget: `widgetOrSelf` is internal, so no public Scripting function takes a Widget first; nothing to add here.
 
 ### Additions the examples need (owner: add them)
@@ -151,7 +151,7 @@ Free functions stay; methods are the second door in.
 
 Classes native C++, Python, Lua and HorizonCode code derive from (owner decision "Native classes"). Lifecycle events come from `Scripting::Events`; other events from their own modules.
 
-- `Engine::Scripting::GameInstance`: one per game, lives across levels, reached with `Scripting::gameInstance()`. Overridable: `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick`, plus `Net::Session` events (`onPlayerJoined(player: PlayerId)`, `onPlayerLeft`, `onConnected`, `onDisconnected`, `onSessionStarted`, `onSessionEnded`, `onLanSessionsChanged`), `Net::Http::onHttpResponse`, `World::Level::onLevelLoaded` / `onLevelUnloaded`, `Core::Timer::onTimer`. NEEDS ENGINE WORK for the native-class base: today native code has only the global `IGameLogic` hooks.
+- `Engine::Scripting::GameInstance`: one per game, lives across levels, reached with `Scripting::gameInstance()`. Overridable: `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick`, plus `Net::Session` events (`onPlayerJoined(player: Player)`, `onPlayerLeft`, `onConnected`, `onDisconnected`, `onSessionStarted`, `onSessionEnded`, `onLanSessionsChanged`), `Net::Http::onHttpResponse`, `World::Level::onLevelLoaded` / `onLevelUnloaded`, `Core::Timer::onTimer`. NEEDS ENGINE WORK for the native-class base: today native code has only the global `IGameLogic` hooks.
 - `Engine::Scripting::Events::Behavior`: base of an entity script (`entity: Entity`); Python/Lua base classes `Engine.Scripting.Behavior` are the same type.
 
 ## Open questions for the owner

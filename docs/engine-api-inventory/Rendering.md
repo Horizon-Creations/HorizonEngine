@@ -32,7 +32,9 @@ All functions act on the world's main camera (isMain, else first CameraComponent
 | camera.getLagEnabled | getLagEnabled() -> bool | Engine::Rendering::Camera::isLagEnabled | isLagEnabled() -> bool | Get Camera Lag | rename | is-prefix for the bool getter. |
 | camera.setLagSpeeds | setLagSpeeds(position: float, rotation: float) | Engine::Rendering::Camera::setLagSpeeds | setLagSpeeds(position: float, rotation: float) -> void | Set Camera Lag Speeds | keep | Both clamped >= 0; 0 = never catches up. |
 | camera.snapRig | snapRig() | Engine::Rendering::Camera::snapRig | snapRig() -> void | Snap Camera | keep | Next frame placed exactly (teleport/respawn/cut). |
-| camera.playShake | playShake(positionAmplitude, rotationAmplitude, frequency, duration: float) -> handle: Int | Engine::Rendering::Camera::playShake | playShake(positionAmplitude: float, rotationAmplitude: float, frequency: float, duration: float) -> CameraShake | Play Camera Shake | keep | Returns a CameraShake handle instead of an int (invalid handle when no rig). duration <= 0 runs until stopped. |
+| camera.playShake | playShake(positionAmplitude, rotationAmplitude, frequency, duration: float) -> handle: Int | Engine::Rendering::Camera::playShake | playShake(preset: ShakePreset) -> CameraShake | Play Camera Shake | rename (owner, nicer forms) | Public form takes a `ShakePreset` (Small, Medium, Large, Explosion; names and values provisional) instead of four raw numbers. Returns a CameraShake handle instead of an int (invalid handle when no rig). The raw-number form (position amplitude, rotation amplitude, Hz, seconds; duration <= 0 runs until stopped) stays HE-internal, see the HE:: row below; the presets map onto it. |
+| new:Engine::Rendering::Camera::playShake(asset) | none | Engine::Rendering::Camera::playShake | playShake(shake: Asset<CameraShake>) -> CameraShake | Play Camera Shake Asset | new (owner) | Overload taking an authored shake asset. NEEDS ENGINE WORK: no `CameraShake` asset type exists today (a shake is four numbers); define it with the four values plus an optional curve. |
+| new:HE::Camera::playShakeRaw | none | HE::Camera::playShakeRaw | playShakeRaw(positionAmplitude: float, rotationAmplitude: float, frequency: float, duration: float) -> CameraShake | n/a | keep (internal) | The old raw-number form, engine-internal; implements the presets and the shake asset. Not public API. |
 | camera.stopShake | stopShake(handle: Int) | Engine::Rendering::Camera::CameraShake::stop | CameraShake.stop() -> void | Stop Camera Shake | merge | merge into the CameraShake handle method `stop()`; no free stopShake(int). Handle also gets `isPlaying() -> bool`. |
 | camera.stopAllShakes | stopAllShakes() | Engine::Rendering::Camera::stopAllShakes | stopAllShakes() -> void | Stop All Camera Shakes | keep | Ends every shake. |
 | camera.kickFov | kickFov(degrees, attack, hold, decay: float) | Engine::Rendering::Camera::kickFov | kickFov(degrees: float, attack: float, hold: float, decay: float) -> void | Kick Camera FOV | keep | Additive, negative zooms in; never touches fovDegrees. |
@@ -169,6 +171,7 @@ Player settings that are saved leave Rendering (owner decision 2). The rows stay
 
 Public enums live in `Engine::Rendering` (header of the owning submodule), PascalCase values. The quality enums moved to Settings.md.
 
+- ShakePreset (`Engine::Rendering::Camera::ShakePreset`, provisional): Small, Medium, Large, Explosion. Argument of `Camera::playShake(preset)`; the concrete amplitude/frequency/duration per value is still to be tuned.
 - Upscaler: Off, DLSS, FSR, XeSS, MetalFX (read-only result of `activeUpscaler()`)
 - DLSSUpscalingMode: Off, DLAA, Quality, Balanced, Performance, UltraPerformance
 - FSRUpscalingMode, XeSSUpscalingMode, MetalFXUpscalingMode: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance (provisional; today all share these strings, scale per axis 1, 1/1.5, 1/1.7, 1/2, 1/3)
@@ -180,7 +183,7 @@ Public enums live in `Engine::Rendering` (header of the owning submodule), Pasca
 - CameraTargetYawMode: Free, Follow, FollowSmoothed (values 0, 1, 2; serialized uint8_t, append-only)
 - CameraBlendCurve: Linear, SmoothStep, EaseOut (mirrors HE::BlendCurve)
 
-New handle types: Camera::CameraShake (stop, isPlaying), Effects::ParticleEmitter (play, stop, burst, isPlaying).
+New handle types: Camera::CameraShake (stop, isPlaying; `Asset<CameraShake>` is the authored shake asset, see playShake), Effects::ParticleEmitter (play, stop, burst, isPlaying).
 
 ## Moved to other modules
 

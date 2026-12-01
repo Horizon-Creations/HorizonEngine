@@ -1,6 +1,6 @@
 # Engine::Gameplay — API inventory (Thema 360)
 
-Gameplay holds the character-facing layer: reading what a character is doing (Movement), steering it (Locomotion), path-following agents (Navigation) and the player-controller/possession table (Player). All entity parameters become `Entity`; the explicit `Ctx&` parameter disappears. Getters are plain nouns or is/has, setters `setX`; HorizonCode display names keep "Get X"/"Set X".
+Gameplay holds the character-facing layer: reading what a character is doing (Movement), steering it (Locomotion), path-following agents (Navigation) and the player/possession table (Player, the former PlayerController). All entity parameters become `Entity`; the explicit `Ctx&` parameter disappears. Getters are plain nouns or is/has, setters `setX`; HorizonCode display names keep "Get X"/"Set X".
 
 Conventions used in this module: no handle objects (every function takes the `Entity` it acts on; Gameplay has no feature family with availability queries). Tolerance contract is kept: no component / no world means neutral return (0, false, empty Entity) or silent no-op. Lua/Python paths are `horizon.gameplay.<submodule>.<fn>`.
 
@@ -50,18 +50,24 @@ All rows need a NavAgentComponent; without one they log a throttled warning and 
 
 ## Player
 
-Controller/character table: one process-global map controller -> character plus an ordered local-controller list. Handles are raw instance ids; 0 / empty Entity means none. The possessed character is a `PlayerCharacter` type (owner answer 32, see "New types"); the controller stays `Entity` until PlayerController is decided. The first parameter of possess/unpossess/possessed/controllerOf is also the PlayerController/PlayerCharacter class member surface in HorizonCode.h engineClasses(); `entity.owned`-style member rows there must be re-pointed to these paths.
+Player/character table: one process-global map player -> character plus an ordered local-player list. The old PlayerController is now `Engine::Gameplay::Player` (owner answer 32, newest decision): a handle type and the optional class base of a project player class. It owns the input slot, the player's bindings (see Input) and possession. A handle that is 0 / invalid means none. The possessed character is a `PlayerCharacter` (see "New types"). The first parameter of possess/unpossess/possessed/controllerOf is also the Player/PlayerCharacter class member surface in HorizonCode.h engineClasses(); `entity.owned`-style member rows there must be re-pointed to these paths.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| player.possess | possess(controller: Ref, character: Ref) -> void (exec) | Engine::Gameplay::Player::possess | possess(controller: Entity, character: PlayerCharacter) -> void | Possess | keep | Controller input drives the character and the camera rig follows. Steals the character from any other controller. possess(0, x) is a no-op. Order unchanged (engineClasses member surface depends on target-first). |
-| player.unpossess | unpossess(controller: Ref) -> void (exec) | Engine::Gameplay::Player::unpossess | unpossess(controller: Entity) -> void | Un Possess | keep | Releases the character; it stays in the world uncontrolled. |
-| player.possessed | possessed(controller: Ref) -> character: Ref (pure) | Engine::Gameplay::Player::possessed | possessed(controller: Entity) -> PlayerCharacter | Get Possessed Character | keep | Invalid PlayerCharacter when none. |
-| player.controllerOf | controllerOf(character: Ref) -> controller: Ref (pure) | Engine::Gameplay::Player::controllerOf | controllerOf(character: PlayerCharacter) -> Entity | Get Controller | keep | Inverse of possessed. controllerOf(0) = 0. |
-| player.controller | controller() -> controller: Ref (pure) | Engine::Gameplay::Player::controllerAt | controllerAt(0) | Get Player Controller | merge into Engine::Gameplay::Player::controllerAt | Documented as equal to controllerAt(0) (recommendation accepted). HC node "Get Player Controller" may stay as an HC-only convenience node calling controllerAt(0). |
+| player.possess | possess(controller: Ref, character: Ref) -> void (exec) | Engine::Gameplay::Player::possess | possess(player: Player, character: PlayerCharacter) -> void | Possess | keep | The player's input drives the character and the camera rig follows. Steals the character from any other controller. possess(0, x) is a no-op. Order unchanged (engineClasses member surface depends on target-first). |
+| player.unpossess | unpossess(controller: Ref) -> void (exec) | Engine::Gameplay::Player::unpossess | unpossess(player: Player) -> void | Un Possess | keep | Releases the character; it stays in the world uncontrolled. |
+| player.possessed | possessed(controller: Ref) -> character: Ref (pure) | Engine::Gameplay::Player::possessed | possessed(player: Player) -> PlayerCharacter | Get Possessed Character | keep | Invalid PlayerCharacter when none. |
+| player.controllerOf | controllerOf(character: Ref) -> controller: Ref (pure) | Engine::Gameplay::Player::controllerOf | controllerOf(character: PlayerCharacter) -> Player | Get Player | rename | Inverse of possessed; the HC node "Get Controller" is renamed "Get Player". Invalid Player when the character is not possessed. |
+| player.controller | controller() -> controller: Ref (pure) | Engine::Gameplay::Player::local | local(0) -> Player | Get Player | merge into Engine::Gameplay::Player::local | Documented as equal to `Player::local(0)` (recommendation accepted). HC node "Get Player Controller" is renamed "Get Player" and may stay as an HC-only convenience node calling local(0). |
 | player.character | character() -> character: Ref (pure) | Engine::Gameplay::Player::localCharacter | localCharacter() -> PlayerCharacter | Get Player Character | rename (stays a direct function) | Owner answer 32/33: the local player's character stays one direct call, not `possessed(controllerAt(0))`. Invalid PlayerCharacter when nobody is possessed. |
-| player.controllerAt | controllerAt(index: Int) -> controller: Ref (pure) | Engine::Gameplay::Player::controllerAt | controllerAt(index: int) -> Entity | Get Player Controller At | keep | Survivor for the primary-controller lookup. Index 0 = player 1; out of range -> empty Entity. With 2+ local players, player N listens only to the gamepad whose light shows N+1; player 1 also has keyboard and mouse. |
-| player.localPlayerCount | localPlayerCount() -> count: Int (pure) | Engine::Gameplay::Player::localPlayerCount | localPlayerCount() -> int | Local Player Count | keep | Number of PlayerController classes in the project; 1 = single player. Name kept (a noun already). |
+| player.controllerAt | controllerAt(index: Int) -> controller: Ref (pure) | Engine::Gameplay::Player::local | local(index: int) -> Player | Get Player At | merge into Engine::Gameplay::Player::local | Folds into `Player::local(index)` (new row below), the survivor for the player lookup. Index 0 = player 1; out of range -> empty Entity. With 2+ local players, player N listens only to the gamepad whose light shows N+1; player 1 also has keyboard and mouse. |
+| player.localPlayerCount | localPlayerCount() -> count: Int (pure) | Engine::Gameplay::Player::localCount | localCount() -> int | Local Player Count | merge into Engine::Gameplay::Player::localCount | Number of local `Player` instances (the engine creates one per local player); 1 = single player. Renamed `localCount` to sit beside `local(index)`. |
+| new:Engine::Gameplay::Player::local | none | Engine::Gameplay::Player::local | local(index: int) -> Player | Get Player At | new (owner) | The local player with that index (0 = player 1); invalid Player when out of range. Survivor of controller/controllerAt. |
+| new:Engine::Gameplay::Player::localCount | none | Engine::Gameplay::Player::localCount | localCount() -> int | Local Player Count | new (owner) | Number of local players; the engine creates one `Player` per local player automatically. |
+| new:Engine::Gameplay::Player::isLocal | none | Engine::Gameplay::Player::isLocal | isLocal() -> bool | Is Local Player | new (owner) | True for the players on this machine, false for a remote player on the host (a remote player is a `Player` too, see Net). Member only. |
+| new:Engine::Gameplay::Player::index | none | Engine::Gameplay::Player::index | index() -> int | Get Player Index | new (owner) | Local index (0 = player 1, the argument of `Player::local`); -1 for a remote player. Member only. |
+| new:Engine::Gameplay::Player::onCharacterDestroyed | none | Engine::Gameplay::Player::onCharacterDestroyed | onCharacterDestroyed(character: PlayerCharacter) -> void | OnCharacterDestroyed | new (owner) | Event on the `Player`: the possessed character was destroyed (death, despawn); the player is unpossessed afterwards. A project `Player` class typically respawns here. NEEDS ENGINE WORK. |
+| new:Engine::Gameplay::Player::onPossessed | none | Engine::Gameplay::Player::onPossessed | onPossessed(character: PlayerCharacter) -> void | OnPossessed | new (owner) | Event on the `Player`: `possess` (or `Locomotion` take-over) gave it a character. NEEDS ENGINE WORK. |
 | cpp:HE::api::player::setControllers | setControllers(controllers: const std::vector<uint32_t>&) -> void (PlayerHost hook) | HE::PlayerHost::setControllers | keep engine-internal | - | keep | App hook with no registry row, not part of Engine::. Moves out of the removed HE::api namespace into an internal header. |
 | cpp:HE::api::player::clear | clear() -> void (PlayerHost hook) | HE::PlayerHost::clear | keep engine-internal | - | keep | Same as setControllers. |
 
@@ -71,21 +77,24 @@ None. No function in this module is a poll*/drain-once function; Gameplay reads 
 
 ## Handles (member functions)
 
-The free functions stay; methods are the second door in. Gameplay has one handle type, `Entity` (no sub-handle objects exist; each submodule hangs off the entity as an accessor).
+The free functions stay; methods are the second door in. Gameplay has two handle types: `Entity` (no sub-handle objects exist; each submodule hangs off the entity as an accessor) and `Player`.
 
 - Entity (Movement): `entity.movement().speed()` <= `Movement::speed(entity)`; likewise `verticalSpeed()`, `isGrounded()`, `velocity()`, `forwardAmount()`, `rightAmount()`.
 - Entity (Locomotion): `entity.locomotion().move(direction)` <= `Locomotion::move(entity, direction)`; likewise `look(yawDegrees, pitchDegrees)`, `setMaxSpeed(speed)`, `maxSpeed()`, `setOrientToMovement(enabled)`, `jump(speed = authored)`.
 - Entity (Navigation): `entity.navigation().moveTo(destination)` <= `Navigation::moveTo(entity, destination)`; likewise `stop()`, `isMoving()`, `hasPath()`, `remainingDistance()`, `setSpeed(speed)`.
-- Entity (Player, controller side): `controller.player().possess(character)` <= `Player::possess(controller, character)`; likewise `unpossess()`, `possessed()`.
+- Player (handle, class base): `player.possess(character)` <= `Player::possess(player, character)`; likewise `unpossess()`, `possessed()`, plus the member-only `isLocal()` and `index()`.
 - PlayerCharacter (Player, character side): `character.controllerOf()` <= `Player::controllerOf(character)`.
-- `possessed()` returns a `PlayerCharacter`; `localCharacter()` and `controllerAt(index)` take no entity and stay free functions.
-- No handle: `localPlayerCount()` takes no entity and stays a free function only.
+- `possessed()` returns a `PlayerCharacter`; `localCharacter()`, `Player::local(index)` and `localCount()` take no entity and stay free functions.
 
 ## Classes
+
+- `Engine::Gameplay::Player`: handle type and optional project class base. The engine creates one `Player` per local player automatically (couch co-op = several instances of one class); a project subclass is optional and is where respawn, spawn points and menus live. Notes: it owns the input slot, the player's bindings and possession. Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`; `onPossessed(character)`, `onCharacterDestroyed(character)`; `Input::Actions::onInputPressed(player, action)` / `onInputReleased`. Members: `possess`, `unpossess`, `possessed`, `isLocal`, `index`, plus `Player::local(index)` / `localCount()` as statics. NEEDS ENGINE WORK: the native C++ class base and the per-player instances (today one controller Entity per local player).
 
 - `Engine::Gameplay::PlayerCharacter`: the character a controller possesses; derives from the entity class (`Behavior`) and converts to `Entity`. Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`; `Physics::Body::onCollisionEnter(other: Entity, contact: Contact)`, `onCollisionExit`, `onBeginOverlap`, `onEndOverlap`; `Input` and `Net` events do not belong to it. Convenience accessors on it: `transform()`, `movement()`, `locomotion()`, `navigation()` (the Entity sub-handles). NEEDS ENGINE WORK: the native C++ class base (no class authoring exists; characters are entities with a Movement component today).
 
 ## New types
+
+- `Player` (Engine::Gameplay::Player, owner answer 32, newest decision; replaces the planned PlayerController): handle for one player, local or remote (a remote player on the host is a `Player` too, replacing `Net::PlayerId`). Converts to `Object` for `watchVariable`. Used by `possess`, `possessed`, `controllerOf`, `Player::local`, the Input Actions functions/events and the Net session functions.
 
 - `PlayerCharacter` (Engine::Gameplay::PlayerCharacter, owner answer 32): handle for the character a controller possesses; used by `possess`, `possessed`, `localCharacter`, `controllerOf`. Whether it converts implicitly to `Entity` (so Movement/Locomotion calls accept it) is a suggestion, not yet decided: recommended yes.
 
@@ -99,5 +108,5 @@ None. Gameplay rows that duplicate rows owned elsewhere are listed above as merg
 
 ## Open questions for the owner
 
-1. PlayerController type: should the controller side also get its own `PlayerController` type instead of `Entity` (owner answer 32: still open, to discuss)? **Recommendation:** decide together with the PlayerCharacter conversion rule; if both are typed, `possess(PlayerController, PlayerCharacter)` reads unambiguously.
+1. (closed, owner answer 32) PlayerController becomes `Engine::Gameplay::Player`.
 2. MoveSpace enum for "Move Direction Is" is a component property today; expose as `Locomotion::setMoveSpace(entity, MoveSpace)`? Values (World, Camera) unverified against the component. **Recommendation:** defer until the values are verified in the component. (deferred, recommendation accepted)

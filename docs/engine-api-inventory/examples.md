@@ -69,12 +69,12 @@ public:
     }
 
     // Net events live in Net::Session. A class gets them by overriding.
-    void onPlayerJoined(Net::PlayerId player) override
+    void onPlayerJoined(Gameplay::Player player) override
     {
         ++players;
         Core::Log::info("Player joined: " + player.name());
     }
-    void onPlayerLeft(Net::PlayerId) override { --players; }
+    void onPlayerLeft(Gameplay::Player) override { --players; }
 };
 ```
 
@@ -153,7 +153,7 @@ class MyPlayer : public Gameplay::PlayerCharacter               // (proposal: na
         const auto hit = Physics::Query::raycast(ahead, Vec3{0, -1, 0}, 5.0f,
                                                  Physics::CollisionMask::All, { *this });
         if (!hit.hit)
-            Rendering::Camera::playShake(0.05f, 0.5f, 20.0f, 0.3f);   // position amp, rotation amp, Hz, seconds
+            Rendering::Camera::playShake(Rendering::Camera::ShakePreset::Small);
     }
 
     // Physics event, from Physics::Body.
@@ -195,7 +195,7 @@ class MyPlayer(Engine.Gameplay.PlayerCharacter):
         hit = Engine.Physics.Query.raycast(ahead, Vec3(0, -1, 0), 5.0,
                                            CollisionMask.All, excluded=[self])
         if not hit.hit:
-            Engine.Rendering.Camera.playShake(0.05, 0.5, 20.0, 0.3)
+            Engine.Rendering.Camera.playShake(Engine.Rendering.Camera.ShakePreset.Small)
 
     def onCollisionEnter(self, other, contact):
         sound, ok = Engine.Audio.Playback.playAt(self.hitSound, contact.point)
@@ -240,6 +240,29 @@ return Player
   - `Play Sound At` [AUD]. The sound pin is a dropdown that lists only sound assets. It outputs Sound and Success.
   - → Branch on `Has Tag` → `Get Game Instance` → Cast → `Add Score` → `Destroy` on Other.
 
+### Python: the Player class (respawn)
+
+The engine creates one `Player` per local player on its own. A project class is optional; this one respawns the character three seconds after it was destroyed. Couch co-op = several instances of this one class.
+
+```python
+import Engine
+
+class MyPlayer(Engine.Gameplay.Player):
+    def onBeginPlay(self):
+        self.respawn()
+
+    def respawn(self):
+        start = Engine.World.Entity.findByName("PlayerStart")        # an Entity placed in the level
+        character = Engine.World.Entity.spawnClass("Characters/Hero", start.transform().worldPosition())
+        self.possess(character)
+
+    def onPossessed(self, character):
+        Engine.Core.Log.info("Player %d controls %s" % (self.index(), character.name()))
+
+    def onCharacterDestroyed(self, character):
+        Engine.Core.Timer.after(3.0, self.respawn)
+```
+
 ## 3. UI: options menu (widget script)
 
 The menu offers upscaling only with what the machine can do, a quality dropdown, a volume slider per bus, the window mode and the resolution.
@@ -261,8 +284,9 @@ class OptionsMenu(Engine.UI.Widget):
         self.element("UpscalerList").setItems(options)
 
         # Volume sliders, one per bus of the project.
+        rowTemplate = Engine.Content.Assets.load("UI/VolumeRow")   # Asset<Widget>
         for bus in Engine.Settings.Audio.buses():
-            row = self.addChild("VolumeList", "VolumeRow")   # parent element, widget asset
+            row = self.element("VolumeList").addChild(rowTemplate)   # the element grafts the widget asset under itself
             row.element("Label").setText(bus.name())
             row.element("Slider").setValue(Engine.Settings.Audio.volume(bus))
 
@@ -295,7 +319,7 @@ class OptionsMenu(Engine.UI.Widget):
     def onClicked(self, element):
         if element.name() == "ApplyButton":
             Engine.Settings.save()
-            self.animate("Root", Engine.UI.WidgetProperty.Opacity, 0.0, 0.25, Engine.UI.UIEase.Linear)
+            self.element("Root").animate(Engine.UI.WidgetProperty.Opacity, 0.0, 0.25, Engine.UI.UIEase.Linear)
         elif element.name() == "ResetButton":
             Engine.Settings.reset()
 
@@ -305,6 +329,8 @@ class OptionsMenu(Engine.UI.Widget):
 ```
 
 ### HUD (C++) with a game-instance variable
+
+A widget is an `Object`, so it can subscribe itself.
 
 ```cpp
 class Hud : public UI::Widget
@@ -323,8 +349,7 @@ class Hud : public UI::Widget
 ## What the examples assume and is not decided yet
 
 - The script root name `Engine` for Python and Lua (decided, see README).
-- Rows added for these examples (marked "new (owner)" in the module files). Several need engine work first: entity tags (no tag component exists), `Physics::Contact` (the collision event holds only the entity pair), the `WidgetElement` setters, and native class bases for `GameInstance`, `PlayerCharacter` and `Widget`. Each row's Notes says which.
-- Camera shake takes amplitudes, frequency and duration (`playShake(posAmp, rotAmp, hz, seconds)`); there are no shake presets or shake assets today.
+- Rows added for these examples (marked "new (owner)" in the module files). Several need engine work first: entity tags (no tag component exists), `Physics::Contact` (the collision event holds only the entity pair), the `WidgetElement` setters, and native class bases for `GameInstance`, `Player`, `PlayerCharacter` and `Widget`, shake assets (`Asset<CameraShake>`), and the `Player` events `onPossessed` / `onCharacterDestroyed`. Each row's Notes says which.
 - The sound asset type is `Asset<AudioClip>`; there is no `SoundAsset` type.
-- `Hud` in the C++ example subscribes with `watchVariable(*this, ...)`, but the table's subscriber is an `Entity`. A widget as subscriber still has to be decided.
-- `PlayerController` is not shown, because the owner wants to discuss it first.
+- `ShakePreset` (Small, Medium, Large, Explosion) is provisional; names and values can still change.
+- The Player example passes a callable to `Core.Timer.after(seconds, callable)`. The Timer row today returns a handle and fires `onTimer`; a callback overload for scripts is a proposal.
