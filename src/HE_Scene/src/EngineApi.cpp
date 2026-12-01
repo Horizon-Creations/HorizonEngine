@@ -7481,13 +7481,24 @@ const std::vector<ApiFn>& registry()
         }
         {
             namespace Tr = ::Engine::World::Transform;
-            t.push_back({ "World.Transform.forward", "Transform", false, {{"entity", P::Int}}, {{"direction", P::Vec3}},
+            namespace En = ::Engine::World::Entity;
+            ApiParam entityIn{ "entity", P::Int };
+            entityIn.handle = "Entity";
+            ApiParam entityOut{ "entity", P::Int };
+            entityOut.handle = "Entity";
+            t.push_back({ "World.Entity.findByName", "Entity", false, {{"name", P::String}}, { entityOut },
+                "Engine::World::Entity::findByName",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(En::findByName(aS(a, 0)).id())) }; } });
+            t.push_back({ "World.Entity.isValid", "Entity", false, { entityIn }, {{"valid", P::Bool}},
+                "Engine::World::Entity::isValid",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(En::isValid(static_cast<uint32_t>(aI(a, 0)))) }; } });
+            t.push_back({ "World.Transform.forward", "Transform", false, { entityIn }, {{"direction", P::Vec3}},
                 "Engine::World::Transform::forward",
                 [](Ctx&, const VV& a){ return VV{ v3(Tr::forward(static_cast<uint32_t>(aI(a, 0)))) }; } });
-            t.push_back({ "World.Transform.right", "Transform", false, {{"entity", P::Int}}, {{"direction", P::Vec3}},
+            t.push_back({ "World.Transform.right", "Transform", false, { entityIn }, {{"direction", P::Vec3}},
                 "Engine::World::Transform::right",
                 [](Ctx&, const VV& a){ return VV{ v3(Tr::right(static_cast<uint32_t>(aI(a, 0)))) }; } });
-            t.push_back({ "World.Transform.up", "Transform", false, {{"entity", P::Int}}, {{"direction", P::Vec3}},
+            t.push_back({ "World.Transform.up", "Transform", false, { entityIn }, {{"direction", P::Vec3}},
                 "Engine::World::Transform::up",
                 [](Ctx&, const VV& a){ return VV{ v3(Tr::up(static_cast<uint32_t>(aI(a, 0)))) }; } });
         }
@@ -8581,6 +8592,8 @@ const std::vector<ApiFn>& registry()
             { "Rendering.DLSS.Upscaling.availableModes", "Available DLSS Modes" },
             { "Rendering.DLSS.Upscaling.setMode",        "Set DLSS Mode" },
             { "Rendering.DLSS.Upscaling.mode",           "Get DLSS Mode" },
+            { "World.Entity.findByName", "Find Entity By Name" },
+            { "World.Entity.isValid",    "Is Entity Valid" },
             { "World.Transform.forward", "Get Forward Vector" },
             { "World.Transform.right",   "Get Right Vector" },
             { "World.Transform.up",      "Get Up Vector" },
@@ -9135,6 +9148,8 @@ const std::vector<ApiFn>& registry()
             // mistake with no way back. Destroy Self stays explicit: wire Get
             // Owning Entity and mean it.
             "entity.destroy",
+            // The same question in the public API.
+            "World.Entity.isValid",
         };
         for (auto& fn : t)
         {

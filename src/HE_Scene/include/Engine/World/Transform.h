@@ -8,13 +8,15 @@ namespace Engine {
 
 class Entity;
 
+// Inside Engine::World, `Entity` names the submodule World::Entity, so the
+// handle is spelled ::Engine::Entity here.
 namespace World::Transform {
 
 // The way the entity faces (its -Z), its right (+X) and its up (+Y), in the
 // world. Zero for an entity without a transform.
-Vec3 forward(Entity entity);
-Vec3 right(Entity entity);
-Vec3 up(Entity entity);
+Vec3 forward(::Engine::Entity entity);
+Vec3 right(::Engine::Entity entity);
+Vec3 up(::Engine::Entity entity);
 
 } // namespace World::Transform
 
@@ -24,7 +26,7 @@ namespace World {
 class EntityTransform
 {
 public:
-    explicit EntityTransform(const Entity& e);
+    explicit EntityTransform(const ::Engine::Entity& e);
     Vec3 forward() const;
     Vec3 right() const;
     Vec3 up() const;

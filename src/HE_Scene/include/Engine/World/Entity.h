@@ -35,4 +35,15 @@ private:
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
+
+// Engine::World::Entity: finding and checking entities (World.md). The submodule
+// shares its name with the handle; inside Engine::World the handle is ::Engine::Entity.
+namespace World::Entity {
+
+// The first entity with this name in the caller's world; an invalid Entity if none.
+::Engine::Entity findByName(const std::string& name);
+// Whether `entity` still exists in the caller's world (entity.isValid()).
+bool isValid(::Engine::Entity entity);
+
+} // namespace World::Entity
 } // namespace Engine

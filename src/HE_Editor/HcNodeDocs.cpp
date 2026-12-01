@@ -1218,6 +1218,12 @@ namespace
 	  "\"Balanced\", \"Performance\", \"UltraPerformance\" (render at 1, 1/1.5, "
 	  "1/1.7, 1/2, 1/3 of the window per axis). Only NativeAA on a backend that "
 	  "cannot render below the window size; empty when no upscaler is available." },
+	{ "World.Entity.findByName",
+	  "The first entity with this name in the level, or an invalid entity when "
+	  "none has it." },
+	{ "World.Entity.isValid",
+	  "Whether the entity still exists. A destroyed entity stays invalid, even if "
+	  "its number is used again." },
 	{ "World.Transform.forward",
 	  "The way the entity faces (its -Z) in the world, through its parents, as a "
 	  "unit vector. Zero for an entity without a transform." },

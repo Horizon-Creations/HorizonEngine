@@ -218,3 +218,39 @@ TEST_CASE("Engine API from Lua: World.Transform reads the script's own world")
                         "_G._fz = z\n"));
     CHECK(engine.getGlobalNumber("_fz") == doctest::Approx(-1.0));   // default facing is -Z
 }
+
+TEST_CASE("Engine API handles: an Entity is an object with methods in Lua, as in C++")
+{
+    HorizonWorld world;
+    const auto probe = world.createEntity("Probe");
+    world.addComponent(probe, TransformComponent{});
+
+    // C++
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e = Engine::World::Entity::findByName("Probe");
+        CHECK(e.id() == static_cast<uint32_t>(probe));
+        CHECK(Engine::World::Entity::isValid(e));
+        CHECK_FALSE(Engine::World::Entity::findByName("Nobody").isValid());
+    }
+
+    // Lua: the result is an Engine.Entity; methods and views mirror C++.
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local e = Engine.World.Entity.findByName('Probe')\n"
+        "_G._id = e.id\n"
+        "_G._valid = e:isValid() and 1 or 0\n"
+        "local x, y, z = e:transform():forward()\n"
+        "_G._fz = z\n"
+        "_G._eq = (e == Engine.Entity.new(e.id)) and 1 or 0\n"
+        "_G._viaId = select(3, Engine.World.Transform.forward(e.id))\n"   // the bare id still works
+        "_G._none = Engine.World.Entity.findByName('Nobody'):isValid() and 1 or 0\n"));
+    CHECK(engine.getGlobalNumber("_id") == doctest::Approx(static_cast<double>(static_cast<uint32_t>(probe))));
+    CHECK(engine.getGlobalNumber("_valid") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_fz") == doctest::Approx(-1.0));
+    CHECK(engine.getGlobalNumber("_eq") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_viaId") == doctest::Approx(-1.0));
+    CHECK(engine.getGlobalNumber("_none") == doctest::Approx(0.0));
+}

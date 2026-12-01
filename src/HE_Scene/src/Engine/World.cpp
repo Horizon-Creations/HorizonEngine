@@ -12,12 +12,20 @@ bool Entity::isValid() const
     return m_id != 0 && c.world && c.world->registry().valid(static_cast<entt::entity>(m_id));
 }
 
+namespace World::Entity {
+::Engine::Entity findByName(const std::string& name)
+{
+    return ::Engine::Entity(HE::api::entity::findByName(detail::ctx(), name));
+}
+bool isValid(::Engine::Entity entity) { return entity.isValid(); }
+} // namespace World::Entity
+
 namespace World::Transform {
 
 namespace {
 // Column `axis` of the entity's world matrix (composed on the spot: the stored
 // one is a frame old), signed and normalised. Zero without a world or transform.
-Vec3 worldAxis(Entity e, const Vec3& local)
+Vec3 worldAxis(::Engine::Entity e, const Vec3& local)
 {
     HE::api::Ctx& c = detail::ctx();
     if (!c.world || !e.isValid()) return Vec3(0.0f);
@@ -29,17 +37,17 @@ Vec3 worldAxis(Entity e, const Vec3& local)
 }
 } // namespace
 
-Vec3 forward(Entity entity) { return worldAxis(entity, Vec3(0.0f, 0.0f, -1.0f)); }
-Vec3 right(Entity entity)   { return worldAxis(entity, Vec3(1.0f, 0.0f, 0.0f)); }
-Vec3 up(Entity entity)      { return worldAxis(entity, Vec3(0.0f, 1.0f, 0.0f)); }
+Vec3 forward(::Engine::Entity entity) { return worldAxis(entity, Vec3(0.0f, 0.0f, -1.0f)); }
+Vec3 right(::Engine::Entity entity) { return worldAxis(entity, Vec3(1.0f, 0.0f, 0.0f)); }
+Vec3 up(::Engine::Entity entity) { return worldAxis(entity, Vec3(0.0f, 1.0f, 0.0f)); }
 
 } // namespace World::Transform
 
 namespace World {
-EntityTransform::EntityTransform(const Entity& e) : m_entity(e.id()) {}
-Vec3 EntityTransform::forward() const { return Transform::forward(Entity(m_entity)); }
-Vec3 EntityTransform::right() const   { return Transform::right(Entity(m_entity)); }
-Vec3 EntityTransform::up() const      { return Transform::up(Entity(m_entity)); }
+EntityTransform::EntityTransform(const ::Engine::Entity& e) : m_entity(e.id()) {}
+Vec3 EntityTransform::forward() const { return Transform::forward(::Engine::Entity(m_entity)); }
+Vec3 EntityTransform::right() const   { return Transform::right(::Engine::Entity(m_entity)); }
+Vec3 EntityTransform::up() const      { return Transform::up(::Engine::Entity(m_entity)); }
 } // namespace World
 
 } // namespace Engine

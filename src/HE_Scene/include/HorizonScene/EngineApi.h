@@ -3349,6 +3349,11 @@ struct ApiParam
     // post-pass as selfDefault; the editor writes it into the node's pin default
     // when the pin is first shown, so the graph carries it from then on.
     float       def = 0.0f;
+    // A handle of the public API (Thema 360): "Entity" for a pin that carries an
+    // Engine::Entity. The pin stays an Int for HorizonCode; Lua and Python hand
+    // the script an object with the handle's methods (entity.transform().forward())
+    // and accept that object, or the bare id, as the argument.
+    const char* handle = "";
 };
 
 // The node pin an engine-row parameter becomes. One function for every place that

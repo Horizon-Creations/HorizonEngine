@@ -537,6 +537,35 @@ TEST_CASE("ScriptContext: the public API is `import Engine`, spelled like C++ (P
     HE::api::settings::resetToDefaults();
 }
 
+// Handles from Python: Engine.Entity is an int with the handle's methods.
+static const char* kPyEngineHandles = R"py(
+import horizon
+import Engine
+
+class HandleUser(horizon.Behavior):
+    def on_start(self):
+        e = Engine.World.Entity.findByName("HandleHero")
+        assert isinstance(e, Engine.Entity)
+        assert e == self.entity_id
+        assert e.isValid() is True
+        f = e.transform().forward()
+        assert abs(f[2] + 1.0) < 1e-5
+        assert Engine.World.Entity.findByName("Nobody").isValid() is False
+        horizon.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Entity handles carry their methods (Python)")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyhandles", kPyEngineHandles, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "HandleHero");
+    auto id = ctx.createInstance("pyhandles", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+}
+
 // Bitwise, both ways: Python's own operators (a language feature, nothing the
 // engine adds) and the six registry rows. Asserted INSIDE the script, so the
 // values never leave Python's exact ints — the position detour the math case

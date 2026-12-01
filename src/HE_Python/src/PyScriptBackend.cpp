@@ -4,6 +4,7 @@
 #include <functional>
 #include <cstdint>
 #include <cstring>   // strlen — the engine-enum key prefix
+#include <cctype>    // tolower — a handle view's method name
 #include <Diagnostics/Log.h>
 
 // This file is the whole of the HorizonPython plugin, and the plugin is only
@@ -962,14 +963,45 @@ void bootstrapEngineApiGroups()
 	       "            sys.modules[full] = nxt\n"
 	       "        node = nxt\n"
 	       "    return node\n";
+	// Handles: Engine.Entity is an int (it passes wherever an id does) with the
+	// handle's methods. Its own submodule's rows are methods; every other
+	// submodule whose rows take the entity first is a view, as in C++:
+	// e.transform().forward() == Engine.World.Transform.forward(e).
+	src += "class _HeView:\n"
+	       "    def __init__(self, owner, module):\n"
+	       "        self._owner, self._module = owner, module\n"
+	       "    def __getattr__(self, name):\n"
+	       "        f = getattr(self._module, name)\n"
+	       "        return lambda *a: f(self._owner, *a)\n"
+	       "class Entity(int):\n"
+	       "    def __repr__(self): return 'Entity(%d)' % int(self)\n"
+	       "_he_engine.Entity = Entity\n";
+	std::vector<std::string> views;
 	for (const HE::api::ApiFn& fn : HE::api::registry())
 	{
 		if (!HE::api::isEngineApiId(fn.id)) continue;
 		const std::string id = fn.id;
 		const auto dot = id.rfind('.');
 		if (dot == std::string::npos) continue;
-		src += "setattr(_he_path('" + id.substr(0, dot) + "'), '" + id.substr(dot + 1) +
-		       "', lambda *a, _id='" + id + "': horizon._engineCall(_id, *a))\n";
+		const std::string path = id.substr(0, dot), name = id.substr(dot + 1);
+		// A single handle result comes back as its object.
+		const bool wrap = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
+		src += "setattr(_he_path('" + path + "'), '" + name + "', lambda *a, _id='" + id + "': " +
+		       (wrap ? "_he_engine." + std::string(fn.results[0].handle) + "(horizon._engineCall(_id, *a))"
+		             : std::string("horizon._engineCall(_id, *a)")) + ")\n";
+		if (fn.params.empty() || !fn.params[0].handle || std::string(fn.params[0].handle) != "Entity") continue;
+		const std::string sub = path.substr(path.rfind('.') + 1);
+		if (sub == "Entity")
+			src += "setattr(Entity, '" + name + "', lambda self, *a, _p='" + path + "', _n='" + name +
+			       "': getattr(_he_path(_p), _n)(self, *a))\n";
+		else if (std::find(views.begin(), views.end(), path) == views.end())
+		{
+			views.push_back(path);
+			std::string method = sub;
+			method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
+			src += "setattr(Entity, '" + method + "', lambda self, _p='" + path +
+			       "': _HeView(self, _he_path(_p)))\n";
+		}
 	}
 	for (const auto& d : HE::TypeRegistry::instance().enums())
 	{

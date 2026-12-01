@@ -5,6 +5,7 @@
 #include <functional>
 #include <cstdint>
 #include <cstring>    // strlen — the engine-enum key prefix
+#include <cctype>     // tolower — a handle view's method name
 #include <cstdio>     // snprintf — a Double default as a round-tripping Lua literal
 #include <iterator>   // std::next — the cooldown sweep in destroyInstance
 #include <filesystem>
@@ -839,7 +840,18 @@ static int lua_engine_dispatch(lua_State* L)
     HE::api::Ctx c = apiCtx(L);
     std::vector<HorizonCode::Value> args; args.reserve(fn->params.size());
     int idx = 1;
-    for (const auto& p : fn->params) args.push_back(luaReadValue(L, idx, p.type));
+    for (const auto& p : fn->params)
+    {
+        // A handle (Engine.Entity…) arrives as its object; its id is the pin's value.
+        if (p.handle && *p.handle && lua_istable(L, idx))
+        {
+            lua_getfield(L, idx++, "id");
+            args.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
+            lua_pop(L, 1);
+            continue;
+        }
+        args.push_back(luaReadValue(L, idx, p.type));
+    }
     const std::vector<HorizonCode::Value> res = fn->invoke(c, args);
     int pushed = 0;
     for (size_t i = 0; i < fn->results.size(); ++i)
@@ -853,6 +865,18 @@ static int lua_engine_dispatch(lua_State* L)
             HorizonCode::Value list = i < res.size() ? res[i] : HorizonCode::Value{};
             list.isArray = true;
             luaPushFieldValue(L, list, 0);
+            ++pushed;
+        }
+        else if (const char* h = fn->results[i].handle; h && *h)
+        {
+            // A handle result is its object: Engine.<Handle>.new(id).
+            lua_getglobal(L, "Engine");
+            lua_getfield(L, -1, h);
+            lua_getfield(L, -1, "new");
+            lua_pushinteger(L, i < res.size() ? res[i].i : 0);
+            lua_call(L, 1, 1);
+            lua_replace(L, -3);
+            lua_pop(L, 1);
             ++pushed;
         }
         else
@@ -1066,6 +1090,53 @@ static void registerEngineApi(lua_State* L)
         lua_setfield(L, -2, id.substr(dot + 1).c_str());
         lua_pop(L, 1);                                     // [Engine]
     }
+    // Handles: Engine.Entity is the object a script holds for an entity. Its own
+    // submodule's rows (World.Entity.isValid …) are methods; every other
+    // submodule whose rows take the entity first is a view, as in C++:
+    // e:transform():forward() == Engine.World.Transform.forward(e).
+    {
+        std::string src =
+            "local E = Engine.Entity or {}\n"
+            "Engine.Entity = E\n"
+            "E.__index = E\n"
+            "E.__eq = function(a, b) return a.id == b.id end\n"
+            "E.__tostring = function(a) return 'Entity(' .. tostring(a.id) .. ')' end\n"
+            "function E.new(id) return setmetatable({ id = id }, E) end\n"
+            "local function view(owner, module)\n"
+            "  return setmetatable({}, { __index = function(_, k)\n"
+            "    local f = module[k]\n"
+            "    if f == nil then return nil end\n"
+            "    return function(_, ...) return f(owner, ...) end\n"
+            "  end })\n"
+            "end\n";
+        std::vector<std::string> views;
+        for (const HE::api::ApiFn& fn : HE::api::registry())
+        {
+            if (!HE::api::isEngineApiId(fn.id) || fn.params.empty()) continue;
+            const char* h = fn.params[0].handle;
+            if (!h || std::string(h) != "Entity") continue;
+            const std::string id = fn.id;
+            const auto last = id.rfind('.');
+            const std::string path = id.substr(0, last), name = id.substr(last + 1);
+            const std::string sub = path.substr(path.rfind('.') + 1);
+            if (sub == "Entity")
+                src += "E." + name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
+            else if (std::find(views.begin(), views.end(), path) == views.end())
+            {
+                views.push_back(path);
+                std::string method = sub;
+                method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
+                src += "E." + method + " = function(self) return view(self, Engine." + path + ") end\n";
+            }
+        }
+        if (luaL_dostring(L, src.c_str()) != LUA_OK)
+        {
+            HE_LOG_WARN(Script, "ScriptContext: Engine handle bootstrap failed: %s",
+                        lua_isstring(L, -1) ? lua_tostring(L, -1) : "?");
+            lua_pop(L, 1);
+        }
+    }
+
     // After the rows: building the registry is what registers its enums.
     for (const auto& d : HE::TypeRegistry::instance().enums())
     {

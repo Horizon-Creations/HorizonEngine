@@ -5021,7 +5021,8 @@ TEST_CASE("EngineApi: every row that acts on an entity carries the self-default"
     {
         const bool leads = !fn.params.empty() && std::strcmp(fn.params[0].name, "entity") == 0;
         const bool excluded = std::strcmp(fn.id, "entity.exists")  == 0 ||
-                              std::strcmp(fn.id, "entity.destroy") == 0;
+                              std::strcmp(fn.id, "entity.destroy") == 0 ||
+                              std::strcmp(fn.id, "World.Entity.isValid") == 0;
         const bool widgetRow = widgetSelf.count(fn.id) != 0;
         if (leads && !excluded)
         {
