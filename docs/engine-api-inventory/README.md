@@ -114,6 +114,8 @@ Numbers refer to the question list given in chat. Where an answer is not listed,
 | - | Script spelling | Python (and Lua) spell paths exactly like C++: `Engine.Rendering.DLSS.Upscaling.setMode(...)`. |
 | - | Native classes | Native C++ classes derive directly from the engine's classes (`Engine::Scripting::GameInstance`, `Engine::Gameplay::PlayerCharacter`, `Engine::UI::Widget`, ...) and override their events, like HorizonCode, Lua and Python classes. This is part of the rework. |
 | - | Script root | `Engine` is the module name in Python (`import Engine`) and Lua (global `Engine`). |
+| 32 | PlayerController | Becomes `Engine::Gameplay::Player`, the local player. The engine creates one per local player automatically; a project class deriving from `Player` is optional (respawn, spawn points, menus). It owns the input slot, the player's bindings and `possess`. Couch co-op = several instances of one class. On the network a remote player is a `Player` too, replacing `Net::PlayerId`. Input events carry the player (`onInputPressed(player, action)`). |
+| - | Nicer forms | Camera shake takes a `ShakePreset` (or a shake asset) instead of four raw numbers; `element.addChild(template)` and `element.animate(property, to, seconds, ease)` live on the element; `watchVariable`'s subscriber is an `Object` (widgets can listen too). |
 | - | Generated HorizonCode C++ | hc_codegen emits calls to the new `Engine::` functions, so generated code reads like hand-written code. |
 
 ## Follow-ups after the rework (do not forget)
