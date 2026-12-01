@@ -142,6 +142,9 @@ inline constexpr const char* kQualityLevelEnum    = "engine:QualityLevel";
 inline constexpr const char* kQualitySettingEnum  = "engine:QualitySetting";
 // HardwareProperty: which value a hardware row means (Diagnostics/HardwareInfo.h: CpuName, CpuCores, ... OnBattery).
 inline constexpr const char* kHardwarePropertyEnum = "engine:HardwareProperty";
+// Physics.Contact {point, normal, relativeVelocity: Vec3}: the payload of the public
+// API's OnCollisionEnter (Engine::Physics::Contact in C++).
+inline constexpr const char* kPhysicsContactStruct = "engine:Physics.Contact";
 
 // Process-global registry of every loaded struct/enum definition. Thread-safe
 // (script bootstrap and codegen run off the main thread).

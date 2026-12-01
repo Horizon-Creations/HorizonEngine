@@ -294,6 +294,13 @@ public:
     virtual void onEndOverlap(int other)   { fireEvent("OnEndOverlap",   0, Value::ofInt(other)); }
     virtual void onHit(int other)          { fireEvent("OnHit",          0, Value::ofInt(other)); }
     virtual void onHitEnd(int other)       { fireEvent("OnHitEnd",       0, Value::ofInt(other)); }
+    // The public API's contact events (Physics.Body, Thema 360). The enter carries
+    // two values — the other entity and the Physics.Contact struct — and travels
+    // as eventArgs(); the exit carries the other entity.
+    virtual void onCollisionEnter(int other, const Value& contact)
+    { fireEvent("OnCollisionEnter", 0, eventArgs({ Value::ofInt(other), contact })); }
+    virtual void onCollisionExit(int other)
+    { fireEvent("OnCollisionExit", 0, Value::ofInt(other)); }
     // Animation notifies on an Entity class; the argument is the notify's name,
     // which is the whole of what one carries. No element: a notify belongs to the
     // entity being animated, not to any part of a widget.

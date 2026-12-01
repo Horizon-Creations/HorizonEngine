@@ -122,6 +122,13 @@ void signatureInto(const Node& n, NodeSig& s)
         break;
     case T::Event:
         s.execOuts = { { "", P::Exec } };
+        // A several-argument engine event: one output per argument, from the
+        // event's own description, so nothing about them is stored in the graph.
+        if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
+        {
+            for (const FuncParam& a : d->args) s.dataOuts.push_back(paramPin(a));
+            break;
+        }
         // "Value" is right for an event whose payload is whatever it carries,
         // but the per-frame ones all carry the same thing and should say so —
         // reading "Value: Float" off a Tick tells you nothing you could not
@@ -2947,6 +2954,11 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnBeginOverlap",       "onBeginOverlap",       P::Int,    false },
         { "OnEndOverlap",         "onEndOverlap",         P::Int,    false },
         { "OnHit",                "onHit",                P::Int,    false },
+        // The public API's contact events (Physics.Body, Thema 360): who, and for
+        // the enter, where and how (the engine struct Physics.Contact).
+        { "OnCollisionEnter",     "onCollisionEnter",     P::Exec,   false,
+          { { "Other", P::Int }, { "Contact", P::Struct, false, "engine:Physics.Contact" } } },
+        { "OnCollisionExit",      "onCollisionExit",      P::Int,    false },
         { "OnHitEnd",             "onHitEnd",             P::Int,    false },
         // Animation notifies: what the artist wrote on the clip's timeline,
         // arriving as the playhead sweeps over it. String payload — the notify's
@@ -2981,6 +2993,7 @@ const std::vector<EngineClassDesc>& engineClasses()
         { "Entity",           "Object", { "BeginPlay", "Tick",
                                           "OnBeginOverlap", "OnEndOverlap",
                                           "OnHit", "OnHitEnd",
+                                          "OnCollisionEnter", "OnCollisionExit",
                                           "OnAnimationNotify", "OnAnimationNotifyBegin",
                                           "OnAnimationNotifyEnd",
                                           // The anti-cheat report that names THIS
@@ -4520,7 +4533,15 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
     SiteScope site(m_ctx, n.id);
     switch (n.type)
     {
-    case T::Event:       return coerce(m_eventArg, n.propType);
+    case T::Event:
+        // A several-argument event: output k is the k-th item (eventArgs()).
+        if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
+        {
+            const size_t k = static_cast<size_t>(dataOutPin);
+            if (k >= d->args.size() || k >= m_eventArg.items.size()) return {};
+            return coerce(m_eventArg.items[k], d->args[k].type);
+        }
+        return coerce(m_eventArg, n.propType);
     // The axis value rides in on the same event argument the host sends; a
     // digital action has no data-out to reach this at all.
     case T::InputAction: return coerce(m_eventArg, n.propType == P::Vec2 ? P::Vec2 : P::Float);

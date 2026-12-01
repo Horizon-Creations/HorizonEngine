@@ -1928,7 +1928,19 @@ HE_HC_ENTITY_EVENT(fireOnBeginOverlap, "OnBeginOverlap", onBeginOverlap)
 HE_HC_ENTITY_EVENT(fireOnEndOverlap,   "OnEndOverlap",   onEndOverlap)
 HE_HC_ENTITY_EVENT(fireOnHit,          "OnHit",          onHit)
 HE_HC_ENTITY_EVENT(fireOnHitEnd,       "OnHitEnd",       onHitEnd)
+HE_HC_ENTITY_EVENT(fireOnCollisionExit, "OnCollisionExit", onCollisionExit)
 #undef HE_HC_ENTITY_EVENT
+
+void Runtime::fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    const Value args = eventArgs({ Value::ofInt((int)other), contact });
+    if (i->compiled) i->compiled->onCollisionEnter((int)other, contact);
+    else runEventOnLevel(*i, id, "OnCollisionEnter", 0, args);
+    static const EventId ev = eventId("OnCollisionEnter");
+    dispatchToListeners(id, ev, "OnCollisionEnter", args);
+}
 
 // The animation notifies: one String argument (the notify's name), no element.
 // Neither macro above fits — the value events carry an element, the entity events

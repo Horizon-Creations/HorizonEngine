@@ -1,4 +1,5 @@
 #pragma once
+#include <Types/TypeRegistry.h>   // kPhysicsContactStruct
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/ScriptContext.h>
@@ -96,8 +97,29 @@ struct CollisionSystem
                     {
                         if (overlap) begin ? runtime->fireOnBeginOverlap(it->second, other)
                                            : runtime->fireOnEndOverlap(it->second, other);
-                        else         begin ? runtime->fireOnHit(it->second, other)
-                                           : runtime->fireOnHitEnd(it->second, other);
+                        else
+                        {
+                            begin ? runtime->fireOnHit(it->second, other)
+                                  : runtime->fireOnHitEnd(it->second, other);
+                            // The public API's twins (Physics.Body, Thema 360). The
+                            // contact is seen from `self`: the event's normal points
+                            // A → B, so it flips when self is B.
+                            if (begin)
+                            {
+                                const float sign = self == ev.entityA ? 1.0f : -1.0f;
+                                HorizonCode::Value contact =
+                                    HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
+                                if (contact.items.size() == 3)
+                                {
+                                    contact.items[0] = HorizonCode::Value::ofVec3(ev.point);
+                                    contact.items[1] = HorizonCode::Value::ofVec3(ev.normal * sign);
+                                    contact.items[2] = HorizonCode::Value::ofVec3(ev.relativeVelocity * sign);
+                                }
+                                runtime->fireOnCollisionEnter(it->second, other, contact);
+                            }
+                            else
+                                runtime->fireOnCollisionExit(it->second, other);
+                        }
                     }
                 }
             };

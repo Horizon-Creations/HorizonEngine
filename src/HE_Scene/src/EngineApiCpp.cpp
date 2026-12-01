@@ -127,6 +127,7 @@ std::string resultMember(const ApiFn& fn, size_t k)
 const char* hookArgType(PinType arg)
 {
     return arg == P::String ? "const std::string&"
+         : arg == P::Struct ? "const HorizonCode::Value&"
          : arg == P::Float  ? "float"
          : arg == P::Bool   ? "bool"
          : arg == P::Vec2   ? "const glm::vec2&"
@@ -147,6 +148,16 @@ std::string identOf(const char* id)
 
 std::string hookParams(const HorizonCode::EngineEventDesc& e, bool argUsed)
 {
+    // A several-argument event (EngineEventDesc::args): one typed parameter each,
+    // named a0, a1, … where used.
+    if (!e.args.empty())
+    {
+        std::string p;
+        for (size_t i = 0; i < e.args.size(); ++i)
+            p += (i ? ", " : "") + std::string(hookArgType(e.args[i].type)) +
+                 (argUsed ? " a" + std::to_string(i) : std::string());
+        return p;
+    }
     std::string p;
     if (e.elem) p = "int elem";
     if (e.arg != P::Exec)

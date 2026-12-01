@@ -502,6 +502,10 @@ public:
     void fireOnEndOverlap(InstanceId id, uint32_t other);
     void fireOnHit(InstanceId id, uint32_t other);
     void fireOnHitEnd(InstanceId id, uint32_t other);
+    // The public API's contact events: the enter with the Physics.Contact struct
+    // (point, normal, relativeVelocity), the exit with the other entity only.
+    void fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact);
+    void fireOnCollisionExit(InstanceId id, uint32_t other);
     // Animation notifies (Entity classes and animator sync graphs). The payload
     // is the notify's NAME and nothing else — that is all one carries. Fire is
     // the point event, Begin/End the two edges of a notify state.

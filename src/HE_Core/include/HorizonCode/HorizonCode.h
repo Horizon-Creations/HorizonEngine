@@ -998,9 +998,21 @@ struct EngineEventDesc
 {
     const char* name;
     const char* hook;
-    PinType     arg;    // Exec = the event carries none
+    PinType     arg;    // Exec = the event carries none (or several: `args`)
     bool        elem;
+    // An event of the public API (Thema 360) may carry SEVERAL values
+    // (OnCollisionEnter: Other, Contact). Then `arg` is Exec, the Event node gets
+    // one output per entry, and the value travels as eventArgs(): one Value whose
+    // items are the arguments in order. Empty for every one-value event.
+    std::vector<FuncParam> args = {};
 };
+// The single Value a several-argument event travels as (EngineEventDesc::args).
+inline Value eventArgs(std::vector<Value> values)
+{
+    Value v = Value::ofArray(PinType::Exec);
+    v.items = std::move(values);
+    return v;
+}
 HE_API const std::vector<EngineEventDesc>& engineEvents();
 HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 

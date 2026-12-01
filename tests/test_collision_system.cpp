@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include <Types/TypeRegistry.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/ScriptContext.h>
@@ -356,6 +357,63 @@ TEST_CASE("CollisionSystem: one poll serves Lua AND HorizonCode")
     CHECK(rt.getVariable(hc, "hits").i >= 1);                       // and so did HC
     // …and the argument really is the OTHER entity, not the receiver.
     CHECK(rt.getVariable(hc, "other").i == static_cast<int>(box));
+}
+
+TEST_CASE("CollisionSystem: OnCollisionEnter carries two values, the other entity and the Contact")
+{
+    // The first event with several arguments (Thema 360): the Event node has one
+    // output per argument, and the graph reads both.
+    using namespace HorizonCode;
+    HorizonWorld world;
+    Entity floor = world.createEntity("Floor");
+    {
+        TransformComponent t; t.position = {0, 0, 0}; t.scale = {20, 0.5f, 20};
+        world.addComponent(floor, t);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Static;
+        world.addComponent(floor, rb);
+    }
+    Entity box = world.createEntity("Box");
+    {
+        TransformComponent t; t.position = {0, 2, 0}; t.scale = {1, 1, 1};
+        world.addComponent(box, t);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Dynamic; rb.mass = 1.0f;
+        world.addComponent(box, rb);
+    }
+    PhysicsWorld phys;
+    phys.initialize(world);
+
+    Graph g;
+    Variable o; o.name = "other"; o.type = PinType::Int; g.variables.push_back(o);
+    Variable cv; cv.name = "contact"; cv.type = PinType::Struct; cv.typeName = HE::kPhysicsContactStruct;
+    g.variables.push_back(cv);
+    Node ev; ev.type = NodeType::Event; ev.s = "OnCollisionEnter";
+    const int e = g.addNode(std::move(ev));
+    REQUIRE(signatureOf(*g.findNode(e)).dataOuts.size() == 2);
+    Node so; so.type = NodeType::SetVariable; so.s = "other"; so.propType = PinType::Int;
+    const int s1 = g.addNode(std::move(so));
+    Node sc; sc.type = NodeType::SetVariable; sc.s = "contact"; sc.propType = PinType::Struct;
+    sc.typeName = HE::kPhysicsContactStruct;
+    const int s2 = g.addNode(std::move(sc));
+    REQUIRE(g.connect(e,  0, s1, 0));    // exec
+    REQUIRE(g.connect(e,  1, s1, 2));    // Other
+    REQUIRE(g.connect(s1, 1, s2, 0));    // exec
+    REQUIRE(g.connect(e,  2, s2, 2));    // Contact
+
+    Runtime rt;
+    const InstanceId hc = rt.add(std::move(g), {}, { "Content/Floor.hasset", "Entity" });
+    CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(floor), hc } };
+    CollisionSystem::InstanceMap none;
+    for (int i = 0; i < 90; ++i)
+    {
+        phys.step(world, kDt);
+        CollisionSystem::dispatch(phys, world, nullptr, none, &rt, hcMap);
+    }
+
+    CHECK(rt.getVariable(hc, "other").i == static_cast<int>(box));
+    const Value contact = rt.getVariable(hc, "contact");
+    REQUIRE(contact.items.size() == 3);
+    CHECK(std::abs(contact.items[1].v3.y) == doctest::Approx(1.0f).epsilon(0.01));   // the flat floor's normal
+    CHECK(glm::length(contact.items[2].v3) > 0.1f);   // the box arrived moving (Jolt reports the contact just before impact)
 }
 
 TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")

@@ -148,6 +148,24 @@ EnumDef builtinHardwareProperty()
     return d;
 }
 
+// Physics.Contact: what a collision enter hands a hit handler (Thema 360,
+// Engine::Physics::Contact mirrors it in C++). A struct pin, so a graph breaks it.
+StructDef builtinPhysicsContact()
+{
+    StructDef d;
+    d.name      = "Contact";
+    d.assetPath = kPhysicsContactStruct;
+    for (const char* f : { "point", "normal", "relativeVelocity" })
+    {
+        StructField field;
+        field.name = f;
+        field.type = HorizonCode::PinType::Vec3;
+        field.defaultValue = HorizonCode::Value::ofVec3(glm::vec3(0.0f));
+        d.fields.push_back(std::move(field));
+    }
+    return d;
+}
+
 } // namespace
 
 struct TypeRegistry::Impl
@@ -167,6 +185,7 @@ struct TypeRegistry::Impl
         for (EnumDef d : { builtinQualityLevel(), builtinQualitySetting(), builtinHardwareProperty() })
             enums[d.assetPath] = std::move(d);
         for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
+        for (StructDef d : { builtinPhysicsContact() }) structs[d.assetPath] = std::move(d);
     }
 };
 

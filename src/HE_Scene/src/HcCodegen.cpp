@@ -1905,6 +1905,15 @@ private:
         case NT::Event:
             // §3.3: Event data-out ← this run's arg coerced to propType.
             m_usesEventArg = m_rsTouched = true;
+            // A several-argument event: output k is item k (HorizonCode::eventArgs).
+            if (const EngineEvent* e = engineEventFor(n.s); e && !e->args.empty() &&
+                outIdx >= 0 && outIdx < (int)e->args.size())
+            {
+                const std::string k = std::to_string(outIdx);
+                const HorizonCode::FuncParam& a = e->args[(size_t)outIdx];
+                return coerceCall("(rs.eventArg.items.size() > " + k + " ? rs.eventArg.items[" + k +
+                                  "] : hc::Value{})", trOf(a.type, false, a.typeName));
+            }
             return coerceCall("rs.eventArg", trOf(n.propType, false, n.typeName));
         case NT::InputAction:
             // An axis action's Value rides in on the same argument (the host
@@ -3825,20 +3834,39 @@ private:
             for (const Node* n : nodes)
                 if (e->elem || n->elem == 0) reachable.push_back(n);   // no elem ⇒ only 0 matches
             if (reachable.empty()) continue;
-            const bool usesArg = m_usesEventArg && e->arg != PT::Exec;
+            const bool multi = !e->args.empty();
+            const bool usesArg = m_usesEventArg && (e->arg != PT::Exec || multi);
             const bool usesElem = e->elem &&
                 std::any_of(reachable.begin(), reachable.end(),
                             [](const Node* n) { return n->elem != 0; });
             std::string params;
             if (e->elem) params = usesElem ? "int elem" : "int";
-            if (e->arg != PT::Exec)
+            if (multi)
+            {
+                if (!params.empty()) params += ", ";
+                params += hookParams(*e, usesArg);
+            }
+            else if (e->arg != PT::Exec)
             {
                 if (!params.empty()) params += ", ";
                 params += std::string(hookArgType(e->arg)) + (usesArg ? " arg" : "");
             }
             c += "void " + m_cls + "::" + e->hook + "(" + params + ")\n{\n";
             if (rsOn) c += "    RunState rs;\n";
-            if (usesArg) c += "    rs.eventArg = hc::toValue(arg);\n";
+            if (usesArg && multi)
+            {
+                // The arguments travel as one Value (HorizonCode::eventArgs), as
+                // the interpreter receives them; output k reads item k.
+                std::string items;
+                for (size_t i = 0; i < e->args.size(); ++i)
+                {
+                    const std::string a = "a" + std::to_string(i);
+                    items += (i ? ", " : "") +
+                             (e->args[i].type == PT::Struct ? a : "hc::toValue(" + a + ")");
+                }
+                c += "    rs.eventArg = HorizonCode::eventArgs({ " + items + " });\n";
+            }
+            else if (usesArg) c += "    rs.eventArg = hc::toValue(arg);\n";
             for (const Node* n : reachable)
             {
                 const std::string call = m_evName.at(n->id) + "(" + rsArg() + ");";
