@@ -22,7 +22,7 @@ Global JSON file `Prefs.json` in the fs sandbox, written on every set. Same key 
 
 ## FileSystem
 
-Sandboxed through the project file permission and `resolved()`. No Ctx. Watches are polled (1 s), max 32.
+Sandboxed through the project file permission and `resolved()`. No Ctx. Watches are polled internally (1 s, max 32); scripts never poll, they receive `onFileChanged`.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -44,8 +44,8 @@ Sandboxed through the project file permission and `resolved()`. No Ctx. Watches 
 | cpp:HE::api::fs::grantPath (EngineApi.h 1741-2175) | grantPath(absPath: String) -> void | (internal) | stays HE::fs::grantPath | - | remove | Duplicate of the row above (same function proposed by two readers). |
 | cpp:HE::api::fs::grantedPaths | grantedPaths() -> String[] | (internal) | stays HE::fs::grantedPaths | - | remove | Host-only. |
 | cpp:HE::api::fs::clearGrants | clearGrants() -> void | (internal) | stays HE::fs::clearGrants | - | remove | Host-only. |
-| cpp:HE::api::fs::pollWatches | pollWatches(dtSeconds: double) -> void | (internal) | stays HE::fs::pollWatches | - | remove | Frame loop only; not part of Engine::. |
-| cpp:HE::api::fs::takeChange | takeChange(path: String&) -> bool | (internal) | stays HE::fs::takeChange | - | remove | Frame loop drains it to fire onFileChanged. |
+| cpp:HE::api::fs::pollWatches | pollWatches(dtSeconds: double) -> void | Engine::Storage::FileSystem::onFileChanged | onFileChanged(path: String) -> void | - | replaced by event | Polling is never public; the frame loop keeps HE::fs::pollWatches internally and fires the event. |
+| cpp:HE::api::fs::takeChange | takeChange(path: String&) -> bool | Engine::Storage::FileSystem::onFileChanged | onFileChanged(path: String) -> void | - | replaced by event | Drain-once function; the frame loop drains it internally (HE::fs::takeChange) to fire the event. |
 | cpp:HE::api::fs::clearWatches | clearWatches() -> void | (internal) | stays HE::fs::clearWatches | - | remove | Host-only. |
 | event:OnFileChanged | onFileChanged(element: int, path: String) | Engine::Storage::FileSystem::onFileChanged | onFileChanged(path: String) -> void | On File Changed | keep | Path in the spelling passed to watch. `element` is HC hook plumbing (always 0), dropped from the public signature. Kind of change (created/removed/modified) not carried. Event may instead live in Scripting::Events (open question). |
 
@@ -150,7 +150,7 @@ One active, template-shaped document (`SaveGameTemplate` asset), saved as `Saves
 
 | Old id | Current signature | Target | Notes |
 |---|---|---|---|
-| cpp:HE::api::settings::load | load() -> bool (reads prefs key "settings", sanitizes, applies) | Engine::Rendering::Quality::loadPlayerSettings() -> bool (HC: Load Settings) | Keep with `settings.save` / `resetToDefaults`, which move to Rendering::Quality. Persistence uses Storage::Prefs internally. Host-called at start-up; may stay HE-internal. Empty prefs = returns true, applies nothing. Prefs is not the owner: it only provides the storage. |
+| cpp:HE::api::settings::load | load() -> bool (reads prefs key "settings", sanitizes, applies) | (removed) | loadSettings is removed: Engine::Settings loads automatically at start. `save` / `reset` become Engine::Settings::save() / reset() (moved to Settings). Persistence uses Storage::Prefs internally; Prefs is not the owner, it only provides the storage. |
 
 ## New enums
 
@@ -159,14 +159,23 @@ One active, template-shaped document (`SaveGameTemplate` asset), saved as `Saves
 
 New handle types: `FileSystem::FileWatch` (`isValid()`, `stop()`), `Database::Connection` (`isValid()`, `close()`, `execute()`, `query()`, `changes()`, `lastInsertId()`, `lastError()`).
 
+## Handles (member functions)
+
+Free functions stay; methods are the second door in.
+
+- **FileWatch**: `watch.isValid()`, `watch.stop()` ⇐ `FileSystem::FileWatch::stop(handle)`; returned by `FileSystem::watch(path)`.
+- **Connection**: `db.isValid()`, `db.close()`, `db.execute(sql, params)`, `db.query(sql, params)`, `db.changes()`, `db.lastInsertId()`, `db.lastError()` ⇐ `Database::Connection::*(handle, ...)`; returned by `Database::open(path)`.
+- **Entity**: `entity.saveState()` ⇐ `SaveGame::saveEntityState(entity)`; `entity.applySavedState()` ⇐ `SaveGame::applyEntityState(entity)`; `entity.hasSavedState()` ⇐ `SaveGame::hasEntityState(entity)`; `entity.savedState()` / `entity.setSavedState(state)` ⇐ `SaveGame::entityState(entity)` / `setEntityState(entity, state)`.
+- **SaveGame** has no handle: exactly one active document, so it stays a static API (`SaveGame::setNumber(field, v)`).
+
 ## Open questions for the owner
 
-1. Handle name `Database::Connection` instead of `Database::Database` (proposals said "Database"). OK?
-2. `lastInsertId` stays `int` (HC pin is Int, float loses exactness above 2^24) but the impl truncates int64; use `int64`/`double` instead? Same for `size`/`modifiedTime`, kept `double`.
-3. Getter names `string` / `boolean` / `structValue`: acceptable in Lua/Python (`horizon.storage.prefs.string`)? Alternatives `text` / `flag`.
-4. `onFileChanged` stays under FileSystem or moves to Scripting::Events with the other engine events?
-5. `saveEntityState` / `applyEntityState` / `hasEntityState` are the survivors of the registry `entity.saveState` / `applySavedState` / `hasSavedState` rows; keep them in SaveGame, or in World::Entity delegating here? Whoever owns those registry rows must match.
-6. Should the Entity-keyed low-level `setEntityState` / `entityState` be public at all? Only script-facing users are the `__trails__` slot and cell streaming, both internal.
-7. `Database.query` returns `Json`; Lua/Python could return native table/list instead. Same for `execute` params.
-8. Typed SaveGame accessors are missing for Vec2/Vec3/Color/Transform/arrays/maps/sets although the codec persists them; add (`vec3`/`setVec3`, ...) or leave to `structValue`? Enum fields are read/written as ints through `number`; a typed enum accessor is desirable.
-9. Persisting `Prefs` writes synchronously on every set; add `Prefs::flush`/batching? Not proposed.
+1. Handle name `Database::Connection` instead of `Database::Database` (proposals said "Database"). **Recommendation:** keep `Connection`.
+2. `lastInsertId` stays `int` (HC pin is Int, float loses exactness above 2^24) but the impl truncates int64; `size`/`modifiedTime` are `double`. **Recommendation:** make `lastInsertId` `double` (exact to 2^53) in the script API and keep `size`/`modifiedTime` as `double`.
+3. Getter names `string` / `boolean` / `structValue` in Lua/Python (`horizon.storage.prefs.string`); alternatives `text` / `flag`. **Recommendation:** keep `string` / `boolean` / `structValue`, they match Core::Json.
+4. `onFileChanged` stays under FileSystem or moves to Scripting::Events with the other engine events? **Recommendation:** keep it under FileSystem, next to `watch`.
+5. `saveEntityState` / `applyEntityState` / `hasEntityState` stay in SaveGame or live in World::Entity delegating here (they are now also reachable as `entity.saveState()` etc.)? **Recommendation:** implement in SaveGame, expose via the Entity methods; the registry rows `entity.saveState` / `applySavedState` / `hasSavedState` point at them.
+6. Should the Entity-keyed low-level `setEntityState` / `entityState` be public at all? Only users are the `__trails__` slot and cell streaming, both internal. **Recommendation:** make them HE-internal.
+7. `Database.query` returns `Json`; Lua/Python could return a native table/list (same for `execute` params). **Recommendation:** return native table/list in Lua/Python, Json in C++/HC.
+8. Typed SaveGame accessors are missing for Vec2/Vec3/Color/Transform/arrays/maps/sets although the codec persists them; enum fields go through `number`. **Recommendation:** add `vec3`/`setVec3` and a typed enum accessor, leave the rest to `structValue`.
+9. `Prefs` writes synchronously on every set. **Recommendation:** leave as is; add `Prefs::flush` only if profiling shows hitches.

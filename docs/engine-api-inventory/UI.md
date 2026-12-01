@@ -294,16 +294,30 @@ New handle type: `Engine::UI::Widget` (replaces P::Ref/int widget ids; has `isVa
 
 None. `Hud::setMaterialParam` stays in UI (it targets the UIImage's material) but is a merge candidate with Rendering::Material, see below.
 
+## Handles (member functions)
+
+The free functions above stay. Methods are the second door in: same function, receiver = first parameter. Static rows (`create`, `isDesignTime`, `closeTopLayer`, `ofScript`, all Theme/Cursor/Dialog rows) have no receiver and stay free-only. No polling functions exist in this module (nothing for R4); the Widget events above are already events.
+
+- **Entity** (Hud rows, accessor `entity.ui()`):
+  - `entity.ui().text()` / `entity.ui().setText(text)` <= `Hud::text(entity)` / `Hud::setText(entity, text)`
+  - `entity.ui().color()` / `setColor(color)`, `isVisible()` / `setVisible(visible)`, `position()` / `setPosition(position)`, `size()` / `setSize(size)`, `setMaterialParam(name, value)`: same pattern for every other Hud row.
+- **Widget** (every `Widget::` row whose first parameter is `widget`):
+  - Lifecycle and layers: `widget.destroy()`, `widget.show()`, `widget.hide()`, `widget.isVisible()`, `widget.setZOrder(z)`, `widget.callFunction(name)`, `widget.showModal()`, `widget.openPopup(position)`, `widget.openPopupAtPointer()`.
+  - Children: `widget.addChild(parent, asset)` <= `Widget::addChild(widget, parent, asset)`, `widget.removeChild(child)`, `widget.clearChildren(parent)`, `widget.child(element)`.
+  - Lists: `widget.setListCount(list, count)`, `widget.listCount(list)`, `widget.listRow(list, index)`, `widget.refreshList(list)`, `widget.setListSelected(list, index, selected)`, `widget.selectedIndex(list)`, `widget.scrollListToItem(list, index)`. A returned row is itself a Widget, so `widget.listRow("Items", 3).child("Title")` chains.
+  - Animation: `widget.animate(element, property, to, seconds, easing)`, `animateColor(...)`, `animateVec2(...)`, `stopPropertyAnimation(element, property)`, `playClip(clip, restoreAfterCompleted, direction)`, `playClipLooped(clip, loop, direction)`, `stopClip(clip)`, `isClipPlaying(clip)`, `stopAllAnimations()`, `restoreOriginalState()`.
+  - `widget.isValid()` is the handle's own method (invalid handle = failure, old id 0).
+
 ## Open questions for the owner
 
-1. `Cursor::isPointerOverUI` (from `ui.pointerOverUI`): kept in Cursor because it spans entity UI and widgets; alternative is Input::Mouse. Which?
-2. `Hud::setMaterialParam` mutates the shared material asset. Keep as a Hud row, or merge into a Rendering::Material setter taking an Entity/UIImage target?
-3. Layer functions (`showModal`, `openPopup*`, `closeTopLayer`, `onDismissed`) were proposed for Dialog by some readers and Widget by others; this file puts them in Widget and keeps Dialog for native OS dialogs. Confirm.
-4. File pickers (`openFile`, `saveFile`, `pickFolder`) stay in `Dialog` but have a permission side effect on Storage::FileSystem; move to FileSystem instead?
-5. `onHovered`/`onMouseEnter` and `onUnhovered`/`onMouseLeave` look like duplicates; not merged because it is unverified whether both fire. Verify and merge.
-6. Event `element: int` could become a `WidgetElement` handle; `property` in `animate*`/`onAnimationFinished` could become a `WidgetProperty` enum; list selection mode (None/Single/Multiple) could become `ListSelectionMode`. All deferred (open sets today / designer-set).
-7. `Widget::ofScript(Entity)` has no registry row today (only `ScriptApi::widgetOfScript`); expose it as a real row or keep HE-internal? Its argument is a script-instance id, verify it is an Entity.
-8. `Cursor` has no getter; add `isVisible()`? Also the `cursor` group is reportedly missing from `isScriptGroup`, so Lua/Python only reached it through the flat `showCursor/hideCursor`; the new row must be exposed to scripts.
-9. HC display name "Animate Position" for `animateVec2` is misleading (also Size); rename to "Animate Vec2"?
-10. `Theme::set` was also proposed as `setTheme`; `set` chosen because the path already says Theme.
-11. Hud colour setters: Lua/Python flat `setUIColor(id, r,g,b[,a=1])` loses the optional alpha; the typed `Color` always carries alpha. Accept?
+1. `Cursor::isPointerOverUI` (from `ui.pointerOverUI`): kept in Cursor because it spans entity UI and widgets; alternative is Input::Mouse. Which? **Recommendation:** keep it in Cursor, it is a UI-hit question, not an input-device state.
+2. `Hud::setMaterialParam` mutates the shared material asset. Keep as a Hud row, or merge into a Rendering::Material setter taking an Entity/UIImage target? **Recommendation:** keep it in Hud for now and cross-reference Rendering::Material, since the target is the UIImage of an entity.
+3. Layer functions (`showModal`, `openPopup*`, `closeTopLayer`, `onDismissed`) were proposed for Dialog by some readers and Widget by others; this file puts them in Widget and keeps Dialog for native OS dialogs. Confirm. **Recommendation:** confirm Widget, they share one layer stack with widgets.
+4. File pickers (`openFile`, `saveFile`, `pickFolder`) stay in `Dialog` but have a permission side effect on Storage::FileSystem; move to FileSystem instead? **Recommendation:** keep them in Dialog (they are OS dialogs) and document the grant in the FileSystem rows.
+5. `onHovered`/`onMouseEnter` and `onUnhovered`/`onMouseLeave` look like duplicates; not merged because it is unverified whether both fire. Verify and merge. **Recommendation:** verify in WidgetManager, then keep onMouseEnter/onMouseLeave and drop the Hovered pair if both fire at the same moment.
+6. Event `element: int` could become a `WidgetElement` handle; `property` in `animate*`/`onAnimationFinished` could become a `WidgetProperty` enum; list selection mode (None/Single/Multiple) could become `ListSelectionMode`. All deferred (open sets today / designer-set). **Recommendation:** keep `int`/`String` now, add `ListSelectionMode` only when the list setters gain a mode parameter.
+7. `Widget::ofScript(Entity)` has no registry row today (only `ScriptApi::widgetOfScript`); expose it as a real row or keep HE-internal? Its argument is a script-instance id, verify it is an Entity. **Recommendation:** expose it as a real row once the argument is verified to be an Entity.
+8. `Cursor` has no getter; add `isVisible()`? Also the `cursor` group is reportedly missing from `isScriptGroup`, so Lua/Python only reached it through the flat `showCursor/hideCursor`; the new row must be exposed to scripts. **Recommendation:** add `isVisible()` and register the cursor group for scripts.
+9. HC display name "Animate Position" for `animateVec2` is misleading (also Size); rename to "Animate Vec2"? **Recommendation:** rename to "Animate Vec2".
+10. `Theme::set` was also proposed as `setTheme`; `set` chosen because the path already says Theme. **Recommendation:** keep `set`.
+11. Hud colour setters: Lua/Python flat `setUIColor(id, r,g,b[,a=1])` loses the optional alpha; the typed `Color` always carries alpha. Accept? **Recommendation:** accept, `Color` defaults alpha to 1.

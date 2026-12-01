@@ -52,7 +52,7 @@ Conventions applied in this module: units are seconds (float) unless noted; angl
 | cpp:HE::api::timer::nextDueSeconds | nextDueSeconds() -> double (host-only) | (none) | internal HE:: | - | remove | Idle-wait shortening for GameApplication; not public. Row 1 of 2 (EngineApi.cpp inventory). |
 | cpp:HE::api::timer::nextDueSeconds | nextDueSeconds() -> double (host-only, EngineApi.h) | (none) | internal HE:: | - | remove | Duplicate of the row above (EngineApi.h inventory). Not public. |
 | cpp:HE::api::timer::poll | poll(dtSeconds: double) -> void | (none) | internal HE:: | - | remove | Host frame pump. Not public. |
-| cpp:HE::api::timer::takeFired | takeFired(handle: int&) -> bool | (none) | internal HE:: | - | remove | Drains OnTimer for the script runtime. Not public (event is in Scripting::Events). |
+| cpp:HE::api::timer::takeFired | takeFired(handle: int&) -> bool | Engine::Scripting::Events::onTimer | onTimer(element: int, timer: Timer::Handle) -> void | On Timer | replaced by event | Drain-once poll; scripts get the existing onTimer event instead. The drain itself stays HE-internal. |
 
 ## Math
 
@@ -194,13 +194,18 @@ Host plumbing of the player-settings store. It stays in `HE::PlayerSettings`; th
 
 New handle type: `Engine::Core::Timer::Handle` (cancel(), isActive()).
 
+## Handles (member functions)
+
+- **Timer::Handle**: `handle.cancel()` ⇐ `Timer::cancel(handle)`; `handle.isActive()` ⇐ `Timer::active(handle)`. `after`/`every` stay free functions that return the handle (`auto t = Timer::after(2.0)`). `cancelAll()` stays free.
+- **Json document** (a JSON text value, `Json` type wrapping the text; free functions keep taking `text: String`): `doc.string(path, fallback)` ⇐ `Json::string(text, path, fallback)`; likewise `number`, `boolean`, `has(path)`, `count(path)`; `doc.withString(path, value)` ⇐ `Json::withString(text, path, value)`, likewise `withNumber`, `withBoolean`. The `with*` methods return a new `Json`, the receiver is unchanged. Chaining: `doc.withNumber("a.b", 1).withString("c", "x")`.
+
 ## Open questions for the owner
 
-1. Log levels: only `info` exists today. Add `Engine::Core::Log::warning` and `error` (separate functions, no level param, so no LogLevel enum needed)? Recommended.
-2. Json setters: `withString/withNumber/withBoolean` (pure, returns new text) vs the proposed `setString/...`. The rule "setters setX" suggests mutation; chosen `with*`. Confirm. Also the getter names `string/number/boolean` (alternative `stringAt/numberAt/booleanAt`).
-3. Timer handle type name: `Timer::Handle` (chosen, avoids `Timer::Timer`) vs `Timer`. Also how a refused start (invalid interval, 64 timers) is signalled: invalid handle, or an optional.
-4. Math overloads (`length/distance` on Vec2 and Vec3): fine in C++, Lua and Python resolve by argument; if overloads are unwanted in script bindings keep `length3`/`distance3` as script-only names.
-5. `Time::elapsed`/`unscaledElapsed` return float; precision degrades at long uptimes. Switch to double?
-6. Should scripts ever be allowed to name a PauseReason? Current answer: no (keeps the window's FocusLost pause unliftable).
-7. DateTime has only local time and whole seconds; add UTC variants and sub-second `now`?
-8. `String` functions are byte-based and ASCII-only; accept, or add UTF-8-aware variants?
+1. Log levels: only `info` exists today. Add `Engine::Core::Log::warning` and `error` (separate functions, no level param, so no LogLevel enum needed)? **Recommendation:** Yes, add both as separate functions; scripts need them and the cost is two one-line wrappers.
+2. Json naming: `with*` (pure, returns new document) vs `set*`, and getters `string/number/boolean` vs `stringAt/numberAt/booleanAt`. **Recommendation:** Keep `with*` and `string/number/boolean`; as methods (`doc.string(path, fallback)`) the short names read naturally and `with*` signals non-mutation.
+3. Refused timer start (invalid interval, 64 timers): how is it signalled by `Timer::Handle`? **Recommendation:** Return an invalid handle (`isActive()` false, `cancel()` a no-op) and log a warning; no optional needed.
+4. Math overloads (`length/distance` on Vec2 and Vec3): if overloads are unwanted in script bindings, keep `length3`/`distance3` as script-only names? **Recommendation:** Keep the overloads; Lua and Python resolve by argument type.
+5. `Time::elapsed`/`unscaledElapsed` return float; precision degrades at long uptimes. Switch to double? **Recommendation:** Switch to double (HC float pin converts), same reasoning as `DateTime::now`.
+6. Should scripts ever be allowed to name a PauseReason? **Recommendation:** No; keeps the window's FocusLost pause unliftable.
+7. DateTime has only local time and whole seconds; add UTC variants and sub-second `now`? **Recommendation:** Not now; add `utc*` variants only when a game asks for them.
+8. `String` functions are byte-based and ASCII-only; accept, or add UTF-8-aware variants? **Recommendation:** Accept for now and document it; add UTF-8 `length`/`substring` variants when localization needs them.

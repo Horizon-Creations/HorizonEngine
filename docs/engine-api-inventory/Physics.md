@@ -71,7 +71,7 @@ Conventions used below: `Entity` replaces raw int/uint32 ids; `Vec3` is spread a
 
 ## Joint
 
-Joints are addressed by the owning Entity (entity A). Exposed as Entity handle methods too (`entity.joint().setMotor(...)`).
+Joints are addressed by the owning Entity (entity A). Handle methods: see "Handles (member functions)".
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -79,9 +79,9 @@ Joints are addressed by the owning Entity (entity A). Exposed as Entity handle m
 | physics.removeJoint | removeJoint(entity: Int) -> ok (exec) | Engine::Physics::Joint::remove | remove(entity: Entity) -> bool | Remove Joint | rename | Removes constraint AND component. |
 | physics.hasJoint | hasJoint(entity) -> has: Bool (pure) | Engine::Physics::Joint::has | has(entity: Entity) -> bool | Has Joint | rename | Simulation state: an authored joint whose other end has not spawned reads false. |
 | physics.setJointMotor | setJointMotor(entity, targetSpeed: Float, maxForce: Float) -> ok (exec) | Engine::Physics::Joint::setMotor | setMotor(entity: Entity, targetSpeed: float, maxForce: float) -> bool | Set Joint Motor | rename | Hinge/slider only; rad/s or m/s; maxForce <= 0 = motor off; target 0 with force = brake. |
-| physics.setJointBreakForce | setJointBreakForce(entity, breakForce: Float) -> ok (exec) | Engine::Physics::Joint::setBreakForce | setBreakForce(entity: Entity, breakForce: float) -> bool | Set Joint Break Force | rename | Newtons; 0 = never breaks. Broken joint removed for good, reported once by pollBroken. |
+| physics.setJointBreakForce | setJointBreakForce(entity, breakForce: Float) -> ok (exec) | Engine::Physics::Joint::setBreakForce | setBreakForce(entity: Entity, breakForce: float) -> bool | Set Joint Break Force | rename | Newtons; 0 = never breaks. Broken joint removed for good, reported once through onJointBroken. |
 | physics.setJointCollideConnected | setJointCollideConnected(entity, collide: Bool) -> ok (exec) | Engine::Physics::Joint::setCollideConnected | setCollideConnected(entity: Entity, collide: bool) -> bool | Set Joint Collide Connected | rename | Default off. |
-| physics.pollJointBroken | pollJointBroken() -> entitiesA: Int[], entitiesB: Int[] (exec, drains) | Engine::Physics::Joint::pollBroken | pollBroken() -> BrokenJoint[]  (struct BrokenJoint { Entity a; Entity b; }) | Poll Joint Broken | rename | Drains the queue: a second call returns empty, so poll in ONE place. HC node keeps two parallel Entity arrays (index i = same joint). Event alternative: see open questions. |
+| physics.pollJointBroken | pollJointBroken() -> entitiesA: Int[], entitiesB: Int[] (exec, drains) | Engine::Physics::Events::onJointBroken | onJointBroken(a: Entity, b: Entity) -> void (event handler; a = owning entity A, b = entity B) | On Joint Broken | replaced by event | Polling removed (R4): the drain-once queue and its "poll in ONE place" hazard disappear, every subscriber gets every break. Fires once per broken joint; the joint is already removed for good when the handler runs. HC: event node with outputs a, b instead of the two parallel arrays. |
 
 ## Simulation
 
@@ -99,11 +99,11 @@ Joints are addressed by the owning Entity (entity A). Exposed as Entity handle m
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| physics.isGrounded | isGrounded(entity: Int) -> grounded: Bool (pure) | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | move, merge into Engine::Gameplay::Movement::isGrounded | Character-controller state only (false otherwise); duplicates movement.isGrounded. HC name loses the "(Physics)" suffix when the duplicate is gone. |
-| lua:isGrounded (ScriptContext.cpp 1-640) | horizon.isGrounded(id) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | move, merge into Engine::Gameplay::Movement::isGrounded | |
-| lua:isGrounded (ScriptContext.cpp 641-1280) | horizon.isGrounded(entityId) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | move, merge into Engine::Gameplay::Movement::isGrounded | Duplicate listing. |
-| python:isGrounded | isGrounded(entity) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | move, merge into Engine::Gameplay::Movement::isGrounded | |
-| cabi:HePhysicsServices.isGrounded | isGrounded(host, entity) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | move, merge into Engine::Gameplay::Movement::isGrounded | |
+| physics.isGrounded | isGrounded(entity: Int) -> grounded: Bool (pure) | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | merge into Engine::Gameplay::Movement::isGrounded | isGrounded lives only in Gameplay::Movement (owner decision). Character-controller state only (false otherwise); duplicates movement.isGrounded. HC name loses the "(Physics)" suffix when the duplicate is gone. |
+| lua:isGrounded (ScriptContext.cpp 1-640) | horizon.isGrounded(id) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | merge into Engine::Gameplay::Movement::isGrounded | |
+| lua:isGrounded (ScriptContext.cpp 641-1280) | horizon.isGrounded(entityId) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | merge into Engine::Gameplay::Movement::isGrounded | Duplicate listing. |
+| python:isGrounded | isGrounded(entity) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | merge into Engine::Gameplay::Movement::isGrounded | |
+| cabi:HePhysicsServices.isGrounded | isGrounded(host, entity) -> bool | Engine::Gameplay::Movement::isGrounded | see above | n/a | merge into Engine::Gameplay::Movement::isGrounded | |
 | event:OnBeginOverlap | onBeginOverlap(Int) payload other entity | Engine::Scripting::Events::onBeginOverlap | onBeginOverlap(other: Entity) -> void | On Begin Overlap | move | Trigger contact started. Engine event, belongs with BeginPlay/Tick. No point/normal today. |
 | event:OnEndOverlap | onEndOverlap(Int) | Engine::Scripting::Events::onEndOverlap | onEndOverlap(other: Entity) -> void | On End Overlap | move | Trigger contact ended. |
 | event:OnHit | onHit(Int) | Engine::Scripting::Events::onHit | onHit(other: Entity) -> void | On Hit | move | Blocking contact started. |
@@ -114,12 +114,19 @@ Joints are addressed by the owning Entity (entity A). Exposed as Entity handle m
 - JointType (Engine::Physics::JointType, mirrors HE::JointType): Fixed, Point, Hinge, Slider, Distance (0..4).
 - CollisionMask (bitmask type, not a closed enum): bit N = collision channel N (channels 0..15, names set in Project Settings > Collision Layers); constants None = 0, All = every bit set (default for every layerMask parameter; 65535 in the old HC pin).
 
+## Handles (member functions)
+
+The free functions above stay; these methods are the second door in.
+
+- `Entity` (body): `entity.body().addForce(force)` <= `Body::addForce(entity, force)`; same shape for `addImpulse`, `addTorque`, `addForceAtPosition(force, worldPoint)`, `addImpulseAtPosition(impulse, worldPoint)`, `setVelocity(v)`, `velocity()`, `setAngularVelocity(w)`, `angularVelocity()`, `teleport(localPosition, resetVelocity = false)`, `hasBody()`.
+- `Entity` (joint): `entity.joint().add(other, type, anchorA, anchorB, axis, minLimit, maxLimit)` <= `Joint::add(entityA, entityB, ...)`; `entity.joint().setMotor(targetSpeed, maxForce)`, `.setBreakForce(f)`, `.setCollideConnected(b)`, `.has()`, `.remove()` <= the matching `Joint::*(entity, ...)`.
+- Query and Simulation take no handle as first parameter (raycast, overlap*, gravity), so they get no methods.
+
 ## Open questions for the owner
 
-1. isGrounded: moved to Gameplay::Movement as single source (character controller only). Alternative is to keep it in Physics::Body; confirm. Same for velocity: Body::velocity/setVelocity address character controller first, so Gameplay::Movement::velocity overlaps; keep both or drop movement.velocity?
-2. layerMask default: All (not 0) for every Query function; old HC nodes with the *Layers ids break (accepted). Should boxCast/capsuleCast/overlapBox/overlapCapsule also get the default (they were born with a required mask; test_engine_api arity assertions must be updated)?
-3. maxDistance default 1000 only on raycast (legacy Lua/Python default); give sphereCast and the others the same default or keep required?
-4. teleport: merged setPosition and setPositionAndReset via resetVelocity bool (default false). Confirm the name teleport and that Transform::setPosition stays the general, body-free call.
-5. Body setters now uniformly return bool (setVelocity was void).
-6. pollBroken: keep polling (drain-once hazard) or replace by an Events::onJointBroken(a, b) event?
-7. Optional: expose an ignore-entity parameter on Query functions (currently always kNoEntity).
+1. Velocity overlap: Body::velocity/setVelocity address the character controller first, so Gameplay::Movement::velocity overlaps. Keep both or drop movement.velocity? **Recommendation:** keep both; Body is the low-level "whatever moves this entity" call, Movement the character-facing one, and the notes name which wins.
+2. layerMask default: All (not 0) for every Query function; old HC nodes with the *Layers ids break (accepted). Should boxCast/capsuleCast/overlapBox/overlapCapsule also get the default (they were born with a required mask; test_engine_api arity assertions must be updated)? **Recommendation:** yes, give all of them `= All` so the whole Query family reads the same.
+3. maxDistance default 1000 only on raycast (legacy Lua/Python default); give sphereCast and the others the same default or keep required? **Recommendation:** keep it required on the other casts; only raycast has a legacy default to honour.
+4. teleport: merged setPosition and setPositionAndReset via resetVelocity bool (default false). Confirm the name teleport and that Transform::setPosition stays the general, body-free call. **Recommendation:** confirm both.
+5. Body setters now uniformly return bool (setVelocity was void). **Recommendation:** confirm, false = no body is useful to callers and costs nothing.
+6. Optional: expose an ignore-entity parameter on Query functions (currently always kNoEntity). **Recommendation:** skip for now; add when a gameplay case (self-excluding ground check) needs it.

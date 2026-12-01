@@ -14,7 +14,7 @@ Conventions used in this module:
 |---|---|---|---|---|---|---|
 | http.get | http.get(url: String) -> ticket: Int, exec | Engine::Net::Http::get | get(url: String) -> HttpRequest | HTTP Get | rename | Ticket int becomes handle; invalid handle (old ticket 0 = never started: empty url, no permission, no backend). Permission key must be renamed with the API. |
 | http.post | http.post(url: String, contentType: String, body: String) -> ticket: Int, exec | Engine::Net::Http::post | post(url: String, contentType: String, body: String) -> HttpRequest | HTTP Post | rename | contentType open MIME string (empty = application/json), no enum. |
-| http.done | http.done(ticket: Int) -> done: Bool, pure | Engine::Net::Http::HttpRequest::isDone | isDone() -> bool | Response Arrived | rename | Unknown/forgotten/evicted tickets read as false. |
+| http.done | http.done(ticket: Int) -> done: Bool, pure | Engine::Net::Http::HttpRequest::isDone | isDone() -> bool | Response Arrived | rename | Unknown/forgotten/evicted tickets read as false. No script has to poll it: `onHttpResponse` fires exactly when it turns true (R4); `isDone` stays as the state read for C++ and for requests held past the event. |
 | http.ok | http.ok(ticket: Int) -> ok: Bool, pure | Engine::Net::Http::HttpRequest::isOk | isOk() -> bool | Response OK | rename | Connection-level success only (404 is ok, status 404). Kept as bool, no RequestState enum. |
 | http.status | http.status(ticket: Int) -> status: Int, pure | Engine::Net::Http::HttpRequest::status | status() -> int | Response Status | keep | HTTP code, 0 without answer. Not a closed set. |
 | http.body | http.body(ticket: Int) -> body: String, pure | Engine::Net::Http::HttpRequest::body | body() -> String | Response Body | keep | |
@@ -95,8 +95,8 @@ Offline defaults stay: isAuthority = true, isClient = false, localPlayer = 1, pl
 | net.lastError | lastError() -> error: String (pure) | Engine::Net::Session::lastError | lastError() -> String | Session Error | keep | Plain noun, no get. |
 | net.sessionId | sessionId() -> sessionId: String (pure) | Engine::Net::Session::sessionId | sessionId() -> String | Session Id | keep | Host only. |
 | net.joinCode | joinCode() -> code: String (pure) | Engine::Net::Session::joinCode | joinCode() -> String | Join Code | keep | Empty on clients on purpose. |
-| net.refreshLan | refreshLan() -> void (exec) | Engine::Net::Session::refreshLan | refreshLan() -> void | Refresh LAN Sessions | keep | Async; count may be 0 right after. |
-| net.lanSessionCount | lanSessionCount() -> count: Int (pure) | Engine::Net::Session::lanSessionCount | lanSessionCount() -> int | LAN Session Count | keep | Index family; LanSession handle left as open question. |
+| net.refreshLan | refreshLan() -> void (exec) | Engine::Net::Session::refreshLan | refreshLan() -> void | Refresh LAN Sessions | keep | Async; count may be 0 right after. The result arrives as `onLanSessionsChanged` (R4), no polling of `lanSessionCount` needed. |
+| net.lanSessionCount | lanSessionCount() -> count: Int (pure) | Engine::Net::Session::lanSessionCount | lanSessionCount() -> int | LAN Session Count | keep | Index family; LanSession handle left as open question. Re-read in `onLanSessionsChanged`. |
 | net.lanSessionName | lanSessionName(index: Int) -> name: String (pure) | Engine::Net::Session::lanSessionName | lanSessionName(index: int) -> String | LAN Session Name | keep | Empty for out-of-range. |
 | net.lanSessionPlayers | lanSessionPlayers(index: Int) -> players: Int (pure) | Engine::Net::Session::lanSessionPlayers | lanSessionPlayers(index: int) -> int | LAN Session Players | keep | 0 for out-of-range. |
 | net.isAuthority | isAuthority() -> isAuthority: Bool (pure) | Engine::Net::Session::isAuthority | isAuthority() -> bool | Is Authority | keep | Survivor for all isAuthority variants. True offline. |
@@ -200,16 +200,28 @@ Engine events belong to `Engine::Scripting::Events` (decided module tree). The p
 | event:OnDisconnected | onDisconnected(Int) -> int payload (reason 0..5), elem=false | Engine::Scripting::Events::onDisconnected | onDisconnected(reason: Engine::Net::Session::DisconnectReason) -> void | On Disconnected | moved | Uses new enum DisconnectReason. A kick fires onCheatDetected first. |
 | event:OnSessionStarted | onSessionStarted() -> exec, elem=false | Engine::Scripting::Events::onSessionStarted | onSessionStarted() -> void | On Session Started | moved | Host only. |
 | event:OnSessionEnded | onSessionEnded() -> exec, elem=false | Engine::Scripting::Events::onSessionEnded | onSessionEnded() -> void | On Session Ended | moved | Both sides. |
+| (new) lanSessionChanged | - (today `refreshLan` then repeated reads of `lanSessionCount`) | Engine::Scripting::Events::onLanSessionsChanged | onLanSessionsChanged() -> void | On LAN Sessions Changed | replaced by event | Fires when the LAN discovery list gained, lost or updated an entry after `refreshLan()`; read it with `lanSessionCount/Name/Players`. Replaces the poll-after-refresh pattern. Payload-free, so the list is read fresh. |
+
+## Handles (member functions)
+
+The free functions stay; the member form is the second door in.
+
+- **Entity** (Replication, Rpc, AntiCheat): `entity.net().owner()` <= `Replication::owner(entity)`; `entity.net().isLocallyControlled()` <= `Replication::isLocallyControlled(entity)`; `entity.net().declareVariable(name, initial, notify)` <= `Replication::declareVariable(entity, name, initial, notify)`; `entity.net().setVariable(name, value)` <= `Replication::setVariable(entity, name, value)`; `entity.net().variableBool(name)` (and Int/Float/String/Vec3) <= `Replication::variableBool(entity, name)`; `entity.net().hasVariable(name)` <= `Replication::hasVariable(entity, name)`; `entity.net().callServer(function, args...)` <= `Rpc::callServer(entity, function, args...)`; `entity.net().callClient(player, function, args...)` <= `Rpc::callClient(player, entity, function, args...)`; `entity.net().callAllClients(function, args...)` <= `Rpc::callAllClients(entity, function, args...)`; `entity.net().allowAnyClient(function)` <= `Rpc::allowAnyClient(entity, function)`; `entity.net().expectDisplacement(maxDistance)` <= `AntiCheat::expectDisplacement(entity, maxDistance)`.
+- **PlayerId** (Session roster, a handle struct that converts from the old int): `player.name()` <= `Session::playerName(player)`; `player.ping()` <= `Session::ping(player)`; `player.kick()` <= `Session::kick(player)`; `player.isLocal()` is not new API (compare with `Session::localPlayer()`).
+- **ConnectionId** (AntiCheat): `connection.report(rule, weight, detail)` <= `AntiCheat::report(connection, rule, weight, detail)`; `connection.setLabel(label)` <= `AntiCheat::setPlayerLabel(connection, label)`; `connection.score()` <= `AntiCheat::playerScore(connection)`; `connection.kick(reasonCode)` <= `AntiCheat::kick(connection, reasonCode)`; `connection.check(rule, value)` <= `AntiCheat::check(rule, value, connection)`.
+- **HttpRequest**: already members, `request.isDone()`, `isOk()`, `status()`, `body()`, `error()`, `forget()` (see the Http table).
+- **AntiCheatReport**: already members, `report.level()`, `rule()`, `player()`, `entity()`, `score()`, `detail()`, `reason()`, `respond(responses)` (see the AntiCheat table).
 
 ## Open questions for the owner
 
-1. **Event home**: events moved to `Scripting::Events`. Alternative is `Net::Session::onPlayerJoined` etc.; the Scripting owner must agree.
-2. **Two kicks**: `Session::kick(PlayerId)` (roster, host) and `AntiCheat::kick(ConnectionId, reasonCode)` stay separate because the id spaces differ. Merge into one `kick(player, reasonCode = 0)` taking a PlayerId, with the connection lookup internal?
-3. **PlayerId vs ConnectionId**: keep both as int aliases, or make them opaque structs? Report `player()` returns a ConnectionId today; should AntiCheat expose PlayerId instead?
-4. **HttpRequest validity**: old ticket 0 meant "never started". Add `HttpRequest::isValid()`? Not in any proposal, so no row was created.
-5. **LanSession handle**: `lanSessionCount/Name/Players` could become `LanSession[] lanSessions()` with `name()`/`players()`; kept as index family for HorizonCode.
-6. **Replication var getters**: typed `variableBool/Int/Float/String/Vec3` vs a templated `variable<T>`. Chosen typed names for HC/C++ clarity.
-7. **`Replication::localCharacter`** overlaps the Gameplay::Player local-entity lookup; one survivor needed when Gameplay is consolidated.
-8. **`allowAnyClient`** only stores a flag; rename to `setAllowAnyClient`? Kept to match the HC node.
-9. **Permission key** `http.get`/`http.post` (perm network) must be renamed with the API; saved project permissions may need migration.
-10. `anticheat.check` is a stub (always true, no rule table); keep the row until rules exist?
+1. **Event home**: events moved to `Scripting::Events`. Alternative is `Net::Session::onPlayerJoined` etc.; the Scripting owner must agree. **Recommendation:** keep them in `Scripting::Events` so every event has one home.
+2. **Two kicks**: `Session::kick(PlayerId)` (roster, host) and `AntiCheat::kick(ConnectionId, reasonCode)` stay separate because the id spaces differ. **Recommendation:** merge into one `kick(player, reasonCode = 0)` taking a PlayerId with the connection lookup internal.
+3. **ConnectionId in AntiCheat**: report `player()` and the `anticheat.*` rows still hand out a ConnectionId while everything else uses PlayerId. **Recommendation:** expose PlayerId everywhere in the public API and keep ConnectionId internal.
+4. **HttpRequest validity**: old ticket 0 meant "never started". **Recommendation:** add `HttpRequest::isValid()` (false for empty url, missing permission, no backend).
+5. **LanSession handle**: `lanSessionCount/Name/Players` could become `List<LanSession> lanSessions()` with `name()`/`players()`. **Recommendation:** do it for C++/Lua/Python and keep the index family only as HorizonCode nodes.
+6. **Replication var getters**: typed `variableBool/Int/Float/String/Vec3` vs a templated `variable<T>`. **Recommendation:** keep the typed names (HorizonCode and C ABI need them).
+7. **`Replication::localCharacter`** overlaps the Gameplay::Player local-entity lookup. **Recommendation:** keep one survivor in Gameplay::Player and delete this row.
+8. **`allowAnyClient`** only stores a flag. **Recommendation:** rename to `setAllowAnyClient`.
+9. **Permission key** `http.get`/`http.post` (perm network) must be renamed with the API. **Recommendation:** rename and migrate saved project permissions on load.
+10. **`anticheat.check`** is a stub (always true, no rule table). **Recommendation:** keep the row, documented as always true until rules exist.
+11. **`isDone` after the event**: `onHttpResponse` makes polling unnecessary. **Recommendation:** keep `isDone` as a read (C++ callers, late reads) and do not add a second poll function.

@@ -12,7 +12,7 @@ Conventions used below: main-window functions are free functions in `Window`; se
 | app.requestRedraw | requestRedraw() -> void, exec | Engine::Platform::App::requestRedraw | requestRedraw() -> void | Request Redraw | keep | Silent no-op when unbound (games redraw every frame). |
 | app.setAutostart | setAutostart(enabled: Bool) -> void, exec | Engine::Platform::App::setAutostart | setAutostart(enabled: bool) -> void | Set Start at Login | keep | Needs the "Run other programs" permission (checked first, silent when denied). |
 | app.autostart | autostart() -> enabled: Bool | Engine::Platform::App::isAutostartEnabled | isAutostartEnabled() -> bool | Starts at Login | rename | Reads the OS registration. No permission check. |
-| cpp:HE::api::settings::install | install(host: Host) -> void | (internal) HE::installSettingsHost | not public | n/a | remove | Host plumbing, not scripted. Stays in HE::. Settings store has no Platform owner (see open questions). |
+| cpp:HE::api::settings::install | install(host: Host) -> void | (internal) HE::installSettingsHost | not public | n/a | remove | Host plumbing, not scripted. Stays in HE::. The player-settings store is now the Engine::Settings module (Settings.md); only this host plumbing stays internal. |
 | cpp:HE::api::settings::uninstall | uninstall() -> void | (internal) HE::uninstallSettingsHost | not public | n/a | remove | Same group as install. Original proposal said "merge"; there is no public survivor, so internal. |
 | cpp:HE::api::settings::installed | installed() -> bool | (internal) HE::hasSettingsHost | not public | n/a | remove | Host only. |
 | cpp:HE::api::settings::values | values() -> const Values& | (internal) HE::settingsValues | not public | n/a | remove | Host only (camera rig reads it). Type Values becomes PlayerSettings internally. |
@@ -30,7 +30,7 @@ Conventions used below: main-window functions are free functions in `Window`; se
 | app.minimize | minimize() -> void, exec | Engine::Platform::Window::minimize | minimize() -> void | Minimize Window | keep | Main window only. Moved from App. |
 | app.maximize | maximize(maximized: Bool) -> void, exec | Engine::Platform::Window::setMaximized | setMaximized(maximized: bool) -> void | Maximize Window | rename | false restores. Setter naming, pairs with isMaximized. |
 | app.isMaximized | isMaximized() -> Bool | Engine::Platform::Window::isMaximized | isMaximized() -> bool | Is Window Maximized | keep | Silent false when unbound (polled every frame). |
-| app.setFullscreen | setFullscreen(fullscreen: Bool) -> void, exec | Engine::Platform::Window::setFullscreen | setFullscreen(fullscreen: bool) -> void | Set Fullscreen | rename | Player choice, persisted by Quality/settings save; editor preview only remembers. Module changes App -> Window. |
+| app.setFullscreen | setFullscreen(fullscreen: Bool) -> void, exec | Engine::Platform::Window::setFullscreen | setFullscreen(fullscreen: bool) -> void | Set Fullscreen | rename | Window control for the running app; editor preview only remembers. Module changes App -> Window. The player's persisted fullscreen choice is Engine::Settings::Display (Settings.md); this function applies the state, Settings::save() persists it. |
 | app.isFullscreen | isFullscreen() -> Bool | Engine::Platform::Window::isFullscreen | isFullscreen() -> bool | Is Fullscreen | rename | Module changes only. |
 | window.open | open(title: String, width: Int, height: Int) -> window: Int | Engine::Platform::Window::open | open(title: String, size: Vec2) -> Window | Open Window | rename | Returns handle Window; invalid handle (isValid() == false) when refused (editor, renderer without multi-window; today id 0). size <= 0 clamps to 640x480. |
 | window.close | close(window: Int) -> void | Engine::Platform::Window::Window::close | Window.close() -> void | Close Window | rename | Fires OnWindowClosed, destroys hung widgets. Closing the main window is refused with a warning (use App::quit). |
@@ -139,8 +139,8 @@ All read-only, pure, no permission. Missing values read as empty/0, never a gues
 | hardware.fields | fields() -> String[] | Engine::Platform::Hardware::HardwareProperty | merge into enum HardwareProperty | Hardware Fields | merge | The enum replaces the string list. |
 | hardware.value | value(field: String) -> String | Engine::Platform::Hardware::info | merge into info(property: HardwareProperty) -> String | Get Hardware Value | merge | By-name twin of info; unknown names become impossible. |
 | hardware.info | info(property: int) -> String | Engine::Platform::Hardware::info | info(property: HardwareProperty) -> String | Get Hardware Info | keep | Survivor of fields/value/info. Enum already exists (HardwareInfo.h:181). Empty when unknown, bools "true"/"false". |
-| hardware.recommendedPreset | recommendedPreset() -> String | Engine::Rendering::Quality::recommendedLevel | recommendedLevel() -> QualityLevel | Get Recommended Quality Preset | rename | MOVED to Rendering::Quality (it feeds quality; never returns Custom). See "Moved to other modules". |
-| hardware.recommendedPresetReason | recommendedPresetReason() -> String | Engine::Rendering::Quality::recommendedLevelReason | recommendedLevelReason() -> String | Get Recommended Preset Reason | rename | MOVED with recommendedLevel. |
+| hardware.recommendedPreset | recommendedPreset() -> String | Engine::Settings::Graphics::recommendedLevel | recommendedLevel() -> QualityLevel | Get Recommended Quality Preset | moved to Settings | MOVED to Settings::Graphics (it feeds quality; never returns Custom). See "Moved to other modules". |
+| hardware.recommendedPresetReason | recommendedPresetReason() -> String | Engine::Settings::Graphics::recommendedLevelReason | recommendedLevelReason() -> String | Get Recommended Preset Reason | moved to Settings | MOVED with recommendedLevel. |
 
 Additional registry rows that are not in the proposal list (registered through helper lambdas) and must still move unchanged: `hardware.gpuCount` -> `gpuCount() -> int`, `activeGpuId` -> `activeGpuId() -> String`, `displayCount` -> `displayCount() -> int`, `currentDisplayIndex` -> `currentDisplayIndex() -> int` (-1 unknown), `preferredGpu` -> `preferredGpu() -> String`, `gpuChoiceNote` -> `gpuChoiceNote() -> String`, all under `Engine::Platform::Hardware`.
 
@@ -148,10 +148,10 @@ Additional registry rows that are not in the proposal list (registered through h
 
 | Old id | New path | Reason |
 |---|---|---|
-| hardware.recommendedPreset | Engine::Rendering::Quality::recommendedLevel() -> QualityLevel | Result is a quality level and feeds Quality. |
-| hardware.recommendedPresetReason | Engine::Rendering::Quality::recommendedLevelReason() -> String | Explains the recommendation above. |
+| hardware.recommendedPreset | Engine::Settings::Graphics::recommendedLevel() -> QualityLevel | Result is a quality level and feeds the Graphics settings. |
+| hardware.recommendedPresetReason | Engine::Settings::Graphics::recommendedLevelReason() -> String | Explains the recommendation above. |
 
-Not in the proposals but related: `app.setVSync` / `app.vsync` belong to `Engine::Rendering::Display::setVSync` / `isVSyncEnabled` (not inventoried here).
+Not in the proposals but related: the player's VSync (`app.setVSync` / `app.vsync`) belongs to `Engine::Settings::Display` (see Settings.md), not inventoried here.
 
 ## New enums
 
@@ -159,17 +159,19 @@ Not in the proposals but related: `app.setVSync` / `app.vsync` belong to `Engine
 - GpuVendor: Nvidia, Amd, Intel, Apple, Unknown
 - GraphicsApi: D3D11, D3D12, OpenGL, Vulkan, Metal, Software
 - HardwareProperty (exists as engine:HardwareProperty): CpuName, CpuCores, CpuThreads, CpuArchitecture, RamTotalMB, RamFreeMB, GpuName, GpuVendor, GpuDriver, GpuVramMB, GraphicsApi, OsName, OsVersion, DisplayWidth, DisplayHeight, DisplayRefreshHz, DisplayScale, DisplayName, HasBattery, OnBattery
-- QualityLevel (owned by Rendering::Quality, used by the moved rows): Low, Medium, High, Ultra, Custom
+- QualityLevel (owned by Settings::Graphics, used by the moved rows): Low, Medium, High, Ultra, Custom
 - New handle/struct types: Engine::Platform::Window::Window (handle), Engine::Platform::Process::ProcessResult {ok, exitCode, out, err}
+
+## Handles (member functions)
+
+- Window (`Engine::Platform::Window::Window`): `window.close()` <= `Window::close(window)`; `window.setTitle(title)` <= `Window::setTitle(window, title)`; `window.setSize(size)` <= `Window::setSize(window, width, height)`; `window.show(widget)` <= `Window::show(window, widget)`; plus `window.size()`, `window.isValid()`. Main window: `Window::main().setTitle(t)`, `.setSize(v)`, `.size()` (replaces app.setTitle/setSize/size). The free functions `minimize`, `setMaximized`, `isMaximized`, `setFullscreen`, `isFullscreen` stay main-window free functions; `Window::open(...)` returns the handle.
 
 ## Open questions for the owner
 
-1. Settings host (`settings::install/values/set`) has no Platform owner; proposed as internal HE:: only. Confirm, or give it a home (Storage::Prefs?).
-2. Should scripts be able to read project permissions (`Engine::Platform::Permissions::isFilesGranted()/isProcessesGranted()/isNetworkGranted()`)? Proposed internal for now.
-3. Confirm new submodule Platform::Printing (alternative: Storage::FileSystem for toPdf, Process for printFile).
-4. Window sizes unified to Vec2 (logical points); `displayWidth/Height` stay int pixels. Alternative: one `displaySize() -> Vec2` replacing both.
-5. `Window::main()` plus handle methods replaces `app.setTitle/setSize/size`; minimize/maximize/fullscreen stay free functions on the main window. Prefer handle methods for these too?
-6. `onInit`/`onShutdown` and the Platform events could live in Scripting::Events instead; kept with their submodules. onInit/onShutdown semantics are inferred, not verified.
-7. `process.run` timeout 0 means 30 s (not infinite as in HE::Proc). Keep, or make 0 infinite?
-8. `gpuVendor` Unknown mapping and `osName` as free text (no enum) are assumptions; verify against `HardwareInfo`.
-9. `Window.close()` on the main window: refused with a warning today; keep.
+1. Should scripts be able to read project permissions (`Engine::Platform::Permissions::isFilesGranted()/isProcessesGranted()/isNetworkGranted()`)? Proposed internal for now. **Recommendation:** keep internal; scripts have no use for it before a permission-denied event exists.
+2. Confirm new submodule Platform::Printing (alternative: Storage::FileSystem for toPdf, Process for printFile). **Recommendation:** keep Platform::Printing, since both functions are OS printing facilities.
+3. Window sizes unified to Vec2 (logical points); `displayWidth/Height` stay int pixels. Alternative: one `displaySize() -> Vec2` replacing both. **Recommendation:** replace both with `displaySize() -> Vec2` for consistency with Window::size.
+4. `onInit`/`onShutdown` and the Platform events could live in Scripting::Events instead; kept with their submodules. onInit/onShutdown semantics are inferred, not verified. **Recommendation:** keep them in Platform::App and verify the semantics against the application loop before implementing.
+5. `process.run` timeout 0 means 30 s (not infinite as in HE::Proc). **Recommendation:** keep 30 s so a script cannot hang the frame forever.
+6. `gpuVendor` Unknown mapping and `osName` as free text (no enum) are assumptions. **Recommendation:** keep as written and verify against `HardwareInfo` when implementing.
+7. `Window.close()` on the main window is refused with a warning today. **Recommendation:** keep the refusal; App::quit is the explicit way out.

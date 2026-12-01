@@ -1,6 +1,6 @@
 # Engine::Rendering — API inventory (Thema 360)
 
-Inventory of every old script/registry/host function that lands in the Rendering module: Camera, Material, Effects, Quality, Upscaling, FrameGeneration, LowLatency, Display. C++ is `Engine::Rendering::<Submodule>::fn`, header `<Engine/Rendering/<Submodule>.h>`, Lua/Python `horizon.rendering.<submodule>.fn`.
+Inventory of every old script/registry/host function that lands in the Rendering module: Camera, Material, Effects, Display and the technologies DLSS, FSR, XeSS, MetalFX (each with Upscaling, FrameGen, LowLatency where it exists). The Quality rows and the player VSync rows moved to Engine::Settings and are kept under "Moved to Engine::Settings". C++ is `Engine::Rendering::<Submodule>::fn`, header `<Engine/Rendering/<Submodule>.h>`, Lua/Python `horizon.rendering.<submodule>.fn`.
 
 Conventions applied in this module: getters are plain nouns or is/has (no `get`), setters `setX`; every closed string/int set is an enum; the "settings.*" group is split by topic and disappears; upscalers, particle emitters and camera shakes are object handles; host-only hooks (`cpp:HE::api::settings::*For`, `tickAutoQuality`, ...) stay engine-internal in `HE::` and are not part of `Engine::`. Where the same old id appears in several rows (Lua/Python/C++ twins), each row is one proposal; all merge into the registry survivor.
 
@@ -67,115 +67,136 @@ Four particle rows become one handle `Engine::Rendering::Effects::ParticleEmitte
 
 ## Display
 
+Only renderer-internal hooks remain here. The player's VSync rows moved to Engine::Settings::Display (see "Moved to Engine::Settings").
+
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| app.setVSync | setVSync(enabled: Bool) | Engine::Rendering::Display::setVSync | setVSync(enabled: bool) -> void | Set VSync | rename | Moved out of App. Player setting applied at once; persisted by Quality::saveSettings; editor preview only remembers. |
-| app.vsync | vsync() -> Bool | Engine::Rendering::Display::isVSyncEnabled | isVSyncEnabled() -> bool | Get VSync | rename | Player's choice, else exported setting. |
 | cpp:HE::api::settings::renderScaleFor | renderScaleFor(configuredScale: float) -> float (EngineApi.h 2176-2610) | Engine::Rendering::Display::effectiveRenderScale | n/a | n/a | remove | Renderer-internal host hook; stays in `HE::` (not public). Script-facing renderScale()/setRenderScale are not in this inventory. |
 | cpp:HE::api::settings::renderScaleFor | renderScaleFor(configuredScale: float) -> float (PlayerSettings.cpp) | Engine::Rendering::Display::effectiveRenderScale | n/a | n/a | remove | Same function, implementation row; engine-internal. |
 
-## Quality
+## Technologies: Upscaling, FrameGen, LowLatency
 
-`settings.qualityPreset` equals `QualityLevel` of `QualitySetting::Overall`, so the preset rows merge into `level`/`setLevel`. The by-name regulator pair stays as typed `QualityField`. `settings.save/load/resetToDefaults` cover volume + quality + stick values; kept here as `saveSettings`/`loadSettings`/`resetSettings` (NEW-SUBMODULE alternative: Storage::PlayerSettings, see open questions).
+Rendering is grouped by vendor technology: `Engine::Rendering::<DLSS|FSR|XeSS|MetalFX>::<Upscaling|FrameGen|LowLatency>`. A feature a technology does not have does not exist on it. Every feature has the same four functions: `isAvailable() -> bool`, `availableModes() -> List<XMode>`, `setMode(mode: XMode) -> void`, `mode() -> XMode`, with one enum per technology and feature. Lua/Python: `horizon.rendering.dlss.upscaling.setMode(...)` and so on. The settings are saved with `Engine::Settings::save()`.
 
-| Old id | Current signature | New path | New signature | HC name | Action | Notes |
-|---|---|---|---|---|---|---|
-| settings.save | save() -> Bool | Engine::Rendering::Quality::saveSettings | saveSettings() -> bool | Save Settings | keep | NEW-SUBMODULE: Storage::PlayerSettings candidate (also persists volume, vsync, stick values). Writes prefs key "settings"; false without sandbox; removes the key when nothing is chosen. |
-| settings.resetToDefaults | resetToDefaults() | Engine::Rendering::Quality::resetSettings | resetSettings() -> void | Reset Settings | rename | NEW-SUBMODULE: Storage::PlayerSettings candidate. Back to project values, applied at once, not saved until saveSettings(). |
-| cpp:HE::api::settings::load | load() -> bool (host) | Engine::Rendering::Quality::loadSettings | loadSettings() -> bool | n/a | rename | Counterpart of saveSettings; host calls it at startup. Same placement question as save. Bad JSON logs a warning and starts from project values (false). |
-| settings.setQualityPreset | setQualityPreset(preset: String) -> Bool | Engine::Rendering::Quality::setLevel | setLevel(QualitySetting::Overall, level: QualityLevel) -> bool | Set Quality Preset | merge | merge into Quality::setLevel(Overall, level). Side effects kept: clears single values, turns auto quality off, restarts the governor. Custom is a no-op returning true. |
-| settings.qualityPreset | qualityPreset() -> String | Engine::Rendering::Quality::level | level(QualitySetting::Overall) -> QualityLevel | Get Quality Preset | merge | merge into Quality::level(Overall). Custom when single values deviate. |
-| settings.qualityPresetNames | qualityPresetNames() -> String[] | n/a | n/a | Quality Preset Names | remove | Obsolete: QualityLevel is an enum, languages enumerate it. |
-| settings.setQualityValue | setQualityValue(field: String, value: float) -> Bool | Engine::Rendering::Quality::setValue | setValue(field: QualityField, value: float) -> bool | Set Quality Value | keep | Normalised and clamped per field, bools 0/1; non-finite rejected. Applies at once; does not clear preset/auto. Fine-grained complement to setLevel. |
-| settings.qualityValue | qualityValue(field: String) -> float | Engine::Rendering::Quality::value | value(field: QualityField) -> float | Get Quality Value | keep | Effective value; the enum removes the "unknown field returns 0" case. |
-| settings.qualityFields | qualityFields() -> String[] | n/a | n/a | Quality Fields | remove | Obsolete once QualityField is an enum. |
-| settings.engine | engineSettings() -> Ref | n/a | n/a | Get Engine Settings | remove | Fake singleton handle (0xE5000001, value never inspected). Quality is a plain module namespace. |
-| settings.qualityLevel | qualityLevel(setting: QualitySetting) -> QualityLevel | Engine::Rendering::Quality::level | level(setting: QualitySetting) -> QualityLevel | Get Quality Level | keep | Survivor of qualityOf and qualityPreset. Promote HE::QualitySetting/QualityLevel to public enums. Out-of-range setting: warn, Custom. |
-| settings.setQualityLevel | setQualityLevel(setting: QualitySetting, level: QualityLevel) -> Bool | Engine::Rendering::Quality::setLevel | setLevel(setting: QualitySetting, level: QualityLevel) -> bool | Set Quality Level | keep | Survivor of setQualityOf and setQualityPreset. Non-Overall copies only that area's fields; Custom is a no-op true. |
-| settings.qualityOf | qualityOf(settings: Ref, setting: QualitySetting) -> QualityLevel | Engine::Rendering::Quality::level | n/a | Get Quality Of | merge | merge into Quality::level; duplicate with a dummy Ref first argument. |
-| settings.setQualityOf | setQualityOf(settings: Ref, setting, level) -> Bool | Engine::Rendering::Quality::setLevel | n/a | Set Quality Of | merge | merge into Quality::setLevel; same dummy Ref. |
-| settings.autoQuality | autoQuality() -> Bool | Engine::Rendering::Quality::isAutoEnabled | isAutoEnabled() -> bool | Get Auto Quality | rename | Governor holding target fps is active; only in the exported game. |
-| settings.setAutoQuality | setAutoQuality(enabled: Bool) -> Bool | Engine::Rendering::Quality::setAutoEnabled | setAutoEnabled(enabled: bool) -> bool | Set Auto Quality | rename | False + warning in the editor. Turning on drops the player's preset (single values stay); choosing a preset turns it off. |
-| settings.autoQualityLevel | autoQualityLevel() -> QualityLevel | Engine::Rendering::Quality::autoLevel | autoLevel() -> QualityLevel | Get Auto Quality Level | rename | Custom when auto quality is off. |
-| cpp:HE::api::settings::tickAutoQuality | tickAutoQuality(realFrameSeconds: float) (EngineApi.h) | n/a | n/a | n/a | remove | Host glue called by GameApplication per frame; stays `HE::` internal, not `Engine::`. |
-| cpp:HE::api::settings::tickAutoQuality | tickAutoQuality(realFrameSeconds: float) (PlayerSettings.cpp) | n/a | n/a | n/a | remove | Same function (implementation row); engine-internal. |
+| Technology | Upscaling | FrameGen | LowLatency |
+|---|---|---|---|
+| DLSS | `DLSSUpscalingMode`: Off, DLAA, Quality, Balanced, Performance, UltraPerformance | `DLSSFrameGenMode`: Off, X2..X6; plus `isDynamicAvailable()`, `setDynamic(bool)`, `isDynamic()` | `DLSSLowLatencyMode`: Off, On, OnBoost (NVIDIA Reflex) |
+| FSR | `FSRUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `FSRFrameGenMode`: Off, X2 | `FSRLowLatencyMode`: Off, On (AMD Anti-Lag 2) |
+| XeSS | `XeSSUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `XeSSFrameGenMode`: Off, X2 | none |
+| MetalFX | `MetalFXUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `MetalFXFrameGenMode`: Off, X2 | none |
 
-## Upscaling
+Rules (owner decision 6):
+- Choosing a technology: `<Tech>::Upscaling::setMode(m)` with any `m` other than Off makes that technology the active one and switches the other technologies' Upscaling off. `Engine::Rendering::activeUpscaler() -> Upscaler` (`Off, DLSS, FSR, XeSS, MetalFX`) is read-only; there is no `setUpscaler`.
+- `<Tech>::FrameGen::isAvailable()` is false unless that technology's upscaler is the active one.
+- The old `Rendering::Upscaling`, `Rendering::FrameGeneration` and `Rendering::LowLatency` paths disappear.
+- Mode values for FSR, XeSS and MetalFX are provisional until checked in the renderer (open question 3).
 
-Per-feature handles `Engine::Rendering::Upscaling::{DLSS, FSR, XeSS, MetalFX}`, each: `isAvailable() -> bool`, `availableModes() -> <X>Mode[]`, `setMode(<X>Mode)`, `mode() -> <X>Mode`, `availableFrameGenerationModes() -> FrameGenerationMode[]`. Handles are obtained as `Upscaling::dlss()`, `fsr()`, `xess()`, `metalFX()` (new, no old row). Which upscaler is active is `Upscaling::active()` / `setActive(Upscaler)` (`Upscaler` is a selection enum, not a mode enum). No shared mode enum.
+### Upscaling (old rows)
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| settings.upscalers | upscalers() -> String[] | Engine::Rendering::Upscaling::availableUpscalers | availableUpscalers() -> Upscaler[] | Available Upscalers | rename | Off first, then the supported ones. |
-| settings.isUpscalerAvailable | isUpscalerAvailable(name: String) -> Bool | Engine::Rendering::Upscaling::{DLSS,FSR,XeSS,MetalFX}::isAvailable | isAvailable() -> bool | Is Upscaler Available | merge | merge into the handles' isAvailable(). HorizonCode keeps a node taking Upscaler (Off always available). |
-| settings.setUpscaler | setUpscaler(name: String) | Engine::Rendering::Upscaling::setActive | setActive(upscaler: Upscaler) -> void | Set Upscaler | rename | Unavailable choice ignored with a warning. Persisted; switching can lower the effective frame generation maximum. |
-| settings.upscaler | upscaler() -> String | Engine::Rendering::Upscaling::active | active() -> Upscaler | Get Upscaler | rename | The EFFECTIVE upscaler (Off when the stored choice cannot run here). |
-| settings.upscalerModes | upscalerModes() -> String[] | Engine::Rendering::Upscaling::{DLSS,FSR,XeSS,MetalFX}::availableModes | availableModes() -> DLSSMode[] / FSRMode[] / XeSSMode[] / MetalFXMode[] | Available Upscaler Modes | merge | merge into the handles' availableModes(). Backends without render scale offer only NativeAA. |
-| settings.setUpscalerMode | setUpscalerMode(mode: String) | Engine::Rendering::Upscaling::{DLSS,FSR,XeSS,MetalFX}::setMode | setMode(mode: DLSSMode / FSRMode / XeSSMode / MetalFXMode) -> void | Set Upscaler Mode | merge | merge into handle setMode(). Changes render scale; persisted. Needs per-upscaler mode storage (today ONE string shared by all). |
-| settings.upscalerMode | upscalerMode() -> String | Engine::Rendering::Upscaling::{DLSS,FSR,XeSS,MetalFX}::mode | mode() -> DLSSMode / FSRMode / XeSSMode / MetalFXMode | Get Upscaler Mode | merge | merge into handle mode(). Default: mode nearest the project render scale. |
+| settings.upscalers | upscalers() -> String[] | Engine::Rendering::availableUpscalers | availableUpscalers() -> List<Upscaler> | Available Upscalers | rename | Off first, then the technologies whose `Upscaling::isAvailable()` is true. Derived convenience for a dropdown. |
+| settings.isUpscalerAvailable | isUpscalerAvailable(name: String) -> Bool | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::Upscaling::isAvailable | isAvailable() -> bool | Is Upscaler Available | merge | One per technology. HorizonCode keeps a node taking Upscaler (Off always available). |
+| settings.setUpscaler | setUpscaler(name: String) | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::Upscaling::setMode | setMode(mode: DLSSUpscalingMode / FSRUpscalingMode / XeSSUpscalingMode / MetalFXUpscalingMode) -> void | Set Upscaler | merge | Replaced by the per-technology setMode: a mode other than Off activates that technology and switches the others off; Off on the active one leaves no upscaler. Unavailable technology ignored with a warning. Switching can lower the effective frame generation maximum. |
+| settings.upscaler | upscaler() -> String | Engine::Rendering::activeUpscaler | activeUpscaler() -> Upscaler | Get Upscaler | rename | The EFFECTIVE upscaler (Off when the stored choice cannot run here). Read-only. |
+| settings.upscalerModes | upscalerModes() -> String[] | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::Upscaling::availableModes | availableModes() -> List<DLSSUpscalingMode> / List<FSRUpscalingMode> / List<XeSSUpscalingMode> / List<MetalFXUpscalingMode> | Available Upscaler Modes | merge | Backends without render scale offer only NativeAA (DLAA for DLSS). |
+| settings.setUpscalerMode | setUpscalerMode(mode: String) | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::Upscaling::setMode | setMode(mode: DLSSUpscalingMode / FSRUpscalingMode / XeSSUpscalingMode / MetalFXUpscalingMode) -> void | Set Upscaler Mode | merge | Same function as the row above: mode and technology choice are one call now. Changes render scale; persisted. Needs per-technology mode storage (today ONE string shared by all). |
+| settings.upscalerMode | upscalerMode() -> String | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::Upscaling::mode | mode() -> DLSSUpscalingMode / FSRUpscalingMode / XeSSUpscalingMode / MetalFXUpscalingMode | Get Upscaler Mode | merge | Off when that technology is not the active one. Default: mode nearest the project render scale. |
 | cpp:HE::api::settings::aaMethodFor | aaMethodFor(configuredMethod: int) -> int (EngineApi.h) | n/a | n/a | n/a | remove | Renderer-internal (HE::AAMethod); stays `HE::`. Not scripted. |
-| cpp:HE::api::settings::upscalerNameOf | upscalerNameOf(aaMethod: int) -> const char* (EngineApi.h) | n/a | n/a | n/a | remove | Internal AAMethod to Upscaler mapping; disappears with the Upscaler enum, stays `HE::`. |
+| cpp:HE::api::settings::upscalerNameOf | upscalerNameOf(aaMethod: int) -> const char* (EngineApi.h) | n/a | n/a | n/a | remove | Internal AAMethod to Upscaler mapping; stays `HE::`. |
 | cpp:HE::api::settings::aaMethodFor | aaMethodFor(configuredMethod: int) -> int (PlayerSettings.cpp) | n/a | n/a | n/a | remove | Implementation row of the same hook; engine-internal. |
 | cpp:HE::api::settings::upscalerNameOf | upscalerNameOf(aaMethod: int) -> const char* (PlayerSettings.cpp) | n/a | n/a | n/a | remove | Implementation row of the same hook; engine-internal. |
 
-## FrameGeneration
+### FrameGen (old rows)
 
-Frame generation depends on the active upscaler (FSR/MetalFX/DLSS/XeSS); set the upscaler first. `Upscaling::<X>::availableFrameGenerationModes()` delegates to the same limits. Dynamic multi frame generation is DLSS-only but stays here as flags.
-
-| Old id | Current signature | New path | New signature | HC name | Action | Notes |
-|---|---|---|---|---|---|---|
-| settings.frameGenerationModes | frameGenerationModes() -> Int[] | Engine::Rendering::FrameGeneration::availableModes | availableModes() -> FrameGenerationMode[] | Available Frame Generation Modes | rename | X2..max of the active upscaler (kFrameGenMax = 6); excludes Off; empty when upscaler is Off. |
-| settings.isFrameGenerationAvailable | isFrameGenerationAvailable() -> Bool | Engine::Rendering::FrameGeneration::isAvailable | isAvailable() -> bool | Is Frame Generation Available | rename | True when availableModes() is non-empty. |
-| settings.setFrameGeneration | setFrameGeneration(multiplier: Int) | Engine::Rendering::FrameGeneration::setMode | setMode(mode: FrameGenerationMode) -> void | Set Frame Generation | rename | Mode above the available maximum is ignored with a warning. Persisted. |
-| settings.frameGeneration | frameGeneration() -> Int | Engine::Rendering::FrameGeneration::mode | mode() -> FrameGenerationMode | Get Frame Generation | rename | Effective mode; Off when the stored one exceeds the current maximum. |
-| settings.isFrameGenerationDynamicAvailable | isFrameGenerationDynamicAvailable() -> Bool | Engine::Rendering::FrameGeneration::isDynamicAvailable | isDynamicAvailable() -> bool | Is Dynamic Frame Generation Available | rename | DLSS active and the GPU reports dynamic MFG (RTX 50). |
-| settings.setFrameGenerationDynamic | setFrameGenerationDynamic(dynamic: Bool) | Engine::Rendering::FrameGeneration::setDynamic | setDynamic(dynamic: bool) -> void | Set Dynamic Frame Generation | rename | Chosen mode is the per-frame maximum. Ignored with a warning when unavailable. |
-| settings.frameGenerationDynamic | frameGenerationDynamic() -> Bool | Engine::Rendering::FrameGeneration::isDynamic | isDynamic() -> bool | Get Dynamic Frame Generation | rename | False where unavailable even if stored true. |
-
-## LowLatency
+Old frame generation took the active upscaler's limit (kFrameGenMax = 6 for DLSS multi frame generation; FSR/XeSS/MetalFX reach X2). Now each technology owns its own enum and limit.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| settings.lowLatencyModes | lowLatencyModes() -> String[] | Engine::Rendering::LowLatency::availableModes | availableModes() -> LowLatencyMode[] | Available Low Latency Modes | rename | Reflex GPU: Off/On/OnBoost; Anti-Lag 2 GPU: Off/On; otherwise empty. |
-| settings.isLowLatencyAvailable | isLowLatencyAvailable() -> Bool | Engine::Rendering::LowLatency::isAvailable | isAvailable() -> bool | Is Low Latency Available | rename | Reflex or Anti-Lag 2 can run. |
-| settings.setLowLatency | setLowLatency(mode: String) | Engine::Rendering::LowLatency::setMode | setMode(mode: LowLatencyMode) -> void | Set Low Latency | rename | Modes outside availableModes() ignored with a warning. With DLSS frame generation Reflex stays at least On. |
-| settings.lowLatency | lowLatency() -> String | Engine::Rendering::LowLatency::mode | mode() -> LowLatencyMode | Get Low Latency | rename | Off where unsupported; default On where available; stored OnBoost reads On without Reflex. |
-| cpp:HE::api::settings::lowLatencyModeFor | lowLatencyModeFor() -> int (EngineApi.h) | Engine::Rendering::LowLatency::mode | n/a | n/a | merge | merge into LowLatency::mode(); the renderer takes LowLatencyMode directly (no 0/1/2 int). Host-internal. |
-| cpp:HE::api::settings::lowLatencyModeFor | lowLatencyModeFor() -> int (PlayerSettings.cpp) | Engine::Rendering::LowLatency::mode | n/a | n/a | merge | Implementation row of the same hook; merge into LowLatency::mode(). |
+| settings.frameGenerationModes | frameGenerationModes() -> Int[] | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::FrameGen::availableModes | availableModes() -> List<DLSSFrameGenMode> / List<FSRFrameGenMode> / List<XeSSFrameGenMode> / List<MetalFXFrameGenMode> | Available Frame Generation Modes | merge | Modes above Off up to the technology's maximum; empty when its upscaler is not active. |
+| settings.isFrameGenerationAvailable | isFrameGenerationAvailable() -> Bool | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::FrameGen::isAvailable | isAvailable() -> bool | Is Frame Generation Available | merge | False unless that technology's upscaler is the active one. |
+| settings.setFrameGeneration | setFrameGeneration(multiplier: Int) | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::FrameGen::setMode | setMode(mode: DLSSFrameGenMode / FSRFrameGenMode / XeSSFrameGenMode / MetalFXFrameGenMode) -> void | Set Frame Generation | merge | Mode above the available maximum is ignored with a warning. Persisted. Old multiplier 1 is Off. |
+| settings.frameGeneration | frameGeneration() -> Int | Engine::Rendering::{DLSS,FSR,XeSS,MetalFX}::FrameGen::mode | mode() -> DLSSFrameGenMode / FSRFrameGenMode / XeSSFrameGenMode / MetalFXFrameGenMode | Get Frame Generation | merge | Effective mode; Off when the stored one exceeds the current maximum. |
+| settings.isFrameGenerationDynamicAvailable | isFrameGenerationDynamicAvailable() -> Bool | Engine::Rendering::DLSS::FrameGen::isDynamicAvailable | isDynamicAvailable() -> bool | Is Dynamic Frame Generation Available | rename | DLSS only: DLSS active and the GPU reports dynamic MFG (RTX 50). |
+| settings.setFrameGenerationDynamic | setFrameGenerationDynamic(dynamic: Bool) | Engine::Rendering::DLSS::FrameGen::setDynamic | setDynamic(dynamic: bool) -> void | Set Dynamic Frame Generation | rename | Chosen mode is the per-frame maximum. Ignored with a warning when unavailable. |
+| settings.frameGenerationDynamic | frameGenerationDynamic() -> Bool | Engine::Rendering::DLSS::FrameGen::isDynamic | isDynamic() -> bool | Get Dynamic Frame Generation | rename | False where unavailable even if stored true. |
+
+### LowLatency (old rows)
+
+Old low latency was one setting that picked Reflex or Anti-Lag 2 by GPU. Now NVIDIA Reflex is `DLSS::LowLatency`, AMD Anti-Lag 2 is `FSR::LowLatency`; XeSS and MetalFX have none.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| settings.lowLatencyModes | lowLatencyModes() -> String[] | Engine::Rendering::{DLSS,FSR}::LowLatency::availableModes | availableModes() -> List<DLSSLowLatencyMode> / List<FSRLowLatencyMode> | Available Low Latency Modes | merge | DLSS (Reflex GPU): Off/On/OnBoost; FSR (Anti-Lag 2 GPU): Off/On; empty otherwise. |
+| settings.isLowLatencyAvailable | isLowLatencyAvailable() -> Bool | Engine::Rendering::{DLSS,FSR}::LowLatency::isAvailable | isAvailable() -> bool | Is Low Latency Available | merge | Reflex (DLSS) or Anti-Lag 2 (FSR) can run on this GPU. |
+| settings.setLowLatency | setLowLatency(mode: String) | Engine::Rendering::{DLSS,FSR}::LowLatency::setMode | setMode(mode: DLSSLowLatencyMode / FSRLowLatencyMode) -> void | Set Low Latency | merge | Modes outside availableModes() ignored with a warning. With DLSS frame generation Reflex stays at least On. |
+| settings.lowLatency | lowLatency() -> String | Engine::Rendering::{DLSS,FSR}::LowLatency::mode | mode() -> DLSSLowLatencyMode / FSRLowLatencyMode | Get Low Latency | merge | Off where unsupported; default On where available; stored OnBoost reads On without Reflex. |
+| cpp:HE::api::settings::lowLatencyModeFor | lowLatencyModeFor() -> int (EngineApi.h) | Engine::Rendering::{DLSS,FSR}::LowLatency::mode | n/a | n/a | merge | Host-internal; the renderer reads the technology's LowLatencyMode directly (no 0/1/2 int). |
+| cpp:HE::api::settings::lowLatencyModeFor | lowLatencyModeFor() -> int (PlayerSettings.cpp) | Engine::Rendering::{DLSS,FSR}::LowLatency::mode | n/a | n/a | merge | Implementation row of the same hook; merge into the same `mode()`. |
+
+## Moved to Engine::Settings
+
+Player settings that are saved leave Rendering (owner decision 2). The rows stay here so the old ids stay traceable; the functions are written up in Settings.md. `Rendering::Quality` no longer exists. `settings.qualityPreset` equals `QualityLevel` of `QualitySetting::Overall`, so the preset rows merge into `Graphics::level` / `setLevel`. The Settings enums (`QualityLevel`, `QualitySetting` with the new VFX area, `QualityField`) are defined in Settings.md.
+
+| Old id | Current signature | New path | New signature | HC name | Action | Notes |
+|---|---|---|---|---|---|---|
+| app.setVSync | setVSync(enabled: Bool) | Engine::Settings::Display::setVSync | setVSync(enabled: bool) -> void | Set VSync | moved to Settings | Player setting applied at once; persisted by Settings::save(); editor preview only remembers. |
+| app.vsync | vsync() -> Bool | Engine::Settings::Display::isVSyncEnabled | isVSyncEnabled() -> bool | Get VSync | moved to Settings | Player's choice, else exported setting. |
+| settings.save | save() -> Bool | Engine::Settings::save | save() -> bool | Save Settings | moved to Settings | Persists volume, quality, VSync, fullscreen and stick values. Writes prefs key "settings"; false without sandbox; removes the key when nothing is chosen. |
+| settings.resetToDefaults | resetToDefaults() | Engine::Settings::reset | reset() -> void | Reset Settings | moved to Settings | Back to project values, applied at once, not saved until save(). |
+| cpp:HE::api::settings::load | load() -> bool (host) | n/a | n/a | n/a | remove | `loadSettings` is gone: the engine loads the saved settings automatically at start. Bad JSON logs a warning and starts from project values. |
+| settings.setQualityPreset | setQualityPreset(preset: String) -> Bool | Engine::Settings::Graphics::setLevel | setLevel(area: QualitySetting::Overall, level: QualityLevel) -> bool | Set Quality Preset | moved to Settings | merge into Graphics::setLevel(Overall, level). Side effects kept: clears single values, turns auto quality off, restarts the governor. Custom is a no-op returning true. |
+| settings.qualityPreset | qualityPreset() -> String | Engine::Settings::Graphics::level | level(area: QualitySetting::Overall) -> QualityLevel | Get Quality Preset | moved to Settings | merge into Graphics::level(Overall). Custom when single values deviate. |
+| settings.qualityPresetNames | qualityPresetNames() -> String[] | n/a | n/a | Quality Preset Names | remove | Obsolete: QualityLevel is an enum, languages enumerate it. |
+| settings.setQualityValue | setQualityValue(field: String, value: float) -> Bool | Engine::Settings::Graphics::setValue | setValue(field: QualityField, v: float) -> bool | Set Quality Value | moved to Settings | Normalised and clamped per field, bools 0/1; non-finite rejected. Applies at once; does not clear preset/auto. |
+| settings.qualityValue | qualityValue(field: String) -> float | Engine::Settings::Graphics::value | value(field: QualityField) -> float | Get Quality Value | moved to Settings | Effective value; the enum removes the "unknown field returns 0" case. |
+| settings.qualityFields | qualityFields() -> String[] | n/a | n/a | Quality Fields | remove | Obsolete once QualityField is an enum. |
+| settings.engine | engineSettings() -> Ref | n/a | n/a | Get Engine Settings | remove | Fake singleton handle (0xE5000001, value never inspected). Settings is a plain module namespace. |
+| settings.qualityLevel | qualityLevel(setting: QualitySetting) -> QualityLevel | Engine::Settings::Graphics::level | level(area: QualitySetting) -> QualityLevel | Get Quality Level | moved to Settings | Survivor of qualityOf and qualityPreset. Out-of-range setting: warn, Custom. |
+| settings.setQualityLevel | setQualityLevel(setting: QualitySetting, level: QualityLevel) -> Bool | Engine::Settings::Graphics::setLevel | setLevel(area: QualitySetting, level: QualityLevel) -> bool | Set Quality Level | moved to Settings | Survivor of setQualityOf and setQualityPreset. Non-Overall copies only that area's fields; Custom is a no-op true. |
+| settings.qualityOf | qualityOf(settings: Ref, setting: QualitySetting) -> QualityLevel | Engine::Settings::Graphics::level | n/a | Get Quality Of | moved to Settings | merge into Graphics::level; duplicate with a dummy Ref first argument. |
+| settings.setQualityOf | setQualityOf(settings: Ref, setting, level) -> Bool | Engine::Settings::Graphics::setLevel | n/a | Set Quality Of | moved to Settings | merge into Graphics::setLevel; same dummy Ref. |
+| settings.autoQuality | autoQuality() -> Bool | Engine::Settings::Graphics::isAutoQuality | isAutoQuality() -> bool | Get Auto Quality | moved to Settings | Governor holding target fps is active; only in the exported game. |
+| settings.setAutoQuality | setAutoQuality(enabled: Bool) -> Bool | Engine::Settings::Graphics::setAutoQuality | setAutoQuality(enabled: bool) -> bool | Set Auto Quality | moved to Settings | False + warning in the editor. Turning on drops the player's preset (single values stay); choosing a preset turns it off. |
+| settings.autoQualityLevel | autoQualityLevel() -> QualityLevel | Engine::Settings::Graphics::autoQualityLevel | autoQualityLevel() -> QualityLevel | Get Auto Quality Level | moved to Settings | Custom when auto quality is off. |
+| cpp:HE::api::settings::tickAutoQuality | tickAutoQuality(realFrameSeconds: float) (EngineApi.h) | n/a | n/a | n/a | remove | Host glue called by GameApplication per frame; stays `HE::` internal. |
+| cpp:HE::api::settings::tickAutoQuality | tickAutoQuality(realFrameSeconds: float) (PlayerSettings.cpp) | n/a | n/a | n/a | remove | Same function (implementation row); engine-internal. |
 
 ## New enums
 
-All public enums live in `Engine::Rendering` (header of the owning submodule), PascalCase values.
+Public enums live in `Engine::Rendering` (header of the owning submodule), PascalCase values. The quality enums moved to Settings.md.
 
-- QualityLevel: Low, Medium, High, Ultra, Custom (ints 0..4 as HE::QualityLevel; Custom is read-only, setters treat it as a no-op)
-- QualitySetting: Overall, Shadows, AntiAliasing, RenderResolution, AmbientOcclusion, Reflections, GlobalIllumination, RayTracedReflections, Textures, Materials
-- QualityField: one value per HE::qualityFieldName(i) (QualitySettings.h:202), generated 1:1; known members include textureQuality, shadowResolution, antiAliasing, renderScale, giEnabled (full list to be dumped at implementation time)
-- Upscaler: Off, FSR, DLSS, XeSS, MetalFX (selection only)
-- DLSSMode: NativeAA, Quality, Balanced, Performance, UltraPerformance
-- FSRMode: NativeAA, Quality, Balanced, Performance, UltraPerformance
-- XeSSMode: NativeAA, Quality, Balanced, Performance, UltraPerformance
-- MetalFXMode: NativeAA, Quality, Balanced, Performance, UltraPerformance
-  (four separate enums, no shared one; today all share these five strings, scale per axis 1, 1/1.5, 1/1.7, 1/2, 1/3; trim per SDK where a mode does not exist)
-- FrameGenerationMode: Off, X2, X3, X4, X5, X6 (Off = old multiplier 1; X3..X6 only DLSS multi frame generation; max from GraphicsSupport per upscaler, ceiling kFrameGenMax = 6)
-- LowLatencyMode: Off, On, OnBoost (OnBoost NVIDIA Reflex only)
+- Upscaler: Off, DLSS, FSR, XeSS, MetalFX (read-only result of `activeUpscaler()`)
+- DLSSUpscalingMode: Off, DLAA, Quality, Balanced, Performance, UltraPerformance
+- FSRUpscalingMode, XeSSUpscalingMode, MetalFXUpscalingMode: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance (provisional; today all share these strings, scale per axis 1, 1/1.5, 1/1.7, 1/2, 1/3)
+- DLSSFrameGenMode: Off, X2, X3, X4, X5, X6 (max from GraphicsSupport, ceiling kFrameGenMax = 6)
+- FSRFrameGenMode, XeSSFrameGenMode, MetalFXFrameGenMode: Off, X2
+- DLSSLowLatencyMode: Off, On, OnBoost (NVIDIA Reflex)
+- FSRLowLatencyMode: Off, On (AMD Anti-Lag 2)
 - CameraRigMode: FirstPerson, ThirdPerson
 - CameraTargetYawMode: Free, Follow, FollowSmoothed (values 0, 1, 2; serialized uint8_t, append-only)
 - CameraBlendCurve: Linear, SmoothStep, EaseOut (mirrors HE::BlendCurve)
 
-New handle types: Camera::CameraShake (stop, isPlaying), Effects::ParticleEmitter (play, stop, burst, isPlaying), Upscaling::DLSS / FSR / XeSS / MetalFX.
+New handle types: Camera::CameraShake (stop, isPlaying), Effects::ParticleEmitter (play, stop, burst, isPlaying).
 
 ## Moved to other modules
 
-None. Rows that only touch Rendering from outside this inventory (not proposals here, listed so nobody loses them): `camera.setStickSensitivityScale`, `stickSensitivityScale`, `setStickInvertY`, `stickInvertY` (player look settings, better in Input::Gamepad), `app.setFullscreen` / `isFullscreen` (Platform::Window), `settings.setVolume` / `volume` (Audio::Mixer), `hardware.recommendedPreset*` (Rendering::Quality candidates).
+Rows that only touch Rendering from outside this inventory (not rows here): `camera.setStickSensitivityScale`, `stickSensitivityScale`, `setStickInvertY`, `stickInvertY` go to Engine::Settings::Controls; `app.setFullscreen` / `isFullscreen` go to Engine::Settings::Display (player choice); `settings.setVolume` / `volume` go to Engine::Settings::Audio; `hardware.recommendedPreset*` go to Engine::Settings::Graphics (`recommendedLevel`, `recommendedLevelReason`). The rows themselves live in their own module files.
+
+## Handles (member functions)
+
+The free functions stay; the methods are the second door in.
+
+- Entity: `entity.material().param(name)` ⇐ `Material::param(entity, name)`; `entity.material().setParam(name, value)` ⇐ `Material::setParam(entity, name, value)`; `entity.particleEmitter()` ⇐ `Effects::particleEmitter(entity)`.
+- ParticleEmitter: `emitter.play()`, `stop()`, `burst(count)`, `isPlaying()` (already methods; the old free `play(entity)` etc. map to them).
+- CameraShake: `shake.stop()`, `shake.isPlaying()` ⇐ old `stopShake(handle)`.
+- Camera functions act on the main camera and take no handle; no methods.
 
 ## Open questions for the owner
 
-1. Placement of `saveSettings` / `loadSettings` / `resetSettings`: they persist volume, vsync, fullscreen and stick values as well. Kept in Rendering::Quality; alternative is a NEW-SUBMODULE Storage::PlayerSettings (or Storage::Prefs). Which one?
-2. Material::setParam mutates the shared material asset, while the Lua/Python flat shims suggest per-entity overrides and `param` reads the asset. Keep (document) or add a per-entity override pair? Also: should Color readers default missing components to 0 so Lua/Python `setParam(entity, name, x)` keeps working, or add Float/Vec2/Vec3 overloads?
-3. Dynamic frame generation is DLSS-only; keep on FrameGeneration (`setDynamic`) or move to `DLSS::setDynamicFrameGeneration`?
-4. Does every upscaler really support all five modes (NativeAA is DLAA / FSR native AA)? Per-vendor trimming of DLSSMode, FSRMode, XeSSMode, MetalFXMode must be checked in the renderer; per-upscaler mode storage replaces today's single shared mode string.
-5. QualityField: confirm generating the enum 1:1 from HE::qualityFieldName, or drop setValue/value in favour of setLevel per area.
-6. `Camera::rigMode()` returns FirstPerson without a rig (ambiguous). Add `Camera::hasRig() -> bool`? Also add `rigTarget() -> Entity` getter?
-7. Camera functions all use the main camera. Add an explicit `Entity` overload / `Camera::main()` later?
-8. Stick look settings (`camera.*Stick*`) were not in this module's proposals; confirm they go to Input::Gamepad.
-9. `Display`: fullscreen (Platform::Window vs Display) and `renderScale`/`setRenderScale` script rows are not inventoried here; confirm the owner of fullscreen.
+1. Material::setParam mutates the shared material asset, while the Lua/Python flat shims suggest per-entity overrides and `param` reads the asset. Keep (document) or add a per-entity override pair? Also: should Color readers default missing components to 0 so Lua/Python `setParam(entity, name, x)` keeps working, or add Float/Vec2/Vec3 overloads? **Recommendation:** keep the shared-asset behaviour documented, and let the Color reader default missing components to 0.
+2. Is LowLatency independent of the active upscaler? Decision 6 ties FrameGen to the active upscaler but says nothing about `DLSS::LowLatency` / `FSR::LowLatency`. **Recommendation:** keep LowLatency independent (Reflex and Anti-Lag 2 work without an upscaler); `isAvailable()` depends only on the GPU.
+3. Which upscaling modes does each technology really support (NativeAA for FSR/XeSS/MetalFX, frame generation X2 on XeSS/MetalFX)? The provisional enum values must be checked in the renderer; per-technology mode storage replaces today's single shared mode string. **Recommendation:** trim each enum to what its SDK exposes when implementing, and store one mode per technology.
+4. `Camera::rigMode()` returns FirstPerson without a rig (ambiguous). Add `Camera::hasRig() -> bool`? Also add `rigTarget() -> Entity` getter? **Recommendation:** add both.
+5. Camera functions all use the main camera. Add an explicit `Entity` overload / `Camera::main()` later? **Recommendation:** not now; keep main-camera-only until a split-screen need appears.
+6. The script rows `renderScale()` / `setRenderScale` are not inventoried in any module file. Where do they go (Settings::Graphics `RenderResolution` value, or Rendering::Display)? **Recommendation:** cover them through `Settings::Graphics::setValue(renderScale, v)` and add no separate function.

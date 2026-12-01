@@ -1,6 +1,6 @@
 # Engine::Audio — API inventory (Thema 360)
 
-Audio has two submodules. `Playback` plays clips and returns a `Sound` object handle (replacing the old `int` handle), so every per-instance row becomes a `Sound` method. `Mixer` owns bus volumes, including the old `settings.setVolume` / `settings.volume` rows. Getters have no `get` prefix; HorizonCode display names keep "Get X" / "Set X".
+Audio has two submodules. `Playback` plays clips and returns a `Sound` object handle (replacing the old `int` handle), so every per-instance row becomes a `Sound` method. `Mixer` is the runtime bus-volume layer (ducking, fades; never saved). The player's saved bus volumes (old `settings.setVolume` / `settings.volume`) moved to `Engine::Settings::Audio`. Getters have no `get` prefix; HorizonCode display names keep "Get X" / "Set X".
 
 Conventions: C++ `Engine::Audio::Playback::Sound::pause()`, Lua/Python `horizon.audio.playback.Sound` methods (`sound:pause()`). Unknown or finished handles stay a no-op / neutral value (false, 0, pitch 1). Audio uninitialized = no-op.
 
@@ -29,26 +29,33 @@ Conventions: C++ `Engine::Audio::Playback::Sound::pause()`, Lua/Python `horizon.
 
 ## Mixer
 
+Bus volumes come in three layers, multiplied together: the project's bus volume (`AudioBusConfig`) x the player's setting (`Engine::Settings::Audio::setVolume`, saved) x the game's runtime value (`Audio::Mixer::setVolume`). `Mixer::setVolume` is the runtime layer only: for ducking, fades and script-driven mixing. It is never saved by `Engine::Settings::save()` and does not overwrite the player's value (today both rows write the same value and overwrite each other). The `bus` parameter is the `AudioBus` handle (`Master` built in, project buses by name).
+
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| settings.setVolume | setVolume(bus: P::String, volume: P::Float) -> void (exec) | Engine::Audio::Mixer::setVolume | setVolume(bus: String, volume: float) -> void | Set Bus Volume | keep | Survivor for both bus-volume rows. Empty bus = "Master". Linear gain clamped 0..2 (1 = as authored, >1 boost); non-finite is refused with a warning. Applies live and is the player-override layer persisted by the settings save (see open questions). Log prefix "settings.setVolume:" must be renamed. |
-| audio.setBusVolume | setBusVolume(bus: String, volume: Float) -> void (exec) | Engine::Audio::Mixer::setVolume | (see Mixer::setVolume) | Set Bus Volume | merge into Engine::Audio::Mixer::setVolume | Same intent. Differences to settle: setBusVolume creates a missing bus on demand and does not clamp; no-op if audio uninitialized. Merged function keeps the clamp and creates the bus. |
-| settings.volume | volume(bus: P::String) -> volume: P::Float (pure) | Engine::Audio::Mixer::volume | volume(bus: String) -> float | Get Bus Volume | keep | Empty bus = "Master". Player's value, else the bus's live value, else 1 if unknown. Add constant `Mixer::masterBus = "Master"` (kMaster). |
+| settings.setVolume | setVolume(bus: P::String, volume: P::Float) -> void (exec) | Engine::Settings::Audio::setVolume | setVolume(bus: AudioBus, volume: float) -> void | Set Bus Volume | moved to Settings | The player's saved bus volume. Empty bus = "Master" becomes `AudioBus::Master`. Linear gain clamped 0..2, non-finite refused with a warning. Persisted by `Engine::Settings::save()`. Specified in Settings.md. Log prefix "settings.setVolume:" must be renamed. |
+| settings.volume | volume(bus: P::String) -> volume: P::Float (pure) | Engine::Settings::Audio::volume | volume(bus: AudioBus) -> float | Get Bus Volume | moved to Settings | The player's value for the bus. `Settings::Audio::buses() -> List<AudioBus>` is new (the project's bus list, feeds the HC dropdown). Specified in Settings.md. |
+| audio.setBusVolume | setBusVolume(bus: String, volume: Float) -> void (exec) | Engine::Audio::Mixer::setVolume | setVolume(bus: AudioBus, volume: float) -> void | Set Bus Volume (Runtime) | rename | Survivor of the Mixer layer: runtime value multiplied with project and player values, never saved. Keeps the 0..2 clamp; no-op if audio uninitialized. Old row created a missing bus on demand; the `AudioBus` handle makes an unknown name a logged warning instead (Lua/Python pass the name). |
+| (new) | n/a | Engine::Audio::Mixer::volume | volume(bus: AudioBus) -> float | Get Bus Volume (Runtime) | new | Reads back the runtime layer (1 if never set), so fades can start from the current value. Not the player's value (that is `Settings::Audio::volume`). |
 
-Bus names are a project-authored open set, so the bus parameter stays `String` (no `AudioBus` enum). Well-known names (Master, Music, Sfx, Voice) may be offered as string constants only.
+`AudioBus` is a handle, not an enum: buses are a project-authored open set. In HorizonCode it is a dropdown fed from the project's bus list; Lua and Python pass the name. Well-known names (Master, Music, Sfx, Voice) may be offered as constants.
 
 ## Moved to other modules
 
-None.
+- `settings.setVolume`, `settings.volume` to `Engine::Settings::Audio` (R1, see the Mixer table).
 
 ## New enums
 
-None. (`Sound` is a new handle type in `Engine::Audio::Playback`; bus names stay `String`; `Asset<AudioClip>` replaces path strings.)
+None. New handle types: `Sound` (`Engine::Audio::Playback`) and `AudioBus` (project bus handle). `Asset<AudioClip>` replaces path strings.
+
+## Handles (member functions)
+
+- `Sound`: `sound.stop()` <= `Sound::stop(handle)`; likewise `pause()`, `resume()`, `isPlaying()`, `isPaused()`, `setVolume(v)`, `volume()`, `setPitch(p)`, `pitch()`, `setLooping(b)`, `setPosition(p)`, `seek(s)`, `time()`, `length()`. These are the only door for per-instance rows (the old int handle is gone). The free functions `Playback::play`, `playAt`, `stopAll` return/act on `Sound` and stay free.
+- `AudioBus`: `bus.setVolume(v)` <= `Mixer::setVolume(bus, v)`, `bus.volume()` <= `Mixer::volume(bus)`. The free functions stay.
 
 ## Open questions for the owner
 
-1. Mixer volume layers: `settings.setVolume` is the persisted player override (via `settings.save`), `audio.setBusVolume` is a plain script volume. The proposal merges both into `Mixer::setVolume`. Should script-set volumes then also be persisted by save, or do we keep a separate `Mixer::setPlayerVolume`? Also, `settings.save` / `resetToDefaults` have no Audio home (proposed in Rendering::Quality or a NEW Storage submodule by other inventories); Mixer may need a `resetVolumes()`.
-2. Should failed `play`/`playAt` return an invalid `Sound` (with `isValid()`), or an optional/null? The old API returned handle 0.
-3. Add `Sound::isLooping()`, `Sound::position()` and `Playback::stop(Sound)` static overload? Not required by existing rows.
-4. Add `Playback::setHeld(bool)` publicly, or keep it HE-internal (proposed)?
-5. `Sound::time()` / `seek()` naming vs `setTime()`; kept as old seek for parity.
+1. Should failed `play`/`playAt` return an invalid `Sound` (with `isValid()`), or an optional/null? The old API returned handle 0. **Recommendation:** an invalid `Sound` with `isValid()`, since all methods are then safe no-ops and scripts need no null check.
+2. Add `Sound::isLooping()`, `Sound::position()` and a `Sound`-taking `Playback::stop(Sound)` overload? Not required by existing rows. **Recommendation:** add `isLooping()` only; `position()` has no use case yet and `sound.stop()` already covers the overload.
+3. Add `Playback::setHeld(bool)` publicly, or keep it HE-internal (proposed)? **Recommendation:** keep it HE-internal until a script needs it.
+4. `Sound::time()` / `seek()` naming vs `setTime()`; kept as old seek for parity. **Recommendation:** keep `time()` + `seek()`; seek is an action with clamping, not a plain setter.

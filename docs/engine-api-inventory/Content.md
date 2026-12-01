@@ -24,11 +24,15 @@ Design: `Asset<T>` is the typed handle (it carries the UUID); `Asset<>` is the u
 | cabi:he::content::load | load(path: const std::string&) -> AssetId (invalid on failure) | Engine::Content::Assets::load | template <class T> load(path: String) -> Asset<T> | | keep | Typed overload of the same function; residency only, no pointer access. Invalid handle on failure. |
 | cabi:he::content::unload | unload(id: const AssetId&) -> bool | Engine::Content::Assets::unload | unload(asset: Asset<>) -> bool | | keep | Survivor for the handle overload (accepts any Asset<T>). false = was not loaded. |
 | cabi:he::content::isLoaded | isLoaded(id: const AssetId&) -> bool | Engine::Content::Assets::isLoaded | isLoaded(asset: Asset<>) -> bool | | keep | Survivor for the handle overload. |
-| cabi:he::content::typeName | typeName(id: const AssetId&) -> std::string | Engine::Content::Assets::type | type(asset: Asset<>) -> AssetType | | rename | Survivor for the handle overload; takes the untyped handle since T is unknown. Enum value names equal the old strings. |
+| cabi:he::content::typeName | typeName(id: const AssetId&) -> std::string | Engine::Content::Assets::type | type(asset: Asset<>) -> AssetType | | rename | Survivor for the handle overload; takes the untyped handle since T is unknown. Enum value names equal the old strings, except Scene -> Level. |
 
 ## New enums
 
-- AssetType (existing `HE::AssetType` in `src/HE_Core/include/Types/Enums.h:85`, promoted to `Engine::Content::Assets::AssetType`; values are the old `assetTypeName` spellings): Unknown, StaticMesh, SkeletalMesh, Texture, Material, Scene, Script, Audio, Font, Shader, Prefab, AnimationClip, PropertyAnimClip, MaterialFunction, Widget, HorizonCodeClass, InputAction, InputMappingContext, ParticleSystem, AnimatorStateMachine, StructType, EnumType, SaveGameTemplate, Theme, BoneMask, BlendSpace, Sequence, LandscapeFoliageLayer. Re-check against Enums.h when implementing (new kinds get added there).
+- AssetType (existing `HE::AssetType` in `src/HE_Core/include/Types/Enums.h:85`, promoted to `Engine::Content::Assets::AssetType`; values are the old `assetTypeName` spellings, except `Scene` is renamed `Level` (R3: Level is the only name); a scene asset is an `Asset<Level>`): Unknown, StaticMesh, SkeletalMesh, Texture, Material, Level, Script, Audio, Font, Shader, Prefab, AnimationClip, PropertyAnimClip, MaterialFunction, Widget, HorizonCodeClass, InputAction, InputMappingContext, ParticleSystem, AnimatorStateMachine, StructType, EnumType, SaveGameTemplate, Theme, BoneMask, BlendSpace, Sequence, LandscapeFoliageLayer. Re-check against Enums.h when implementing (new kinds get added there).
+
+## Handles (member functions)
+
+- Asset (`Asset<T>` / `Asset<>`, first parameter of the handle overloads): `asset.unload()` ⇐ `Assets::unload(asset)`; `asset.isLoaded()` ⇐ `Assets::isLoaded(asset)`; `asset.type()` ⇐ `Assets::type(asset)`. `Assets::load(path)` stays a free function (it creates the handle). The free functions stay; methods are the second door in.
 
 ## Moved to other modules
 
@@ -36,7 +40,7 @@ None.
 
 ## Open questions for the owner
 
-1. Should `Asset<>` be a public engine type in Engine::Content (it is used by every module), or live in Core? Assumed: defined in Content, used everywhere.
-2. HC pins cannot hold `Asset<>` today (PinType has no UUID); the path-String overloads are what HorizonCode and Lua/Python use. Add an asset pin type, or keep paths in scripts?
-3. `load` returns an untyped `Asset<>` instead of bool; HC keeps a `loaded` Bool pin derived from validity. OK, or keep `-> bool` for scripts?
-4. Should AssetType values be script-visible as strings in Lua/Python (`"StaticMesh"`) or ints/enum members only?
+1. Should `Asset<>` be a public engine type in Engine::Content (it is used by every module), or live in Core? Assumed: defined in Content, used everywhere. **Recommendation:** Define it in Content (it already owns residency and the handle methods), and let other modules include `<Engine/Content/Asset.h>`.
+2. HC pins cannot hold `Asset<>` today (PinType has no UUID); the path-String overloads are what HorizonCode and Lua/Python use. Add an asset pin type, or keep paths in scripts? **Recommendation:** Keep paths in scripts for now; add an asset pin type only when a concrete HC node needs a typed handle.
+3. `load` returns an untyped `Asset<>` instead of bool; HC keeps a `loaded` Bool pin derived from validity. OK, or keep `-> bool` for scripts? **Recommendation:** Return the handle everywhere; scripts test validity (`isValid()`), which is a superset of the bool.
+4. Should AssetType values be script-visible as strings in Lua/Python (`"StaticMesh"`) or ints/enum members only? **Recommendation:** Expose them as enum members in Lua/Python (`AssetType.StaticMesh`), with string conversion available via the enum's name.

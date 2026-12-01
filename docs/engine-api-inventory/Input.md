@@ -39,7 +39,7 @@ Duplicates resolved: `input.*` registry rows, `cpp:HE::api::input::*`, `cabi:HeI
 
 ## Gamepad
 
-Single gamepad only (one snapshot). Axis values: sticks -1..1 with Y positive downward, triggers 0..1, deadzone already applied (see stickDeadzone).
+Single gamepad only (one snapshot). Axis values: sticks -1..1 with Y positive downward, triggers 0..1, deadzone already applied (see `Engine::Settings::Controls::stickDeadzone`, which moved to Settings).
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -49,12 +49,12 @@ Single gamepad only (one snapshot). Axis values: sticks -1..1 with Y positive do
 | input.rumble | rumble(low:Float, high:Float, duration:Float) -> ok:Bool, exec | Engine::Input::Gamepad::rumble | rumble(low: float, high: float, duration: float) -> bool | Rumble Gamepad | keep | low = heavy motor, high = light motor, 0..1; duration in seconds, <=0 runs until stopRumble; replaces a running effect; false without a pad or while host-gated (play mode only, stopped on pause). Names low/high kept (registry pins), not spelled out. |
 | input.rumbleTriggers | rumbleTriggers(left:Float, right:Float, duration:Float) -> ok:Bool, exec | Engine::Input::Gamepad::rumbleTriggers | rumbleTriggers(left: float, right: float, duration: float) -> bool | Rumble Gamepad Triggers | keep | Only Xbox One/Series and DualSense; false elsewhere. Independent of main motors. |
 | input.stopRumble | stopRumble() -> void, exec | Engine::Input::Gamepad::stopRumble | stopRumble() -> void | Stop Gamepad Rumble | keep | Stops motors and triggers on every pad; ungated. |
-| input.setStickDeadzone | setStickDeadzone(deadzone:Float) -> void, exec | Engine::Input::Gamepad::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Set Stick Deadzone | keep | 0..0.9 clamped, non-finite ignored, applied next frame, persisted by the settings save. |
-| input.stickDeadzone | stickDeadzone() -> deadzone:Float, pure | Engine::Input::Gamepad::stickDeadzone | stickDeadzone() -> float | Get Stick Deadzone | keep | Player's value, else project default (0.15). |
-| camera.setStickSensitivityScale | setStickSensitivityScale(scale:Float) -> void, exec | Engine::Input::Gamepad::setStickLookSensitivity | setStickLookSensitivity(scale: float) -> void | Set Stick Look Sensitivity | rename | Moved out of Camera: it is a player setting (PlayerSettings), not rig data. Multiplier on every rig's stick sensitivity, clamped 0.05..10, 1 = as designed. Persisted by the settings save. |
-| camera.stickSensitivityScale | stickSensitivityScale() -> scale:Float, pure | Engine::Input::Gamepad::stickLookSensitivity | stickLookSensitivity() -> float | Get Stick Look Sensitivity | rename | 1 when never chosen. |
-| camera.setStickInvertY | setStickInvertY(invert:Bool) -> void, exec | Engine::Input::Gamepad::setStickLookInvertY | setStickLookInvertY(invert: bool) -> void | Set Invert Stick Look | rename | Overrides every rig's own Invert Stick Y once set; persisted by the settings save. Separate from any mouse invert-Y. |
-| camera.stickInvertY | stickInvertY() -> invert:Bool, pure | Engine::Input::Gamepad::isStickLookInvertY | isStickLookInvertY() -> bool | Get Invert Stick Look | rename | False until chosen; cannot tell unset from false. |
+| input.setStickDeadzone | setStickDeadzone(deadzone:Float) -> void, exec | Engine::Settings::Controls::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Set Stick Deadzone | moved to Settings | 0..0.9 clamped, non-finite ignored, applied next frame, saved by `Engine::Settings::save()`. |
+| input.stickDeadzone | stickDeadzone() -> deadzone:Float, pure | Engine::Settings::Controls::stickDeadzone | stickDeadzone() -> float | Get Stick Deadzone | moved to Settings | Player's value, else project default (0.15). |
+| camera.setStickSensitivityScale | setStickSensitivityScale(scale:Float) -> void, exec | Engine::Settings::Controls::setStickLookSensitivity | setStickLookSensitivity(scale: float) -> void | Set Stick Look Sensitivity | moved to Settings | Moved out of Camera: it is a persisted player setting, not rig data. Multiplier on every rig's stick sensitivity, clamped 0.05..10, 1 = as designed. Persisted by the settings save. |
+| camera.stickSensitivityScale | stickSensitivityScale() -> scale:Float, pure | Engine::Settings::Controls::stickLookSensitivity | stickLookSensitivity() -> float | Get Stick Look Sensitivity | moved to Settings | 1 when never chosen. |
+| camera.setStickInvertY | setStickInvertY(invert:Bool) -> void, exec | Engine::Settings::Controls::setStickLookInvertY | setStickLookInvertY(invert: bool) -> void | Set Invert Stick Look | moved to Settings | Overrides every rig's own Invert Stick Y once set; saved by `Engine::Settings::save()`. Separate from any mouse invert-Y. |
+| camera.stickInvertY | stickInvertY() -> invert:Bool, pure | Engine::Settings::Controls::isStickLookInvertY | isStickLookInvertY() -> bool | Get Invert Stick Look | moved to Settings | False until chosen; cannot tell unset from false. |
 | cpp:HE::api::input::setGamepad | setGamepad(connected, axes, axisCount, buttons, buttonCount) -> void (app hook) | (none) | stays in HE:: (internal) | n/a | keep (internal) | No row. |
 | cpp:HE::api::input::setRumbleSink | setRumbleSink(sink: RumbleSink) -> void (app hook) | (none) | stays in HE:: (internal) | n/a | keep (internal) | RumbleSink struct stays internal. |
 | cpp:HE::api::input::setRumbleGate | setRumbleGate(allowed, gamePaused) -> void (app hook) | (none) | stays in HE:: (internal) | n/a | keep (internal) | Called every frame by the host. |
@@ -64,16 +64,16 @@ Single gamepad only (one snapshot). Axis values: sticks -1..1 with Y positive do
 | cabi:HeInputServices.rumble | rumble(host, low, high, duration) -> bool | Engine::Input::Gamepad::rumble | rumble(low: float, high: float, duration: float) -> bool | Rumble Gamepad | remove | C ABI removed; merge into Engine::Input::Gamepad::rumble. |
 | cabi:HeInputServices.rumbleTriggers | rumbleTriggers(host, left, right, duration) -> bool | Engine::Input::Gamepad::rumbleTriggers | rumbleTriggers(left: float, right: float, duration: float) -> bool | Rumble Gamepad Triggers | remove | C ABI removed; merge into Engine::Input::Gamepad::rumbleTriggers. |
 | cabi:HeInputServices.stopRumble | stopRumble(host) -> void | Engine::Input::Gamepad::stopRumble | stopRumble() -> void | Stop Gamepad Rumble | remove | C ABI removed; merge into Engine::Input::Gamepad::stopRumble. |
-| cabi:HeInputServices.setStickDeadzone | setStickDeadzone(host, float) -> void | Engine::Input::Gamepad::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Set Stick Deadzone | remove | C ABI removed; merge into Engine::Input::Gamepad::setStickDeadzone. |
-| cabi:HeInputServices.stickDeadzone | stickDeadzone(host) -> float | Engine::Input::Gamepad::stickDeadzone | stickDeadzone() -> float | Get Stick Deadzone | remove | C ABI removed; merge into Engine::Input::Gamepad::stickDeadzone. |
+| cabi:HeInputServices.setStickDeadzone | setStickDeadzone(host, float) -> void | Engine::Settings::Controls::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Set Stick Deadzone | moved to Settings | C ABI removed; survivor is Engine::Settings::Controls::setStickDeadzone. |
+| cabi:HeInputServices.stickDeadzone | stickDeadzone(host) -> float | Engine::Settings::Controls::stickDeadzone | stickDeadzone() -> float | Get Stick Deadzone | moved to Settings | C ABI removed; survivor is Engine::Settings::Controls::stickDeadzone. |
 | cabi:he::input::gamepadConnected | gamepadConnected() -> bool | Engine::Input::Gamepad::isConnected | isConnected() -> bool | Gamepad Connected | remove | C ABI wrapper; merge into Engine::Input::Gamepad::isConnected. |
 | cabi:he::input::gamepadButton | gamepadButton(name: const std::string&) -> bool | Engine::Input::Gamepad::isDown | isDown(button: GamepadButton) -> bool | Gamepad Button | remove | C ABI wrapper; merge into Engine::Input::Gamepad::isDown. |
 | cabi:he::input::gamepadAxis | gamepadAxis(name: const std::string&) -> float | Engine::Input::Gamepad::axis | axis(axis: GamepadAxis) -> float | Gamepad Axis | remove | C ABI wrapper; merge into Engine::Input::Gamepad::axis. |
 | cabi:he::input::rumble | rumble(low, high, duration) -> bool | Engine::Input::Gamepad::rumble | rumble(low: float, high: float, duration: float) -> bool | Rumble Gamepad | remove | C ABI wrapper; merge into Engine::Input::Gamepad::rumble. |
 | cabi:he::input::rumbleTriggers | rumbleTriggers(left, right, duration) -> bool | Engine::Input::Gamepad::rumbleTriggers | rumbleTriggers(left: float, right: float, duration: float) -> bool | Rumble Gamepad Triggers | remove | C ABI wrapper; merge into Engine::Input::Gamepad::rumbleTriggers. |
 | cabi:he::input::stopRumble | stopRumble() -> void | Engine::Input::Gamepad::stopRumble | stopRumble() -> void | Stop Gamepad Rumble | remove | C ABI wrapper; merge into Engine::Input::Gamepad::stopRumble. |
-| cabi:he::input::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Engine::Input::Gamepad::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Set Stick Deadzone | remove | C ABI wrapper; merge into Engine::Input::Gamepad::setStickDeadzone. |
-| cabi:he::input::stickDeadzone | stickDeadzone() -> float | Engine::Input::Gamepad::stickDeadzone | stickDeadzone() -> float | Get Stick Deadzone | remove | C ABI wrapper; merge into Engine::Input::Gamepad::stickDeadzone. |
+| cabi:he::input::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Engine::Settings::Controls::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Set Stick Deadzone | moved to Settings | C ABI wrapper removed; survivor is Engine::Settings::Controls::setStickDeadzone. |
+| cabi:he::input::stickDeadzone | stickDeadzone() -> float | Engine::Settings::Controls::stickDeadzone | stickDeadzone() -> float | Get Stick Deadzone | moved to Settings | C ABI wrapper removed; survivor is Engine::Settings::Controls::stickDeadzone. |
 
 ## Actions
 
@@ -144,15 +144,25 @@ NEW-SUBMODULE: Input::Routing. How input is routed between game and UI fits none
 
 ## Moved to other modules
 
-None. Internal-only host hooks (`cpp:HE::api::input::set*`, `clear*`, `pushSdlSnapshot`) stay in `HE::`. The four `camera.*` stick rows moved from Rendering::Camera into Input::Gamepad (the Camera inventory should list them as moved here).
+- To `Engine::Settings::Controls` (owner decision R1, the persisted player choice; rows stay above with Action "moved to Settings"): stickDeadzone, setStickDeadzone, stickLookSensitivity, setStickLookSensitivity, isStickLookInvertY, setStickLookInvertY (including the `cabi:` twins of the deadzone pair). Loading is automatic at start; saving is `Engine::Settings::save()`, reset is `Engine::Settings::reset()`. `Gamepad::axis` keeps applying the deadzone.
+- The four `camera.*` stick rows left Rendering::Camera (the Camera inventory should list them as moved to Settings).
+- Internal-only host hooks (`cpp:HE::api::input::set*`, `clear*`, `pushSdlSnapshot`) stay in `HE::`.
+
+## Events (replacing polling)
+
+No `poll*`/drain-once function exists in Input. The `wasPressed`/`wasReleased`/`isRebinding` getters are plain state reads, not drains, and the Pressed/Released events already exist (`Input.<Action>.Pressed`). Nothing in this file is "replaced by event".
+
+## Handles (member functions)
+
+No function in this file takes a handle (Entity, Widget, Sound, Joint, Zone, ...) as its first parameter: Input is global per player, so there are no member forms to add.
 
 ## Open questions for the owner
 
-1. Routing placement: new submodule Input::Routing (chosen), or fold setMode/mode into Input::Actions, or put it in UI::Cursor? Changing it only changes the path.
-2. Stick-look settings (setStickLookSensitivity, setStickLookInvertY) and stickDeadzone are persisted by the settings save. Which module owns that save/reset (Storage::Prefs vs Rendering::Quality), and should saveBindings share it?
-3. Action parameters are plain `String` today (InputAction asset stem). Make them `Asset<InputAction>` to match the typed-parameter rule? This breaks string-literal call sites.
-4. `wasPressed`/`wasReleased` break the strict is/has getter rule; alternatives `isPressed`/`isReleased` read as "held". Which do you prefer?
-5. Only one gamepad is addressable. Should Gamepad become a handle with a player index (`Engine::Input::Gamepad::at(i)`) now, or later?
-6. Mouse X1/X2 and scrollDelta: pushSdlSnapshot never fills bits 3/4 and zeroes scroll each frame. Fix the host feed before exposing, or ship the enum values as-is?
-7. Should Mouse look sensitivity / invert-Y exist as Mouse::setLookSensitivity (parallel to the stick rows)? None exists today.
-8. Key and GamepadButton enum value lists must be generated and verified against the SDL3 tables; names above are best-effort.
+1. Routing placement: new submodule Input::Routing (chosen), or fold setMode/mode into Input::Actions, or put it in UI::Cursor? Changing it only changes the path. **Recommendation:** keep Input::Routing; the path is the only thing that changes if you disagree.
+2. Should `saveBindings`/`resetBindings` stay in Input::Actions, or fold into `Engine::Settings::save()`/`reset()`, which now cover the stick settings too? **Recommendation:** keep them in Actions for now, since bindings go to a different prefs key (`input.overrides.0`) and a rebind screen often saves bindings alone; revisit if Settings::save should be the single "Apply" button.
+3. Action parameters are plain `String` today (InputAction asset stem). Make them `Asset<InputAction>` to match the typed-parameter rule? This breaks string-literal call sites. **Recommendation:** keep `String` in Lua/Python/C++ and use a typed asset dropdown only in HorizonCode.
+4. `wasPressed`/`wasReleased` break the strict is/has getter rule; alternatives `isPressed`/`isReleased` read as "held". **Recommendation:** keep `wasPressed`/`wasReleased`.
+5. Only one gamepad is addressable. Should Gamepad become a handle with a player index (`Engine::Input::Gamepad::at(i)`) now, or later? **Recommendation:** later; the free functions stay valid as "pad 0" when a handle is added.
+6. Mouse X1/X2 and scrollDelta: pushSdlSnapshot never fills bits 3/4 and zeroes scroll each frame. Fix the host feed before exposing, or ship the enum values as-is? **Recommendation:** fix the feed first, it is a few lines in the host.
+7. Should Mouse look sensitivity / invert-Y exist (`Settings::Controls::setMouseLookSensitivity`, parallel to the stick rows)? None exists today. **Recommendation:** yes, add them to Settings::Controls later, not in this rework.
+8. Key and GamepadButton enum value lists must be generated and verified against the SDL3 tables; names above are best-effort. **Recommendation:** generate them from the tables at build time.

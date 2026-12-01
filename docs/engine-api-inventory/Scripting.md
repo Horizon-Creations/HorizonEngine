@@ -108,13 +108,26 @@ Host-internal timer tick, belongs to Core::Timer and stays `HE::` internal (not 
 - `DisconnectReason` (`Engine::Net::Session`, defined by the Net inventory, used by `Events::onDisconnected`): Leave, Timeout, Kicked, Rejected, VersionMismatch, WrongProject (0..5).
 - No Scripting-owned enum. New types referenced: `Entity`, `Vec2`, `Value`, `Json`, `TimerHandle` (Core::Timer), `PlayerId` and `CheatReport` (Net), all owned by their modules.
 
+## Level events and events owned by other modules
+
+- `onLevelLoaded` / `onLevelUnloaded` (and any hook that names a level) keep "Level"; no hook here says "scene". They are owned by World::Level and are not Scripting rows.
+- Polling became events (owner decision 4). The new events live in their own modules, not in `Scripting::Events`: `onJointBroken` in `Engine::Physics::Joint` (replaces `pollBroken`), `onEnterWater` / `onLeaveWater` in `Engine::World::Water` (replace `pollImmersion`).
+- The only poll in this file is `timer::poll` (row above). It is the host-internal timer tick, not script API, and its result already reaches scripts as `Events::onTimer`; no new event needed.
+
+## Handles (member functions)
+
+Free functions stay; methods are the second door in.
+
+- Entity: `subscriber.watchVariable(target, variable)` <= `HorizonCode::watchVariable(subscriber, target, variable)`; `subscriber.unwatchVariable(target, variable)` <= `unwatchVariable(subscriber, target, variable)`; `target.variable(name)` <= `HorizonCode::variable(target, name)`. `target` stays an `Entity` argument of the watch methods because it may be the null Game Instance.
+- Widget: `widgetOrSelf` is internal, so no public Scripting function takes a Widget first; nothing to add here.
+
 ## Open questions for the owner
 
-1. Game Instance target: is a null `Entity{}` acceptable as "Game Instance" in `watchVariable/unwatchVariable/variable`, or do you want separate `watchGameVariable` style functions?
-2. Ctx-free vs Ctx-first: recommended is ctx-free `Engine::` functions with `HorizonCode::Scope` setting a thread-local context. Confirm.
-3. Lua spelling of engine enums (`DLSSMode` etc.): merged into `horizon.enums`, or per module tables like `horizon.rendering.upscaling.DLSSMode`?
-4. Merge of Python `on_start`/`on_update` into `onBeginPlay`/`onTick`: confirm that Lua also uses these names (no separate onStart/onUpdate).
-5. `onCollisionEnter/Exit` vs HC `OnHit/OnHitEnd`, and HC `OnHovered/OnMouseEnter` pairs: same events? If yes, merge to one name each.
-6. Should net, cheat, timer and UI hooks stay in `Scripting::Events` (one hook surface) or move to `Net::*`, `Core::Timer`, `UI::Hud`?
-7. Hook argument types `PlayerId`, `CheatReport`, `TimerHandle` depend on the Net and Core inventories; align the names.
-8. Dynamic hook names `onRep_<name>` and `onChanged_<name>` keep an underscore; accept as the exception to lowerCamelCase?
+1. Game Instance target: is a null `Entity{}` acceptable as "Game Instance" in `watchVariable/unwatchVariable/variable`, or do you want separate `watchGameVariable` style functions? **Recommendation:** accept null `Entity{}`, documented once, to keep one function per job.
+2. Ctx-free vs Ctx-first: ctx-free `Engine::` functions with `HorizonCode::Scope` setting a thread-local context. **Recommendation:** ctx-free, so hand-written code never carries a `Ctx`.
+3. Lua spelling of engine enums (`DLSSUpscalingMode`, `AudioBus` etc.): merged into `horizon.enums`, or per module tables like `horizon.rendering.dlss.upscaling.DLSSUpscalingMode`? **Recommendation:** per-module tables mirroring the C++ path, since enum names now repeat per technology and one flat table would collide.
+4. Merge of Python `on_start`/`on_update` into `onBeginPlay`/`onTick`: should Lua also use exactly these names (no separate onStart/onUpdate)? **Recommendation:** yes, one name per hook in every language.
+5. `onCollisionEnter/Exit` vs HC `OnHit/OnHitEnd`, and HC `OnHovered/OnMouseEnter` pairs: same events? **Recommendation:** treat them as the same and merge to one name each (`onCollisionEnter/Exit`, `onHoverEnter/Exit`).
+6. Should net, cheat, timer and UI hooks stay in `Scripting::Events` (one hook surface) or move to `Net::*`, `Core::Timer`, `UI::Hud`? **Recommendation:** keep them in `Scripting::Events` for one hook surface, but with the owning module named in the docs. (Owner decision 4 put the new physics/water events in their modules; say if you want that rule for these too.)
+7. Hook argument types `PlayerId`, `CheatReport`, `TimerHandle` depend on the Net and Core inventories. **Recommendation:** adopt whatever names those inventories fix; no decision needed here.
+8. Dynamic hook names `onRep_<name>` and `onChanged_<name>` keep an underscore: accept as the exception to lowerCamelCase? **Recommendation:** accept, the variable name must stay verbatim.

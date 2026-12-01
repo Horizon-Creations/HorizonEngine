@@ -39,10 +39,32 @@ None. All strings (param, layer, state, slot, notify names) are authored per ass
 
 None.
 
+## Handles (member functions)
+
+The free functions stay; the methods are the second door in. `Entity` is the only handle type these functions take as first parameter.
+
+- `entity.animator()` returns an Animator view of the entity; every `Animator::fn(entity, ...)` is also a method:
+  - `entity.animator().setParam(name, value)` ⇐ `Animator::setParam(entity, name, value)`
+  - `entity.animator().param(name)` ⇐ `Animator::param(entity, name)`
+  - `entity.animator().state()` ⇐ `Animator::state(entity)`
+  - `entity.animator().setLayerWeight(layer, weight)` ⇐ `Animator::setLayerWeight(entity, layer, weight)`
+  - `entity.animator().layerWeight(layer)` ⇐ `Animator::layerWeight(entity, layer)`
+  - `entity.animator().playLayer(layer)` ⇐ `Animator::playLayer(entity, layer)`
+  - `entity.animator().layerNames()` ⇐ `Animator::layerNames(entity)`
+  - `Animator::notifiesOf(clip)` takes an asset, not an entity, so it has no method form.
+- `entity.sequence()` returns a Sequence view of the entity:
+  - `entity.sequence().play()` ⇐ `Sequence::play(entity)`
+  - `entity.sequence().pause()` ⇐ `Sequence::pause(entity)`
+  - `entity.sequence().stop()` ⇐ `Sequence::stop(entity)`
+  - `entity.sequence().setTime(seconds)` ⇐ `Sequence::setTime(entity, seconds)`
+  - `entity.sequence().time()` ⇐ `Sequence::time(entity)`
+  - `entity.sequence().duration()` ⇐ `Sequence::duration(entity)`
+  - `entity.sequence().isPlaying()` ⇐ `Sequence::isPlaying(entity)`
+  - `entity.sequence().bindSlot(binding, target)` ⇐ `Sequence::bindSlot(entity, binding, target)`
+
 ## Open questions for the owner
 
-1. The three `OnAnimationNotify*` hooks are engine events; they are listed here under `Animator` as the proposals placed them. Should they instead live in `Scripting::Events` (with a pointer here)?
-2. Should `Entity` get convenience handle methods (`entity.animator().setParam(...)`, `entity.sequence().play()`) in addition to the free functions taking `Entity`? Both are consistent with the table; only the free form is listed.
-3. Should a dedicated layer handle (`AnimatorLayer`) replace the repeated `layer: String` parameter? Not proposed; layers stay name-addressed.
-4. `Animator::notifiesOf` currently loads the clip as a side effect; with `Asset<AnimationClip>` keep or drop that behaviour?
-5. Unverified: whether `Sequence::stop` is documented as rewinding (facts say it rewinds to 0 and sends "SequenceFinished").
+1. The three `OnAnimationNotify*` hooks are engine events; they are listed here under `Animator` as the proposals placed them. Should they instead live in `Scripting::Events` (with a pointer here)? **Recommendation:** keep them under `Animator`, next to the functions that produce the notifies; `Scripting::Events` only gets a pointer.
+2. Should a dedicated layer handle (`AnimatorLayer`) replace the repeated `layer: String` parameter? Not proposed; layers stay name-addressed. **Recommendation:** no, keep names (the index shifts on reorder), and add a layer handle only if layers gain more than three operations.
+3. `Animator::notifiesOf` currently loads the clip as a side effect; with `Asset<AnimationClip>` keep or drop that behaviour? **Recommendation:** keep loading, so the call always returns the real list instead of an empty one for a non-resident clip.
+4. Unverified: whether `Sequence::stop` is documented as rewinding (facts say it rewinds to 0 and sends "SequenceFinished"). **Recommendation:** document it as rewinding to 0 plus "SequenceFinished" if it was running, matching the current behaviour.

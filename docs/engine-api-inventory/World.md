@@ -1,40 +1,40 @@
 # Engine::World — API inventory (Thema 360)
 
-Module `World`: scenes and zones, entities, transforms, cell streaming, water, weather, plus two submodules proposed below (`Environment`, `Trails`). C++ is `Engine::World::<Submodule>::fn`, header `<Engine/World/<Submodule>.h>`, Lua/Python `horizon.world.<submodule>.fn`.
+Module `World`: levels and zones, entities, transforms, cell streaming, water, weather, plus two submodules proposed below (`Environment`, `Trails`). C++ is `Engine::World::<Submodule>::fn`, header `<Engine/World/<Submodule>.h>`, Lua/Python `horizon.world.<submodule>.fn`.
 
-Conventions applied across this module: entities are `Entity`, never `int`; getters are plain nouns or `is`/`has` (no `get`); horizontal world positions are `Vec2` (x = world X, y = world Z); rotation is local Euler degrees `Vec3`; positions paired with an entity are LOCAL unless named `world…`; closed int/string sets are enums; handles are small value types (`Zone`, `StreamingPin`, `WaterBody`, `Object`) with `isValid()`. Lua/Python flat shims (`horizon.getPosition` etc.), the C ABI and the `ScriptApi` layer are merged into the registry survivors; `HE::` helpers stay internal. HorizonCode display names may keep "Get X"/"Set X"; the flat HC menu keeps its disambiguating names.
+Conventions applied across this module: entities are `Entity`, never `int`; getters are plain nouns or `is`/`has` (no `get`); horizontal world positions are `Vec2` (x = world X, y = world Z); rotation is local Euler degrees `Vec3`; positions paired with an entity are LOCAL unless named `world…`; closed int/string sets are enums; handles are small value types (`Zone`, `StreamingPin`, `WaterBody`, `Object`) with `isValid()`, and each handle also gets member functions (see "Handles (member functions)"). Lua/Python flat shims (`horizon.getPosition` etc.), the C ABI and the `ScriptApi` layer are merged into the registry survivors; `HE::` helpers stay internal. HorizonCode display names may keep "Get X"/"Set X"; the flat HC menu keeps its disambiguating names.
 
-## Scene
+## Level
 
-Level loading and additive zones. `Zone` (`Engine::World::Scene::Zone`) is a handle wrapping the old int zone id: `isValid()`, `setVisible(bool)`, `unload()`, `position()`, `setPosition(Vec3)`, `scene()`. All load/zone calls are deferred requests executed by the app at end of frame (ordering inside one exec chain is preserved; getters right after a setter still see the old value).
+Level loading and additive zones. `Zone` (`Engine::World::Level::Zone`) is a handle wrapping the old int zone id: `isValid()`, `setVisible(bool)`, `unload()`, `position()`, `setPosition(Vec3)`, `level()`. All load/zone calls are deferred requests executed by the app at end of frame (ordering inside one exec chain is preserved; getters right after a setter still see the old value).
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| scene.load | load(scene: String, hidden: Bool) -> void; exec | Engine::World::Scene::load | load(scene: Asset<Scene>, hidden: bool = false) -> void | Load Scene | keep | Deferred. hidden=true preloads invisibly; present with activatePendingLevel(). |
-| scene.loadAdditive | loadAdditive(scene: String, hidden: Bool, position: Color[sic, read with aV3]) -> zone: Int; exec | Engine::World::Scene::loadAdditive | loadAdditive(scene: Asset<Scene>, hidden: bool = false, position: Vec3 = 0) -> Zone | Load Scene Additive | keep | Registry bug: position was declared P::Color but read with aV3; Vec3 is correct. Zone ids come from a never-reused counter starting at 1. |
-| scene.unloadZone | unloadZone(zone: Int) -> void; exec | Engine::World::Scene::Zone::unload | unload() -> void (Zone method) | Unload Zone | rename | Free-function form unloadZone(zone) not kept. |
-| scene.activate | activate() -> void; exec | Engine::World::Scene::activatePendingLevel | activatePendingLevel() -> void | Activate Loaded Scene | rename | Pairs with hasPendingLevel. |
-| scene.hasPendingLevel | hasPendingLevel() -> pending: Bool; pure | Engine::World::Scene::hasPendingLevel | hasPendingLevel() -> bool | Has Pending Scene | keep | Already has-style. HC label says "Scene", id says "Level"; owner may unify (see open questions). |
-| scene.showZone | showZone(zone: Int) -> void; exec | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Show Zone | merge | merge into Engine::World::Scene::Zone::setVisible (visible=true). HC may keep Show Zone / Hide Zone nodes backed by setVisible. |
-| scene.hideZone | hideZone(zone: Int) -> void; exec | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Hide Zone | merge | merge into Engine::World::Scene::Zone::setVisible (visible=false). |
-| scene.zonePosition | zonePosition(zone: Int) -> position: Vec3; pure | Engine::World::Scene::Zone::position | position() -> Vec3 (Zone method) | Get Zone Position | rename | Zone root local position. Reads current state, so right after setPosition in the same chain it returns the old value. |
-| scene.setZonePosition | setZonePosition(zone: Int, position: Vec3) -> void; exec (cppCall requestZonePosition) | Engine::World::Scene::Zone::setPosition | setPosition(position: Vec3) -> void (Zone method) | Set Zone Position | rename | Queued. Name mismatch with requestZonePosition disappears. Rebuilds physics for zone entities (dynamic velocity dropped). |
-| scene.zoneScene | zoneScene(zone: Int) -> scene: String; pure | Engine::World::Scene::Zone::scene | scene() -> Asset<Scene> (Zone method) | Get Zone Scene | rename | Scene the zone was loaded from. |
-| scene.loadedZones | loadedZones() -> zones: Int[]; pure | Engine::World::Scene::loadedZones | loadedZones() -> Zone[] | Loaded Zones | keep | |
-| scene.available | available() -> scenes: String[]; pure (cppCall availableScenes) | Engine::World::Scene::availableScenes | availableScenes() -> Asset<Scene>[] | Available Scenes | rename | Shipped builds read the packed index; dev builds scan *.hescene. Empty without content manager. |
-| cpp:HE::api::scene::setZoneVisible | setZoneVisible(c: Ctx&, zone: int, visible: bool) -> void (immediate) | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | - | merge | merge into Engine::World::Scene::Zone::setVisible; the immediate variant becomes the app-side executor (HE:: internal). |
-| cpp:HE::api::scene::requestZoneVisible | requestZoneVisible(zone: int, visible: bool) -> void (queued) | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | - | merge | merge into Engine::World::Scene::Zone::setVisible; the public call is always queued. |
-| cpp:HE::api::scene::takeRequests | takeRequests() -> std::vector<Request> | (internal) | HE:: internal | - | remove | App plumbing. Request, RequestKind {Switch, Additive, UnloadZone, Activate, ZoneVisible, ZonePosition}, noteZoneLoaded/Unloaded, clearZones, zoneInfo, notePendingLevel, kSceneIndexEntry move to HE:: internal. |
-| cpp:HE::api::scene::setZoneVisible | setZoneVisible(Ctx&, zone: int, visible: bool) -> void (direct, flips meshes) | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Show Zone / Hide Zone | rename | SURVIVOR of the show/hide/setZoneVisible/requestZoneVisible family. Queued so it orders after a same-frame loadAdditive. |
-| cpp:HE::api::scene::requestZoneVisible | requestZoneVisible(zone: int, visible: bool) -> void | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | - | merge | merge into Engine::World::Scene::Zone::setVisible (duplicate of the row above; Zone is a Scene handle, not Streaming). |
-| cpp:HE::api::scene::requestZonePosition | requestZonePosition(zone: int, p: const vec3&) -> void | Engine::World::Scene::Zone::setPosition | setPosition(position: Vec3) -> void (Zone method) | - | merge | merge into Engine::World::Scene::Zone::setPosition; the direct variant is the HE:: internal executor. |
-| cpp:HE::api::scene::showZone | showZone(zone: int) -> void | Engine::World::Scene::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Show Zone | merge | merge into Engine::World::Scene::Zone::setVisible(true). |
+| scene.load | load(scene: String, hidden: Bool) -> void; exec | Engine::World::Level::load | load(level: Asset<Level>, hidden: bool = false) -> void | Load Level | keep | Deferred. hidden=true preloads invisibly; present with activatePending(). |
+| scene.loadAdditive | loadAdditive(scene: String, hidden: Bool, position: Color[sic, read with aV3]) -> zone: Int; exec | Engine::World::Level::loadAdditive | loadAdditive(level: Asset<Level>, hidden: bool = false, position: Vec3 = 0) -> Zone | Load Level Additive | keep | Registry bug: position was declared P::Color but read with aV3; Vec3 is correct. Zone ids come from a never-reused counter starting at 1. |
+| scene.unloadZone | unloadZone(zone: Int) -> void; exec | Engine::World::Level::Zone::unload | unload() -> void (Zone method) | Unload Zone | rename | Free-function form unloadZone(zone) not kept. |
+| scene.activate | activate() -> void; exec | Engine::World::Level::activatePending | activatePending() -> void | Activate Loaded Level | rename | Pairs with hasPendingLevel (the old id scene.hasPendingLevel is kept as it is). |
+| scene.hasPendingLevel | hasPendingLevel() -> pending: Bool; pure | Engine::World::Level::hasPendingLevel | hasPendingLevel() -> bool | Has Pending Level | keep | Already has-style. HC label now says "Level" too (R3). |
+| scene.showZone | showZone(zone: Int) -> void; exec | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Show Zone | merge | merge into Engine::World::Level::Zone::setVisible (visible=true). HC may keep Show Zone / Hide Zone nodes backed by setVisible. |
+| scene.hideZone | hideZone(zone: Int) -> void; exec | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Hide Zone | merge | merge into Engine::World::Level::Zone::setVisible (visible=false). |
+| scene.zonePosition | zonePosition(zone: Int) -> position: Vec3; pure | Engine::World::Level::Zone::position | position() -> Vec3 (Zone method) | Get Zone Position | rename | Zone root local position. Reads current state, so right after setPosition in the same chain it returns the old value. |
+| scene.setZonePosition | setZonePosition(zone: Int, position: Vec3) -> void; exec (cppCall requestZonePosition) | Engine::World::Level::Zone::setPosition | setPosition(position: Vec3) -> void (Zone method) | Set Zone Position | rename | Queued. Name mismatch with requestZonePosition disappears. Rebuilds physics for zone entities (dynamic velocity dropped). |
+| scene.zoneScene | zoneScene(zone: Int) -> scene: String; pure | Engine::World::Level::Zone::level | level() -> Asset<Level> (Zone method) | Get Zone Level | rename | Level the zone was loaded from. |
+| scene.loadedZones | loadedZones() -> zones: Int[]; pure | Engine::World::Level::loadedZones | loadedZones() -> Zone[] | Loaded Zones | keep | |
+| scene.available | available() -> scenes: String[]; pure (cppCall availableScenes) | Engine::World::Level::available | available() -> Asset<Level>[] | Available Levels | rename | Shipped builds read the packed index; dev builds scan *.hescene (the file extension is not a name and stays). Empty without content manager. |
+| cpp:HE::api::scene::setZoneVisible | setZoneVisible(c: Ctx&, zone: int, visible: bool) -> void (immediate) | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | - | merge | merge into Engine::World::Level::Zone::setVisible; the immediate variant becomes the app-side executor (HE:: internal). |
+| cpp:HE::api::scene::requestZoneVisible | requestZoneVisible(zone: int, visible: bool) -> void (queued) | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | - | merge | merge into Engine::World::Level::Zone::setVisible; the public call is always queued. |
+| cpp:HE::api::scene::takeRequests | takeRequests() -> std::vector<Request> | (internal) | HE:: internal | - | remove | App plumbing. Request, RequestKind {Switch, Additive, UnloadZone, Activate, ZoneVisible, ZonePosition}, noteZoneLoaded/Unloaded, clearZones, zoneInfo, notePendingLevel, kSceneIndexEntry (internal, name unchanged) move to HE:: internal. |
+| cpp:HE::api::scene::setZoneVisible | setZoneVisible(Ctx&, zone: int, visible: bool) -> void (direct, flips meshes) | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Show Zone / Hide Zone | rename | SURVIVOR of the show/hide/setZoneVisible/requestZoneVisible family. Queued so it orders after a same-frame loadAdditive. |
+| cpp:HE::api::scene::requestZoneVisible | requestZoneVisible(zone: int, visible: bool) -> void | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | - | merge | merge into Engine::World::Level::Zone::setVisible (duplicate of the row above; Zone is a Level handle, not Streaming). |
+| cpp:HE::api::scene::requestZonePosition | requestZonePosition(zone: int, p: const vec3&) -> void | Engine::World::Level::Zone::setPosition | setPosition(position: Vec3) -> void (Zone method) | - | merge | merge into Engine::World::Level::Zone::setPosition; the direct variant is the HE:: internal executor. |
+| cpp:HE::api::scene::showZone | showZone(zone: int) -> void | Engine::World::Level::Zone::setVisible | setVisible(visible: bool) -> void (Zone method) | Show Zone | merge | merge into Engine::World::Level::Zone::setVisible(true). |
 | cpp:HE::api::scene::takeRequests | takeRequests() -> std::vector<Request> | (internal) | HE:: internal | - | remove | Same as above. |
 | cpp:HE::api::scene::zoneInfo | zoneInfo(zone: int) -> const ZoneInfo* | (internal) | HE:: internal | - | remove | Raw pointer, not scriptable. Zone::entities() / Zone::root() could be added later if wanted (not proposed). |
 
 ## Entity
 
-Entity lifecycle, lookup, visibility, object (HorizonCode class instance) mapping and per-entity save state. `Entity` is a uint32 handle, 0/null = none. `Object` is a distinct handle for HorizonCode instances (an object ref read as Int comes through as 0, so it must not alias Entity). Free functions take `entity` first; an `Entity` handle may expose them as methods (open question).
+Entity lifecycle, lookup, visibility, object (HorizonCode class instance) mapping and per-entity save state. `Entity` is a uint32 handle, 0/null = none. `Object` is a distinct handle for HorizonCode instances (an object ref read as Int comes through as 0, so it must not alias Entity). Free functions take `entity` first; the `Entity` handle also exposes them as methods (R5).
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -133,14 +133,14 @@ Cell streaming (`HE::CellRuntime`). Positions are world positions (floating orig
 | streaming.cellAt | cellAt(position: Vec3) -> x: Int, z: Int, exists: Bool; pure | Engine::World::Streaming::cellAt | cellAt(position: Vec3) -> StreamingCell | Cell At | keep | Without an active streamer returns {0,0,false}, indistinguishable from a real cell (0,0) outside the manifest; check `exists`. |
 | streaming.isLoaded | isLoaded(x: Int, z: Int) -> loaded: Bool; pure | Engine::World::Streaming::isLoaded | isLoaded(x: int, z: int) -> bool | Is Cell Loaded | keep | True only when the cell is fully built; false without a runtime. |
 | streaming.isSettled | isSettled(position: Vec3, radius: Float) -> settled: Bool; pure | Engine::World::Streaming::isSettled | isSettled(position: Vec3, radius: float) -> bool | Is Area Settled | keep | TRUE when nothing streams (nothing to wait for). Use after teleports. |
-| streaming.pin | pin(position: Vec3, radius: Float) -> handle: Int; exec | Engine::World::Streaming::pin | pin(position: Vec3, radius: float) -> StreamingPin | Pin Cells | keep | radius <= 0 uses the scene load radius. Null pin when nothing streams. |
+| streaming.pin | pin(position: Vec3, radius: Float) -> handle: Int; exec | Engine::World::Streaming::pin | pin(position: Vec3, radius: float) -> StreamingPin | Pin Cells | keep | radius <= 0 uses the level load radius. Null pin when nothing streams. |
 | streaming.unpin | unpin(handle: Int) -> ok: Bool; exec | Engine::World::Streaming::StreamingPin::unpin | unpin() -> bool (StreamingPin method) | Unpin Cells | rename | False if the pin is unknown. Optional C++ free form Streaming::unpin(StreamingPin). |
 | cpp:HE::api::streaming::install | install(HE::CellRuntime*) -> void | (internal) | HE:: internal | - | remove | App hook. |
 | cpp:HE::api::streaming::installed | installed() -> HE::CellRuntime* | (internal) | HE:: internal | - | remove | App accessor. |
 
 ## Water
 
-Two families. Landscape-bound calls take `terrain: Entity` (a Terrain/Landscape entity) and a `WaterBody`; lake calls take the lake `spline: Entity`; the Thema 179 step-5 calls (`surfaceAt`, `depthAt`, `flowAt`, `submergedShare`, `buoyancy`, `pollImmersion`, `disturb`) are world-space with no landscape handle. `WaterBody` is a value handle around the uint16 body id (0 = none, valid 1..65535, `isValid()`); it replaces the bare `int body` everywhere. Horizontal positions are `Vec2` (world X, Z); `level` is a WORLD height. Types: `WaterLevel { bool isWet; float level }`, `WaterSurface { bool isWet; float height }`, `ImmersionEvent { Entity entity; bool entered; float speed; Vec3 position }`.
+Two families. Landscape-bound calls take `terrain: Entity` (a Terrain/Landscape entity) and a `WaterBody`; lake calls take the lake `spline: Entity`; the Thema 179 step-5 calls (`surfaceAt`, `depthAt`, `flowAt`, `submergedShare`, `buoyancy`, `disturb`; entry and exit arrive as the events `onEnterWater` / `onLeaveWater`) are world-space with no landscape handle. `WaterBody` is a value handle around the uint16 body id (0 = none, valid 1..65535, `isValid()`); it replaces the bare `int body` everywhere. Horizontal positions are `Vec2` (world X, Z); `level` is a WORLD height. Types: `WaterLevel { bool isWet; float level }`, `WaterSurface { bool isWet; float height }`.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -163,7 +163,7 @@ Two families. Landscape-bound calls take `terrain: Entity` (a Terrain/Landscape 
 | water.flowAt | flowAt(x: Float, z: Float) -> flow: Vec3; pure | Engine::World::Water::flowAt | flowAt(position: Vec2) -> Vec3 | Water Flow At | keep | m/s in world axes; zero when dry. |
 | water.submerged | submerged(entity: Int) -> share: Float; pure | Engine::World::Water::submergedShare | submergedShare(entity: Entity) -> float | Get Submerged Share | rename | 0..1 as of the last physics step; 0 without physics. |
 | water.buoyancy | buoyancy(entity: Int) -> lift: Float; pure | Engine::World::Water::buoyancy | buoyancy(entity: Entity) -> float | Get Water Buoyancy | keep | Lift/weight ratio (1 floats); 0 without physics. |
-| water.pollImmersion | pollImmersion() -> entities: Int[], entered: Bool[], speeds: Float[], positions: Vec3[]; exec | Engine::World::Water::pollImmersion | pollImmersion() -> ImmersionEvent[] | Poll Water Immersion | keep | DESTRUCTIVE read, one consumer per frame; max 256 events; HorizonCode keeps four parallel arrays. Same poll-and-drain pattern as Physics pollJointBroken. |
+| water.pollImmersion | pollImmersion() -> entities: Int[], entered: Bool[], speeds: Float[], positions: Vec3[]; exec | Engine::World::Water::onEnterWater / onLeaveWater | onEnterWater(entity: Entity, speed: float, position: Vec3) and onLeaveWater(entity: Entity, speed: float, position: Vec3) (events) | On Enter Water / On Leave Water | replaced by event | R4: the destructive drain (one consumer per frame, max 256 events, four parallel arrays in HorizonCode) is gone; the engine delivers each entry/exit to every subscriber. `ImmersionEvent` is no longer public (its `entered` flag is the choice between the two events). Same pattern as Physics Joint::pollBroken (onJointBroken). |
 | water.disturb | disturb(x: Float, z: Float, radius: Float, strength: Float) -> void; exec | Engine::World::Water::disturb | disturb(position: Vec2, radius: float, strength: float) -> void | Disturb Water | keep | radius clamped 0.05..6 m, strength 0..1; needs a physics world (throttled warning otherwise); ring drifts with the local flow. |
 | water.setFlow | setFlow(terrain: Int, body: Int, x: Float, z: Float) -> ok: Bool; exec | Engine::World::Water::setFlow | setFlow(terrain: Entity, body: WaterBody, flow: Vec2) -> bool | Set Water Flow | keep | x,z are a world-axes velocity, not a position, hence `flow`. Clamped to +-50 m/s; non-finite or missing body returns false. |
 
@@ -221,27 +221,35 @@ NEW-SUBMODULE: `World::Trails` — ground deformation in snow/sand (footprints, 
 - `CloudType`: `MixedCumulus`, `FlatCumulus`, `CumulusCongestus`, `Stratocumulus`, `Cumulonimbus`.
 - `FogMode`: `Analytic`, `Volumetric`.
 - `NebulaQuality`: `Performance`, `High`, `Max`.
-- Types (not enums): `Zone`, `StreamingPin`, `StreamingCell`, `WaterBody`, `WaterLevel`, `WaterSurface`, `ImmersionEvent`, `Object`.
-- Internal only (HE::, not public): `EntityStateParts` {World=1, Script=2, All=3}, scene `RequestKind`.
+- Types (not enums): `Zone`, `StreamingPin`, `StreamingCell`, `WaterBody`, `WaterLevel`, `WaterSurface`, `Object`.
+- Internal only (HE::, not public): `EntityStateParts` {World=1, Script=2, All=3}, level `RequestKind`.
 
 ## Moved to other modules
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| event:OnLevelLoaded | onLevelLoaded() -> exec, elem=false | Engine::Scripting::Events::onLevelLoaded | onLevelLoaded() -> void | On Level Loaded | keep | Engine event belongs in Scripting::Events. Payload suggestion: scene as Asset<Scene>. |
+| event:OnLevelLoaded | onLevelLoaded() -> exec, elem=false | Engine::Scripting::Events::onLevelLoaded | onLevelLoaded() -> void | On Level Loaded | keep | Engine event belongs in Scripting::Events. Payload suggestion: level as Asset<Level>. |
 | event:OnLevelUnloaded | onLevelUnloaded() -> exec, elem=false | Engine::Scripting::Events::onLevelUnloaded | onLevelUnloaded() -> void | On Level Unloaded | keep | Same. |
+
+## Handles (member functions)
+
+The free functions above stay; methods are the second door in.
+
+- `Entity`: `entity.name()` ⇐ `Entity::name(entity)`, `entity.isValid()`, `entity.destroy()`, `entity.setVisible(v)` / `entity.isVisible()`, `entity.object()`, `entity.saveState()` / `hasSavedState()` / `applySavedState()`, `entity.position()` / `setPosition(p)` / `rotation()` / `setRotation(r)` / `scale()` / `setScale(s)` / `worldPosition()` / `setWorldPosition(p)` ⇐ `Transform::position(entity)` etc., `entity.distanceTo(other)` ⇐ `Transform::distance(a, b)`, `entity.submergedShare()` ⇐ `Water::submergedShare(entity)`, `entity.buoyancy()`. `entity.animator().setParam(name, value)` style sub-handles belong to the other modules (Animation, Physics) and are listed in their files.
+- `Object`: `object.destroy()` ⇐ `Entity::destroy(object)`, `object.entity()` ⇐ `Entity::owner(object)`.
+- `Zone`: `zone.setVisible(v)`, `zone.unload()`, `zone.position()`, `zone.setPosition(p)`, `zone.level()`, `zone.isValid()` (already methods; the old free `unloadZone(zone)` is not kept).
+- `StreamingPin`: `pin.unpin()` ⇐ `Streaming::unpin(pin)`, `pin.isValid()`.
+- `WaterBody`: `body.wetCellCount(terrain)` ⇐ `Water::wetCellCount(terrain, body)`, `body.spline(terrain)` ⇐ `Water::lakeSpline(terrain, body)`, `body.isValid()`.
+- Terrain/landscape entity: `terrain.water().paint(position, radius, falloff)` ⇐ `Water::paint(terrain, position, radius, falloff)` (likewise `erase`, `bodyAt`, `levelAt`, `createLake`, `convertToLake`, `setFlow`); lake spline entity: `spline.lake().setLevel(level)` ⇐ `Water::setLakeLevel(spline, level)` (likewise `reshape`, `dig`, `remove`, `body`).
 
 ## Open questions for the owner
 
-1. Entity save state (`saveState`/`hasSavedState`/`applySavedState`): keep in World::Entity (as here) or move to Storage::SaveGame as `saveEntityState` etc.? Same for Trails `saveToSaveGame`/`loadFromSaveGame`.
-2. Entity handle methods (`entity.name()`, `entity.isValid()`) in addition to the free functions, and the same for `Object` (`destroy`, `entity`)?
-3. `createLake` + `createLakeAtGround` (LakeLevelMode {Absolute, AboveGround}) and `paint` + `erase` (WaterBrushMode): merge or keep separate (kept separate here)?
-4. `pollImmersion` drains a queue (one consumer per frame): replace by an engine event in Scripting::Events?
-5. Weather vs Environment split of the six weather floats (here: Weather = rain, snow, wetness, flash, wind; the rest Environment). Accept, or put all env fields under Weather?
-6. `Transform::distance` returns -1 without a world; keep the magic value or return an optional?
-7. `Scene::hasPendingLevel`/`activatePendingLevel` use "Level" but HC labels say "Scene" and events say "Level": unify on Level or Scene?
-8. `Scene::load`/`availableScenes`/`Zone::scene` use `Asset<Scene>`; confirm scenes are Asset-typed (else keep String paths).
-9. `isLoaded(x, z)` could take a `StreamingCell`; `cellAt` returning `{0,0,false}` without a streamer is ambiguous.
-10. `Trails::pageCount` fits Core::Debug better; `World::Trails` vs `Rendering::Effects` home.
-11. Env field counts (45 float / 6 bool / 7 int / 10 color) come from the proposals and were not re-counted against the macros.
-12. `Zone` has no `isValid()` source today (zones unknown to the app return empty/0); confirm the handle semantics.
+1. Entity save state (`saveState`/`hasSavedState`/`applySavedState`): keep in World::Entity (as here) or move to Storage::SaveGame as `saveEntityState` etc.? Same for Trails `saveToSaveGame`/`loadFromSaveGame`. **Recommendation:** keep them here; they act on an entity or on the world's trail field, and Storage::SaveGame only provides the slot.
+2. `createLake` + `createLakeAtGround` (LakeLevelMode {Absolute, AboveGround}) and `paint` + `erase` (WaterBrushMode): merge or keep separate (kept separate here)? **Recommendation:** keep both pairs separate, the names say what happens and the HorizonCode nodes stay simple.
+3. Weather vs Environment split of the six weather floats (here: Weather = rain, snow, wetness, flash, wind; the rest Environment). Accept, or put all env fields under Weather? **Recommendation:** accept the split; Weather is what changes during play, Environment is the authored sky.
+4. `Transform::distance` returns -1 without a world; keep the magic value or return an optional? **Recommendation:** keep -1 as a documented value; optionals do not exist in HorizonCode and Lua.
+5. `Level::load`/`available`/`Zone::level` use `Asset<Level>`; confirm levels are Asset-typed (else keep String paths). **Recommendation:** use `Asset<Level>`; levels are already listed in the packed index.
+6. `isLoaded(x, z)` could take a `StreamingCell`; `cellAt` returning `{0,0,false}` without a streamer is ambiguous. **Recommendation:** make `isLoaded` take a `StreamingCell` and let `cellAt` return an invalid cell (`exists=false`) without a streamer.
+7. `Trails::pageCount` fits Core::Debug better; `World::Trails` vs `Rendering::Effects` home. **Recommendation:** keep Trails in World (it changes the ground, not a visual effect) and move `pageCount` to Core::Debug.
+8. Env field counts (45 float / 6 bool / 7 int / 10 color) come from the proposals and were not re-counted against the macros. **Recommendation:** have the implementer count against the X-macros when generating the module; no decision needed from the owner beyond that.
+9. `Zone` has no `isValid()` source today (zones unknown to the app return empty/0); confirm the handle semantics. **Recommendation:** `isValid()` is true while the app still knows the zone id; ids are never reused, so a stale handle stays invalid.

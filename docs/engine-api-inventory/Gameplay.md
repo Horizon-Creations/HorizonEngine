@@ -12,10 +12,11 @@ Read-only, derived on the spot from the character controller; safe for animation
 |---|---|---|---|---|---|---|
 | movement.speed | speed(entity: Int) -> speed: Float (pure) | Engine::Gameplay::Movement::speed | speed(entity: Entity) -> float | Get Speed | keep | Horizontal m/s only (length of x,z). |
 | movement.verticalSpeed | verticalSpeed(entity: Int) -> speed: Float (pure) | Engine::Gameplay::Movement::verticalSpeed | verticalSpeed(entity: Entity) -> float | Get Vertical Speed | keep | m/s, positive rising, negative falling. |
-| movement.isGrounded | isGrounded(entity: Int) -> grounded: Bool (pure) | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | keep | Survivor for all isGrounded variants. False when the entity has no character controller. Old physics.isGrounded (Physics module, HC "Is Grounded (Physics)") must be marked "merge into Engine::Gameplay::Movement::isGrounded" by the Physics consolidator. |
+| movement.isGrounded | isGrounded(entity: Int) -> grounded: Bool (pure) | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | keep | The single isGrounded in the engine (owner rule R6). physics.isGrounded, lua:isGrounded, python:isGrounded and cabi isGrounded all merge into it. False when the entity has no character controller. Member form: `entity.movement().isGrounded()`. |
 | movement.velocity | velocity(entity: Int) -> velocity: Vec3 (pure) | Engine::Gameplay::Movement::velocity | velocity(entity: Entity) -> Vec3 | Get Velocity | keep | Full character velocity m/s, zero vector without a controller. Overlaps physics.getVelocity (rigid body); kept separate because it reads the character controller, not a Body. |
 | movement.forwardAmount | forwardAmount(entity: Int) -> amount: Float (pure) | Engine::Gameplay::Movement::forwardAmount | forwardAmount(entity: Entity) -> float | Get Forward Amount | keep | Planar speed along facing in m/s (NOT a -1..1 fraction); negative = backwards. Uses the stored local rotation, so a child of a rotated parent reads wrong (known limit, not fixed by the rename). |
 | movement.rightAmount | rightAmount(entity: Int) -> amount: Float (pure) | Engine::Gameplay::Movement::rightAmount | rightAmount(entity: Entity) -> float | Get Right Amount | keep | Sideways speed m/s; negative = left. Same local-rotation limit as forwardAmount. |
+| lua:isGrounded | horizon.isGrounded(id) -> bool (ScriptContext.cpp; pure) | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | merge into Engine::Gameplay::Movement::isGrounded | Old flat Lua function (listed twice in ScriptContext.cpp); removed, Lua gets `horizon.gameplay.movement.isGrounded`. |
 | python:isGrounded | isGrounded(entity: long) -> bool (ScriptApi::isGrounded; pure) | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | merge into Engine::Gameplay::Movement::isGrounded | Old flat Python shim; removed, Python gets `horizon.gameplay.movement.isGrounded`. |
 | cabi:he::physics::isGrounded | isGrounded(entity: uint32_t) -> bool | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | merge into Engine::Gameplay::Movement::isGrounded | Old C ABI wrapper, removed with the C ABI (original proposal said keep; C ABI is gone, so it collapses into the one survivor). |
 | cpp:ScriptApi::isGrounded | isGrounded(physics: PhysicsWorld*, entityId: uint32_t) -> bool | Engine::Gameplay::Movement::isGrounded | isGrounded(entity: Entity) -> bool | Is Grounded | merge into Engine::Gameplay::Movement::isGrounded | ScriptApi stays an engine-internal helper (`HE::`) that implements the survivor via physics->isCharacterGrounded; false if physics is null. Not public API. |
@@ -63,22 +64,36 @@ Controller/character table: one process-global map controller -> character plus 
 | cpp:HE::api::player::setControllers | setControllers(controllers: const std::vector<uint32_t>&) -> void (PlayerHost hook) | HE::PlayerHost::setControllers | keep engine-internal | - | keep | App hook with no registry row, not part of Engine::. Moves out of the removed HE::api namespace into an internal header. |
 | cpp:HE::api::player::clear | clear() -> void (PlayerHost hook) | HE::PlayerHost::clear | keep engine-internal | - | keep | Same as setControllers. |
 
+## Polling replaced by events
+
+None. No function in this module is a poll*/drain-once function; Gameplay reads are pure state queries (isMoving, hasPath, isGrounded) and stay functions.
+
+## Handles (member functions)
+
+The free functions stay; methods are the second door in. Gameplay has one handle type, `Entity` (no sub-handle objects exist; each submodule hangs off the entity as an accessor).
+
+- Entity (Movement): `entity.movement().speed()` <= `Movement::speed(entity)`; likewise `verticalSpeed()`, `isGrounded()`, `velocity()`, `forwardAmount()`, `rightAmount()`.
+- Entity (Locomotion): `entity.locomotion().move(direction)` <= `Locomotion::move(entity, direction)`; likewise `look(yawDegrees, pitchDegrees)`, `setMaxSpeed(speed)`, `setOrientToMovement(enabled)`, `jump()`, `jumpWithSpeed(speed)`.
+- Entity (Navigation): `entity.navigation().moveTo(destination)` <= `Navigation::moveTo(entity, destination)`; likewise `stop()`, `isMoving()`, `hasPath()`, `remainingDistance()`, `setSpeed(speed)`.
+- Entity (Player, controller side): `controller.player().possess(character)` <= `Player::possess(controller, character)`; likewise `unpossess()`, `possessed()`.
+- Entity (Player, character side): `character.player().controllerOf()` <= `Player::controllerOf(character)`.
+- No handle: `controllerAt(index)` and `localPlayerCount()` take no entity and stay free functions only.
+
 ## New enums
 
 None. No row in this module has a closed string or magic-int parameter. Candidate (not proposed, see open questions): `MoveSpace {World, Camera}` for the Movement component's "Move Direction Is" property.
 
 ## Moved to other modules
 
-None. Gameplay rows that duplicate rows owned elsewhere are listed above as merges into Gameplay (the physics.isGrounded row belongs to the Physics inventory and must point here).
+None. Gameplay rows that duplicate rows owned elsewhere are listed above as merges into Gameplay (physics.isGrounded is merged into Movement::isGrounded, see R6).
 
 ## Open questions for the owner
 
-1. isGrounded home: Gameplay::Movement (character-controller state, chosen) versus Physics::Body. All four variants (movement.isGrounded, physics.isGrounded, python, C ABI) collapse into the Movement survivor; the Physics consolidator must mark physics.isGrounded "merge into Engine::Gameplay::Movement::isGrounded".
-2. jump / jumpWithSpeed: keep two functions (chosen; Lua/Python have no overloads), or one `jump(entity, speed = <authored>)`? Source facts conflict on whether speed 0 is a valid jump (one says yes, another says speed <= 0 is refused); needs a check in PhysicsWorld::jumpCharacter before any merge.
-3. Player handles: type them `Entity` (chosen, matches the proposals) or introduce distinct `PlayerController` / `PlayerCharacter` instance handle types? These are HorizonCode instance ids (P::Ref), not entt entities, so Entity is a simplification.
-4. player.character / player.controller merges: dropping them makes the common "local player's character" call two-step (`possessed(controllerAt(0))`). Keep them as thin Engine functions instead?
-5. Add `Locomotion::maxSpeed(entity)` as a read counterpart of setMaxSpeed (none exists today)?
-6. MoveSpace enum for "Move Direction Is" is a component property today, not a function parameter; expose as `Locomotion::setMoveSpace(entity, MoveSpace)` later? Values (World, Camera) unverified against the component.
-7. Locomotion::look pitch is accepted but unused; keep the parameter for forward compatibility or drop it?
-8. Navigation::moveTo changes from three floats to Vec3, which changes the Lua/Python call shape (`moveTo(agent, pos)`); accepted per the typed-parameter rule, flagged because old code split x/y/z on purpose for text scripts.
-9. forwardAmount/rightAmount read local rotation, so children of rotated parents are wrong; fix during the rename (use world rotation) or leave?
+1. jump / jumpWithSpeed: keep two functions (chosen; Lua/Python have no overloads), or one `jump(entity, speed = <authored>)`? Source facts conflict on whether speed 0 is a valid jump; needs a check in PhysicsWorld::jumpCharacter before any merge. **Recommendation:** keep two functions and document the speed <= 0 behaviour once verified.
+2. Player handles: type them `Entity` (chosen) or introduce distinct `PlayerController` / `PlayerCharacter` handle types? They are HorizonCode instance ids (P::Ref), not entt entities, so Entity is a simplification. **Recommendation:** keep `Entity` and revisit only if a real type-confusion bug shows up.
+3. player.character / player.controller merges: dropping them makes "local player's character" two-step (`possessed(controllerAt(0))`). **Recommendation:** keep the merge in the Engine API and keep the HC convenience nodes.
+4. Add `Locomotion::maxSpeed(entity)` as a read counterpart of setMaxSpeed? **Recommendation:** yes, it is a one-line getter and makes the setter symmetric.
+5. MoveSpace enum for "Move Direction Is" is a component property today; expose as `Locomotion::setMoveSpace(entity, MoveSpace)`? Values (World, Camera) unverified against the component. **Recommendation:** defer until the values are verified in the component.
+6. Locomotion::look pitch is accepted but unused; keep or drop? **Recommendation:** keep the parameter for forward compatibility and document it as ignored.
+7. Navigation::moveTo changes from three floats to Vec3, changing the Lua/Python call shape. **Recommendation:** accept it per the typed-parameter rule and list it in the migration notes.
+8. forwardAmount/rightAmount read local rotation, so children of rotated parents are wrong. **Recommendation:** fix it during the rename by using the world rotation.
