@@ -28,6 +28,7 @@
 #include "EditorAssetTypeCache.h"  // .hasset header sniff (the TYPE, not the extension)
 #include "ConsolePanel.h"          // the log sink behind Window ▸ Console
 #include "HcExecTrace.h"           // the runtime's exec listener behind the node highlighting
+#include "HcEditorUtil.h"          // the audio-bus pin dropdown
 #include "ThemeAssetPanel.h"       // applyProjectTheme — the project's theme, in the editor
 #include "TypeAssetPanel.h"        // the MCP type tools ask this tab whether it is dirty
 #include "ParticleGraphEditorPanel.h"        // …and the MCP particle tools ask this one
@@ -591,6 +592,13 @@ static std::string pickLaunchProject(const std::vector<std::string>& args,
 
 void EditorApplication::OnInit()
 {
+	// An audio-bus pin's dropdown (Settings.Audio.setVolume): the open project's buses.
+	HcEditorUtil::setAudioBusSource([this]
+	{
+		std::vector<std::string> out{ HE::api::settings::kMaster };
+		for (const HE::AudioBusDef& d : m_projectManager.currentProject().audioBuses.buses) out.push_back(d.name);
+		return out;
+	});
 	// A received collaboration snapshot replaces the whole world. Selection and
 	// undo history still hold entity handles from the world that just went away,
 	// so acting on them afterwards would touch freed storage.
@@ -9657,7 +9665,7 @@ void EditorApplication::dumpFrameHeadless()
 	r->SetOverlayCallback(nullptr);
 	{
 		// HE_DUMP_QUALITYPRESET=Low|Medium|High|Ultra: the quality preset for this
-		// capture only, taken the way a script's Set Quality Preset takes it while
+		// capture only, taken the way a script's Set Quality Level takes it while
 		// the preview plays — into the play-local copy that syncGraphicsSource and
 		// projectShadowSettings follow, so the project's file is never touched. It
 		// comes first: every override below (HE_DUMP_AA, HE_DUMP_GI, …) still wins
@@ -16712,26 +16720,40 @@ void EditorApplication::setPlayMode(bool play)
 			input().stickDeadzone   = playStickDeadzone();
 			input().triggerDeadzone = playTriggerDeadzone();
 			host.vsync         = true;
-			host.fullscreen    = false;
 			host.applyStickDeadzone = [this](float dz) { input().stickDeadzone = dz; };
+			// The display's modes are answered (a menu lists them and can pick one),
+			// the choice is recorded only: no applyDisplay.
+			host.displayModes = [this]
+			{
+				std::vector<HE::api::settings::DisplayMode> out;
+				if (window())
+					for (const HE::Window::DisplayModeInfo& m : window()->GetFullscreenModes())
+						out.push_back({ m.width, m.height, m.refreshRate });
+				return out;
+			};
+			host.windowResolution = [this]
+			{
+				HE::api::settings::DisplayMode m;
+				if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
+				{
+					SDL_GetWindowSizeInPixels(w, &m.width, &m.height);
+					if (const SDL_DisplayMode* d = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w))) m.refreshRate = d->refresh_rate;
+				}
+				return m;
+			};
+			// The player's gain, over the mixer's fader; resetPlayerGains at Play stop.
 			host.applyVolume = [this](const std::string& bus, std::optional<float> volume)
 			{
 				if (!m_audioEngine.isInitialized()) return;
-				const HE::AudioBusConfig& cfg = m_projectManager.currentProject().audioBuses;
-				const bool master = bus == HE::api::settings::kMaster;
-				float v = 1.0f;
-				if (volume)      v = *volume;
-				else if (master) v = cfg.masterVolume;
-				else if (const HE::AudioBusDef* def = cfg.find(bus)) v = def->volume;
-				if (master) { m_audioEngine.setMasterVolume(v); return; }
-				if (!m_audioEngine.hasBus(bus)) m_audioEngine.createBus(bus, v);
-				m_audioEngine.setBusVolume(bus, v);
+				const float gain = volume.value_or(1.0f);
+				if (bus == HE::api::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
+				m_audioEngine.setBusPlayerGain(bus, gain);
 			};
-			host.currentVolume = [this](const std::string& bus)
+			host.buses = [this]
 			{
-				if (!m_audioEngine.isInitialized()) return 1.0f;
-				return bus == HE::api::settings::kMaster ? m_audioEngine.getMasterVolume()
-				                                         : m_audioEngine.getBusVolume(bus);
+				std::vector<std::string> out;
+				for (const HE::AudioBusDef& d : m_projectManager.currentProject().audioBuses.buses) out.push_back(d.name);
+				return out;
 			};
 			// Graphics quality: the base is the project's own values once it has
 			// them (graphics.enabled), the editor's live Preferences otherwise —
@@ -16937,7 +16959,10 @@ void EditorApplication::setPlayMode(bool play)
 			input().stickDeadzone   = m_editorConfig.GamepadStickDeadzone;
 			input().triggerDeadzone = m_editorConfig.GamepadTriggerDeadzone;
 			if (m_audioEngine.isInitialized())
+			{
+				m_audioEngine.resetPlayerGains();
 				m_audioEngine.applyBusConfig(m_projectManager.currentProject().audioBuses);
+			}
 		}
 		// The session goes with the play session it belongs to. Before the
 		// hosts come down: leave() says goodbye on the wire, and a peer learns

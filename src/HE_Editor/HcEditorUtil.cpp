@@ -1945,8 +1945,14 @@ namespace
 	// engineParamChoices and engineParamHasChoices start here, so "has a list"
 	// and "the list is not empty" cannot disagree: if they did, a pin would flip
 	// between a text box and an empty dropdown.
-	enum class ChoiceSource { None, Vocabulary, Scenes, Assets, SaveFields };
+	enum class ChoiceSource { None, Vocabulary, Scenes, Assets, SaveFields, AudioBuses };
 	struct ParamSource { ChoiceSource from = ChoiceSource::None; HE::AssetType type = HE::AssetType::Unknown; };
+
+	std::function<std::vector<std::string>()>& audioBusSource()
+	{
+		static std::function<std::vector<std::string>()> s;
+		return s;
+	}
 
 	ParamSource paramSourceOf(const HorizonCode::Node& n, const std::string& param)
 	{
@@ -1957,6 +1963,7 @@ namespace
 		// what it takes — before the name rules below, which are the older rows'.
 		for (const HorizonCode::FuncParam& p : n.params)
 		{
+			if (p.name == param && p.typeName == HE::api::kAudioBusTypeName) return { S::AudioBuses };
 			if (p.name != param || p.typeName.rfind("asset:", 0) != 0) continue;
 			const std::string kind = p.typeName.substr(6);
 			if (kind == HE::assetTypeName(HE::AssetType::Scene)) return { S::Scenes };
@@ -2098,8 +2105,14 @@ bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
 		case ChoiceSource::Scenes:     return cm && !cm->sceneFiles()->empty();
 		case ChoiceSource::Assets:     return cm && !cm->assetFiles(src.type)->empty();
 		case ChoiceSource::SaveFields: return hasSaveFields(n.s, cm);
+		case ChoiceSource::AudioBuses: return static_cast<bool>(audioBusSource());
 	}
 	return false;
+}
+
+void setAudioBusSource(std::function<std::vector<std::string>()> source)
+{
+	audioBusSource() = std::move(source);
 }
 
 std::vector<std::string> engineParamChoices(const HorizonCode::Node& n,
@@ -2120,6 +2133,7 @@ std::vector<std::string> engineParamChoices(const HorizonCode::Node& n,
 			if (cm) for (const auto& a : *cm->assetFiles(src.type)) out.push_back(a.path);
 			break;
 		case ChoiceSource::SaveFields: out = saveFieldChoices(n.s, cm); break;
+		case ChoiceSource::AudioBuses: if (audioBusSource()) out = audioBusSource()(); break;
 	}
 	return out;
 }

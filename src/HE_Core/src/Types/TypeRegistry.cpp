@@ -166,6 +166,27 @@ StructDef builtinPhysicsContact()
     return d;
 }
 
+// Settings.Display.DisplayResolution: one display mode, what availableResolutions
+// lists and setResolution takes.
+StructDef builtinDisplayResolution()
+{
+    StructDef d;
+    d.name      = "DisplayResolution";
+    d.assetPath = kDisplayResolutionStruct;
+    for (const auto& [name, type] : { std::pair{ "width", HorizonCode::PinType::Int },
+                                      std::pair{ "height", HorizonCode::PinType::Int },
+                                      std::pair{ "refreshRate", HorizonCode::PinType::Float } })
+    {
+        StructField field;
+        field.name = name;
+        field.type = type;
+        field.defaultValue = type == HorizonCode::PinType::Int ? HorizonCode::Value::ofInt(0)
+                                                               : HorizonCode::Value::ofFloat(0.0f);
+        d.fields.push_back(std::move(field));
+    }
+    return d;
+}
+
 } // namespace
 
 struct TypeRegistry::Impl
@@ -185,7 +206,7 @@ struct TypeRegistry::Impl
         for (EnumDef d : { builtinQualityLevel(), builtinQualitySetting(), builtinHardwareProperty() })
             enums[d.assetPath] = std::move(d);
         for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
-        for (StructDef d : { builtinPhysicsContact() }) structs[d.assetPath] = std::move(d);
+        for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution() }) structs[d.assetPath] = std::move(d);
     }
 };
 

@@ -3,7 +3,9 @@
 #include <HorizonCode/HorizonCodeRuntime.h>   // Ctx::runtime (who is calling)
 #include <Types/UUID.h>                       // HE::UUID (content::*Id asset handles)
 #include <Project/QualitySettings.h>            // settings::Host carries the project's graphics + shadows
+#include <Types/Enums.h>                      // HE::WindowMode (settings::Values)
 #include <glm/glm.hpp>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -1279,19 +1281,13 @@ namespace app {
     // discovering it per notification.
     bool notifyAvailable(Ctx&);
 
-    // ── The PLAYER's display settings (see namespace settings) ──────────────
-    // Over what the export configured (config.json GameVSync / GameWindowMode),
-    // applied at once and persisted with settings.save. setFullscreen(false)
-    // goes back to the configured mode, or to a window when that mode WAS
-    // fullscreen — a game exported borderless stays borderless. The getters
-    // answer the player's choice, else the configured one.
-    //
-    // In play-in-editor both are recorded and saved but not applied: the
-    // window is the editor's.
+    // ── The PLAYER's VSync (see namespace settings; the window mode is there) ──
+    // Over what the export configured (config.json GameVSync), applied at once
+    // and persisted with settings::save. The getter answers the player's
+    // choice, else the configured one. In play-in-editor it is recorded and
+    // saved but not applied: the window is the editor's.
     void setVSync(bool enabled);
     bool vsync();
-    void setFullscreen(bool fullscreen);
-    bool isFullscreen();
 }
 
 // ── A second window (A5, docs/he-apps-plan.md §13.3) ─────────────────────────
@@ -2388,9 +2384,9 @@ namespace prefs {
 // changes its defaults later still reaches every player who did not override
 // them. The same reasoning as the binding overrides (input.rebindBegin).
 //
-// The rows that change them are spread over the groups they belong to
-// (input.setStickDeadzone, camera.setStickSensitivityScale, app.setVSync, …);
-// what lives here is the store, the persistence and the volume rows.
+// The public face is Engine::Settings (Graphics, Audio, Display, Controls);
+// what lives here is the store and its persistence, with a few setters still
+// filed under their old groups (input::setStickDeadzone, camera::…, app::setVSync).
 //
 // Changes apply AT ONCE, through the Host the application installs, and last
 // for the session. save() writes them to prefs (one key, "settings", holding
@@ -2398,13 +2394,26 @@ namespace prefs {
 // Nothing is written until save — the same contract as input.saveBindings, so
 // a menu's slider does not hit the disk on every step of a drag.
 namespace settings {
+    // One display mode in pixels (Window::DisplayModeInfo, without HE_Core's window).
+    struct DisplayMode
+    {
+        int   width = 0, height = 0;
+        float refreshRate = 0.0f;
+        bool operator==(const DisplayMode& o) const
+        { return width == o.width && height == o.height && std::fabs(refreshRate - o.refreshRate) < 0.01f; }
+    };
     struct Values
     {
         std::optional<float> stickDeadzone;           // 0..0.9
         std::optional<float> stickSensitivityScale;   // 0.05..10
         std::optional<bool>  stickInvertY;
+        std::optional<float> mouseSensitivityScale;   // 0.05..10, on every rig's own mouse sensitivity
+        std::optional<bool>  mouseInvertY;
         std::optional<bool>  vsync;
-        std::optional<bool>  fullscreen;
+        std::optional<HE::WindowMode> windowMode;
+        // Exclusive fullscreen's mode; applied only while windowMode is Fullscreen.
+        std::optional<DisplayMode>    resolution;
+        // The player's gain per bus, a FACTOR on the mixer's own (1 = as authored).
         std::map<std::string, float> volumes;          // bus → 0..2, kMaster = master
         // The player's graphics choice (HE::QualityPreset, ProjectSettings.h): a
         // named preset, then single values over it (HE::qualityFieldName). Both
@@ -2453,17 +2462,23 @@ namespace settings {
     {
         float stickDeadzone = 0.15f;
         bool  vsync         = true;
-        bool  fullscreen    = false;
+        HE::WindowMode windowMode = HE::WindowMode::Windowed;
         std::function<void(float)> applyStickDeadzone;
         std::function<void(bool)>  applyVSync;
-        std::function<void(bool)>  applyFullscreen;
-        // One bus (kMaster = master) whose player volume changed. nullopt =
-        // the player no longer overrides it: back to the project's own (the
-        // mixer's authored value). Only the buses that changed are called, so
-        // a bus a script turned down (audio.setBusVolume) is left alone.
+        // The window mode in force, and the exclusive mode with it (only ever
+        // given with Fullscreen; nullopt = desktop fullscreen).
+        std::function<void(HE::WindowMode, const std::optional<DisplayMode>&)> applyDisplay;
+        // The modes of the display the window is on, and the window's own size
+        // (with the display's rate) for resolution() outside exclusive fullscreen.
+        std::function<std::vector<DisplayMode>()> displayModes;
+        std::function<DisplayMode()>              windowResolution;
+        // One bus (kMaster = master) whose player gain changed. nullopt = the
+        // player no longer sets it: factor 1. Only the buses that changed are
+        // called; the mixer's own fader (project value, a script's fade) is not
+        // touched — the two multiply (AudioEngine::setBusPlayerGain).
         std::function<void(const std::string& bus, std::optional<float> volume)> applyVolume;
-        // What a bus is at now, for volume() when the player never set it.
-        std::function<float(const std::string& bus)> currentVolume;
+        // The project's buses (AudioBusConfig names, without Master).
+        std::function<std::vector<std::string>()> buses;
         // The project's graphics and shadows, as the application holds them when it
         // installs: what the quality rows fall back to and what reset() returns to.
         HE::ProjectGraphics       baseGraphics;
@@ -2510,13 +2525,34 @@ namespace settings {
     std::string toJson(const Values& v);
     bool        fromJson(const std::string& json, Values& out);
 
-    // ── Rows ──
-    // Volume is linear gain on a mixer bus, kMaster ("Master") for everything
-    // at once; 0..2 like the mixer's faders. A bus the project has not
-    // authored is created. volume() answers the player's value, else the bus's
-    // current one (1 when neither is known).
+    // ── Audio ──
+    // The player's gain on a mixer bus, kMaster ("Master") for everything at
+    // once; 0..2, multiplied with the bus's own fader. volume() answers the
+    // player's value, 1 (as authored) when never set. buses() is Master and
+    // then the project's buses.
     void  setVolume(const std::string& bus, float volume);
     float volume(const std::string& bus);
+    std::vector<std::string> buses();
+
+    // ── Display ──
+    // The window mode applies at once (the editor's Play records it only). A
+    // resolution is exclusive fullscreen's: refused (false, logged) for a mode
+    // availableResolutions() does not list, and in Windowed / Borderless
+    // ignored (debug log, false). resolution() is the chosen mode in Fullscreen,
+    // else the window's own size; zeros without a host.
+    void        setWindowMode(HE::WindowMode mode);
+    HE::WindowMode windowMode();
+    bool        setResolution(const DisplayMode& mode);
+    DisplayMode resolution();
+    std::vector<DisplayMode> availableResolutions();
+
+    // ── Mouse look (the rig controller reads values() itself) ──
+    // A scale on every rig's own mouse sensitivity (1 = as designed, 0.05..10),
+    // and invert Y over the mouse's pitch (off until chosen).
+    void  setMouseSensitivityScale(float scale);
+    float mouseSensitivityScale();
+    void  setMouseInvertY(bool invert);
+    bool  mouseInvertY();
     // ── Graphics quality (HE::QualityPreset) ──
     // The player's choice, applied through Host::applyQuality and kept by save().
     // A preset name is case-insensitive ("Low", "Medium", "High", "Ultra");
@@ -2546,15 +2582,6 @@ namespace settings {
     //                 or level out of range.
     int  qualityLevel(int setting);
     bool setQualityLevel(int setting, int level);
-    // The engine's settings as an OBJECT: engineSettings() hands out one fixed
-    // reference (kEngineSettingsRef, never an id a HorizonCode instance can have),
-    // and qualityOf / setQualityOf are the two rows above taking it first, so a
-    // graph can pass "the settings" around and ask it. The value of the reference
-    // is not looked at (0 works too); there is only one set of settings.
-    inline constexpr uint32_t kEngineSettingsRef = 0xE5000001u;
-    uint32_t engineSettings();
-    int      qualityOf(uint32_t engine, int setting);
-    bool     setQualityOf(uint32_t engine, int setting, int level);
 
     // ── Automatic quality ──
     // The game moves its OVERALL level by itself to hold the project's target frame
@@ -3366,6 +3393,10 @@ struct ApiParam
     // and accept that object, or the bare id, as the argument.
     const char* handle = "";
 };
+
+// The typeName of a String pin that names an audio bus (Engine::Audio::AudioBus):
+// the graph editor offers the project's buses there; a script passes the name.
+inline constexpr const char* kAudioBusTypeName = "audiobus";
 
 // The node pin an engine-row parameter becomes. One function for every place that
 // mirrors a row's pins onto a node (the add menu, a pasted graph, the MCP tools,

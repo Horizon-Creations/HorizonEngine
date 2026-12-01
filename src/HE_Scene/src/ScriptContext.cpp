@@ -446,7 +446,7 @@ static int lua_horizon_hideCursor(lua_State* L)
 // nested structs = nested tables. Missing fields keep the definition default;
 // unknown keys are ignored. Depth-capped so a self-referencing table degrades
 // instead of recursing forever.
-static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth);
+static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth, const char* typeHint = nullptr);
 static void luaPushStructTable(lua_State* L, const HorizonCode::Value& v, int depth);
 
 static void luaPushVec3Table(lua_State* L, const glm::vec3& v)
@@ -725,7 +725,7 @@ static HorizonCode::Value luaToFieldValue(lua_State* L, int idx, const HE::Struc
     }
 }
 
-static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth)
+static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth, const char* typeHint)
 {
     using P = HorizonCode::PinType;
     HorizonCode::Value v; v.type = P::Struct;
@@ -733,6 +733,8 @@ static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth)
     idx = lua_absindex(L, idx);
     lua_getfield(L, idx, "__type");
     if (lua_isstring(L, -1)) v.typeName = lua_tostring(L, -1);
+    // A typed pin (Settings.Display.setResolution) names its struct: a plain table will do.
+    else if (typeHint) v.typeName = typeHint;
     lua_pop(L, 1);
     HE::StructDef def;
     if (!HE::TypeRegistry::instance().getStruct(v.typeName, def)) return v;
@@ -838,6 +840,11 @@ static int lua_engine_dispatch(lua_State* L)
             }
             ++idx;
             args.push_back(HorizonCode::Value::ofVec3({ xyz[0], xyz[1], xyz[2] }));
+            continue;
+        }
+        if (p.type == HorizonCode::PinType::Struct && !p.isArray && p.typeName && *p.typeName)
+        {
+            args.push_back(luaToStructValue(L, idx++, 0, p.typeName));
             continue;
         }
         args.push_back(luaReadValue(L, idx, p.type));

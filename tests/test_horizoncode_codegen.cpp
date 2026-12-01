@@ -1399,10 +1399,11 @@ TEST_CASE("codegen parity: player_settings (the settings rows reach one store id
 	HE::api::settings::Host host;
 	host.stickDeadzone = 0.15f;
 	host.vsync         = true;
-	host.fullscreen    = false;
 	host.applyStickDeadzone = [&](float dz) { calls.push_back("dz " + std::to_string(dz)); };
 	host.applyVSync         = [&](bool on) { calls.push_back(on ? "vsync on" : "vsync off"); };
-	host.applyFullscreen    = [&](bool on) { calls.push_back(on ? "full on" : "full off"); };
+	host.applyDisplay       = [&](HE::WindowMode m, const std::optional<HE::api::settings::DisplayMode>&)
+	{ calls.push_back(m == HE::WindowMode::Fullscreen ? "full on" : "full off"); };
+	host.buses              = [] { return std::vector<std::string>{ "Music" }; };
 	host.applyVolume = [&](const std::string& bus, std::optional<float> v)
 	{ calls.push_back("vol " + bus + (v ? " " + std::to_string(*v) : " project")); };
 	HE::api::settings::install(std::move(host));
@@ -1414,13 +1415,14 @@ TEST_CASE("codegen parity: player_settings (the settings rows reach one store id
 	CHECK(p.var("dz").f == doctest::Approx(0.25f));
 	CHECK(p.var("scale").f == doctest::Approx(1.5f));
 	CHECK(p.var("invert").b);
+	CHECK(p.var("mouse").f == doctest::Approx(2.0f));
 	CHECK_FALSE(p.var("vsync").b);
-	CHECK(p.var("full").b);
+	CHECK(p.var("mode").i == 2);   // Settings.Display.WindowMode::Fullscreen
 	CHECK(p.var("music").f == doctest::Approx(0.5f));
 
 	const std::vector<std::string> one = {
 		"dz " + std::to_string(0.25f), "vsync off", "full on", "vol Music " + std::to_string(0.5f),
-		// resetToDefaults: every hook back to the base, the bus to the project's.
+		// Settings.reset: every hook back to the base, the bus to the project's.
 		"dz " + std::to_string(0.15f), "vsync on", "full off", "vol Music project" };
 	REQUIRE(calls.size() == one.size() * 2);
 	for (size_t i = 0; i < one.size(); ++i)
@@ -1430,7 +1432,7 @@ TEST_CASE("codegen parity: player_settings (the settings rows reach one store id
 		CHECK(calls[one.size() + i] == one[i]);     // compiled
 	}
 
-	// settings.save may have written into whatever sandbox an earlier case
+	// Settings.save may have written into whatever sandbox an earlier case
 	// left set; take the key back out so no later case loads it.
 	HE::api::Ctx ctx;
 	HE::api::prefs::remove(ctx, HE::api::settings::kPrefsKey);
@@ -1488,15 +1490,15 @@ TEST_CASE("codegen parity: quality_settings (the quality rows reach one store id
 	ParityPair p("fix/quality_settings");
 	p.fire("Apply");
 
-	// Low, then textureQuality 1 over it: no longer a preset, so Custom, and the
-	// value reads back as set.
-	CHECK(p.var("preset").s == "Custom");
+	// Low, then textureQuality 1 over it: no longer a preset, so Custom (4), and
+	// the value reads back as set.
+	CHECK(p.var("preset").i == 4);
 	CHECK(p.var("tex").f == doctest::Approx(1.0f));
 
 	const std::vector<std::string> one = {
-		"Low tex 0 shadow 1024 on",       // setQualityPreset("Low")
-		"Custom tex 1 shadow 1024 on",    // setQualityValue("textureQuality", 1)
-		"Custom tex 2 shadow 2048 off",   // resetToDefaults: the base, as it was handed over
+		"Low tex 0 shadow 1024 on",       // setLevel(Overall, Low)
+		"Custom tex 1 shadow 1024 on",    // setValue(textureQuality, 1)
+		"Custom tex 2 shadow 2048 off",   // Settings.reset: the base, as it was handed over
 	};
 	REQUIRE(calls.size() == one.size() * 2);
 	for (size_t i = 0; i < one.size(); ++i)
@@ -1509,7 +1511,7 @@ TEST_CASE("codegen parity: quality_settings (the quality rows reach one store id
 	HE::api::settings::resetToDefaults();
 }
 
-TEST_CASE("codegen parity: quality_levels (the engine's enums and the settings object, interpreted and compiled)")
+TEST_CASE("codegen parity: quality_levels (the Settings enums, interpreted and compiled)")
 {
 	HE::api::settings::resetToDefaults();
 	std::vector<std::string> calls;
@@ -1523,8 +1525,8 @@ TEST_CASE("codegen parity: quality_levels (the engine's enums and the settings o
 
 	ParityPair p("fix/quality_levels");
 	p.fire("Apply");
-	// Textures set to Low through the object, read back as Low, and the Switch on the
-	// built-in enum took its "low" branch: the same in both halves.
+	// Textures set to Low, read back as Low, and the Switch on the enum took its
+	// "low" branch: the same in both halves.
 	CHECK(p.var("route").s == "low");
 
 	p.fire("Shadows");

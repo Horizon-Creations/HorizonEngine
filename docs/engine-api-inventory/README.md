@@ -275,7 +275,7 @@ Every module file ends with "Open questions for the owner". The cross-module que
 ### Queue for the remaining modules (owner: "mach den rest", 2026-12-01)
 One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/ScriptContext, one build tree); commit + push after each agent; at most ~50 new rows per agent. Old rows of a module go when it moves.
 1. done — Rendering (333fc440d, 6917e222e), Camera Shake asset (8b78222e9)
-2. Settings complete (Settings.md) + the rows it absorbs: camera stick rows, app.vsync/fullscreen, settings.volume, hardware.recommended*, input deadzone; template settings menu. Full suite + CI checkpoint after it.
+2. done — Settings complete (Settings.md) + the rows it absorbs: camera stick rows, app.vsync/fullscreen, settings.volume, hardware.recommended*, input deadzone; template settings menu. Full suite + CI checkpoint after it.
 3. Core (math, time, datetime, string, json, random, timer, print/log, debug)
 4. World + Content (Level instead of Scene, entity, transform, streaming, water, trail, content)
 5. Physics + Animation
@@ -287,3 +287,11 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 11. Platform (hardware, app, window, clipboard, process)
 12. Scripting (hc, events). Checkpoint.
 13. Step 10: HE::api, C ABI, horizon.* root. 14. Step 11: docs + release notes.
+
+### Done: Settings module, step 4c
+- **Rows (35):** `Settings.{save,reset}`; `Settings.Graphics.*` (11: level/setLevel, value/setValue, renderScale/setRenderScale, isAutoQuality/setAutoQuality, autoQualityLevel, recommendedLevel(+Reason)); `Settings.Audio.{setVolume,volume,buses}`; `Settings.Display.*` (7: window mode, resolution, availableResolutions, VSync); `Settings.Controls.*` (10: stick deadzone/look/invert and the mouse twins, the owner follow-up). Headers `Engine/Settings/*.h`, `Engine/Audio/AudioBus.h`; impl `src/Engine/Settings.cpp`.
+- **Gone:** every `settings.*` row, `app.{setVSync,vsync,setFullscreen,isFullscreen}`, the four `camera.*Stick*` rows, `hardware.recommendedPreset(Reason)`, `input.{setStickDeadzone,stickDeadzone}`; `HE::api::app::{setFullscreen,isFullscreen}` and `settings::{engineSettings,qualityOf,setQualityOf}`.
+- **Enums:** `QualityLevel`, `QualitySetting` (+VFX), `QualityField` (1:1 with `qualityFieldName`, tested), `WindowMode`. **Struct:** built-in `engine:Settings.Display.DisplayResolution` (its three rows and `Audio.buses` are Thunk rows; Lua/Python take a plain table/dict). **AudioBus:** a String pin typed `audiobus` (old `audio.setBusVolume` is now named "Set Bus Volume (Runtime)"), dropdown from the project's buses (`HcEditorUtil::setAudioBusSource`).
+- **Store:** `Values::fullscreen` → `windowMode` + `resolution` (old `"fullscreen"` key still read); `Host::applyFullscreen/currentVolume` → `applyDisplay/displayModes/windowResolution/buses`. Player volume is a separate factor (`AudioEngine::setBusPlayerGain`), so `volume()` is 1 when unset.
+- **Exclusive fullscreen:** `Window::GetFullscreenModes/SetFullscreenMode` (SDL3 display modes), applied by the game; the editor's Play lists modes, records only. Not tried on a real display.
+- **Open:** VSync/window mode in PIE are recorded only (as before). VFX has no quality fields (setLevel(VFX) warns, false). Project × runtime volume split is the Audio step's (`Mixer::setVolume`). The built-in `engine:QualityLevel/QualitySetting` enums stay for now (no row uses them).

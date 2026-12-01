@@ -48,7 +48,7 @@ std::string groupOf(const char* id)
 const std::set<std::string> kNotRun = {
     "anticheat", "app", "clipboard", "cursor", "datetime", "db", "dialog", "fs",
     "http", "log", "net", "prefs", "print", "process", "random", "save", "scene",
-    "settings", "streaming", "time", "timer", "window",
+    "Settings", "streaming", "time", "timer", "window",
 };
 
 // A deterministic argument of the pin's type. Ints are the probe entity, so the
@@ -194,6 +194,8 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     // (EngineApi.cpp, kThunkRows), so it has to show up here.
     std::sort(thunks.begin(), thunks.end());
     CHECK(thunks == std::vector<std::string>{
+        "Settings.Audio.buses", "Settings.Display.availableResolutions",
+        "Settings.Display.resolution", "Settings.Display.setResolution",
         "net.callAllClients", "net.callClient", "net.callServer",
         "physics.pollJointBroken", "physics.raycastAll",
         "save.create", "save.load",

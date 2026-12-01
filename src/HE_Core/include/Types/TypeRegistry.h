@@ -145,6 +145,9 @@ inline constexpr const char* kHardwarePropertyEnum = "engine:HardwareProperty";
 // Physics.Contact {point, normal, relativeVelocity: Vec3}: the payload of the public
 // API's OnCollisionEnter (Engine::Physics::Contact in C++).
 inline constexpr const char* kPhysicsContactStruct = "engine:Physics.Contact";
+// Settings.Display.DisplayResolution {width, height: Int, refreshRate: Float}: one display
+// mode (Engine::Settings::Display::DisplayResolution in C++).
+inline constexpr const char* kDisplayResolutionStruct = "engine:Settings.Display.DisplayResolution";
 
 // Process-global registry of every loaded struct/enum definition. Thread-safe
 // (script bootstrap and codegen run off the main thread).

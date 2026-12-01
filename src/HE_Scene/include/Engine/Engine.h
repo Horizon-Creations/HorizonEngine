@@ -15,6 +15,8 @@
 #include <Engine/Rendering/Camera.h>
 #include <Engine/Rendering/Material.h>
 #include <Engine/Rendering/Effects.h>
+#include <Engine/Audio/AudioBus.h>
+#include <Engine/Settings/Settings.h>
 #include <Engine/Physics/Contact.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>

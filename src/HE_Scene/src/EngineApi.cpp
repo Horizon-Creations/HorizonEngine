@@ -7276,15 +7276,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "app.notifyAvailable", "App", false, {}, {{"available", P::Bool}},
             "HE::api::app::notifyAvailable",
             [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::notifyAvailable(c)) }; } });
-        // The player's display settings (settings, PlayerSettings.cpp).
-        t.push_back({ "app.setVSync", "App", true, {{"enabled", P::Bool}}, {}, "HE::api::app::setVSync",
-            [](Ctx&, const VV& a){ app::setVSync(aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.vsync", "App", false, {}, {{"enabled", P::Bool}}, "HE::api::app::vsync",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(app::vsync()) }; } });
-        t.push_back({ "app.setFullscreen", "App", true, {{"fullscreen", P::Bool}}, {}, "HE::api::app::setFullscreen",
-            [](Ctx&, const VV& a){ app::setFullscreen(aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.isFullscreen", "App", false, {}, {{"fullscreen", P::Bool}}, "HE::api::app::isFullscreen",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(app::isFullscreen()) }; } });
         t.push_back({ "app.setAutostart", "App", true, {{"enabled", P::Bool}}, {},
             "HE::api::app::setAutostart",
             [](Ctx& c, const VV& a){ app::setAutostart(c, aB(a, 0)); return VV{}; } });
@@ -7396,75 +7387,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "prefs.clear", "Prefs", true, {}, {}, "HE::api::prefs::clear",
             [](Ctx& c, const VV&){ prefs::clear(c); return VV{}; } });
 
-        // Player settings: the store behind input.setStickDeadzone,
-        // camera.setStickSensitivityScale, app.setVSync … and the volume rows.
-        t.push_back({ "settings.setVolume", "Settings", true, {{"bus", P::String}, {"volume", P::Float}}, {}, "HE::api::settings::setVolume",
-            [](Ctx&, const VV& a){ settings::setVolume(aS(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "settings.volume", "Settings", false, {{"bus", P::String}}, {{"volume", P::Float}}, "HE::api::settings::volume",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(settings::volume(aS(a, 0))) }; } });
-        t.push_back({ "settings.save", "Settings", true, {}, {{"ok", P::Bool}}, "HE::api::settings::save",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::save()) }; } });
-        t.push_back({ "settings.resetToDefaults", "Settings", true, {}, {}, "HE::api::settings::resetToDefaults",
-            [](Ctx&, const VV&){ settings::resetToDefaults(); return VV{}; } });
-        // Graphics quality as a player setting (HE::QualityPreset): a menu picks a
-        // preset, or moves single values; Save Settings keeps the choice. Free
-        // functions over the settings store, like the volume rows. Single values
-        // are addressed by name (qualityFields) so five rows cover every regulator.
-        t.push_back({ "settings.setQualityPreset", "Settings", true, {{"preset", P::String}}, {{"ok", P::Bool}}, "HE::api::settings::setQualityPreset",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(settings::setQualityPreset(aS(a, 0))) }; } });
-        t.push_back({ "settings.qualityPreset", "Settings", false, {}, {{"preset", P::String}}, "HE::api::settings::qualityPreset",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(settings::qualityPreset()) }; } });
-        t.push_back({ "settings.qualityPresetNames", "Settings", false, {}, {{"presets", P::String, /*isArray=*/true}}, "HE::api::settings::qualityPresetNames",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& n : settings::qualityPresetNames()) arr.items.push_back(Value::ofString(std::move(n)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "settings.setQualityValue", "Settings", true, {{"field", P::String}, {"value", P::Float}}, {{"ok", P::Bool}}, "HE::api::settings::setQualityValue",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(settings::setQualityValue(aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "settings.qualityValue", "Settings", false, {{"field", P::String}}, {{"value", P::Float}}, "HE::api::settings::qualityValue",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(settings::qualityValue(aS(a, 0))) }; } });
-        t.push_back({ "settings.qualityFields", "Settings", false, {}, {{"fields", P::String, /*isArray=*/true}}, "HE::api::settings::qualityFields",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& n : settings::qualityFields()) arr.items.push_back(Value::ofString(std::move(n)));
-                return VV{ std::move(arr) }; } });
-
-        // The same settings as LEVELS, per area, over the engine's own enums
-        // (QualitySetting in, QualityLevel out), so a graph asks "how good are the
-        // shadows?" and switches on the answer. Two shapes: plain get/set, and the
-        // same two taking the engine-settings OBJECT (a Ref) from settings.engine —
-        // one fixed reference, there is only one set of settings.
-        t.push_back({ "settings.engine", "Settings", false, {}, {{"settings", P::Ref}}, "HE::api::settings::engineSettings",
-            [](Ctx&, const VV&){ return VV{ Value::ofRef(settings::engineSettings()) }; } });
-        t.push_back({ "settings.qualityLevel", "Settings", false,
-            { enumP("setting", HE::kQualitySettingEnum) }, { enumP("level", HE::kQualityLevelEnum) },
-            "HE::api::settings::qualityLevel",
-            [](Ctx&, const VV& a){ return VV{ ofEnum(settings::qualityLevel(aI(a, 0)), HE::kQualityLevelEnum) }; } });
-        t.push_back({ "settings.setQualityLevel", "Settings", true,
-            { enumP("setting", HE::kQualitySettingEnum), enumP("level", HE::kQualityLevelEnum) },
-            {{"ok", P::Bool}}, "HE::api::settings::setQualityLevel",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(settings::setQualityLevel(aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "settings.qualityOf", "Settings", false,
-            { {"settings", P::Ref}, enumP("setting", HE::kQualitySettingEnum) }, { enumP("level", HE::kQualityLevelEnum) },
-            "HE::api::settings::qualityOf",
-            [](Ctx&, const VV& a){ return VV{ ofEnum(settings::qualityOf(aR(a, 0), aI(a, 1)), HE::kQualityLevelEnum) }; } });
-        t.push_back({ "settings.setQualityOf", "Settings", true,
-            { {"settings", P::Ref}, enumP("setting", HE::kQualitySettingEnum), enumP("level", HE::kQualityLevelEnum) },
-            {{"ok", P::Bool}}, "HE::api::settings::setQualityOf",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(settings::setQualityOf(aR(a, 0), aI(a, 1), aI(a, 2))) }; } });
-
-        // Automatic quality: the game holds its target frame rate by moving the overall level
-        // (HE::QualityGovernor). The player's switch, saved with the rest of the settings.
-        t.push_back({ "settings.autoQuality", "Settings", false, {}, {{"enabled", P::Bool}},
-            "HE::api::settings::autoQuality",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::autoQuality()) }; } });
-        t.push_back({ "settings.setAutoQuality", "Settings", true, {{"enabled", P::Bool}}, {{"ok", P::Bool}},
-            "HE::api::settings::setAutoQuality",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(settings::setAutoQuality(aB(a, 0))) }; } });
-        t.push_back({ "settings.autoQualityLevel", "Settings", false, {}, { enumP("level", HE::kQualityLevelEnum) },
-            "HE::api::settings::autoQualityLevel",
-            [](Ctx&, const VV&){ return VV{ ofEnum(settings::autoQualityLevel(), HE::kQualityLevelEnum) }; } });
-
         // Hardware (Thema 337): what the machine is, read-only. Typed rows for the common values, the summary
         // as text, and the by-name / by-enum pair for a screen that lists every field.
         {
@@ -7491,8 +7413,6 @@ const std::vector<ApiFn>& registry()
             num("hardware.displayHeight","pixels",   hardware::displayHeight,"HE::api::hardware::displayHeight");
             str("hardware.displayName",  "name",     hardware::displayName,  "HE::api::hardware::displayName");
             str("hardware.summary",      "text",     hardware::summary,      "HE::api::hardware::summary");
-            str("hardware.recommendedPreset", "preset", hardware::recommendedPreset, "HE::api::hardware::recommendedPreset");
-            str("hardware.recommendedPresetReason", "text", hardware::recommendedPresetReason, "HE::api::hardware::recommendedPresetReason");
             t.push_back({ "hardware.displayRefreshHz", "Hardware", false, {}, {{"hz", P::Float}}, "HE::api::hardware::displayRefreshHz",
                 [](Ctx&, const VV&){ return VV{ Value::ofFloat(hardware::displayRefreshHz()) }; } });
             t.push_back({ "hardware.displayScale", "Hardware", false, {}, {{"scale", P::Float}}, "HE::api::hardware::displayScale",
@@ -7572,6 +7492,145 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "Rendering.DLSS.FrameGen.isDynamic", "Rendering", false, {}, {{"on", P::Bool}},
                 "Engine::Rendering::DLSS::FrameGen::isDynamic",
                 [](Ctx&, const VV&){ return VV{ Value::ofBool(FG::isDynamic()) }; } });
+        }
+        // Engine::Settings: the player's settings, an options menu's rows (Settings.md).
+        {
+            namespace S  = ::Engine::Settings;
+            namespace G  = ::Engine::Settings::Graphics;
+            namespace Au = ::Engine::Settings::Audio;
+            namespace D  = ::Engine::Settings::Display;
+            namespace Co = ::Engine::Settings::Controls;
+            t.push_back({ "Settings.save", "Settings", true, {}, {{"ok", P::Bool}}, "Engine::Settings::save",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(S::save()) }; } });
+            t.push_back({ "Settings.reset", "Settings", true, {}, {}, "Engine::Settings::reset",
+                [](Ctx&, const VV&){ S::reset(); return VV{}; } });
+
+            t.push_back({ "Settings.Graphics.level", "Graphics", false, { engineEnumP<G::QualitySetting>("area") },
+                { engineEnumP<G::QualityLevel>("level") }, "Engine::Settings::Graphics::level",
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(G::level(aE<G::QualitySetting>(a, 0))) }; } });
+            t.push_back({ "Settings.Graphics.setLevel", "Graphics", true,
+                { engineEnumP<G::QualitySetting>("area"), engineEnumP<G::QualityLevel>("level") }, {{"ok", P::Bool}},
+                "Engine::Settings::Graphics::setLevel",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(G::setLevel(aE<G::QualitySetting>(a, 0), aE<G::QualityLevel>(a, 1))) }; } });
+            t.push_back({ "Settings.Graphics.value", "Graphics", false, { engineEnumP<G::QualityField>("field") },
+                {{"value", P::Float}}, "Engine::Settings::Graphics::value",
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(G::value(aE<G::QualityField>(a, 0))) }; } });
+            t.push_back({ "Settings.Graphics.setValue", "Graphics", true,
+                { engineEnumP<G::QualityField>("field"), {"value", P::Float} }, {{"ok", P::Bool}},
+                "Engine::Settings::Graphics::setValue",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(G::setValue(aE<G::QualityField>(a, 0), aF(a, 1))) }; } });
+            t.push_back({ "Settings.Graphics.renderScale", "Graphics", false, {}, {{"scale", P::Float}},
+                "Engine::Settings::Graphics::renderScale",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(G::renderScale()) }; } });
+            t.push_back({ "Settings.Graphics.setRenderScale", "Graphics", true, {{"scale", P::Float}}, {},
+                "Engine::Settings::Graphics::setRenderScale",
+                [](Ctx&, const VV& a){ G::setRenderScale(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Settings.Graphics.isAutoQuality", "Graphics", false, {}, {{"enabled", P::Bool}},
+                "Engine::Settings::Graphics::isAutoQuality",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(G::isAutoQuality()) }; } });
+            t.push_back({ "Settings.Graphics.setAutoQuality", "Graphics", true, {{"enabled", P::Bool}}, {{"ok", P::Bool}},
+                "Engine::Settings::Graphics::setAutoQuality",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(G::setAutoQuality(aB(a, 0))) }; } });
+            t.push_back({ "Settings.Graphics.autoQualityLevel", "Graphics", false, {}, { engineEnumP<G::QualityLevel>("level") },
+                "Engine::Settings::Graphics::autoQualityLevel",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(G::autoQualityLevel()) }; } });
+            t.push_back({ "Settings.Graphics.recommendedLevel", "Graphics", false, {}, { engineEnumP<G::QualityLevel>("level") },
+                "Engine::Settings::Graphics::recommendedLevel",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(G::recommendedLevel()) }; } });
+            t.push_back({ "Settings.Graphics.recommendedLevelReason", "Graphics", false, {}, {{"text", P::String}},
+                "Engine::Settings::Graphics::recommendedLevelReason",
+                [](Ctx&, const VV&){ return VV{ Value::ofString(G::recommendedLevelReason()) }; } });
+
+            // A bus is its name: a String pin typed for the editor's project-bus dropdown.
+            ApiParam busIn{ "bus", P::String };
+            busIn.typeName = kAudioBusTypeName;
+            ApiParam busesOut{ "buses", P::String, /*isArray=*/true };
+            busesOut.typeName = kAudioBusTypeName;
+            t.push_back({ "Settings.Audio.setVolume", "Audio", true, { busIn, {"volume", P::Float} }, {},
+                "Engine::Settings::Audio::setVolume",
+                [](Ctx&, const VV& a){ Au::setVolume(aS(a, 0), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Settings.Audio.volume", "Audio", false, { busIn }, {{"volume", P::Float}},
+                "Engine::Settings::Audio::volume",
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Au::volume(aS(a, 0))) }; } });
+            t.push_back({ "Settings.Audio.buses", "Audio", false, {}, { busesOut }, "Engine::Settings::Audio::buses",
+                [](Ctx&, const VV&){
+                    Value arr = Value::ofArray(P::String, kAudioBusTypeName);
+                    for (const auto& b : Au::buses()) arr.items.push_back(Value::ofString(b.name()));
+                    return VV{ std::move(arr) }; } });
+
+            t.push_back({ "Settings.Display.setWindowMode", "Display", true, { engineEnumP<D::WindowMode>("mode") }, {},
+                "Engine::Settings::Display::setWindowMode",
+                [](Ctx&, const VV& a){ D::setWindowMode(aE<D::WindowMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Settings.Display.windowMode", "Display", false, {}, { engineEnumP<D::WindowMode>("mode") },
+                "Engine::Settings::Display::windowMode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(D::windowMode()) }; } });
+            // DisplayResolution is the built-in struct (items in definition order:
+            // width, height, refreshRate).
+            auto resValue = [](const D::DisplayResolution& r)
+            {
+                Value v = HE::TypeRegistry::instance().makeDefaultValue(HE::kDisplayResolutionStruct);
+                if (v.items.size() == 3)
+                {
+                    v.items[0] = Value::ofInt(r.width);
+                    v.items[1] = Value::ofInt(r.height);
+                    v.items[2] = Value::ofFloat(r.refreshRate);
+                }
+                return v;
+            };
+            ApiParam resIn{ "resolution", P::Struct };
+            resIn.typeName = HE::kDisplayResolutionStruct;
+            ApiParam resOut = resIn;
+            ApiParam resList{ "resolutions", P::Struct, /*isArray=*/true };
+            resList.typeName = HE::kDisplayResolutionStruct;
+            t.push_back({ "Settings.Display.setResolution", "Display", true, { resIn }, {},
+                "Engine::Settings::Display::setResolution",
+                [](Ctx&, const VV& a){
+                    D::DisplayResolution r;
+                    if (!a.empty() && a[0].items.size() == 3)
+                        r = { a[0].items[0].i, a[0].items[1].i, a[0].items[2].f };
+                    D::setResolution(r);
+                    return VV{}; } });
+            t.push_back({ "Settings.Display.resolution", "Display", false, {}, { resOut },
+                "Engine::Settings::Display::resolution",
+                [resValue](Ctx&, const VV&){ return VV{ resValue(D::resolution()) }; } });
+            t.push_back({ "Settings.Display.availableResolutions", "Display", false, {}, { resList },
+                "Engine::Settings::Display::availableResolutions",
+                [resValue](Ctx&, const VV&){
+                    Value arr = Value::ofArray(P::Struct, HE::kDisplayResolutionStruct);
+                    for (const auto& r : D::availableResolutions()) arr.items.push_back(resValue(r));
+                    return VV{ std::move(arr) }; } });
+            t.push_back({ "Settings.Display.setVSync", "Display", true, {{"enabled", P::Bool}}, {},
+                "Engine::Settings::Display::setVSync",
+                [](Ctx&, const VV& a){ D::setVSync(aB(a, 0)); return VV{}; } });
+            t.push_back({ "Settings.Display.isVSyncEnabled", "Display", false, {}, {{"enabled", P::Bool}},
+                "Engine::Settings::Display::isVSyncEnabled",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(D::isVSyncEnabled()) }; } });
+
+            auto floatPair = [&](const char* set, const char* get, const char* name, void(*setFn)(float), float(*getFn)())
+            {
+                t.push_back({ internStr(std::string("Settings.Controls.") + set), "Controls", true, {{name, P::Float}}, {},
+                    internStr(std::string("Engine::Settings::Controls::") + set),
+                    [setFn](Ctx&, const VV& a){ setFn(aF(a, 0)); return VV{}; } });
+                t.push_back({ internStr(std::string("Settings.Controls.") + get), "Controls", false, {}, {{name, P::Float}},
+                    internStr(std::string("Engine::Settings::Controls::") + get),
+                    [getFn](Ctx&, const VV&){ return VV{ Value::ofFloat(getFn()) }; } });
+            };
+            auto boolPair = [&](const char* set, const char* get, void(*setFn)(bool), bool(*getFn)())
+            {
+                t.push_back({ internStr(std::string("Settings.Controls.") + set), "Controls", true, {{"invert", P::Bool}}, {},
+                    internStr(std::string("Engine::Settings::Controls::") + set),
+                    [setFn](Ctx&, const VV& a){ setFn(aB(a, 0)); return VV{}; } });
+                t.push_back({ internStr(std::string("Settings.Controls.") + get), "Controls", false, {}, {{"invert", P::Bool}},
+                    internStr(std::string("Engine::Settings::Controls::") + get),
+                    [getFn](Ctx&, const VV&){ return VV{ Value::ofBool(getFn()) }; } });
+            };
+            floatPair("setStickDeadzone", "stickDeadzone", "deadzone", &Co::setStickDeadzone, &Co::stickDeadzone);
+            floatPair("setStickLookSensitivity", "stickLookSensitivity", "scale",
+                      &Co::setStickLookSensitivity, &Co::stickLookSensitivity);
+            boolPair("setStickLookInvertY", "isStickLookInvertY", &Co::setStickLookInvertY, &Co::isStickLookInvertY);
+            floatPair("setMouseLookSensitivity", "mouseLookSensitivity", "scale",
+                      &Co::setMouseLookSensitivity, &Co::mouseLookSensitivity);
+            boolPair("setMouseLookInvertY", "isMouseLookInvertY", &Co::setMouseLookInvertY, &Co::isMouseLookInvertY);
         }
         {
             namespace Tr = ::Engine::World::Transform;
@@ -7945,11 +8004,6 @@ const std::vector<ApiFn>& registry()
             [](Ctx&, const VV&){ input::resetBindings(); return VV{}; } });
         t.push_back({ "input.saveBindings", "Input", true, {}, {{"ok", P::Bool}}, "HE::api::input::saveBindings",
             [](Ctx&, const VV&){ return VV{ Value::ofBool(input::saveBindings()) }; } });
-        // The player's deadzone (settings, PlayerSettings.cpp).
-        t.push_back({ "input.setStickDeadzone", "Input", true, {{"deadzone", P::Float}}, {}, "HE::api::input::setStickDeadzone",
-            [](Ctx&, const VV& a){ input::setStickDeadzone(aF(a, 0)); return VV{}; } });
-        t.push_back({ "input.stickDeadzone", "Input", false, {}, {{"deadzone", P::Float}}, "HE::api::input::stickDeadzone",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(input::stickDeadzone()) }; } });
 
         // Input actions by name — the polling twin of the Input.<Action>.*
         // events, pushed by PlayerHost each frame (see input::ActionState).
@@ -7992,16 +8046,6 @@ const std::vector<ApiFn>& registry()
             [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::applySavedState(c, (Entity)aI(a, 0))) }; } });
         t.push_back({ "entity.getVisible", "Entity", false, {{"entity", P::Int}}, {{"visible", P::Bool}}, "HE::api::entity::getVisible",
             [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::getVisible(c, (Entity)aI(a, 0))) }; } });
-
-        // The player's stick look over every rig (settings, PlayerSettings.cpp).
-        t.push_back({ "camera.setStickSensitivityScale", "Camera", true, {{"scale", P::Float}}, {}, "HE::api::camera::setStickSensitivityScale",
-            [](Ctx&, const VV& a){ camera::setStickSensitivityScale(aF(a, 0)); return VV{}; } });
-        t.push_back({ "camera.stickSensitivityScale", "Camera", false, {}, {{"scale", P::Float}}, "HE::api::camera::stickSensitivityScale",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(camera::stickSensitivityScale()) }; } });
-        t.push_back({ "camera.setStickInvertY", "Camera", true, {{"invert", P::Bool}}, {}, "HE::api::camera::setStickInvertY",
-            [](Ctx&, const VV& a){ camera::setStickInvertY(aB(a, 0)); return VV{}; } });
-        t.push_back({ "camera.stickInvertY", "Camera", false, {}, {{"invert", P::Bool}}, "HE::api::camera::stickInvertY",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(camera::stickInvertY()) }; } });
 
         // Environment — EVERY EnvironmentComponent field, generated from the
         // HE_ENV_FIELDS_* X-lists in EngineApi.h (get = pure read, set = exec).
@@ -8988,8 +9032,6 @@ const std::vector<ApiFn>& registry()
             { "app.addMenuSeparator", "Add Menu Separator" },
             { "app.notify", "Notify" },
             { "app.notifyAvailable", "Notifications Available" },
-            { "app.setVSync", "Set VSync" },               { "app.vsync", "Get VSync" },
-            { "app.setFullscreen", "Set Fullscreen" },     { "app.isFullscreen", "Is Fullscreen" },
             { "app.clearMenuBar", "Clear Menu Bar" },
             { "app.setMenuItemEnabled", "Set Menu Item Enabled" },
             { "app.setMenuItemChecked", "Set Menu Item Checked" },
@@ -9019,12 +9061,30 @@ const std::vector<ApiFn>& registry()
             { "prefs.setNumber", "Set Pref Number" }, { "prefs.setBool", "Set Pref Bool" },
             { "prefs.has", "Has Pref" }, { "prefs.remove", "Remove Pref" },
             { "prefs.clear", "Clear Prefs" },
-            { "settings.setVolume", "Set Volume Setting" }, { "settings.volume", "Get Volume Setting" },
-            { "settings.save", "Save Settings" },        { "settings.resetToDefaults", "Reset Settings" },
-            { "settings.setQualityPreset", "Set Quality Preset" }, { "settings.qualityPreset", "Get Quality Preset" },
-            { "settings.qualityPresetNames", "Quality Preset Names" },
-            { "settings.setQualityValue", "Set Quality Value" }, { "settings.qualityValue", "Get Quality Value" },
-            { "settings.qualityFields", "Quality Fields" },
+            { "Settings.save", "Save Settings" }, { "Settings.reset", "Reset Settings" },
+            { "Settings.Graphics.level", "Get Quality Level" }, { "Settings.Graphics.setLevel", "Set Quality Level" },
+            { "Settings.Graphics.value", "Get Quality Value" }, { "Settings.Graphics.setValue", "Set Quality Value" },
+            { "Settings.Graphics.renderScale", "Get Render Scale" }, { "Settings.Graphics.setRenderScale", "Set Render Scale" },
+            { "Settings.Graphics.isAutoQuality", "Get Auto Quality" }, { "Settings.Graphics.setAutoQuality", "Set Auto Quality" },
+            { "Settings.Graphics.autoQualityLevel", "Get Auto Quality Level" },
+            { "Settings.Graphics.recommendedLevel", "Get Recommended Quality Level" },
+            { "Settings.Graphics.recommendedLevelReason", "Get Recommended Level Reason" },
+            { "Settings.Audio.setVolume", "Set Bus Volume" }, { "Settings.Audio.volume", "Get Bus Volume" },
+            { "Settings.Audio.buses", "Get Audio Buses" },
+            { "Settings.Display.setWindowMode", "Set Window Mode" }, { "Settings.Display.windowMode", "Get Window Mode" },
+            { "Settings.Display.setResolution", "Set Resolution" }, { "Settings.Display.resolution", "Get Resolution" },
+            { "Settings.Display.availableResolutions", "Available Resolutions" },
+            { "Settings.Display.setVSync", "Set VSync" }, { "Settings.Display.isVSyncEnabled", "Get VSync" },
+            { "Settings.Controls.setStickDeadzone", "Set Stick Deadzone" },
+            { "Settings.Controls.stickDeadzone", "Get Stick Deadzone" },
+            { "Settings.Controls.setStickLookSensitivity", "Set Stick Look Sensitivity" },
+            { "Settings.Controls.stickLookSensitivity", "Get Stick Look Sensitivity" },
+            { "Settings.Controls.setStickLookInvertY", "Set Invert Stick Look" },
+            { "Settings.Controls.isStickLookInvertY", "Get Invert Stick Look" },
+            { "Settings.Controls.setMouseLookSensitivity", "Set Mouse Look Sensitivity" },
+            { "Settings.Controls.mouseLookSensitivity", "Get Mouse Look Sensitivity" },
+            { "Settings.Controls.setMouseLookInvertY", "Set Invert Mouse Look" },
+            { "Settings.Controls.isMouseLookInvertY", "Get Invert Mouse Look" },
             { "hardware.cpuName", "Get CPU Name" },
             { "hardware.cpuCores", "Get CPU Cores" },
             { "hardware.cpuThreads", "Get CPU Threads" },
@@ -9052,16 +9112,9 @@ const std::vector<ApiFn>& registry()
             { "hardware.displayCount", "Get Display Count" }, { "hardware.currentDisplayIndex", "Get Current Display Index" },
             { "hardware.displayNames", "Display Names" }, { "hardware.displayAt", "Get Display At" },
             { "hardware.gpuNames", "GPU Names" }, { "hardware.gpuIds", "GPU Ids" }, { "hardware.gpuAt", "Get GPU At" },
-            { "hardware.recommendedPreset", "Get Recommended Quality Preset" },
-            { "hardware.recommendedPresetReason", "Get Recommended Preset Reason" },
             { "hardware.fields", "Hardware Fields" },
             { "hardware.value", "Get Hardware Value" },
             { "hardware.info", "Get Hardware Info" },
-            { "settings.engine", "Get Engine Settings" },
-            { "settings.qualityLevel", "Get Quality Level" }, { "settings.setQualityLevel", "Set Quality Level" },
-            { "settings.qualityOf", "Get Quality Of" },       { "settings.setQualityOf", "Set Quality Of" },
-            { "settings.autoQuality", "Get Auto Quality" },   { "settings.setAutoQuality", "Set Auto Quality" },
-            { "settings.autoQualityLevel", "Get Auto Quality Level" },
             
             
             
@@ -9135,8 +9188,6 @@ const std::vector<ApiFn>& registry()
             { "input.bindingName", "Input Binding Name" },
             { "input.resetBindings", "Reset Input Bindings" },
             { "input.saveBindings", "Save Input Bindings" },
-            { "input.setStickDeadzone", "Set Stick Deadzone" },
-            { "input.stickDeadzone", "Get Stick Deadzone" },
             { "input.actionDown", "Input Action Down" },
             { "input.actionPressed", "Input Action Pressed" },
             { "input.actionReleased", "Input Action Released" },
@@ -9151,10 +9202,6 @@ const std::vector<ApiFn>& registry()
             { "entity.saveState", "Save Entity State" },
             { "entity.hasSavedState", "Has Saved State" },
             { "entity.applySavedState", "Apply Saved State" },
-            { "camera.setStickSensitivityScale", "Set Stick Look Sensitivity" },
-            { "camera.stickSensitivityScale", "Get Stick Look Sensitivity" },
-            { "camera.setStickInvertY", "Set Invert Stick Look" },
-            { "camera.stickInvertY", "Get Invert Stick Look" },
             // Environment display names — generated from the same X-lists as
             // the functions ("Get "/"Set " + the display string per field).
 #define HE_ENV_NAME_ROW(m, Name, disp) { "env.get" #Name, "Get " disp }, { "env.set" #Name, "Set " disp },
@@ -9170,7 +9217,7 @@ const std::vector<ApiFn>& registry()
             { "streaming.pin", "Pin Cells" },      { "streaming.unpin", "Unpin Cells" },
             { "audio.play", "Play Sound" },        { "audio.playAt", "Play Sound At" },
             { "audio.stop", "Stop Sound" },        { "audio.stopAll", "Stop All Sounds" },
-            { "audio.isPlaying", "Is Sound Playing" }, { "audio.setBusVolume", "Set Bus Volume" },
+            { "audio.isPlaying", "Is Sound Playing" }, { "audio.setBusVolume", "Set Bus Volume (Runtime)" },
             { "string.equals", "String Equals" },
             { "string.length", "String Length" },  { "string.substring", "Substring" },
             { "string.contains", "String Contains" }, { "string.find", "String Find" },
@@ -9306,7 +9353,10 @@ const std::vector<ApiFn>& registry()
                 { "audio.playAt",        "minDist", 1.0f }, { "audio.playAt", "maxDist", 20.0f },
                 { "audio.setVolume",     "volume",  1.0f }, { "audio.setPitch", "pitch", 1.0f },
                 { "audio.setBusVolume",  "volume",  1.0f },
-                { "settings.setVolume",  "volume",  1.0f },
+                { "Settings.Audio.setVolume",                   "volume", 1.0f },
+                { "Settings.Graphics.setRenderScale",           "scale",  1.0f },
+                { "Settings.Controls.setStickLookSensitivity",  "scale",  1.0f },
+                { "Settings.Controls.setMouseLookSensitivity",  "scale",  1.0f },
             };
             for (auto& fn : t)
                 for (const Def& d : kDefs)
@@ -9465,12 +9515,9 @@ const std::vector<ApiFn>& registry()
         // here, so it stops compiling.
         static constexpr const char* kFreeGroups[] = {
             "debug", "fs", "input", "math", "player", "random", "save",
-            "settings", "string", "time", "timer", "hardware",
+            "string", "time", "timer", "hardware",
         };
         static constexpr const char* kFreeRows[] = {
-            "app.setVSync", "app.vsync", "app.setFullscreen", "app.isFullscreen",
-            "camera.setStickSensitivityScale", "camera.stickSensitivityScale",
-            "camera.setStickInvertY", "camera.stickInvertY",
             "scene.load", "scene.loadAdditive", "scene.unloadZone", "scene.activate",
             "scene.hasPendingLevel", "scene.showZone", "scene.hideZone",
             "scene.setZonePosition", "scene.zoneScene", "scene.loadedZones",
@@ -9487,6 +9534,12 @@ const std::vector<ApiFn>& registry()
             "net.callServer", "net.callClient", "net.callAllClients",
             // The C++ signature takes the ContentManager, not a Ctx (save is Free).
             "save.create", "save.load",
+            // The struct Settings.Display.DisplayResolution travels as a Value; the
+            // C++ signature takes Engine::Settings::Display::DisplayResolution.
+            "Settings.Display.setResolution", "Settings.Display.resolution",
+            "Settings.Display.availableResolutions",
+            // C++ answers List<AudioBus>; the pin is the names.
+            "Settings.Audio.buses",
         };
         auto named = [](const char* id, const auto& list)
         {

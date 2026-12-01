@@ -187,7 +187,7 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
     look.dt     = 0.1f;
 
     // A SCALE on the rig's own speed, through the row a settings menu calls.
-    const HE::api::ApiFn* scale = HE::api::find("camera.setStickSensitivityScale");
+    const HE::api::ApiFn* scale = HE::api::find("Settings.Controls.setStickLookSensitivity");
     REQUIRE(scale != nullptr);
     scale->invoke(r->api(), { HorizonCode::Value::ofFloat(2.0f) });
     HE::CameraRigController::update(r->world, look);
@@ -214,6 +214,18 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
     mouse.mouse.dx = 10.0f;
     HE::CameraRigController::update(r->world, mouse);
     CHECK(r->rig().yaw == doctest::Approx(-1.0f));
+
+    // The mouse has its own two settings: a scale on the rig's mouse sensitivity, and invert.
+    const HE::api::ApiFn* mouseScale = HE::api::find("Settings.Controls.setMouseLookSensitivity");
+    REQUIRE(mouseScale != nullptr);
+    mouseScale->invoke(r->api(), { HorizonCode::Value::ofFloat(3.0f) });
+    HE::api::settings::setMouseInvertY(true);
+    r->rig().yaw = r->rig().pitch = 0.0f;
+    mouse.mouse.dy = 10.0f;
+    HE::CameraRigController::update(r->world, mouse);
+    CHECK(r->rig().yaw   == doctest::Approx(-3.0f));
+    CHECK(r->rig().pitch == doctest::Approx(3.0f));
+    mouse.mouse.dy = 0.0f;
 
     // Reset: back to the rig's own speed and invert.
     HE::api::settings::resetToDefaults();

@@ -2978,27 +2978,27 @@ inline HE::hccg::ClassSource fxInputRebind()
     return f.done("input_rebind");
 }
 
-// quality_levels: the engine's own enums in a graph — Get Engine Settings (a Ref),
-// Set Quality Of over it, Get Quality Level, a Switch on Enum over QualityLevel,
-// and the plain Set/Get pair into an enum variable. Both halves run it against
-// the same settings store, so the switch and the enum pins agree.
+// quality_levels: the public Settings enums in a graph — Set Quality Level,
+// Get Quality Level, a Switch on Enum over QualityLevel, and the answer kept in an
+// enum variable. Both halves run it against the same settings store, so the
+// switch and the enum pins agree.
 inline HE::hccg::ClassSource fxQualityLevels()
 {
+    const char* kSetting = "engine:Settings.Graphics.QualitySetting";
+    const char* kLevel   = "engine:Settings.Graphics.QualityLevel";
     Fx f;
     f.var("route", PT::String);
-    f.enumVar("shadows", HE::kQualityLevelEnum, "Low");
+    f.enumVar("shadows", kLevel, "Low");
 
-    // Apply: Textures to Low through the settings OBJECT, read back, route by level.
+    // Apply: Textures to Low, read back, route by level.
     const int ev   = f.event("Apply");
-    const int eng  = f.engineCall("settings.engine");
-    const int set1 = f.engineCall("settings.setQualityOf");
-    f.data(eng, 0, set1, 0);
-    f.data(f.constEnum(HE::kQualitySettingEnum, 8), 0, set1, 1);   // Textures
-    f.data(f.constEnum(HE::kQualityLevelEnum, 0), 0, set1, 2);     // Low
+    const int set1 = f.engineCall("Settings.Graphics.setLevel");
+    f.data(f.constEnum(kSetting, 8), 0, set1, 0);   // Textures
+    f.data(f.constEnum(kLevel, 0), 0, set1, 1);     // Low
     f.exec(ev, set1);
-    const int get1 = f.engineCall("settings.qualityLevel");
-    f.data(f.constEnum(HE::kQualitySettingEnum, 8), 0, get1, 0);
-    const int sw = f.switchEnum(HE::kQualityLevelEnum);
+    const int get1 = f.engineCall("Settings.Graphics.level");
+    f.data(f.constEnum(kSetting, 8), 0, get1, 0);
+    const int sw = f.switchEnum(kLevel);
     f.data(get1, 0, sw, 0);
     f.exec(set1, sw);
     { const char* names[] = { "low", "medium", "high", "ultra", "custom" };
@@ -3009,53 +3009,53 @@ inline HE::hccg::ClassSource fxQualityLevels()
           f.exec(sw, s, i);
       } }
 
-    // Shadows: the plain pair, no object, the answer kept in an enum variable.
+    // Shadows: the answer kept in an enum variable.
     const int evS  = f.event("Shadows");
-    const int set2 = f.engineCall("settings.setQualityLevel");
-    f.data(f.constEnum(HE::kQualitySettingEnum, 1), 0, set2, 0);   // Shadows
-    f.data(f.constEnum(HE::kQualityLevelEnum, 3), 0, set2, 1);     // Ultra
+    const int set2 = f.engineCall("Settings.Graphics.setLevel");
+    f.data(f.constEnum(kSetting, 1), 0, set2, 0);   // Shadows
+    f.data(f.constEnum(kLevel, 3), 0, set2, 1);     // Ultra
     f.exec(evS, set2);
-    const int sShadows = f.setVarT("shadows", PT::Enum, HE::kQualityLevelEnum);
-    const int get2 = f.engineCall("settings.qualityLevel");
-    f.data(f.constEnum(HE::kQualitySettingEnum, 1), 0, get2, 0);
+    const int sShadows = f.setVarT("shadows", PT::Enum, kLevel);
+    const int get2 = f.engineCall("Settings.Graphics.level");
+    f.data(f.constEnum(kSetting, 1), 0, get2, 0);
     f.data(get2, 0, sShadows, 0);
     f.exec(set2, sShadows);
     return f.done("quality_levels");
 }
 
-// quality_settings: the graphics-quality rows of the settings store — a preset,
-// one single value over it, then the preset and the value read back, and a reset.
+// quality_settings: the graphics-quality rows of the settings store — a level,
+// one single value over it, then the level and the value read back, and a reset.
 // Same store for both halves; the parity test records what the host was handed.
 inline HE::hccg::ClassSource fxQualitySettings()
 {
+    const char* kSetting = "engine:Settings.Graphics.QualitySetting";
+    const char* kLevel   = "engine:Settings.Graphics.QualityLevel";
+    const char* kField   = "engine:Settings.Graphics.QualityField";
     Fx f;
-    f.var("preset", PT::String);
+    f.enumVar("preset", kLevel, "Low");
     f.var("tex", PT::Float);
 
     const int ev = f.event("Apply");
-    const int sp = f.engineCall("settings.setQualityPreset");
-    f.g.findNode(sp)->pinDefaults[0] = Value::ofString("Low");
-    const int sv = f.engineCall("settings.setQualityValue");
-    { Node* n = f.g.findNode(sv);
-      n->pinDefaults[0] = Value::ofString("textureQuality");
-      n->pinDefaults[1] = Value::ofFloat(1.0f); }
+    const int sp = f.engineCall("Settings.Graphics.setLevel");
+    f.data(f.constEnum(kSetting, 0), 0, sp, 0);    // Overall
+    f.data(f.constEnum(kLevel, 0), 0, sp, 1);      // Low
+    const int sv = f.engineCall("Settings.Graphics.setValue");
+    f.data(f.constEnum(kField, 10), 0, sv, 0);     // textureQuality
+    f.g.findNode(sv)->pinDefaults[1] = Value::ofFloat(1.0f);
     f.exec(ev, sp); f.exec(sp, sv);
 
-    int last = sv;
-    auto read = [&](const char* id, const char* var, PT type)
-    {
-        const int g = f.engineCall(id);
-        const int s = f.setVar(var, type);
-        f.data(g, 0, s, 0);
-        f.exec(last, s);
-        last = s;
-        return g;
-    };
-    read("settings.qualityPreset", "preset", PT::String);
-    const int tv = read("settings.qualityValue", "tex", PT::Float);
-    f.g.findNode(tv)->pinDefaults[0] = Value::ofString("textureQuality");
-    const int reset = f.engineCall("settings.resetToDefaults");
-    f.exec(last, reset);
+    const int gl = f.engineCall("Settings.Graphics.level");
+    f.data(f.constEnum(kSetting, 0), 0, gl, 0);
+    const int s1 = f.setVarT("preset", PT::Enum, kLevel);
+    f.data(gl, 0, s1, 0);
+    f.exec(sv, s1);
+    const int gv = f.engineCall("Settings.Graphics.value");
+    f.data(f.constEnum(kField, 10), 0, gv, 0);
+    const int s2 = f.setVar("tex", PT::Float);
+    f.data(gv, 0, s2, 0);
+    f.exec(s1, s2);
+    const int reset = f.engineCall("Settings.reset");
+    f.exec(s2, reset);
     return f.done("quality_settings");
 }
 
@@ -3096,18 +3096,20 @@ inline HE::hccg::ClassSource fxHardwareRows()
     return f.done("hardware_rows");
 }
 
-// player_settings: the settings rows — setters filed under input, camera, app
-// and settings, then every getter read back into a variable. They share one
-// store (PlayerSettings.cpp), so the compiled half starts from what the
-// interpreted half left; the parity test resets between the two and compares.
+// player_settings: the Settings rows — the setters of Controls, Display and
+// Audio, then every getter read back into a variable. They share one store
+// (PlayerSettings.cpp), so the compiled half starts from what the interpreted
+// half left; the parity test resets between the two and compares.
 inline HE::hccg::ClassSource fxPlayerSettings()
 {
+    const char* kMode = "engine:Settings.Display.WindowMode";
     Fx f;
     f.var("dz", PT::Float);
     f.var("scale", PT::Float);
     f.var("invert", PT::Bool);
+    f.var("mouse", PT::Float);
     f.var("vsync", PT::Bool);
-    f.var("full", PT::Bool);
+    f.enumVar("mode", kMode, "Windowed");
     f.var("music", PT::Float);
     f.var("saved", PT::Bool);
 
@@ -3118,42 +3120,45 @@ inline HE::hccg::ClassSource fxPlayerSettings()
         f.g.findNode(n)->pinDefaults[0] = v;
         return n;
     };
-    const int dz    = call1("input.setStickDeadzone", Value::ofFloat(0.25f));
-    const int scale = call1("camera.setStickSensitivityScale", Value::ofFloat(1.5f));
-    const int inv   = call1("camera.setStickInvertY", Value::ofBool(true));
-    const int vs    = call1("app.setVSync", Value::ofBool(false));
-    const int fs    = call1("app.setFullscreen", Value::ofBool(true));
-    const int vol = f.engineCall("settings.setVolume");
+    const int dz    = call1("Settings.Controls.setStickDeadzone", Value::ofFloat(0.25f));
+    const int scale = call1("Settings.Controls.setStickLookSensitivity", Value::ofFloat(1.5f));
+    const int inv   = call1("Settings.Controls.setStickLookInvertY", Value::ofBool(true));
+    const int ms    = call1("Settings.Controls.setMouseLookSensitivity", Value::ofFloat(2.0f));
+    const int vs    = call1("Settings.Display.setVSync", Value::ofBool(false));
+    const int wm    = f.engineCall("Settings.Display.setWindowMode");
+    f.data(f.constEnum(kMode, 2), 0, wm, 0);   // Fullscreen
+    const int vol = f.engineCall("Settings.Audio.setVolume");
     { Node* n = f.g.findNode(vol);
       n->pinDefaults[0] = Value::ofString("Music");
       n->pinDefaults[1] = Value::ofFloat(0.5f); }
-    f.exec(ev, dz); f.exec(dz, scale); f.exec(scale, inv);
-    f.exec(inv, vs); f.exec(vs, fs); f.exec(fs, vol);
+    f.exec(ev, dz); f.exec(dz, scale); f.exec(scale, inv); f.exec(inv, ms);
+    f.exec(ms, vs); f.exec(vs, wm); f.exec(wm, vol);
 
     int last = vol;
-    auto read = [&](const char* id, const char* var, PT type)
+    auto read = [&](const char* id, const char* var, PT type, const char* typeName = nullptr)
     {
         const int g = f.engineCall(id);
-        const int s = f.setVar(var, type);
+        const int s = typeName ? f.setVarT(var, type, typeName) : f.setVar(var, type);
         f.data(g, 0, s, 0);
         f.exec(last, s);
         last = s;
         return g;
     };
-    read("input.stickDeadzone", "dz", PT::Float);
-    read("camera.stickSensitivityScale", "scale", PT::Float);
-    read("camera.stickInvertY", "invert", PT::Bool);
-    read("app.vsync", "vsync", PT::Bool);
-    read("app.isFullscreen", "full", PT::Bool);
-    const int mv = read("settings.volume", "music", PT::Float);
+    read("Settings.Controls.stickDeadzone", "dz", PT::Float);
+    read("Settings.Controls.stickLookSensitivity", "scale", PT::Float);
+    read("Settings.Controls.isStickLookInvertY", "invert", PT::Bool);
+    read("Settings.Controls.mouseLookSensitivity", "mouse", PT::Float);
+    read("Settings.Display.isVSyncEnabled", "vsync", PT::Bool);
+    read("Settings.Display.windowMode", "mode", PT::Enum, kMode);
+    const int mv = read("Settings.Audio.volume", "music", PT::Float);
     f.g.findNode(mv)->pinDefaults[0] = Value::ofString("Music");
 
-    const int save = f.engineCall("settings.save");
+    const int save = f.engineCall("Settings.save");
     f.exec(last, save);
     const int s = f.setVar("saved", PT::Bool);
     f.data(save, 0, s, 0);
     f.exec(save, s);
-    const int reset = f.engineCall("settings.resetToDefaults");
+    const int reset = f.engineCall("Settings.reset");
     f.exec(s, reset);
     return f.done("player_settings");
 }

@@ -1225,6 +1225,10 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	using HorizonCode::Value;
 	GraphBuilder b;
 	const HorizonCode::FuncParam fDeadzone{ "deadzone", HcPin::Float };
+	// Settings (Thema 360): the window mode is an enum, the bus an audio-bus pin
+	// (HE::api::kAudioBusTypeName).
+	const std::string kWindowModeEnum = "engine:Settings.Display.WindowMode";
+	const HorizonCode::FuncParam kBusParam{ "bus", HcPin::String, false, "audiobus" };
 
 	// Graphics (Thema 360): the public API, one module per upscaling technology.
 	// The combos' orders ARE the enums': the upscaler combo is Rendering.Upscaler
@@ -1286,11 +1290,10 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	{
 		struct Row { const char* id; const char* result; HcPin type; int elem; const char* prop; };
 		const Row rows[] = {
-			{ "input.stickDeadzone",          "deadzone",   HcPin::Float, ids.deadzone,    "Value"   },
-			{ "camera.stickSensitivityScale", "scale",      HcPin::Float, ids.sensitivity, "Value"   },
-			{ "camera.stickInvertY",          "invert",     HcPin::Bool,  ids.invert,      "Checked" },
-			{ "app.vsync",                    "enabled",    HcPin::Bool,  ids.vsync,       "Checked" },
-			{ "app.isFullscreen",             "fullscreen", HcPin::Bool,  ids.fullscreen,  "Checked" },
+			{ "Settings.Controls.stickDeadzone",        "deadzone", HcPin::Float, ids.deadzone,    "Value"   },
+			{ "Settings.Controls.stickLookSensitivity", "scale",    HcPin::Float, ids.sensitivity, "Value"   },
+			{ "Settings.Controls.isStickLookInvertY",   "invert",   HcPin::Bool,  ids.invert,      "Checked" },
+			{ "Settings.Display.isVSyncEnabled",        "enabled",  HcPin::Bool,  ids.vsync,       "Checked" },
 		};
 		int prev = refresh;
 		float x = 260.0f;
@@ -1303,7 +1306,22 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 			prev = set;
 			x += 240.0f;
 		}
-		const int vol = b.call("settings.volume", false, { { "bus", HcPin::String } },
+		// The fullscreen box: checked while the window mode is Fullscreen (the last
+		// entry of Settings.Display.WindowMode: Windowed, Borderless, Fullscreen).
+		{
+			const int mode = b.call("Settings.Display.windowMode", false, {},
+			                        { { "mode", HcPin::Enum, false, kWindowModeEnum } }, x, 160.0f);
+			HorizonCode::Node gt; gt.type = HorizonCode::NodeType::Greater;
+			const int full = b.add(std::move(gt), x, 260.0f);
+			b.data(mode, 0, full, 0);
+			b.def(full, 1, Value::ofFloat(1.0f));
+			const int set = b.setProp(ids.fullscreen, "Checked", HcPin::Bool, x, 0.0f);
+			b.data(full, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 240.0f;
+		}
+		const int vol = b.call("Settings.Audio.volume", false, { kBusParam },
 		                       { { "volume", HcPin::Float } }, x, 160.0f);
 		b.def(vol, 0, Value::ofString("Master"));
 		const int setVol = b.setProp(ids.volume, "Value", HcPin::Float, x, 0.0f);
@@ -1425,14 +1443,28 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		b.data(ev, 0, c, argPin);
 		y += 160.0f;
 	};
-	wire(ids.deadzone,    "OnValueChanged", HcPin::Float, "input.setStickDeadzone", { fDeadzone }, 0);
-	wire(ids.sensitivity, "OnValueChanged", HcPin::Float, "camera.setStickSensitivityScale",
+	wire(ids.deadzone,    "OnValueChanged", HcPin::Float, "Settings.Controls.setStickDeadzone", { fDeadzone }, 0);
+	wire(ids.sensitivity, "OnValueChanged", HcPin::Float, "Settings.Controls.setStickLookSensitivity",
 	     { { "scale", HcPin::Float } }, 0);
-	wire(ids.invert,      "OnCheckChanged", HcPin::Bool,  "camera.setStickInvertY", { { "invert", HcPin::Bool } }, 0);
-	wire(ids.vsync,       "OnCheckChanged", HcPin::Bool,  "app.setVSync", { { "enabled", HcPin::Bool } }, 0);
-	wire(ids.fullscreen,  "OnCheckChanged", HcPin::Bool,  "app.setFullscreen", { { "fullscreen", HcPin::Bool } }, 0);
-	wire(ids.volume,      "OnValueChanged", HcPin::Float, "settings.setVolume",
-	     { { "bus", HcPin::String }, { "volume", HcPin::Float } }, 1, "Master");
+	wire(ids.invert,      "OnCheckChanged", HcPin::Bool,  "Settings.Controls.setStickLookInvertY",
+	     { { "invert", HcPin::Bool } }, 0);
+	wire(ids.vsync,       "OnCheckChanged", HcPin::Bool,  "Settings.Display.setVSync", { { "enabled", HcPin::Bool } }, 0);
+	wire(ids.volume,      "OnValueChanged", HcPin::Float, "Settings.Audio.setVolume",
+	     { kBusParam, { "volume", HcPin::Float } }, 1, "Master");
+	// The fullscreen box: checked = Fullscreen (2), cleared = Windowed (0). The
+	// Bool becomes a number in the Multiply, and a number names an enum entry.
+	{
+		const int ev = b.event("OnCheckChanged", ids.fullscreen, 0.0f, y, HcPin::Bool);
+		HorizonCode::Node mul; mul.type = HorizonCode::NodeType::Multiply;
+		const int mode = b.add(std::move(mul), 300.0f, y + 100.0f);
+		b.data(ev, 0, mode, 0);
+		b.def(mode, 1, Value::ofFloat(2.0f));
+		const int c = b.call("Settings.Display.setWindowMode", true,
+		                     { { "mode", HcPin::Enum, false, kWindowModeEnum } }, {}, 560.0f, y);
+		b.data(mode, 0, c, 0);
+		b.exec(ev, c);
+		y += 200.0f;
+	}
 
 	// Graphics: the picked entry → the public API's setter, then Refresh. A setter
 	// refuses what this machine cannot run, and Refresh puts the combo back on the
@@ -1527,7 +1559,7 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	// Reset: the project's settings and bindings again (applied, not yet saved).
 	{
 		const int ev = b.event("OnClicked", ids.reset, 0.0f, y);
-		const int c1 = b.call("settings.resetToDefaults", true, {}, {}, 300.0f, y);
+		const int c1 = b.call("Settings.reset", true, {}, {}, 300.0f, y);
 		const int c2 = b.call("input.resetBindings", true, {}, {}, 560.0f, y);
 		const int r1 = b.callFn("Refresh", 820.0f, y);
 		const int r2 = b.callFn("RefreshBindings", 1060.0f, y);
@@ -1539,7 +1571,7 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	// controller shows the same instance again next time.
 	{
 		const int ev = b.event("OnClicked", ids.back, 0.0f, y);
-		const int s1 = b.call("settings.save", true, {}, { { "ok", HcPin::Bool } }, 300.0f, y);
+		const int s1 = b.call("Settings.save", true, {}, { { "ok", HcPin::Bool } }, 300.0f, y);
 		const int s2 = b.call("input.saveBindings", true, {}, { { "ok", HcPin::Bool } }, 560.0f, y);
 		const int m  = b.call("input.setModeGameOnly", true, {}, {}, 820.0f, y);
 		const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 1080.0f, y);

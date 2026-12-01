@@ -314,13 +314,14 @@ TEST_CASE("Auto quality: the registry rows, with the level as the engine's enum"
     Recorder rec;
     S::install(rec.host(true, false));
     using HorizonCode::Value;
-    const HE::api::ApiFn* get   = HE::api::find("settings.autoQuality");
-    const HE::api::ApiFn* set   = HE::api::find("settings.setAutoQuality");
-    const HE::api::ApiFn* level = HE::api::find("settings.autoQualityLevel");
+    const HE::api::ApiFn* get   = HE::api::find("Settings.Graphics.isAutoQuality");
+    const HE::api::ApiFn* set   = HE::api::find("Settings.Graphics.setAutoQuality");
+    const HE::api::ApiFn* level = HE::api::find("Settings.Graphics.autoQualityLevel");
+    const std::string levelKey  = "engine:Settings.Graphics.QualityLevel";
     REQUIRE(get); REQUIRE(set); REQUIRE(level);
     REQUIRE(level->results.size() == 1);
     CHECK(level->results[0].type == HorizonCode::PinType::Enum);
-    CHECK(std::string(level->results[0].typeName) == HE::kQualityLevelEnum);
+    CHECK(std::string(level->results[0].typeName) == levelKey);
 
     HE::api::Ctx ctx;
     CHECK_FALSE(get->invoke(ctx, {})[0].b);
@@ -329,7 +330,7 @@ TEST_CASE("Auto quality: the registry rows, with the level as the engine's enum"
     const Value lv = level->invoke(ctx, {})[0];
     CHECK(lv.type == HorizonCode::PinType::Enum);
     CHECK(lv.i == kHighL);
-    CHECK(lv.typeName == HE::kQualityLevelEnum);
+    CHECK(lv.typeName == levelKey);
 }
 
 // ── The project's block ──────────────────────────────────────────────────────

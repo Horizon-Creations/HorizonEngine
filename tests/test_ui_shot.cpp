@@ -4388,10 +4388,10 @@ TEST_CASE("search palette: typing ranks, the arrow walks, Enter picks")
 	CHECK(picked.empty());
 }
 
-// ── Get Engine Settings, Quality Of and Switch on Enum on the real canvas ────
-// What a graph author sees for the engine-settings nodes: the object from Get
-// Engine Settings feeding Set Quality Of, the enum pins drawn as enum pins, and a
-// Switch on Enum with one exec out per quality level.
+// ── Set Quality Level, Get Quality Level and Switch on Enum on the real canvas ──
+// What a graph author sees for the settings nodes (Engine::Settings::Graphics):
+// the enum pins drawn as enum pins, and a Switch on Enum with one exec out per
+// quality level.
 TEST_CASE("ui shot: the engine-settings nodes on the HorizonCode canvas")
 {
 	constexpr int W = 1180, H = 560;
@@ -4434,22 +4434,22 @@ TEST_CASE("ui shot: the engine-settings nodes on the HorizonCode canvas")
 
 	HC::Node ev; ev.type = HC::NodeType::Event; ev.s = "Apply";
 	const int evId  = add(std::move(ev), 20.0f, 60.0f);
-	const int eng   = call("settings.engine",     20.0f, 220.0f);
-	const int set   = call("settings.setQualityOf", 250.0f, 120.0f);
-	const int what  = constEnum(HE::kQualitySettingEnum, 8, 20.0f, 340.0f);
-	const int lvl   = constEnum(HE::kQualityLevelEnum, 0, 20.0f, 440.0f);
-	const int get   = call("settings.qualityLevel", 520.0f, 300.0f);
-	const int what2 = constEnum(HE::kQualitySettingEnum, 8, 300.0f, 440.0f);
-	HC::Node swn; swn.type = HC::NodeType::SwitchOnEnum; swn.typeName = HE::kQualityLevelEnum;
+	const char* kSetting = "engine:Settings.Graphics.QualitySetting";
+	const char* kLevel   = "engine:Settings.Graphics.QualityLevel";
+	const int set   = call("Settings.Graphics.setLevel", 250.0f, 120.0f);
+	const int what  = constEnum(kSetting, 8, 20.0f, 340.0f);
+	const int lvl   = constEnum(kLevel, 0, 20.0f, 440.0f);
+	const int get   = call("Settings.Graphics.level", 520.0f, 300.0f);
+	const int what2 = constEnum(kSetting, 8, 300.0f, 440.0f);
+	HC::Node swn; swn.type = HC::NodeType::SwitchOnEnum; swn.typeName = kLevel;
 	HE::EnumDef def;
-	REQUIRE(HE::TypeRegistry::instance().getEnum(HE::kQualityLevelEnum, def));
+	REQUIRE(HE::TypeRegistry::instance().getEnum(kLevel, def));
 	for (const auto& e : def.entries) swn.params.push_back({ e.name, HC::PinType::Exec, false, {} });
 	const int sw = add(std::move(swn), 800.0f, 120.0f);
 
 	exec(evId, set);
-	data(eng, 0, set, 0);
-	data(what, 0, set, 1);
-	data(lvl, 0, set, 2);
+	data(what, 0, set, 0);
+	data(lvl, 0, set, 1);
 	data(what2, 0, get, 0);
 	exec(set, sw);
 	data(get, 0, sw, 0);
@@ -4475,8 +4475,8 @@ TEST_CASE("ui shot: the engine-settings nodes on the HorizonCode canvas")
 	});
 	REQUIRE(img.valid());
 	CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 20000);
-	CHECK(HcGraphHost::defaultNodeTitle(*graph.findNode(eng)) == "Get Engine Settings");
-	CHECK(HcGraphHost::defaultNodeTitle(*graph.findNode(set)) == "Set Quality Of");
+	CHECK(HcGraphHost::defaultNodeTitle(*graph.findNode(set)) == "Set Quality Level");
+	CHECK(HcGraphHost::defaultNodeTitle(*graph.findNode(get)) == "Get Quality Level");
 }
 
 // The same nodes as the author finds them: the add menu, searched for "quality".
@@ -4533,7 +4533,7 @@ TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
 	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);
 	g.findNode(ev)->s = "BeginPlay";
 	const int set = engineNode("Rendering.DLSS.Upscaling.setMode", 200, 20);
-	const int old = engineNode("settings.setVolume", 470, 20);
+	const int old = engineNode("audio.setBusVolume", 470, 20);
 	engineNode("World.Transform.forward", 200, 150);
 	engineNode("World.Entity.findByName", 470, 150);
 	CHECK(g.connect(ev, HcGraphHost::pinRanges(*g.findNode(ev)).execOut0,

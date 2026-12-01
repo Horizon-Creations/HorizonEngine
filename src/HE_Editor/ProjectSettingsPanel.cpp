@@ -864,7 +864,7 @@ void drawQualityPage(AppContext& ctx)
 	}
 	hint("Low and Medium save frame time for slower machines, High is the everyday setting, "
 	     "Ultra turns every effect up. Scripts can change the player's choice at run time "
-	     "(Set Quality Preset).");
+	     "(Set Quality Level with Overall).");
 	{
 		// A suggestion from the hardware (Thema 337), not a setting: nothing is applied from it.
 		const HE::HardwareInfo hw = HE::hardwareInfo();

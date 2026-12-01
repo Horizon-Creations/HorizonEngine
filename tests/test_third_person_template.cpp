@@ -662,7 +662,7 @@ TEST_CASE("third person: picking another language does not produce a project wit
 // the row shifts pins or drops values without a word. So each one is held
 // against the registry here.
 //
-// MUTATION: in ProjectManager.cpp, declare input.setStickDeadzone's param as
+// MUTATION: in ProjectManager.cpp, declare Settings.Controls.setStickDeadzone's param as
 // Int — the menu still loads and the slider moves nothing.
 TEST_CASE("third person: every engine call in the template matches its registry row")
 {
@@ -710,7 +710,7 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 // game wires it. Events are fired the way pointer input fires them.
 //
 // MUTATION: in settingsMenuGraphJson, wire the deadzone slider's event to
-// camera.setStickSensitivityScale — every check on the deadzone goes red.
+// Settings.Controls.setStickLookSensitivity — every check on the deadzone goes red.
 TEST_CASE("third person: the settings menu drives the player settings and the bindings")
 {
 	namespace api = HE::api;
@@ -807,8 +807,11 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(api::camera::stickInvertY());
 	runtime.fireOnCheckChanged(menu, vsync, false);
 	CHECK_FALSE(api::app::vsync());
+	CHECK_FALSE(prop(full, "Checked").b);
+	runtime.fireOnCheckChanged(menu, full, false);
+	CHECK(api::settings::windowMode() == HE::WindowMode::Windowed);
 	runtime.fireOnCheckChanged(menu, full, true);
-	CHECK(api::app::isFullscreen());
+	CHECK(api::settings::windowMode() == HE::WindowMode::Fullscreen);
 	runtime.fireOnValueChanged(menu, volume, 0.4f);
 	CHECK(api::settings::volume("Master") == doctest::Approx(0.4f));
 
@@ -852,6 +855,8 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(prop(deadzone, "Value").f == doctest::Approx(0.3f));
 	CHECK(prop(sens, "Value").f == doctest::Approx(2.0f));
 	CHECK(prop(invert, "Checked").b);
+	CHECK(prop(full, "Checked").b);
+	CHECK(prop(volume, "Value").f == doctest::Approx(0.4f));
 
 	// Reset: the project's values again, and the controls show them.
 	runtime.fireOnClicked(menu, reset);
@@ -861,6 +866,7 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(prop(deadzone, "Value").f == doctest::Approx(0.15f));
 	CHECK(prop(sens, "Value").f == doctest::Approx(1.0f));
 	CHECK_FALSE(prop(invert, "Checked").b);
+	CHECK_FALSE(prop(full, "Checked").b);
 
 	api::input::setBindingService({});
 	api::input::setMode(api::input::Mode::GameAndUI);

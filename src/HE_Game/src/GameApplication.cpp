@@ -3865,7 +3865,7 @@ void GameApplication::installPlayerSettings()
 	HE::api::settings::Host host;
 	host.stickDeadzone = input().stickDeadzone;
 	host.vsync         = m_vsyncOn;
-	host.fullscreen    = m_windowMode == HE::WindowMode::Fullscreen;
+	host.windowMode    = m_windowMode;
 	host.applyStickDeadzone = [this](float dz) { input().stickDeadzone = dz; };
 	// Both display hooks compare before they touch the window: install applies
 	// every value once, and re-entering the mode the window is already in is a
@@ -3876,35 +3876,49 @@ void GameApplication::installPlayerSettings()
 		m_vsyncOn = on;
 		setVSync(on);
 	};
-	host.applyFullscreen = [this](bool fullscreen)
+	host.applyDisplay = [this](HE::WindowMode mode, const std::optional<HE::api::settings::DisplayMode>& res)
 	{
-		// Off = the configured mode, unless THAT was fullscreen: a game exported
-		// borderless must not come back from fullscreen as a bordered window.
-		const HE::WindowMode target = fullscreen ? HE::WindowMode::Fullscreen
-			: (m_windowMode == HE::WindowMode::Fullscreen ? HE::WindowMode::Windowed : m_windowMode);
-		if (target == m_playerWindowMode) return;
-		m_playerWindowMode = target;
-		setWindowMode(target);
+		if (mode == m_playerWindowMode && res == m_playerResolution) return;
+		// The exclusive mode first: SDL uses it the moment the window goes fullscreen.
+		if (window())
+			window()->SetFullscreenMode(res ? res->width : 0, res ? res->height : 0, res ? res->refreshRate : 0.0f);
+		m_playerWindowMode = mode;
+		m_playerResolution = res;
+		setWindowMode(mode);
 	};
+	host.displayModes = [this]
+	{
+		std::vector<HE::api::settings::DisplayMode> out;
+		if (window())
+			for (const HE::Window::DisplayModeInfo& m : window()->GetFullscreenModes())
+				out.push_back({ m.width, m.height, m.refreshRate });
+		return out;
+	};
+	host.windowResolution = [this]
+	{
+		HE::api::settings::DisplayMode m;
+		if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
+		{
+			SDL_GetWindowSizeInPixels(w, &m.width, &m.height);
+			if (const SDL_DisplayMode* d = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w))) m.refreshRate = d->refresh_rate;
+		}
+		return m;
+	};
+	// The player's layer only: the bus's fader (the project's value, a script's
+	// fade) stays as it is and the two multiply.
 	host.applyVolume = [this](const std::string& bus, std::optional<float> volume)
 	{
 		if (!m_audioEngine.isInitialized()) return;
-		const bool master = bus == HE::api::settings::kMaster;
-		// nullopt: the project's own value — the mixer's, or unity for a bus the
-		// project never authored (it exists only because the player named it).
-		float v = 1.0f;
-		if (volume)      v = *volume;
-		else if (master) v = m_config.audioBuses.masterVolume;
-		else if (const HE::AudioBusDef* def = m_config.audioBuses.find(bus)) v = def->volume;
-		if (master) { m_audioEngine.setMasterVolume(v); return; }
-		if (!m_audioEngine.hasBus(bus)) m_audioEngine.createBus(bus, v);
-		m_audioEngine.setBusVolume(bus, v);
+		const float gain = volume.value_or(1.0f);
+		if (bus == HE::api::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
+		if (!m_audioEngine.hasBus(bus)) return;   // Settings::Audio refuses a bus the project does not have
+		m_audioEngine.setBusPlayerGain(bus, gain);
 	};
-	host.currentVolume = [this](const std::string& bus)
+	host.buses = [this]
 	{
-		if (!m_audioEngine.isInitialized()) return 1.0f;
-		return bus == HE::api::settings::kMaster ? m_audioEngine.getMasterVolume()
-		                                         : m_audioEngine.getBusVolume(bus);
+		std::vector<std::string> out;
+		for (const HE::AudioBusDef& d : m_config.audioBuses.buses) out.push_back(d.name);
+		return out;
 	};
 	// Graphics quality: the base is the live struct as OnInit filled it from the
 	// export's config (readGraphicsFromConfig), the project's shadows beside it.

@@ -347,17 +347,18 @@ CameraRigController::Frame CameraRigController::update(HorizonWorld& world,
     //
     // Mouse: the delta is a DISPLACEMENT, not a rate — scaling it by delta time
     // would make the same flick turn further at a lower frame rate.
-    rig.yaw   -= look.mouse.dx * rig.sensitivity;
-    rig.pitch -= look.mouse.dy * rig.sensitivity;
+    //
+    // The PLAYER's settings sit on top (Engine::Settings::Controls): the speed
+    // as a scale on the rig's own, so rigs keep their designed difference;
+    // invert flips pitch only, the way every "invert look" option means it.
+    const HE::api::settings::Values& player = HE::api::settings::values();
+    const float mouseSens = rig.sensitivity * player.mouseSensitivityScale.value_or(1.0f);
+    rig.yaw   -= look.mouse.dx * mouseSens;
+    rig.pitch -= look.mouse.dy * mouseSens * (player.mouseInvertY.value_or(false) ? -1.0f : 1.0f);
     // Stick look is the opposite: a RATE, so it MUST be dt-scaled or the turn
     // speed depends on the framerate. Same sign convention as the mouse (SDL
-    // stick Y positive = down); stickInvertY flips pitch only, the way every
-    // "invert look" option means it.
-    //
-    // The PLAYER's settings sit on top (camera.setStickSensitivityScale /
-    // setStickInvertY): the speed as a scale on the rig's own, so rigs keep
-    // their designed difference; invert as a replacement once chosen.
-    const HE::api::settings::Values& player = HE::api::settings::values();
+    // stick Y positive = down). The stick's invert replaces the rig's own
+    // stickInvertY once the player has chosen.
     const float stickDeg = rig.stickSensitivity * player.stickSensitivityScale.value_or(1.0f) * look.dt;
     const bool  invertY  = player.stickInvertY.value_or(rig.stickInvertY);
     rig.yaw   -= look.stickX * stickDeg;

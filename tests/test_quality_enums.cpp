@@ -258,15 +258,9 @@ TEST_CASE("Quality levels: the settings rows work in levels, over the player sto
     CHECK(S::qualityLevel(99) == kCustom);
     CHECK(rec.calls == calls);
 
-    // The settings object: one fixed reference that is never a script instance's id,
-    // and the Of rows are the same two rows with it in front (0 works as well).
-    const uint32_t eng = S::engineSettings();
-    CHECK(eng == S::kEngineSettingsRef);
-    CHECK(eng != 0u);
-    CHECK(S::setQualityOf(eng, areaIndex(QualitySetting::Reflections), kUltra));
+    CHECK(S::setQualityLevel(areaIndex(QualitySetting::Reflections), kUltra));
     CHECK(rec.graphics.ssrEnabled);
-    CHECK(S::qualityOf(eng, areaIndex(QualitySetting::Reflections)) == kUltra);
-    CHECK(S::qualityOf(0u, areaIndex(QualitySetting::Reflections)) == kUltra);
+    CHECK(S::qualityLevel(areaIndex(QualitySetting::Reflections)) == kUltra);
 
     // And it all goes back to the project's values with the rest of the store.
     S::resetToDefaults();
@@ -280,38 +274,34 @@ TEST_CASE("Quality levels: the registry rows carry the enum types on their pins 
     Recorder rec;
     HE::api::settings::install(rec.host());
 
-    const HE::api::ApiFn* get = HE::api::find("settings.qualityLevel");
-    const HE::api::ApiFn* set = HE::api::find("settings.setQualityOf");
-    const HE::api::ApiFn* obj = HE::api::find("settings.engine");
-    REQUIRE(get); REQUIRE(set); REQUIRE(obj);
+    // The public rows (Engine::Settings::Graphics) carry their own enums.
+    const HE::api::ApiFn* get = HE::api::find("Settings.Graphics.level");
+    const HE::api::ApiFn* set = HE::api::find("Settings.Graphics.setLevel");
+    REQUIRE(get); REQUIRE(set);
+    const std::string settingKey = "engine:Settings.Graphics.QualitySetting";
+    const std::string levelKey   = "engine:Settings.Graphics.QualityLevel";
 
     // The pins: Enum, and which enum — the editor draws them in its name and a Switch
     // on Enum connects to them.
     REQUIRE(get->params.size() == 1);
     CHECK(get->params[0].type == HorizonCode::PinType::Enum);
-    CHECK(std::string(get->params[0].typeName) == HE::kQualitySettingEnum);
+    CHECK(std::string(get->params[0].typeName) == settingKey);
     REQUIRE(get->results.size() == 1);
     CHECK(get->results[0].type == HorizonCode::PinType::Enum);
-    CHECK(std::string(get->results[0].typeName) == HE::kQualityLevelEnum);
-    CHECK(obj->results[0].type == HorizonCode::PinType::Ref);
-    REQUIRE(set->params.size() == 3);
-    CHECK(set->params[0].type == HorizonCode::PinType::Ref);
+    CHECK(std::string(get->results[0].typeName) == levelKey);
+    REQUIRE(set->params.size() == 2);
     // The node pin built from it keeps the key (toFuncParam is the one place that does).
     const HorizonCode::FuncParam fp = HE::api::toFuncParam(get->results[0]);
-    CHECK(fp.typeName == HE::kQualityLevelEnum);
-    CHECK(HE::api::toFuncParam(obj->results[0]).typeName.empty());
+    CHECK(fp.typeName == levelKey);
 
     HE::api::Ctx ctx;
-    const Value ref = obj->invoke(ctx, {})[0];
-    CHECK(ref.ref == HE::api::settings::kEngineSettingsRef);
-    auto asEnum = [](int v, const char* tn) { Value e = Value::ofInt(v); e.type = HorizonCode::PinType::Enum; e.typeName = tn; return e; };
-    const auto ok = set->invoke(ctx, { ref, asEnum(areaIndex(QualitySetting::Textures), HE::kQualitySettingEnum),
-                                       asEnum(kLow, HE::kQualityLevelEnum) });
+    auto asEnum = [](int v, const std::string& tn) { Value e = Value::ofInt(v); e.type = HorizonCode::PinType::Enum; e.typeName = tn; return e; };
+    const auto ok = set->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), settingKey), asEnum(kLow, levelKey) });
     REQUIRE(ok.size() == 1);
     CHECK(ok[0].b);
-    const auto level = get->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), HE::kQualitySettingEnum) });
+    const auto level = get->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), settingKey) });
     REQUIRE(level.size() == 1);
     CHECK(level[0].type == HorizonCode::PinType::Enum);
     CHECK(level[0].i == kLow);
-    CHECK(level[0].typeName == HE::kQualityLevelEnum);   // the result says which enum it is
+    CHECK(level[0].typeName == levelKey);   // the result says which enum it is
 }

@@ -326,7 +326,7 @@ PyObject* py_hideCursor(PyObject*, PyObject*)
 // = nested dicts. Missing fields keep the definition default; unknown keys are
 // ignored. Depth-capped against self-referencing dicts. Mirrors the Lua
 // boundary exactly (luaToStructValue) — the two MUST stay in sync.
-HorizonCode::Value pyObjToStructValue(PyObject* o, int depth);
+HorizonCode::Value pyObjToStructValue(PyObject* o, int depth, const char* typeHint = nullptr);
 PyObject* pyStructValueToDict(const HorizonCode::Value& v, int depth);
 
 glm::vec3 pyToVec3(PyObject* o, const glm::vec3& def)
@@ -621,13 +621,15 @@ HorizonCode::Value pyObjToFieldValue(PyObject* o, const HE::StructField& f, int 
 	}
 }
 
-HorizonCode::Value pyObjToStructValue(PyObject* o, int depth)
+HorizonCode::Value pyObjToStructValue(PyObject* o, int depth, const char* typeHint)
 {
 	using P = HorizonCode::PinType;
 	HorizonCode::Value v; v.type = P::Struct;
 	if (depth > 16 || !o || !PyDict_Check(o)) return v;
 	PyObject* t = PyDict_GetItemString(o, "__type");   // borrowed
 	if (t && PyUnicode_Check(t)) v.typeName = PyUnicode_AsUTF8(t);
+	// A typed pin (Settings.Display.setResolution) names its struct: a plain dict will do.
+	else if (typeHint) v.typeName = typeHint;
 	HE::StructDef def;
 	if (!HE::TypeRegistry::instance().getStruct(v.typeName, def)) return v;
 	v = HE::TypeRegistry::instance().makeDefaultValue(v.typeName);
@@ -710,7 +712,13 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 	HE::api::Ctx c = apiCtx();
 	std::vector<HorizonCode::Value> in; in.reserve(fn->params.size());
 	Py_ssize_t idx = 1;                                   // arg 0 is the id
-	for (const auto& p : fn->params) in.push_back(pyReadValue(args, idx, p.type));
+	for (const auto& p : fn->params)
+	{
+		if (p.type == HorizonCode::PinType::Struct && !p.isArray && p.typeName && *p.typeName)
+			in.push_back(pyObjToStructValue(PyTuple_GetItem(args, idx++), 0, p.typeName));
+		else
+			in.push_back(pyReadValue(args, idx, p.type));
+	}
 	if (PyErr_Occurred()) return nullptr;
 
 	const std::vector<HorizonCode::Value> res = fn->invoke(c, in);

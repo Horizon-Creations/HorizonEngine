@@ -171,67 +171,44 @@ TEST_CASE("ScriptContext: registry-driven horizon.math.* (Lua)")
     CHECK(engine.getGlobalNumber("_d") == doctest::Approx(5.0));
 }
 
-TEST_CASE("ScriptContext: horizon.settings quality rows reach the player's settings store (Lua)")
+TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (Lua)")
 {
-    // A graphics menu written in Lua: pick a preset, nudge one value, read both back.
+    // A graphics menu written in Lua: pick a level, nudge one value, read both
+    // back; the controls and the display struct (a table) on the way.
     HE::api::settings::uninstall();
     HE::api::settings::resetToDefaults();
     HE::ProjectGraphics seen;
     HE::api::settings::Host host;
     host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings&) { seen = g; };
+    host.displayModes = [] { return std::vector<HE::api::settings::DisplayMode>{ { 1920, 1080, 60.0f } }; };
     HE::api::settings::install(std::move(host));
 
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "_G._ok  = horizon.settings.setQualityPreset('High')\n"
-        "_G._bad = horizon.settings.setQualityPreset('Insane')\n"
-        "_G._ok2 = horizon.settings.setQualityValue('textureQuality', 0)\n"
-        "_G._tex = horizon.settings.qualityValue('textureQuality')\n"
-        "_G._n   = #horizon.settings.qualityPresetNames()\n"
-        "_G._is_custom = (horizon.settings.qualityPreset() == 'Custom') and 1 or 0\n"));
+        "local G, D, C = Engine.Settings.Graphics, Engine.Settings.Display, Engine.Settings.Controls\n"
+        "_G._ok  = G.setLevel(G.QualitySetting.Overall, G.QualityLevel.High) and 1 or 0\n"
+        "_G._ok2 = G.setValue(G.QualityField.textureQuality, 0) and 1 or 0\n"
+        "_G._tex = G.value(G.QualityField.textureQuality)\n"
+        "_G._is_custom = (G.level(G.QualitySetting.Overall) == G.QualityLevel.Custom) and 1 or 0\n"
+        "_G._texLow = (G.level(G.QualitySetting.Textures) == G.QualityLevel.Low) and 1 or 0\n"
+        "C.setStickDeadzone(0.3)\n"
+        "_G._dz = C.stickDeadzone()\n"
+        "D.setWindowMode(D.WindowMode.Fullscreen)\n"
+        "D.setResolution({ width = 1920, height = 1080, refreshRate = 60 })\n"
+        "_G._w = D.resolution().width\n"
+        "_G._n = #D.availableResolutions()\n"));
+    CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_ok2") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_tex") == doctest::Approx(0.0));
-    CHECK(engine.getGlobalNumber("_n") == doctest::Approx(5.0));
     CHECK(engine.getGlobalNumber("_is_custom") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_texLow") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_dz") == doctest::Approx(0.3));
+    CHECK(engine.getGlobalNumber("_w") == doctest::Approx(1920.0));
+    CHECK(engine.getGlobalNumber("_n") == doctest::Approx(1.0));
     CHECK(seen.textureQuality == 0);
     CHECK(seen.ssrEnabled);   // the rest is High's
-    HE::api::settings::uninstall();
-    HE::api::settings::resetToDefaults();
-}
-
-TEST_CASE("ScriptContext: the engine's quality enums and level rows from Lua")
-{
-    // horizon.enums lists every registered enum, the engine's own among them, so a
-    // script names levels and areas instead of counting them.
-    HE::api::settings::uninstall();
-    HE::api::settings::resetToDefaults();
-    HE::ProjectGraphics seen;
-    HE::api::settings::Host host;
-    host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings&) { seen = g; };
-    HE::api::settings::install(std::move(host));
-
-    HorizonWorld world;
-    ScriptContext ctx(world);
-    auto& engine = ctx.engine();
-    REQUIRE(engine.exec(
-        "local L, S = horizon.enums.QualityLevel, horizon.enums.QualitySetting\n"
-        "_G._medium = L.Medium\n"
-        "_G._ultra  = L.Ultra\n"
-        "_G._tex    = S.Textures\n"
-        "local obj = horizon.settings.engine()\n"
-        "_G._ok    = horizon.settings.setQualityOf(obj, S.Textures, L.Low) and 1 or 0\n"
-        "_G._level = horizon.settings.qualityOf(obj, S.Textures)\n"
-        "_G._plain = horizon.settings.qualityLevel(S.Textures)\n"
-        "_G._lowOk = (horizon.settings.qualityLevel(S.Textures) == L.Low) and 1 or 0\n"));
-    CHECK(engine.getGlobalNumber("_medium") == doctest::Approx(1.0));
-    CHECK(engine.getGlobalNumber("_ultra") == doctest::Approx(3.0));
-    CHECK(engine.getGlobalNumber("_tex") == doctest::Approx(8.0));
-    CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(1.0));
-    CHECK(engine.getGlobalNumber("_level") == doctest::Approx(0.0));   // Low
-    CHECK(engine.getGlobalNumber("_plain") == doctest::Approx(0.0));
-    CHECK(engine.getGlobalNumber("_lowOk") == doctest::Approx(1.0));
-    CHECK(seen.textureQuality == 0);
     HE::api::settings::uninstall();
     HE::api::settings::resetToDefaults();
 }

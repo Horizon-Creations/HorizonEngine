@@ -456,28 +456,45 @@ TEST_CASE("ScriptContext: registry-driven horizon.math.* (Python)")
     CHECK(t.position.z == doctest::Approx(9.0f));   // max(2, 9)
 }
 
-// The graphics quality rows, from a Python menu: asserted inside the script.
+// Engine.Settings from a Python menu: asserted inside the script. The resolution
+// is a struct, a dict here; the list's entries go back in as they came out, and a
+// plain dict will do too.
 static const char* kPyQuality = R"py(
 import horizon
+from Engine import Settings
+from Engine.Settings import Graphics, Display, Audio
 
 class QualityUser(horizon.Behavior):
     def on_start(self):
-        assert horizon.settings.setQualityPreset("Ultra") is True
-        assert horizon.settings.qualityPreset() == "Ultra"
-        assert horizon.settings.setQualityValue("shadowResolution", 1024) is True
-        assert horizon.settings.qualityPreset() == "Custom"
-        assert horizon.settings.qualityValue("shadowResolution") == 1024
-        assert "textureQuality" in horizon.settings.qualityFields()
-        assert horizon.settings.qualityPresetNames()[0] == "Low"
+        Level, Area, Field = Graphics.QualityLevel, Graphics.QualitySetting, Graphics.QualityField
+        assert Graphics.setLevel(Area.Overall, Level.Ultra) is True
+        assert Graphics.level(Area.Overall) == Level.Ultra
+        assert Graphics.setValue(Field.shadowResolution, 1024) is True
+        assert Graphics.level(Area.Overall) == Level.Custom
+        assert Graphics.value(Field.shadowResolution) == 1024
+        assert Audio.buses() == ["Master", "Music"]
+        Audio.setVolume("Music", 0.5)
+        assert abs(Audio.volume("Music") - 0.5) < 1e-6
+        Display.setWindowMode(Display.WindowMode.Fullscreen)
+        modes = Display.availableResolutions()
+        assert len(modes) == 2 and modes[1]["width"] == 1920
+        Display.setResolution(modes[1])
+        assert Display.resolution()["height"] == 1080
+        Display.setResolution({"width": 2560, "height": 1440, "refreshRate": 144.0})
+        assert Display.resolution()["width"] == 2560
+        Settings.reset()
+        assert Display.windowMode() == Display.WindowMode.Windowed
         horizon.setPosition(self.entity_id, 1, 2, 3)
 )py";
 
-TEST_CASE("ScriptContext: horizon.settings quality rows reach the player's settings store (Python)")
+TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (Python)")
 {
     HE::api::settings::uninstall();
     HE::api::settings::resetToDefaults();
     HE::api::settings::Host host;
     host.applyQuality = [](const HE::ProjectGraphics&, const HE::ProjectShadowSettings&) {};
+    host.displayModes = [] { return std::vector<HE::api::settings::DisplayMode>{ { 2560, 1440, 144.0f }, { 1920, 1080, 60.0f } }; };
+    host.buses        = [] { return std::vector<std::string>{ "Music" }; };
     HE::api::settings::install(std::move(host));
 
     HorizonWorld world;

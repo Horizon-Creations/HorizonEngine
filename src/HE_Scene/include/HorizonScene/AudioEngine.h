@@ -61,6 +61,15 @@ public:
     void  setMasterMuted(bool muted);
     bool  isMasterMuted() const;
 
+    // The PLAYER's volume (Engine::Settings::Audio), a factor on top of the
+    // fader above: the bus plays at fader × player gain. The getters keep
+    // answering the fader alone, so the mixer panel and a script's fade read
+    // what they set. No-op for an unknown bus. resetPlayerGains puts every
+    // factor back to 1 (the editor's Play stop).
+    void  setBusPlayerGain(const std::string& name, float gain);
+    void  setMasterPlayerGain(float gain);
+    void  resetPlayerGains();
+
     // Voices alive on a bus right now ("" = the ones on master). Finished
     // voices are still counted until something stops or reaps them; it is what
     // the mixer shows as activity, not an exact "audible now".

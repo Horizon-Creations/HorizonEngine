@@ -1,6 +1,7 @@
 #include "Window/Window.h"
 #include "UIWidget/UIWindowFrame.h"   // UIWindowHit — the hit test speaks it
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -475,6 +476,46 @@ namespace
     void Window::SetFullscreen(bool fullscreen)
     {
         if (m_window) SDL_SetWindowFullscreen(m_window, fullscreen);
+    }
+
+    namespace
+    {
+        // SDL lists a mode in points with a pixel density; the player picks pixels.
+        Window::DisplayModeInfo pixelsOf(const SDL_DisplayMode& m)
+        {
+            return { static_cast<int>(m.w * m.pixel_density + 0.5f),
+                     static_cast<int>(m.h * m.pixel_density + 0.5f), m.refresh_rate };
+        }
+    } // namespace
+
+    std::vector<Window::DisplayModeInfo> Window::GetFullscreenModes() const
+    {
+        std::vector<DisplayModeInfo> out;
+        if (!m_window) return out;
+        int n = 0;
+        SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(m_window), &n);
+        if (!modes) return out;
+        for (int i = 0; i < n; ++i) out.push_back(pixelsOf(*modes[i]));
+        SDL_free(modes);
+        return out;
+    }
+
+    bool Window::SetFullscreenMode(int width, int height, float refreshRate)
+    {
+        if (!m_window) return false;
+        if (width <= 0) return SDL_SetWindowFullscreenMode(m_window, nullptr);
+        int n = 0;
+        SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(m_window), &n);
+        if (!modes) return false;
+        bool ok = false;
+        for (int i = 0; i < n && !ok; ++i)
+        {
+            const DisplayModeInfo p = pixelsOf(*modes[i]);
+            if (p.width == width && p.height == height && std::fabs(p.refreshRate - refreshRate) < 0.01f)
+                ok = SDL_SetWindowFullscreenMode(m_window, modes[i]);
+        }
+        SDL_free(modes);
+        return ok;
     }
 
     void Window::SetBorderless(bool borderless)

@@ -198,6 +198,20 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	auto has = [](const std::vector<std::string>& v, const std::string& s)
 	{ return std::find(v.begin(), v.end(), s) != v.end(); };
 
+	// An audio-bus pin (Settings.Audio.setVolume): the project's buses, from the
+	// source the editor sets; no source, no dropdown.
+	{
+		HC::Node vol = call("Settings.Audio.setVolume", { { "bus", HC::PinType::String }, { "volume", HC::PinType::Float } });
+		vol.params[0].typeName = HE::api::kAudioBusTypeName;
+		HcEditorUtil::setAudioBusSource(nullptr);
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(vol, "bus", nullptr));
+		HcEditorUtil::setAudioBusSource([] { return std::vector<std::string>{ "Master", "Music" }; });
+		CHECK(HcEditorUtil::engineParamHasChoices(vol, "bus", nullptr));
+		CHECK(choices(vol, "bus") == std::vector<std::string>{ "Master", "Music" });
+		CHECK(choices(vol, "volume").empty());
+		HcEditorUtil::setAudioBusSource(nullptr);
+	}
+
 	const HC::Node play = call("widget.playAnimation",
 		{ { "widget", HC::PinType::Ref }, { "animation", HC::PinType::String },
 		  { "restoreAfterCompleted", HC::PinType::Bool }, { "direction", HC::PinType::String } });

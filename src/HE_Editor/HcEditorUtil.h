@@ -114,6 +114,10 @@ namespace HcEditorUtil
 	// only, plus a look at ContentManager's cached file index.
 	bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
 	                           ContentManager* cm);
+	// Where an audio-bus pin (HE::api::kAudioBusTypeName) gets its dropdown: the
+	// open project's buses, Master first. The editor sets it once; unset, the pin
+	// is a text box.
+	void setAudioBusSource(std::function<std::vector<std::string>()> source);
 
 	// ── HC class registry ─────────────────────────────────────────────────────
 	// The public interface of one HorizonCode class the editor knows about — an

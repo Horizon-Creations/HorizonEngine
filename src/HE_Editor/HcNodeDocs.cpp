@@ -910,20 +910,6 @@ namespace
 	  "Can this program show notifications at all? False in the editor preview, "
 	  "and on a Linux without notify-send. Ask once instead of finding out per "
 	  "notification." },
-	{ "app.setVSync",
-	  "The player's VSync choice, over what the export configured. Applied at "
-	  "once; Save Settings keeps it for the next start. In the editor preview it "
-	  "is remembered but the editor's window is left alone." },
-	{ "app.vsync",
-	  "Whether VSync is on: the player's choice, else the exported setting." },
-	{ "app.setFullscreen",
-	  "The player's fullscreen choice. Off goes back to the exported window mode, "
-	  "or to a window when that was fullscreen, so a borderless game stays "
-	  "borderless. Applied at once, kept by Save Settings; only remembered in the "
-	  "editor preview." },
-	{ "app.isFullscreen",
-	  "Whether the game runs fullscreen: the player's choice, else the exported "
-	  "window mode." },
 	{ "app.setMenuItemEnabled",
 	  "Greys a menu entry out, or brings it back. Addressed by the ENTRY's id — "
 	  "the same id On Menu Item carries — so an id used in two menus is one "
@@ -1031,87 +1017,114 @@ namespace
 	{ "prefs.clear",
 	  "Forgets every setting at once — what a \"reset to defaults\" button does." },
 
-	// ── Player settings ──────────────────────────────────────────────────────
-	{ "settings.setVolume",
-	  "The player's volume for a mixer bus (\"Music\", \"SFX\"), or \"Master\" for "
-	  "everything at once. 0 is silent, 1 as authored, up to 2. Applied at once; "
-	  "Save Settings keeps it." },
-	{ "settings.volume",
-	  "The player's volume for a bus (\"Master\" for everything), else what the "
-	  "bus is at now. What a settings menu shows its slider at." },
-	{ "settings.save",
-	  "Store the player's settings (deadzone, stick look, VSync, fullscreen, "
-	  "volumes) in the preferences file; the game applies them at every start. "
-	  "Bindings have their own Save Input Bindings. False when there is nowhere "
-	  "to write." },
-	{ "settings.resetToDefaults",
+	// ── Player settings (Engine::Settings) ───────────────────────────────────
+	{ "Settings.save",
+	  "Store the player's settings (graphics, upscaler, volumes, window mode, "
+	  "resolution, VSync, stick and mouse look) in the preferences file; the game "
+	  "applies them at every start. Bindings have their own Save Input Bindings. "
+	  "False when there is nowhere to write." },
+	{ "Settings.reset",
 	  "Forget the player's settings and go back to the project's, applied at "
 	  "once. Use Save Settings to make that stick; bindings have their own "
 	  "Reset Input Bindings." },
-	{ "settings.setQualityPreset",
-	  "Set the player's graphics quality to a preset: Low, Medium, High or Ultra "
-	  "(\"Custom\" changes nothing). Applied at once to shadows, anti-aliasing, "
-	  "reflections, global illumination and texture detail, and replaces any single "
-	  "values chosen before. Save Settings keeps it. False for a name that is not a preset." },
-	{ "settings.qualityPreset",
-	  "The graphics preset the settings read as now: Low, Medium, High, Ultra, or "
-	  "Custom once a single quality value has moved off a preset. What a quality "
-	  "drop-down shows." },
-	{ "settings.qualityPresetNames",
-	  "The preset names in order, Low to Ultra and then Custom. Fills a graphics "
-	  "quality drop-down without spelling them in the graph." },
-	{ "settings.setQualityValue",
-	  "Set one graphics regulator by name, for example textureQuality, shadowResolution, "
-	  "antiAliasing, renderScale or giEnabled (Quality Fields lists them all). Yes/no "
-	  "fields take 0 or 1; values are clamped into the field's range. Applied at once, "
-	  "and the preset then reads as Custom. False for an unknown name." },
-	{ "settings.qualityValue",
-	  "The current value of one graphics regulator by name (yes/no fields are 0 or 1). "
-	  "What a quality slider starts at. 0 for an unknown name." },
-	{ "settings.engine",
-	  "The engine's settings as an object: one fixed reference you can keep in a "
-	  "variable or hand to a function, and ask with Get Quality Of or change with "
-	  "Set Quality Of. There is only one set of settings, so every call returns the "
-	  "same reference." },
-	{ "settings.qualityLevel",
+	{ "Settings.Graphics.level",
 	  "How good one area of the game is set, as a level: Low, Medium, High, Ultra, "
-	  "or Custom when the values match none of them. Pick the area with the Setting "
-	  "pin (Overall, Shadows, Anti Aliasing, Render Resolution, Ambient Occlusion, "
-	  "Reflections, Global Illumination, Ray Traced Reflections, Textures, "
-	  "Materials) and feed the result into a Switch on Enum to react per level." },
-	{ "settings.setQualityLevel",
+	  "or Custom when the values match none of them. Overall is the preset. Feed "
+	  "the result into a Switch on Enum to react per level." },
+	{ "Settings.Graphics.setLevel",
 	  "Set one area to a level (Low, Medium, High or Ultra), leaving every other "
-	  "area as it is. Overall sets everything at once, like Set Quality Preset. "
-	  "Custom changes nothing. Applied at once; Save Settings keeps it. False for a "
-	  "setting or level that does not exist." },
-	{ "settings.qualityOf",
-	  "Get Quality Level, asked of the engine-settings object from Get Engine "
-	  "Settings: how good one area is set, as a level from Low to Ultra, or Custom "
-	  "when the values match none of them. Use it with a Switch on Enum." },
-	{ "settings.setQualityOf",
-	  "Set Quality Level, told to the engine-settings object from Get Engine "
-	  "Settings: move one area to Low, Medium, High or Ultra, or everything with "
-	  "Overall. Custom changes nothing. False for a setting or level that does not "
-	  "exist." },
-	{ "settings.autoQuality",
+	  "area as it is; Overall sets everything and turns automatic quality off. "
+	  "Custom changes nothing. Applied at once; Save Settings keeps it. VFX has no "
+	  "values yet and answers false." },
+	{ "Settings.Graphics.value",
+	  "The current value of one graphics regulator (yes/no fields are 0 or 1). "
+	  "What a quality slider starts at." },
+	{ "Settings.Graphics.setValue",
+	  "Set one graphics regulator, for example textureQuality, shadowResolution or "
+	  "giEnabled. Yes/no fields take 0 or 1; values are clamped into the field's "
+	  "range. Applied at once, and the level then reads as Custom." },
+	{ "Settings.Graphics.renderScale",
+	  "The render scale: 1 draws the scene at the output resolution, 0.5 at half "
+	  "of it in each direction, and the picture is scaled up to the screen." },
+	{ "Settings.Graphics.setRenderScale",
+	  "Set the render scale, 0.25 to 2: the scene is drawn at the output "
+	  "resolution times this. Applied at once; Save Settings keeps it." },
+	{ "Settings.Graphics.isAutoQuality",
 	  "Whether the game is moving its quality by itself right now to hold the target "
 	  "frame rate. Off in the editor, and off in a game unless the project or the player "
 	  "turned it on." },
-	{ "settings.setAutoQuality",
+	{ "Settings.Graphics.setAutoQuality",
 	  "Turn automatic quality on or off. On, the game steps its overall level down when "
-	  "it misses the project's target frame rate for a few seconds and up again after it "
-	  "has been meeting it for a good while, starting from the project's own preset. The "
-	  "player's own preset is dropped (their single values stay); choosing a preset later "
-	  "turns it off again. Save Settings keeps the switch. False in the editor, where it "
-	  "does not run." },
-	{ "settings.autoQualityLevel",
+	  "it misses the project's target frame rate and up again once it meets it, starting "
+	  "from the project's own preset. Choosing a level later turns it off again. Save "
+	  "Settings keeps the switch. False in the editor, where it does not run." },
+	{ "Settings.Graphics.autoQualityLevel",
 	  "The level automatic quality has reached, from Low to Ultra, or Custom when it is "
 	  "off. Use it with a Switch on Enum, for example to show the player what the game "
 	  "chose." },
-	{ "settings.qualityFields",
-	  "The names of every graphics regulator Set Quality Value and Get Quality Value "
-	  "accept: anti-aliasing, render scale, SSAO, SSR, global illumination, texture and "
-	  "material quality, shadows and post-processing switches." },
+	{ "Settings.Graphics.recommendedLevel",
+	  "The quality level this machine can probably carry: Low, Medium, High or Ultra, a "
+	  "coarse guess from the video memory, RAM and processor threads. A suggestion; pass "
+	  "it to Set Quality Level with Overall if the player agrees." },
+	{ "Settings.Graphics.recommendedLevelReason",
+	  "The numbers the recommended level came from, as one line, for example \"12010 MB "
+	  "video memory, 31859 MB RAM, 32 threads\"." },
+	{ "Settings.Audio.setVolume",
+	  "The player's volume for one of the project's audio buses, Master for everything. "
+	  "0 is silent, 1 as authored, up to 2. It multiplies with the bus's own volume and "
+	  "with any fade the game runs on it. Applied at once; Save Settings keeps it." },
+	{ "Settings.Audio.volume",
+	  "The player's volume for a bus, 1 when never set. What a settings menu shows its "
+	  "slider at." },
+	{ "Settings.Audio.buses",
+	  "The project's audio buses, Master first: one volume slider each in a settings menu." },
+	{ "Settings.Display.setWindowMode",
+	  "Windowed, Borderless (a window without a frame) or Fullscreen. Applied at once, "
+	  "kept by Save Settings; only remembered in the editor preview." },
+	{ "Settings.Display.windowMode",
+	  "The window mode in force: the player's choice, else the exported one." },
+	{ "Settings.Display.setResolution",
+	  "The display mode for Fullscreen, one of Available Resolutions: the screen "
+	  "switches to it. Ignored in Windowed and Borderless. The scene is drawn at this "
+	  "times the render scale." },
+	{ "Settings.Display.resolution",
+	  "The chosen display mode in Fullscreen, otherwise the window's own size, with "
+	  "the display's refresh rate." },
+	{ "Settings.Display.availableResolutions",
+	  "Every mode (width, height, refresh rate) of the display the game is on, "
+	  "largest first. What a resolution drop-down lists." },
+	{ "Settings.Display.setVSync",
+	  "The player's VSync choice, over what the export configured. Applied at once; "
+	  "Save Settings keeps it. In the editor preview it is only remembered." },
+	{ "Settings.Display.isVSyncEnabled",
+	  "Whether VSync is on: the player's choice, else the exported setting." },
+	{ "Settings.Controls.setStickDeadzone",
+	  "The player's stick deadzone: how far a stick has to move before it counts, "
+	  "0 to 0.9. Raise it for a worn pad that drifts. Applied from the next frame; "
+	  "Save Settings keeps it." },
+	{ "Settings.Controls.stickDeadzone",
+	  "The stick deadzone in use: the player's choice, else the game's own (0.15)." },
+	{ "Settings.Controls.setStickLookSensitivity",
+	  "The player's stick look speed, as a factor on every camera rig's own: 1 as "
+	  "designed, 2 twice as fast, 0.5 half, 0.05 to 10. Save Settings keeps it." },
+	{ "Settings.Controls.stickLookSensitivity",
+	  "The player's stick look factor, 1 when never chosen." },
+	{ "Settings.Controls.setStickLookInvertY",
+	  "The player's \"invert look\" for the stick: up looks down. Replaces every "
+	  "rig's own Invert Stick Y once chosen; Save Settings keeps it." },
+	{ "Settings.Controls.isStickLookInvertY",
+	  "The player's stick invert choice; false when never chosen (the rig's own "
+	  "setting applies then)." },
+	{ "Settings.Controls.setMouseLookSensitivity",
+	  "The player's mouse look speed, as a factor on every camera rig's own mouse "
+	  "sensitivity: 1 as designed, 0.05 to 10. Save Settings keeps it." },
+	{ "Settings.Controls.mouseLookSensitivity",
+	  "The player's mouse look factor, 1 when never chosen." },
+	{ "Settings.Controls.setMouseLookInvertY",
+	  "The player's \"invert look\" for the mouse: moving it up looks down. Save "
+	  "Settings keeps it." },
+	{ "Settings.Controls.isMouseLookInvertY",
+	  "The player's mouse invert choice; false when never chosen." },
 
 	{ "hardware.cpuName",
 	  "The processor's model name, for example \"AMD Ryzen 9 9950X 16-Core Processor\". Empty when the system does not say." },
@@ -1155,13 +1168,6 @@ namespace
 	  "Yes when the machine has a battery AND is running on it right now. Read fresh every time." },
 	{ "hardware.summary",
 	  "The main facts as text, one line each for CPU, RAM, GPU, display and operating system. A line says \"unknown\" when the machine could not tell. Ready to show in an about box." },
-	{ "hardware.recommendedPreset",
-	  "The graphics preset this machine can probably carry: Low, Medium, High or Ultra, a coarse guess from the video "
-	  "memory, RAM and processor threads. A suggestion for a settings screen - nothing applies it by itself; "
-	  "pass it to Set Quality Preset if the player agrees." },
-	{ "hardware.recommendedPresetReason",
-	  "The numbers the recommended preset came from, as one line, for example \"12010 MB video memory, 31859 MB RAM, "
-	  "32 threads\". Shown next to the suggestion so the player can see why." },
 	{ "hardware.gpuCount",
 	  "How many graphics adapters the machine has (a laptop with an integrated and a dedicated card reads 2; the software "
 	  "adapter Windows always lists counts too). GPU Names, GPU Ids and Get GPU At describe them." },
@@ -1649,12 +1655,6 @@ namespace
 	{ "input.saveBindings",
 	  "Store the player's bindings in the preferences file, so the next start of "
 	  "the game loads them again. Unsaved rebinds last until the game ends." },
-	{ "input.setStickDeadzone",
-	  "The player's stick deadzone: how far a stick has to move before it counts, "
-	  "0 to 0.9. Raise it for a worn pad that drifts. Applied from the next frame; "
-	  "Save Settings keeps it." },
-	{ "input.stickDeadzone",
-	  "The stick deadzone in use: the player's choice, else the game's own (0.15)." },
 	{ "input.actionDown",
 	  "Whether an input action (by the name of its InputAction asset, \"Jump\") "
 	  "is held this frame. The polling twin of the Input.<Action>.Pressed event: "
@@ -1787,19 +1787,6 @@ namespace
 	{ "Rendering.Camera.isBlending",
 	  "Whether the picture is currently easing in from another camera. True "
 	  "until the blend has fully arrived." },
-	{ "camera.setStickSensitivityScale",
-	  "The player's stick look speed, as a factor on top of every camera rig's "
-	  "own Stick Sensitivity: 1 as designed, 2 twice as fast, 0.5 half. A factor "
-	  "and not a speed, so rigs keep the difference their author gave them. "
-	  "0.05 to 10; Save Settings keeps it." },
-	{ "camera.stickSensitivityScale",
-	  "The player's stick look factor, 1 when never chosen." },
-	{ "camera.setStickInvertY",
-	  "The player's \"invert look\" for the stick: up looks down. Replaces every "
-	  "rig's own Invert Stick Y once chosen; Save Settings keeps it." },
-	{ "camera.stickInvertY",
-	  "The player's stick invert choice; false when never chosen (the rig's own "
-	  "setting applies then)." },
 
 	// ── Content ──────────────────────────────────────────────────────────────
 	{ "content.load",

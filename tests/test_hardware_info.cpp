@@ -340,8 +340,8 @@ TEST_CASE("recommended preset: the reason line names the numbers, and the script
     CHECK(HE::recommendQualityReason(none) == "no graphics card reported, 4096 MB RAM, 2 threads");
 
     installFullFake();                                       // 12010 MB GPU, 32768 MB RAM, 16 threads
-    CHECK(callRow("hardware.recommendedPreset")[0].s == "Ultra");
-    CHECK(callRow("hardware.recommendedPresetReason")[0].s == "12010 MB video memory, 32768 MB RAM, 16 threads");
+    CHECK(callRow("Settings.Graphics.recommendedLevel")[0].i == static_cast<int>(QualityPreset::Ultra));
+    CHECK(callRow("Settings.Graphics.recommendedLevelReason")[0].s == "12010 MB video memory, 32768 MB RAM, 16 threads");
 }
 
 TEST_CASE("hardware rows: with the real detection the rows and the module agree")
