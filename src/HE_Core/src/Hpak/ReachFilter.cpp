@@ -65,7 +65,8 @@ bool pointsAtNothing(uint16_t type)
 {
     return type == static_cast<uint16_t>(HE::AssetType::Texture)
         || type == static_cast<uint16_t>(HE::AssetType::Audio)
-        || type == static_cast<uint16_t>(HE::AssetType::Font);
+        || type == static_cast<uint16_t>(HE::AssetType::Font)
+        || type == static_cast<uint16_t>(HE::AssetType::CameraShake);   // ten numbers
 }
 
 struct Index

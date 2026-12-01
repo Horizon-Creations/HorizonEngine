@@ -1759,6 +1759,11 @@ namespace
 	  "Shakes the camera, from a small footstep tremor to an explosion. It "
 	  "answers the shake, which Stop Camera Shake ends early; a one-shot can "
 	  "drop it. Without a camera rig nothing shakes and the shake is empty." },
+	{ "Rendering.Camera.playShakeAsset",
+	  "Shakes the camera the way a Camera Shake asset describes it: the pin "
+	  "offers the project's Camera Shake assets (New > Rendering > Camera "
+	  "Shake). Answers the shake like Play Camera Shake; it is empty without a "
+	  "camera rig or when the asset cannot be read." },
 	{ "Rendering.Camera.CameraShake.stop",
 	  "Ends one running shake that Play Camera Shake gave out. A shake that has "
 	  "already finished, or an empty one, does nothing." },

@@ -5,6 +5,7 @@
 // and zero getters while that camera has no CameraRigComponent (hasRig()).
 #include <Engine/EngineTypes.h>
 #include <Engine/World/Entity.h>
+#include <Engine/Content/Asset.h>
 #include <cstdint>
 
 namespace Engine {
@@ -77,6 +78,12 @@ void  snapRig();
 
 // A shake of the given strength; an invalid CameraShake without a rig.
 ::Engine::CameraShake playShake(ShakePreset preset);
+// The shake an authored CameraShake asset describes; an invalid CameraShake
+// without a rig or when the asset is not a readable CameraShake.
+::Engine::CameraShake playShake(const Content::CameraShakeAsset& shake);
+// The same call under its own name: what the registry row and scripts use
+// (Rendering.Camera.playShakeAsset), since a row names one distinct function.
+::Engine::CameraShake playShakeAsset(const Content::CameraShakeAsset& shake);
 void  stopAllShakes();
 // An additive FOV offset (negative zooms in) with an attack/hold/decay envelope.
 void  kickFov(float degrees, float attack, float hold, float decay);

@@ -111,7 +111,8 @@ namespace HE
         BoneMask,         // which joints an animation layer may touch, by joint NAME (HE::BoneMask)
         BlendSpace,       // N clips in a 1D/2D parameter space, mixed by parameter (HE::BlendSpace)
         Sequence,         // cinematic timeline: several actors, camera cuts, events on one clock (SequenceAsset)
-        LandscapeFoliageLayer // authored foliage rule set per landscape material group (LandscapeFoliageLayerAsset)
+        LandscapeFoliageLayer, // authored foliage rule set per landscape material group (LandscapeFoliageLayerAsset)
+        CameraShake       // authored camera shake: amplitudes, frequency, envelope (CameraShakeAsset, HE::ShakeInstance)
     };
 
     // Does this kind of asset travel over a collaboration session?
@@ -167,6 +168,9 @@ namespace HE
             // channel) tuned by looking at the landscape — a level artist and a
             // technical artist adjusting the same biome's set is the use case.
             case AssetType::LandscapeFoliageLayer:
+            // Ten numbers tuned by feel while the game runs: small, authored, and
+            // the kind of value two people argue about live.
+            case AssetType::CameraShake:
                 return true;
 
             case AssetType::StaticMesh:
@@ -233,6 +237,7 @@ namespace HE
             case AssetType::BlendSpace:           return "BlendSpace";
             case AssetType::Sequence:             return "Sequence";
             case AssetType::LandscapeFoliageLayer: return "LandscapeFoliageLayer";
+            case AssetType::CameraShake:          return "CameraShake";
         }
         // Only reachable through a cast from an out-of-range value — the same
         // "unknown" the enum's own first entry means.

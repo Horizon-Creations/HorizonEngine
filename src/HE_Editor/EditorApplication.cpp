@@ -14541,6 +14541,7 @@ void EditorApplication::setupMcpTools()
 			HE::AssetType::BlendSpace,
 			HE::AssetType::PropertyAnimClip,
 			HE::AssetType::Sequence,
+			HE::AssetType::CameraShake,
 			HE::AssetType::StructType,
 			HE::AssetType::EnumType,
 			HE::AssetType::SaveGameTemplate,

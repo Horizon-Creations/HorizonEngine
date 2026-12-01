@@ -238,6 +238,10 @@ inline constexpr uint32_t CHUNK_SEQU = makeChunkId('S','E','Q','U'); // cinemati
 // does not parse is a failed load. A whole new chunk of a new asset type is
 // neither an append to an old layout nor a truncation, so k_version stays 2.
 inline constexpr uint32_t CHUNK_LFOL = makeChunkId('L','F','O','L'); // landscape foliage layer (JSON)
+// A CameraShake: one HE::ShakeInstance's authored fields as JSON
+// (HE::shakeToJson). Absent = the struct's defaults, which is what a stub is. A
+// new chunk of a new asset type, so k_version stays 2 (see LFOL).
+inline constexpr uint32_t CHUNK_CSHK = makeChunkId('C','S','H','K'); // camera shake (JSON)
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Writer

@@ -593,6 +593,15 @@ struct BoneMaskAsset : public RuntimeAsset
 	std::string json;
 };
 
+// An authored camera shake: one HE::ShakeInstance's description (amplitudes,
+// frequency, duration, blends, seed) as JSON. The struct lives in HorizonScene
+// with the shake maths, so it is parsed there (HE::shakeFromJson) — the asset
+// layer only carries the text, as it does for a bone mask.
+struct CameraShakeAsset : public RuntimeAsset
+{
+	std::string json;
+};
+
 // N clips placed in a 1D or 2D parameter space, mixed by where the parameters
 // stand (HE::BlendSpace round-trips the JSON). The samples name their clips by
 // UUID, so a blend space is an asset that references other assets — see

@@ -21,6 +21,7 @@
 #include "TypeAssetPanel.h"
 #include "ThemeAssetPanel.h"
 #include "BoneMaskPanel.h"
+#include "CameraShakePanel.h"
 #include "BlendSpacePanel.h"
 #include "SequencerPanel.h"
 #include "CinematicPanel.h"
@@ -2672,6 +2673,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 			{ "Property Animation", HE::AssetType::PropertyAnimClip },
 			{ "Sequence",          HE::AssetType::Sequence },
 			{ "Landscape Foliage", HE::AssetType::LandscapeFoliageLayer },
+			{ "Camera Shake",      HE::AssetType::CameraShake },
 			{ "Input Action",      HE::AssetType::InputAction },
 			{ "Input Mapping",     HE::AssetType::InputMappingContext },
 			{ "Audio",             HE::AssetType::Audio },
@@ -2772,6 +2774,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				case HE::AssetType::Sequence:            return { I.propertyAnimClip,     {0.70f, 0.80f, 1.00f, 1.0f} };
 				// No glyph of its own yet: the foliage tool's colour family (green).
 				case HE::AssetType::LandscapeFoliageLayer: return { I.model3d,            {0.55f, 0.90f, 0.45f, 1.0f} };
+				// No glyph of its own yet: the particle system's, tinted warm.
+				case HE::AssetType::CameraShake:         return { I.particleSystem,       {0.98f, 0.62f, 0.40f, 1.0f} };
 				case HE::AssetType::Unknown: break; // not an HAsset — try the extension
 			}
 
@@ -2946,6 +2950,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 			      ParticleGraphEditorPanel::isParticleAsset(fullPath) ||
 			      AnimatorStateMachineEditorPanel::isAnimatorStateMachineAsset(fullPath) ||
 			      BoneMaskPanel::isBoneMaskAsset(fullPath) ||
+			      CameraShakePanel::isCameraShakeAsset(fullPath) ||
 			      BlendSpacePanel::isBlendSpaceAsset(fullPath) ||
 			      SequencerPanel::isSequencerAsset(fullPath) ||
 			      CinematicPanel::isCinematicAsset(fullPath)))
@@ -4068,6 +4073,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				if (EditorWidgets::menuItem("Material"))          tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
 				if (EditorWidgets::menuItem("Material Function")) tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
 				if (EditorWidgets::menuItem("Particle System"))   tryCreate("NewParticleSystem", ".hasset", HE::AssetType::ParticleSystem);
+				if (EditorWidgets::menuItem("Camera Shake"))      tryCreate("NewCameraShake", ".hasset", HE::AssetType::CameraShake);
 				ImGui::EndMenu();
 			}
 

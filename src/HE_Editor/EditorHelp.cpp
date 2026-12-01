@@ -6433,6 +6433,12 @@ namespace
 	  "A list of joint names an animation layer is allowed to touch. Made here "
 	  "and edited in its own tab; a layer without one covers the whole skeleton.",
 	  "", "systems#animation" },
+	{ "New Asset/Camera Shake", "",
+	  "A camera shake authored once and played from anywhere: how far it "
+	  "moves and turns the camera, how fast, and how it fades in and out. "
+	  "Made here and edited in its own tab; a script or a graph plays it with "
+	  "Play Camera Shake Asset.",
+	  "", "rendering#cameras" },
 	{ "New Asset/Blend Space", "",
 	  "Several animation clips placed in a 1D or 2D parameter space and mixed by "
 	  "where the parameters stand — speed into walk/jog/run, direction and speed "
@@ -6857,6 +6863,36 @@ namespace
 	  "included, the way the game will show it. Off, or before the first "
 	  "cut, it looks through the Scene window's editor camera.",
 	  "", "cutscenes#cinematic-tab" },
+	{ "Camera Shake Editor/Position", "",
+	  "How far the shake moves the camera at its peak, in metres, along the "
+	  "camera's own right, up and forward axes. A few centimetres already reads "
+	  "as a hit; whole metres read as the camera falling off its rig.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Rotation", "",
+	  "How far the shake turns the camera at its peak, in degrees, as pitch, "
+	  "yaw and roll. Roll is what makes a hit feel like a hit: the rig never "
+	  "rolls otherwise, so a little of it is noticed at once.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Frequency", "",
+	  "How many times a second the shake changes direction. Low is a heavy "
+	  "rumble, high is a buzz.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Duration", "",
+	  "How long the shake lasts, in seconds, fades included. 0 runs until the "
+	  "script stops the shake it got back: an engine idling, a quake.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend In", "",
+	  "Seconds the shake takes to reach full strength. A few hundredths for an "
+	  "impact, longer for something that builds up.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend Out", "",
+	  "Seconds the shake takes to die down at its end. Ignored when Duration is "
+	  "0, since an endless shake stops when it is told to.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Seed", "",
+	  "Picks which noise the shake follows. 0 gives every play its own; any "
+	  "other number makes every play of this asset move exactly the same way.",
+	  "", "rendering#cameras" },
 	{ "Bone Mask Editor/Reference Skeleton", "",
 	  "A skeleton to pick joints from. It is this editor's own reference and is "
 	  "NOT saved into the mask: a mask holds joint names, so it works on every "
@@ -11299,6 +11335,7 @@ namespace
 		{ "Mesh Viewer/",               "editor-animation", "Animation Editors", "Mesh viewer" },
 		{ "Notify Timeline/",           "editor-animation", "Animation Editors", "Notify timeline" },
 		{ "Bone Mask Editor/",          "editor-animation", "Animation Editors", "Bone mask editor" },
+		{ "Camera Shake Editor/",       "editor-animation", "Animation Editors", "Camera shake editor" },
 		{ "Blend Space Editor/",        "editor-animation", "Animation Editors", "Blend space editor" },
 		{ "Sequencer/",                 "editor-animation", "Animation Editors", "Sequencer" },
 		{ "sequencer.",                 "editor-animation", "Animation Editors", "Sequencer" },

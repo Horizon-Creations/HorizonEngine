@@ -1960,7 +1960,7 @@ namespace
 			if (p.name != param || p.typeName.rfind("asset:", 0) != 0) continue;
 			const std::string kind = p.typeName.substr(6);
 			if (kind == HE::assetTypeName(HE::AssetType::Scene)) return { S::Scenes };
-			for (uint32_t t = 1; t <= static_cast<uint32_t>(HE::AssetType::LandscapeFoliageLayer); ++t)
+			for (uint32_t t = 1; t <= static_cast<uint32_t>(HE::AssetType::CameraShake); ++t)
 				if (kind == HE::assetTypeName(static_cast<HE::AssetType>(t)))
 					return { S::Assets, static_cast<HE::AssetType>(t) };
 			return {};

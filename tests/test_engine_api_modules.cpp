@@ -366,6 +366,111 @@ TEST_CASE("Engine::Rendering::Camera: enums for the rig, a CameraShake handle fo
     CHECK(Cam::playShake(Cam::ShakePreset::Small).id() == 0u);
 }
 
+#include <HorizonScene/CameraShake.h>
+#include <ContentManager/Assets.h>
+#include <filesystem>
+
+namespace {
+// A project whose content holds one CameraShake asset, Shakes/Boom.hasset.
+struct ShakeProject
+{
+    std::filesystem::path dir;
+    HE::ShakeInstance     authored;
+    explicit ShakeProject(const char* tag)
+    {
+        dir = std::filesystem::temp_directory_path() / (std::string("he_shake_api_") + tag);
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir / "Shakes");
+        authored.posAmplitude = glm::vec3(0.3f, 0.1f, 0.0f);
+        authored.rotAmplitude = glm::vec3(2.0f, 1.0f, 4.0f);
+        authored.frequency    = 7.0f;
+        authored.duration     = 0.0f;   // endless: still playing when we look
+        authored.blendIn      = 0.2f;
+        authored.blendOut     = 0.5f;
+        authored.seed         = 42;
+        ContentManager cm(dir.string());
+        CameraShakeAsset a;
+        a.type = HE::AssetType::CameraShake; a.name = "Boom"; a.path = "Shakes/Boom.hasset";
+        a.json = HE::shakeToJson(authored);
+        REQUIRE(cm.saveAsset(a));
+    }
+    ~ShakeProject() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+};
+
+const HE::ShakeInstance* runningShake(const CameraRigComponent& rig, uint32_t id)
+{
+    for (const auto& s : rig.shakes) if (s.id == id) return &s;
+    return nullptr;
+}
+} // namespace
+
+TEST_CASE("Engine::Rendering::Camera::playShake(asset): an authored CameraShake, from C++, the registry and Lua")
+{
+    namespace Cam = Engine::Rendering::Camera;
+    ShakeProject p("modules");
+    ContentManager cm(p.dir.string());
+    HorizonWorld world;
+    const auto cam = mainCamera(world, true);
+    HE::api::Ctx c{ &world, nullptr, &cm };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Content::CameraShakeAsset boom = std::string("Shakes/Boom.hasset");
+        const Engine::CameraShake s = Cam::playShake(boom);
+        REQUIRE(s.id() != 0u);
+        CHECK(s.isPlaying());
+        // The rig runs exactly what the asset says, field for field.
+        const HE::ShakeInstance* run = runningShake(world.registry().get<CameraRigComponent>(cam), s.id());
+        REQUIRE(run != nullptr);
+        CHECK(run->posAmplitude == p.authored.posAmplitude);
+        CHECK(run->rotAmplitude == p.authored.rotAmplitude);
+        CHECK(run->frequency == doctest::Approx(7.0f));
+        CHECK(run->duration  == doctest::Approx(0.0f));
+        CHECK(run->blendIn   == doctest::Approx(0.2f));
+        CHECK(run->blendOut  == doctest::Approx(0.5f));
+        CHECK(run->seed == 42u);
+        s.stop();
+        CHECK_FALSE(s.isPlaying());
+        // The named twin is the same call.
+        CHECK(Cam::playShakeAsset(boom).isPlaying());
+        // No asset there, or no path at all: no shake.
+        CHECK(Cam::playShake(Engine::Content::CameraShakeAsset("Shakes/Nope.hasset")).id() == 0u);
+        CHECK(Cam::playShake(Engine::Content::CameraShakeAsset{}).id() == 0u);
+    }
+
+    // The registry: an asset pin of kind CameraShake, a CameraShake handle out.
+    const HE::api::ApiFn* row = HE::api::find("Rendering.Camera.playShakeAsset");
+    REQUIRE(row != nullptr);
+    REQUIRE(row->params.size() == 1);
+    CHECK(row->params[0].type == HorizonCode::PinType::String);
+    CHECK(std::string(row->params[0].typeName) == "asset:CameraShake");
+    CHECK(std::string(row->results[0].handle) == "CameraShake");
+    CHECK(HE::api::cpp::callExpr(*row, "api", { "p" }) == "Engine::Rendering::Camera::playShakeAsset(p)");
+    const auto shake = row->invoke(c, { Value::ofString("Shakes/Boom.hasset") });
+    REQUIRE(shake.size() == 1);
+    CHECK(shake[0].i != 0);
+    CHECK(HE::api::find("Rendering.Camera.CameraShake.isPlaying")->invoke(c, shake)[0].b);
+
+    // Lua: the path in, an Engine.CameraShake with its methods out.
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local s = Engine.Rendering.Camera.playShakeAsset('Shakes/Boom.hasset')\n"
+        "_G._playing = s:isPlaying() and 1 or 0\n"
+        "s:stop()\n"
+        "_G._stopped = s:isPlaying() and 0 or 1\n"));
+    CHECK(engine.getGlobalNumber("_playing") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_stopped") == doctest::Approx(1.0));
+
+    // Without a rig nothing shakes, asset or not.
+    HorizonWorld bare;
+    mainCamera(bare, false);
+    HE::api::Ctx b{ &bare, nullptr, &cm };
+    Engine::detail::CallerScope scope(b);
+    CHECK(Cam::playShake(Engine::Content::CameraShakeAsset("Shakes/Boom.hasset")).id() == 0u);
+}
+
 TEST_CASE("Engine::Rendering::Effects and Material: the entity's emitter and material, as members")
 {
     ContentManager cm;

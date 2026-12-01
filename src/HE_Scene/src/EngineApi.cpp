@@ -2637,6 +2637,21 @@ int playShake(Ctx& c, float posAmplitude, float rotAmplitude, float frequency,
     s.duration     = duration;   // <= 0 stays endless on purpose
     return static_cast<int>(r->playShake(s));
 }
+int playShakeAsset(Ctx& c, const std::string& path)
+{
+    auto* r = rigOf(c);
+    if (!r || !c.content || path.empty()) return 0;
+    const CameraShakeAsset* a = c.content->getCameraShake(c.content->loadAsset(path));
+    HE::ShakeInstance s;
+    // No chunk (a fresh stub) is the default shake; text that does not parse is
+    // no shake at all, not a silent default.
+    if (!a || (!a->json.empty() && !HE::shakeFromJson(a->json, s)))
+    {
+        HE_LOG_WARN(Script, "camera shake '%s' is not a readable CameraShake asset", path.c_str());
+        return 0;
+    }
+    return static_cast<int>(r->playShake(s));
+}
 void stopShake(Ctx& c, int handle)
 {
     if (handle <= 0) return;
@@ -7677,6 +7692,11 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "Rendering.Camera.playShake", "Camera", true, { engineEnumP<Cam::ShakePreset>("preset") }, { shakeOut },
                 "Engine::Rendering::Camera::playShake",
                 [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Cam::playShake(aE<Cam::ShakePreset>(a, 0)).id())) }; } });
+            // C++ has it as the playShake(asset) overload; a row names one distinct
+            // function, so the row (and the scripts) use its playShakeAsset twin.
+            t.push_back({ "Rendering.Camera.playShakeAsset", "Camera", true, { assetP("shake", HE::AssetType::CameraShake) }, { shakeOut },
+                "Engine::Rendering::Camera::playShakeAsset",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Cam::playShakeAsset(aS(a, 0)).id())) }; } });
             t.push_back({ "Rendering.Camera.stopAllShakes", "Camera", true, {}, {},
                 "Engine::Rendering::Camera::stopAllShakes",
                 [](Ctx&, const VV&){ Cam::stopAllShakes(); return VV{}; } });
@@ -8787,6 +8807,7 @@ const std::vector<ApiFn>& registry()
             { "Rendering.Camera.setLagSpeeds", "Set Camera Lag Speeds" },
             { "Rendering.Camera.snapRig", "Snap Camera" },
             { "Rendering.Camera.playShake", "Play Camera Shake" },
+            { "Rendering.Camera.playShakeAsset", "Play Camera Shake Asset" },
             { "Rendering.Camera.stopAllShakes", "Stop All Camera Shakes" },
             { "Rendering.Camera.kickFov", "Kick Camera FOV" },
             { "Rendering.Camera.blendTo", "Blend To Camera" },

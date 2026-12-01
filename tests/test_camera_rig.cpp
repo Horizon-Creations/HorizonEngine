@@ -11,6 +11,10 @@
 #include <HorizonScene/CameraShake.h>
 #include <HorizonScene/EngineApi.h>   // the script rows, exercised as scripts reach them
 #include <Application/Input.h>
+#include <ContentManager/ContentManager.h>   // the CameraShake asset round trip
+#include <ContentManager/Assets.h>
+#include "AssetStubWriter.h"                 // …and what the Content Browser makes
+#include <filesystem>
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -1336,4 +1340,68 @@ TEST_CASE("CameraFov: a rig that stops driving hands the FOV back")
         stepTime(*r, 1.0f / 60.0f, 1);
         CHECK(cam.fovOffset == 0.0f);
     }
+}
+
+// ─── The CameraShake asset ────────────────────────────────────────────────────
+
+TEST_CASE("CameraShake asset: the authored fields survive JSON and a .hasset round trip; a stub is the default shake")
+{
+    HE::ShakeInstance s;
+    s.posAmplitude = glm::vec3(0.25f, 0.5f, 0.125f);
+    s.rotAmplitude = glm::vec3(1.0f, 2.0f, 3.5f);
+    s.frequency = 9.0f; s.duration = 1.25f; s.blendIn = 0.0625f; s.blendOut = 0.375f; s.seed = 7;
+    s.id = 99; s.elapsed = 3.0f;   // the rig's, never written
+
+    HE::ShakeInstance back;
+    REQUIRE(HE::shakeFromJson(HE::shakeToJson(s), back));
+    CHECK(back.posAmplitude == s.posAmplitude);
+    CHECK(back.rotAmplitude == s.rotAmplitude);
+    CHECK(back.frequency == 9.0f); CHECK(back.duration == 1.25f);
+    CHECK(back.blendIn == 0.0625f); CHECK(back.blendOut == 0.375f);
+    CHECK(back.seed == 7u);
+    CHECK(back.id == 0u); CHECK(back.elapsed == 0.0f);
+
+    // A missing key keeps the default; text that is not an object is refused.
+    HE::ShakeInstance partial;
+    REQUIRE(HE::shakeFromJson("{\"frequency\":3}", partial));
+    CHECK(partial.frequency == 3.0f);
+    CHECK(partial.duration == HE::ShakeInstance{}.duration);
+    HE::ShakeInstance untouched; untouched.frequency = 5.0f;
+    CHECK_FALSE(HE::shakeFromJson("not json", untouched));
+    CHECK(untouched.frequency == 5.0f);
+
+    const auto dir = std::filesystem::temp_directory_path() / "he_camera_shake_asset";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    {
+        ContentManager cm(dir.string());
+        CameraShakeAsset a;
+        a.type = HE::AssetType::CameraShake; a.name = "Hit"; a.path = "Hit.hasset";
+        a.json = HE::shakeToJson(s);
+        REQUIRE(cm.saveAsset(a));
+        REQUIRE(HE::Ed::writeAssetStub((dir / "Stub.hasset").string(), "Stub.hasset", "Stub",
+                                       HE::AssetType::CameraShake));
+    }
+    {
+        ContentManager cm(dir.string());   // a fresh one: read from disk
+        const HE::UUID id = cm.loadAsset("Hit.hasset");
+        CHECK(cm.assetType(id) == HE::AssetType::CameraShake);
+        const CameraShakeAsset* a = cm.getCameraShake(id);
+        REQUIRE(a != nullptr);
+        HE::ShakeInstance loaded;
+        REQUIRE(HE::shakeFromJson(a->json, loaded));
+        CHECK(loaded.rotAmplitude == s.rotAmplitude);
+        CHECK(loaded.blendOut == 0.375f);
+        CHECK(loaded.seed == 7u);
+
+        const CameraShakeAsset* stub = cm.getCameraShake(cm.loadAsset("Stub.hasset"));
+        REQUIRE(stub != nullptr);
+        CHECK(stub->json.empty());   // META only: the runtime plays ShakeInstance's defaults
+    }
+    CHECK(HE::Ed::isCreatableAssetType(HE::AssetType::CameraShake));
+    CHECK(HE::Ed::assetTypeFromName("CameraShake") == HE::AssetType::CameraShake);
+    CHECK(static_cast<int>(HE::AssetType::CameraShake)
+          == static_cast<int>(HE::AssetType::LandscapeFoliageLayer) + 1);   // appended, never inserted
+    std::filesystem::remove_all(dir, ec);
 }

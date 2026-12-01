@@ -45,8 +45,8 @@ void  snapRig()                        { cam::snapRig(detail::ctx()); }
 ::Engine::CameraShake playShake(ShakePreset preset)
 {
     // shortcut: provisional strengths (position m, rotation deg, Hz, s), picked
-    // around ShakeInstance's own defaults; tune them, or replace them with a
-    // shake asset once one exists (Rendering.md, playShake(asset)).
+    // around ShakeInstance's own defaults; tune them. A designer who wants a
+    // different shake authors a CameraShake asset instead (playShake(asset)).
     struct Raw { float pos, rot, hz, seconds; };
     static constexpr Raw kPresets[] = {
         { 0.02f, 0.3f, 15.0f, 0.25f },   // Small: a footstep, a light hit
@@ -59,6 +59,11 @@ void  snapRig()                        { cam::snapRig(detail::ctx()); }
     return ::Engine::CameraShake(static_cast<uint32_t>(
         cam::playShake(detail::ctx(), r.pos, r.rot, r.hz, r.seconds)));
 }
+::Engine::CameraShake playShakeAsset(const Content::CameraShakeAsset& shake)
+{
+    return ::Engine::CameraShake(static_cast<uint32_t>(cam::playShakeAsset(detail::ctx(), shake.path())));
+}
+::Engine::CameraShake playShake(const Content::CameraShakeAsset& shake) { return playShakeAsset(shake); }
 void  stopAllShakes()                  { cam::stopAllShakes(detail::ctx()); }
 void  kickFov(float degrees, float attack, float hold, float decay)
 {

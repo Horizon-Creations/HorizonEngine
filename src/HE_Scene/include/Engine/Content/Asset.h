@@ -8,7 +8,7 @@
 
 namespace Engine::Content {
 
-enum class AssetKind { Any, Level, Sound, Widget, Class, Texture, Material, Mesh };
+enum class AssetKind { Any, Level, Sound, Widget, Class, Texture, Material, Mesh, CameraShake };
 
 template <AssetKind K>
 class Asset
@@ -29,5 +29,8 @@ private:
 
 using LevelAsset = Asset<AssetKind::Level>;
 using SoundAsset = Asset<AssetKind::Sound>;
+// An authored shake (Content Browser: New > Rendering > Camera Shake), played by
+// Rendering::Camera::playShake.
+using CameraShakeAsset = Asset<AssetKind::CameraShake>;
 
 } // namespace Engine::Content

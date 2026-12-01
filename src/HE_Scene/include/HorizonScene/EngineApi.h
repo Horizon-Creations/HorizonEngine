@@ -1426,6 +1426,9 @@ namespace camera {
     // handle exists at all. A one-shot may drop it. 0 means there was no rig.
     int   playShake(Ctx&, float posAmplitude, float rotAmplitude,
                     float frequency, float duration);
+    // The shake a CameraShake asset (content-relative path) describes; 0 without
+    // a rig, a content manager, or when the path is not a readable CameraShake.
+    int   playShakeAsset(Ctx&, const std::string& path);
     void  stopShake(Ctx&, int handle);
     // True until the shake ran out or was stopped (the rig frees its slot then).
     bool  isShakePlaying(Ctx&, int handle);

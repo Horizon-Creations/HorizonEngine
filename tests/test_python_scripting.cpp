@@ -21,6 +21,8 @@
 #include <HorizonScene/AudioEngine.h>   // a host service the plugin can only read across the module boundary
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/ParticleSystemComponent.h>   // the emitter handle
+#include <HorizonScene/Components/CameraComponent.h>           // the CameraShake asset
+#include <HorizonScene/Components/CameraRigComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>   // the water group's landscape
 #include <HorizonScene/Components/RigidBodyComponent.h> // … and a body that floats on its lake
 #include <HorizonScene/Components/ColliderComponent.h>
@@ -604,6 +606,53 @@ TEST_CASE("ScriptContext: a ParticleEmitter handle from an Entity, and Material 
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
     CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+}
+
+// An asset pin from Python: the path in, an Engine.CameraShake handle out.
+static const char* kPyCameraShakeAsset = R"py(
+import horizon
+import Engine
+
+class ShakeUser(horizon.Behavior):
+    def on_start(self):
+        s = Engine.Rendering.Camera.playShakeAsset("Shakes/Boom.hasset")
+        assert isinstance(s, Engine.CameraShake)
+        assert s.isPlaying() is True
+        s.stop()
+        assert s.isPlaying() is False
+        assert Engine.Rendering.Camera.playShakeAsset("Shakes/Nope.hasset") == 0
+        horizon.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: a CameraShake asset played by path (Python)")
+{
+    const auto dir = std::filesystem::temp_directory_path() / "he_py_camera_shake";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir / "Shakes");
+    ContentManager cm(dir.string());
+    CameraShakeAsset a;
+    a.type = HE::AssetType::CameraShake; a.name = "Boom"; a.path = "Shakes/Boom.hasset";
+    a.json = "{\"duration\":0}";   // endless, so it is still playing when asked
+    REQUIRE(cm.saveAsset(a));
+
+    HorizonWorld world;
+    const auto cam = world.createEntity("Cam");
+    world.addComponent(cam, TransformComponent{});
+    CameraComponent cc;
+    cc.isMain = true;
+    world.registry().emplace<CameraComponent>(cam, cc);
+    world.registry().emplace<CameraRigComponent>(cam);
+
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    REQUIRE(ctx.loadScript("pyshake", kPyCameraShakeAsset, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "ShakeHero");
+    auto id = ctx.createInstance("pyshake", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    std::filesystem::remove_all(dir, ec);
 }
 
 // Bitwise, both ways: Python's own operators (a language feature, nothing the
