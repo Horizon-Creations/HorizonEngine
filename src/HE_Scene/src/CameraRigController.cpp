@@ -305,6 +305,7 @@ CameraRigController::Frame CameraRigController::update(HorizonWorld& world,
     auto& rig = reg.get<CameraRigComponent>(f.camera);
 
     f.target = resolveTarget(world, rig, fallbackTarget);
+    rig.followedEntity = f.target;
     if (f.target == entt::null)
     {
         // Say so. A rig that cannot resolve a target writes no transform at

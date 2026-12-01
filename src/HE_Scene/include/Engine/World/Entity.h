@@ -12,6 +12,7 @@ namespace World { class EntityTransform; class EntityWater; }
 namespace Rendering { class EntityMaterial; }
 namespace Physics { class EntityBody; class EntityJoint; }
 namespace Animation { class EntityAnimator; class EntitySequence; }
+namespace Gameplay { class EntityMovement; class EntityLocomotion; class EntityNavigation; }
 class ParticleEmitter;
 
 class Entity
@@ -51,6 +52,11 @@ public:
     // Its animation: entity.animator().setParam("Speed", 3), entity.sequence().play().
     Animation::EntityAnimator animator() const;
     Animation::EntitySequence sequence() const;
+    // Its character: entity.movement().isGrounded(), entity.locomotion().jump(),
+    // entity.navigation().moveTo(p).
+    Gameplay::EntityMovement movement() const;
+    Gameplay::EntityLocomotion locomotion() const;
+    Gameplay::EntityNavigation navigation() const;
 
 private:
     uint32_t m_id = 0;
@@ -77,6 +83,9 @@ public:
 #include <Engine/Physics/Joint.h>
 #include <Engine/Animation/Animator.h>
 #include <Engine/Animation/Sequence.h>
+#include <Engine/Gameplay/Movement.h>
+#include <Engine/Gameplay/Locomotion.h>
+#include <Engine/Gameplay/Navigation.h>
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
@@ -87,6 +96,9 @@ inline Physics::EntityBody Entity::body() const { return Physics::EntityBody(*th
 inline Physics::EntityJoint Entity::joint() const { return Physics::EntityJoint(*this); }
 inline Animation::EntityAnimator Entity::animator() const { return Animation::EntityAnimator(*this); }
 inline Animation::EntitySequence Entity::sequence() const { return Animation::EntitySequence(*this); }
+inline Gameplay::EntityMovement Entity::movement() const { return Gameplay::EntityMovement(*this); }
+inline Gameplay::EntityLocomotion Entity::locomotion() const { return Gameplay::EntityLocomotion(*this); }
+inline Gameplay::EntityNavigation Entity::navigation() const { return Gameplay::EntityNavigation(*this); }
 
 // Engine::World::Entity: creating, finding and checking entities (World.md). The
 // submodule shares its name with the handle; inside Engine::World the handle is

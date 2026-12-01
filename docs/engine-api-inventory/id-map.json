@@ -5974,13 +5974,13 @@
  },
  "player.controller": {
   "targets": [
-   "Gameplay.Player.local"
+   "Gameplay.Player.localPlayer"
   ],
   "action": "merge"
  },
  "player.controllerAt": {
   "targets": [
-   "Gameplay.Player.local"
+   "Gameplay.Player.localPlayer"
   ],
   "action": "merge"
  },

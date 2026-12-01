@@ -1,6 +1,5 @@
 #include <Engine/World/Entity.h>
 #include <Engine/World/EntityObject.h>
-#include <Engine/Gameplay/Player.h>
 #include <Engine/World/Level.h>
 #include <Engine/World/Streaming.h>
 #include <Engine/World/Water.h>
@@ -30,22 +29,6 @@ namespace World {
     return ::Engine::Entity(HE::api::entity::self(detail::ctx()));
 }
 } // namespace World
-
-namespace Gameplay {
-// A player's handle is its own instance (ctx.self); a character's is the object
-// on its entity (EntityHost) — what HE::api::player speaks in.
-void Player::possess(::Engine::Entity character)
-{
-    HE::api::Ctx& c = detail::ctx();
-    HE::api::player::possess(c.self, HE::api::entity::instance(c, character.id()));
-}
-void Player::unpossess() { HE::api::player::unpossess(detail::ctx().self); }
-::Engine::Entity Player::possessed() const
-{
-    HE::api::Ctx& c = detail::ctx();
-    return ::Engine::Entity(HE::api::entity::owned(c, HE::api::player::possessed(c.self)));
-}
-} // namespace Gameplay
 
 namespace World::Level {
 namespace sc = HE::api::scene;

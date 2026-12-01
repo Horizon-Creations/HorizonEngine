@@ -59,10 +59,16 @@ class ScriptContext;
 // player parameter, and handing them everybody's would make player 2's jump
 // look like player 1's. The script rebinding rows act on player 0 as well.
 //
-// A project with no PlayerController at all keeps the pre-possession behaviour:
-// input goes straight to the characters registered via addCharacter(). Without
-// that fallback every existing PlayerCharacter graph that handles its own input
-// would go silent.
+// A project with no PlayerController class still gets its player: the host
+// makes a bare engine Player (no graph), so Gameplay.Player.localPlayer(0), possession
+// and the Player events work in every project. Its input keeps the
+// pre-possession behaviour: it goes straight to the characters registered via
+// addCharacter() unless that player possesses one. Without that fallback every
+// existing PlayerCharacter graph that handles its own input would go silent.
+//
+// Possession is diffed once per tick: a player whose character changed hears
+// OnPossessed, one whose character's object is gone hears OnCharacterDestroyed
+// and is unpossessed.
 //
 // ── Text scripts hear it too ─────────────────────────────────────────────────
 // A Lua or Python script on an entity has no controller and possesses nothing,
@@ -162,7 +168,8 @@ public:
 	void addCharacter(HorizonCode::InstanceId instance);
 
 	// The session's player controllers, in spawn order — sorted by asset path,
-	// and index i is local player i. Exposed so a caller can
+	// and index i is local player i (the one bare engine Player when the
+	// project has no Player class). Exposed so a caller can
 	// ask each one what it possesses (HE::api::player::possessed) and map that
 	// instance to its scene entity via EntityHost::entityOf — which is what lets
 	// a camera rig default to "follow the player" without the project having to
@@ -275,6 +282,11 @@ private:
 	// The instances this host CREATED, and therefore the only ones it ticks and
 	// destroys.
 	std::vector<HorizonCode::InstanceId> m_controllers;
+	// How many of them are the project's Player classes; 0 = m_controllers holds
+	// the one bare player the engine made itself (see begin()).
+	size_t                               m_projectControllers = 0;
+	// Each player's character as of the last tick: OnPossessed / OnCharacterDestroyed.
+	std::vector<HorizonCode::InstanceId> m_lastPossessed;
 	// Only ever filled by addCharacter(), and only read by the no-controller
 	// fallback. These instances belong to the EntityHost: ticking them here as
 	// well would fire Tick twice a frame, and destroying them here would leave a

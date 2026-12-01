@@ -777,6 +777,7 @@ namespace locomotion {
     void move(Ctx&, Entity e, const glm::vec3& direction);  // world space, length 0..1
     void look(Ctx&, Entity e, float yawDegrees, float pitchDegrees);
     void setMaxSpeed(Ctx&, Entity e, float metresPerSecond);
+    float maxSpeed(Ctx&, Entity e);                         // 0 without a Movement component
     void setOrientToMovement(Ctx&, Entity e, bool on);
     // Leave the ground. The grounded test and the jump both read the character
     // controller's own state, so `if movement.isGrounded then locomotion.jump()`

@@ -4960,7 +4960,7 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId)
     if (!cc)
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: %s",
+                        "Gameplay.Locomotion.jump on entity %u did nothing: %s",
                         entityId, kNoCharacterReason);
         return false;
     }
@@ -4976,7 +4976,7 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     if (characterIt == m_impl->entityToCharacter.end())
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: %s",
+                        "Gameplay.Locomotion.jump on entity %u did nothing: %s",
                         entityId, kNoCharacterReason);
         return false;
     }
@@ -4987,7 +4987,7 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     if (!cc)
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: %s",
+                        "Gameplay.Locomotion.jump on entity %u did nothing: %s",
                         entityId, kNoCharacterReason);
         return false;
     }
@@ -4997,15 +4997,15 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     if (!(speed > 0.0f))
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: a jump speed of %.2f m/s "
+                        "Gameplay.Locomotion.jump on entity %u did nothing: a jump speed of %.2f m/s "
                         "is not upward — give CharacterControllerComponent::jumpSpeed (or "
-                        "the speed passed to locomotion.jumpWith) a positive value",
+                        "the speed passed to Gameplay.Locomotion.jump) a positive value",
                         entityId, static_cast<double>(speed));
         return false;
     }
 
     // The gate, from the component rather than from Jolt's live ground state, so
-    // that the answer a script gets from movement.isGrounded is literally the one
+    // that the answer a script gets from Gameplay.Movement.isGrounded is literally the one
     // used here. Plus the coyote grace, which is only reachable while airborne.
     //
     // A refusal in mid-air is NOT logged: it is the normal answer to a jump

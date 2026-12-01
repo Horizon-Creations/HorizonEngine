@@ -355,28 +355,28 @@ namespace
 	  "duration." },
 
 	// ── Movement ─────────────────────────────────────────────────────────────
-	{ "movement.speed",
+	{ "Gameplay.Movement.speed",
 	  "How fast the character is moving across the ground, in metres per second, "
 	  "ignoring any vertical motion. The value an animator's walk/run blend wants." },
-	{ "movement.verticalSpeed",
+	{ "Gameplay.Movement.verticalSpeed",
 	  "The character's vertical speed in metres per second: positive rising, "
 	  "negative falling. What tells a jump from a fall." },
-	{ "movement.isGrounded",
+	{ "Gameplay.Movement.isGrounded",
 	  "Is the character standing on something? Read from the character controller, "
 	  "so it is the same answer physics used this tick." },
-	{ "movement.velocity",
+	{ "Gameplay.Movement.velocity",
 	  "The character's full velocity vector in metres per second." },
-	{ "movement.forwardAmount",
+	{ "Gameplay.Movement.forwardAmount",
 	  "How fast the character moves the way it is facing, in metres per second: "
 	  "positive ahead, negative backwards, 0 when still or moving sideways. It is a "
 	  "speed and not a -1 to 1 fraction, so divide by Get Speed for that. One half "
 	  "of a locomotion blend space." },
-	{ "movement.rightAmount",
+	{ "Gameplay.Movement.rightAmount",
 	  "The sideways half of the same pair, also in metres per second: negative "
 	  "strafing left, positive strafing right." },
 
 	// ── Locomotion ───────────────────────────────────────────────────────────
-	{ "locomotion.move",
+	{ "Gameplay.Locomotion.move",
 	  "Tells the character to move in a direction this frame; the length is the "
 	  "throttle, 0 to 1, and anything longer is cut back to 1. The direction is "
 	  "read as the Movement component's \"Move Direction Is\" says: World by "
@@ -385,35 +385,33 @@ namespace
 	  "be called every frame it should move — the intent is cleared at the end of "
 	  "each one, so a missed frame reads as \"stopped\" rather than as \"keep "
 	  "going\". Two calls in one frame add up." },
-	{ "locomotion.look",
-	  "Turns the character by Yaw degrees this frame. Pitch is accepted but "
-	  "nothing reads it yet; tilt the view with the camera rig instead." },
-	{ "locomotion.setMaxSpeed",
+	{ "Gameplay.Locomotion.look",
+	  "Turns the character by Yaw Degrees this frame and tilts the camera rig "
+	  "that follows it by Pitch Degrees, within the rig's pitch limits. Both add "
+	  "up over the frame's calls; a rig that follows another entity ignores it." },
+	{ "Gameplay.Locomotion.maxSpeed",
+	  "The character's top speed in metres per second at full input, as Set Max "
+	  "Speed left it. Zero when the entity has no Movement component." },
+	{ "Gameplay.Locomotion.setMaxSpeed",
 	  "The character's top speed in metres per second at full input. Changing it "
 	  "is how sprinting and wading are done." },
-	{ "locomotion.setOrientToMovement",
+	{ "Gameplay.Locomotion.setOrientToMovement",
 	  "Whether the character turns to face the way it walks. Switch it off while "
 	  "something else owns the facing — a camera rig with coupled rotation, an "
 	  "aim mode." },
-	{ "locomotion.jump",
-	  "Throws the character upward at the Jump Speed its Character Controller was "
-	  "authored with. Unlike Move this is a single event, not an intent held per "
-	  "frame: call it once when the button goes down. It returns whether the "
-	  "character actually left the ground, and refuses in mid-air — which is what "
-	  "stops a held button from flying. So when a jump never fires, look at Is "
-	  "Grounded before you look at the speed. It is not quite that strict: a jump "
-	  "asked for within a tenth of a second of walking off a ledge is still "
-	  "granted, because a player who presses a frame late means to jump." },
-	{ "locomotion.jumpWith",
-	  "A jump at the upward speed given here in metres per second, instead of the "
-	  "authored one. For the jumps one number cannot cover: a charge that grows "
-	  "while the button is held, a low hop out of a crouch, a launch pad that "
-	  "throws whoever steps on it. The ground rule is the same, and a speed of "
-	  "zero or less is refused rather than treated as a jump." },
+	{ "Gameplay.Locomotion.jump",
+	  "Throws the character upward. Speed is the upward speed in metres per "
+	  "second; leave it unwired (or 0) for the Jump Speed its Character "
+	  "Controller was authored with, or give one for a charged jump or a low hop. "
+	  "Unlike Move this is a single event: call it once when the button goes down. "
+	  "It returns whether the character actually left the ground, and refuses in "
+	  "mid-air, which is what stops a held button from flying. A jump asked for "
+	  "within a tenth of a second of walking off a ledge is still granted. Works "
+	  "for every character, not just the player's." },
 
 	// ── Navigation ───────────────────────────────────────────────────────────
-	{ "nav.moveTo",
-	  "Sends a Nav Agent walking to a world position: the route across the baked "
+	{ "Gameplay.Navigation.moveTo",
+	  "Sends a Nav Agent walking to a world position (Destination): the route across the baked "
 	  "nav mesh is searched right here, and then followed over the next frames "
 	  "without anything else being called. The one node an enemy needs in order to "
 	  "come after the player. It answers whether the walk started, and the answer "
@@ -423,27 +421,27 @@ namespace
 	  "refused call also stops an agent that was already walking somewhere. For a "
 	  "target that keeps moving, simply call it again — each call replans from "
 	  "where the agent stands." },
-	{ "nav.stop",
+	{ "Gameplay.Navigation.stop",
 	  "Halts the agent where it stands and throws its route away. The way to break "
 	  "off a chase or hold a patrol still during a conversation. It leaves the "
 	  "destination as it was, so Move To starts a fresh walk afterwards." },
-	{ "nav.isMoving",
+	{ "Gameplay.Navigation.isMoving",
 	  "Is this agent walking a route right now? It falls to false by itself the "
 	  "moment the agent arrives, which is how a patrol knows it is time to hand "
 	  "out the next waypoint." },
-	{ "nav.hasPath",
+	{ "Gameplay.Navigation.hasPath",
 	  "Whether the agent is holding a route it can still follow. Is Moving is the "
 	  "order that was given; this is whether there turned out to be a way. Telling "
 	  "the two apart is how \"walking\" is distinguished from \"was sent somewhere "
 	  "it cannot reach\"." },
-	{ "nav.remainingDistance",
+	{ "Gameplay.Navigation.remainingDistance",
 	  "How far the agent still has to walk, measured in metres along the route's "
 	  "corners rather than straight through the walls between. Good for slowing an "
 	  "NPC down near its goal, or for deciding that a chaser is close enough to "
 	  "strike. It is -1, never 0, whenever there is no route to measure — an agent "
 	  "standing still, or one that has just arrived — so compare against 0 only "
 	  "after Has Path says there is something to compare." },
-	{ "nav.setSpeed",
+	{ "Gameplay.Navigation.setSpeed",
 	  "The speed in metres per second at which the agent walks its route from now "
 	  "on. The current route is kept and only the pace changes, so this is how one "
 	  "guard strolls a patrol and then charges. It is the Nav Agent's own speed, "
@@ -1549,33 +1547,37 @@ namespace
 	  "while a pause or a hit stop is on. The number to put on a debug HUD." },
 
 	// ── Player ───────────────────────────────────────────────────────────────
-	{ "player.possess",
-	  "Hands a character to a player controller: from here on the controller's "
-	  "input drives it, and the camera rig follows it. Possessing a second "
-	  "character releases the first." },
-	{ "player.unpossess",
-	  "Releases whatever the controller was driving. The character stays in the "
+	{ "Gameplay.Player.possess",
+	  "Hands a character to a player: from here on the player's input drives it, "
+	  "and the camera rig follows it. Possessing a second character releases the "
+	  "first, and a character another player held is taken from them. The player "
+	  "hears On Possessed." },
+	{ "Gameplay.Player.unpossess",
+	  "Releases whatever the player was driving. The character stays in the "
 	  "world, just without anyone at the controls." },
-	{ "player.possessed",
-	  "The character this controller is currently driving, or an empty reference." },
-	{ "player.controllerOf",
-	  "Which controller is driving this character — the inverse of Possessed." },
-	{ "player.controller",
-	  "The local player's controller. The starting point in a single-player game, "
-	  "where there is exactly one." },
-	{ "player.character",
-	  "The character the local player is driving right now. Shorthand for "
-	  "Possessed of Controller." },
-	{ "player.controllerAt",
-	  "The controller of local player Index (0 = player 1, the same as Get Player "
-	  "Controller). Every PlayerController class in the project is one local player, "
-	  "sorted by asset path. With two or more, player N listens only to the gamepad "
-	  "whose light shows N+1, and player 1 also has the keyboard and mouse. Empty "
-	  "when there is no such player." },
-	{ "player.localPlayerCount",
-	  "How many local players the session has: one per PlayerController class. One "
-	  "means single player, where every gamepad and the keyboard steer the same "
-	  "player." },
+	{ "Gameplay.Player.possessed",
+	  "The character this player is currently driving, or an empty reference." },
+	{ "Gameplay.Player.controllerOf",
+	  "Which player is driving this character: the inverse of Get Possessed "
+	  "Character. Empty when nobody is." },
+	{ "Gameplay.Player.localPlayer",
+	  "Local player Index (0 = player 1). The engine makes one player per local "
+	  "player when play starts: one per Player class in the project, sorted by "
+	  "asset path, or a plain one when the project has none. With two or more, "
+	  "player N listens only to the gamepad whose light shows N+1, and player 1 "
+	  "also has the keyboard and mouse. Empty when there is no such player." },
+	{ "Gameplay.Player.localCount",
+	  "How many local players the session has. One means single player, where "
+	  "every gamepad and the keyboard steer the same player." },
+	{ "Gameplay.Player.localCharacter",
+	  "The character local player 1 is driving right now, or an empty reference. "
+	  "The starting point of most single-player graphs." },
+	{ "Gameplay.Player.isLocal",
+	  "Whether this player sits at this machine (one of the local players), "
+	  "rather than being someone else's player or an empty reference." },
+	{ "Gameplay.Player.index",
+	  "This player's local index, the number Get Player At takes (0 = player 1). "
+	  "-1 for a player that is not local." },
 
 	// ── Input ────────────────────────────────────────────────────────────────
 	{ "input.keyDown",

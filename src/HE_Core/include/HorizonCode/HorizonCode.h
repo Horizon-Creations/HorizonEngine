@@ -1037,7 +1037,7 @@ HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 struct EngineClassMember
 {
     const char* label;        // what the member menu shows ("Possess")
-    const char* apiId;        // HE::api registry id ("player.possess")
+    const char* apiId;        // HE::api registry id ("Gameplay.Player.possess")
     int         targetParam;  // which of its params takes the target reference
 };
 struct EngineClassDesc

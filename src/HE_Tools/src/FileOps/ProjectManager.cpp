@@ -919,9 +919,9 @@ constexpr const char* kControllerGraph = R"JSON({
       "s": "Gameplay/PlayerCharacter.hasset" },
     { "id": 5, "type": "Get Self",      "pos": [ 280.0, 150.0 ] },
     { "id": 4, "type": "Engine Call",   "pos": [ 460.0, 0.0 ],
-      "s": "player.possess", "hasArg": true,
-      "params": [ { "name": "controller", "type": 7 },
-                  { "name": "character",  "type": 7 } ] }
+      "s": "Gameplay.Player.possess", "hasArg": true,
+      "params": [ { "name": "player",    "type": 7 },
+                  { "name": "character", "type": 7 } ] }
   ],
   "links": [
     [ 1, 0, 2, 0 ],
@@ -953,13 +953,14 @@ constexpr const char* kCharacterGraph = R"JSON({
     { "id": 2, "type": "Break Vector 2", "pos": [ -140.0, 110.0 ] },
     { "id": 3, "type": "Make Vector 3",  "pos": [ 60.0, 110.0 ] },
     { "id": 4, "type": "Engine Call",    "pos": [ 280.0, 0.0 ],
-      "s": "locomotion.move", "hasArg": true,
+      "s": "Gameplay.Locomotion.move", "hasArg": true,
       "params": [ { "name": "entity",    "type": 3 },
                   { "name": "direction", "type": 11 } ] },
     { "id": 5, "type": "Input Action",   "pos": [ -360.0, 300.0 ], "s": "Jump" },
     { "id": 6, "type": "Engine Call",    "pos": [ 280.0, 300.0 ],
-      "s": "locomotion.jump", "hasArg": true,
-      "params":  [ { "name": "entity", "type": 3 } ],
+      "s": "Gameplay.Locomotion.jump", "hasArg": true,
+      "params":  [ { "name": "entity", "type": 3 },
+                   { "name": "speed",  "type": 1 } ],
       "results": [ { "name": "jumped", "type": 2 } ] }
   ],
   "links": [
@@ -1599,7 +1600,7 @@ std::string controllerGraphWithMenu(bool& ok)
 	ok = HorizonCode::fromJson(kControllerGraph, b.g);
 	if (!ok) return kControllerGraph;
 
-	constexpr int kPossess = 4;   // the Engine Call player.possess in the literal
+	constexpr int kPossess = 4;   // the Engine Call Gameplay.Player.possess in the literal
 
 	HorizonCode::Variable var;
 	var.name = "SettingsMenu"; var.type = HcPin::Ref;

@@ -441,15 +441,15 @@ namespace
 			     "local M = {}\n"
 			     "\n"
 			     "function M.onUpdate(self, dt)\n"
-			     "    local player = Engine.World.Entity.owner(horizon.player.character())\n"
+			     "    local player = Engine.Gameplay.Player.localCharacter():entity()\n"
 			     "    local p = player:transform():worldPosition()\n"
-			     "    if not horizon.nav.moveTo(self.entityId, p.x, p.y, p.z) then\n"
+			     "    if not Engine.Gameplay.Navigation.moveTo(self.entityId, p) then\n"
 			     "        -- no route: idle, bark, give up\n"
 			     "    end\n"
 			     "end\n"
 			     "\n"
 			     "return M\n"),
-			para("self.entityId is the entity the script sits on. The nav group is "
+			para("self.entityId is the entity the script sits on. Navigation is "
 			     "there in both Lua and Python without any setup, and the calls are "
 			     "spelled the same in both — only the entry point differs: Python's "
 			     "starter class uses on_update(self, dt), not onUpdate."),
@@ -528,8 +528,8 @@ namespace
 			     "jump speed squared, divided by twice the gravity. The defaults — 5 "
 			     "and 9.81 — carry a character about 1.27 m. There is no field for the "
 			     "height itself."),
-			para("Two nodes fire it: Jump, which uses the Jump Speed on the component, "
-			     "and Jump With Speed, which takes the speed on a pin. Both answer "
+			para("The Jump node fires it. Leave its Speed pin empty for the Jump Speed "
+			     "on the component, or give it a speed of its own. It answers "
 			     "whether the character actually left the ground — that is the pin to "
 			     "hang a sound or a takeoff animation on."),
 			warn("A jump that does not fire is diagnosed at Is Grounded, not at speed", {

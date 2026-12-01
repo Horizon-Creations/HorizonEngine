@@ -111,7 +111,7 @@ std::vector<Docs::Page> firstStepsPages()
 				     "is built around. A level-placed character does get found and can "
 				     "be possessed, but you still have to say so."),
 			}),
-			tip("Get Player Controller and Get Player Character work from anywhere", {
+			tip("Get Player At and Get Player Character work from anywhere", {
 				para("Any graph can ask for them, which is how a door, a trigger or a "
 				     "menu reaches the player without a wired reference. Cast the "
 				     "result to your own class to get at its variables."),

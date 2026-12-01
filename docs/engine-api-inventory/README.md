@@ -279,7 +279,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 3. done — Core (math, time, datetime, string, json, random, timer, print/log, debug), step 5a
 4. done — World + Content: part A (step 5b: Level, Entity, Transform, Streaming, Content), part B (step 5c: Water, Weather, Environment, Trails)
 5. done — Physics + Animation, step 6a
-6. Gameplay (automatic Player, PlayerId goes)
+6. done — Gameplay (automatic Player), step 6b; PlayerId → Player is the Net step's
 7. Audio + Input (input events carry the Player). Checkpoint.
 8. UI (widget, ui, theme, dialog, cursor)
 9. Net + Http
@@ -325,3 +325,13 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Handles/enums:** Entity views `body()`, `joint()`, `animator()`, `sequence()` (C++ `Physics::EntityBody/EntityJoint`, `Animation::EntityAnimator/EntitySequence`); enum `Physics.JointType` (an unknown type is refused, not Fixed); `Content::AnimationClipAsset` (`notifiesOf` takes an asset pin).
 - **Events:** `OnHit`/`OnHitEnd` merged into `OnCollisionEnter/Exit` (answer 104; blocking contacts only, triggers are `OnBeginOverlap/EndOverlap` everywhere). Lua/Python get all four through `callRpc` (`onCollisionEnter(self, other, contact)`, Contact as table/dict); the `IScriptBackend::callOnCollision*/…Overlap` hooks are gone. New `OnJointBroken(A, B)` delivered like the water events (Game Instance, level script, classes on both entities, every Lua/Python instance). Native `EntityObject` gained `onBeginOverlap/onEndOverlap/onAnimationNotify*`, `Object` `onJointBroken`. Python notify hooks are camelCase (`onAnimationNotify`).
 - **Open:** `Contact.impulse` (needs post-solve data). Scripts get the hit as six values, not a `RaycastHit` table/object. Joint/Body C ABI rows wait for step 10.
+
+### Done: Gameplay, step 6b
+- **Rows (27):** `Gameplay.Movement.*` (6), `Gameplay.Locomotion.*` (6 with `maxSpeed`; one `jump(entity, speed)`, 0/omitted = authored Jump Speed), `Gameplay.Navigation.*` (6, `moveTo` takes a Vec3), `Gameplay.Player.*` (9: possess, unpossess, possessed, controllerOf, localPlayer, localCount, localCharacter, isLocal, index). Headers `Engine/Gameplay/{Movement,Locomotion,Navigation,Player}.h`; impl `src/Engine/Gameplay.cpp`.
+- **Gone:** every `player.*`, `movement.*`, `locomotion.*` (incl. `jumpWith`), `nav.*` row; the four groups left `isScriptGroup`, `player` left `kFreeGroups`. Sync-graph palette allows `Gameplay.Movement`.
+- **Handles:** `::Engine::Player` and `::Engine::PlayerCharacter` (object references on Ref pins typed `handle:Player`/`handle:PlayerCharacter`; Lua/Python now pass and return Ref handles), `character.entity()`; `Gameplay::Player`'s statics are the free functions. Entity views `movement()`, `locomotion()`, `navigation()`.
+- **Automatic Player:** `PlayerHost::begin` makes a bare engine Player (no graph) when the project has no Player class, so both apps get it; its input still falls back to the placed characters unless it possesses one.
+- **Events:** `OnPossessed(Character)` / `OnCharacterDestroyed(Character)` on the Player class (HC, compiled hook, native `Gameplay::Player`), fired by a per-tick possession diff in `PlayerHost::tick` (one frame late); a destroyed character is unpossessed. Not delivered to Lua/Python (they have no Player object).
+- **Look pitch** tilts the camera rig that follows the character (`CameraRigComponent::followedEntity`, applied in MovementSystem, clamped).
+- **Open:** the HorizonCode/on-disk class name stays `PlayerController` (renaming breaks every saved controller asset). One Player per Player class; a second instance of one class for couch co-op is not built. `Net::PlayerId` → `Player` belongs to the Net step. `local` is a Lua keyword: Lua writes `Engine.Gameplay.Player.localPlayer(0)` (rename if the owner prefers). Template graphs migrated (third person); `MoveSpace` enum deferred.
+

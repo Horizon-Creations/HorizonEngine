@@ -244,7 +244,7 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 	{
 		if (n.type == HorizonCode::NodeType::Event && n.s == "BeginPlay") hasBeginPlay = true;
 		if (n.type == HorizonCode::NodeType::CreateObject) spawn = &n;
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "player.possess") possess = &n;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Player.possess") possess = &n;
 	}
 	CHECK(hasBeginPlay);
 	REQUIRE(spawn != nullptr);
@@ -258,7 +258,7 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 	// Possess takes object references, and its leading parameter is NOT named
 	// "entity", so it gets no self-default — the controller has to be wired in.
 	REQUIRE(possess->params.size() == 2);
-	CHECK(possess->params[0].name == "controller");
+	CHECK(possess->params[0].name == "player");
 	bool controllerWired = false;
 	for (const auto& l : g.links)
 		if (l.dstNode == possess->id && l.dstPin == 2) controllerWired = true;
@@ -288,8 +288,8 @@ TEST_CASE("third person: the character graph drives Move and Jump from the input
 	bool hasBreak = false, hasMake = false, hasJumpAction = false;
 	for (const HorizonCode::Node& n : g.nodes)
 	{
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "locomotion.move") move = &n;
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "locomotion.jump") jump = &n;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Locomotion.move") move = &n;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Locomotion.jump") jump = &n;
 		if (n.type == HorizonCode::NodeType::InputAction && n.s == "Move") moveAction = &n;
 		if (n.type == HorizonCode::NodeType::InputAction && n.s == "Jump") hasJumpAction = true;
 		if (n.type == HorizonCode::NodeType::BreakVector2) hasBreak = true;
@@ -522,7 +522,7 @@ TEST_CASE("third person: the character can walk across the ground without fallin
 	// direction pushed into Move every frame, then the movement system and
 	// physics ticked in the order the game ticks them.
 	HE::api::Ctx c{ &world, &phys, &cm };
-	const HE::api::ApiFn* move = HE::api::find("locomotion.move");
+	const HE::api::ApiFn* move = HE::api::find("Gameplay.Locomotion.move");
 	REQUIRE(move != nullptr);
 	const auto entityArg = HE::api::Value::ofInt(static_cast<int>(s.entity));
 
@@ -596,7 +596,7 @@ TEST_CASE("third person: forward is where the camera looks")
 	for (int i = 0; i < 60; ++i) phys.step(world, 1.0f / 60.0f);
 
 	HE::api::Ctx c{ &world, &phys, &cm };
-	const HE::api::ApiFn* move = HE::api::find("locomotion.move");
+	const HE::api::ApiFn* move = HE::api::find("Gameplay.Locomotion.move");
 	REQUIRE(move != nullptr);
 	const auto entityArg = HE::api::Value::ofInt(static_cast<int>(s.entity));
 
@@ -1045,7 +1045,7 @@ TEST_CASE("third person: the Menu action opens the settings menu")
 	// Possess's exec-out (pin 1) → Create Widget: made once the player exists.
 	int possess = 0;
 	for (const HorizonCode::Node& n : g.nodes)
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "player.possess") possess = n.id;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Player.possess") possess = n.id;
 	CHECK(linked(possess, 1, create->id));
 
 	// …and the action is bound, on both devices, through the real loader.

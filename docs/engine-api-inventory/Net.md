@@ -101,7 +101,7 @@ Offline defaults stay: isAuthority = true, isClient = false, localPlayer = 1, pl
 | net.lanSessionPlayers | lanSessionPlayers(index: Int) -> players: Int (pure) | Engine::Net::Session::lanSessionPlayers | lanSessionPlayers(index: int) -> int | LAN Session Players | keep | 0 for out-of-range. HorizonCode node only; C++/Lua/Python use `LanSession::players()`. |
 | net.isAuthority | isAuthority() -> isAuthority: Bool (pure) | Engine::Net::Session::isAuthority | isAuthority() -> bool | Is Authority | keep | Survivor for all isAuthority variants. True offline. |
 | net.isClient | isClient() -> Bool (pure) | Engine::Net::Session::isClient | isClient() -> bool | Is Client | keep | False offline. |
-| net.localPlayer | localPlayer() -> player: Int (pure) | Engine::Net::Session::localPlayer | localPlayer() -> Player | Local Player | keep | The local `Player` (same as `Gameplay::Player::local(0)` on a client). Offline: the host player. |
+| net.localPlayer | localPlayer() -> player: Int (pure) | Engine::Net::Session::localPlayer | localPlayer() -> Player | Local Player | keep | The local `Player` (same as `Gameplay::Player::localPlayer(0)` on a client). Offline: the host player. |
 | net.playerCount | playerCount() -> count: Int (pure) | Engine::Net::Session::playerCount | playerCount() -> int | Player Count | keep | Client sees 1. |
 | net.playerAt | playerAt(index: Int) -> player: Int (pure) | Engine::Net::Session::playerAt | playerAt(index: int) -> Player | Player At | keep | Invalid `Player` past the end (loop terminator). |
 | net.playerName | playerName(player: Int) -> name: String (pure) | Engine::Net::Session::playerName | playerName(player: Player) -> String | Player Name | keep |  |

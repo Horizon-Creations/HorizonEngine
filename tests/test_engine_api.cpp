@@ -4496,40 +4496,32 @@ namespace
     }
 }
 
-// MUTATION: remove the `"nav",` entry from isScriptGroup's list in
-// EngineApi.cpp — every nav row disappears from Lua, Python and HorizonCode, and
-// the group check below fails while find() still resolves the rows. That is
-// exactly the state B4 describes: the pathfinder exists and no language can
-// reach it.
-TEST_CASE("EngineApi: the nav group exists and reaches every scripting frontend")
+TEST_CASE("EngineApi: the Navigation rows exist")
 {
     // Before B4 there was no nav-, agent- or path-anything in the registry.
-    for (const char* id : { "nav.moveTo", "nav.stop", "nav.isMoving",
-                            "nav.hasPath", "nav.remainingDistance", "nav.setSpeed" })
+    for (const char* id : { "Gameplay.Navigation.moveTo", "Gameplay.Navigation.stop", "Gameplay.Navigation.isMoving",
+                            "Gameplay.Navigation.hasPath", "Gameplay.Navigation.remainingDistance", "Gameplay.Navigation.setSpeed" })
     {
         INFO("row: " << id);
         CHECK(HE::api::find(id) != nullptr);
     }
-    CHECK(HE::api::find("locomotion.jump")     != nullptr);
-    CHECK(HE::api::find("locomotion.jumpWith") != nullptr);
-
-    // Reaching the frontends is a separate fact from existing in the registry.
-    CHECK(HE::api::isScriptGroup("nav"));
-    CHECK(HE::api::isScriptGroup("locomotion"));
+    CHECK(HE::api::find("Gameplay.Locomotion.jump")     != nullptr);
+    // One jump (answer 31): the speed is its optional second parameter.
+    CHECK(HE::api::find("Gameplay.Locomotion.jumpWith") == nullptr);
 
     // The two that answer a question rather than doing something are readable
     // from a pure-expression context; the four that act are not.
-    CHECK(HE::api::find("nav.isMoving")->isExec  == false);
-    CHECK(HE::api::find("nav.hasPath")->isExec   == false);
-    CHECK(HE::api::find("nav.remainingDistance")->isExec == false);
-    CHECK(HE::api::find("nav.moveTo")->isExec    == true);
-    CHECK(HE::api::find("nav.stop")->isExec      == true);
+    CHECK(HE::api::find("Gameplay.Navigation.isMoving")->isExec  == false);
+    CHECK(HE::api::find("Gameplay.Navigation.hasPath")->isExec   == false);
+    CHECK(HE::api::find("Gameplay.Navigation.remainingDistance")->isExec == false);
+    CHECK(HE::api::find("Gameplay.Navigation.moveTo")->isExec    == true);
+    CHECK(HE::api::find("Gameplay.Navigation.stop")->isExec      == true);
 
     // moveTo's answer is the reason it is a call and not a field write.
-    REQUIRE(HE::api::find("nav.moveTo")->results.size() == 1);
-    CHECK(HE::api::find("nav.moveTo")->results[0].type == P::Bool);
-    REQUIRE(HE::api::find("locomotion.jump")->results.size() == 1);
-    CHECK(HE::api::find("locomotion.jump")->results[0].type == P::Bool);
+    REQUIRE(HE::api::find("Gameplay.Navigation.moveTo")->results.size() == 1);
+    CHECK(HE::api::find("Gameplay.Navigation.moveTo")->results[0].type == P::Bool);
+    REQUIRE(HE::api::find("Gameplay.Locomotion.jump")->results.size() == 1);
+    CHECK(HE::api::find("Gameplay.Locomotion.jump")->results[0].type == P::Bool);
 }
 
 // MUTATION: in HE::api::nav::moveTo, return `false` without delegating to
@@ -4537,7 +4529,7 @@ TEST_CASE("EngineApi: the nav group exists and reaches every scripting frontend"
 // and the movement check fail. (Delegating but dropping `agent->moving = true`
 // inside NavigationSystem::moveTo shows the same test catching the silent
 // variant: the call says yes and nothing walks.)
-TEST_CASE("EngineApi: nav.moveTo walks an agent, nav.stop halts it")
+TEST_CASE("EngineApi: Navigation.moveTo walks an agent, Navigation.stop halts it")
 {
     HorizonWorld world;
     addPhysicsFloor(world);
@@ -4565,18 +4557,17 @@ TEST_CASE("EngineApi: nav.moveTo walks an agent, nav.stop halts it")
     const auto id = Value::ofInt(static_cast<int>(agent));
     auto flatX = [&]{ return HE::worldPositionOf(world, agent).x; };
 
-    CHECK_FALSE(call("nav.isMoving", { id })[0].b);
-    CHECK_FALSE(call("nav.hasPath",  { id })[0].b);
-    CHECK(call("nav.remainingDistance", { id })[0].f == doctest::Approx(-1.0f));
+    CHECK_FALSE(call("Gameplay.Navigation.isMoving", { id })[0].b);
+    CHECK_FALSE(call("Gameplay.Navigation.hasPath",  { id })[0].b);
+    CHECK(call("Gameplay.Navigation.remainingDistance", { id })[0].f == doctest::Approx(-1.0f));
 
     // The destination is a WORLD point — the named exception this group carries.
-    CHECK(call("nav.moveTo", { id, Value::ofFloat(6.0f), Value::ofFloat(0.0f),
-                                   Value::ofFloat(0.0f) })[0].b);
-    CHECK(call("nav.isMoving", { id })[0].b);
-    CHECK(call("nav.hasPath",  { id })[0].b);
+    CHECK(call("Gameplay.Navigation.moveTo", { id, Value::ofVec3({ 6.0f, 0.0f, 0.0f }) })[0].b);
+    CHECK(call("Gameplay.Navigation.isMoving", { id })[0].b);
+    CHECK(call("Gameplay.Navigation.hasPath",  { id })[0].b);
 
     const float startX = flatX();
-    const float startRemaining = call("nav.remainingDistance", { id })[0].f;
+    const float startRemaining = call("Gameplay.Navigation.remainingDistance", { id })[0].f;
     CHECK(startRemaining > 10.0f);
 
     for (int i = 0; i < 60; ++i)
@@ -4588,15 +4579,15 @@ TEST_CASE("EngineApi: nav.moveTo walks an agent, nav.stop halts it")
     CHECK(flatX() > startX + 2.0f);
     // Shrinking as it walks, which is what a "close enough to attack yet" check
     // is polling.
-    const float midRemaining = call("nav.remainingDistance", { id })[0].f;
+    const float midRemaining = call("Gameplay.Navigation.remainingDistance", { id })[0].f;
     CHECK(midRemaining < startRemaining - 2.0f);
     CHECK(midRemaining > 0.0f);
 
     // Halt. The order is dropped here; the zero velocity is written by the
     // system on its next tick, which is why the loop below is what proves it.
-    call("nav.stop", { id });
-    CHECK_FALSE(call("nav.isMoving", { id })[0].b);
-    CHECK_FALSE(call("nav.hasPath",  { id })[0].b);
+    call("Gameplay.Navigation.stop", { id });
+    CHECK_FALSE(call("Gameplay.Navigation.isMoving", { id })[0].b);
+    CHECK_FALSE(call("Gameplay.Navigation.hasPath",  { id })[0].b);
 
     const float stoppedX = flatX();
     for (int i = 0; i < 120; ++i)
@@ -4610,16 +4601,16 @@ TEST_CASE("EngineApi: nav.moveTo walks an agent, nav.stop halts it")
 
     // setSpeed reaches the component, and a negative pace is clamped rather than
     // walking the agent backwards past the waypoint it came from.
-    call("nav.setSpeed", { id, Value::ofFloat(7.5f) });
+    call("Gameplay.Navigation.setSpeed", { id, Value::ofFloat(7.5f) });
     CHECK(world.registry().get<NavAgentComponent>(agent).speed == doctest::Approx(7.5f));
-    call("nav.setSpeed", { id, Value::ofFloat(-4.0f) });
+    call("Gameplay.Navigation.setSpeed", { id, Value::ofFloat(-4.0f) });
     CHECK(world.registry().get<NavAgentComponent>(agent).speed == doctest::Approx(0.0f));
 }
 
 // MUTATION: in PhysicsWorld::jumpCharacter, invert the ground gate to
 // `if (cc->isGrounded && cc->airTime < kCoyoteWindow) return false;` — the
 // grounded call returns false and the rise never happens.
-TEST_CASE("EngineApi: locomotion.jump lifts a grounded character and refuses an airborne one")
+TEST_CASE("EngineApi: Locomotion.jump lifts a grounded character and refuses an airborne one")
 {
     HorizonWorld world;
     addPhysicsFloor(world);
@@ -4637,14 +4628,14 @@ TEST_CASE("EngineApi: locomotion.jump lifts a grounded character and refuses an 
     const float restY = world.registry().get<TransformComponent>(character).position.y;
 
     // The bool is the row's whole point: a script writes `if jump() then …`.
-    CHECK(call("locomotion.jump", { id })[0].b);
+    CHECK(call("Gameplay.Locomotion.jump", { id })[0].b);
     for (int i = 0; i < 15; ++i) phys.step(world, 1.0f / 60.0f);
     CHECK(world.registry().get<TransformComponent>(character).position.y > restY + 0.3f);
 
     // Mid-air the answer is a plain no — an ordinary answer, not an error.
     REQUIRE_FALSE(world.registry().get<CharacterControllerComponent>(character).isGrounded);
-    CHECK_FALSE(call("locomotion.jump",     { id })[0].b);
-    CHECK_FALSE(call("locomotion.jumpWith", { id, Value::ofFloat(9.0f) })[0].b);
+    CHECK_FALSE(call("Gameplay.Locomotion.jump",     { id })[0].b);
+    CHECK_FALSE(call("Gameplay.Locomotion.jump",     { id, Value::ofFloat(9.0f) })[0].b);
 }
 
 // The group that did not exist: before it, an emitter could be turned off by an
@@ -4843,13 +4834,13 @@ TEST_CASE("EngineApi: an empty Entity means the object that made the call")
     REQUIRE(world.registry().get<CharacterControllerComponent>(character).isGrounded);
     const float restY = world.registry().get<TransformComponent>(character).position.y;
 
-    CHECK(call("locomotion.jump", { none })[0].b);
+    CHECK(call("Gameplay.Locomotion.jump", { none })[0].b);
     for (int i = 0; i < 15; ++i) phys.step(world, 1.0f / 60.0f);
     CHECK(world.registry().get<TransformComponent>(character).position.y > restY + 0.3f);
 
     // Readers answer about the same character, so a graph can ask how fast IT is
     // going without naming itself either.
-    CHECK(call("movement.verticalSpeed", { none })[0].f > 0.5f);
+    CHECK(call("Gameplay.Movement.verticalSpeed", { none })[0].f > 0.5f);
 
     // An explicitly wired entity is untouched by any of this: the pin still wins
     // over the caller, which is the half that would make the change a regression
@@ -4947,15 +4938,14 @@ TEST_CASE("EngineApi: nav and jump rows are safe with no world and no physics")
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
     const auto id = Value::ofInt(1);
 
-    CHECK_FALSE(call("locomotion.jump",     { id })[0].b);
-    CHECK_FALSE(call("locomotion.jumpWith", { id, Value::ofFloat(5.0f) })[0].b);
-    CHECK_FALSE(call("nav.moveTo", { id, Value::ofFloat(0.0f), Value::ofFloat(0.0f),
-                                         Value::ofFloat(0.0f) })[0].b);
-    CHECK_FALSE(call("nav.isMoving", { id })[0].b);
-    CHECK_FALSE(call("nav.hasPath",  { id })[0].b);
-    CHECK(call("nav.remainingDistance", { id })[0].f == doctest::Approx(-1.0f));
-    call("nav.stop",     { id });                        // must not crash
-    call("nav.setSpeed", { id, Value::ofFloat(2.0f) });  // must not crash
+    CHECK_FALSE(call("Gameplay.Locomotion.jump",     { id })[0].b);
+    CHECK_FALSE(call("Gameplay.Locomotion.jump",     { id, Value::ofFloat(5.0f) })[0].b);
+    CHECK_FALSE(call("Gameplay.Navigation.moveTo", { id, Value::ofVec3({ 0.0f, 0.0f, 0.0f }) })[0].b);
+    CHECK_FALSE(call("Gameplay.Navigation.isMoving", { id })[0].b);
+    CHECK_FALSE(call("Gameplay.Navigation.hasPath",  { id })[0].b);
+    CHECK(call("Gameplay.Navigation.remainingDistance", { id })[0].f == doctest::Approx(-1.0f));
+    call("Gameplay.Navigation.stop",     { id });                        // must not crash
+    call("Gameplay.Navigation.setSpeed", { id, Value::ofFloat(2.0f) });  // must not crash
 }
 
 // ═══ Content: residency, and the pointer that is never handed over ════════════
@@ -5387,5 +5377,5 @@ TEST_CASE("Engine API: audio rows give volume and pitch a default of 1, everythi
     CHECK(def("audio.play", "pitch") == 1.0f);
     CHECK(def("audio.playAt", "maxDist") == 20.0f);
     CHECK(def("audio.setPitch", "pitch") == 1.0f);
-    CHECK(def("locomotion.look", "pitch") == 0.0f);   // a camera pitch, not a sound's
+    CHECK(def("Gameplay.Locomotion.look", "pitchDegrees") == 0.0f);   // a camera pitch, not a sound's
 }

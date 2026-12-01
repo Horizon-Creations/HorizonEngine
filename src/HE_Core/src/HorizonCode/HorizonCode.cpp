@@ -2980,6 +2980,12 @@ const std::vector<EngineEventDesc>& engineEvents()
         // classes on both entities (CollisionSystem), like the water events.
         { "OnJointBroken",        "onJointBroken",        P::Exec,   false,
           { { "A", P::Int }, { "B", P::Int } } },
+        // Gameplay.Player's, on a Player class: it took a character over
+        // (possess, from anywhere), and the character it drove was destroyed
+        // (it no longer possesses it; where a project respawns). The character
+        // is an object reference, like Possess's pin.
+        { "OnPossessed",          "onPossessed",          P::Ref,    false },
+        { "OnCharacterDestroyed", "onCharacterDestroyed", P::Ref,    false },
         // Animation notifies: what the artist wrote on the clip's timeline,
         // arriving as the playhead sweeps over it. String payload — the notify's
         // NAME is its entire content, and there is nothing else to carry (a
@@ -3024,15 +3030,15 @@ const std::vector<EngineClassDesc>& engineClasses()
                                           "OnCheatDetected" },
                                         { { "Get Owning Entity", "World.Entity.owner", 0 } } },
         { "PlayerCharacter",  "Entity", {},
-                                        { { "Get Controller", "player.controllerOf", 0 } } },
+                                        { { "Get Player", "Gameplay.Player.controllerOf", 0 } } },
         // Movement reads hang off Entity's "Get Owning Entity", not here: they
         // take an entity, and every Entity has one. Dragging off a character
         // reference therefore reads as the traversal it is — the character, its
         // entity, its speed — with no per-class table to keep in step.
-        { "PlayerController", "Entity", {},
-                                        { { "Possess",   "player.possess",   0 },
-                                          { "Un Possess", "player.unpossess", 0 },
-                                          { "Get Possessed Character", "player.possessed", 0 } } },
+        { "PlayerController", "Entity", { "OnPossessed", "OnCharacterDestroyed" },
+                                        { { "Possess",   "Gameplay.Player.possess",   0 },
+                                          { "Un Possess", "Gameplay.Player.unpossess", 0 },
+                                          { "Get Possessed Character", "Gameplay.Player.possessed", 0 } } },
     };
     return k;
 }

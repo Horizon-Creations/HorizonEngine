@@ -46,13 +46,13 @@ namespace
 
 	// A graph that counts its BeginPlay into a variable. Enough to tell "this
 	// class was instantiated" from "this class was only looked at".
-	Graph beginPlayCounter()
+	Graph beginPlayCounter(const char* event = "BeginPlay")
 	{
 		Graph g;
 		Variable v; v.name = "beginPlays"; v.type = PinType::Int;
 		g.variables.push_back(v);
 
-		Node ev; ev.type = NodeType::Event; ev.s = "BeginPlay";
+		Node ev; ev.type = NodeType::Event; ev.s = event;
 		const int e = g.addNode(std::move(ev));
 		Node get; get.type = NodeType::GetVariable; get.s = "beginPlays"; get.propType = PinType::Int;
 		const int gv = g.addNode(std::move(get));
@@ -845,6 +845,64 @@ TEST_CASE("PlayerHost: one controller hears every pad slot, merged, and the desk
 	tap(host, input, 3, SDL_GAMEPAD_BUTTON_SOUTH);
 	tap(host, input, 0, SDL_GAMEPAD_BUTTON_SOUTH);
 	CHECK(jumpsOf(rt, solo) == 2);
+
+	host.end();
+	HE::api::player::clear();
+}
+
+// ─── The engine's own Player and the possession events (Gameplay.md) ────────
+TEST_CASE("PlayerHost: a project without a Player class still gets player 1")
+{
+	TempDir dir("he_test_playerhost_engine_player");
+	ContentManager cm(dir.path.string());
+	Runtime rt;
+	PlayerHost host;
+	host.begin(rt, cm);
+	CHECK(host.controllerCount() == 1);
+	CHECK(HE::api::player::localPlayerCount() == 1);
+	CHECK(HE::api::player::controller() != 0);
+	host.end();
+	CHECK(HE::api::player::localPlayerCount() == 0);
+	HE::api::player::clear();
+}
+
+TEST_CASE("PlayerHost: OnPossessed and OnCharacterDestroyed reach the Player class")
+{
+	TempDir dir("he_test_playerhost_possess_events");
+	ContentManager cm(dir.path.string());
+	for (const char* ev : { "OnPossessed", "OnCharacterDestroyed" })
+	{
+		HorizonCodeClassAsset a;
+		a.type      = HE::AssetType::HorizonCodeClass;
+		a.name      = ev;
+		a.path      = std::string(ev) + ".hasset";
+		a.baseClass = "PlayerController";
+		a.graphJson = toJson(beginPlayCounter(ev));
+		REQUIRE(cm.saveAsset(a));
+	}
+	Runtime rt;
+	PlayerHost host;
+	host.begin(rt, cm);
+	REQUIRE(host.controllerCount() == 2);
+	// Sorted by path: OnCharacterDestroyed.hasset first.
+	const InstanceId destroyedHears = host.controllers()[0];
+	const InstanceId possessedHears = host.controllers()[1];
+	const InstanceId hero  = rt.add(Graph{});
+	const InstanceId hero2 = rt.add(Graph{});
+	REQUIRE(hero != 0);
+	Input input;
+
+	HE::api::player::possess(possessedHears, hero);
+	HE::api::player::possess(destroyedHears, hero2);
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(rt.getVariable(possessedHears, "beginPlays").i == 1);
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(rt.getVariable(possessedHears, "beginPlays").i == 1);   // once, not per frame
+
+	rt.destroy(hero2);
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(rt.getVariable(destroyedHears, "beginPlays").i == 1);
+	CHECK(HE::api::player::possessed(destroyedHears) == 0);
 
 	host.end();
 	HE::api::player::clear();

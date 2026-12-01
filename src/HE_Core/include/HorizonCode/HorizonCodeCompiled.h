@@ -307,6 +307,9 @@ public:
     // Physics.Joint's: the joint `a` owned (tied to `b`) broke.
     virtual void onJointBroken(int a, int b)
     { fireEvent("OnJointBroken", 0, eventArgs({ Value::ofInt(a), Value::ofInt(b) })); }
+    // Gameplay.Player's: the character (an object reference) it took over / lost.
+    virtual void onPossessed(int character)          { fireEvent("OnPossessed", 0, Value::ofRef(static_cast<uint32_t>(character))); }
+    virtual void onCharacterDestroyed(int character) { fireEvent("OnCharacterDestroyed", 0, Value::ofRef(static_cast<uint32_t>(character))); }
     // Animation notifies on an Entity class; the argument is the notify's name,
     // which is the whole of what one carries. No element: a notify belongs to the
     // entity being animated, not to any part of a widget.

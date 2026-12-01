@@ -951,3 +951,65 @@ TEST_CASE("Engine::Animation: rows, the entity views and neutral answers")
     CHECK(ctx.engine().getGlobalString("_st").empty());
     CHECK(ctx.engine().getGlobalNumber("_pl") == 0.0);
 }
+
+// ── Engine::Gameplay (Gameplay.md): Movement, Locomotion, Navigation, Player ─
+#include <HorizonScene/MovementSystem.h>
+#include <HorizonScene/Components/MovementComponent.h>
+#include <HorizonScene/Components/TransformComponent.h>
+
+TEST_CASE("Engine::Gameplay: entity views, one jump, look pitch on the rig, Player handles in Lua")
+{
+    HorizonWorld world;
+    const Entity hero = world.createEntity("Hero");
+    world.addComponent(hero, TransformComponent{});
+    world.addComponent(hero, MovementComponent{});
+    const Entity cam = world.createEntity("Cam");
+    CameraRigComponent rig;
+    rig.pitch = 0.0f;
+    rig.followedEntity = hero;
+    world.addComponent(cam, rig);
+    const auto id = static_cast<uint32_t>(hero);
+
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(id);
+        e.locomotion().setMaxSpeed(7.0f);
+        CHECK(e.locomotion().maxSpeed() == doctest::Approx(7.0f));
+        CHECK_FALSE(e.movement().isGrounded());              // no controller: neutral
+        CHECK_FALSE(e.locomotion().jump());                  // no physics: refused
+        CHECK(e.navigation().remainingDistance() == doctest::Approx(-1.0f));
+        e.locomotion().look(0.0f, 10.0f);
+    }
+    MovementSystem::update(world, nullptr, 1.0f / 60.0f);
+    CHECK(world.registry().get<CameraRigComponent>(cam).pitch == doctest::Approx(10.0f));
+
+    CHECK(HE::api::find("locomotion.jumpWith") == nullptr);
+    CHECK(HE::api::replacementHint("locomotion.jumpWith") == "now Gameplay.Locomotion.jump");
+    CHECK(HE::api::find("Gameplay.Locomotion.jump")->params.size() == 2);
+    CHECK(HE::api::find("Gameplay.Player.possess")->params[0].type == HorizonCode::PinType::Ref);
+
+    HE::api::player::clear();
+    HE::api::player::setControllers({ 7 });
+    CHECK(Engine::Gameplay::Player::localPlayer(0).id() == 7u);
+    CHECK(Engine::Gameplay::Player::localCount() == 1);
+    CHECK(Engine::Player(7).index() == 0);
+    CHECK_FALSE(Engine::Player(9).isLocal());
+
+    ScriptContext ctx(world);
+    const bool ran = ctx.engine().exec(
+        "local p = Engine.Gameplay.Player.localPlayer(0)\n"
+        "p:possess(Engine.PlayerCharacter.new(8))\n"
+        "_G._ch = p:possessed().id\n"
+        "_G._back = Engine.Gameplay.Player.localCharacter():controllerOf().id\n"
+        "_G._idx = p:index()\n"
+        "_G._ms = Engine.Entity.new(" + std::to_string(id) + "):locomotion():maxSpeed()\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_ch") == 8.0);
+    CHECK(ctx.engine().getGlobalNumber("_back") == 7.0);
+    CHECK(ctx.engine().getGlobalNumber("_idx") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_ms") == doctest::Approx(7.0));
+    CHECK(HE::api::player::possessed(7) == 8u);
+    HE::api::player::clear();
+}

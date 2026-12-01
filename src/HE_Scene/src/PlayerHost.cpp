@@ -116,6 +116,16 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		m_controllers.push_back(inst);
 	}
 
+	// No Player class in the project: the engine makes the player itself (owner
+	// answer 32), a bare instance of the engine base with no graph. Possession,
+	// Player::localPlayer(0) and the events then work the same in every project.
+	m_projectControllers = m_controllers.size();
+	if (m_controllers.empty())
+		if (const HorizonCode::InstanceId inst = runtime.addLevels(
+				{}, {}, HorizonCode::ClassIdentity{ "", "PlayerController", {} }))
+			m_controllers.push_back(inst);
+	m_lastPossessed.assign(m_controllers.size(), 0u);
+
 	// The local players (see the header): one per controller, at least one.
 	// Their bindings are the shared base plus each player's own layer (see
 	// "Rebinding" in the header); the base is kept apart so a rebind or a reset
@@ -182,9 +192,9 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		runtime.fireBeginPlay(inst);
 	}
 
-	if (!m_controllers.empty() || characterClasses > 0)
+	if (m_projectControllers > 0 || characterClasses > 0)
 		HE_LOG_INFO(Input, "%s",
-			("PlayerHost: spawned " + std::to_string(m_controllers.size()) + " controller(s), " +
+			("PlayerHost: spawned " + std::to_string(m_projectControllers) + " controller(s), " +
 			 std::to_string(m_actions.size()) + " action(s), " +
 			 std::to_string(bound) + " binding entrie(s)").c_str());
 	// The one line that saves the half hour of "why is my character not there":
@@ -206,7 +216,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	// scripts receive the same actions through onInputPressed and friends. So
 	// this says what is missing for a HorizonCode player, and what the other
 	// languages have instead, rather than declaring the session deaf.
-	if (m_controllers.empty() && characterClasses == 0)
+	if (m_projectControllers == 0 && characterClasses == 0)
 		HE_LOG_WARN(Input, "%s",
 			"PlayerHost: no PlayerController and no PlayerCharacter class in this project - "
 			"no HorizonCode player will respond to input (Lua/Python entity scripts still "
@@ -251,10 +261,19 @@ void PlayerHost::addCharacter(HorizonCode::InstanceId instance)
 void PlayerHost::fireInputEvent(size_t player, const std::string& event,
                                 const HorizonCode::Value& arg)
 {
-	// No controller in the project: the pre-possession behaviour, so a project
-	// whose characters handle their own input keeps working unchanged.
-	if (m_controllers.empty())
+	// No Player class in the project, so the engine's own player has no graph to
+	// hear it: the pre-possession behaviour, so a project whose characters
+	// handle their own input keeps working unchanged — unless something did
+	// possess a character for that player, which then hears it as usual.
+	if (m_projectControllers == 0)
 	{
+		const HorizonCode::InstanceId pawn =
+			m_controllers.empty() ? 0u : HE::api::player::possessed(m_controllers.front());
+		if (pawn != 0 && m_runtime->alive(pawn))
+		{
+			m_runtime->fireEvent(pawn, event, 0, arg);
+			return;
+		}
 		pruneDeadCharacters();
 		for (const HorizonCode::InstanceId inst : m_characters)
 			m_runtime->fireEvent(inst, event, 0, arg);
@@ -321,6 +340,26 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 	// without a second, pause-only tick channel.
 	for (const HorizonCode::InstanceId inst : m_controllers)
 		m_runtime->fireTick(inst, dt);
+
+	// Gameplay.Player's events, from the table as it stands now: possession
+	// happens anywhere (any graph, any script) and the table has no runtime to
+	// fire from, so the host compares each player's character with last frame's.
+	// A character whose object is gone was destroyed: the player hears it once
+	// and no longer possesses it.
+	for (size_t i = 0; i < m_controllers.size() && i < m_lastPossessed.size(); ++i)
+	{
+		const HorizonCode::InstanceId ctrl = m_controllers[i];
+		HorizonCode::InstanceId now = HE::api::player::possessed(ctrl);
+		const HorizonCode::InstanceId last = m_lastPossessed[i];
+		if (last != 0 && !m_runtime->alive(last))
+		{
+			if (now == last) { HE::api::player::unpossess(ctrl); now = 0; }
+			m_runtime->fireOnCharacterDestroyed(ctrl, last);
+		}
+		if (now != 0 && now != last && m_runtime->alive(now))
+			m_runtime->fireOnPossessed(ctrl, now);
+		m_lastPossessed[i] = HE::api::player::possessed(ctrl);
+	}
 
 	// A pause silences input by DEFAULT: without that the player keeps shooting
 	// through the pause menu, because the mapping below never stopped reading
@@ -431,6 +470,8 @@ void PlayerHost::end()
 		for (const HorizonCode::InstanceId inst : m_controllers)
 			m_runtime->destroy(inst); // fires "Destruct"
 	m_controllers.clear();
+	m_projectControllers = 0;
+	m_lastPossessed.clear();
 	m_characters.clear();
 	m_actions.clear();
 	m_baseMapping.clear();

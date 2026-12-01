@@ -41,6 +41,9 @@
 #include <Engine/Animation/Sequence.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
+#include <Engine/Gameplay/Movement.h>
+#include <Engine/Gameplay/Locomotion.h>
+#include <Engine/Gameplay/Navigation.h>
 #include <Engine/Gameplay/PlayerCharacter.h>
 #include <Engine/Gameplay/Player.h>
 #include <Engine/World/LevelScript.h>

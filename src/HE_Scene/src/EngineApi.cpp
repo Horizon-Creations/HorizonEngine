@@ -1318,6 +1318,7 @@ void look(Ctx& c, Entity e, float yawDegrees, float pitchDegrees)
     if (auto* mv = mvOf(c, e)) { mv->lookYaw += yawDegrees; mv->lookPitch += pitchDegrees; }
 }
 void setMaxSpeed(Ctx& c, Entity e, float v)          { if (auto* mv = mvOf(c, e)) mv->maxSpeed = v; }
+float maxSpeed(Ctx& c, Entity e)                     { const auto* mv = mvOf(c, e); return mv ? mv->maxSpeed : 0.0f; }
 void setOrientToMovement(Ctx& c, Entity e, bool on)  { if (auto* mv = mvOf(c, e)) mv->orientToMovement = on; }
 // Both jumps are PhysicsWorld::jumpCharacter — the grounded/coyote test, the
 // velocity write and the write-back into the component that stops MovementSystem
@@ -1329,7 +1330,7 @@ bool jump(Ctx& c, Entity e)
     if (!c.physics)
     {
         HE_LOG_THROTTLE(Script, Warning, 5.0,
-                        "locomotion.jump: no physics world — entity %u cannot jump",
+                        "Gameplay.Locomotion.jump: no physics world — entity %u cannot jump",
                         static_cast<uint32_t>(e));
         return false;
     }
@@ -1340,7 +1341,7 @@ bool jumpWith(Ctx& c, Entity e, float v)
     if (!c.physics)
     {
         HE_LOG_THROTTLE(Script, Warning, 5.0,
-                        "locomotion.jumpWith: no physics world — entity %u cannot jump",
+                        "Gameplay.Locomotion.jump: no physics world — entity %u cannot jump",
                         static_cast<uint32_t>(e));
         return false;
     }
@@ -1384,14 +1385,14 @@ bool moveTo(Ctx& c, Entity e, float x, float y, float z)
 {
     // Asked first only for the log line: the row that failed should name itself,
     // and NavigationSystem can only say which ENTITY had no agent.
-    if (!agentOf(c, e, "nav.moveTo")) return false;
+    if (!agentOf(c, e, "Gameplay.Navigation.moveTo")) return false;
     return NavigationSystem::moveTo(*c.world, static_cast<entt::entity>(e),
                                     glm::vec3(x, y, z));
 }
 
 void stop(Ctx& c, Entity e)
 {
-    auto* agent = agentOf(c, e, "nav.stop");
+    auto* agent = agentOf(c, e, "Gameplay.Navigation.stop");
     if (!agent) return;
     agent->moving  = false;
     agent->hasPath = false;
@@ -1405,13 +1406,13 @@ void stop(Ctx& c, Entity e)
 
 bool isMoving(Ctx& c, Entity e)
 {
-    const auto* agent = agentOf(c, e, "nav.isMoving");
+    const auto* agent = agentOf(c, e, "Gameplay.Navigation.isMoving");
     return agent && agent->moving;
 }
 
 bool hasPath(Ctx& c, Entity e)
 {
-    const auto* agent = agentOf(c, e, "nav.hasPath");
+    const auto* agent = agentOf(c, e, "Gameplay.Navigation.hasPath");
     return agent && agent->hasPath;
 }
 
@@ -1419,13 +1420,13 @@ float remainingDistance(Ctx& c, Entity e)
 {
     // NavigationSystem measures it — along the path's corners, not through the
     // walls between them. Asked here only for the log line, as in moveTo.
-    if (!agentOf(c, e, "nav.remainingDistance")) return -1.0f;
+    if (!agentOf(c, e, "Gameplay.Navigation.remainingDistance")) return -1.0f;
     return NavigationSystem::remainingDistance(*c.world, static_cast<entt::entity>(e));
 }
 
 void setSpeed(Ctx& c, Entity e, float v)
 {
-    auto* agent = agentOf(c, e, "nav.setSpeed");
+    auto* agent = agentOf(c, e, "Gameplay.Navigation.setSpeed");
     if (!agent) return;
     // A negative speed would walk the agent backwards along its own path, past
     // the waypoint it came from, with no waypoint left to arrive at.
@@ -6521,61 +6522,6 @@ const std::vector<ApiFn>& registry()
     {
         std::vector<ApiFn> t;
 
-        // Movement — the reads an animator asks for. Derived from the character
-        // controller on the spot, so there is no second copy to go stale.
-        t.push_back({ "movement.speed", "Movement", false, {{"entity", P::Int}}, {{"speed", P::Float}}, "HE::api::movement::speed",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::speed(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.verticalSpeed", "Movement", false, {{"entity", P::Int}}, {{"speed", P::Float}}, "HE::api::movement::verticalSpeed",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::verticalSpeed(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.isGrounded", "Movement", false, {{"entity", P::Int}}, {{"grounded", P::Bool}}, "HE::api::movement::isGrounded",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(movement::isGrounded(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.velocity", "Movement", false, {{"entity", P::Int}}, {{"velocity", P::Vec3}}, "HE::api::movement::velocity",
-            [](Ctx& c, const VV& a){ return VV{ v3(movement::velocity(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.forwardAmount", "Movement", false, {{"entity", P::Int}}, {{"amount", P::Float}}, "HE::api::movement::forwardAmount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::forwardAmount(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.rightAmount", "Movement", false, {{"entity", P::Int}}, {{"amount", P::Float}}, "HE::api::movement::rightAmount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::rightAmount(c, (Entity)aI(a, 0))) }; } });
-
-        // Locomotion — the writes. Not offered to a sync graph (see its palette).
-        t.push_back({ "locomotion.move", "Locomotion", true, {{"entity", P::Int}, {"direction", P::Vec3}}, {}, "HE::api::locomotion::move",
-            [](Ctx& c, const VV& a){ locomotion::move(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "locomotion.look", "Locomotion", true, {{"entity", P::Int}, {"yaw", P::Float}, {"pitch", P::Float}}, {}, "HE::api::locomotion::look",
-            [](Ctx& c, const VV& a){ locomotion::look(c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "locomotion.setMaxSpeed", "Locomotion", true, {{"entity", P::Int}, {"speed", P::Float}}, {}, "HE::api::locomotion::setMaxSpeed",
-            [](Ctx& c, const VV& a){ locomotion::setMaxSpeed(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "locomotion.setOrientToMovement", "Locomotion", true, {{"entity", P::Int}, {"on", P::Bool}}, {}, "HE::api::locomotion::setOrientToMovement",
-            [](Ctx& c, const VV& a){ locomotion::setOrientToMovement(c, (Entity)aI(a, 0), aB(a, 1)); return VV{}; } });
-        // Jumping. Two rows rather than one with an optional speed: "the jump this
-        // character was tuned for" and "this speed, now" are different requests,
-        // and a defaulted 0 could not tell them apart (it would also be a jump of
-        // zero, which is a real value). Both return whether the character left the
-        // ground — the exec node still has an output pin worth wiring.
-        t.push_back({ "locomotion.jump", "Locomotion", true, {{"entity", P::Int}}, {{"jumped", P::Bool}}, "HE::api::locomotion::jump",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(locomotion::jump(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "locomotion.jumpWith", "Locomotion", true, {{"entity", P::Int}, {"speed", P::Float}}, {{"jumped", P::Bool}}, "HE::api::locomotion::jumpWith",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(locomotion::jumpWith(c, (Entity)aI(a, 0), aF(a, 1))) }; } });
-
-        // Navigation — the pathfinder's whole script surface. Three loose floats
-        // for the destination rather than one Vec3 pin, for entity.spawnClass's
-        // reason: the call has to read as moveTo(agent, x, y, z) in a text script,
-        // where a packed value arrives spread over arguments anyway. The point is
-        // in WORLD space — the nav block in EngineApi.h says why.
-        t.push_back({ "nav.moveTo", "Navigation", true,
-            {{"entity", P::Int}, {"x", P::Float}, {"y", P::Float}, {"z", P::Float}},
-            {{"started", P::Bool}}, "HE::api::nav::moveTo",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(nav::moveTo(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), aF(a, 3))) }; } });
-        t.push_back({ "nav.stop", "Navigation", true, {{"entity", P::Int}}, {}, "HE::api::nav::stop",
-            [](Ctx& c, const VV& a){ nav::stop(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "nav.isMoving", "Navigation", false, {{"entity", P::Int}}, {{"moving", P::Bool}}, "HE::api::nav::isMoving",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(nav::isMoving(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "nav.hasPath", "Navigation", false, {{"entity", P::Int}}, {{"hasPath", P::Bool}}, "HE::api::nav::hasPath",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(nav::hasPath(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "nav.remainingDistance", "Navigation", false, {{"entity", P::Int}}, {{"distance", P::Float}}, "HE::api::nav::remainingDistance",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(nav::remainingDistance(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "nav.setSpeed", "Navigation", true, {{"entity", P::Int}, {"speed", P::Float}}, {}, "HE::api::nav::setSpeed",
-            [](Ctx& c, const VV& a){ nav::setSpeed(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
-
         // Entity UI
         t.push_back({ "ui.getText", "UI", false, {{"entity", P::Int}}, {{"text", P::String}}, "HE::api::ui::getText",
             [](Ctx& c, const VV& a){ return VV{ Value::ofString(ui::getText(c, (Entity)aI(a, 0))) }; } });
@@ -7979,6 +7925,98 @@ const std::vector<ApiFn>& registry()
                 { entityIn, {"binding", P::String}, handleP("target", "Entity") }, {},
                 [ent](Ctx&, const VV& a){ Seq::bindSlot(ent(a, 0), aS(a, 1), ent(a, 2)); return VV{}; });
         }
+        // Engine::Gameplay: what a character does and who drives it (Gameplay.md).
+        {
+            namespace Mo = ::Engine::Gameplay::Movement;
+            namespace Lo = ::Engine::Gameplay::Locomotion;
+            namespace Na = ::Engine::Gameplay::Navigation;
+            using Pl = ::Engine::Gameplay::Player;
+            auto handleP = [](const char* name, const char* handle, P type = P::Int)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            const ApiParam entityIn = handleP("entity", "Entity");
+
+            // Movement: read-only, so a sync graph may call it (its palette allows the group).
+            auto moF = [&](const char* id, const char* out, float (*fn)(const ::Engine::Entity&)) {
+                row(id, "Movement", false, { entityIn }, {{out, P::Float}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(ent(a, 0))) }; });
+            };
+            moF("Gameplay.Movement.speed", "speed", &Mo::speed);
+            moF("Gameplay.Movement.verticalSpeed", "speed", &Mo::verticalSpeed);
+            row("Gameplay.Movement.isGrounded", "Movement", false, { entityIn }, {{"grounded", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Mo::isGrounded(ent(a, 0))) }; });
+            row("Gameplay.Movement.velocity", "Movement", false, { entityIn }, {{"velocity", P::Vec3}},
+                [ent](Ctx&, const VV& a){ return VV{ v3(Mo::velocity(ent(a, 0))) }; });
+            moF("Gameplay.Movement.forwardAmount", "amount", &Mo::forwardAmount);
+            moF("Gameplay.Movement.rightAmount", "amount", &Mo::rightAmount);
+
+            // Locomotion: the writes, not offered to a sync graph.
+            row("Gameplay.Locomotion.move", "Locomotion", true, { entityIn, {"direction", P::Vec3} }, {},
+                [ent](Ctx&, const VV& a){ Lo::move(ent(a, 0), aV3(a, 1)); return VV{}; });
+            row("Gameplay.Locomotion.look", "Locomotion", true,
+                { entityIn, {"yawDegrees", P::Float}, {"pitchDegrees", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Lo::look(ent(a, 0), aF(a, 1), aF(a, 2)); return VV{}; });
+            row("Gameplay.Locomotion.setMaxSpeed", "Locomotion", true, { entityIn, {"speed", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Lo::setMaxSpeed(ent(a, 0), aF(a, 1)); return VV{}; });
+            row("Gameplay.Locomotion.maxSpeed", "Locomotion", false, { entityIn }, {{"speed", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Lo::maxSpeed(ent(a, 0))) }; });
+            row("Gameplay.Locomotion.setOrientToMovement", "Locomotion", true, { entityIn, {"enabled", P::Bool} }, {},
+                [ent](Ctx&, const VV& a){ Lo::setOrientToMovement(ent(a, 0), aB(a, 1)); return VV{}; });
+            // One jump (answer 31): an unwired / omitted speed is 0 = the authored Jump Speed.
+            row("Gameplay.Locomotion.jump", "Locomotion", true, { entityIn, {"speed", P::Float} }, {{"jumped", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Lo::jump(ent(a, 0), a.size() > 1 ? aF(a, 1) : 0.0f)) }; });
+
+            // Navigation: the destination is a WORLD point (the NavMesh is baked in world space).
+            row("Gameplay.Navigation.moveTo", "Navigation", true, { entityIn, {"destination", P::Vec3} },
+                {{"started", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Na::moveTo(ent(a, 0), aV3(a, 1))) }; });
+            row("Gameplay.Navigation.stop", "Navigation", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ Na::stop(ent(a, 0)); return VV{}; });
+            row("Gameplay.Navigation.isMoving", "Navigation", false, { entityIn }, {{"moving", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Na::isMoving(ent(a, 0))) }; });
+            row("Gameplay.Navigation.hasPath", "Navigation", false, { entityIn }, {{"hasPath", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Na::hasPath(ent(a, 0))) }; });
+            row("Gameplay.Navigation.remainingDistance", "Navigation", false, { entityIn }, {{"distance", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Na::remainingDistance(ent(a, 0))) }; });
+            row("Gameplay.Navigation.setSpeed", "Navigation", true, { entityIn, {"speed", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Na::setSpeed(ent(a, 0), aF(a, 1)); return VV{}; });
+
+            // Player: both handles are object references (Ref pins), so a graph wires
+            // Get Self and Create Object into them as before. The ones taking a Player
+            // first are its member surface too (HorizonCode.h engineClasses()).
+            const ApiParam playerIn = handleP("player", "Player", P::Ref);
+            const ApiParam characterIn = handleP("character", "PlayerCharacter", P::Ref);
+            auto pl = [](const VV& a, size_t k) { return ::Engine::Player(aR(a, k)); };
+            auto ch = [](const VV& a, size_t k) { return ::Engine::PlayerCharacter(aR(a, k)); };
+            row("Gameplay.Player.possess", "Player", true, { playerIn, characterIn }, {},
+                [pl, ch](Ctx&, const VV& a){ Pl::possess(pl(a, 0), ch(a, 1)); return VV{}; });
+            row("Gameplay.Player.unpossess", "Player", true, { playerIn }, {},
+                [pl](Ctx&, const VV& a){ Pl::unpossess(pl(a, 0)); return VV{}; });
+            row("Gameplay.Player.possessed", "Player", false, { playerIn }, { characterIn },
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofRef(Pl::possessed(pl(a, 0)).id()) }; });
+            row("Gameplay.Player.controllerOf", "Player", false, { characterIn }, { playerIn },
+                [ch](Ctx&, const VV& a){ return VV{ Value::ofRef(Pl::controllerOf(ch(a, 0)).id()) }; });
+            row("Gameplay.Player.localPlayer", "Player", false, {{"index", P::Int}}, { playerIn },
+                [](Ctx&, const VV& a){ return VV{ Value::ofRef(Pl::localPlayer(aI(a, 0)).id()) }; });
+            row("Gameplay.Player.localCount", "Player", false, {}, {{"count", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(Pl::localCount()) }; });
+            row("Gameplay.Player.localCharacter", "Player", false, {}, { characterIn },
+                [](Ctx&, const VV&){ return VV{ Value::ofRef(Pl::localCharacter().id()) }; });
+            row("Gameplay.Player.isLocal", "Player", false, { playerIn }, {{"local", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Pl::isLocal(pl(a, 0))) }; });
+            row("Gameplay.Player.index", "Player", false, { playerIn }, {{"index", P::Int}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofInt(Pl::index(pl(a, 0))) }; });
+        }
         {
             // Rendering: the main camera, materials and particle effects (Rendering.md).
             namespace Cam = ::Engine::Rendering::Camera;
@@ -8122,26 +8160,6 @@ const std::vector<ApiFn>& registry()
                 "Engine::Rendering::Effects::ParticleEmitter::isPlaying",
                 [](Ctx&, const VV& a){ return VV{ Value::ofBool(Fx::ParticleEmitter::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
         }
-
-        // Player possession. The two that TAKE a controller are also the
-        // PlayerController base class's member surface (HorizonCode.h
-        // engineClasses()), which is why their target parameter comes first.
-        t.push_back({ "player.possess", "Player", true, {{"controller", P::Ref}, {"character", P::Ref}}, {}, "HE::api::player::possess",
-            [](Ctx&, const VV& a){ player::possess(aR(a, 0), aR(a, 1)); return VV{}; } });
-        t.push_back({ "player.unpossess", "Player", true, {{"controller", P::Ref}}, {}, "HE::api::player::unpossess",
-            [](Ctx&, const VV& a){ player::unpossess(aR(a, 0)); return VV{}; } });
-        t.push_back({ "player.possessed", "Player", false, {{"controller", P::Ref}}, {{"character", P::Ref}}, "HE::api::player::possessed",
-            [](Ctx&, const VV& a){ return VV{ Value::ofRef(player::possessed(aR(a, 0))) }; } });
-        t.push_back({ "player.controllerOf", "Player", false, {{"character", P::Ref}}, {{"controller", P::Ref}}, "HE::api::player::controllerOf",
-            [](Ctx&, const VV& a){ return VV{ Value::ofRef(player::controllerOf(aR(a, 0))) }; } });
-        t.push_back({ "player.controller", "Player", false, {}, {{"controller", P::Ref}}, "HE::api::player::controller",
-            [](Ctx&, const VV&){ return VV{ Value::ofRef(player::controller()) }; } });
-        t.push_back({ "player.character", "Player", false, {}, {{"character", P::Ref}}, "HE::api::player::character",
-            [](Ctx&, const VV&){ return VV{ Value::ofRef(player::character()) }; } });
-        t.push_back({ "player.controllerAt", "Player", false, {{"index", P::Int}}, {{"controller", P::Ref}}, "HE::api::player::controllerAt",
-            [](Ctx&, const VV& a){ return VV{ Value::ofRef(player::controllerAt((int)aI(a, 0))) }; } });
-        t.push_back({ "player.localPlayerCount", "Player", false, {}, {{"count", P::Int}}, "HE::api::player::localPlayerCount",
-            [](Ctx&, const VV&){ return VV{ Value::ofInt(player::localPlayerCount()) }; } });
 
         // Input (pure getters; the app pushes the snapshot each frame)
         t.push_back({ "input.keyDown", "Input", false, {{"key", P::String}}, {{"down", P::Bool}}, "HE::api::input::keyDown",
@@ -8919,23 +8937,31 @@ const std::vector<ApiFn>& registry()
             { "Animation.Sequence.stop", "Stop Sequence" },         { "Animation.Sequence.setTime", "Set Sequence Time" },
             { "Animation.Sequence.time", "Get Sequence Time" },     { "Animation.Sequence.duration", "Get Sequence Duration" },
             { "Animation.Sequence.isPlaying", "Is Sequence Playing" }, { "Animation.Sequence.bindSlot", "Bind Sequence Slot" },
-            { "movement.speed", "Get Speed" }, { "movement.verticalSpeed", "Get Vertical Speed" },
-            { "movement.isGrounded", "Is Grounded" }, { "movement.velocity", "Get Velocity" },
-            { "movement.forwardAmount", "Get Forward Amount" },
-            { "movement.rightAmount", "Get Right Amount" },
-            { "locomotion.move", "Move" }, { "locomotion.look", "Look" },
-            { "locomotion.setMaxSpeed", "Set Max Speed" },
-            { "locomotion.setOrientToMovement", "Set Orient To Movement" },
-            { "locomotion.jump", "Jump" }, { "locomotion.jumpWith", "Jump With Speed" },
-            { "nav.moveTo", "Move To" },
+            { "Gameplay.Movement.speed", "Get Speed" }, { "Gameplay.Movement.verticalSpeed", "Get Vertical Speed" },
+            { "Gameplay.Movement.isGrounded", "Is Grounded" }, { "Gameplay.Movement.velocity", "Get Velocity" },
+            { "Gameplay.Movement.forwardAmount", "Get Forward Amount" },
+            { "Gameplay.Movement.rightAmount", "Get Right Amount" },
+            { "Gameplay.Locomotion.move", "Move" }, { "Gameplay.Locomotion.look", "Look" },
+            { "Gameplay.Locomotion.setMaxSpeed", "Set Max Speed" }, { "Gameplay.Locomotion.maxSpeed", "Get Max Speed" },
+            { "Gameplay.Locomotion.setOrientToMovement", "Set Orient To Movement" },
+            { "Gameplay.Locomotion.jump", "Jump" },
+            { "Gameplay.Navigation.moveTo", "Move To" },
             // Not a bare "Stop" — Audio already spells its own "Stop Sound", and
             // the drag-off menu lists the registry flat, where an unqualified
             // "Stop" next to it is a coin toss.
-            { "nav.stop", "Stop Moving" },
-            { "nav.isMoving", "Is Moving" }, { "nav.hasPath", "Has Path" },
-            { "nav.remainingDistance", "Remaining Distance" },
+            { "Gameplay.Navigation.stop", "Stop Moving" },
+            { "Gameplay.Navigation.isMoving", "Is Moving" }, { "Gameplay.Navigation.hasPath", "Has Path" },
+            { "Gameplay.Navigation.remainingDistance", "Remaining Distance" },
             // Locomotion owns "Set Max Speed"; this one is the agent's pace.
-            { "nav.setSpeed", "Set Agent Speed" },
+            { "Gameplay.Navigation.setSpeed", "Set Agent Speed" },
+            { "Gameplay.Player.possess", "Possess" },          { "Gameplay.Player.unpossess", "Un Possess" },
+            { "Gameplay.Player.possessed", "Get Possessed Character" },
+            { "Gameplay.Player.controllerOf", "Get Player" },
+            { "Gameplay.Player.localPlayer", "Get Player At" },
+            { "Gameplay.Player.localCount", "Local Player Count" },
+            { "Gameplay.Player.localCharacter", "Get Player Character" },
+            { "Gameplay.Player.isLocal", "Is Local Player" },
+            { "Gameplay.Player.index", "Get Player Index" },
             { "Physics.Query.raycast", "Raycast" },          { "Physics.Query.sphereCast", "Sphere Cast" },
             { "Physics.Query.overlapSphere", "Overlap Sphere" }, { "Physics.Query.boxCast", "Box Cast" },
             { "Physics.Query.capsuleCast", "Capsule Cast" },  { "Physics.Query.overlapBox", "Overlap Box" },
@@ -9145,13 +9171,6 @@ const std::vector<ApiFn>& registry()
             { "Core.Time.isPaused", "Is Paused" },
             { "Core.Time.hitStop", "Hit Stop" }, { "Core.Time.isFrozen", "Is Frozen" },
             { "Core.Time.effectiveScale", "Effective Time Scale" },
-            { "player.possess", "Possess" },          { "player.unpossess", "Un Possess" },
-            { "player.possessed", "Get Possessed Character" },
-            { "player.controllerOf", "Get Controller" },
-            { "player.controller", "Get Player Controller" },
-            { "player.character", "Get Player Character" },
-            { "player.controllerAt", "Get Player Controller At" },
-            { "player.localPlayerCount", "Local Player Count" },
             { "input.keyDown", "Key Down" },          { "input.mouseButton", "Mouse Button" },
             { "input.mousePosition", "Mouse Position" }, { "input.mouseDelta", "Mouse Delta" },
             { "input.scrollDelta", "Scroll Delta" },
@@ -9474,7 +9493,7 @@ const std::vector<ApiFn>& registry()
         // mistake: test_engine_api_direct.cpp calls every row in the form named
         // here, so it stops compiling.
         static constexpr const char* kFreeGroups[] = {
-            "fs", "input", "player", "save", "hardware",
+            "fs", "input", "save", "hardware",
         };
         // `invoke` does more than forward, so a direct call would need a second
         // marshalling written somewhere else — exactly what this table exists to
@@ -9580,13 +9599,18 @@ const std::vector<EngineHandle>& engineHandles()
 {
     static const std::vector<EngineHandle> k = {
         { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
-                                      "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence" } },
+                                      "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence",
+                                      "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation" } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
         { "Zone", "World.Level.Zone", {} },
         { "StreamingPin", "World.Streaming.StreamingPin", {} },
         { "WaterBody", "World.Water.WaterBody", {} },
+        // Object references (Ref pins), not entities: a player and the character it
+        // possesses (Gameplay.md). controllerOf is the character's accessor.
+        { "Player", "Gameplay.Player", {} },
+        { "PlayerCharacter", "Gameplay.PlayerCharacter", {} },
     };
     return k;
 }
@@ -9619,15 +9643,7 @@ bool isScriptGroup(std::string_view group)
 {
     static constexpr std::string_view kGroups[] = { "input",
                                                     "camera", "audio",
-                                                    "fs", "save", "player",
-                                                    "movement", "locomotion",
-                                                    // "nav" has no flat hand-written
-                                                    // twin at all: leaving it off this
-                                                    // list would mean the pathfinder
-                                                    // stays unreachable from Lua and
-                                                    // Python, which is the state B4
-                                                    // exists to end.
-                                                    "nav",
+                                                    "fs", "save",
                                                     // "ui" adds no capability the flat
                                                     // setUIText/… bindings lack — except
                                                     // ui.pointerOverUI, which has no flat twin

@@ -1967,6 +1967,22 @@ void Runtime::fireOnJointBroken(InstanceId id, uint32_t a, uint32_t b)
     dispatchToListeners(id, ev, "OnJointBroken", args);
 }
 
+// Gameplay.Player's: a character reference (Ref), no element. PlayerHost fires them.
+#define HE_HC_PLAYER_EVENT(fn, name, hook)                                      \
+    void Runtime::fn(InstanceId id, uint32_t character)                         \
+    {                                                                           \
+        Inst* i = find(id);                                                     \
+        if (!i) return;                                                         \
+        const Value arg = Value::ofRef(character);                              \
+        if (i->compiled) i->compiled->hook((int)character);                     \
+        else runEventOnLevel(*i, id, name, 0, arg);                             \
+        static const EventId ev = eventId(name);                                \
+        dispatchToListeners(id, ev, name, arg);                                 \
+    }
+HE_HC_PLAYER_EVENT(fireOnPossessed, "OnPossessed", onPossessed)
+HE_HC_PLAYER_EVENT(fireOnCharacterDestroyed, "OnCharacterDestroyed", onCharacterDestroyed)
+#undef HE_HC_PLAYER_EVENT
+
 // The animation notifies: one String argument (the notify's name), no element.
 // Neither macro above fits — the value events carry an element, the entity events
 // carry an int — and three of them is where a third macro finally earns itself,

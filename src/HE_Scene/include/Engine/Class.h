@@ -54,6 +54,7 @@ class NativeInstance final : public HorizonCode::CompiledInstance
     static constexpr bool kGameInstance = std::is_base_of_v<Scripting::GameInstance, T>;
     static constexpr bool kWidget = std::is_base_of_v<UI::Widget, T>;
     static constexpr bool kLevel = std::is_base_of_v<World::LevelScript, T>;
+    static constexpr bool kPlayer = std::is_base_of_v<Gameplay::Player, T>;
 
 public:
     explicit NativeInstance(const char* key) : m_key(key) {}
@@ -110,6 +111,18 @@ public:
     { HE::api::Scope s(m_ctx); m_obj.onLeaveWater(::Engine::Entity(static_cast<uint32_t>(entity)), speed, position); }
     void onJointBroken(int a, int b) override
     { HE::api::Scope s(m_ctx); m_obj.onJointBroken(::Engine::Entity(static_cast<uint32_t>(a)), ::Engine::Entity(static_cast<uint32_t>(b))); }
+
+    // Gameplay.Player's events, on a Player class.
+#define HE_NATIVE_PLAYER_HOOK(hook)                                                         \
+    void hook(int character) override                                                      \
+    {                                                                                      \
+        if constexpr (kPlayer)                                                             \
+        { HE::api::Scope s(m_ctx); m_obj.hook(::Engine::PlayerCharacter(static_cast<uint32_t>(character))); } \
+        else (void)character;                                                              \
+    }
+    HE_NATIVE_PLAYER_HOOK(onPossessed)
+    HE_NATIVE_PLAYER_HOOK(onCharacterDestroyed)
+#undef HE_NATIVE_PLAYER_HOOK
 
     // ── Widgets ──
 #define HE_NATIVE_WIDGET_HOOK(hook, call)                                                   \

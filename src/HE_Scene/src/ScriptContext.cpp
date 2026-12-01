@@ -709,7 +709,10 @@ static int lua_engine_dispatch(lua_State* L)
             lua_istable(L, idx))
         {
             lua_getfield(L, idx++, "id");
-            args.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
+            // An object handle (Engine.Player…) rides a Ref pin.
+            args.push_back(p.type == HorizonCode::PinType::Ref
+                ? HorizonCode::Value::ofRef(static_cast<uint32_t>(lua_tointeger(L, -1)))
+                : HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
             lua_pop(L, 1);
             continue;
         }
@@ -770,7 +773,9 @@ static int lua_engine_dispatch(lua_State* L)
             lua_getglobal(L, "Engine");
             lua_getfield(L, -1, h);
             lua_getfield(L, -1, "new");
-            lua_pushinteger(L, i < res.size() ? res[i].i : 0);
+            lua_pushinteger(L, i >= res.size() ? 0
+                               : fn->results[i].type == HorizonCode::PinType::Ref ? static_cast<lua_Integer>(res[i].ref)
+                                                                                 : res[i].i);
             lua_call(L, 1, 1);
             lua_replace(L, -3);
             lua_pop(L, 1);

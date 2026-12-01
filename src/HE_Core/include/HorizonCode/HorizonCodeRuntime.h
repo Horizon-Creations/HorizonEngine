@@ -509,6 +509,10 @@ public:
     void fireOnLeaveWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
     // Physics.Joint's: the joint entity `a` owned (tied to `b`) broke and is gone.
     void fireOnJointBroken(InstanceId id, uint32_t a, uint32_t b);
+    // Gameplay.Player's (a Player class): it took `character` over / the character
+    // it drove was destroyed. PlayerHost notices both and fires them.
+    void fireOnPossessed(InstanceId id, uint32_t character);
+    void fireOnCharacterDestroyed(InstanceId id, uint32_t character);
     // Animation notifies (Entity classes and animator sync graphs). The payload
     // is the notify's NAME and nothing else — that is all one carries. Fire is
     // the point event, Begin/End the two edges of a notify state.

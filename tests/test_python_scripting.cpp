@@ -594,6 +594,40 @@ TEST_CASE("ScriptContext: Engine.Entity handles carry their methods (Python)")
     CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
 }
 
+// Gameplay from Python: Player / PlayerCharacter handles ride Ref pins.
+static const char* kPyGameplay = R"py(
+import horizon
+import Engine
+
+class PlayerUser(horizon.Behavior):
+    def on_start(self):
+        p = Engine.Gameplay.Player.localPlayer(0)
+        assert isinstance(p, Engine.Player) and p == 7
+        p.possess(Engine.PlayerCharacter(8))
+        assert p.possessed() == 8
+        assert Engine.Gameplay.Player.localCharacter().controllerOf() == 7
+        assert p.index() == 0 and p.isLocal() is True
+        e = Engine.World.Entity.findByName("GpHero")
+        assert e.movement().isGrounded() is False
+        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Gameplay Player handles and entity views (Python)")
+{
+    HE::api::player::clear();
+    HE::api::player::setControllers({ 7 });
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pygameplay", kPyGameplay, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "GpHero");
+    auto id = ctx.createInstance("pygameplay", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    CHECK(HE::api::player::possessed(7) == 8u);
+    HE::api::player::clear();
+}
+
 // A handle that answers another handle (entity.particleEmitter()), and a Color
 // travelling both ways (entity.material()).
 static const char* kPyEngineEffects = R"py(
