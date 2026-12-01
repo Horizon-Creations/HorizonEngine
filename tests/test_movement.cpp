@@ -146,3 +146,21 @@ TEST_CASE("EngineApi movement.*: forward/right are in the character's own frame"
 	CHECK(HE::api::movement::forwardAmount(c, id) == doctest::Approx(0.0f).epsilon(0.01));
 	CHECK(std::abs(HE::api::movement::rightAmount(c, id)) == doctest::Approx(4.0f).epsilon(0.01));
 }
+
+TEST_CASE("EngineApi movement.*: forward/right use the WORLD facing under a rotated parent")
+{
+	// The child's own rotation is zero, but its parent is turned 90°: in the
+	// world it faces sideways, so a -Z velocity is strafe, not forward.
+	HorizonWorld world;
+	const Entity e = makeMover(world);
+	const Entity parent = world.createEntity("Parent");
+	world.addComponent(parent, TransformComponent{});
+	world.registry().get<TransformComponent>(parent).rotation.y = 90.0f;
+	REQUIRE(world.reparentEntity(e, parent));
+	world.registry().get<CharacterControllerComponent>(e).velocity = { 0.0f, 0.0f, -4.0f };
+
+	HE::api::Ctx c{ &world, nullptr, nullptr };
+	const auto id = (HE::api::Entity)e;
+	CHECK(HE::api::movement::forwardAmount(c, id) == doctest::Approx(0.0f).epsilon(0.01));
+	CHECK(std::abs(HE::api::movement::rightAmount(c, id)) == doctest::Approx(4.0f).epsilon(0.01));
+}

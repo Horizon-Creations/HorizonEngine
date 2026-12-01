@@ -84,6 +84,29 @@ These apply on top of the module files. Step 3 carries them into the tables.
 7. **New quality area VFX.** `QualitySetting` gets a `VFX` area: particle effects, weather particles and trails. Which values it scales still has to be decided in the renderer.
 5. **"Level" is the only name.** `World::Scene` becomes `World::Level`, and every "scene" in a name becomes "level".
 
+## Owner answers to the module questions (2026-12-01, second round)
+
+Numbers refer to the question list given in chat. Where an answer is not listed, the recommendation in the module file stands unless the owner says otherwise.
+
+| # | Topic | Decision |
+|---|---|---|
+| 26 | Physics queries | Every query takes an `excluded: List<Entity>` (default empty). |
+| 31 | Jump | One `Locomotion::jump(entity, speed)` with speed optional (default = the character's authored jump speed). It works for every character, not just the player. |
+| 32 | Player type | The possessed character is a `PlayerCharacter` type, not a plain Entity. `PlayerController` is still open (to discuss). |
+| 36 | `Locomotion::look` pitch | Pitch is applied, not ignored. |
+| 39 | `Audio::play` | Returns the `Sound` handle and a `bool` success. |
+| 40 | Sound | Add both `isLooping()` and `position()`. |
+| 48 | Mouse input | Every mouse input (all buttons incl. X1/X2, wheel both axes, motion) arrives and can be bound to actions. |
+| 81 | Project permissions | Readable from scripts. |
+| 94 | DateTime | Add UTC variants and sub-second `now`. |
+| 95 | String | UTF-8-aware functions now, not later. |
+| 97 | Assets in scripts | Real asset pins. HorizonCode shows a dropdown of the project's assets filtered by the requested type. |
+| 98 | `Assets::load` | Returns only the handle (it has `isValid()`). |
+| 62 | kick | One `kick(player, reasonCode = 0)`. |
+| 104 | Duplicate events | Merged: `onCollisionEnter/Exit` (was also OnHit/OnHitEnd), `onHoverEnter/Exit` (was also OnHovered/OnMouseEnter pairs), after checking that both fire at the same moment. |
+| 38 | forward/right amount | Fixed: world facing instead of local rotation (`EngineApi.cpp` `localTravel`, test in `test_movement.cpp`). |
+| - | Generated HorizonCode C++ | hc_codegen emits calls to the new `Engine::` functions, so generated code reads like hand-written code. |
+
 ## Follow-ups after the rework (do not forget)
 
 - Mouse look sensitivity and mouse invert Y as player settings (`Settings::Controls`), parallel to the stick settings. Owner decision 2026-12-01.

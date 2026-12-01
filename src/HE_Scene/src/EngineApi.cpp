@@ -1265,16 +1265,21 @@ glm::vec2 localTravel(Ctx& c, Entity e)
     auto& reg = c.world->registry();
     const auto id = (entt::entity)e;
     if (!reg.valid(id)) return glm::vec2(0.0f);
-    const auto* t = reg.try_get<TransformComponent>(id);
-    if (!t) return glm::vec2(0.0f);
+    if (!reg.all_of<TransformComponent>(id)) return glm::vec2(0.0f);
     const glm::vec3 v = velocity(c, e);
     const glm::vec2 planar(v.x, v.z);
     if (glm::length(planar) < 1e-4f) return glm::vec2(0.0f);
-    const glm::quat q = glm::quat(glm::radians(t->rotation));
-    const glm::vec3 fwd = q * glm::vec3(0.0f, 0.0f, -1.0f);
-    const glm::vec3 rgt = q * glm::vec3(1.0f, 0.0f,  0.0f);
-    return { glm::dot(planar, glm::vec2(fwd.x, fwd.z)),
-             glm::dot(planar, glm::vec2(rgt.x, rgt.z)) };
+    // The WORLD facing (HE::worldMatrixOf, composed on the spot): the local
+    // rotation alone is wrong under a rotated parent. Flattened and normalised,
+    // so scale and pitch do not shrink the amounts.
+    const glm::mat3 w(HE::worldMatrixOf(*c.world, id));
+    const auto flat = [](const glm::vec3& d) {
+        const glm::vec2 p(d.x, d.z);
+        const float len = glm::length(p);
+        return len > 1e-6f ? p / len : glm::vec2(0.0f);
+    };
+    return { glm::dot(planar, flat(w * glm::vec3(0.0f, 0.0f, -1.0f))),
+             glm::dot(planar, flat(w * glm::vec3(1.0f, 0.0f,  0.0f))) };
 }
 }
 float forwardAmount(Ctx& c, Entity e) { return localTravel(c, e).x; }
