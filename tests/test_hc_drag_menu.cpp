@@ -153,7 +153,7 @@ TEST_CASE("Design B: a public engine-API node gets a slate header, its module's 
 
 	// An old row and a non-engine node keep their header colours and get no mark.
 	HorizonCode::Node old = dlss;
-	old.s = "settings.setUpscaler";
+	old.s = "settings.setVolume";
 	CHECK(HcEditorUtil::engineModuleStyleOf(old) == nullptr);
 	HorizonCode::Node ev;
 	ev.type = HorizonCode::NodeType::Event;
@@ -170,6 +170,10 @@ TEST_CASE("Design B: a public engine-API node gets a slate header, its module's 
 		INFO("row " << fn.id);
 		CHECK(HcEditorUtil::engineModuleStyleOf(n) != nullptr);
 		// …and its add-menu group is its module path.
-		CHECK(std::string(fn.category).find("\xc2\xbb") != std::string::npos);
+		const std::string id = fn.id;
+		if (std::count(id.begin(), id.end(), '.') >= 2)   // Module.Submodule.fn: a path with a separator
+			CHECK(std::string(fn.category).find("\xc2\xbb") != std::string::npos);
+		else
+			CHECK(std::string(fn.category) == id.substr(0, id.find('.')));
 	}
 }

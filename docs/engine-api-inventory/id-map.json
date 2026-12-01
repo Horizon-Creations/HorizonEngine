@@ -6001,7 +6001,7 @@
    "Rendering.XeSS.Upscaling.isAvailable",
    "Rendering.MetalFX.Upscaling.isAvailable"
   ],
-  "action": "merge"
+  "action": "rename"
  },
  "settings.lowLatency": {
   "targets": [
@@ -6115,12 +6115,9 @@
  },
  "settings.setUpscaler": {
   "targets": [
-   "Rendering.DLSS.Upscaling.setMode",
-   "Rendering.FSR.Upscaling.setMode",
-   "Rendering.XeSS.Upscaling.setMode",
-   "Rendering.MetalFX.Upscaling.setMode"
+   "Rendering.setActiveUpscaler"
   ],
-  "action": "merge"
+  "action": "rename"
  },
  "settings.setUpscalerMode": {
   "targets": [

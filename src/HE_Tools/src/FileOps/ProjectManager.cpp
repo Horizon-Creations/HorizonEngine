@@ -8,7 +8,9 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>   // std::size
 #include <limits>
+#include <tuple>
 #include <nlohmann/json.hpp>
 #include <Diagnostics/Log.h>
 #include <ContentManager/HAsset.h>        // application starter content (root widget)
@@ -1224,29 +1226,58 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	GraphBuilder b;
 	const HorizonCode::FuncParam fDeadzone{ "deadzone", HcPin::Float };
 
-	// The graphics combos' row names, index for index with their options.
-	auto names = [&](const char* var, const auto& entries)
+	// Graphics (Thema 360): the public API, one module per upscaling technology.
+	// The combos' orders ARE the enums': the upscaler combo is Rendering.Upscaler
+	// (Off, FSR, DLSS, XeSS, MetalFX), the quality combo each technology's mode
+	// minus Off (NativeAA … UltraPerformance = 1 … 5), the low-latency combo
+	// Off, On, On + Boost. A technology that is not running answers Off (0), so the
+	// SUM of a feature's mode over the technologies is the running one's.
+	static constexpr const char* kTechs[] = { "FSR", "DLSS", "XeSS", "MetalFX" };   // Upscaler 1..4
+	const std::string kUpscalerEnum = "engine:Rendering.Upscaler";
+	auto modeEnum = [](const std::string& tech, const char* feature)
+	{ return "engine:Rendering." + tech + "." + tech + feature + "Mode"; };
+	auto activeUpscaler = [&](float x, float y)
 	{
-		HorizonCode::Variable v;
-		v.name = var; v.type = HcPin::String; v.isArray = true;
-		for (const ComboEntry& c : entries) v.defaultItems.push_back(Value::ofString(c.name));
-		b.g.variables.push_back(std::move(v));
+		return b.call("Rendering.activeUpscaler", false, {},
+		              { { "upscaler", HcPin::Enum, false, kUpscalerEnum } }, x, y);
 	};
-	names("UpscalerNames", kUpscalerEntries);
-	names("UpscalerModeNames", kUpscalerModeEntries);
-	names("LowLatencyNames", kLowLatencyEntries);
-	auto getNames = [&](const char* var, float x, float y)
+	// The sum of `feature`'s mode over `techs`, as a Float (an Add chain).
+	auto modeSum = [&](const char* feature, const std::vector<std::string>& techs, float x, float y)
 	{
-		HorizonCode::Node n;
-		n.type = HorizonCode::NodeType::GetVariable; n.s = var; n.propType = HcPin::String; n.isArray = true;
-		return b.add(std::move(n), x, y);
+		int acc = -1;
+		for (size_t i = 0; i < techs.size(); ++i)
+		{
+			const std::string row = "Rendering." + techs[i] + "." + feature + ".mode";
+			const int m = b.call(row.c_str(), false, {},
+			                     { { "mode", HcPin::Enum, false, modeEnum(techs[i], feature) } }, x, y + 70.0f * i);
+			if (acc < 0) { acc = m; continue; }
+			HorizonCode::Node add; add.type = HorizonCode::NodeType::Add;
+			const int sum = b.add(std::move(add), x + 220.0f, y + 70.0f * i);
+			b.data(acc, 0, sum, 0);
+			b.data(m, 0, sum, 1);
+			acc = sum;
+		}
+		return acc;
 	};
-	auto arrayNode = [&](HorizonCode::NodeType type, float x, float y)
+	// Whether any of `techs` has `feature` available (an Or chain).
+	auto anyAvailable = [&](const char* feature, const std::vector<std::string>& techs, float x, float y)
 	{
-		HorizonCode::Node n;
-		n.type = type; n.propType = HcPin::String;
-		return b.add(std::move(n), x, y);
+		int acc = -1;
+		for (size_t i = 0; i < techs.size(); ++i)
+		{
+			const std::string row = "Rendering." + techs[i] + "." + feature + ".isAvailable";
+			const int a = b.call(row.c_str(), false, {}, { { "available", HcPin::Bool } }, x, y + 70.0f * i);
+			if (acc < 0) { acc = a; continue; }
+			HorizonCode::Node orN; orN.type = HorizonCode::NodeType::Or;
+			const int o = b.add(std::move(orN), x + 220.0f, y + 70.0f * i);
+			b.data(acc, 0, o, 0);
+			b.data(a, 0, o, 1);
+			acc = o;
+		}
+		return acc;
 	};
+	const std::vector<std::string> allTechs(std::begin(kTechs), std::end(kTechs));
+	const std::vector<std::string> lowLatencyTechs = { "DLSS", "FSR" };
 
 	// ── Refresh: every control shows what the settings say NOW ───────────────
 	// Setting a property fires no event, so this cannot write the values back
@@ -1281,52 +1312,58 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		prev = setVol;
 		x += 240.0f;
 
-		// Graphics: each combo on the entry the setting is at (its index in the
-		// row names), frame generation checked above 1x; what this machine
-		// cannot run is greyed out.
-		const struct { const char* row; const char* var; int elem; } combos[] = {
-			{ "settings.upscaler",     "UpscalerNames",     ids.upscaler     },
-			{ "settings.upscalerMode", "UpscalerModeNames", ids.upscalerMode },
-			{ "settings.lowLatency",   "LowLatencyNames",   ids.lowLatency   },
-		};
-		for (const auto& c : combos)
+		// Graphics: each combo on the entry in force, what this machine cannot run
+		// greyed out.
 		{
-			const int get = b.call(c.row, false, {}, { { c.row == std::string("settings.upscaler") ? "name" : "mode",
-			                                             HcPin::String } }, x, 320.0f);
-			const int list = getNames(c.var, x, 240.0f);
-			const int idx = arrayNode(HorizonCode::NodeType::ArrayIndexOf, x, 160.0f);
-			b.data(list, 0, idx, 0);
-			b.data(get, 0, idx, 1);
-			const int set = b.setProp(c.elem, "Selected Index", HcPin::Int, x, 0.0f);
-			b.data(idx, 0, set, 0);
+			const int up = activeUpscaler(x, 160.0f);
+			const int set = b.setProp(ids.upscaler, "Selected Index", HcPin::Int, x, 0.0f);
+			b.data(up, 0, set, 0);
 			b.exec(prev, set);
 			prev = set;
 			x += 240.0f;
 		}
+		for (const auto& [feature, techs, elem] :
+		     { std::tuple<const char*, const std::vector<std::string>*, int>{ "Upscaling",  &allTechs,        ids.upscalerMode },
+		       std::tuple<const char*, const std::vector<std::string>*, int>{ "LowLatency", &lowLatencyTechs, ids.lowLatency } })
 		{
-			const int fg = b.call("settings.frameGeneration", false, {}, { { "multiplier", HcPin::Int } }, x, 240.0f);
+			const int sum = modeSum(feature, *techs, x, 220.0f);
+			int value = sum;
+			if (std::string(feature) == "Upscaling")   // the quality combo has no Off entry
+			{
+				HorizonCode::Node sub; sub.type = HorizonCode::NodeType::Subtract;
+				value = b.add(std::move(sub), x + 440.0f, 160.0f);
+				b.data(sum, 0, value, 0);
+				b.def(value, 1, Value::ofFloat(1.0f));
+			}
+			const int set = b.setProp(elem, "Selected Index", HcPin::Int, x, 0.0f);
+			b.data(value, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 700.0f;
+		}
+		{
+			// Frame generation checked while the running technology generates any.
+			const int sum = modeSum("FrameGen", allTechs, x, 240.0f);
 			HorizonCode::Node gt; gt.type = HorizonCode::NodeType::Greater;
-			const int on = b.add(std::move(gt), x, 160.0f);
-			b.data(fg, 0, on, 0);
-			b.def(on, 1, Value::ofFloat(1.0f));
+			const int on = b.add(std::move(gt), x + 440.0f, 160.0f);
+			b.data(sum, 0, on, 0);
+			b.def(on, 1, Value::ofFloat(0.0f));
 			const int set = b.setProp(ids.frameGeneration, "Checked", HcPin::Bool, x, 0.0f);
 			b.data(on, 0, set, 0);
 			b.exec(prev, set);
 			prev = set;
-			x += 240.0f;
+			x += 700.0f;
 		}
-		const struct { const char* row; int elem; } enables[] = {
-			{ "settings.isFrameGenerationAvailable", ids.frameGeneration },
-			{ "settings.isLowLatencyAvailable",      ids.lowLatency      },
-		};
-		for (const auto& e : enables)
+		for (const auto& [feature, techs, elem] :
+		     { std::tuple<const char*, const std::vector<std::string>*, int>{ "FrameGen",   &allTechs,        ids.frameGeneration },
+		       std::tuple<const char*, const std::vector<std::string>*, int>{ "LowLatency", &lowLatencyTechs, ids.lowLatency } })
 		{
-			const int avail = b.call(e.row, false, {}, { { "available", HcPin::Bool } }, x, 160.0f);
-			const int set = b.setProp(e.elem, "Enabled", HcPin::Bool, x, 0.0f);
+			const int avail = anyAvailable(feature, *techs, x, 160.0f);
+			const int set = b.setProp(elem, "Enabled", HcPin::Bool, x, 0.0f);
 			b.data(avail, 0, set, 0);
 			b.exec(prev, set);
 			prev = set;
-			x += 240.0f;
+			x += 700.0f;
 		}
 	}
 	b.endFn();
@@ -1397,39 +1434,72 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	wire(ids.volume,      "OnValueChanged", HcPin::Float, "settings.setVolume",
 	     { { "bus", HcPin::String }, { "volume", HcPin::Float } }, 1, "Master");
 
-	// Graphics: the picked index → its row name → the setter, then Refresh. The
-	// setter refuses what this machine cannot run, and Refresh puts the combo
-	// back on the setting in force (an upscaler also changes what frame
-	// generation and the quality modes offer).
-	auto pick = [&](int elem, const char* var, const char* row, const char* param)
+	// Graphics: the picked entry → the public API's setter, then Refresh. A setter
+	// refuses what this machine cannot run, and Refresh puts the combo back on the
+	// setting in force (a technology also changes what its features offer).
 	{
-		const int ev   = b.event("OnSelectionChanged", elem, 0.0f, y, HcPin::Int);
-		const int list = getNames(var, 0.0f, y + 100.0f);
-		const int at   = arrayNode(HorizonCode::NodeType::ArrayGet, 260.0f, y + 100.0f);
-		b.data(list, 0, at, 0);
-		b.data(ev, 0, at, 1);
-		const int c = b.call(row, true, { { param, HcPin::String } }, {}, 300.0f, y);
-		b.data(at, 0, c, 0);
+		// The upscaler: the index IS the Rendering.Upscaler value.
+		const int ev = b.event("OnSelectionChanged", ids.upscaler, 0.0f, y, HcPin::Int);
+		const int c = b.call("Rendering.setActiveUpscaler", true,
+		                     { { "upscaler", HcPin::Enum, false, kUpscalerEnum } }, {}, 300.0f, y);
+		b.data(ev, 0, c, 0);
 		const int r = b.callFn("Refresh", 560.0f, y);
 		b.exec(ev, c); b.exec(c, r);
 		y += 200.0f;
-	};
-	pick(ids.upscaler,     "UpscalerNames",     "settings.setUpscaler",     "name");
-	pick(ids.upscalerMode, "UpscalerModeNames", "settings.setUpscalerMode", "mode");
-	pick(ids.lowLatency,   "LowLatencyNames",   "settings.setLowLatency",   "mode");
-	// Frame generation on = 2x, the one every frame-generating upscaler offers
-	// (3x/4x DLSS-G is a script's choice: settings.frameGenerationModes).
+	}
+	// A feature of the RUNNING technology: Switch on the active upscaler, and the
+	// matching technology's setMode with `value` (the event's argument, plus
+	// `offset`), then Refresh.
+	auto perTechnology = [&](int elem, const char* event, HcPin arg, const char* feature, float offset)
 	{
-		const int ev = b.event("OnCheckChanged", ids.frameGeneration, 0.0f, y, HcPin::Bool);
+		const int ev = b.event(event, elem, 0.0f, y, arg);
+		HorizonCode::Node sw; sw.type = HorizonCode::NodeType::SwitchOnEnum; sw.typeName = kUpscalerEnum;
+		for (const char* e : { "Off", "FSR", "DLSS", "XeSS", "MetalFX" })
+		{ HorizonCode::FuncParam p; p.name = e; p.type = HcPin::Exec; sw.params.push_back(p); }
+		const int swId = b.add(std::move(sw), 260.0f, y);
+		const int up = activeUpscaler(260.0f, y + 160.0f);
+		b.data(up, 0, swId, 0);
+		b.exec(ev, swId);
+		// Through an Add even with no offset: a Bool (the frame-generation box)
+		// becomes a number there, and a number can name an enum entry.
+		HorizonCode::Node add; add.type = HorizonCode::NodeType::Add;
+		const int value = b.add(std::move(add), 300.0f, y + 260.0f);
+		b.data(ev, 0, value, 0);
+		b.def(value, 1, Value::ofFloat(offset));
+		float by = y;
+		for (size_t k = 0; k < std::size(kTechs); ++k, by += 140.0f)
+		{
+			const std::string tech = kTechs[k];
+			const std::string row = "Rendering." + tech + "." + feature + ".setMode";
+			const int c = b.call(row.c_str(), true, { { "mode", HcPin::Enum, false, modeEnum(tech, feature) } },
+			                     {}, 560.0f, by);
+			b.data(value, 0, c, 0);
+			const int r = b.callFn("Refresh", 820.0f, by);
+			b.exec(swId, c, /*the entry after Off*/ static_cast<int>(k) + 1);
+			b.exec(c, r);
+		}
+		y += 140.0f * std::size(kTechs) + 120.0f;
+	};
+	perTechnology(ids.upscalerMode,    "OnSelectionChanged", HcPin::Int,  "Upscaling", 1.0f);   // no Off entry
+	perTechnology(ids.frameGeneration, "OnCheckChanged",     HcPin::Bool, "FrameGen",  0.0f);   // true = X2
+	// Low latency is the GPU's, not the upscaler's: NVIDIA Reflex where it runs,
+	// else AMD Anti-Lag 2.
+	{
+		const int ev = b.event("OnSelectionChanged", ids.lowLatency, 0.0f, y, HcPin::Int);
 		HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
 		const int branch = b.add(std::move(br), 260.0f, y);
+		const int reflex = b.call("Rendering.DLSS.LowLatency.isAvailable", false, {},
+		                          { { "available", HcPin::Bool } }, 260.0f, y + 140.0f);
+		b.data(reflex, 0, branch, 0);
 		b.exec(ev, branch);
-		b.data(ev, 0, branch, 0);
 		float by = y;
 		for (int k = 0; k < 2; ++k, by += 140.0f)
 		{
-			const int c = b.call("settings.setFrameGeneration", true, { { "multiplier", HcPin::Int } }, {}, 520.0f, by);
-			b.def(c, 0, Value::ofInt(k == 0 ? 2 : 1));
+			const std::string tech = k == 0 ? "DLSS" : "FSR";
+			const std::string row = "Rendering." + tech + ".LowLatency.setMode";
+			const int c = b.call(row.c_str(), true, { { "mode", HcPin::Enum, false, modeEnum(tech, "LowLatency") } },
+			                     {}, 520.0f, by);
+			b.data(ev, 0, c, 0);
 			const int r = b.callFn("Refresh", 780.0f, by);
 			b.exec(branch, c, /*True, False*/ k);
 			b.exec(c, r);

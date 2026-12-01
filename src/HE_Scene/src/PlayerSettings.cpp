@@ -573,7 +573,7 @@ void setUpscaler(const std::string& name)
 {
     if (!isUpscalerAvailable(name))
     {
-        HE_LOG_WARN(Script, "settings.setUpscaler: \"%s\" is not available here — ignored "
+        HE_LOG_WARN(Script, "Rendering.setActiveUpscaler: \"%s\" is not available here — ignored "
                     "(settings.upscalers lists what is)", name.c_str());
         return;
     }
@@ -599,8 +599,8 @@ void setUpscalerMode(const std::string& mode)
     const std::vector<std::string> modes = upscalerModes();
     if (std::find(modes.begin(), modes.end(), mode) == modes.end())
     {
-        HE_LOG_WARN(Script, "settings.setUpscalerMode: \"%s\" is not available here — ignored "
-                    "(settings.upscalerModes lists what is)", mode.c_str());
+        HE_LOG_WARN(Script, "Rendering.<Tech>.Upscaling.setMode: \"%s\" is not available here — ignored "
+                    "(Rendering.<Tech>.Upscaling.availableModes lists what is)", mode.c_str());
         return;
     }
     state().values.upscalerMode = mode;
@@ -645,8 +645,8 @@ void setFrameGeneration(int multiplier)
 {
     if (multiplier > 1 && multiplier > frameGenerationMax())
     {
-        HE_LOG_WARN(Script, "settings.setFrameGeneration: %dx is not available here — ignored "
-                    "(settings.frameGenerationModes lists what is; it needs FSR, DLSS, XeSS or MetalFX as the upscaler)", multiplier);
+        HE_LOG_WARN(Script, "Rendering.<Tech>.FrameGen.setMode: %dx is not available here — ignored "
+                    "(Rendering.<Tech>.FrameGen.availableModes lists what is; it needs FSR, DLSS, XeSS or MetalFX as the upscaler)", multiplier);
         return;
     }
     state().values.frameGeneration = std::max(multiplier, 1);
@@ -667,7 +667,7 @@ void setFrameGenerationDynamic(bool on)
 {
     if (on && !isFrameGenerationDynamicAvailable())
     {
-        HE_LOG_WARN(Script, "%s", "settings.setFrameGenerationDynamic: dynamic frame generation is not available here — "
+        HE_LOG_WARN(Script, "%s", "Rendering.DLSS.FrameGen.setDynamic: dynamic frame generation is not available here — "
                     "ignored (it needs DLSS as the upscaler on a GPU with NVIDIA dynamic multi frame generation)");
         return;
     }
@@ -696,7 +696,7 @@ void setLowLatency(const std::string& mode)
     const std::vector<std::string> modes = lowLatencyModes();
     if (std::find(modes.begin(), modes.end(), mode) == modes.end())
     {
-        HE_LOG_WARN(Script, "settings.setLowLatency: \"%s\" is not available here — ignored "
+        HE_LOG_WARN(Script, "Rendering.<Tech>.LowLatency.setMode: \"%s\" is not available here — ignored "
                     "(settings.lowLatencyModes lists what is: NVIDIA Reflex or AMD Anti-Lag 2)", mode.c_str());
         return;
     }

@@ -16,6 +16,7 @@
 //
 // Each of those has failed in this engine at some point, silently.
 #include "doctest.h"
+#include <Engine/Engine.h>
 #include "TestFsUtil.h"
 #include "ProjectManager.h"
 #include <ContentManager/ContentManager.h>
@@ -870,12 +871,11 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 }
 
 // The graphics rows (upscaler, quality, frame generation, low latency) on a
-// machine with FSR + DLSS + DLSS-G + Reflex. The combos' options are fixed text,
-// so their row names are graph variables that must equal the API's lists, and a
-// pick the machine cannot run must snap back.
+// machine with FSR + DLSS + DLSS-G + Reflex. The combos' indices are the
+// Engine::Rendering enums, and a pick the machine cannot run must snap back.
 //
-// MUTATION: in ProjectManager.cpp swap "DLSS" and "XeSS" in kUpscalerEntries —
-// the name check and the DLSS pick go red.
+// MUTATION: in ProjectManager.cpp swap "DLSS" and "XeSS" in kTechs — the DLSS
+// pick goes red.
 TEST_CASE("third person: the settings menu's graphics rows follow what the machine runs")
 {
 	namespace api = HE::api;
@@ -909,24 +909,20 @@ TEST_CASE("third person: the settings menu's graphics rows follow what the machi
 	api::settings::install(host);
 	api::settings::resetToDefaults();
 
-	// The row names, entry for entry.
+	// The menu's combos ARE the public API's enums, index for index (Thema 360):
+	// the upscaler combo is Rendering.Upscaler, the quality combo a technology's
+	// mode minus Off, the low-latency combo Reflex's modes. If an enum changes
+	// order, the menu picks the wrong entry, so the orders are pinned here.
 	{
-		const auto* w = cm.getWidget(cm.loadAsset("UI/SettingsMenu.hasset"));
-		REQUIRE(w != nullptr);
-		HorizonCode::Graph g;
-		REQUIRE(HorizonCode::fromJson(w->graphJson, g));
-		auto namesOf = [&](const char* var)
-		{
-			std::vector<std::string> out;
-			for (const auto& v : g.variables)
-				if (v.name == var)
-					for (const auto& it : v.defaultItems) out.push_back(it.s);
-			return out;
-		};
-		auto list = [](const auto& arr) { return std::vector<std::string>(std::begin(arr), std::end(arr)); };
-		CHECK(namesOf("UpscalerNames") == list(api::settings::kUpscalers));
-		CHECK(namesOf("UpscalerModeNames") == list(api::settings::kUpscalerModes));
-		CHECK(namesOf("LowLatencyNames") == list(api::settings::kLowLatencyModes));
+		using V = std::vector<std::string>;
+		CHECK(enumDesc(Engine::Rendering::Upscaler{}).entries == V{ "Off", "FSR", "DLSS", "XeSS", "MetalFX" });
+		for (const auto* d : { &enumDesc(Engine::Rendering::FSR::FSRUpscalingMode{}),
+		                       &enumDesc(Engine::Rendering::XeSS::XeSSUpscalingMode{}),
+		                       &enumDesc(Engine::Rendering::MetalFX::MetalFXUpscalingMode{}) })
+			CHECK(d->entries == V{ "Off", "NativeAA", "Quality", "Balanced", "Performance", "UltraPerformance" });
+		CHECK(enumDesc(Engine::Rendering::DLSS::DLSSUpscalingMode{}).entries ==
+		      V{ "Off", "DLAA", "Quality", "Balanced", "Performance", "UltraPerformance" });
+		CHECK(enumDesc(Engine::Rendering::DLSS::DLSSLowLatencyMode{}).entries == V{ "Off", "On", "OnBoost" });
 	}
 
 	WidgetManager& wm = world.widgets();

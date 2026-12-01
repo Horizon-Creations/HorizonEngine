@@ -6297,6 +6297,37 @@ template <typename E> Value    ofEngineEnums(const std::vector<E>& v)
     for (E e : v) arr.items.push_back(ofEngineEnum(e));
     return arr;
 }
+// The four rows of one mode feature of the public API (Rendering.<Tech>.<Feature>:
+// isAvailable, availableModes, setMode, mode). Ids and C++ paths are built from the
+// feature's path, so they need storage that outlives the table.
+const char* internStr(std::string s)
+{
+    static std::deque<std::string> s_strings;
+    s_strings.push_back(std::move(s));
+    return s_strings.back().c_str();
+}
+template <typename Mode>
+void addModeRows(std::vector<ApiFn>& t, const std::string& path, bool (*isAvailable)(),
+                 std::vector<Mode> (*availableModes)(), void (*setMode)(Mode), Mode (*mode)())
+{
+    std::string cpp = "Engine::" + path;
+    for (size_t at = cpp.find('.'); at != std::string::npos; at = cpp.find('.', at)) cpp.replace(at, 1, "::");
+    ApiParam modesOut = engineEnumP<Mode>("modes");
+    modesOut.isArray = true;
+    t.push_back({ internStr(path + ".isAvailable"), "Rendering", false, {}, {{"available", P::Bool}},
+        internStr(cpp + "::isAvailable"),
+        [isAvailable](Ctx&, const VV&){ return VV{ Value::ofBool(isAvailable()) }; } });
+    t.push_back({ internStr(path + ".availableModes"), "Rendering", false, {}, { modesOut },
+        internStr(cpp + "::availableModes"),
+        [availableModes](Ctx&, const VV&){ return VV{ ofEngineEnums(availableModes()) }; } });
+    t.push_back({ internStr(path + ".setMode"), "Rendering", true, { engineEnumP<Mode>("mode") }, {},
+        internStr(cpp + "::setMode"),
+        [setMode](Ctx&, const VV& a){ setMode(aE<Mode>(a, 0)); return VV{}; } });
+    t.push_back({ internStr(path + ".mode"), "Rendering", false, {}, { engineEnumP<Mode>("mode") },
+        internStr(cpp + "::mode"),
+        [mode](Ctx&, const VV&){ return VV{ ofEngineEnum(mode()) }; } });
+}
+
 glm::vec2   aV2(const VV& a, size_t k) { return k < a.size() ? a[k].v2  : glm::vec2(0.0f); }
 // Vector reads go by the value's OWN type, not by one hard-coded field. These
 // rows used to be Color-typed (Color doubled as the vec3 type), so a caller may
@@ -7468,31 +7499,40 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "hardware.info", "Hardware", false, { enumP("property", HE::kHardwarePropertyEnum) }, {{"text", P::String}}, "HE::api::hardware::info",
                 [](Ctx&, const VV& a){ return VV{ Value::ofString(hardware::info(aI(a, 0))) }; } });
         }
-        // Upscaling and frame generation: what this machine can run, and the choice.
-        auto strings = [](std::vector<std::string> v)
-        {
-            Value arr; arr.isArray = true; arr.type = P::String;
-            for (auto& s : v) arr.items.push_back(Value::ofString(std::move(s)));
-            return VV{ std::move(arr) };
-        };
         // ── Public engine API (Thema 360): Engine::<Module>::<Submodule>. The id is
         // the C++ path with '.' (scripts spell it the same, under the root Engine).
         {
-            using namespace ::Engine::Rendering::DLSS;
-            ApiParam modesOut = engineEnumP<DLSSUpscalingMode>("modes");
-            modesOut.isArray = true;
-            t.push_back({ "Rendering.DLSS.Upscaling.isAvailable", "Rendering", false, {}, {{"available", P::Bool}},
-                "Engine::Rendering::DLSS::Upscaling::isAvailable",
-                [](Ctx&, const VV&){ return VV{ Value::ofBool(Upscaling::isAvailable()) }; } });
-            t.push_back({ "Rendering.DLSS.Upscaling.availableModes", "Rendering", false, {}, { modesOut },
-                "Engine::Rendering::DLSS::Upscaling::availableModes",
-                [](Ctx&, const VV&){ return VV{ ofEngineEnums(Upscaling::availableModes()) }; } });
-            t.push_back({ "Rendering.DLSS.Upscaling.setMode", "Rendering", true, { engineEnumP<DLSSUpscalingMode>("mode") }, {},
-                "Engine::Rendering::DLSS::Upscaling::setMode",
-                [](Ctx&, const VV& a){ Upscaling::setMode(aE<DLSSUpscalingMode>(a, 0)); return VV{}; } });
-            t.push_back({ "Rendering.DLSS.Upscaling.mode", "Rendering", false, {}, { engineEnumP<DLSSUpscalingMode>("mode") },
-                "Engine::Rendering::DLSS::Upscaling::mode",
-                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Upscaling::mode()) }; } });
+            namespace R = ::Engine::Rendering;
+            t.push_back({ "Rendering.activeUpscaler", "Rendering", false, {}, { engineEnumP<R::Upscaler>("upscaler") },
+                "Engine::Rendering::activeUpscaler",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(R::activeUpscaler()) }; } });
+            ApiParam upscalersOut = engineEnumP<R::Upscaler>("upscalers");
+            upscalersOut.isArray = true;
+            t.push_back({ "Rendering.availableUpscalers", "Rendering", false, {}, { upscalersOut },
+                "Engine::Rendering::availableUpscalers",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnums(R::availableUpscalers()) }; } });
+            t.push_back({ "Rendering.setActiveUpscaler", "Rendering", true, { engineEnumP<R::Upscaler>("upscaler") }, {},
+                "Engine::Rendering::setActiveUpscaler",
+                [](Ctx&, const VV& a){ R::setActiveUpscaler(aE<R::Upscaler>(a, 0)); return VV{}; } });
+#define HE_MODE_ROWS(TECH, FEATURE)                                                                 \
+            addModeRows<R::TECH::TECH##FEATURE##Mode>(t, "Rendering." #TECH "." #FEATURE,         \
+                &R::TECH::FEATURE::isAvailable, &R::TECH::FEATURE::availableModes,                 \
+                &R::TECH::FEATURE::setMode, &R::TECH::FEATURE::mode);
+            HE_MODE_ROWS(DLSS, Upscaling)    HE_MODE_ROWS(DLSS, FrameGen)    HE_MODE_ROWS(DLSS, LowLatency)
+            HE_MODE_ROWS(FSR, Upscaling)     HE_MODE_ROWS(FSR, FrameGen)     HE_MODE_ROWS(FSR, LowLatency)
+            HE_MODE_ROWS(XeSS, Upscaling)    HE_MODE_ROWS(XeSS, FrameGen)
+            HE_MODE_ROWS(MetalFX, Upscaling) HE_MODE_ROWS(MetalFX, FrameGen)
+#undef HE_MODE_ROWS
+            namespace FG = R::DLSS::FrameGen;
+            t.push_back({ "Rendering.DLSS.FrameGen.isDynamicAvailable", "Rendering", false, {}, {{"available", P::Bool}},
+                "Engine::Rendering::DLSS::FrameGen::isDynamicAvailable",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(FG::isDynamicAvailable()) }; } });
+            t.push_back({ "Rendering.DLSS.FrameGen.setDynamic", "Rendering", true, {{"on", P::Bool}}, {},
+                "Engine::Rendering::DLSS::FrameGen::setDynamic",
+                [](Ctx&, const VV& a){ FG::setDynamic(aB(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.DLSS.FrameGen.isDynamic", "Rendering", false, {}, {{"on", P::Bool}},
+                "Engine::Rendering::DLSS::FrameGen::isDynamic",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(FG::isDynamic()) }; } });
         }
         {
             namespace Tr = ::Engine::World::Transform;
@@ -7521,45 +7561,6 @@ const std::vector<ApiFn>& registry()
                 "Engine::World::Transform::up",
                 [](Ctx&, const VV& a){ return VV{ v3(Tr::up(static_cast<uint32_t>(aI(a, 0)))) }; } });
         }
-        t.push_back({ "settings.upscalers", "Settings", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::settings::upscalers",
-            [strings](Ctx&, const VV&){ return strings(settings::upscalers()); } });
-        t.push_back({ "settings.isUpscalerAvailable", "Settings", false, {{"name", P::String}}, {{"available", P::Bool}}, "HE::api::settings::isUpscalerAvailable",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(settings::isUpscalerAvailable(aS(a, 0))) }; } });
-        t.push_back({ "settings.setUpscaler", "Settings", true, {{"name", P::String}}, {}, "HE::api::settings::setUpscaler",
-            [](Ctx&, const VV& a){ settings::setUpscaler(aS(a, 0)); return VV{}; } });
-        t.push_back({ "settings.upscaler", "Settings", false, {}, {{"name", P::String}}, "HE::api::settings::upscaler",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(settings::upscaler()) }; } });
-        t.push_back({ "settings.upscalerModes", "Settings", false, {}, {{"modes", P::String, /*isArray=*/true}}, "HE::api::settings::upscalerModes",
-            [strings](Ctx&, const VV&){ return strings(settings::upscalerModes()); } });
-        t.push_back({ "settings.setUpscalerMode", "Settings", true, {{"mode", P::String}}, {}, "HE::api::settings::setUpscalerMode",
-            [](Ctx&, const VV& a){ settings::setUpscalerMode(aS(a, 0)); return VV{}; } });
-        t.push_back({ "settings.upscalerMode", "Settings", false, {}, {{"mode", P::String}}, "HE::api::settings::upscalerMode",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(settings::upscalerMode()) }; } });
-        t.push_back({ "settings.frameGenerationModes", "Settings", false, {}, {{"multipliers", P::Int, /*isArray=*/true}}, "HE::api::settings::frameGenerationModes",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (int n : settings::frameGenerationModes()) arr.items.push_back(Value::ofInt(n));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "settings.isFrameGenerationAvailable", "Settings", false, {}, {{"available", P::Bool}}, "HE::api::settings::isFrameGenerationAvailable",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::isFrameGenerationAvailable()) }; } });
-        t.push_back({ "settings.setFrameGeneration", "Settings", true, {{"multiplier", P::Int}}, {}, "HE::api::settings::setFrameGeneration",
-            [](Ctx&, const VV& a){ settings::setFrameGeneration(aI(a, 0)); return VV{}; } });
-        t.push_back({ "settings.frameGeneration", "Settings", false, {}, {{"multiplier", P::Int}}, "HE::api::settings::frameGeneration",
-            [](Ctx&, const VV&){ return VV{ Value::ofInt(settings::frameGeneration()) }; } });
-        t.push_back({ "settings.isFrameGenerationDynamicAvailable", "Settings", false, {}, {{"available", P::Bool}}, "HE::api::settings::isFrameGenerationDynamicAvailable",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::isFrameGenerationDynamicAvailable()) }; } });
-        t.push_back({ "settings.setFrameGenerationDynamic", "Settings", true, {{"dynamic", P::Bool}}, {}, "HE::api::settings::setFrameGenerationDynamic",
-            [](Ctx&, const VV& a){ settings::setFrameGenerationDynamic(aB(a, 0)); return VV{}; } });
-        t.push_back({ "settings.frameGenerationDynamic", "Settings", false, {}, {{"dynamic", P::Bool}}, "HE::api::settings::frameGenerationDynamic",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::frameGenerationDynamic()) }; } });
-        t.push_back({ "settings.lowLatencyModes", "Settings", false, {}, {{"modes", P::String, /*isArray=*/true}}, "HE::api::settings::lowLatencyModes",
-            [strings](Ctx&, const VV&){ return strings(settings::lowLatencyModes()); } });
-        t.push_back({ "settings.isLowLatencyAvailable", "Settings", false, {}, {{"available", P::Bool}}, "HE::api::settings::isLowLatencyAvailable",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::isLowLatencyAvailable()) }; } });
-        t.push_back({ "settings.setLowLatency", "Settings", true, {{"mode", P::String}}, {}, "HE::api::settings::setLowLatency",
-            [](Ctx&, const VV& a){ settings::setLowLatency(aS(a, 0)); return VV{}; } });
-        t.push_back({ "settings.lowLatency", "Settings", false, {}, {{"mode", P::String}}, "HE::api::settings::lowLatency",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(settings::lowLatency()) }; } });
 
         // Date and time — the WALL clock, unlike the time group. Double pins:
         // at today's epoch a float steps in 128 s, so on a Float pin `now` read
@@ -8607,10 +8608,52 @@ const std::vector<ApiFn>& registry()
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
         static const std::pair<const char*, const char*> kNames[] = {
-            { "Rendering.DLSS.Upscaling.isAvailable",    "Is DLSS Available" },
+            { "Rendering.DLSS.Upscaling.isAvailable", "Is DLSS Available" },
             { "Rendering.DLSS.Upscaling.availableModes", "Available DLSS Modes" },
-            { "Rendering.DLSS.Upscaling.setMode",        "Set DLSS Mode" },
-            { "Rendering.DLSS.Upscaling.mode",           "Get DLSS Mode" },
+            { "Rendering.DLSS.Upscaling.setMode", "Set DLSS Mode" },
+            { "Rendering.DLSS.Upscaling.mode", "Get DLSS Mode" },
+            { "Rendering.DLSS.FrameGen.isAvailable", "Is DLSS Frame Gen Available" },
+            { "Rendering.DLSS.FrameGen.availableModes", "Available DLSS Frame Gen Modes" },
+            { "Rendering.DLSS.FrameGen.setMode", "Set DLSS Frame Gen Mode" },
+            { "Rendering.DLSS.FrameGen.mode", "Get DLSS Frame Gen Mode" },
+            { "Rendering.DLSS.LowLatency.isAvailable", "Is DLSS Low Latency Available" },
+            { "Rendering.DLSS.LowLatency.availableModes", "Available DLSS Low Latency Modes" },
+            { "Rendering.DLSS.LowLatency.setMode", "Set DLSS Low Latency Mode" },
+            { "Rendering.DLSS.LowLatency.mode", "Get DLSS Low Latency Mode" },
+            { "Rendering.FSR.Upscaling.isAvailable", "Is FSR Available" },
+            { "Rendering.FSR.Upscaling.availableModes", "Available FSR Modes" },
+            { "Rendering.FSR.Upscaling.setMode", "Set FSR Mode" },
+            { "Rendering.FSR.Upscaling.mode", "Get FSR Mode" },
+            { "Rendering.FSR.FrameGen.isAvailable", "Is FSR Frame Gen Available" },
+            { "Rendering.FSR.FrameGen.availableModes", "Available FSR Frame Gen Modes" },
+            { "Rendering.FSR.FrameGen.setMode", "Set FSR Frame Gen Mode" },
+            { "Rendering.FSR.FrameGen.mode", "Get FSR Frame Gen Mode" },
+            { "Rendering.FSR.LowLatency.isAvailable", "Is FSR Low Latency Available" },
+            { "Rendering.FSR.LowLatency.availableModes", "Available FSR Low Latency Modes" },
+            { "Rendering.FSR.LowLatency.setMode", "Set FSR Low Latency Mode" },
+            { "Rendering.FSR.LowLatency.mode", "Get FSR Low Latency Mode" },
+            { "Rendering.XeSS.Upscaling.isAvailable", "Is XeSS Available" },
+            { "Rendering.XeSS.Upscaling.availableModes", "Available XeSS Modes" },
+            { "Rendering.XeSS.Upscaling.setMode", "Set XeSS Mode" },
+            { "Rendering.XeSS.Upscaling.mode", "Get XeSS Mode" },
+            { "Rendering.XeSS.FrameGen.isAvailable", "Is XeSS Frame Gen Available" },
+            { "Rendering.XeSS.FrameGen.availableModes", "Available XeSS Frame Gen Modes" },
+            { "Rendering.XeSS.FrameGen.setMode", "Set XeSS Frame Gen Mode" },
+            { "Rendering.XeSS.FrameGen.mode", "Get XeSS Frame Gen Mode" },
+            { "Rendering.MetalFX.Upscaling.isAvailable", "Is MetalFX Available" },
+            { "Rendering.MetalFX.Upscaling.availableModes", "Available MetalFX Modes" },
+            { "Rendering.MetalFX.Upscaling.setMode", "Set MetalFX Mode" },
+            { "Rendering.MetalFX.Upscaling.mode", "Get MetalFX Mode" },
+            { "Rendering.MetalFX.FrameGen.isAvailable", "Is MetalFX Frame Gen Available" },
+            { "Rendering.MetalFX.FrameGen.availableModes", "Available MetalFX Frame Gen Modes" },
+            { "Rendering.MetalFX.FrameGen.setMode", "Set MetalFX Frame Gen Mode" },
+            { "Rendering.MetalFX.FrameGen.mode", "Get MetalFX Frame Gen Mode" },
+            { "Rendering.DLSS.FrameGen.isDynamicAvailable", "Is DLSS Dynamic Frame Gen Available" },
+            { "Rendering.DLSS.FrameGen.setDynamic", "Set DLSS Dynamic Frame Gen" },
+            { "Rendering.DLSS.FrameGen.isDynamic", "Is DLSS Dynamic Frame Gen" },
+            { "Rendering.activeUpscaler", "Get Active Upscaler" },
+            { "Rendering.availableUpscalers", "Available Upscalers" },
+            { "Rendering.setActiveUpscaler", "Set Active Upscaler" },
             { "World.Level.load", "Load Level" },
             { "World.Entity.findByName", "Find Entity By Name" },
             { "World.Entity.isValid",    "Is Entity Valid" },
@@ -8862,20 +8905,20 @@ const std::vector<ApiFn>& registry()
             { "settings.qualityOf", "Get Quality Of" },       { "settings.setQualityOf", "Set Quality Of" },
             { "settings.autoQuality", "Get Auto Quality" },   { "settings.setAutoQuality", "Set Auto Quality" },
             { "settings.autoQualityLevel", "Get Auto Quality Level" },
-            { "settings.upscalers", "Available Upscalers" }, { "settings.isUpscalerAvailable", "Is Upscaler Available" },
-            { "settings.setUpscaler", "Set Upscaler" },  { "settings.upscaler", "Get Upscaler" },
-            { "settings.upscalerModes", "Available Upscaler Modes" },
-            { "settings.setUpscalerMode", "Set Upscaler Mode" }, { "settings.upscalerMode", "Get Upscaler Mode" },
-            { "settings.frameGenerationModes", "Available Frame Generation Modes" },
-            { "settings.isFrameGenerationAvailable", "Is Frame Generation Available" },
-            { "settings.setFrameGeneration", "Set Frame Generation" },
-            { "settings.frameGeneration", "Get Frame Generation" },
-            { "settings.isFrameGenerationDynamicAvailable", "Is Dynamic Frame Generation Available" },
-            { "settings.setFrameGenerationDynamic", "Set Dynamic Frame Generation" },
-            { "settings.frameGenerationDynamic", "Get Dynamic Frame Generation" },
-            { "settings.lowLatencyModes", "Available Low Latency Modes" },
-            { "settings.isLowLatencyAvailable", "Is Low Latency Available" },
-            { "settings.setLowLatency", "Set Low Latency" }, { "settings.lowLatency", "Get Low Latency" },
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             { "datetime.now", "Now" }, { "datetime.format", "Format Time" },
             { "datetime.year", "Year" }, { "datetime.month", "Month" }, { "datetime.day", "Day" },
             { "datetime.hour", "Hour" }, { "datetime.minute", "Minute" },
@@ -9124,7 +9167,6 @@ const std::vector<ApiFn>& registry()
                 { "audio.setVolume",     "volume",  1.0f }, { "audio.setPitch", "pitch", 1.0f },
                 { "audio.setBusVolume",  "volume",  1.0f },
                 { "settings.setVolume",  "volume",  1.0f },
-                { "settings.setFrameGeneration", "multiplier", 2.0f },
             };
             for (auto& fn : t)
                 for (const Def& d : kDefs)

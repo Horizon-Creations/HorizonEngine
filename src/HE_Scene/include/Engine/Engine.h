@@ -7,7 +7,11 @@
 #include <Engine/World/Transform.h>
 #include <Engine/World/Level.h>
 #include <Engine/Content/Asset.h>
+#include <Engine/Rendering/Upscaler.h>
 #include <Engine/Rendering/DLSS.h>
+#include <Engine/Rendering/FSR.h>
+#include <Engine/Rendering/XeSS.h>
+#include <Engine/Rendering/MetalFX.h>
 #include <Engine/Physics/Contact.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>

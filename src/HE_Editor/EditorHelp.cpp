@@ -4669,7 +4669,7 @@ namespace
 	{ "Preferences/Post-Processing/Upscaler Quality", "",
 	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "
 	  "Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Custom means the slider sits "
-	  "between them. Players can pick their own in a settings menu (settings.setUpscalerMode).",
+	  "between them. Players can pick their own in a settings menu (Rendering.<Tech>.Upscaling.setMode).",
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Frame Generation", "",
 	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
@@ -4677,14 +4677,14 @@ namespace
 	  "(VSync on: the game then renders at half the display's rate). It raises the frames shown, "
 	  "not the frames rendered, and adds a little latency, so it pays off only below the "
 	  "display's refresh rate. This is the game's default; players "
-	  "change it in a settings menu (settings.setFrameGeneration). The editor viewport never "
+	  "change it in a settings menu (Rendering.<Tech>.FrameGen.setMode). The editor viewport never "
 	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Dynamic Frame Generation", "",
 	  "NVIDIA dynamic multi frame generation (DLSS, GeForce RTX 50): instead of a fixed multiplier, "
 	  "DLSS generates as many frames each moment as the display's refresh rate needs, the Frame "
 	  "Generation multiplier being the most it may use. This is the game's default; players "
-	  "change it in a settings menu (settings.setFrameGenerationDynamic). Greyed out without "
+	  "change it in a settings menu (Rendering.DLSS.FrameGen.setDynamic). Greyed out without "
 	  "DLSS as the anti-aliasing or on a GPU that does not offer it.",
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Specular AA", "",

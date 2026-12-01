@@ -3757,20 +3757,20 @@ void GameApplication::OnRender(float deltaTime)
 			// Metal machine opens sanely in a D3D11 build of the same game.
 			IRenderer::AntiAliasingSettings aa;
 			// The live graphics (the project's, then the player's quality preset and values) with the player's
-			// upscaler and its mode (settings.setUpscaler …) over them.
+			// upscaler and its mode (Rendering.setActiveUpscaler …) over them.
 			aa.method             = HE::api::settings::aaMethodFor(gfx.antiAliasing);
 			aa.sharpness          = gfx.aaSharpness;
 			aa.renderScale        = HE::api::settings::renderScaleFor(gfx.renderScale);
 			aa.specularAA         = gfx.specularAA;
 			aa.specularAAStrength = gfx.specularAAStrength;
 			r->SetAntiAliasingSettings(aa);
-			// The player's (settings.setFrameGeneration); 1 = off. HE_GAME_FRAMEGEN=n forces it for a witness run.
+			// The player's (Rendering.<Tech>.FrameGen.setMode); 1 = off. HE_GAME_FRAMEGEN=n forces it for a witness run.
 			static const char* s_fgOverride = std::getenv("HE_GAME_FRAMEGEN");
 			r->SetFrameGeneration(s_fgOverride && *s_fgOverride ? std::atoi(s_fgOverride) : HE::api::settings::frameGeneration());
-			// settings.setFrameGenerationDynamic (NVIDIA dynamic MFG); HE_GAME_FRAMEGEN_DYNAMIC=1 forces it for a witness run.
+			// Rendering.DLSS.FrameGen.setDynamic (NVIDIA dynamic MFG); HE_GAME_FRAMEGEN_DYNAMIC=1 forces it for a witness run.
 			static const bool s_fgDynamic = [] { const char* e = std::getenv("HE_GAME_FRAMEGEN_DYNAMIC"); return e && *e == '1'; }();
 			r->SetFrameGenerationDynamic(s_fgDynamic || HE::api::settings::frameGenerationDynamic());
-			r->SetLowLatencyMode(HE::api::settings::lowLatencyModeFor());   // settings.setLowLatency (Reflex)
+			r->SetLowLatencyMode(HE::api::settings::lowLatencyModeFor());   // Rendering.<Tech>.LowLatency.setMode (Reflex)
 
 			// Asset-detail levels of the quality presets (texture / material).
 			r->SetQualitySettings(IRenderer::QualitySettings{ gfx.textureQuality, gfx.materialQuality });

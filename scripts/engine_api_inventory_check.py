@@ -37,7 +37,7 @@ for f, c in rows():
     elif not act.startswith('remove'):
         surv.update(paths)
 
-missing = sorted(i for i in ids if i not in cells and not i.startswith('env.'))
+missing = sorted(i for i in ids if i not in cells and not i.startswith('env.') and not i[:1].isupper())   # upper case = a new public row
 dangling = sorted({m for m in merges if m[2] not in surv and m[2].split('::')[1] + '.md' != m[0]})
 for i in missing:
     print('not inventoried:', i)

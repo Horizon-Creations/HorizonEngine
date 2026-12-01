@@ -1199,25 +1199,6 @@ namespace
 	  "One hardware value as text by its field name (Hardware Fields lists them). The name is not case sensitive. Empty when the machine could not tell, or for an unknown name." },
 	{ "hardware.info",
 	  "One hardware value as text, picked with the HardwareProperty enum (CPU name, GPU name, RAM, display size, battery, ...). Empty when the machine could not tell. Switch on the enum, or pass the same pin to several nodes." },
-	{ "settings.upscalers",
-	  "The upscalers this machine can run: \"Off\" first, then any of \"FSR\", "
-	  "\"DLSS\", \"XeSS\", \"MetalFX\" the graphics card and backend support. "
-	  "What a settings menu fills its upscaler list from." },
-	{ "settings.isUpscalerAvailable",
-	  "True when the named upscaler (\"FSR\", \"DLSS\", \"XeSS\", \"MetalFX\", "
-	  "\"Off\") runs on this machine." },
-	{ "settings.setUpscaler",
-	  "Switch the upscaler (\"Off\" = the project's anti-aliasing). Applied at "
-	  "once in the game; Save Settings keeps it. A name Available Upscalers does "
-	  "not list is ignored with a warning." },
-	{ "settings.upscaler",
-	  "The upscaler in use: the player's choice, else the project's. \"Off\" "
-	  "when the saved one cannot run on this machine." },
-	{ "settings.upscalerModes",
-	  "The quality modes the upscaler can run: \"NativeAA\", \"Quality\", "
-	  "\"Balanced\", \"Performance\", \"UltraPerformance\" (render at 1, 1/1.5, "
-	  "1/1.7, 1/2, 1/3 of the window per axis). Only NativeAA on a backend that "
-	  "cannot render below the window size; empty when no upscaler is available." },
 	{ "World.Level.load",
 	  "Replace the current level with the chosen one, at the next frame. The pin "
 	  "offers the project's levels. With Hidden it loads in the background and "
@@ -1228,6 +1209,136 @@ namespace
 	{ "World.Entity.isValid",
 	  "Whether the entity still exists. A destroyed entity stays invalid, even if "
 	  "its number is used again." },
+	{ "Rendering.DLSS.Upscaling.isAvailable",
+	  "Whether NVIDIA DLSS can upscale on this machine." },
+	{ "Rendering.DLSS.Upscaling.availableModes",
+	  "The DLSS modes Set DLSS Mode accepts here, Off first. Only Off where "
+	  "DLSS does not run." },
+	{ "Rendering.DLSS.Upscaling.setMode",
+	  "Choose the DLSS mode. Any mode but Off makes DLSS the active upscaler "
+	  "and switches the others off; Off switches upscaling off when DLSS is "
+	  "the one running. Save Settings keeps it." },
+	{ "Rendering.DLSS.Upscaling.mode",
+	  "The DLSS mode in effect: Off while DLSS is not the active upscaler." },
+	{ "Rendering.DLSS.FrameGen.isAvailable",
+	  "Whether DLSS frame generation can run: DLSS is the active upscaler and "
+	  "this machine supports it." },
+	{ "Rendering.DLSS.FrameGen.availableModes",
+	  "The frame generation modes DLSS offers here (X2 = one generated frame "
+	  "per rendered one), Off first." },
+	{ "Rendering.DLSS.FrameGen.setMode",
+	  "Choose how many frames DLSS shows per rendered one. Only while DLSS is "
+	  "the active upscaler. Save Settings keeps it." },
+	{ "Rendering.DLSS.FrameGen.mode",
+	  "DLSS frame generation in effect: Off while DLSS is not the active "
+	  "upscaler or generates none." },
+	{ "Rendering.DLSS.LowLatency.isAvailable",
+	  "Whether NVIDIA Reflex runs on this GPU (it does not depend on the "
+	  "active upscaler)." },
+	{ "Rendering.DLSS.LowLatency.availableModes",
+	  "The NVIDIA Reflex modes this GPU offers, Off first." },
+	{ "Rendering.DLSS.LowLatency.setMode",
+	  "Choose the NVIDIA Reflex mode: less delay between input and picture. "
+	  "Save Settings keeps it." },
+	{ "Rendering.DLSS.LowLatency.mode",
+	  "The NVIDIA Reflex mode in effect." },
+	{ "Rendering.FSR.Upscaling.isAvailable",
+	  "Whether AMD FSR can upscale on this machine." },
+	{ "Rendering.FSR.Upscaling.availableModes",
+	  "The FSR modes Set FSR Mode accepts here, Off first. Only Off where FSR "
+	  "does not run." },
+	{ "Rendering.FSR.Upscaling.setMode",
+	  "Choose the FSR mode. Any mode but Off makes FSR the active upscaler "
+	  "and switches the others off; Off switches upscaling off when FSR is "
+	  "the one running. Save Settings keeps it." },
+	{ "Rendering.FSR.Upscaling.mode",
+	  "The FSR mode in effect: Off while FSR is not the active upscaler." },
+	{ "Rendering.FSR.FrameGen.isAvailable",
+	  "Whether FSR frame generation can run: FSR is the active upscaler and "
+	  "this machine supports it." },
+	{ "Rendering.FSR.FrameGen.availableModes",
+	  "The frame generation modes FSR offers here (X2 = one generated frame "
+	  "per rendered one), Off first." },
+	{ "Rendering.FSR.FrameGen.setMode",
+	  "Choose how many frames FSR shows per rendered one. Only while FSR is "
+	  "the active upscaler. Save Settings keeps it." },
+	{ "Rendering.FSR.FrameGen.mode",
+	  "FSR frame generation in effect: Off while FSR is not the active "
+	  "upscaler or generates none." },
+	{ "Rendering.FSR.LowLatency.isAvailable",
+	  "Whether AMD Anti-Lag 2 runs on this GPU (it does not depend on the "
+	  "active upscaler)." },
+	{ "Rendering.FSR.LowLatency.availableModes",
+	  "The AMD Anti-Lag 2 modes this GPU offers, Off first." },
+	{ "Rendering.FSR.LowLatency.setMode",
+	  "Choose the AMD Anti-Lag 2 mode: less delay between input and picture. "
+	  "Save Settings keeps it." },
+	{ "Rendering.FSR.LowLatency.mode",
+	  "The AMD Anti-Lag 2 mode in effect." },
+	{ "Rendering.XeSS.Upscaling.isAvailable",
+	  "Whether Intel XeSS can upscale on this machine." },
+	{ "Rendering.XeSS.Upscaling.availableModes",
+	  "The XeSS modes Set XeSS Mode accepts here, Off first. Only Off where "
+	  "XeSS does not run." },
+	{ "Rendering.XeSS.Upscaling.setMode",
+	  "Choose the XeSS mode. Any mode but Off makes XeSS the active upscaler "
+	  "and switches the others off; Off switches upscaling off when XeSS is "
+	  "the one running. Save Settings keeps it." },
+	{ "Rendering.XeSS.Upscaling.mode",
+	  "The XeSS mode in effect: Off while XeSS is not the active upscaler." },
+	{ "Rendering.XeSS.FrameGen.isAvailable",
+	  "Whether XeSS frame generation can run: XeSS is the active upscaler and "
+	  "this machine supports it." },
+	{ "Rendering.XeSS.FrameGen.availableModes",
+	  "The frame generation modes XeSS offers here (X2 = one generated frame "
+	  "per rendered one), Off first." },
+	{ "Rendering.XeSS.FrameGen.setMode",
+	  "Choose how many frames XeSS shows per rendered one. Only while XeSS is "
+	  "the active upscaler. Save Settings keeps it." },
+	{ "Rendering.XeSS.FrameGen.mode",
+	  "XeSS frame generation in effect: Off while XeSS is not the active "
+	  "upscaler or generates none." },
+	{ "Rendering.MetalFX.Upscaling.isAvailable",
+	  "Whether Apple MetalFX can upscale on this machine." },
+	{ "Rendering.MetalFX.Upscaling.availableModes",
+	  "The MetalFX modes Set MetalFX Mode accepts here, Off first. Only Off "
+	  "where MetalFX does not run." },
+	{ "Rendering.MetalFX.Upscaling.setMode",
+	  "Choose the MetalFX mode. Any mode but Off makes MetalFX the active "
+	  "upscaler and switches the others off; Off switches upscaling off when "
+	  "MetalFX is the one running. Save Settings keeps it." },
+	{ "Rendering.MetalFX.Upscaling.mode",
+	  "The MetalFX mode in effect: Off while MetalFX is not the active "
+	  "upscaler." },
+	{ "Rendering.MetalFX.FrameGen.isAvailable",
+	  "Whether MetalFX frame generation can run: MetalFX is the active "
+	  "upscaler and this machine supports it." },
+	{ "Rendering.MetalFX.FrameGen.availableModes",
+	  "The frame generation modes MetalFX offers here (X2 = one generated "
+	  "frame per rendered one), Off first." },
+	{ "Rendering.MetalFX.FrameGen.setMode",
+	  "Choose how many frames MetalFX shows per rendered one. Only while "
+	  "MetalFX is the active upscaler. Save Settings keeps it." },
+	{ "Rendering.MetalFX.FrameGen.mode",
+	  "MetalFX frame generation in effect: Off while MetalFX is not the "
+	  "active upscaler or generates none." },
+	{ "Rendering.DLSS.FrameGen.isDynamicAvailable",
+	  "Whether NVIDIA dynamic multi frame generation runs here (DLSS active, "
+	  "a GPU that supports it)." },
+	{ "Rendering.DLSS.FrameGen.setDynamic",
+	  "Let DLSS follow the display's refresh rate frame by frame; the frame "
+	  "generation mode is the most it may use." },
+	{ "Rendering.DLSS.FrameGen.isDynamic",
+	  "Whether DLSS dynamic multi frame generation is on." },
+	{ "Rendering.activeUpscaler",
+	  "The upscaling technology running now: Off, FSR, DLSS, XeSS or MetalFX." },
+	{ "Rendering.availableUpscalers",
+	  "The upscaling technologies this machine runs, Off first: what an "
+	  "options menu offers." },
+	{ "Rendering.setActiveUpscaler",
+	  "Switch to another upscaling technology, keeping the quality mode; Off "
+	  "switches upscaling off. One this machine does not run is refused with "
+	  "a warning." },
 	{ "World.Transform.forward",
 	  "The way the entity faces (its -Z) in the world, through its parents, as a "
 	  "unit vector. Zero for an entity without a transform." },
@@ -1235,66 +1346,6 @@ namespace
 	  "The entity's right (+X) in the world, through its parents, as a unit vector." },
 	{ "World.Transform.up",
 	  "The entity's up (+Y) in the world, through its parents, as a unit vector." },
-	{ "Rendering.DLSS.Upscaling.isAvailable",
-	  "Whether NVIDIA DLSS can upscale on this machine: an NVIDIA GPU and a "
-	  "renderer that runs it." },
-	{ "Rendering.DLSS.Upscaling.availableModes",
-	  "The DLSS modes Set DLSS Mode accepts here, Off first. Only Off where DLSS "
-	  "does not run." },
-	{ "Rendering.DLSS.Upscaling.setMode",
-	  "Choose the DLSS mode. Any mode but Off makes DLSS the active upscaler and "
-	  "switches the others off; Off switches upscaling off when DLSS is the one "
-	  "running. DLAA is DLSS at native resolution. Save Settings keeps it." },
-	{ "Rendering.DLSS.Upscaling.mode",
-	  "The DLSS mode in effect: Off while DLSS is not the active upscaler." },
-	{ "settings.setUpscalerMode",
-	  "Choose the upscaler's quality mode (one of Available Upscaler Modes). "
-	  "Lower modes render fewer pixels and run faster. Applied at once in the "
-	  "game; Save Settings keeps it." },
-	{ "settings.upscalerMode",
-	  "The upscaler's quality mode: the player's choice, else the one nearest "
-	  "the project's render scale." },
-	{ "settings.frameGenerationModes",
-	  "The frame generation multipliers this machine can run: 2 shows one "
-	  "generated frame between two rendered ones, 3 to 6 two to five. Empty "
-	  "when frame generation is not available, and while the upscaler is Off "
-	  "(each brings its own: AMD's with FSR, NVIDIA DLSS Frame Generation with "
-	  "DLSS, Intel's with XeSS, Apple's with MetalFX; above 2x only DLSS on GPUs "
-	  "that offer it): set the upscaler first." },
-	{ "settings.lowLatencyModes",
-	  "The low-latency modes this machine offers: \"Off\", \"On\" and \"OnBoost\" "
-	  "(NVIDIA Reflex, on an NVIDIA GPU), \"Off\" and \"On\" (AMD Anti-Lag 2, on "
-	  "an AMD GPU); empty elsewhere." },
-	{ "settings.isLowLatencyAvailable",
-	  "True when NVIDIA Reflex or AMD Anti-Lag 2 runs here (Available Low Latency "
-	  "Modes is not empty)." },
-	{ "settings.setLowLatency",
-	  "Choose the low-latency mode (one of Available Low Latency Modes). Save "
-	  "Settings keeps it. With DLSS frame generation Reflex stays at least On "
-	  "(NVIDIA requires it)." },
-	{ "settings.lowLatency",
-	  "The low-latency mode in effect: the player's choice, else \"On\" where "
-	  "Reflex runs, \"Off\" where it does not." },
-	{ "settings.isFrameGenerationAvailable",
-	  "True when this machine can generate frames (Available Frame Generation "
-	  "Modes is not empty)." },
-	{ "settings.setFrameGeneration",
-	  "Turn frame generation on with a multiplier (2 to 6 — one of Available "
-	  "Frame Generation Modes) or off with 1. Save Settings keeps it. A "
-	  "multiplier this machine cannot run is ignored with a warning." },
-	{ "settings.frameGeneration",
-	  "The frame generation multiplier in use, 1 = off. 1 when the saved one "
-	  "cannot run on this machine." },
-	{ "settings.isFrameGenerationDynamicAvailable",
-	  "True when NVIDIA dynamic multi frame generation runs here: DLSS as the "
-	  "upscaler on a GPU that reports it (RTX 50)." },
-	{ "settings.setFrameGenerationDynamic",
-	  "On: DLSS frame generation picks how many frames to generate each frame "
-	  "to meet the display's refresh rate, the Frame Generation multiplier being "
-	  "the most it may use. Ignored with a warning where it does not run." },
-	{ "settings.frameGenerationDynamic",
-	  "Whether dynamic frame generation is in use: the player's choice, else the "
-	  "project's; false where it does not run." },
 
 	// ── Date and time ────────────────────────────────────────────────────────
 	{ "datetime.now",

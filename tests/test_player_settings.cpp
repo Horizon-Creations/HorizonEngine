@@ -457,10 +457,10 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::upscalers() == std::vector<std::string>{ "Off" });
     CHECK(settings::upscalerModes().empty());
     CHECK(settings::frameGenerationModes().empty());
-    CHECK_FALSE(call("settings.isFrameGenerationAvailable")[0].b);
-    call("settings.setUpscaler", { Value::ofString("FSR") });
+    CHECK_FALSE(settings::isFrameGenerationAvailable());
+    settings::setUpscaler("FSR");
     CHECK_FALSE(settings::values().upscaler.has_value());
-    call("settings.setFrameGeneration", { Value::ofInt(2) });
+    settings::setFrameGeneration(2);
     CHECK_FALSE(settings::values().frameGeneration.has_value());
     CHECK(settings::aaMethodFor(3) == 3);              // nothing chosen: the project's
     CHECK(std::string(settings::upscalerNameOf(static_cast<int>(HE::AAMethod::FSR))) == "FSR");
@@ -468,22 +468,21 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
 
     // FSR without render scale (D3D12 before upscaling): NativeAA only.
     g.fsr = true;
-    const auto names = call("settings.upscalers")[0];
-    REQUIRE(names.isArray);
-    REQUIRE(names.items.size() == 2);
-    CHECK(names.items[1].s == "FSR");
+    const auto names = settings::upscalers();
+    REQUIRE(names.size() == 2);
+    CHECK(names[1] == "FSR");
     CHECK(settings::upscalerModes() == std::vector<std::string>{ "NativeAA" });
-    call("settings.setUpscaler", { Value::ofString("FSR") });
-    CHECK(call("settings.upscaler")[0].s == "FSR");
+    settings::setUpscaler("FSR");
+    CHECK(settings::upscaler() == "FSR");
     CHECK(settings::aaMethodFor(3) == static_cast<int>(HE::AAMethod::FSR));
-    call("settings.setUpscalerMode", { Value::ofString("Performance") });   // refused
+    settings::setUpscalerMode("Performance");   // refused
     CHECK_FALSE(settings::values().upscalerMode.has_value());
 
     // With render scale every mode; the mode sets the scale only with an upscaler.
     g.renderScale = true;
     CHECK(settings::upscalerModes().size() == 5);
-    call("settings.setUpscalerMode", { Value::ofString("Performance") });
-    CHECK(call("settings.upscalerMode")[0].s == "Performance");
+    settings::setUpscalerMode("Performance");
+    CHECK(settings::upscalerMode() == "Performance");
     CHECK(settings::renderScaleFor(1.0f) == doctest::Approx(0.5f));
     // The whole mode table: ffx_upscale.h's per-axis ratios (1, 1.5, 1.7, 2, 3) as render scales.
     const std::pair<const char*, float> kModeScale[] = { { "NativeAA", 1.0f }, { "Quality", 1.0f / 1.5f },
@@ -511,16 +510,16 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     // Frame generation up to 2x: only with FSR as the upscaler; 3x refused, 1 is off.
     g.maxFrameGeneration = 2;
     CHECK(settings::frameGenerationModes().empty());      // upscaler is Off
-    call("settings.setFrameGeneration", { Value::ofInt(2) });
+    settings::setFrameGeneration(2);
     CHECK_FALSE(settings::values().frameGeneration.has_value());
     settings::setUpscaler("FSR");
-    const auto fg = call("settings.frameGenerationModes")[0];
-    REQUIRE(fg.items.size() == 1);
-    CHECK(fg.items[0].i == 2);
-    call("settings.setFrameGeneration", { Value::ofInt(3) });
+    const auto fg = settings::frameGenerationModes();
+    REQUIRE(fg.size() == 1);
+    CHECK(fg[0] == 2);
+    settings::setFrameGeneration(3);
     CHECK(settings::frameGeneration() == 1);
-    call("settings.setFrameGeneration", { Value::ofInt(2) });
-    CHECK(call("settings.frameGeneration")[0].i == 2);
+    settings::setFrameGeneration(2);
+    CHECK(settings::frameGeneration() == 2);
     settings::setFrameGeneration(1);
     CHECK(settings::frameGeneration() == 1);
 
@@ -541,7 +540,7 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3, 4, 5, 6 });
     settings::setFrameGeneration(6);
     CHECK(settings::frameGeneration() == 6);
-    call("settings.setFrameGeneration", { Value::ofInt(7) });
+    settings::setFrameGeneration(7);
     CHECK(settings::frameGeneration() == 6);
     g.maxFrameGenerationDLSS = 4;   // a 4x GPU: the 6x choice reads back as off, 4x is kept
     CHECK(settings::frameGenerationModes() == std::vector<int>{ 2, 3, 4 });
@@ -551,12 +550,12 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     settings::setFrameGeneration(1);
     // Dynamic multi frame generation: only with DLSS on a GPU that reports it; the choice reads back off elsewhere.
     CHECK_FALSE(settings::isFrameGenerationDynamicAvailable());
-    call("settings.setFrameGenerationDynamic", { Value::ofBool(true) });
+    settings::setFrameGenerationDynamic(true);
     CHECK_FALSE(settings::values().frameGenerationDynamic.has_value());
     g.dynamicFrameGenerationDLSS = true;
-    CHECK(call("settings.isFrameGenerationDynamicAvailable")[0].b);
-    call("settings.setFrameGenerationDynamic", { Value::ofBool(true) });
-    CHECK(call("settings.frameGenerationDynamic")[0].b);
+    CHECK(settings::isFrameGenerationDynamicAvailable());
+    settings::setFrameGenerationDynamic(true);
+    CHECK(settings::frameGenerationDynamic());
     settings::setUpscaler("FSR");
     CHECK_FALSE(settings::frameGenerationDynamic());
     settings::setUpscaler("DLSS");
@@ -584,23 +583,23 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::lowLatency() == "Off");
     CHECK(settings::lowLatencyModeFor() == 0);
     g.reflex = true;
-    CHECK(call("settings.isLowLatencyAvailable")[0].b);
+    CHECK(settings::isLowLatencyAvailable());
     CHECK(settings::lowLatency() == "On");
     CHECK(settings::lowLatencyModeFor() == 1);
-    call("settings.setLowLatency", { Value::ofString("Turbo") });
+    settings::setLowLatency("Turbo");
     CHECK_FALSE(settings::values().lowLatency.has_value());
-    call("settings.setLowLatency", { Value::ofString("OnBoost") });
-    CHECK(std::string(call("settings.lowLatency")[0].s) == "OnBoost");
+    settings::setLowLatency("OnBoost");
+    CHECK(settings::lowLatency() == "OnBoost");
     CHECK(settings::lowLatencyModeFor() == 2);
     g.reflex = false;
     CHECK(settings::lowLatencyModeFor() == 0);   // the saved choice stays, this machine cannot run it
     // AMD Anti-Lag 2: on / off only; Reflex's saved "OnBoost" reads as its nearest, "On".
     g.antiLag = true;
     CHECK(settings::lowLatencyModes() == std::vector<std::string>{ "Off", "On" });
-    CHECK(call("settings.isLowLatencyAvailable")[0].b);
+    CHECK(settings::isLowLatencyAvailable());
     CHECK(settings::lowLatency() == "On");
     CHECK(settings::lowLatencyModeFor() == 1);
-    call("settings.setLowLatency", { Value::ofString("OnBoost") });   // not Anti-Lag's: refused, the saved one stays
+    settings::setLowLatency("OnBoost");   // not Anti-Lag's: refused, the saved one stays
     settings::setLowLatency("Off");
     CHECK(settings::lowLatencyModeFor() == 0);
     settings::setLowLatency("On");
