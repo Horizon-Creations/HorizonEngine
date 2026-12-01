@@ -124,7 +124,7 @@ jobs:
           $exe     = "$env:RUNNER_TEMP\vulkansdk-$version.exe"
           $root    = "C:\VulkanSDK\$version"
 
-          curl.exe --fail --location --retry 5 --retry-delay 10 --silent --show-error --output $exe $url
+          curl.exe --fail --location --retry 5 --retry-delay 10 --retry-all-errors --silent --show-error --output $exe $url
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed (curl exit $LASTEXITCODE)" }
           $actual = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
           if ($actual -ne $sha256) { throw "Vulkan SDK installer SHA256 mismatch: expected $sha256, got $actual" }
