@@ -858,9 +858,46 @@ bool variableRow(const VariableRowDesc& v, bool selected, VariableRowStyle style
 	return clicked;
 }
 
+const std::vector<EngineModuleStyle>& engineModuleStyles()
+{
+	// Hues spread round the wheel so two neighbouring modules never look alike
+	// in a stripe four pixels wide; none is the events' red or the functions'
+	// purple, which the headers already mean.
+	static const std::vector<EngineModuleStyle> k = {
+		{ "Core",      "CORE", IM_COL32(150, 160, 175, 255) },
+		{ "World",     "WLD",  IM_COL32( 92, 178,  96, 255) },
+		{ "Rendering", "RND",  IM_COL32(232, 150,  48, 255) },
+		{ "Physics",   "PHY",  IM_COL32( 64, 156, 230, 255) },
+		{ "Animation", "ANI",  IM_COL32(220, 104, 170, 255) },
+		{ "Gameplay",  "GAME", IM_COL32(222, 196,  64, 255) },
+		{ "Audio",     "AUD",  IM_COL32( 64, 200, 200, 255) },
+		{ "UI",        "UI",   IM_COL32(120, 200, 255, 255) },
+		{ "Input",     "INP",  IM_COL32(170, 220,  80, 255) },
+		{ "Net",       "NET",  IM_COL32( 96, 120, 240, 255) },
+		{ "Storage",   "STO",  IM_COL32(176, 132,  92, 255) },
+		{ "Platform",  "PLAT", IM_COL32(196, 196, 208, 255) },
+		{ "Content",   "CNT",  IM_COL32(140, 200, 160, 255) },
+		{ "Scripting", "SCR",  IM_COL32(200, 160, 240, 255) },
+		{ "Settings",  "SET",  IM_COL32(240, 120,  96, 255) },
+	};
+	return k;
+}
+
+const EngineModuleStyle* engineModuleStyleOf(const HorizonCode::Node& n)
+{
+	if (n.type != HorizonCode::NodeType::EngineCall || !HE::api::isEngineApiId(n.s)) return nullptr;
+	const std::string module = n.s.substr(0, n.s.find('.'));
+	for (const EngineModuleStyle& m : engineModuleStyles())
+		if (module == m.module) return &m;
+	return nullptr;
+}
+
 std::uint32_t nodeHeaderColor(const HorizonCode::Node& n)
 {
 	using T = HorizonCode::NodeType;
+	// Design B: every public-API node shares one slate header; its module is the
+	// stripe and the tag (engineModuleStyleOf), not the header colour.
+	if (engineModuleStyleOf(n)) return IM_COL32(66, 72, 84, 255);
 	switch (n.type)
 	{
 		// Entry/exit + delegation are the "control" families with fixed colors.

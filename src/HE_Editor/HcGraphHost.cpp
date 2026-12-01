@@ -799,6 +799,17 @@ GraphEditor::Model buildModel(const Host& h)
 		return n ? h.title(*n) : std::string(); };
 	m.headerColor = [&graph](int id){ const HC::Node* n = graph.findNode(id);
 		return n ? HcEditorUtil::nodeHeaderColor(*n) : GraphEditor::categoryColor(""); };
+	// Design B: an engine-API node's module, as a stripe and a tag.
+	m.headerStripe = [&graph](int id) -> ImU32 {
+		const HC::Node* n = graph.findNode(id);
+		const auto* st = n ? HcEditorUtil::engineModuleStyleOf(*n) : nullptr;
+		return st ? st->color : 0;
+	};
+	m.headerTag = [&graph](int id) -> std::string {
+		const HC::Node* n = graph.findNode(id);
+		const auto* st = n ? HcEditorUtil::engineModuleStyleOf(*n) : nullptr;
+		return st ? std::string(st->tag) : std::string();
+	};
 	m.pins = [&graph](int id){ const HC::Node* n = graph.findNode(id);
 		return n ? nodePins(*n) : std::vector<GraphEditor::Pin>{}; };
 	m.links = [&h, &graph]{ std::vector<std::array<int,4>> ls; ls.reserve(graph.links.size());

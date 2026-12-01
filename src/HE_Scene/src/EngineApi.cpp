@@ -9180,6 +9180,23 @@ const std::vector<ApiFn>& registry()
             };
         }
 
+        // ── The public API's rows: their add-menu group is their module path ─
+        // "Rendering » DLSS » Upscaling" (» is the font's menu path separator; Design B: the path is the menu's
+        // filter and the tooltip's provenance, never a node of its own).
+        {
+            static std::deque<std::string> s_paths;   // stable c_str()s for ApiFn::category
+            for (auto& fn : t)
+            {
+                if (!isEngineApiId(fn.id)) continue;
+                const std::string id = fn.id;
+                std::string path = id.substr(0, id.rfind('.'));
+                for (size_t at = path.find('.'); at != std::string::npos; at = path.find('.', at))
+                    path.replace(at, 1, " \xc2\xbb ");
+                s_paths.push_back(std::move(path));
+                fn.category = s_paths.back().c_str();
+            }
+        }
+
         // ── The public API's rows run inside the caller's context ───────────
         // Engine:: functions take no Ctx (Engine/Context.h); the dispatch every
         // language goes through (ApiFn::invoke) opens the scope they read it

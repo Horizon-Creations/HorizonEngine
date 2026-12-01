@@ -4511,3 +4511,57 @@ TEST_CASE("ui shot: the add menu finds the engine-settings nodes")
 	REQUIRE(img.valid());
 	CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 5000);
 }
+
+// Design B (Thema 360): public engine-API nodes in a graph — slate header, the
+// module's stripe and tag — beside an old engine call for comparison.
+//     HE_UI_DUMP_DIR=<dir> he_tests -tc="ui shot: Design B*"
+TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
+{
+	namespace HC = HorizonCode;
+	using NT = HC::NodeType;
+	HC::Graph g;
+	const auto engineNode = [&](const char* id, float x, float y) {
+		const HE::api::ApiFn* fn = HE::api::find(id);
+		REQUIRE(fn != nullptr);
+		const int n = HcGraphHost::addNode(g, NT::EngineCall, ImVec2(x, y), 0);
+		HC::Node& node = *g.findNode(n);
+		node.s = fn->id; node.hasArg = fn->isExec;
+		for (const auto& p : fn->params)  node.params.push_back(HE::api::toFuncParam(p));
+		for (const auto& r : fn->results) node.results.push_back(HE::api::toFuncParam(r));
+		return n;
+	};
+	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);
+	g.findNode(ev)->s = "BeginPlay";
+	const int set = engineNode("Rendering.DLSS.Upscaling.setMode", 200, 20);
+	const int old = engineNode("settings.setUpscaler", 470, 20);
+	engineNode("World.Transform.forward", 200, 150);
+	engineNode("World.Entity.findByName", 470, 150);
+	CHECK(g.connect(ev, HcGraphHost::pinRanges(*g.findNode(ev)).execOut0,
+	                set, HcGraphHost::pinRanges(*g.findNode(set)).execIn0));
+	CHECK(g.connect(set, HcGraphHost::pinRanges(*g.findNode(set)).execOut0,
+	                old, HcGraphHost::pinRanges(*g.findNode(old)).execIn0));
+
+	const int w = 760, h = 260;
+	Harness harness(w, h);
+	GraphEditor::State ge;
+	ge.pan = ImVec2(20.0f, 20.0f);
+	int selected = 0;
+	HcGraphHost::Host host;
+	host.graph = &g; host.ge = &ge; host.selectedNode = &selected;
+	host.title = [](const HC::Node& n) { return HcGraphHost::defaultNodeTitle(n); };
+	host.onEdit = [](bool) {};
+	GraphEditor::Model m = HcGraphHost::buildModel(host);
+	REQUIRE(m.headerStripe);
+	CHECK(m.headerStripe(set) != 0);
+	CHECK(m.headerStripe(old) == 0);
+	CHECK(m.headerTag(set) == "RND");
+	const he_ui::Image img = shoot("hc_design_b", w, h, 4, [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2(float(w), float(h)));
+		ImGui::Begin("graph", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+		             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		GraphEditor::draw("designb", m, ge, ImGui::GetContentRegionAvail());
+		ImGui::End();
+	});
+	CHECK(img.valid());
+}

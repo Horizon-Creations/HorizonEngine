@@ -5,7 +5,9 @@
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonScene/EngineApi.h>
 
+#include <imgui.h>   // IM_COL32 (Design B colours)
 #include <algorithm>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -130,4 +132,44 @@ TEST_CASE("HorizonCode drag-off menu: every engine call with a pin of the dragge
 	for (const auto& m : missing) all << "\n  " << m;
 	INFO("not listed:" << all.str());
 	CHECK(missing.empty());
+}
+
+// ── Design B (Thema 360): an engine-API node's module mark ───────────────────
+TEST_CASE("Design B: a public engine-API node gets a slate header, its module's stripe and tag")
+{
+	HorizonCode::Node dlss;
+	dlss.type = HorizonCode::NodeType::EngineCall;
+	dlss.s = "Rendering.DLSS.Upscaling.setMode";
+	const auto* st = HcEditorUtil::engineModuleStyleOf(dlss);
+	REQUIRE(st != nullptr);
+	CHECK(std::string(st->tag) == "RND");
+	CHECK(HcEditorUtil::nodeHeaderColor(dlss) == IM_COL32(66, 72, 84, 255));
+
+	HorizonCode::Node fwd = dlss;
+	fwd.s = "World.Transform.forward";
+	REQUIRE(HcEditorUtil::engineModuleStyleOf(fwd) != nullptr);
+	CHECK(std::string(HcEditorUtil::engineModuleStyleOf(fwd)->tag) == "WLD");
+	CHECK(HcEditorUtil::engineModuleStyleOf(fwd)->color != st->color);   // modules tell apart
+
+	// An old row and a non-engine node keep their header colours and get no mark.
+	HorizonCode::Node old = dlss;
+	old.s = "settings.setUpscaler";
+	CHECK(HcEditorUtil::engineModuleStyleOf(old) == nullptr);
+	HorizonCode::Node ev;
+	ev.type = HorizonCode::NodeType::Event;
+	CHECK(HcEditorUtil::engineModuleStyleOf(ev) == nullptr);
+
+	// Every module of the API has a style, and every tag is distinct.
+	std::set<std::string> tags;
+	for (const auto& m : HcEditorUtil::engineModuleStyles()) CHECK(tags.insert(m.tag).second);
+	for (const HE::api::ApiFn& fn : HE::api::registry())
+	{
+		if (!HE::api::isEngineApiId(fn.id)) continue;
+		HorizonCode::Node n = dlss;
+		n.s = fn.id;
+		INFO("row " << fn.id);
+		CHECK(HcEditorUtil::engineModuleStyleOf(n) != nullptr);
+		// …and its add-menu group is its module path.
+		CHECK(std::string(fn.category).find("\xc2\xbb") != std::string::npos);
+	}
 }

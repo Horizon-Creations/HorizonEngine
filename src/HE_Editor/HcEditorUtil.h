@@ -498,4 +498,11 @@ namespace HcEditorUtil
 	// gray, reference/object nodes purple, and data nodes (Get/Set/Const) colored
 	// by their value type so a Bool getter is always red, a Float getter green, …
 	std::uint32_t nodeHeaderColor(const HorizonCode::Node& n);
+	// Design B (Thema 360): a node of the public engine API (Engine::<Module>::…)
+	// has a slate header, a stripe in its MODULE's colour and the module's tag.
+	// One row per module; `tag` empty = not a public engine-API node.
+	struct EngineModuleStyle { const char* module; const char* tag; std::uint32_t color; };
+	const std::vector<EngineModuleStyle>& engineModuleStyles();
+	// The style for a node (an EngineCall naming a public-API row), or nullptr.
+	const EngineModuleStyle* engineModuleStyleOf(const HorizonCode::Node& n);
 }
