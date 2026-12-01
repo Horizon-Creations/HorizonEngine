@@ -84,6 +84,11 @@ These apply on top of the module files. Step 3 carries them into the tables.
 7. **New quality area VFX.** `QualitySetting` gets a `VFX` area: particle effects, weather particles and trails. Which values it scales still has to be decided in the renderer.
 5. **"Level" is the only name.** `World::Scene` becomes `World::Level`, and every "scene" in a name becomes "level".
 
+## Follow-ups after the rework (do not forget)
+
+- Mouse look sensitivity and mouse invert Y as player settings (`Settings::Controls`), parallel to the stick settings. Owner decision 2026-12-01.
+- Exclusive fullscreen with a chosen display mode (`Settings::Display::setResolution`), see Settings.md "Owner answers". This is part of the rework if `setResolution` ships with it.
+
 ## Open questions
 
 Every module file ends with "Open questions for the owner". The cross-module questions from the first pass are answered above.

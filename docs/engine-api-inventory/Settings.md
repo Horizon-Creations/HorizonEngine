@@ -130,3 +130,14 @@ No other function in this module takes a handle as its first parameter.
 3. Mouse look sensitivity and invert Y do not exist today. Add `Settings::Controls::setMouseLookSensitivity` / `setMouseLookInvertY` parallel to the stick rows? **Recommendation:** yes, as a follow-up after step 3, since every shipped game needs them and the store already has the pattern.
 4. Display has no render-scale row of its own (it is `QualityField::renderScale` / `RenderResolution`). Add `Display::setResolution` / window size or keep it out? **Recommendation:** keep it out; window size stays `Platform::Window`, render scale stays in Graphics.
 5. `Settings::Audio::volume(bus)` returns the player layer only. Should there also be a read of the product of the three layers (what the player hears)? **Recommendation:** add `Audio::Mixer::effectiveVolume(bus)` in the Audio module rather than here.
+
+## Owner answers (2026-12-01)
+
+- **Q3 (mouse look sensitivity and invert Y):** yes, as a follow-up after the rework. It is recorded in README "Follow-ups" so it is not forgotten.
+- **Q4 (resolution):** add `Settings::Display::setWindowMode(WindowMode {Windowed, Borderless, Fullscreen})` / `windowMode()`.
+  - Also add `setResolution(DisplayResolution)`, `resolution()` and `availableResolutions() -> List<DisplayResolution>`. A `DisplayResolution` is width, height and refresh rate, taken from the display's modes.
+  - The resolution applies only in exclusive `Fullscreen`. In Windowed and Borderless it is ignored and `resolution()` reports the window's own size.
+  - The output resolution counts as 100 %. The render resolution is the output resolution × `renderScale`.
+  - Today the engine has no exclusive fullscreen: `Window.cpp:477` uses `SDL_SetWindowFullscreen` without a display mode, which is desktop fullscreen. Exclusive mode needs `SDL_SetWindowFullscreenMode` with the chosen mode.
+  - `setFullscreen(bool)` merges into `setWindowMode`.
+- **Q11 (render scale):** own functions `Settings::Graphics::setRenderScale(float)` / `renderScale()` instead of going through `setValue(QualityField::renderScale)`. The field stays the storage underneath.
