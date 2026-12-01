@@ -112,6 +112,8 @@ Numbers refer to the question list given in chat. Where an answer is not listed,
 | - | Native C++ GameLogic | Variant (a): the C ABI (`HorizonGameServices.h`, `he::` wrappers) is removed. GameLogic libraries link against the engine libraries and call the exported `Engine::` functions directly; a game library is rebuilt with each engine update. |
 | - | Where events live | In the module they come from (Net::Session::onPlayerJoined, UI::Widget::onClicked, Physics::Body::onCollisionEnter, ...). Scripting::Events keeps only the lifecycle hooks of every object (onConstruct, onDestruct, onBeginPlay, onTick). |
 | - | Script spelling | Python (and Lua) spell paths exactly like C++: `Engine.Rendering.DLSS.Upscaling.setMode(...)`. |
+| - | Native classes | Native C++ classes derive directly from the engine's classes (`Engine::Scripting::GameInstance`, `Engine::Gameplay::PlayerCharacter`, `Engine::UI::Widget`, ...) and override their events, like HorizonCode, Lua and Python classes. This is part of the rework. |
+| - | Script root | `Engine` is the module name in Python (`import Engine`) and Lua (global `Engine`). |
 | - | Generated HorizonCode C++ | hc_codegen emits calls to the new `Engine::` functions, so generated code reads like hand-written code. |
 
 ## Follow-ups after the rework (do not forget)
@@ -138,7 +140,6 @@ Every module file ends with "Open questions for the owner". The cross-module que
   - The Settings::* names in the Input and Audio files may not match `Settings.md`.
 - **Decisions taken:** see "Owner decisions" and "Owner answers" above. Native GameLogic links the engine (variant a), and the C ABI is removed.
 - **Decisions suggested, not taken:**
-  - The script root name `Engine` for Python and Lua (proposal, see examples.md).
 - **Pending:** Hive steps 3-11 (re-planned 2026-12-01).
 - **Traps:**
   - `EngineApi.cpp` and `EngineApi.h` are huge. Grep, then read 100-line windows.
