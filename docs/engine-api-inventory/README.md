@@ -53,6 +53,24 @@ Each registry agent had to return exactly as many proposals as its range has row
 
 Rows with the same old id can appear more than once when two surfaces bind the same function, for example `lua:log` from two places.
 
+## Owner decisions (2026-12-01)
+
+These apply on top of the module files. Step 3 carries them into the tables.
+
+1. **Ground contact:** `isGrounded` lives only in `Gameplay::Movement`, the character's movement.
+2. **Player settings get their own home, `Storage::PlayerSettings`.**
+   - It holds saving and resetting.
+   - It also holds the player's quality choices: the levels per area (Shadows, Textures, Materials and the others), the single values, automatic quality and the recommendation.
+   - `Rendering::Quality` goes away.
+   - The engine loads the settings automatically at start, as it already does, so there is no public `load`.
+   - `reset` returns to the project's own settings.
+3. **Handles get member functions.** Entity, Widget, Sound, Joint and the like get methods (`entity.animator().setParam(...)`), not only free functions.
+4. **Polling becomes events.**
+   - `Water::pollImmersion` becomes enter and leave events.
+   - `Joint::pollBroken` becomes `onJointBroken`.
+   - The same applies to every other poll function.
+5. **"Level" is the only name.** `World::Scene` becomes `World::Level`, and every "scene" in a name becomes "level".
+
 ## Open questions
 
 Every module file ends with "Open questions for the owner". The decisions that cut across modules are these:
