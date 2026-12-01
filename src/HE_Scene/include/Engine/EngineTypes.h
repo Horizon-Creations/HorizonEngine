@@ -6,11 +6,18 @@
 // No HE_API anywhere under Engine/: HorizonScene is built with
 // WINDOWS_EXPORT_ALL_SYMBOLS, so its functions are exported already, and HE_API
 // (HorizonCore's) would mark them dllimport there.
+#include <glm/glm.hpp>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace Engine {
+
+using Vec2  = glm::vec2;
+using Vec3  = glm::vec3;
+using Vec4  = glm::vec4;
+using Color = glm::vec4;
 
 namespace detail {
 

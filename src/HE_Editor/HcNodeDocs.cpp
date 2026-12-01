@@ -1218,6 +1218,13 @@ namespace
 	  "\"Balanced\", \"Performance\", \"UltraPerformance\" (render at 1, 1/1.5, "
 	  "1/1.7, 1/2, 1/3 of the window per axis). Only NativeAA on a backend that "
 	  "cannot render below the window size; empty when no upscaler is available." },
+	{ "World.Transform.forward",
+	  "The way the entity faces (its -Z) in the world, through its parents, as a "
+	  "unit vector. Zero for an entity without a transform." },
+	{ "World.Transform.right",
+	  "The entity's right (+X) in the world, through its parents, as a unit vector." },
+	{ "World.Transform.up",
+	  "The entity's up (+Y) in the world, through its parents, as a unit vector." },
 	{ "Rendering.DLSS.Upscaling.isAvailable",
 	  "Whether NVIDIA DLSS can upscale on this machine: an NVIDIA GPU and a "
 	  "renderer that runs it." },

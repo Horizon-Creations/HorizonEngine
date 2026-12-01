@@ -2420,7 +2420,8 @@ private:
                 args[i] = name;
             }
         }
-        bool needsCtx = fn.cppForm == HE::api::CppForm::Ctx;
+        // The public API's functions read the caller from the Scope (Engine/Context.h).
+        bool needsCtx = fn.cppForm == HE::api::CppForm::Ctx || HE::api::isEngineApiId(fn.id);
         for (const HE::api::ApiParam& p : fn.params) needsCtx = needsCtx || p.selfDefault;
         if (needsCtx) m_apiUsed = true;
         m_directUsed = true;

@@ -158,3 +158,63 @@ TEST_CASE("Engine API in generated C++: the enum argument is cast, the call is t
           "Engine::Rendering::DLSS::Upscaling::setMode(static_cast<::Engine::Rendering::DLSS::DLSSUpscalingMode>(m))");
     CHECK(HE::api::cpp::engineEnumCppType("engine:QualityLevel").empty());   // pre-360 key: stays int
 }
+
+// ── The caller's context and the Entity handle (Engine/Context.h) ────────────
+#include <HorizonScene/Components/TransformComponent.h>
+
+TEST_CASE("Engine API: functions read the caller's world from the scope, and nothing outside one")
+{
+    HorizonWorld world;
+    const auto parent = world.createEntity("Parent");
+    world.addComponent(parent, TransformComponent{});
+    world.registry().get<TransformComponent>(parent).rotation.y = 90.0f;
+    const auto child = world.createEntity("Child");
+    world.addComponent(child, TransformComponent{});
+    REQUIRE(world.reparentEntity(child, parent));
+    const Engine::Entity e(static_cast<uint32_t>(child));
+
+    // No scope: no world, the neutral answer.
+    CHECK_FALSE(e.isValid());
+    CHECK(glm::length(Engine::World::Transform::forward(e)) == doctest::Approx(0.0f));
+
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(e.isValid());
+        // The child's own rotation is zero; its parent turned it to face sideways.
+        const Engine::Vec3 f = e.transform().forward();
+        CHECK(glm::length(f) == doctest::Approx(1.0f));
+        CHECK(std::abs(f.x) == doctest::Approx(1.0f));
+        CHECK(f.z == doctest::Approx(0.0f).epsilon(0.001));
+        CHECK(glm::length(e.transform().up() - Engine::Vec3(0, 1, 0)) == doctest::Approx(0.0f).epsilon(0.001));
+
+        // Scopes nest: an inner caller without a world, then back to the outer one.
+        HE::api::Ctx none;
+        {
+            Engine::detail::CallerScope inner(none);
+            CHECK_FALSE(e.isValid());
+        }
+        CHECK(e.isValid());
+    }
+    CHECK_FALSE(e.isValid());
+
+    // The registry row opens the scope itself: same answer, through invoke.
+    const HE::api::ApiFn* row = HE::api::find("World.Transform.forward");
+    REQUIRE(row != nullptr);
+    const auto r = row->invoke(c, { HorizonCode::Value::ofInt(static_cast<int>(static_cast<uint32_t>(child))) });
+    REQUIRE(r.size() == 1);
+    CHECK(std::abs(r[0].v3.x) == doctest::Approx(1.0f));
+}
+
+TEST_CASE("Engine API from Lua: World.Transform reads the script's own world")
+{
+    HorizonWorld world;
+    const auto e = world.createEntity("Probe");
+    world.addComponent(e, TransformComponent{});
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec("local x, y, z = Engine.World.Transform.forward(" +
+                        std::to_string(static_cast<uint32_t>(e)) + ")\n"
+                        "_G._fz = z\n"));
+    CHECK(engine.getGlobalNumber("_fz") == doctest::Approx(-1.0));   // default facing is -Z
+}

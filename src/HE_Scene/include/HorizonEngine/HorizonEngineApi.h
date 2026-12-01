@@ -6,6 +6,7 @@
 #include <HorizonCode/HorizonCodeRuntime.h>     // Runtime::pushCreator
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -61,21 +62,10 @@ public:
     explicit Scope(const HorizonCode::Context& hc)
     {
         if (hc.apiCtx) hc.apiCtx(m_ctx);
-        if (m_ctx.runtime && m_ctx.self)
-        {
-            m_ctx.runtime->pushCreator(m_ctx.self);
-            m_pushed = true;
-        }
+        open();
     }
     // A Ctx built by the caller (a tool, a test, hand-written game code).
-    explicit Scope(const Ctx& c) : m_ctx(c)
-    {
-        if (m_ctx.runtime && m_ctx.self)
-        {
-            m_ctx.runtime->pushCreator(m_ctx.self);
-            m_pushed = true;
-        }
-    }
+    explicit Scope(const Ctx& c) : m_ctx(c) { open(); }
     ~Scope()
     {
         if (m_pushed) m_ctx.runtime->popCreator();
@@ -87,8 +77,20 @@ public:
     operator Ctx&() { return m_ctx; }
 
 private:
+    void open()
+    {
+        // The public API (Engine::…) reads its caller from here (Engine/Context.h).
+        m_caller.emplace(m_ctx);
+        if (m_ctx.runtime && m_ctx.self)
+        {
+            m_ctx.runtime->pushCreator(m_ctx.self);
+            m_pushed = true;
+        }
+    }
+
     Ctx  m_ctx;
     bool m_pushed = false;
+    std::optional<::Engine::detail::CallerScope> m_caller;
 };
 
 // ── pin: the C++ shape of a pin type ─────────────────────────────────────────

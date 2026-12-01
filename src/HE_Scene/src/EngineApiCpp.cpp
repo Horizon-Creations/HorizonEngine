@@ -231,6 +231,9 @@ std::string directCallsSource()
         s += "// " + std::string(fn.id) + " (" + (fn.displayName ? fn.displayName : fn.id) + ")\n";
         s += "VV " + name + "(HE::api::Ctx& ctx, const VV& a)\n{\n";
         if (fn.params.empty()) s += "    (void)a;\n";
+        // Generated code opens HE::api::Scope, which is what the public API reads
+        // its caller from; the parity call does the same.
+        if (isEngineApiId(fn.id)) s += "    ::Engine::detail::CallerScope caller(ctx);\n";
         // The HorizonCode emitter uses these answers as returned (no pin::as*
         // around them), so they have to BE the pin's C++ type already.
         for (size_t i = 0; i < fn.results.size(); ++i)

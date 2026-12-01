@@ -7479,6 +7479,18 @@ const std::vector<ApiFn>& registry()
                 "Engine::Rendering::DLSS::Upscaling::mode",
                 [](Ctx&, const VV&){ return VV{ ofEngineEnum(Upscaling::mode()) }; } });
         }
+        {
+            namespace Tr = ::Engine::World::Transform;
+            t.push_back({ "World.Transform.forward", "Transform", false, {{"entity", P::Int}}, {{"direction", P::Vec3}},
+                "Engine::World::Transform::forward",
+                [](Ctx&, const VV& a){ return VV{ v3(Tr::forward(static_cast<uint32_t>(aI(a, 0)))) }; } });
+            t.push_back({ "World.Transform.right", "Transform", false, {{"entity", P::Int}}, {{"direction", P::Vec3}},
+                "Engine::World::Transform::right",
+                [](Ctx&, const VV& a){ return VV{ v3(Tr::right(static_cast<uint32_t>(aI(a, 0)))) }; } });
+            t.push_back({ "World.Transform.up", "Transform", false, {{"entity", P::Int}}, {{"direction", P::Vec3}},
+                "Engine::World::Transform::up",
+                [](Ctx&, const VV& a){ return VV{ v3(Tr::up(static_cast<uint32_t>(aI(a, 0)))) }; } });
+        }
         t.push_back({ "settings.upscalers", "Settings", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::settings::upscalers",
             [strings](Ctx&, const VV&){ return strings(settings::upscalers()); } });
         t.push_back({ "settings.isUpscalerAvailable", "Settings", false, {{"name", P::String}}, {{"available", P::Bool}}, "HE::api::settings::isUpscalerAvailable",
@@ -8569,6 +8581,9 @@ const std::vector<ApiFn>& registry()
             { "Rendering.DLSS.Upscaling.availableModes", "Available DLSS Modes" },
             { "Rendering.DLSS.Upscaling.setMode",        "Set DLSS Mode" },
             { "Rendering.DLSS.Upscaling.mode",           "Get DLSS Mode" },
+            { "World.Transform.forward", "Get Forward Vector" },
+            { "World.Transform.right",   "Get Right Vector" },
+            { "World.Transform.up",      "Get Up Vector" },
             { "log", "Log" },
             { "entity.getName", "Get Name" },       { "entity.spawn", "Spawn Entity" },
             { "entity.destroy", "Destroy Entity" }, { "entity.distance", "Distance Between" },
@@ -9147,6 +9162,20 @@ const std::vector<ApiFn>& registry()
                 VV withSelf = a;
                 withSelf[0] = Value::ofInt(static_cast<int>(me));
                 return inner(c, withSelf);
+            };
+        }
+
+        // ── The public API's rows run inside the caller's context ───────────
+        // Engine:: functions take no Ctx (Engine/Context.h); the dispatch every
+        // language goes through (ApiFn::invoke) opens the scope they read it
+        // from. After the self-default wrap above, so the scope covers it too.
+        for (auto& fn : t)
+        {
+            if (!isEngineApiId(fn.id)) continue;
+            fn.invoke = [inner = std::move(fn.invoke)](Ctx& c, const VV& a) -> VV
+            {
+                ::Engine::detail::CallerScope scope(c);
+                return inner(c, a);
             };
         }
 
