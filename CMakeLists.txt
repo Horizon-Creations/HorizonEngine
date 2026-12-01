@@ -430,8 +430,9 @@ else()
     set(_he_mbedtls_url https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2)
     set(_he_mbedtls_urls ${_he_mbedtls_url} ${_he_mbedtls_url} ${_he_mbedtls_url})
     if(DEFINED ENV{HE_MBEDTLS_TARBALL} AND EXISTS "$ENV{HE_MBEDTLS_TARBALL}")
-        file(TO_CMAKE_PATH "$ENV{HE_MBEDTLS_TARBALL}" _he_mbedtls_local)
-        list(PREPEND _he_mbedtls_urls "${_he_mbedtls_local}")
+        # Alone: ExternalProject refuses a local file inside a URL list (it strips
+        # file:// itself), and the hash below still checks what CI fetched.
+        file(TO_CMAKE_PATH "$ENV{HE_MBEDTLS_TARBALL}" _he_mbedtls_urls)
     endif()
     FetchContent_Declare(
         mbedtls
