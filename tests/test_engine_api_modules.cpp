@@ -213,10 +213,17 @@ TEST_CASE("Engine API from Lua: World.Transform reads the script's own world")
     world.addComponent(e, TransformComponent{});
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
-    REQUIRE(engine.exec("local x, y, z = Engine.World.Transform.forward(" +
+    REQUIRE(engine.exec("local f = Engine.World.Transform.forward(" +
                         std::to_string(static_cast<uint32_t>(e)) + ")\n"
-                        "_G._fz = z\n"));
+                        "_G._fz = f.z\n"
+                        // An Engine.Vec3: arithmetic, as the examples use it.
+                        "local ahead = f * 2 + Engine.Vec3(1, 0, 0)\n"
+                        "_G._ax, _G._az = ahead.x, ahead.z\n"
+                        "_G._len = (f * 3):length()\n"));
     CHECK(engine.getGlobalNumber("_fz") == doctest::Approx(-1.0));   // default facing is -Z
+    CHECK(engine.getGlobalNumber("_ax") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_az") == doctest::Approx(-2.0));
+    CHECK(engine.getGlobalNumber("_len") == doctest::Approx(3.0));
 }
 
 TEST_CASE("Engine API handles: an Entity is an object with methods in Lua, as in C++")
@@ -242,10 +249,9 @@ TEST_CASE("Engine API handles: an Entity is an object with methods in Lua, as in
         "local e = Engine.World.Entity.findByName('Probe')\n"
         "_G._id = e.id\n"
         "_G._valid = e:isValid() and 1 or 0\n"
-        "local x, y, z = e:transform():forward()\n"
-        "_G._fz = z\n"
+        "_G._fz = e:transform():forward().z\n"
         "_G._eq = (e == Engine.Entity.new(e.id)) and 1 or 0\n"
-        "_G._viaId = select(3, Engine.World.Transform.forward(e.id))\n"   // the bare id still works
+        "_G._viaId = Engine.World.Transform.forward(e.id).z\n"   // the bare id still works
         "_G._none = Engine.World.Entity.findByName('Nobody'):isValid() and 1 or 0\n"));
     CHECK(engine.getGlobalNumber("_id") == doctest::Approx(static_cast<double>(static_cast<uint32_t>(probe))));
     CHECK(engine.getGlobalNumber("_valid") == doctest::Approx(1.0));

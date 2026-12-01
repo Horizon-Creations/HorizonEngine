@@ -967,6 +967,37 @@ void bootstrapEngineApiGroups()
 	// handle's methods. Its own submodule's rows are methods; every other
 	// submodule whose rows take the entity first is a view, as in C++:
 	// e.transform().forward() == Engine.World.Transform.forward(e).
+	// Engine.Vec3: what the public API hands out and takes for a Vec3 pin. A
+	// sequence of three, so v[2] and x, y, z = v work too.
+	src += "class Vec3:\n"
+	       "    __slots__ = ('x', 'y', 'z')\n"
+	       "    def __init__(self, x=0.0, y=0.0, z=0.0): self.x, self.y, self.z = float(x), float(y), float(z)\n"
+	       "    def __iter__(self): return iter((self.x, self.y, self.z))\n"
+	       "    def __len__(self): return 3\n"
+	       "    def __getitem__(self, i): return (self.x, self.y, self.z)[i]\n"
+	       "    def __add__(self, o): return Vec3(self.x + o[0], self.y + o[1], self.z + o[2])\n"
+	       "    def __sub__(self, o): return Vec3(self.x - o[0], self.y - o[1], self.z - o[2])\n"
+	       "    def __mul__(self, k):\n"
+	       "        if isinstance(k, (int, float)): return Vec3(self.x * k, self.y * k, self.z * k)\n"
+	       "        return Vec3(self.x * k[0], self.y * k[1], self.z * k[2])\n"
+	       "    __rmul__ = __mul__\n"
+	       "    def __truediv__(self, k): return Vec3(self.x / k, self.y / k, self.z / k)\n"
+	       "    def __neg__(self): return Vec3(-self.x, -self.y, -self.z)\n"
+	       "    def __eq__(self, o): return tuple(self) == tuple(o)\n"
+	       "    def __repr__(self): return 'Vec3(%g, %g, %g)' % (self.x, self.y, self.z)\n"
+	       "    def length(self): return (self.x * self.x + self.y * self.y + self.z * self.z) ** 0.5\n"
+	       "    def dot(self, o): return self.x * o[0] + self.y * o[1] + self.z * o[2]\n"
+	       "    def cross(self, o): return Vec3(self.y * o[2] - self.z * o[1], self.z * o[0] - self.x * o[2], self.x * o[1] - self.y * o[0])\n"
+	       "    def normalized(self):\n"
+	       "        l = self.length()\n"
+	       "        return self / l if l else Vec3()\n"
+	       "_he_engine.Vec3 = Vec3\n"
+	       "def _he_flat(a):\n"
+	       "    out = []\n"
+	       "    for v in a:\n"
+	       "        if isinstance(v, Vec3): out.extend((v.x, v.y, v.z))\n"
+	       "        else: out.append(v)\n"
+	       "    return out\n";
 	src += "class _HeView:\n"
 	       "    def __init__(self, owner, module):\n"
 	       "        self._owner, self._module = owner, module\n"
@@ -986,9 +1017,13 @@ void bootstrapEngineApiGroups()
 		const std::string path = id.substr(0, dot), name = id.substr(dot + 1);
 		// A single handle result comes back as its object.
 		const bool wrap = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
+		const bool vec3 = fn.results.size() == 1 && !fn.results[0].isArray &&
+		                  fn.results[0].type == HorizonCode::PinType::Vec3;
+		const std::string callExpr = "horizon._engineCall(_id, *_he_flat(a))";
 		src += "setattr(_he_path('" + path + "'), '" + name + "', lambda *a, _id='" + id + "': " +
-		       (wrap ? "_he_engine." + std::string(fn.results[0].handle) + "(horizon._engineCall(_id, *a))"
-		             : std::string("horizon._engineCall(_id, *a)")) + ")\n";
+		       (wrap   ? "_he_engine." + std::string(fn.results[0].handle) + "(" + callExpr + ")"
+		        : vec3 ? "Vec3(*" + callExpr + ")"
+		               : callExpr) + ")\n";
 		if (fn.params.empty() || !fn.params[0].handle || std::string(fn.params[0].handle) != "Entity") continue;
 		const std::string sub = path.substr(path.rfind('.') + 1);
 		if (sub == "Entity")

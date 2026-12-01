@@ -840,6 +840,7 @@ static int lua_engine_dispatch(lua_State* L)
     HE::api::Ctx c = apiCtx(L);
     std::vector<HorizonCode::Value> args; args.reserve(fn->params.size());
     int idx = 1;
+    const bool engineRow = HE::api::isEngineApiId(fn->id);
     for (const auto& p : fn->params)
     {
         // A handle (Engine.Entity…) arrives as its object; its id is the pin's value.
@@ -848,6 +849,22 @@ static int lua_engine_dispatch(lua_State* L)
             lua_getfield(L, idx++, "id");
             args.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
             lua_pop(L, 1);
+            continue;
+        }
+        // The public API takes an Engine.Vec3 (or any {x, y, z} table) for a Vec3 pin.
+        if (engineRow && p.type == HorizonCode::PinType::Vec3 && !p.isArray && lua_istable(L, idx))
+        {
+            float xyz[3] = { 0.0f, 0.0f, 0.0f };
+            const char* names[3] = { "x", "y", "z" };
+            for (int k = 0; k < 3; ++k)
+            {
+                lua_getfield(L, idx, names[k]);
+                if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_rawgeti(L, idx, k + 1); }
+                xyz[k] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            ++idx;
+            args.push_back(HorizonCode::Value::ofVec3({ xyz[0], xyz[1], xyz[2] }));
             continue;
         }
         args.push_back(luaReadValue(L, idx, p.type));
@@ -865,6 +882,19 @@ static int lua_engine_dispatch(lua_State* L)
             HorizonCode::Value list = i < res.size() ? res[i] : HorizonCode::Value{};
             list.isArray = true;
             luaPushFieldValue(L, list, 0);
+            ++pushed;
+        }
+        else if (engineRow && fn->results[i].type == HorizonCode::PinType::Vec3)
+        {
+            // One Engine.Vec3, not three loose numbers.
+            const glm::vec3 v = i < res.size() ? res[i].v3 : glm::vec3(0.0f);
+            lua_getglobal(L, "Engine");
+            lua_getfield(L, -1, "Vec3");
+            lua_getfield(L, -1, "new");
+            lua_pushnumber(L, v.x); lua_pushnumber(L, v.y); lua_pushnumber(L, v.z);
+            lua_call(L, 3, 1);
+            lua_replace(L, -3);
+            lua_pop(L, 1);
             ++pushed;
         }
         else if (const char* h = fn->results[i].handle; h && *h)
@@ -1096,6 +1126,27 @@ static void registerEngineApi(lua_State* L)
     // e:transform():forward() == Engine.World.Transform.forward(e).
     {
         std::string src =
+            "local V = Engine.Vec3 or {}\n"
+            "Engine.Vec3 = V\n"
+            "V.__index = V\n"
+            "function V.new(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, V) end\n"
+            "setmetatable(V, { __call = function(_, x, y, z) return V.new(x, y, z) end })\n"
+            "local function num(a) return type(a) == 'number' end\n"
+            "V.__add = function(a, b) return V.new(a.x + b.x, a.y + b.y, a.z + b.z) end\n"
+            "V.__sub = function(a, b) return V.new(a.x - b.x, a.y - b.y, a.z - b.z) end\n"
+            "V.__mul = function(a, b)\n"
+            "  if num(a) then return V.new(a * b.x, a * b.y, a * b.z) end\n"
+            "  if num(b) then return V.new(a.x * b, a.y * b, a.z * b) end\n"
+            "  return V.new(a.x * b.x, a.y * b.y, a.z * b.z)\n"
+            "end\n"
+            "V.__div = function(a, b) return V.new(a.x / b, a.y / b, a.z / b) end\n"
+            "V.__unm = function(a) return V.new(-a.x, -a.y, -a.z) end\n"
+            "V.__eq = function(a, b) return a.x == b.x and a.y == b.y and a.z == b.z end\n"
+            "V.__tostring = function(a) return string.format('Vec3(%g, %g, %g)', a.x, a.y, a.z) end\n"
+            "function V:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end\n"
+            "function V:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end\n"
+            "function V:cross(b) return V.new(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end\n"
+            "function V:normalized() local l = self:length(); if l == 0 then return V.new() end; return self / l end\n"
             "local E = Engine.Entity or {}\n"
             "Engine.Entity = E\n"
             "E.__index = E\n"

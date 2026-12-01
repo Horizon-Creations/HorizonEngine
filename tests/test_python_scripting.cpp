@@ -549,7 +549,11 @@ class HandleUser(horizon.Behavior):
         assert e == self.entity_id
         assert e.isValid() is True
         f = e.transform().forward()
-        assert abs(f[2] + 1.0) < 1e-5
+        assert isinstance(f, Engine.Vec3)
+        assert abs(f[2] + 1.0) < 1e-5 and abs(f.z + 1.0) < 1e-5
+        ahead = f * 2 + Engine.Vec3(1, 0, 0)
+        assert ahead == Engine.Vec3(1, 0, -2)
+        assert abs((f * 3).length() - 3.0) < 1e-5
         assert Engine.World.Entity.findByName("Nobody").isValid() is False
         horizon.setPosition(self.entity_id, 1, 2, 3)
 )py";
