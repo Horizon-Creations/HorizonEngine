@@ -131,6 +131,37 @@ struct CollisionSystem
         for (const auto& ev : physics.pollCollisionExit())  deliver(ev, false, false);
         for (const auto& ev : physics.pollOverlapEnter())   deliver(ev, true,  true);
         for (const auto& ev : physics.pollOverlapExit())    deliver(ev, true,  false);
+
+        // World.Water's OnEnterWater / OnLeaveWater, drained here for the reason the
+        // contacts are. The event names its entity, so it is not only that entity's:
+        // like an anti-cheat report (AntiCheatEvents) it reaches the Game Instance,
+        // the level script and the class on the entity, and every Lua/Python
+        // instance hears every one (onEnterWater(self, entity, speed, position)).
+        for (const PhysicsWorld::WaterEvent& ev : physics.pollWaterEvents())
+        {
+            if (!alive(ev.entity)) continue;
+            const char* hook = ev.entered ? "onEnterWater" : "onLeaveWater";
+            if (runtime)
+            {
+                auto fire = [&](HorizonCode::InstanceId inst)
+                {
+                    if (!inst) return;
+                    ev.entered ? runtime->fireOnEnterWater(inst, ev.entity, ev.speed, ev.position)
+                               : runtime->fireOnLeaveWater(inst, ev.entity, ev.speed, ev.position);
+                };
+                fire(runtime->gameInstance());
+                fire(world.levelScriptInstance());
+                const auto it = hcInstances.find(ev.entity);
+                if (it != hcInstances.end()) fire(it->second);
+            }
+            if (scripts)
+            {
+                const std::vector<HorizonCode::Value> args = {
+                    HorizonCode::Value::ofInt(static_cast<int>(ev.entity)),
+                    HorizonCode::Value::ofFloat(ev.speed), HorizonCode::Value::ofVec3(ev.position) };
+                for (const auto& [entityId, inst] : instances) scripts->callRpc(inst, hook, args);
+            }
+        }
     }
 
     // The pre-HorizonCode spelling: Lua/Python only, no HorizonCode runtime.

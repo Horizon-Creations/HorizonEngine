@@ -131,6 +131,7 @@ const char* hookArgType(PinType arg)
          : arg == P::Float  ? "float"
          : arg == P::Bool   ? "bool"
          : arg == P::Vec2   ? "const glm::vec2&"
+         : arg == P::Vec3   ? "const glm::vec3&"
          : arg == P::Color  ? "const glm::vec4&" : "int";
 }
 

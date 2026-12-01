@@ -726,3 +726,71 @@ TEST_CASE("Engine::World::Entity and Transform: free functions, members and view
     CHECK(engine.getGlobalNumber("_kid") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_gone") == doctest::Approx(0.0));
 }
+
+#include <HorizonScene/Components/EnvironmentComponent.h>
+
+TEST_CASE("Engine::World::Environment, Weather, Trails and Water: enums, colours, the WaterBody handle")
+{
+    namespace Env = Engine::World::Environment;
+    namespace Wx  = Engine::World::Weather;
+    namespace Tr  = Engine::World::Trails;
+    HorizonWorld world;
+    const auto sky = world.createEntity("Sky");
+    world.addComponent(sky, EnvironmentComponent{});
+    const auto& env = world.registry().get<EnvironmentComponent>(sky);
+
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        Env::setCloudMode(Env::CloudMode::Volumetric);
+        CHECK(env.cloudMode == 1);
+        CHECK(Env::cloudMode() == Env::CloudMode::Volumetric);
+        Env::setFogQuality(Env::EnvironmentQuality::High);
+        CHECK(env.fogQuality == 2);
+        Env::setCloudType(static_cast<Env::CloudType>(42));          // out of range: clamped
+        CHECK(Env::cloudType() == Env::CloudType::Cumulonimbus);
+        Env::setMoonPhaseAutomatic(true);
+        CHECK(env.moonPhaseAuto);
+        CHECK(Env::isMoonPhaseAutomatic());
+        Env::setSunColor(Engine::Color(0.5f, 0.25f, 0.125f, 0.0f));
+        CHECK(Env::sunColor() == Engine::Color(0.5f, 0.25f, 0.125f, 1.0f));   // opaque on the way back
+        Wx::setRainAmount(0.75f);
+        CHECK(env.rainAmount == doctest::Approx(0.75f));
+        CHECK(Wx::rainAmount() == doctest::Approx(0.75f));
+
+        Tr::stampFootprint(Engine::Vec2(10.125f, 10.125f), 1.0f, 0.5f, 0.0f, 0.8f, Tr::TrailSurface::Sand);
+        CHECK(Tr::depthAt(Engine::Vec2(10.125f, 10.125f)) > 0.5f);
+        CHECK(Tr::heightOffsetAt(Engine::Vec2(10.125f, 10.125f)) < 0.0f);
+        Tr::clear();
+        CHECK(Tr::depthAt(Engine::Vec2(10.125f, 10.125f)) == 0.0f);
+
+        CHECK_FALSE(Engine::WaterBody().isValid());
+        CHECK(Engine::WaterBody(3).isValid());
+        // No landscape: every answer is the neutral one, through the view as through the function.
+        const Engine::Entity notLand(static_cast<uint32_t>(sky));
+        CHECK_FALSE(notLand.water().bodyAt(Engine::Vec2(0.0f)).isValid());
+        CHECK_FALSE(Engine::World::Water::levelAt(notLand, Engine::Vec2(0.0f)).isWet);
+    }
+
+    // The registry: an enum pin, the weather fields in their own submodule.
+    CHECK(HE::api::find("World.Environment.setCloudStyle")->params[0].type == HorizonCode::PinType::Enum);
+    CHECK(HE::api::find("World.Environment.windSpeed") == nullptr);
+    CHECK(HE::api::find("World.Weather.windSpeed") != nullptr);
+    CHECK(HE::api::find("env.getWindSpeed") == nullptr);
+    CHECK(HE::api::replacementHint("env.setTimeOfDay") == "now World.Environment.setTimeOfDay");
+
+    // Lua: the enum tables and the setters.
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local E = Engine.World.Environment\n"
+        "E.setFogMode(E.FogMode.Volumetric)\n"
+        "_G._fog = E.fogMode()\n"
+        "Engine.World.Weather.setSnowAmount(0.5)\n"
+        "Engine.World.Trails.stampCapsule(40, 40, 50, 40, 0.3, 0.6, Engine.World.Trails.TrailSurface.Snow)\n"
+        "_G._pressed = Engine.World.Trails.depthAt(45, 40)\n"));
+    CHECK(engine.getGlobalNumber("_fog") == doctest::Approx(1.0));
+    CHECK(env.fogMode == 1);
+    CHECK(env.snowAmount == doctest::Approx(0.5f));
+    CHECK(engine.getGlobalNumber("_pressed") > 0.3);
+}

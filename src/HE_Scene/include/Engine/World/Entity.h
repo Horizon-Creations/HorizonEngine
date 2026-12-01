@@ -8,7 +8,7 @@
 
 namespace Engine {
 
-namespace World { class EntityTransform; }
+namespace World { class EntityTransform; class EntityWater; }
 namespace Rendering { class EntityMaterial; }
 class ParticleEmitter;
 
@@ -37,6 +37,8 @@ public:
 
     // Its transform, read and written in place: entity.transform().forward().
     World::EntityTransform transform() const;
+    // World::Water on a terrain or lake spline: terrain.water().paint(p, 4, 0).
+    World::EntityWater water() const;
     // Its material's parameters: entity.material().setParam("Tint", c).
     Rendering::EntityMaterial material() const;
     // Its particle emitter: entity.particleEmitter().burst(20).
@@ -49,11 +51,13 @@ private:
 } // namespace Engine
 
 #include <Engine/World/Transform.h>
+#include <Engine/World/Water.h>
 #include <Engine/Rendering/Material.h>
 #include <Engine/Rendering/Effects.h>
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
+inline World::EntityWater Entity::water() const { return World::EntityWater(*this); }
 inline Rendering::EntityMaterial Entity::material() const { return Rendering::EntityMaterial(*this); }
 inline ParticleEmitter Entity::particleEmitter() const { return Rendering::Effects::particleEmitter(*this); }
 

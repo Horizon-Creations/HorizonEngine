@@ -210,8 +210,7 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
         "World.Streaming.cellAt", "World.Streaming.isLoaded",
         "net.callAllClients", "net.callClient", "net.callServer",
         "physics.pollJointBroken", "physics.raycastAll",
-        "save.create", "save.load",
-        "water.levelAt", "water.pollImmersion", "water.surfaceAt" });
+        "save.create", "save.load" });
 }
 
 TEST_CASE("Engine API direct: every engine event's hook has the signature the emitter writes")

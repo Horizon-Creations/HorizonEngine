@@ -2971,6 +2971,14 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnCollisionEnter",     "onCollisionEnter",     P::Exec,   false,
           { { "Other", P::Int }, { "Contact", P::Struct, false, "engine:Physics.Contact" } } },
         { "OnCollisionExit",      "onCollisionExit",      P::Int,    false },
+        // World.Water's events (Thema 360, World.md): a body went into the water or
+        // came out of it. Which entity, how fast through the surface (m/s, 0 for an
+        // exit over the shore) and where (its centre of mass). They reach the Game
+        // Instance, the level script and the class on that entity (CollisionSystem).
+        { "OnEnterWater",         "onEnterWater",         P::Exec,   false,
+          { { "Entity", P::Int }, { "Speed", P::Float }, { "Position", P::Vec3 } } },
+        { "OnLeaveWater",         "onLeaveWater",         P::Exec,   false,
+          { { "Entity", P::Int }, { "Speed", P::Float }, { "Position", P::Vec3 } } },
         { "OnHitEnd",             "onHitEnd",             P::Int,    false },
         // Animation notifies: what the artist wrote on the clip's timeline,
         // arriving as the playhead sweeps over it. String payload — the notify's
@@ -3006,6 +3014,7 @@ const std::vector<EngineClassDesc>& engineClasses()
                                           "OnBeginOverlap", "OnEndOverlap",
                                           "OnHit", "OnHitEnd",
                                           "OnCollisionEnter", "OnCollisionExit",
+                                          "OnEnterWater", "OnLeaveWater",
                                           "OnAnimationNotify", "OnAnimationNotifyBegin",
                                           "OnAnimationNotifyEnd",
                                           // The anti-cheat report that names THIS

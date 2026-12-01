@@ -1832,38 +1832,46 @@ TEST_CASE("Camera + Environment: registry knobs reach the world's components")
     CHECK(call("Rendering.Camera.fov", {})[0].f == doctest::Approx(90.0f));
 
     // Environment knobs write into the EnvironmentComponent.
-    call("env.setTimeOfDay",     { Value::ofFloat(0.25f) });
-    call("env.setCloudCoverage", { Value::ofFloat(0.8f) });
-    call("env.setFogDensity",    { Value::ofFloat(0.1f) });
-    call("env.setWindSpeed",     { Value::ofFloat(4.0f) });
+    call("World.Environment.setTimeOfDay",     { Value::ofFloat(0.25f) });
+    call("World.Environment.setCloudCoverage", { Value::ofFloat(0.8f) });
+    call("World.Environment.setFogDensity",    { Value::ofFloat(0.1f) });
+    call("World.Weather.setWindSpeed",         { Value::ofFloat(4.0f) });
     const auto& env = world.registry().get<EnvironmentComponent>(envE);
     CHECK(env.timeOfDay == doctest::Approx(0.25f));
     CHECK(env.cloudCoverage == doctest::Approx(0.8f));
     CHECK(env.fogDensity == doctest::Approx(0.1f));
-    CHECK(call("env.getWindSpeed", {})[0].f == doctest::Approx(4.0f));
+    CHECK(call("World.Weather.windSpeed", {})[0].f == doctest::Approx(4.0f));
 
     // The X-list generation covers EVERY component field and all four kinds:
     // float (above), bool, int and RGB colour. A colour stays a Color pin even
     // though it is three floats — it wants the editor's colour picker, not three
     // number fields — and it reads back OPAQUE.
-    call("env.setNebulaCoverage", { Value::ofFloat(0.9f) });
+    call("World.Environment.setNebulaCoverage", { Value::ofFloat(0.9f) });
     CHECK(env.nebulaCoverage == doctest::Approx(0.9f));
-    CHECK(call("env.getNebulaCoverage", {})[0].f == doctest::Approx(0.9f));
-    call("env.setDayNightCycle", { Value::ofBool(true) });
+    CHECK(call("World.Environment.nebulaCoverage", {})[0].f == doctest::Approx(0.9f));
+    call("World.Environment.setDayNightCycleEnabled", { Value::ofBool(true) });
     CHECK(env.dayNightCycle == true);
-    CHECK(call("env.getDayNightCycle", {})[0].b == true);
-    call("env.setNebulaQuality", { Value::ofInt(2) });
+    CHECK(call("World.Environment.isDayNightCycleEnabled", {})[0].b == true);
+    call("World.Environment.setNebulaQuality", { Value::ofInt(2) });
     CHECK(env.nebulaQuality == 2);
-    CHECK(call("env.getNebulaQuality", {})[0].i == 2);
-    call("env.setNebulaColor2", { Value::ofColor({ 0.1f, 0.2f, 0.3f, 0.0f }) });
+    CHECK(call("World.Environment.nebulaQuality", {})[0].i == 2);
+    call("World.Environment.setNebulaColor2", { Value::ofColor({ 0.1f, 0.2f, 0.3f, 0.0f }) });
     CHECK(env.nebulaColor2.y == doctest::Approx(0.2f));
-    CHECK(call("env.getNebulaColor2", {})[0].col.z == doctest::Approx(0.3f));
-    CHECK(call("env.getNebulaColor2", {})[0].col.w == doctest::Approx(1.0f));
-    // Registry sanity: one Get + one Set row per field, all in "Environment".
-    int envRows = 0;
+    CHECK(call("World.Environment.nebulaColor2", {})[0].col.z == doctest::Approx(0.3f));
+    CHECK(call("World.Environment.nebulaColor2", {})[0].col.w == doctest::Approx(1.0f));
+    // An int field is its enum now: out of range is clamped into it.
+    call("World.Environment.setNebulaQuality", { Value::ofInt(7) });
+    CHECK(env.nebulaQuality == 2);
+    // Registry sanity: one getter + one setter row per field, the six weather
+    // fields in World.Weather and the rest in World.Environment.
+    int envRows = 0, weatherRows = 0;
     for (const auto& fn : HE::api::registry())
-        if (std::string(fn.id).rfind("env.", 0) == 0) ++envRows;
-    CHECK(envRows == 2 * (48 + 6 + 7 + 10));   // float + bool + int + colour fields (release/0.8.0 added cloudType; Thema 225 added fogMode/fogQuality)
+    {
+        if (std::string(fn.id).rfind("World.Environment.", 0) == 0) ++envRows;
+        if (std::string(fn.id).rfind("World.Weather.", 0) == 0) ++weatherRows;
+    }
+    CHECK(envRows == 2 * (42 + 6 + 7 + 10));   // float + bool + int + colour fields
+    CHECK(weatherRows == 2 * 6);
 }
 
 // ═══ Spawning a class: the host service contract ══════════════════════════════

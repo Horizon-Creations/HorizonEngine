@@ -1255,11 +1255,11 @@ namespace
 	void fillEveryEnvironmentField(EnvironmentComponent& e)
 	{
 		int n = 0;
-#define HE_TEST_ENV_FLOAT(m, Name, disp) e.m = 1.0f + 0.125f * static_cast<float>(++n);
-#define HE_TEST_ENV_BOOL(m, Name, disp)  e.m = !e.m;
+#define HE_TEST_ENV_FLOAT(m, Name, disp, ...) e.m = 1.0f + 0.125f * static_cast<float>(++n);
+#define HE_TEST_ENV_BOOL(m, Name, disp, ...)  e.m = !e.m;
 		// Every int knob accepts 0/1 (cloudMode has only those two), so flipping
 		// inside that range gives a non-default value that is still legal.
-#define HE_TEST_ENV_INT(m, Name, disp)   e.m = (e.m > 0) ? 0 : 1;
+#define HE_TEST_ENV_INT(m, Name, disp, ...)   e.m = (e.m > 0) ? 0 : 1;
 #define HE_TEST_ENV_COLOR(m, Name, disp) ++n; e.m = glm::vec3(0.01f * static_cast<float>(n), \
                                                               0.02f * static_cast<float>(n), \
                                                               0.03f * static_cast<float>(n));
@@ -1277,9 +1277,9 @@ namespace
 	void checkSameEnvironmentComponent(const EnvironmentComponent& a,
 	                                   const EnvironmentComponent& b)
 	{
-#define HE_TEST_ENV_CMP_FLOAT(m, Name, disp) if (std::string_view(#m) != "flash") \
+#define HE_TEST_ENV_CMP_FLOAT(m, Name, disp, ...) if (std::string_view(#m) != "flash") \
 		CHECK(a.m == doctest::Approx(b.m));
-#define HE_TEST_ENV_CMP_EQ(m, Name, disp)    CHECK(a.m == b.m);
+#define HE_TEST_ENV_CMP_EQ(m, Name, disp, ...)    CHECK(a.m == b.m);
 #define HE_TEST_ENV_CMP_COLOR(m, Name, disp) CHECK(a.m.x == doctest::Approx(b.m.x)); \
 		CHECK(a.m.y == doctest::Approx(b.m.y)); CHECK(a.m.z == doctest::Approx(b.m.z));
 		HE_ENV_FIELDS_FLOAT(HE_TEST_ENV_CMP_FLOAT)
@@ -1357,7 +1357,7 @@ TEST_CASE("The Environment component's on-disk keys are exactly the persisted fi
 	REQUIRE(envJson != nullptr);
 
 	std::vector<std::string> expected;
-#define HE_TEST_ENV_KEY(m, Name, disp) if (std::string_view(#m) != "flash") expected.push_back(#m);
+#define HE_TEST_ENV_KEY(m, Name, disp, ...) if (std::string_view(#m) != "flash") expected.push_back(#m);
 	HE_ENV_FIELDS_FLOAT(HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_BOOL (HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_INT  (HE_TEST_ENV_KEY)

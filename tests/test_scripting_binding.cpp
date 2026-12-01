@@ -1240,10 +1240,10 @@ return M
 	CHECK(seen.count("failed in onUpdate()") == 2);
 }
 
-TEST_CASE("ScriptContext: horizon.water makes a lake over a landscape and reads it back (Lua)")
+TEST_CASE("ScriptContext: Engine.World.Water makes a lake over a landscape and reads it back (Lua)")
 {
-	// The water group has no flat twin: this is the only door a Lua script has to
-	// lakes and the brush. A landscape at (100, 20, -50) with its ground at world
+	// The only door a Lua script has to lakes and the brush: the free functions
+	// and the terrain's water() view. A landscape at (100, 20, -50) with its ground at world
 	// y = 30, a closed round spline over its middle.
 	HorizonWorld world;
 	const Entity land = world.createEntity("Landscape");
@@ -1273,19 +1273,25 @@ TEST_CASE("ScriptContext: horizon.water makes a lake over a landscape and reads 
 		"_G._land = " + std::to_string(static_cast<uint32_t>(land)) + "\n"
 		"_G._spl  = " + std::to_string(static_cast<uint32_t>(spline)) + "\n"
 		// Surface at world 31, a 3 m bed with a 3 m bank.
-		"_G._body = horizon.water.createLake(_G._land, _G._spl, 31, true, 3, 3)\n"
-		"_G._at   = horizon.water.bodyAt(_G._land, 100, -50)\n"
-		"_G._dry  = horizon.water.bodyAt(_G._land, 100, -5)\n"
-		"local wet, level = horizon.water.levelAt(_G._land, 100, -50)\n"
+		"local W = Engine.World.Water\n"
+		"local land = Engine.Entity.new(_G._land)\n"
+		"local body = W.createLake(_G._land, _G._spl, 31, true, 3, 3)\n"
+		"_G._body = body.id\n"
+		"_G._valid = body:isValid() and 1 or 0\n"
+		// A position is two numbers (world X, Z); the view takes the terrain as self.
+		"_G._at   = land:water():bodyAt(100, -50).id\n"
+		"_G._dry  = W.bodyAt(_G._land, 100, -5).id\n"
+		"local wet, level = W.levelAt(_G._land, 100, -50)\n"
 		"_G._wet = wet and 1 or 0\n"
 		"_G._level = level\n"
-		"_G._lake = horizon.water.lakeBody(_G._spl)\n"
-		"_G._cells = horizon.water.wetCells(_G._land, _G._body)\n"
+		"_G._lake = W.lakeBody(_G._spl).id\n"
+		"_G._cells = W.wetCellCount(_G._land, body)\n"
 		// One brush dab on dry ground makes a pond of its own.
-		"_G._painted = horizon.water.paint(_G._land, 125, -30, 4, 0)\n";
+		"_G._painted = land:water():paint(125, -30, 4, 0)\n";
 	REQUIRE(ctx.engine().exec(script.c_str()));
 	const auto body = static_cast<int>(ctx.engine().getGlobalNumber("_body"));
 	CHECK(body > 0);
+	CHECK(ctx.engine().getGlobalNumber("_valid") == 1.0);
 	CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_at")) == body);
 	CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_dry")) == 0);
 	CHECK(ctx.engine().getGlobalNumber("_wet") == 1.0);

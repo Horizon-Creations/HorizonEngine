@@ -16,6 +16,10 @@
 #include <Engine/World/Transform.h>
 #include <Engine/World/Level.h>
 #include <Engine/World/Streaming.h>
+#include <Engine/World/Water.h>
+#include <Engine/World/Weather.h>
+#include <Engine/World/Environment.h>
+#include <Engine/World/Trails.h>
 #include <Engine/Content/Asset.h>
 #include <Engine/Content/Assets.h>
 #include <Engine/Rendering/Upscaler.h>

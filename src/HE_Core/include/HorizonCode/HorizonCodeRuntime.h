@@ -506,6 +506,10 @@ public:
     // (point, normal, relativeVelocity), the exit with the other entity only.
     void fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact);
     void fireOnCollisionExit(InstanceId id, uint32_t other);
+    // World.Water's events: which entity went in / came out, its speed through the
+    // surface and its centre of mass.
+    void fireOnEnterWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
+    void fireOnLeaveWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
     // Animation notifies (Entity classes and animator sync graphs). The payload
     // is the notify's NAME and nothing else — that is all one carries. Fire is
     // the point event, Begin/End the two edges of a notify state.

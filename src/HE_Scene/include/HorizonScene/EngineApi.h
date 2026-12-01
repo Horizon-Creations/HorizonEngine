@@ -4,6 +4,7 @@
 #include <Types/UUID.h>                       // HE::UUID (content::*Id asset handles)
 #include <Project/QualitySettings.h>            // settings::Host carries the project's graphics + shadows
 #include <Types/Enums.h>                      // HE::WindowMode (settings::Values)
+#include <Engine/World/EnvironmentFields.h>     // HE_ENV_FIELDS_* (env::get/set per field)
 #include <glm/glm.hpp>
 #include <cmath>
 #include <cstdint>
@@ -950,8 +951,9 @@ namespace water {
     // the surface at its level plus the waves at t = 0. The rings a body makes (RippleField)
     // are display and are not in these numbers.
     //
-    // PURE: surfaceAt, depthAt, flowAt, submerged, buoyancy only read. pollImmersion drains
-    // a queue (ask in one place), disturb and setFlow write.
+    // PURE: surfaceAt, depthAt, flowAt, submerged, buoyancy only read. disturb and setFlow
+    // write. Entering and leaving arrive as the events OnEnterWater / OnLeaveWater
+    // (CollisionSystem drains PhysicsWorld::pollWaterEvents).
     //
     // UNDO. Like every exec row these write the world directly: they are for play, where
     // the world is restored when play stops. The undoable form of a body of water's
@@ -973,22 +975,6 @@ namespace water {
     // times submerged share): 1 floats where it is, above 1 rises, below 1 sinks. 0 for
     // an entity that is not in water.
     float     buoyancy(Ctx&, Entity e);
-
-    // A body went into the water or came out of it, drained, in the order the physics saw
-    // them, as parallel lists in the registry row. `entered` is true when the share under
-    // water crossed 2 % upwards. `speed` is m/s through the surface relative to the
-    // current (down for an entry, up for an exit); an exit over the shore, or because the
-    // water dried up, has speed 0. `position` is the body's centre of mass. A body that
-    // starts the scene in the water enters at the first step. Needs a physics world and the
-    // water physics switched on; nobody draining it only costs the bound (256 events).
-    struct ImmersionEvent
-    {
-        Entity    entity{};
-        bool      entered = true;
-        float     speed   = 0.0f;
-        glm::vec3 position{ 0.0f };
-    };
-    std::vector<ImmersionEvent> pollImmersion(Ctx&);
 
     // A ring on the water at (x, z): a footstep, a shot, a thrown stone. `radius` is the
     // size it starts at (m, held to 0.05..6), `strength` 0..1. It travels with the current
@@ -1459,94 +1445,14 @@ namespace camera {
 }
 
 // ── Environment (the world's EnvironmentComponent) ───────────────────────────
-// EVERY EnvironmentComponent field is scriptable. The X-lists below are the
-// single source of truth: one row per field generates the typed get/set pair
-// declared here, the implementation, the registry rows — which are what the
-// HorizonCode interpreter, the editor's add-menu AND the generated-C++ path
-// (hc::callApi by id) consume — and the editor display names. Adding a field
-// to the component = adding one row to the matching list.
-//   X(member, Name, "Display")  →  env::get<Name>/set<Name>, ids "env.get<Name>"…
-// vec3 colours ride the wire as Color values (xyz, w unused), like camera/ui.
-#define HE_ENV_FIELDS_FLOAT(X) \
-    X(timeOfDay,           TimeOfDay,           "Time Of Day") \
-    X(cycleSeconds,        CycleSeconds,        "Day Cycle Seconds") \
-    X(sunIntensity,        SunIntensity,        "Sun Intensity") \
-    X(moonIntensity,       MoonIntensity,       "Moon Intensity") \
-    X(moonPhase,           MoonPhase,           "Moon Phase") \
-    X(moonCycleDays,       MoonCycleDays,       "Moon Cycle Days") \
-    X(cloudCoverage,       CloudCoverage,       "Cloud Coverage") \
-    X(windDirection,       WindDirection,       "Wind Direction") \
-    X(windSpeed,           WindSpeed,           "Wind Speed") \
-    X(cloudHeight,         CloudHeight,         "Cloud Height") \
-    X(cloudDomeHeight,     CloudDomeHeight,     "Cloud Dome Height") \
-    X(cloudShadowStrength, CloudShadowStrength, "Cloud Shadow Strength") \
-    X(cloudEvolution,      CloudEvolution,      "Cloud Evolution") \
-    X(cloudDensity,        CloudDensity,        "Cloud Density") \
-    X(cloudFluffiness,     CloudFluffiness,     "Cloud Fluffiness") \
-    X(contrailAmount,      ContrailAmount,      "Contrail Amount") \
-    X(cirrusAmount,        CirrusAmount,        "Cirrus Amount") \
-    X(cirrusSeed,          CirrusSeed,          "Cirrus Seed") \
-    X(godRays,             GodRays,             "God Rays") \
-    X(shootingStars,       ShootingStars,       "Shooting Stars") \
-    X(lensFlare,           LensFlare,           "Lens Flare") \
-    X(fogDensity,          FogDensity,          "Fog Density") \
-    X(fogHeightFalloff,    FogHeightFalloff,    "Fog Height Falloff") \
-    X(fogVolumeDistance,   FogVolumeDistance,   "Fog Volume Distance") \
-    X(fogAnisotropy,       FogAnisotropy,       "Fog Anisotropy") \
-    X(fogNoiseAmount,      FogNoiseAmount,      "Fog Noise Amount") \
-    X(fogNoiseScale,       FogNoiseScale,       "Fog Noise Scale") \
-    X(fogBankDensity,      FogBankDensity,      "Fog Bank Density") \
-    X(fogBankBaseY,        FogBankBaseY,        "Fog Bank Base Y") \
-    X(fogBankThickness,    FogBankThickness,    "Fog Bank Thickness") \
-    X(fogLocalLightScatter, FogLocalLightScatter, "Fog Local Light Scatter") \
-    X(rainAmount,          RainAmount,          "Rain Amount") \
-    X(snowAmount,          SnowAmount,          "Snow Amount") \
-    X(wetness,             Wetness,             "Wetness") \
-    X(flash,               Flash,               "Lightning Flash") \
-    X(auroraIntensity,     AuroraIntensity,     "Aurora Intensity") \
-    X(milkyWayIntensity,   MilkyWayIntensity,   "Milky Way Intensity") \
-    X(nebulaIntensity,     NebulaIntensity,     "Nebula Intensity") \
-    X(nebulaSeed,          NebulaSeed,          "Nebula Seed") \
-    X(nebulaCoverage,      NebulaCoverage,      "Nebula Coverage") \
-    X(auroraHeight,        AuroraHeight,        "Aurora Height") \
-    X(auroraFragmentation, AuroraFragmentation, "Aurora Fragmentation") \
-    X(starBrightness,      StarBrightness,      "Star Brightness") \
-    X(starSize,            StarSize,            "Star Size") \
-    X(starSizeVariation,   StarSizeVariation,   "Star Size Variation") \
-    X(starGlow,            StarGlow,            "Star Glow") \
-    X(starTwinkle,         StarTwinkle,         "Star Twinkle") \
-    X(starDensity,         StarDensity,         "Star Density")
-#define HE_ENV_FIELDS_BOOL(X) \
-    X(dayNightCycle,       DayNightCycle,       "Day Night Cycle") \
-    X(autoAdvance,         AutoAdvance,         "Auto Advance Time") \
-    X(moonPhaseAuto,       MoonPhaseAuto,       "Moon Phase Auto") \
-    X(cloudShadows,        CloudShadows,        "Cloud Shadows") \
-    X(cloudInterShadows,   CloudInterShadows,   "Cloud Inter Shadows") \
-    X(lowResClouds,        LowResClouds,        "Low Res Clouds")
-#define HE_ENV_FIELDS_INT(X) \
-    X(cloudMode,           CloudMode,           "Cloud Mode") \
-    X(cloudQuality,        CloudQuality,        "Cloud Quality") \
-    X(cloudStyle,          CloudStyle,          "Cloud Style") \
-    X(cloudType,           CloudType,           "Cloud Type") \
-    X(nebulaQuality,       NebulaQuality,       "Nebula Quality") \
-    X(fogMode,             FogMode,             "Fog Mode") \
-    X(fogQuality,          FogQuality,          "Fog Quality")
-#define HE_ENV_FIELDS_COLOR(X) \
-    X(sunColor,            SunColor,            "Sun Color") \
-    X(moonColor,           MoonColor,           "Moon Color") \
-    X(cloudTint,           CloudTint,           "Cloud Tint") \
-    X(fogAlbedo,           FogAlbedo,           "Fog Albedo") \
-    X(nebulaColor,         NebulaColor,         "Nebula Color 1") \
-    X(nebulaColor2,        NebulaColor2,        "Nebula Color 2") \
-    X(nebulaColor3,        NebulaColor3,        "Nebula Color 3") \
-    X(auroraColor,         AuroraColor,         "Aurora Color") \
-    X(auroraColorTop,      AuroraColorTop,      "Aurora Color Top") \
-    X(starColor,           StarColor,           "Star Color")
+// The field lists live in <Engine/World/EnvironmentFields.h> (the public
+// World::Environment and World::Weather are generated from them too); the
+// internal get/set pair per field is declared here. Colours are vec3.
 
 namespace env {
-#define HE_ENV_DECL_FLOAT(m, Name, disp) float     get##Name(Ctx&); void set##Name(Ctx&, float);
-#define HE_ENV_DECL_BOOL(m, Name, disp)  bool      get##Name(Ctx&); void set##Name(Ctx&, bool);
-#define HE_ENV_DECL_INT(m, Name, disp)   int       get##Name(Ctx&); void set##Name(Ctx&, int);
+#define HE_ENV_DECL_FLOAT(m, Name, disp, ...) float     get##Name(Ctx&); void set##Name(Ctx&, float);
+#define HE_ENV_DECL_BOOL(m, Name, disp, ...)  bool      get##Name(Ctx&); void set##Name(Ctx&, bool);
+#define HE_ENV_DECL_INT(m, Name, disp, ...)   int       get##Name(Ctx&); void set##Name(Ctx&, int);
 #define HE_ENV_DECL_COLOR(m, Name, disp) glm::vec3 get##Name(Ctx&); void set##Name(Ctx&, const glm::vec3&);
 HE_ENV_FIELDS_FLOAT(HE_ENV_DECL_FLOAT)
 HE_ENV_FIELDS_BOOL(HE_ENV_DECL_BOOL)
@@ -3496,7 +3402,8 @@ struct EngineHandle { const char* name; const char* ownPath; std::vector<const c
 // C++ member check (EngineApiCpp.cpp) all read. Method: a member named after the
 // row — the rows of the handle's own submodule, and an accessor elsewhere that
 // returns another handle (Rendering.Effects.particleEmitter → e:particleEmitter()).
-// View: a member of the view named after the row's submodule (e:transform():forward()).
+// View: a member of the view named after the row's submodule (e:transform():forward()),
+// handle results included (e:water():bodyAt(p)): a view beats the accessor rule.
 // None: a plain function that only takes the handle.
 enum class HandleForm { None, Method, View };
 struct HandleRole { const EngineHandle* handle = nullptr; HandleForm form = HandleForm::None; };

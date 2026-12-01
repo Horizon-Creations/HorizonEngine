@@ -35,6 +35,20 @@ for f in sorted(glob.glob('docs/engine-api-inventory/*.md')):
         if act.startswith('remove'):
             entry['action'] = 'remove'
 
+# The env.get<Name>/env.set<Name> rows were generated from the X-lists, so the
+# inventory names them as a template (World.md "Environment"); the field lists
+# give the concrete ids. FLOAT's last column is the submodule, BOOL's the public
+# name (is<Pub>/set<Pub>); INT and COLOR keep the member as getter.
+fields = open('src/HE_Scene/include/Engine/World/EnvironmentFields.h', encoding='utf-8').read()
+for kind, body in re.findall(r'#define HE_ENV_FIELDS_(\w+)\(X\)((?:.*\\\n)*.*)', fields):
+    for args in re.findall(r'X\(([^)]*)\)', body):
+        a = [x.strip() for x in args.split(',')]
+        m, name = a[0], a[1]
+        mod = a[3] if kind == 'FLOAT' else 'Environment'
+        get, set_ = (f'is{a[3]}', f'set{a[3]}') if kind == 'BOOL' else (m, f'set{name}')
+        for old, new in ((f'env.get{name}', f'World.{mod}.{get}'), (f'env.set{name}', f'World.{mod}.{set_}')):
+            out[old] = {'targets': [new], 'action': 'rename'}
+
 json.dump(dict(sorted(out.items())), open('docs/engine-api-inventory/id-map.json', 'w'), indent=1)
 
 # The editor's and the hosts' hint for a graph that still names an old row

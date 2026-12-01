@@ -3,6 +3,10 @@
 #include <Engine/Gameplay/Player.h>
 #include <Engine/World/Level.h>
 #include <Engine/World/Streaming.h>
+#include <Engine/World/Water.h>
+#include <Engine/World/Weather.h>
+#include <Engine/World/Environment.h>
+#include <Engine/World/Trails.h>
 #include <Engine/Content/Assets.h>
 #include "EngineImpl.h"
 #include "HorizonScene/CellRuntime.h"
@@ -204,5 +208,184 @@ Vec3 EntityTransform::forward() const { return Transform::forward(::Engine::Enti
 Vec3 EntityTransform::right() const   { return Transform::right(::Engine::Entity(m_entity)); }
 Vec3 EntityTransform::up() const      { return Transform::up(::Engine::Entity(m_entity)); }
 } // namespace World
+
+namespace World::Water {
+namespace wa = HE::api::water;
+namespace {
+using Body = ::Engine::WaterBody;
+// HE::api speaks bodies as int, 0 = none (and out of range is no body either).
+Body bodyOf(int id) { return Body(id > 0 && id <= 65535 ? static_cast<uint32_t>(id) : 0u); }
+int idOf(Body b) { return static_cast<int>(b.id()); }
+} // namespace
+Body createLake(const ::Engine::Entity& terrain, const ::Engine::Entity& spline, float level, bool dig,
+                float depth, float bank)
+{
+    return bodyOf(wa::createLake(detail::ctx(), terrain.id(), spline.id(), level, dig, depth, bank));
+}
+Body createLakeAtGround(const ::Engine::Entity& terrain, const ::Engine::Entity& spline, float above,
+                        bool dig, float depth, float bank)
+{
+    return bodyOf(wa::createLakeAtGround(detail::ctx(), terrain.id(), spline.id(), above, dig, depth, bank));
+}
+int reshapeLake(const ::Engine::Entity& spline) { return wa::reshapeLake(detail::ctx(), spline.id()); }
+int digLake(const ::Engine::Entity& spline, float depth, float bank)
+{
+    return wa::digLake(detail::ctx(), spline.id(), depth, bank);
+}
+bool setLakeLevel(const ::Engine::Entity& spline, float level)
+{
+    return wa::setLakeLevel(detail::ctx(), spline.id(), level);
+}
+bool removeLake(const ::Engine::Entity& spline) { return wa::removeLake(detail::ctx(), spline.id()); }
+::Engine::Entity convertToLake(const ::Engine::Entity& terrain, Body body)
+{
+    return ::Engine::Entity(wa::convertToLake(detail::ctx(), terrain.id(), idOf(body)));
+}
+int paint(const ::Engine::Entity& terrain, Vec2 p, float radius, float falloff)
+{
+    return wa::paint(detail::ctx(), terrain.id(), p.x, p.y, radius, falloff);
+}
+int erase(const ::Engine::Entity& terrain, Vec2 p, float radius, float falloff)
+{
+    return wa::erase(detail::ctx(), terrain.id(), p.x, p.y, radius, falloff);
+}
+Body bodyAt(const ::Engine::Entity& terrain, Vec2 p) { return bodyOf(wa::bodyAt(detail::ctx(), terrain.id(), p.x, p.y)); }
+WaterLevel levelAt(const ::Engine::Entity& terrain, Vec2 p)
+{
+    WaterLevel l;
+    l.isWet = wa::levelAt(detail::ctx(), terrain.id(), p.x, p.y, l.level);
+    if (!l.isWet) l.level = 0.0f;
+    return l;
+}
+Body lakeBody(const ::Engine::Entity& spline) { return bodyOf(wa::lakeBody(detail::ctx(), spline.id())); }
+::Engine::Entity lakeSpline(const ::Engine::Entity& terrain, Body body)
+{
+    return ::Engine::Entity(wa::lakeSpline(detail::ctx(), terrain.id(), idOf(body)));
+}
+int wetCellCount(const ::Engine::Entity& terrain, Body body)
+{
+    return wa::wetCells(detail::ctx(), terrain.id(), idOf(body));
+}
+WaterSurface surfaceAt(Vec2 p)
+{
+    WaterSurface s;
+    s.isWet = wa::surfaceAt(detail::ctx(), p.x, p.y, s.height);
+    if (!s.isWet) s.height = 0.0f;
+    return s;
+}
+float depthAt(Vec2 p) { return wa::depthAt(detail::ctx(), p.x, p.y); }
+Vec3 flowAt(Vec2 p) { return wa::flowAt(detail::ctx(), p.x, p.y); }
+float submergedShare(const ::Engine::Entity& entity) { return wa::submerged(detail::ctx(), entity.id()); }
+float buoyancy(const ::Engine::Entity& entity) { return wa::buoyancy(detail::ctx(), entity.id()); }
+void disturb(Vec2 p, float radius, float strength) { wa::disturb(detail::ctx(), p.x, p.y, radius, strength); }
+bool setFlow(const ::Engine::Entity& terrain, Body body, Vec2 flow)
+{
+    return wa::setFlow(detail::ctx(), terrain.id(), idOf(body), flow.x, flow.y);
+}
+namespace WaterBody {
+bool isValid(::Engine::WaterBody body) { return body.id() > 0 && body.id() <= 65535; }
+} // namespace WaterBody
+} // namespace World::Water
+
+namespace World {
+EntityWater::EntityWater(const ::Engine::Entity& e) : m_entity(e.id()) {}
+::Engine::WaterBody EntityWater::createLake(const ::Engine::Entity& spline, float level, bool dig,
+                                            float depth, float bank) const
+{ return Water::createLake(m_entity, spline, level, dig, depth, bank); }
+::Engine::WaterBody EntityWater::createLakeAtGround(const ::Engine::Entity& spline, float above, bool dig,
+                                                    float depth, float bank) const
+{ return Water::createLakeAtGround(m_entity, spline, above, dig, depth, bank); }
+int EntityWater::reshapeLake() const                        { return Water::reshapeLake(m_entity); }
+int EntityWater::digLake(float depth, float bank) const     { return Water::digLake(m_entity, depth, bank); }
+bool EntityWater::setLakeLevel(float level) const           { return Water::setLakeLevel(m_entity, level); }
+bool EntityWater::removeLake() const                        { return Water::removeLake(m_entity); }
+::Engine::Entity EntityWater::convertToLake(::Engine::WaterBody b) const { return Water::convertToLake(m_entity, b); }
+int EntityWater::paint(Vec2 p, float r, float f) const      { return Water::paint(m_entity, p, r, f); }
+int EntityWater::erase(Vec2 p, float r, float f) const      { return Water::erase(m_entity, p, r, f); }
+::Engine::WaterBody EntityWater::bodyAt(Vec2 p) const       { return Water::bodyAt(m_entity, p); }
+Water::WaterLevel EntityWater::levelAt(Vec2 p) const        { return Water::levelAt(m_entity, p); }
+::Engine::WaterBody EntityWater::lakeBody() const           { return Water::lakeBody(m_entity); }
+::Engine::Entity EntityWater::lakeSpline(::Engine::WaterBody b) const { return Water::lakeSpline(m_entity, b); }
+int EntityWater::wetCellCount(::Engine::WaterBody b) const  { return Water::wetCellCount(m_entity, b); }
+float EntityWater::submergedShare() const                   { return Water::submergedShare(m_entity); }
+float EntityWater::buoyancy() const                         { return Water::buoyancy(m_entity); }
+bool EntityWater::setFlow(::Engine::WaterBody b, Vec2 flow) const { return Water::setFlow(m_entity, b, flow); }
+} // namespace World
+
+// Environment and Weather: generated from the field lists (EnvironmentFields.h),
+// forwarding to the HE::api::env pair of each field.
+namespace World::Environment {
+namespace ev = HE::api::env;
+namespace {
+// An int the component holds as one of the enum's entries; anything else is
+// clamped into its range.
+template <typename E> E clampEnum(int v)
+{
+    const int n = static_cast<int>(enumDesc(E{}).entries.size());
+    return static_cast<E>(std::clamp(v, 0, n - 1));
+}
+} // namespace
+#define HE_ENV_IMPL_FLOAT_Weather(m, Name)
+#define HE_ENV_IMPL_FLOAT_Environment(m, Name)                                            \
+    float m() { return ev::get##Name(detail::ctx()); }                                    \
+    void set##Name(float value) { ev::set##Name(detail::ctx(), value); }
+#define HE_ENV_IMPL_FLOAT(m, Name, disp, Module) HE_ENV_IMPL_FLOAT_##Module(m, Name)
+#define HE_ENV_IMPL_BOOL(m, Name, disp, Pub)                                              \
+    bool is##Pub() { return ev::get##Name(detail::ctx()); }                               \
+    void set##Pub(bool value) { ev::set##Name(detail::ctx(), value); }
+#define HE_ENV_IMPL_INT(m, Name, disp, Enum)                                              \
+    Enum m() { return clampEnum<Enum>(ev::get##Name(detail::ctx())); }                    \
+    void set##Name(Enum value)                                                            \
+    { ev::set##Name(detail::ctx(), static_cast<int>(clampEnum<Enum>(static_cast<int>(value)))); }
+#define HE_ENV_IMPL_COLOR(m, Name, disp)                                                  \
+    Color m() { return Color(ev::get##Name(detail::ctx()), 1.0f); }                       \
+    void set##Name(Color color) { ev::set##Name(detail::ctx(), Vec3(color)); }
+HE_ENV_FIELDS_FLOAT(HE_ENV_IMPL_FLOAT)
+HE_ENV_FIELDS_BOOL(HE_ENV_IMPL_BOOL)
+HE_ENV_FIELDS_INT(HE_ENV_IMPL_INT)
+HE_ENV_FIELDS_COLOR(HE_ENV_IMPL_COLOR)
+#undef HE_ENV_IMPL_FLOAT
+#undef HE_ENV_IMPL_FLOAT_Environment
+#undef HE_ENV_IMPL_FLOAT_Weather
+#undef HE_ENV_IMPL_BOOL
+#undef HE_ENV_IMPL_INT
+#undef HE_ENV_IMPL_COLOR
+} // namespace World::Environment
+
+namespace World::Weather {
+namespace ev = HE::api::env;
+#define HE_WX_IMPL_FLOAT_Environment(m, Name)
+#define HE_WX_IMPL_FLOAT_Weather(m, Name)                                                 \
+    float m() { return ev::get##Name(detail::ctx()); }                                    \
+    void set##Name(float value) { ev::set##Name(detail::ctx(), value); }
+#define HE_WX_IMPL_FLOAT(m, Name, disp, Module) HE_WX_IMPL_FLOAT_##Module(m, Name)
+HE_ENV_FIELDS_FLOAT(HE_WX_IMPL_FLOAT)
+#undef HE_WX_IMPL_FLOAT
+#undef HE_WX_IMPL_FLOAT_Weather
+#undef HE_WX_IMPL_FLOAT_Environment
+} // namespace World::Weather
+
+namespace World::Trails {
+namespace tr = HE::api::trail;
+void stampFootprint(Vec2 p, float length, float width, float yawDegrees, float depth, TrailSurface surface)
+{
+    tr::footprint(detail::ctx(), p.x, p.y, length, width, yawDegrees, depth, static_cast<int>(surface));
+}
+void stampCapsule(Vec2 from, Vec2 to, float radius, float depth, TrailSurface surface)
+{
+    tr::press(detail::ctx(), from.x, from.y, to.x, to.y, radius, depth, static_cast<int>(surface));
+}
+void plowCapsule(Vec2 from, Vec2 to, float radius, float depth, float bermWidth, float bermHeight,
+                 TrailSurface surface)
+{
+    tr::drag(detail::ctx(), from.x, from.y, to.x, to.y, radius, depth, bermWidth, bermHeight,
+             static_cast<int>(surface));
+}
+float depthAt(Vec2 p) { return tr::depthAt(detail::ctx(), p.x, p.y); }
+float heightOffsetAt(Vec2 p) { return tr::heightAt(detail::ctx(), p.x, p.y); }
+void clear() { tr::clear(detail::ctx()); }
+bool saveToSaveGame() { return tr::save(detail::ctx()); }
+bool loadFromSaveGame(float elapsedSeconds) { return tr::load(detail::ctx(), elapsedSeconds); }
+} // namespace World::Trails
 
 } // namespace Engine

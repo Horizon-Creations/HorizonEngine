@@ -3064,6 +3064,432 @@
   ],
   "action": "split"
  },
+ "env.getAuroraColor": {
+  "targets": [
+   "World.Environment.auroraColor"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraColorTop": {
+  "targets": [
+   "World.Environment.auroraColorTop"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraFragmentation": {
+  "targets": [
+   "World.Environment.auroraFragmentation"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraHeight": {
+  "targets": [
+   "World.Environment.auroraHeight"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraIntensity": {
+  "targets": [
+   "World.Environment.auroraIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getAutoAdvance": {
+  "targets": [
+   "World.Environment.isAutoAdvanceEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getCirrusAmount": {
+  "targets": [
+   "World.Environment.cirrusAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getCirrusSeed": {
+  "targets": [
+   "World.Environment.cirrusSeed"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudCoverage": {
+  "targets": [
+   "World.Environment.cloudCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudDensity": {
+  "targets": [
+   "World.Environment.cloudDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudDomeHeight": {
+  "targets": [
+   "World.Environment.cloudDomeHeight"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudEvolution": {
+  "targets": [
+   "World.Environment.cloudEvolution"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudFluffiness": {
+  "targets": [
+   "World.Environment.cloudFluffiness"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudHeight": {
+  "targets": [
+   "World.Environment.cloudHeight"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudInterShadows": {
+  "targets": [
+   "World.Environment.isCloudInterShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudMode": {
+  "targets": [
+   "World.Environment.cloudMode"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudQuality": {
+  "targets": [
+   "World.Environment.cloudQuality"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudShadowStrength": {
+  "targets": [
+   "World.Environment.cloudShadowStrength"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudShadows": {
+  "targets": [
+   "World.Environment.isCloudShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudStyle": {
+  "targets": [
+   "World.Environment.cloudStyle"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudTint": {
+  "targets": [
+   "World.Environment.cloudTint"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudType": {
+  "targets": [
+   "World.Environment.cloudType"
+  ],
+  "action": "rename"
+ },
+ "env.getContrailAmount": {
+  "targets": [
+   "World.Environment.contrailAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getCycleSeconds": {
+  "targets": [
+   "World.Environment.cycleSeconds"
+  ],
+  "action": "rename"
+ },
+ "env.getDayNightCycle": {
+  "targets": [
+   "World.Environment.isDayNightCycleEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getFlash": {
+  "targets": [
+   "World.Weather.flash"
+  ],
+  "action": "rename"
+ },
+ "env.getFogAlbedo": {
+  "targets": [
+   "World.Environment.fogAlbedo"
+  ],
+  "action": "rename"
+ },
+ "env.getFogAnisotropy": {
+  "targets": [
+   "World.Environment.fogAnisotropy"
+  ],
+  "action": "rename"
+ },
+ "env.getFogBankBaseY": {
+  "targets": [
+   "World.Environment.fogBankBaseY"
+  ],
+  "action": "rename"
+ },
+ "env.getFogBankDensity": {
+  "targets": [
+   "World.Environment.fogBankDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getFogBankThickness": {
+  "targets": [
+   "World.Environment.fogBankThickness"
+  ],
+  "action": "rename"
+ },
+ "env.getFogDensity": {
+  "targets": [
+   "World.Environment.fogDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getFogHeightFalloff": {
+  "targets": [
+   "World.Environment.fogHeightFalloff"
+  ],
+  "action": "rename"
+ },
+ "env.getFogLocalLightScatter": {
+  "targets": [
+   "World.Environment.fogLocalLightScatter"
+  ],
+  "action": "rename"
+ },
+ "env.getFogMode": {
+  "targets": [
+   "World.Environment.fogMode"
+  ],
+  "action": "rename"
+ },
+ "env.getFogNoiseAmount": {
+  "targets": [
+   "World.Environment.fogNoiseAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getFogNoiseScale": {
+  "targets": [
+   "World.Environment.fogNoiseScale"
+  ],
+  "action": "rename"
+ },
+ "env.getFogQuality": {
+  "targets": [
+   "World.Environment.fogQuality"
+  ],
+  "action": "rename"
+ },
+ "env.getFogVolumeDistance": {
+  "targets": [
+   "World.Environment.fogVolumeDistance"
+  ],
+  "action": "rename"
+ },
+ "env.getGodRays": {
+  "targets": [
+   "World.Environment.godRays"
+  ],
+  "action": "rename"
+ },
+ "env.getLensFlare": {
+  "targets": [
+   "World.Environment.lensFlare"
+  ],
+  "action": "rename"
+ },
+ "env.getLowResClouds": {
+  "targets": [
+   "World.Environment.isLowResCloudsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getMilkyWayIntensity": {
+  "targets": [
+   "World.Environment.milkyWayIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonColor": {
+  "targets": [
+   "World.Environment.moonColor"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonCycleDays": {
+  "targets": [
+   "World.Environment.moonCycleDays"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonIntensity": {
+  "targets": [
+   "World.Environment.moonIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonPhase": {
+  "targets": [
+   "World.Environment.moonPhase"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonPhaseAuto": {
+  "targets": [
+   "World.Environment.isMoonPhaseAutomatic"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaColor": {
+  "targets": [
+   "World.Environment.nebulaColor"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaColor2": {
+  "targets": [
+   "World.Environment.nebulaColor2"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaColor3": {
+  "targets": [
+   "World.Environment.nebulaColor3"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaCoverage": {
+  "targets": [
+   "World.Environment.nebulaCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaIntensity": {
+  "targets": [
+   "World.Environment.nebulaIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaQuality": {
+  "targets": [
+   "World.Environment.nebulaQuality"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaSeed": {
+  "targets": [
+   "World.Environment.nebulaSeed"
+  ],
+  "action": "rename"
+ },
+ "env.getRainAmount": {
+  "targets": [
+   "World.Weather.rainAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getShootingStars": {
+  "targets": [
+   "World.Environment.shootingStars"
+  ],
+  "action": "rename"
+ },
+ "env.getSnowAmount": {
+  "targets": [
+   "World.Weather.snowAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getStarBrightness": {
+  "targets": [
+   "World.Environment.starBrightness"
+  ],
+  "action": "rename"
+ },
+ "env.getStarColor": {
+  "targets": [
+   "World.Environment.starColor"
+  ],
+  "action": "rename"
+ },
+ "env.getStarDensity": {
+  "targets": [
+   "World.Environment.starDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getStarGlow": {
+  "targets": [
+   "World.Environment.starGlow"
+  ],
+  "action": "rename"
+ },
+ "env.getStarSize": {
+  "targets": [
+   "World.Environment.starSize"
+  ],
+  "action": "rename"
+ },
+ "env.getStarSizeVariation": {
+  "targets": [
+   "World.Environment.starSizeVariation"
+  ],
+  "action": "rename"
+ },
+ "env.getStarTwinkle": {
+  "targets": [
+   "World.Environment.starTwinkle"
+  ],
+  "action": "rename"
+ },
+ "env.getSunColor": {
+  "targets": [
+   "World.Environment.sunColor"
+  ],
+  "action": "rename"
+ },
+ "env.getSunIntensity": {
+  "targets": [
+   "World.Environment.sunIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getTimeOfDay": {
+  "targets": [
+   "World.Environment.timeOfDay"
+  ],
+  "action": "rename"
+ },
+ "env.getWetness": {
+  "targets": [
+   "World.Weather.wetness"
+  ],
+  "action": "rename"
+ },
+ "env.getWindDirection": {
+  "targets": [
+   "World.Weather.windDirection"
+  ],
+  "action": "rename"
+ },
+ "env.getWindSpeed": {
+  "targets": [
+   "World.Weather.windSpeed"
+  ],
+  "action": "rename"
+ },
  "env.set<Name>:BOOL": {
   "targets": [
    "World.Environment.set<Field>Enabled"
@@ -3087,6 +3513,432 @@
    "World.Environment.set<Field>"
   ],
   "action": "split"
+ },
+ "env.setAuroraColor": {
+  "targets": [
+   "World.Environment.setAuroraColor"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraColorTop": {
+  "targets": [
+   "World.Environment.setAuroraColorTop"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraFragmentation": {
+  "targets": [
+   "World.Environment.setAuroraFragmentation"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraHeight": {
+  "targets": [
+   "World.Environment.setAuroraHeight"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraIntensity": {
+  "targets": [
+   "World.Environment.setAuroraIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setAutoAdvance": {
+  "targets": [
+   "World.Environment.setAutoAdvanceEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setCirrusAmount": {
+  "targets": [
+   "World.Environment.setCirrusAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setCirrusSeed": {
+  "targets": [
+   "World.Environment.setCirrusSeed"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudCoverage": {
+  "targets": [
+   "World.Environment.setCloudCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudDensity": {
+  "targets": [
+   "World.Environment.setCloudDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudDomeHeight": {
+  "targets": [
+   "World.Environment.setCloudDomeHeight"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudEvolution": {
+  "targets": [
+   "World.Environment.setCloudEvolution"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudFluffiness": {
+  "targets": [
+   "World.Environment.setCloudFluffiness"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudHeight": {
+  "targets": [
+   "World.Environment.setCloudHeight"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudInterShadows": {
+  "targets": [
+   "World.Environment.setCloudInterShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudMode": {
+  "targets": [
+   "World.Environment.setCloudMode"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudQuality": {
+  "targets": [
+   "World.Environment.setCloudQuality"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudShadowStrength": {
+  "targets": [
+   "World.Environment.setCloudShadowStrength"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudShadows": {
+  "targets": [
+   "World.Environment.setCloudShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudStyle": {
+  "targets": [
+   "World.Environment.setCloudStyle"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudTint": {
+  "targets": [
+   "World.Environment.setCloudTint"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudType": {
+  "targets": [
+   "World.Environment.setCloudType"
+  ],
+  "action": "rename"
+ },
+ "env.setContrailAmount": {
+  "targets": [
+   "World.Environment.setContrailAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setCycleSeconds": {
+  "targets": [
+   "World.Environment.setCycleSeconds"
+  ],
+  "action": "rename"
+ },
+ "env.setDayNightCycle": {
+  "targets": [
+   "World.Environment.setDayNightCycleEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setFlash": {
+  "targets": [
+   "World.Weather.setFlash"
+  ],
+  "action": "rename"
+ },
+ "env.setFogAlbedo": {
+  "targets": [
+   "World.Environment.setFogAlbedo"
+  ],
+  "action": "rename"
+ },
+ "env.setFogAnisotropy": {
+  "targets": [
+   "World.Environment.setFogAnisotropy"
+  ],
+  "action": "rename"
+ },
+ "env.setFogBankBaseY": {
+  "targets": [
+   "World.Environment.setFogBankBaseY"
+  ],
+  "action": "rename"
+ },
+ "env.setFogBankDensity": {
+  "targets": [
+   "World.Environment.setFogBankDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setFogBankThickness": {
+  "targets": [
+   "World.Environment.setFogBankThickness"
+  ],
+  "action": "rename"
+ },
+ "env.setFogDensity": {
+  "targets": [
+   "World.Environment.setFogDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setFogHeightFalloff": {
+  "targets": [
+   "World.Environment.setFogHeightFalloff"
+  ],
+  "action": "rename"
+ },
+ "env.setFogLocalLightScatter": {
+  "targets": [
+   "World.Environment.setFogLocalLightScatter"
+  ],
+  "action": "rename"
+ },
+ "env.setFogMode": {
+  "targets": [
+   "World.Environment.setFogMode"
+  ],
+  "action": "rename"
+ },
+ "env.setFogNoiseAmount": {
+  "targets": [
+   "World.Environment.setFogNoiseAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setFogNoiseScale": {
+  "targets": [
+   "World.Environment.setFogNoiseScale"
+  ],
+  "action": "rename"
+ },
+ "env.setFogQuality": {
+  "targets": [
+   "World.Environment.setFogQuality"
+  ],
+  "action": "rename"
+ },
+ "env.setFogVolumeDistance": {
+  "targets": [
+   "World.Environment.setFogVolumeDistance"
+  ],
+  "action": "rename"
+ },
+ "env.setGodRays": {
+  "targets": [
+   "World.Environment.setGodRays"
+  ],
+  "action": "rename"
+ },
+ "env.setLensFlare": {
+  "targets": [
+   "World.Environment.setLensFlare"
+  ],
+  "action": "rename"
+ },
+ "env.setLowResClouds": {
+  "targets": [
+   "World.Environment.setLowResCloudsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setMilkyWayIntensity": {
+  "targets": [
+   "World.Environment.setMilkyWayIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonColor": {
+  "targets": [
+   "World.Environment.setMoonColor"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonCycleDays": {
+  "targets": [
+   "World.Environment.setMoonCycleDays"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonIntensity": {
+  "targets": [
+   "World.Environment.setMoonIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonPhase": {
+  "targets": [
+   "World.Environment.setMoonPhase"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonPhaseAuto": {
+  "targets": [
+   "World.Environment.setMoonPhaseAutomatic"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaColor": {
+  "targets": [
+   "World.Environment.setNebulaColor"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaColor2": {
+  "targets": [
+   "World.Environment.setNebulaColor2"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaColor3": {
+  "targets": [
+   "World.Environment.setNebulaColor3"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaCoverage": {
+  "targets": [
+   "World.Environment.setNebulaCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaIntensity": {
+  "targets": [
+   "World.Environment.setNebulaIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaQuality": {
+  "targets": [
+   "World.Environment.setNebulaQuality"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaSeed": {
+  "targets": [
+   "World.Environment.setNebulaSeed"
+  ],
+  "action": "rename"
+ },
+ "env.setRainAmount": {
+  "targets": [
+   "World.Weather.setRainAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setShootingStars": {
+  "targets": [
+   "World.Environment.setShootingStars"
+  ],
+  "action": "rename"
+ },
+ "env.setSnowAmount": {
+  "targets": [
+   "World.Weather.setSnowAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setStarBrightness": {
+  "targets": [
+   "World.Environment.setStarBrightness"
+  ],
+  "action": "rename"
+ },
+ "env.setStarColor": {
+  "targets": [
+   "World.Environment.setStarColor"
+  ],
+  "action": "rename"
+ },
+ "env.setStarDensity": {
+  "targets": [
+   "World.Environment.setStarDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setStarGlow": {
+  "targets": [
+   "World.Environment.setStarGlow"
+  ],
+  "action": "rename"
+ },
+ "env.setStarSize": {
+  "targets": [
+   "World.Environment.setStarSize"
+  ],
+  "action": "rename"
+ },
+ "env.setStarSizeVariation": {
+  "targets": [
+   "World.Environment.setStarSizeVariation"
+  ],
+  "action": "rename"
+ },
+ "env.setStarTwinkle": {
+  "targets": [
+   "World.Environment.setStarTwinkle"
+  ],
+  "action": "rename"
+ },
+ "env.setSunColor": {
+  "targets": [
+   "World.Environment.setSunColor"
+  ],
+  "action": "rename"
+ },
+ "env.setSunIntensity": {
+  "targets": [
+   "World.Environment.setSunIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setTimeOfDay": {
+  "targets": [
+   "World.Environment.setTimeOfDay"
+  ],
+  "action": "rename"
+ },
+ "env.setWetness": {
+  "targets": [
+   "World.Weather.setWetness"
+  ],
+  "action": "rename"
+ },
+ "env.setWindDirection": {
+  "targets": [
+   "World.Weather.setWindDirection"
+  ],
+  "action": "rename"
+ },
+ "env.setWindSpeed": {
+  "targets": [
+   "World.Weather.setWindSpeed"
+  ],
+  "action": "rename"
  },
  "event:BeginPlay": {
   "targets": [
@@ -6676,7 +7528,8 @@
  },
  "water.pollImmersion": {
   "targets": [
-   "World.Water.onEnterWater"
+   "World.Water.onEnterWater",
+   "World.Water.onLeaveWater"
   ],
   "action": "replaced"
  },

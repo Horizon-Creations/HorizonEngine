@@ -301,6 +301,11 @@ public:
     { fireEvent("OnCollisionEnter", 0, eventArgs({ Value::ofInt(other), contact })); }
     virtual void onCollisionExit(int other)
     { fireEvent("OnCollisionExit", 0, Value::ofInt(other)); }
+    // World.Water's events: the entity, its speed through the surface, its centre.
+    virtual void onEnterWater(int entity, float speed, const glm::vec3& position)
+    { fireEvent("OnEnterWater", 0, eventArgs({ Value::ofInt(entity), Value::ofFloat(speed), Value::ofVec3(position) })); }
+    virtual void onLeaveWater(int entity, float speed, const glm::vec3& position)
+    { fireEvent("OnLeaveWater", 0, eventArgs({ Value::ofInt(entity), Value::ofFloat(speed), Value::ofVec3(position) })); }
     // Animation notifies on an Entity class; the argument is the notify's name,
     // which is the whole of what one carries. No element: a notify belongs to the
     // entity being animated, not to any part of a widget.

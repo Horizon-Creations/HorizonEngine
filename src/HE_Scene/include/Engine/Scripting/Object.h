@@ -8,6 +8,8 @@
 #include <Engine/EngineTypes.h>
 #include <string>
 
+namespace Engine { class Entity; }
+
 namespace Engine::Scripting {
 
 class Object
@@ -29,6 +31,15 @@ public:
     virtual void onInputReleased(const std::string& action) { (void)action; }
     virtual void onInputAxis(const std::string& action, float value) { (void)action; (void)value; }
     virtual void onInputAxis2D(const std::string& action, Vec2 value) { (void)action; (void)value; }
+
+    // World::Water's events: a body went into the water / came out of it. They
+    // reach the Game Instance, the level script and the class on that entity.
+    // `speed` is m/s through the surface (0 for an exit over the shore),
+    // `position` the body's centre of mass.
+    virtual void onEnterWater(const ::Engine::Entity& entity, float speed, Vec3 position)
+    { (void)entity; (void)speed; (void)position; }
+    virtual void onLeaveWater(const ::Engine::Entity& entity, float speed, Vec3 position)
+    { (void)entity; (void)speed; (void)position; }
 };
 
 // The one app-wide object: lives across levels.

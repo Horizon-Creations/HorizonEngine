@@ -766,7 +766,7 @@ static int lua_engine_dispatch(lua_State* L)
     {
         if (fn->results[i].isArray)
         {
-            // A LIST result (physics.raycastAll, pollJointBroken, water.pollImmersion…) is ONE
+            // A LIST result (physics.raycastAll, pollJointBroken…) is ONE
             // table, whatever the element type. luaPushValue below goes by the declared TYPE
             // alone, so without this a list of ints came back as the number 0 and the row was
             // unusable from Lua. A row that returned nothing for a list result is an empty list.

@@ -1942,6 +1942,22 @@ void Runtime::fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& c
     dispatchToListeners(id, ev, "OnCollisionEnter", args);
 }
 
+#define HE_HC_WATER_EVENT(fn, name, hook)                                                     \
+    void Runtime::fn(InstanceId id, uint32_t entity, float speed, const glm::vec3& position)  \
+    {                                                                                         \
+        Inst* i = find(id);                                                                   \
+        if (!i) return;                                                                       \
+        const Value args = eventArgs({ Value::ofInt((int)entity), Value::ofFloat(speed),      \
+                                       Value::ofVec3(position) });                            \
+        if (i->compiled) i->compiled->hook((int)entity, speed, position);                     \
+        else runEventOnLevel(*i, id, name, 0, args);                                          \
+        static const EventId ev = eventId(name);                                              \
+        dispatchToListeners(id, ev, name, args);                                              \
+    }
+HE_HC_WATER_EVENT(fireOnEnterWater, "OnEnterWater", onEnterWater)
+HE_HC_WATER_EVENT(fireOnLeaveWater, "OnLeaveWater", onLeaveWater)
+#undef HE_HC_WATER_EVENT
+
 // The animation notifies: one String argument (the notify's name), no element.
 // Neither macro above fits — the value events carry an element, the entity events
 // carry an int — and three of them is where a third macro finally earns itself,

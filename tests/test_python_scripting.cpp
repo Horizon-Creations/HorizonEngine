@@ -18,7 +18,8 @@
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // on_cheat_detected + horizon.anticheat.*
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
-#include <HorizonScene/AudioEngine.h>   // a host service the plugin can only read across the module boundary
+#include <HorizonScene/CollisionSystem.h>               // delivers onEnterWater
+#include <HorizonScene/AudioEngine.h>  // a host service the plugin can only read across the module boundary
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/ParticleSystemComponent.h>   // the emitter handle
 #include <HorizonScene/Components/CameraComponent.h>           // the CameraShake asset
@@ -1631,36 +1632,35 @@ TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_ch
     rt.onVariableChanged = nullptr;
 }
 
-// The water group's physics rows (Thema 179 step 5) reach Python as horizon.water.*, the same
+// The water physics rows (Thema 179 step 5) reach Python as Engine.World.Water.*, the same
 // rows Lua and HorizonCode call. Asserted INSIDE the script, so a wrong answer is a raised
 // error and not a position that happens to look right. No physics world is wired in, so the
-// clock stands at 0 and the event lists are empty - the lists themselves are what is checked.
+// clock stands at 0. A position is two numbers (world X, Z).
 static const char* kPyWater = R"py(
 import horizon, Engine
 
 class WaterUser(horizon.Behavior):
     def on_start(self):
-        wet, y = horizon.water.surfaceAt(0.0, 0.0)
+        W = Engine.World.Water
+        wet, y = W.surfaceAt(0.0, 0.0)
         assert wet
         assert 2.5 < y < 3.5, y                      # the lake's level is 3, the waves are +/- 0.24
-        assert 2.5 < horizon.water.depthAt(0.0, 0.0) < 3.5
-        wet2, y2 = horizon.water.surfaceAt(50.0, 50.0)
+        assert 2.5 < W.depthAt(0.0, 0.0) < 3.5
+        wet2, y2 = W.surfaceAt(50.0, 50.0)
         assert not wet2                              # off the landscape
-        assert horizon.water.depthAt(50.0, 50.0) == 0.0
-        assert tuple(horizon.water.flowAt(0.0, 0.0)) == (0.0, 0.0, 0.0)
-        assert horizon.water.setFlow(LAND, LAKE, 0.0, 2.0)
-        fx, fy, fz = horizon.water.flowAt(0.0, 0.0)
+        assert W.depthAt(50.0, 50.0) == 0.0
+        assert tuple(W.flowAt(0.0, 0.0)) == (0.0, 0.0, 0.0)
+        assert W.setFlow(LAND, LAKE, 0.0, 2.0)
+        fx, fy, fz = W.flowAt(0.0, 0.0)
         assert abs(fz - 2.0) < 1e-4 and fx == 0.0, (fx, fz)
-        assert not horizon.water.setFlow(LAND, LAKE + 40, 0.0, 2.0)   # no such body
-        who, entered, speed, where = horizon.water.pollImmersion()
-        assert who == [] and entered == [] and speed == [] and where == []
-        assert horizon.water.submerged(self.entity_id) == 0.0
-        assert horizon.water.buoyancy(self.entity_id) == 0.0
-        horizon.water.disturb(0.0, 0.0, 1.0, 0.5)    # no physics world to hold it: quietly nothing
+        assert not W.setFlow(LAND, LAKE + 40, 0.0, 2.0)   # no such body
+        assert W.submergedShare(self.entity_id) == 0.0
+        assert W.buoyancy(self.entity_id) == 0.0
+        W.disturb(0.0, 0.0, 1.0, 0.5)                # no physics world to hold it: quietly nothing
         Engine.World.Transform.setPosition(self.entity_id, 1.0, 0.0, 0.0)
 )py";
 
-TEST_CASE("ScriptContext: registry-driven horizon.water.* physics rows (Python)")
+TEST_CASE("ScriptContext: registry-driven Engine.World.Water physics rows (Python)")
 {
     HorizonWorld world;
     const auto land = world.createEntity("Landscape");
@@ -1691,23 +1691,23 @@ TEST_CASE("ScriptContext: registry-driven horizon.water.* physics rows (Python)"
     CHECK(terrain.water.findBody(lake)->physics.flow.y == doctest::Approx(2.0f));   // and setFlow reached the lake
 }
 
-// The Python example of the manual (Systems, Water Physics), word for word: the text a reader
-// copies is a script that runs. (The Lua one is in test_water_api.cpp.)
+// The manual's Python water example (Systems, Water Physics) in its event form: the entry
+// arrives as onEnterWater(entity, speed, position) on every script instance. (The Lua one is in
+// test_water_api.cpp.) The website's text still polls and has to follow (docs step).
 static const char* kPyManualSplash = R"py(import horizon, Engine
 
 class Splash(horizon.Behavior):
     # Rings and a log line where something heavy hits the water, and a wading check.
-    def on_update(self, dt):
-        who, entered, speed, where = horizon.water.pollImmersion()
-        for i in range(len(who)):
-            if entered[i] and speed[i] > 2.0:
-                x, y, z = where[i]                   # a vec3 in a list is [x, y, z]
-                horizon.water.disturb(x, z, 1.0, min(1.0, speed[i] / 6.0))
-                Engine.Core.Log.info(f"entity {who[i]} hit the water at {speed[i]:.1f} m/s")
+    def onEnterWater(self, entity, speed, position):
+        if speed > 2.0:
+            x, y, z = position                   # a vec3 argument is [x, y, z]
+            Engine.World.Water.disturb(x, z, 1.0, min(1.0, speed / 6.0))
+            Engine.Core.Log.info(f"entity {entity} hit the water at {speed:.1f} m/s")
 
+    def on_update(self, dt):
         x, y, z = Engine.World.Transform.position(self.entity_id)
-        wet, surface = horizon.water.surfaceAt(x, z)
-        self.wading = wet and surface > y            # the surface is above my feet
+        wet, surface = Engine.World.Water.surfaceAt(x, z)
+        self.wading = wet and surface > y        # the surface is above my feet
 )py";
 
 TEST_CASE("ScriptContext: the manual's Python water example runs, and rings where the crate landed")
@@ -1753,6 +1753,9 @@ TEST_CASE("ScriptContext: the manual's Python water example runs, and rings wher
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     phys.waterRipples().clear();                                         // the physics' own impact ring is not what is asked
 
+    // The one drain both applications call delivers the entry to the script.
+    CollisionSystem::dispatch(phys, world, ctx, { { static_cast<uint32_t>(crate), id } });
+    CHECK(ctx.lastError().empty());
     CHECK(ctx.callOnUpdate(id, 0.016f));
     CHECK(ctx.lastError().empty());
 
@@ -1766,7 +1769,7 @@ TEST_CASE("ScriptContext: the manual's Python water example runs, and rings wher
         CHECK(r.pos.y == doctest::Approx(-3.0f).epsilon(0.1));
     }
     CHECK(scripted >= 1);
-    CHECK(phys.pollWaterEvents().empty());                               // the script read the news
+    CHECK(phys.pollWaterEvents().empty());                               // the dispatch took the news
 }
 
 #endif // HE_HAVE_PYTHON

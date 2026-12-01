@@ -669,7 +669,7 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 	{
 		if (fn->results[i].isArray)
 		{
-			// A LIST result (physics.raycastAll, pollJointBroken, water.pollImmersion…) is ONE
+			// A LIST result (physics.raycastAll, pollJointBroken…) is ONE
 			// Python list, whatever the element type. pyAppendValue goes by the declared TYPE
 			// alone, so without this a list of ints came back as the number 0 and the row was
 			// unusable from Python. A row that returned nothing for a list result is [].

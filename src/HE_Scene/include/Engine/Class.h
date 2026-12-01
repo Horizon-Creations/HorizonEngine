@@ -93,6 +93,12 @@ public:
         else (void)other;
     }
 
+    // World.Water's events reach every engine class the engine hands them to.
+    void onEnterWater(int entity, float speed, const glm::vec3& position) override
+    { HE::api::Scope s(m_ctx); m_obj.onEnterWater(::Engine::Entity(static_cast<uint32_t>(entity)), speed, position); }
+    void onLeaveWater(int entity, float speed, const glm::vec3& position) override
+    { HE::api::Scope s(m_ctx); m_obj.onLeaveWater(::Engine::Entity(static_cast<uint32_t>(entity)), speed, position); }
+
     // ── Widgets ──
 #define HE_NATIVE_WIDGET_HOOK(hook, call)                                                   \
     void hook(int elem) override                                                           \

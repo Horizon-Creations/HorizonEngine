@@ -1,9 +1,10 @@
 // Thema 179, step 5: what an author and a script can do with the water physics.
-//   * the rows of the water group that ask the water (surfaceAt, depthAt, flowAt, submerged,
-//     buoyancy), the one that waits for the news (pollImmersion) and the two that act
-//     (disturb, setFlow), through the registry as HorizonCode reaches them, through the
-//     C++ functions behind them, and from Lua (Python has its case in test_python_scripting);
-//   * the event queue under pollImmersion (PhysicsWorld::pollWaterEvents), on real Jolt bodies;
+//   * the rows of World.Water that ask the water (surfaceAt, depthAt, flowAt, submergedShare,
+//     buoyancy) and the two that act (disturb, setFlow), through the registry as HorizonCode
+//     reaches them, through the C++ functions behind them, and from Lua (Python has its case
+//     in test_python_scripting);
+//   * the event queue under OnEnterWater / OnLeaveWater (PhysicsWorld::pollWaterEvents), on real
+//     Jolt bodies, and its delivery to HorizonCode and Lua (CollisionSystem);
 //   * the editor's side of the same settings: the calls the Water tab and the Rigid Body rows
 //     make, saved, loaded, undone, and still what the physics does afterwards.
 // The model underneath is tested in test_water_query.cpp (the query, the settings in the scene
@@ -21,6 +22,8 @@
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/CollisionSystem.h>
+#include <HorizonCode/HorizonCodeRuntime.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <HorizonScene/WaterField.h>
 #include <HorizonScene/WaterQuery.h>
@@ -51,6 +54,7 @@ namespace
 
     Value F(float v) { return Value::ofFloat(v); }
     Value I(int v)   { return Value::ofInt(v); }
+    Value V2(float x, float z) { return Value::ofVec2({ x, z }); }   // a world position on the ground
     int   asInt(Entity e) { return static_cast<int>(static_cast<uint32_t>(e)); }
 
     std::vector<Value> call(Ctx& c, const char* id, std::vector<Value> args = {})
@@ -133,7 +137,8 @@ namespace
         static uint32_t id(Entity e) { return static_cast<uint32_t>(e); }
     };
 
-    // The events of one poll as plain data, from the four parallel arrays of the row.
+    // The events the physics queued since the last drain, as plain data (the queue
+    // CollisionSystem::dispatch turns into OnEnterWater / OnLeaveWater).
     struct Seen
     {
         int       entity  = 0;
@@ -144,14 +149,10 @@ namespace
 
     std::vector<Seen> poll(Ctx& c)
     {
-        const auto out = call(c, "water.pollImmersion");
-        REQUIRE(out.size() == 4);
-        REQUIRE(out[1].items.size() == out[0].items.size());
-        REQUIRE(out[2].items.size() == out[0].items.size());
-        REQUIRE(out[3].items.size() == out[0].items.size());
         std::vector<Seen> events;
-        for (size_t i = 0; i < out[0].items.size(); ++i)
-            events.push_back({ out[0].items[i].i, out[1].items[i].b, out[2].items[i].f, out[3].items[i].v3 });
+        if (!c.physics) return events;
+        for (const PhysicsWorld::WaterEvent& ev : c.physics->pollWaterEvents())
+            events.push_back({ static_cast<int>(ev.entity), ev.entered, ev.speed, ev.position });
         return events;
     }
 
@@ -179,37 +180,38 @@ TEST_CASE("Water api (physics): the new rows are there, with the shapes a graph 
 {
     using P = HE::api::PinType;
     struct Row { const char* id; bool exec; size_t params; size_t results; };
-    for (const Row& r : { Row{ "water.surfaceAt", false, 2, 2 }, Row{ "water.depthAt", false, 2, 1 },
-                          Row{ "water.flowAt", false, 2, 1 },    Row{ "water.submerged", false, 1, 1 },
-                          Row{ "water.buoyancy", false, 1, 1 },  Row{ "water.pollImmersion", true, 0, 4 },
-                          Row{ "water.disturb", true, 4, 0 },    Row{ "water.setFlow", true, 4, 1 } })
+    for (const Row& r : { Row{ "World.Water.surfaceAt", false, 1, 2 }, Row{ "World.Water.depthAt", false, 1, 1 },
+                          Row{ "World.Water.flowAt", false, 1, 1 },    Row{ "World.Water.submergedShare", false, 1, 1 },
+                          Row{ "World.Water.buoyancy", false, 1, 1 },
+                          Row{ "World.Water.disturb", true, 3, 0 },    Row{ "World.Water.setFlow", true, 3, 1 } })
     {
         INFO("row: " << r.id);
         const HE::api::ApiFn* fn = HE::api::find(r.id);
         REQUIRE(fn != nullptr);
-        CHECK(std::string(fn->category) == "Water");
+        CHECK(std::string(fn->category) == "World » Water");   // the add menu groups Module » Submodule
         CHECK(fn->isExec == r.exec);
         CHECK(fn->params.size() == r.params);
         CHECK(fn->results.size() == r.results);
-        CHECK(std::string(fn->cppCall).rfind("HE::api::water::", 0) == 0);
+        CHECK(std::string(fn->cppCall).rfind("Engine::World::Water::", 0) == 0);
     }
-    CHECK(HE::api::isScriptGroup("water"));
 
-    const HE::api::ApiFn* surface = HE::api::find("water.surfaceAt");
-    CHECK(surface->results[0].type == P::Bool);       // wet, then the height: read Wet first
+    const HE::api::ApiFn* surface = HE::api::find("World.Water.surfaceAt");
+    CHECK(surface->params[0].type == P::Vec2);          // world X, Z
+    CHECK(surface->results[0].type == P::Bool);         // isWet, then the height: read isWet first
     CHECK(surface->results[1].type == P::Float);
-    CHECK(HE::api::find("water.flowAt")->results[0].type == P::Vec3);
+    CHECK(HE::api::find("World.Water.flowAt")->results[0].type == P::Vec3);
 
-    // Index i of each list is one event; all four must be arrays or the pairing is lost.
-    const HE::api::ApiFn* events = HE::api::find("water.pollImmersion");
-    CHECK(events->results[0].type == P::Int);
-    CHECK(events->results[1].type == P::Bool);
-    CHECK(events->results[2].type == P::Float);
-    CHECK(events->results[3].type == P::Vec3);
-    for (const auto& res : events->results)
+    // Entering and leaving are events with three values each, not a row to poll.
+    CHECK(HE::api::find("water.pollImmersion") == nullptr);
+    for (const char* name : { "OnEnterWater", "OnLeaveWater" })
     {
-        INFO("result: " << res.name);
-        CHECK(res.isArray);
+        INFO("event: " << name);
+        const HorizonCode::EngineEventDesc* e = HorizonCode::findEngineEvent(name);
+        REQUIRE(e != nullptr);
+        REQUIRE(e->args.size() == 3);
+        CHECK(e->args[0].type == P::Int);               // the entity
+        CHECK(e->args[1].type == P::Float);             // its speed through the surface
+        CHECK(e->args[2].type == P::Vec3);              // its centre
     }
 }
 
@@ -225,20 +227,20 @@ TEST_CASE("Water api (physics): surface, depth and flow answer in WORLD space, f
 
     SUBCASE("without a physics world the clock stands at 0")
     {
-        const auto at = call(noPhysics, "water.surfaceAt", { F(30.0f), F(-20.0f) });
+        const auto at = call(noPhysics, "World.Water.surfaceAt", { V2(30.0f, -20.0f) });
         REQUIRE(at.size() == 2);
         CHECK(at[0].b);
         CHECK(at[1].f == doctest::Approx(5.0f + wavesAt(30.0f, -20.0f, 0.0)).epsilon(1.0e-4));
 
         // The depth is the surface over the ground, which is flat at the landscape's own y.
-        CHECK(call(noPhysics, "water.depthAt", { F(30.0f), F(-20.0f) })[0].f == doctest::Approx(at[1].f - 2.0f));
+        CHECK(call(noPhysics, "World.Water.depthAt", { V2(30.0f, -20.0f) })[0].f == doctest::Approx(at[1].f - 2.0f));
 
         // Dry on the bank (the lake ends 20 m from its middle, the landscape 32 m) and off the
         // landscape altogether.
-        const auto dry = call(noPhysics, "water.surfaceAt", { F(55.0f), F(-20.0f) });
+        const auto dry = call(noPhysics, "World.Water.surfaceAt", { V2(55.0f, -20.0f) });
         CHECK_FALSE(dry[0].b);
-        CHECK(call(noPhysics, "water.depthAt", { F(55.0f), F(-20.0f) })[0].f == 0.0f);
-        CHECK_FALSE(call(noPhysics, "water.surfaceAt", { F(500.0f), F(500.0f) })[0].b);
+        CHECK(call(noPhysics, "World.Water.depthAt", { V2(55.0f, -20.0f) })[0].f == 0.0f);
+        CHECK_FALSE(call(noPhysics, "World.Water.surfaceAt", { V2(500.0f, 500.0f) })[0].b);
 
         // The C++ function behind the row says the same thing.
         float h = -1.0f;
@@ -252,10 +254,10 @@ TEST_CASE("Water api (physics): surface, depth and flow answer in WORLD space, f
     {
         pond.start();
         Ctx c = pond.ctx();
-        const float at0 = call(c, "water.surfaceAt", { F(30.0f), F(-20.0f) })[1].f;
+        const float at0 = call(c, "World.Water.surfaceAt", { V2(30.0f, -20.0f) })[1].f;
         pond.step(90);                                  // 1.5 s of simulation
         REQUIRE(pond.phys.simTime() == doctest::Approx(1.5).epsilon(1.0e-6));
-        const float at15 = call(c, "water.surfaceAt", { F(30.0f), F(-20.0f) })[1].f;
+        const float at15 = call(c, "World.Water.surfaceAt", { V2(30.0f, -20.0f) })[1].f;
         CHECK(at15 == doctest::Approx(5.0f + wavesAt(30.0f, -20.0f, pond.phys.simTime())).epsilon(1.0e-4));
         REQUIRE(std::abs(wavesAt(30.0f, -20.0f, 1.5) - wavesAt(30.0f, -20.0f, 0.0)) > 1.0e-3f);
         CHECK(std::abs(at15 - at0) > 1.0e-3f);
@@ -266,13 +268,13 @@ TEST_CASE("Water api (physics): surface, depth and flow answer in WORLD space, f
         p.flow = { 2.0f, 0.0f };                         // 2 m/s along the landscape's +x
         REQUIRE(water::setPhysics(pond.tcRef(), pond.lake, p));
         const glm::vec3 expected = glm::vec3(M * glm::vec4(2.0f, 0.0f, 0.0f, 0.0f));   // a direction: no translation
-        const auto flow = call(noPhysics, "water.flowAt", { F(30.0f), F(-20.0f) })[0].v3;
+        const auto flow = call(noPhysics, "World.Water.flowAt", { V2(30.0f, -20.0f) })[0].v3;
         CHECK(flow.x == doctest::Approx(expected.x).epsilon(1.0e-4));
         CHECK(flow.y == 0.0f);
         CHECK(flow.z == doctest::Approx(expected.z).epsilon(1.0e-4));
         CHECK(glm::length(flow) == doctest::Approx(2.0f).epsilon(1.0e-4));   // turning does not change the speed
         // Still where it is dry.
-        const glm::vec3 none = call(noPhysics, "water.flowAt", { F(55.0f), F(-20.0f) })[0].v3;
+        const glm::vec3 none = call(noPhysics, "World.Water.flowAt", { V2(55.0f, -20.0f) })[0].v3;
         CHECK(glm::length(none) == 0.0f);
     }
 }
@@ -288,10 +290,10 @@ TEST_CASE("Water api (physics): setFlow takes WORLD axes and flowAt gives the sa
     const uint64_t revisionBefore = tc.water.revision;
 
     // 3 m/s along the WORLD +z, wherever the landscape happens to be turned.
-    const auto ok = call(c, "water.setFlow", { land, I(pond.lake), F(0.0f), F(3.0f) });
+    const auto ok = call(c, "World.Water.setFlow", { land, I(pond.lake), V2(0.0f, 3.0f) });
     REQUIRE(ok.size() == 1);
     CHECK(ok[0].b);
-    const glm::vec3 back = call(c, "water.flowAt", { F(30.0f), F(-20.0f) })[0].v3;
+    const glm::vec3 back = call(c, "World.Water.flowAt", { V2(30.0f, -20.0f) })[0].v3;
     CHECK(back.x == doctest::Approx(0.0f).epsilon(1.0e-4));
     CHECK(back.z == doctest::Approx(3.0f).epsilon(1.0e-4));
 
@@ -309,17 +311,17 @@ TEST_CASE("Water api (physics): setFlow takes WORLD axes and flowAt gives the sa
     CHECK(tc.dirty == dirtyBefore);
 
     // Held to the bounds a stored value is held to.
-    CHECK(call(c, "water.setFlow", { land, I(pond.lake), F(1000.0f), F(-1000.0f) })[0].b);
+    CHECK(call(c, "World.Water.setFlow", { land, I(pond.lake), V2(1000.0f, -1000.0f) })[0].b);
     const water::BodyPhysics& held = tc.water.findBody(pond.lake)->physics;
     CHECK(std::abs(held.flow.x) <= water::kMaxFlow);
     CHECK(std::abs(held.flow.y) <= water::kMaxFlow);
 
     // Refused, and nothing changes: no such body, body 0, not a landscape, not a number.
     const water::BodyPhysics before = tc.water.findBody(pond.lake)->physics;
-    CHECK_FALSE(call(c, "water.setFlow", { land, I(99), F(1.0f), F(0.0f) })[0].b);
-    CHECK_FALSE(call(c, "water.setFlow", { land, I(0), F(1.0f), F(0.0f) })[0].b);
-    CHECK_FALSE(call(c, "water.setFlow", { I(asInt(pond.world.createEntity("Not land"))), I(pond.lake), F(1.0f), F(0.0f) })[0].b);
-    CHECK_FALSE(call(c, "water.setFlow", { land, I(pond.lake), F(std::numeric_limits<float>::quiet_NaN()), F(0.0f) })[0].b);
+    CHECK_FALSE(call(c, "World.Water.setFlow", { land, I(99), V2(1.0f, 0.0f) })[0].b);
+    CHECK_FALSE(call(c, "World.Water.setFlow", { land, I(0), V2(1.0f, 0.0f) })[0].b);
+    CHECK_FALSE(call(c, "World.Water.setFlow", { I(asInt(pond.world.createEntity("Not land"))), I(pond.lake), V2(1.0f, 0.0f) })[0].b);
+    CHECK_FALSE(call(c, "World.Water.setFlow", { land, I(pond.lake), V2(std::numeric_limits<float>::quiet_NaN(), 0.0f) })[0].b);
     CHECK(tc.water.findBody(pond.lake)->physics == before);
 }
 
@@ -339,8 +341,8 @@ TEST_CASE("Water api (physics): submerged and buoyancy follow a body in the wate
     Ctx c = pond.ctx();
 
     // Before anything has been served nothing is known: 0, not a guess.
-    CHECK(call(c, "water.submerged", { I(asInt(box)) })[0].f == 0.0f);
-    CHECK(call(c, "water.buoyancy", { I(asInt(box)) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.submergedShare", { I(asInt(box)) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.buoyancy", { I(asInt(box)) })[0].f == 0.0f);
 
     pond.step(360);                                     // the box finds the surface, the stone the bed
     double share = 0.0, lift = 0.0;
@@ -348,8 +350,8 @@ TEST_CASE("Water api (physics): submerged and buoyancy follow a body in the wate
     for (int i = 0; i < 600; ++i, ++n)
     {
         pond.step();
-        share += call(c, "water.submerged", { I(asInt(box)) })[0].f;
-        lift  += call(c, "water.buoyancy", { I(asInt(box)) })[0].f;
+        share += call(c, "World.Water.submergedShare", { I(asInt(box)) })[0].f;
+        lift  += call(c, "World.Water.buoyancy", { I(asInt(box)) })[0].f;
     }
     // A box of half the water's density rides half under, and the water carries exactly its weight
     // (the lift is the buoyancy factor 2 times the share): the mean of both over the swell.
@@ -358,25 +360,25 @@ TEST_CASE("Water api (physics): submerged and buoyancy follow a body in the wate
 
     // The stone lies fully under, and is carried by 1000 / 2600 of its weight however deep. It sleeps
     // on the bed and keeps the numbers it came to rest with.
-    CHECK(call(c, "water.submerged", { I(asInt(stone)) })[0].f == doctest::Approx(1.0f).epsilon(1.0e-3));
-    CHECK(call(c, "water.buoyancy", { I(asInt(stone)) })[0].f == doctest::Approx(1000.0f / 2600.0f).epsilon(0.01));
+    CHECK(call(c, "World.Water.submergedShare", { I(asInt(stone)) })[0].f == doctest::Approx(1.0f).epsilon(1.0e-3));
+    CHECK(call(c, "World.Water.buoyancy", { I(asInt(stone)) })[0].f == doctest::Approx(1000.0f / 2600.0f).epsilon(0.01));
     pond.step(120);
-    CHECK(call(c, "water.submerged", { I(asInt(stone)) })[0].f == doctest::Approx(1.0f).epsilon(1.0e-3));
-    CHECK(call(c, "water.buoyancy", { I(asInt(stone)) })[0].f == doctest::Approx(1000.0f / 2600.0f).epsilon(0.01));
+    CHECK(call(c, "World.Water.submergedShare", { I(asInt(stone)) })[0].f == doctest::Approx(1.0f).epsilon(1.0e-3));
+    CHECK(call(c, "World.Water.buoyancy", { I(asInt(stone)) })[0].f == doctest::Approx(1000.0f / 2600.0f).epsilon(0.01));
 
     // Not in water, not a body, not a thing: zero, and the C++ function says the same.
-    CHECK(call(c, "water.submerged", { I(asInt(onLand)) })[0].f == 0.0f);
-    CHECK(call(c, "water.buoyancy", { I(asInt(onLand)) })[0].f == 0.0f);
-    CHECK(call(c, "water.submerged", { I(asInt(pond.terrain)) })[0].f == 0.0f);
-    CHECK(call(c, "water.submerged", { I(123456) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.submergedShare", { I(asInt(onLand)) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.buoyancy", { I(asInt(onLand)) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.submergedShare", { I(asInt(pond.terrain)) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.submergedShare", { I(123456) })[0].f == 0.0f);
     CHECK(HE::api::water::submerged(c, static_cast<HE::api::Entity>(stone)) == doctest::Approx(1.0f).epsilon(1.0e-3));
     CHECK(HE::api::water::buoyancy(c, static_cast<HE::api::Entity>(stone)) ==
           doctest::Approx(1000.0f / 2600.0f).epsilon(0.01));
 
     // Without a physics world there is nothing to ask.
     Ctx noPhysics{ &pond.world, nullptr, nullptr };
-    CHECK(call(noPhysics, "water.submerged", { I(asInt(stone)) })[0].f == 0.0f);
-    CHECK(call(noPhysics, "water.buoyancy", { I(asInt(stone)) })[0].f == 0.0f);
+    CHECK(call(noPhysics, "World.Water.submergedShare", { I(asInt(stone)) })[0].f == 0.0f);
+    CHECK(call(noPhysics, "World.Water.buoyancy", { I(asInt(stone)) })[0].f == 0.0f);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -576,7 +578,7 @@ TEST_CASE("Water api (physics): no water physics, no news")
     Ctx c = pond.ctx();
     pond.step(60);
     CHECK(poll(c).empty());
-    CHECK(call(c, "water.submerged", { I(0) })[0].f == 0.0f);
+    CHECK(call(c, "World.Water.submergedShare", { I(0) })[0].f == 0.0f);
 
     // And a world with no physics world at all answers with empty lists, not with a crash.
     Ctx none{ &pond.world, nullptr, nullptr };
@@ -597,7 +599,7 @@ TEST_CASE("Water api (physics): disturb raises a ring for the display, and only 
     pond.phys.waterRipples().clear();
     const glm::vec3 before = pond.world.registry().get<TransformComponent>(box).position;
 
-    call(c, "water.disturb", { F(3.0f), F(-4.0f), F(1.0f), F(0.8f) });
+    call(c, "World.Water.disturb", { V2(3.0f, -4.0f), F(1.0f), F(0.8f) });
     REQUIRE(pond.phys.waterRipples().count() == 1);
     const water::Ripple& r = pond.phys.waterRipples().at(0);
     CHECK(r.pos.x == 3.0f);
@@ -609,24 +611,24 @@ TEST_CASE("Water api (physics): disturb raises a ring for the display, and only 
     CHECK(glm::length(r.drift) == 0.0f);                // still water
 
     // Moving water carries it.
-    REQUIRE(call(c, "water.setFlow", { I(asInt(pond.terrain)), I(pond.lake), F(1.0f), F(0.0f) })[0].b);
-    call(c, "water.disturb", { F(-5.0f), F(5.0f), F(0.5f), F(0.5f) });
+    REQUIRE(call(c, "World.Water.setFlow", { I(asInt(pond.terrain)), I(pond.lake), V2(1.0f, 0.0f) })[0].b);
+    call(c, "World.Water.disturb", { V2(-5.0f, 5.0f), F(0.5f), F(0.5f) });
     REQUIRE(pond.phys.waterRipples().count() == 2);
     CHECK(pond.phys.waterRipples().at(1).drift.x == doctest::Approx(1.0f).epsilon(1.0e-4));
 
     // Held to what a ring can be (RippleField::add: 0.05 to 6 m, strength 0 to 1), and what is not
     // a number or has no strength is not a ring.
-    call(c, "water.disturb", { F(0.0f), F(0.0f), F(500.0f), F(7.0f) });
+    call(c, "World.Water.disturb", { V2(0.0f, 0.0f), F(500.0f), F(7.0f) });
     REQUIRE(pond.phys.waterRipples().count() == 3);
     CHECK(pond.phys.waterRipples().at(2).radius == 6.0f);
     CHECK(pond.phys.waterRipples().at(2).strength == 1.0f);
-    call(c, "water.disturb", { F(std::numeric_limits<float>::quiet_NaN()), F(0.0f), F(1.0f), F(0.5f) });
-    call(c, "water.disturb", { F(1.0f), F(1.0f), F(1.0f), F(0.0f) });
+    call(c, "World.Water.disturb", { V2(std::numeric_limits<float>::quiet_NaN(), 0.0f), F(1.0f), F(0.5f) });
+    call(c, "World.Water.disturb", { V2(1.0f, 1.0f), F(1.0f), F(0.0f) });
     CHECK(pond.phys.waterRipples().count() == 3);
 
     // Without a physics world there is no list to hold it: it does nothing, quietly.
     Ctx none{ &pond.world, nullptr, nullptr };
-    call(none, "water.disturb", { F(0.0f), F(0.0f), F(1.0f), F(1.0f) });
+    call(none, "World.Water.disturb", { V2(0.0f, 0.0f), F(1.0f), F(1.0f) });
     CHECK(pond.phys.waterRipples().count() == 3);
 
     // A ring moves no body: the box floats on as it did. (The current set above does drag it, and a
@@ -644,7 +646,7 @@ TEST_CASE("Water api (physics): disturb raises a ring for the display, and only 
 // Lua
 // ═════════════════════════════════════════════════════════════════════════════
 
-TEST_CASE("Water api (physics): the rows reach a Lua script as horizon.water.*")
+TEST_CASE("Water api (physics): the rows reach a Lua script as Engine.World.Water.*")
 {
     Pond pond;
     const Entity box = pond.add({});
@@ -656,25 +658,18 @@ TEST_CASE("Water api (physics): the rows reach a Lua script as horizon.water.*")
     const std::string script =
         "_G._land = " + std::to_string(asInt(pond.terrain)) + "\n"
         "_G._box  = " + std::to_string(asInt(box)) + "\n"
-        "local wet, y = horizon.water.surfaceAt(0, 0)\n"
+        "local W = Engine.World.Water\n"
+        "local wet, y = W.surfaceAt(0, 0)\n"
         "_G._wet = wet and 1 or 0\n"
         "_G._y = y\n"
-        "_G._depth = horizon.water.depthAt(0, 0)\n"
-        "_G._dryDepth = horizon.water.depthAt(50, 50)\n"
-        "_G._ok = horizon.water.setFlow(_G._land, " + std::to_string(static_cast<int>(pond.lake)) + ", 0, 3) and 1 or 0\n"
-        "local fx, fy, fz = horizon.water.flowAt(0, 0)\n"
-        "_G._fz = fz\n"
-        "_G._share = horizon.water.submerged(_G._box)\n"
-        "_G._lift = horizon.water.buoyancy(_G._box)\n"
-        "horizon.water.disturb(2, 3, 1, 0.5)\n"
-        // A list result is ONE table (the generic dispatcher used to hand back the number 0 for it),
-        // and a vec3 inside a list is {x, y, z}.
-        "local who, entered, speed, where = horizon.water.pollImmersion()\n"
-        "_G._events = #who\n"
-        "_G._first = who[1]\n"
-        "_G._enteredFirst = entered[1] and 1 or 0\n"
-        "_G._speedType = type(speed[1]) == 'number' and 1 or 0\n"
-        "_G._whereY = where[1][2]\n"
+        "_G._depth = W.depthAt(0, 0)\n"
+        "_G._dryDepth = W.depthAt(50, 50)\n"
+        "_G._ok = W.setFlow(_G._land, " + std::to_string(static_cast<int>(pond.lake)) + ", 0, 3) and 1 or 0\n"
+        "_G._fz = W.flowAt(0, 0).z\n"
+        "_G._share = W.submergedShare(_G._box)\n"
+        "_G._lift = Engine.Entity.new(_G._box):water():buoyancy()\n"
+        "W.disturb(2, 3, 1, 0.5)\n"
+        // A list result is ONE table (the generic dispatcher used to hand back the number 0 for it).
         "local ja, jb = horizon.physics.pollJointBroken()\n"
         "_G._jointLists = (type(ja) == 'table' and type(jb) == 'table' and #ja == 0 and #jb == 0) and 1 or 0\n";
     const bool ran = ctx.engine().exec(script.c_str());
@@ -690,11 +685,6 @@ TEST_CASE("Water api (physics): the rows reach a Lua script as horizon.water.*")
     CHECK(ctx.engine().getGlobalNumber("_share") > 0.2);                                        // floating, so partly under
     CHECK(ctx.engine().getGlobalNumber("_share") < 0.9);
     CHECK(ctx.engine().getGlobalNumber("_lift") > 0.3);
-    CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_events")) >= 1);                      // the box came in at the start
-    CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_first")) == asInt(box));
-    CHECK(ctx.engine().getGlobalNumber("_enteredFirst") == 1.0);
-    CHECK(ctx.engine().getGlobalNumber("_speedType") == 1.0);
-    CHECK(ctx.engine().getGlobalNumber("_whereY") == doctest::Approx(kLevel).epsilon(0.2));   // where the box floats
     CHECK(ctx.engine().getGlobalNumber("_jointLists") == 1.0);       // the same fix reaches every list result
 
     // The ring from disturb(2, 3, 1, 0.5) is on the water.
@@ -707,24 +697,24 @@ TEST_CASE("Water api (physics): the rows reach a Lua script as horizon.water.*")
     CHECK(scripted == 1);
 }
 
-// The Lua example of the manual (Systems, Water Physics), word for word. If the manual changes, this
-// changes with it: the point is that the text a reader copies is a script that runs.
+// The manual's Lua water example (Systems, Water Physics) in its event form: every script
+// instance hears every entry as onEnterWater(self, entity, speed, position). The website's text
+// still polls and has to follow (docs step).
 static const char* kManualSplash = R"lua(local M = {}
 
 -- Rings and a log line where something heavy hits the water, and a wading check.
-function M.onUpdate(self, dt)
-    local who, entered, speed, where = horizon.water.pollImmersion()
-    for i = 1, #who do
-        if entered[i] and speed[i] > 2.0 then
-            local at = where[i]                      -- a vec3 in a list is {x, y, z}
-            horizon.water.disturb(at[1], at[3], 1.0, math.min(1.0, speed[i] / 6.0))
-            Engine.Core.Log.info(string.format("entity %d hit the water at %.1f m/s", who[i], speed[i]))
-        end
+function M.onEnterWater(self, entity, speed, position)
+    if speed > 2.0 then
+        -- a vec3 argument is {x, y, z}
+        Engine.World.Water.disturb(position[1], position[3], 1.0, math.min(1.0, speed / 6.0))
+        Engine.Core.Log.info(string.format("entity %d hit the water at %.1f m/s", entity, speed))
     end
+end
 
-    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
-    local wet, surface = horizon.water.surfaceAt(x, z)
-    self.wading = wet and surface > y                -- the surface is above my feet
+function M.onUpdate(self, dt)
+    local p = Engine.World.Transform.position(self.entityId)
+    local wet, surface = Engine.World.Water.surfaceAt(p.x, p.z)
+    self.wading = wet and surface > p.y              -- the surface is above my feet
 end
 
 return M
@@ -746,10 +736,13 @@ TEST_CASE("Water api (physics): the manual's example script runs, and rings wher
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     pond.phys.waterRipples().clear();                   // the physics' own impact ring is not what is asked here
 
+    // The one drain both applications call delivers the entry.
+    CollisionSystem::dispatch(pond.phys, pond.world, ctx, { { static_cast<uint32_t>(crate), id } });
+    CHECK(ctx.lastError().empty());
     CHECK(ctx.callOnUpdate(id, 0.016f));
     CHECK(ctx.lastError().empty());
 
-    // The script read the news (nothing is left to read) and put a ring where the crate landed.
+    // The dispatch took the news (nothing is left) and the script put a ring where the crate landed.
     Ctx c = pond.ctx();
     CHECK(poll(c).empty());
     int scripted = 0;
@@ -762,6 +755,63 @@ TEST_CASE("Water api (physics): the manual's example script runs, and rings wher
         CHECK(r.pos.y == doctest::Approx(-3.0f).epsilon(0.1));
     }
     CHECK(scripted >= 1);
+}
+
+TEST_CASE("Water api (physics): OnEnterWater reaches the class on the entity and every Lua instance, with three values")
+{
+    using namespace HorizonCode;
+    Pond pond;
+    BodySpec s;
+    s.at = { 2.0f, 5.0f, -3.0f };
+    const Entity crate = pond.add(s);
+    const Entity watcher = pond.world.createEntity("Watcher");   // no body of its own: it only listens
+    pond.start();
+
+    // The crate's own class: Event OnEnterWater -> who := Entity, then speed := Speed.
+    Graph g;
+    Variable vw; vw.name = "who";   vw.type = PinType::Int;   g.variables.push_back(vw);
+    Variable vs; vs.name = "speed"; vs.type = PinType::Float; g.variables.push_back(vs);
+    Node ev; ev.type = NodeType::Event; ev.s = "OnEnterWater";
+    const int e = g.addNode(std::move(ev));
+    REQUIRE(signatureOf(*g.findNode(e)).dataOuts.size() == 3);
+    Node sw; sw.type = NodeType::SetVariable; sw.s = "who"; sw.propType = PinType::Int;
+    const int s1 = g.addNode(std::move(sw));
+    Node ss; ss.type = NodeType::SetVariable; ss.s = "speed"; ss.propType = PinType::Float;
+    const int s2 = g.addNode(std::move(ss));
+    REQUIRE(g.connect(e,  0, s1, 0));    // exec
+    REQUIRE(g.connect(e,  1, s1, 2));    // Entity
+    REQUIRE(g.connect(s1, 1, s2, 0));    // exec
+    REQUIRE(g.connect(e,  2, s2, 2));    // Speed
+    Runtime rt;
+    const InstanceId hc = rt.add(std::move(g), {}, { "Content/Crate.hasset", "Entity" });
+
+    // A Lua script on ANOTHER entity hears it too: the event names its entity.
+    ScriptContext ctx(pond.world);
+    REQUIRE(ctx.loadScript("watch",
+        "local M = {}\n"
+        "function M.onEnterWater(self, entity, speed, position)\n"
+        "  _G._who = entity; _G._speed = speed; _G._y = position[2]\n"
+        "end\n"
+        "function M.onLeaveWater(self, entity, speed, position) _G._left = entity end\n"
+        "return M\n"));
+    const auto lua = ctx.createInstance("watch", watcher);
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+
+    for (int i = 0; i < 150; ++i)
+    {
+        pond.step();
+        CollisionSystem::dispatch(pond.phys, pond.world, &ctx, { { static_cast<uint32_t>(watcher), lua } }, &rt,
+                                  { { static_cast<uint32_t>(crate), hc } });
+    }
+    CHECK(ctx.lastError().empty());
+    CHECK(rt.getVariable(hc, "who").i == asInt(crate));
+    CHECK(rt.getVariable(hc, "speed").f > 2.0f);                    // a fall of 1.5 m
+    CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_who")) == asInt(crate));
+    CHECK(ctx.engine().getGlobalNumber("_speed") == doctest::Approx(rt.getVariable(hc, "speed").f));
+    CHECK(ctx.engine().getGlobalNumber("_y") == doctest::Approx(kLevel).epsilon(0.3));   // where it went in
+    CHECK(ctx.engine().getGlobalNumber("_left") == 0.0);           // it floats: no exit
+    Ctx c = pond.ctx();
+    CHECK(poll(c).empty());                                        // the dispatch drained the queue
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

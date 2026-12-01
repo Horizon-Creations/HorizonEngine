@@ -1518,18 +1518,18 @@ int makeLake(Ctx& c, Entity terrain, Entity spline, bool fromGround, float level
 
 int createLake(Ctx& c, Entity terrain, Entity spline, float level, bool dig, float depth, float bank)
 {
-    return makeLake(c, terrain, spline, false, level, dig, depth, bank, "water.createLake");
+    return makeLake(c, terrain, spline, false, level, dig, depth, bank, "World.Water.createLake");
 }
 
 int createLakeAtGround(Ctx& c, Entity terrain, Entity spline, float above, bool dig, float depth, float bank)
 {
-    return makeLake(c, terrain, spline, true, above, dig, depth, bank, "water.createLakeAtGround");
+    return makeLake(c, terrain, spline, true, above, dig, depth, bank, "World.Water.createLakeAtGround");
 }
 
 int reshapeLake(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.reshapeLake", sp)) return -1;
+    if (!splineOf(c, spline, "World.Water.reshapeLake", sp)) return -1;
     const HE::water::Result r = HE::water::lake::reshape(*c.world, sp);
     return r.ok ? static_cast<int>(r.changed) : -1;
 }
@@ -1537,7 +1537,7 @@ int reshapeLake(Ctx& c, Entity spline)
 int digLake(Ctx& c, Entity spline, float depth, float bank)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.digLake", sp)) return -1;
+    if (!splineOf(c, spline, "World.Water.digLake", sp)) return -1;
     const TerrainSculpt::Result r = HE::water::lake::dig(*c.world, sp, depth, bank);
     return r.ok ? static_cast<int>(r.changed) : -1;
 }
@@ -1545,30 +1545,30 @@ int digLake(Ctx& c, Entity spline, float depth, float bank)
 bool setLakeLevel(Ctx& c, Entity spline, float level)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.setLakeLevel", sp)) return false;
+    if (!splineOf(c, spline, "World.Water.setLakeLevel", sp)) return false;
     const HE::water::lake::Link l = HE::water::lake::linkOf(*c.world, sp);
     if (l.body == HE::water::kNoBody) return false;
     Land land;
-    if (!landOf(c, static_cast<Entity>(l.terrain), "water.setLakeLevel", land)) return false;
+    if (!landOf(c, static_cast<Entity>(l.terrain), "World.Water.setLakeLevel", land)) return false;
     return HE::water::setLevel(*land.tc, l.body, land.localY(level));
 }
 
 bool removeLake(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    return splineOf(c, spline, "water.removeLake", sp) && HE::water::lake::remove(*c.world, sp);
+    return splineOf(c, spline, "World.Water.removeLake", sp) && HE::water::lake::remove(*c.world, sp);
 }
 
 Entity convertToLake(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "water.convertToLake", land)) return 0;
+    if (!landOf(c, terrain, "World.Water.convertToLake", land)) return 0;
     if (body <= 0 || body > 65535) return 0;
     const HE::water::lake::Converted cv =
         HE::water::lake::convertBody(*c.world, land.entity, static_cast<uint16_t>(body));
     if (cv.spline == entt::null)
     {
-        HE_LOG_THROTTLE(Terrain, Warning, 5.0, "water.convertToLake: %s", cv.error.c_str());
+        HE_LOG_THROTTLE(Terrain, Warning, 5.0, "World.Water.convertToLake: %s", cv.error.c_str());
         return 0;
     }
     return static_cast<Entity>(cv.spline);
@@ -1595,18 +1595,18 @@ int dab(Ctx& c, Entity terrain, float x, float z, float radius, float falloff, b
 
 int paint(Ctx& c, Entity terrain, float x, float z, float radius, float falloff)
 {
-    return dab(c, terrain, x, z, radius, falloff, false, "water.paint");
+    return dab(c, terrain, x, z, radius, falloff, false, "World.Water.paint");
 }
 
 int erase(Ctx& c, Entity terrain, float x, float z, float radius, float falloff)
 {
-    return dab(c, terrain, x, z, radius, falloff, true, "water.erase");
+    return dab(c, terrain, x, z, radius, falloff, true, "World.Water.erase");
 }
 
 int bodyAt(Ctx& c, Entity terrain, float x, float z)
 {
     Land land;
-    if (!landOf(c, terrain, "water.bodyAt", land)) return 0;
+    if (!landOf(c, terrain, "World.Water.bodyAt", land)) return 0;
     const glm::vec2 at = land.xz(x, z);
     return static_cast<int>(HE::water::bodyAt(*land.tc, at.x, at.y));
 }
@@ -1614,7 +1614,7 @@ int bodyAt(Ctx& c, Entity terrain, float x, float z)
 bool levelAt(Ctx& c, Entity terrain, float x, float z, float& worldLevel)
 {
     Land land;
-    if (!landOf(c, terrain, "water.levelAt", land)) return false;
+    if (!landOf(c, terrain, "World.Water.levelAt", land)) return false;
     const glm::vec2 at = land.xz(x, z);
     float local = 0.0f;
     if (!HE::water::levelAt(*land.tc, at.x, at.y, local)) return false;
@@ -1625,14 +1625,14 @@ bool levelAt(Ctx& c, Entity terrain, float x, float z, float& worldLevel)
 int lakeBody(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.lakeBody", sp)) return 0;
+    if (!splineOf(c, spline, "World.Water.lakeBody", sp)) return 0;
     return static_cast<int>(HE::water::lake::linkOf(*c.world, sp).body);
 }
 
 Entity lakeSpline(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "water.lakeSpline", land) || body <= 0 || body > 65535) return 0;
+    if (!landOf(c, terrain, "World.Water.lakeSpline", land) || body <= 0 || body > 65535) return 0;
     const HE::water::Body* b = land.tc->water.findBody(static_cast<uint16_t>(body));
     if (!b || !b->fromSpline()) return 0;
     const entt::entity e = c.world->findByEntityId(b->sourceSpline);
@@ -1642,7 +1642,7 @@ Entity lakeSpline(Ctx& c, Entity terrain, int body)
 int wetCells(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "water.wetCells", land)) return 0;
+    if (!landOf(c, terrain, "World.Water.wetCellCount", land)) return 0;
     return static_cast<int>(land.tc->water.wetCells(body <= 0 ? HE::water::kNoBody : static_cast<uint16_t>(body)));
 }
 
@@ -1691,21 +1691,12 @@ float buoyancy(Ctx& c, Entity e)
     return c.physics ? c.physics->waterLift(static_cast<uint32_t>(e)) : 0.0f;
 }
 
-std::vector<ImmersionEvent> pollImmersion(Ctx& c)
-{
-    std::vector<ImmersionEvent> out;
-    if (!c.physics) return out;
-    for (const PhysicsWorld::WaterEvent& ev : c.physics->pollWaterEvents())
-        out.push_back({ static_cast<Entity>(ev.entity), ev.entered, ev.speed, ev.position });
-    return out;
-}
-
 void disturb(Ctx& c, float x, float z, float radius, float strength)
 {
     if (!c.physics)
     {
         HE_LOG_THROTTLE(Terrain, Warning, 5.0, "%s: there is no physics world to hold the ring "
-                        "(rings are made while the game plays)", "water.disturb");
+                        "(rings are made while the game plays)", "World.Water.disturb");
         return;
     }
     if (!std::isfinite(x) || !std::isfinite(z)) return;
@@ -1723,7 +1714,7 @@ void disturb(Ctx& c, float x, float z, float radius, float strength)
 bool setFlow(Ctx& c, Entity terrain, int body, float x, float z)
 {
     Land land;
-    if (!landOf(c, terrain, "water.setFlow", land)) return false;
+    if (!landOf(c, terrain, "World.Water.setFlow", land)) return false;
     if (body <= 0 || body > 65535 || !std::isfinite(x) || !std::isfinite(z)) return false;
     const HE::water::Body* b = land.tc->water.findBody(static_cast<uint16_t>(body));
     if (!b) return false;
@@ -2707,13 +2698,13 @@ EnvironmentComponent* envOf(HorizonWorld* w)
 // Implementations generated from the HE_ENV_FIELDS_* X-lists (EngineApi.h) —
 // one get/set pair per component field, all with the null-tolerant contract.
 namespace env {
-#define HE_ENV_IMPL_FLOAT(m, Name, disp) \
+#define HE_ENV_IMPL_FLOAT(m, Name, disp, ...) \
 	float get##Name(Ctx& c)          { const auto* e = envOf(c.world); return e ? e->m : 0.0f; } \
 	void  set##Name(Ctx& c, float v) { if (auto* e = envOf(c.world)) e->m = v; }
-#define HE_ENV_IMPL_BOOL(m, Name, disp) \
+#define HE_ENV_IMPL_BOOL(m, Name, disp, ...) \
 	bool  get##Name(Ctx& c)          { const auto* e = envOf(c.world); return e && e->m; } \
 	void  set##Name(Ctx& c, bool v)  { if (auto* e = envOf(c.world)) e->m = v; }
-#define HE_ENV_IMPL_INT(m, Name, disp) \
+#define HE_ENV_IMPL_INT(m, Name, disp, ...) \
 	int   get##Name(Ctx& c)          { const auto* e = envOf(c.world); return e ? e->m : 0; } \
 	void  set##Name(Ctx& c, int v)   { if (auto* e = envOf(c.world)) e->m = v; }
 #define HE_ENV_IMPL_COLOR(m, Name, disp) \
@@ -5632,7 +5623,7 @@ bool load(Ctx& c, float elapsedSeconds)
     const std::string json = save::entityState(kSaveSlot);
     if (json.empty()) { clear(c); return true; }   // a save written before trails existed, or never saved: clean ground
     const bool ok = TrailSystem::fromJson(*c.world, json, static_cast<double>(elapsedSeconds), weatherIn(c));
-    if (!ok) HE_LOG_WARN(Script, "%s", "trail.load: the save's trail slot is damaged, the trails were left as they are");
+    if (!ok) HE_LOG_WARN(Script, "%s", "World.Trails.loadFromSaveGame: the save's trail slot is damaged, the trails were left as they are");
     return ok;
 }
 int pageCount(Ctx& c)
@@ -6863,127 +6854,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "nav.setSpeed", "Navigation", true, {{"entity", P::Int}, {"speed", P::Float}}, {}, "HE::api::nav::setSpeed",
             [](Ctx& c, const VV& a){ nav::setSpeed(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
 
-        // Water — lakes, ponds and the brush on a landscape. x/z/level are WORLD
-        // (the water block in EngineApi.h says why); the landscape and the spline
-        // are entities, a body is the Int id the landscape's water gives it.
-        t.push_back({ "water.createLake", "Water", true,
-            {{"terrain", P::Int}, {"spline", P::Int}, {"level", P::Float}, {"dig", P::Bool},
-             {"depth", P::Float}, {"bank", P::Float}},
-            {{"body", P::Int}}, "HE::api::water::createLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::createLake(
-                c, (Entity)aI(a, 0), (Entity)aI(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; } });
-        t.push_back({ "water.createLakeAtGround", "Water", true,
-            {{"terrain", P::Int}, {"spline", P::Int}, {"above", P::Float}, {"dig", P::Bool},
-             {"depth", P::Float}, {"bank", P::Float}},
-            {{"body", P::Int}}, "HE::api::water::createLakeAtGround",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::createLakeAtGround(
-                c, (Entity)aI(a, 0), (Entity)aI(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; } });
-        t.push_back({ "water.reshapeLake", "Water", true, {{"spline", P::Int}}, {{"changed", P::Int}},
-            "HE::api::water::reshapeLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::reshapeLake(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.digLake", "Water", true,
-            {{"spline", P::Int}, {"depth", P::Float}, {"bank", P::Float}}, {{"lowered", P::Int}},
-            "HE::api::water::digLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::digLake(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "water.setLakeLevel", "Water", true, {{"spline", P::Int}, {"level", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::water::setLakeLevel",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(water::setLakeLevel(
-                c, (Entity)aI(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "water.removeLake", "Water", true, {{"spline", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::water::removeLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(water::removeLake(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.convertToLake", "Water", true, {{"terrain", P::Int}, {"body", P::Int}}, {{"spline", P::Int}},
-            "HE::api::water::convertToLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)water::convertToLake(
-                c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "water.paint", "Water", true,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}, {"radius", P::Float}, {"falloff", P::Float}},
-            {{"cells", P::Int}}, "HE::api::water::paint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::paint(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4))) }; } });
-        t.push_back({ "water.erase", "Water", true,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}, {"radius", P::Float}, {"falloff", P::Float}},
-            {{"cells", P::Int}}, "HE::api::water::erase",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::erase(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4))) }; } });
-        t.push_back({ "water.bodyAt", "Water", false,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}}, {{"body", P::Int}},
-            "HE::api::water::bodyAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::bodyAt(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "water.levelAt", "Water", false,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}}, {{"wet", P::Bool}, {"level", P::Float}},
-            "HE::api::water::levelAt",
-            [](Ctx& c, const VV& a){ float lvl = 0.0f;
-                const bool wet = water::levelAt(c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), lvl);
-                return VV{ Value::ofBool(wet), Value::ofFloat(lvl) }; } });
-        t.push_back({ "water.lakeBody", "Water", false, {{"spline", P::Int}}, {{"body", P::Int}},
-            "HE::api::water::lakeBody",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::lakeBody(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.lakeSpline", "Water", false, {{"terrain", P::Int}, {"body", P::Int}}, {{"spline", P::Int}},
-            "HE::api::water::lakeSpline",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)water::lakeSpline(
-                c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "water.wetCells", "Water", false, {{"terrain", P::Int}, {"body", P::Int}}, {{"cells", P::Int}},
-            "HE::api::water::wetCells",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::wetCells(
-                c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-
-        // Water physics (Thema 179 step 5): what the water does to the things in it. WORLD
-        // space and no landscape handle — the caller has a position or a body. The first
-        // five only read.
-        t.push_back({ "water.surfaceAt", "Water", false,
-            {{"x", P::Float}, {"z", P::Float}}, {{"wet", P::Bool}, {"height", P::Float}},
-            "HE::api::water::surfaceAt",
-            [](Ctx& c, const VV& a){ float h = 0.0f;
-                const bool wet = water::surfaceAt(c, aF(a, 0), aF(a, 1), h);
-                return VV{ Value::ofBool(wet), Value::ofFloat(h) }; } });
-        t.push_back({ "water.depthAt", "Water", false,
-            {{"x", P::Float}, {"z", P::Float}}, {{"depth", P::Float}},
-            "HE::api::water::depthAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(water::depthAt(
-                c, aF(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "water.flowAt", "Water", false,
-            {{"x", P::Float}, {"z", P::Float}}, {{"flow", P::Vec3}},
-            "HE::api::water::flowAt",
-            [](Ctx& c, const VV& a){ return VV{ v3(water::flowAt(c, aF(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "water.submerged", "Water", false, {{"entity", P::Int}}, {{"share", P::Float}},
-            "HE::api::water::submerged",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(water::submerged(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.buoyancy", "Water", false, {{"entity", P::Int}}, {{"lift", P::Float}},
-            "HE::api::water::buoyancy",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(water::buoyancy(c, (Entity)aI(a, 0))) }; } });
-        // Four PARALLEL arrays, index i of each is one event (a graph value is a list of ONE
-        // type, the reason raycastAll and pollJointBroken split theirs the same way). Drained
-        // once, here: a second row on the same queue would hand whoever ran second nothing.
-        t.push_back({ "water.pollImmersion", "Water", true,
-            {}, {{"entities", P::Int, /*isArray=*/true}, {"entered", P::Bool, /*isArray=*/true},
-                 {"speeds", P::Float, /*isArray=*/true}, {"positions", P::Vec3, /*isArray=*/true}},
-            "HE::api::water::pollImmersion",
-            [](Ctx& c, const VV&){
-                Value entities; entities.isArray = true; entities.type = P::Int;
-                Value entered;  entered.isArray  = true; entered.type  = P::Bool;
-                Value speeds;   speeds.isArray   = true; speeds.type   = P::Float;
-                Value points;   points.isArray   = true; points.type   = P::Vec3;
-                for (const auto& ev : water::pollImmersion(c))
-                {
-                    entities.items.push_back(Value::ofInt((int)ev.entity));
-                    entered.items.push_back(Value::ofBool(ev.entered));
-                    speeds.items.push_back(Value::ofFloat(ev.speed));
-                    points.items.push_back(v3(ev.position));
-                }
-                return VV{ std::move(entities), std::move(entered), std::move(speeds), std::move(points) }; } });
-        t.push_back({ "water.disturb", "Water", true,
-            {{"x", P::Float}, {"z", P::Float}, {"radius", P::Float}, {"strength", P::Float}}, {},
-            "HE::api::water::disturb",
-            [](Ctx& c, const VV& a){ water::disturb(c, aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3)); return VV{}; } });
-        t.push_back({ "water.setFlow", "Water", true,
-            {{"terrain", P::Int}, {"body", P::Int}, {"x", P::Float}, {"z", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::water::setFlow",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(water::setFlow(
-                c, (Entity)aI(a, 0), aI(a, 1), aF(a, 2), aF(a, 3))) }; } });
-
         // Entity UI
         t.push_back({ "ui.getText", "UI", false, {{"entity", P::Int}}, {{"text", P::String}}, "HE::api::ui::getText",
             [](Ctx& c, const VV& a){ return VV{ Value::ofString(ui::getText(c, (Entity)aI(a, 0))) }; } });
@@ -8035,6 +7905,143 @@ const std::vector<ApiFn>& registry()
             row("World.Streaming.StreamingPin.unpin", "Streaming", true, { pinIn }, {{"ok", P::Bool}},
                 [](Ctx&, const VV& a){ return VV{ Value::ofBool(Sp::unpin(static_cast<uint32_t>(aI(a, 0)))) }; });
 
+            // Water: the landscape's lakes, ponds and brush, then what the water does
+            // to the things in it. The terrain and the spline are Entities but not
+            // "entity": an unwired one is no lake, never Self. Positions are Vec2
+            // (world X, Z). Entering and leaving are the events OnEnterWater/OnLeaveWater.
+            namespace Wa = ::Engine::World::Water;
+            const ApiParam terrainIn = handleP("terrain", "Entity"), splineIn = handleP("spline", "Entity");
+            const ApiParam bodyIn = handleP("body", "WaterBody"), bodyOut = handleP("body", "WaterBody");
+            auto body = [](const VV& a, size_t k) { return ::Engine::WaterBody(static_cast<uint32_t>(std::max(0, aI(a, k)))); };
+            auto bodyV = [](::Engine::WaterBody b) { return Value::ofInt(static_cast<int>(b.id())); };
+            row("World.Water.createLake", "Water", true,
+                { terrainIn, splineIn, {"level", P::Float}, {"dig", P::Bool}, {"depth", P::Float}, {"bank", P::Float} },
+                { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::createLake(
+                    ent(a, 0), ent(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; });
+            row("World.Water.createLakeAtGround", "Water", true,
+                { terrainIn, splineIn, {"above", P::Float}, {"dig", P::Bool}, {"depth", P::Float}, {"bank", P::Float} },
+                { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::createLakeAtGround(
+                    ent(a, 0), ent(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; });
+            row("World.Water.reshapeLake", "Water", true, { splineIn }, {{"changed", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::reshapeLake(ent(a, 0))) }; });
+            row("World.Water.digLake", "Water", true, { splineIn, {"depth", P::Float}, {"bank", P::Float} },
+                {{"lowered", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::digLake(ent(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("World.Water.setLakeLevel", "Water", true, { splineIn, {"level", P::Float} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::setLakeLevel(ent(a, 0), aF(a, 1))) }; });
+            row("World.Water.removeLake", "Water", true, { splineIn }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::removeLake(ent(a, 0))) }; });
+            row("World.Water.convertToLake", "Water", true, { terrainIn, bodyIn }, { handleP("spline", "Entity") },
+                [ent, body, entV](Ctx&, const VV& a){ return VV{ entV(Wa::convertToLake(ent(a, 0), body(a, 1))) }; });
+            row("World.Water.paint", "Water", true,
+                { terrainIn, {"position", P::Vec2}, {"radius", P::Float}, {"falloff", P::Float} }, {{"cells", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::paint(ent(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3))) }; });
+            row("World.Water.erase", "Water", true,
+                { terrainIn, {"position", P::Vec2}, {"radius", P::Float}, {"falloff", P::Float} }, {{"cells", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::erase(ent(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3))) }; });
+            row("World.Water.bodyAt", "Water", false, { terrainIn, {"position", P::Vec2} }, { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::bodyAt(ent(a, 0), aV2(a, 1))) }; });
+            // Two pins whose names are the struct's members (Wa::WaterLevel), as the
+            // generated C++ reads them.
+            row("World.Water.levelAt", "Water", false, { terrainIn, {"position", P::Vec2} },
+                {{"isWet", P::Bool}, {"level", P::Float}},
+                [ent](Ctx&, const VV& a){ const Wa::WaterLevel l = Wa::levelAt(ent(a, 0), aV2(a, 1));
+                    return VV{ Value::ofBool(l.isWet), Value::ofFloat(l.level) }; });
+            row("World.Water.lakeBody", "Water", false, { splineIn }, { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::lakeBody(ent(a, 0))) }; });
+            row("World.Water.lakeSpline", "Water", false, { terrainIn, bodyIn }, { handleP("spline", "Entity") },
+                [ent, body, entV](Ctx&, const VV& a){ return VV{ entV(Wa::lakeSpline(ent(a, 0), body(a, 1))) }; });
+            row("World.Water.wetCellCount", "Water", false, { terrainIn, bodyIn }, {{"cells", P::Int}},
+                [ent, body](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::wetCellCount(ent(a, 0), body(a, 1))) }; });
+            row("World.Water.surfaceAt", "Water", false, {{"position", P::Vec2}},
+                {{"isWet", P::Bool}, {"height", P::Float}},
+                [](Ctx&, const VV& a){ const Wa::WaterSurface s = Wa::surfaceAt(aV2(a, 0));
+                    return VV{ Value::ofBool(s.isWet), Value::ofFloat(s.height) }; });
+            row("World.Water.depthAt", "Water", false, {{"position", P::Vec2}}, {{"depth", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Wa::depthAt(aV2(a, 0))) }; });
+            row("World.Water.flowAt", "Water", false, {{"position", P::Vec2}}, {{"flow", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ v3(Wa::flowAt(aV2(a, 0))) }; });
+            row("World.Water.submergedShare", "Water", false, { entityIn }, {{"share", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Wa::submergedShare(ent(a, 0))) }; });
+            row("World.Water.buoyancy", "Water", false, { entityIn }, {{"lift", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Wa::buoyancy(ent(a, 0))) }; });
+            row("World.Water.disturb", "Water", true,
+                {{"position", P::Vec2}, {"radius", P::Float}, {"strength", P::Float}}, {},
+                [](Ctx&, const VV& a){ Wa::disturb(aV2(a, 0), aF(a, 1), aF(a, 2)); return VV{}; });
+            row("World.Water.setFlow", "Water", true, { terrainIn, bodyIn, {"flow", P::Vec2} }, {{"ok", P::Bool}},
+                [ent, body](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::setFlow(ent(a, 0), body(a, 1), aV2(a, 2))) }; });
+            row("World.Water.WaterBody.isValid", "Water", false, { bodyIn }, {{"valid", P::Bool}},
+                [body](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::WaterBody::isValid(body(a, 0))) }; });
+
+            // Environment and Weather: every field of the Sky's EnvironmentComponent,
+            // generated from its field lists (EnvironmentFields.h). get = pure, set = exec.
+            namespace Ev = ::Engine::World::Environment;
+            namespace Wx = ::Engine::World::Weather;
+            auto floatField = [&](const char* get, const char* set, const char* cat, float (*g)(), void (*s)(float)) {
+                row(get, cat, false, {}, {{"value", P::Float}}, [g](Ctx&, const VV&){ return VV{ Value::ofFloat(g()) }; });
+                row(set, cat, true, {{"value", P::Float}}, {}, [s](Ctx&, const VV& a){ s(aF(a, 0)); return VV{}; });
+            };
+#define HE_ENV_ROW_FLOAT_Environment(m, Name) \
+            floatField("World.Environment." #m, "World.Environment.set" #Name, "Environment", &Ev::m, &Ev::set##Name);
+#define HE_ENV_ROW_FLOAT_Weather(m, Name) \
+            floatField("World.Weather." #m, "World.Weather.set" #Name, "Weather", &Wx::m, &Wx::set##Name);
+#define HE_ENV_ROW_FLOAT(m, Name, disp, Module) HE_ENV_ROW_FLOAT_##Module(m, Name)
+#define HE_ENV_ROW_BOOL(m, Name, disp, Pub) \
+            row("World.Environment.is" #Pub, "Environment", false, {}, {{"enabled", P::Bool}}, \
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Ev::is##Pub()) }; }); \
+            row("World.Environment.set" #Pub, "Environment", true, {{"enabled", P::Bool}}, {}, \
+                [](Ctx&, const VV& a){ Ev::set##Pub(aB(a, 0)); return VV{}; });
+#define HE_ENV_ROW_INT(m, Name, disp, Enum) \
+            row("World.Environment." #m, "Environment", false, {}, { engineEnumP<Ev::Enum>("value") }, \
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Ev::m()) }; }); \
+            row("World.Environment.set" #Name, "Environment", true, { engineEnumP<Ev::Enum>("value") }, {}, \
+                [](Ctx&, const VV& a){ Ev::set##Name(static_cast<Ev::Enum>(aI(a, 0))); return VV{}; });
+#define HE_ENV_ROW_COLOR(m, Name, disp) \
+            row("World.Environment." #m, "Environment", false, {}, {{"color", P::Color}}, \
+                [](Ctx&, const VV&){ return VV{ Value::ofColor(Ev::m()) }; }); \
+            row("World.Environment.set" #Name, "Environment", true, {{"color", P::Color}}, {}, \
+                [](Ctx&, const VV& a){ Ev::set##Name(aV4(a, 0)); return VV{}; });
+            HE_ENV_FIELDS_FLOAT(HE_ENV_ROW_FLOAT)
+            HE_ENV_FIELDS_BOOL(HE_ENV_ROW_BOOL)
+            HE_ENV_FIELDS_INT(HE_ENV_ROW_INT)
+            HE_ENV_FIELDS_COLOR(HE_ENV_ROW_COLOR)
+#undef HE_ENV_ROW_FLOAT
+#undef HE_ENV_ROW_FLOAT_Environment
+#undef HE_ENV_ROW_FLOAT_Weather
+#undef HE_ENV_ROW_BOOL
+#undef HE_ENV_ROW_INT
+#undef HE_ENV_ROW_COLOR
+
+            // Trails in snow and sand: positions are Vec2 (world X, Z).
+            namespace Tl = ::Engine::World::Trails;
+            const ApiParam surfaceIn = engineEnumP<Tl::TrailSurface>("surface");
+            auto surf = [](const VV& a, size_t k) { return static_cast<Tl::TrailSurface>(aI(a, k) == 1 ? 1 : 0); };
+            row("World.Trails.stampFootprint", "Trails", true,
+                {{"position", P::Vec2}, {"length", P::Float}, {"width", P::Float}, {"yawDegrees", P::Float},
+                 {"depth", P::Float}, surfaceIn}, {},
+                [surf](Ctx&, const VV& a){ Tl::stampFootprint(aV2(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4), surf(a, 5));
+                    return VV{}; });
+            row("World.Trails.stampCapsule", "Trails", true,
+                {{"from", P::Vec2}, {"to", P::Vec2}, {"radius", P::Float}, {"depth", P::Float}, surfaceIn}, {},
+                [surf](Ctx&, const VV& a){ Tl::stampCapsule(aV2(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3), surf(a, 4));
+                    return VV{}; });
+            row("World.Trails.plowCapsule", "Trails", true,
+                {{"from", P::Vec2}, {"to", P::Vec2}, {"radius", P::Float}, {"depth", P::Float},
+                 {"bermWidth", P::Float}, {"bermHeight", P::Float}, surfaceIn}, {},
+                [surf](Ctx&, const VV& a){ Tl::plowCapsule(aV2(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3), aF(a, 4), aF(a, 5),
+                                                           surf(a, 6)); return VV{}; });
+            row("World.Trails.depthAt", "Trails", false, {{"position", P::Vec2}}, {{"depth", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Tl::depthAt(aV2(a, 0))) }; });
+            row("World.Trails.heightOffsetAt", "Trails", false, {{"position", P::Vec2}}, {{"meters", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Tl::heightOffsetAt(aV2(a, 0))) }; });
+            row("World.Trails.clear", "Trails", true, {}, {}, [](Ctx&, const VV&){ Tl::clear(); return VV{}; });
+            row("World.Trails.saveToSaveGame", "Trails", true, {}, {{"ok", P::Bool}},
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Tl::saveToSaveGame()) }; });
+            row("World.Trails.loadFromSaveGame", "Trails", true, {{"elapsedSeconds", P::Float}}, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Tl::loadFromSaveGame(aF(a, 0))) }; });
+
             // Content.Assets: residency by path (Content.md). Only load reads from disk.
             row("Content.Assets.load", "Assets", true, {{"path", P::String}}, {{"asset", P::String}},
                 [](Ctx&, const VV& a){ return VV{ Value::ofString(As::load(aS(a, 0)).path()) }; });
@@ -8279,36 +8286,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "input.mode", "Input", false, {}, {{"mode", P::String}}, "HE::api::input::modeName",
             [](Ctx&, const VV&){ return VV{ Value::ofString(input::modeName()) }; } });
 
-        // Environment — EVERY EnvironmentComponent field, generated from the
-        // HE_ENV_FIELDS_* X-lists in EngineApi.h (get = pure read, set = exec).
-#define HE_ENV_ROW_FLOAT(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"value", P::Float}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"value", P::Float}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aF(a, 0)); return VV{}; } });
-#define HE_ENV_ROW_BOOL(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"value", P::Bool}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"value", P::Bool}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aB(a, 0)); return VV{}; } });
-#define HE_ENV_ROW_INT(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"value", P::Int}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"value", P::Int}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aI(a, 0)); return VV{}; } });
-#define HE_ENV_ROW_COLOR(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"color", P::Color}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ rgb(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"color", P::Color}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aV3(a, 0)); return VV{}; } });
-        HE_ENV_FIELDS_FLOAT(HE_ENV_ROW_FLOAT)
-        HE_ENV_FIELDS_BOOL(HE_ENV_ROW_BOOL)
-        HE_ENV_FIELDS_INT(HE_ENV_ROW_INT)
-        HE_ENV_FIELDS_COLOR(HE_ENV_ROW_COLOR)
-#undef HE_ENV_ROW_FLOAT
-#undef HE_ENV_ROW_BOOL
-#undef HE_ENV_ROW_INT
-#undef HE_ENV_ROW_COLOR
 
         // Audio
         t.push_back({ "audio.play", "Audio", true,
@@ -8830,33 +8807,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "save.getStruct", "Save", false, {{"field", P::String}}, {{"value", P::Struct}}, "HE::api::save::getStructV",
             [](Ctx&, const VV& a){ return VV{ save::getStructV(aS(a, 0)) }; } });
 
-        // ── Trails in snow and sand (Thema 328) ──────────────────────────────
-        t.push_back({ "trail.footprint", "Trail", true,
-            {{"x", P::Float}, {"z", P::Float}, {"length", P::Float}, {"width", P::Float}, {"yaw", P::Float}, {"depth", P::Float}, {"surface", P::Int}}, {},
-            "HE::api::trail::footprint",
-            [](Ctx& c, const VV& a){ trail::footprint(c, aF(a,0), aF(a,1), aF(a,2), aF(a,3), aF(a,4), aF(a,5), aI(a,6)); return VV{}; } });
-        t.push_back({ "trail.press", "Trail", true,
-            {{"x0", P::Float}, {"z0", P::Float}, {"x1", P::Float}, {"z1", P::Float}, {"radius", P::Float}, {"depth", P::Float}, {"surface", P::Int}}, {},
-            "HE::api::trail::press",
-            [](Ctx& c, const VV& a){ trail::press(c, aF(a,0), aF(a,1), aF(a,2), aF(a,3), aF(a,4), aF(a,5), aI(a,6)); return VV{}; } });
-        t.push_back({ "trail.drag", "Trail", true,
-            {{"x0", P::Float}, {"z0", P::Float}, {"x1", P::Float}, {"z1", P::Float}, {"radius", P::Float}, {"depth", P::Float},
-             {"bermWidth", P::Float}, {"bermHeight", P::Float}, {"surface", P::Int}}, {},
-            "HE::api::trail::drag",
-            [](Ctx& c, const VV& a){ trail::drag(c, aF(a,0), aF(a,1), aF(a,2), aF(a,3), aF(a,4), aF(a,5), aF(a,6), aF(a,7), aI(a,8)); return VV{}; } });
-        t.push_back({ "trail.depthAt", "Trail", false, {{"x", P::Float}, {"z", P::Float}}, {{"depth", P::Float}},
-            "HE::api::trail::depthAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(trail::depthAt(c, aF(a,0), aF(a,1))) }; } });
-        t.push_back({ "trail.heightAt", "Trail", false, {{"x", P::Float}, {"z", P::Float}}, {{"meters", P::Float}},
-            "HE::api::trail::heightAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(trail::heightAt(c, aF(a,0), aF(a,1))) }; } });
-        t.push_back({ "trail.clear", "Trail", true, {}, {}, "HE::api::trail::clear",
-            [](Ctx& c, const VV&){ trail::clear(c); return VV{}; } });
-        t.push_back({ "trail.save", "Trail", true, {}, {{"ok", P::Bool}}, "HE::api::trail::save",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(trail::save(c)) }; } });
-        t.push_back({ "trail.load", "Trail", true, {{"elapsedSeconds", P::Float}}, {{"ok", P::Bool}}, "HE::api::trail::load",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(trail::load(c, aF(a,0))) }; } });
-
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
         static const std::pair<const char*, const char*> kNames[] = {
@@ -8992,7 +8942,44 @@ const std::vector<ApiFn>& registry()
             { "World.Streaming.pin", "Pin Cells" },
             { "World.Streaming.StreamingPin.isValid", "Is Pin Held" },
             { "World.Streaming.StreamingPin.unpin", "Unpin Cells" },
-            { "Content.Assets.load", "Load Asset" },      { "Content.Assets.unload", "Unload Asset" },
+            { "World.Water.createLake", "Create Lake" },
+            { "World.Water.createLakeAtGround", "Create Lake At Ground" },
+            { "World.Water.reshapeLake", "Reshape Lake" },  { "World.Water.digLake", "Dig Lake" },
+            { "World.Water.setLakeLevel", "Set Lake Level" }, { "World.Water.removeLake", "Remove Lake" },
+            { "World.Water.convertToLake", "Convert Pond To Lake" },
+            { "World.Water.paint", "Paint Water" },         { "World.Water.erase", "Erase Water" },
+            { "World.Water.bodyAt", "Water Body At" },      { "World.Water.levelAt", "Water Level At" },
+            { "World.Water.lakeBody", "Get Lake Body" },    { "World.Water.lakeSpline", "Get Lake Spline" },
+            { "World.Water.wetCellCount", "Count Wet Cells" },
+            { "World.Water.surfaceAt", "Water Surface At" }, { "World.Water.depthAt", "Water Depth At" },
+            { "World.Water.flowAt", "Water Flow At" },
+            { "World.Water.submergedShare", "Get Submerged Share" },
+            { "World.Water.buoyancy", "Get Water Buoyancy" },
+            { "World.Water.disturb", "Disturb Water" },     { "World.Water.setFlow", "Set Water Flow" },
+            { "World.Water.WaterBody.isValid", "Is Water Body Valid" },
+#define HE_ENV_NAME_FLOAT_Environment(m, Name, disp) \
+            { "World.Environment." #m, "Get " disp }, { "World.Environment.set" #Name, "Set " disp },
+#define HE_ENV_NAME_FLOAT_Weather(m, Name, disp) \
+            { "World.Weather." #m, "Get " disp }, { "World.Weather.set" #Name, "Set " disp },
+#define HE_ENV_NAME_FLOAT(m, Name, disp, Module) HE_ENV_NAME_FLOAT_##Module(m, Name, disp)
+#define HE_ENV_NAME_BOOL(m, Name, disp, Pub) \
+            { "World.Environment.is" #Pub, "Get " disp }, { "World.Environment.set" #Pub, "Set " disp },
+#define HE_ENV_NAME_ROW(m, Name, disp, ...) \
+            { "World.Environment." #m, "Get " disp }, { "World.Environment.set" #Name, "Set " disp },
+            HE_ENV_FIELDS_FLOAT(HE_ENV_NAME_FLOAT)
+            HE_ENV_FIELDS_BOOL(HE_ENV_NAME_BOOL)
+            HE_ENV_FIELDS_INT(HE_ENV_NAME_ROW)
+            HE_ENV_FIELDS_COLOR(HE_ENV_NAME_ROW)
+#undef HE_ENV_NAME_FLOAT
+#undef HE_ENV_NAME_FLOAT_Environment
+#undef HE_ENV_NAME_FLOAT_Weather
+#undef HE_ENV_NAME_BOOL
+#undef HE_ENV_NAME_ROW
+            { "World.Trails.stampFootprint", "Trail Footprint" }, { "World.Trails.stampCapsule", "Trail Press" },
+            { "World.Trails.plowCapsule", "Trail Drag" },         { "World.Trails.depthAt", "Trail Depth At" },
+            { "World.Trails.heightOffsetAt", "Trail Height At" }, { "World.Trails.clear", "Clear Trails" },
+            { "World.Trails.saveToSaveGame", "Save Trails" },     { "World.Trails.loadFromSaveGame", "Load Trails" },
+            { "Content.Assets.load", "Load Asset" },     { "Content.Assets.unload", "Unload Asset" },
             { "Content.Assets.isLoaded", "Is Asset Loaded" }, { "Content.Assets.type", "Asset Type" },
             { "animator.setParam", "Set Animator Param" }, { "animator.getParam", "Get Animator Param" },
             { "animator.getState", "Get Animator State" },
@@ -9022,28 +9009,6 @@ const std::vector<ApiFn>& registry()
             { "nav.remainingDistance", "Remaining Distance" },
             // Locomotion owns "Set Max Speed"; this one is the agent's pace.
             { "nav.setSpeed", "Set Agent Speed" },
-            { "water.createLake", "Create Lake" },
-            { "water.createLakeAtGround", "Create Lake At Ground" },
-            { "water.reshapeLake", "Reshape Lake" },
-            { "water.digLake", "Dig Lake" },
-            { "water.setLakeLevel", "Set Lake Level" },
-            { "water.removeLake", "Remove Lake" },
-            { "water.convertToLake", "Convert Pond To Lake" },
-            { "water.paint", "Paint Water" },
-            { "water.erase", "Erase Water" },
-            { "water.bodyAt", "Water Body At" },
-            { "water.levelAt", "Water Level At" },
-            { "water.lakeBody", "Get Lake Body" },
-            { "water.lakeSpline", "Get Lake Spline" },
-            { "water.wetCells", "Count Wet Cells" },
-            { "water.surfaceAt", "Water Surface At" },
-            { "water.depthAt", "Water Depth At" },
-            { "water.flowAt", "Water Flow At" },
-            { "water.submerged", "Get Submerged Share" },
-            { "water.buoyancy", "Get Water Buoyancy" },
-            { "water.pollImmersion", "Poll Water Immersion" },
-            { "water.disturb", "Disturb Water" },
-            { "water.setFlow", "Set Water Flow" },
             { "physics.raycast", "Raycast" }, { "physics.setVelocity", "Set Velocity" },
             // Suffixed like Set Position and Get Velocity above, and for the
             // same reason: Movement owns the unqualified "Is Grounded", and the
@@ -9310,12 +9275,6 @@ const std::vector<ApiFn>& registry()
             { "input.mode", "Input Mode" },
             // Environment display names — generated from the same X-lists as
             // the functions ("Get "/"Set " + the display string per field).
-#define HE_ENV_NAME_ROW(m, Name, disp) { "env.get" #Name, "Get " disp }, { "env.set" #Name, "Set " disp },
-            HE_ENV_FIELDS_FLOAT(HE_ENV_NAME_ROW)
-            HE_ENV_FIELDS_BOOL(HE_ENV_NAME_ROW)
-            HE_ENV_FIELDS_INT(HE_ENV_NAME_ROW)
-            HE_ENV_FIELDS_COLOR(HE_ENV_NAME_ROW)
-#undef HE_ENV_NAME_ROW
             { "audio.play", "Play Sound" },        { "audio.playAt", "Play Sound At" },
             { "audio.stop", "Stop Sound" },        { "audio.stopAll", "Stop All Sounds" },
             { "audio.isPlaying", "Is Sound Playing" }, { "audio.setBusVolume", "Set Bus Volume (Runtime)" },
@@ -9422,10 +9381,6 @@ const std::vector<ApiFn>& registry()
             { "save.setString", "Set Saved String" }, { "save.getString", "Get Saved String" },
             { "save.setBool", "Set Saved Bool" },     { "save.getBool", "Get Saved Bool" },
             { "save.setStruct", "Set Saved Struct" }, { "save.getStruct", "Get Saved Struct" },
-            { "trail.footprint", "Trail Footprint" }, { "trail.press", "Trail Press" },
-            { "trail.drag", "Trail Drag" },           { "trail.depthAt", "Trail Depth At" },
-            { "trail.heightAt", "Trail Height At" },  { "trail.clear", "Clear Trails" },
-            { "trail.save", "Save Trails" },          { "trail.load", "Load Trails" },
             { "Core.Debug.trailPageCount", "Trail Page Count" },
         };
         for (auto& fn : t)
@@ -9612,9 +9567,7 @@ const std::vector<ApiFn>& registry()
         // prevent. These stay on hc::callApi:
         static constexpr const char* kThunkRows[] = {
             // Results are parallel arrays the thunk builds from a vector of structs.
-            "physics.raycastAll", "physics.pollJointBroken", "water.pollImmersion",
-            // `wet` is the return value, the level an out-parameter.
-            "water.levelAt", "water.surfaceAt",
+            "physics.raycastAll", "physics.pollJointBroken",
             // Every argument after `function` is forwarded as the call's own.
             "net.callServer", "net.callClient", "net.callAllClients",
             // The C++ signature takes the ContentManager, not a Ctx (save is Free).
@@ -9712,12 +9665,13 @@ std::string replacementHint(std::string_view oldId)
 const std::vector<EngineHandle>& engineHandles()
 {
     static const std::vector<EngineHandle> k = {
-        { "Entity", "World.Entity", { "World.Transform", "Rendering.Material" } },
+        { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material" } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
         { "Zone", "World.Level.Zone", {} },
         { "StreamingPin", "World.Streaming.StreamingPin", {} },
+        { "WaterBody", "World.Water.WaterBody", {} },
     };
     return k;
 }
@@ -9733,19 +9687,24 @@ HandleRole handleRoleOf(const ApiFn& fn)
     const std::string_view id = fn.id;
     const std::string_view path = id.substr(0, id.rfind('.'));
     const bool accessor = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
-    if (path == r.handle->ownPath || accessor)
+    // A view's row stays in the view even when it answers a handle
+    // (terrain.water().bodyAt(p) is a WaterBody, not an accessor of the terrain).
+    if (path == r.handle->ownPath)
         r.form = HandleForm::Method;
     else
+    {
         for (const char* v : r.handle->views)
             if (path == v) r.form = HandleForm::View;
+        if (r.form == HandleForm::None && accessor) r.form = HandleForm::Method;
+    }
     return r;
 }
 
 bool isScriptGroup(std::string_view group)
 {
     static constexpr std::string_view kGroups[] = { "input",
-                                                    "camera", "env", "audio",
-                                                    "fs", "save", "trail", "player",
+                                                    "camera", "audio",
+                                                    "fs", "save", "player",
                                                     "animator", "movement", "locomotion",
                                                     // "nav" has no flat hand-written
                                                     // twin at all: leaving it off this
@@ -9841,14 +9800,7 @@ bool isScriptGroup(std::string_view group)
                                                     // "hc" exists FOR the text languages: it
                                                     // is how a Lua or Python script hears a
                                                     // HorizonCode variable change (plan §4.5).
-                                                    "hc",
-                                                    // "water" has no flat twin: a landscape's
-                                                    // lakes, ponds and the brush are reachable
-                                                    // from a text script only here, which is
-                                                    // what makes a lake something a level script
-                                                    // can raise, drain or move, not just a thing
-                                                    // an author drew.
-                                                    "water" };
+                                                    "hc" };
     for (std::string_view g : kGroups) if (group == g) return true;
     return false;
 }

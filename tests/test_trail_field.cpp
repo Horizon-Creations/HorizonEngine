@@ -475,10 +475,10 @@ TEST_CASE("Trail API: press leaves a pit, drag a groove with heaps, queries answ
 		for (const HE::api::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
 		return nullptr;
 	};
-	for (const char* id : { "trail.footprint", "trail.press", "trail.drag", "trail.depthAt", "trail.heightAt",
-	                        "trail.clear", "trail.save", "trail.load", "Core.Debug.trailPageCount" })
+	for (const char* id : { "World.Trails.stampFootprint", "World.Trails.stampCapsule", "World.Trails.plowCapsule",
+	                        "World.Trails.depthAt", "World.Trails.heightOffsetAt", "World.Trails.clear",
+	                        "World.Trails.saveToSaveGame", "World.Trails.loadFromSaveGame", "Core.Debug.trailPageCount" })
 		CHECK_MESSAGE(row(id) != nullptr, id);
-	CHECK(HE::api::isScriptGroup("trail"));
 	using V = HorizonCode::Value;
 
 	// No world, no marks, queries answer 0.
@@ -492,14 +492,14 @@ TEST_CASE("Trail API: press leaves a pit, drag a groove with heaps, queries answ
 	CHECK(HE::api::trail::pageCount(c) == 1);
 	CHECK(HE::api::trail::depthAt(c, 10.125f, 10.125f) == doctest::Approx(0.8f).epsilon(0.05));
 	CHECK(HE::api::trail::heightAt(c, 10.125f, 10.125f) < -0.2f);                  // a pit lowers the ground
-	row("trail.drag")->invoke(c, { V::ofFloat(20), V::ofFloat(30), V::ofFloat(30), V::ofFloat(30), V::ofFloat(0.4f),
-	                               V::ofFloat(0.7f), V::ofFloat(0.6f), V::ofFloat(0.5f), V::ofInt(1) });
-	CHECK(row("trail.depthAt")->invoke(c, { V::ofFloat(25), V::ofFloat(30) })[0].f > 0.5f);
-	CHECK(row("trail.depthAt")->invoke(c, { V::ofFloat(25), V::ofFloat(30.65f) })[0].f == 0.0f);   // the heap is not "deep"
-	CHECK(row("trail.heightAt")->invoke(c, { V::ofFloat(25), V::ofFloat(30.65f) })[0].f > 0.05f);  // ... it is high
+	row("World.Trails.plowCapsule")->invoke(c, { V::ofVec2({ 20, 30 }), V::ofVec2({ 30, 30 }), V::ofFloat(0.4f),
+	                                             V::ofFloat(0.7f), V::ofFloat(0.6f), V::ofFloat(0.5f), V::ofInt(1) });
+	CHECK(row("World.Trails.depthAt")->invoke(c, { V::ofVec2({ 25, 30 }) })[0].f > 0.5f);
+	CHECK(row("World.Trails.depthAt")->invoke(c, { V::ofVec2({ 25, 30.65f }) })[0].f == 0.0f);   // the heap is not "deep"
+	CHECK(row("World.Trails.heightOffsetAt")->invoke(c, { V::ofVec2({ 25, 30.65f }) })[0].f > 0.05f);  // ... it is high
 	// A press sets down pits only.
-	row("trail.press")->invoke(c, { V::ofFloat(40), V::ofFloat(40), V::ofFloat(50), V::ofFloat(40), V::ofFloat(0.3f), V::ofFloat(0.6f), V::ofInt(0) });
-	CHECK(row("trail.heightAt")->invoke(c, { V::ofFloat(45), V::ofFloat(40.4f) })[0].f == 0.0f);
+	row("World.Trails.stampCapsule")->invoke(c, { V::ofVec2({ 40, 40 }), V::ofVec2({ 50, 40 }), V::ofFloat(0.3f), V::ofFloat(0.6f), V::ofInt(0) });
+	CHECK(row("World.Trails.heightOffsetAt")->invoke(c, { V::ofVec2({ 45, 40.4f }) })[0].f == 0.0f);
 
 	// Save / load through the world's JSON document: the same marks, healing applied for the time that passed.
 	const std::string doc = TrailSystem::toJson(world);

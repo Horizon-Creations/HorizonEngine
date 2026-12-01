@@ -471,114 +471,110 @@ namespace
 	  "negative value is taken as standing still." },
 
 	// ── Water ────────────────────────────────────────────────────────────────
-	{ "water.createLake",
+	{ "World.Water.createLake",
 	  "Makes a lake of a closed Spline over a Landscape, the way the editor's Create "
 	  "Lake button does: water at Level (a world height), and with Dig a bed Depth "
 	  "metres below it that slopes back up to the old ground over Bank metres. Returns "
-	  "the lake's body number, or 0 when it could not be made: the entity is not a "
+	  "the lake's Water Body, invalid when it could not be made: the entity is not a "
 	  "landscape, the spline is not closed with three points, it already is a lake, or "
 	  "it lies off the landscape. Afterwards the spline's points reshape the water by "
 	  "themselves; the ground is only dug again by Dig Lake." },
-	{ "water.createLakeAtGround",
+	{ "World.Water.createLakeAtGround",
 	  "The same as Create Lake, with the water level taken from the ground instead of "
 	  "typed: the lowest ground under the spline's outline, read before anything is "
 	  "dug, plus Above metres. Good for a lake that has to sit in a hollow whatever "
-	  "height the landscape stands at. Returns the body number, 0 when it failed." },
-	{ "water.reshapeLake",
+	  "height the landscape stands at. Returns the Water Body, invalid when it failed." },
+	{ "World.Water.reshapeLake",
 	  "Brings the water of a lake in line with its spline right now and returns how "
 	  "many water cells changed, or -1 when the spline is not a lake. The world does "
 	  "this by itself every frame, so call it only when you need the answer at once. "
 	  "Water painted onto the lake with the brush stays; the ground is never touched." },
-	{ "water.digLake",
+	{ "World.Water.digLake",
 	  "Digs the lake's bed again under its current outline: Depth metres below the "
 	  "water level with a Bank slope. Moving the spline never digs, so this is what "
 	  "gives a reshaped lake its new bed. Returns how many ground points were lowered, "
 	  "or -1 when the spline is not a lake. The ground is only ever lowered." },
-	{ "water.setLakeLevel",
+	{ "World.Water.setLakeLevel",
 	  "Moves the surface of a lake to a world height. The outline and the ground stay "
 	  "where they are, so a lake that is raised floods its banks and one that is "
 	  "lowered leaves a wider shore. False when the spline is not a lake." },
-	{ "water.removeLake",
+	{ "World.Water.removeLake",
 	  "Takes a lake's water away and cuts its link to the spline. The spline entity "
 	  "and the ground that was dug stay. False when the spline is not a lake." },
-	{ "water.convertToLake",
+	{ "World.Water.convertToLake",
 	  "Turns a pond that was painted with the brush into a lake: creates a closed "
 	  "spline around its outline, a child of the Landscape, and gives the pond to it. "
 	  "The water keeps its level; its ragged edge becomes the smooth curve, an island "
 	  "is filled and a separate small piece stays as painted water. Returns the new "
-	  "spline, or 0 when the body is not a pond or too small to outline." },
-	{ "water.paint",
+	  "spline, or no entity when the body is not a pond or too small to outline." },
+	{ "World.Water.paint",
 	  "One full-strength dab of the water brush at a world point: on water it widens "
 	  "that body at its own level, on dry ground it starts a new pond a little above "
 	  "the ground. Returns how many water cells changed. Call it repeatedly along a "
 	  "path to paint a stream bed or a flood." },
-	{ "water.erase",
+	{ "World.Water.erase",
 	  "One dab of the eraser at a world point: water is taken out of every body under "
 	  "it, painted ponds and lakes alike. A lake keeps its body and its spline, a pond "
 	  "with no water left is gone. Returns how many water cells changed." },
-	{ "water.bodyAt",
-	  "The number of the body of water at a world point on a Landscape, 0 when the "
+	{ "World.Water.bodyAt",
+	  "The body of water at a world point on a Landscape, invalid when the "
 	  "ground there is dry. Use it to ask whether a point is wet, or which of two "
 	  "lakes it is in." },
-	{ "water.levelAt",
+	{ "World.Water.levelAt",
 	  "Whether a world point on a Landscape is under water, and if so the world "
-	  "height of the surface there. Level is 0 when it is dry, so read Wet first." },
-	{ "water.lakeBody",
-	  "The body number of the lake a spline draws, 0 when the spline is not a lake. "
-	  "Pair it with Wet Cells to ask how big the lake is." },
-	{ "water.lakeSpline",
-	  "The spline a body of water was drawn from, 0 when the body is a painted pond "
+	  "height of the surface there. Level is 0 when it is dry, so read Is Wet first." },
+	{ "World.Water.lakeBody",
+	  "The Water Body of the lake a spline draws, invalid when the spline is not a lake. "
+	  "Pair it with Count Wet Cells to ask how big the lake is." },
+	{ "World.Water.lakeSpline",
+	  "The spline a body of water was drawn from, none when the body is a painted pond "
 	  "or does not exist. The way back from Water Body At to something you can move." },
-	{ "water.wetCells",
+	{ "World.Water.wetCellCount",
 	  "How many cells of a Landscape's water grid are wet: those of one body, or of "
-	  "all water when Body is 0. A cell is Landscape size divided by the grid "
+	  "all water when Body is invalid (unwired). A cell is Landscape size divided by the grid "
 	  "resolution on a side, so this is an area, not a count of lakes." },
-	{ "water.surfaceAt",
+	{ "World.Water.surfaceAt",
 	  "Whether there is water at a world point and how high its surface stands there, "
 	  "waves included: the height the water physics floats bodies on. Needs no "
 	  "Landscape, the highest surface wins where several overlap. Wet is false when "
 	  "the ground stands above the water or there is none, and Height is then 0, so "
-	  "read Wet first. While the game plays the waves move with the physics clock; "
+	  "read Is Wet first. While the game plays the waves move with the physics clock; "
 	  "outside play the surface stands at its level plus the waves at time zero." },
-	{ "water.depthAt",
+	{ "World.Water.depthAt",
 	  "How many metres of water lie over the ground at a world point, waves "
 	  "included; 0 when it is dry. The question a swimming or wading check asks: "
 	  "knee-deep, over the head, or a puddle." },
-	{ "water.flowAt",
+	{ "World.Water.flowAt",
 	  "The current at a world point in metres per second, in world axes: the "
 	  "landscape's turn is already in it. Zero where it is dry or the water stands "
 	  "still. A river sets it with the Flow fields of its body of water in the "
 	  "Landscape panel, or with Set Water Flow." },
-	{ "water.submerged",
+	{ "World.Water.submergedShare",
 	  "How much of an entity's body is under water, from 0 to 1, as of the latest "
 	  "physics step: 0.5 is a crate that floats half out, 1 is a stone on the bed. 0 "
 	  "for an entity that is not in water or has no physics body. Read it to know "
 	  "whether something is afloat, wading or dry." },
-	{ "water.buoyancy",
+	{ "World.Water.buoyancy",
 	  "How many times its own weight the water lifts an entity's body right now: 1 "
 	  "means it floats where it is, more than 1 means it rises, less than 1 means it "
 	  "sinks (a stone is about 0.4 however deep). It is the water's density over the "
 	  "body's, times the share under water. 0 for an entity that is not in water." },
-	{ "water.pollImmersion",
-	  "Every body that went into the water or came out of it since the last call, as "
-	  "four parallel arrays: index i of Entities is the body, Entered says which way "
-	  "(true = in), Speeds is how fast it went through the surface in metres per "
-	  "second (0 for an exit over the shore) and Positions is where its centre was. "
-	  "Reading empties the list, so read it in one place. A body that starts the "
-	  "scene in the water enters on the first step. Use it for splash sounds and "
-	  "effects; it does not need the rings, which are only the picture." },
-	{ "water.disturb",
+	{ "World.Water.disturb",
 	  "Raises a ring on the water at a world point: a footstep, a shot, a thrown "
 	  "stone. Radius is the size it starts at in metres (0.05 to 6), Strength runs "
 	  "from 0 to 1. The ring travels with the current. It only draws the water "
 	  "material's ripple and moves no body, it shows while the game plays and on "
 	  "every surface that uses the engine water material." },
-	{ "water.setFlow",
+	{ "World.Water.setFlow",
 	  "Sets the current of one body of water, in world metres per second on X and "
-	  "Z (held to 50 either way); Terrain is the landscape and Body the number from "
+	  "Z (held to 50 either way); Terrain is the landscape and Body the one from "
 	  "Water Body At. A body floating in that water is pulled toward it. False when "
 	  "the entity is no landscape or the body does not exist. Density, damping and "
 	  "the on/off switch are set in the Landscape panel." },
+	{ "World.Water.WaterBody.isValid",
+	  "Whether a Water Body names a body at all. Water Body At answers an invalid one "
+	  "for dry ground, Create Lake for a lake it could not make. A body that was valid "
+	  "can still have been erased since; Count Wet Cells says how much water it has." },
 
 	// ── UI ───────────────────────────────────────────────────────────────────
 	{ "ui.getText",
@@ -2342,26 +2338,26 @@ namespace
 	{ "save.fields",
 	  "Field names the active save's template declares — so a graph never has to "
 	  "hardcode them." },
-	{ "trail.footprint",
+	{ "World.Trails.stampFootprint",
 	  "Presses a boot-sized pit into snow or sand at a point: Length runs along the Yaw direction "
-	  "(degrees around Y, 0 = +X), Width across it, Depth is 0..1. Only a pit, no heap. Surface 0 = snow, 1 = sand." },
-	{ "trail.press",
+	  "(degrees around Y, 0 = +X), Width across it, Depth is 0..1. Only a pit, no heap. Surface is Snow or Sand." },
+	{ "World.Trails.stampCapsule",
 	  "Presses a line of pits between two points (a tyre or a sled set down). Only a pit, no heap beside it. "
-	  "Depth 0..1, Surface 0 = snow, 1 = sand." },
-	{ "trail.drag",
+	  "Depth 0..1, Surface Snow or Sand." },
+	{ "World.Trails.plowCapsule",
 	  "Drags a groove through snow or sand from the last position to the new one and heaps the displaced material "
 	  "along both sides (Berm Width in metres, Berm Height 0..1). Call it every frame with the previous and the current "
 	  "position for a continuous track." },
-	{ "trail.depthAt",
+	{ "World.Trails.depthAt",
 	  "How deep the snow or sand is pressed at a point, 0..1 (0 on a heap and on untouched ground). What footstep audio "
 	  "and tracking read." },
-	{ "trail.heightAt",
+	{ "World.Trails.heightOffsetAt",
 	  "The ground's offset at a point in metres: negative in a pit, positive on a heap, 0 untouched." },
-	{ "trail.clear",
+	{ "World.Trails.clear",
 	  "Forgets every trail in the world." },
-	{ "trail.save",
+	{ "World.Trails.saveToSaveGame",
 	  "Writes the trails into the ACTIVE save (create or load a save first), then Write Save to put it on disk." },
-	{ "trail.load",
+	{ "World.Trails.loadFromSaveGame",
 	  "Reads the trails back from the active save and applies Elapsed Seconds of healing in one go (game time since the "
 	  "save was written, at most one day, with the current weather). A save without trails clears them." },
 	{ "Core.Debug.trailPageCount",
@@ -2461,11 +2457,13 @@ namespace
 	};
 
 	// ── The sky properties ───────────────────────────────────────────────────
-	// The Environment category is generated from an X-list in EngineApi.h: 69
-	// fields, each producing an env.get… and an env.set… row. A hand-written
-	// table would be a hundred rows that say the same thing twice and go stale
-	// the moment a field is added — so this is keyed by the FIELD (the part after
-	// "env.get" / "env.set"), and the get/set wording is composed around it.
+	// World.Environment and World.Weather are generated from the field lists in
+	// Engine/World/EnvironmentFields.h: 71 fields, each producing a getter and a
+	// set… row. A hand-written table would be a hundred rows that say the same
+	// thing twice and go stale the moment a field is added — so this is keyed by
+	// the FIELD, capitalised ("World.Environment.cloudCoverage" and
+	// "….setCloudCoverage" → "CloudCoverage"; a switch's is…/set… name keeps its
+	// public spelling, "DayNightCycleEnabled"), and the wording is composed around it.
 	//
 	// The sentences are the ones the Sky entity's own properties carry in the
 	// Details panel (EditorHelp.cpp), because they describe the same value.
@@ -2500,8 +2498,8 @@ namespace
 		{ "LensFlare", "the camera artefact when the sun is in shot" },
 		{ "FogDensity", "how thick the atmospheric haze is; even a very small amount gives a landscape distance", Wx::Driven },
 		{ "FogHeightFalloff", "how much the fog pools near the ground instead of filling the air evenly" },
-		{ "FogMode", "whether fog is the flat analytic blend (0) or a real raymarched volume with light shafts and in-fog shadow (1)" },
-		{ "FogQuality", "the volumetric fog's froxel grid size: 0 low, 1 medium, 2 high — only matters in volumetric mode" },
+		{ "FogMode", "whether fog is the flat Analytic blend or a real raymarched Volumetric one with light shafts and in-fog shadow" },
+		{ "FogQuality", "the volumetric fog's froxel grid size, Low, Medium or High — only matters in volumetric mode" },
 		{ "FogVolumeDistance", "how far the volumetric fog reaches before the analytic fog above continues, in metres" },
 		{ "FogAlbedo", "the volumetric fog's scattering tint; white scatters the sky and sun colour unchanged" },
 		{ "FogAnisotropy", "the volumetric fog's scattering phase: negative scatters back toward the camera, positive brightens a shaft toward the sun" },
@@ -2528,17 +2526,17 @@ namespace
 		{ "StarTwinkle", "how much the stars flicker" },
 		{ "AuroraHeight", "how tall the aurora ribbons stand above the horizon" },
 		{ "AuroraFragmentation", "how broken the ribbons are, from a smooth curtain to ragged streaks" },
-		{ "DayNightCycle", "whether Time Of Day drives the sun, sky and shadows; off, the scene's own directional light is used" },
-		{ "AutoAdvance", "whether Time Of Day runs on by itself, one day per Day Cycle Seconds; it needs Day Night Cycle on as well" },
-		{ "MoonPhaseAuto", "whether the moon phase moves on with the days while Auto Advance runs the clock" },
-		{ "CloudShadows", "whether the cloud layer darkens the ground under it" },
-		{ "CloudInterShadows", "whether clouds cast shadows within their own body, so a tall tower darkens what is behind it" },
-		{ "LowResClouds", "whether the clouds are raymarched at quarter resolution and upscaled — much cheaper, slightly softer" },
-		{ "CloudMode", "the cloud layer: 0 painted on the sky dome (cheap, never comes closer), 1 real 3D volumes the camera can fly into" },
-		{ "CloudQuality", "how many steps the cloud raymarch takes: 0 low, 1 medium, 2 high — the most expensive sky setting there is" },
-		{ "CloudStyle", "0 the original flat drifting layer, 1 cauliflower shapes that tower and dissolve" },
-		{ "CloudType", "the kind of Realistic cloud: 0 mixed cumulus, 1 flat cumulus, 2 towering cumulus, 3 stratocumulus sheets, 4 cumulonimbus" },
-		{ "NebulaQuality", "the nebula's detail level: 0 performance, 1 high, 2 max" },
+		{ "DayNightCycleEnabled", "whether Time Of Day drives the sun, sky and shadows; off, the scene's own directional light is used" },
+		{ "AutoAdvanceEnabled", "whether Time Of Day runs on by itself, one day per Day Cycle Seconds; it needs Day Night Cycle on as well" },
+		{ "MoonPhaseAutomatic", "whether the moon phase moves on with the days while Auto Advance runs the clock" },
+		{ "CloudShadowsEnabled", "whether the cloud layer darkens the ground under it" },
+		{ "CloudInterShadowsEnabled", "whether clouds cast shadows within their own body, so a tall tower darkens what is behind it" },
+		{ "LowResCloudsEnabled", "whether the clouds are raymarched at quarter resolution and upscaled — much cheaper, slightly softer" },
+		{ "CloudMode", "the cloud layer: Dome is painted on the sky (cheap, never comes closer), Volumetric real 3D volumes the camera can fly into" },
+		{ "CloudQuality", "how many steps the cloud raymarch takes, Low, Medium or High — the most expensive sky setting there is" },
+		{ "CloudStyle", "Classic, the original flat drifting layer, or Realistic, cauliflower shapes that tower and dissolve" },
+		{ "CloudType", "the kind of Realistic cloud: mixed cumulus, flat cumulus, towering cumulus congestus, stratocumulus sheets or cumulonimbus" },
+		{ "NebulaQuality", "the nebula's detail level, Performance, High or Max" },
 		{ "SunColor", "the tint of the sunlight; the sky reddens the sun near the horizon on its own" },
 		{ "MoonColor", "the tint of the moonlight at night" },
 		{ "CloudTint", "the colour multiplied into the clouds" },
@@ -2558,16 +2556,22 @@ namespace
 		return nullptr;
 	}
 
-	// Split "env.getCloudCoverage" into ("get", "CloudCoverage").
-	bool splitEnv(std::string_view id, bool& isSet, std::string_view& field)
+	// Split "World.Environment.setCloudCoverage" into (set, "CloudCoverage"),
+	// "World.Weather.windSpeed" into (get, "WindSpeed") and
+	// "World.Environment.isDayNightCycleEnabled" into (get, "DayNightCycleEnabled").
+	bool splitEnv(std::string_view id, bool& isSet, std::string& field)
 	{
-		constexpr std::string_view kGet = "env.get";
-		constexpr std::string_view kSet = "env.set";
-		if (id.size() > kGet.size() && id.starts_with(kGet))
-		{ isSet = false; field = id.substr(kGet.size()); return true; }
-		if (id.size() > kSet.size() && id.starts_with(kSet))
-		{ isSet = true;  field = id.substr(kSet.size()); return true; }
-		return false;
+		std::string_view rest;
+		for (std::string_view prefix : { std::string_view("World.Environment."), std::string_view("World.Weather.") })
+			if (id.size() > prefix.size() && id.starts_with(prefix)) rest = id.substr(prefix.size());
+		if (rest.empty()) return false;
+		const auto upperAt = [&](size_t i) { return rest.size() > i && rest[i] >= 'A' && rest[i] <= 'Z'; };
+		isSet = rest.starts_with("set") && upperAt(3);
+		if (isSet) rest.remove_prefix(3);
+		else if (rest.starts_with("is") && upperAt(2)) rest.remove_prefix(2);
+		field = std::string(rest);
+		if (field[0] >= 'a' && field[0] <= 'z') field[0] = static_cast<char>(field[0] - 'a' + 'A');
+		return true;
 	}
 } // namespace
 
@@ -2577,7 +2581,7 @@ std::string engineCall(std::string_view id)
 		if (id == r.id) return r.doc;
 
 	bool isSet = false;
-	std::string_view field;
+	std::string field;
 	if (splitEnv(id, isSet, field))
 	{
 		if (const Field* f = envField(field))

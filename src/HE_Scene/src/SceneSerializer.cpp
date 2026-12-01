@@ -708,7 +708,7 @@ namespace
 			// names are the member names, exactly as the hand-written block wrote
 			// them — the on-disk format is unchanged.
 			json env = json::object();
-#define HE_ENV_SER_PLAIN(m, Name, disp) if (envFieldPersisted(#m)) env[#m] = e->m;
+#define HE_ENV_SER_PLAIN(m, Name, disp, ...) if (envFieldPersisted(#m)) env[#m] = e->m;
 #define HE_ENV_SER_COLOR(m, Name, disp) if (envFieldPersisted(#m)) env[#m] = vec3ToJson(e->m);
 			HE_ENV_FIELDS_FLOAT(HE_ENV_SER_PLAIN)
 			HE_ENV_FIELDS_BOOL (HE_ENV_SER_PLAIN)
@@ -1772,7 +1772,7 @@ namespace
 			EnvironmentComponent e;
 			// Same field list as the writer (see envFieldPersisted): a missing key
 			// keeps the component default, exactly as the hand-written block did.
-#define HE_ENV_APPLY_PLAIN(m, Name, disp) if (envFieldPersisted(#m)) e.m = c.value(#m, e.m);
+#define HE_ENV_APPLY_PLAIN(m, Name, disp, ...) if (envFieldPersisted(#m)) e.m = c.value(#m, e.m);
 #define HE_ENV_APPLY_COLOR(m, Name, disp) if (envFieldPersisted(#m)) e.m = jsonToVec3(c.value(#m, json()), e.m);
 			HE_ENV_FIELDS_FLOAT(HE_ENV_APPLY_PLAIN)
 			HE_ENV_FIELDS_BOOL (HE_ENV_APPLY_PLAIN)
