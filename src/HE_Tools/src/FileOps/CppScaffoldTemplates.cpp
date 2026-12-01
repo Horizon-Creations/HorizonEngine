@@ -176,6 +176,16 @@ std::string readme(const std::string& projectName)
 "In the editor: **Build > Build and Reload Game Logic**. It compiles this folder\n"
 "against the engine and, if a preview is running, swaps the new library into it.\n"
 "The engine's headers are `<Engine/Engine.h>` (the whole API) or one header per\n"
-"module (`<Engine/Physics/...>`).\n";
+"module (`<Engine/Physics/...>`).\n"
+"\n"
+"By hand, outside the editor: generate the registration, then configure with it\n"
+"and with an engine SDK:\n"
+"\n"
+"```sh\n"
+"hc_codegen --native-classes .. build/HorizonNativeClasses.gen.cpp\n"
+"cmake -S . -B build -DHORIZON_NATIVE_CLASSES_SOURCE=build/HorizonNativeClasses.gen.cpp \\\n"
+"      -DHorizonEngine_DIR=<SDK>/lib/cmake/HorizonEngine\n"
+"cmake --build build\n"
+"```\n";
 }
 } // namespace CppScaffold

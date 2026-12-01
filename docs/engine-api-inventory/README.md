@@ -254,6 +254,11 @@ Every module file ends with "Open questions for the owner". The cross-module que
 1. Lua and Python do not get the Contact with `onCollisionEnter` yet. This lands with the Physics module (step 7), where the script hooks get their new names.
 2. A codegen test that compiles a class handling `OnCollisionEnter`.
 3. The C++ member forms of handle views (`entity.transform()`) are hand-written. `--api-direct` should emit them so that a missing one breaks the build.
-4. Renaming or deleting a native class asset does not move its Source files yet. `hc_codegen` has no `--native-classes` for builds outside the editor yet. A widget's native class can be created only through `writeNativeClass` with a target, because the widget editor offers no button for it yet.
+4. Done:
+   - **Rename** needs nothing. The key is the asset path, read fresh at every build.
+   - **Delete** leaves the user's Source files on purpose.
+   - `hc_codegen --native-classes PROJECT FILE` generates the registration for builds by hand.
+   - The widget editor has a **C++ Class** button in C++ projects.
+   - `--api-direct` static_asserts every handle's C++ member form.
 5. More events on the bases: net events on GameInstance, `onPossessed`/`onCharacterDestroyed` on Player.
 6. Design B in the HorizonCode editor, and asset pins with a type dropdown. Each gets its own step with help entries, a UI test and an old-format load test.

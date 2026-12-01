@@ -7094,6 +7094,12 @@ namespace
 	  "", "ui#elements" },
 
 	// ── Lining elements up while dragging ────────────────────────────────────
+	{ "ui.cpp-class", "C++ Class",
+	  "In a C++ project: writes this widget's logic as a C++ class, Source/<Widget>Logic.h "
+	  "and .cpp deriving from Engine::UI::Widget, plus a class asset naming this "
+	  "widget. The engine registers it before the next build and runs it for every "
+	  "instance of the widget. Lit once the class exists.",
+	  "", "scripting#cpp" },
 	{ "ui.snap", "Snap",
 	  "While you drag or resize an element, its edges and its middle catch on "
 	  "the edges and middles of its neighbours and of the frame around it — the "

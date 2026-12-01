@@ -8,6 +8,11 @@
 //   hc_codegen --api-direct FILE             write the engine-API parity source:
 //                                            every registry row called directly
 //                                            (HE::api::cpp::directCallsSource)
+//   hc_codegen --native-classes PROJECT FILE write a C++ project's native-class
+//                                            registration from its class assets
+//                                            (what the editor's build does first;
+//                                            for building Source/ by hand, pass
+//                                            FILE as -DHORIZON_NATIVE_CLASSES_SOURCE)
 //
 // Used at build time to compile the test fixtures into he_tests, and handy for
 // eyeballing emission during development. The editor export worker calls the
@@ -64,6 +69,16 @@ int main(int argc, char** argv)
             if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
             if (!writeIfChanged(file, HE::api::cpp::directCallsSource()))
             { std::fprintf(stderr, "hc_codegen: cannot write %s\n", file.string().c_str()); return 1; }
+            return 0;
+        }
+        else if (a == "--native-classes" && i + 2 < argc)
+        {
+            const fs::path project = argv[++i];
+            const fs::path file    = argv[++i];
+            if (!HE::hccg::writeNativeClassesSource(project, file))
+            { std::fprintf(stderr, "hc_codegen: cannot write %s\n", file.string().c_str()); return 1; }
+            std::printf("hc_codegen: %zu native classes -> %s\n",
+                        HE::hccg::findNativeClasses(project).size(), file.string().c_str());
             return 0;
         }
         else inputs.push_back(a);

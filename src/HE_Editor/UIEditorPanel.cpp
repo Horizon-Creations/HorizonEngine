@@ -1,4 +1,5 @@
 #include "UIEditorPanel.h"
+#include "ProjectManager.h"   // writeNativeClass (a widget's C++ class)
 #include <imgui_internal.h>
 #include <Types/TypeRegistry.h>
 #include "EditorToolbar.h"   // shared toolbar strip
@@ -6961,6 +6962,33 @@ void render(AppContext& ctx, const std::string& assetPath,
 			             st.previewState != 0, true,
 			             "Show the selection hovered, pressed, focused or disabled", "ui.state-preview"))
 				openStatePopup = true;
+			bar.endGroup();
+		}
+
+		// A C++ project writes a widget's logic as a native class (Thema 360):
+		// Engine::UI::Widget, and a class asset naming this widget, from which the
+		// engine registers it before each build. One per widget.
+		if (ctx.projectManager && !ctx.projectManager->currentProject().path.empty() &&
+		    ctx.projectManager->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp && !st.relPath.empty())
+		{
+			const std::filesystem::path projRoot =
+				std::filesystem::path(ctx.projectManager->currentProject().path).parent_path();
+			const std::string cls = HE::tools::cppIdentifier(std::filesystem::path(st.relPath).stem().string()) + "Logic";
+			const bool exists = std::filesystem::exists(projRoot / "Source" / (cls + ".h"));
+			bar.group();
+			if (bar.item("##uicppclass", T::iconCode, "C++ Class", exists, !exists,
+			             exists ? "This widget's C++ class exists (Source/)" : "Write this widget's logic as a C++ class",
+			             "ui.cpp-class"))
+			{
+				std::string header;
+				if (writeNativeClass(projRoot.string(), cls, "Widget", &header, st.relPath))
+				{
+					HE_LOG_INFO(Editor, "%s", ("Editor: created the widget's C++ class at " + header).c_str());
+					ctx.contentRefreshPending = true;
+				}
+				else
+					HE_LOG_ERROR(Editor, "%s", ("Editor: could not write the C++ class for " + st.relPath).c_str());
+			}
 			bar.endGroup();
 		}
 	}

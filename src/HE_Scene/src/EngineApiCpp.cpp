@@ -288,6 +288,36 @@ std::string directCallsSource()
         s += "    void " + std::string(e.hook) + "(" + hookParams(e, false) + ") override {}\n";
     s += "};\n\n";
 
+    // The public API's handles have the same methods in C++ as in Lua and Python
+    // (HE::api::engineHandles): a row of the handle's own submodule is a member
+    // of the handle (World.Entity.isValid -> Engine::Entity::isValid), a row of
+    // another submodule taking it first is a member of that submodule's view
+    // (World.Transform.forward -> Engine::World::EntityTransform::forward). The
+    // scripts get theirs automatically; the C++ ones are written by hand, so a
+    // missing one stops this build here.
+    s += "// The handles' C++ member forms (HE::api::engineHandles()).\n";
+    for (const ApiFn& fn : registry())
+    {
+        if (!isEngineApiId(fn.id) || fn.params.empty() || !fn.params[0].handle || !*fn.params[0].handle)
+            continue;
+        const std::string id = fn.id;
+        const std::string path = id.substr(0, id.rfind('.'));
+        const std::string name = id.substr(id.rfind('.') + 1);
+        const char* own = nullptr;
+        for (const EngineHandle& h : engineHandles())
+            if (std::string(h.name) == fn.params[0].handle) own = h.ownPath;
+        if (!own) continue;
+        std::string member;
+        if (path == own)
+            member = std::string("::Engine::") + fn.params[0].handle + "::" + name;
+        else
+            member = "::Engine::" + path.substr(0, path.find('.')) + "::" + fn.params[0].handle +
+                     path.substr(path.rfind('.') + 1) + "::" + name;
+        s += "static_assert(std::is_member_function_pointer_v<decltype(&" + member + ")>, \"" +
+             id + ": C++ has no member " + member + "\");\n";
+    }
+    s += "\n";
+
     s += "} // namespace\n\n"
          "const std::vector<Row>& rows()\n{\n"
          "    static const std::vector<Row> t = {\n";
