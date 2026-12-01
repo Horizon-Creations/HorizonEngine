@@ -3204,6 +3204,12 @@ namespace
 	  "", "editor#outliner" },
 
 	// ── Content Browser ──────────────────────────────────────────────────────
+	{ "Content Browser/Base class", "",
+	  "The engine class the new C++ class derives from: Object (plain), Entity (on "
+	  "an entity, with collisions), Player Character, or Game Instance (the app-wide "
+	  "object). It also writes the class asset the class is used by; the engine "
+	  "registers the class from that asset when it builds the game module.",
+	  "", "scripting#cpp" },
 	{ "Content Browser/Create Asset", "",
 	  "Makes a new asset in this folder. What kinds there are is the list below "
 	  "it — everything the editor can author itself, as opposed to import.",
@@ -3402,9 +3408,10 @@ namespace
 	  "this is how it changes hands.",
 	  "", "collaboration#locks" },
 	{ "Source Root/C++ Class", "",
-	  "Scaffolds a native class into this project's Source folder — header, "
-	  "source and its registration — and it is compiled into the game module on "
-	  "the next build.",
+	  "Scaffolds a native class into this project's Source folder — header and "
+	  "source — plus its class asset in Content. The engine generates its "
+	  "registration from the asset and compiles it into the game module on the "
+	  "next build.",
 	  "", "scripting#cpp" },
 	{ "New Asset/Gameplay", "",
 	  "The classes that run logic: HorizonCode classes, the player controller "
