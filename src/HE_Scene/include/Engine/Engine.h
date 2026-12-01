@@ -6,3 +6,7 @@
 #include <Engine/World/Entity.h>
 #include <Engine/World/Transform.h>
 #include <Engine/Rendering/DLSS.h>
+#include <Engine/Physics/Contact.h>
+#include <Engine/Scripting/Object.h>
+#include <Engine/World/EntityObject.h>
+#include <Engine/Gameplay/PlayerCharacter.h>

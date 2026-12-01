@@ -1,3 +1,4 @@
+#include <HorizonCode/HcCompiledLoader.h>   // native classes join the compiled-class table
 #include "Application/GameLogicLoader.h"
 #include <HorizonGameServices.h>
 #include "Diagnostics/Logger.h"
@@ -48,8 +49,35 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 		return false;
 	}
 
+	// Native classes (Thema 360): the library's C++ classes deriving from the
+	// engine's classes join the compiled-class table every host creates from.
+	using FnNativeClasses = const HorizonCode::CompiledClassEntry* (*)(int*, int*);
+	bool hasNative = false;
+	if (auto nativeFn = reinterpret_cast<FnNativeClasses>(m_lib.getSymbol("HE_NativeClasses")))
+	{
+		int count = 0, abi = 0;
+		const HorizonCode::CompiledClassEntry* entries = nativeFn(&count, &abi);
+		if (abi != HorizonCode::kNativeClassAbi)
+		{
+			HE_LOG_ERROR(GameLogic, "GameLogicLoader: %s was built for native-class ABI %d, this engine is %d "
+			             "- rebuild the game library", loadPath.string().c_str(), abi, HorizonCode::kNativeClassAbi);
+			m_lib.unload();
+			return false;
+		}
+		HorizonCode::compiledClasses().addNative(entries, count, this);
+		hasNative = true;
+		HE_LOG_INFO(GameLogic, "GameLogicLoader: %d native classes", count);
+	}
+
 	auto createFn = reinterpret_cast<FnCreateGameLogic>(m_lib.getSymbol("HE_CreateGameLogic"));
 	m_destroyFn    = reinterpret_cast<FnDestroyGameLogic>(m_lib.getSymbol("HE_DestroyGameLogic"));
+	// A library of native classes needs no IGameLogic: its GameInstance class is
+	// the app-wide object.
+	if (hasNative && !createFn && !m_destroyFn)
+	{
+		HE_LOG_INFO(GameLogic, "GameLogicLoader: loaded %s", dllPath.filename().string().c_str());
+		return true;
+	}
 	if (!createFn || !m_destroyFn)
 	{
 		HE_LOG_ERROR(GameLogic,
@@ -82,6 +110,8 @@ void GameLogicLoader::unload(HorizonWorld& world)
 		m_logic = nullptr;
 	}
 	m_destroyFn = nullptr;
+	// Before the library goes: its native class rows point into it.
+	HorizonCode::compiledClasses().removeNative(this);
 	if (m_lib.isLoaded())
 		m_lib.unload();   // best-effort on macOS; unique-name copies make staleness harmless
 
@@ -109,7 +139,7 @@ bool GameLogicLoader::loadAndStart(const std::filesystem::path& dllPath, Horizon
 	// he::physics call reads. Skipped for a null table set — a module that was
 	// handed nothing is still a module.
 	if (services) injectServices(services);
-	m_logic->onStart(world);
+	if (m_logic) m_logic->onStart(world);   // a native-class library has no IGameLogic
 	return true;
 }
 

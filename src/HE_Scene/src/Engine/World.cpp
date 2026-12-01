@@ -1,4 +1,5 @@
 #include <Engine/World/Entity.h>
+#include <Engine/World/EntityObject.h>
 #include "EngineImpl.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
@@ -11,6 +12,13 @@ bool Entity::isValid() const
     HE::api::Ctx& c = detail::ctx();
     return m_id != 0 && c.world && c.world->registry().valid(static_cast<entt::entity>(m_id));
 }
+
+namespace World {
+::Engine::Entity EntityObject::self() const
+{
+    return ::Engine::Entity(HE::api::entity::self(detail::ctx()));
+}
+} // namespace World
 
 namespace World::Entity {
 ::Engine::Entity findByName(const std::string& name)

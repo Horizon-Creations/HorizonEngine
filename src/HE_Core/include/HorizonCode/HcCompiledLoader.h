@@ -46,11 +46,20 @@ public:
     bool   loaded() const { return m_lib.isLoaded(); }
     size_t size()   const { return m_entries.size(); }
 
+    // Native classes (HE_NativeClasses, a game library's C++ classes): their rows
+    // join the table under `owner`, and leave it with removeNative(owner) before
+    // that library unloads. A native class wins over a generated one of the same
+    // key — it IS the class, the generated one would be a stale export.
+    void addNative(const CompiledClassEntry* entries, int count, const void* owner);
+    void removeNative(const void* owner);
+
 private:
     HE::DynLib m_lib;
     // Values point into the dylib's static manifest — valid for process
     // lifetime because the library is never unloaded.
     std::unordered_map<std::string, const CompiledClassEntry*> m_entries;
+    // Which native library each native key came from (removeNative).
+    std::unordered_map<std::string, const void*> m_nativeOwner;
 };
 
 // The process-wide table. The packaged game loads it once at startup; in the

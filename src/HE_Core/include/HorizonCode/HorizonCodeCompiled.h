@@ -383,4 +383,15 @@ struct CompiledClassEntry
     void              (*destroy)(CompiledInstance*);
 };
 
+// Native classes (Thema 360): a game library's C++ classes deriving from the
+// engine's classes (Engine::Gameplay::PlayerCharacter …) export the same rows:
+//
+//   extern "C" HE_GAME_API const HorizonCode::CompiledClassEntry*
+//       HE_NativeClasses(int* count, int* abi);
+//
+// `abi` must equal kNativeClassAbi, the layout of CompiledInstance and the
+// Engine:: class adapters it was built against. Bump it whenever either changes:
+// a library built against another layout would call through the wrong vtable.
+inline constexpr int kNativeClassAbi = 1;
+
 } // namespace HorizonCode
