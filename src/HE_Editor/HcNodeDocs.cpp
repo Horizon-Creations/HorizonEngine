@@ -1218,6 +1218,10 @@ namespace
 	  "\"Balanced\", \"Performance\", \"UltraPerformance\" (render at 1, 1/1.5, "
 	  "1/1.7, 1/2, 1/3 of the window per axis). Only NativeAA on a backend that "
 	  "cannot render below the window size; empty when no upscaler is available." },
+	{ "World.Level.load",
+	  "Replace the current level with the chosen one, at the next frame. The pin "
+	  "offers the project's levels. With Hidden it loads in the background and "
+	  "waits to be swapped in." },
 	{ "World.Entity.findByName",
 	  "The first entity with this name in the level, or an invalid entity when "
 	  "none has it." },

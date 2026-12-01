@@ -270,3 +270,19 @@ TEST_CASE("Engine API: an old id says where it went (no automatic rewrite)")
     CHECK(HE::api::replacementHint("anticheat.check") == "removed without replacement");
     CHECK(HE::api::replacementHint("not.aRow").empty());
 }
+
+TEST_CASE("Engine API asset pins: a typed path, offered by kind in the editor, a typed handle in C++")
+{
+    const HE::api::ApiFn* row = HE::api::find("World.Level.load");
+    REQUIRE(row != nullptr);
+    REQUIRE(row->params.size() == 2);
+    CHECK(row->params[0].type == HorizonCode::PinType::String);       // the path travels as text
+    CHECK(std::string(row->params[0].typeName) == "asset:Scene");     // …typed for the editor's dropdown
+    CHECK(HE::api::cpp::callExpr(*row, "api", { "p", "h" }) == "Engine::World::Level::load(p, h)");
+
+    // The C++ handle: built from a path (what the pin and the scripts carry).
+    const Engine::Content::LevelAsset arena = std::string("Levels/Arena.hescene");
+    CHECK(arena.isValid());
+    CHECK(arena.path() == "Levels/Arena.hescene");
+    CHECK_FALSE(Engine::Content::LevelAsset{}.isValid());
+}

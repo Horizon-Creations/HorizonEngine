@@ -1,6 +1,7 @@
 #include <Engine/World/Entity.h>
 #include <Engine/World/EntityObject.h>
 #include <Engine/Gameplay/Player.h>
+#include <Engine/World/Level.h>
 #include "EngineImpl.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
@@ -36,6 +37,10 @@ void Player::unpossess() { HE::api::player::unpossess(detail::ctx().self); }
     return ::Engine::Entity(HE::api::entity::owned(c, HE::api::player::possessed(c.self)));
 }
 } // namespace Gameplay
+
+namespace World::Level {
+void load(const Content::LevelAsset& level, bool hidden) { HE::api::scene::load(level.path(), hidden); }
+} // namespace World::Level
 
 namespace World::Entity {
 ::Engine::Entity findByName(const std::string& name)

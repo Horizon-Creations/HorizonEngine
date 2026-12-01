@@ -261,4 +261,6 @@ Every module file ends with "Open questions for the owner". The cross-module que
    - The widget editor has a **C++ Class** button in C++ projects.
    - `--api-direct` static_asserts every handle's C++ member form.
 5. More events on the bases: net events on GameInstance, `onPossessed`/`onCharacterDestroyed` on Player.
-6. Design B in the HorizonCode editor, and asset pins with a type dropdown. Each gets its own step with help entries, a UI test and an old-format load test.
+6. Done:
+   - **Design B** (3e1ab145b). `GraphEditor::Model::headerStripe`/`headerTag`. The module styles are in `HcEditorUtil::engineModuleStyles()`. Add-menu groups are "Module » Submodule".
+   - **Asset pins.** An asset pin is a String pin (the path) with typeName `asset:<AssetType>`, built in the registry with `assetP(name, HE::AssetType)`. `HcEditorUtil::paramSourceOf` turns it into the dropdown of that kind; Scene gives the level list. The graph format is unchanged, so old graphs load as before and a String wire still connects. The C++ side is `Engine::Content::Asset<AssetKind>`, constructible from the path. First row: `World.Level.load(level: LevelAsset, hidden)`.

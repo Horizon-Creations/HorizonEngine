@@ -6274,6 +6274,21 @@ const char* engineEnumKey()
     return key;
 }
 template <typename E> ApiParam engineEnumP(const char* name) { return enumP(name, engineEnumKey<E>()); }
+// An asset pin (Thema 360): a String pin carrying the content-relative path, its
+// typeName "asset:<AssetType name>" saying which kind — what the graph editor
+// offers in its dropdown (HcEditorUtil::paramSourceOf) and what a script passes.
+// Typed only for the editor: a wire from any String still connects.
+ApiParam assetP(const char* name, HE::AssetType type)
+{
+    static std::deque<std::string> s_keys;
+    std::string key = std::string("asset:") + HE::assetTypeName(type);
+    const char* stable = nullptr;
+    for (const std::string& k : s_keys) if (k == key) stable = k.c_str();
+    if (!stable) { s_keys.push_back(std::move(key)); stable = s_keys.back().c_str(); }
+    ApiParam p{ name, P::String };
+    p.typeName = stable;
+    return p;
+}
 template <typename E> E        aE(const VV& a, size_t k) { return static_cast<E>(aI(a, k)); }
 template <typename E> Value    ofEngineEnum(E v) { return ofEnum(static_cast<int>(v), engineEnumKey<E>()); }
 template <typename E> Value    ofEngineEnums(const std::vector<E>& v)
@@ -7486,6 +7501,10 @@ const std::vector<ApiFn>& registry()
             entityIn.handle = "Entity";
             ApiParam entityOut{ "entity", P::Int };
             entityOut.handle = "Entity";
+            t.push_back({ "World.Level.load", "Level", true,
+                { assetP("level", HE::AssetType::Scene), {"hidden", P::Bool} }, {},
+                "Engine::World::Level::load",
+                [](Ctx&, const VV& a){ ::Engine::World::Level::load(aS(a, 0), aB(a, 1)); return VV{}; } });
             t.push_back({ "World.Entity.findByName", "Entity", false, {{"name", P::String}}, { entityOut },
                 "Engine::World::Entity::findByName",
                 [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(En::findByName(aS(a, 0)).id())) }; } });
@@ -8592,6 +8611,7 @@ const std::vector<ApiFn>& registry()
             { "Rendering.DLSS.Upscaling.availableModes", "Available DLSS Modes" },
             { "Rendering.DLSS.Upscaling.setMode",        "Set DLSS Mode" },
             { "Rendering.DLSS.Upscaling.mode",           "Get DLSS Mode" },
+            { "World.Level.load", "Load Level" },
             { "World.Entity.findByName", "Find Entity By Name" },
             { "World.Entity.isValid",    "Is Entity Valid" },
             { "World.Transform.forward", "Get Forward Vector" },

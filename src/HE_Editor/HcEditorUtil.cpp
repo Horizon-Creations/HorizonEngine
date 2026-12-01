@@ -1953,6 +1953,18 @@ namespace
 		using S = ChoiceSource;
 		if (n.type != HorizonCode::NodeType::EngineCall || param.empty()) return {};
 		const std::string& row = n.s;
+		// A typed asset pin (Thema 360, typeName "asset:<AssetType>") says itself
+		// what it takes — before the name rules below, which are the older rows'.
+		for (const HorizonCode::FuncParam& p : n.params)
+		{
+			if (p.name != param || p.typeName.rfind("asset:", 0) != 0) continue;
+			const std::string kind = p.typeName.substr(6);
+			if (kind == HE::assetTypeName(HE::AssetType::Scene)) return { S::Scenes };
+			for (uint32_t t = 1; t <= static_cast<uint32_t>(HE::AssetType::LandscapeFoliageLayer); ++t)
+				if (kind == HE::assetTypeName(static_cast<HE::AssetType>(t)))
+					return { S::Assets, static_cast<HE::AssetType>(t) };
+			return {};
+		}
 		auto startsWith = [&row](const char* p){ return row.rfind(p, 0) == 0; };
 		if (param == "easing" || param == "direction" ||
 		    (param == "mode" && row == "theme.setMode") ||

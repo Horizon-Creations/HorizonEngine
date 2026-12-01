@@ -5,6 +5,8 @@
 #include <Engine/Context.h>
 #include <Engine/World/Entity.h>
 #include <Engine/World/Transform.h>
+#include <Engine/World/Level.h>
+#include <Engine/Content/Asset.h>
 #include <Engine/Rendering/DLSS.h>
 #include <Engine/Physics/Contact.h>
 #include <Engine/Scripting/Object.h>
