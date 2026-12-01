@@ -369,6 +369,10 @@ private:
     std::unique_ptr<HorizonWorld> m_pendingWorld;
     std::string                   m_pendingScenePath;
 
+    // HE_GAME_CAMSWEEP witness pan: the camera it sweeps and that camera's base yaw. Cleared wherever m_world is
+    // replaced, so a new world never inherits the old base (a reused address or entity id cannot hide the switch).
+    struct CamSweep { entt::entity cam = entt::null; float baseYaw = 0.0f; double t = 0.0; } m_camSweep;
+
     // Streaming ownership (Thema 153, step 2). Each owner cancels its token when
     // it goes away, so loads queued for something that no longer exists are
     // dropped instead of keeping workers busy: the running scene's on a scene

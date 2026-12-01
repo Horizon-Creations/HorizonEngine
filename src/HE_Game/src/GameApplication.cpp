@@ -1387,6 +1387,7 @@ void GameApplication::OnInit()
 	// Ctx::world, so a Play Animation in the Construct of a widget OnInit creates
 	// found no world, returned false and the animation never started.
 	m_world = std::make_unique<HorizonWorld>();
+	m_camSweep = {};
 	// Widgets + the level script join the app-wide runtime (shared with the
 	// GameInstance), so any scene script can Get Game Instance / bind its events.
 	m_world->setScriptRuntime(&m_gameInstance.runtime());
@@ -2024,6 +2025,7 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 
 	// Swap + bring the new scene up exactly like OnInit does for the startup scene.
 	m_world = std::move(newWorld);
+	m_camSweep = {};
 	m_world->setWidgetManager(&m_widgets);   // keep the app-level UI on the new world
 	m_world->setScriptRuntime(&m_gameInstance.runtime());
 	setWorld(m_world.get());
@@ -3425,22 +3427,13 @@ void GameApplication::OnRender(float deltaTime)
 	if (s_camSweep > 0.0f && m_world && !m_appMode)
 		for (auto e : m_world->registry().view<TransformComponent, CameraComponent>())
 		{
-			// The base yaw and the clock belong to ONE camera: a scene switch (new world) or another camera entity
-			// takes its own yaw as the new base, or the sweep would swing around the old camera's heading.
-			static const void* s_world = nullptr;
-			static entt::entity s_cam = entt::null;
-			static float s_baseYaw = 0.0f;
-			static double s_t = 0.0;
+			// The base yaw and the clock belong to ONE camera: another camera entity takes its own yaw as the
+			// new base (a world swap clears m_camSweep), or the sweep would swing around the old camera's heading.
 			auto& tc = m_world->registry().get<TransformComponent>(e);
-			if (s_world != &*m_world || s_cam != e)
-			{
-				s_world = &*m_world;
-				s_cam = e;
-				s_baseYaw = tc.rotation.y;
-				s_t = 0.0;
-			}
-			s_t += deltaTime;
-			tc.rotation.y = s_baseYaw + s_camSweep * float(std::sin(s_t * 6.283185307 / 4.0));
+			if (m_camSweep.cam != e)
+				m_camSweep = {e, tc.rotation.y, 0.0};
+			m_camSweep.t += deltaTime;
+			tc.rotation.y = m_camSweep.baseYaw + s_camSweep * float(std::sin(m_camSweep.t * 6.283185307 / 4.0));
 			tc.dirty = true;
 			break;
 		}
