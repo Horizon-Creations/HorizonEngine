@@ -1218,6 +1218,18 @@ namespace
 	  "\"Balanced\", \"Performance\", \"UltraPerformance\" (render at 1, 1/1.5, "
 	  "1/1.7, 1/2, 1/3 of the window per axis). Only NativeAA on a backend that "
 	  "cannot render below the window size; empty when no upscaler is available." },
+	{ "Rendering.DLSS.Upscaling.isAvailable",
+	  "Whether NVIDIA DLSS can upscale on this machine: an NVIDIA GPU and a "
+	  "renderer that runs it." },
+	{ "Rendering.DLSS.Upscaling.availableModes",
+	  "The DLSS modes Set DLSS Mode accepts here, Off first. Only Off where DLSS "
+	  "does not run." },
+	{ "Rendering.DLSS.Upscaling.setMode",
+	  "Choose the DLSS mode. Any mode but Off makes DLSS the active upscaler and "
+	  "switches the others off; Off switches upscaling off when DLSS is the one "
+	  "running. DLAA is DLSS at native resolution. Save Settings keeps it." },
+	{ "Rendering.DLSS.Upscaling.mode",
+	  "The DLSS mode in effect: Off while DLSS is not the active upscaler." },
 	{ "settings.setUpscalerMode",
 	  "Choose the upscaler's quality mode (one of Available Upscaler Modes). "
 	  "Lower modes render fewer pixels and run faster. Applied at once in the "

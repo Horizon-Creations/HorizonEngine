@@ -51,6 +51,20 @@ std::string valueType(PinType t, bool isArray)
     return isArray ? "std::vector<" + std::string(scalar) + ">" : std::string(scalar);
 }
 
+std::string engineEnumCppType(const char* typeName)
+{
+    // "engine:Rendering.DLSS.DLSSUpscalingMode" → "::Engine::Rendering::DLSS::DLSSUpscalingMode".
+    // Only the public API's enums have a path; the older engine: keys and project
+    // enums stay ints in C++.
+    const std::string key = typeName ? typeName : "";
+    const std::string prefix = "engine:";
+    if (key.rfind(prefix, 0) != 0 || key.find('.') == std::string::npos) return {};
+    std::string s = "::Engine::";
+    for (size_t i = prefix.size(); i < key.size(); ++i)
+        s += key[i] == '.' ? std::string("::") : std::string(1, key[i]);
+    return s;
+}
+
 std::string callExpr(const ApiFn& fn, const std::string& ctx,
                      const std::vector<std::string>& args)
 {
@@ -69,6 +83,11 @@ std::string callExpr(const ApiFn& fn, const std::string& ctx,
             s += "HE::api::widgetOrSelf(" + ctx + ", " + args[i] + ", \"" + fn.id + "\")";
         else if (p.selfDefault)
             s += "HE::api::entityOrSelf(" + ctx + ", " + args[i] + ", \"" + fn.id + "\")";
+        else if (const std::string e = p.type == P::Enum && !p.isArray ? engineEnumCppType(p.typeName)
+                                                                         : std::string();
+                 !e.empty())
+            // An Engine:: enum is an enum class; the pin carries its number.
+            s += "static_cast<" + e + ">(" + args[i] + ")";
         else
             s += args[i];
     }
@@ -170,10 +189,25 @@ std::string directCallsSource()
          "}\n"
          "template <P T, typename X> Value boxArray(const std::vector<X>& x)\n"
          "{ return ::hc::toValue(HE::api::pin::toPinArray<T>(x)); }\n"
+         "// An enum pin keeps its enum: the Value says which (as ofEnum does).\n"
+         "template <typename X> Value boxEnum(const X& x, const char* tn)\n"
+         "{\n"
+         "    Value v = ::hc::toValue(HE::api::pin::toPin<P::Enum>(x));\n"
+         "    v.type = P::Enum; v.typeName = tn; return v;\n"
+         "}\n"
+         "template <typename X> Value boxEnumArray(const std::vector<X>& x, const char* tn)\n"
+         "{\n"
+         "    Value arr = Value::ofArray(P::Enum, tn);\n"
+         "    for (const X& e : x) arr.items.push_back(boxEnum(e, tn));\n"
+         "    return arr;\n"
+         "}\n"
          "\n";
 
     auto boxed = [](const ApiParam& r, const std::string& expr)
     {
+        if (r.type == P::Enum && r.typeName && *r.typeName)
+            return std::string(r.isArray ? "boxEnumArray(" : "boxEnum(") + expr + ", \"" +
+                   r.typeName + "\")";
         return std::string(r.isArray ? "boxArray<P::" : "box<P::") + pinTypeName(r.type) +
                ">(" + expr + ")";
     };

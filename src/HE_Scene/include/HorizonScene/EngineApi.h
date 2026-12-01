@@ -3428,6 +3428,9 @@ uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row);
 // gameplay functions keep their ergonomic hand-written bindings until ScriptApi
 // is inverted onto HE::api. NB: a packed vec3 (Color) param spreads as 4 numbers
 // (x, y, z, _) on this path. Widening the surface = adding a name to the list.
+// True for a row of the public engine API (Thema 360): its id is the C++ path
+// "Module.Submodule.fn", reached from Lua/Python as Engine.Module.Submodule.fn.
+bool isEngineApiId(std::string_view id);
 bool isScriptGroup(std::string_view group);
 
 // Is `apiId`'s group ("player.character" → "player") in `allowed`? An EMPTY list

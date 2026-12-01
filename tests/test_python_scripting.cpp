@@ -492,6 +492,51 @@ TEST_CASE("ScriptContext: horizon.settings quality rows reach the player's setti
     HE::api::settings::resetToDefaults();
 }
 
+// The public engine API (Thema 360) from Python: `import Engine`, spelled like C++.
+static const char* kPyEngineApi = R"py(
+import horizon
+import Engine
+from Engine.Rendering import DLSS
+
+class EngineApiUser(horizon.Behavior):
+    def on_start(self):
+        Mode = DLSS.DLSSUpscalingMode
+        assert Mode.Off == 0 and Mode.DLAA == 1 and Mode.UltraPerformance == 5
+        assert DLSS.Upscaling.isAvailable() is True
+        assert len(DLSS.Upscaling.availableModes()) == 6
+        Engine.Rendering.DLSS.Upscaling.setMode(Mode.Quality)
+        assert DLSS.Upscaling.mode() == Mode.Quality
+        horizon.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: the public API is `import Engine`, spelled like C++ (Python)")
+{
+    HE::api::settings::uninstall();
+    HE::api::settings::resetToDefaults();
+    HE::api::settings::GraphicsSupport g;
+    g.dlss = true;
+    g.renderScale = true;
+    HE::api::settings::Host host;
+    host.upscaler = "Off";
+    host.renderScale = 1.0f;
+    host.graphicsSupport = [g] { return g; };
+    HE::api::settings::install(std::move(host));
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyengineapi", kPyEngineApi, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "EngineApiHero");
+    auto id = ctx.createInstance("pyengineapi", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.z == doctest::Approx(3.0f));   // the asserts ran
+    CHECK(HE::api::settings::upscaler() == "DLSS");
+
+    HE::api::settings::uninstall();
+    HE::api::settings::resetToDefaults();
+}
+
 // Bitwise, both ways: Python's own operators (a language feature, nothing the
 // engine adds) and the six registry rows. Asserted INSIDE the script, so the
 // values never leave Python's exact ints — the position detour the math case

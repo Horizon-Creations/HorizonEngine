@@ -21,6 +21,10 @@ const char* pinTypeName(PinType t);
 // "float", "glm::vec3", "std::vector<int>".
 std::string valueType(PinType t, bool isArray);
 
+// The C++ type of a public-API enum pin ("engine:Rendering.DLSS.DLSSUpscalingMode" →
+// "::Engine::Rendering::DLSS::DLSSUpscalingMode"); "" for every other key.
+std::string engineEnumCppType(const char* typeName);
+
 // The direct call of `fn`: `cppCall(ctx, args…)` for CppForm::Ctx, `cppCall(args…)`
 // for Free. `args` holds one C++ expression per param, already of the pin's
 // C++ type. A selfDefault param goes through entityOrSelf / widgetOrSelf, which

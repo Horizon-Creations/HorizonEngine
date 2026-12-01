@@ -156,6 +156,9 @@ struct TypeRegistry::Impl
     std::unordered_map<std::string, EnumDef>   enums;    // key = assetPath
     std::unordered_map<std::string, StructDef> structs;  // key = assetPath
     uint64_t generation = 0;                             // bumped by every write
+    // The public API's enums (Engine::…, HE_ENGINE_ENUM), added by HorizonScene
+    // when it builds its registry: HorizonCore cannot see their headers.
+    std::vector<EnumDef> engineEnums;
 
     Impl() { seedBuiltins(); }
     // Caller holds the lock (or is the constructor).
@@ -163,6 +166,7 @@ struct TypeRegistry::Impl
     {
         for (EnumDef d : { builtinQualityLevel(), builtinQualitySetting(), builtinHardwareProperty() })
             enums[d.assetPath] = std::move(d);
+        for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
     }
 };
 
@@ -188,6 +192,19 @@ void TypeRegistry::registerEnum(EnumDef def)
     if (isBuiltin(def.assetPath)) return;   // the engine's own, never replaced by a project's
     Impl& im = impl();
     std::lock_guard<std::mutex> lk(im.mutex);
+    im.enums[def.assetPath] = std::move(def);
+    ++im.generation;
+}
+
+void TypeRegistry::registerEngineEnum(EnumDef def)
+{
+    if (!isBuiltin(def.assetPath)) return;  // only the engine's own keys come through here
+    Impl& im = impl();
+    std::lock_guard<std::mutex> lk(im.mutex);
+    bool known = false;
+    for (EnumDef& d : im.engineEnums)
+        if (d.assetPath == def.assetPath) { d = def; known = true; }
+    if (!known) im.engineEnums.push_back(def);
     im.enums[def.assetPath] = std::move(def);
     ++im.generation;
 }

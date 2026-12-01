@@ -1,5 +1,6 @@
 #pragma once
 #include <HorizonScene/EngineApi.h>             // HE::api: every engine function a node calls
+#include <Engine/Engine.h>                      // Engine::…: the public API (Thema 360)
 #include <HorizonCode/HorizonCodeCompiled.h>    // the engine events: CompiledInstance's hooks
 #include <HorizonCode/HorizonCodeGenSupport.h>  // hc::Transform / hc::Vec4, the pin shapes
 #include <HorizonCode/HorizonCodeRuntime.h>     // Runtime::pushCreator

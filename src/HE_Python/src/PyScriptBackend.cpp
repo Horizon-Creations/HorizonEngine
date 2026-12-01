@@ -3,6 +3,7 @@
 #include <Types/TypeRegistry.h>
 #include <functional>
 #include <cstdint>
+#include <cstring>   // strlen — the engine-enum key prefix
 #include <Diagnostics/Log.h>
 
 // This file is the whole of the HorizonPython plugin, and the plugin is only
@@ -941,6 +942,44 @@ void bootstrapEngineApiGroups()
 	// lambda would hand the registry only the two the row declares. The rows
 	// still exist and still work — a graph uses them — but from Python the
 	// variadic form is the only one worth having.
+	// The public engine API (Thema 360): `import Engine`, spelled like C++ —
+	// Engine.Rendering.DLSS.Upscaling.setMode(...). Every level is a real module
+	// in sys.modules, so `import Engine` and `from Engine.Rendering import DLSS`
+	// both work. Engine enums (key "engine:<path>.<Name>")
+	// land at Engine.<path>.<Name>.<Entry>.
+	src += "import sys\n"
+	       "if 'Engine' not in sys.modules:\n"
+	       "    sys.modules['Engine'] = types.ModuleType('Engine')\n"
+	       "_he_engine = sys.modules['Engine']\n"
+	       "def _he_path(path):\n"
+	       "    node, full = _he_engine, 'Engine'\n"
+	       "    for seg in path.split('.'):\n"
+	       "        full += '.' + seg\n"
+	       "        nxt = getattr(node, seg, None)\n"
+	       "        if nxt is None:\n"
+	       "            nxt = types.ModuleType(full)\n"
+	       "            setattr(node, seg, nxt)\n"
+	       "            sys.modules[full] = nxt\n"
+	       "        node = nxt\n"
+	       "    return node\n";
+	for (const HE::api::ApiFn& fn : HE::api::registry())
+	{
+		if (!HE::api::isEngineApiId(fn.id)) continue;
+		const std::string id = fn.id;
+		const auto dot = id.rfind('.');
+		if (dot == std::string::npos) continue;
+		src += "setattr(_he_path('" + id.substr(0, dot) + "'), '" + id.substr(dot + 1) +
+		       "', lambda *a, _id='" + id + "': horizon._engineCall(_id, *a))\n";
+	}
+	for (const auto& d : HE::TypeRegistry::instance().enums())
+	{
+		if (!HE::TypeRegistry::isBuiltin(d.assetPath)) continue;
+		const std::string key = d.assetPath.substr(std::strlen(HE::kBuiltinTypePrefix));
+		if (key.find('.') == std::string::npos) continue;   // a pre-360 engine enum: horizon.enums only
+		src += "_he_path('" + key + "').__dict__.update({";
+		for (const auto& e : d.entries) src += "'" + e.name + "': " + std::to_string(e.value) + ", ";
+		src += "})\n";
+	}
 	src += "horizon.net.callServer = lambda e, n, *a: horizon._netCallServer(e, n, *a)\n"
 	       "horizon.net.callClient = lambda p, e, n, *a: horizon._netCallClient(p, e, n, *a)\n"
 	       "horizon.net.callAllClients = lambda e, n, *a: horizon._netCallAllClients(e, n, *a)\n";

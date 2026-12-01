@@ -112,8 +112,9 @@ TEST_CASE("EngineApi: cppCall names one real, distinct callee per row")
 {
     // cppCall is staged input for the planned direct-call codegen and nothing
     // emits it yet, so only this test keeps it honest. Two rules:
-    //   * it names a function in the HE::api tree (not a bare name, not a stale
-    //     ScriptApi:: path), so a mechanical emitter can write it verbatim;
+    //   * it names a function in the HE::api tree, or for the public API's rows
+    //     in the Engine:: tree (not a bare name, not a stale ScriptApi:: path), so
+    //     a mechanical emitter can write it verbatim;
     //   * no two rows share a callee. Sharing means the shared function needs an
     //     argument that distinguishes the rows, and that argument is NOT in
     //     `params` — an emitter would generate a call with the wrong arity. That
@@ -125,8 +126,10 @@ TEST_CASE("EngineApi: cppCall names one real, distinct callee per row")
     {
         const std::string callee = fn.cppCall;
         INFO("row: " << fn.id << " → " << callee);
-        CHECK(callee.rfind("HE::api::", 0) == 0);
-        CHECK(callee.length() > std::strlen("HE::api::"));
+        // The public API's rows (Thema 360) name their Engine:: function.
+        const char* root = HE::api::isEngineApiId(fn.id) ? "Engine::" : "HE::api::";
+        CHECK(callee.rfind(root, 0) == 0);
+        CHECK(callee.length() > std::strlen(root));
         const auto [it, fresh] = calleeToId.emplace(callee, fn.id);
         INFO("also claimed by: " << it->second);
         CHECK(fresh);

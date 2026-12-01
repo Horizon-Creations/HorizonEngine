@@ -284,6 +284,7 @@ add_executable(he_tests
     test_input_gamepad.cpp
     test_input_rebind.cpp
     test_player_settings.cpp
+    test_engine_api_modules.cpp
     test_quality_enums.cpp
     test_quality_governor.cpp
     test_eventbus.cpp

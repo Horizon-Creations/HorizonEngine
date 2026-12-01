@@ -4,6 +4,7 @@
 #include <algorithm>   // sort — the deterministic key order of an unordered Lua map
 #include <functional>
 #include <cstdint>
+#include <cstring>    // strlen — the engine-enum key prefix
 #include <cstdio>     // snprintf — a Double default as a round-tripping Lua literal
 #include <iterator>   // std::next — the cooldown sweep in destroyInstance
 #include <filesystem>
@@ -1016,6 +1017,72 @@ static void registerEngineApiGroups(lua_State* L)
     lua_pop(L, 1);                                         // []
 }
 
+// ── The public engine API: Engine.<Module>.<Submodule>.<fn> (Thema 360) ──────
+// Spelled exactly like C++ (Engine::Rendering::DLSS::Upscaling::setMode). Every
+// registry row whose id is such a path lands here, and every engine enum
+// (key "engine:<path>.<Name>") as Engine.<path>.<Name>.<Entry>. No allow-list:
+// the public API is public in every language.
+static void luaWalkPath(lua_State* L, const std::string& path)   // [root] → [root, table]
+{
+    lua_pushvalue(L, -1);
+    size_t start = 0;
+    while (start < path.size())
+    {
+        const size_t dot = path.find('.', start);
+        const std::string seg = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        lua_getfield(L, -1, seg.c_str());
+        if (!lua_istable(L, -1))
+        {
+            lua_pop(L, 1);
+            lua_newtable(L);
+            lua_pushvalue(L, -1);
+            lua_setfield(L, -3, seg.c_str());
+        }
+        lua_remove(L, -2);
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+}
+
+static void registerEngineApi(lua_State* L)
+{
+    lua_getglobal(L, "Engine");
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setglobal(L, "Engine");
+    }                                                      // [Engine]
+    for (const HE::api::ApiFn& fn : HE::api::registry())
+    {
+        if (!HE::api::isEngineApiId(fn.id)) continue;
+        const std::string id = fn.id;
+        const auto dot = id.rfind('.');
+        if (dot == std::string::npos) continue;
+        luaWalkPath(L, id.substr(0, dot));                 // [Engine, sub]
+        lua_pushlightuserdata(L, const_cast<HE::api::ApiFn*>(&fn));
+        lua_pushcclosure(L, lua_engine_dispatch, 1);
+        lua_setfield(L, -2, id.substr(dot + 1).c_str());
+        lua_pop(L, 1);                                     // [Engine]
+    }
+    // After the rows: building the registry is what registers its enums.
+    for (const auto& d : HE::TypeRegistry::instance().enums())
+    {
+        if (!HE::TypeRegistry::isBuiltin(d.assetPath)) continue;
+        const std::string key = d.assetPath.substr(std::strlen(HE::kBuiltinTypePrefix));
+        if (key.find('.') == std::string::npos) continue;  // a pre-360 engine enum: horizon.enums only
+        luaWalkPath(L, key);                               // [Engine, Name]
+        for (const auto& e : d.entries)
+        {
+            lua_pushinteger(L, e.value);
+            lua_setfield(L, -2, e.name.c_str());
+        }
+        lua_pop(L, 1);                                     // [Engine]
+    }
+    lua_pop(L, 1);                                         // []
+}
+
 // ── User-defined types: horizon.enums.<Name>.<Entry> + horizon.structs.<Name>() ──
 // Generated from the TypeRegistry at context creation (the registry is complete
 // by then: editor = project open, game = the pak's type index). Constructors
@@ -1329,6 +1396,7 @@ void ScriptContext::registerHorizonApi()
 
     // Registry-driven groups (horizon.math.*, …) layered on top of the flat API.
     registerEngineApiGroups(L);
+    registerEngineApi(L);
     registerUserTypes(L);
 }
 

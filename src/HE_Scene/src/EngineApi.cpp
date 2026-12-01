@@ -1,6 +1,7 @@
 #include "HorizonScene/EngineApi.h"
 #include <cstdint>
 #include <Types/TypeRegistry.h>   // kQualityLevelEnum / kQualitySettingEnum on the settings rows
+#include <Engine/Engine.h>         // the public API rows (Thema 360)
 #include <Diagnostics/HardwareInfo.h>   // hardware.* rows
 #include "HorizonScene/ScriptApi.h"
 #include "HorizonScene/HorizonWorld.h"
@@ -6253,6 +6254,34 @@ Value       ofEnum(int entryValue, const char* typeName)
     v.typeName = typeName;
     return v;
 }
+// Engine:: enums (HE_ENGINE_ENUM, Engine/EngineTypes.h). The first use registers
+// the enum with the TypeRegistry under its own key, so the editor, the Switch on
+// Enum and the Lua/Python tables see exactly the C++ declaration.
+template <typename E>
+const char* engineEnumKey()
+{
+    static const char* key = []
+    {
+        const auto& d = enumDesc(E{});
+        HE::EnumDef def;
+        def.name      = d.name;
+        def.assetPath = d.key;
+        for (size_t i = 0; i < d.entries.size(); ++i)
+            def.entries.push_back({ d.entries[i], static_cast<int>(i), {} });
+        HE::TypeRegistry::instance().registerEngineEnum(std::move(def));
+        return d.key.c_str();
+    }();
+    return key;
+}
+template <typename E> ApiParam engineEnumP(const char* name) { return enumP(name, engineEnumKey<E>()); }
+template <typename E> E        aE(const VV& a, size_t k) { return static_cast<E>(aI(a, k)); }
+template <typename E> Value    ofEngineEnum(E v) { return ofEnum(static_cast<int>(v), engineEnumKey<E>()); }
+template <typename E> Value    ofEngineEnums(const std::vector<E>& v)
+{
+    Value arr = Value::ofArray(P::Enum, engineEnumKey<E>());
+    for (E e : v) arr.items.push_back(ofEngineEnum(e));
+    return arr;
+}
 glm::vec2   aV2(const VV& a, size_t k) { return k < a.size() ? a[k].v2  : glm::vec2(0.0f); }
 // Vector reads go by the value's OWN type, not by one hard-coded field. These
 // rows used to be Color-typed (Color doubled as the vec3 type), so a caller may
@@ -7431,6 +7460,25 @@ const std::vector<ApiFn>& registry()
             for (auto& s : v) arr.items.push_back(Value::ofString(std::move(s)));
             return VV{ std::move(arr) };
         };
+        // ── Public engine API (Thema 360): Engine::<Module>::<Submodule>. The id is
+        // the C++ path with '.' (scripts spell it the same, under the root Engine).
+        {
+            using namespace ::Engine::Rendering::DLSS;
+            ApiParam modesOut = engineEnumP<DLSSUpscalingMode>("modes");
+            modesOut.isArray = true;
+            t.push_back({ "Rendering.DLSS.Upscaling.isAvailable", "Rendering", false, {}, {{"available", P::Bool}},
+                "Engine::Rendering::DLSS::Upscaling::isAvailable",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Upscaling::isAvailable()) }; } });
+            t.push_back({ "Rendering.DLSS.Upscaling.availableModes", "Rendering", false, {}, { modesOut },
+                "Engine::Rendering::DLSS::Upscaling::availableModes",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnums(Upscaling::availableModes()) }; } });
+            t.push_back({ "Rendering.DLSS.Upscaling.setMode", "Rendering", true, { engineEnumP<DLSSUpscalingMode>("mode") }, {},
+                "Engine::Rendering::DLSS::Upscaling::setMode",
+                [](Ctx&, const VV& a){ Upscaling::setMode(aE<DLSSUpscalingMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.DLSS.Upscaling.mode", "Rendering", false, {}, { engineEnumP<DLSSUpscalingMode>("mode") },
+                "Engine::Rendering::DLSS::Upscaling::mode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Upscaling::mode()) }; } });
+        }
         t.push_back({ "settings.upscalers", "Settings", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::settings::upscalers",
             [strings](Ctx&, const VV&){ return strings(settings::upscalers()); } });
         t.push_back({ "settings.isUpscalerAvailable", "Settings", false, {{"name", P::String}}, {{"available", P::Bool}}, "HE::api::settings::isUpscalerAvailable",
@@ -8517,6 +8565,10 @@ const std::vector<ApiFn>& registry()
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
         static const std::pair<const char*, const char*> kNames[] = {
+            { "Rendering.DLSS.Upscaling.isAvailable",    "Is DLSS Available" },
+            { "Rendering.DLSS.Upscaling.availableModes", "Available DLSS Modes" },
+            { "Rendering.DLSS.Upscaling.setMode",        "Set DLSS Mode" },
+            { "Rendering.DLSS.Upscaling.mode",           "Get DLSS Mode" },
             { "log", "Log" },
             { "entity.getName", "Get Name" },       { "entity.spawn", "Spawn Entity" },
             { "entity.destroy", "Destroy Entity" }, { "entity.distance", "Distance Between" },
@@ -9188,6 +9240,9 @@ const std::vector<ApiFn>& registry()
                 if (group == g) { freeGroup = true; break; }
             if (named(fn.id, kThunkRows))                     fn.cppForm = CppForm::Thunk;
             else if (freeGroup || named(fn.id, kFreeRows))    fn.cppForm = CppForm::Free;
+            // The public API (Engine::…) never takes a Ctx: it reads the caller's
+            // through Engine's ambient context, so every one of its rows is Free.
+            else if (isEngineApiId(fn.id))                    fn.cppForm = CppForm::Free;
         }
 
         return t;
@@ -9227,6 +9282,13 @@ uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row)
         return 0u;
     }
     return static_cast<uint32_t>(me);
+}
+
+bool isEngineApiId(std::string_view id)
+{
+    // Old ids start with a lower-case group ("settings.setUpscaler"); the public
+    // API's are its C++ path ("Rendering.DLSS.Upscaling.setMode").
+    return !id.empty() && id[0] >= 'A' && id[0] <= 'Z';
 }
 
 bool isScriptGroup(std::string_view group)

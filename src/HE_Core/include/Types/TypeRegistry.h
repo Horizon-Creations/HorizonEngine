@@ -160,6 +160,10 @@ public:
     // visited-guard so a hand-edited cycle degrades instead of recursing.
     void registerEnum(EnumDef def);
     void registerStruct(StructDef def);
+    // An enum of the public engine API (Engine::…, key "engine:<module path>.<Name>").
+    // Kept like the built-ins above: back after clear(), never replaced by a project.
+    // Idempotent: registering the same key again replaces its entries.
+    void registerEngineEnum(EnumDef def);
     void removeType(const std::string& assetPath);   // asset deleted
     void clear();                                    // project switch
     // Counts the four writes above. Equal twice = nothing registered or
