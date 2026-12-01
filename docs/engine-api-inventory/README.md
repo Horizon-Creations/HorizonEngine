@@ -110,6 +110,8 @@ Numbers refer to the question list given in chat. Where an answer is not listed,
 | 80 | `Storage::Prefs` | No disk write per `set`. Values live in memory and are written at most once per interval (2 s) when something changed, on quit, and on an explicit `Prefs::save()`. |
 | 100 | Game Instance | A shared `Object` type for every HorizonCode object (on an entity or the Game Instance) plus `Scripting::gameInstance()`. `watchVariable(target: Object, ...)` and friends take it. |
 | - | Native C++ GameLogic | Variant (a): the C ABI (`HorizonGameServices.h`, `he::` wrappers) is removed. GameLogic libraries link against the engine libraries and call the exported `Engine::` functions directly; a game library is rebuilt with each engine update. |
+| - | Where events live | In the module they come from (Net::Session::onPlayerJoined, UI::Widget::onClicked, Physics::Body::onCollisionEnter, ...). Scripting::Events keeps only the lifecycle hooks of every object (onConstruct, onDestruct, onBeginPlay, onTick). |
+| - | Script spelling | Python (and Lua) spell paths exactly like C++: `Engine.Rendering.DLSS.Upscaling.setMode(...)`. |
 | - | Generated HorizonCode C++ | hc_codegen emits calls to the new `Engine::` functions, so generated code reads like hand-written code. |
 
 ## Follow-ups after the rework (do not forget)
@@ -136,8 +138,7 @@ Every module file ends with "Open questions for the owner". The cross-module que
   - The Settings::* names in the Input and Audio files may not match `Settings.md`.
 - **Decisions taken:** see "Owner decisions" and "Owner answers" above. Native GameLogic links the engine (variant a), and the C ABI is removed.
 - **Decisions suggested, not taken:**
-  - Where events live: in their modules or centrally in Scripting::Events. Still open.
-  - Lua/Python casing of technology segments: proposed `horizon.rendering.dlss.upscaling`, all lower case.
+  - The script root name `Engine` for Python and Lua (proposal, see examples.md).
 - **Pending:** Hive steps 3-11 (re-planned 2026-12-01).
 - **Traps:**
   - `EngineApi.cpp` and `EngineApi.h` are huge. Grep, then read 100-line windows.
