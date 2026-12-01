@@ -192,9 +192,24 @@ endif()
 # every shipped game that does not use Python. Do not add the link back; adding
 # it would silently restore the ~5-9 MB per platform that the split removed.
 
-set_target_properties(HorizonScene PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-)
+if(MSVC)
+    # What WINDOWS_EXPORT_ALL_SYMBOLS does, plus a filter: the whole list went
+    # past the 65535 names a DLL may export (cmake/HeFilterExports.cmake says
+    # what is left out and prints the count into the build log).
+    set(_he_exp "${CMAKE_CURRENT_BINARY_DIR}/he_exports/$<CONFIG>")
+    file(GENERATE OUTPUT "${_he_exp}/objs.txt"
+         CONTENT "$<JOIN:$<TARGET_OBJECTS:HorizonScene>,\n>\n")
+    add_custom_command(TARGET HorizonScene PRE_LINK
+        COMMAND ${CMAKE_COMMAND} -E __create_def "${_he_exp}/all.def" "${_he_exp}/objs.txt"
+        COMMAND ${CMAKE_COMMAND} -DIN=${_he_exp}/all.def -DOUT=${_he_exp}/exports.def
+                -P "${PROJECT_SOURCE_DIR}/cmake/HeFilterExports.cmake"
+        VERBATIM)
+    target_link_options(HorizonScene PRIVATE "/DEF:${_he_exp}/exports.def")
+else()
+    set_target_properties(HorizonScene PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+    )
+endif()
 
 # ── Steam Audio (root CMakeLists.txt, HE_ENABLE_STEAM_AUDIO) ───────────────────
 # PRIVATE on purpose: SteamAudio.h is the same with or without the SDK (the
