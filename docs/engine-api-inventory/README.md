@@ -269,4 +269,21 @@ Every module file ends with "Open questions for the owner". The cross-module que
 - **Rows:** `Rendering.Camera.*` (29), `Rendering.Material.{param,setParam}`, `Rendering.Effects.particleEmitter` + `Rendering.Effects.ParticleEmitter.*`. Headers `Engine/Rendering/{Camera,Material,Effects}.h`, impl `src/Engine/Rendering.cpp`. The old `camera.*` (except the four stick rows, Settings::Controls), `material.*`, `particle.*` rows, the flat Lua/Python `setMaterialParam`/`getMaterialParam` and `ScriptApi::{set,get}MaterialParam` are gone.
 - **Handles:** `EngineHandle` has an explicit `views` list; `HE::api::handleRoleOf(fn)` is the one rule Lua, Python and the `--api-direct` member check read (Method: own submodule, or an accessor returning another handle → `e:particleEmitter()`; View; None). C++ handles are classes in `::Engine` (`CameraShake`, `ParticleEmitter`) beside a same-named namespace of free functions, as `Entity`.
 - **HC pins:** `toFuncParam` types a handle pin `handle:<Name>`; `dataWireAllowed` refuses two different handle types. An untyped Int (constants, older rows, graphs saved before) still connects.
-- **Open:** `playShake(asset)` needs a camera-shake asset type. ShakePreset strengths are provisional (`Rendering.cpp`). Lua/Python `Material.setParam` takes all four Color numbers (no 1..3 short form).
+- **Camera Shake asset** (8b78222e9): `AssetType::CameraShake`, `CHUNK_CSHK` (ShakeInstance fields as JSON), `CameraShakePanel`, `Rendering.Camera.playShakeAsset`.
+- **Open:** ShakePreset strengths are provisional (`Rendering.cpp`). Lua/Python `Material.setParam` takes all four Color numbers (no 1..3 short form).
+
+### Queue for the remaining modules (owner: "mach den rest", 2026-12-01)
+One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/ScriptContext, one build tree); commit + push after each agent; at most ~50 new rows per agent. Old rows of a module go when it moves.
+1. done — Rendering (333fc440d, 6917e222e), Camera Shake asset (8b78222e9)
+2. Settings complete (Settings.md) + the rows it absorbs: camera stick rows, app.vsync/fullscreen, settings.volume, hardware.recommended*, input deadzone; template settings menu. Full suite + CI checkpoint after it.
+3. Core (math, time, datetime, string, json, random, timer, print/log, debug)
+4. World + Content (Level instead of Scene, entity, transform, streaming, water, trail, content)
+5. Physics + Animation
+6. Gameplay (automatic Player, PlayerId goes)
+7. Audio + Input (input events carry the Player). Checkpoint.
+8. UI (widget, ui, theme, dialog, cursor)
+9. Net + Http
+10. AntiCheat + Storage (save, prefs, fs, db)
+11. Platform (hardware, app, window, clipboard, process)
+12. Scripting (hc, events). Checkpoint.
+13. Step 10: HE::api, C ABI, horizon.* root. 14. Step 11: docs + release notes.
