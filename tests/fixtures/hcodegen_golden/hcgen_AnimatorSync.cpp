@@ -8,8 +8,8 @@ namespace hcgen {
 void AnimatorSync::Update()
 {
     HE::api::Scope api(m_ctx);
-    HE::api::animator::setParam(api, HE::api::entityOrSelf(api, HE::api::pin::asInt(HE::api::entity::self(api)), "animator.setParam"), "speed", 1.5f);
-    wrote = HE::api::animator::getParam(api, HE::api::entityOrSelf(api, HE::api::pin::asInt(HE::api::entity::self(api)), "animator.getParam"), "speed");
+    HE::api::animator::setParam(api, HE::api::entityOrSelf(api, HE::api::pin::asInt(Engine::World::Entity::self()), "animator.setParam"), "speed", 1.5f);
+    wrote = HE::api::animator::getParam(api, HE::api::entityOrSelf(api, HE::api::pin::asInt(Engine::World::Entity::self()), "animator.getParam"), "speed");
 }
 
 } // namespace hcgen

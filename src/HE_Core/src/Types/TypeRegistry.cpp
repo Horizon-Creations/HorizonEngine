@@ -187,6 +187,26 @@ StructDef builtinDisplayResolution()
     return d;
 }
 
+// World.Streaming.StreamingCell: what cellAt answers and isLoaded takes.
+StructDef builtinStreamingCell()
+{
+    StructDef d;
+    d.name      = "StreamingCell";
+    d.assetPath = kStreamingCellStruct;
+    for (const auto& [name, type] : { std::pair{ "x", HorizonCode::PinType::Int },
+                                      std::pair{ "z", HorizonCode::PinType::Int },
+                                      std::pair{ "exists", HorizonCode::PinType::Bool } })
+    {
+        StructField field;
+        field.name = name;
+        field.type = type;
+        field.defaultValue = type == HorizonCode::PinType::Int ? HorizonCode::Value::ofInt(0)
+                                                               : HorizonCode::Value::ofBool(false);
+        d.fields.push_back(std::move(field));
+    }
+    return d;
+}
+
 } // namespace
 
 struct TypeRegistry::Impl
@@ -206,7 +226,7 @@ struct TypeRegistry::Impl
         for (EnumDef d : { builtinQualityLevel(), builtinQualitySetting(), builtinHardwareProperty() })
             enums[d.assetPath] = std::move(d);
         for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
-        for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution() }) structs[d.assetPath] = std::move(d);
+        for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution(), builtinStreamingCell() }) structs[d.assetPath] = std::move(d);
     }
 };
 

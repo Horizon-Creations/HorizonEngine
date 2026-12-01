@@ -722,7 +722,7 @@ function M.onUpdate(self, dt)
         end
     end
 
-    local x, y, z = horizon.getPosition(self.entityId)
+    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
     local wet, surface = horizon.water.surfaceAt(x, z)
     self.wading = wet and surface > y                -- the surface is above my feet
 end

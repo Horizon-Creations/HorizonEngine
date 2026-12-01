@@ -3014,7 +3014,7 @@ const std::vector<EngineClassDesc>& engineClasses()
                                           // contacts are: it is addressed to a
                                           // thing in the world.
                                           "OnCheatDetected" },
-                                        { { "Get Owning Entity", "entity.owned", 0 } } },
+                                        { { "Get Owning Entity", "World.Entity.owner", 0 } } },
         { "PlayerCharacter",  "Entity", {},
                                         { { "Get Controller", "player.controllerOf", 0 } } },
         // Movement reads hang off Entity's "Get Owning Entity", not here: they

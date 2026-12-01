@@ -3,6 +3,7 @@
 // docs/engine-api-inventory/World.md). A handle: copying it copies the id, and a
 // destroyed entity's handle stays invalid (entt versions its ids).
 #include <Engine/EngineTypes.h>
+#include <Engine/Content/Asset.h>
 #include <cstdint>
 
 namespace Engine {
@@ -23,6 +24,16 @@ public:
 
     // Whether the entity still exists in the caller's world.
     bool isValid() const;
+
+    // World::Entity's functions on the handle (World.md "Handles").
+    std::string name() const;
+    void destroy() const;
+    void setVisible(bool visible) const;
+    bool isVisible() const;
+    uint32_t object() const;
+    bool saveState() const;
+    bool hasSavedState() const;
+    bool applySavedState() const;
 
     // Its transform, read and written in place: entity.transform().forward().
     World::EntityTransform transform() const;
@@ -46,14 +57,58 @@ inline World::EntityTransform Entity::transform() const { return World::EntityTr
 inline Rendering::EntityMaterial Entity::material() const { return Rendering::EntityMaterial(*this); }
 inline ParticleEmitter Entity::particleEmitter() const { return Rendering::Effects::particleEmitter(*this); }
 
-// Engine::World::Entity: finding and checking entities (World.md). The submodule
-// shares its name with the handle; inside Engine::World the handle is ::Engine::Entity.
+// Engine::World::Entity: creating, finding and checking entities (World.md). The
+// submodule shares its name with the handle; inside Engine::World the handle is
+// ::Engine::Entity.
+//
+// An object (a HorizonCode class instance, on an entity or the Game Instance)
+// travels as its raw instance reference here. shortcut: uint32_t until the
+// Scripting step brings the shared Object handle (Scripting.md, answer 100); an
+// Object overload of destroy() would be ambiguous with Entity on an integer.
 namespace World::Entity {
+
+// Its name; "" for an invalid entity.
+std::string name(::Engine::Entity entity);
+// A bare entity (name + transform) under `parent` (none = the root); an invalid
+// Entity when the world refuses. An empty name becomes "Entity".
+::Engine::Entity spawn(::Engine::Entity parent, const std::string& name = "Entity");
+// Removes the entity and its children; held handles turn invalid.
+void destroy(::Engine::Entity entity);
+// An instance of the class at `position` (world space), turned as the class was
+// authored, or by `rotation` (Euler degrees). Invalid for an unknown class.
+::Engine::Entity spawnClass(const Content::ClassAsset& cls, Vec3 position);
+::Engine::Entity spawnClass(const Content::ClassAsset& cls, Vec3 position, Vec3 rotation);
+// Destroys an object: its instance, its entity and the entity's bodies.
+void destroyObject(uint32_t object);
+// The entity of the class making the call (none in a Game Instance or a widget).
+::Engine::Entity self();
+// The object on self() (the animated character's, in an animator graph).
+uint32_t selfObject();
+// The object on `entity` (0 if it has no class) and the entity an object sits on.
+uint32_t object(::Engine::Entity entity);
+::Engine::Entity owner(uint32_t object);
 
 // The first entity with this name in the caller's world; an invalid Entity if none.
 ::Engine::Entity findByName(const std::string& name);
 // Whether `entity` still exists in the caller's world (entity.isValid()).
 bool isValid(::Engine::Entity entity);
+// Every renderable component on or off (the Outliner's eye). isVisible is true
+// for an entity with nothing to draw, and for a mixed one.
+void setVisible(::Engine::Entity entity, bool visible);
+bool isVisible(::Engine::Entity entity);
+// Its SaveStateComponent's state in the active save (play mode only).
+bool saveState(::Engine::Entity entity);
+bool hasSavedState(::Engine::Entity entity);
+bool applySavedState(::Engine::Entity entity);
 
 } // namespace World::Entity
+
+inline std::string Entity::name() const      { return World::Entity::name(*this); }
+inline void Entity::destroy() const          { World::Entity::destroy(*this); }
+inline void Entity::setVisible(bool v) const { World::Entity::setVisible(*this, v); }
+inline bool Entity::isVisible() const        { return World::Entity::isVisible(*this); }
+inline uint32_t Entity::object() const       { return World::Entity::object(*this); }
+inline bool Entity::saveState() const        { return World::Entity::saveState(*this); }
+inline bool Entity::hasSavedState() const    { return World::Entity::hasSavedState(*this); }
+inline bool Entity::applySavedState() const  { return World::Entity::applySavedState(*this); }
 } // namespace Engine

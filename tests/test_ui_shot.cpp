@@ -1174,7 +1174,7 @@ namespace
 			graph.findNode(ev)->s = "BeginPlay";
 			const int imp = engine("physics.addImpulse", 260, 30);
 			const int br  = add(NT::Branch, 560, 30);
-			const int pos = engine("transform.getWorldPosition", 30, 230);
+			const int pos = engine("World.Transform.worldPosition", 30, 230);
 			const int gt  = add(NT::Greater, 300, 250);
 			const int sum = add(NT::Add, 30, 380);
 			const int pr  = add(NT::Print, 760, 30);

@@ -351,8 +351,8 @@ namespace transform {
     // think about it. Velocity is kept; physics.setPositionAndReset is the call
     // that says otherwise.
     //
-    // This is the ONE teleport: the flat script bindings (horizon.setPosition in
-    // Lua and Python) route through here rather than writing the transform, so
+    // This is the ONE teleport: Engine::World::Transform::setPosition (every
+    // language) routes through here rather than writing the transform, so
     // "set the position" means the same thing in every language.
     void      setPosition(Ctx&, Entity e, const glm::vec3& p);
     glm::vec3 getRotation(Ctx&, Entity e);                    // default (0,0,0)

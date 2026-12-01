@@ -62,7 +62,7 @@ namespace
 			return g.addNode(std::move(n));
 		};
 
-		const int self = engineCall("entity.self");
+		const int self = engineCall("World.Entity.self");
 		const int set  = engineCall("animator.setParam");
 
 		Node name; name.type = NodeType::ConstString; name.s = "speed";
@@ -150,27 +150,27 @@ TEST_CASE("A sync graph's palette is restricted by GROUP, not by wishful thinkin
 	// filtering the add menu and forgetting the drag-off menu leaves a
 	// restriction you can drag around.
 	const std::vector<const char*> allowed = {
-		"animator", "entity", "transform", "physics", "player", "Core.Math", "Core.Time",
+		"animator", "World.Entity", "World.Transform", "physics", "player", "Core.Math", "Core.Time",
 	};
 
 	CHECK(HE::api::groupAllowed("animator.setParam", allowed));
-	CHECK(HE::api::groupAllowed("entity.self", allowed));
+	CHECK(HE::api::groupAllowed("World.Entity.self", allowed));
 	CHECK(HE::api::groupAllowed("physics.isGrounded", allowed));
 	CHECK(HE::api::groupAllowed("Core.Math.length3", allowed));
 
 	// The ones a sync graph has no business doing from inside the animation pass.
-	CHECK_FALSE(HE::api::groupAllowed("scene.load", allowed));
+	CHECK_FALSE(HE::api::groupAllowed("World.Level.load", allowed));
 	CHECK_FALSE(HE::api::groupAllowed("save.setNumber", allowed));
 	CHECK_FALSE(HE::api::groupAllowed("widget.setZOrder", allowed));
 	CHECK_FALSE(HE::api::groupAllowed("audio.play", allowed));
 
 	// A prefix that merely starts the same must not slip through — the group is
 	// the id up to the first dot, not a string prefix.
-	CHECK_FALSE(HE::api::groupAllowed("entityfoo.bar", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("ent.bar", allowed));
+	CHECK_FALSE(HE::api::groupAllowed("World.Entityfoo.bar", allowed));
+	CHECK_FALSE(HE::api::groupAllowed("World.Ent.bar", allowed));
 
 	// No list = the general-purpose editors, unchanged.
-	CHECK(HE::api::groupAllowed("scene.load", {}));
+	CHECK(HE::api::groupAllowed("World.Level.load", {}));
 }
 
 TEST_CASE("AnimatorHost: a sync graph steers the state machine in the same frame")
@@ -368,7 +368,7 @@ TEST_CASE("AnimatorHost: a variable beats a setParam call for the same name")
 			n->pinDefaults[1] = Value::ofString("speed");
 			n->pinDefaults[2] = Value::ofFloat(9.0f);
 		}
-		const HE::api::ApiFn* selfFn = HE::api::find("entity.self");
+		const HE::api::ApiFn* selfFn = HE::api::find("World.Entity.self");
 		Node selfCall; selfCall.type = NodeType::EngineCall; selfCall.s = selfFn->id;
 		selfCall.hasArg = selfFn->isExec;
 		for (const auto& r : selfFn->results) selfCall.results.push_back({ r.name, r.type, r.isArray });

@@ -157,14 +157,14 @@ TEST_CASE("Add menu: engine-call categories are listed once, filtered, and hide 
 		for (const char* s : v) if (std::string(s) == c) return true;
 		return false;
 	};
-	CHECK(has(all, "Transform"));
+	CHECK(has(all, "World » Transform"));
 	CHECK(has(all, "Physics"));
 
 	// The group filter reaches this list too. Filtering only the rows and not
 	// the headings would leave empty sections behind.
 	const auto onlyPhysics = HcEditorUtil::engineApiCategories("", { "physics" });
 	CHECK(has(onlyPhysics, "Physics"));
-	CHECK_FALSE(has(onlyPhysics, "Transform"));
+	CHECK_FALSE(has(onlyPhysics, "World » Transform"));
 
 	// "Core.Log.info" is deliberately not in the palette: the Print node does
 	// that job, and two entries for one thing is what the hidden list exists to
@@ -264,8 +264,9 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	// The project-backed lists (scenes, classes, assets, savegame fields) are
 	// asked of the ContentManager; with none there is nothing to offer, and the
 	// pin falls back to the text box rather than to an empty dropdown.
-	const HC::Node scene = call("scene.load", { { "scene", HC::PinType::String } });
-	CHECK(choices(scene, "scene").empty());
+	HC::Node scene = call("World.Level.load", { { "level", HC::PinType::String } });
+	scene.params[0].typeName = "asset:Scene";   // the typed level pin (World.Level.load)
+	CHECK(choices(scene, "level").empty());
 	CHECK(HcEditorUtil::engineParamHint(scene) != nullptr);
 	CHECK(HcEditorUtil::engineParamHint(title) == nullptr);
 }
@@ -281,13 +282,17 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		HC::Node n;
 		n.type = HC::NodeType::EngineCall;
 		n.s = id;
+		// A typed asset pin answers from its typeName (World.Level.load's level).
+		if (const HE::api::ApiFn* fn = HE::api::find(id))
+			for (const HE::api::ApiParam& p : fn->params)
+				if (p.typeName) n.params.push_back({ p.name, p.type, false, p.typeName });
 		return n;
 	};
 	const std::vector<std::pair<const char*, const char*>> asks = {
 		{ "widget.playAnimation", "direction" }, { "widget.playAnimation", "easing" },
 		{ "theme.setMode", "mode" }, { "input.mode", "mode" },
 		{ "input.gamepadButton", "button" }, { "input.gamepadAxis", "axis" },
-		{ "scene.load", "scene" }, { "scene.load", "path" }, { "app.setTitle", "path" },
+		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "app.setTitle", "path" },
 		{ "object.spawn", "class" }, { "widget.create", "widgetAsset" },
 		{ "theme.apply", "themeAsset" }, { "audio.play", "asset" }, { "prefs.load", "asset" },
 		{ "save.getNumber", "field" }, { "prefs.setString", "key" }, { "app.setTitle", "title" },
@@ -318,7 +323,7 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		cls.name = "Enemy";
 		cls.path = "Enemy.hasset";
 		REQUIRE(cm.saveAsset(cls));   // a save moves the epoch: the scene is seen too
-		CHECK(HcEditorUtil::engineParamHasChoices(call("scene.load"), "scene", &cm));
+		CHECK(HcEditorUtil::engineParamHasChoices(call("World.Level.load"), "level", &cm));
 		CHECK(HcEditorUtil::engineParamHasChoices(call("object.spawn"), "class", &cm));
 		agree(&cm);
 	}

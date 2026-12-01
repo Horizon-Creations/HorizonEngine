@@ -353,14 +353,14 @@ TEST_CASE("CookedStatic un-cook: a transform write, by whichever way, shows in t
 	}
 	SUBCASE("the registry row a HorizonCode node calls")
 	{
-		const HE::api::ApiFn* fn = HE::api::find("transform.setPosition");
+		const HE::api::ApiFn* fn = HE::api::find("World.Transform.setPosition");
 		REQUIRE(fn != nullptr);
 		fn->invoke(c, { HorizonCode::Value::ofInt(static_cast<int>(e)), HorizonCode::Value::ofVec3({ 44.0f, 1.0f, 2.0f }) });
 	}
 	SUBCASE("a Lua script")
 	{
 		ScriptContext lua(s.world);
-		REQUIRE(lua.engine().exec("horizon.setPosition(" + std::to_string(static_cast<uint32_t>(e)) + ", 45, 1, 2)"));
+		REQUIRE(lua.engine().exec("Engine.World.Transform.setPosition(" + std::to_string(static_cast<uint32_t>(e)) + ", Engine.Vec3(45, 1, 2))"));
 	}
 
 	CHECK(stateOf(s, other) == HE::CookedStatic::State::Ready);   // the rows of other entities are not touched

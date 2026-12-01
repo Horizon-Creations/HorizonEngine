@@ -35,7 +35,7 @@
 static const char* kPositionReader = R"lua(
 local M = {}
 function M.onStart(self)
-    local x, y, z = horizon.getPosition(self.entityId)
+    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
     self.x = x
     self.y = y
     self.z = z
@@ -47,8 +47,8 @@ return M
 static const char* kMover = R"lua(
 local M = {}
 function M.onStart(self)
-    local x, y, z = horizon.getPosition(self.entityId)
-    horizon.setPosition(self.entityId, x + 1, y, z)
+    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
+    Engine.World.Transform.setPosition(self.entityId, Engine.Vec3(x + 1, y, z))
 end
 return M
 )lua";
@@ -61,7 +61,7 @@ function M.onStart(self)
 end
 function M.onUpdate(self, dt)
     self.total = self.total + dt
-    horizon.setPosition(self.entityId, self.total, 0, 0)
+    Engine.World.Transform.setPosition(self.entityId, Engine.Vec3(self.total, 0, 0))
 end
 return M
 )lua";
@@ -70,7 +70,7 @@ return M
 static const char* kSpawner = R"lua(
 local M = {}
 function M.onStart(self)
-    self.childId = horizon.spawn(self.entityId, "SpawnedChild")
+    self.childId = Engine.World.Entity.spawn(self.entityId, "SpawnedChild").id
 end
 return M
 )lua";
@@ -79,7 +79,7 @@ return M
 static const char* kNameReader = R"lua(
 local M = {}
 function M.onStart(self)
-    self.readName = horizon.getName(self.entityId)
+    self.readName = Engine.World.Entity.name(self.entityId)
 end
 return M
 )lua";
@@ -109,12 +109,12 @@ TEST_CASE("ScriptContext: createInstance stores entityId in self")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
-    // Use a simple script that reads self.entityId back via horizon.getName
+    // Use a simple script that reads self.entityId back via Engine.World.Entity.name
     ctx.loadScript("nr", kNameReader);
     auto entity = world.createEntity("TestEntity");
     auto id = ctx.createInstance("nr", entity);
     CHECK(id != ScriptEngine::kInvalidInstance);
-    CHECK(ctx.callOnStart(id)); // onStart reads name via horizon.getName(self.entityId)
+    CHECK(ctx.callOnStart(id)); // onStart reads name via Engine.World.Entity.name(self.entityId)
     CHECK(ctx.lastError().empty());
 }
 
@@ -140,7 +140,7 @@ TEST_CASE("ScriptContext: getPosition reads entity transform")
     // Use the engine's exec to check what getPosition returns for the entity
     auto& engine = ctx.engine();
     std::string code = "function checkPos(eid)"
-                       "  local x,y,z = horizon.getPosition(eid)"
+                       "  local _v = Engine.World.Transform.position(eid); local x, y, z = _v.x, _v.y, _v.z"
                        "  _G._px = x; _G._py = y; _G._pz = z"
                        " end";
     CHECK(engine.exec(code));
@@ -381,8 +381,8 @@ TEST_CASE("ScriptContext: setRotation and getRotation round-trip")
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
     // Set rotation via Lua, then read it back
-    engine.exec("horizon.setRotation(" + std::to_string(eId) + ", 45, 90, 180)");
-    engine.exec("_rx, _ry, _rz = horizon.getRotation(" + std::to_string(eId) + ")");
+    engine.exec("Engine.World.Transform.setRotation(" + std::to_string(eId) + ", Engine.Vec3(45, 90, 180))");
+    engine.exec("local _v = Engine.World.Transform.rotation(" + std::to_string(eId) + "); _rx, _ry, _rz = _v.x, _v.y, _v.z");
 
     CHECK(engine.getGlobalNumber("_rx") == doctest::Approx(45.0));
     CHECK(engine.getGlobalNumber("_ry") == doctest::Approx(90.0));
@@ -404,8 +404,8 @@ TEST_CASE("ScriptContext: setScale and getScale round-trip")
 
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("horizon.setScale(" + std::to_string(eId) + ", 2, 3, 4)");
-    engine.exec("_sx, _sy, _sz = horizon.getScale(" + std::to_string(eId) + ")");
+    engine.exec("Engine.World.Transform.setScale(" + std::to_string(eId) + ", Engine.Vec3(2, 3, 4))");
+    engine.exec("local _v = Engine.World.Transform.scale(" + std::to_string(eId) + "); _sx, _sy, _sz = _v.x, _v.y, _v.z");
 
     CHECK(engine.getGlobalNumber("_sx") == doctest::Approx(2.0));
     CHECK(engine.getGlobalNumber("_sy") == doctest::Approx(3.0));
@@ -443,7 +443,7 @@ TEST_CASE("ScriptContext: destroy removes entity from world")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("horizon.destroy(" + std::to_string(eId) + ")");
+    engine.exec("Engine.World.Entity.destroy(" + std::to_string(eId) + ")");
 
     CHECK(!world.registry().valid(entity));
 }
@@ -458,7 +458,7 @@ TEST_CASE("ScriptContext: getName returns entity name")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("_nm = horizon.getName(" + std::to_string(eId) + ")");
+    engine.exec("_nm = Engine.World.Entity.name(" + std::to_string(eId) + ")");
     CHECK(engine.getGlobalString("_nm") == "Protagonist");
 }
 
@@ -470,9 +470,9 @@ TEST_CASE("ScriptContext: invalid entity operations are safe (no crash)")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     // 99999 is almost certainly not a valid entity
-    engine.exec("horizon.setPosition(99999, 1, 2, 3)");
-    engine.exec("horizon.destroy(99999)");
-    engine.exec("_n = horizon.getName(99999)");
+    engine.exec("Engine.World.Transform.setPosition(99999, Engine.Vec3(1, 2, 3))");
+    engine.exec("Engine.World.Entity.destroy(99999)");
+    engine.exec("_n = Engine.World.Entity.name(99999)");
     CHECK(engine.getGlobalString("_n") == ""); // safe default
 }
 
@@ -845,9 +845,9 @@ TEST_CASE("ScriptContext: Lua drives one sound's transport through its handle")
     audio.shutdown();
 }
 
-TEST_CASE("ScriptContext: horizon.entity.spawnClass spawns a furnished entity (Lua)")
+TEST_CASE("ScriptContext: Engine.World.Entity.spawnClass spawns a furnished entity (Lua)")
 {
-    // B3 itself, from the language it was missing in. horizon.entity.spawn is
+    // B3 itself, from the language it was missing in. Engine.World.Entity.spawn is
     // ScriptApi::spawn — a name and a transform, nothing else. This is the row
     // that gives a Lua script what the Create Object node always had.
     const auto root = std::filesystem::temp_directory_path() / "he_lua_spawnclass";
@@ -894,7 +894,7 @@ TEST_CASE("ScriptContext: horizon.entity.spawnClass spawns a furnished entity (L
     { return host.spawn(p, entt::null, pos, rot).instance; };
     ctx.setHostServices(std::move(hs));
 
-    REQUIRE(ctx.engine().exec("_G._e = horizon.entity.spawnClass('Bullet.hasset', 5, 0, -8)\n"));
+    REQUIRE(ctx.engine().exec("_G._e = Engine.World.Entity.spawnClass('Bullet.hasset', Engine.Vec3(5, 0, -8)).id\n"));
     const auto spawned = static_cast<uint32_t>(ctx.engine().getGlobalNumber("_e"));
     // BEFORE THE CHANGE: no such row existed, and once it did the Lua Ctx had no
     // createObject in it, so this was 0.

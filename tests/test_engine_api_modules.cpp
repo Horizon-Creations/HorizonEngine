@@ -624,3 +624,105 @@ TEST_CASE("Engine::Core::Timer: a Timer handle in C++ and Lua, logs at three lev
     CHECK(engine.getGlobalNumber("_wd") == doctest::Approx(6.0));
     HE::api::timer::cancelAll();
 }
+
+// ── Engine::World part A (World.md): Level, Entity, Transform; Content.Assets ─
+TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, queued like the load")
+{
+    (void)HE::api::scene::takeRequests();
+    HE::api::scene::clearZones();
+    // C++: the zone is not there before the app carried the load out.
+    const Engine::Zone z = Engine::World::Level::loadAdditive("Levels/Cave.hescene", true, Engine::Vec3(5, 0, 0));
+    CHECK(z.id() != 0);
+    CHECK_FALSE(z.isValid());
+    z.setVisible(true);   // queued behind the load
+    auto reqs = HE::api::scene::takeRequests();
+    REQUIRE(reqs.size() == 2);
+    CHECK(reqs[0].kind == 1);
+    CHECK(reqs[0].pos.x == doctest::Approx(5.0f));
+    CHECK(reqs[1].kind == 4);
+    CHECK(reqs[1].flag);
+
+    // …the app reports it loaded: now it is valid and knows its level.
+    HE::api::scene::noteZoneLoaded(static_cast<int>(z.id()), { "Levels/Cave.hescene", 0, {} });
+    CHECK(z.isValid());
+    CHECK(z.level().path() == "Levels/Cave.hescene");
+    REQUIRE(Engine::World::Level::loadedZones().size() == 1);
+    CHECK(Engine::World::Level::loadedZones()[0] == z);
+
+    // Registry: zone pins are Zone handles; the old show/hide pair is one setVisible.
+    CHECK(call("World.Level.Zone.isValid", { Value::ofInt(static_cast<int>(z.id())) })[0].b);
+    CHECK(call("World.Level.Zone.level", { Value::ofInt(static_cast<int>(z.id())) })[0].s == "Levels/Cave.hescene");
+    CHECK(std::string(HE::api::find("World.Level.Zone.setVisible")->params[0].handle) == "Zone");
+    CHECK(HE::api::find("scene.showZone") == nullptr);
+
+    // Lua: a Zone object with methods.
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local zs = Engine.World.Level.loadedZones()\n"
+        "local zz = Engine.Zone.new(zs[1])\n"
+        "_G._valid = zz:isValid() and 1 or 0\n"
+        "zz:unload()\n"));
+    CHECK(engine.getGlobalNumber("_valid") == doctest::Approx(1.0));
+    reqs = HE::api::scene::takeRequests();
+    REQUIRE(reqs.size() == 1);
+    CHECK(reqs[0].kind == 2);
+    CHECK(reqs[0].zone == static_cast<int>(z.id()));
+    HE::api::scene::clearZones();
+    CHECK_FALSE(z.isValid());
+}
+
+TEST_CASE("Engine::World::Entity and Transform: free functions, members and views agree")
+{
+    HorizonWorld world;
+    const auto hero = world.createEntity("Hero");
+    world.addComponent(hero, TransformComponent{});
+    const auto other = world.createEntity("Other");
+    world.addComponent(other, TransformComponent{});
+    world.registry().get<TransformComponent>(other).position = { 3.0f, 4.0f, 0.0f };
+
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(static_cast<uint32_t>(hero));
+        CHECK(e.name() == "Hero");
+        e.transform().setPosition(Engine::Vec3(1, 2, 3));
+        CHECK(Engine::World::Transform::position(e) == Engine::Vec3(1, 2, 3));
+        CHECK(e.transform().worldPosition() == Engine::Vec3(1, 2, 3));
+        e.transform().setRotation(Engine::Vec3(0, 90, 0));
+        CHECK(e.transform().rotation().y == doctest::Approx(90.0f));
+        CHECK(e.transform().scale() == Engine::Vec3(1.0f));
+        CHECK(Engine::World::Transform::distance(Engine::Entity(static_cast<uint32_t>(other)),
+                                                 Engine::Entity(static_cast<uint32_t>(other))) == doctest::Approx(0.0f));
+        CHECK(Engine::World::Transform::distance(e, Engine::Entity()) == doctest::Approx(-1.0f));
+
+        const Engine::Entity child = Engine::World::Entity::spawn(e, "");
+        REQUIRE(child.isValid());
+        CHECK(child.name() == "Entity");   // an empty name becomes "Entity"
+        CHECK(child.isVisible());
+        CHECK(child.object() == 0u);       // no class on it
+        child.destroy();
+        CHECK_FALSE(child.isValid());
+        CHECK(Engine::World::Entity::self() == Engine::Entity());   // no caller entity in this scope
+    }
+
+    // Lua: methods on the handle, the transform as a view.
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local e = Engine.World.Entity.findByName('Hero')\n"
+        "_G._name = e:name()\n"
+        "e:transform():setPosition(Engine.Vec3(7, 0, 0))\n"
+        "_G._x = e:transform():position().x\n"
+        "_G._d = e:transform():distance(Engine.World.Entity.findByName('Other'))\n"
+        "local s = Engine.World.Entity.spawn(e, 'Kid')\n"
+        "_G._kid = s:isValid() and 1 or 0\n"
+        "s:destroy()\n"
+        "_G._gone = s:isValid() and 1 or 0\n"));
+    CHECK(engine.getGlobalString("_name") == "Hero");
+    CHECK(engine.getGlobalNumber("_x") == doctest::Approx(7.0));
+    CHECK(engine.getGlobalNumber("_d") == doctest::Approx(std::sqrt(32.0)));   // (7,0,0) to (3,4,0)
+    CHECK(engine.getGlobalNumber("_kid") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_gone") == doctest::Approx(0.0));
+}

@@ -69,7 +69,7 @@ HE::api::Ctx apiCtx()
 	c.runtime  = hs.runtime;
 	// `self` stays 0, and that is the answer, not an omission: a Python script
 	// is not a HorizonCode instance, so there is no object id to name. The rows
-	// that ask (entity.self, entity.selfObject) correctly report "no object".
+	// that ask (World.Entity.self, World.Entity.selfObject) correctly report "no object".
 	c.self          = 0;
 	c.createObject  = hs.createObject;
 	c.destroyObject = hs.destroyObject;
@@ -80,57 +80,6 @@ HE::api::Ctx apiCtx()
 }
 
 // ── horizon.* native functions (thin shims over ScriptApi) ──────────────────
-PyObject* py_getName(PyObject*, PyObject* args)
-{
-	long id; if (!PyArg_ParseTuple(args, "l", &id)) return nullptr;
-	return PyUnicode_FromString(ScriptApi::getName(*g_world, (uint32_t)id).c_str());
-}
-PyObject* py_getVec(PyObject* args, glm::vec3 (*fn)(HorizonWorld&, uint32_t))
-{
-	long id; if (!PyArg_ParseTuple(args, "l", &id)) return nullptr;
-	const glm::vec3 v = fn(*g_world, (uint32_t)id);
-	return Py_BuildValue("(fff)", v.x, v.y, v.z);
-}
-PyObject* py_setVec(PyObject* args, void (*fn)(HorizonWorld&, uint32_t, const glm::vec3&))
-{
-	long id; float x, y, z;
-	if (!PyArg_ParseTuple(args, "lfff", &id, &x, &y, &z)) return nullptr;
-	fn(*g_world, (uint32_t)id, {x, y, z});
-	Py_RETURN_NONE;
-}
-// The transform WRITES take the HE::api route instead, which turns a write on an
-// entity with a body or a character into a teleport. Straight to ScriptApi the
-// physics step overwrote the transform in the same frame, so horizon.setPosition
-// and horizon.setRotation were silent no-ops on exactly the entities a script
-// moves most — a Python respawn never arrived. Same signature to the script; the
-// Ctx comes from the shared builder, so it is the one _engineCall uses.
-PyObject* py_setVecApi(PyObject* args, void (*fn)(HE::api::Ctx&, uint32_t, const glm::vec3&))
-{
-	long id; float x, y, z;
-	if (!PyArg_ParseTuple(args, "lfff", &id, &x, &y, &z)) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	fn(c, (uint32_t)id, {x, y, z});
-	Py_RETURN_NONE;
-}
-PyObject* py_getPosition(PyObject*, PyObject* a) { return py_getVec(a, ScriptApi::getPosition); }
-PyObject* py_setPosition(PyObject*, PyObject* a) { return py_setVecApi(a, HE::api::transform::setPosition); }
-PyObject* py_getRotation(PyObject*, PyObject* a) { return py_getVec(a, ScriptApi::getRotation); }
-PyObject* py_setRotation(PyObject*, PyObject* a) { return py_setVecApi(a, HE::api::transform::setRotation); }
-PyObject* py_getScale(PyObject*, PyObject* a)    { return py_getVec(a, ScriptApi::getScale); }
-PyObject* py_setScale(PyObject*, PyObject* a)    { return py_setVec(a, ScriptApi::setScale); }
-
-PyObject* py_spawn(PyObject*, PyObject* args)
-{
-	long parent; const char* name = "Entity";
-	if (!PyArg_ParseTuple(args, "l|s", &parent, &name)) return nullptr;
-	return PyLong_FromUnsignedLong(ScriptApi::spawn(*g_world, (uint32_t)parent, name));
-}
-PyObject* py_destroy(PyObject*, PyObject* args)
-{
-	long id; if (!PyArg_ParseTuple(args, "l", &id)) return nullptr;
-	ScriptApi::destroy(*g_world, (uint32_t)id);
-	Py_RETURN_NONE;
-}
 PyObject* py_raycast(PyObject*, PyObject* args)
 {
 	float ox, oy, oz, dx, dy, dz, maxd = 1000.0f;
@@ -860,15 +809,6 @@ PyMethodDef kHorizonMethods[] = {
 	{"_netCallAllClients", py_netCallAllClients, METH_VARARGS,
 	 "_netCallAllClients(entity, name, *args) -> bool"},
 	{"_engineCall", py_engineCall,  METH_VARARGS, "_engineCall(id, *args) — dispatch through the HE::api registry"},
-	{"getName",     py_getName,     METH_VARARGS, "getName(entity) -> str"},
-	{"getPosition", py_getPosition, METH_VARARGS, "getPosition(entity) -> (x,y,z)"},
-	{"setPosition", py_setPosition, METH_VARARGS, "setPosition(entity, x, y, z)"},
-	{"getRotation", py_getRotation, METH_VARARGS, "getRotation(entity) -> (x,y,z)"},
-	{"setRotation", py_setRotation, METH_VARARGS, "setRotation(entity, x, y, z)"},
-	{"getScale",    py_getScale,    METH_VARARGS, "getScale(entity) -> (x,y,z)"},
-	{"setScale",    py_setScale,    METH_VARARGS, "setScale(entity, x, y, z)"},
-	{"spawn",       py_spawn,       METH_VARARGS, "spawn(parent, name) -> entity"},
-	{"destroy",     py_destroy,     METH_VARARGS, "destroy(entity)"},
 	{"raycast",     py_raycast,     METH_VARARGS, "raycast(ox,oy,oz,dx,dy,dz,maxDist) -> dict|None"},
 	{"setVelocity", py_setVelocity, METH_VARARGS, "setVelocity(entity, vx, vy, vz)"},
 	{"isGrounded",  py_isGrounded,  METH_VARARGS, "isGrounded(entity) -> bool"},
@@ -1006,7 +946,8 @@ void bootstrapEngineApiGroups()
 		if (dot == std::string::npos) continue;
 		const std::string path = id.substr(0, dot), name = id.substr(dot + 1);
 		// A single handle result comes back as its object.
-		const bool wrap = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
+		const bool wrap = fn.results.size() == 1 && !fn.results[0].isArray &&
+		                  fn.results[0].handle && *fn.results[0].handle;
 		const bool vec3 = fn.results.size() == 1 && !fn.results[0].isArray &&
 		                  fn.results[0].type == HorizonCode::PinType::Vec3;
 		const std::string callExpr = "horizon._engineCall(_id, *_he_flat(a))";

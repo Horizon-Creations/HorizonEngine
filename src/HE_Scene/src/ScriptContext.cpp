@@ -114,91 +114,6 @@ static HE::api::Ctx apiCtx(lua_State* L)
 // Thin marshalling shims: all behavior lives in the language-neutral ScriptApi
 // (shared 1:1 with the Python backend).
 
-static int lua_horizon_getName(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushstring(L, ScriptApi::getName(*getWorld(L), id).c_str());
-    return 1;
-}
-
-static int lua_horizon_getPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec3 p = ScriptApi::getPosition(*getWorld(L), id);
-    lua_pushnumber(L, p.x); lua_pushnumber(L, p.y); lua_pushnumber(L, p.z);
-    return 3;
-}
-
-// The two transform WRITES go through HE::api::transform rather than straight to
-// ScriptApi: that layer turns a write on an entity with a body or a character
-// into a teleport. Without it the physics step overwrote the transform in the
-// same frame, so horizon.setPosition/setRotation were silent no-ops on exactly
-// the entities a script moves most — a Lua respawn never arrived. The arity the
-// bindings expose is unchanged; only who does the work is.
-static int lua_horizon_setPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    HE::api::Ctx c = apiCtx(L);
-    HE::api::transform::setPosition(c, id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_getRotation(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec3 r = ScriptApi::getRotation(*getWorld(L), id);
-    lua_pushnumber(L, r.x); lua_pushnumber(L, r.y); lua_pushnumber(L, r.z);
-    return 3;
-}
-
-static int lua_horizon_setRotation(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    HE::api::Ctx c = apiCtx(L);
-    HE::api::transform::setRotation(c, id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_getScale(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec3 s = ScriptApi::getScale(*getWorld(L), id);
-    lua_pushnumber(L, s.x); lua_pushnumber(L, s.y); lua_pushnumber(L, s.z);
-    return 3;
-}
-
-static int lua_horizon_setScale(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setScale(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_spawn(lua_State* L)
-{
-    const auto parentId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name    = luaL_optstring(L, 2, "Entity");
-    const uint32_t child = ScriptApi::spawn(*getWorld(L), parentId, name);
-    lua_pushinteger(L, static_cast<lua_Integer>(child));
-    return 1;
-}
-
-static int lua_horizon_destroy(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::destroy(*getWorld(L), id);
-    return 0;
-}
-
 static int lua_horizon_raycast(lua_State* L)
 {
     const glm::vec3 origin{ static_cast<float>(luaL_checknumber(L, 1)),
@@ -425,7 +340,7 @@ static int lua_horizon_hideCursor(lua_State* L)
 // familiar way. WHICH namespaces arrive here is decided by HE::api::isScriptGroup,
 // not by this file — it started as math only and has grown since; read that list,
 // not this comment, for the current surface.
-// The FLAT gameplay functions above (horizon.setPosition, horizon.setUIText, the
+// The FLAT gameplay functions above (horizon.raycast, horizon.setUIText, the
 // widget calls, …) keep their ergonomic hand-written shims. Routing them through
 // here instead would change their script-visible arity (a packed vec3 spreads as 4
 // numbers on this path), i.e. it breaks existing user scripts — so it is a
@@ -762,7 +677,7 @@ static HorizonCode::Value luaReadValue(lua_State* L, int& idx, HorizonCode::PinT
                             b = (float)luaL_checknumber(L, idx++), a = (float)luaL_checknumber(L, idx++);
                       return V::ofColor({ r, g, b, a }); }
     // A Vec3 takes THREE numbers, not four. That is the point of the type
-    // existing: horizon.transform.setPosition(e, x, y, z) used to demand a
+    // existing: World.Transform.setPosition(e, x, y, z) used to demand a
     // fourth number nobody had, because the parameter was a Color.
     case P::Vec3:   { float x = (float)luaL_checknumber(L, idx++), y = (float)luaL_checknumber(L, idx++),
                             z = (float)luaL_checknumber(L, idx++);
@@ -813,7 +728,9 @@ static int lua_engine_dispatch(lua_State* L)
     for (const auto& p : fn->params)
     {
         // A handle (Engine.Entity…) arrives as its object; its id is the pin's value.
-        if (p.handle && *p.handle && lua_istable(L, idx))
+        // An untyped Int pin of the public API takes one too (Entity.spawn's parent).
+        if (((p.handle && *p.handle) || (engineRow && p.type == HorizonCode::PinType::Int)) &&
+            lua_istable(L, idx))
         {
             lua_getfield(L, idx++, "id");
             args.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
@@ -1294,15 +1211,6 @@ static void registerUserTypes(lua_State* L)
 // ─── Registration table ──────────────────────────────────────────────────────
 
 static const luaL_Reg kHorizonFuncs[] = {
-    { "getName",     lua_horizon_getName     },
-    { "getPosition", lua_horizon_getPosition },
-    { "setPosition", lua_horizon_setPosition },
-    { "getRotation", lua_horizon_getRotation },
-    { "setRotation", lua_horizon_setRotation },
-    { "getScale",    lua_horizon_getScale    },
-    { "setScale",    lua_horizon_setScale    },
-    { "spawn",       lua_horizon_spawn       },
-    { "destroy",     lua_horizon_destroy     },
     { "raycast",     lua_horizon_raycast     },
     { "setVelocity", lua_horizon_setVelocity },
     { "isGrounded",  lua_horizon_isGrounded  },

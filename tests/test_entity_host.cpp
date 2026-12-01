@@ -844,8 +844,8 @@ TEST_CASE("entity.spawnClass hands a script the furnished entity, not a bare one
 			for (const auto& r : fn->results) n.results.push_back({ r.name, r.type, r.isArray });
 			return g.addNode(std::move(n));
 		};
-		const int self = engineCall("entity.self");         // pure: pin 0 is its result
-		const int pos  = engineCall("transform.getPosition"); // pure: in 0, out 1
+		const int self = engineCall("World.Entity.self");         // pure: pin 0 is its result
+		const int pos  = engineCall("World.Transform.position"); // pure: in 0, out 1
 
 		Node set; set.type = NodeType::SetVariable; set.s = "spawnPos"; set.propType = PinType::Vec3;
 		const int s = g.addNode(std::move(set));

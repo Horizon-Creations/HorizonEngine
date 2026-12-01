@@ -1932,8 +1932,8 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 const char* engineParamHint(const HorizonCode::Node& n)
 {
 	if (n.type != HorizonCode::NodeType::EngineCall) return nullptr;
-	if (n.s.rfind("scene.", 0) == 0)
-		return "Scenes come from the project and are packed and\nresolved by this exact string.";
+	if (n.s.rfind("World.Level.", 0) == 0)
+		return "Levels come from the project and are packed and\nresolved by this exact string.";
 	if (n.s.rfind("save.", 0) == 0)
 		return "Fields come from the project's default SaveGame\nTemplate, filtered to what this call can carry.";
 	return nullptr;
@@ -1978,7 +1978,6 @@ namespace
 		    (param == "button" && row == "input.gamepadButton") ||
 		    (param == "axis" && row == "input.gamepadAxis"))
 			return { S::Vocabulary };
-		if (param == "scene" || (param == "path" && startsWith("scene."))) return { S::Scenes };
 		if (param == "class")       return { S::Assets, HE::AssetType::HorizonCodeClass };
 		if (param == "widgetAsset") return { S::Assets, HE::AssetType::Widget };
 		if (param == "themeAsset")  return { S::Assets, HE::AssetType::Theme };

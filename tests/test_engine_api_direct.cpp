@@ -56,7 +56,7 @@ std::string subgroupOf(const char* id)
 const std::set<std::string> kNotRun = {
     "anticheat", "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
     "Core.Timer", "cursor", "db", "dialog", "fs", "http", "net", "prefs", "print", "process",
-    "save", "scene", "Settings", "streaming", "window",
+    "save", "Settings", "window", "World.Level", "World.Streaming",
 };
 bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 
@@ -203,8 +203,11 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     // (EngineApi.cpp, kThunkRows), so it has to show up here.
     std::sort(thunks.begin(), thunks.end());
     CHECK(thunks == std::vector<std::string>{
+        "Content.Assets.load",
         "Settings.Audio.buses", "Settings.Display.availableResolutions",
         "Settings.Display.resolution", "Settings.Display.setResolution",
+        "World.Level.Zone.level", "World.Level.available", "World.Level.loadedZones",
+        "World.Streaming.cellAt", "World.Streaming.isLoaded",
         "net.callAllClients", "net.callClient", "net.callServer",
         "physics.pollJointBroken", "physics.raycastAll",
         "save.create", "save.load",
@@ -330,11 +333,11 @@ TEST_CASE("Engine API direct: 0 for a self-default pin is the caller, through en
     CHECK(HE::api::widgetOrSelf(c, 0u, "test") == 0u);
 
     // The emitter routes exactly the selfDefault pins through it.
-    const HE::api::ApiFn* jump = HE::api::find("transform.setPosition");
+    const HE::api::ApiFn* jump = HE::api::find("World.Transform.setPosition");
     REQUIRE(jump != nullptr);
     REQUIRE(jump->params[0].selfDefault);
     CHECK(HE::api::cpp::callExpr(*jump, "api", { "e", "p" }) ==
-          "HE::api::transform::setPosition(api, HE::api::entityOrSelf(api, e, \"transform.setPosition\"), p)");
+          "Engine::World::Transform::setPosition(HE::api::entityOrSelf(api, e, \"World.Transform.setPosition\"), p)");
     const HE::api::ApiFn* sine = HE::api::find("Core.Math.sin");
     REQUIRE(sine != nullptr);
     CHECK(sine->cppForm == CppForm::Free);
@@ -360,9 +363,8 @@ public:
     }
     void spawnDispatched()
     {
-        ::hc::callApi(m_ctx, "entity.spawnClass",
-                      { Value::ofString("test/Child.hasset"), Value::ofFloat(1.0f),
-                        Value::ofFloat(2.0f), Value::ofFloat(3.0f) });
+        ::hc::callApi(m_ctx, "World.Entity.spawnClass",
+                      { Value::ofString("test/Child.hasset"), Value::ofVec3({ 1.0f, 2.0f, 3.0f }) });
     }
 };
 

@@ -277,7 +277,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 1. done — Rendering (333fc440d, 6917e222e), Camera Shake asset (8b78222e9)
 2. done — Settings complete (Settings.md) + the rows it absorbs: camera stick rows, app.vsync/fullscreen, settings.volume, hardware.recommended*, input deadzone; template settings menu. Full suite + CI checkpoint after it.
 3. done — Core (math, time, datetime, string, json, random, timer, print/log, debug), step 5a
-4. World + Content (Level instead of Scene, entity, transform, streaming, water, trail, content)
+4. World + Content (Level instead of Scene, entity, transform, streaming, water, trail, content) — part A done (step 5b: Level, Entity, Transform, Streaming, Content); part B open: Water, Weather, Environment, Trails
 5. Physics + Animation
 6. Gameplay (automatic Player, PlayerId goes)
 7. Audio + Input (input events carry the Player). Checkpoint.
@@ -302,3 +302,12 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Handle:** `::Engine::Timer` (own path `Core.Timer`, `t:cancel()`, `t:isActive()`). **Enum:** `Core.DateTime.Weekday`. Debug positions are Vec3 pins now (were Color).
 - **Behaviour:** String counts UTF-8 code points (case mapping Latin/Greek/Cyrillic, `shortcut:` in `HE::api::str`); `DateTime.now` has the fraction; `Time.elapsed/unscaledElapsed` are Double (pins too); `groupAllowed` takes `Module.Submodule` groups (design-time pure groups, animator graph menu).
 - **Open:** On Timer still carries the Int id (not a typed `Timer` payload; Lua compares `t.id == handle`). `Core.Value.*` (watch payload accessors) and a C++ `Json` document class are left for the Scripting step. The website manual's Water example still says `horizon.log`.
+
+### Done: World part A + Content, step 5b
+- **Rows (51, 45 new):** `World.Level.*` (6 + `Zone.{isValid,unload,setVisible,position,setPosition,level}`), `World.Entity.*` (17 with `findByName`/`isValid`; twins `spawnClassRotated`, `destroyObject`), `World.Transform.*` (12 with `distance` and the three directions), `World.Streaming.{cellAt,isLoaded,isSettled,pin}` + `StreamingPin.{isValid,unpin}`, `Content.Assets.{load,unload,isLoaded,type}`. Headers `Engine/World/{Entity,Transform,Level,Streaming}.h`, `Engine/Content/{Asset,Assets}.h`; impl `src/Engine/World.cpp`.
+- **Gone:** every `scene.*`, `entity.*`, `transform.*`, `streaming.*`, `content.*` row (show/hide zone are one `Zone.setVisible`); flat Lua/Python `getName/getPosition/setPosition/getRotation/setRotation/getScale/setScale/spawn/destroy`; the groups left `isScriptGroup`.
+- **Handles:** `Zone` (`World.Level.Zone`), `StreamingPin` (`World.Streaming.StreamingPin`, `CellRuntime::isPinned`); `Entity` members `name/destroy/setVisible/isVisible/object/saveState/hasSavedState/applySavedState`, `EntityTransform` has every Transform row. `Asset<K>` has `unload/isLoaded/type`; `AnyAsset`, `ClassAsset`. Lua: an untyped Int pin of the public API takes a handle object too (`spawn(e, ...)`).
+- **Enum:** `Content.Assets.AssetType` (HE::AssetType's order, Level for Scene, tested). **Struct:** built-in `engine:World.Streaming.StreamingCell` (cellAt/isLoaded are Thunk rows, as are loadedZones/available/Zone.level/Assets.load).
+- **Events:** OnLevelLoaded/OnLevelUnloaded were already `World::LevelScript` hooks; nothing moved.
+- **Open:** Tags (`hasTag/addTag/removeTag/tags`) need a TagComponent (six places, tail chunk, old-scene test). Objects stay `P::Ref` / `uint32_t` until the Scripting step's `Object` handle (Lua handle args are Int-only). `Zone.isValid` is false until the end of the frame that loads it. Verified on macOS (own build tree, he_tests + HorizonEditor + HorizonGame): full he_tests 6745/6746, the one failure a collab-session flake that passes alone; Windows/Linux not built.
+

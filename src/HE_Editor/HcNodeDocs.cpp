@@ -40,96 +40,89 @@ namespace
 	  "run out." },
 
 	// ── Entity ───────────────────────────────────────────────────────────────
-	{ "entity.getName",
+	{ "World.Entity.name",
 	  "The entity's name as the World Outliner shows it. Empty for an entity that "
 	  "does not exist." },
-	{ "entity.spawn",
+	{ "World.Entity.spawn",
 	  "Creates an empty entity at run time and returns it. It has a transform and "
 	  "nothing else — add what it needs with the other calls, or use Spawn Class, "
 	  "which brings the mesh, the collider, the body and the logic an author gave "
 	  "the class." },
-	{ "entity.spawnClass",
+	{ "World.Entity.spawnClass",
 	  "Creates an instance of a HorizonCode class at this position and returns its "
 	  "entity. Unlike Spawn Entity it arrives furnished: the components the class "
 	  "carries, its physics body and its graph are all in place before Construct "
 	  "and Begin Play run, so its first frame already knows where it stands. "
-	  "Rotation stays as the class authored it. Returns 0 and logs why if the "
+	  "Rotation stays as the class authored it. An invalid entity, and a log line, if the "
 	  "class is unknown or is not an Entity class." },
-	{ "entity.spawnClassRotated",
+	{ "World.Entity.spawnClassRotated",
 	  "Spawn Class with the rotation stated as well, in Euler degrees. The two are "
 	  "separate calls because \"leave the rotation the class authored\" and \"face "
 	  "zero degrees\" are different requests, and a defaulted 0,0,0 could not tell "
 	  "them apart." },
-	{ "entity.destroyObject",
+	{ "World.Entity.destroyObject",
 	  "Destroys a spawned object by its reference: the class instance, the entity "
 	  "under it and that entity's physics bodies. The counterpart to Spawn Class — "
 	  "reach the reference with Get Object On Entity. Destroy Entity is the other "
 	  "half of the pair and takes an entity instead." },
-	{ "entity.destroy",
+	{ "World.Entity.destroy",
 	  "Removes the entity and everything parented under it. Any id still held "
-	  "elsewhere becomes invalid; check with Exists before using one you kept." },
-	{ "entity.self",
+	  "elsewhere becomes invalid; check with Is Entity Valid before using one you kept." },
+	{ "World.Entity.self",
 	  "The entity this graph is running on. 0 in a graph that has none — the Game "
 	  "Instance, or a widget that was never attached to one." },
-	{ "entity.selfObject",
+	{ "World.Entity.selfObject",
 	  "This graph's own instance as an object reference, for handing to Bind "
 	  "Event, Call External or anything else that takes a target." },
-	{ "entity.instance",
+	{ "World.Entity.object",
 	  "The HorizonCode object running on this entity, if one is. An empty "
 	  "reference when the entity carries no class." },
-	{ "entity.owned",
-	  "The entity an object reference sits on — the inverse of Instance." },
-	{ "entity.distance",
-	  "Straight-line distance between two entities in metres. Cheaper than "
-	  "subtracting two positions and taking the length, and reads better. "
-	  "Negative when there is no world to measure in, which no running game has." },
-	{ "entity.findByName",
-	  "Finds the first entity with this name in the active scene. A linear search "
-	  "over every named entity: fine once in a while, wasteful every frame — "
-	  "store the id in a variable instead." },
-	{ "entity.exists",
-	  "Is this entity id still valid? The guard to run before touching an entity "
-	  "that something else may have destroyed." },
-	{ "entity.setVisible",
+	{ "World.Entity.owner",
+	  "The entity an object reference sits on — the inverse of Get Object On Entity." },
+	{ "World.Transform.distance",
+	  "Straight-line distance between the world positions of two entities, in "
+	  "metres. Reads better than subtracting two positions and taking the length. "
+	  "-1 when either entity does not exist." },
+	{ "World.Entity.setVisible",
 	  "Shows or hides whatever the entity draws — mesh, skeletal mesh, light. "
 	  "Physics and scripts are untouched; it stops being drawn, not being there." },
-	{ "entity.getVisible",
+	{ "World.Entity.isVisible",
 	  "Whether the entity is currently drawn. True for an entity that has nothing "
 	  "to draw at all." },
-	{ "entity.saveState",
+	{ "World.Entity.saveState",
 	  "Stores this entity's flagged attributes (see its Save State component) in "
 	  "the active save, keyed by its UUID. Play mode only." },
-	{ "entity.hasSavedState",
+	{ "World.Entity.hasSavedState",
 	  "Does the active save carry state for this entity?" },
-	{ "entity.applySavedState",
+	{ "World.Entity.applySavedState",
 	  "Applies every attribute the active save carries for this entity back onto "
 	  "it. Partial: what the save lacks stays as it is. Play mode only." },
 
 	// ── Transform ────────────────────────────────────────────────────────────
-	{ "transform.getPosition",
+	{ "World.Transform.position",
 	  "LOCAL position in metres: for a child entity this is its offset from the "
 	  "parent, not where it ends up. Use Get World Position for that. Without a "
 	  "parent the two are the same, which is why the difference only shows up on "
 	  "the first attached object." },
-	{ "transform.setPosition",
+	{ "World.Transform.setPosition",
 	  "Moves the entity to a LOCAL position — relative to its parent, if it has "
 	  "one. It teleports: nothing sweeps for collisions on the way, so a physics "
 	  "body can end up inside a wall. For a character use Move instead." },
-	{ "transform.getWorldPosition",
+	{ "World.Transform.worldPosition",
 	  "Where the entity actually stands, with every parent taken into account. "
 	  "Composed on the spot from the parent chain, so it is true even for an "
 	  "entity that moved or was spawned this frame." },
-	{ "transform.setWorldPosition",
+	{ "World.Transform.setWorldPosition",
 	  "Puts the entity at a world position whatever its parents are doing, by "
 	  "converting through them. Teleports like Set Position." },
-	{ "transform.getRotation",
+	{ "World.Transform.rotation",
 	  "Rotation as euler angles in degrees (X pitch, Y yaw, Z roll)." },
-	{ "transform.setRotation",
+	{ "World.Transform.setRotation",
 	  "Turns the entity to these euler angles in degrees. Y is the one that turns "
 	  "a standing character to face elsewhere." },
-	{ "transform.getScale",
+	{ "World.Transform.scale",
 	  "Scale per axis. 1 is the mesh at its authored size." },
-	{ "transform.setScale",
+	{ "World.Transform.setScale",
 	  "Resizes the entity. A physics collider follows the scale only "
 	  "approximately — for anything that has to collide accurately, scale the "
 	  "collider's own extents." },
@@ -1804,49 +1797,53 @@ namespace
 	  "until the blend has fully arrived." },
 
 	// ── Content ──────────────────────────────────────────────────────────────
-	{ "content.load",
+	{ "Content.Assets.load",
 	  "Brings an asset into memory ahead of the moment it is needed — the mesh "
-	  "behind the door, the music for the next area. Already loaded is a "
+	  "behind the door, the music for the next area — and hands back the asset; "
+	  "empty when it could not be loaded. Already loaded is a "
 	  "success, not a second load. Reading the file is the slow part, so do it "
 	  "early rather than in the frame that needs it." },
-	{ "content.unload",
+	{ "Content.Assets.unload",
 	  "Lets go of an asset again and frees what it held. False means it was not "
 	  "loaded in the first place. Anything still using it — a mesh component, a "
 	  "playing sound — will stop finding it, so unload what you have left "
 	  "behind, not what is on screen." },
-	{ "content.isLoaded",
+	{ "Content.Assets.isLoaded",
 	  "Whether this asset is in memory right now. Asking does not load it, so "
 	  "this is the safe way to check before deciding to." },
-	{ "content.typeName",
-	  "What kind of asset this is, as text: StaticMesh, Texture, Material, "
-	  "Widget and so on. Empty for an asset that is not loaded — Load Asset "
-	  "first. Useful when a path arrives from somewhere and you want to know "
-	  "what you were handed." },
+	{ "Content.Assets.type",
+	  "What kind of asset this is: StaticMesh, Texture, Material, Level, Widget "
+	  "and so on, as the AssetType enum. Unknown for an asset that is not loaded — "
+	  "Load Asset first. Useful when a path arrives from somewhere and you want "
+	  "to know what you were handed." },
 
 	// ── Streaming ────────────────────────────────────────────────────────────
-	// A scene split into cells (the Streaming tab) loads them around the camera.
-	// In a scene without cells these answer as if everything were there.
-	{ "streaming.cellAt",
-	  "Which cell of the scene's grid a place is in, as two numbers X and Z. "
-	  "Exists is false when nothing was split out of that square (or the scene "
-	  "has no cells at all)." },
-	{ "streaming.isLoaded",
+	// A level split into cells (the Streaming tab) loads them around the camera.
+	// In a level without cells these answer as if everything were there.
+	{ "World.Streaming.cellAt",
+	  "Which cell of the level's grid a place is in: a StreamingCell with X, Z and "
+	  "Exists. Exists is false when nothing was split out of that square (or the "
+	  "level has no cells at all)." },
+	{ "World.Streaming.isLoaded",
 	  "Is this cell there, built in full? False while it is still loading, once "
-	  "the camera has left it behind, and for a cell the scene does not have." },
-	{ "streaming.isSettled",
+	  "the camera has left it behind, and for a cell the level does not have." },
+	{ "World.Streaming.isSettled",
 	  "Is everything within Radius of this place loaded, collision included? Wait "
 	  "for this after a teleport before you let the player go, or they fall "
-	  "through a floor that is still being built. True in a scene without cells." },
-	{ "streaming.pin",
+	  "through a floor that is still being built. True in a level without cells." },
+	{ "World.Streaming.pin",
 	  "Keeps the cells within Radius of a place loaded as if the camera stood "
 	  "there: a teleport's destination, a cutscene filmed somewhere else, a quest "
-	  "site. Radius 0 uses the scene's own load distance. Hands back a handle for "
-	  "Unpin Cells; the pin also goes when the game ends or the level changes. 0 "
-	  "means nothing streams here." },
-	{ "streaming.unpin",
-	  "Lets the cells a Pin Cells kept go again, using its handle. They unload "
-	  "once nothing else (the camera, another pin) needs them. Ok is false when "
-	  "that handle was not pinned." },
+	  "site. Radius 0 uses the level's own load distance. Hands back a pin for "
+	  "Unpin Cells; the pin also goes when the game ends or the level changes. An "
+	  "invalid pin means nothing streams here." },
+	{ "World.Streaming.StreamingPin.isValid",
+	  "Whether this pin still holds its cells: false once Unpin Cells let it go, "
+	  "after the level changed, or for a pin that never held anything." },
+	{ "World.Streaming.StreamingPin.unpin",
+	  "Lets the cells a Pin Cells kept go again. They unload once nothing else "
+	  "(the camera, another pin) needs them. Ok is false when that pin was not "
+	  "held." },
 
 	// ── Audio ────────────────────────────────────────────────────────────────
 	{ "audio.play",
@@ -2389,39 +2386,38 @@ namespace
 	{ "save.getStruct",
 	  "Reads a Struct field of the active save." },
 
-	// ── Scene ────────────────────────────────────────────────────────────────
-	{ "scene.load",
-	  "Replaces the current scene with another one. It happens at the end of the "
-	  "frame, not inside this call — the exec chain after it still runs, in the "
-	  "old scene." },
-	{ "scene.loadAdditive",
-	  "Loads another scene ALONGSIDE this one at a world offset and returns its "
-	  "zone id, which every other zone call takes. Hidden loads it without showing "
-	  "it, so the streaming in can be paid for before the player arrives." },
-	{ "scene.unloadZone",
+	// ── Level ────────────────────────────────────────────────────────────────
+	{ "World.Level.loadAdditive",
+	  "Loads another level ALONGSIDE this one at a world offset and returns its "
+	  "zone, which every zone call takes. Hidden loads it without showing it, so "
+	  "the streaming in can be paid for before the player arrives. The zone is "
+	  "there from the end of this frame on." },
+	{ "World.Level.Zone.isValid",
+	  "Whether the zone is loaded: true from the end of the frame that loaded it "
+	  "until it is unloaded. A zone number is never used twice." },
+	{ "World.Level.Zone.setVisible",
+	  "Shows or hides a zone without unloading it. Showing a zone loaded hidden "
+	  "is the moment its entities start being drawn; hiding is cheap to undo, "
+	  "unlike unload." },
+	{ "World.Level.Zone.unload",
 	  "Removes an additively loaded zone and everything in it." },
-	{ "scene.activate",
+	{ "World.Level.activatePending",
 	  "Makes the pending level the active one. The second half of a load that was "
 	  "started earlier." },
-	{ "scene.hasPendingLevel",
+	{ "World.Level.hasPendingLevel",
 	  "Is a level load waiting to be activated?" },
-	{ "scene.showZone",
-	  "Shows a zone that was loaded hidden. The entities were there all along; "
-	  "this is the moment they start being drawn and ticked." },
-	{ "scene.hideZone",
-	  "Hides a zone without unloading it — cheap to undo, unlike unload." },
-	{ "scene.zonePosition",
+	{ "World.Level.Zone.position",
 	  "The world offset a zone was loaded at." },
-	{ "scene.setZonePosition",
+	{ "World.Level.Zone.setPosition",
 	  "Moves a whole loaded zone to a new world offset. How an endless world "
 	  "recycles a chunk instead of loading a new one." },
-	{ "scene.zoneScene",
-	  "Which scene asset a zone was loaded from." },
-	{ "scene.loadedZones",
-	  "The ids of every additively loaded zone, as an array." },
-	{ "scene.available",
-	  "Every scene asset in the project, as an array of paths — so a level select "
-	  "does not have to hardcode the list." },
+	{ "World.Level.Zone.level",
+	  "Which level asset a zone was loaded from." },
+	{ "World.Level.loadedZones",
+	  "Every additively loaded zone, as an array." },
+	{ "World.Level.available",
+	  "Every level asset in the project, as an array — so a level select does "
+	  "not have to hardcode the list." },
 
 	// ── String ───────────────────────────────────────────────────────────────
 	{ "Core.String.equals",

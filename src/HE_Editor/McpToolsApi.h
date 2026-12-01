@@ -76,7 +76,7 @@ struct McpApiHooks
 };
 
 // The MCP tool name for a registry id: `api_` + the id with its dots turned into
-// underscores ("transform.getPosition" → "api_transform_getPosition"). Dots are
+// underscores ("World.Transform.position" → "api_World_Transform_position"). Dots are
 // not spellable — see `McpToolRegistry::enforceNameRule`.
 std::string apiToolName(const std::string& id);
 

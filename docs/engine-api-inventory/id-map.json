@@ -2946,7 +2946,7 @@
  },
  "entity.destroyObject": {
   "targets": [
-   "World.Entity.destroy"
+   "World.Entity.destroyObject"
   ],
   "action": "merge"
  },
@@ -3036,7 +3036,7 @@
  },
  "entity.spawnClassRotated": {
   "targets": [
-   "World.Entity.spawnClass"
+   "World.Entity.spawnClassRotated"
   ],
   "action": "merge"
  },

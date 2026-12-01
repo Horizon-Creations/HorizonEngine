@@ -139,6 +139,7 @@ public:
 	int    pin(const glm::dvec3& absolute, float radius);
 	// False for a handle that is not pinned (never was, or unpinned already).
 	bool   unpin(int handle);
+	bool   isPinned(int handle) const { return m_pins.count(handle) != 0; }
 	size_t pinCount() const { return m_pins.size(); }
 
 	// Every cell unloaded from `world` through the hooks — the host's cellUnloading,

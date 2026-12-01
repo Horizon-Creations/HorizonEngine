@@ -4,6 +4,7 @@
 #include <set>
 #include <nlohmann/json.hpp>   // db.query hands its rows back as JSON text
 #include <HorizonScene/EngineApi.h>
+#include <Engine/Engine.h>   // the public Engine::Content::Assets beside its rows
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // the anticheat rows' service
 #include <HorizonScene/Net/NetGameSession.h>        // the net rows' service
 #include <HorizonScene/Components/NetworkComponent.h>   // net.ownerOf / isLocallyControlled
@@ -132,13 +133,16 @@ TEST_CASE("EngineApi: cppCall names one real, distinct callee per row")
         CHECK(callee.length() > std::strlen(root));
         const auto [it, fresh] = calleeToId.emplace(callee, fn.id);
         INFO("also claimed by: " << it->second);
-        CHECK(fresh);
+        // One exception: a C++ overload set, told apart by arity, is one callee
+        // for two rows (World.Entity.spawnClass / spawnClassRotated).
+        const HE::api::ApiFn* first = HE::api::find(it->second.c_str());
+        CHECK((fresh || (first && first->params.size() != fn.params.size())));
     }
 }
 
 TEST_CASE("EngineApi: find() resolves ids, rejects unknown")
 {
-    CHECK(HE::api::find("transform.setPosition") != nullptr);
+    CHECK(HE::api::find("World.Transform.setPosition") != nullptr);
     CHECK(HE::api::find("Core.Math.clamp") != nullptr);
     CHECK(HE::api::find("does.not.exist") == nullptr);
     CHECK(HE::api::find("") == nullptr);
@@ -182,15 +186,15 @@ TEST_CASE("EngineApi: widget lifecycle is the built-in nodes, not the registry")
 TEST_CASE("EngineApi: side-effect classification is correct")
 {
     // Getters / queries / pure math are data nodes; setters / actions are exec.
-    CHECK(HE::api::find("transform.getPosition")->isExec == false);
-    CHECK(HE::api::find("transform.setPosition")->isExec == true);
+    CHECK(HE::api::find("World.Transform.position")->isExec == false);
+    CHECK(HE::api::find("World.Transform.setPosition")->isExec == true);
     CHECK(HE::api::find("physics.raycast")->isExec == false);
     CHECK(HE::api::find("Core.Math.clamp")->isExec == false);
-    CHECK(HE::api::find("entity.spawn")->isExec == true);
+    CHECK(HE::api::find("World.Entity.spawn")->isExec == true);
     CHECK(HE::api::find("Core.Log.info")->isExec == true);
 
     // Signatures carry typed params + results.
-    const auto* setPos = HE::api::find("transform.setPosition");
+    const auto* setPos = HE::api::find("World.Transform.setPosition");
     REQUIRE(setPos->params.size() == 2);
     CHECK(setPos->params[0].type == P::Int);      // entity
     CHECK(setPos->params[1].type == P::Vec3);     // position
@@ -223,18 +227,18 @@ TEST_CASE("Transform: world position walks the parent chain, local does not")
     REQUIRE(world.reparentEntity(static_cast<entt::entity>(child),
                                  static_cast<entt::entity>(parent)));
 
-    call("transform.setPosition", { Value::ofInt((int)parent), Value::ofVec3({ 10.0f, 0.0f, 0.0f }) });
-    call("transform.setRotation", { Value::ofInt((int)parent), Value::ofVec3({ 0.0f, 90.0f, 0.0f }) });
-    call("transform.setPosition", { Value::ofInt((int)child),  Value::ofVec3({ 0.0f, 0.0f, 2.0f }) });
+    call("World.Transform.setPosition", { Value::ofInt((int)parent), Value::ofVec3({ 10.0f, 0.0f, 0.0f }) });
+    call("World.Transform.setRotation", { Value::ofInt((int)parent), Value::ofVec3({ 0.0f, 90.0f, 0.0f }) });
+    call("World.Transform.setPosition", { Value::ofInt((int)child),  Value::ofVec3({ 0.0f, 0.0f, 2.0f }) });
 
     // Local is unchanged by any of that — it is the offset inside the parent.
-    const Value local = call("transform.getPosition", { Value::ofInt((int)child) })[0];
+    const Value local = call("World.Transform.position", { Value::ofInt((int)child) })[0];
     CHECK(local.v3.z == doctest::Approx(2.0f));
     CHECK(local.v3.x == doctest::Approx(0.0f));
 
     // World: +Z rotated 90° about Y lands on +X, so the child stands 2 further
     // along X than its parent.
-    const Value w = call("transform.getWorldPosition", { Value::ofInt((int)child) })[0];
+    const Value w = call("World.Transform.worldPosition", { Value::ofInt((int)child) })[0];
     CHECK(w.type == P::Vec3);
     CHECK(w.v3.x == doctest::Approx(12.0f).epsilon(0.001));
     CHECK(w.v3.y == doctest::Approx(0.0f).epsilon(0.001));
@@ -246,8 +250,8 @@ TEST_CASE("Transform: world position walks the parent chain, local does not")
           == glm::mat4(1.0f));
 
     // Writing a world position puts the entity there, whatever its parent does.
-    call("transform.setWorldPosition", { Value::ofInt((int)child), Value::ofVec3({ 0.0f, 5.0f, 0.0f }) });
-    const Value back = call("transform.getWorldPosition", { Value::ofInt((int)child) })[0];
+    call("World.Transform.setWorldPosition", { Value::ofInt((int)child), Value::ofVec3({ 0.0f, 5.0f, 0.0f }) });
+    const Value back = call("World.Transform.worldPosition", { Value::ofInt((int)child) })[0];
     CHECK(back.v3.x == doctest::Approx(0.0f).epsilon(0.001));
     CHECK(back.v3.y == doctest::Approx(5.0f).epsilon(0.001));
     CHECK(back.v3.z == doctest::Approx(0.0f).epsilon(0.001));
@@ -255,8 +259,8 @@ TEST_CASE("Transform: world position walks the parent chain, local does not")
     // An unparented entity answers the same in both spaces — which is why the
     // distinction goes unnoticed until the first attached object.
     const auto lone = spawnWithTransform(world);
-    call("transform.setPosition", { Value::ofInt((int)lone), Value::ofVec3({ 3.0f, 4.0f, 5.0f }) });
-    CHECK(call("transform.getWorldPosition", { Value::ofInt((int)lone) })[0].v3
+    call("World.Transform.setPosition", { Value::ofInt((int)lone), Value::ofVec3({ 3.0f, 4.0f, 5.0f }) });
+    CHECK(call("World.Transform.worldPosition", { Value::ofInt((int)lone) })[0].v3
           == glm::vec3(3.0f, 4.0f, 5.0f));
 }
 
@@ -330,7 +334,7 @@ TEST_CASE("Transform: setPosition on a PARENTED physics entity places the body i
     Ctx c{ &world, &phys, nullptr };
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
 
-    call("transform.setPosition", { Value::ofInt((int)child), Value::ofVec3({ 0.0f, 0.0f, 2.0f }) });
+    call("World.Transform.setPosition", { Value::ofInt((int)child), Value::ofVec3({ 0.0f, 0.0f, 2.0f }) });
 
     const glm::vec3 down{ 0.0f, -1.0f, 0.0f };
 
@@ -350,7 +354,7 @@ TEST_CASE("Transform: setPosition on a PARENTED physics entity places the body i
     // body move, so the round trip does not drift through a matrix and its
     // inverse. Asked BEFORE any step() — a body's own pose only overwrites the
     // transform when the simulation runs.
-    const Value back = call("transform.getPosition", { Value::ofInt((int)child) })[0];
+    const Value back = call("World.Transform.position", { Value::ofInt((int)child) })[0];
     CHECK(back.v3.x == doctest::Approx(0.0f));
     CHECK(back.v3.y == doctest::Approx(0.0f));
     CHECK(back.v3.z == doctest::Approx(2.0f));
@@ -379,7 +383,7 @@ TEST_CASE("Transform: setWorldPosition on a PARENTED physics entity lands both h
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
 
     const glm::vec3 target{ 5.0f, 0.0f, -7.0f };
-    call("transform.setWorldPosition", { Value::ofInt((int)child), Value::ofVec3(target) });
+    call("World.Transform.setWorldPosition", { Value::ofInt((int)child), Value::ofVec3(target) });
 
     const glm::vec3 down{ 0.0f, -1.0f, 0.0f };
 
@@ -397,10 +401,10 @@ TEST_CASE("Transform: setWorldPosition on a PARENTED physics entity lands both h
 
     // Both spaces agree with the two questions asked of them: world is the
     // target, local is the target expressed inside the parent.
-    const Value w = call("transform.getWorldPosition", { Value::ofInt((int)child) })[0];
+    const Value w = call("World.Transform.worldPosition", { Value::ofInt((int)child) })[0];
     CHECK(w.v3.x == doctest::Approx(5.0f).epsilon(0.001));
     CHECK(w.v3.z == doctest::Approx(-7.0f).epsilon(0.001));
-    const Value l = call("transform.getPosition", { Value::ofInt((int)child) })[0];
+    const Value l = call("World.Transform.position", { Value::ofInt((int)child) })[0];
     CHECK(l.v3.x == doctest::Approx(7.0f).epsilon(0.001));
     CHECK(l.v3.z == doctest::Approx(-5.0f).epsilon(0.001));
 }
@@ -429,10 +433,10 @@ TEST_CASE("Transform: setPosition on an UNPARENTED physics entity is unchanged b
         phys.step(world, 1.0f / 60.0f);
     REQUIRE(world.registry().get<TransformComponent>(static_cast<entt::entity>(box)).position.y < 0.0f);
 
-    call("transform.setPosition", { Value::ofInt((int)box), Value::ofVec3({ 3.0f, 50.0f, -4.0f }) });
+    call("World.Transform.setPosition", { Value::ofInt((int)box), Value::ofVec3({ 3.0f, 50.0f, -4.0f }) });
 
     // Immediately readable, in the spelling it was written in.
-    const Value back = call("transform.getPosition", { Value::ofInt((int)box) })[0];
+    const Value back = call("World.Transform.position", { Value::ofInt((int)box) })[0];
     CHECK(back.v3.x == doctest::Approx(3.0f));
     CHECK(back.v3.y == doctest::Approx(50.0f));
     CHECK(back.v3.z == doctest::Approx(-4.0f));
@@ -469,7 +473,7 @@ TEST_CASE("Transform: setWorldPosition on an UNPARENTED physics entity is the sa
         phys.step(world, 1.0f / 60.0f);
     REQUIRE(world.registry().get<TransformComponent>(static_cast<entt::entity>(box)).position.y < 0.0f);
 
-    call("transform.setWorldPosition", { Value::ofInt((int)box), Value::ofVec3({ -6.0f, 40.0f, 8.0f }) });
+    call("World.Transform.setWorldPosition", { Value::ofInt((int)box), Value::ofVec3({ -6.0f, 40.0f, 8.0f }) });
 
     const auto hit = phys.raycast({ -6.0f, 60.0f, 8.0f }, { 0.0f, -1.0f, 0.0f }, 100.0f);
     REQUIRE(hit.hit);
@@ -483,8 +487,8 @@ TEST_CASE("Transform: setWorldPosition on an UNPARENTED physics entity is the sa
 
     // Both spaces answer the same for a top-level entity — the property that
     // lets a whole codebase confuse the two and never notice.
-    const Value w = call("transform.getWorldPosition", { Value::ofInt((int)box) })[0];
-    const Value l = call("transform.getPosition", { Value::ofInt((int)box) })[0];
+    const Value w = call("World.Transform.worldPosition", { Value::ofInt((int)box) })[0];
+    const Value l = call("World.Transform.position", { Value::ofInt((int)box) })[0];
     CHECK(w.v3.x == doctest::Approx(l.v3.x));
     CHECK(w.v3.y == doctest::Approx(l.v3.y));
     CHECK(w.v3.z == doctest::Approx(l.v3.z));
@@ -516,13 +520,13 @@ TEST_CASE("Transform: setRotation on a dynamic body survives the next step")
         world.registry().get<TransformComponent>(static_cast<entt::entity>(box)).position.y;
     REQUIRE(yBefore < 20.0f);
 
-    call("transform.setRotation", { Value::ofInt((int)box), Value::ofVec3({ 0.0f, 37.0f, 0.0f }) });
+    call("World.Transform.setRotation", { Value::ofInt((int)box), Value::ofVec3({ 0.0f, 37.0f, 0.0f }) });
 
     // Nothing torques a free-falling box, so one step must leave the orientation
     // where it was put.
     phys.step(world, 1.0f / 60.0f);
 
-    const Value r = call("transform.getRotation", { Value::ofInt((int)box) })[0];
+    const Value r = call("World.Transform.rotation", { Value::ofInt((int)box) })[0];
     CHECK(r.v3.x == doctest::Approx(0.0f).epsilon(0.01));
     CHECK(r.v3.y == doctest::Approx(37.0f).epsilon(0.01));
     CHECK(r.v3.z == doctest::Approx(0.0f).epsilon(0.01));
@@ -543,11 +547,11 @@ TEST_CASE("EngineApi: transform round-trips through the registry")
     // set via the registry thunk — deliberately handing over a COLOR value, the
     // way a graph authored before Vec3 existed still does. The argument readers
     // go by the value's own type, so the legacy shape has to keep working.
-    HE::api::find("transform.setPosition")->invoke(c,
+    HE::api::find("World.Transform.setPosition")->invoke(c,
         { Value::ofInt((int)e), Value::ofColor(glm::vec4(1.0f, 2.0f, 3.0f, 0.0f)) });
 
     // read back via the registry thunk
-    auto out = HE::api::find("transform.getPosition")->invoke(c, { Value::ofInt((int)e) });
+    auto out = HE::api::find("World.Transform.position")->invoke(c, { Value::ofInt((int)e) });
     REQUIRE(out.size() == 1);
     CHECK(out[0].type == P::Vec3);
     CHECK(out[0].v3.x == doctest::Approx(1.0f));
@@ -555,12 +559,12 @@ TEST_CASE("EngineApi: transform round-trips through the registry")
     CHECK(out[0].v3.z == doctest::Approx(3.0f));
 
     // …and the current shape, a Vec3 value, lands in the same place.
-    HE::api::find("transform.setPosition")->invoke(c,
+    HE::api::find("World.Transform.setPosition")->invoke(c,
         { Value::ofInt((int)e), Value::ofVec3({ 4.0f, 5.0f, 6.0f }) });
-    out = HE::api::find("transform.getPosition")->invoke(c, { Value::ofInt((int)e) });
+    out = HE::api::find("World.Transform.position")->invoke(c, { Value::ofInt((int)e) });
     CHECK(out[0].v3 == glm::vec3(4.0f, 5.0f, 6.0f));
 
-    HE::api::find("transform.setPosition")->invoke(c,
+    HE::api::find("World.Transform.setPosition")->invoke(c,
         { Value::ofInt((int)e), Value::ofVec3({ 1.0f, 2.0f, 3.0f }) });
 
     // and via the typed C++ api directly — same result
@@ -579,7 +583,7 @@ TEST_CASE("EngineApi: entity spawn + distance via the api")
     CHECK(HE::api::entity::distance(c, a, b) == doctest::Approx(5.0f));
 
     // spawn through the registry, then it should have a valid name
-    auto out = HE::api::find("entity.spawn")->invoke(c, { Value::ofInt(0), Value::ofString("Fresh") });
+    auto out = HE::api::find("World.Entity.spawn")->invoke(c, { Value::ofInt(0), Value::ofString("Fresh") });
     REQUIRE(out.size() == 1);
     const auto spawned = (HE::api::Entity)out[0].i;
     CHECK(HE::api::entity::getName(c, spawned) == "Fresh");
@@ -681,9 +685,9 @@ TEST_CASE("EngineApi: null handles return neutral defaults, never crash")
     CHECK(HE::api::physics::isGrounded(c, 1) == false);
 
     // through the registry: a setter on a null world is a no-op, a getter defaults
-    CHECK_NOTHROW(HE::api::find("transform.setPosition")->invoke(c,
+    CHECK_NOTHROW(HE::api::find("World.Transform.setPosition")->invoke(c,
         { Value::ofInt(1), Value::ofColor(glm::vec4(9.0f)) }));
-    auto name = HE::api::find("entity.getName")->invoke(c, { Value::ofInt(1) });
+    auto name = HE::api::find("World.Entity.name")->invoke(c, { Value::ofInt(1) });
     REQUIRE(name.size() == 1);
     CHECK(name[0].s == "");
 
@@ -1117,7 +1121,7 @@ TEST_CASE("EngineCall: an exec engine call runs and feeds its result downstream"
     HC::Node ci; ci.type = NT::ConstInt; ci.f[0] = 0.0f;   const int ciId = g.addNode(ci);
     HC::Node cs; cs.type = NT::ConstString; cs.s = "Made"; const int csId = g.addNode(cs);
     // EngineCall entity.spawn (exec): pins [execIn 0][execOut 1][parent 2][name 3][entity out 4]
-    HC::Node ec; ec.type = NT::EngineCall; ec.s = "entity.spawn"; ec.hasArg = true;
+    HC::Node ec; ec.type = NT::EngineCall; ec.s = "World.Entity.spawn"; ec.hasArg = true;
     ec.params  = { { "parent", P::Int }, { "name", P::String } };
     ec.results = { { "entity", P::Int } };
     const int ecId = g.addNode(ec);
@@ -1199,7 +1203,7 @@ TEST_CASE("EngineCall: signatureOf reflects isExec + mirrored params/results")
 TEST_CASE("EngineCall: round-trips through JSON (type by name + mirrored signature)")
 {
     HC::Graph g;
-    HC::Node ec; ec.type = NT::EngineCall; ec.s = "transform.setPosition"; ec.hasArg = true;
+    HC::Node ec; ec.type = NT::EngineCall; ec.s = "World.Transform.setPosition"; ec.hasArg = true;
     ec.params = { { "entity", P::Int }, { "position", P::Color } };
     g.addNode(ec);
 
@@ -1207,7 +1211,7 @@ TEST_CASE("EngineCall: round-trips through JSON (type by name + mirrored signatu
     REQUIRE(HC::fromJson(HC::toJson(g), loaded));
     REQUIRE(loaded.nodes.size() == 1);
     CHECK(loaded.nodes[0].type == NT::EngineCall);
-    CHECK(loaded.nodes[0].s == "transform.setPosition");
+    CHECK(loaded.nodes[0].s == "World.Transform.setPosition");
     CHECK(loaded.nodes[0].hasArg == true);            // isExec survives
     REQUIRE(loaded.nodes[0].params.size() == 2);
     CHECK(loaded.nodes[0].params[1].type == P::Color);
@@ -1889,10 +1893,9 @@ TEST_CASE("Spawn class: an unbound host service is a logged 0, never a crash")
 
     // …and through the registry dispatch, which is the path a script takes.
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(none, a); };
-    CHECK(call("entity.spawnClass", { Value::ofString("Classes/Bullet.hasset"),
-                                      Value::ofFloat(1.0f), Value::ofFloat(2.0f),
-                                      Value::ofFloat(3.0f) })[0].i == 0);
-    CHECK_NOTHROW(call("entity.destroyObject", { Value::ofRef(5u) }));
+    CHECK(call("World.Entity.spawnClass", { Value::ofString("Classes/Bullet.hasset"),
+                                            Value::ofVec3({ 1.0f, 2.0f, 3.0f }) })[0].i == 0);
+    CHECK_NOTHROW(call("World.Entity.destroyObject", { Value::ofRef(5u) }));
 }
 
 TEST_CASE("Spawn class: the position is always stated, the rotation only when asked")
@@ -1994,10 +1997,10 @@ TEST_CASE("Entity query: findByName + exists through the registry")
     Ctx c{ &world, nullptr, nullptr };
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
 
-    CHECK((uint32_t)call("entity.findByName", { Value::ofString("Hero") })[0].i == (uint32_t)hero);
-    CHECK(call("entity.findByName", { Value::ofString("Nobody") })[0].i == 0);
-    CHECK(call("entity.exists", { Value::ofInt((int)(uint32_t)hero) })[0].b == true);
-    CHECK(call("entity.exists", { Value::ofInt(123456) })[0].b == false);
+    CHECK((uint32_t)call("World.Entity.findByName", { Value::ofString("Hero") })[0].i == (uint32_t)hero);
+    CHECK(call("World.Entity.findByName", { Value::ofString("Nobody") })[0].i == 0);
+    CHECK(call("World.Entity.isValid", { Value::ofInt((int)(uint32_t)hero) })[0].b == true);
+    CHECK(call("World.Entity.isValid", { Value::ofInt(123456) })[0].b == false);
 }
 
 TEST_CASE("Audio: null-tolerant without an engine; headless engine answers queries")
@@ -4026,7 +4029,7 @@ TEST_CASE("scene: hidden flag rides the requests; registry rows expose zones as 
     HE::api::scene::noteZoneLoaded(3, { "A.hescene", 0, {} });
     HE::api::scene::noteZoneLoaded(5, { "B.hescene", 0, {} });
     Ctx c{};
-    const auto res = HE::api::find("scene.loadedZones")->invoke(c, {});
+    const auto res = HE::api::find("World.Level.loadedZones")->invoke(c, {});
     REQUIRE(res.size() == 1);
     CHECK(res[0].isArray == true);
     CHECK(res[0].type == P::Int);
@@ -4034,7 +4037,7 @@ TEST_CASE("scene: hidden flag rides the requests; registry rows expose zones as 
     CHECK(res[0].items[0].i == 3);
     CHECK(res[0].items[1].i == 5);
     // …and the descriptor marks the result pin as an array (editor pins follow).
-    CHECK(HE::api::find("scene.loadedZones")->results[0].isArray == true);
+    CHECK(HE::api::find("World.Level.loadedZones")->results[0].isArray == true);
     HE::api::scene::clearZones();
 }
 
@@ -4064,12 +4067,12 @@ TEST_CASE("Visibility: zone hiding + entity.setVisible cover every renderable ty
 
     Ctx c{ &world, nullptr, nullptr };
     // Per-entity toggle through the registry flips all renderables at once.
-    HE::api::find("entity.setVisible")->invoke(c, { Value::ofInt((int)(uint32_t)e), Value::ofBool(false) });
+    HE::api::find("World.Entity.setVisible")->invoke(c, { Value::ofInt((int)(uint32_t)e), Value::ofBool(false) });
     CHECK(world.registry().get<MeshComponent>(e).visible == false);
     CHECK(world.registry().get<SkeletalMeshComponent>(e).visible == false);
     CHECK(world.registry().get<LightComponent>(e).visible == false);
     CHECK(world.registry().get<ParticleSystemComponent>(e).visible == false);
-    CHECK(HE::api::find("entity.getVisible")->invoke(c, { Value::ofInt((int)(uint32_t)e) })[0].b == false);
+    CHECK(HE::api::find("World.Entity.isVisible")->invoke(c, { Value::ofInt((int)(uint32_t)e) })[0].b == false);
 
     // Zone-level show restores them all.
     HE::api::scene::ZoneInfo info;
@@ -4085,7 +4088,7 @@ TEST_CASE("Visibility: zone hiding + entity.setVisible cover every renderable ty
 
 TEST_CASE("EngineCall: array-typed result pins mirror onto the node signature")
 {
-    HC::Node n; n.type = NT::EngineCall; n.s = "scene.loadedZones"; n.hasArg = false;
+    HC::Node n; n.type = NT::EngineCall; n.s = "World.Level.loadedZones"; n.hasArg = false;
     n.results.push_back({ "zones", P::Int, /*isArray=*/true });
     const auto sig = HC::signatureOf(n);
     REQUIRE(sig.dataOuts.size() == 1);
@@ -4970,7 +4973,7 @@ TEST_CASE("EngineApi: an empty Entity means the object that made the call")
     // over the caller, which is the half that would make the change a regression
     // if it broke.
     const auto other = addCharacter(world, { 6.0f, 4.0f, 0.0f });
-    CHECK(call("transform.getPosition", { Value::ofInt(static_cast<int>(other)) })[0].v3.x
+    CHECK(call("World.Transform.position", { Value::ofInt(static_cast<int>(other)) })[0].v3.x
           == doctest::Approx(6.0f));
 }
 
@@ -4988,17 +4991,17 @@ TEST_CASE("EngineApi: the Entity self-default is off where it would lie")
 
     // Nothing is substituted, so the row behaves exactly as it did before: the
     // world root has no transform, so this reads as the neutral answer.
-    CHECK(call("transform.getPosition", { Value::ofInt(0) })[0].f == doctest::Approx(0.0f));
+    CHECK(call("World.Transform.position", { Value::ofInt(0) })[0].f == doctest::Approx(0.0f));
 
     // Entity Exists must answer about the entity it was ASKED about. 0 is what
     // Find By Name returns when it finds nothing, and the root — always valid —
     // is what it used to be checked against, so the miss read as a hit.
-    CHECK_FALSE(call("entity.exists", { Value::ofInt(0) })[0].b);
-    CHECK(call("entity.exists", { Value::ofInt(static_cast<int>(e)) })[0].b);
+    CHECK_FALSE(call("World.Entity.isValid", { Value::ofInt(0) })[0].b);
+    CHECK(call("World.Entity.isValid", { Value::ofInt(static_cast<int>(e)) })[0].b);
 
     // Destroy Self stays something an author has to mean.
-    CHECK_FALSE(HE::api::find("entity.destroy")->params[0].selfDefault);
-    CHECK_FALSE(HE::api::find("entity.exists")->params[0].selfDefault);
+    CHECK_FALSE(HE::api::find("World.Entity.destroy")->params[0].selfDefault);
+    CHECK_FALSE(HE::api::find("World.Entity.isValid")->params[0].selfDefault);
 }
 
 // The convention is only worth anything if it holds everywhere without being
@@ -5022,9 +5025,8 @@ TEST_CASE("EngineApi: every row that acts on an entity carries the self-default"
     for (const HE::api::ApiFn& fn : HE::api::registry())
     {
         const bool leads = !fn.params.empty() && std::strcmp(fn.params[0].name, "entity") == 0;
-        const bool excluded = std::strcmp(fn.id, "entity.exists")  == 0 ||
-                              std::strcmp(fn.id, "entity.destroy") == 0 ||
-                              std::strcmp(fn.id, "World.Entity.isValid") == 0;
+        const bool excluded = std::strcmp(fn.id, "World.Entity.isValid")  == 0 ||
+                              std::strcmp(fn.id, "World.Entity.destroy") == 0;
         const bool widgetRow = widgetSelf.count(fn.id) != 0;
         if (leads && !excluded)
         {
@@ -5221,29 +5223,46 @@ TEST_CASE("Content: the registry rows are the path-keyed four")
     c.content = &rig.cm;
     auto call = [&](const char* id, std::vector<Value> a){ return HE::api::find(id)->invoke(c, a); };
     const Value rock = Value::ofString("Rock.hasset");
+    using Engine::Content::Assets::AssetType;
 
-    REQUIRE(HE::api::find("content.load")      != nullptr);
-    REQUIRE(HE::api::find("content.unload")    != nullptr);
-    REQUIRE(HE::api::find("content.isLoaded")  != nullptr);
-    REQUIRE(HE::api::find("content.typeName")  != nullptr);
-    // Lua and Python build their tables from this list; without it the group is
-    // HorizonCode-only.
-    CHECK(HE::api::isScriptGroup("content"));
+    CHECK_FALSE(call("Content.Assets.isLoaded", { rock })[0].b);
+    CHECK(call("Content.Assets.load",     { rock })[0].s == "Rock.hasset");   // the asset, by its path
+    CHECK(call("Content.Assets.isLoaded", { rock })[0].b);
+    CHECK(call("Content.Assets.type", { rock })[0].i == static_cast<int>(AssetType::Texture));
+    CHECK(call("Content.Assets.unload",   { rock })[0].b);
+    CHECK_FALSE(call("Content.Assets.isLoaded", { rock })[0].b);
 
-    CHECK_FALSE(call("content.isLoaded", { rock })[0].b);
-    CHECK(call("content.load",     { rock })[0].b);
-    CHECK(call("content.isLoaded", { rock })[0].b);
-    CHECK(call("content.typeName", { rock })[0].s == "Texture");
-    CHECK(call("content.unload",   { rock })[0].b);
-    CHECK_FALSE(call("content.isLoaded", { rock })[0].b);
+    // C++: the same through an Asset<> handle and its members.
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Content::AnyAsset a = Engine::Content::Assets::load("Rock.hasset");
+        REQUIRE(a.isValid());
+        CHECK(a.isLoaded());
+        CHECK(a.type() == AssetType::Texture);
+        CHECK(Engine::Content::Assets::unload(a));
+        CHECK_FALSE(Engine::Content::Assets::load("Nothing/Here.hasset").isValid());
+    }
 
     Ctx empty{};
     auto neutral = [&](const char* id, std::vector<Value> a)
     { return HE::api::find(id)->invoke(empty, a); };
-    CHECK_FALSE(neutral("content.load",     { rock })[0].b);
-    CHECK_FALSE(neutral("content.unload",   { rock })[0].b);
-    CHECK_FALSE(neutral("content.isLoaded", { rock })[0].b);
-    CHECK(neutral("content.typeName", { rock })[0].s.empty());
+    CHECK(neutral("Content.Assets.load",     { rock })[0].s.empty());
+    CHECK_FALSE(neutral("Content.Assets.unload",   { rock })[0].b);
+    CHECK_FALSE(neutral("Content.Assets.isLoaded", { rock })[0].b);
+    CHECK(neutral("Content.Assets.type", { rock })[0].i == static_cast<int>(AssetType::Unknown));
+}
+
+TEST_CASE("Content: AssetType is HE::AssetType entry for entry, Level where the engine says Scene")
+{
+    using Engine::Content::Assets::AssetType;
+    for (uint32_t i = 0; i <= static_cast<uint32_t>(HE::AssetType::CameraShake); ++i)
+    {
+        std::string engineName = HE::assetTypeName(static_cast<HE::AssetType>(i));
+        if (engineName.empty()) engineName = "Unknown";   // the engine spells Unknown ""
+        CAPTURE(engineName);
+        CHECK(Engine::enumName(static_cast<AssetType>(i)) == (engineName == "Scene" ? "Level" : engineName));
+    }
+    CHECK(enumDesc(AssetType{}).entries.size() == static_cast<size_t>(HE::AssetType::CameraShake) + 1);
 }
 
 TEST_CASE("Content: the C-ABI table carries ids and names, never pointers")

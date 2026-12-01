@@ -1231,7 +1231,7 @@ inline HE::hccg::ClassSource fxAnimatorSync()
 
     const int ev = f.event("Update", 0, /*hasArg=*/true, PT::Float);   // dt
 
-    const int self = f.engineCall("entity.self");
+    const int self = f.engineCall("World.Entity.self");
     const int set  = f.engineCall("animator.setParam");
     f.data(self, 0, set, 0);                                  // entity
     { Node* n = f.g.findNode(set);
@@ -1269,7 +1269,7 @@ inline HE::hccg::ClassSource fxSequenceTransport()
     f.var("other", PT::Float);
 
     const int ev   = f.event("Skip");
-    const int self = f.engineCall("entity.self");
+    const int self = f.engineCall("World.Entity.self");
 
     const int play = f.engineCall("sequence.play");
     f.data(self, 0, play, 0);
@@ -3343,19 +3343,19 @@ inline HE::hccg::ClassSource fxEngineWorld()
     f.var("dist", PT::Float);
 
     const int ev = f.event("Act");
-    const int setPos = f.engineCall("transform.setPosition");
+    const int setPos = f.engineCall("World.Transform.setPosition");
     f.g.findNode(setPos)->pinDefaults[1] = Value::ofVec3({ 1.0f, 2.0f, 3.0f });
     f.exec(ev, setPos);
-    const int setScale = f.engineCall("transform.setScale");
+    const int setScale = f.engineCall("World.Transform.setScale");
     f.g.findNode(setScale)->pinDefaults[1] = Value::ofVec3({ 2.0f, 2.0f, 2.0f });
     f.exec(setPos, setScale);
-    const int spawn = f.engineCall("entity.spawn");
+    const int spawn = f.engineCall("World.Entity.spawn");
     f.g.findNode(spawn)->pinDefaults[1] = Value::ofString("Spawned");
     f.exec(setScale, spawn);
     const int keep = f.setVar("spawned", PT::Int);
     f.data(spawn, 0, keep, 0);
     f.exec(spawn, keep);
-    const int moveIt = f.engineCall("transform.setPosition");
+    const int moveIt = f.engineCall("World.Transform.setPosition");
     f.data(spawn, 0, moveIt, 0);
     f.g.findNode(moveIt)->pinDefaults[1] = Value::ofVec3({ 4.0f, 6.0f, 3.0f });
     f.exec(keep, moveIt);
@@ -3371,15 +3371,15 @@ inline HE::hccg::ClassSource fxEngineWorld()
         last = s;
         return r;
     };
-    read("pos", PT::Vec3, "transform.getPosition", 0);
-    read("scale", PT::Vec3, "transform.getScale", 0);
-    read("name", PT::String, "entity.getName", 0);
+    read("pos", PT::Vec3, "World.Transform.position", 0);
+    read("scale", PT::Vec3, "World.Transform.scale", 0);
+    read("name", PT::String, "World.Entity.name", 0);
     {
-        const int r = read("found", PT::Int, "entity.findByName", 0);
+        const int r = read("found", PT::Int, "World.Entity.findByName", 0);
         f.g.findNode(r)->pinDefaults[0] = Value::ofString("Spawned");
     }
     {
-        const int r = read("dist", PT::Float, "entity.distance", 0);
+        const int r = read("dist", PT::Float, "World.Transform.distance", 0);
         f.data(f.getVar("spawned", PT::Int), 0, r, 1);
     }
     return f.done("engine_world");

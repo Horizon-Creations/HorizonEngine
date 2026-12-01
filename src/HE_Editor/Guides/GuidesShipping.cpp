@@ -178,12 +178,12 @@ std::vector<Docs::Page> shippingPages()
 		}));
 
 		secs.push_back(section("zones", "Step 1", "Load a piece", {
-			para("Load Scene Additive brings a second scene in beside the current one "
+			para("Load Level Additive brings a second level in beside the current one "
 			     "as a zone, at a position you choose. Unload Zone takes it away again, "
-			     "and Show Zone and Hide Zone keep it loaded while it is out of sight — "
+			     "and Set Zone Visible keeps it loaded while it is out of sight — "
 			     "cheaper than reloading it when the player turns round."),
-			para("Load Scene replaces everything instead, which is what a level change "
-			     "is. Has Pending Scene and Activate Loaded Scene let you prepare the "
+			para("Load Level replaces everything instead, which is what a level change "
+			     "is. Has Pending Level and Activate Loaded Level let you prepare the "
 			     "next level in the background and switch when it is ready, so the "
 			     "screen does not freeze."),
 			note("Zones bring their collision", {

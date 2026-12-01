@@ -98,16 +98,16 @@ constexpr const char* kVillagerLua = R"lua(
 local M = {}
 function M.onStart(self)
     _starts = (_starts or 0) + 1
-    local well = horizon.entity.findByName("Waypoint 0")
-    if well ~= nil and well ~= 0 then _foundWell = (_foundWell or 0) + 1 end
+    local well = Engine.World.Entity.findByName("Waypoint 0")
+    if well:isValid() then _foundWell = (_foundWell or 0) + 1 end
     self.t = 0
 end
 function M.onUpdate(self, dt)
     self.t = self.t + dt
     local dir = 1
     if math.floor(self.t / 4) % 2 == 1 then dir = -1 end
-    local x, y, z = horizon.getPosition(self.entityId)
-    horizon.setPosition(self.entityId, x + 0.5 * dt * dir, y, z)
+    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
+    Engine.World.Transform.setPosition(self.entityId, Engine.Vec3(x + 0.5 * dt * dir, y, z))
 end
 return M
 )lua";

@@ -148,6 +148,9 @@ inline constexpr const char* kPhysicsContactStruct = "engine:Physics.Contact";
 // Settings.Display.DisplayResolution {width, height: Int, refreshRate: Float}: one display
 // mode (Engine::Settings::Display::DisplayResolution in C++).
 inline constexpr const char* kDisplayResolutionStruct = "engine:Settings.Display.DisplayResolution";
+// World.Streaming.StreamingCell {x, z: Int, exists: Bool}: one cell of a streamed level
+// (Engine::World::Streaming::StreamingCell in C++).
+inline constexpr const char* kStreamingCellStruct = "engine:World.Streaming.StreamingCell";
 
 // Process-global registry of every loaded struct/enum definition. Thread-safe
 // (script bootstrap and codegen run off the main thread).

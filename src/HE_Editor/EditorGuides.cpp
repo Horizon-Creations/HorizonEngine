@@ -441,9 +441,9 @@ namespace
 			     "local M = {}\n"
 			     "\n"
 			     "function M.onUpdate(self, dt)\n"
-			     "    local player = horizon.entity.owned(horizon.player.character())\n"
-			     "    local x, y, z = horizon.getPosition(player)\n"
-			     "    if not horizon.nav.moveTo(self.entityId, x, y, z) then\n"
+			     "    local player = Engine.World.Entity.owner(horizon.player.character())\n"
+			     "    local p = player:transform():worldPosition()\n"
+			     "    if not horizon.nav.moveTo(self.entityId, p.x, p.y, p.z) then\n"
 			     "        -- no route: idle, bark, give up\n"
 			     "    end\n"
 			     "end\n"
@@ -453,15 +453,6 @@ namespace
 			     "there in both Lua and Python without any setup, and the calls are "
 			     "spelled the same in both — only the entry point differs: Python's "
 			     "starter class uses on_update(self, dt), not onUpdate."),
-			warn("A text script cannot ask for a world position yet", {
-				para("horizon.getPosition answers the LOCAL position, and the transform "
-				     "group — the one with the world-space getter — is not exposed to "
-				     "Lua or Python. So the Lua version above is only correct while the "
-				     "player is not parented under anything."),
-				para("The detour: keep the player at the top level of the scene, or "
-				     "write the chase as a HorizonCode class, where Get World Position "
-				     "is available and this limitation does not exist."),
-			}),
 			rich({ run("Every node on this page is listed with its pins in the "),
 			       link("HorizonCode Node Reference", nodes()), run(".") }),
 		}));
