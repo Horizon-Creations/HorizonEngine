@@ -239,6 +239,18 @@ jobs:
           key: deps2-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
           restore-keys: deps2-${{ runner.os }}-
 
+      # mbedTLS's release asset fails now and then with HTTP 618 (CMakeLists.txt);
+      # fetched here with spaced retries, configure takes it from HE_MBEDTLS_TARBALL.
+      # A failure leaves configure on its own URLs, as before.
+      - name: Prefetch mbedTLS
+        continue-on-error: true
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/mbedtls-3.6.7.tar.bz2"
+          curl --fail --location --retry 6 --retry-delay 15 --retry-all-errors --silent --show-error \
+            --output "$f" https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+          echo "HE_MBEDTLS_TARBALL=$f" >> "$GITHUB_ENV"
+
       # HE_PORTABLE_BUILD=ON on every job: these builds are uploaded as artifacts and
       # published as website releases, so nothing may be compiled for the runner's CPU
       # (-march=native in astcenc → SIGILL on an older user CPU during the texture cook).
