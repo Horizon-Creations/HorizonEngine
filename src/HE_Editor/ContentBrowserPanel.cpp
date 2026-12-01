@@ -790,7 +790,7 @@ static bool        s_openCppClassPopup = false;
 static char        s_cppClassName[128] = "GameplayClass";
 // The engine class a new native C++ class derives from (Thema 360).
 static int         s_cppClassBase = 1;
-static const char* const kCppClassBases[] = { "Object", "Entity", "PlayerCharacter", "GameInstance" };
+static const char* const kCppClassBases[] = { "Object", "Entity", "PlayerCharacter", "PlayerController", "GameInstance" };
 
 static void drawRenameDialog(AppContext& ctx)
 {

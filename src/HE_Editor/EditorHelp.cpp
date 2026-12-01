@@ -3206,8 +3206,8 @@ namespace
 	// ── Content Browser ──────────────────────────────────────────────────────
 	{ "Content Browser/Base class", "",
 	  "The engine class the new C++ class derives from: Object (plain), Entity (on "
-	  "an entity, with collisions), Player Character, or Game Instance (the app-wide "
-	  "object). It also writes the class asset the class is used by; the engine "
+	  "an entity, with collisions), Player Character, Player Controller (a local "
+	  "player: input and possession), or Game Instance (the app-wide object). It also writes the class asset the class is used by; the engine "
 	  "registers the class from that asset when it builds the game module.",
 	  "", "scripting#cpp" },
 	{ "Content Browser/Create Asset", "",

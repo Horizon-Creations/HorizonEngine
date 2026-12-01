@@ -242,10 +242,18 @@ Every module file ends with "Open questions for the owner". The cross-module que
   - GameLogicLoader reads `HE_NativeClasses` (`kNativeClassAbi`).
   - Test: `tests/test_engine_native_classes.cpp`.
 
+### Done (2026-12-01, evening)
+- **Native classes without registration code** (8567da2e1, e3b1d10b5).
+  - A class asset carries `CHUNK_HCNC` = "Class\nheader[\ntarget]".
+  - Before each build, `gameLogicSpec` writes `HorizonNativeClasses.gen.cpp` from the assets: includes, `HE_ENGINE_CLASS`, and the extra keys `__game_instance__`, widget asset and `level:<uuid>`.
+  - Base classes: Object, GameInstance, EntityObject, PlayerCharacter, Player, Widget, LevelScript.
+  - The C++ project scaffold is all native classes. The IGameLogic templates are gone.
+  - Tests build a scaffolded project against the engine.
+
 ### Still open in step 3
 1. Lua and Python do not get the Contact with `onCollisionEnter` yet. This lands with the Physics module (step 7), where the script hooks get their new names.
 2. A codegen test that compiles a class handling `OnCollisionEnter`.
 3. The C++ member forms of handle views (`entity.transform()`) are hand-written. `--api-direct` should emit them so that a missing one breaks the build.
-4. The C++ project template (`CppScaffoldTemplates.cpp`) still writes `IGameLogic` and `GameInstanceBase`. It should write native classes instead, and the editor's "New C++ Class" should create the class asset stub that `HE_ENGINE_CLASS` names.
-5. Native class bases still missing: `Engine::UI::Widget`, `Engine::Gameplay::Player`, and the remaining events of each base.
+4. Renaming or deleting a native class asset does not move its Source files yet. `hc_codegen` has no `--native-classes` for builds outside the editor yet. A widget's native class can be created only through `writeNativeClass` with a target, because the widget editor offers no button for it yet.
+5. More events on the bases: net events on GameInstance, `onPossessed`/`onCharacterDestroyed` on Player.
 6. Design B in the HorizonCode editor, and asset pins with a type dropdown. Each gets its own step with help entries, a UI test and an old-format load test.
