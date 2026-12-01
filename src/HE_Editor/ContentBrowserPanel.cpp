@@ -1012,18 +1012,23 @@ static void drawRenameDialog(AppContext& ctx)
 					s_quietContentRefresh = true;
 
 					// In a C++ project, a freshly created scene gets a matching
-					// native level script (Source/<Scene>LevelScript.{h,cpp}) with
-					// event stubs — the C++ mirror of the HorizonCode Level Script
-					// graph. Uses the scene's final name.
+					// native level script (Source/<Scene>LevelScript.{h,cpp} deriving
+					// from Engine::World::LevelScript, and its class asset naming the
+					// scene) — the C++ mirror of the HorizonCode Level Script graph.
 					if (s_renameIsCreate && ctx.projectManager &&
 					    ctx.projectManager->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp &&
 					    newPath.extension() == ".hescene")
 					{
 						const std::filesystem::path projRoot =
 							std::filesystem::path(ctx.projectManager->currentProject().path).parent_path();
-						if (writeCppLevelScript(projRoot.string(), newName))
+						std::error_code relEc;
+						const std::string sceneRel = std::filesystem::relative(newPath, projRoot / "Content", relEc).generic_string();
+						if (!relEc && writeNativeLevelScript(projRoot.string(), sceneRel))
+						{
 							HE_LOG_INFO(Editor, "%s",
 								("Editor: generated C++ level script for scene '" + newName + "'").c_str());
+							s_quietContentRefresh = true;   // its class asset is in Content/
+						}
 					}
 				}
 			}

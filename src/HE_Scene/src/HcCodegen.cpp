@@ -2,6 +2,7 @@
 #include <HorizonCode/HorizonCodeGenSupport.h>   // hc::kMaxSteps — one definition of the limit
 #include <Types/TypeRegistry.h>   // enum defs at generation time
 #include <ContentManager/HAsset.h>   // native class assets (CHUNK_HCNC)
+#include <Hpak/ProjectExporter.h>   // kGameInstanceEntry, level script keys
 #include <Types/Enums.h>             // HE::AssetType
 #include <chrono>
 #include <condition_variable>
@@ -5361,7 +5362,12 @@ std::vector<NativeClassRef> findNativeClasses(const std::filesystem::path& proje
         if (const auto* b = r.findChunk(HAsset::CHUNK_HCBC))
             ref.baseClass.assign(reinterpret_cast<const char*>(b->data.data()), b->data.size());
         ref.className = v.substr(0, nl);
-        ref.header    = nl == std::string::npos ? ref.className + ".h" : v.substr(nl + 1);
+        // "<Class>\n<header>[\n<target>]": the target is the widget asset a Widget
+        // class runs, or the level a LevelScript class belongs to.
+        std::string rest = nl == std::string::npos ? std::string() : v.substr(nl + 1);
+        const auto nl2 = rest.find('\n');
+        ref.header = rest.empty() ? ref.className + ".h" : rest.substr(0, nl2);
+        if (nl2 != std::string::npos) ref.target = rest.substr(nl2 + 1);
         ref.assetKey  = std::filesystem::relative(it->path(), content, ec).generic_string();
         if (!ref.className.empty()) out.push_back(std::move(ref));
     }
@@ -5384,10 +5390,15 @@ std::string nativeClassesSource(const std::vector<NativeClassRef>& classes)
     for (const NativeClassRef& c : classes)
     {
         s += "HE_ENGINE_CLASS(" + c.className + ", \"" + c.assetKey + "\")\n";
-        // The project's game instance: the hosts ask for it by this key
-        // (kGameInstanceEntry), not by its asset.
+        // The keys the hosts ask by, besides the class asset: the game instance's
+        // (kGameInstanceEntry), a widget's asset, a level's "level:<uuid>".
         if (c.baseClass == "GameInstance")
-            s += "HE_ENGINE_CLASS_AS(" + c.className + ", GameInstance_, \"__game_instance__\")\n";
+            s += "HE_ENGINE_CLASS_AS(" + c.className + ", GameInstance_, \"" + kGameInstanceEntry + "\")\n";
+        else if (c.baseClass == "Widget" && !c.target.empty())
+            s += "HE_ENGINE_CLASS_AS(" + c.className + ", Widget_, \"" + c.target + "\")\n";
+        else if (c.baseClass == "LevelScript" && !c.target.empty())
+            s += "HE_ENGINE_CLASS_AS(" + c.className + ", Level_, \"" +
+                 levelScriptKeyForUuid(sceneUuidForPath(c.target)) + "\")\n";
     }
     s += "\nHE_IMPLEMENT_NATIVE_CLASSES()\n";
     return s;

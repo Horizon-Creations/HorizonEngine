@@ -163,19 +163,8 @@ HE_TOOLS_API bool scaffoldTutorialProject(const std::string& projectRoot,
 // is safe. Returns false only on a write failure.
 HE_TOOLS_API bool scaffoldThirdPersonProject(const std::string& projectRoot);
 
-// Emit Source/<Scene>LevelScript.{h,cpp} with the level event stubs
-// (OnLevelLoaded / OnLevelUnloaded / OnUpdate) and a REGISTER_LEVEL_SCRIPT for
-// the scene. Called when a scene is created in a Cpp project. No-op (returns
-// true) if the files already exist. Returns false only on a write failure.
-HE_TOOLS_API bool writeCppLevelScript(const std::string& projectRoot,
-                                      const std::string& sceneName);
 
-// Emit Source/<Class>.{h,cpp} — a plain gameplay-class stub. Auto-uniquifies the
-// file name if it exists. On success, outCreatedPath (when non-null) receives the
-// absolute path of the generated header. Returns false only on a write failure.
-HE_TOOLS_API bool writeCppClass(const std::string& projectRoot,
-                                const std::string& className,
-                                std::string* outCreatedHeaderPath = nullptr);
+
 // A NATIVE class (Thema 360): Source/<Class>.{h,cpp} deriving from the engine class
 // `baseClass` ("Object", "Entity", "PlayerCharacter", "GameInstance") AND its class
 // asset Content/<Class>.hasset (CHUNK_HCNC names the C++ class), from which the
@@ -183,7 +172,12 @@ HE_TOOLS_API bool writeCppClass(const std::string& projectRoot,
 HE_TOOLS_API bool writeNativeClass(const std::string& projectRoot,
                                    const std::string& className,
                                    const std::string& baseClass,
-                                   std::string* outCreatedHeaderPath = nullptr);
+                                   std::string* outCreatedHeaderPath = nullptr,
+                                   const std::string& target = {});
+// A level's native level script (base LevelScript, target = the level's
+// content-relative scene path): Source/<Scene>LevelScript.{h,cpp} + its class asset.
+HE_TOOLS_API bool writeNativeLevelScript(const std::string& projectRoot,
+                                         const std::string& sceneRelativePath);
 
 // A named, persisted packaging preset (Build > Export Project). Stored in the
 // .heproj manifest so export settings survive editor restarts. The editor maps

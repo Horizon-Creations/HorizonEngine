@@ -10,3 +10,6 @@
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
 #include <Engine/Gameplay/PlayerCharacter.h>
+#include <Engine/Gameplay/Player.h>
+#include <Engine/World/LevelScript.h>
+#include <Engine/UI/Widget.h>

@@ -18,11 +18,16 @@
 // turns the raw hooks into the typed events and opens the caller's context
 // around each, so Engine:: functions inside an event act for this object.
 #include <Engine/Gameplay/PlayerCharacter.h>
+#include <Engine/Gameplay/Player.h>
+#include <Engine/World/LevelScript.h>
+#include <Engine/UI/Widget.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
 #include <HorizonEngine/HorizonEngineApi.h>   // HE::api::Scope: opens the caller's context
 #include <HorizonCode/HorizonCodeCompiled.h>
 #include <IGameLogic.h>                       // HE_GAME_API
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -47,11 +52,15 @@ class NativeInstance final : public HorizonCode::CompiledInstance
                   "a native class derives from an Engine class (Engine::Scripting::Object or below)");
     static constexpr bool kEntity = std::is_base_of_v<World::EntityObject, T>;
     static constexpr bool kGameInstance = std::is_base_of_v<Scripting::GameInstance, T>;
+    static constexpr bool kWidget = std::is_base_of_v<UI::Widget, T>;
+    static constexpr bool kLevel = std::is_base_of_v<World::LevelScript, T>;
 
 public:
     explicit NativeInstance(const char* key) : m_key(key) {}
     const char* classKey() const override { return m_key; }
-    const char* baseClassKey() const override { return T::kEngineBase; }
+    // A widget and a level script are no class of HorizonCode's taxonomy: they
+    // report Object, as their graphs do.
+    const char* baseClassKey() const override { return kWidget || kLevel ? "" : T::kEngineBase; }
 
     void onConstruct() override          { HE::api::Scope s(m_ctx); m_obj.onConstruct(); }
     void onDestruct() override           { HE::api::Scope s(m_ctx); m_obj.onDestruct(); }
@@ -82,6 +91,60 @@ public:
             m_obj.onCollisionExit(::Engine::Entity(static_cast<uint32_t>(other)));
         }
         else (void)other;
+    }
+
+    // ── Widgets ──
+#define HE_NATIVE_WIDGET_HOOK(hook, call)                                                   \
+    void hook(int elem) override                                                           \
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.call(UI::WidgetElement(elem)); } else (void)elem; }
+    HE_NATIVE_WIDGET_HOOK(onClicked,   onClicked)
+    HE_NATIVE_WIDGET_HOOK(onPressed,   onPressed)
+    HE_NATIVE_WIDGET_HOOK(onReleased,  onReleased)
+    // onHovered/onUnhovered are the hover pair; OnMouseEnter/Leave fire at the same
+    // moment (UI.md, answer 104), so they are not forwarded a second time.
+    HE_NATIVE_WIDGET_HOOK(onHovered,   onHoverEnter)
+    HE_NATIVE_WIDGET_HOOK(onUnhovered, onHoverExit)
+    HE_NATIVE_WIDGET_HOOK(onFocused,   onFocused)
+    HE_NATIVE_WIDGET_HOOK(onUnfocused, onUnfocused)
+#undef HE_NATIVE_WIDGET_HOOK
+    void onPreConstruct() override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onPreConstruct(); } }
+    void onTextChanged(int elem, const std::string& t) override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onTextChanged(UI::WidgetElement(elem), t); } else { (void)elem; (void)t; } }
+    void onTextCommitted(int elem, const std::string& t) override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onTextCommitted(UI::WidgetElement(elem), t); } else { (void)elem; (void)t; } }
+    void onValueChanged(int elem, float v) override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onValueChanged(UI::WidgetElement(elem), v); } else { (void)elem; (void)v; } }
+    void onCheckChanged(int elem, bool v) override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onCheckChanged(UI::WidgetElement(elem), v); } else { (void)elem; (void)v; } }
+    void onSelectionChanged(int elem, int i) override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onSelectionChanged(UI::WidgetElement(elem), i); } else { (void)elem; (void)i; } }
+    void onAnimationFinished(int elem, const std::string& p) override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onAnimationFinished(UI::WidgetElement(elem), p); } else { (void)elem; (void)p; } }
+    void onDismissed() override
+    { if constexpr (kWidget) { HE::api::Scope s(m_ctx); m_obj.onDismissed(); } }
+
+    // ── Levels ──
+    void onLevelLoaded() override
+    { if constexpr (kLevel) { HE::api::Scope s(m_ctx); m_obj.onLevelLoaded(); } }
+    void onLevelUnloaded() override
+    { if constexpr (kLevel) { HE::api::Scope s(m_ctx); m_obj.onLevelUnloaded(); } }
+
+    // ── Input: the host sends Input.<Action>.<Kind> by name (PlayerHost) ──
+    void fireEvent(const std::string& name, int elem, const HorizonCode::Value& arg) override
+    {
+        (void)elem;
+        static constexpr std::string_view kPrefix = "Input.";
+        if (name.rfind(kPrefix, 0) != 0) return;
+        const auto dot = name.rfind('.');
+        if (dot == std::string::npos || dot < kPrefix.size()) return;
+        const std::string action = name.substr(kPrefix.size(), dot - kPrefix.size());
+        const std::string_view kind = std::string_view(name).substr(dot + 1);
+        HE::api::Scope s(m_ctx);
+        if (kind == "Pressed")       m_obj.onInputPressed(action);
+        else if (kind == "Released") m_obj.onInputReleased(action);
+        else if (kind == "Axis")     m_obj.onInputAxis(action, arg.f);
+        else if (kind == "Axis2D")   m_obj.onInputAxis2D(action, arg.v2);
     }
 
     T&       object()       { return m_obj; }

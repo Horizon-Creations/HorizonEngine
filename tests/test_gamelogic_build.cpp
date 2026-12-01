@@ -18,7 +18,8 @@
 #include "TestFsUtil.h"
 #include <Application/GameLogicLoader.h>
 #include <CppScaffoldTemplates.h>
-#include <ProjectManager.h>   // writeNativeClass
+#include <ProjectManager.h>   // writeNativeClass, scaffoldCppProject
+#include <Hpak/ProjectExporter.h>   // levelScriptKeyForUuid
 #include <HorizonScene/HcCodegen.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/NameComponent.h>
@@ -209,6 +210,55 @@ TEST_CASE("Game logic build: a native class builds, loads and is created by its 
         loader.unload(world);
         CHECK_FALSE(HorizonCode::compiledClasses().create("Hero.hasset"));
     }
+    he_test::removeAllQuiet(root);
+#else
+    MESSAGE("built without the SDK paths this test needs");
+#endif
+}
+
+// A whole new C++ project, as the Project Hub creates it: its scaffold (a native
+// game instance and the startup level's script) builds against the engine and
+// registers both under the keys the hosts ask for.
+TEST_CASE("Game logic build: a freshly scaffolded C++ project builds and registers its classes")
+{
+#if defined(HE_TEST_GLM_DIR) && defined(HE_TEST_CORE_LIB_DIR) && defined(HE_TEST_SCENE_LIB_DIR)
+    const std::filesystem::path engineRoot = HE_TEST_ENGINE_ROOT;
+    const HE::hccg::ToolchainProbe probe = HE::hccg::probeToolchain();
+    if (!probe.cmakeFound || !probe.compilerFound)
+    {
+        MESSAGE("no C++ toolchain on this machine — the scaffold build cannot be exercised here");
+        return;
+    }
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "he_scaffold_build";
+    he_test::removeAllQuiet(root);
+    std::filesystem::create_directories(root);
+    const std::filesystem::path projectFile = root / "Arena.heproj";
+    writeFile(projectFile, "{}");
+    REQUIRE(scaffoldCppProject(root.string(), "Arena", "StartupScene"));
+    // A widget and a player too, so every base class the scaffold offers compiles.
+    REQUIRE(writeNativeClass(root.string(), "Hud", "Widget", nullptr, "UI/Hud.hasset"));
+    REQUIRE(writeNativeClass(root.string(), "Me", "PlayerController"));
+
+    HE::hccg::SdkInfo sdk;
+    sdk.includeDirs  = { engineRoot / "src" / "HE_Core" / "include", engineRoot / "src" / "HE_Scene" / "include",
+                         HE_TEST_GLM_DIR };
+    sdk.libDir       = HE_TEST_CORE_LIB_DIR;
+    sdk.extraLibDirs = { HE_TEST_SCENE_LIB_DIR };
+    const HE::hccg::DylibBuildSpec spec = HE::hccg::gameLogicSpec(projectFile, engineRoot, &sdk);
+    std::string lastError;
+    const HE::hccg::BuildOutcome out = HE::hccg::buildDylib(spec,
+        [&lastError](const std::string& line) { if (line.find("rror") != std::string::npos) lastError = line; });
+    INFO("build message: " << out.message << "  |  last error line: " << lastError);
+    REQUIRE(out.ok);
+
+    HorizonWorld world;
+    HE::GameLogicLoader loader;
+    REQUIRE(loader.loadAndStart(out.artifact, world, nullptr));
+    CHECK(HorizonCode::compiledClasses().create("__game_instance__"));
+    CHECK(HorizonCode::compiledClasses().create(levelScriptKeyForUuid(sceneUuidForPath("StartupScene.hescene"))));
+    CHECK(HorizonCode::compiledClasses().create("UI/Hud.hasset"));
+    CHECK(HorizonCode::compiledClasses().create("Me.hasset"));
+    loader.unload(world);
     he_test::removeAllQuiet(root);
 #else
     MESSAGE("built without the SDK paths this test needs");

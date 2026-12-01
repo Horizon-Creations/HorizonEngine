@@ -349,6 +349,7 @@ struct NativeClassRef
     std::string className;  // the C++ class
     std::string header;     // relative to Source/
     std::string baseClass;  // CHUNK_HCBC: "GameInstance" also registers it as the game instance
+    std::string target;     // Widget: the widget asset it runs; LevelScript: its level (content-relative)
 };
 // Every class asset under <projectRoot>/Content that names a native class, by key.
 std::vector<NativeClassRef> findNativeClasses(const std::filesystem::path& projectRoot);

@@ -1,288 +1,11 @@
 #include "CppScaffoldTemplates.h"
+#include <vector>
 
 namespace CppScaffold
 {
 // ── Templates ─────────────────────────────────────────────────────────────────
-// Every generated method is an empty stub, so the whole tree compiles against
-// only <IGameLogic.h> before the user writes any gameplay code.
-
-std::string runtimeHeader()
-{
-	return
-R"(#pragma once
-// ── HorizonEngine C++ GameLogic runtime ──────────────────────────────────────
-// Shared base types for a native gameplay project. Generated once; safe to
-// extend. Depends only on the standard library — HorizonWorld is forward-declared
-// and merely passed through, so this header pulls in no engine sources.
-#include <functional>
-#include <memory>
-#include <string>
-
-class HorizonWorld; // the engine world, injected into every gameplay hook
-
-// One GameInstance per project: app-wide lifecycle, before/after everything.
-class GameInstanceBase
-{
-public:
-	virtual ~GameInstanceBase() = default;
-	virtual void onInit(HorizonWorld& /*world*/) {}
-	virtual void onShutdown(HorizonWorld& /*world*/) {}
-	virtual void onWindowFocusChanged(HorizonWorld& /*world*/, bool /*focused*/) {}
-};
-
-// One LevelScript per scene: the level's own lifecycle + per-frame tick.
-class LevelScript
-{
-public:
-	virtual ~LevelScript() = default;
-	virtual void onLevelLoaded(HorizonWorld& /*world*/) {}
-	virtual void onLevelUnloaded(HorizonWorld& /*world*/) {}
-	virtual void onUpdate(HorizonWorld& /*world*/, float /*dt*/) {}
-};
-
-// ── Level-script registry ─────────────────────────────────────────────────────
-// Each <Scene>LevelScript.cpp self-registers by scene name via
-// REGISTER_LEVEL_SCRIPT, so GameLogic can instantiate the right script for the
-// active scene and adding a level never means editing GameLogic.cpp.
-using LevelScriptFactory = std::function<std::unique_ptr<LevelScript>()>;
-void registerLevelScript(const std::string& sceneName, LevelScriptFactory factory);
-std::unique_ptr<LevelScript> createLevelScript(const std::string& sceneName);
-
-struct LevelScriptAutoRegister
-{
-	LevelScriptAutoRegister(const std::string& sceneName, LevelScriptFactory f)
-	{ registerLevelScript(sceneName, std::move(f)); }
-};
-
-#define REGISTER_LEVEL_SCRIPT(SCENE_NAME, CLASS)              \
-	static LevelScriptAutoRegister s_autoRegister_##CLASS(    \
-		SCENE_NAME, [] { return std::make_unique<CLASS>(); })
-)";
-}
-
-std::string runtimeSource()
-{
-	return
-R"(#include "GameLogicRuntime.h"
-#include <unordered_map>
-
-// A function-local static keeps registration order-independent: level scripts
-// register during static init, before main().
-static std::unordered_map<std::string, LevelScriptFactory>& registry()
-{
-	static std::unordered_map<std::string, LevelScriptFactory> r;
-	return r;
-}
-
-void registerLevelScript(const std::string& sceneName, LevelScriptFactory factory)
-{
-	registry()[sceneName] = std::move(factory);
-}
-
-std::unique_ptr<LevelScript> createLevelScript(const std::string& sceneName)
-{
-	auto it = registry().find(sceneName);
-	return it != registry().end() ? it->second() : nullptr;
-}
-)";
-}
-
-std::string gameInstanceHeader()
-{
-	return
-R"(#pragma once
-#include "GameLogicRuntime.h"
-
-// App-wide game instance. Exactly one exists for the whole run; its hooks fire
-// before any level loads and after the last one unloads.
-class GameInstance : public GameInstanceBase
-{
-public:
-	void onInit(HorizonWorld& world) override;
-	void onShutdown(HorizonWorld& world) override;
-	void onWindowFocusChanged(HorizonWorld& world, bool focused) override;
-};
-)";
-}
-
-std::string gameInstanceSource()
-{
-	return
-R"(#include "GameInstance.h"
-
-void GameInstance::onInit(HorizonWorld& world)
-{
-	(void)world;
-	// Runs once at startup, before the first level loads.
-}
-
-void GameInstance::onShutdown(HorizonWorld& world)
-{
-	(void)world;
-	// Runs once at shutdown, after the last level unloads.
-}
-
-void GameInstance::onWindowFocusChanged(HorizonWorld& world, bool focused)
-{
-	(void)world; (void)focused;
-	// Runs whenever the game window gains or loses focus.
-}
-)";
-}
-
-std::string gameLogicSource(const std::string& startupScene)
-{
-	std::string s =
-R"(// ── GameLogic entry point ─────────────────────────────────────────────────────
-// The engine loads this shared library (named GameLogic.{dll,dylib,so}) next to
-// the game executable and calls the two exported factory functions below. This
-// default implementation drives the app-wide GameInstance and the active level's
-// LevelScript. Call setActiveScene() to switch levels (see the <Scene>LevelScript
-// files, which self-register their scene names).
-#include <IGameLogic.h>
-#include <HorizonGameServices.h>
-#include "GameLogicRuntime.h"
-#include "GameInstance.h"
-
-#include <memory>
-#include <string>
-
-// Receives the engine's service tables right after this library loads (see
-// <HorizonGameServices.h>) — he::save::* / he::entity::* / he::physics::* /
-// he::input::* / he::content::* work from onStart on.
-HE_IMPLEMENT_ENGINE_SERVICES()
-
-namespace
-{
-// The scene active at startup (the project's startup scene). Drive level changes
-// at runtime via GameLogicImpl::setActiveScene.
-const char* kStartupScene = ")" + startupScene + R"(";
-
-class GameLogicImpl : public IGameLogic
-{
-public:
-	void onStart(HorizonWorld& world) override
-	{
-		m_world = &world;
-		m_gameInstance.onInit(world);
-		setActiveScene(kStartupScene);
-	}
-
-	void onUpdate(HorizonWorld& world, float deltaTime) override
-	{
-		if (m_activeLevel) m_activeLevel->onUpdate(world, deltaTime);
-	}
-
-	void onStop(HorizonWorld& world) override
-	{
-		if (m_activeLevel) { m_activeLevel->onLevelUnloaded(world); m_activeLevel.reset(); }
-		m_gameInstance.onShutdown(world);
-		m_world = nullptr;
-	}
-
-	// Swap the active level script: unload the current one, load the named one.
-	void setActiveScene(const std::string& sceneName)
-	{
-		if (!m_world) return;
-		if (m_activeLevel) m_activeLevel->onLevelUnloaded(*m_world);
-		m_activeLevel = createLevelScript(sceneName);
-		if (m_activeLevel) m_activeLevel->onLevelLoaded(*m_world);
-	}
-
-private:
-	GameInstance                 m_gameInstance;
-	std::unique_ptr<LevelScript> m_activeLevel;
-	HorizonWorld*                m_world = nullptr;
-};
-} // namespace
-
-extern "C" HE_GAME_API IGameLogic* HE_CreateGameLogic()
-{
-	return new GameLogicImpl();
-}
-
-extern "C" HE_GAME_API void HE_DestroyGameLogic(IGameLogic* logic)
-{
-	delete logic;
-}
-)";
-	return s;
-}
-
-std::string levelScriptHeader(const std::string& className, const std::string& sceneName)
-{
-	return
-"#pragma once\n"
-"#include \"GameLogicRuntime.h\"\n"
-"\n"
-"// Level script for the \"" + sceneName + "\" scene. One is generated per scene;\n"
-"// the active scene's script is created and driven by GameLogic.\n"
-"class " + className + " : public LevelScript\n"
-"{\n"
-"public:\n"
-"\tvoid onLevelLoaded(HorizonWorld& world) override;\n"
-"\tvoid onLevelUnloaded(HorizonWorld& world) override;\n"
-"\tvoid onUpdate(HorizonWorld& world, float dt) override;\n"
-"};\n";
-}
-
-std::string levelScriptSource(const std::string& className, const std::string& sceneName)
-{
-	return
-"#include \"" + className + ".h\"\n"
-"\n"
-"// Self-register under the scene's name so GameLogic finds this script for the\n"
-"// \"" + sceneName + "\" scene. Adding a new level generates another of these; no\n"
-"// other file needs editing.\n"
-"REGISTER_LEVEL_SCRIPT(\"" + sceneName + "\", " + className + ");\n"
-"\n"
-"void " + className + "::onLevelLoaded(HorizonWorld& world)\n"
-"{\n"
-"\t(void)world;\n"
-"\t// Runs when this level finishes loading.\n"
-"}\n"
-"\n"
-"void " + className + "::onLevelUnloaded(HorizonWorld& world)\n"
-"{\n"
-"\t(void)world;\n"
-"\t// Runs just before this level unloads.\n"
-"}\n"
-"\n"
-"void " + className + "::onUpdate(HorizonWorld& world, float dt)\n"
-"{\n"
-"\t(void)world; (void)dt;\n"
-"\t// Runs every frame while this level is active. dt is in seconds.\n"
-"}\n";
-}
-
-std::string gameplayClassHeader(const std::string& className)
-{
-	return
-"#pragma once\n"
-"#include \"GameLogicRuntime.h\"\n"
-"\n"
-"// A plain gameplay class. Instantiate and drive it from a LevelScript, the\n"
-"// GameInstance, or another class of your own.\n"
-"class " + className + "\n"
-"{\n"
-"public:\n"
-"\t" + className + "() = default;\n"
-"\n"
-"\tvoid update(HorizonWorld& world, float dt);\n"
-"};\n";
-}
-
-std::string gameplayClassSource(const std::string& className)
-{
-	return
-"#include \"" + className + ".h\"\n"
-"\n"
-"void " + className + "::update(HorizonWorld& world, float dt)\n"
-"{\n"
-"\t(void)world; (void)dt;\n"
-"\t// Your per-frame logic.\n"
-"}\n";
-}
+// Every generated event is an empty stub, so a fresh class compiles against the
+// engine before the user writes any gameplay code.
 
 std::string cmakeLists(const std::string& projectName)
 {
@@ -344,13 +67,40 @@ std::string nativeClassBase(const std::string& baseClass)
 	if (baseClass == "PlayerCharacter") return "Engine::Gameplay::PlayerCharacter";
 	if (baseClass == "GameInstance")    return "Engine::Scripting::GameInstance";
 	if (baseClass == "Entity")          return "Engine::World::EntityObject";
+	if (baseClass == "PlayerController" || baseClass == "Player") return "Engine::Gameplay::Player";
+	if (baseClass == "Widget")          return "Engine::UI::Widget";
+	if (baseClass == "LevelScript")     return "Engine::World::LevelScript";
 	return "Engine::Scripting::Object";
 }
 
+namespace {
+// The events a fresh class of `baseClass` starts with: declaration and definition.
+struct StarterEvent { const char* decl; const char* def; };
+std::vector<StarterEvent> starterEvents(const std::string& baseClass)
+{
+	if (baseClass == "GameInstance")
+		return { { "void onInit() override;", "onInit()" }, { "void onShutdown() override;", "onShutdown()" } };
+	if (baseClass == "LevelScript")
+		return { { "void onLevelLoaded() override;", "onLevelLoaded()" },
+		         { "void onTick(float deltaTime) override;", "onTick(float deltaTime)" } };
+	if (baseClass == "Widget")
+		return { { "void onConstruct() override;", "onConstruct()" },
+		         { "void onClicked(Engine::UI::WidgetElement element) override;", "onClicked(Engine::UI::WidgetElement element)" } };
+	if (baseClass == "PlayerController" || baseClass == "Player")
+		return { { "void onBeginPlay() override;", "onBeginPlay()" },
+		         { "void onInputPressed(const std::string& action) override;", "onInputPressed(const std::string& action)" } };
+	std::vector<StarterEvent> e = { { "void onBeginPlay() override;", "onBeginPlay()" },
+	                                { "void onTick(float deltaTime) override;", "onTick(float deltaTime)" } };
+	if (baseClass == "Entity" || baseClass == "PlayerCharacter")
+		e.push_back({ "void onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact) override;",
+		              "onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact)" });
+	return e;
+}
+} // namespace
+
 std::string nativeClassHeader(const std::string& className, const std::string& baseClass)
 {
-	const bool entity = baseClass == "Entity" || baseClass == "PlayerCharacter";
-	return
+	std::string s =
 "#pragma once\n"
 "#include <Engine/Engine.h>\n"
 "\n"
@@ -359,95 +109,73 @@ std::string nativeClassHeader(const std::string& className, const std::string& b
 "// every Engine:: function acts for this object.\n"
 "class " + className + " : public " + nativeClassBase(baseClass) + "\n"
 "{\n"
-"public:\n"
-"\tvoid onBeginPlay() override;\n"
-"\tvoid onTick(float deltaTime) override;\n" +
-(entity ?
-"\tvoid onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact) override;\n" : "") +
-"};\n";
+"public:\n";
+	for (const StarterEvent& e : starterEvents(baseClass)) s += std::string("\t") + e.decl + "\n";
+	return s + "};\n";
 }
 
 std::string nativeClassSource(const std::string& className, const std::string& baseClass)
 {
-	const bool entity = baseClass == "Entity" || baseClass == "PlayerCharacter";
-	return
-"#include \"" + className + ".h\"\n"
-"\n"
-"void " + className + "::onBeginPlay()\n"
-"{\n"
-"}\n"
-"\n"
-"void " + className + "::onTick(float deltaTime)\n"
-"{\n"
-"\t(void)deltaTime;\n"
-"}\n" +
-(entity ?
-"\n"
-"void " + className + "::onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact)\n"
-"{\n"
-"\t(void)other; (void)contact;\n"
-"}\n" : "");
+	std::string s = "#include \"" + className + ".h\"\n";
+	for (const StarterEvent& e : starterEvents(baseClass))
+	{
+		const std::string def = e.def;
+		s += "\nvoid " + className + "::" + def + "\n{\n";
+		// The parameters a fresh body does not use yet, so it compiles without warnings.
+		const auto open = def.find('('), close = def.rfind(')');
+		std::string params = def.substr(open + 1, close - open - 1);
+		size_t pos = 0;
+		std::string unused;
+		while (pos < params.size())
+		{
+			const size_t comma = params.find(',', pos);
+			std::string p = params.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+			const size_t sp = p.find_last_of(" &");
+			if (sp != std::string::npos) unused += "(void)" + p.substr(sp + 1) + "; ";
+			if (comma == std::string::npos) break;
+			pos = comma + 1;
+		}
+		if (!unused.empty()) s += "\t" + unused.substr(0, unused.size() - 1) + "\n";
+		s += "}\n";
+	}
+	return s;
 }
 
 std::string readme(const std::string& projectName)
 {
 	return
-"# " + projectName + " — C++ GameLogic\n"
+"# " + projectName + " — C++ game code\n"
 "\n"
-"This project is authored in native C++. Gameplay lives here in `Source/` and\n"
-"compiles into a `GameLogic` shared library the engine loads at runtime.\n"
+"This project is authored in native C++. Its classes derive from the engine's own\n"
+"classes and compile into a `GameLogic` library the engine loads.\n"
 "\n"
-"Engine services: `<HorizonGameServices.h>` is the one header that reaches the\n"
-"engine from here — this project links nothing, so everything crosses as plain C\n"
-"through tables the engine injects right after the library loads. Each namespace\n"
-"has an `available()` that tells you whether it did.\n"
+"## Classes\n"
 "\n"
-"- `he::save::*` (create/load/write/typed field access against the project's\n"
-"  SaveGame Template) and `he::entity::*` (saveState/applySavedState on entities\n"
-"  carrying a Save State component). Struct fields cross as JSON and pair with the\n"
-"  generated `Generated/GameTypes.h` types.\n"
-"- `he::physics::*` — raycast/sphereCast/overlapSphere, addForce/addImpulse/\n"
-"  addTorque, get/setVelocity, isGrounded, setPosition(AndReset), gravity.\n"
-"  Careful with one thing: a hit reports a WORLD point while `setPosition` takes\n"
-"  a LOCAL one, the same split the script API has.\n"
-"- `he::input::*` — keyDown (SDL scancode names), mouse position/delta/buttons/\n"
-"  scroll, gamepad connected/button/axis (Xbox names, sticks -1..+1), and the\n"
-"  input mode (`setModeUIOnly()` and friends).\n"
-"- `he::content::*` — asset RESIDENCY: `load(\"Meshes/Rock.hasset\")` gives you an\n"
-"  `he::AssetId`, and `unload`/`isLoaded`/`typeName` take it from there. Load what\n"
-"  the next scene needs before it is needed, let go of what you left behind. There\n"
-"  is no call that hands you the asset OBJECT, and that is on purpose: the\n"
-"  engine's asset pointers are only valid until the next load, so only values\n"
-"  cross this boundary.\n"
+"Every class here derives from an engine class and has a class asset in\n"
+"`Content/` that names it. The engine creates the class wherever that asset is\n"
+"used, and calls its events. Inside an event, every `Engine::` function acts for\n"
+"that object (`transform()`, `self()`, ...).\n"
 "\n"
-"## Files\n"
+"| Base class | For | Typical events |\n"
+"|---|---|---|\n"
+"| `Engine::Scripting::GameInstance` | the app-wide object, across levels | `onInit`, `onShutdown` |\n"
+"| `Engine::World::LevelScript` | one level | `onLevelLoaded`, `onTick` |\n"
+"| `Engine::World::EntityObject` | an entity | `onBeginPlay`, `onTick`, `onCollisionEnter` |\n"
+"| `Engine::Gameplay::PlayerCharacter` | the body a player drives | the same, plus input |\n"
+"| `Engine::Gameplay::Player` | a local player | `onInputPressed`, `possess` |\n"
+"| `Engine::UI::Widget` | a widget's logic | `onClicked`, `onValueChanged` |\n"
 "\n"
-"- `GameLogicRuntime.h/.cpp` — base classes (`GameInstanceBase`, `LevelScript`) and\n"
-"  the level-script registry. Rarely edited.\n"
-"- `GameInstance.h/.cpp` — app-wide lifecycle (`onInit` / `onShutdown` /\n"
-"  `onWindowFocusChanged`). One per project.\n"
-"- `<Scene>LevelScript.h/.cpp` — one per scene, with `onLevelLoaded` /\n"
-"  `onLevelUnloaded` / `onUpdate` stubs. Generated automatically when you create a\n"
-"  scene in the editor; each self-registers under its scene name.\n"
-"- `GameLogic.cpp` — the `IGameLogic` entry point. Drives the GameInstance and the\n"
-"  active level's script; call `setActiveScene(\"...\")` to switch levels.\n"
-"- `CMakeLists.txt` — globs every `*.cpp` here into the `GameLogic` library.\n"
+"New classes: **Content Browser > Create > C++ Class** writes the header, the\n"
+"source and the class asset. A new scene gets its level script the same way.\n"
+"There is no registration to write or maintain: before every build the engine\n"
+"generates it from the class assets (`HorizonNativeClasses.gen.cpp` in the build\n"
+"folder). Renaming or deleting a class means renaming or deleting its asset too.\n"
 "\n"
 "## Build\n"
 "\n"
 "In the editor: **Build > Build and Reload Game Logic**. It compiles this folder\n"
-"and, if a preview is running, swaps the new module into it without ending the\n"
-"play session. By hand it is the same build in the same directory, so the two can\n"
-"be mixed freely:\n"
-"\n"
-"```sh\n"
-"cd Source\n"
-"cmake -B build -DHORIZON_ENGINE_DIR=/path/to/HorizonEngine\n"
-"cmake --build build\n"
-"```\n"
-"\n"
-"Copy the resulting `GameLogic.{dll,dylib,so}` next to the exported game\n"
-"executable. Adding a new class or scene just adds a `.cpp` here — re-run the\n"
-"build and it is compiled and linked in automatically.\n";
+"against the engine and, if a preview is running, swaps the new library into it.\n"
+"The engine's headers are `<Engine/Engine.h>` (the whole API) or one header per\n"
+"module (`<Engine/Physics/...>`).\n";
 }
 } // namespace CppScaffold

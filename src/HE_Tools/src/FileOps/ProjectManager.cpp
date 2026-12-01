@@ -820,36 +820,6 @@ bool writeTextFileIfAbsent(const fs::path& path, const std::string& content)
 }
 } // namespace
 
-bool writeCppLevelScript(const std::string& projectRoot, const std::string& sceneName)
-{
-	const fs::path source = fs::path(projectRoot) / "Source";
-	const std::string className = HE::tools::cppIdentifier(sceneName) + "LevelScript";
-	const fs::path header = source / (className + ".h");
-	const fs::path body   = source / (className + ".cpp");
-	// Idempotent: an existing level script for this scene is left untouched.
-	if (fs::exists(header) && fs::exists(body)) return true;
-	if (!writeTextFileIfAbsent(header, CppScaffold::levelScriptHeader(className, sceneName))) return false;
-	if (!writeTextFileIfAbsent(body,   CppScaffold::levelScriptSource(className, sceneName))) return false;
-	return true;
-}
-
-bool writeCppClass(const std::string& projectRoot, const std::string& className,
-                   std::string* outCreatedHeaderPath)
-{
-	const fs::path source = fs::path(projectRoot) / "Source";
-	const std::string base = HE::tools::cppIdentifier(className);
-	std::string name = base;
-	int counter = 1;
-	while (fs::exists(source / (name + ".h")) || fs::exists(source / (name + ".cpp")))
-		name = base + std::to_string(counter++);
-	const fs::path header = source / (name + ".h");
-	const fs::path body   = source / (name + ".cpp");
-	if (!writeTextFile(header, CppScaffold::gameplayClassHeader(name))) return false;
-	if (!writeTextFile(body,   CppScaffold::gameplayClassSource(name))) return false;
-	if (outCreatedHeaderPath) *outCreatedHeaderPath = header.string();
-	return true;
-}
-
 bool scaffoldTutorialProject(const std::string& projectRoot,
                              const std::string& projectName)
 {
@@ -1572,7 +1542,8 @@ std::string controllerGraphWithMenu(bool& ok)
 } // namespace
 
 bool writeNativeClass(const std::string& projectRoot, const std::string& className,
-                      const std::string& baseClass, std::string* outCreatedHeaderPath)
+                      const std::string& baseClass, std::string* outCreatedHeaderPath,
+                      const std::string& target)
 {
 	const fs::path source  = fs::path(projectRoot) / "Source";
 	const fs::path content = fs::path(projectRoot) / "Content";
@@ -1592,7 +1563,7 @@ bool writeNativeClass(const std::string& projectRoot, const std::string& classNa
 	// registration name the class by. An empty graph — the class is the C++ one.
 	std::vector<std::pair<uint32_t, std::string>> chunks = {
 		{ HAsset::CHUNK_HCGR, HorizonCode::toJson(HorizonCode::Graph{}) },
-		{ HAsset::CHUNK_HCNC, name + "\n" + name + ".h" },
+		{ HAsset::CHUNK_HCNC, name + "\n" + name + ".h" + (target.empty() ? std::string() : "\n" + target) },
 	};
 	if (!baseClass.empty() && baseClass != "Object")
 		chunks.push_back({ HAsset::CHUNK_HCBC, baseClass });
@@ -1601,6 +1572,16 @@ bool writeNativeClass(const std::string& projectRoot, const std::string& classNa
 		return false;
 	if (outCreatedHeaderPath) *outCreatedHeaderPath = header.string();
 	return true;
+}
+
+bool writeNativeLevelScript(const std::string& projectRoot, const std::string& sceneRelativePath)
+{
+	const std::string stem = fs::path(sceneRelativePath).stem().string();
+	const std::string name = HE::tools::cppIdentifier(stem) + "LevelScript";
+	// Idempotent: a level that has its script keeps it.
+	if (fs::exists(fs::path(projectRoot) / "Source" / (name + ".h"))) return true;
+	return writeNativeClass(projectRoot, name, "LevelScript", nullptr,
+	                        fs::path(sceneRelativePath).generic_string());
 }
 
 
@@ -1717,19 +1698,21 @@ bool scaffoldCppProject(const std::string& projectRoot,
                         const std::string& projectName,
                         const std::string& startupSceneName)
 {
+	// A C++ project is native classes (Thema 360): the game instance and the
+	// startup level's script, each a class deriving from the engine's and a class
+	// asset naming it. The engine generates their registration before each build,
+	// so nothing in Source/ is boilerplate.
 	const fs::path source = fs::path(projectRoot) / "Source";
 	std::error_code ec;
 	fs::create_directories(source, ec);
+	const std::string id = HE::tools::cppIdentifier(projectName);
 
 	bool ok = true;
-	ok &= writeTextFileIfAbsent(source / "GameLogicRuntime.h",  CppScaffold::runtimeHeader());
-	ok &= writeTextFileIfAbsent(source / "GameLogicRuntime.cpp", CppScaffold::runtimeSource());
-	ok &= writeTextFileIfAbsent(source / "GameInstance.h",      CppScaffold::gameInstanceHeader());
-	ok &= writeTextFileIfAbsent(source / "GameInstance.cpp",    CppScaffold::gameInstanceSource());
-	ok &= writeTextFileIfAbsent(source / "GameLogic.cpp",       CppScaffold::gameLogicSource(startupSceneName));
-	ok &= writeTextFileIfAbsent(source / "CMakeLists.txt",      CppScaffold::cmakeLists(HE::tools::cppIdentifier(projectName)));
-	ok &= writeTextFileIfAbsent(source / "README.md",          CppScaffold::readme(projectName));
-	ok &= writeCppLevelScript(projectRoot, startupSceneName);
+	ok &= writeTextFileIfAbsent(source / "CMakeLists.txt", CppScaffold::cmakeLists(id));
+	ok &= writeTextFileIfAbsent(source / "README.md",      CppScaffold::readme(projectName));
+	if (!fs::exists(source / (id + "GameInstance.h")))
+		ok &= writeNativeClass(projectRoot, id + "GameInstance", "GameInstance");
+	ok &= writeNativeLevelScript(projectRoot, startupSceneName + ".hescene");
 	return ok;
 }
 
