@@ -230,3 +230,22 @@ Every module file ends with "Open questions for the owner". The cross-module que
 4. `CompiledInstance` gets `fireEvent(name, elem, const std::vector<Value>&)`. The new hooks have typed parameters, e.g. `onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact)`. The `--api-direct` parity source keeps their signatures honest.
 5. Lua/Python receive the arguments as separate parameters, with handles wrapped (Entity) and structs as tables / objects.
 6. The first event to carry it is `Physics.Body.onCollisionEnter(other, contact)`. This needs the contact data from Jolt's `OnContactAdded` (`PhysicsWorld.cpp:244`). Today `CollisionEvent` (`PhysicsWorld.h:37`) holds only the two ids.
+
+### Done since (2026-12-01, later)
+- **Events with several arguments** (d7861cd2e):
+  - `EngineEventDesc::args`; values travel as `HorizonCode::eventArgs`.
+  - `OnCollisionEnter(Other, Contact)` and `OnCollisionExit`.
+  - The built-in struct `engine:Physics.Contact`.
+  - Contact data from Jolt (9c79abbbd).
+- **Native C++ classes** (0433fd6a3):
+  - `Engine/Class.h` provides `HE_ENGINE_CLASS` and `HE_IMPLEMENT_NATIVE_CLASSES`. `NativeInstance<T>` adapts the raw hooks to the typed events and opens the caller's context.
+  - GameLogicLoader reads `HE_NativeClasses` (`kNativeClassAbi`).
+  - Test: `tests/test_engine_native_classes.cpp`.
+
+### Still open in step 3
+1. Lua and Python do not get the Contact with `onCollisionEnter` yet. This lands with the Physics module (step 7), where the script hooks get their new names.
+2. A codegen test that compiles a class handling `OnCollisionEnter`.
+3. The C++ member forms of handle views (`entity.transform()`) are hand-written. `--api-direct` should emit them so that a missing one breaks the build.
+4. The C++ project template (`CppScaffoldTemplates.cpp`) still writes `IGameLogic` and `GameInstanceBase`. It should write native classes instead, and the editor's "New C++ Class" should create the class asset stub that `HE_ENGINE_CLASS` names.
+5. Native class bases still missing: `Engine::UI::Widget`, `Engine::Gameplay::Player`, and the remaining events of each base.
+6. Design B in the HorizonCode editor, and asset pins with a type dropdown. Each gets its own step with help entries, a UI test and an old-format load test.
