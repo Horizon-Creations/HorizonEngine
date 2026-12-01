@@ -38,7 +38,7 @@ namespace
 	// A sync graph that does the one thing a sync graph is for: on Update, read
 	// its own owner and write a state-machine parameter.
 	//
-	//   Event "Update" ──exec──► animator.setParam( entity.self, "speed", 1.0 )
+	//   Event "Update" ──exec──► Animation.Animator.setParam( entity.self, "speed", 1.0 )
 	//
 	// `entity.self` is deliberately how it reaches the character. The asset is
 	// shared by everything using this state machine, so a graph that asked for
@@ -63,7 +63,7 @@ namespace
 		};
 
 		const int self = engineCall("World.Entity.self");
-		const int set  = engineCall("animator.setParam");
+		const int set  = engineCall("Animation.Animator.setParam");
 
 		Node name; name.type = NodeType::ConstString; name.s = "speed";
 		const int nm = g.addNode(std::move(name));
@@ -150,12 +150,13 @@ TEST_CASE("A sync graph's palette is restricted by GROUP, not by wishful thinkin
 	// filtering the add menu and forgetting the drag-off menu leaves a
 	// restriction you can drag around.
 	const std::vector<const char*> allowed = {
-		"animator", "World.Entity", "World.Transform", "physics", "player", "Core.Math", "Core.Time",
+		"Animation.Animator", "World.Entity", "World.Transform", "Physics.Query", "player", "Core.Math", "Core.Time",
 	};
 
-	CHECK(HE::api::groupAllowed("animator.setParam", allowed));
+	CHECK(HE::api::groupAllowed("Animation.Animator.setParam", allowed));
 	CHECK(HE::api::groupAllowed("World.Entity.self", allowed));
-	CHECK(HE::api::groupAllowed("physics.isGrounded", allowed));
+	CHECK(HE::api::groupAllowed("Physics.Query.raycast", allowed));
+	CHECK_FALSE(HE::api::groupAllowed("Physics.Body.addImpulse", allowed));
 	CHECK(HE::api::groupAllowed("Core.Math.length3", allowed));
 
 	// The ones a sync graph has no business doing from inside the animation pass.
@@ -357,7 +358,7 @@ TEST_CASE("AnimatorHost: a variable beats a setParam call for the same name")
 		const int e = g.addNode(std::move(ev));
 
 		// setParam("speed", 9) first…
-		const HE::api::ApiFn* fn = HE::api::find("animator.setParam");
+		const HE::api::ApiFn* fn = HE::api::find("Animation.Animator.setParam");
 		REQUIRE(fn != nullptr);
 		Node call; call.type = NodeType::EngineCall; call.s = fn->id; call.hasArg = fn->isExec;
 		for (const auto& p : fn->params)  call.params.push_back({ p.name, p.type, p.isArray });

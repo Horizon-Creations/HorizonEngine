@@ -80,32 +80,6 @@ HE::api::Ctx apiCtx()
 }
 
 // ── horizon.* native functions (thin shims over ScriptApi) ──────────────────
-PyObject* py_raycast(PyObject*, PyObject* args)
-{
-	float ox, oy, oz, dx, dy, dz, maxd = 1000.0f;
-	if (!PyArg_ParseTuple(args, "ffffff|f", &ox, &oy, &oz, &dx, &dy, &dz, &maxd)) return nullptr;
-	const auto hit = ScriptApi::raycast(g_physics, {ox, oy, oz}, {dx, dy, dz}, maxd);
-	if (!hit.hit) Py_RETURN_NONE;
-	return Py_BuildValue("{s:k,s:f,s:f,s:f,s:f,s:f,s:f,s:f}",
-		"entity", (unsigned long)hit.entityId,
-		"x", hit.point.x, "y", hit.point.y, "z", hit.point.z,
-		"nx", hit.normal.x, "ny", hit.normal.y, "nz", hit.normal.z,
-		"distance", hit.distance);
-}
-PyObject* py_setVelocity(PyObject*, PyObject* args)
-{
-	long id; float vx, vy, vz;
-	if (!PyArg_ParseTuple(args, "lfff", &id, &vx, &vy, &vz)) return nullptr;
-	ScriptApi::setVelocity(g_physics, (uint32_t)id, {vx, vy, vz});
-	Py_RETURN_NONE;
-}
-PyObject* py_isGrounded(PyObject*, PyObject* args)
-{
-	long id; if (!PyArg_ParseTuple(args, "l", &id)) return nullptr;
-	if (ScriptApi::isGrounded(g_physics, (uint32_t)id)) Py_RETURN_TRUE;
-	Py_RETURN_FALSE;
-}
-
 // ── In-game UI ────────────────────────────────────────────────────────────────
 PyObject* py_setUIText(PyObject*, PyObject* args)
 {
@@ -654,8 +628,28 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 	HE::api::Ctx c = apiCtx();
 	std::vector<HorizonCode::Value> in; in.reserve(fn->params.size());
 	Py_ssize_t idx = 1;                                   // arg 0 is the id
+	const bool engineRow = HE::api::isEngineApiId(fn->id);
 	for (const auto& p : fn->params)
 	{
+		// The public API's trailing parameters may be left off; the row answers
+		// with its default (Physics.Query's layerMask = every channel, not 0).
+		if (engineRow && idx >= n) break;
+		// A list of ids (Physics.Query's excluded): handles are ints, so any sequence of them.
+		if (engineRow && p.isArray && p.type == HorizonCode::PinType::Int)
+		{
+			HorizonCode::Value list = HorizonCode::Value::ofArray(HorizonCode::PinType::Int);
+			PyObject* o = PyTuple_GetItem(args, idx++);                 // borrowed
+			if (o && o != Py_None)
+				if (PyObject* seq = PySequence_Fast(o, "a list of entities"))
+				{
+					for (Py_ssize_t k = 0; k < PySequence_Fast_GET_SIZE(seq); ++k)
+						list.items.push_back(HorizonCode::Value::ofInt(
+							static_cast<int>(PyLong_AsLong(PySequence_Fast_GET_ITEM(seq, k)))));
+					Py_DECREF(seq);
+				}
+			in.push_back(std::move(list));
+			continue;
+		}
 		if (p.type == HorizonCode::PinType::Struct && !p.isArray && p.typeName && *p.typeName)
 			in.push_back(pyObjToStructValue(PyTuple_GetItem(args, idx++), 0, p.typeName));
 		else
@@ -669,7 +663,7 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 	{
 		if (fn->results[i].isArray)
 		{
-			// A LIST result (physics.raycastAll, pollJointBroken…) is ONE
+			// A LIST result (Physics.Query.raycastAll…) is ONE
 			// Python list, whatever the element type. pyAppendValue goes by the declared TYPE
 			// alone, so without this a list of ints came back as the number 0 and the row was
 			// unusable from Python. A row that returned nothing for a list result is [].
@@ -678,6 +672,17 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 			PyObject* l = pyFieldValueToObj(list, 0);
 			PyList_Append(out, l);
 			Py_XDECREF(l);
+		}
+		else if (engineRow && fn->results.size() > 1 && fn->results[i].type == HorizonCode::PinType::Vec3)
+		{
+			// One Engine.Vec3 per Vec3 pin (a hit's point and normal), as Lua gets
+			// them, not three loose numbers each. A single Vec3 is wrapped by the bootstrap.
+			const glm::vec3 v = i < res.size() ? res[i].v3 : glm::vec3(0.0f);
+			PyObject* cls = PyObject_GetAttrString(PyImport_AddModule("Engine"), "Vec3");
+			PyObject* o = cls ? PyObject_CallFunction(cls, "fff", v.x, v.y, v.z) : nullptr;
+			Py_XDECREF(cls);
+			if (o) { PyList_Append(out, o); Py_DECREF(o); }
+			else { Py_DECREF(out); return nullptr; }
 		}
 		else
 			pyAppendValue(out, i < res.size() ? res[i] : HorizonCode::Value{}, fn->results[i].type);
@@ -809,9 +814,6 @@ PyMethodDef kHorizonMethods[] = {
 	{"_netCallAllClients", py_netCallAllClients, METH_VARARGS,
 	 "_netCallAllClients(entity, name, *args) -> bool"},
 	{"_engineCall", py_engineCall,  METH_VARARGS, "_engineCall(id, *args) — dispatch through the HE::api registry"},
-	{"raycast",     py_raycast,     METH_VARARGS, "raycast(ox,oy,oz,dx,dy,dz,maxDist) -> dict|None"},
-	{"setVelocity", py_setVelocity, METH_VARARGS, "setVelocity(entity, vx, vy, vz)"},
-	{"isGrounded",  py_isGrounded,  METH_VARARGS, "isGrounded(entity) -> bool"},
 	{"setUIText",     py_setUIText,     METH_VARARGS, "setUIText(entity, text)"},
 	{"getUIText",     py_getUIText,     METH_VARARGS, "getUIText(entity) -> str"},
 	{"setUIColor",    py_setUIColor,    METH_VARARGS, "setUIColor(entity, r, g, b[, a])"},
@@ -1422,42 +1424,6 @@ bool PyScriptBackend::callOnUpdate(InstanceId id, float dt)
 	Py_DECREF(r); return true;
 }
 
-bool PyScriptBackend::callOnCollisionEnter(InstanceId id, uint32_t other)
-{
-	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_collision_enter")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_collision_enter", "k", (unsigned long)other);
-	if (!r) { m_lastError = takePyError(); return false; }
-	Py_DECREF(r); return true;
-}
-
-bool PyScriptBackend::callOnCollisionExit(InstanceId id, uint32_t other)
-{
-	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_collision_exit")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_collision_exit", "k", (unsigned long)other);
-	if (!r) { m_lastError = takePyError(); return false; }
-	Py_DECREF(r); return true;
-}
-
-bool PyScriptBackend::callOnBeginOverlap(InstanceId id, uint32_t other)
-{
-	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_begin_overlap")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_begin_overlap", "k", (unsigned long)other);
-	if (!r) { m_lastError = takePyError(); return false; }
-	Py_DECREF(r); return true;
-}
-
-bool PyScriptBackend::callOnEndOverlap(InstanceId id, uint32_t other)
-{
-	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_end_overlap")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_end_overlap", "k", (unsigned long)other);
-	if (!r) { m_lastError = takePyError(); return false; }
-	Py_DECREF(r); return true;
-}
-
 // The three notify handlers differ only in the Python method name, so they share
 // one body. "s" marshals the name as a str.
 bool PyScriptBackend::callNotifyMethod(InstanceId id, const char* method, const std::string& name)
@@ -1470,13 +1436,13 @@ bool PyScriptBackend::callNotifyMethod(InstanceId id, const char* method, const 
 }
 
 bool PyScriptBackend::callOnAnimationNotify(InstanceId id, const std::string& name)
-{ return callNotifyMethod(id, "on_animation_notify", name); }
+{ return callNotifyMethod(id, "onAnimationNotify", name); }
 
 bool PyScriptBackend::callOnAnimationNotifyBegin(InstanceId id, const std::string& name)
-{ return callNotifyMethod(id, "on_animation_notify_begin", name); }
+{ return callNotifyMethod(id, "onAnimationNotifyBegin", name); }
 
 bool PyScriptBackend::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
-{ return callNotifyMethod(id, "on_animation_notify_end", name); }
+{ return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
 
 // The input handlers share the notify body where a string is the whole
 // payload; the axis forms marshal their numbers behind it ("sf" / "sff").

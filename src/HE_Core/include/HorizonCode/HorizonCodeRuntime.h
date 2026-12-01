@@ -495,13 +495,10 @@ public:
     void fireOnSessionEnded(InstanceId id);
     void fireOnLevelLoaded(InstanceId id);
     void fireOnLevelUnloaded(InstanceId id);
-    // Physics contacts (Entity classes). `other` is the other entity's id, which
-    // is what the whole event carries — CollisionEvent holds two ids and nothing
-    // else. Overlap = a trigger was involved, Hit = a blocking contact.
+    // Physics contacts (Entity classes). `other` is the other entity's id.
+    // Overlap = a trigger was involved.
     void fireOnBeginOverlap(InstanceId id, uint32_t other);
     void fireOnEndOverlap(InstanceId id, uint32_t other);
-    void fireOnHit(InstanceId id, uint32_t other);
-    void fireOnHitEnd(InstanceId id, uint32_t other);
     // The public API's contact events: the enter with the Physics.Contact struct
     // (point, normal, relativeVelocity), the exit with the other entity only.
     void fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact);
@@ -510,6 +507,8 @@ public:
     // surface and its centre of mass.
     void fireOnEnterWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
     void fireOnLeaveWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
+    // Physics.Joint's: the joint entity `a` owned (tied to `b`) broke and is gone.
+    void fireOnJointBroken(InstanceId id, uint32_t a, uint32_t b);
     // Animation notifies (Entity classes and animator sync graphs). The payload
     // is the notify's NAME and nothing else — that is all one carries. Fire is
     // the point event, Begin/End the two edges of a notify state.

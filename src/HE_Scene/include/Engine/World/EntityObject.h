@@ -16,6 +16,15 @@ public:
     virtual void onCollisionEnter(::Engine::Entity other, const Physics::Contact& contact)
     { (void)other; (void)contact; }
     virtual void onCollisionExit(::Engine::Entity other) { (void)other; }
+    // A trigger contact began / ended (one side is a trigger).
+    virtual void onBeginOverlap(::Engine::Entity other) { (void)other; }
+    virtual void onEndOverlap(::Engine::Entity other) { (void)other; }
+
+    // Animation::Animator's events: a clip notify reached by the playhead, a
+    // notify window opening / closing. The name is the artist's.
+    virtual void onAnimationNotify(const std::string& name) { (void)name; }
+    virtual void onAnimationNotifyBegin(const std::string& name) { (void)name; }
+    virtual void onAnimationNotifyEnd(const std::string& name) { (void)name; }
 
     // The entity this object is on (valid inside its events).
     ::Engine::Entity self() const;

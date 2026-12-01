@@ -66,17 +66,6 @@ public:
     // Call script.onUpdate(self, dt). No-op (returns true) if not defined.
     bool callOnUpdate(InstanceId id, float dt) override;
 
-    // Call script.onCollisionEnter(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionEnter(InstanceId id, uint32_t otherEntityId) override;
-
-    // Call script.onCollisionExit(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionExit(InstanceId id, uint32_t otherEntityId) override;
-
-    // Call script.onBeginOverlap/onEndOverlap(self, otherEntityId) — the trigger
-    // pair. No-op if not defined.
-    bool callOnBeginOverlap(InstanceId id, uint32_t otherEntityId) override;
-    bool callOnEndOverlap(InstanceId id, uint32_t otherEntityId) override;
-
     // Call script.onAnimationNotify/…Begin/…End(self, name) — the events an
     // artist put on a clip's timeline. No-op if not defined.
     bool callOnAnimationNotify(InstanceId id, const std::string& name) override;

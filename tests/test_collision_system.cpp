@@ -340,10 +340,10 @@ TEST_CASE("CollisionSystem: one poll serves Lua AND HorizonCode")
     sctx.engine().callOnStart(luaId);
     CollisionSystem::InstanceMap lua{ { static_cast<uint32_t>(box), luaId } };
 
-    // A blocking contact surfaces as OnHit in HorizonCode (OnBeginOverlap is the
-    // trigger pair), so that is what the graph handles.
+    // A blocking contact surfaces as OnCollisionEnter in HorizonCode
+    // (OnBeginOverlap is the trigger pair), so that is what the graph handles.
     Runtime rt;
-    const InstanceId hc = rt.add(countingGraph("OnHit", "hits", "other"), {},
+    const InstanceId hc = rt.add(countingGraph("OnCollisionEnter", "hits", "other"), {},
                                  { "Content/Box.hasset", "Entity" });
     CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(floor), hc } };
 
@@ -402,18 +402,32 @@ TEST_CASE("CollisionSystem: OnCollisionEnter carries two values, the other entit
     Runtime rt;
     const InstanceId hc = rt.add(std::move(g), {}, { "Content/Floor.hasset", "Entity" });
     CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(floor), hc } };
-    CollisionSystem::InstanceMap none;
+
+    // Lua on the same floor hears the same event with the Contact as a table
+    // (Physics.md: the struct reaches every frontend), seen from the floor.
+    ScriptContext sctx(world);
+    REQUIRE(sctx.engine().loadScript("contact",
+        "local M = {}\n"
+        "function M.onCollisionEnter(self, other, contact)\n"
+        "  _G._other = other; _G._ny = contact.normal[2]\n"
+        "end\n"
+        "return M\n"));
+    const auto luaId = sctx.engine().createInstance("contact", static_cast<uint32_t>(floor));
+    CollisionSystem::InstanceMap lua{ { static_cast<uint32_t>(floor), luaId } };
     for (int i = 0; i < 90; ++i)
     {
         phys.step(world, kDt);
-        CollisionSystem::dispatch(phys, world, nullptr, none, &rt, hcMap);
+        CollisionSystem::dispatch(phys, world, &sctx, lua, &rt, hcMap);
     }
+    CHECK(sctx.lastError().empty());
+    CHECK(static_cast<int>(sctx.engine().getGlobalNumber("_other")) == static_cast<int>(box));
 
     CHECK(rt.getVariable(hc, "other").i == static_cast<int>(box));
     const Value contact = rt.getVariable(hc, "contact");
     REQUIRE(contact.items.size() == 3);
     CHECK(std::abs(contact.items[1].v3.y) == doctest::Approx(1.0f).epsilon(0.01));   // the flat floor's normal
     CHECK(glm::length(contact.items[2].v3) > 0.1f);   // the box arrived moving (Jolt reports the contact just before impact)
+    CHECK(sctx.engine().getGlobalNumber("_ny") == doctest::Approx(contact.items[1].v3.y));   // the same contact
 }
 
 TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")
@@ -449,7 +463,7 @@ TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")
     Runtime rt;
     const InstanceId hc = rt.add(countingGraph("OnBeginOverlap", "overlaps", "other"), {},
                                  { "Content/Zone.hasset", "Entity" });
-    const InstanceId hit = rt.add(countingGraph("OnHit", "hits", "other"), {},
+    const InstanceId hit = rt.add(countingGraph("OnCollisionEnter", "hits", "other"), {},
                                   { "Content/Zone2.hasset", "Entity" });
     CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(zone), hc } };
     CollisionSystem::HcInstanceMap hitMap{ { static_cast<uint32_t>(zone), hit } };

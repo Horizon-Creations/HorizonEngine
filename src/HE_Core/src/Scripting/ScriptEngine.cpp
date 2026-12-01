@@ -253,18 +253,6 @@ bool ScriptEngine::callIntegerMethod(InstanceId id, const char* method, long lon
     return pcall(2, 0);
 }
 
-bool ScriptEngine::callOnCollisionEnter(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onCollisionEnter", otherEntityId); }
-
-bool ScriptEngine::callOnCollisionExit(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onCollisionExit", otherEntityId); }
-
-bool ScriptEngine::callOnBeginOverlap(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onBeginOverlap", otherEntityId); }
-
-bool ScriptEngine::callOnEndOverlap(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onEndOverlap", otherEntityId); }
-
 // The three notify handlers differ only in the method name, so they share one
 // body — three copies of five lines is three places for a typo in a Lua method
 // name that would fail by simply never being called.

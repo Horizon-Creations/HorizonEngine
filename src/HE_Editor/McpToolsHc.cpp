@@ -868,7 +868,9 @@ void registerHcTools(McpToolRegistry& registry, McpHcHooks hooks)
 				// The registry's non-zero defaults (ApiParam::def), as the canvas seeds them.
 				for (size_t i = 0; i < fn->params.size(); ++i)
 					if (fn->params[i].def != 0.0f && !n.pinDefaults.count((int)i))
-						n.pinDefaults[(int)i] = HC::Value::ofFloat(fn->params[i].def);
+						n.pinDefaults[(int)i] = fn->params[i].type == HC::PinType::Int
+							? HC::Value::ofInt(static_cast<int>(fn->params[i].def))
+							: HC::Value::ofFloat(fn->params[i].def);
 			}
 
 			// The id is minted here rather than by `Graph::addNode`, because the

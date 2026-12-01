@@ -11,8 +11,8 @@ class PhysicsWorld;
 class ContentManager;
 
 // Python (CPython) gameplay-script backend. Scripts define a subclass of
-// horizon.Behavior; one instance per entity receives on_start/on_update/
-// on_collision_enter/on_collision_exit. Exported properties are typed class
+// horizon.Behavior; one instance per entity receives on_start/on_update and the
+// engine's events, spelled as in C++ (onCollisionEnter(other, contact)). Exported properties are typed class
 // attributes. The `horizon` module delegates to the shared ScriptApi, so the
 // exposed API is identical to Lua's.
 //
@@ -48,11 +48,7 @@ public:
 
 	bool callOnStart(InstanceId id) override;
 	bool callOnUpdate(InstanceId id, float dt) override;
-	bool callOnCollisionEnter(InstanceId id, uint32_t otherEntityId) override;
-	bool callOnCollisionExit(InstanceId id, uint32_t otherEntityId) override;
-	bool callOnBeginOverlap(InstanceId id, uint32_t otherEntityId) override;
-	bool callOnEndOverlap(InstanceId id, uint32_t otherEntityId) override;
-	// snake_case on this side: on_animation_notify / _begin / _end.
+	// Spelled as in C++ (onAnimationNotify / …Begin / …End), like every public event.
 	bool callOnAnimationNotify(InstanceId id, const std::string& name) override;
 	bool callOnAnimationNotifyBegin(InstanceId id, const std::string& name) override;
 	bool callOnAnimationNotifyEnd(InstanceId id, const std::string& name) override;

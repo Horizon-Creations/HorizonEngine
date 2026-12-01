@@ -1219,7 +1219,7 @@ TEST_CASE("codegen parity: engine_pure_multiout (dispatch per data-out read)")
 	// A pure EngineCall re-dispatches at EVERY read: 4 raycast reads (incl. the
 	// same output twice) + 1 math.sin — the trace comparison in fire() already
 	// asserted order/count/args/results across backends; pin the counts here.
-	const auto isRaycast = [](const std::string& t) { return t.rfind("callApi physics.raycast", 0) == 0; };
+	const auto isRaycast = [](const std::string& t) { return t.rfind("callApi Physics.Query.raycast", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isRaycast) == 4);
 	CHECK(p.var("hit").b == false);   // null world → deterministic miss
 	CHECK(p.var("hit2").b == false);
@@ -1239,7 +1239,7 @@ TEST_CASE("codegen parity: animator_sync")
 	// The seam is what matters: same calls, same arguments, same order. Against
 	// a null world both backends get 0 back, and both must agree on that too.
 	CHECK(p.var("wrote").f == 0.0f);
-	const auto isSet = [](const std::string& t) { return t.rfind("callApi animator.setParam", 0) == 0; };
+	const auto isSet = [](const std::string& t) { return t.rfind("callApi Animation.Animator.setParam", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isSet) == 1);
 }
 
@@ -1251,9 +1251,9 @@ TEST_CASE("codegen parity: sequence_transport")
 	// Every row once, in the graph's order, with the same arguments on both
 	// sides (fire() compared the traces). Against a null world the answers are
 	// the neutral ones, and both backends must agree on those as well.
-	const char* rows[] = { "sequence.play", "sequence.setTime", "sequence.getTime",
-	                       "sequence.duration", "sequence.isPlaying", "sequence.bindSlot",
-	                       "sequence.pause", "sequence.stop" };
+	const char* rows[] = { "Animation.Sequence.play", "Animation.Sequence.setTime", "Animation.Sequence.time",
+	                       "Animation.Sequence.duration", "Animation.Sequence.isPlaying",
+	                       "Animation.Sequence.bindSlot", "Animation.Sequence.pause", "Animation.Sequence.stop" };
 	size_t at = 0;
 	for (const char* id : rows)
 	{

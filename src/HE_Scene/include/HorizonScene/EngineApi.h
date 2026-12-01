@@ -433,11 +433,14 @@ namespace physics {
     // stopped hitting anything. So the three originals keep their signatures
     // forever and the mask arrives under a new name.
     RaycastHit raycastLayers(Ctx&, const glm::vec3& origin, const glm::vec3& dir,
-                             float maxDist, int layerMask);
+                             float maxDist, int layerMask,
+                             const std::vector<Entity>& excluded = {});
     RaycastHit sphereCastLayers(Ctx&, const glm::vec3& origin, const glm::vec3& dir,
-                                float radius, float maxDist, int layerMask);
+                                float radius, float maxDist, int layerMask,
+                             const std::vector<Entity>& excluded = {});
     std::vector<Entity> overlapSphereLayers(Ctx&, const glm::vec3& center, float radius,
-                                            int layerMask);
+                                            int layerMask,
+                             const std::vector<Entity>& excluded = {});
 
     // ── The shapes that have an orientation, and the ray that keeps going ────
     // A sphere is the one shape that needs no rotation, which is why it was the
@@ -446,21 +449,26 @@ namespace physics {
     // same box a body at (0, 45, 0) is.
     //
     // Each carries `layerMask` from its first day — a bitfield, as above — so
-    // none of these ever needs a second name to gain one.
+    // none of these ever needs a second name to gain one. `excluded` (every
+    // masked query) lists entities the query ignores: Physics::Query's list.
     //
     // The capsule's `height` is its FULL height including the caps, the same
     // number the Collider component shows, so a character's own two fields sweep
     // that character's own shape.
     RaycastHit boxCast(Ctx&, const glm::vec3& origin, const glm::vec3& halfExtents,
                        const glm::vec3& rotation, const glm::vec3& dir, float maxDist,
-                       int layerMask);
+                       int layerMask,
+                             const std::vector<Entity>& excluded = {});
     RaycastHit capsuleCast(Ctx&, const glm::vec3& origin, float radius, float height,
                            const glm::vec3& rotation, const glm::vec3& dir, float maxDist,
-                           int layerMask);
+                           int layerMask,
+                             const std::vector<Entity>& excluded = {});
     std::vector<Entity> overlapBox(Ctx&, const glm::vec3& center, const glm::vec3& halfExtents,
-                                   const glm::vec3& rotation, int layerMask);
+                                   const glm::vec3& rotation, int layerMask,
+                             const std::vector<Entity>& excluded = {});
     std::vector<Entity> overlapCapsule(Ctx&, const glm::vec3& center, float radius, float height,
-                                       const glm::vec3& rotation, int layerMask);
+                                       const glm::vec3& rotation, int layerMask,
+                             const std::vector<Entity>& excluded = {});
 
     // Every body on the line rather than the first, nearest first, one entry per
     // entity. The shot that goes through two enemies, and the sight line that
@@ -471,7 +479,8 @@ namespace physics {
     // and there is no list-of-structs. Index i of each names the same hit, and
     // all five are the same length.
     std::vector<RaycastHit> raycastAll(Ctx&, const glm::vec3& origin, const glm::vec3& dir,
-                                       float maxDist, int layerMask);
+                                       float maxDist, int layerMask,
+                             const std::vector<Entity>& excluded = {});
 
     // Pushing a rigid body around. A force is continuous and has to be applied
     // every frame, an impulse lands once, a torque spins. All three need a
@@ -602,29 +611,12 @@ namespace physics {
 
     // How much force the joint carries before it lets go, in newtons; 0 never
     // breaks. When it does break, the joint AND its component are gone — the
-    // door is off its hinges — and the pair shows up in pollJointBroken once.
+    // door is off its hinges — and the pair arrives once as the event OnJointBroken.
     bool setJointBreakForce(Ctx&, Entity a, float breakForce);
 
     // May the two jointed bodies touch each other? False by default, which is
     // what a chain of overlapping links needs.
     bool setJointCollideConnected(Ctx&, Entity a, bool collide);
-
-    // Every joint that BROKE since the last call, as two parallel lists: the
-    // entity that owned the joint and the one it was tied to. Drained, like the
-    // contact queues — whoever asks first gets them, so ask in one place.
-    //
-    // A joint that was removed, or whose entity was destroyed, does not appear:
-    // "it is gone" is not "it broke", and the sound that plays here is a snap.
-    //
-    // ONE function behind two output lists, like raycastAll: draining twice
-    // would hand the second caller nothing, so the split into parallel arrays
-    // happens after the single drain, in the registry row.
-    struct BrokenJoint
-    {
-        Entity a{};   // the entity that owned the joint
-        Entity b{};   // the one it was tied to
-    };
-    std::vector<BrokenJoint> pollJointBroken(Ctx&);
 
     // Does this entity have a body or a character controller at all? The guard
     // to ask before pushing, and the one honest answer to "why did my impulse do

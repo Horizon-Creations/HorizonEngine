@@ -134,7 +134,7 @@ TEST_CASE("node reference: the manual has an entry per callable thing")
 	const bool reachesTheEntry = std::any_of(hits.begin(), hits.end(),
 		[&](const HE::Ed::Docs::Hit& h) {
 			return lib.pages()[h.page].id == HE::Ed::NodeReference::kPageId &&
-			       lib.pages()[h.page].sections[h.section].id == "physics.addImpulse";
+			       lib.pages()[h.page].sections[h.section].id == "Physics.Body.addImpulse";
 		});
 	CHECK(reachesTheEntry);
 }

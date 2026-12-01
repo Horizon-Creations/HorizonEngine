@@ -40,6 +40,11 @@ public:
     { (void)entity; (void)speed; (void)position; }
     virtual void onLeaveWater(const ::Engine::Entity& entity, float speed, Vec3 position)
     { (void)entity; (void)speed; (void)position; }
+
+    // Physics::Joint's event: the joint entity `a` owned (tied to `b`) broke and
+    // is gone for good. Reaches the Game Instance, the level script and the
+    // classes on both entities.
+    virtual void onJointBroken(const ::Engine::Entity& a, const ::Engine::Entity& b) { (void)a; (void)b; }
 };
 
 // The one app-wide object: lives across levels.

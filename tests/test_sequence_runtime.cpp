@@ -1353,53 +1353,53 @@ TEST_CASE("sequence script: the sequence.* rows drive a real player")
 	};
 	using V = HorizonCode::Value;
 
-	CHECK(HE::api::isScriptGroup("sequence"));
-	CHECK(call("sequence.duration", { V::ofInt(owner) })[0].f == doctest::Approx(2.0f));
-	CHECK(call("sequence.isPlaying", { V::ofInt(owner) })[0].b == false);
+	CHECK_FALSE(HE::api::isScriptGroup("sequence"));   // scripts use Engine.Animation.Sequence
+	CHECK(call("Animation.Sequence.duration", { V::ofInt(owner) })[0].f == doctest::Approx(2.0f));
+	CHECK(call("Animation.Sequence.isPlaying", { V::ofInt(owner) })[0].b == false);
 
-	call("sequence.bindSlot", { V::ofInt(owner), V::ofString("Door"), V::ofInt((int)static_cast<uint32_t>(door)) });
-	CHECK(call("sequence.play", { V::ofInt(owner) })[0].b == true);
+	call("Animation.Sequence.bindSlot", { V::ofInt(owner), V::ofString("Door"), V::ofInt((int)static_cast<uint32_t>(door)) });
+	CHECK(call("Animation.Sequence.play", { V::ofInt(owner) })[0].b == true);
 	r.frame();
-	CHECK(call("sequence.isPlaying", { V::ofInt(owner) })[0].b == true);
-	CHECK(call("sequence.getTime", { V::ofInt(owner) })[0].f == doctest::Approx(0.1f));
+	CHECK(call("Animation.Sequence.isPlaying", { V::ofInt(owner) })[0].b == true);
+	CHECK(call("Animation.Sequence.time", { V::ofInt(owner) })[0].f == doctest::Approx(0.1f));
 	CHECK(reg.get<TransformComponent>(door).position.x == doctest::Approx(0.1f));
 
 	// Paused: the clock stands, and isPlaying says so.
-	call("sequence.pause", { V::ofInt(owner) });
+	call("Animation.Sequence.pause", { V::ofInt(owner) });
 	r.frame();
-	CHECK(call("sequence.isPlaying", { V::ofInt(owner) })[0].b == false);
-	CHECK(call("sequence.getTime", { V::ofInt(owner) })[0].f == doctest::Approx(0.1f));
+	CHECK(call("Animation.Sequence.isPlaying", { V::ofInt(owner) })[0].b == false);
+	CHECK(call("Animation.Sequence.time", { V::ofInt(owner) })[0].f == doctest::Approx(0.1f));
 
-	call("sequence.setTime", { V::ofInt(owner), V::ofFloat(1.5f) });
-	call("sequence.play", { V::ofInt(owner) });
+	call("Animation.Sequence.setTime", { V::ofInt(owner), V::ofFloat(1.5f) });
+	call("Animation.Sequence.play", { V::ofInt(owner) });
 	r.frame();
-	CHECK(call("sequence.getTime", { V::ofInt(owner) })[0].f == doctest::Approx(1.6f));
+	CHECK(call("Animation.Sequence.time", { V::ofInt(owner) })[0].f == doctest::Approx(1.6f));
 
 	// A target that does not exist is refused, not read as "clear".
 	const entt::entity gone = r.world.createEntity("Gone");
 	r.world.destroyEntity(gone);
-	call("sequence.bindSlot", { V::ofInt(owner), V::ofString("Door"), V::ofInt((int)static_cast<uint32_t>(gone)) });
+	call("Animation.Sequence.bindSlot", { V::ofInt(owner), V::ofString("Door"), V::ofInt((int)static_cast<uint32_t>(gone)) });
 	r.frame();
 	CHECK(reg.get<TransformComponent>(door).position.x == doctest::Approx(1.7f));
 	// 0 clears it: the asset names nobody for "Door", so the door stays put.
-	call("sequence.bindSlot", { V::ofInt(owner), V::ofString("Door"), V::ofInt(0) });
+	call("Animation.Sequence.bindSlot", { V::ofInt(owner), V::ofString("Door"), V::ofInt(0) });
 	r.frame();
 	CHECK(reg.get<TransformComponent>(door).position.x == doctest::Approx(1.7f));
 
-	call("sequence.stop", { V::ofInt(owner) });
+	call("Animation.Sequence.stop", { V::ofInt(owner) });
 	CHECK(finishedIn(run(r, 1)) == 1);
-	CHECK(call("sequence.getTime", { V::ofInt(owner) })[0].f == 0.0f);
+	CHECK(call("Animation.Sequence.time", { V::ofInt(owner) })[0].f == 0.0f);
 
 	// No player on the entity, or no entity: neutral answers, nothing thrown.
 	const auto doorId = static_cast<HE::api::Entity>(door);
-	CHECK(call("sequence.play", { V::ofInt(doorId) })[0].b == false);
-	CHECK(call("sequence.duration", { V::ofInt(doorId) })[0].f == 0.0f);
-	CHECK(call("sequence.getTime", { V::ofInt(123456) })[0].f == 0.0f);
-	call("sequence.stop", { V::ofInt(123456) });
+	CHECK(call("Animation.Sequence.play", { V::ofInt(doorId) })[0].b == false);
+	CHECK(call("Animation.Sequence.duration", { V::ofInt(doorId) })[0].f == 0.0f);
+	CHECK(call("Animation.Sequence.time", { V::ofInt(123456) })[0].f == 0.0f);
+	call("Animation.Sequence.stop", { V::ofInt(123456) });
 }
 
 // The whole way round from a text script: Lua starts the cutscene through the
-// registry group and hears its end through the handler it already has.
+// public API and hears its end through the handler it already has.
 TEST_CASE("sequence script: Lua plays a cutscene and hears SequenceFinished")
 {
 	Rig r;
@@ -1414,7 +1414,7 @@ TEST_CASE("sequence script: Lua plays a cutscene and hears SequenceFinished")
 local M = {}
 function M.onStart(self)
     _heHeard = ""
-    _heStarted = horizon.sequence.play(_heOwner) and 1 or 0
+    _heStarted = Engine.Animation.Sequence.play(_heOwner) and 1 or 0
 end
 function M.onAnimationNotify(self, name)
     _heHeard = _heHeard .. name .. ";"

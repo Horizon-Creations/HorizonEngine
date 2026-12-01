@@ -255,21 +255,21 @@ TEST_CASE("PhysicsWorld::raycast: sphere collider hit")
     CHECK(hit.entityId == static_cast<uint32_t>(ball));
 }
 
-// ─── Lua horizon.raycast binding ─────────────────────────────────────────────
+// ─── Lua Engine.Physics.Query.raycast ────────────────────────────────────────
 
-TEST_CASE("ScriptContext::horizon.raycast: returns nil when no physics world")
+TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: misses when no physics world")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
 
     CHECK(ctx.engine().exec(R"lua(
-        local hit = horizon.raycast(0, 5, 0,  0, -1, 0,  10)
-        _G._hitIsNil = (hit == nil) and 1 or 0
+        local hit = Engine.Physics.Query.raycast(0, 5, 0,  0, -1, 0,  10)
+        _G._hitIsNil = (hit == false) and 1 or 0
     )lua"));
     CHECK(ctx.engine().getGlobalNumber("_hitIsNil") == doctest::Approx(1.0));
 }
 
-TEST_CASE("ScriptContext::horizon.raycast: returns hit table when body intersected")
+TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: answers the hit when a body is intersected")
 {
     HorizonWorld world;
     buildBoxWorld(world);
@@ -281,11 +281,11 @@ TEST_CASE("ScriptContext::horizon.raycast: returns hit table when body intersect
     ctx.setPhysicsWorld(&phys);
 
     CHECK(ctx.engine().exec(R"lua(
-        local hit = horizon.raycast(0, 5, 0,  0, -1, 0,  10)
-        _G._gotHit  = (hit ~= nil) and 1 or 0
-        _G._hitY    = hit and hit.y or 0
-        _G._hitDist = hit and hit.distance or 0
-        _G._normY   = hit and hit.ny or 0
+        local hit, e, p, n, d = Engine.Physics.Query.raycast(0, 5, 0,  0, -1, 0,  10)
+        _G._gotHit  = hit and 1 or 0
+        _G._hitY    = p.y
+        _G._hitDist = d
+        _G._normY   = n.y
     )lua"));
     CHECK(ctx.engine().getGlobalNumber("_gotHit")  == doctest::Approx(1.0));
     CHECK(ctx.engine().getGlobalNumber("_hitY")    == doctest::Approx(0.5).epsilon(0.1));
@@ -293,7 +293,7 @@ TEST_CASE("ScriptContext::horizon.raycast: returns hit table when body intersect
     CHECK(ctx.engine().getGlobalNumber("_normY")   >  0.9);
 }
 
-TEST_CASE("ScriptContext::horizon.raycast: returns nil on miss")
+TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: hit is false on a miss")
 {
     HorizonWorld world;
     buildBoxWorld(world);
@@ -305,8 +305,8 @@ TEST_CASE("ScriptContext::horizon.raycast: returns nil on miss")
     ctx.setPhysicsWorld(&phys);
 
     CHECK(ctx.engine().exec(R"lua(
-        local hit = horizon.raycast(100, 0, 0,  1, 0, 0,  100)
-        _G._missIsNil = (hit == nil) and 1 or 0
+        local hit = Engine.Physics.Query.raycast(100, 0, 0,  1, 0, 0,  100)
+        _G._missIsNil = (hit == false) and 1 or 0
     )lua"));
     CHECK(ctx.engine().getGlobalNumber("_missIsNil") == doctest::Approx(1.0));
 }

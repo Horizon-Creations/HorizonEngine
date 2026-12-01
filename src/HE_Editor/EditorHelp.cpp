@@ -1799,7 +1799,7 @@ namespace
 	  "Where this layer's playhead stands: SECONDS on a clip source, but a "
 	  "normalised phase between 0 and 1 on a blend space, whose samples share "
 	  "one cycle rather than one clock. Scrubbable, and the field a one-shot "
-	  "layer is set back to 0 in — or animator.playLayer from a script, which "
+	  "layer is set back to 0 in — or Animation.Animator.playLayer from a script, which "
 	  "also re-arms the clip's frame-0 notify.",
 	  "", "systems#animation" },
 	{ "Animation Layers/Looping", "",
@@ -6460,7 +6460,7 @@ namespace
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter X", "",
 	  "The name of the animator parameter this axis reads — the same name a "
-	  "script writes with animator.setFloat. A name nothing writes reads 0, "
+	  "script writes with Animation.Animator.setParam. A name nothing writes reads 0, "
 	  "which the clamp turns into the leftmost sample rather than into nothing.",
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter Y", "",
@@ -6653,7 +6653,7 @@ namespace
 	  "A cutscene: several actors moving on one clock, camera cuts and blends, "
 	  "skeletal clips, events and sound. Made here as an empty sequence and "
 	  "edited in its own Cinematic tab; a Sequence Player component in the "
-	  "scene plays it, on start or from a script (sequence.play).",
+	  "scene plays it, on start or from a script (Animation.Sequence.play).",
 	  "", "cutscenes#overview" },
 	{ "cinematic.play", "Play / Pause",
 	  "Runs the playhead along the sequence and shows it in the preview above "
@@ -6855,7 +6855,7 @@ namespace
 	  "", "cutscenes#cinematic-tab" },
 	{ "cinematic.binding-name", "Actor name",
 	  "The label this actor wears in the strip and the name a script uses "
-	  "with sequence.bindSlot to cast a different entity at run time, the "
+	  "with Animation.Sequence.bindSlot to cast a different entity at run time, the "
 	  "spawned player character for instance.",
 	  "", "cutscenes#cinematic-tab" },
 	{ "Cinematic/Through Camera", "",

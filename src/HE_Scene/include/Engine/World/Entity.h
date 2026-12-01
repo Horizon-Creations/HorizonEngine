@@ -10,6 +10,8 @@ namespace Engine {
 
 namespace World { class EntityTransform; class EntityWater; }
 namespace Rendering { class EntityMaterial; }
+namespace Physics { class EntityBody; class EntityJoint; }
+namespace Animation { class EntityAnimator; class EntitySequence; }
 class ParticleEmitter;
 
 class Entity
@@ -43,9 +45,26 @@ public:
     Rendering::EntityMaterial material() const;
     // Its particle emitter: entity.particleEmitter().burst(20).
     ParticleEmitter particleEmitter() const;
+    // Physics on it: entity.body().addImpulse(i), entity.joint().setMotor(2, 50).
+    Physics::EntityBody body() const;
+    Physics::EntityJoint joint() const;
+    // Its animation: entity.animator().setParam("Speed", 3), entity.sequence().play().
+    Animation::EntityAnimator animator() const;
+    Animation::EntitySequence sequence() const;
 
 private:
     uint32_t m_id = 0;
+};
+
+// Entities as one parameter (Physics::Query's `excluded`). Also made from the ids
+// a HorizonCode Int list carries, so generated code passes its list as it is.
+class EntityList : public std::vector<Entity>
+{
+public:
+    using std::vector<Entity>::vector;
+    EntityList() = default;
+    EntityList(std::vector<Entity> v) : std::vector<Entity>(std::move(v)) {}
+    EntityList(const std::vector<int>& ids) : std::vector<Entity>(ids.begin(), ids.end()) {}
 };
 
 } // namespace Engine
@@ -54,12 +73,20 @@ private:
 #include <Engine/World/Water.h>
 #include <Engine/Rendering/Material.h>
 #include <Engine/Rendering/Effects.h>
+#include <Engine/Physics/Body.h>
+#include <Engine/Physics/Joint.h>
+#include <Engine/Animation/Animator.h>
+#include <Engine/Animation/Sequence.h>
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
 inline World::EntityWater Entity::water() const { return World::EntityWater(*this); }
 inline Rendering::EntityMaterial Entity::material() const { return Rendering::EntityMaterial(*this); }
 inline ParticleEmitter Entity::particleEmitter() const { return Rendering::Effects::particleEmitter(*this); }
+inline Physics::EntityBody Entity::body() const { return Physics::EntityBody(*this); }
+inline Physics::EntityJoint Entity::joint() const { return Physics::EntityJoint(*this); }
+inline Animation::EntityAnimator Entity::animator() const { return Animation::EntityAnimator(*this); }
+inline Animation::EntitySequence Entity::sequence() const { return Animation::EntitySequence(*this); }
 
 // Engine::World::Entity: creating, finding and checking entities (World.md). The
 // submodule shares its name with the handle; inside Engine::World the handle is

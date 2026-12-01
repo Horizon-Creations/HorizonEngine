@@ -32,17 +32,6 @@ namespace ScriptApi
 	uint32_t spawn(HorizonWorld& world, uint32_t parentId, const std::string& name);
 	void     destroy(HorizonWorld& world, uint32_t entityId);
 
-	struct RaycastResult {
-		bool      hit = false;
-		uint32_t  entityId = 0;
-		glm::vec3 point{0.0f};
-		glm::vec3 normal{0.0f};
-		float     distance = 0.0f;
-	};
-	// physics may be null (raycasting disabled) → miss.
-	RaycastResult raycast(PhysicsWorld* physics, const glm::vec3& origin,
-	                      const glm::vec3& dir, float maxDist);
-
 	// Movement helpers; physics may be null (no-op / false). setVelocity drives
 	// the entity's character controller when it has one and its rigid body
 	// otherwise (PhysicsWorld::setVelocity decides) — so the call a script

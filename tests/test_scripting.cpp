@@ -230,10 +230,6 @@ TEST_CASE("ScriptEngine: every handler on an unknown instance fails with the sam
     };
     expectInvalid(engine.callOnStart(bad));
     expectInvalid(engine.callOnUpdate(bad, 0.016f));
-    expectInvalid(engine.callOnCollisionEnter(bad, 1));
-    expectInvalid(engine.callOnCollisionExit(bad, 1));
-    expectInvalid(engine.callOnBeginOverlap(bad, 1));
-    expectInvalid(engine.callOnEndOverlap(bad, 1));
     expectInvalid(engine.callOnAnimationNotify(bad, "n"));
     expectInvalid(engine.callOnInputPressed(bad, "a"));
     expectInvalid(engine.callOnInputAxis(bad, "a", 1.0f));
@@ -254,37 +250,23 @@ TEST_CASE("ScriptEngine: the one-integer handlers push their argument as an inte
     REQUIRE(engine.loadScript("ints",
         "local M = {}\n"
         "local function rec(name) return function(self, v) _G[name] = v; _G[name .. 'T'] = math.type(v) end end\n"
-        "M.onCollisionEnter = rec('ce')\n"
-        "M.onCollisionExit  = rec('cx')\n"
-        "M.onBeginOverlap   = rec('bo')\n"
-        "M.onEndOverlap     = rec('eo')\n"
         "M.onTimer          = rec('tm')\n"
         "M.onCheatDetected  = rec('ch')\n"
         "return M\n"));
     const auto id = engine.createInstance("ints");
     REQUIRE(id != ScriptEngine::kInvalidInstance);
 
-    // A uint32 above INT_MAX must not turn negative on its way in.
-    CHECK(engine.callOnCollisionEnter(id, 4000000000u));
-    CHECK(engine.callOnCollisionExit(id, 11u));
-    CHECK(engine.callOnBeginOverlap(id, 12u));
-    CHECK(engine.callOnEndOverlap(id, 13u));
     // An int handle keeps its sign.
     CHECK(engine.callOnTimer(id, -5));
     CHECK(engine.callOnCheatDetected(id, 7));
-    CHECK(engine.getGlobalNumber("ce") == 4000000000.0);
-    CHECK(engine.getGlobalNumber("cx") == 11.0);
-    CHECK(engine.getGlobalNumber("bo") == 12.0);
-    CHECK(engine.getGlobalNumber("eo") == 13.0);
     CHECK(engine.getGlobalNumber("tm") == -5.0);
     CHECK(engine.getGlobalNumber("ch") == 7.0);
-    for (const char* t : { "ceT", "cxT", "boT", "eoT", "tmT", "chT" })
+    for (const char* t : { "tmT", "chT" })
         CHECK(engine.getGlobalString(t) == "integer");
 
     // A script that defines none of them is a silent no-op for each.
     REQUIRE(engine.loadScript("none", "return {}"));
     const auto bare = engine.createInstance("none");
-    CHECK(engine.callOnCollisionEnter(bare, 1));
     CHECK(engine.callOnTimer(bare, 1));
     CHECK(engine.callOnCheatDetected(bare, 1));
 }
@@ -647,84 +629,6 @@ TEST_CASE("ScriptEngine: injectProperties on invalid instance is a no-op")
     props["x"] = v;
     // Should not crash
     engine.injectProperties(ScriptEngine::kInvalidInstance, props);
-    CHECK(engine.lastError().empty());
-}
-
-// ─── Collision callbacks ───────────────────────────────────────────────────────
-
-static const char* kCollisionScript = R"lua(
-local M = {}
-function M.onStart(self)
-    self.enterCount = 0
-    self.exitCount  = 0
-    self.lastOther  = -1
-end
-function M.onCollisionEnter(self, otherId)
-    self.enterCount = (self.enterCount or 0) + 1
-    self.lastOther  = otherId
-end
-function M.onCollisionExit(self, otherId)
-    self.exitCount = (self.exitCount or 0) + 1
-end
-return M
-)lua";
-
-TEST_CASE("ScriptEngine: callOnCollisionEnter invokes Lua callback")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("collider", kCollisionScript));
-    auto id = engine.createInstance("collider");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(engine.callOnStart(id));
-
-    REQUIRE(engine.callOnCollisionEnter(id, 42));
-    REQUIRE(engine.exec("_result = 0"));  // reset
-    // verify via global — write count into a global
-    REQUIRE(engine.exec("-- no-op"));
-    // Use setInstanceField trick: read via exec
-    CHECK(engine.callOnCollisionEnter(id, 99));  // second call also succeeds
-}
-
-TEST_CASE("ScriptEngine: callOnCollisionEnter on invalid id returns false")
-{
-    ScriptEngine engine;
-    CHECK(!engine.callOnCollisionEnter(ScriptEngine::kInvalidInstance, 0));
-}
-
-TEST_CASE("ScriptEngine: callOnCollisionExit invokes Lua callback")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("collider_exit", kCollisionScript));
-    auto id = engine.createInstance("collider_exit");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(engine.callOnStart(id));
-    CHECK(engine.callOnCollisionExit(id, 7));
-}
-
-TEST_CASE("ScriptEngine: callOnCollisionEnter is silent no-op when callback not defined")
-{
-    ScriptEngine engine;
-    static const char* noCollSrc = R"lua(
-    local M = {}
-    function M.onStart(self) end
-    return M
-    )lua";
-    REQUIRE(engine.loadScript("no_coll", noCollSrc));
-    auto id = engine.createInstance("no_coll");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    CHECK(engine.callOnCollisionEnter(id, 1));  // should return true (silent no-op)
-}
-
-TEST_CASE("ScriptEngine: collision callbacks receive correct otherEntityId")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("store_other", kCollisionScript));
-    auto id = engine.createInstance("store_other");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(engine.callOnStart(id));
-    REQUIRE(engine.callOnCollisionEnter(id, 1234u));
-    // Read lastOther back via exec + global
-    // We can't read from instance directly, but we can verify no error
     CHECK(engine.lastError().empty());
 }
 

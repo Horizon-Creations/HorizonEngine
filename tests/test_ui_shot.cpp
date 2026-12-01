@@ -268,7 +268,7 @@ TEST_CASE("ui shot: the documentation's own figures")
 		Harness harness(TW, TH);
 		HorizonCode::Node node;
 		node.type   = HorizonCode::NodeType::EngineCall;
-		node.s      = "physics.addImpulse";
+		node.s      = "Physics.Body.addImpulse";
 		node.hasArg = true;
 		if (const HE::api::ApiFn* fn = HE::api::find(node.s))
 		{
@@ -1089,7 +1089,7 @@ TEST_CASE("ui shot: a node explains itself on hover")
 
 	HorizonCode::Node node;
 	node.type   = HorizonCode::NodeType::EngineCall;
-	node.s      = "physics.addImpulse";
+	node.s      = "Physics.Body.addImpulse";
 	node.hasArg = true;   // an exec call
 	if (const HE::api::ApiFn* fn = HE::api::find(node.s))
 	{
@@ -1172,7 +1172,7 @@ namespace
 			};
 			const int ev  = add(NT::Event, 30, 30);
 			graph.findNode(ev)->s = "BeginPlay";
-			const int imp = engine("physics.addImpulse", 260, 30);
+			const int imp = engine("Physics.Body.addImpulse", 260, 30);
 			const int br  = add(NT::Branch, 560, 30);
 			const int pos = engine("World.Transform.worldPosition", 30, 230);
 			const int gt  = add(NT::Greater, 300, 250);
@@ -1180,7 +1180,7 @@ namespace
 			const int pr  = add(NT::Print, 760, 30);
 			const int self = add(NT::GetSelf, 560, 250);
 			add(NT::ConstColor, 760, 230);                              // a body node
-			engine("physics.setJointCollideConnected", 300, 400);       // long names
+			engine("Physics.Joint.setCollideConnected", 300, 400);       // long names
 			add(NT::ArrayGet, 760, 400);                                // container pins
 			add(NT::Not, 560, 330);                                     // one-input operator
 

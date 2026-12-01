@@ -128,141 +128,121 @@ namespace
 	  "collider's own extents." },
 
 	// ── Physics ──────────────────────────────────────────────────────────────
-	{ "physics.raycast",
+	{ "Physics.Query.raycast",
 	  "Fires a ray from Origin along Direction and reports the first thing it "
 	  "hits. Direction does not have to be normalised. Hit is false when nothing "
-	  "is in the way, and the other outputs are then meaningless rather than "
-	  "stale — always branch on Hit first." },
-	{ "physics.sphereCast",
+	  "is in the way, and the other outputs are then meaningless — always branch "
+	  "on Hit first. Layer Mask is a bitfield of collision layers (1 is layer 0, "
+	  "2 is layer 1, 65535 is all of them, 0 sees nothing); Excluded lists "
+	  "entities the ray passes through, such as the caster itself." },
+	{ "Physics.Query.sphereCast",
 	  "Like Raycast, but sweeps a sphere of Radius along the ray, so it catches "
 	  "what a thin ray slips past — a gap between two crates, the edge of a step. "
-	  "The extra cost is worth it for anything a character has to stand on." },
-	{ "physics.overlapSphere",
+	  "It ignores triggers. Layer Mask and Excluded work as on Raycast: a camera "
+	  "boom sees the walls and leaves the player out." },
+	{ "Physics.Query.overlapSphere",
 	  "Every entity whose collider overlaps this sphere, as an array. The "
-	  "explosion-radius query; walk the result with a For Each." },
-	{ "physics.raycastLayers",
-	  "Raycast, but it only sees the collision layers you name. Layer Mask is a "
-	  "bitfield and not a layer number: add 1 for layer 0, 2 for layer 1, 4 for "
-	  "layer 2 and so on, or pass 65535 for every layer. Zero sees nothing at "
-	  "all. The layer names live in Project Settings under Collision Layers." },
-	{ "physics.sphereCastLayers",
-	  "Sphere Cast restricted to the collision layers in Layer Mask, which is a "
-	  "bitfield: 1 is layer 0, 2 is layer 1, 4 is layer 2, 65535 is all of them. "
-	  "What a camera boom wants, so it stops on walls and ignores the player." },
-	{ "physics.overlapSphereLayers",
-	  "Overlap Sphere restricted to the collision layers in Layer Mask, a "
-	  "bitfield in the same shape as the two casts above. An explosion that hurts "
-	  "enemies and leaves the scenery alone is this node with one bit set." },
-	{ "physics.boxCast",
+	  "explosion-radius query; walk the result with a For Each. Layer Mask and "
+	  "Excluded narrow it, as on Raycast." },
+	{ "Physics.Query.boxCast",
 	  "Sweeps a box along a direction and reports the first thing it touches. "
 	  "Half Extents is half the box's size on each axis, Rotation is its tilt in "
 	  "degrees, the same numbers the Details panel shows for an entity. Layer "
 	  "Mask is a bitfield: 1 is layer 0, 2 is layer 1, 65535 is all of them. "
 	  "Distance is where the box's centre stopped, not where it touched." },
-	{ "physics.capsuleCast",
+	{ "Physics.Query.capsuleCast",
 	  "Sweeps a capsule along a direction: the query that asks whether a "
 	  "character fits through a gap, using that character's own Radius and "
 	  "Height. Height is the full height including both rounded ends. Rotation "
 	  "tilts the capsule in degrees, Layer Mask is a bitfield as on the other "
 	  "casts." },
-	{ "physics.overlapBox",
+	{ "Physics.Query.overlapBox",
 	  "Every entity whose collider is inside this box right now, as an array. "
 	  "Half Extents is half the box's size on each axis and Rotation turns it, "
 	  "both in the same units the Details panel uses. A room, a corridor or a "
 	  "selection rectangle, where Overlap Sphere would also catch the corners." },
-	{ "physics.overlapCapsule",
+	{ "Physics.Query.overlapCapsule",
 	  "Every entity inside an upright capsule, as an array. Height is the full "
 	  "height including both ends, and Rotation lays it on its side if you want "
 	  "that. The query a respawn makes before it puts a player somewhere: is "
 	  "anybody already standing there?" },
-	{ "physics.raycastAll",
+	{ "Physics.Query.raycastAll",
 	  "Fires a ray and reports EVERY body along it rather than the first, nearest "
 	  "first. The five outputs are parallel arrays, so index 3 of Points belongs "
 	  "to index 3 of Entities. A shot that passes through two enemies, or a line "
 	  "of sight that has to know it crossed a window. Each entity appears once." },
-	{ "physics.addJoint",
-	  "Ties two rigid bodies together. Type picks the kind: 0 Fixed welds them, "
-	  "1 Point is a ball socket, 2 Hinge turns on one axis, 3 Slider travels "
-	  "along one, 4 Distance keeps two points apart like a rope. Anchors are "
-	  "local to their own entity, Min and Max Limit are degrees for a hinge and "
-	  "metres for a slider, and Min above Max means no limit." },
-	{ "physics.removeJoint",
+	{ "Physics.Joint.add",
+	  "Ties two rigid bodies together. Type picks the kind: Fixed welds them, "
+	  "Point is a ball socket, Hinge turns on one axis, Slider travels along one, "
+	  "Distance keeps two points apart like a rope. Anchors are local to their "
+	  "own entity, Min and Max Limit are degrees for a hinge and metres for a "
+	  "slider, and Min above Max means no limit." },
+	{ "Physics.Joint.remove",
 	  "Cuts an entity's joint, both the constraint and the component, so it does "
 	  "not come back the next time the scene is loaded. The call that drops a "
 	  "grapple line or breaks a chain apart on purpose." },
-	{ "physics.hasJoint",
+	{ "Physics.Joint.has",
 	  "True while this entity is actually jointed to something in the "
 	  "simulation. A joint whose other end has not spawned yet is authored but "
 	  "not built, and this reports the simulation rather than the component." },
-	{ "physics.setJointMotor",
+	{ "Physics.Joint.setMotor",
 	  "Drives a hinge or a slider under its own power: the door swings open, the "
 	  "platform rises. Target Speed is radians per second for a hinge and metres "
 	  "per second for a slider. Max Force is the switch — zero turns the motor "
 	  "off, and a target of zero with force behind it is a brake that holds the "
 	  "joint still. The other three joint types have no motor." },
-	{ "physics.setJointBreakForce",
+	{ "Physics.Joint.setBreakForce",
 	  "How much force this joint carries before it lets go, in newtons; 0 never "
 	  "breaks. When it breaks the joint is gone for good — the component with it "
-	  "— and the pair shows up once in Poll Joint Broken." },
-	{ "physics.setJointCollideConnected",
+	  "— and On Joint Broken fires once with both entities." },
+	{ "Physics.Joint.setCollideConnected",
 	  "Whether the two jointed bodies may touch each other. Off by default, "
 	  "which is what a chain of overlapping links needs; on for a door that must "
 	  "not swing through its own frame." },
-	{ "physics.pollJointBroken",
-	  "Every joint that BROKE since the last call, as two parallel arrays: index "
-	  "i of Entities A owned the joint, index i of Entities B was the other end. "
-	  "Reading empties the list, so read it in one place. A joint that was "
-	  "removed or whose entity was destroyed never appears here." },
-	{ "physics.setVelocity",
+	{ "Physics.Body.setVelocity",
 	  "Sets a body's velocity in metres per second outright, discarding whatever "
-	  "it had. For a nudge use Add Impulse, which adds to the motion instead of "
-	  "replacing it." },
-	{ "physics.getVelocity",
+	  "it had: the character controller when the entity has one, the rigid body "
+	  "otherwise. For a nudge use Add Impulse. Ok is false without a body." },
+	{ "Physics.Body.velocity",
 	  "The body's current velocity in metres per second. Zero for an entity "
 	  "without a physics body." },
-	{ "physics.isGrounded",
-	  "Is this character controller standing on something right now? False for an "
-	  "entity that has no character controller." },
-	{ "physics.addForce",
+	{ "Physics.Body.addForce",
 	  "Adds a continuous force (newtons) for this tick — call it every frame while "
 	  "it should push. Returns false when the entity has no dynamic body, which is "
 	  "the usual reason nothing moves." },
-	{ "physics.addImpulse",
+	{ "Physics.Body.addImpulse",
 	  "Adds an instant change in momentum: a jump, a hit, an explosion. Call it "
 	  "once, not every frame." },
-	{ "physics.addTorque",
+	{ "Physics.Body.addTorque",
 	  "Adds rotational force about the world axes, spinning the body." },
-	{ "physics.addForceAtPosition",
+	{ "Physics.Body.addForceAtPosition",
 	  "A continuous force applied at a point rather than through the middle, so "
 	  "it turns the body as well as moving it. Position is a point in the WORLD, "
 	  "not an offset inside the entity, so a raycast hit point can be wired "
 	  "straight into it. Call it every frame while it should push." },
-	{ "physics.addImpulseAtPosition",
+	{ "Physics.Body.addImpulseAtPosition",
 	  "An instant push at a point rather than through the middle: the crate "
 	  "tumbles away from the blast instead of sliding away from it. Position is a "
 	  "point in the WORLD, so a hit point wires straight in. Call it once, not "
 	  "every frame." },
-	{ "physics.setAngularVelocity",
+	{ "Physics.Body.setAngularVelocity",
 	  "Sets how fast the body spins, in RADIANS per second about the world axes "
 	  "and not in degrees. One full turn a second is about 6.28. It turns rigid "
 	  "bodies only: a character controller is kept upright and does not spin." },
-	{ "physics.getAngularVelocity",
+	{ "Physics.Body.angularVelocity",
 	  "How fast the body is spinning, in RADIANS per second about the world axes "
 	  "and not in degrees. Zero for an entity without a rigid body." },
-	{ "physics.setGravity",
+	{ "Physics.Simulation.setGravity",
 	  "Sets gravity for the WHOLE physics world, not for one entity. The default "
 	  "is (0, -9.81, 0)." },
-	{ "physics.getGravity",
+	{ "Physics.Simulation.gravity",
 	  "The physics world's gravity vector." },
-	{ "physics.setPosition",
-	  "Teleports the entity's physics body and its transform to this position in "
-	  "one step. Nothing sweeps on the way, and the velocity is kept — Set Position "
-	  "And Stop is the respawn variant." },
-	{ "physics.setPositionAndReset",
-	  "Teleports like Set Position and zeroes the velocity on arrival. What a "
-	  "respawn wants, so a player put back at a checkpoint does not keep the fall "
-	  "that killed them." },
-	{ "physics.hasPhysics",
+	{ "Physics.Body.teleport",
+	  "Teleports the entity's physics body and its transform to this LOCAL "
+	  "position in one step. Nothing sweeps on the way. Reset Velocity zeroes the "
+	  "linear and angular velocity on arrival — what a respawn wants, so a player "
+	  "put back at a checkpoint does not keep the fall that killed them." },
+	{ "Physics.Body.hasBody",
 	  "Whether the entity has a rigid body or a character controller at all. False "
 	  "without a physics world, and the honest answer to why a force did nothing." },
 
@@ -280,70 +260,70 @@ namespace
 	  "not declared." },
 
 	// ── Animator ─────────────────────────────────────────────────────────────
-	{ "animator.setParam",
+	{ "Animation.Animator.setParam",
 	  "Writes a named parameter of the entity's animator state machine — the "
 	  "values its transitions test. This is how gameplay drives animation: set "
 	  "Speed, let the graph decide between walk and run." },
-	{ "animator.getParam",
+	{ "Animation.Animator.param",
 	  "Reads a named animator parameter back. 0 for an unknown name or an entity "
 	  "without an animator." },
-	{ "animator.getState",
+	{ "Animation.Animator.state",
 	  "The name of the state playing right now, as the animator asset spells it. "
 	  "Empty when there is no state machine." },
-	{ "animator.notifiesOf",
-	  "The notify names written on an animation clip's timeline, by the clip's "
-	  "asset path. Notify names are free text with nothing checking them, so a "
+	{ "Animation.Animator.notifiesOf",
+	  "The notify names written on an animation clip's timeline, for the clip "
+	  "picked in the Clip pin. Notify names are free text with nothing checking them, so a "
 	  "misspelled one fires nothing and says nothing — this is how to see what a "
 	  "clip actually carries. Empty for an unknown path or a clip without any." },
-	{ "animator.setLayerWeight",
+	{ "Animation.Animator.setLayerWeight",
 	  "How strongly one animation layer is laid over the base pose, 0 to 1. The "
 	  "layer is named the way it is named in the Animation Layers component — by "
 	  "name and not by position, because reordering the stack must not silently "
 	  "fade a different body part. Clamped; unknown names do nothing." },
-	{ "animator.getLayerWeight",
+	{ "Animation.Animator.layerWeight",
 	  "The weight an animation layer is currently at. 0 for an unknown layer or "
 	  "an entity without an Animation Layers component." },
-	{ "animator.playLayer",
+	{ "Animation.Animator.playLayer",
 	  "Restarts one layer's own playhead at 0, so a one-shot layer (a reload, a "
 	  "flinch) plays again instead of resuming where it stopped. The weight is "
 	  "left alone: fading in is a separate decision and usually takes frames." },
-	{ "animator.layerNames",
+	{ "Animation.Animator.layerNames",
 	  "The layer names on an entity, in the order they are laid onto the base "
 	  "pose. Layer names are free text with nothing checking them, so this is how "
 	  "to see what a character actually carries." },
 
 	// ── Sequence ─────────────────────────────────────────────────────────────
-	{ "sequence.play",
+	{ "Animation.Sequence.play",
 	  "Starts the cutscene on the entity's Sequence Player — from the top, from "
 	  "where Set Sequence Time put it, or on from a pause. Started is false when "
 	  "the entity has no Sequence Player or is switched off. When the cutscene is "
 	  "over, the entity receives the animation notify \"SequenceFinished\"." },
-	{ "sequence.pause",
+	{ "Animation.Sequence.pause",
 	  "Holds the cutscene's clock and its sounds. The actors, the camera and the "
 	  "input lock stay with the cutscene; Play Sequence carries on from here." },
-	{ "sequence.stop",
+	{ "Animation.Sequence.stop",
 	  "Ends the cutscene and rewinds it to 0: its sounds stop, the camera goes "
 	  "back to gameplay and the input lock lifts. A cutscene that was running "
 	  "sends \"SequenceFinished\" — so a skip button is this node, and whatever "
 	  "waits for the end runs after a skip too." },
-	{ "sequence.setTime",
+	{ "Animation.Sequence.setTime",
 	  "Jumps the cutscene to a time in seconds. Nothing between the old and the "
 	  "new time fires or sounds. Clamped to the sequence's length, wrapped for a "
 	  "looping player; a stopped cutscene shows the new moment once." },
-	{ "sequence.getTime",
+	{ "Animation.Sequence.time",
 	  "Where the cutscene's playhead stands, in seconds. 0 for an entity without "
 	  "a Sequence Player." },
-	{ "sequence.duration",
+	{ "Animation.Sequence.duration",
 	  "How long the entity's sequence is, in seconds. 0 while the sequence is "
 	  "still loading and for an entity without a Sequence Player." },
-	{ "sequence.isPlaying",
+	{ "Animation.Sequence.isPlaying",
 	  "True while the cutscene's clock runs. False when it is stopped, finished "
 	  "or paused." },
-	{ "sequence.bindSlot",
+	{ "Animation.Sequence.bindSlot",
 	  "Plays one of the sequence's actors with a different entity — how \"the "
 	  "player\", spawned at runtime, gets into a cutscene authored against a "
 	  "stand-in. Binding is the actor's name in the sequence, not a number. "
-	  "Works before the sequence has loaded; a target of 0 puts the authored "
+	  "Works before the sequence has loaded; an empty target puts the authored "
 	  "actor back." },
 
 	// ── Particles ────────────────────────────────────────────────────────────

@@ -1047,11 +1047,11 @@ TEST_CASE("PyScriptBackend: finalizer touching freed physics during teardown is 
     PyBackend py(world);
 
     static const char* kFinalizer = R"py(
-import horizon
+import horizon, Engine
 class F(horizon.Behavior):
     def __del__(self):
-        horizon.setVelocity(self.entity_id, 1.0, 2.0, 3.0)
-        horizon.isGrounded(self.entity_id)
+        Engine.Physics.Body.setVelocity(self.entity_id, Engine.Vec3(1.0, 2.0, 3.0))
+        Engine.Physics.Body.hasBody(self.entity_id)
 )py";
     REQUIRE(py->loadScript("f", kFinalizer));
     {
@@ -1770,6 +1770,70 @@ TEST_CASE("ScriptContext: the manual's Python water example runs, and rings wher
     }
     CHECK(scripted >= 1);
     CHECK(phys.pollWaterEvents().empty());                               // the dispatch took the news
+}
+
+// Engine.Physics from Python: a raycast past an excluded entity (handles are ints,
+// so a list of them is a list), the hit's point as an Engine.Vec3, and the
+// collision event with its Contact as a dict.
+static const char* kPyPhysics = R"py(import horizon, Engine
+
+class Probe(horizon.Behavior):
+    def on_start(self):
+        Q = Engine.Physics.Query
+        hit, e, p, n, d, layer = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0))
+        assert hit and e == TOP, (hit, e)
+        hit, e, p, n, d, layer = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 65535, [Engine.Entity(TOP)])
+        assert e == BOTTOM and abs(p.y - 0.5) < 0.05, (e, p)
+        assert not Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 0)[0]
+        assert Engine.Entity(TOP).body().hasBody()
+        assert Engine.Physics.JointType.Distance == 4
+        self.heard = None
+
+    def onCollisionEnter(self, other, contact):
+        self.heard = (other, contact["normal"])
+        Engine.World.Transform.setPosition(OUT, 1, abs(contact["normal"][1]), other)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Physics queries and onCollisionEnter with its Contact (Python)")
+{
+    HorizonWorld world;
+    auto box = [&](const char* name, const glm::vec3& pos, RigidBodyType type) {
+        const auto e = world.createEntity(name);
+        TransformComponent t; t.position = pos; t.scale = { 1.0f, 1.0f, 1.0f };
+        world.registry().emplace<TransformComponent>(e, t);
+        RigidBodyComponent rb; rb.type = type; rb.mass = 1.0f;
+        world.registry().emplace<RigidBodyComponent>(e, rb);
+        return e;
+    };
+    const auto top    = box("Top", { 0.0f, 4.0f, 0.0f }, RigidBodyType::Dynamic);
+    const auto bottom = box("Bottom", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    const auto out = makeEntity(world, "Out");   // where the handler writes what it heard
+    PhysicsWorld phys;
+    phys.initialize(world);
+
+    ScriptContext ctx(world);
+    ctx.setPhysicsWorld(&phys);
+    const std::string source = "OUT = " + std::to_string(static_cast<uint32_t>(out)) +
+                               "\nTOP = " + std::to_string(static_cast<uint32_t>(top)) +
+                               "\nBOTTOM = " + std::to_string(static_cast<uint32_t>(bottom)) + "\n" + kPyPhysics;
+    REQUIRE(ctx.loadScript("pyphysics", source.c_str(), HE::ScriptLanguage::Python));
+    const auto id = ctx.createInstance("pyphysics", bottom);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    CHECK(ctx.callOnStart(id));
+    INFO("python said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+
+    // The top box falls onto the bottom one: the bottom's script hears it.
+    for (int i = 0; i < 120; ++i)
+    {
+        phys.step(world, 1.0f / 60.0f);
+        CollisionSystem::dispatch(phys, world, ctx, { { static_cast<uint32_t>(bottom), id } });
+    }
+    CHECK(ctx.lastError().empty());
+    const auto& t = world.registry().get<TransformComponent>(out);
+    CHECK(t.position.x == doctest::Approx(1.0f));
+    CHECK(t.position.y == doctest::Approx(1.0f).epsilon(0.02));             // the flat contact's normal
+    CHECK(t.position.z == doctest::Approx(static_cast<float>(static_cast<uint32_t>(top))));
 }
 
 #endif // HE_HAVE_PYTHON

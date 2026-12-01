@@ -93,11 +93,23 @@ public:
         else (void)other;
     }
 
-    // World.Water's events reach every engine class the engine hands them to.
+#define HE_NATIVE_ENTITY_HOOK(hook, T, conv)                                                \
+    void hook(T arg) override                                                              \
+    { if constexpr (kEntity) { HE::api::Scope s(m_ctx); m_obj.hook(conv); } else (void)arg; }
+    HE_NATIVE_ENTITY_HOOK(onBeginOverlap, int, ::Engine::Entity(static_cast<uint32_t>(arg)))
+    HE_NATIVE_ENTITY_HOOK(onEndOverlap, int, ::Engine::Entity(static_cast<uint32_t>(arg)))
+    HE_NATIVE_ENTITY_HOOK(onAnimationNotify, const std::string&, arg)
+    HE_NATIVE_ENTITY_HOOK(onAnimationNotifyBegin, const std::string&, arg)
+    HE_NATIVE_ENTITY_HOOK(onAnimationNotifyEnd, const std::string&, arg)
+#undef HE_NATIVE_ENTITY_HOOK
+
+    // World.Water's and Physics.Joint's events reach every engine class the engine hands them to.
     void onEnterWater(int entity, float speed, const glm::vec3& position) override
     { HE::api::Scope s(m_ctx); m_obj.onEnterWater(::Engine::Entity(static_cast<uint32_t>(entity)), speed, position); }
     void onLeaveWater(int entity, float speed, const glm::vec3& position) override
     { HE::api::Scope s(m_ctx); m_obj.onLeaveWater(::Engine::Entity(static_cast<uint32_t>(entity)), speed, position); }
+    void onJointBroken(int a, int b) override
+    { HE::api::Scope s(m_ctx); m_obj.onJointBroken(::Engine::Entity(static_cast<uint32_t>(a)), ::Engine::Entity(static_cast<uint32_t>(b))); }
 
     // ── Widgets ──
 #define HE_NATIVE_WIDGET_HOOK(hook, call)                                                   \

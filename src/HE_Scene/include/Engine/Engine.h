@@ -33,6 +33,12 @@
 #include <Engine/Audio/AudioBus.h>
 #include <Engine/Settings/Settings.h>
 #include <Engine/Physics/Contact.h>
+#include <Engine/Physics/Body.h>
+#include <Engine/Physics/Query.h>
+#include <Engine/Physics/Joint.h>
+#include <Engine/Physics/Simulation.h>
+#include <Engine/Animation/Animator.h>
+#include <Engine/Animation/Sequence.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
 #include <Engine/Gameplay/PlayerCharacter.h>

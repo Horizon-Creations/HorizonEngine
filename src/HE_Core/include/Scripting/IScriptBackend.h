@@ -51,19 +51,8 @@ public:
     // define the handler; false + lastError() on script runtime errors.
     virtual bool callOnStart(InstanceId id) = 0;
     virtual bool callOnUpdate(InstanceId id, float dt) = 0;
-    virtual bool callOnCollisionEnter(InstanceId id, uint32_t otherEntityId) = 0;
-    virtual bool callOnCollisionExit(InstanceId id, uint32_t otherEntityId) = 0;
-    // Trigger contacts (ColliderComponent::isTrigger on either side), the pair
-    // HorizonCode surfaces as OnBeginOverlap / OnEndOverlap. NOT pure: a backend
-    // that predates them keeps compiling and simply never delivers one, which is
-    // the same "script does not define the handler" answer as above.
-    //
-    // The blocking pair above still fires for BOTH kinds of contact, so no
-    // existing script loses an event by this being added.
-    virtual bool callOnBeginOverlap(InstanceId id, uint32_t otherEntityId)
-    { (void)id; (void)otherEntityId; return true; }
-    virtual bool callOnEndOverlap(InstanceId id, uint32_t otherEntityId)
-    { (void)id; (void)otherEntityId; return true; }
+    // The contact events (onCollisionEnter(self, other, contact), onBeginOverlap…)
+    // and onJointBroken arrive through callRpc (CollisionSystem::dispatch).
     // Animation notifies: an event the artist put on a clip's timeline, arriving
     // as the playhead sweeps over it. The name is the whole payload. Begin/End
     // are the two edges of a notify STATE (a hit window, an invulnerability);

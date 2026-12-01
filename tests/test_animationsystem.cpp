@@ -744,27 +744,27 @@ TEST_CASE("EngineApi animator.* is what makes the state machine steerable")
     using V = HorizonCode::Value;
 
     // Reading an unset parameter is 0, not an error.
-    CHECK(call("animator.getParam", { V::ofInt((int)eid), V::ofString("nope") })[0].f
+    CHECK(call("Animation.Animator.param", { V::ofInt((int)eid), V::ofString("nope") })[0].f
           == doctest::Approx(0.0f));
-    CHECK(call("animator.getState", { V::ofInt((int)eid) })[0].s == "Idle");
+    CHECK(call("Animation.Animator.state", { V::ofInt((int)eid) })[0].s == "Idle");
 
     // Set it the way gameplay code would, then let the animation phase run.
-    call("animator.setParam", { V::ofInt((int)eid), V::ofString("speed"), V::ofFloat(1.0f) });
-    CHECK(call("animator.getParam", { V::ofInt((int)eid), V::ofString("speed") })[0].f
+    call("Animation.Animator.setParam", { V::ofInt((int)eid), V::ofString("speed"), V::ofFloat(1.0f) });
+    CHECK(call("Animation.Animator.param", { V::ofInt((int)eid), V::ofString("speed") })[0].f
           == doctest::Approx(1.0f));
 
     SceneSystems::tickAnimation(world, cm, 0.016f);
     // A zero-length transition lands immediately, so the state is observable
     // through the same API in the very next call.
-    CHECK(call("animator.getState", { V::ofInt((int)eid) })[0].s == "Walk");
+    CHECK(call("Animation.Animator.state", { V::ofInt((int)eid) })[0].s == "Walk");
 
     // An entity without a state machine answers instead of crashing.
     entt::entity bare = world.createEntity();
     world.addComponent(bare, TransformComponent{});
     const auto bid = (int)(HE::api::Entity)bare;
-    CHECK_NOTHROW(call("animator.setParam", { V::ofInt(bid), V::ofString("x"), V::ofFloat(1.0f) }));
-    CHECK(call("animator.getParam", { V::ofInt(bid), V::ofString("x") })[0].f == doctest::Approx(0.0f));
-    CHECK(call("animator.getState", { V::ofInt(bid) })[0].s == "");
+    CHECK_NOTHROW(call("Animation.Animator.setParam", { V::ofInt(bid), V::ofString("x"), V::ofFloat(1.0f) }));
+    CHECK(call("Animation.Animator.param", { V::ofInt(bid), V::ofString("x") })[0].f == doctest::Approx(0.0f));
+    CHECK(call("Animation.Animator.state", { V::ofInt(bid) })[0].s == "");
 }
 
 TEST_CASE("AnimationStateMachineSystem transition fires when param exceeds threshold")

@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <functional>
@@ -460,6 +461,9 @@ public:
     // caller meant. Triggers ARE reported, as they always were; callers that
     // care check the hit entity.
     //
+    // `excluded` skips every listed entity as `ignoreEntityId` skips one (the
+    // public API's Physics::Query takes a list); the same on every query below.
+    //
     // `layerMask` narrows what the ray may see to the channels whose bit is set
     // (kAllLayers = every one, and the parameter is last so no existing caller
     // changes). The filter sits in Jolt's OBJECT-LAYER slot, ahead of the narrow
@@ -469,7 +473,8 @@ public:
                        const glm::vec3& direction,
                        float            maxDistance = 1000.0f,
                        uint32_t         ignoreEntityId = kNoEntity,
-                       uint32_t         layerMask = kAllLayers) const;
+                       uint32_t         layerMask = kAllLayers,
+                       std::span<const uint32_t> excluded = {}) const;
 
     // Sweep a sphere of `radius` from `origin` along `direction` up to
     // `maxDistance` metres, and report the first thing it touches.
@@ -489,7 +494,8 @@ public:
                           float            radius,
                           float            maxDistance,
                           uint32_t         ignoreEntityId = kNoEntity,
-                          uint32_t         layerMask = kAllLayers) const;
+                          uint32_t         layerMask = kAllLayers,
+                          std::span<const uint32_t> excluded = {}) const;
 
     // Every entity whose body overlaps a sphere at `center`. This is the query
     // an explosion and a melee swing are built from: everything in range in one
@@ -508,7 +514,8 @@ public:
     std::vector<uint32_t> overlapSphere(const glm::vec3& center,
                                         float            radius,
                                         uint32_t         ignoreEntityId = kNoEntity,
-                                        uint32_t         layerMask = kAllLayers) const;
+                                        uint32_t         layerMask = kAllLayers,
+                                        std::span<const uint32_t> excluded = {}) const;
 
     // ── The same two questions, asked with a shape that has an orientation ───
     // A sphere is the only shape that needs no rotation, which is why it came
@@ -537,7 +544,8 @@ public:
                        const glm::vec3& direction,
                        float            maxDistance,
                        uint32_t         ignoreEntityId = kNoEntity,
-                       uint32_t         layerMask = kAllLayers) const;
+                       uint32_t         layerMask = kAllLayers,
+                       std::span<const uint32_t> excluded = {}) const;
 
     // `height` is the FULL height including both caps, the same number
     // ColliderComponent::height carries — so a character's capsule can be swept
@@ -551,20 +559,23 @@ public:
                            const glm::vec3& direction,
                            float            maxDistance,
                            uint32_t         ignoreEntityId = kNoEntity,
-                           uint32_t         layerMask = kAllLayers) const;
+                           uint32_t         layerMask = kAllLayers,
+                           std::span<const uint32_t> excluded = {}) const;
 
     std::vector<uint32_t> overlapBox(const glm::vec3& center,
                                      const glm::vec3& halfExtents,
                                      const glm::vec3& rotationEuler,
                                      uint32_t         ignoreEntityId = kNoEntity,
-                                     uint32_t         layerMask = kAllLayers) const;
+                                     uint32_t         layerMask = kAllLayers,
+                                     std::span<const uint32_t> excluded = {}) const;
 
     std::vector<uint32_t> overlapCapsule(const glm::vec3& center,
                                          float            radius,
                                          float            height,
                                          const glm::vec3& rotationEuler,
                                          uint32_t         ignoreEntityId = kNoEntity,
-                                         uint32_t         layerMask = kAllLayers) const;
+                                         uint32_t         layerMask = kAllLayers,
+                                         std::span<const uint32_t> excluded = {}) const;
 
     // Every body along the ray, not just the first — a bullet that passes
     // through two enemies, a line of sight that has to know it crossed glass
@@ -585,7 +596,8 @@ public:
                                        const glm::vec3& direction,
                                        float            maxDistance = 1000.0f,
                                        uint32_t         ignoreEntityId = kNoEntity,
-                                       uint32_t         layerMask = kAllLayers) const;
+                                       uint32_t         layerMask = kAllLayers,
+                                       std::span<const uint32_t> excluded = {}) const;
 
     // ── Rigid bodies: the write half ─────────────────────────────────────────
     // What makes a crate pushable from a script. Each addresses the body the

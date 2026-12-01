@@ -761,12 +761,7 @@ void setWorldPosition(Ctx& c, Entity e, const glm::vec3& p)
 
 // ── Physics ──────────────────────────────────────────────────────────────────
 namespace physics {
-// One conversion for all four cast entries. ScriptApi::RaycastResult does not
-// carry the channel and cannot grow one — it is the shape the flat Lua/Python
-// bindings return, and those are frozen (adding a field there changes a
-// script-visible arity, see the note in ScriptContext.cpp). So raycast reaches
-// PhysicsWorld directly like the others, and this is the single place that knows
-// how a PhysicsWorld hit becomes an api hit.
+// The single place that knows how a PhysicsWorld hit becomes an api hit.
 static RaycastHit toApiHit(const PhysicsWorld::RaycastHit& r)
 {
     return { r.hit, r.entityId, r.point, r.normal, r.distance, static_cast<int>(r.layer) };
@@ -790,23 +785,26 @@ std::vector<Entity> overlapSphere(Ctx& c, const glm::vec3& center, float radius)
 // rather than trusted to be sixteen bits: a negative value is every bit set,
 // which reads as "every channel" — the same thing the unmasked call does, and
 // the harmless answer for a number nobody meant.
-RaycastHit raycastLayers(Ctx& c, const glm::vec3& o, const glm::vec3& d, float maxDist, int layerMask)
+RaycastHit raycastLayers(Ctx& c, const glm::vec3& o, const glm::vec3& d, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->raycast(o, d, maxDist, PhysicsWorld::kNoEntity,
-                                       static_cast<uint32_t>(layerMask)));
+                                       static_cast<uint32_t>(layerMask), excluded));
 }
 RaycastHit sphereCastLayers(Ctx& c, const glm::vec3& o, const glm::vec3& d,
-                            float radius, float maxDist, int layerMask)
+                            float radius, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->sphereCast(o, d, radius, maxDist, PhysicsWorld::kNoEntity,
-                                          static_cast<uint32_t>(layerMask)));
+                                          static_cast<uint32_t>(layerMask), excluded));
 }
-std::vector<Entity> overlapSphereLayers(Ctx& c, const glm::vec3& center, float radius, int layerMask)
+std::vector<Entity> overlapSphereLayers(Ctx& c, const glm::vec3& center, float radius, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     return c.physics ? c.physics->overlapSphere(center, radius, PhysicsWorld::kNoEntity,
-                                                static_cast<uint32_t>(layerMask))
+                                                static_cast<uint32_t>(layerMask), excluded)
                      : std::vector<Entity>{};
 }
 
@@ -815,43 +813,48 @@ std::vector<Entity> overlapSphereLayers(Ctx& c, const glm::vec3& center, float r
 // seven inputs, and the invariant test in test_engine_api holds every cppCall to
 // the arity its row declares.
 RaycastHit boxCast(Ctx& c, const glm::vec3& origin, const glm::vec3& halfExtents,
-                   const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask)
+                   const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->boxCast(origin, halfExtents, rotation, d, maxDist,
-                                       PhysicsWorld::kNoEntity, static_cast<uint32_t>(layerMask)));
+                                       PhysicsWorld::kNoEntity, static_cast<uint32_t>(layerMask), excluded));
 }
 RaycastHit capsuleCast(Ctx& c, const glm::vec3& origin, float radius, float height,
-                       const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask)
+                       const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->capsuleCast(origin, radius, height, rotation, d, maxDist,
                                            PhysicsWorld::kNoEntity,
-                                           static_cast<uint32_t>(layerMask)));
+                                           static_cast<uint32_t>(layerMask), excluded));
 }
 std::vector<Entity> overlapBox(Ctx& c, const glm::vec3& center, const glm::vec3& halfExtents,
-                               const glm::vec3& rotation, int layerMask)
+                               const glm::vec3& rotation, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     return c.physics ? c.physics->overlapBox(center, halfExtents, rotation,
                                              PhysicsWorld::kNoEntity,
-                                             static_cast<uint32_t>(layerMask))
+                                             static_cast<uint32_t>(layerMask), excluded)
                      : std::vector<Entity>{};
 }
 std::vector<Entity> overlapCapsule(Ctx& c, const glm::vec3& center, float radius, float height,
-                                   const glm::vec3& rotation, int layerMask)
+                                   const glm::vec3& rotation, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     return c.physics ? c.physics->overlapCapsule(center, radius, height, rotation,
                                                  PhysicsWorld::kNoEntity,
-                                                 static_cast<uint32_t>(layerMask))
+                                                 static_cast<uint32_t>(layerMask), excluded)
                      : std::vector<Entity>{};
 }
 std::vector<RaycastHit> raycastAll(Ctx& c, const glm::vec3& o, const glm::vec3& d,
-                                   float maxDist, int layerMask)
+                                   float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     std::vector<RaycastHit> out;
     if (!c.physics) return out;
     const auto hits = c.physics->raycastAll(o, d, maxDist, PhysicsWorld::kNoEntity,
-                                            static_cast<uint32_t>(layerMask));
+                                            static_cast<uint32_t>(layerMask), excluded);
     out.reserve(hits.size());
     for (const auto& h : hits) out.push_back(toApiHit(h));
     return out;
@@ -951,14 +954,6 @@ bool setJointCollideConnected(Ctx& c, Entity a, bool collide)
 {
     return c.physics && c.world &&
            c.physics->setJointCollideConnected(*c.world, static_cast<uint32_t>(a), collide);
-}
-std::vector<BrokenJoint> pollJointBroken(Ctx& c)
-{
-    std::vector<BrokenJoint> out;
-    if (!c.physics) return out;
-    for (const auto& ev : c.physics->pollJointBroken())
-        out.push_back({ static_cast<Entity>(ev.entityA), static_cast<Entity>(ev.entityB) });
-    return out;
 }
 } // namespace physics
 
@@ -1153,7 +1148,7 @@ void bindSlot(Ctx& c, Entity e, const std::string& binding, Entity target)
         {
             // Not read as 0: clearing would put the asset's own actor back,
             // which is not what a script binding a despawned character meant.
-            HE_LOG_WARN(Script, "sequence.bindSlot: entity %u does not exist — binding \"%s\" left as it was",
+            HE_LOG_WARN(Script, "Animation.Sequence.bindSlot: entity %u does not exist — binding \"%s\" left as it was",
                         static_cast<unsigned>(target), binding.c_str());
             return;
         }
@@ -6526,279 +6521,6 @@ const std::vector<ApiFn>& registry()
     {
         std::vector<ApiFn> t;
 
-        // Physics
-        // `layer` is the SIXTH output and was appended, not inserted. A saved
-        // graph draws the outputs its own copy of the descriptor names, and both
-        // the interpreter and the codegen read a result BY INDEX with a bounds
-        // check — so an appended output is invisible to a node that predates it,
-        // while an inserted one would have shifted every wire after it. (Inputs
-        // are the dangerous direction; see physics.raycastLayers below.)
-        t.push_back({ "physics.raycast", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::raycast",
-            [](Ctx& c, const VV& a){ auto r = physics::raycast(c, aV3(a, 0), aV3(a, 1), aF(a, 2));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.setVelocity", "Physics", true, {{"entity", P::Int}, {"velocity", P::Vec3}}, {}, "HE::api::physics::setVelocity",
-            [](Ctx& c, const VV& a){ physics::setVelocity(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "physics.isGrounded", "Physics", false, {{"entity", P::Int}}, {{"grounded", P::Bool}}, "HE::api::physics::isGrounded",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::isGrounded(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "physics.sphereCast", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"radius", P::Float}, {"maxDistance", P::Float}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::sphereCast",
-            [](Ctx& c, const VV& a){ auto r = physics::sphereCast(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aF(a, 3));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.overlapSphere", "Physics", false,
-            {{"center", P::Vec3}, {"radius", P::Float}}, {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapSphere",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapSphere(c, aV3(a, 0), aF(a, 1)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        // The same three queries restricted to a set of collision channels, as
-        // THREE MORE NAMES rather than one more parameter on the three above.
-        // The reason is the saved graph: a node keeps its own copy of the
-        // parameter list, and a node that predates a new parameter simply passes
-        // one argument fewer — the codegen pads with a zero literal and the
-        // interpreter's readers answer zero for an argument that is not there.
-        // Zero for a channel MASK means "see nothing", so every existing
-        // Raycast node in every existing project would have kept its shape and
-        // silently stopped hitting anything. The C++ side takes a defaulted
-        // parameter instead, because no stored caller exists there.
-        t.push_back({ "physics.raycastLayers", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::raycastLayers",
-            [](Ctx& c, const VV& a){ auto r = physics::raycastLayers(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aI(a, 3));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.sphereCastLayers", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"radius", P::Float}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::sphereCastLayers",
-            [](Ctx& c, const VV& a){ auto r = physics::sphereCastLayers(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aF(a, 3), aI(a, 4));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.overlapSphereLayers", "Physics", false,
-            {{"center", P::Vec3}, {"radius", P::Float}, {"layerMask", P::Int}}, {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapSphereLayers",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapSphereLayers(c, aV3(a, 0), aF(a, 1), aI(a, 2)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        // ── The oriented shapes ──────────────────────────────────────────────
-        // These carry `layerMask` from their first day, so they will never need
-        // a "(Layers)" twin the way the three sphere rows above did. `rotation`
-        // is an Euler triple in degrees, the same thing the Details panel shows
-        // for an entity — a Vec3 rather than a quaternion because the graph has
-        // no quaternion and because nobody types one by hand.
-        t.push_back({ "physics.boxCast", "Physics", false,
-            {{"origin", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3},
-             {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::boxCast",
-            [](Ctx& c, const VV& a){ auto r = physics::boxCast(c, aV3(a, 0), aV3(a, 1), aV3(a, 2), aV3(a, 3), aF(a, 4), aI(a, 5));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.capsuleCast", "Physics", false,
-            {{"origin", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3},
-             {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::capsuleCast",
-            [](Ctx& c, const VV& a){ auto r = physics::capsuleCast(c, aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3), aV3(a, 4), aF(a, 5), aI(a, 6));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.overlapBox", "Physics", false,
-            {{"center", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3}, {"layerMask", P::Int}},
-            {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapBox",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapBox(c, aV3(a, 0), aV3(a, 1), aV3(a, 2), aI(a, 3)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "physics.overlapCapsule", "Physics", false,
-            {{"center", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3}, {"layerMask", P::Int}},
-            {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapCapsule",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapCapsule(c, aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3), aI(a, 4)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        // Five PARALLEL arrays, not one array of hits: a graph value carries a
-        // list of ONE type and there is no list of structs, so the hit has to be
-        // taken apart. Index i of each names the same hit and all five are the
-        // same length, which is what makes a For Each over Entities able to read
-        // the other four by the loop's index.
-        t.push_back({ "physics.raycastAll", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"entities", P::Int, /*isArray=*/true}, {"points", P::Vec3, /*isArray=*/true},
-             {"normals", P::Vec3, /*isArray=*/true}, {"distances", P::Float, /*isArray=*/true},
-             {"layers", P::Int, /*isArray=*/true}},
-            "HE::api::physics::raycastAll",
-            [](Ctx& c, const VV& a){
-                Value entities; entities.isArray = true; entities.type = P::Int;
-                Value points;   points.isArray   = true; points.type   = P::Vec3;
-                Value normals;  normals.isArray  = true; normals.type  = P::Vec3;
-                Value dists;    dists.isArray    = true; dists.type    = P::Float;
-                Value layers;   layers.isArray   = true; layers.type   = P::Int;
-                for (const auto& h : physics::raycastAll(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aI(a, 3)))
-                {
-                    entities.items.push_back(Value::ofInt((int)h.entity));
-                    points.items.push_back(v3(h.point));
-                    normals.items.push_back(v3(h.normal));
-                    dists.items.push_back(Value::ofFloat(h.distance));
-                    layers.items.push_back(Value::ofInt(h.layer));
-                }
-                return VV{ std::move(entities), std::move(points), std::move(normals),
-                           std::move(dists), std::move(layers) }; } });
-        t.push_back({ "physics.addForce", "Physics", true, {{"entity", P::Int}, {"force", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::addForce",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addForce(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.addImpulse", "Physics", true, {{"entity", P::Int}, {"impulse", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::addImpulse",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addImpulse(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.addTorque", "Physics", true, {{"entity", P::Int}, {"torque", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::addTorque",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addTorque(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        // The point is a WORLD position, unlike setPosition's below — argued in
-        // the header, and the reason these two do not convert anything.
-        t.push_back({ "physics.addForceAtPosition", "Physics", true,
-            {{"entity", P::Int}, {"force", P::Vec3}, {"position", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::physics::addForceAtPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addForceAtPosition(c, (Entity)aI(a, 0), aV3(a, 1), aV3(a, 2))) }; } });
-        t.push_back({ "physics.addImpulseAtPosition", "Physics", true,
-            {{"entity", P::Int}, {"impulse", P::Vec3}, {"position", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::physics::addImpulseAtPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addImpulseAtPosition(c, (Entity)aI(a, 0), aV3(a, 1), aV3(a, 2))) }; } });
-        t.push_back({ "physics.getVelocity", "Physics", false, {{"entity", P::Int}}, {{"velocity", P::Vec3}}, "HE::api::physics::getVelocity",
-            [](Ctx& c, const VV& a){ return VV{ v3(physics::getVelocity(c, (Entity)aI(a, 0))) }; } });
-        // Radians per second, not degrees — the one rate on this surface, said
-        // again in the node description because nobody expects it.
-        t.push_back({ "physics.setAngularVelocity", "Physics", true,
-            {{"entity", P::Int}, {"angularVelocity", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::physics::setAngularVelocity",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setAngularVelocity(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.getAngularVelocity", "Physics", false,
-            {{"entity", P::Int}}, {{"angularVelocity", P::Vec3}},
-            "HE::api::physics::getAngularVelocity",
-            [](Ctx& c, const VV& a){ return VV{ v3(physics::getAngularVelocity(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "physics.setGravity", "Physics", true, {{"gravity", P::Vec3}}, {}, "HE::api::physics::setGravity",
-            [](Ctx& c, const VV& a){ physics::setGravity(c, aV3(a, 0)); return VV{}; } });
-        t.push_back({ "physics.getGravity", "Physics", false, {}, {{"gravity", P::Vec3}}, "HE::api::physics::getGravity",
-            [](Ctx& c, const VV&){ return VV{ v3(physics::getGravity(c)) }; } });
-        // The teleport. A Vec3 parameter spreads as three numbers on the text
-        // bindings, so from Lua and Python these read setPosition(entity, x, y, z)
-        // — the shape the rest of the flat surface already has.
-        t.push_back({ "physics.setPosition", "Physics", true, {{"entity", P::Int}, {"position", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::setPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setPosition(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.setPositionAndReset", "Physics", true, {{"entity", P::Int}, {"position", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::setPositionAndReset",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setPositionAndReset(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.hasPhysics", "Physics", false, {{"entity", P::Int}}, {{"has", P::Bool}}, "HE::api::physics::hasPhysics",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::hasPhysics(c, (Entity)aI(a, 0))) }; } });
-        // Joints. Every field the five types read is a parameter from the first
-        // day — a stored node cannot grow an input later, and this row would
-        // otherwise need a second name to gain the one field it forgot. Which of
-        // them a given type reads is on JointComponent; the description below
-        // says the short version.
-        t.push_back({ "physics.addJoint", "Physics", true,
-            {{"entityA", P::Int}, {"entityB", P::Int}, {"type", P::Int},
-             {"anchorA", P::Vec3}, {"anchorB", P::Vec3}, {"axis", P::Vec3},
-             {"minLimit", P::Float}, {"maxLimit", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::physics::addJoint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addJoint(
-                c, (Entity)aI(a, 0), (Entity)aI(a, 1), aI(a, 2), aV3(a, 3), aV3(a, 4),
-                aV3(a, 5), aF(a, 6), aF(a, 7))) }; } });
-        t.push_back({ "physics.removeJoint", "Physics", true,
-            {{"entity", P::Int}}, {{"ok", P::Bool}}, "HE::api::physics::removeJoint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::removeJoint(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "physics.hasJoint", "Physics", false,
-            {{"entity", P::Int}}, {{"has", P::Bool}}, "HE::api::physics::hasJoint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::hasJoint(c, (Entity)aI(a, 0))) }; } });
-        // The three settings addJoint does not take, each its own row rather
-        // than four more of its parameters: a stored node cannot grow an input,
-        // and all three are things a game changes while it runs anyway.
-        t.push_back({ "physics.setJointMotor", "Physics", true,
-            {{"entity", P::Int}, {"targetSpeed", P::Float}, {"maxForce", P::Float}},
-            {{"ok", P::Bool}}, "HE::api::physics::setJointMotor",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setJointMotor(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "physics.setJointBreakForce", "Physics", true,
-            {{"entity", P::Int}, {"breakForce", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::physics::setJointBreakForce",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setJointBreakForce(
-                c, (Entity)aI(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "physics.setJointCollideConnected", "Physics", true,
-            {{"entity", P::Int}, {"collide", P::Bool}}, {{"ok", P::Bool}},
-            "HE::api::physics::setJointCollideConnected",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setJointCollideConnected(
-                c, (Entity)aI(a, 0), aB(a, 1))) }; } });
-        // Two PARALLEL arrays for the same reason raycastAll has five: a graph
-        // value is a list of ONE type. Index i of each names the same broken
-        // joint. Drained once, here — a second row that drained the same queue
-        // would hand whichever ran second an empty list.
-        t.push_back({ "physics.pollJointBroken", "Physics", true,
-            {}, {{"entitiesA", P::Int, /*isArray=*/true}, {"entitiesB", P::Int, /*isArray=*/true}},
-            "HE::api::physics::pollJointBroken",
-            [](Ctx& c, const VV&){
-                Value as; as.isArray = true; as.type = P::Int;
-                Value bs; bs.isArray = true; bs.type = P::Int;
-                for (const auto& j : physics::pollJointBroken(c))
-                {
-                    as.items.push_back(Value::ofInt((int)j.a));
-                    bs.items.push_back(Value::ofInt((int)j.b));
-                }
-                return VV{ std::move(as), std::move(bs) }; } });
-
-        // Animator — the state machine's parameters, and the only way to steer it
-        t.push_back({ "animator.setParam", "Animator", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Float}}, {}, "HE::api::animator::setParam",
-            [](Ctx& c, const VV& a){ animator::setParam(c, (Entity)aI(a, 0), aS(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "animator.getParam", "Animator", false, {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Float}}, "HE::api::animator::getParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(animator::getParam(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "animator.getState", "Animator", false, {{"entity", P::Int}}, {{"state", P::String}}, "HE::api::animator::getState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(animator::getState(c, (Entity)aI(a, 0))) }; } });
-        // Which notifies a clip carries. A read, and the only row in this group
-        // that takes a path instead of an entity: the question is about the ASSET.
-        t.push_back({ "animator.notifiesOf", "Animator", false, {{"clipPath", P::String}}, {{"names", P::String, /*isArray=*/true}}, "HE::api::animator::notifiesOf",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (const std::string& n : animator::notifiesOf(c, aS(a, 0)))
-                    arr.items.push_back(Value::ofString(n));
-                return VV{ arr }; } });
-        // Animation layers — the weight is the one thing about a layer that
-        // gameplay decides. By NAME, not by index: an index is what changes when
-        // somebody reorders the stack in the inspector.
-        t.push_back({ "animator.setLayerWeight", "Animator", true, {{"entity", P::Int}, {"layer", P::String}, {"weight", P::Float}}, {}, "HE::api::animator::setLayerWeight",
-            [](Ctx& c, const VV& a){ animator::setLayerWeight(c, (Entity)aI(a, 0), aS(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "animator.getLayerWeight", "Animator", false, {{"entity", P::Int}, {"layer", P::String}}, {{"weight", P::Float}}, "HE::api::animator::getLayerWeight",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(animator::getLayerWeight(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "animator.playLayer", "Animator", true, {{"entity", P::Int}, {"layer", P::String}}, {}, "HE::api::animator::playLayer",
-            [](Ctx& c, const VV& a){ animator::playLayer(c, (Entity)aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "animator.layerNames", "Animator", false, {{"entity", P::Int}}, {{"names", P::String, /*isArray=*/true}}, "HE::api::animator::layerNames",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (const std::string& n : animator::layerNames(c, (Entity)aI(a, 0)))
-                    arr.items.push_back(Value::ofString(n));
-                return VV{ arr }; } });
-
-        // Sequence — the transport of a Sequence Player. The entity is the
-        // cutscene's owner; the end comes back as the notify "SequenceFinished".
-        t.push_back({ "sequence.play", "Sequence", true, {{"entity", P::Int}}, {{"started", P::Bool}}, "HE::api::sequence::play",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(sequence::play(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "sequence.pause", "Sequence", true, {{"entity", P::Int}}, {}, "HE::api::sequence::pause",
-            [](Ctx& c, const VV& a){ sequence::pause(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "sequence.stop", "Sequence", true, {{"entity", P::Int}}, {}, "HE::api::sequence::stop",
-            [](Ctx& c, const VV& a){ sequence::stop(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "sequence.setTime", "Sequence", true, {{"entity", P::Int}, {"seconds", P::Float}}, {}, "HE::api::sequence::setTime",
-            [](Ctx& c, const VV& a){ sequence::setTime(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "sequence.getTime", "Sequence", false, {{"entity", P::Int}}, {{"seconds", P::Float}}, "HE::api::sequence::getTime",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(sequence::getTime(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "sequence.duration", "Sequence", false, {{"entity", P::Int}}, {{"seconds", P::Float}}, "HE::api::sequence::duration",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(sequence::duration(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "sequence.isPlaying", "Sequence", false, {{"entity", P::Int}}, {{"playing", P::Bool}}, "HE::api::sequence::isPlaying",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(sequence::isPlaying(c, (Entity)aI(a, 0))) }; } });
-        // By binding NAME: the label the editor shows, the way layers are
-        // addressed — nobody authoring a cutscene ever sees a slot number.
-        t.push_back({ "sequence.bindSlot", "Sequence", true, {{"entity", P::Int}, {"binding", P::String}, {"target", P::Int}}, {}, "HE::api::sequence::bindSlot",
-            [](Ctx& c, const VV& a){ sequence::bindSlot(c, (Entity)aI(a, 0), aS(a, 1), (Entity)aI(a, 2)); return VV{}; } });
-
         // Movement — the reads an animator asks for. Derived from the character
         // controller on the spot, so there is no second copy to go stale.
         t.push_back({ "movement.speed", "Movement", false, {{"entity", P::Int}}, {{"speed", P::Float}}, "HE::api::movement::speed",
@@ -8053,6 +7775,211 @@ const std::vector<ApiFn>& registry()
                 [](Ctx&, const VV& a){ return VV{ ofEngineEnum(As::type(aS(a, 0))) }; });
         }
         {
+            // Physics and Animation (Physics.md, Animation.md).
+            namespace Bo = ::Engine::Physics::Body;
+            namespace Qu = ::Engine::Physics::Query;
+            namespace Jo = ::Engine::Physics::Joint;
+            namespace Si = ::Engine::Physics::Simulation;
+            namespace Ani = ::Engine::Animation::Animator;
+            namespace Seq = ::Engine::Animation::Sequence;
+            using ::Engine::Physics::JointType;
+            auto handleP = [](const char* name, const char* handle)
+            {
+                ApiParam p{ name, P::Int };
+                p.handle = handle;
+                return p;
+            };
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            const ApiParam entityIn = handleP("entity", "Entity");
+
+            // Query. Every query ends in layerMask and excluded. A script may leave
+            // them off (and raycast's maxDistance): an omitted mask is every channel,
+            // never 0, which would see nothing. A graph's pin starts at 65535 (kDefs).
+            auto mask = [](const VV& a, size_t k) { return k < a.size() ? static_cast<uint32_t>(aI(a, k)) : ::Engine::Physics::CollisionMask::All; };
+            auto excl = [](const VV& a, size_t k) {
+                ::Engine::EntityList l;
+                if (k < a.size()) for (const Value& v : a[k].items) l.push_back(::Engine::Entity(static_cast<uint32_t>(v.i)));
+                return l;
+            };
+            ApiParam exclIn = handleP("excluded", "Entity");
+            exclIn.isArray = true;
+            const ApiParam maskIn{ "layerMask", P::Int };
+            // The hit's six pins are named like Qu::RaycastHit's members.
+            const std::vector<ApiParam> hitOut = { {"hit", P::Bool}, handleP("entity", "Entity"), {"point", P::Vec3},
+                                                   {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int} };
+            auto hitV = [](const Qu::RaycastHit& h) {
+                return VV{ Value::ofBool(h.hit), Value::ofInt(static_cast<int>(h.entity.id())), v3(h.point), v3(h.normal),
+                           Value::ofFloat(h.distance), Value::ofInt(h.layer) };
+            };
+            ApiParam entitiesOut = handleP("entities", "Entity");
+            entitiesOut.isArray = true;
+            auto entsV = [](const std::vector<::Engine::Entity>& es) {
+                Value arr = Value::ofArray(P::Int);
+                for (const ::Engine::Entity& e : es) arr.items.push_back(Value::ofInt(static_cast<int>(e.id())));
+                return VV{ std::move(arr) };
+            };
+            row("Physics.Query.raycast", "Query", false,
+                {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn}, hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::raycast(aV3(a, 0), aV3(a, 1), a.size() > 2 ? aF(a, 2) : 1000.0f,
+                                                                mask(a, 3), excl(a, 4))); });
+            row("Physics.Query.sphereCast", "Query", false,
+                {{"origin", P::Vec3}, {"direction", P::Vec3}, {"radius", P::Float}, {"maxDistance", P::Float}, maskIn, exclIn},
+                hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::sphereCast(aV3(a, 0), aV3(a, 1), aF(a, 2), aF(a, 3), mask(a, 4),
+                                                                   excl(a, 5))); });
+            row("Physics.Query.overlapSphere", "Query", false,
+                {{"center", P::Vec3}, {"radius", P::Float}, maskIn, exclIn}, { entitiesOut },
+                [=](Ctx&, const VV& a){ return entsV(Qu::overlapSphere(aV3(a, 0), aF(a, 1), mask(a, 2), excl(a, 3))); });
+            row("Physics.Query.boxCast", "Query", false,
+                {{"origin", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3}, {"direction", P::Vec3},
+                 {"maxDistance", P::Float}, maskIn, exclIn}, hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::boxCast(aV3(a, 0), aV3(a, 1), aV3(a, 2), aV3(a, 3), aF(a, 4),
+                                                                mask(a, 5), excl(a, 6))); });
+            row("Physics.Query.capsuleCast", "Query", false,
+                {{"origin", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3},
+                 {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn}, hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::capsuleCast(aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3), aV3(a, 4),
+                                                                    aF(a, 5), mask(a, 6), excl(a, 7))); });
+            row("Physics.Query.overlapBox", "Query", false,
+                {{"center", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3}, maskIn, exclIn}, { entitiesOut },
+                [=](Ctx&, const VV& a){ return entsV(Qu::overlapBox(aV3(a, 0), aV3(a, 1), aV3(a, 2), mask(a, 3), excl(a, 4))); });
+            row("Physics.Query.overlapCapsule", "Query", false,
+                {{"center", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3}, maskIn, exclIn},
+                { entitiesOut },
+                [=](Ctx&, const VV& a){ return entsV(Qu::overlapCapsule(aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3),
+                                                                         mask(a, 4), excl(a, 5))); });
+            // Five PARALLEL lists (a graph value is a list of ONE type): index i of
+            // each names the same hit. A Thunk row: C++ answers one list of RaycastHit.
+            ApiParam pointsOut{ "points", P::Vec3 }, normalsOut{ "normals", P::Vec3 };
+            ApiParam distancesOut{ "distances", P::Float }, layersOut{ "layers", P::Int };
+            pointsOut.isArray = normalsOut.isArray = distancesOut.isArray = layersOut.isArray = true;
+            row("Physics.Query.raycastAll", "Query", false,
+                {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn},
+                { entitiesOut, pointsOut, normalsOut, distancesOut, layersOut },
+                [=](Ctx&, const VV& a){
+                    Value es = Value::ofArray(P::Int), ps = Value::ofArray(P::Vec3), ns = Value::ofArray(P::Vec3);
+                    Value ds = Value::ofArray(P::Float), ls = Value::ofArray(P::Int);
+                    for (const Qu::RaycastHit& h : Qu::raycastAll(aV3(a, 0), aV3(a, 1), aF(a, 2), mask(a, 3), excl(a, 4)))
+                    {
+                        es.items.push_back(Value::ofInt(static_cast<int>(h.entity.id())));
+                        ps.items.push_back(v3(h.point));
+                        ns.items.push_back(v3(h.normal));
+                        ds.items.push_back(Value::ofFloat(h.distance));
+                        ls.items.push_back(Value::ofInt(h.layer));
+                    }
+                    return VV{ std::move(es), std::move(ps), std::move(ns), std::move(ds), std::move(ls) }; });
+
+            // Body: setters answer false without a body. Velocities are world axes,
+            // the angular one radians per second; the AtPosition point is WORLD.
+            auto setV3 = [&](const char* id, const char* in, bool (*fn)(const ::Engine::Entity&, ::Engine::Vec3)) {
+                row(id, "Body", true, { entityIn, {in, P::Vec3} }, {{"ok", P::Bool}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ Value::ofBool(fn(ent(a, 0), aV3(a, 1))) }; });
+            };
+            auto getV3 = [&](const char* id, const char* out, ::Engine::Vec3 (*fn)(const ::Engine::Entity&)) {
+                row(id, "Body", false, { entityIn }, {{out, P::Vec3}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ v3(fn(ent(a, 0))) }; });
+            };
+            setV3("Physics.Body.setVelocity", "velocity", &Bo::setVelocity);
+            getV3("Physics.Body.velocity", "velocity", &Bo::velocity);
+            setV3("Physics.Body.setAngularVelocity", "angularVelocity", &Bo::setAngularVelocity);
+            getV3("Physics.Body.angularVelocity", "angularVelocity", &Bo::angularVelocity);
+            setV3("Physics.Body.addForce", "force", &Bo::addForce);
+            setV3("Physics.Body.addImpulse", "impulse", &Bo::addImpulse);
+            setV3("Physics.Body.addTorque", "torque", &Bo::addTorque);
+            row("Physics.Body.addForceAtPosition", "Body", true, { entityIn, {"force", P::Vec3}, {"worldPoint", P::Vec3} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::addForceAtPosition(ent(a, 0), aV3(a, 1), aV3(a, 2))) }; });
+            row("Physics.Body.addImpulseAtPosition", "Body", true, { entityIn, {"impulse", P::Vec3}, {"worldPoint", P::Vec3} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::addImpulseAtPosition(ent(a, 0), aV3(a, 1), aV3(a, 2))) }; });
+            // LOCAL, like World.Transform.setPosition; "resetVelocity" unwired = keep it.
+            row("Physics.Body.teleport", "Body", true, { entityIn, {"localPosition", P::Vec3}, {"resetVelocity", P::Bool} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::teleport(ent(a, 0), aV3(a, 1), aB(a, 2))) }; });
+            row("Physics.Body.hasBody", "Body", false, { entityIn }, {{"has", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::hasBody(ent(a, 0))) }; });
+
+            // Joint: addressed by the entity that owns it (A). Broken joints arrive as
+            // the event OnJointBroken.
+            row("Physics.Joint.add", "Joint", true,
+                { handleP("entityA", "Entity"), handleP("entityB", "Entity"), engineEnumP<JointType>("type"),
+                  {"anchorA", P::Vec3}, {"anchorB", P::Vec3}, {"axis", P::Vec3}, {"minLimit", P::Float}, {"maxLimit", P::Float} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::add(ent(a, 0), ent(a, 1), aE<JointType>(a, 2),
+                    aV3(a, 3), aV3(a, 4), aV3(a, 5), aF(a, 6), aF(a, 7))) }; });
+            row("Physics.Joint.remove", "Joint", true, { entityIn }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::remove(ent(a, 0))) }; });
+            row("Physics.Joint.has", "Joint", false, { entityIn }, {{"has", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::has(ent(a, 0))) }; });
+            row("Physics.Joint.setMotor", "Joint", true, { entityIn, {"targetSpeed", P::Float}, {"maxForce", P::Float} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::setMotor(ent(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Physics.Joint.setBreakForce", "Joint", true, { entityIn, {"breakForce", P::Float} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::setBreakForce(ent(a, 0), aF(a, 1))) }; });
+            row("Physics.Joint.setCollideConnected", "Joint", true, { entityIn, {"collide", P::Bool} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::setCollideConnected(ent(a, 0), aB(a, 1))) }; });
+
+            row("Physics.Simulation.setGravity", "Simulation", true, {{"gravity", P::Vec3}}, {},
+                [](Ctx&, const VV& a){ Si::setGravity(aV3(a, 0)); return VV{}; });
+            row("Physics.Simulation.gravity", "Simulation", false, {}, {{"gravity", P::Vec3}},
+                [](Ctx&, const VV&){ return VV{ v3(Si::gravity()) }; });
+
+            // Animator: names are authored per controller, so they stay strings.
+            auto strings = [](const std::vector<std::string>& v) {
+                Value arr = Value::ofArray(P::String);
+                for (const std::string& s : v) arr.items.push_back(Value::ofString(s));
+                return VV{ std::move(arr) };
+            };
+            ApiParam namesOut{ "names", P::String };
+            namesOut.isArray = true;
+            row("Animation.Animator.setParam", "Animator", true, { entityIn, {"name", P::String}, {"value", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setParam(ent(a, 0), aS(a, 1), aF(a, 2)); return VV{}; });
+            row("Animation.Animator.param", "Animator", false, { entityIn, {"name", P::String} }, {{"value", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ani::param(ent(a, 0), aS(a, 1))) }; });
+            row("Animation.Animator.state", "Animator", false, { entityIn }, {{"state", P::String}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofString(Ani::state(ent(a, 0))) }; });
+            row("Animation.Animator.notifiesOf", "Animator", false, { assetP("clip", HE::AssetType::AnimationClip) },
+                { namesOut },
+                [strings](Ctx&, const VV& a){ return strings(Ani::notifiesOf(aS(a, 0))); });
+            row("Animation.Animator.setLayerWeight", "Animator", true,
+                { entityIn, {"layer", P::String}, {"weight", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setLayerWeight(ent(a, 0), aS(a, 1), aF(a, 2)); return VV{}; });
+            row("Animation.Animator.layerWeight", "Animator", false, { entityIn, {"layer", P::String} },
+                {{"weight", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ani::layerWeight(ent(a, 0), aS(a, 1))) }; });
+            row("Animation.Animator.playLayer", "Animator", true, { entityIn, {"layer", P::String} }, {},
+                [ent](Ctx&, const VV& a){ Ani::playLayer(ent(a, 0), aS(a, 1)); return VV{}; });
+            row("Animation.Animator.layerNames", "Animator", false, { entityIn }, { namesOut },
+                [ent, strings](Ctx&, const VV& a){ return strings(Ani::layerNames(ent(a, 0))); });
+
+            // Sequence: the transport of the owner's Sequence Player. The end comes
+            // back as the notify "SequenceFinished" (OnAnimationNotify).
+            row("Animation.Sequence.play", "Sequence", true, { entityIn }, {{"started", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Seq::play(ent(a, 0))) }; });
+            row("Animation.Sequence.pause", "Sequence", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ Seq::pause(ent(a, 0)); return VV{}; });
+            row("Animation.Sequence.stop", "Sequence", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ Seq::stop(ent(a, 0)); return VV{}; });
+            row("Animation.Sequence.setTime", "Sequence", true, { entityIn, {"seconds", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Seq::setTime(ent(a, 0), aF(a, 1)); return VV{}; });
+            row("Animation.Sequence.time", "Sequence", false, { entityIn }, {{"seconds", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Seq::time(ent(a, 0))) }; });
+            row("Animation.Sequence.duration", "Sequence", false, { entityIn }, {{"seconds", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Seq::duration(ent(a, 0))) }; });
+            row("Animation.Sequence.isPlaying", "Sequence", false, { entityIn }, {{"playing", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Seq::isPlaying(ent(a, 0))) }; });
+            // By the slot's NAME; target unwired (invalid) restores the authored actor.
+            row("Animation.Sequence.bindSlot", "Sequence", true,
+                { entityIn, {"binding", P::String}, handleP("target", "Entity") }, {},
+                [ent](Ctx&, const VV& a){ Seq::bindSlot(ent(a, 0), aS(a, 1), ent(a, 2)); return VV{}; });
+        }
+        {
             // Rendering: the main camera, materials and particle effects (Rendering.md).
             namespace Cam = ::Engine::Rendering::Camera;
             namespace Mat = ::Engine::Rendering::Material;
@@ -8981,17 +8908,17 @@ const std::vector<ApiFn>& registry()
             { "World.Trails.saveToSaveGame", "Save Trails" },     { "World.Trails.loadFromSaveGame", "Load Trails" },
             { "Content.Assets.load", "Load Asset" },     { "Content.Assets.unload", "Unload Asset" },
             { "Content.Assets.isLoaded", "Is Asset Loaded" }, { "Content.Assets.type", "Asset Type" },
-            { "animator.setParam", "Set Animator Param" }, { "animator.getParam", "Get Animator Param" },
-            { "animator.getState", "Get Animator State" },
-            { "animator.notifiesOf", "Get Clip Notifies" },
-            { "animator.setLayerWeight", "Set Layer Weight" },
-            { "animator.getLayerWeight", "Get Layer Weight" },
-            { "animator.playLayer", "Play Layer" },
-            { "animator.layerNames", "Get Layer Names" },
-            { "sequence.play", "Play Sequence" },           { "sequence.pause", "Pause Sequence" },
-            { "sequence.stop", "Stop Sequence" },           { "sequence.setTime", "Set Sequence Time" },
-            { "sequence.getTime", "Get Sequence Time" },    { "sequence.duration", "Get Sequence Duration" },
-            { "sequence.isPlaying", "Is Sequence Playing" }, { "sequence.bindSlot", "Bind Sequence Slot" },
+            { "Animation.Animator.setParam", "Set Animator Param" }, { "Animation.Animator.param", "Get Animator Param" },
+            { "Animation.Animator.state", "Get Animator State" },
+            { "Animation.Animator.notifiesOf", "Get Clip Notifies" },
+            { "Animation.Animator.setLayerWeight", "Set Layer Weight" },
+            { "Animation.Animator.layerWeight", "Get Layer Weight" },
+            { "Animation.Animator.playLayer", "Play Layer" },
+            { "Animation.Animator.layerNames", "Get Layer Names" },
+            { "Animation.Sequence.play", "Play Sequence" },         { "Animation.Sequence.pause", "Pause Sequence" },
+            { "Animation.Sequence.stop", "Stop Sequence" },         { "Animation.Sequence.setTime", "Set Sequence Time" },
+            { "Animation.Sequence.time", "Get Sequence Time" },     { "Animation.Sequence.duration", "Get Sequence Duration" },
+            { "Animation.Sequence.isPlaying", "Is Sequence Playing" }, { "Animation.Sequence.bindSlot", "Bind Sequence Slot" },
             { "movement.speed", "Get Speed" }, { "movement.verticalSpeed", "Get Vertical Speed" },
             { "movement.isGrounded", "Is Grounded" }, { "movement.velocity", "Get Velocity" },
             { "movement.forwardAmount", "Get Forward Amount" },
@@ -9009,49 +8936,26 @@ const std::vector<ApiFn>& registry()
             { "nav.remainingDistance", "Remaining Distance" },
             // Locomotion owns "Set Max Speed"; this one is the agent's pace.
             { "nav.setSpeed", "Set Agent Speed" },
-            { "physics.raycast", "Raycast" }, { "physics.setVelocity", "Set Velocity" },
-            // Suffixed like Set Position and Get Velocity above, and for the
-            // same reason: Movement owns the unqualified "Is Grounded", and the
-            // drag-off menu lists the registry flat, where two rows under one
-            // name is a coin toss.
-            { "physics.isGrounded", "Is Grounded (Physics)" },
-            { "physics.sphereCast", "Sphere Cast" },   { "physics.overlapSphere", "Overlap Sphere" },
-            // "(Layers)" and not "Masked" or "Filtered": the add menu is flat
-            // and alphabetical-ish, so the suffix has to name the EXTRA input
-            // the row carries. The word is the same one the project settings
-            // page and the Details combo use for the same thing.
-            { "physics.raycastLayers", "Raycast (Layers)" },
-            { "physics.sphereCastLayers", "Sphere Cast (Layers)" },
-            { "physics.overlapSphereLayers", "Overlap Sphere (Layers)" },
-            // No "(Layers)" twins for these four: they were born with the mask,
-            // so there is only ever one row per shape.
-            { "physics.boxCast", "Box Cast" },         { "physics.capsuleCast", "Capsule Cast" },
-            { "physics.overlapBox", "Overlap Box" },   { "physics.overlapCapsule", "Overlap Capsule" },
-            { "physics.raycastAll", "Raycast All" },
-            { "physics.addForce", "Add Force" },       { "physics.addImpulse", "Add Impulse" },
-            { "physics.addTorque", "Add Torque" },
-            { "physics.addForceAtPosition", "Add Force At Position" },
-            { "physics.addImpulseAtPosition", "Add Impulse At Position" },
-            // Unsuffixed, unlike Get Velocity below: nothing else in the palette
-            // owns an angular one, so there is no coin toss to resolve.
-            { "physics.setAngularVelocity", "Set Angular Velocity" },
-            { "physics.getAngularVelocity", "Get Angular Velocity" },
-            { "physics.setGravity", "Set Gravity" },   { "physics.getGravity", "Get Gravity" },
-            { "physics.hasPhysics", "Has Physics" },
-            { "physics.addJoint", "Add Joint" },       { "physics.removeJoint", "Remove Joint" },
-            { "physics.hasJoint", "Has Joint" },
-            { "physics.setJointMotor", "Set Joint Motor" },
-            { "physics.setJointBreakForce", "Set Joint Break Force" },
-            { "physics.setJointCollideConnected", "Set Joint Collide Connected" },
-            { "physics.pollJointBroken", "Poll Joint Broken" },
-            // Suffixed for the same reason as Get Velocity below: Transform owns
-            // the unqualified "Set Position", and the add menu lists both flat.
-            { "physics.setPosition", "Set Position (Physics)" },
-            { "physics.setPositionAndReset", "Set Position And Stop (Physics)" },
-            // Suffixed like "Length (Vec2)"/"Length (Vec3)": Movement already
-            // owns a "Get Velocity", and the drag-off menu lists the registry
-            // flat, where two identically named rows are a coin toss.
-            { "physics.getVelocity", "Get Velocity (Physics)" },
+            { "Physics.Query.raycast", "Raycast" },          { "Physics.Query.sphereCast", "Sphere Cast" },
+            { "Physics.Query.overlapSphere", "Overlap Sphere" }, { "Physics.Query.boxCast", "Box Cast" },
+            { "Physics.Query.capsuleCast", "Capsule Cast" },  { "Physics.Query.overlapBox", "Overlap Box" },
+            { "Physics.Query.overlapCapsule", "Overlap Capsule" }, { "Physics.Query.raycastAll", "Raycast All" },
+            { "Physics.Body.setVelocity", "Set Velocity" },
+            // Suffixed: Movement owns a "Get Velocity", and the drag-off menu lists
+            // the registry flat, where two identically named rows are a coin toss.
+            { "Physics.Body.velocity", "Get Velocity (Physics)" },
+            { "Physics.Body.setAngularVelocity", "Set Angular Velocity" },
+            { "Physics.Body.angularVelocity", "Get Angular Velocity" },
+            { "Physics.Body.addForce", "Add Force" },         { "Physics.Body.addImpulse", "Add Impulse" },
+            { "Physics.Body.addTorque", "Add Torque" },
+            { "Physics.Body.addForceAtPosition", "Add Force At Position" },
+            { "Physics.Body.addImpulseAtPosition", "Add Impulse At Position" },
+            { "Physics.Body.teleport", "Teleport (Physics)" }, { "Physics.Body.hasBody", "Has Physics" },
+            { "Physics.Joint.add", "Add Joint" },             { "Physics.Joint.remove", "Remove Joint" },
+            { "Physics.Joint.has", "Has Joint" },             { "Physics.Joint.setMotor", "Set Joint Motor" },
+            { "Physics.Joint.setBreakForce", "Set Joint Break Force" },
+            { "Physics.Joint.setCollideConnected", "Set Joint Collide Connected" },
+            { "Physics.Simulation.setGravity", "Set Gravity" }, { "Physics.Simulation.gravity", "Get Gravity" },
             { "ui.getText", "Get UI Text" },        { "ui.setText", "Set UI Text" },
             { "ui.getColor", "Get UI Color" },      { "ui.setColor", "Set UI Color" },
             { "ui.getVisible", "Get UI Visible" },  { "ui.setVisible", "Set UI Visible" },
@@ -9405,6 +9309,16 @@ const std::vector<ApiFn>& registry()
                 { "Settings.Graphics.setRenderScale",           "scale",  1.0f },
                 { "Settings.Controls.setStickLookSensitivity",  "scale",  1.0f },
                 { "Settings.Controls.setMouseLookSensitivity",  "scale",  1.0f },
+                // A mask of 0 sees nothing: a fresh query node sees every channel.
+                { "Physics.Query.raycast",        "maxDistance", 1000.0f },
+                { "Physics.Query.raycast",        "layerMask", 65535.0f },
+                { "Physics.Query.sphereCast",     "layerMask", 65535.0f },
+                { "Physics.Query.overlapSphere",  "layerMask", 65535.0f },
+                { "Physics.Query.boxCast",        "layerMask", 65535.0f },
+                { "Physics.Query.capsuleCast",    "layerMask", 65535.0f },
+                { "Physics.Query.overlapBox",     "layerMask", 65535.0f },
+                { "Physics.Query.overlapCapsule", "layerMask", 65535.0f },
+                { "Physics.Query.raycastAll",     "layerMask", 65535.0f },
             };
             for (auto& fn : t)
                 for (const Def& d : kDefs)
@@ -9567,7 +9481,7 @@ const std::vector<ApiFn>& registry()
         // prevent. These stay on hc::callApi:
         static constexpr const char* kThunkRows[] = {
             // Results are parallel arrays the thunk builds from a vector of structs.
-            "physics.raycastAll", "physics.pollJointBroken",
+            "Physics.Query.raycastAll",
             // Every argument after `function` is forwarded as the call's own.
             "net.callServer", "net.callClient", "net.callAllClients",
             // The C++ signature takes the ContentManager, not a Ctx (save is Free).
@@ -9665,7 +9579,8 @@ std::string replacementHint(std::string_view oldId)
 const std::vector<EngineHandle>& engineHandles()
 {
     static const std::vector<EngineHandle> k = {
-        { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material" } },
+        { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
+                                      "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence" } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
@@ -9705,7 +9620,7 @@ bool isScriptGroup(std::string_view group)
     static constexpr std::string_view kGroups[] = { "input",
                                                     "camera", "audio",
                                                     "fs", "save", "player",
-                                                    "animator", "movement", "locomotion",
+                                                    "movement", "locomotion",
                                                     // "nav" has no flat hand-written
                                                     // twin at all: leaving it off this
                                                     // list would mean the pathfinder
@@ -9713,12 +9628,6 @@ bool isScriptGroup(std::string_view group)
                                                     // Python, which is the state B4
                                                     // exists to end.
                                                     "nav",
-                                                    // "physics" carries the whole force/overlap
-                                                    // surface, and the flat bindings only ever
-                                                    // got raycast/setVelocity/isGrounded — so
-                                                    // this is the only door a text script has
-                                                    // to it at all.
-                                                    "physics",
                                                     // "ui" adds no capability the flat
                                                     // setUIText/… bindings lack — except
                                                     // ui.pointerOverUI, which has no flat twin
@@ -9790,13 +9699,6 @@ bool isScriptGroup(std::string_view group)
                                                     // — a PlayerId and an entity are both
                                                     // integers on every frontend.
                                                     "net",
-                                                    // "sequence" has no flat twin either:
-                                                    // without it a Lua or Python level can
-                                                    // hold a cutscene but never start, skip
-                                                    // or cast "the player" into it. Its end
-                                                    // arrives through onAnimationNotify,
-                                                    // which both already have.
-                                                    "sequence",
                                                     // "hc" exists FOR the text languages: it
                                                     // is how a Lua or Python script hears a
                                                     // HorizonCode variable change (plan §4.5).

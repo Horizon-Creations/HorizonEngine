@@ -158,12 +158,12 @@ TEST_CASE("Add menu: engine-call categories are listed once, filtered, and hide 
 		return false;
 	};
 	CHECK(has(all, "World » Transform"));
-	CHECK(has(all, "Physics"));
+	CHECK(has(all, "Physics » Query"));
 
 	// The group filter reaches this list too. Filtering only the rows and not
 	// the headings would leave empty sections behind.
-	const auto onlyPhysics = HcEditorUtil::engineApiCategories("", { "physics" });
-	CHECK(has(onlyPhysics, "Physics"));
+	const auto onlyPhysics = HcEditorUtil::engineApiCategories("", { "Physics" });
+	CHECK(has(onlyPhysics, "Physics » Query"));
 	CHECK_FALSE(has(onlyPhysics, "World » Transform"));
 
 	// "Core.Log.info" is deliberately not in the palette: the Print node does

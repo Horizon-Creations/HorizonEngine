@@ -794,3 +794,160 @@ TEST_CASE("Engine::World::Environment, Weather, Trails and Water: enums, colours
     CHECK(env.snowAmount == doctest::Approx(0.5f));
     CHECK(engine.getGlobalNumber("_pressed") > 0.3);
 }
+
+#include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/CollisionSystem.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonCode/HorizonCodeRuntime.h>
+
+namespace {
+uint32_t physBox(HorizonWorld& world, const char* name, const glm::vec3& pos, RigidBodyType type)
+{
+    const auto e = world.createEntity(name);
+    TransformComponent t; t.position = pos; t.scale = { 1.0f, 1.0f, 1.0f };
+    world.addComponent(e, t);
+    RigidBodyComponent rb; rb.type = type; rb.mass = 1.0f;
+    world.addComponent(e, rb);
+    return static_cast<uint32_t>(e);
+}
+} // namespace
+
+TEST_CASE("Engine::Physics: a query skips its excluded entities in C++, the registry and Lua")
+{
+    namespace Qu = Engine::Physics::Query;
+    HorizonWorld world;
+    const uint32_t top    = physBox(world, "Top",    { 0.0f, 4.0f, 0.0f }, RigidBodyType::Static);
+    const uint32_t bottom = physBox(world, "Bottom", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    PhysicsWorld phys;
+    phys.initialize(world);
+    HE::api::Ctx c{ &world, &phys, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(Qu::raycast(Engine::Vec3(0, 10, 0), Engine::Vec3(0, -1, 0)).entity.id() == top);
+        const Qu::RaycastHit past = Qu::raycast(Engine::Vec3(0, 10, 0), Engine::Vec3(0, -1, 0), 100.0f,
+                                                Engine::Physics::CollisionMask::All, { Engine::Entity(top) });
+        CHECK(past.entity.id() == bottom);
+        CHECK(past.point.y == doctest::Approx(0.5f).epsilon(0.02));
+        CHECK_FALSE(Qu::raycast(Engine::Vec3(0, 10, 0), Engine::Vec3(0, -1, 0), 100.0f,
+                                Engine::Physics::CollisionMask::None).hit);
+        CHECK(Qu::overlapSphere(Engine::Vec3(0, 2, 0), 5.0f, Engine::Physics::CollisionMask::All,
+                                { Engine::Entity(bottom) }).size() == 1);
+        CHECK(Engine::Entity(top).body().hasBody());
+    }
+
+    // The registry: the list is an Int array pin; a script that leaves the mask
+    // and the list off still sees every channel.
+    Value excl = Value::ofArray(HorizonCode::PinType::Int);
+    excl.items.push_back(Value::ofInt(static_cast<int>(top)));
+    auto out = HE::api::find("Physics.Query.raycast")->invoke(c,
+        { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }), Value::ofFloat(100.0f), Value::ofInt(65535), excl });
+    REQUIRE(out.size() == 6);
+    CHECK(out[1].i == static_cast<int>(bottom));
+    out = HE::api::find("Physics.Query.raycast")->invoke(c, { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }) });
+    CHECK(out[0].b);
+    CHECK(out[1].i == static_cast<int>(top));
+
+    ScriptContext ctx(world);
+    ctx.setPhysicsWorld(&phys);
+    const std::string script =
+        "local Q = Engine.Physics.Query\n"
+        "local top = Engine.Entity.new(" + std::to_string(top) + ")\n"
+        "local hit, e, p = Q.raycast(Engine.Vec3.new(0, 10, 0), Engine.Vec3.new(0, -1, 0))\n"
+        "_G._first = e.id\n"
+        "hit, e, p = Q.raycast(Engine.Vec3.new(0, 10, 0), Engine.Vec3.new(0, -1, 0), 100, 65535, { top })\n"
+        "_G._past = e.id; _G._py = p.y\n"
+        "_G._has = top:body():hasBody() and 1 or 0\n"
+        "_G._hinge = Engine.Physics.JointType.Hinge\n";
+    const bool ran = ctx.engine().exec(script.c_str());
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_first")) == top);
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_past")) == bottom);
+    CHECK(ctx.engine().getGlobalNumber("_py") == doctest::Approx(0.5).epsilon(0.02));
+    CHECK(ctx.engine().getGlobalNumber("_has") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_hinge") == 2.0);
+}
+
+TEST_CASE("Engine::Physics: a broken joint is the event OnJointBroken in HorizonCode and Lua")
+{
+    using namespace HorizonCode;
+    HorizonWorld world;
+    const uint32_t hook = physBox(world, "Hook", { 0.0f, 10.0f, 0.0f }, RigidBodyType::Static);
+    const uint32_t load = physBox(world, "Load", { 0.0f, 8.0f, 0.0f }, RigidBodyType::Dynamic);
+    PhysicsWorld phys;
+    phys.initialize(world);
+    HE::api::Ctx c{ &world, &phys, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        REQUIRE(Engine::Entity(load).joint().add(Engine::Entity(hook), Engine::Physics::JointType::Distance,
+                                                 Engine::Vec3(0.0f), Engine::Vec3(0.0f), Engine::Vec3(0, 1, 0), 0, 0));
+        REQUIRE(Engine::Physics::Joint::setBreakForce(Engine::Entity(load), 0.5f));   // m·g ≈ 9.8 N is far more
+        CHECK_FALSE(Engine::Physics::Joint::add(Engine::Entity(load), Engine::Entity(hook),
+                                                static_cast<Engine::Physics::JointType>(9), Engine::Vec3(0.0f),
+                                                Engine::Vec3(0.0f), Engine::Vec3(0.0f), 0, 0));   // no such type
+    }
+
+    // The class on the load: Event OnJointBroken -> a := A.
+    Graph g;
+    Variable va; va.name = "a"; va.type = PinType::Int; g.variables.push_back(va);
+    Node ev; ev.type = NodeType::Event; ev.s = "OnJointBroken";
+    const int e = g.addNode(std::move(ev));
+    REQUIRE(signatureOf(*g.findNode(e)).dataOuts.size() == 2);
+    Node sa; sa.type = NodeType::SetVariable; sa.s = "a"; sa.propType = PinType::Int;
+    const int s1 = g.addNode(std::move(sa));
+    REQUIRE(g.connect(e, 0, s1, 0));
+    REQUIRE(g.connect(e, 1, s1, 2));
+    Runtime rt;
+    const InstanceId hc = rt.add(std::move(g), {}, { "Content/Load.hasset", "Entity" });
+
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("snap",
+        "local M = {}\n"
+        "function M.onJointBroken(self, a, b) _G._a = a; _G._b = b; _G._n = (_G._n or 0) + 1 end\n"
+        "return M\n"));
+    const auto lua = ctx.createInstance("snap", static_cast<entt::entity>(hook));
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+    for (int i = 0; i < 30; ++i)
+    {
+        phys.step(world, 1.0f / 60.0f);
+        CollisionSystem::dispatch(phys, world, &ctx, { { hook, lua } }, &rt, { { load, hc } });
+    }
+    CHECK(ctx.lastError().empty());
+    CHECK(rt.getVariable(hc, "a").i == static_cast<int>(load));
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_a")) == load);
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_b")) == hook);
+    CHECK(ctx.engine().getGlobalNumber("_n") == 1.0);                    // once
+    CHECK(phys.pollJointBroken().empty());                               // the dispatch drained it
+}
+
+TEST_CASE("Engine::Animation: rows, the entity views and neutral answers")
+{
+    HorizonWorld world;
+    const auto bare = static_cast<uint32_t>(world.createEntity("Bare"));
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(bare);
+        e.animator().setParam("speed", 2.0f);                   // no animator: nothing to write
+        CHECK(e.animator().param("speed") == 0.0f);
+        CHECK(e.animator().state().empty());
+        CHECK(e.animator().layerNames().empty());
+        CHECK_FALSE(e.sequence().play());
+        CHECK(e.sequence().duration() == 0.0f);
+        CHECK(Engine::Animation::Animator::notifiesOf("Content/Nope.hasset").empty());
+    }
+    CHECK(HE::api::find("animator.setParam") == nullptr);
+    CHECK(HE::api::replacementHint("animator.getParam") == "now Animation.Animator.param");
+    CHECK(std::string(HE::api::find("Animation.Animator.notifiesOf")->params[0].typeName).rfind("asset:", 0) == 0);
+
+    ScriptContext ctx(world);
+    const std::string script =
+        "local e = Engine.Entity.new(" + std::to_string(bare) + ")\n"
+        "_G._st = e:animator():state()\n"
+        "_G._pl = e:sequence():isPlaying() and 1 or 0\n";
+    const bool ran = ctx.engine().exec(script.c_str());
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalString("_st").empty());
+    CHECK(ctx.engine().getGlobalNumber("_pl") == 0.0);
+}

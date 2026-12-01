@@ -114,21 +114,6 @@ void destroy(HorizonWorld& world, uint32_t entityId)
 		world.destroyEntity(e);
 }
 
-RaycastResult raycast(PhysicsWorld* physics, const glm::vec3& origin,
-                      const glm::vec3& dir, float maxDist)
-{
-	RaycastResult out;
-	if (!physics) return out;
-	PhysicsWorld::RaycastHit hit = physics->raycast(origin, dir, maxDist);
-	if (!hit.hit) return out;
-	out.hit      = true;
-	out.entityId = hit.entityId;
-	out.point    = hit.point;
-	out.normal   = hit.normal;
-	out.distance = hit.distance;
-	return out;
-}
-
 void setVelocity(PhysicsWorld* physics, uint32_t entityId, const glm::vec3& v)
 {
 	if (physics) physics->setVelocity(entityId, v);

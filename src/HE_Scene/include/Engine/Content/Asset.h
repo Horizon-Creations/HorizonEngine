@@ -9,7 +9,7 @@
 
 namespace Engine::Content {
 
-enum class AssetKind { Any, Level, Sound, Widget, Class, Texture, Material, Mesh, CameraShake };
+enum class AssetKind { Any, Level, Sound, Widget, Class, Texture, Material, Mesh, CameraShake, AnimationClip };
 
 namespace Assets { enum class AssetType : int; }
 

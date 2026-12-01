@@ -1926,8 +1926,6 @@ HE_HC_VALUE_EVENT(fireOnDrop, "OnDrop", const std::string&,
     }
 HE_HC_ENTITY_EVENT(fireOnBeginOverlap, "OnBeginOverlap", onBeginOverlap)
 HE_HC_ENTITY_EVENT(fireOnEndOverlap,   "OnEndOverlap",   onEndOverlap)
-HE_HC_ENTITY_EVENT(fireOnHit,          "OnHit",          onHit)
-HE_HC_ENTITY_EVENT(fireOnHitEnd,       "OnHitEnd",       onHitEnd)
 HE_HC_ENTITY_EVENT(fireOnCollisionExit, "OnCollisionExit", onCollisionExit)
 #undef HE_HC_ENTITY_EVENT
 
@@ -1957,6 +1955,17 @@ void Runtime::fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& c
 HE_HC_WATER_EVENT(fireOnEnterWater, "OnEnterWater", onEnterWater)
 HE_HC_WATER_EVENT(fireOnLeaveWater, "OnLeaveWater", onLeaveWater)
 #undef HE_HC_WATER_EVENT
+
+void Runtime::fireOnJointBroken(InstanceId id, uint32_t a, uint32_t b)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    const Value args = eventArgs({ Value::ofInt((int)a), Value::ofInt((int)b) });
+    if (i->compiled) i->compiled->onJointBroken((int)a, (int)b);
+    else runEventOnLevel(*i, id, "OnJointBroken", 0, args);
+    static const EventId ev = eventId("OnJointBroken");
+    dispatchToListeners(id, ev, "OnJointBroken", args);
+}
 
 // The animation notifies: one String argument (the notify's name), no element.
 // Neither macro above fits — the value events carry an element, the entity events

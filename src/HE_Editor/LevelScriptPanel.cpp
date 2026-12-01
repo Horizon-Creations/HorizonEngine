@@ -1662,7 +1662,7 @@ void LevelScriptPanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2& 
 		// handles it here.
 		static const std::vector<std::string> kEvents = { "OnLevelLoaded", "OnLevelUnloaded",
 		                                                  "OnCheatDetected",
-		                                                  "OnEnterWater", "OnLeaveWater",
+		                                                  "OnEnterWater", "OnLeaveWater", "OnJointBroken",
 		                                                  "OnPlayerJoined", "OnPlayerLeft",
 		                                                  "OnConnected", "OnDisconnected",
 		                                                  "OnSessionStarted", "OnSessionEnded" };
@@ -1723,7 +1723,9 @@ void GameInstancePanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2&
 			"OnSessionStarted", "OnSessionEnded",
 			// A body went into the water or came out of it (World.Water); any
 			// entity, so a splash or a drowning timer can live in one place.
-			"OnEnterWater", "OnLeaveWater" };
+			"OnEnterWater", "OnLeaveWater",
+			// A joint broke (Physics.Joint): the snap, wherever it happens.
+			"OnJointBroken" };
 		bool edited = false;
 		drawGraphBody(*ctx.gameInstanceGraph, kEvents, /*allowCustomEvents=*/false, "Game Instance",
 		              "App-wide. Runs before anything loads.", ctx.contentManager, ctx.gameInstanceGraph, edited);

@@ -203,13 +203,12 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     // (EngineApi.cpp, kThunkRows), so it has to show up here.
     std::sort(thunks.begin(), thunks.end());
     CHECK(thunks == std::vector<std::string>{
-        "Content.Assets.load",
+        "Content.Assets.load", "Physics.Query.raycastAll",
         "Settings.Audio.buses", "Settings.Display.availableResolutions",
         "Settings.Display.resolution", "Settings.Display.setResolution",
         "World.Level.Zone.level", "World.Level.available", "World.Level.loadedZones",
         "World.Streaming.cellAt", "World.Streaming.isLoaded",
         "net.callAllClients", "net.callClient", "net.callServer",
-        "physics.pollJointBroken", "physics.raycastAll",
         "save.create", "save.load" });
 }
 
@@ -341,7 +340,7 @@ TEST_CASE("Engine API direct: 0 for a self-default pin is the caller, through en
     REQUIRE(sine != nullptr);
     CHECK(sine->cppForm == CppForm::Free);
     CHECK(HE::api::cpp::callExpr(*sine, "api", { "x" }) == "Engine::Core::Math::sin(x)");
-    const HE::api::ApiFn* all = HE::api::find("physics.raycastAll");
+    const HE::api::ApiFn* all = HE::api::find("Physics.Query.raycastAll");
     REQUIRE(all != nullptr);
     CHECK(HE::api::cpp::callExpr(*all, "api", { "o", "d", "m" }).empty());
 }

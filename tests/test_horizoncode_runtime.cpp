@@ -1385,8 +1385,11 @@ TEST_CASE("a class's event catalog is its whole chain, base first")
     CHECK(has(entity, "Tick"));
     CHECK(has(entity, "OnBeginOverlap"));
     CHECK(has(entity, "OnEndOverlap"));
-    CHECK(has(entity, "OnHit"));
-    CHECK(has(entity, "OnHitEnd"));
+    CHECK(has(entity, "OnCollisionEnter"));
+    CHECK(has(entity, "OnCollisionExit"));
+    CHECK(has(entity, "OnJointBroken"));
+    CHECK_FALSE(has(entity, "OnHit"));       // merged into OnCollisionEnter (answer 104)
+    CHECK(findEngineEvent("OnHitEnd") == nullptr);
     // The animation notifies land on Entity for the same reason the contacts do:
     // they are addressed to a thing in the world, and the clip that fires them
     // is played on one.
@@ -1402,7 +1405,7 @@ TEST_CASE("a class's event catalog is its whole chain, base first")
     // A plain Object has no world presence, so neither the game lifecycle nor
     // any contact can reach it.
     CHECK_FALSE(has(object, "Tick"));
-    CHECK_FALSE(has(object, "OnHit"));
+    CHECK_FALSE(has(object, "OnCollisionEnter"));
 
     // Every event a class offers must be one the engine actually fires.
     for (const char* e : player) CHECK(findEngineEvent(e) != nullptr);

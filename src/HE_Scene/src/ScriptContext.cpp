@@ -114,49 +114,6 @@ static HE::api::Ctx apiCtx(lua_State* L)
 // Thin marshalling shims: all behavior lives in the language-neutral ScriptApi
 // (shared 1:1 with the Python backend).
 
-static int lua_horizon_raycast(lua_State* L)
-{
-    const glm::vec3 origin{ static_cast<float>(luaL_checknumber(L, 1)),
-                            static_cast<float>(luaL_checknumber(L, 2)),
-                            static_cast<float>(luaL_checknumber(L, 3)) };
-    const glm::vec3 dir{ static_cast<float>(luaL_checknumber(L, 4)),
-                         static_cast<float>(luaL_checknumber(L, 5)),
-                         static_cast<float>(luaL_checknumber(L, 6)) };
-    const float maxDist = static_cast<float>(luaL_optnumber(L, 7, 1000.0));
-
-    const auto hit = ScriptApi::raycast(getPhysics(L), origin, dir, maxDist);
-    if (!hit.hit) { lua_pushnil(L); return 1; }
-
-    lua_newtable(L);
-    lua_pushinteger(L, static_cast<lua_Integer>(hit.entityId));
-    lua_setfield(L, -2, "entity");
-    lua_pushnumber(L, hit.point.x);    lua_setfield(L, -2, "x");
-    lua_pushnumber(L, hit.point.y);    lua_setfield(L, -2, "y");
-    lua_pushnumber(L, hit.point.z);    lua_setfield(L, -2, "z");
-    lua_pushnumber(L, hit.normal.x);   lua_setfield(L, -2, "nx");
-    lua_pushnumber(L, hit.normal.y);   lua_setfield(L, -2, "ny");
-    lua_pushnumber(L, hit.normal.z);   lua_setfield(L, -2, "nz");
-    lua_pushnumber(L, hit.distance);   lua_setfield(L, -2, "distance");
-    return 1;
-}
-
-static int lua_horizon_setVelocity(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setVelocity(getPhysics(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_isGrounded(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushboolean(L, ScriptApi::isGrounded(getPhysics(L), id) ? 1 : 0);
-    return 1;
-}
-
 // ── In-game UI ────────────────────────────────────────────────────────────────
 
 // horizon.setUIText(entityId, text)
@@ -340,7 +297,7 @@ static int lua_horizon_hideCursor(lua_State* L)
 // familiar way. WHICH namespaces arrive here is decided by HE::api::isScriptGroup,
 // not by this file — it started as math only and has grown since; read that list,
 // not this comment, for the current surface.
-// The FLAT gameplay functions above (horizon.raycast, horizon.setUIText, the
+// The FLAT gameplay functions above (horizon.setUIText, the
 // widget calls, …) keep their ergonomic hand-written shims. Routing them through
 // here instead would change their script-visible arity (a packed vec3 spreads as 4
 // numbers on this path), i.e. it breaks existing user scripts — so it is a
@@ -727,6 +684,25 @@ static int lua_engine_dispatch(lua_State* L)
     const bool engineRow = HE::api::isEngineApiId(fn->id);
     for (const auto& p : fn->params)
     {
+        // The public API's trailing parameters may be left off; the row answers
+        // with its default (Physics.Query's layerMask = every channel, not 0).
+        if (engineRow && lua_isnone(L, idx)) break;
+        // A list of ids (Physics.Query's excluded): a table of handles or numbers.
+        if (engineRow && p.isArray && p.type == HorizonCode::PinType::Int)
+        {
+            HorizonCode::Value list = HorizonCode::Value::ofArray(HorizonCode::PinType::Int);
+            if (lua_istable(L, idx))
+                for (lua_Integer k = 1, n = static_cast<lua_Integer>(lua_rawlen(L, idx)); k <= n; ++k)
+                {
+                    lua_rawgeti(L, idx, k);
+                    if (lua_istable(L, -1)) { lua_getfield(L, -1, "id"); lua_replace(L, -2); }
+                    list.items.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
+                    lua_pop(L, 1);
+                }
+            ++idx;
+            args.push_back(std::move(list));
+            continue;
+        }
         // A handle (Engine.Entity…) arrives as its object; its id is the pin's value.
         // An untyped Int pin of the public API takes one too (Entity.spawn's parent).
         if (((p.handle && *p.handle) || (engineRow && p.type == HorizonCode::PinType::Int)) &&
@@ -766,7 +742,7 @@ static int lua_engine_dispatch(lua_State* L)
     {
         if (fn->results[i].isArray)
         {
-            // A LIST result (physics.raycastAll, pollJointBroken…) is ONE
+            // A LIST result (Physics.Query.raycastAll…) is ONE
             // table, whatever the element type. luaPushValue below goes by the declared TYPE
             // alone, so without this a list of ints came back as the number 0 and the row was
             // unusable from Lua. A row that returned nothing for a list result is an empty list.
@@ -1211,9 +1187,6 @@ static void registerUserTypes(lua_State* L)
 // ─── Registration table ──────────────────────────────────────────────────────
 
 static const luaL_Reg kHorizonFuncs[] = {
-    { "raycast",     lua_horizon_raycast     },
-    { "setVelocity", lua_horizon_setVelocity },
-    { "isGrounded",  lua_horizon_isGrounded  },
     { "setUIText",     lua_horizon_setUIText     },
     { "getUIText",     lua_horizon_getUIText     },
     { "setUIColor",    lua_horizon_setUIColor    },
@@ -1752,30 +1725,6 @@ bool ScriptContext::callOnUpdate(ScriptEngine::InstanceId id, float dt)
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b;
     HE_SCRIPT_CALL("onUpdate", b->callOnUpdate(rawId(id), dt));
-}
-
-bool ScriptContext::callOnCollisionEnter(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onCollisionEnter", b->callOnCollisionEnter(rawId(id), otherEntityId));
-}
-
-bool ScriptContext::callOnCollisionExit(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onCollisionExit", b->callOnCollisionExit(rawId(id), otherEntityId));
-}
-
-bool ScriptContext::callOnBeginOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onBeginOverlap", b->callOnBeginOverlap(rawId(id), otherEntityId));
-}
-
-bool ScriptContext::callOnEndOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onEndOverlap", b->callOnEndOverlap(rawId(id), otherEntityId));
 }
 
 bool ScriptContext::callOnAnimationNotify(ScriptEngine::InstanceId id, const std::string& name)

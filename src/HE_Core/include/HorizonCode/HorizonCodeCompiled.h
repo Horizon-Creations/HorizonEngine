@@ -292,8 +292,6 @@ public:
     // Physics contacts on an Entity class; `other` is the other entity's id.
     virtual void onBeginOverlap(int other) { fireEvent("OnBeginOverlap", 0, Value::ofInt(other)); }
     virtual void onEndOverlap(int other)   { fireEvent("OnEndOverlap",   0, Value::ofInt(other)); }
-    virtual void onHit(int other)          { fireEvent("OnHit",          0, Value::ofInt(other)); }
-    virtual void onHitEnd(int other)       { fireEvent("OnHitEnd",       0, Value::ofInt(other)); }
     // The public API's contact events (Physics.Body, Thema 360). The enter carries
     // two values — the other entity and the Physics.Contact struct — and travels
     // as eventArgs(); the exit carries the other entity.
@@ -306,6 +304,9 @@ public:
     { fireEvent("OnEnterWater", 0, eventArgs({ Value::ofInt(entity), Value::ofFloat(speed), Value::ofVec3(position) })); }
     virtual void onLeaveWater(int entity, float speed, const glm::vec3& position)
     { fireEvent("OnLeaveWater", 0, eventArgs({ Value::ofInt(entity), Value::ofFloat(speed), Value::ofVec3(position) })); }
+    // Physics.Joint's: the joint `a` owned (tied to `b`) broke.
+    virtual void onJointBroken(int a, int b)
+    { fireEvent("OnJointBroken", 0, eventArgs({ Value::ofInt(a), Value::ofInt(b) })); }
     // Animation notifies on an Entity class; the argument is the notify's name,
     // which is the whole of what one carries. No element: a notify belongs to the
     // entity being animated, not to any part of a widget.

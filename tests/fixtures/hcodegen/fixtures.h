@@ -1187,8 +1187,8 @@ inline HE::hccg::ClassSource fxEnginePureMultiout()
     f.var("sinv", PT::Float);
 
     const int ev = f.event("Query");
-    // physics.raycast (pure, 5 results) against a null world → deterministic miss.
-    const int rc = f.engineCall("physics.raycast");
+    // Physics.Query.raycast (pure, 6 results) against a null world → deterministic miss.
+    const int rc = f.engineCall("Physics.Query.raycast");
     { Node* n = f.g.findNode(rc);
       n->pinDefaults[0] = Value::ofColor({ 0, 1, 0, 0 });   // origin
       n->pinDefaults[1] = Value::ofColor({ 0, -1, 0, 0 });  // direction
@@ -1232,7 +1232,7 @@ inline HE::hccg::ClassSource fxAnimatorSync()
     const int ev = f.event("Update", 0, /*hasArg=*/true, PT::Float);   // dt
 
     const int self = f.engineCall("World.Entity.self");
-    const int set  = f.engineCall("animator.setParam");
+    const int set  = f.engineCall("Animation.Animator.setParam");
     f.data(self, 0, set, 0);                                  // entity
     { Node* n = f.g.findNode(set);
       n->pinDefaults[1] = Value::ofString("speed");
@@ -1242,7 +1242,7 @@ inline HE::hccg::ClassSource fxAnimatorSync()
     // Read it straight back through getParam, so the fixture also pins down the
     // round trip rather than just the call reaching the seam. With a null world
     // both sides answer 0 — what matters is that they answer the SAME.
-    const int get = f.engineCall("animator.getParam");
+    const int get = f.engineCall("Animation.Animator.param");
     f.data(self, 0, get, 0);
     f.g.findNode(get)->pinDefaults[1] = Value::ofString("speed");
     const int s = f.setVar("wrote", PT::Float);
@@ -1271,46 +1271,46 @@ inline HE::hccg::ClassSource fxSequenceTransport()
     const int ev   = f.event("Skip");
     const int self = f.engineCall("World.Entity.self");
 
-    const int play = f.engineCall("sequence.play");
+    const int play = f.engineCall("Animation.Sequence.play");
     f.data(self, 0, play, 0);
     f.exec(ev, play);
     const int sStarted = f.setVar("started", PT::Bool);
     f.data(play, 0, sStarted, 0);   // exec row: its result is cached, read once
     f.exec(play, sStarted);
 
-    const int setT = f.engineCall("sequence.setTime");
+    const int setT = f.engineCall("Animation.Sequence.setTime");
     f.data(self, 0, setT, 0);
     f.g.findNode(setT)->pinDefaults[1] = Value::ofFloat(1.5f);
     f.exec(sStarted, setT);
 
-    const int getT = f.engineCall("sequence.getTime");
+    const int getT = f.engineCall("Animation.Sequence.time");
     f.data(self, 0, getT, 0);
     const int sT = f.setVar("t", PT::Float);
     f.data(getT, 0, sT, 0);
     f.exec(setT, sT);
 
-    const int dur = f.engineCall("sequence.duration");
+    const int dur = f.engineCall("Animation.Sequence.duration");
     f.data(self, 0, dur, 0);
     const int sLen = f.setVar("len", PT::Float);
     f.data(dur, 0, sLen, 0);
     f.exec(sT, sLen);
 
-    const int isP = f.engineCall("sequence.isPlaying");
+    const int isP = f.engineCall("Animation.Sequence.isPlaying");
     f.data(self, 0, isP, 0);
     const int sP = f.setVar("playing", PT::Bool);
     f.data(isP, 0, sP, 0);
     f.exec(sLen, sP);
 
-    const int bind = f.engineCall("sequence.bindSlot");
+    const int bind = f.engineCall("Animation.Sequence.bindSlot");
     f.data(self, 0, bind, 0);
     f.g.findNode(bind)->pinDefaults[1] = Value::ofString("Hero");
     f.data(self, 0, bind, 2);
     f.exec(sP, bind);
 
-    const int pause = f.engineCall("sequence.pause");
+    const int pause = f.engineCall("Animation.Sequence.pause");
     f.data(self, 0, pause, 0);
     f.exec(bind, pause);
-    const int stop = f.engineCall("sequence.stop");
+    const int stop = f.engineCall("Animation.Sequence.stop");
     f.data(self, 0, stop, 0);
     f.exec(pause, stop);
 

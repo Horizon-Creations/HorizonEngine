@@ -2954,20 +2954,16 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnSessionEnded",       "onSessionEnded",       P::Exec,   false },
         { "OnLevelLoaded",        "onLevelLoaded",        P::Exec,   false },
         { "OnLevelUnloaded",      "onLevelUnloaded",      P::Exec,   false },
-        // Physics contacts on an Entity class. The argument is the OTHER entity
-        // as an Int — the same way every entity id travels through HorizonCode
-        // (HE::api's entity/transform groups take P::Int). It is also all there
-        // is to carry: PhysicsWorld::CollisionEvent holds two entity ids and no
-        // contact point or normal.
+        // Physics contacts on an Entity class (Physics.Body, Thema 360). The OTHER
+        // entity travels as an Int, as every entity id does in HorizonCode.
         //
         // Overlap = a contact where one side is a trigger (ColliderComponent::
-        // isTrigger); Hit = a blocking contact. The split happens in
-        // PhysicsWorld, so a graph never has to ask which kind it got.
+        // isTrigger); Collision = a blocking contact, and its enter carries where
+        // and how (the engine struct Physics.Contact). The split happens in
+        // PhysicsWorld, so a graph never has to ask which kind it got. (OnHit /
+        // OnHitEnd were the same moments as the collision pair; merged, answer 104.)
         { "OnBeginOverlap",       "onBeginOverlap",       P::Int,    false },
         { "OnEndOverlap",         "onEndOverlap",         P::Int,    false },
-        { "OnHit",                "onHit",                P::Int,    false },
-        // The public API's contact events (Physics.Body, Thema 360): who, and for
-        // the enter, where and how (the engine struct Physics.Contact).
         { "OnCollisionEnter",     "onCollisionEnter",     P::Exec,   false,
           { { "Other", P::Int }, { "Contact", P::Struct, false, "engine:Physics.Contact" } } },
         { "OnCollisionExit",      "onCollisionExit",      P::Int,    false },
@@ -2979,7 +2975,11 @@ const std::vector<EngineEventDesc>& engineEvents()
           { { "Entity", P::Int }, { "Speed", P::Float }, { "Position", P::Vec3 } } },
         { "OnLeaveWater",         "onLeaveWater",         P::Exec,   false,
           { { "Entity", P::Int }, { "Speed", P::Float }, { "Position", P::Vec3 } } },
-        { "OnHitEnd",             "onHitEnd",             P::Int,    false },
+        // Physics.Joint's: a joint broke (A owned it, B was tied to it). The joint
+        // is already gone. Reaches the Game Instance, the level script and the
+        // classes on both entities (CollisionSystem), like the water events.
+        { "OnJointBroken",        "onJointBroken",        P::Exec,   false,
+          { { "A", P::Int }, { "B", P::Int } } },
         // Animation notifies: what the artist wrote on the clip's timeline,
         // arriving as the playhead sweeps over it. String payload — the notify's
         // NAME is its entire content, and there is nothing else to carry (a
@@ -3012,9 +3012,8 @@ const std::vector<EngineClassDesc>& engineClasses()
         { "Object",           "",       { "Construct", "Destruct" }, {} },
         { "Entity",           "Object", { "BeginPlay", "Tick",
                                           "OnBeginOverlap", "OnEndOverlap",
-                                          "OnHit", "OnHitEnd",
                                           "OnCollisionEnter", "OnCollisionExit",
-                                          "OnEnterWater", "OnLeaveWater",
+                                          "OnEnterWater", "OnLeaveWater", "OnJointBroken",
                                           "OnAnimationNotify", "OnAnimationNotifyBegin",
                                           "OnAnimationNotifyEnd",
                                           // The anti-cheat report that names THIS

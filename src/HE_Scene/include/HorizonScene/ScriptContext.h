@@ -99,18 +99,6 @@ public:
     // Call onUpdate(self, dt) on the instance.
     bool callOnUpdate(ScriptEngine::InstanceId id, float dt);
 
-    // Call onCollisionEnter(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionEnter(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-
-    // Call onCollisionExit(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionExit(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-
-    // Call onBeginOverlap/onEndOverlap(self, otherEntityId) — the TRIGGER pair
-    // (snake_case in Python). The collision pair above fires for both kinds of
-    // contact, so a script that only knows it loses nothing.
-    bool callOnBeginOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-    bool callOnEndOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-
     // Call onAnimationNotify / onAnimationNotifyBegin / onAnimationNotifyEnd
     // (self, name) — the events an artist put on an animation clip's timeline
     // (snake_case in Python). The name is the whole payload; Begin/End are the
@@ -193,7 +181,7 @@ public:
     size_t instanceCount() const;
     const std::string& lastError() const;
 
-    // Provide access to the active PhysicsWorld so scripts can call horizon.raycast.
+    // Provide access to the active PhysicsWorld so scripts can call Engine.Physics.*.
     // Pass nullptr to disable raycasting (default, and safe for editor prop inspection).
     void setPhysicsWorld(PhysicsWorld* pw);
 
