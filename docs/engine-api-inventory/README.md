@@ -209,3 +209,24 @@ Every module file ends with "Open questions for the owner". The cross-module que
    - The base classes open the CallerScope in their adapter overrides.
    - Automatic `Player` creation belongs to the Gameplay step.
 6. A machine-readable old-id → new-id map (JSON next to the inventory) for loading saved graphs and for the step-4 game template menu.
+
+### Done since the step 3 handoff
+- `Engine.Vec3` objects (ee6aff26c).
+- The handle table `HE::api::engineHandles()` (131329ee0).
+- `id-map.json` and its generator (65587839e).
+- Old-id hints in the node title, the tooltip, the runtime warning, the codegen fallback and the Python KeyError (4226d5519). They come from `EngineApiRenames.inc`, which `scripts/engine_api_id_map.py` generates. No graph is rewritten (owner decision).
+
+### Design: events with several arguments (next)
+**Today**
+- `EngineEventDesc { name, hook, arg (one PinType), elem }` in `HorizonCode.h:997`.
+- The Event node gets its single data pin from `n.hasArg` / `n.propType` (`HorizonCode.cpp:123`).
+- The interpreter reads `m_eventArg` (`HorizonCode.cpp:4523`).
+- The compiled hooks are `CompiledInstance::onX(int elem, <one arg>)` → `fireEvent(name, elem, Value)`.
+
+**Plan**
+1. `EngineEventDesc` gets an argument list `{name, PinType, typeName, handle}`, with `arg`/`elem` kept for the existing events until they move.
+2. The Event node of a multi-argument event carries its pins in `n.params`. That field already persists for FunctionEntry, so the graph format needs no new chunk. Old single-argument nodes load unchanged.
+3. The interpreter keeps a `std::vector<Value>` of event arguments, and output k reads item k.
+4. `CompiledInstance` gets `fireEvent(name, elem, const std::vector<Value>&)`. The new hooks have typed parameters, e.g. `onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact)`. The `--api-direct` parity source keeps their signatures honest.
+5. Lua/Python receive the arguments as separate parameters, with handles wrapped (Entity) and structs as tables / objects.
+6. The first event to carry it is `Physics.Body.onCollisionEnter(other, contact)`. This needs the contact data from Jolt's `OnContactAdded` (`PhysicsWorld.cpp:244`). Today `CollisionEvent` (`PhysicsWorld.h:37`) holds only the two ids.
