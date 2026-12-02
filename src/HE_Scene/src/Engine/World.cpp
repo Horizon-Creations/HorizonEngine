@@ -53,7 +53,12 @@ std::vector<Content::LevelAsset> available()
 }
 
 namespace Zone {
-bool isValid(::Engine::Zone zone) { return zone.id() != 0 && sc::zoneInfo(static_cast<int>(zone.id())) != nullptr; }
+// Valid from the frame loadAdditive asked for it: a queued or loading zone counts.
+bool isValid(::Engine::Zone zone)
+{
+    const int id = static_cast<int>(zone.id());
+    return id != 0 && (sc::zoneInfo(id) != nullptr || sc::isZonePending(id));
+}
 void unload(::Engine::Zone zone) { sc::unloadZone(static_cast<int>(zone.id())); }
 // Queued, so it orders after a loadAdditive of the same frame.
 void setVisible(::Engine::Zone zone, bool visible) { sc::requestZoneVisible(static_cast<int>(zone.id()), visible); }
@@ -94,6 +99,10 @@ bool isVisible(::Engine::Entity entity) { return en::getVisible(detail::ctx(), e
 bool saveState(::Engine::Entity entity) { return en::saveState(detail::ctx(), entity.id()); }
 bool hasSavedState(::Engine::Entity entity) { return en::hasSavedState(detail::ctx(), entity.id()); }
 bool applySavedState(::Engine::Entity entity) { return en::applySavedState(detail::ctx(), entity.id()); }
+bool hasTag(::Engine::Entity entity, const std::string& tag) { return en::hasTag(detail::ctx(), entity.id(), tag); }
+void addTag(::Engine::Entity entity, const std::string& tag) { en::addTag(detail::ctx(), entity.id(), tag); }
+void removeTag(::Engine::Entity entity, const std::string& tag) { en::removeTag(detail::ctx(), entity.id(), tag); }
+std::vector<std::string> tags(::Engine::Entity entity) { return en::tags(detail::ctx(), entity.id()); }
 } // namespace World::Entity
 
 namespace World::Streaming {
@@ -293,7 +302,17 @@ int EntityWater::wetCellCount(::Engine::WaterBody b) const  { return Water::wetC
 float EntityWater::submergedShare() const                   { return Water::submergedShare(m_entity); }
 float EntityWater::buoyancy() const                         { return Water::buoyancy(m_entity); }
 bool EntityWater::setFlow(::Engine::WaterBody b, Vec2 flow) const { return Water::setFlow(m_entity, b, flow); }
+
+EntityLake::EntityLake(const ::Engine::Entity& e) : m_entity(e.id()) {}
+bool EntityLake::setLevel(float level) const            { return Water::setLakeLevel(m_entity, level); }
+int EntityLake::reshape() const                         { return Water::reshapeLake(m_entity); }
+int EntityLake::dig(float depth, float bank) const      { return Water::digLake(m_entity, depth, bank); }
+bool EntityLake::remove() const                         { return Water::removeLake(m_entity); }
+::Engine::WaterBody EntityLake::body() const            { return Water::lakeBody(m_entity); }
 } // namespace World
+
+int WaterBody::wetCellCount(const Entity& terrain) const { return World::Water::wetCellCount(terrain, *this); }
+Entity WaterBody::spline(const Entity& terrain) const    { return World::Water::lakeSpline(terrain, *this); }
 
 // Environment and Weather: generated from the field lists (EnvironmentFields.h),
 // forwarding to the HE::api::env pair of each field.

@@ -64,9 +64,9 @@ std::vector<Docs::Page> firstStepsPages()
 			     "holding the pad, the CHARACTER is the body in the world. Splitting "
 			     "them is what lets one player take over a different body later."),
 			steps({
-				{ "In the Content Browser, right-click -> Gameplay -> Player Controller",
+				{ "In the Content Browser, right-click -> Gameplay -> Player",
 				  "Under Gameplay, not at the top level. It creates a HorizonCode "
-				  "class that already derives from PlayerController — do not build one "
+				  "class that already derives from Player — do not build one "
 				  "from a plain HorizonCode Class and set the base yourself." },
 				{ "Right-click -> Gameplay -> Player Character",
 				  "The same, deriving from PlayerCharacter." },
@@ -93,7 +93,7 @@ std::vector<Docs::Page> firstStepsPages()
 			     "on the page, and getting it wrong is the difference between a game "
 			     "and an empty world."),
 			steps({
-				{ "Open the Player Controller class",
+				{ "Open the Player class",
 				  "Its graph is where the game starts." },
 				{ "Add the Begin Play event",
 				  "It runs once, when the controller comes into the world." },
@@ -270,7 +270,7 @@ std::vector<Docs::Page> firstStepsPages()
 			table({ "", "Reaches", "Good for" }, {
 				{ "HorizonCode", "Everything, plus Delay and events",
 				  "Gameplay. The only one with a wait node, and the only one the "
-				  "ready-made Player Controller and Player Character entries exist for." },
+				  "ready-made Player and Player Character entries exist for." },
 				{ "Lua", "The scriptable groups",
 				  "Quick logic and iteration, with hot reload in the editor." },
 				{ "Python", "The scriptable groups",

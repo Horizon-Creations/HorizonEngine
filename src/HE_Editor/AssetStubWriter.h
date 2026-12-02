@@ -33,7 +33,7 @@ struct AssetStubSpec
 	HE::ScriptLanguage scriptLanguage = HE::ScriptLanguage::Lua;
 
 	// HorizonCode class only. The base class decides the event catalog (input
-	// events on PlayerController/PlayerCharacter), so it is part of the asset's
+	// events on Player/PlayerCharacter), so it is part of the asset's
 	// identity from birth. Empty = a plain Object, the spelling every asset
 	// predating the taxonomy already carries.
 	std::string horizonCodeBaseClass;

@@ -68,13 +68,21 @@ struct CollisionSystem
         // contact) / onCollisionExit(other) for a blocking contact,
         // onBeginOverlap / onEndOverlap(other) for a trigger. Lua and Python get
         // them through callRpc, the Contact as a table / dict.
+        // An entity a script is handed is an Engine.Entity (other:hasTag("Coin")),
+        // not a number: the Value says which handle it is.
+        auto entityArg = [](uint32_t e)
+        {
+            HorizonCode::Value v = HorizonCode::Value::ofInt(static_cast<int>(e));
+            v.typeName = "handle:Entity";
+            return v;
+        };
         auto deliver = [&](const PhysicsWorld::CollisionEvent& ev, bool overlap, bool begin)
         {
             if (!alive(ev.entityA) || !alive(ev.entityB)) return;
 
             auto one = [&](uint32_t self, uint32_t other)
             {
-                const HorizonCode::Value otherV = HorizonCode::Value::ofInt(static_cast<int>(other));
+                const HorizonCode::Value otherV = entityArg(other);
                 // The contact is seen from `self`: the event's normal points A → B,
                 // so it flips when self is B.
                 HorizonCode::Value contact;
@@ -137,9 +145,7 @@ struct CollisionSystem
             }
             if (scripts)
             {
-                const std::vector<HorizonCode::Value> args = {
-                    HorizonCode::Value::ofInt(static_cast<int>(ev.entityA)),
-                    HorizonCode::Value::ofInt(static_cast<int>(ev.entityB)) };
+                const std::vector<HorizonCode::Value> args = { entityArg(ev.entityA), entityArg(ev.entityB) };
                 for (const auto& [entityId, inst] : instances) scripts->callRpc(inst, "onJointBroken", args);
             }
         }
@@ -169,8 +175,7 @@ struct CollisionSystem
             if (scripts)
             {
                 const std::vector<HorizonCode::Value> args = {
-                    HorizonCode::Value::ofInt(static_cast<int>(ev.entity)),
-                    HorizonCode::Value::ofFloat(ev.speed), HorizonCode::Value::ofVec3(ev.position) };
+                    entityArg(ev.entity), HorizonCode::Value::ofFloat(ev.speed), HorizonCode::Value::ofVec3(ev.position) };
                 for (const auto& [entityId, inst] : instances) scripts->callRpc(inst, hook, args);
             }
         }

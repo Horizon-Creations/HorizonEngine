@@ -629,6 +629,17 @@ HE_API std::string pullFailureText(PullFailure why, const std::string& src,
 // variable that could disagree with the table.
 inline constexpr const char* kExtractSelf    = "@Self";        // pseudo-variable: Ref to the dying instance
 inline constexpr const char* kOnDestroyed    = "OnDestroyed";  // the listener-side event
+
+// The typeName an Engine Call puts on the value of an UNWIRED Widget pin
+// (FuncParam typeName "handle:Widget"). Only such a pin means "the calling
+// widget": a wired one holding 0 (an unset variable) is no widget, and Destroy
+// or Hide must never fall through to the caller then. The engine's thunk reads
+// the mark (EngineApi.cpp, the widget self-default pass); the interpreter and
+// generated C++ (hc::unwiredSelf) set it.
+inline constexpr const char* kUnwiredSelf    = "@unwired-self";
+inline bool isWidgetSelfPin(const FuncParam& p)
+{ return p.type == PinType::Ref && p.typeName == "handle:Widget"; }
+
 struct ExtractMapEntry
 {
     std::string member;   // struct field (live name; formerNames resolve on load/run)
@@ -1033,7 +1044,7 @@ HE_API int  eventElementPin(const Node& n);
 // the class may handle, which components a new asset of that kind starts with,
 // and which built-in members its references offer in the editor.
 //
-// The chain is Object → Entity → {PlayerCharacter, PlayerController}, mirroring
+// The chain is Object → Entity → {PlayerCharacter, Player}, mirroring
 // Unreal's AActor → {AController, APawn}. `baseClass == ""` reads as "Object",
 // so assets authored before this table — they carry no CHUNK_HCBC — keep
 // loading and keep behaving exactly as they did.

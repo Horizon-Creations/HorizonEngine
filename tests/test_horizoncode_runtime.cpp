@@ -1354,7 +1354,7 @@ TEST_CASE("the engine class chain runs Object → Entity → the two player clas
     CHECK(engineClassIsA("", "Object"));
     // Downward and sideways are not "is a".
     CHECK_FALSE(engineClassIsA("Entity", "PlayerCharacter"));
-    CHECK_FALSE(engineClassIsA("PlayerCharacter", "PlayerController"));
+    CHECK_FALSE(engineClassIsA("PlayerCharacter", "Player"));
     CHECK_FALSE(engineClassIsA("Object", "Entity"));
     // A name the table does not know matches itself and nothing else — a
     // garbage baseClass must not answer "yes" to every cast.
@@ -1429,7 +1429,7 @@ TEST_CASE("an instance knows its class, so a reference can be tested against one
     CHECK(rt.instanceIsA(goblin, "Object"));
     CHECK(rt.instanceIsA(hero, "PlayerCharacter"));
     CHECK(rt.instanceIsA(hero, "Entity"));
-    CHECK_FALSE(rt.instanceIsA(hero, "PlayerController"));
+    CHECK_FALSE(rt.instanceIsA(hero, "Player"));
     CHECK_FALSE(rt.instanceIsA(goblin, "PlayerCharacter"));
     // HorizonCode classes do not derive from one another: an asset path only
     // ever matches itself, never another class's path.
@@ -1541,9 +1541,9 @@ TEST_CASE("Cast to a base class succeeds; the other way round and sideways fail"
         CHECK(rt.getVariable(c, "hit").b);
         CHECK(rt.getVariable(c, "got").ref == hero);
     }
-    // Sideways: it is not a PlayerController.
+    // Sideways: it is not a Player.
     {
-        const InstanceId c = rt.add(castGraph("PlayerController"));
+        const InstanceId c = rt.add(castGraph("Player"));
         rt.fireEvent(c, "Go", 0, Value::ofRef(hero));
         CHECK(rt.getVariable(c, "miss").b);
         CHECK(rt.getVariable(c, "got").ref == 0u);

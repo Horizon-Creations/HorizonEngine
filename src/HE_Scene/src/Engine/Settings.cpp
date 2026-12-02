@@ -87,7 +87,7 @@ float volume(const AudioBus& bus) { return store::volume(bus.name()); }
 std::vector<AudioBus> buses()
 {
     std::vector<AudioBus> out;
-    for (std::string& b : store::buses()) out.emplace_back(std::move(b));
+    for (std::string& b : store::buses()) out.emplace_back(std::move(b), AudioBus::Unchecked{});
     return out;
 }
 

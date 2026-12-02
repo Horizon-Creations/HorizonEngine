@@ -15,7 +15,7 @@ namespace CppScaffold
 	// Source/README.md.
 	HE_TOOLS_API std::string cmakeLists(const std::string& projectName);
 	// A NATIVE class (Thema 360): derives from the engine class `baseClass` names
-	// ("Object", "Entity", "PlayerCharacter", "PlayerController", "GameInstance",
+	// ("Object", "Entity", "PlayerCharacter", "Player", "GameInstance",
 	// "Widget", "LevelScript") and starts with that class's typical events.
 	HE_TOOLS_API std::string nativeClassBase(const std::string& baseClass);
 	HE_TOOLS_API std::string nativeClassHeader(const std::string& className, const std::string& baseClass);

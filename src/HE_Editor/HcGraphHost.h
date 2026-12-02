@@ -151,7 +151,7 @@ struct Host
 	const HC::Graph*    giGraph      = nullptr; // for Get Game Instance member menus
 	// The engine base class the edited graph derives from ("" = Object). Lets a
 	// drag off Get Self offer the base's built-in members — Possess on a
-	// PlayerController, Get Owning Entity on any Entity. Only the class tab has
+	// Player, Get Owning Entity on any Entity. Only the class tab has
 	// one; a widget, a level script and the GameInstance leave it empty.
 	std::string         selfBaseClass;
 	// The edited graph's own asset path — what a Get Self resolves to. Lets the

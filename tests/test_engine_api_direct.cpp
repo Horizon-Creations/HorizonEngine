@@ -337,6 +337,17 @@ TEST_CASE("Engine API direct: 0 for a self-default pin is the caller, through en
     REQUIRE(jump->params[0].selfDefault);
     CHECK(HE::api::cpp::callExpr(*jump, "api", { "e", "p" }) ==
           "Engine::World::Transform::setPosition(HE::api::entityOrSelf(api, e, \"World.Transform.setPosition\"), p)");
+    // Backlog B item 30: generated C++ gives an unwired Widget pin the caller,
+    // a wired one widgetOrNone (0 warns and stays 0).
+    const HE::api::ApiFn* hide = HE::api::find("UI.Widget.hide");
+    REQUIRE(hide != nullptr);
+    const std::vector<bool> unwired{ false }, wired{ true };
+    CHECK(HE::api::cpp::callExpr(*hide, "api", { "0u" }, &unwired) ==
+          "Engine::UI::Widget::hide(HE::api::widgetOrSelf(api, 0u, \"UI.Widget.hide\"))");
+    CHECK(HE::api::cpp::callExpr(*hide, "api", { "w" }, &wired) ==
+          "Engine::UI::Widget::hide(HE::api::widgetOrNone(api, w, \"UI.Widget.hide\"))");
+    CHECK(HE::api::widgetOrNone(c, 0u, "test") == 0u);
+    CHECK(HE::api::widgetOrNone(c, 4u, "test") == 4u);
     const HE::api::ApiFn* sine = HE::api::find("Core.Math.sin");
     REQUIRE(sine != nullptr);
     CHECK(sine->cppForm == CppForm::Free);

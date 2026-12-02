@@ -240,6 +240,10 @@ namespace
 	  "about it objects; Movable keeps it a full entity. With no Mobility "
 	  "component the engine decides on its own from what the entity carries.",
 	  "", "rendering#performance" },
+	{ "Component/Tags", "Tags",
+	  "Labels a script asks about (Has Tag, entity:hasTag(\"Coin\")): exact, "
+	  "case-sensitive names. Scripts add and remove them at run time too.",
+	  "", "scenes#scene-files" },
 	{ "Component/LOD", "LOD",
 	  "Swaps this entity's mesh for cheaper versions as the camera gets further "
 	  "away.",
@@ -2209,6 +2213,16 @@ namespace
 	  "waypoint a script looks up by name. Auto leaves the choice to the split. Takes "
 	  "effect the next time the scene is split.",
 	  "", "scenes#streaming" },
+	{ "Tags/New Tag", "",
+	  "The name of a tag to add: exact and case-sensitive, so \"Coin\" and "
+	  "\"coin\" are two tags.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Add", "",
+	  "Adds the tag typed above. A tag the entity already has is not added twice.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Remove", "",
+	  "Takes this tag off the entity.",
+	  "", "scenes#scene-files" },
 	{ "Mobility/Static", "",
 	  "This entity never moves, scripts or reparents, so it may be cooked into "
 	  "flat render/physics data at export and at startup. Click to make it "
@@ -3206,7 +3220,7 @@ namespace
 	// ── Content Browser ──────────────────────────────────────────────────────
 	{ "Content Browser/Base class", "",
 	  "The engine class the new C++ class derives from: Object (plain), Entity (on "
-	  "an entity, with collisions), Player Character, Player Controller (a local "
+	  "an entity, with collisions), Player Character, Player (a local "
 	  "player: input and possession), or Game Instance (the app-wide object). It also writes the class asset the class is used by; the engine "
 	  "registers the class from that asset when it builds the game module.",
 	  "", "scripting#cpp" },
@@ -3361,7 +3375,7 @@ namespace
 	  "A HorizonCode class that lives on an entity in the world — the usual "
 	  "shape for a pickup, a door, an enemy.",
 	  "", "horizoncode#hosts" },
-	{ "New Asset/Player Controller", "",
+	{ "New Asset/Player", "",
 	  "The class that receives the player's input and decides what to possess. "
 	  "It outlives the character it drives.",
 	  "", "horizoncode#players" },
@@ -5275,6 +5289,14 @@ namespace
 	  "the engine's own wordmark, and the engine does not advertise itself "
 	  "inside your game. Saved to Config/ProjectSettings.json.",
 	  "", "export#overview" },
+	{ "Project General/Local players", "Local players",
+	  "How many people play on this machine (couch co-op). When play starts the "
+	  "engine makes one Player per local player: that many instances of the "
+	  "project's Player class, or at least one per class when there are several "
+	  "(sorted by asset path; the last class fills the remaining seats). Player 2 "
+	  "and up read only their own gamepad, player 1 also the keyboard and mouse. "
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#players" },
 	{ "Project General/Cook static entities", "Cook static entities",
 	  "On by default. When on, the export finds the meshes that never change while the game runs "
 	  "(no script, animation, physics body, replication or level of detail, and no "
@@ -11365,7 +11387,7 @@ namespace
 		"Animator State Machine", "Root Motion", "Animation Layers",
 		"Inverse Kinematics",
 		"Property Animator", "Sequence Player", "Particle System",
-		"Save State", "Streaming", "Mobility", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
+		"Save State", "Streaming", "Mobility", "Tags", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
 		"UI Text", "UI Image", "UI Button",
 	};
 

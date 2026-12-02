@@ -9,6 +9,10 @@ namespace Engine { class Entity; }
 
 namespace Engine::Gameplay::Locomotion {
 
+// The space move() reads its direction in (the Movement component's "Move
+// Direction Is"): World axes, or the camera's facing flattened onto the ground.
+HE_ENGINE_ENUM(MoveSpace, "Gameplay.Locomotion", World, Camera)
+
 // Length is the throttle 0..1 (clamped), Y ignored, in the component's "Move
 // Direction Is" space. Accumulates; call every frame, the intent clears at frame end.
 void move(const ::Engine::Entity& entity, Vec3 direction);
@@ -23,6 +27,9 @@ void setOrientToMovement(const ::Engine::Entity& entity, bool enabled);
 // Leave the ground at `speed` m/s; 0 (or less) = the character's authored Jump
 // Speed. True when it left the ground; refused mid-air except ~0.1 s coyote time.
 bool jump(const ::Engine::Entity& entity, float speed = 0.0f);
+// Which space move() reads; World without a Movement component.
+void setMoveSpace(const ::Engine::Entity& entity, MoveSpace space);
+MoveSpace moveSpace(const ::Engine::Entity& entity);
 
 } // namespace Engine::Gameplay::Locomotion
 
@@ -39,6 +46,8 @@ public:
     float maxSpeed() const;
     void setOrientToMovement(bool enabled) const;
     bool jump(float speed = 0.0f) const;
+    void setMoveSpace(Locomotion::MoveSpace space) const;
+    Locomotion::MoveSpace moveSpace() const;
 
 private:
     uint32_t m_entity;

@@ -8,7 +8,7 @@
 
 namespace Engine {
 
-namespace World { class EntityTransform; class EntityWater; }
+namespace World { class EntityTransform; class EntityWater; class EntityLake; }
 namespace Rendering { class EntityMaterial; }
 namespace Physics { class EntityBody; class EntityJoint; }
 namespace Animation { class EntityAnimator; class EntitySequence; }
@@ -39,11 +39,22 @@ public:
     bool saveState() const;
     bool hasSavedState() const;
     bool applySavedState() const;
+    // Its tags (TagComponent): exact, case-sensitive names, sorted.
+    bool hasTag(const std::string& tag) const;
+    void addTag(const std::string& tag) const;
+    void removeTag(const std::string& tag) const;
+    std::vector<std::string> tags() const;
+    // World::Water on the entity itself (also in water()): its share under water
+    // and its lift / weight.
+    float submergedShare() const;
+    float buoyancy() const;
 
     // Its transform, read and written in place: entity.transform().forward().
     World::EntityTransform transform() const;
     // World::Water on a terrain or lake spline: terrain.water().paint(p, 4, 0).
     World::EntityWater water() const;
+    // World::Water's lake calls on a lake spline: spline.lake().setLevel(31).
+    World::EntityLake lake() const;
     // Its material's parameters: entity.material().setParam("Tint", c).
     Rendering::EntityMaterial material() const;
     // Its particle emitter: entity.particleEmitter().burst(20).
@@ -99,6 +110,9 @@ public:
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
 inline World::EntityWater Entity::water() const { return World::EntityWater(*this); }
+inline World::EntityLake Entity::lake() const { return World::EntityLake(*this); }
+inline float Entity::submergedShare() const { return World::Water::submergedShare(*this); }
+inline float Entity::buoyancy() const { return World::Water::buoyancy(*this); }
 inline Rendering::EntityMaterial Entity::material() const { return Rendering::EntityMaterial(*this); }
 inline ParticleEmitter Entity::particleEmitter() const { return Rendering::Effects::particleEmitter(*this); }
 inline Physics::EntityBody Entity::body() const { return Physics::EntityBody(*this); }
@@ -154,6 +168,12 @@ bool isVisible(::Engine::Entity entity);
 bool saveState(::Engine::Entity entity);
 bool hasSavedState(::Engine::Entity entity);
 bool applySavedState(::Engine::Entity entity);
+// Tags (World.md): exact, case-sensitive; adding a present tag or removing a
+// missing one does nothing; tags() is sorted and empty for an invalid entity.
+bool hasTag(::Engine::Entity entity, const std::string& tag);
+void addTag(::Engine::Entity entity, const std::string& tag);
+void removeTag(::Engine::Entity entity, const std::string& tag);
+std::vector<std::string> tags(::Engine::Entity entity);
 
 } // namespace World::Entity
 
@@ -165,4 +185,8 @@ inline uint32_t Entity::object() const       { return World::Entity::object(*thi
 inline bool Entity::saveState() const        { return World::Entity::saveState(*this); }
 inline bool Entity::hasSavedState() const    { return World::Entity::hasSavedState(*this); }
 inline bool Entity::applySavedState() const  { return World::Entity::applySavedState(*this); }
+inline bool Entity::hasTag(const std::string& t) const    { return World::Entity::hasTag(*this, t); }
+inline void Entity::addTag(const std::string& t) const    { World::Entity::addTag(*this, t); }
+inline void Entity::removeTag(const std::string& t) const { World::Entity::removeTag(*this, t); }
+inline std::vector<std::string> Entity::tags() const      { return World::Entity::tags(*this); }
 } // namespace Engine

@@ -294,7 +294,8 @@ TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Lua)")
         "_G._dt = Engine.Core.Time.deltaTime()\n"
         "_G._sp = Engine.Input.Keyboard.isDown(Engine.Input.Key.Space) and 1 or 0\n"
         "_G._rb = Engine.Input.Mouse.isDown(Engine.Input.MouseButton.Right) and 1 or 0\n"
-        "_G._mx, _G._my = Engine.Input.Mouse.position()\n"));   // Vec2 → 2 return values
+        "local m = Engine.Input.Mouse.position()\n"           // one Engine.Vec2 (backlog B)
+        "_G._mx, _G._my = m.x, m[2]\n"));
     CHECK(engine.getGlobalNumber("_dt") == doctest::Approx(0.5));
     CHECK(engine.getGlobalNumber("_sp") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_rb") == doctest::Approx(1.0));

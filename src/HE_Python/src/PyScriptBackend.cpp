@@ -126,6 +126,21 @@ PyObject* pyVec3List(const glm::vec3& v)
 	return l;
 }
 
+// An Engine.Vec3 / Engine.Vec2 (the bootstrap's classes), as the public API's
+// results and every event's vector argument arrive (backlog B: uniformly).
+// Null with the error set when the class is missing.
+PyObject* pyEngineVector(const HorizonCode::Value& v, HorizonCode::PinType t)
+{
+	const bool two = t == HorizonCode::PinType::Vec2;
+	PyObject* mod = PyImport_ImportModule("Engine");
+	PyObject* cls = mod ? PyObject_GetAttrString(mod, two ? "Vec2" : "Vec3") : nullptr;
+	PyObject* o = !cls ? nullptr
+	            : two  ? PyObject_CallFunction(cls, "dd", (double)v.v2.x, (double)v.v2.y)
+	                   : PyObject_CallFunction(cls, "ddd", (double)v.v3.x, (double)v.v3.y, (double)v.v3.z);
+	Py_XDECREF(cls); Py_XDECREF(mod);
+	return o;
+}
+
 // One field value as ONE Python object (inside the dict nothing spreads).
 PyObject* pyFieldValueToObj(const HorizonCode::Value& v, int depth)
 {
@@ -547,14 +562,13 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 			PyList_Append(out, l);
 			Py_XDECREF(l);
 		}
-		else if (engineRow && fn->results.size() > 1 && fn->results[i].type == HorizonCode::PinType::Vec3)
+		else if (engineRow && fn->results.size() > 1 && (fn->results[i].type == HorizonCode::PinType::Vec3 ||
+		                                                 fn->results[i].type == HorizonCode::PinType::Vec2))
 		{
-			// One Engine.Vec3 per Vec3 pin (a hit's point and normal), as Lua gets
-			// them, not three loose numbers each. A single Vec3 is wrapped by the bootstrap.
-			const glm::vec3 v = i < res.size() ? res[i].v3 : glm::vec3(0.0f);
-			PyObject* cls = PyObject_GetAttrString(PyImport_AddModule("Engine"), "Vec3");
-			PyObject* o = cls ? PyObject_CallFunction(cls, "fff", v.x, v.y, v.z) : nullptr;
-			Py_XDECREF(cls);
+			// One Engine.Vec3 / Engine.Vec2 per vector pin (a hit's point and
+			// normal), as Lua gets them, not loose numbers. A single one is
+			// wrapped by the bootstrap.
+			PyObject* o = pyEngineVector(i < res.size() ? res[i] : HorizonCode::Value{}, fn->results[i].type);
 			if (o) { PyList_Append(out, o); Py_DECREF(o); }
 			else { Py_DECREF(out); return nullptr; }
 		}
@@ -599,6 +613,16 @@ HorizonCode::Value pyGuessValue(PyObject* o, int depth)
 	{
 		const char* str = PyUnicode_AsUTF8(o);
 		return V::ofString(str ? str : "");
+	}
+	// An Engine.Vec2 (x and y, no z).
+	if (PyObject_HasAttrString(o, "x") && PyObject_HasAttrString(o, "y") && !PyObject_HasAttrString(o, "z"))
+	{
+		PyObject* fx = PyObject_GetAttrString(o, "x");
+		PyObject* fy = PyObject_GetAttrString(o, "y");
+		const float x = fx ? (float)PyFloat_AsDouble(fx) : 0.0f, y = fy ? (float)PyFloat_AsDouble(fy) : 0.0f;
+		Py_XDECREF(fx); Py_XDECREF(fy);
+		PyErr_Clear();
+		return V::ofVec2({ x, y });
 	}
 	// An Engine.Vec3 (anything with x, y and z that is not a container).
 	if (PyObject_HasAttrString(o, "x") && PyObject_HasAttrString(o, "y") && PyObject_HasAttrString(o, "z"))
@@ -844,10 +868,35 @@ void bootstrapEngineApiGroups()
 	       "        l = self.length()\n"
 	       "        return self / l if l else Vec3()\n"
 	       "_he_engine.Vec3 = Vec3\n"
+	       // Engine.Vec2: a horizontal position (World.Water's x, z) or a screen
+	       // point. A sequence of two like Vec3 is of three, so x, y = v works.
+	       "class Vec2:\n"
+	       "    __slots__ = ('x', 'y')\n"
+	       "    def __init__(self, x=0.0, y=0.0): self.x, self.y = float(x), float(y)\n"
+	       "    def __iter__(self): return iter((self.x, self.y))\n"
+	       "    def __len__(self): return 2\n"
+	       "    def __getitem__(self, i): return (self.x, self.y)[i]\n"
+	       "    def __add__(self, o): return Vec2(self.x + o[0], self.y + o[1])\n"
+	       "    def __sub__(self, o): return Vec2(self.x - o[0], self.y - o[1])\n"
+	       "    def __mul__(self, k):\n"
+	       "        if isinstance(k, (int, float)): return Vec2(self.x * k, self.y * k)\n"
+	       "        return Vec2(self.x * k[0], self.y * k[1])\n"
+	       "    __rmul__ = __mul__\n"
+	       "    def __truediv__(self, k): return Vec2(self.x / k, self.y / k)\n"
+	       "    def __neg__(self): return Vec2(-self.x, -self.y)\n"
+	       "    def __eq__(self, o): return tuple(self) == tuple(o)\n"
+	       "    def __repr__(self): return 'Vec2(%g, %g)' % (self.x, self.y)\n"
+	       "    def length(self): return (self.x * self.x + self.y * self.y) ** 0.5\n"
+	       "    def dot(self, o): return self.x * o[0] + self.y * o[1]\n"
+	       "    def normalized(self):\n"
+	       "        l = self.length()\n"
+	       "        return self / l if l else Vec2()\n"
+	       "_he_engine.Vec2 = Vec2\n"
 	       "def _he_flat(a):\n"
 	       "    out = []\n"
 	       "    for v in a:\n"
 	       "        if isinstance(v, Vec3): out.extend((v.x, v.y, v.z))\n"
+	       "        elif isinstance(v, Vec2): out.extend((v.x, v.y))\n"
 	       "        else: out.append(v)\n"
 	       "    return out\n";
 	// One view may span several submodules (e.net() = Net.Replication + Net.Rpc).
@@ -878,10 +927,13 @@ void bootstrapEngineApiGroups()
 		                  fn.results[0].handle && *fn.results[0].handle;
 		const bool vec3 = fn.results.size() == 1 && !fn.results[0].isArray &&
 		                  fn.results[0].type == HorizonCode::PinType::Vec3;
+		const bool vec2 = fn.results.size() == 1 && !fn.results[0].isArray &&
+		                  fn.results[0].type == HorizonCode::PinType::Vec2;
 		const std::string callExpr = "horizon._engineCall(_id, *_he_flat(a))";
 		src += "setattr(_he_path('" + path + "'), '" + name + "', lambda *a, _id='" + id + "': " +
 		       (wrap   ? "_he_engine." + std::string(fn.results[0].handle) + "(" + callExpr + ")"
 		        : vec3 ? "Vec3(*" + callExpr + ")"
+		        : vec2 ? "Vec2(*" + callExpr + ")"
 		               : callExpr) + ")\n";
 		const HE::api::HandleRole role = HE::api::handleRoleOf(fn);
 		if (role.form == HE::api::HandleForm::None) continue;
@@ -905,6 +957,31 @@ void bootstrapEngineApiGroups()
 		src += "setattr(" + key.substr(0, dot) + ", '" + key.substr(dot + 1) + "', lambda self: _HeView(self";
 		for (const std::string& p : paths) src += ", _he_path('" + p + "')";
 		src += "))\n";
+	}
+	// The second doors (EngineHandle::aliases), the handle as the row's argument
+	// handleArg: body.wetCellCount(terrain), spline.lake().setLevel(31).
+	src += "class _HeAliasView:\n"
+	       "    def __init__(self, owner, fns): self._owner, self._fns = owner, fns\n"
+	       "    def __getattr__(self, name):\n"
+	       "        if name not in self._fns: raise AttributeError(name)\n"
+	       "        return lambda *a: self._fns[name](self._owner, *a)\n"
+	       "def _he_alias(row, k):\n"
+	       "    p, n = row.rsplit('.', 1)\n"
+	       "    return lambda self, *a: getattr(_he_path(p), n)(*(a[:k] + (self,) + a[k:]))\n";
+	for (const HE::api::EngineHandle& h : HE::api::engineHandles())
+	{
+		std::vector<std::pair<std::string, std::string>> aliasViews;   // view -> dict entries
+		const std::string cls = std::string("_he_engine.") + h.name;
+		for (const HE::api::EngineHandleAlias& a : h.aliases)
+		{
+			const std::string fn = "_he_alias('" + std::string(a.rowId) + "', " + std::to_string(a.handleArg) + ")";
+			if (!*a.view) { src += "setattr(" + cls + ", '" + a.name + "', " + fn + ")\n"; continue; }
+			auto v = std::find_if(aliasViews.begin(), aliasViews.end(), [&](const auto& x){ return x.first == a.view; });
+			if (v == aliasViews.end()) v = aliasViews.insert(aliasViews.end(), { a.view, {} });
+			v->second += "'" + std::string(a.name) + "': " + fn + ", ";
+		}
+		for (const auto& [view, entries] : aliasViews)
+			src += "setattr(" + cls + ", '" + view + "', (lambda d: lambda self: _HeAliasView(self, d))({" + entries + "}))\n";
 	}
 	for (const auto& d : HE::TypeRegistry::instance().enums())
 	{
@@ -1502,7 +1579,13 @@ bool PyScriptBackend::callOnChanged(InstanceId id, const std::string& varName, u
 	if (!oldObj) { m_lastError = takePyError(); return false; }
 	PyObject* newObj = pyFieldValueToObj(newValue, 0);
 	if (!newObj) { Py_DECREF(oldObj); m_lastError = takePyError(); return false; }
-	PyObject* r = PyObject_CallMethod(obj, fn.c_str(), "IOO", (unsigned int)source, oldObj, newObj);
+	// The source is an entity, so an Engine.Entity like every event's entity.
+	HorizonCode::Value src = HorizonCode::Value::ofInt(static_cast<int>(source));
+	src.typeName = "handle:Entity";
+	PyObject* srcObj = pyFieldValueToObj(src, 0);
+	if (!srcObj) { Py_DECREF(oldObj); Py_DECREF(newObj); m_lastError = takePyError(); return false; }
+	PyObject* r = PyObject_CallMethod(obj, fn.c_str(), "OOO", srcObj, oldObj, newObj);
+	Py_DECREF(srcObj);
 	Py_DECREF(oldObj);
 	Py_DECREF(newObj);
 	if (!r) { m_lastError = takePyError(); return false; }
@@ -1526,7 +1609,12 @@ bool PyScriptBackend::callRpc(InstanceId id, const std::string& fn,
 	if (!tuple) { m_lastError = takePyError(); return false; }
 	for (std::size_t i = 0; i < args.size(); ++i)
 	{
-		PyObject* a = pyFieldValueToObj(args[i], 0);
+		// An event's vector argument is an Engine.Vec3 / Engine.Vec2 (both are
+		// sequences, so v[0] and x, y, z = v still work); inside a list or a
+		// struct (a Contact) a vector keeps the list form.
+		const bool vec = !args[i].isArray && (args[i].type == HorizonCode::PinType::Vec3 ||
+		                                      args[i].type == HorizonCode::PinType::Vec2);
+		PyObject* a = vec ? pyEngineVector(args[i], args[i].type) : pyFieldValueToObj(args[i], 0);
 		if (!a) { Py_DECREF(tuple); m_lastError = takePyError(); return true; }
 		// Steals the reference, which is why `a` is not released here.
 		PyTuple_SET_ITEM(tuple, static_cast<Py_ssize_t>(i), a);

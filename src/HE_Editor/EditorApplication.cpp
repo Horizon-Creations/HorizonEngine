@@ -1996,8 +1996,9 @@ void EditorApplication::OnInit()
 	// Lua and Python hear the widgets' events too (UI.md), the Play session's
 	// script instances, resolved at call time.
 	m_editorWorld->widgets().setScriptEventSink(
-		[this](int, uint32_t element, const char* event, const HorizonCode::Value& arg)
-		{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, element, event, arg); });
+		[this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
+		{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances,
+		                              m_editorWorld->widgets().scriptOwner(widget), widget, element, event, arg); });
 	// …and that one runtime reports every node it executes to the editor, which
 	// is what lights nodes up on the canvas while a level plays or a widget is
 	// previewed (HcExecTrace.h). Installed once, here, for the same reason the
@@ -16859,6 +16860,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_entityHost.begin(m_gameInstance.runtime(), *m_editorWorld, contentManager());
 		// Handed the entity host so it can find the characters the LEVEL already
 		// placed; it never spawns through it.
+		m_playerHost.setLocalPlayerCount(m_projectManager.currentProject().settings.game.localPlayers);
 		m_playerHost.begin(m_gameInstance.runtime(), contentManager(), &m_entityHost);
 		// The Lua/Python instances hear the same action events — the packaged
 		// game binds them at the same point. The map fills below
@@ -16887,7 +16889,7 @@ void EditorApplication::setPlayMode(bool play)
 		// is the order the packaged game has always had (GameApplication brings
 		// the hosts up, then startScripts, then fireLevelLoaded). PIE used to
 		// fire it BEFORE them, and that one line of difference meant a level
-		// script calling Get Player Controller found the controller in the
+		// script calling Get Player found the controller in the
 		// shipped game and nothing in the editor: the possession table is filled
 		// by PlayerHost::begin. A divergence like that costs an evening, because
 		// the thing that works is the one you cannot step through.

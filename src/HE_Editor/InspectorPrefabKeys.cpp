@@ -58,6 +58,7 @@ namespace
 		{ "Sequence Player",        "sequenceplayer" },
 		{ "Particle System",        "particlesystem" },
 		{ "Save State",             "saveState" },
+		{ "Tags",                   "tags" },
 		{ "Streaming",              "streaming" },
 		{ "LOD",                    "lod" },
 		{ "Environment",            "environment" },

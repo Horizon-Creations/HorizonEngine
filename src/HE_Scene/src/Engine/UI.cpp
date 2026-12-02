@@ -10,6 +10,7 @@
 #include "EngineImpl.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "UIWidget/WidgetManager.h"
+#include "HorizonScene/ScriptContext.h"
 #include <cctype>
 
 namespace Engine {
@@ -116,7 +117,15 @@ HE::api::Ctx& c() { return detail::ctx(); }
 const char* dirName(WidgetAnimDirection d) { return HE::uiAnimDirectionName(static_cast<HE::UIAnimDirection>(d)); }
 }
 
-::Engine::Widget Widget::create(const Content::WidgetAsset& a) { return ::Engine::Widget(static_cast<uint32_t>(wi::create(c(), a.path()))); }
+::Engine::Widget Widget::create(const Content::WidgetAsset& a)
+{
+    const int id = wi::create(c(), a.path());
+    // Made inside a Lua/Python callback: that script owns it and hears its events.
+    if (id && c().world)
+        if (const uint64_t caller = ScriptContext::callingInstance())
+            c().world->widgets().setScriptOwner(id, caller);
+    return ::Engine::Widget(static_cast<uint32_t>(id));
+}
 void Widget::destroy(::Engine::Widget x)   { wi::destroy(c(), w(x)); }
 void Widget::show(::Engine::Widget x)      { wi::show(c(), w(x)); }
 void Widget::hide(::Engine::Widget x)      { wi::hide(c(), w(x)); }

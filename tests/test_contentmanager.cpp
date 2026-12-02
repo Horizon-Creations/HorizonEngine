@@ -5,6 +5,7 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/DefaultAssets.h>
 #include <ContentManager/HAsset.h>
+#include <HorizonCode/HorizonCode.h>
 #include <ContentManager/TextureArrayBuild.h>
 #include "ImporterCommon.h"   // import provenance: writeAsset / sourceFileOf / reimport
 #include <Diagnostics/GlobalState.h>
@@ -187,7 +188,7 @@ TEST_CASE("ContentManager HorizonCode class baseClass round-trip")
 		a.name      = "PC";
 		a.path      = "PC.hasset";
 		a.graphJson = R"({"nextId":1,"nodes":[],"links":[],"variables":[]})";
-		a.baseClass = "PlayerController";
+		a.baseClass = "Player";
 		REQUIRE(cm.saveAsset(a));
 		savedId = a.id;
 	}
@@ -195,8 +196,35 @@ TEST_CASE("ContentManager HorizonCode class baseClass round-trip")
 		ContentManager cm(dir.path.string());
 		const HorizonCodeClassAsset* a = cm.getHorizonCodeClass(cm.loadAsset("PC.hasset"));
 		REQUIRE(a != nullptr);
-		CHECK(a->baseClass == "PlayerController");
+		CHECK(a->baseClass == "Player");
 	}
+}
+
+// Backlog B item 12: the engine class PlayerController is called Player now
+// (Gameplay.md). A class asset saved with the old name loads as a Player, and
+// the taxonomy and a Cast target still answer to the old spelling.
+TEST_CASE("ContentManager: a class saved as a PlayerController loads as a Player")
+{
+	TempContentDir dir;
+	{
+		ContentManager cm(dir.path.string());
+		HorizonCodeClassAsset a;
+		a.type      = HE::AssetType::HorizonCodeClass;
+		a.name      = "OldPC";
+		a.path      = "OldPC.hasset";
+		a.graphJson = R"({"nextId":1,"nodes":[],"links":[],"variables":[]})";
+		a.baseClass = "PlayerController";   // what an asset from before the rename carries
+		REQUIRE(cm.saveAsset(a));
+	}
+	ContentManager cm(dir.path.string());
+	const HorizonCodeClassAsset* a = cm.getHorizonCodeClass(cm.loadAsset("OldPC.hasset"));
+	REQUIRE(a != nullptr);
+	CHECK(a->baseClass == "Player");
+	CHECK(HorizonCode::findEngineClass("Player") != nullptr);
+	CHECK(HorizonCode::findEngineClass("PlayerController") == HorizonCode::findEngineClass("Player"));
+	CHECK(HorizonCode::engineClassIsA("PlayerController", "Entity"));
+	CHECK(HorizonCode::engineClassIsA("Player", "PlayerController"));
+	CHECK_FALSE(HorizonCode::engineClassIsA("PlayerCharacter", "Player"));
 }
 
 TEST_CASE("ContentManager input action + mapping context round-trip")

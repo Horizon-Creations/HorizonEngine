@@ -42,7 +42,7 @@ function M.onCollisionEnter(self, other)
 end
 function M.onCollisionExit(self, other)
     _heExitCount = (_heExitCount or 0) + 1
-    _heExitOther = other
+    _heExitOther = other.id   -- an Engine.Entity
 end
 return M
 )lua";
@@ -409,7 +409,7 @@ TEST_CASE("CollisionSystem: OnCollisionEnter carries two values, the other entit
     REQUIRE(sctx.engine().loadScript("contact",
         "local M = {}\n"
         "function M.onCollisionEnter(self, other, contact)\n"
-        "  _G._other = other; _G._ny = contact.normal[2]\n"
+        "  _G._other = other.id; _G._ny = contact.normal[2]\n"
         "end\n"
         "return M\n"));
     const auto luaId = sctx.engine().createInstance("contact", static_cast<uint32_t>(floor));

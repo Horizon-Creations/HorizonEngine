@@ -3379,3 +3379,45 @@ TEST_CASE("Scene CBOR bench: sequential against split decode, 200k entities" * d
                 << " ms, split " << ms(t2 - t1) << " ms in " << pieces << " pieces");
     }
 }
+
+// Backlog B item 15: an entity's tags (TagComponent) are the scene key "tags", a
+// sorted list. A scene saved before tags existed (no key) loads with none, and
+// a hand-written list is sorted and de-duplicated on the way in.
+#include <HorizonScene/Components/TagComponent.h>
+TEST_CASE("SceneSerializer: tags round-trip, and a scene without them loads with none")
+{
+	SceneSerializer ser;
+	HorizonWorld world;
+	const Entity coin = world.createEntity("Coin");
+	world.registry().emplace<TagComponent>(coin, TagComponent{ { "Coin", "Pickup" } });
+	const Entity plain = world.createEntity("Plain");
+	std::vector<uint8_t> blob;
+	REQUIRE(ser.saveToMemory(world, blob));
+
+	HorizonWorld loaded;
+	REQUIRE(ser.loadFromMemory(loaded, blob));
+	bool sawCoin = false;
+	for (auto [e, n] : loaded.registry().view<NameComponent>().each())
+	{
+		if (n.name == "Coin")
+		{
+			sawCoin = true;
+			REQUIRE(loaded.registry().all_of<TagComponent>(e));
+			CHECK(loaded.registry().get<TagComponent>(e).tags == std::vector<std::string>{ "Coin", "Pickup" });
+		}
+		if (n.name == "Plain") CHECK_FALSE(loaded.registry().all_of<TagComponent>(e));
+	}
+	CHECK(sawCoin);
+	CHECK(SceneSerializer::isKnownComponentKey("tags"));
+
+	// The old form: the entity's components with no "tags" key at all.
+	nlohmann::json old = nlohmann::json::from_cbor(ser.serializeEntityComponents(world, plain));
+	CHECK_FALSE(old.contains("tags"));
+	REQUIRE(ser.applyEntityComponents(world, plain, nlohmann::json::to_cbor(old)));
+	CHECK_FALSE(world.registry().all_of<TagComponent>(plain));
+	// A hand-written list: sorted, unique, empty names dropped.
+	old["tags"] = { "b", "a", "b", "" };
+	REQUIRE(ser.applyEntityComponents(world, plain, nlohmann::json::to_cbor(old)));
+	REQUIRE(world.registry().all_of<TagComponent>(plain));
+	CHECK(world.registry().get<TagComponent>(plain).tags == std::vector<std::string>{ "a", "b" });
+}

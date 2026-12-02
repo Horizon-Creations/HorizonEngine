@@ -13,8 +13,8 @@ class Input;
 class ScriptContext;
 
 // ── PlayerHost ───────────────────────────────────────────────────────────────
-// Spawns the project's PlayerController HorizonCode classes (HorizonCodeClass
-// assets whose resolved base is PlayerController) on the shared app runtime and
+// Spawns the project's Player HorizonCode classes (HorizonCodeClass
+// assets whose resolved base is Player) on the shared app runtime and
 // pumps input into them:
 //   Construct + BeginPlay (once at begin), Tick (per frame, Float dt),
 //   Input.<Action>.Pressed / .Released  (Button actions, edge-triggered),
@@ -32,7 +32,7 @@ class ScriptContext;
 // automatically there is nothing unambiguous left to guess at.
 //
 // ── Where input goes ─────────────────────────────────────────────────────────
-// The PlayerController is the engine's central point of contact. Each
+// The Player is the engine's central point of contact. Each
 // controller is a LOCAL PLAYER, and a player's input events reach that
 // player's controller, always — a controller stays able to handle input
 // whether or not it possesses anything. When a controller does possess a
@@ -50,14 +50,15 @@ class ScriptContext;
 //     keyboard and mouse. A player without a pad in their slot hears nothing
 //     until one is plugged in.
 // Each player has its own mapping state, binding layer and capture. Several
-// players come from several PlayerController classes (P1Controller and
-// P2Controller deriving from one shared class); spawning a second instance of
-// ONE class at runtime is not there yet.
+// players are several instances of the project's Player class (couch co-op,
+// ProjectGameSettings::localPlayers via setLocalPlayerCount), or come from
+// several Player classes (P1Controller and P2Controller deriving from one
+// shared class), one per class at least.
 //
 // Every input event carries the Player it came from (Engine::Input, Input.md),
 // and the polling rows take one (HE::api::input::setActions per player).
 //
-// A project with no PlayerController class still gets its player: the host
+// A project with no Player class still gets its player: the host
 // makes a bare engine Player (no graph), so Gameplay.Player.localPlayer(0), possession
 // and the Player events work in every project. Its input keeps the
 // pre-possession behaviour: it goes straight to the characters registered via
@@ -109,7 +110,7 @@ class ScriptContext;
 class PlayerHost
 {
 public:
-	// Discover input/player assets and spawn one instance per PlayerController
+	// Discover input/player assets and spawn one instance per Player
 	// class (compiled backend first, interpreted graph fallback); fires Construct
 	// and BeginPlay on each. Call once per play session, after content + the
 	// runtime's services are set up. `runtime` must outlive this host's session.
@@ -174,6 +175,9 @@ public:
 	// name an entity. Possession, not spawn order: the character the player
 	// steers is the one a controller took, and a level may hold several.
 	const std::vector<HorizonCode::InstanceId>& controllers() const { return m_controllers; }
+	// How many local players the project has (ProjectGameSettings::localPlayers);
+	// read by the next begin(). At least one Player per Player class either way.
+	void setLocalPlayerCount(int count) { m_localPlayerSetting = count < 1 ? 1u : static_cast<size_t>(count); }
 
 	bool running() const { return m_runtime != nullptr; }
 	size_t controllerCount() const { return m_controllers.size(); }
@@ -287,6 +291,7 @@ private:
 	// How many of them are the project's Player classes; 0 = m_controllers holds
 	// the one bare player the engine made itself (see begin()).
 	size_t                               m_projectControllers = 0;
+	size_t                               m_localPlayerSetting = 1;
 	// Each player's character as of the last tick: OnPossessed / OnCharacterDestroyed.
 	std::vector<HorizonCode::InstanceId> m_lastPossessed;
 	// Only ever filled by addCharacter(), and only read by the no-controller

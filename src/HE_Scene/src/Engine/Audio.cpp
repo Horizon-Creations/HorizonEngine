@@ -4,6 +4,7 @@
 #include <Engine/Audio/Mixer.h>
 #include <Engine/Settings/Audio.h>
 #include "EngineImpl.h"
+#include <Diagnostics/Logger.h>
 #include <algorithm>
 
 namespace Engine::Audio {
@@ -15,6 +16,14 @@ bool AudioBus::isValid() const
     const std::vector<AudioBus> all = Settings::Audio::buses();
     return std::find(all.begin(), all.end(), *this) != all.end();
 }
+
+AudioBus::AudioBus(std::string name) : m_name(std::move(name))
+{
+    if (!isValid())
+        HE_LOG_WARN(Script, "Audio.AudioBus: \"%s\" is not one of the project's audio buses",
+                    m_name.c_str());
+}
+AudioBus::AudioBus(const char* name) : AudioBus(std::string(name ? name : "")) {}
 
 namespace Playback {
 

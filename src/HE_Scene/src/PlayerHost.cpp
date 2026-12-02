@@ -66,7 +66,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		m_contextPaths.push_back(std::move(path));
 	}
 
-	// Player classes: one instance per PlayerController asset. Characters are
+	// Player classes: one instance per Player asset. Characters are
 	// only COUNTED — see the "What is NOT spawned here" note in the header.
 	//
 	// Sorted by path for the same reason as the contexts: the spawn order is
@@ -83,18 +83,30 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	std::sort(classPaths.begin(), classPaths.end());
 
 	size_t characterClasses = 0;
+	std::vector<std::string> playerClasses;
 	for (const std::string& assetPath : classPaths)
 	{
 		// The RESOLVED engine base, not the raw string: a class deriving from
-		// another class that is a PlayerController is one too, and asking the
+		// another class that is a Player is one too, and asking the
 		// asset alone would miss every derived player in the project.
-		HorizonCode::ResolvedClass rc = HorizonCode::resolveClassAsset(cm, assetPath);
+		const HorizonCode::ResolvedClass rc = HorizonCode::resolveClassAsset(cm, assetPath);
 		if (HorizonCode::engineClassIsA(rc.engineBase, "PlayerCharacter"))
-		{
 			++characterClasses;
-			continue;
-		}
-		if (!HorizonCode::engineClassIsA(rc.engineBase, "PlayerController")) continue;
+		else if (HorizonCode::engineClassIsA(rc.engineBase, "Player"))
+			playerClasses.push_back(assetPath);
+	}
+
+	// One Player per local player (Gameplay.md: couch co-op = several instances
+	// of one class). The project says how many share the machine
+	// (setLocalPlayerCount); every Player class is one at least, and the seats
+	// past the classes are further instances of the LAST one, so a project with
+	// one Player class and four local players gets four of it.
+	const size_t seats = std::max(playerClasses.size(), m_localPlayerSetting);
+	for (size_t i = 0; i < seats && !playerClasses.empty(); ++i)
+	{
+		const std::string& assetPath = playerClasses[std::min(i, playerClasses.size() - 1)];
+		// Resolved per instance: the levels are moved into the runtime.
+		HorizonCode::ResolvedClass rc = HorizonCode::resolveClassAsset(cm, assetPath);
 
 		// A controller is not something you place in a level, so it stays a bare
 		// instance with no entity of its own.
@@ -116,14 +128,15 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		m_controllers.push_back(inst);
 	}
 
-	// No Player class in the project: the engine makes the player itself (owner
-	// answer 32), a bare instance of the engine base with no graph. Possession,
+	// No Player class in the project: the engine makes the players itself (owner
+	// answer 32), bare instances of the engine base with no graph. Possession,
 	// Player::localPlayer(0) and the events then work the same in every project.
 	m_projectControllers = m_controllers.size();
 	if (m_controllers.empty())
-		if (const HorizonCode::InstanceId inst = runtime.addLevels(
-				{}, {}, HorizonCode::ClassIdentity{ "", "PlayerController", {} }))
-			m_controllers.push_back(inst);
+		for (size_t i = 0; i < m_localPlayerSetting; ++i)
+			if (const HorizonCode::InstanceId inst = runtime.addLevels(
+					{}, {}, HorizonCode::ClassIdentity{ "", "Player", {} }))
+				m_controllers.push_back(inst);
 	m_lastPossessed.assign(m_controllers.size(), 0u);
 
 	// The local players (see the header): one per controller, at least one.
@@ -202,7 +215,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	if (characterClasses > 0)
 		HE_LOG_INFO(Input, "%s",
 			(std::to_string(characterClasses) + " PlayerCharacter classes found, none spawned "
-			 "automatically - spawn one from your PlayerController with Create Object").c_str());
+			 "automatically - spawn one from your Player with Create Object").c_str());
 	// Neither a controller nor a character class anywhere: the session starts
 	// with no player in it and, until this line existed, said nothing at all.
 	// Everything a beginner does next depends on there being one, so the silence
@@ -218,7 +231,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	// languages have instead, rather than declaring the session deaf.
 	if (m_projectControllers == 0 && characterClasses == 0)
 		HE_LOG_WARN(Input, "%s",
-			"PlayerHost: no PlayerController and no PlayerCharacter class in this project - "
+			"PlayerHost: no Player and no PlayerCharacter class in this project - "
 			"no HorizonCode player will respond to input (Lua/Python entity scripts still "
 			"receive onInputPressed/onInputReleased/onInputAxis). For a HorizonCode player "
 			"create them in the Content Browser under Gameplay, then spawn the character "

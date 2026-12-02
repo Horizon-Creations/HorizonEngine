@@ -97,6 +97,17 @@ namespace
 	{ "World.Entity.applySavedState",
 	  "Applies every attribute the active save carries for this entity back onto "
 	  "it. Partial: what the save lacks stays as it is. Play mode only." },
+	{ "World.Entity.hasTag",
+	  "True when the entity carries this tag (exact, case-sensitive: \"Coin\" is "
+	  "not \"coin\"). False for an invalid entity." },
+	{ "World.Entity.addTag",
+	  "Gives the entity this tag. A tag it already has is not added twice; an "
+	  "empty name is ignored. Saved with the scene like the Tags component." },
+	{ "World.Entity.removeTag",
+	  "Takes this tag off the entity. A tag it does not have is no error." },
+	{ "World.Entity.tags",
+	  "Every tag of the entity, sorted by name. Empty when it has none or is "
+	  "invalid." },
 
 	// ── Transform ────────────────────────────────────────────────────────────
 	{ "World.Transform.position",
@@ -399,6 +410,13 @@ namespace
 	  "Whether the character turns to face the way it walks. Switch it off while "
 	  "something else owns the facing — a camera rig with coupled rotation, an "
 	  "aim mode." },
+	{ "Gameplay.Locomotion.setMoveSpace",
+	  "The space Move reads its direction in, the Movement component's Move "
+	  "Direction Is: World axes, or Camera (forward is where the camera looks, "
+	  "flattened onto the ground). No effect without a Movement component." },
+	{ "Gameplay.Locomotion.moveSpace",
+	  "The space Move currently reads its direction in, World or Camera. World "
+	  "when the entity has no Movement component." },
 	{ "Gameplay.Locomotion.jump",
 	  "Throws the character upward. Speed is the upward speed in metres per "
 	  "second; leave it unwired (or 0) for the Jump Speed its Character "

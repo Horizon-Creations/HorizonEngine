@@ -2597,6 +2597,17 @@ bool WidgetManager::elementOfHandle(uint32_t handle, int& widgetId, int& elem)
 	return k.widget != 0;
 }
 
+void WidgetManager::setScriptOwner(int widgetId, uint64_t owner)
+{
+	if (Instance* w = find(widgetId)) w->scriptOwner = owner;
+}
+
+uint64_t WidgetManager::scriptOwner(int widgetId) const
+{
+	const Instance* w = find(widgetId);
+	return w ? w->scriptOwner : 0;
+}
+
 int WidgetManager::widgetIdForScript(HorizonCode::InstanceId scriptId) const
 {
 	if (!scriptId) return 0;

@@ -67,8 +67,9 @@ namespace Engine::Gameplay {
 class Player : public Scripting::Object
 {
 public:
-    // The engine's class name in HorizonCode and on disk.
-    static constexpr const char* kEngineBase = "PlayerController";
+    // The engine's class name in HorizonCode and on disk (an asset saved as
+    // "PlayerController" before the rename loads as this, ContentManager).
+    static constexpr const char* kEngineBase = "Player";
 
     // ── Gameplay.Player's functions ──────────────────────────────────────────
     // `player`'s input drives `character` and the camera rig follows it; the

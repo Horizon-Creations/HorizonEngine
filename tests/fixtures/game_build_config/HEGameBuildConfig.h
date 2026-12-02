@@ -88,6 +88,7 @@ inline constexpr HE::GameBuildConfig kConfig = {
   },
   "game": {
     "cookStaticEntities": true,
+    "localPlayers": 1,
     "splashEnabled": false,
     "splashImage": "",
     "splashSubtitle": "",

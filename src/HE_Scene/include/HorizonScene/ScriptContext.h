@@ -145,6 +145,12 @@ public:
     bool callRpc(ScriptEngine::InstanceId id, const std::string& fn,
                  const std::vector<HorizonCode::Value>& args);
 
+    // The instance whose callback (onStart, onUpdate, an event…) is running on
+    // this thread, as this context's id; 0 outside one (a bare exec). What makes
+    // a widget a script creates that script's own (UI.Widget.create records it,
+    // WidgetScriptEvents delivers its events to it alone).
+    static ScriptEngine::InstanceId callingInstance();
+
     bool callOnRep(ScriptEngine::InstanceId id, const std::string& varName,
                    const HorizonCode::Value& oldValue);
 

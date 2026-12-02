@@ -115,7 +115,7 @@ public:
     // on one platform and nowhere else. Default null = "not any generated class".
     virtual const void* classTag() const { return nullptr; }
     // The engine base class this one derives from (HorizonCode.h engineClasses):
-    // "Entity", "PlayerCharacter", "PlayerController", … The Runtime needs it to
+    // "Entity", "PlayerCharacter", "Player", … The Runtime needs it to
     // answer a Cast to a BASE class, which classTag cannot — that one is an
     // exact per-class address and knows nothing about a chain.
     //

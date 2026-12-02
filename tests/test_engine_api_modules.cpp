@@ -635,9 +635,12 @@ TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, que
     // C++: the zone is not there before the app carried the load out.
     const Engine::Zone z = Engine::World::Level::loadAdditive("Levels/Cave.hescene", true, Engine::Vec3(5, 0, 0));
     CHECK(z.id() != 0);
-    CHECK_FALSE(z.isValid());
+    // Backlog B item 19: valid in the frame that asks for it (queued, then loading).
+    CHECK(z.isValid());
+    CHECK_FALSE(Engine::Zone(z.id() + 100).isValid());
     z.setVisible(true);   // queued behind the load
     auto reqs = HE::api::scene::takeRequests();
+    CHECK(z.isValid());                                   // taken by the app, still loading
     REQUIRE(reqs.size() == 2);
     CHECK(reqs[0].kind == 1);
     CHECK(reqs[0].pos.x == doctest::Approx(5.0f));
@@ -905,7 +908,8 @@ TEST_CASE("Engine::Physics: a broken joint is the event OnJointBroken in Horizon
     ScriptContext ctx(world);
     REQUIRE(ctx.loadScript("snap",
         "local M = {}\n"
-        "function M.onJointBroken(self, a, b) _G._a = a; _G._b = b; _G._n = (_G._n or 0) + 1 end\n"
+        // Backlog B item 18: the entities arrive as Engine.Entity objects.
+        "function M.onJointBroken(self, a, b) _G._a = a.id; _G._b = b:isValid() and b.id or -1; _G._n = (_G._n or 0) + 1 end\n"
         "return M\n"));
     const auto lua = ctx.createInstance("snap", static_cast<entt::entity>(hook));
     REQUIRE(lua != ScriptEngine::kInvalidInstance);
@@ -1397,22 +1401,39 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         "function M.onClicked(self, e) _G._clicked = e.id; _G._name = e:name() end\n"
         "function M.onAnimationFinished(self, e, p) _G._anim = e.id; _G._prop = p end\n"
         "function M.onTextChanged(self, e, t) _G._text = t end\n"
-        "function M.onDismissed(self) _G._dismissed = 1 end\n"
+        "function M.onDismissed(self, w) _G._dismissed = w.id end\n"
+        "function M.onClipFinished(self, w, clip) _G._clipW = w.id; _G._clip = clip end\n"
         "function M.onDragMoved(self, e, pos) error('drag handler broke') end\n"
+        // Backlog B item 33: the widgets this script makes are its own.
+        "function M.make(self, path) _G._made = Engine.UI.Widget.create(path).id end\n"
+        "return M\n"));
+    // A second script with the same handlers that made no widget: it hears none
+    // of them (its entity UI's onHoverEnter(self) stays its own).
+    REQUIRE(ctx.loadScript("bystander",
+        "local M = {}\n"
+        "function M.onClicked(self, e) _G._bystander = (_G._bystander or 0) + 1 end\n"
+        "function M.onHoverEnter(self, e) _G._bystander = (_G._bystander or 0) + 1 end\n"
+        "function M.onDismissed(self, w) _G._bystander = (_G._bystander or 0) + 1 end\n"
         "return M\n"));
     const auto ent = world.createEntity("Menu");
     const auto lua = ctx.createInstance("menu", ent);
     REQUIRE(lua != ScriptEngine::kInvalidInstance);
-    const ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(ent), lua } };
-    world.widgets().setScriptEventSink([&](int, uint32_t el, const char* ev, const Value& arg)
-    { WidgetScriptEvents::deliver(&ctx, instances, el, ev, arg); });
+    const auto other = world.createEntity("Other");
+    const auto bystander = ctx.createInstance("bystander", other);
+    REQUIRE(bystander != ScriptEngine::kInvalidInstance);
+    const ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(ent), lua },
+                                                { static_cast<uint32_t>(other), bystander } };
+    world.widgets().setScriptEventSink([&](int wid, uint32_t el, const char* ev, const Value& arg)
+    { WidgetScriptEvents::deliver(&ctx, instances, world.widgets().scriptOwner(wid), wid, el, ev, arg); });
 
     Engine::Widget w;
     Engine::WidgetElement playEl, backEl;
+    REQUIRE(ctx.callRpc(lua, "make", { Value::ofString("mem://ui_events.hasset") }));
     {
         Engine::detail::CallerScope scope(c);
-        w = Engine::UI::Widget::create("mem://ui_events.hasset");
+        w = Engine::Widget(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_made")));
         REQUIRE(w.isValid());
+        CHECK(world.widgets().scriptOwner(static_cast<int>(w.id())) == lua);
         playEl = w.element("Play");
         backEl = w.element("Back");
         // Item 3: the widget a HorizonCode object is the logic of.
@@ -1435,11 +1456,10 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         a.path = "mem://ui_plain.hasset";
         cm.registerWidget(std::move(a));
     }
+    REQUIRE(ctx.callRpc(lua, "make", { Value::ofString("mem://ui_plain.hasset") }));
     REQUIRE(ctx.engine().exec(
-        "local p = Engine.UI.Widget.create('mem://ui_plain.hasset')\n"
-        "_G._plain = p.id\n"
-        "_G._plainPlay = p:element('Play').id\n"));
-    const auto plain = static_cast<HorizonCode::InstanceId>(ctx.engine().getGlobalNumber("_plain"));
+        "_G._plainPlay = Engine.Widget.new(_G._made):element('Play').id\n"));
+    const auto plain = static_cast<HorizonCode::InstanceId>(ctx.engine().getGlobalNumber("_made"));
     REQUIRE(plain != 0);
     rt.fireOnClicked(plain, play);
     CHECK(ctx.engine().getGlobalNumber("_clicked") == ctx.engine().getGlobalNumber("_plainPlay"));
@@ -1448,7 +1468,20 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
     rt.fireOnTextChanged(w.id(), play, "typed");
     CHECK(ctx.engine().getGlobalString("_text") == "typed");
     rt.fireOnDismissed(w.id());
-    CHECK(ctx.engine().getGlobalNumber("_dismissed") == 1.0);
+    // Item 32: the widget's own events name the widget.
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_dismissed")) == w.id());
+    rt.fireOnClipFinished(w.id(), "Intro");
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_clipW")) == w.id());
+    CHECK(ctx.engine().getGlobalString("_clip") == "Intro");
+    // Item 33: the script that made no widget heard none of it.
+    rt.fireOnHoverEnter(w.id(), play);
+    CHECK(ctx.engine().getGlobalNumber("_bystander") == 0.0);
+    // A widget nobody's script made (HorizonCode, a bare exec) reaches no script.
+    REQUIRE(ctx.engine().exec("_G._orphan = Engine.UI.Widget.create('mem://ui_plain.hasset').id\n"));
+    const double clickedBefore = ctx.engine().getGlobalNumber("_clicked");
+    rt.fireOnClicked(static_cast<HorizonCode::InstanceId>(ctx.engine().getGlobalNumber("_orphan")), play);
+    CHECK(ctx.engine().getGlobalNumber("_clicked") == clickedBefore);
+    CHECK(ctx.engine().getGlobalNumber("_bystander") == 0.0);
 
     using Engine::UI::WidgetProperty;
     {
@@ -1495,7 +1528,9 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         "_G._stopped = w:element('Back'):stopAnimation()\n"));
     CHECK(ctx.engine().getGlobalNumber("_stopped") == 2.0);
 
-    // Item 4: an unwired Widget pin is the calling widget, on every Widget row.
+    // Item 4 / backlog B item 30: an UNWIRED Widget pin (the interpreter's mark)
+    // is the calling widget; a wired 0 (an unset variable) is no widget and does
+    // nothing, Hide and Destroy included.
     HE::api::Ctx self = c;
     self.self = w.id();
     {
@@ -1503,7 +1538,16 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         w.show();
         CHECK(w.isVisible());
     }
-    HE::api::find("UI.Widget.hide")->invoke(self, { Value::ofRef(0) });
+    HE::api::find("UI.Widget.hide")->invoke(self, { Value::ofRef(0) });             // wired, empty
+    HE::api::find("UI.Widget.destroy")->invoke(self, { Value::ofRef(0) });
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(w.isValid());
+        CHECK(w.isVisible());
+    }
+    Value unwired = Value::ofRef(0);
+    unwired.typeName = HorizonCode::kUnwiredSelf;
+    HE::api::find("UI.Widget.hide")->invoke(self, { unwired });
     {
         Engine::detail::CallerScope scope(c);
         CHECK_FALSE(w.isVisible());
@@ -1796,4 +1840,233 @@ TEST_CASE("Engine::Net: session and HTTP events reach HorizonCode and Lua with t
     list[0].participants = 2;
     CHECK(NetGameSession::lanListSignature(list) != before);
     CHECK(NetGameSession::lanListSignature({}) != before);
+}
+
+// ═══ Backlog B: the open items of Gameplay (6b), World (5b/5c) and backlog A ══
+
+#include <HorizonScene/Components/TagComponent.h>
+#include <Engine/Gameplay/Player.h>
+
+TEST_CASE("Backlog B: tags on the entity in C++, the registry and Lua")
+{
+    HorizonWorld world;
+    const auto coin = world.createEntity("Coin");
+    const auto id = static_cast<uint32_t>(coin);
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(id);
+        CHECK_FALSE(e.hasTag("Coin"));
+        CHECK(e.tags().empty());
+        e.addTag("Pickup");
+        e.addTag("Coin");
+        e.addTag("Coin");                       // once
+        e.addTag("");                           // ignored
+        CHECK(e.tags() == std::vector<std::string>{ "Coin", "Pickup" });
+        CHECK(Engine::World::Entity::hasTag(e, "Coin"));
+        CHECK_FALSE(e.hasTag("coin"));          // case-sensitive
+        e.removeTag("Missing");                 // no error
+        e.removeTag("Pickup");
+        CHECK(e.tags() == std::vector<std::string>{ "Coin" });
+        CHECK_FALSE(Engine::Entity().hasTag("Coin"));
+    }
+    // The last tag gone, the component goes too (a scene then writes no key).
+    CHECK(world.registry().all_of<TagComponent>(coin));
+    {
+        const auto r = HE::api::find("World.Entity.tags")->invoke(c, { Value::ofInt(static_cast<int>(id)) });
+        REQUIRE(r.size() == 1);
+        REQUIRE(r[0].items.size() == 1);
+        CHECK(r[0].items[0].s == "Coin");
+        CHECK(HE::api::find("World.Entity.hasTag")->params[0].selfDefault);
+    }
+    ScriptContext ctx(world);
+    REQUIRE(ctx.engine().exec(
+        "local e = Engine.World.Entity.findByName('Coin')\n"
+        "e:addTag('Enemy')\n"
+        "_G._has = e:hasTag('Enemy') and 1 or 0\n"
+        "_G._n = #e:tags()\n"
+        "e:removeTag('Enemy'); e:removeTag('Coin')\n"
+        "_G._after = #Engine.World.Entity.tags(e)\n"));
+    CHECK(ctx.engine().getGlobalNumber("_has") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_n") == 2.0);
+    CHECK(ctx.engine().getGlobalNumber("_after") == 0.0);
+    CHECK_FALSE(world.registry().all_of<TagComponent>(coin));
+}
+
+TEST_CASE("Backlog B: MoveSpace on Locomotion, the Player class name, and in Lua")
+{
+    namespace Lo = Engine::Gameplay::Locomotion;
+    CHECK(std::string(Engine::Gameplay::Player::kEngineBase) == "Player");
+    CHECK(HorizonCode::findEngineClass("Player") != nullptr);
+    CHECK(Engine::enumName(Lo::MoveSpace::Camera) == "Camera");
+    CHECK(static_cast<int>(Lo::MoveSpace::World) == static_cast<int>(MovementComponent::Space::World));
+    CHECK(static_cast<int>(Lo::MoveSpace::Camera) == static_cast<int>(MovementComponent::Space::Camera));
+
+    HorizonWorld world;
+    const auto hero = world.createEntity("Hero");
+    world.addComponent(hero, MovementComponent{});
+    const auto bare = world.createEntity("Bare");
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(static_cast<uint32_t>(hero));
+        CHECK(e.locomotion().moveSpace() == Lo::MoveSpace::World);
+        e.locomotion().setMoveSpace(Lo::MoveSpace::Camera);
+        CHECK(world.registry().get<MovementComponent>(hero).moveSpace == MovementComponent::Space::Camera);
+        CHECK(Lo::moveSpace(e) == Lo::MoveSpace::Camera);
+        Lo::setMoveSpace(e, static_cast<Lo::MoveSpace>(7));          // no such space: ignored
+        CHECK(Lo::moveSpace(e) == Lo::MoveSpace::Camera);
+        CHECK(Lo::moveSpace(Engine::Entity(static_cast<uint32_t>(bare))) == Lo::MoveSpace::World);
+    }
+    CHECK(HE::api::find("Gameplay.Locomotion.setMoveSpace")->params[1].type == HorizonCode::PinType::Enum);
+    HE::api::find("Gameplay.Locomotion.setMoveSpace")->invoke(c,
+        { Value::ofInt(static_cast<int>(hero)), Value::ofInt(0) });
+    CHECK(world.registry().get<MovementComponent>(hero).moveSpace == MovementComponent::Space::World);
+
+    ScriptContext ctx(world);
+    REQUIRE(ctx.engine().exec(
+        "local L = Engine.Gameplay.Locomotion\n"
+        "local e = Engine.World.Entity.findByName('Hero')\n"
+        "e:locomotion():setMoveSpace(L.MoveSpace.Camera)\n"
+        "_G._space = L.moveSpace(e)\n"));
+    CHECK(ctx.engine().getGlobalNumber("_space") == 1.0);
+}
+
+TEST_CASE("Backlog B: the finer Water forms on Entity, lake() and WaterBody, in C++ and Lua")
+{
+    HorizonWorld world;
+    const auto rock = world.createEntity("Rock");
+    const auto id = static_cast<uint32_t>(rock);
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(id);
+        // No landscape, no physics: every form gives the free function's neutral answer.
+        CHECK(e.submergedShare() == Engine::World::Water::submergedShare(e));
+        CHECK(e.buoyancy() == e.water().buoyancy());
+        CHECK(e.lake().setLevel(3.0f) == Engine::World::Water::setLakeLevel(e, 3.0f));
+        CHECK(e.lake().reshape() == -1);
+        CHECK(e.lake().dig(1.0f, 1.0f) == -1);
+        CHECK_FALSE(e.lake().remove());
+        CHECK_FALSE(e.lake().body().isValid());
+        const Engine::WaterBody body(3);
+        CHECK(body.wetCellCount(e) == Engine::World::Water::wetCellCount(e, body));
+        CHECK_FALSE(body.spline(e).isValid());
+    }
+    // The aliases are in the handle table the scripts are built from.
+    const HE::api::EngineHandle* entity = nullptr;
+    for (const auto& h : HE::api::engineHandles()) if (std::string(h.name) == "Entity") entity = &h;
+    REQUIRE(entity != nullptr);
+    CHECK(entity->aliases.size() == 7);
+
+    ScriptContext ctx(world);
+    const std::string script =
+        "local e = Engine.Entity.new(" + std::to_string(id) + ")\n"
+        "_G._share = e:submergedShare()\n"
+        "_G._viewShare = e:water():submergedShare()\n"
+        "_G._reshape = e:lake():reshape()\n"
+        "_G._level = e:lake():setLevel(2) and 1 or 0\n"
+        "_G._body = e:lake():body().id\n"
+        "local b = Engine.WaterBody.new(3)\n"
+        "_G._cells = b:wetCellCount(e)\n"
+        "_G._spline = b:spline(e).id\n";
+    const bool ran = ctx.engine().exec(script.c_str());
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_share") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_viewShare") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_reshape") == -1.0);
+    CHECK(ctx.engine().getGlobalNumber("_level") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_body") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_cells") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_spline") == 0.0);
+}
+
+TEST_CASE("Backlog B: event vectors are Engine.Vec3 / Engine.Vec2, Vec2 pins take Engine.Vec2 (Lua)")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("vec",
+        "local M = {}\n"
+        "function M.onThing(self, p, q, list)\n"
+        "  _G._isV3 = getmetatable(p) == Engine.Vec3 and 1 or 0\n"
+        "  _G._isV2 = getmetatable(q) == Engine.Vec2 and 1 or 0\n"
+        "  _G._px = p.x; _G._p2 = p[2]; _G._qy = q.y; _G._q1 = q[1]\n"
+        "  _G._len = (q * 2):length()\n"
+        "  _G._listX = list[1][1]\n"   // inside a list a vector keeps the table form
+        "end\n"
+        "return M\n"));
+    const auto e = world.createEntity("V");
+    const auto inst = ctx.createInstance("vec", e);
+    REQUIRE(inst != ScriptEngine::kInvalidInstance);
+    Value list = Value::ofArray(HorizonCode::PinType::Vec3);
+    list.items.push_back(Value::ofVec3({ 9.0f, 0.0f, 0.0f }));
+    REQUIRE(ctx.callRpc(inst, "onThing", { Value::ofVec3({ 1.0f, 2.0f, 3.0f }), Value::ofVec2({ 3.0f, 4.0f }), list }));
+    INFO("lua said: " << ctx.lastError());
+    CHECK(ctx.engine().getGlobalNumber("_isV3") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_isV2") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_px") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_p2") == 2.0);
+    CHECK(ctx.engine().getGlobalNumber("_qy") == 4.0);
+    CHECK(ctx.engine().getGlobalNumber("_q1") == 3.0);
+    CHECK(ctx.engine().getGlobalNumber("_len") == doctest::Approx(10.0));
+    CHECK(ctx.engine().getGlobalNumber("_listX") == 9.0);
+
+    // A Vec2 pin takes an Engine.Vec2 and still two numbers; a Vec2 result is one.
+    REQUIRE(ctx.engine().exec(
+        "local T = Engine.World.Trails\n"
+        "T.stampFootprint(Engine.Vec2(10.125, 10.125), 1, 0.5, 0, 0.8, T.TrailSurface.Sand)\n"
+        "_G._d1 = T.depthAt(Engine.Vec2(10.125, 10.125))\n"
+        "_G._d2 = T.depthAt(10.125, 10.125)\n"
+        "local m = Engine.Input.Mouse.position()\n"
+        "_G._mouse = getmetatable(m) == Engine.Vec2 and 1 or 0\n"
+        "T.clear()\n"));
+    CHECK(ctx.engine().getGlobalNumber("_d1") > 0.5);
+    CHECK(ctx.engine().getGlobalNumber("_d1") == ctx.engine().getGlobalNumber("_d2"));
+    CHECK(ctx.engine().getGlobalNumber("_mouse") == 1.0);
+}
+
+TEST_CASE("Backlog B: a collision hands Lua the other entity as Engine.Entity (other:hasTag)")
+{
+    HorizonWorld world;
+    const uint32_t ground = physBox(world, "Ground", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    const uint32_t crate  = physBox(world, "Crate",  { 0.0f, 1.2f, 0.0f }, RigidBodyType::Dynamic);
+    world.registry().emplace<TagComponent>(static_cast<entt::entity>(ground), TagComponent{ { "Floor" } });
+    PhysicsWorld phys;
+    phys.initialize(world);
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("crate",
+        "local M = {}\n"
+        "function M.onCollisionEnter(self, other, contact)\n"
+        "  _G._other = other.id\n"
+        "  _G._floor = other:hasTag('Floor') and 1 or 0\n"
+        "end\n"
+        "return M\n"));
+    const auto lua = ctx.createInstance("crate", static_cast<entt::entity>(crate));
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+    for (int i = 0; i < 60 && ctx.engine().getGlobalNumber("_other") == 0.0; ++i)
+    {
+        phys.step(world, 1.0f / 60.0f);
+        CollisionSystem::dispatch(phys, world, ctx, { { crate, lua } });
+    }
+    INFO("lua said: " << ctx.lastError());
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_other")) == ground);
+    CHECK(ctx.engine().getGlobalNumber("_floor") == 1.0);
+}
+
+TEST_CASE("Backlog B: the C++ AudioBus constructor warns about an unknown name")
+{
+    static std::vector<std::string> said;
+    said.clear();
+    const int sink = HE::Log::addSink([](const HE::Log::Record& r, void*)
+    { if (r.message && std::string(r.message).find("audio buses") != std::string::npos) said.push_back(r.message); }, nullptr);
+    const Engine::Audio::AudioBus nope("NoSuchBus");
+    const Engine::Audio::AudioBus master("Master");
+    const Engine::Audio::AudioBus quiet("AlsoNone", Engine::Audio::AudioBus::Unchecked{});
+    HE::Log::removeSink(sink);
+    CHECK_FALSE(nope.isValid());
+    CHECK(master.isValid());
+    CHECK(quiet.name() == "AlsoNone");
+    REQUIRE(said.size() == 1);
+    CHECK(said[0].find("NoSuchBus") != std::string::npos);
 }

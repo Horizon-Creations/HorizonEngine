@@ -98,6 +98,15 @@ struct HE_API ProjectGameSettings
     // off is drawn exactly as before. On by default; a project file written before the key existed
     // therefore loads with it on, too.
     bool        cookStaticEntities = true;
+
+    // ── Local players (couch co-op) ──────────────────────────────────────────
+    // How many players share this machine. The engine makes one Player per local
+    // player at the start of play (PlayerHost): with ONE Player class, that many
+    // instances of it; with several, at least one per class. Player N reads the
+    // pad slot N, player 1 also keyboard and mouse. 1 = single player, which is
+    // what every project made before the key existed loads as.
+    int         localPlayers = 1;
+    static constexpr int kMaxLocalPlayers = 8;
 };
 
 struct HE_API ProjectPhysicsSettings

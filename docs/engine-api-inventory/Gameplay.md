@@ -88,7 +88,7 @@ The free functions stay; methods are the second door in. Gameplay has two handle
 
 ## Classes
 
-- `Engine::Gameplay::Player`: handle type and optional project class base. The engine creates one `Player` per local player automatically (couch co-op = several instances of one class); a project subclass is optional and is where respawn, spawn points and menus live. Notes: it owns the input slot, the player's bindings and possession. Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`; `onPossessed(character)`, `onCharacterDestroyed(character)`; `Input::Actions::onInputPressed(player, action)` / `onInputReleased`. Members: `possess`, `unpossess`, `possessed`, `isLocal`, `index`, plus `Player::localPlayer(index)` / `localCount()` as statics. NEEDS ENGINE WORK: the native C++ class base and the per-player instances (today one controller Entity per local player).
+- `Engine::Gameplay::Player`: handle type and optional project class base. The engine creates one `Player` per local player automatically (couch co-op = several instances of one class); a project subclass is optional and is where respawn, spawn points and menus live. Notes: it owns the input slot, the player's bindings and possession. Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`; `onPossessed(character)`, `onCharacterDestroyed(character)`; `Input::Actions::onInputPressed(player, action)` / `onInputReleased`. Members: `possess`, `unpossess`, `possessed`, `isLocal`, `index`, plus `Player::localPlayer(index)` / `localCount()` as statics. Built: the native C++ class base (step 6b) and the per-player instances (backlog B: Project Settings "Local players" = that many instances of the Player class; the HorizonCode/on-disk class name is `Player`, an asset saved as `PlayerController` loads as it).
 
 - `Engine::Gameplay::PlayerCharacter`: the character a controller possesses; derives from the entity class (`Behavior`) and converts to `Entity`. Overridable: lifecycle `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick(dt)`; `Physics::Body::onCollisionEnter(other: Entity, contact: Contact)`, `onCollisionExit`, `onBeginOverlap`, `onEndOverlap`; `Input` and `Net` events do not belong to it. Convenience accessors on it: `transform()`, `movement()`, `locomotion()`, `navigation()` (the Entity sub-handles). NEEDS ENGINE WORK: the native C++ class base (no class authoring exists; characters are entities with a Movement component today).
 
@@ -100,7 +100,7 @@ The free functions stay; methods are the second door in. Gameplay has two handle
 
 ## New enums
 
-None. No row in this module has a closed string or magic-int parameter. Candidate (not proposed, see open questions): `MoveSpace {World, Camera}` for the Movement component's "Move Direction Is" property.
+`Engine::Gameplay::Locomotion::MoveSpace {World, Camera}` (done, backlog B): the Movement component's "Move Direction Is" (`MovementComponent::Space`, same order), read and written by `Locomotion::moveSpace(entity)` / `setMoveSpace(entity, space)` (HC "Get Move Space" / "Set Move Space"; members on `entity.locomotion()`; an unknown value is ignored).
 
 ## Moved to other modules
 
@@ -109,4 +109,4 @@ None. Gameplay rows that duplicate rows owned elsewhere are listed above as merg
 ## Open questions for the owner
 
 1. (closed, owner answer 32) PlayerController becomes `Engine::Gameplay::Player`.
-2. MoveSpace enum for "Move Direction Is" is a component property today; expose as `Locomotion::setMoveSpace(entity, MoveSpace)`? Values (World, Camera) unverified against the component. **Recommendation:** defer until the values are verified in the component. (deferred, recommendation accepted)
+2. MoveSpace enum for "Move Direction Is" is a component property today; expose as `Locomotion::setMoveSpace(entity, MoveSpace)`? Values (World, Camera) unverified against the component. **Recommendation:** defer until the values are verified in the component. (deferred, recommendation accepted; built in backlog B: values verified against `MovementComponent::Space`, see "Enums")

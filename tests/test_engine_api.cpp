@@ -1018,6 +1018,38 @@ TEST_CASE("EngineCall: an exec engine call runs and feeds its result downstream"
     CHECK(HE::api::entity::getName(api, spawned) == "Made");
 }
 
+// Backlog B item 30: only an UNWIRED Widget pin carries the "calling widget"
+// mark (HorizonCode::kUnwiredSelf); a wired one, even holding 0, does not.
+TEST_CASE("EngineCall: an unwired Widget pin is marked, a wired one is not")
+{
+    for (const bool wired : { false, true })
+    {
+        HC::Graph g;
+        HC::Node ev; ev.type = NT::Event; ev.s = "Run";
+        const int evId = g.addNode(ev);
+        HC::Node ec; ec.type = NT::EngineCall; ec.s = "UI.Widget.hide"; ec.hasArg = true;
+        HC::FuncParam wp; wp.name = "widget"; wp.type = P::Ref; wp.typeName = "handle:Widget";
+        ec.params = { wp };
+        const int ecId = g.addNode(ec);
+        REQUIRE(g.connect(evId, 0, ecId, 0));
+        if (wired)
+        {
+            HC::Node gv; gv.type = NT::GetVariable; gv.s = "w"; gv.propType = P::Ref;
+            const int gvId = g.addNode(gv);
+            REQUIRE(g.connect(gvId, 0, ecId, 2));
+        }
+        std::vector<Value> seen;
+        HC::Context ctx;
+        ctx.getVariable = [](const std::string&) { return Value::ofRef(0); };
+        ctx.callApi = [&seen](const std::string&, const std::vector<Value>& args) { seen = args; return std::vector<Value>{}; };
+        HC::Runner runner(g, ctx);
+        runner.fireEvent("Run", 0);
+        REQUIRE(seen.size() == 1);
+        CHECK(seen[0].ref == 0u);
+        CHECK((seen[0].typeName == HC::kUnwiredSelf) == !wired);
+    }
+}
+
 TEST_CASE("EngineCall: a pure engine call evaluates on demand (no exec pin)")
 {
     HE::api::Ctx api{};   // math needs no world

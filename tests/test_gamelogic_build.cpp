@@ -237,7 +237,7 @@ TEST_CASE("Game logic build: a freshly scaffolded C++ project builds and registe
     REQUIRE(scaffoldCppProject(root.string(), "Arena", "StartupScene"));
     // A widget and a player too, so every base class the scaffold offers compiles.
     REQUIRE(writeNativeClass(root.string(), "Hud", "Widget", nullptr, "UI/Hud.hasset"));
-    REQUIRE(writeNativeClass(root.string(), "Me", "PlayerController"));
+    REQUIRE(writeNativeClass(root.string(), "Me", "Player"));
 
     HE::hccg::SdkInfo sdk;
     sdk.includeDirs  = { engineRoot / "src" / "HE_Core" / "include", engineRoot / "src" / "HE_Scene" / "include",

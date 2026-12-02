@@ -1850,6 +1850,18 @@ private:
 
     // ── expressions (pull evaluation, re-emitted at every read — §3.3) ───────
     // fnCtx = the FunctionEntry id whose body we are emitting (0 = event graph).
+    // An Engine Call's unwired Widget pin means the calling widget; the Value
+    // carries the mark the engine's thunk reads (HorizonCode::kUnwiredSelf).
+    std::string markUnwiredSelf(const Node& n, int inIdx, const std::string& value)
+    {
+        if (n.type != NT::EngineCall || inIdx < 0 || inIdx >= (int)n.params.size() ||
+            !HorizonCode::isWidgetSelfPin(n.params[(size_t)inIdx]) ||
+            dataLinkTo(n.id, pinRanges(n).dataIn0 + inIdx))
+            return value;
+        return "hc::unwiredSelf(" + value + ")";
+    }
+    bool inputWired(const Node& n, int inIdx) { return dataLinkTo(n.id, pinRanges(n).dataIn0 + inIdx) != nullptr; }
+
     std::string input(const Node& n, int inIdx, int fnCtx)
     {
         const PinRanges r = pinRanges(n);
@@ -2072,7 +2084,8 @@ private:
             for (size_t i = 0; i < n.params.size(); ++i)
             {
                 if (i) args += ", ";
-                args += toValueCall(input(n, (int)i, fnCtx), dataInType(n, (int)i), m_opt.namespaceName);
+                args += markUnwiredSelf(n, (int)i,
+                                        toValueCall(input(n, (int)i, fnCtx), dataInType(n, (int)i), m_opt.namespaceName));
             }
             args += "}";
             return fromValueCall("hc::callApi(m_ctx, " + strLit(n.s) + ", " + args + ")",
@@ -2455,7 +2468,10 @@ private:
         for (const HE::api::ApiParam& p : fn.params) needsCtx = needsCtx || p.selfDefault;
         if (needsCtx) m_apiUsed = true;
         m_directUsed = true;
-        return HE::api::cpp::callExpr(fn, "api", args);
+        // Which pins are wired: a wired Widget pin holding 0 is no widget, not the caller.
+        std::vector<bool> wired(n.params.size());
+        for (size_t i = 0; i < n.params.size(); ++i) wired[i] = inputWired(n, (int)i);
+        return HE::api::cpp::callExpr(fn, "api", args, &wired);
     }
 
     // A pure Engine Call read at output `outIdx`: dispatched at every read, like
@@ -2521,8 +2537,8 @@ private:
         for (size_t i = 0; i < n.params.size(); ++i)
         {
             const int pin = (int)i + firstArgPin;
-            b.line(av + ".push_back(" +
-                   toValueCall(input(n, pin, fnCtx), dataInType(n, pin), m_opt.namespaceName) + ");");
+            b.line(av + ".push_back(" + markUnwiredSelf(n, pin,
+                   toValueCall(input(n, pin, fnCtx), dataInType(n, pin), m_opt.namespaceName)) + ");");
         }
         const auto it = m_slots.find(n.id);
         // The answer is only named when something keeps it.

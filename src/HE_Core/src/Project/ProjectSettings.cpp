@@ -559,6 +559,7 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
         && game.splashImage == o.game.splashImage
         && game.splashSubtitle == o.game.splashSubtitle
         && game.cookStaticEntities == o.game.cookStaticEntities
+        && game.localPlayers == o.game.localPlayers
         && nearlyEqual(shadows.distance, o.shadows.distance)
         && shadows.cascadeCount == o.shadows.cascadeCount
         && shadows.resolution == o.shadows.resolution
@@ -628,6 +629,7 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
 
 void ProjectSettings::clamp()
 {
+    game.localPlayers = std::clamp(game.localPlayers, 1, ProjectGameSettings::kMaxLocalPlayers);
     auto& s = shadows;
     s.distance     = std::clamp(s.distance, 1.0f, ProjectShadowSettings::kMaxDistance);
     s.cascadeCount = std::clamp(s.cascadeCount, 1, ProjectShadowSettings::kMaxCascades);
@@ -759,7 +761,8 @@ void ProjectSettings::toJson(json& out) const
                     { "splashEnabled",  game.splashEnabled },
                     { "splashImage",    game.splashImage },
                     { "splashSubtitle", game.splashSubtitle },
-                    { "cookStaticEntities", game.cookStaticEntities } };
+                    { "cookStaticEntities", game.cookStaticEntities },
+                    { "localPlayers",   game.localPlayers } };
 
     out["shadows"] = {
         { "distance",     shadows.distance },
@@ -876,6 +879,7 @@ void ProjectSettings::fromJson(const json& in)
         readString(g, "splashImage",    game.splashImage);
         readString(g, "splashSubtitle", game.splashSubtitle);
         readBool  (g, "cookStaticEntities", game.cookStaticEntities);
+        readNumber(g, "localPlayers",   game.localPlayers);
     }
     {
         const json& s = section(in, "shadows");

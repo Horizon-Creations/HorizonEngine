@@ -705,9 +705,9 @@ static const char* kManualSplash = R"lua(local M = {}
 -- Rings and a log line where something heavy hits the water, and a wading check.
 function M.onEnterWater(self, entity, speed, position)
     if speed > 2.0 then
-        -- a vec3 argument is {x, y, z}
-        Engine.World.Water.disturb(position[1], position[3], 1.0, math.min(1.0, speed / 6.0))
-        Engine.Core.Log.info(string.format("entity %d hit the water at %.1f m/s", entity, speed))
+        -- the entity is an Engine.Entity, the position an Engine.Vec3
+        Engine.World.Water.disturb(Engine.Vec2(position.x, position.z), 1.0, math.min(1.0, speed / 6.0))
+        Engine.Core.Log.info(string.format("%s hit the water at %.1f m/s", entity:name(), speed))
     end
 end
 
@@ -790,7 +790,7 @@ TEST_CASE("Water api (physics): OnEnterWater reaches the class on the entity and
     REQUIRE(ctx.loadScript("watch",
         "local M = {}\n"
         "function M.onEnterWater(self, entity, speed, position)\n"
-        "  _G._who = entity; _G._speed = speed; _G._y = position[2]\n"
+        "  _G._who = entity.id; _G._speed = speed; _G._y = position[2]\n"
         "end\n"
         "function M.onLeaveWater(self, entity, speed, position) _G._left = entity end\n"
         "return M\n"));

@@ -532,6 +532,11 @@ public:
     using ScriptEventSink = std::function<void(int widgetId, uint32_t element, const char* event,
                                                const HorizonCode::Value& arg)>;
     void setScriptEventSink(ScriptEventSink sink) { m_scriptEventSink = std::move(sink); }
+    // The text-script instance that made the widget (its ScriptContext id), the
+    // only one whose script hears its events (UI.md); 0 = none (a widget made by
+    // HorizonCode). An embedded component's events count as its page's.
+    void     setScriptOwner(int widgetId, uint64_t owner);
+    uint64_t scriptOwner(int widgetId) const;
     // Stop one clip, or (empty name) every clip of the widget. Values stay where
     // they got to, and nothing is reported — cancelled is not finished.
     int  stopAnimationClip(int widgetId, const std::string& clip = {});
@@ -964,6 +969,8 @@ private:
         // This widget's script instance in the runtime (owns the graph + the
         // private variable store); 0 = no logic graph.
         HorizonCode::InstanceId scriptId = 0;
+        // The text-script instance that created it (setScriptOwner); 0 = none.
+        uint64_t scriptOwner = 0;
         // Created HIDDEN. Create Widget makes an instance of the widget class —
         // it does not put it on screen; Show Widget does that, the way every UI
         // framework separates the two. Flipped by showWidget/hideWidget and by

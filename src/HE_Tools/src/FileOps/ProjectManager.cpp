@@ -1730,11 +1730,11 @@ bool scaffoldThirdPersonProject(const std::string& projectRoot)
 		HE_LOG_WARN(Config, "%s", "Third-person template: could not wire the settings menu "
 		                          "into the controller graph");
 	ok &= menuWired;
-	ok &= writeChunkedAsset(content / "Gameplay" / "PlayerController.hasset",
-	                        "Gameplay/PlayerController.hasset", "PlayerController",
+	ok &= writeChunkedAsset(content / "Gameplay" / "Player.hasset",
+	                        "Gameplay/Player.hasset", "Player",
 	                        HE::AssetType::HorizonCodeClass,
 	                        { { HAsset::CHUNK_HCGR, controllerGraph },
-	                          { HAsset::CHUNK_HCBC, "PlayerController" } });
+	                          { HAsset::CHUNK_HCBC, "Player" } });
 	ok &= writeChunkedAsset(content / "Gameplay" / "PlayerCharacter.hasset",
 	                        "Gameplay/PlayerCharacter.hasset", "PlayerCharacter",
 	                        HE::AssetType::HorizonCodeClass,

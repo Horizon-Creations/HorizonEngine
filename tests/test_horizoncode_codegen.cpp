@@ -1646,7 +1646,7 @@ TEST_CASE("codegen parity: casts (the DIRECT lowerings agree with the interprete
 	CHECK(p.var("exact").f == 1.0f);   // exact class          → hc::as<T>
 	CHECK(p.var("base").f  == 1.0f);   // its own engine base  → hc::castBase
 	CHECK(p.var("up").f    == 1.0f);   // Entity, up the chain → hc::castBase
-	CHECK(p.var("side").f  == 1.0f);   // PlayerController     → Failure
+	CHECK(p.var("side").f  == 1.0f);   // Player     → Failure
 	CHECK(p.var("other").f == 1.0f);   // a different class    → Failure
 	CHECK(p.var("null").f  == 1.0f);   // Ref 0                → Failure
 	// The Success branch hands the SAME reference through, not a fresh one.

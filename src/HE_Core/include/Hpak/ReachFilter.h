@@ -60,7 +60,7 @@ struct Roots
     std::vector<std::string> globs;         // Hpak::globMatch against the addressed path
     // Whole kinds of asset (HE::AssetType values) that are roots. A few kinds are found by
     // the runtime BY TYPE, with nothing pointing at them: PlayerHost spawns every
-    // PlayerController class and binds every input action and mapping context it
+    // Player class and binds every input action and mapping context it
     // discovers, and TypeRegistry::refreshFromContent registers every struct and enum.
     std::vector<uint16_t>    types;
     // Blobs that are roots themselves (the startup scene, the manifest, scripts): scanned

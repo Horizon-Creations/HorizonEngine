@@ -2070,7 +2070,7 @@ inline HE::hccg::ClassSource fxCasts()
     step("fix/cast_target",  "exact", true,  "gotRef");  // exact HC class → hc::as
     step("PlayerCharacter",  "base",  true,  nullptr);   // its own engine base
     step("Entity",           "up",    true,  nullptr);   // up the chain
-    step("PlayerController", "side",  false, nullptr);   // sideways → Failure
+    step("Player", "side",  false, nullptr);   // sideways → Failure
     step("fix/ref_target",   "other", false, nullptr);   // another class → Failure
 
     // A null reference takes Failure too — Cast doubles as the Is Valid guard.

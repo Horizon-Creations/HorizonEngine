@@ -68,7 +68,7 @@ std::string engineEnumCppType(const char* typeName)
 }
 
 std::string callExpr(const ApiFn& fn, const std::string& ctx,
-                     const std::vector<std::string>& args)
+                     const std::vector<std::string>& args, const std::vector<bool>* wired)
 {
     if (fn.cppForm == CppForm::Thunk || args.size() != fn.params.size()) return {};
     std::string s = std::string(fn.cppCall) + "(";
@@ -82,7 +82,9 @@ std::string callExpr(const ApiFn& fn, const std::string& ctx,
         // The registry's thunk substitutes the caller for a 0 here (EngineApi.cpp,
         // the selfDefault post-passes); a direct call asks the same function.
         if (p.selfDefault && p.type == P::Ref)
-            s += "HE::api::widgetOrSelf(" + ctx + ", " + args[i] + ", \"" + fn.id + "\")";
+            s += std::string(wired && i < wired->size() && (*wired)[i] ? "HE::api::widgetOrNone("
+                                                                       : "HE::api::widgetOrSelf(") +
+                 ctx + ", " + args[i] + ", \"" + fn.id + "\")";
         else if (p.selfDefault)
             s += "HE::api::entityOrSelf(" + ctx + ", " + args[i] + ", \"" + fn.id + "\")";
         else if (const std::string e = p.type == P::Enum && !p.isArray ? engineEnumCppType(p.typeName)
@@ -331,6 +333,23 @@ std::string directCallsSource()
         s += "static_assert(std::is_member_function_pointer_v<decltype(&" + member + ")>, \"" +
              id + ": C++ has no member " + member + "\");\n";
     }
+    // The second doors (EngineHandle::aliases): entity.submergedShare(),
+    // spline.lake().setLevel(l) -> Engine::World::EntityLake::setLevel.
+    for (const EngineHandle& h : engineHandles())
+        for (const EngineHandleAlias& a : h.aliases)
+        {
+            const std::string id = a.rowId;
+            std::string member;
+            if (!*a.view) member = std::string("::Engine::") + h.name + "::" + a.name;
+            else
+            {
+                std::string view = a.view;
+                view[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(view[0])));
+                member = "::Engine::" + id.substr(0, id.find('.')) + "::" + h.name + view + "::" + a.name;
+            }
+            s += "static_assert(std::is_member_function_pointer_v<decltype(&" + member + ")>, \"" +
+                 id + ": C++ has no member " + member + "\");\n";
+        }
     s += "\n";
 
     s += "} // namespace\n\n"

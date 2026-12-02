@@ -27,6 +27,7 @@
 #include "HorizonScene/Components/SequencePlayerComponent.h"
 #include "HorizonScene/SequenceSystem.h"
 #include "HorizonScene/Components/MovementComponent.h"
+#include "HorizonScene/Components/TagComponent.h"
 #include "HorizonScene/Components/CharacterControllerComponent.h"
 #include "HorizonScene/Components/NavAgentComponent.h"
 #include "HorizonScene/NavigationSystem.h"   // the pathfinder behind the nav group
@@ -365,6 +366,35 @@ bool exists(Ctx& c, Entity e)
     // answered YES for a boss that is not in the level.
     if (e == 0u) return false;
     return c.world && c.world->registry().valid((entt::entity)e);
+}
+bool hasTag(Ctx& c, Entity e, const std::string& tag)
+{
+    if (!exists(c, e)) return false;
+    const auto* tg = c.world->registry().try_get<TagComponent>((entt::entity)e);
+    return tg && std::binary_search(tg->tags.begin(), tg->tags.end(), tag);
+}
+void addTag(Ctx& c, Entity e, const std::string& tag)
+{
+    if (!exists(c, e) || tag.empty()) return;
+    auto& tags = c.world->registry().get_or_emplace<TagComponent>((entt::entity)e).tags;
+    const auto at = std::lower_bound(tags.begin(), tags.end(), tag);
+    if (at == tags.end() || *at != tag) tags.insert(at, tag);
+}
+void removeTag(Ctx& c, Entity e, const std::string& tag)
+{
+    if (!exists(c, e)) return;
+    auto& reg = c.world->registry();
+    auto* tg = reg.try_get<TagComponent>((entt::entity)e);
+    if (!tg) return;
+    const auto at = std::lower_bound(tg->tags.begin(), tg->tags.end(), tag);
+    if (at != tg->tags.end() && *at == tag) tg->tags.erase(at);
+    if (tg->tags.empty()) reg.remove<TagComponent>((entt::entity)e);
+}
+std::vector<std::string> tags(Ctx& c, Entity e)
+{
+    if (!exists(c, e)) return {};
+    const auto* tg = c.world->registry().try_get<TagComponent>((entt::entity)e);
+    return tg ? tg->tags : std::vector<std::string>{};
 }
 Entity self(Ctx& c)
 {
@@ -1320,6 +1350,17 @@ void look(Ctx& c, Entity e, float yawDegrees, float pitchDegrees)
 void setMaxSpeed(Ctx& c, Entity e, float v)          { if (auto* mv = mvOf(c, e)) mv->maxSpeed = v; }
 float maxSpeed(Ctx& c, Entity e)                     { const auto* mv = mvOf(c, e); return mv ? mv->maxSpeed : 0.0f; }
 void setOrientToMovement(Ctx& c, Entity e, bool on)  { if (auto* mv = mvOf(c, e)) mv->orientToMovement = on; }
+void setMoveSpace(Ctx& c, Entity e, int space)
+{
+    if (space != static_cast<int>(MovementComponent::Space::World) &&
+        space != static_cast<int>(MovementComponent::Space::Camera)) return;
+    if (auto* mv = mvOf(c, e)) mv->moveSpace = static_cast<MovementComponent::Space>(space);
+}
+int moveSpace(Ctx& c, Entity e)
+{
+    const auto* mv = mvOf(c, e);
+    return mv ? static_cast<int>(mv->moveSpace) : static_cast<int>(MovementComponent::Space::World);
+}
 // Both jumps are PhysicsWorld::jumpCharacter — the grounded/coyote test, the
 // velocity write and the write-back into the component that stops MovementSystem
 // eating the jump all live there, at the one place that owns the character. What
@@ -5712,6 +5753,10 @@ std::vector<Request>& requests() { static std::vector<Request> q; return q; }
 int& nextZone() { static int z = 1; return z; }
 std::unordered_map<int, ZoneInfo>& zones() { static std::unordered_map<int, ZoneInfo> z; return z; }
 bool& pendingLevel() { static bool p = false; return p; }
+// Additive zones the app took (takeRequests) and has not noted yet. Cleared at
+// the next take: a load that failed never notes its zone, and by then the app
+// has run the batch it took.
+std::unordered_set<int>& inFlight() { static std::unordered_set<int> z; return z; }
 } // namespace
 void load(const std::string& scenePath, bool hidden)
 { Request r; r.kind = (int)RequestKind::Switch; r.path = scenePath; r.hidden = hidden; requests().push_back(std::move(r)); }
@@ -5736,17 +5781,33 @@ std::vector<Request> takeRequests()
 {
     std::vector<Request> out = std::move(requests());
     requests().clear();
+    inFlight().clear();
+    for (const Request& r : out)
+        if (r.kindOf() == RequestKind::Additive) inFlight().insert(r.zone);
     return out;
 }
 
 // ── Zone table (maintained by the app after executing requests) ──────────────
-void noteZoneLoaded(int zone, ZoneInfo info) { zones()[zone] = std::move(info); }
-void noteZoneUnloaded(int zone)              { zones().erase(zone); }
-void clearZones()                            { zones().clear(); }
+void noteZoneLoaded(int zone, ZoneInfo info) { inFlight().erase(zone); zones()[zone] = std::move(info); }
+void noteZoneUnloaded(int zone)              { inFlight().erase(zone); zones().erase(zone); }
+void clearZones()                            { zones().clear(); inFlight().clear(); }
 const ZoneInfo* zoneInfo(int zone)
 {
     auto it = zones().find(zone);
     return it == zones().end() ? nullptr : &it->second;
+}
+bool isZonePending(int zone)
+{
+    // Still queued: an Additive for it, no UnloadZone after it.
+    bool pending = false;
+    for (const Request& r : requests())
+        if (r.zone == zone)
+        {
+            if (r.kindOf() == RequestKind::Additive)   pending = true;
+            if (r.kindOf() == RequestKind::UnloadZone) pending = false;
+        }
+    // Or taken by the app and being loaded (noteZoneLoaded ends that).
+    return pending || inFlight().count(zone) > 0;
 }
 void notePendingLevel(bool pending) { pendingLevel() = pending; }
 bool hasPendingLevel()              { return pendingLevel(); }
@@ -6900,10 +6961,10 @@ const std::vector<ApiFn>& registry()
             busesOut.typeName = kAudioBusTypeName;
             t.push_back({ "Settings.Audio.setVolume", "Audio", true, { busIn, {"volume", P::Float} }, {},
                 "Engine::Settings::Audio::setVolume",
-                [](Ctx&, const VV& a){ Au::setVolume(aS(a, 0), aF(a, 1)); return VV{}; } });
+                [](Ctx&, const VV& a){ Au::setVolume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}), aF(a, 1)); return VV{}; } });
             t.push_back({ "Settings.Audio.volume", "Audio", false, { busIn }, {{"volume", P::Float}},
                 "Engine::Settings::Audio::volume",
-                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Au::volume(aS(a, 0))) }; } });
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Au::volume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}))) }; } });
             t.push_back({ "Settings.Audio.buses", "Audio", false, {}, { busesOut }, "Engine::Settings::Audio::buses",
                 [](Ctx&, const VV&){
                     Value arr = Value::ofArray(P::String, kAudioBusTypeName);
@@ -7324,6 +7385,22 @@ const std::vector<ApiFn>& registry()
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::hasSavedState(ent(a, 0))) }; });
             row("World.Entity.applySavedState", "Entity", true, { entityIn }, {{"ok", P::Bool}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::applySavedState(ent(a, 0))) }; });
+            // Tags (TagComponent): exact names, the list sorted.
+            row("World.Entity.hasTag", "Entity", false, { entityIn, {"tag", P::String} }, {{"has", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::hasTag(ent(a, 0), aS(a, 1))) }; });
+            row("World.Entity.addTag", "Entity", true, { entityIn, {"tag", P::String} }, {},
+                [ent](Ctx&, const VV& a){ En::addTag(ent(a, 0), aS(a, 1)); return VV{}; });
+            row("World.Entity.removeTag", "Entity", true, { entityIn, {"tag", P::String} }, {},
+                [ent](Ctx&, const VV& a){ En::removeTag(ent(a, 0), aS(a, 1)); return VV{}; });
+            {
+                ApiParam tagsOut{ "tags", P::String };
+                tagsOut.isArray = true;
+                row("World.Entity.tags", "Entity", false, { entityIn }, { tagsOut },
+                    [ent](Ctx&, const VV& a){
+                        Value arr = Value::ofArray(P::String);
+                        for (const std::string& t : En::tags(ent(a, 0))) arr.items.push_back(Value::ofString(t));
+                        return VV{ std::move(arr) }; });
+            }
 
             // Transform: LOCAL except worldPosition; the directions are world space.
             auto getV3 = [&](const char* id, const char* out, ::Engine::Vec3 (*fn)(::Engine::Entity)) {
@@ -7784,6 +7861,13 @@ const std::vector<ApiFn>& registry()
             // One jump (answer 31): an unwired / omitted speed is 0 = the authored Jump Speed.
             row("Gameplay.Locomotion.jump", "Locomotion", true, { entityIn, {"speed", P::Float} }, {{"jumped", P::Bool}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Lo::jump(ent(a, 0), a.size() > 1 ? aF(a, 1) : 0.0f)) }; });
+            // The Movement component's "Move Direction Is" (Gameplay.md question 2).
+            row("Gameplay.Locomotion.setMoveSpace", "Locomotion", true,
+                { entityIn, engineEnumP<Lo::MoveSpace>("space") }, {},
+                [ent](Ctx&, const VV& a){ Lo::setMoveSpace(ent(a, 0), aE<Lo::MoveSpace>(a, 1)); return VV{}; });
+            row("Gameplay.Locomotion.moveSpace", "Locomotion", false, { entityIn },
+                { engineEnumP<Lo::MoveSpace>("space") },
+                [ent](Ctx&, const VV& a){ return VV{ ofEngineEnum(Lo::moveSpace(ent(a, 0))) }; });
 
             // Navigation: the destination is a WORLD point (the NavMesh is baked in world space).
             row("Gameplay.Navigation.moveTo", "Navigation", true, { entityIn, {"destination", P::Vec3} },
@@ -8134,25 +8218,22 @@ const std::vector<ApiFn>& registry()
             ApiParam busIn{ "bus", P::String };
             busIn.typeName = kAudioBusTypeName;
             row("Audio.Mixer.setVolume", "Mixer", true, { busIn, {"volume", P::Float} }, {},
-                [](Ctx&, const VV& a){ Mx::setVolume(aS(a, 0), aF(a, 1)); return VV{}; });
+                [](Ctx&, const VV& a){ Mx::setVolume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}), aF(a, 1)); return VV{}; });
             row("Audio.Mixer.volume", "Mixer", false, { busIn }, {{"volume", P::Float}},
-                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(aS(a, 0))) }; });
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}))) }; });
             // The handle itself (Audio.md "Additions"): built from a name (an
             // unknown one warns and stays invalid), and its name and validity.
             namespace Au = ::Engine::Audio;
             ApiParam busOut{ "bus", P::String };
             busOut.typeName = kAudioBusTypeName;
             row("Audio.AudioBus.AudioBus", "AudioBus", false, { {"name", P::String} }, { busOut },
-                [](Ctx&, const VV& a){
-                    const Au::AudioBus bus(aS(a, 0));
-                    if (!bus.isValid())
-                        HE_LOG_WARN(Script, "Audio.AudioBus: \"%s\" is not one of the project's audio buses",
-                                    bus.name().c_str());
-                    return VV{ Value::ofString(bus.name()) }; });
-            row("Audio.AudioBus.name", "AudioBus", false, { busIn }, {{"name", P::String}},
+                // The constructor warns about an unknown name (C++ does too).
                 [](Ctx&, const VV& a){ return VV{ Value::ofString(Au::AudioBus(aS(a, 0)).name()) }; });
+            row("Audio.AudioBus.name", "AudioBus", false, { busIn }, {{"name", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(aS(a, 0)) }; });
             row("Audio.AudioBus.isValid", "AudioBus", false, { busIn }, {{"valid", P::Bool}},
-                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Au::AudioBus(aS(a, 0)).isValid()) }; });
+                [](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(Au::AudioBus(aS(a, 0), Au::AudioBus::Unchecked{}).isValid()) }; });
         }
 
         // Engine::UI: live widgets and their elements (UI.md). A Widget is the
@@ -8931,6 +9012,8 @@ const std::vector<ApiFn>& registry()
             { "World.Entity.saveState", "Save Entity State" },
             { "World.Entity.hasSavedState", "Has Saved State" },
             { "World.Entity.applySavedState", "Apply Saved State" },
+            { "World.Entity.hasTag", "Has Tag" }, { "World.Entity.addTag", "Add Tag" },
+            { "World.Entity.removeTag", "Remove Tag" }, { "World.Entity.tags", "Get Tags" },
             { "World.Transform.position", "Get Position" }, { "World.Transform.setPosition", "Set Position" },
             { "World.Transform.worldPosition", "Get World Position" },
             { "World.Transform.setWorldPosition", "Set World Position" },
@@ -9009,6 +9092,8 @@ const std::vector<ApiFn>& registry()
             { "Gameplay.Locomotion.move", "Move" }, { "Gameplay.Locomotion.look", "Look" },
             { "Gameplay.Locomotion.setMaxSpeed", "Set Max Speed" }, { "Gameplay.Locomotion.maxSpeed", "Get Max Speed" },
             { "Gameplay.Locomotion.setOrientToMovement", "Set Orient To Movement" },
+            { "Gameplay.Locomotion.setMoveSpace", "Set Move Space" },
+            { "Gameplay.Locomotion.moveSpace", "Get Move Space" },
             { "Gameplay.Locomotion.jump", "Jump" },
             { "Gameplay.Navigation.moveTo", "Move To" },
             // Not a bare "Stop" — Audio already spells its own "Stop Sound", and
@@ -9539,6 +9624,11 @@ const std::vector<ApiFn>& registry()
         // the clip it picked). Every row whose first pin is a Widget, Destroy and
         // Hide included (owner, backlog 2026-12-02): a widget closing itself is
         // the common case, and a graph outside any widget still gets nothing.
+        // UNWIRED only (leader, backlog B): the interpreter and generated C++ mark
+        // such a value (HorizonCode::kUnwiredSelf). A wired 0 (an unset variable)
+        // is no widget: the row warns and does nothing, so Destroy or Hide of an
+        // empty variable can never hit the caller. Lua and Python have no unwired
+        // pin; their 0 is no widget too.
         for (auto& fn : t)
         {
             const bool wanted = std::strncmp(fn.id, "UI.Widget.", 10) == 0 && !fn.params.empty() &&
@@ -9553,6 +9643,13 @@ const std::vector<ApiFn>& registry()
                         (Ctx& c, const VV& a) -> VV
             {
                 if (a.empty() || a[0].ref != 0u) return inner(c, a);
+                // Wired and empty: widget 0 is no widget, so the row finds nothing
+                // to act on and answers its neutral value (what generated C++ gets).
+                if (a[0].typeName != HorizonCode::kUnwiredSelf)
+                {
+                    widgetOrNone(c, 0u, id);
+                    return inner(c, a);
+                }
                 const uint32_t me = widgetOrSelf(c, 0u, id);
                 if (me == 0u) return inner(c, a);
                 VV withSelf = a;
@@ -9640,6 +9737,15 @@ Entity entityOrSelf(Ctx& c, Entity e, const char* row)
     return me;
 }
 
+uint32_t widgetOrNone(Ctx&, uint32_t widget, const char* row)
+{
+    if (widget == 0u)
+        HE_LOG_THROTTLE(Script, Warning, 5.0,
+                        "%s: the Widget wired into the pin is empty (an unset variable?) - "
+                        "nothing done", row);
+    return widget;
+}
+
 uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row)
 {
     if (widget != 0u || !c.world || !c.self) return widget;
@@ -9679,14 +9785,26 @@ const std::vector<EngineHandle>& engineHandles()
         { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
                                       "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence",
                                       "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation",
-                                      "UI.Hud", "Net.Replication:net", "Net.Rpc:net" } },
+                                      "UI.Hud", "Net.Replication:net", "Net.Rpc:net" }, {},
+          // World.md "Handles": the entity's own water reads, and the lake calls
+          // on a lake spline named for the lake (both stay in water() too).
+          { { "World.Water.submergedShare", "", "submergedShare" },
+            { "World.Water.buoyancy", "", "buoyancy" },
+            { "World.Water.setLakeLevel", "lake", "setLevel" },
+            { "World.Water.reshapeLake", "lake", "reshape" },
+            { "World.Water.digLake", "lake", "dig" },
+            { "World.Water.removeLake", "lake", "remove" },
+            { "World.Water.lakeBody", "lake", "body" } } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
         { "Sound", "Audio.Playback.Sound", {} },
         { "Zone", "World.Level.Zone", {} },
         { "StreamingPin", "World.Streaming.StreamingPin", {} },
-        { "WaterBody", "World.Water.WaterBody", {} },
+        // The body is the second argument of these two (terrain first).
+        { "WaterBody", "World.Water.WaterBody", {}, {},
+          { { "World.Water.wetCellCount", "", "wetCellCount", 1 },
+            { "World.Water.lakeSpline", "", "spline", 1 } } },
         // Object references (Ref pins), not entities: a player and the character it
         // possesses (Gameplay.md). controllerOf is the character's accessor.
         { "Player", "Gameplay.Player", {},

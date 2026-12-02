@@ -465,6 +465,14 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			a.graphJson.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCBC)) // absent → plain Object
 			a.baseClass.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+		// The engine class was called PlayerController before the Engine API rework
+		// (Thema 360); such a class loads as a Player, and saving it writes the new name.
+		if (a.baseClass == "PlayerController")
+		{
+			a.baseClass = "Player";
+			HE_LOG_INFO(Asset, "%s", ("'" + relativePath + "': base class PlayerController is now "
+			                          "Player (loaded as Player; save the class to keep it)").c_str());
+		}
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCCP)) // absent → no components
 			a.componentBlob = c->data;
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCNC)) // absent → a graph class
@@ -3760,7 +3768,7 @@ bool ContentManager::mountPak(const std::string& path, const uint8_t key[32])
 	// knows what a pak asset IS before anything loads it. Mounting used to
 	// contribute residency and paths only, and a type was learned on load — so
 	// enumerateIds(type)/discoverAssets(type) came back empty in a packaged game,
-	// PlayerHost found no PlayerController class to instantiate, no BeginPlay ran
+	// PlayerHost found no Player class to instantiate, no BeginPlay ran
 	// and the game booted into an empty world. Later mounts overwrite (overlay
 	// priority), matching the residency rule above. Best-effort like the path
 	// index: an older pak (or a mod pak) without the entry contributes nothing.

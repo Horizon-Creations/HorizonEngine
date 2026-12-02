@@ -148,6 +148,21 @@ static glm::vec3 luaToVec3(lua_State* L, int idx, const glm::vec3& def)
     return r;
 }
 
+// An Engine.Vec3 / Engine.Vec2 object (the bootstrap's), as the public API's
+// results and every event's vector argument arrive (backlog B: uniformly).
+static void luaPushEngineVector(lua_State* L, const HorizonCode::Value& v, HorizonCode::PinType t)
+{
+    const bool two = t == HorizonCode::PinType::Vec2;
+    lua_getglobal(L, "Engine");
+    lua_getfield(L, -1, two ? "Vec2" : "Vec3");
+    lua_getfield(L, -1, "new");
+    if (two) { lua_pushnumber(L, v.v2.x); lua_pushnumber(L, v.v2.y); }
+    else     { lua_pushnumber(L, v.v3.x); lua_pushnumber(L, v.v3.y); lua_pushnumber(L, v.v3.z); }
+    lua_call(L, two ? 2 : 3, 1);
+    lua_replace(L, -3);
+    lua_pop(L, 1);
+}
+
 // Push ONE field value as ONE Lua value (unlike the top-level ABI, which
 // spreads Vec2/Color — inside a table each field is a single slot).
 static void luaPushFieldValue(lua_State* L, const HorizonCode::Value& v, int depth)
@@ -553,6 +568,23 @@ static int lua_engine_dispatch(lua_State* L)
             lua_pop(L, 1);
             continue;
         }
+        // An Engine.Vec2 (or any {x, y} / {1, 2} table) for a Vec2 pin; two
+        // numbers still work (the form every Vec2 pin took before Engine.Vec2).
+        if (engineRow && p.type == HorizonCode::PinType::Vec2 && !p.isArray && lua_istable(L, idx))
+        {
+            float xy[2] = { 0.0f, 0.0f };
+            const char* names[2] = { "x", "y" };
+            for (int k = 0; k < 2; ++k)
+            {
+                lua_getfield(L, idx, names[k]);
+                if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_rawgeti(L, idx, k + 1); }
+                xy[k] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            ++idx;
+            args.push_back(HorizonCode::Value::ofVec2({ xy[0], xy[1] }));
+            continue;
+        }
         // The public API takes an Engine.Vec3 (or any {x, y, z} table) for a Vec3 pin.
         if (engineRow && p.type == HorizonCode::PinType::Vec3 && !p.isArray && lua_istable(L, idx))
         {
@@ -591,17 +623,11 @@ static int lua_engine_dispatch(lua_State* L)
             luaPushFieldValue(L, list, 0);
             ++pushed;
         }
-        else if (engineRow && fn->results[i].type == HorizonCode::PinType::Vec3)
+        else if (engineRow && (fn->results[i].type == HorizonCode::PinType::Vec3 ||
+                               fn->results[i].type == HorizonCode::PinType::Vec2))
         {
-            // One Engine.Vec3, not three loose numbers.
-            const glm::vec3 v = i < res.size() ? res[i].v3 : glm::vec3(0.0f);
-            lua_getglobal(L, "Engine");
-            lua_getfield(L, -1, "Vec3");
-            lua_getfield(L, -1, "new");
-            lua_pushnumber(L, v.x); lua_pushnumber(L, v.y); lua_pushnumber(L, v.z);
-            lua_call(L, 3, 1);
-            lua_replace(L, -3);
-            lua_pop(L, 1);
+            // One Engine.Vec3 / Engine.Vec2, not loose numbers.
+            luaPushEngineVector(L, i < res.size() ? res[i] : HorizonCode::Value{}, fn->results[i].type);
             ++pushed;
         }
         else if (const char* h = fn->results[i].handle; h && *h)
@@ -657,6 +683,15 @@ static HorizonCode::Value luaGuessValue(lua_State* L, int idx, int depth)
         lua_getfield(L, t, "x");
         const bool isVec = lua_isnumber(L, -1);
         lua_pop(L, 1);
+        lua_getfield(L, t, "z");
+        const bool hasZ = lua_isnumber(L, -1);
+        lua_pop(L, 1);
+        if (isVec && !hasZ)
+        {
+            lua_getfield(L, t, "x"); const float x = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            lua_getfield(L, t, "y"); const float y = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            return V::ofVec2({ x, y });
+        }
         if (isVec)
         {
             float xyz[3] = { 0.0f, 0.0f, 0.0f };
@@ -930,7 +965,10 @@ static void registerEngineApi(lua_State* L)
         std::string src =
             "local V = Engine.Vec3 or {}\n"
             "Engine.Vec3 = V\n"
-            "V.__index = V\n"
+            // v[1] v[2] v[3] read x y z: the {x, y, z} array an event handed out
+            // before its vectors were Engine.Vec3 is read the same way.
+            "local axes3 = { 'x', 'y', 'z' }\n"
+            "V.__index = function(t, k) local a = axes3[k]; if a then return rawget(t, a) end; return V[k] end\n"
             "function V.new(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, V) end\n"
             "setmetatable(V, { __call = function(_, x, y, z) return V.new(x, y, z) end })\n"
             "local function num(a) return type(a) == 'number' end\n"
@@ -949,6 +987,28 @@ static void registerEngineApi(lua_State* L)
             "function V:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end\n"
             "function V:cross(b) return V.new(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end\n"
             "function V:normalized() local l = self:length(); if l == 0 then return V.new() end; return self / l end\n"
+            // Engine.Vec2: a horizontal position (World.Water's x, z) or a screen
+            // point, as the public API hands it out and takes it.
+            "local V2 = Engine.Vec2 or {}\n"
+            "Engine.Vec2 = V2\n"
+            "local axes2 = { 'x', 'y' }\n"
+            "V2.__index = function(t, k) local a = axes2[k]; if a then return rawget(t, a) end; return V2[k] end\n"
+            "function V2.new(x, y) return setmetatable({ x = x or 0, y = y or 0 }, V2) end\n"
+            "setmetatable(V2, { __call = function(_, x, y) return V2.new(x, y) end })\n"
+            "V2.__add = function(a, b) return V2.new(a.x + b.x, a.y + b.y) end\n"
+            "V2.__sub = function(a, b) return V2.new(a.x - b.x, a.y - b.y) end\n"
+            "V2.__mul = function(a, b)\n"
+            "  if num(a) then return V2.new(a * b.x, a * b.y) end\n"
+            "  if num(b) then return V2.new(a.x * b, a.y * b) end\n"
+            "  return V2.new(a.x * b.x, a.y * b.y)\n"
+            "end\n"
+            "V2.__div = function(a, b) return V2.new(a.x / b, a.y / b) end\n"
+            "V2.__unm = function(a) return V2.new(-a.x, -a.y) end\n"
+            "V2.__eq = function(a, b) return a.x == b.x and a.y == b.y end\n"
+            "V2.__tostring = function(a) return string.format('Vec2(%g, %g)', a.x, a.y) end\n"
+            "function V2:length() return math.sqrt(self.x * self.x + self.y * self.y) end\n"
+            "function V2:dot(b) return self.x * b.x + self.y * b.y end\n"
+            "function V2:normalized() local l = self:length(); if l == 0 then return V2.new() end; return self / l end\n"
             // One view may span several submodules (e:net() = Net.Replication + Net.Rpc).
             "local function view(owner, ...)\n"
             "  local modules = { ... }\n"
@@ -993,6 +1053,28 @@ static void registerEngineApi(lua_State* L)
                 for (const std::string& p : paths) src += ", Engine." + p;
                 src += ") end\n";
             }
+            // The second doors (EngineHandle::aliases): the handle goes in as the
+            // row's argument handleArg (body:wetCellCount(terrain) has it second).
+            auto aliasFn = [](const HE::api::EngineHandleAlias& a, const std::string& owner)
+            {
+                const std::string call = std::string("Engine.") + a.rowId;
+                if (a.handleArg == 0) return "function(_, ...) return " + call + "(" + owner + ", ...) end";
+                const std::string k = std::to_string(a.handleArg + 1);
+                return "function(_, ...) local a, n = { ... }, select('#', ...)\n"
+                       "    for i = n, " + k + ", -1 do a[i + 1] = a[i] end\n"
+                       "    a[" + k + "] = " + owner + "\n"
+                       "    return " + call + "(table.unpack(a, 1, math.max(n + 1, " + k + "))) end";
+            };
+            std::vector<std::pair<std::string, std::string>> aliasViews;   // view -> its table's fields
+            for (const HE::api::EngineHandleAlias& a : h.aliases)
+            {
+                if (!*a.view) { src += "  E." + std::string(a.name) + " = " + aliasFn(a, "_") + "\n"; continue; }
+                auto v = std::find_if(aliasViews.begin(), aliasViews.end(), [&](const auto& x){ return x.first == a.view; });
+                if (v == aliasViews.end()) v = aliasViews.insert(aliasViews.end(), { a.view, {} });
+                v->second += "    " + std::string(a.name) + " = " + aliasFn(a, "self") + ",\n";
+            }
+            for (const auto& [view, fields] : aliasViews)
+                src += "  E." + view + " = function(self) return {\n" + fields + "  } end\n";
             src += "end\n";
         }
         // e:net():callClient(player, fn, …): the one view call whose entity is not
@@ -1657,6 +1739,21 @@ void ScriptContext::reportCallbackError(InstanceId id, const char* cbName, IScri
 	             cbName, b->lastError().c_str());
 }
 
+// The calling instance (callingInstance()): set around every callback this
+// context runs, restored after it, so a callback that triggers another
+// instance's (an event it fires) gets its own back.
+namespace {
+thread_local ScriptEngine::InstanceId t_callingInstance = 0;
+struct CallingScope
+{
+    ScriptEngine::InstanceId prev;
+    explicit CallingScope(ScriptEngine::InstanceId id) : prev(t_callingInstance) { t_callingInstance = id; }
+    ~CallingScope() { t_callingInstance = prev; }
+};
+} // namespace
+
+ScriptEngine::InstanceId ScriptContext::callingInstance() { return t_callingInstance; }
+
 #define HE_SCRIPT_CALL(cbName, expr)                                            \
 	do {                                                                        \
 		if (expr) return true;                                                  \
@@ -1666,56 +1763,56 @@ void ScriptContext::reportCallbackError(InstanceId id, const char* cbName, IScri
 
 bool ScriptContext::callOnStart(ScriptEngine::InstanceId id)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onStart", b->callOnStart(rawId(id)));
 }
 
 bool ScriptContext::callOnUpdate(ScriptEngine::InstanceId id, float dt)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onUpdate", b->callOnUpdate(rawId(id), dt));
 }
 
 bool ScriptContext::callOnAnimationNotify(ScriptEngine::InstanceId id, const std::string& name)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onAnimationNotify", b->callOnAnimationNotify(rawId(id), name));
 }
 
 bool ScriptContext::callOnAnimationNotifyBegin(ScriptEngine::InstanceId id, const std::string& name)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onAnimationNotifyBegin", b->callOnAnimationNotifyBegin(rawId(id), name));
 }
 
 bool ScriptContext::callOnAnimationNotifyEnd(ScriptEngine::InstanceId id, const std::string& name)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onAnimationNotifyEnd", b->callOnAnimationNotifyEnd(rawId(id), name));
 }
 
 bool ScriptContext::callOnUIEvent(ScriptEngine::InstanceId id, UIScriptEvent ev)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onUIEvent", b->callOnUIEvent(rawId(id), ev));
 }
 
 bool ScriptContext::callOnTimer(ScriptEngine::InstanceId id, int handle)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onTimer", b->callOnTimer(rawId(id), handle));
 }
 
 bool ScriptContext::callOnCheatDetected(ScriptEngine::InstanceId id, int reportId)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onCheatDetected", b->callOnCheatDetected(rawId(id), reportId));
 }
 
 bool ScriptContext::callOnRep(ScriptEngine::InstanceId id, const std::string& varName,
                               const HorizonCode::Value& oldValue)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     if (langOf(id) == HE::ScriptLanguage::Python)
         HE_SCRIPT_CALL("onRep", b->callOnRep(rawId(id), varName, oldValue));
 
@@ -1737,7 +1834,7 @@ bool ScriptContext::callOnChanged(ScriptEngine::InstanceId id, const std::string
                                   uint32_t source, const HorizonCode::Value& oldValue,
                                   const HorizonCode::Value& newValue)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     if (langOf(id) == HE::ScriptLanguage::Python)
         HE_SCRIPT_CALL("onChanged", b->callOnChanged(rawId(id), varName, source, oldValue, newValue));
 
@@ -1747,7 +1844,10 @@ bool ScriptContext::callOnChanged(ScriptEngine::InstanceId id, const std::string
     HE_SCRIPT_CALL("onChanged", m_engine.callInstanceMethod(
         rawId(id), fn.c_str(),
         [&](lua_State* L) {
-            lua_pushinteger(L, static_cast<lua_Integer>(source));
+            // The source is an entity: an Engine.Entity like every event's entity.
+            HorizonCode::Value src = HorizonCode::Value::ofInt(static_cast<int>(source));
+            src.typeName = "handle:Entity";
+            luaPushFieldValue(L, src, 0);
             luaPushFieldValue(L, oldValue, 0);
             luaPushFieldValue(L, newValue, 0);
             return 3;
@@ -1757,7 +1857,7 @@ bool ScriptContext::callOnChanged(ScriptEngine::InstanceId id, const std::string
 bool ScriptContext::callRpc(ScriptEngine::InstanceId id, const std::string& fn,
                             const std::vector<HorizonCode::Value>& args)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     if (!b) return false;
     // Every event that reaches a script this way (input, contacts, water, a
     // widget's, an RPC) fails loudly here, in one place: a raise inside the
@@ -1777,7 +1877,17 @@ bool ScriptContext::callRpc(ScriptEngine::InstanceId id, const std::string& fn,
         if (!m_engine.hasInstanceMethod(rawId(id), fn.c_str())) return false;
         raised = !m_engine.callInstanceMethod(rawId(id), fn.c_str(), [&args](lua_State* L) {
             int pushed = 0;
-            for (const HorizonCode::Value& v : args) { luaPushFieldValue(L, v, 0); ++pushed; }
+            for (const HorizonCode::Value& v : args)
+            {
+                // An event's vector argument is an Engine.Vec3 / Engine.Vec2 (its
+                // [1] [2] [3] still read, Engine.Vec3's __index); inside a list or
+                // a struct (a Contact) a vector keeps the table form.
+                const bool vec = !v.isArray && (v.type == HorizonCode::PinType::Vec3 ||
+                                                v.type == HorizonCode::PinType::Vec2);
+                if (vec) luaPushEngineVector(L, v, v.type);
+                else     luaPushFieldValue(L, v, 0);
+                ++pushed;
+            }
             return pushed;
         });
     }
@@ -1791,7 +1901,7 @@ bool ScriptContext::callRpc(ScriptEngine::InstanceId id, const std::string& fn,
 
 bool ScriptContext::callOnNetEvent(ScriptEngine::InstanceId id, NetScriptEvent ev, int arg)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onNetEvent", b->callOnNetEvent(rawId(id), ev, arg));
 }
 

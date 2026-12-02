@@ -51,7 +51,7 @@ function M.onStart(self)
 end
 function M.onChanged_Score(self, source, old, new)
   _G._calls  = _G._calls + 1
-  _G._source = source
+  _G._source = source.id   -- an Engine.Entity
   _G._old    = old
   _G._new    = new
 end

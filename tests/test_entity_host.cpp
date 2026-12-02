@@ -271,13 +271,13 @@ namespace
 
 TEST_CASE("input reaches the controller always, and the possessed character too")
 {
-	// The routing rule, in one place: a PlayerController is the engine's central
+	// The routing rule, in one place: a Player is the engine's central
 	// point of contact and handles input whether or not it possesses anything;
 	// possessing a character makes the controller FORWARD the same event, it does
 	// not make the controller passive.
 	Runtime rt;
 	const InstanceId ctrl = rt.add(eventCounter("Input.Jump.Pressed", "got"), {},
-	                               { "Content/PC.hasset", "PlayerController" });
+	                               { "Content/PC.hasset", "Player" });
 	const InstanceId pawn = rt.add(eventCounter("Input.Jump.Pressed", "got"), {},
 	                               { "Content/Hero.hasset", "PlayerCharacter" });
 
@@ -313,7 +313,7 @@ TEST_CASE("a base class hands a new class the components it cannot work without"
 	// component types (not a checked-in blob), so a field added to one of them
 	// follows automatically.
 	CHECK(EntityHost::defaultComponents("").empty());                 // Object has no body
-	CHECK(EntityHost::defaultComponents("PlayerController").empty()); // nor does a controller
+	CHECK(EntityHost::defaultComponents("Player").empty()); // nor does a controller
 	CHECK_FALSE(EntityHost::defaultComponents("Entity").empty());
 
 	HorizonWorld w;

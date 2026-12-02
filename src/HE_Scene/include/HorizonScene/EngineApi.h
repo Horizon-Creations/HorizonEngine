@@ -230,6 +230,13 @@ namespace entity {
     float       distance(Ctx&, Entity a, Entity b);                   // -1 if either invalid
     Entity      findByName(Ctx&, const std::string& name);            // first match, 0 if none
     bool        exists(Ctx&, Entity e);
+    // An entity's tags (TagComponent): exact, case-sensitive names, kept sorted.
+    // add of a present tag and remove of a missing one do nothing; an invalid
+    // entity has none.
+    bool        hasTag(Ctx&, Entity e, const std::string& tag);
+    void        addTag(Ctx&, Entity e, const std::string& tag);
+    void        removeTag(Ctx&, Entity e, const std::string& tag);
+    std::vector<std::string> tags(Ctx&, Entity e);
     // ── Spawning a CLASS: the furnished entity ───────────────────────────────
     // spawn() above makes a BARE entity — a name and a transform, nothing else.
     // These make what a game actually spawns: a projectile that arrives with
@@ -779,6 +786,11 @@ namespace locomotion {
     void setMaxSpeed(Ctx&, Entity e, float metresPerSecond);
     float maxSpeed(Ctx&, Entity e);                         // 0 without a Movement component
     void setOrientToMovement(Ctx&, Entity e, bool on);
+    // The space a move() direction is read in (Movement's "Move Direction Is"):
+    // MovementComponent::Space as its number, 0 World, 1 Camera. moveSpace is 0
+    // without a Movement component; an unknown number is ignored.
+    void setMoveSpace(Ctx&, Entity e, int space);
+    int  moveSpace(Ctx&, Entity e);
     // Leave the ground. The grounded test and the jump both read the character
     // controller's own state, so `if movement.isGrounded then locomotion.jump()`
     // can never disagree with the engine — which is why there is no second
@@ -2878,6 +2890,9 @@ namespace scene {
     void            noteZoneUnloaded(int zone);
     void            clearZones();          // world switched — zones are gone
     const ZoneInfo* zoneInfo(int zone);    // nullptr unknown
+    // A zone loadAdditive handed out whose load is queued or being executed:
+    // Zone.isValid is true from the frame that asks for it, not one frame later.
+    bool            isZonePending(int zone);
     void            notePendingLevel(bool pending);
     // The well-known scene-index name (packed under sceneUuidForPath(this)).
     inline const char* kSceneIndexEntry = "__scene_index__";
@@ -3052,7 +3067,7 @@ namespace time {
 }
 
 // ── Player possession (process-global table; PlayerHost owns it) ─────────────
-// The PlayerController is the engine's central point of contact for a player:
+// The Player is the engine's central point of contact for a player:
 // input events reach IT, and it decides what to do with them. Possessing a
 // PlayerCharacter tells the engine to forward those same events to the character
 // as well — the controller keeps handling them either way, with or without a
@@ -3254,7 +3269,7 @@ namespace input {
     glm::vec2 actionAxis2D(const std::string& name, size_t player = 0);
 
     // ── Input routing: whose input this frame is ─────────────────────────────
-    // The switch a PlayerController flips between "the game is being played"
+    // The switch a Player flips between "the game is being played"
     // and "a menu is up". Three states, the same three Unreal names:
     //
     //   GameOnly   the UI still DRAWS, but receives nothing: no hover, no
@@ -3402,6 +3417,9 @@ const ApiFn* find(const std::string& id);
 Entity   entityOrSelf(Ctx& c, Entity e, const char* row);
 // The same for the widget rows that default to the calling widget (a Ref).
 uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row);
+// A WIRED Widget pin (generated C++): 0 is no widget, never the caller. Warns
+// (throttled per row) and hands the 0 on, so the row does nothing.
+uint32_t widgetOrNone(Ctx& c, uint32_t widget, const char* row);
 
 // True for a registry id's namespace ("math" of "math.clamp") that the text
 // scripting frontends expose as horizon.<group>.<fn>. Lua (ScriptContext) and
@@ -3425,12 +3443,19 @@ bool isEngineApiId(std::string_view id);
 // rows of another submodule that are methods under a name of their own
 // (Net.Session.playerName → player:name()).
 struct EngineHandleMember { const char* rowId; const char* name; };
+// A second door to a row that already has its role (World.md "Handles"): a member
+// named `name` on the handle (`view` "") or on its view `view`, the handle passed
+// as the row's argument `handleArg`. entity.submergedShare() (also in water()),
+// spline.lake().setLevel(l) (setLakeLevel), body.wetCellCount(terrain) (the body
+// is the SECOND argument). Lua, Python and the C++ member check read it.
+struct EngineHandleAlias { const char* rowId; const char* view; const char* name; int handleArg = 0; };
 struct EngineHandle
 {
     const char* name;
     const char* ownPath;
     std::vector<const char*> views;
     std::vector<EngineHandleMember> members = {};
+    std::vector<EngineHandleAlias> aliases = {};
 };
 // How a public row reaches a handle's object, the one answer Lua, Python and the
 // C++ member check (EngineApiCpp.cpp) all read. Method: a member named after the

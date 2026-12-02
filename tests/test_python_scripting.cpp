@@ -23,6 +23,8 @@
 #include <Diagnostics/Log.h>                            // a raising handler is logged
 #include <HorizonScene/AudioEngine.h>  // a host service the plugin can only read across the module boundary
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/TagComponent.h>
+#include <HorizonScene/Components/MovementComponent.h>
 #include <HorizonScene/Components/ParticleSystemComponent.h>   // the emitter handle
 #include <HorizonScene/Components/CameraComponent.h>           // the CameraShake asset
 #include <HorizonScene/Components/CameraRigComponent.h>
@@ -1340,7 +1342,7 @@ TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Python")
 }
 
 // ─── Input actions and timers ───────────────────────────────────────────────
-// The events a PlayerController graph gets as Input.<Action>.*, and the timer
+// The events a Player graph gets as Input.<Action>.*, and the timer
 // callback, delivered through the SAME ScriptContext door the apps use. Each
 // handler writes what it heard into the transform, which the test can read
 // without a second channel into the interpreter.
@@ -1428,8 +1430,12 @@ class Menu(horizon.Behavior):
             self.score += int(element)
     def onAnimationFinished(self, element, prop):
         self.score += 100.0 * prop
-    def onDismissed(self):
-        self.score += 0.5
+    def onDismissed(self, widget):
+        if isinstance(widget, Engine.Widget) and int(widget) == 42:
+            self.score += 0.5
+    def onClipFinished(self, widget, clip):
+        if isinstance(widget, Engine.Widget) and clip == "Intro":
+            self.score += 20.0
     def onDrop(self, element, payload):
         raise RuntimeError("drop handler broke")
     def on_update(self, dt):
@@ -1449,25 +1455,29 @@ TEST_CASE("ScriptContext: widget events, AudioBus and a raising handler in Pytho
     const ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
 
     using HorizonCode::Value;
-    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnTextChanged", Value::ofString("hi"));
+    // The instance owns widget 42 (it made it); events of a widget nobody's script
+    // made (owner 0) reach it not at all (backlog B item 33).
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnTextChanged", Value::ofString("hi"));
+    WidgetScriptEvents::deliver(&ctx, instances, 0, 42, 7u, "OnTextChanged", Value::ofString("hi"));
     Value prop = Value::ofInt(3);
     prop.type = HorizonCode::PinType::Enum;
-    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnAnimationFinished", HorizonCode::eventArgs({ prop }));
-    WidgetScriptEvents::deliver(&ctx, instances, 0u, "OnDismissed", Value{});
-    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnTimer", Value::ofInt(1));   // not a widget event: ignored
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnAnimationFinished", HorizonCode::eventArgs({ prop }));
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 0u, "OnDismissed", Value{});
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 0u, "OnClipFinished", Value::ofString("Intro"));
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnTimer", Value::ofInt(1));   // not a widget event: ignored
 
     static std::vector<std::string> logged;
     logged.clear();
     const int sink = HE::Log::addSink([](const HE::Log::Record& r, void*)
     { if (r.message && std::string(r.message).find("onDrop") != std::string::npos) logged.push_back(r.message); }, nullptr);
-    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnDrop", Value::ofString("card"));
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnDrop", Value::ofString("card"));
     HE::Log::removeSink(sink);
     REQUIRE_FALSE(logged.empty());
     CHECK(logged[0].find("drop handler broke") != std::string::npos);
 
     REQUIRE(ctx.callOnUpdate(id, 0.0f));
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(1000.0f + 7.0f + 300.0f + 0.5f));
+    CHECK(t.position.x == doctest::Approx(1000.0f + 7.0f + 300.0f + 0.5f + 20.0f));
 }
 
 // ─── Anti-cheat: the event and the group reach Python ───────────────────────
@@ -1898,6 +1908,8 @@ class Probe(horizon.Behavior):
         self.heard = None
 
     def onCollisionEnter(self, other, contact):
+        # Backlog B item 18: the other entity is an Engine.Entity (still an int).
+        assert isinstance(other, Engine.Entity) and other.hasTag("Falling"), other
         self.heard = (other, contact["normal"])
         Engine.World.Transform.setPosition(OUT, 1, abs(contact["normal"][1]), other)
 )py";
@@ -1915,6 +1927,7 @@ TEST_CASE("ScriptContext: Engine.Physics queries and onCollisionEnter with its C
     };
     const auto top    = box("Top", { 0.0f, 4.0f, 0.0f }, RigidBodyType::Dynamic);
     const auto bottom = box("Bottom", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    world.registry().emplace<TagComponent>(top, TagComponent{ { "Falling" } });
     const auto out = makeEntity(world, "Out");   // where the handler writes what it heard
     PhysicsWorld phys;
     phys.initialize(world);
@@ -1942,6 +1955,62 @@ TEST_CASE("ScriptContext: Engine.Physics queries and onCollisionEnter with its C
     CHECK(t.position.x == doctest::Approx(1.0f));
     CHECK(t.position.y == doctest::Approx(1.0f).epsilon(0.02));             // the flat contact's normal
     CHECK(t.position.z == doctest::Approx(static_cast<float>(static_cast<uint32_t>(top))));
+}
+
+// Backlog B (items 14-17): tags, MoveSpace, the finer Water forms, Engine.Vec2
+// and an event's vectors as Engine.Vec3 / Engine.Vec2, asserted in Python.
+static const char* kPyBacklogB = R"py(import horizon, Engine
+
+class Probe(horizon.Behavior):
+    def on_start(self):
+        e = Engine.World.Entity.findByName("Hero")
+        e.addTag("Coin"); e.addTag("Alpha"); e.addTag("Coin")
+        assert e.tags() == ["Alpha", "Coin"], e.tags()
+        assert e.hasTag("Coin") and not e.hasTag("coin")
+        e.removeTag("Alpha")
+        assert Engine.World.Entity.tags(e) == ["Coin"]
+        L = Engine.Gameplay.Locomotion
+        e.locomotion().setMoveSpace(L.MoveSpace.Camera)
+        assert L.moveSpace(e) == L.MoveSpace.Camera == 1
+        assert e.submergedShare() == 0 and e.water().submergedShare() == 0
+        assert e.lake().reshape() == -1 and not e.lake().setLevel(2)
+        assert not e.lake().body()
+        b = Engine.WaterBody(3)
+        assert b.wetCellCount(e) == 0 and not b.spline(e)
+        T = Engine.World.Trails
+        T.stampFootprint(Engine.Vec2(10.125, 10.125), 1, 0.5, 0, 0.8, T.TrailSurface.Sand)
+        d1 = T.depthAt(Engine.Vec2(10.125, 10.125))
+        assert d1 > 0.5 and d1 == T.depthAt(10.125, 10.125)
+        T.clear()
+        m = Engine.Input.Mouse.position()
+        assert isinstance(m, Engine.Vec2) and len(m) == 2
+        x, y = m
+        v = Engine.Vec2(3, 4)
+        assert v.length() == 5 and (v * 2)[1] == 8 and v == [3, 4]
+
+    def onThing(self, p, q):
+        assert isinstance(p, Engine.Vec3) and p.x == 1 and p[2] == 3, p
+        assert isinstance(q, Engine.Vec2) and q.y == 4, q
+        Engine.World.Transform.setPosition(self.entity_id, 7, 0, 0)
+)py";
+
+TEST_CASE("ScriptContext: backlog B forms in Python (tags, MoveSpace, Water, Engine.Vec2, event vectors)")
+{
+    HorizonWorld world;
+    const auto hero = makeEntity(world, "Hero");
+    world.registry().emplace<MovementComponent>(hero);
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("probeB", kPyBacklogB, HE::ScriptLanguage::Python));
+    const auto id = ctx.createInstance("probeB", hero);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    CHECK(world.registry().get<TagComponent>(hero).tags == std::vector<std::string>{ "Coin" });
+    CHECK(world.registry().get<MovementComponent>(hero).moveSpace == MovementComponent::Space::Camera);
+    REQUIRE(ctx.callRpc(id, "onThing", { HorizonCode::Value::ofVec3({ 1, 2, 3 }), HorizonCode::Value::ofVec2({ 3, 4 }) }));
+    CHECK(ctx.lastError().empty());
+    CHECK(world.registry().get<TransformComponent>(hero).position.x == doctest::Approx(7.0f));
 }
 
 #endif // HE_HAVE_PYTHON

@@ -383,7 +383,7 @@ void registerAssetTools(McpToolRegistry& registry, ContentManager& content,
 			                     "PropertyAnimClip, Sequence, "
 			                     "StructType, EnumType, SaveGameTemplate.") },
 			{ "baseClass", stringProp("HorizonCodeClass only: the engine class it "
-			                          "derives from ('Entity', 'PlayerController', "
+			                          "derives from ('Entity', 'Player', "
 			                          "'PlayerCharacter'). Omit for a plain Object. "
 			                          "It decides which events the class can handle, "
 			                          "so it cannot be changed as easily later.") },
@@ -453,7 +453,7 @@ void registerAssetTools(McpToolRegistry& registry, ContentManager& content,
 					return ToolResult::fail("invalid_payload",
 						"'" + base + "' is not an engine class. The taxonomy is Object "
 						"(the plain class — omit 'baseClass' for it), Entity, "
-						"PlayerCharacter and PlayerController. The base class decides "
+						"PlayerCharacter and Player. The base class decides "
 						"which events the class can handle, so it is not something to "
 						"guess at.");
 				spec.horizonCodeBaseClass = base;

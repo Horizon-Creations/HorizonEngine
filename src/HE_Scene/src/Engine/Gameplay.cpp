@@ -44,6 +44,9 @@ bool jump(const ::Engine::Entity& e, float speed)
 {
     return speed > 0.0f ? lo::jumpWith(detail::ctx(), e.id(), speed) : lo::jump(detail::ctx(), e.id());
 }
+// MoveSpace's order is MovementComponent::Space's (World 0, Camera 1).
+void setMoveSpace(const ::Engine::Entity& e, MoveSpace s) { lo::setMoveSpace(detail::ctx(), e.id(), static_cast<int>(s)); }
+MoveSpace moveSpace(const ::Engine::Entity& e) { return static_cast<MoveSpace>(lo::moveSpace(detail::ctx(), e.id())); }
 } // namespace Locomotion
 
 EntityLocomotion::EntityLocomotion(const ::Engine::Entity& e) : m_entity(e.id()) {}
@@ -53,6 +56,8 @@ void EntityLocomotion::setMaxSpeed(float v) const          { Locomotion::setMaxS
 float EntityLocomotion::maxSpeed() const                   { return Locomotion::maxSpeed(m_entity); }
 void EntityLocomotion::setOrientToMovement(bool on) const  { Locomotion::setOrientToMovement(m_entity, on); }
 bool EntityLocomotion::jump(float speed) const             { return Locomotion::jump(m_entity, speed); }
+void EntityLocomotion::setMoveSpace(Locomotion::MoveSpace s) const { Locomotion::setMoveSpace(m_entity, s); }
+Locomotion::MoveSpace EntityLocomotion::moveSpace() const  { return Locomotion::moveSpace(m_entity); }
 
 namespace Navigation {
 bool moveTo(const ::Engine::Entity& e, Vec3 p)    { return na::moveTo(detail::ctx(), e.id(), p.x, p.y, p.z); }

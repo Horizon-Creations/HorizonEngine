@@ -109,6 +109,8 @@ inline Value toValue(const glm::vec3& v)   { return Value::ofVec3(v); }
 inline Value toValue(const Vec4& v)        { return Value::ofVec4(v.v); }
 inline Value toValue(uint32_t v)           { return Value::ofRef(v); }
 inline Value toValue(const Transform& v)   { return Value::ofTransform(v.pos, v.rot, v.scl); }
+// An unwired Widget pin of an Engine Call: "the calling widget" (HorizonCode::kUnwiredSelf).
+inline Value unwiredSelf(Value v)           { v.typeName = HorizonCode::kUnwiredSelf; return v; }
 
 // Element type tag for array Values (matches the pin's element PinType).
 template <typename T> inline PinType tagOf();

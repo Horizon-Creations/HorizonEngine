@@ -1753,6 +1753,42 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 		}
 	}
 
+	// ── Tags (World.Entity.hasTag) ──────────────────────────────────────────
+	// The labels a script asks about. Kept sorted and unique, as the serializer
+	// and the API keep them; removing the last one leaves an empty component,
+	// which the scene file does not write.
+	if (auto* tg = registry.try_get<TagComponent>(entity))
+	{
+		if (componentHeader("Tags", true, removed))
+		{
+			for (size_t i = 0; i < tg->tags.size(); ++i)
+			{
+				ImGui::PushID(static_cast<int>(i));
+				ImGui::AlignTextToFramePadding();
+				ImGui::TextUnformatted(tg->tags[i].c_str());
+				ImGui::SameLine();
+				if (EditorWidgets::button("Remove##tag"))
+				{
+					if (undo) undo->snapshotNow("Remove Tag");
+					tg->tags.erase(tg->tags.begin() + static_cast<std::ptrdiff_t>(i));
+					ImGui::PopID();
+					break;
+				}
+				ImGui::PopID();
+			}
+			static std::string s_newTag;
+			Row::inputText("New Tag##tag", &s_newTag);
+			if (EditorWidgets::button("Add##tag") && !s_newTag.empty())
+			{
+				if (undo) undo->snapshotNow("Add Tag");
+				auto at = std::lower_bound(tg->tags.begin(), tg->tags.end(), s_newTag);
+				if (at == tg->tags.end() || *at != s_newTag) tg->tags.insert(at, s_newTag);
+				s_newTag.clear();
+			}
+		}
+		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<TagComponent>(entity); }
+	}
+
 	// ── Transform 2D ────────────────────────────────────────────────────────
 	if (auto* t = registry.try_get<Transform2DComponent>(entity))
 	{
@@ -4468,6 +4504,7 @@ constexpr AddRow kGameplayRows[] = {
 	addRow<SaveStateComponent>("Save State"),
 	addRow<StreamingComponent>("Streaming"),
 	addRow<MobilityComponent>("Mobility"),
+	addRow<TagComponent>("Tags"),
 };
 constexpr AddRow kNavigationRows[] = {
 	addRow<NavMeshComponent>("Nav Mesh"),

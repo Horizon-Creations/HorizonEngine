@@ -8,7 +8,7 @@
 // the four things that have to hold for it:
 //
 //   1. the scene has ground with COLLISION, or the character falls through it
-//   2. the controller is discoverable AS a PlayerController, or PlayerHost never
+//   2. the controller is discoverable AS a Player, or PlayerHost never
 //      instantiates it and nothing responds to input
 //   3. the controller's graph really spawns and possesses a character
 //   4. the character it spawns arrives with a body — controller, movement,
@@ -80,7 +80,7 @@ TEST_CASE("third person: the six assets a player is made of are all on disk")
 
 	CHECK(fs::is_directory(content / "Gameplay"));
 	CHECK(fs::is_directory(content / "Input"));
-	CHECK(fs::exists(content / "Gameplay" / "PlayerController.hasset"));
+	CHECK(fs::exists(content / "Gameplay" / "Player.hasset"));
 	CHECK(fs::exists(content / "Gameplay" / "PlayerCharacter.hasset"));
 	CHECK(fs::exists(content / "Input" / "Move.hasset"));
 	CHECK(fs::exists(content / "Input" / "Look.hasset"));
@@ -158,11 +158,11 @@ TEST_CASE("third person: the ground is solid, through the real scene loader")
 
 // The assertion that the whole template stands on. PlayerHost finds a controller
 // by RESOLVING each HorizonCode class asset and asking whether its engine base
-// is a PlayerController — so a template whose base-class chunk is wrong produces
+// is a Player — so a template whose base-class chunk is wrong produces
 // a project that opens, looks complete, and never responds to a key.
 //
 // MUTATION: in scaffoldThirdPersonProject, write "Entity" instead of
-// "PlayerController" as the base class — everything below still loads, and
+// "Player" as the base class — everything below still loads, and
 // nothing is ever a player.
 TEST_CASE("third person: the controller and character resolve as what they claim to be")
 {
@@ -178,7 +178,7 @@ TEST_CASE("third person: the controller and character resolve as what they claim
 	bool controllerHasBlob = true;
 	{
 		const HorizonCodeClassAsset* a =
-			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset"));
+			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset"));
 		REQUIRE(a != nullptr);
 		controllerBase    = a->baseClass;
 		controllerPath    = a->path;
@@ -194,14 +194,14 @@ TEST_CASE("third person: the controller and character resolve as what they claim
 		characterPath    = a->path;
 		characterHasBlob = !a->componentBlob.empty();
 	}
-	CHECK(controllerBase == "PlayerController");
+	CHECK(controllerBase == "Player");
 	CHECK(characterBase  == "PlayerCharacter");
 
 	// Resolved the way PlayerHost resolves them, not by string comparison: a
 	// class deriving from one of these is one too, and that is the test the host
 	// actually runs.
 	CHECK(HorizonCode::engineClassIsA(
-		HorizonCode::resolveClassAsset(cm, controllerPath).engineBase, "PlayerController"));
+		HorizonCode::resolveClassAsset(cm, controllerPath).engineBase, "Player"));
 	CHECK(HorizonCode::engineClassIsA(
 		HorizonCode::resolveClassAsset(cm, characterPath).engineBase, "PlayerCharacter"));
 
@@ -224,7 +224,7 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 	ContentManager cm((root / "Content").string());
 
 	const HorizonCodeClassAsset* a =
-		cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset"));
+		cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset"));
 	REQUIRE(a != nullptr);
 
 	HorizonCode::Graph g;
@@ -670,7 +670,7 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 	ContentManager cm((root / "Content").string());
 
 	std::vector<std::string> graphs;
-	if (const auto* a = cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset")))
+	if (const auto* a = cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset")))
 		graphs.push_back(a->graphJson);
 	if (const auto* a = cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerCharacter.hasset")))
 		graphs.push_back(a->graphJson);
@@ -1016,7 +1016,7 @@ TEST_CASE("third person: the Menu action opens the settings menu")
 	std::string graphJson;
 	{
 		const HorizonCodeClassAsset* a =
-			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset"));
+			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset"));
 		REQUIRE(a != nullptr);
 		graphJson = a->graphJson;
 	}
@@ -1084,7 +1084,7 @@ TEST_CASE("third person: the other presets are untouched by it")
 	REQUIRE(pm.createNewProject((root / "plain").string(), "Plain",
 	                            ProjectPreset::Game, ProjectScriptLanguage::Lua));
 	// No gameplay assets, and the language the user actually picked.
-	CHECK_FALSE(fs::exists(root / "plain" / "Content" / "Gameplay" / "PlayerController.hasset"));
+	CHECK_FALSE(fs::exists(root / "plain" / "Content" / "Gameplay" / "Player.hasset"));
 	CHECK_FALSE(fs::is_directory(root / "plain" / "Content" / "Input"));
 	{
 		std::ifstream in(root / "plain" / "Plain.heproj");

@@ -10,8 +10,14 @@ class AudioBus
 {
 public:
     AudioBus() = default;   // Master
-    AudioBus(std::string name) : m_name(std::move(name)) {}
-    AudioBus(const char* name) : m_name(name ? name : "") {}
+    // A name that is no bus of the project warns, as the row and the Lua/Python
+    // constructors do; the handle stays invalid (isValid()).
+    AudioBus(std::string name);
+    AudioBus(const char* name);
+    // The engine's own construction from a name it already knows (buses()), or
+    // only asks about (isValid of a pin): no warning.
+    struct Unchecked {};
+    AudioBus(std::string name, Unchecked) : m_name(std::move(name)) {}
 
     static const AudioBus Master;
 

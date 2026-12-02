@@ -24,6 +24,10 @@ public:
     constexpr operator uint32_t() const { return m_id; }
 
     bool isValid() const;
+    // World::Water's body calls with the body in hand (World.md "Handles"):
+    // body.wetCellCount(terrain), body.spline(terrain) (lakeSpline).
+    int wetCellCount(const Entity& terrain) const;
+    Entity spline(const Entity& terrain) const;
 
 private:
     uint32_t m_id = 0;
@@ -125,6 +129,23 @@ public:
     float submergedShare() const;
     float buoyancy() const;
     bool setFlow(::Engine::WaterBody body, Vec2 flow) const;
+
+private:
+    uint32_t m_entity;
+};
+
+// The lake calls on the lake's spline entity, named for what they do to the
+// lake (World.md "Handles"): spline.lake().setLevel(31), .reshape(), .dig(d, b),
+// .remove(), .body(). The same functions as water().setLakeLevel and friends.
+class EntityLake
+{
+public:
+    explicit EntityLake(const ::Engine::Entity& e);
+    bool setLevel(float level) const;
+    int reshape() const;
+    int dig(float depth, float bank) const;
+    bool remove() const;
+    ::Engine::WaterBody body() const;
 
 private:
     uint32_t m_entity;

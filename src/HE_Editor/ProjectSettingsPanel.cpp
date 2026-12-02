@@ -688,6 +688,16 @@ void drawGeneralPage(AppContext& ctx)
 	     "object, hands the entity back to normal handling by itself. The editor is not affected.");
 	ImGui::Spacing();
 
+	// ── Local players ────────────────────────────────────────────────────────
+	ImGui::SeparatorText("Players");
+	commit |= Row::sliderInt("Local players##localplayers", &p.settings.game.localPlayers, 1,
+	                         HE::ProjectGameSettings::kMaxLocalPlayers);
+	hint("How many people play on this machine (couch co-op). The engine makes one Player per "
+	     "local player when play starts: several instances of your Player class, or one per class "
+	     "when there are several. Player 2 and up read their own gamepad; player 1 also has the "
+	     "keyboard and mouse.");
+	ImGui::Spacing();
+
 	// ── Startup scene ────────────────────────────────────────────────────────
 	// The manifest's, not the settings file's: the .heproj has carried it since
 	// the first project, and an export profile may still override it per build.

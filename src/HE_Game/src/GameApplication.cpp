@@ -1040,8 +1040,9 @@ void GameApplication::OnInit()
 	m_widgets.setRuntime(&m_gameInstance.runtime());
 	// Lua and Python hear the widgets' events too (UI.md); resolved at call
 	// time, so a script context made later is the one that hears them.
-	m_widgets.setScriptEventSink([this](int, uint32_t element, const char* event, const HorizonCode::Value& arg)
-	{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, element, event, arg); });
+	m_widgets.setScriptEventSink([this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
+	{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, m_widgets.scriptOwner(widget),
+	                              widget, element, event, arg); });
 	// Script and native subscriptions to HorizonCode variables (horizon.hc.watch,
 	// he::hc::watch) are reported through this one hook at the frame-end
 	// compare; HcWatchEvents routes them, the same code the editor's play mode
@@ -1460,6 +1461,7 @@ void GameApplication::OnInit()
 			m_entityHost.begin(m_gameInstance.runtime(), *m_world, contentManager());
 		// The entity host is handed over so the player host can find the characters
 		// the LEVEL already placed; it never spawns through it.
+		m_playerHost.setLocalPlayerCount(m_projectSettings.game.localPlayers);
 		m_playerHost.begin(m_gameInstance.runtime(), contentManager(), &m_entityHost);
 		// The Lua/Python instances hear the same action events. The map is
 		// still empty here (startScripts runs after the hosts) and is read per

@@ -30,8 +30,12 @@ std::string engineEnumCppType(const char* typeName);
 // C++ type. A selfDefault param goes through entityOrSelf / widgetOrSelf, which
 // is the substitution the interpreter's thunk makes. Empty for a Thunk row
 // (generated code keeps hc::callApi there) and for a wrong argument count.
+// `wired` (one per param; null = none wired) tells an unwired Widget pin, the
+// only one that means the calling widget, from a wired one: that goes through
+// widgetOrNone (0 warns and stays 0).
 std::string callExpr(const ApiFn& fn, const std::string& ctx,
-                     const std::vector<std::string>& args);
+                     const std::vector<std::string>& args,
+                     const std::vector<bool>* wired = nullptr);
 
 // The HE::api::pin helper ("asInt", "asRef", "asColor", "asVec4", "asFloat")
 // that turns result k of `fn` into its pin's C++ type, or nullptr where the

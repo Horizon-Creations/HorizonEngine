@@ -88,7 +88,7 @@ TEST_CASE("PlayerHost starts controllers and leaves PlayerCharacter classes alon
 	TempDir dir("he_test_playerhost_no_autospawn");
 	ContentManager cm(dir.path.string());
 	writeClass(cm, "Hero",    "PlayerCharacter");
-	writeClass(cm, "Controls", "PlayerController");
+	writeClass(cm, "Controls", "Player");
 
 	Runtime rt;
 	PlayerHost host;
@@ -673,7 +673,7 @@ TEST_CASE("PlayerHost: rebinding in a UI-only menu, the conflict, prefs, reset a
 }
 
 // ─── Local players: one controller per player, one pad slot each ─────────────
-// With two PlayerController classes the session has two local players: the
+// With two Player classes the session has two local players: the
 // controllers are spawned sorted by path, controller i hears pad slot i only,
 // and controller 0 also has the desk. With ONE controller nothing changes —
 // every pad, merged, plus the desk. Pinned from the controller's side: a graph
@@ -709,7 +709,7 @@ namespace
 		a.type      = HE::AssetType::HorizonCodeClass;
 		a.name      = name;
 		a.path      = std::string(name) + ".hasset";
-		a.baseClass = "PlayerController";
+		a.baseClass = "Player";
 		a.graphJson = toJson(jumpCounter());
 		REQUIRE(cm.saveAsset(a));
 	}
@@ -847,6 +847,65 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 	he_test::removeAllQuiet(sandbox);
 }
 
+// Backlog B item 13 (Gameplay.md: couch co-op = several instances of one
+// class): the project says how many local players there are, and ONE Player
+// class gives that many players, each on its own pad slot.
+TEST_CASE("PlayerHost: one Player class, three local players, three instances")
+{
+	using namespace HE::api;
+	TempDir dir("he_test_playerhost_couch_coop");
+	ContentManager cm(dir.path.string());
+	writeRebindAssets(cm);
+	writeJumpController(cm, "Couch");
+
+	Runtime rt;
+	PlayerHost host;
+	host.setLocalPlayerCount(3);
+	host.begin(rt, cm);
+	time::resume();
+	input::setMode(input::Mode::GameAndUI);
+
+	REQUIRE(host.controllerCount() == 3);
+	REQUIRE(host.playerCount() == 3);
+	for (const InstanceId p : host.controllers()) CHECK(rt.classKeyOf(p) == "Couch.hasset");
+	CHECK(host.controllers()[0] != host.controllers()[1]);
+	CHECK(Engine::Gameplay::Player::localCount() == 3);
+	CHECK(Engine::Gameplay::Player::localPlayer(2).id() == host.controllers()[2]);
+	CHECK(Engine::Player(host.controllers()[1]).index() == 1);
+	CHECK(host.devicesOf(2).gamepadSlot == 2);
+
+	Input input;
+	tap(host, input, 2, SDL_GAMEPAD_BUTTON_SOUTH);   // player 3's pad
+	CHECK(jumpsOf(rt, host.controllers()[0]) == 0);
+	CHECK(jumpsOf(rt, host.controllers()[1]) == 0);
+	CHECK(jumpsOf(rt, host.controllers()[2]) == 1);
+
+	// Lua sees the same players.
+	HorizonWorld world;
+	ScriptContext ctx(world);
+	REQUIRE(ctx.engine().exec("_G._n = Engine.Gameplay.Player.localCount()\n"
+	                          "_G._third = Engine.Gameplay.Player.localPlayer(2).id\n"));
+	CHECK(ctx.engine().getGlobalNumber("_n") == 3.0);
+	CHECK(static_cast<InstanceId>(ctx.engine().getGlobalNumber("_third")) == host.controllers()[2]);
+	host.end();
+
+	// Two classes and one seat asked for: still one Player per class.
+	writeJumpController(cm, "Zebra");
+	host.setLocalPlayerCount(1);
+	host.begin(rt, cm);
+	CHECK(host.controllerCount() == 2);
+	host.end();
+	// No Player class at all: the engine's own Player, one per seat.
+	TempDir empty("he_test_playerhost_couch_coop_empty");
+	ContentManager none(empty.path.string());
+	host.setLocalPlayerCount(2);
+	host.begin(rt, none);
+	CHECK(host.controllerCount() == 2);
+	CHECK(rt.baseClassOf(host.controllers()[1]) == "Player");
+	host.end();
+	player::clear();
+}
+
 TEST_CASE("PlayerHost: one controller hears every pad slot, merged, and the desk")
 {
 	TempDir dir("he_test_playerhost_one_player");
@@ -901,7 +960,7 @@ TEST_CASE("PlayerHost: OnPossessed and OnCharacterDestroyed reach the Player cla
 		a.type      = HE::AssetType::HorizonCodeClass;
 		a.name      = ev;
 		a.path      = std::string(ev) + ".hasset";
-		a.baseClass = "PlayerController";
+		a.baseClass = "Player";
 		a.graphJson = toJson(beginPlayCounter(ev));
 		REQUIRE(cm.saveAsset(a));
 	}

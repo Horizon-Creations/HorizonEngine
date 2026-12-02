@@ -2789,7 +2789,7 @@ void drawComponentsBody(AppContext& ctx, ClassState& st)
 	ImGui::EndChild();
 }
 
-// "PlayerController" → "Player Controller". The taxonomy stores the C++-ish
+// "PlayerCharacter" → "Player Character". The taxonomy stores the C++-ish
 // spelling because it is a format (CHUNK_HCBC, and the Cast node's target key);
 // this is purely how it reads in the UI, so it stays a formatting rule rather
 // than a second column that could drift out of sync with the first.
@@ -2986,7 +2986,7 @@ void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath
 			st.graph.inheritedFns.push_back(f.proto);
 		st.contentForSeed = ctx.contentManager;
 	}
-	const bool isPlayer = HorizonCode::engineClassIsA(st.engineBase, "PlayerController") ||
+	const bool isPlayer = HorizonCode::engineClassIsA(st.engineBase, "Player") ||
 	                      HorizonCode::engineClassIsA(st.engineBase, "PlayerCharacter");
 	// The header names what this class DERIVES FROM — the class asset when it
 	// derives from one, else the engine row.

@@ -90,7 +90,7 @@ private:
     // camera isMain / releasing the mouse.
     void updateCameraController(float dt);
 
-    // The scene entity of the character a PlayerController actually possesses,
+    // The scene entity of the character a Player actually possesses,
     // so a rig with no explicit target follows the player. entt::null when there
     // is none (no controller, nothing possessed, or a pawn without an entity).
     Entity possessedCharacterEntity() const;

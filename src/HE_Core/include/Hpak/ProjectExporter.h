@@ -410,7 +410,7 @@ inline constexpr const char* kAssetPathIndexEntry = "__asset_index__";
 // Without it a shipped game only learns an asset's type once the asset is loaded
 // (ContentManager fills its type index on load, and mounting a pak contributes
 // residency + paths but no types) — and discoverAssets, which finds a game's
-// startup PlayerController classes, asks BEFORE anything is loaded. It then found
+// startup Player classes, asks BEFORE anything is loaded. It then found
 // nothing, no controller was instantiated, no BeginPlay ran, and the packaged game
 // booted into an empty world. "__asset_types__".
 //

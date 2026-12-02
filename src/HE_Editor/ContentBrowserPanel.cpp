@@ -791,7 +791,7 @@ static bool        s_openCppClassPopup = false;
 static char        s_cppClassName[128] = "GameplayClass";
 // The engine class a new native C++ class derives from (Thema 360).
 static int         s_cppClassBase = 1;
-static const char* const kCppClassBases[] = { "Object", "Entity", "PlayerCharacter", "PlayerController", "GameInstance" };
+static const char* const kCppClassBases[] = { "Object", "Entity", "PlayerCharacter", "Player", "GameInstance" };
 
 static void drawRenameDialog(AppContext& ctx)
 {
@@ -3954,7 +3954,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 					tryCreate("NewTheme", ".hasset", HE::AssetType::Theme);
 
 				// The logic asset of whatever language the project was created in.
-				// Only the PLAIN class: Entity, Player Controller and Player
+				// Only the PLAIN class: Entity, Player and Player
 				// Character are the character/gameplay rows of the taxonomy and
 				// have nothing to sit on here.
 				switch (ctx.projectManager->currentProject().scriptLanguage)
@@ -4024,8 +4024,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 					if (EditorWidgets::menuItem("HorizonCode Class")) tryCreate("NewClass", ".hasset", HE::AssetType::HorizonCodeClass);
 					if (EditorWidgets::menuItem("Entity"))
 						tryCreate("NewEntity", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "Entity");
-					if (EditorWidgets::menuItem("Player Controller"))
-						tryCreate("NewPlayerController", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "PlayerController");
+					if (EditorWidgets::menuItem("Player"))
+						tryCreate("NewPlayer", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "Player");
 					if (EditorWidgets::menuItem("Player Character"))
 						tryCreate("NewPlayerCharacter", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "PlayerCharacter");
 					break;

@@ -232,7 +232,7 @@ std::vector<Docs::Page> shippingPages()
 			}),
 			warn("Re-export anything you built before this build", {
 				para("Older archives carry no asset type index. A game packaged without "
-				     "one cannot find its Player Controller class at startup — so "
+				     "one cannot find its Player class at startup — so "
 				     "nothing spawns the character and the game opens on an empty "
 				     "world. Exporting again is the whole fix; nothing in the project "
 				     "needs changing."),

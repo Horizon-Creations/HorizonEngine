@@ -18,7 +18,7 @@ enum class ProjectPreset
 	Tool,        // Assets, Source sub-folders
 	Tutorial,    // Game skeleton + a furnished sandbox scene for the guided tour
 	// A project that can be played the moment it opens: ground, light, sky, and a
-	// PlayerController + PlayerCharacter already wired to WASD, the mouse and
+	// Player + PlayerCharacter already wired to WASD, the mouse and
 	// Space. Every other preset is a folder skeleton, and that is what made the
 	// first hour of this engine a scavenger hunt — the pieces a player is made of
 	// are five assets in four places, and nothing said so.
@@ -145,7 +145,7 @@ HE_TOOLS_API bool scaffoldTutorialProject(const std::string& projectRoot,
 // The five assets a ProjectPreset::ThirdPerson project needs in order to be
 // playable on first open, written straight as .hasset containers:
 //
-//   Content/Gameplay/PlayerController.hasset  Begin Play → Create Object → Possess
+//   Content/Gameplay/Player.hasset  Begin Play → Create Object → Possess
 //   Content/Gameplay/PlayerCharacter.hasset   Move on the Move axis, Jump on Jump
 //   Content/Input/Move.hasset                 Axis2D
 //   Content/Input/Look.hasset                 Axis2D

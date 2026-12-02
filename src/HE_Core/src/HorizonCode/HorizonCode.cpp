@@ -3082,7 +3082,9 @@ const std::vector<EngineClassDesc>& engineClasses()
         // take an entity, and every Entity has one. Dragging off a character
         // reference therefore reads as the traversal it is — the character, its
         // entity, its speed — with no per-class table to keep in step.
-        { "PlayerController", "Entity", { "OnPossessed", "OnCharacterDestroyed" },
+        // "Player" (Gameplay.md): called PlayerController before Thema 360;
+        // normalizedClassName below still answers to the old name.
+        { "Player",           "Entity", { "OnPossessed", "OnCharacterDestroyed" },
                                         { { "Possess",   "Gameplay.Player.possess",   0 },
                                           { "Un Possess", "Gameplay.Player.unpossess", 0 },
                                           { "Get Possessed Character", "Gameplay.Player.possessed", 0 } } },
@@ -3097,6 +3099,8 @@ namespace
 // from falling out of every chain walk below.
 const char* normalizedClassName(const std::string& name)
 {
+    // A Cast target or a generated class saved before the rename to Player.
+    if (name == "PlayerController") return "Player";
     return name.empty() ? "Object" : name.c_str();
 }
 }
@@ -4443,7 +4447,11 @@ void Runner::execNode(const Node& n, int depth)
         {
             std::vector<Value> args(n.params.size());
             for (size_t i = 0; i < n.params.size(); ++i)
+            {
                 args[i] = coerce(evalInput(n, (int)i, depth + 1), n.params[i].type);
+                // Only an unwired Widget pin means the calling widget (kUnwiredSelf).
+                if (isWidgetSelfPin(n.params[i]) && !inputLinked(n, (int)i)) args[i].typeName = kUnwiredSelf;
+            }
             m_execOutputs[n.id] = m_ctx.callApi(n.s, args);
         }
         break;
@@ -5118,7 +5126,11 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
         {
             std::vector<Value> args(n.params.size());
             for (size_t i = 0; i < n.params.size(); ++i)
+            {
                 args[i] = coerce(evalInput(n, (int)i, depth + 1), n.params[i].type);
+                // Only an unwired Widget pin means the calling widget (kUnwiredSelf).
+                if (isWidgetSelfPin(n.params[i]) && !inputLinked(n, (int)i)) args[i].typeName = kUnwiredSelf;
+            }
             std::vector<Value> res = m_ctx.callApi(n.s, args);
             if (dataOutPin >= 0 && dataOutPin < (int)res.size()) return res[dataOutPin];
         }
