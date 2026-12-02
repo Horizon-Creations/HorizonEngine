@@ -418,10 +418,13 @@ jobs:
       # loopback, which spares a developer's desktop the Windows Firewall dialog
       # but skips the dual-stack and LAN-reachability tests. A hosted runner
       # asks nobody — NN-WS03 is a desktop, there it stays loopback.
+      # --timeout: a test file that hangs (a modal dialog, a deadlock) fails after
+      # 15 min with its name in the log, instead of holding the runner for hours.
       - name: Run tests
+        timeout-minutes: 60
         env:
           HE_NET_LOOPBACK_ONLY: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
-        run: ctest --test-dir build --output-on-failure -j4
+        run: ctest --test-dir build --output-on-failure -j4 --timeout 900
 
       # Layer meshes through the foliage instancing path on the two D3D backends
       # (Thema 180 Schritt 5): scripts/he_vk_imagetests.py's layer_meshes case with
