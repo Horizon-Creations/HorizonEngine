@@ -102,8 +102,9 @@ namespace
 	  "boom behind it (third person). First person is simply an arm length of 0.",
 	  "", "rendering#cameras" },
 	{ "Component/Script", "Script",
-	  "Runs a Lua or Python script on this entity: onStart once, onUpdate every "
-	  "frame. Properties the script exposes appear below it.",
+	  "Runs a Lua or Python script on this entity: onBeginPlay once, onTick every "
+	  "frame, onFixedTick at the project's fixed timestep (Project Settings). "
+	  "Properties the script exposes appear below it.",
 	  "", "scripting#attach" },
 	{ "Component/Terrain", "Terrain",
 	  "A generated landscape: a heightfield the size of the entity, split into "
@@ -240,6 +241,10 @@ namespace
 	  "about it objects; Movable keeps it a full entity. With no Mobility "
 	  "component the engine decides on its own from what the entity carries.",
 	  "", "rendering#performance" },
+	{ "Component/Tags", "Tags",
+	  "Labels a script asks about (Has Tag, entity:hasTag(\"Coin\")): exact, "
+	  "case-sensitive names. Scripts add and remove them at run time too.",
+	  "", "scenes#scene-files" },
 	{ "Component/LOD", "LOD",
 	  "Swaps this entity's mesh for cheaper versions as the camera gets further "
 	  "away.",
@@ -1799,7 +1804,7 @@ namespace
 	  "Where this layer's playhead stands: SECONDS on a clip source, but a "
 	  "normalised phase between 0 and 1 on a blend space, whose samples share "
 	  "one cycle rather than one clock. Scrubbable, and the field a one-shot "
-	  "layer is set back to 0 in — or animator.playLayer from a script, which "
+	  "layer is set back to 0 in — or Animation.Animator.playLayer from a script, which "
 	  "also re-arms the clip's frame-0 notify.",
 	  "", "systems#animation" },
 	{ "Animation Layers/Looping", "",
@@ -2198,8 +2203,8 @@ namespace
 	  "to \"why do I see nothing\": the entity has not moved.",
 	  "", "systems#particles" },
 	{ "Script/Enabled", "",
-	  "Off leaves the script attached but never calls it — neither onStart nor "
-	  "onUpdate. The way to take one out of the picture without losing its "
+	  "Off leaves the script attached but never calls it — neither onBeginPlay nor "
+	  "onTick. The way to take one out of the picture without losing its "
 	  "property values.",
 	  "", "scripting#attach" },
 	{ "Streaming/Mode", "",
@@ -2209,6 +2214,16 @@ namespace
 	  "waypoint a script looks up by name. Auto leaves the choice to the split. Takes "
 	  "effect the next time the scene is split.",
 	  "", "scenes#streaming" },
+	{ "Tags/New Tag", "",
+	  "The name of a tag to add: exact and case-sensitive, so \"Coin\" and "
+	  "\"coin\" are two tags.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Add", "",
+	  "Adds the tag typed above. A tag the entity already has is not added twice.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Remove", "",
+	  "Takes this tag off the entity.",
+	  "", "scenes#scene-files" },
 	{ "Mobility/Static", "",
 	  "This entity never moves, scripts or reparents, so it may be cooked into "
 	  "flat render/physics data at export and at startup. Click to make it "
@@ -2956,7 +2971,7 @@ namespace
 	  "", "editor#viewport" },
 	{ "Viewport Show/Script Debug", "",
 	  "The lines, boxes and spheres a script or HorizonCode graph draws through "
-	  "debug.line / debug.box / debug.sphere. They keep ageing while hidden, so "
+	  "Core.Debug.drawLine / drawBox / drawSphere. They keep ageing while hidden, so "
 	  "switching them back on shows only what is still alive.",
 	  "", "editor#viewport" },
 	{ "Viewport Show/Collaborators", "",
@@ -3204,6 +3219,12 @@ namespace
 	  "", "editor#outliner" },
 
 	// ── Content Browser ──────────────────────────────────────────────────────
+	{ "Content Browser/Base class", "",
+	  "The engine class the new C++ class derives from: Object (plain), Entity (on "
+	  "an entity, with collisions), Player Character, Player (a local "
+	  "player: input and possession), or Game Instance (the app-wide object). It also writes the class asset the class is used by; the engine "
+	  "registers the class from that asset when it builds the game module.",
+	  "", "scripting#cpp" },
 	{ "Content Browser/Create Asset", "",
 	  "Makes a new asset in this folder. What kinds there are is the list below "
 	  "it — everything the editor can author itself, as opposed to import.",
@@ -3355,7 +3376,7 @@ namespace
 	  "A HorizonCode class that lives on an entity in the world — the usual "
 	  "shape for a pickup, a door, an enemy.",
 	  "", "horizoncode#hosts" },
-	{ "New Asset/Player Controller", "",
+	{ "New Asset/Player", "",
 	  "The class that receives the player's input and decides what to possess. "
 	  "It outlives the character it drives.",
 	  "", "horizoncode#players" },
@@ -3402,9 +3423,10 @@ namespace
 	  "this is how it changes hands.",
 	  "", "collaboration#locks" },
 	{ "Source Root/C++ Class", "",
-	  "Scaffolds a native class into this project's Source folder — header, "
-	  "source and its registration — and it is compiled into the game module on "
-	  "the next build.",
+	  "Scaffolds a native class into this project's Source folder — header and "
+	  "source — plus its class asset in Content. The engine generates its "
+	  "registration from the asset and compiles it into the game module on the "
+	  "next build.",
 	  "", "scripting#cpp" },
 	{ "New Asset/Gameplay", "",
 	  "The classes that run logic: HorizonCode classes, the player controller "
@@ -4662,7 +4684,7 @@ namespace
 	{ "Preferences/Post-Processing/Upscaler Quality", "",
 	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "
 	  "Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Custom means the slider sits "
-	  "between them. Players can pick their own in a settings menu (settings.setUpscalerMode).",
+	  "between them. Players can pick their own in a settings menu (Rendering.<Tech>.Upscaling.setMode).",
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Frame Generation", "",
 	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
@@ -4670,14 +4692,14 @@ namespace
 	  "(VSync on: the game then renders at half the display's rate). It raises the frames shown, "
 	  "not the frames rendered, and adds a little latency, so it pays off only below the "
 	  "display's refresh rate. This is the game's default; players "
-	  "change it in a settings menu (settings.setFrameGeneration). The editor viewport never "
+	  "change it in a settings menu (Rendering.<Tech>.FrameGen.setMode). The editor viewport never "
 	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Dynamic Frame Generation", "",
 	  "NVIDIA dynamic multi frame generation (DLSS, GeForce RTX 50): instead of a fixed multiplier, "
 	  "DLSS generates as many frames each moment as the display's refresh rate needs, the Frame "
 	  "Generation multiplier being the most it may use. This is the game's default; players "
-	  "change it in a settings menu (settings.setFrameGenerationDynamic). Greyed out without "
+	  "change it in a settings menu (Rendering.DLSS.FrameGen.setDynamic). Greyed out without "
 	  "DLSS as the anti-aliasing or on a GPU that does not offer it.",
 	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Specular AA", "",
@@ -4800,6 +4822,10 @@ namespace
 	{ "Preferences/Effects/GPU Weather Particles", "",
 	  "Simulate rain and snow on the GPU. Far more drops for the same frame time; "
 	  "it needs a backend that can do it, and falls back quietly where it cannot.",
+	  "", "rendering#weather" },
+	{ "Preferences/Effects/Particle Density", "",
+	  "How many of the particles every emitter and the weather would spawn are drawn: 1 is "
+	  "all of them, 0.25 a quarter. The VFX quality area's one value; Low and Medium lower it.",
 	  "", "rendering#weather" },
 	{ "Preferences/Effects/Weather Sounds in Edit Mode", "",
 	  "Hear the scene's weather (rain, wind, snow, storm, thunder) in the edit-mode "
@@ -5268,6 +5294,31 @@ namespace
 	  "the engine's own wordmark, and the engine does not advertise itself "
 	  "inside your game. Saved to Config/ProjectSettings.json.",
 	  "", "export#overview" },
+	{ "Project General/Local players", "Local players",
+	  "How many people play on this machine (couch co-op). When play starts the "
+	  "engine makes one Player per local player: that many instances of the "
+	  "project's Player class, or at least one per class when there are several "
+	  "(sorted by asset path; the last class fills the remaining seats). Player 2 "
+	  "and up read only their own gamepad, player 1 also the keyboard and mouse. "
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#players" },
+	{ "Project General/Fixed timestep", "Fixed timestep",
+	  "The step of every object's Fixed Tick event (onFixedTick in C++, Lua and "
+	  "Python), in game seconds. Each frame runs as many whole steps as its game "
+	  "time holds and carries the remainder, so logic in Fixed Tick advances at "
+	  "the same rate whatever the frame rate; a pause stops it. The default, "
+	  "0.0167 s (60 a second), is what a project without the setting uses.\n\n"
+	  "Saved to Config/ProjectSettings.json and used in the editor's Play and in "
+	  "the exported game alike.",
+	  "", "horizoncode#hosts" },
+	{ "Project General/Max fixed steps", "Max fixed steps",
+	  "How many Fixed Ticks one frame may run. A frame that holds more (a "
+	  "loading hitch, a breakpoint) runs this many and drops the rest of its "
+	  "time instead of carrying it, so a slow frame cannot snowball into ever "
+	  "more catch-up work. Multiplied by the time scale while the game runs "
+	  "faster than real time. Default 5.\n\n"
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#hosts" },
 	{ "Project General/Cook static entities", "Cook static entities",
 	  "On by default. When on, the export finds the meshes that never change while the game runs "
 	  "(no script, animation, physics body, replication or level of detail, and no "
@@ -5401,11 +5452,10 @@ namespace
 	  "Permissions page — the two are kept apart on purpose.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Name", "Rule name",
-	  "What the game's check names: anticheat.check(\"Damage\", value, player) "
-	  "finds the row called Damage. The engine cannot know what damage or loot "
-	  "means, so the game declares the value here once and asks about each "
-	  "claim with one call; a false answer means \"do not apply it\", and the "
-	  "score, report and log are already taken care of.",
+	  "The row's name. The engine cannot know what damage or loot means, so the "
+	  "game declares the value here once. The per-claim check that looked a row "
+	  "up by this name is not part of the 0.8 Engine API (it always allowed the "
+	  "claim); the table is kept for it.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Min", "Min",
 	  "The smallest value a single claim may carry. Anything below fails the "
@@ -5440,7 +5490,7 @@ namespace
 	// already running.
 	{ "Multiplayer/Default port", "Default port",
 	  "The port a host opens when nothing else names one — the editor's Play as "
-	  "Host, a packaged game started with --host, a script calling net.host "
+	  "Host, a packaged game started with --host, a script calling Engine.Net.Session.host "
 	  "without a number. 47824 is deliberately one above the port sessions "
 	  "announce themselves on, so a single firewall rule can name the pair.\n\n"
 	  "0 means \"let the system pick a free one\", which is what two instances on "
@@ -5649,7 +5699,7 @@ namespace
 	// ── World ▸ Quality ──────────────────────────────────────────────────────
 	{ "Quality/Quality preset", "Quality preset",
 	  "One word for the whole quality bundle. Low and Medium save frame time on slower machines, High is the everyday setting, Ultra turns every effect up. A preset writes shadows, anti-aliasing, render scale, ambient occlusion, reflections, global illumination and texture and material detail together, and makes this project's graphics its own.\n\n"
-	  "Change any single value afterwards and the preset reads Custom. Picking Custom keeps the values as they are. Scripts change the player's choice at run time with Set Quality Preset.",
+	  "Change any single value afterwards and the preset reads Custom. Picking Custom keeps the values as they are. Scripts change the player's choice at run time with Set Quality Level (Overall).",
 	  "", "rendering#quality" },
 	{ "Quality/Anti-aliasing", "Anti-aliasing",
 	  "How edges are smoothed: Off, FXAA (cheap blur of edges), SMAA (sharper, a bit dearer), TAA (uses earlier frames, softest and best on thin detail, Metal and OpenGL) or MetalFX (Metal only). A method the backend cannot do falls back to the next simpler one.",
@@ -6426,6 +6476,12 @@ namespace
 	  "A list of joint names an animation layer is allowed to touch. Made here "
 	  "and edited in its own tab; a layer without one covers the whole skeleton.",
 	  "", "systems#animation" },
+	{ "New Asset/Camera Shake", "",
+	  "A camera shake authored once and played from anywhere: how far it "
+	  "moves and turns the camera, how fast, and how it fades in and out. "
+	  "Made here and edited in its own tab; a script or a graph plays it with "
+	  "Play Camera Shake Asset.",
+	  "", "rendering#cameras" },
 	{ "New Asset/Blend Space", "",
 	  "Several animation clips placed in a 1D or 2D parameter space and mixed by "
 	  "where the parameters stand — speed into walk/jog/run, direction and speed "
@@ -6447,7 +6503,7 @@ namespace
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter X", "",
 	  "The name of the animator parameter this axis reads — the same name a "
-	  "script writes with animator.setFloat. A name nothing writes reads 0, "
+	  "script writes with Animation.Animator.setParam. A name nothing writes reads 0, "
 	  "which the clamp turns into the leftmost sample rather than into nothing.",
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter Y", "",
@@ -6640,7 +6696,7 @@ namespace
 	  "A cutscene: several actors moving on one clock, camera cuts and blends, "
 	  "skeletal clips, events and sound. Made here as an empty sequence and "
 	  "edited in its own Cinematic tab; a Sequence Player component in the "
-	  "scene plays it, on start or from a script (sequence.play).",
+	  "scene plays it, on start or from a script (Animation.Sequence.play).",
 	  "", "cutscenes#overview" },
 	{ "cinematic.play", "Play / Pause",
 	  "Runs the playhead along the sequence and shows it in the preview above "
@@ -6842,7 +6898,7 @@ namespace
 	  "", "cutscenes#cinematic-tab" },
 	{ "cinematic.binding-name", "Actor name",
 	  "The label this actor wears in the strip and the name a script uses "
-	  "with sequence.bindSlot to cast a different entity at run time, the "
+	  "with Animation.Sequence.bindSlot to cast a different entity at run time, the "
 	  "spawned player character for instance.",
 	  "", "cutscenes#cinematic-tab" },
 	{ "Cinematic/Through Camera", "",
@@ -6850,6 +6906,36 @@ namespace
 	  "included, the way the game will show it. Off, or before the first "
 	  "cut, it looks through the Scene window's editor camera.",
 	  "", "cutscenes#cinematic-tab" },
+	{ "Camera Shake Editor/Position", "",
+	  "How far the shake moves the camera at its peak, in metres, along the "
+	  "camera's own right, up and forward axes. A few centimetres already reads "
+	  "as a hit; whole metres read as the camera falling off its rig.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Rotation", "",
+	  "How far the shake turns the camera at its peak, in degrees, as pitch, "
+	  "yaw and roll. Roll is what makes a hit feel like a hit: the rig never "
+	  "rolls otherwise, so a little of it is noticed at once.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Frequency", "",
+	  "How many times a second the shake changes direction. Low is a heavy "
+	  "rumble, high is a buzz.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Duration", "",
+	  "How long the shake lasts, in seconds, fades included. 0 runs until the "
+	  "script stops the shake it got back: an engine idling, a quake.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend In", "",
+	  "Seconds the shake takes to reach full strength. A few hundredths for an "
+	  "impact, longer for something that builds up.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend Out", "",
+	  "Seconds the shake takes to die down at its end. Ignored when Duration is "
+	  "0, since an endless shake stops when it is told to.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Seed", "",
+	  "Picks which noise the shake follows. 0 gives every play its own; any "
+	  "other number makes every play of this asset move exactly the same way.",
+	  "", "rendering#cameras" },
 	{ "Bone Mask Editor/Reference Skeleton", "",
 	  "A skeleton to pick joints from. It is this editor's own reference and is "
 	  "NOT saved into the mask: a mask holds joint names, so it works on every "
@@ -7087,6 +7173,12 @@ namespace
 	  "", "ui#elements" },
 
 	// ── Lining elements up while dragging ────────────────────────────────────
+	{ "ui.cpp-class", "C++ Class",
+	  "In a C++ project: writes this widget's logic as a C++ class, Source/<Widget>Logic.h "
+	  "and .cpp deriving from Engine::UI::Widget, plus a class asset naming this "
+	  "widget. The engine registers it before the next build and runs it for every "
+	  "instance of the widget. Lit once the class exists.",
+	  "", "scripting#cpp" },
 	{ "ui.snap", "Snap",
 	  "While you drag or resize an element, its edges and its middle catch on "
 	  "the edges and middles of its neighbours and of the frame around it — the "
@@ -7952,7 +8044,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Variable/Access", "",
 	  "Public can be read and written from a script through "
-	  "horizon.callWidgetFunction and friends. Private is the widget's own "
+	  "widget:callFunction (UI.Widget.callFunction). Private is the widget's own "
 	  "business.",
 	  "", "ui#graph" },
 	{ "UI Variable/Expose on Spawn", "",
@@ -8019,7 +8111,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Graph Node/Access", "",
 	  "Public makes the function callable from a script through "
-	  "horizon.callWidgetFunction(). Private keeps it inside the widget.",
+	  "widget:callFunction() (UI.Widget.callFunction). Private keeps it inside the widget.",
 	  "", "ui#graph" },
 	{ "UI Graph Node/Event", "",
 	  "Which event this handler answers. Picked from the bound widget's own "
@@ -9982,8 +10074,8 @@ namespace
 	  "", "horizoncode#functions" },
 	{ "Script Variable/Save Game", "",
 	  "Part of the savegame. When an entity running this class has a Save State "
-	  "component, entity.saveState writes this variable's value into the active "
-	  "save and entity.applySavedState sets it back, by name. Unticked variables "
+	  "component, Storage.SaveGame.saveEntityState writes this variable's value into "
+	  "the active save and applyEntityState sets it back, by name. Unticked variables "
 	  "are never saved. An Object variable cannot be ticked: a reference points "
 	  "at something that exists only in this run — save a name or an id "
 	  "instead.",
@@ -10280,34 +10372,21 @@ namespace
 	  "a renamed or moved scene cannot leave a path behind that no longer points "
 	  "anywhere.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Animation", "Animation",
+	{ "Node Parameter/Clip", "Clip",
 	  "Which of the widget's animations this call plays or asks about, picked "
 	  "from the ones it actually has — its own and the ones its embedded "
 	  "components brought with them. A typed name that does not match plays "
 	  "nothing and says nothing, which is the whole reason this is a list.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Direction", "Direction",
-	  "Which way the animation runs: forwards, backwards, or out and back. "
-	  "Backwards reads the same animation from its end, so \"the way it came in, "
-	  "in reverse\" is a setting rather than a second animation to maintain. "
-	  "Ping Pong takes twice as long, and with Loop it is the shape every "
-	  "breathing animation has.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Easing", "Easing",
-	  "The curve the value travels along. Out curves land softly, In curves "
-	  "leave softly, In Out does both, and Out Back overshoots and settles, "
-	  "which is what makes a dialog land instead of arrive.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/Element", "Element",
 	  "Which element of this widget the call acts on, by the name it carries in "
 	  "the Designer. Only named elements are offered: a name is what a graph can "
 	  "hold on to, and an element without one is the asset's private business.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Property", "Property",
-	  "Which property of the element named beside it. The list follows that "
-	  "element, so picking another one changes what is on offer — and on an "
-	  "Animate call it holds only what can be moved: a number, a colour, a "
-	  "point.",
+	{ "Node Parameter/Name", "Name",
+	  "Which element of this widget, by the name it carries in the Designer, or "
+	  "on Call Widget Function which of its public functions. Only named elements "
+	  "are offered: a name is what a graph can hold on to.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/List", "List",
 	  "Which list this call drives. Only ListView elements are offered, because "
@@ -11286,6 +11365,7 @@ namespace
 		{ "Mesh Viewer/",               "editor-animation", "Animation Editors", "Mesh viewer" },
 		{ "Notify Timeline/",           "editor-animation", "Animation Editors", "Notify timeline" },
 		{ "Bone Mask Editor/",          "editor-animation", "Animation Editors", "Bone mask editor" },
+		{ "Camera Shake Editor/",       "editor-animation", "Animation Editors", "Camera shake editor" },
 		{ "Blend Space Editor/",        "editor-animation", "Animation Editors", "Blend space editor" },
 		{ "Sequencer/",                 "editor-animation", "Animation Editors", "Sequencer" },
 		{ "sequencer.",                 "editor-animation", "Animation Editors", "Sequencer" },
@@ -11328,7 +11408,7 @@ namespace
 		"Animator State Machine", "Root Motion", "Animation Layers",
 		"Inverse Kinematics",
 		"Property Animator", "Sequence Player", "Particle System",
-		"Save State", "Streaming", "Mobility", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
+		"Save State", "Streaming", "Mobility", "Tags", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
 		"UI Text", "UI Image", "UI Button",
 	};
 

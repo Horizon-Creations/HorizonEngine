@@ -10,7 +10,7 @@
 // the rows that change it, in one file rather than spread through EngineApi.cpp
 // beside the groups the rows are filed under: the rows share one state, one
 // clamp table and one "apply" path, and reading them together is the point.
-namespace HE::api {
+namespace HE::impl {
 
 namespace settings {
 namespace {
@@ -57,10 +57,10 @@ bool effectiveVSync()
     const State& s = state();
     return s.values.vsync.value_or(s.host.vsync);
 }
-bool effectiveFullscreen()
+HE::WindowMode effectiveWindowMode()
 {
     const State& s = state();
-    return s.values.fullscreen.value_or(s.host.fullscreen);
+    return s.values.windowMode.value_or(s.host.windowMode);
 }
 
 void applyDeadzone()
@@ -71,9 +71,12 @@ void applyVSync()
 {
     if (const Host& h = state().host; h.applyVSync) h.applyVSync(effectiveVSync());
 }
-void applyFullscreen()
+void applyDisplay()
 {
-    if (const Host& h = state().host; h.applyFullscreen) h.applyFullscreen(effectiveFullscreen());
+    const State& s = state();
+    if (!s.host.applyDisplay) return;
+    const HE::WindowMode mode = effectiveWindowMode();
+    s.host.applyDisplay(mode, mode == HE::WindowMode::Fullscreen ? s.values.resolution : std::nullopt);
 }
 void applyVolume(const std::string& bus)
 {
@@ -159,7 +162,7 @@ void applyAll(const std::map<std::string, float>& volumesBefore, bool hadQuality
 {
     applyDeadzone();
     applyVSync();
-    applyFullscreen();
+    applyDisplay();
     applyVolumes(volumesBefore);
     if (hadQuality || hasQuality(state().values) || autoActive(state())) applyQuality();
 }
@@ -186,6 +189,10 @@ Values sanitized(Values v)
 {
     if (v.stickDeadzone)         v.stickDeadzone         = clampDeadzone(*v.stickDeadzone);
     if (v.stickSensitivityScale) v.stickSensitivityScale = clampScale(*v.stickSensitivityScale);
+    if (v.mouseSensitivityScale) v.mouseSensitivityScale = clampScale(*v.mouseSensitivityScale);
+    if (v.windowMode && static_cast<int>(*v.windowMode) > static_cast<int>(HE::WindowMode::Borderless))
+        v.windowMode.reset();
+    if (v.resolution && (v.resolution->width <= 0 || v.resolution->height <= 0)) v.resolution.reset();
     for (auto& [bus, vol] : v.volumes) vol = clampVolume(vol);
     // Graphics: a preset name the engine knows (never "Custom"), canonical spelling;
     // single values only for fields that exist, in range.
@@ -210,7 +217,8 @@ Values sanitized(Values v)
 bool isEmpty(const Values& v)
 {
     return !v.stickDeadzone && !v.stickSensitivityScale && !v.stickInvertY
-        && !v.vsync && !v.fullscreen && v.volumes.empty() && !hasQuality(v) && !v.autoQuality
+        && !v.mouseSensitivityScale && !v.mouseInvertY
+        && !v.vsync && !v.windowMode && !v.resolution && v.volumes.empty() && !hasQuality(v) && !v.autoQuality
         && !v.upscaler && !v.upscalerMode && !v.frameGeneration && !v.frameGenerationDynamic && !v.lowLatency;
 }
 
@@ -248,6 +256,23 @@ std::string effectiveUpscalerName()
     const State& s = state();
     return s.values.upscaler.value_or(s.host.upscaler);
 }
+// The saved spelling: names, not HE::WindowMode's numbers (its order is not the public enum's).
+const char* windowModeName(HE::WindowMode m)
+{
+    switch (m)
+    {
+        case HE::WindowMode::Fullscreen: return "Fullscreen";
+        case HE::WindowMode::Borderless: return "Borderless";
+        case HE::WindowMode::Windowed:   break;
+    }
+    return "Windowed";
+}
+std::optional<HE::WindowMode> windowModeFromName(const std::string& n)
+{
+    for (HE::WindowMode m : { HE::WindowMode::Windowed, HE::WindowMode::Borderless, HE::WindowMode::Fullscreen })
+        if (n == windowModeName(m)) return m;
+    return std::nullopt;
+}
 } // namespace
 
 void install(Host host)
@@ -278,8 +303,13 @@ std::string toJson(const Values& v)
     if (v.stickDeadzone)         j["stickDeadzone"]         = *v.stickDeadzone;
     if (v.stickSensitivityScale) j["stickSensitivityScale"] = *v.stickSensitivityScale;
     if (v.stickInvertY)          j["stickInvertY"]          = *v.stickInvertY;
+    if (v.mouseSensitivityScale) j["mouseSensitivityScale"] = *v.mouseSensitivityScale;
+    if (v.mouseInvertY)          j["mouseInvertY"]          = *v.mouseInvertY;
     if (v.vsync)                 j["vsync"]                 = *v.vsync;
-    if (v.fullscreen)            j["fullscreen"]            = *v.fullscreen;
+    if (v.windowMode)            j["windowMode"]            = windowModeName(*v.windowMode);
+    if (v.resolution)
+        j["resolution"] = { { "width", v.resolution->width }, { "height", v.resolution->height },
+                            { "refreshRate", v.resolution->refreshRate } };
     if (!v.volumes.empty())
     {
         nlohmann::json vol = nlohmann::json::object();
@@ -323,8 +353,21 @@ bool fromJson(const std::string& json, Values& out)
     num("stickDeadzone", out.stickDeadzone);
     num("stickSensitivityScale", out.stickSensitivityScale);
     flag("stickInvertY", out.stickInvertY);
+    num("mouseSensitivityScale", out.mouseSensitivityScale);
+    flag("mouseInvertY", out.mouseInvertY);
     flag("vsync", out.vsync);
-    flag("fullscreen", out.fullscreen);
+    if (auto it = j.find("windowMode"); it != j.end() && it->is_string())
+        out.windowMode = windowModeFromName(it->get<std::string>());
+    else if (auto f = j.find("fullscreen"); f != j.end() && f->is_boolean())   // saved before window modes
+        out.windowMode = f->get<bool>() ? HE::WindowMode::Fullscreen : HE::WindowMode::Windowed;
+    if (auto it = j.find("resolution"); it != j.end() && it->is_object())
+    {
+        // value() would throw on a wrong type; a damaged mode is dropped, not fatal.
+        const auto w = it->find("width"), h = it->find("height"), r = it->find("refreshRate");
+        if (w != it->end() && w->is_number_integer() && h != it->end() && h->is_number_integer()
+            && r != it->end() && r->is_number())
+            out.resolution = DisplayMode{ w->get<int>(), h->get<int>(), r->get<float>() };
+    }
     flag("autoQuality", out.autoQuality);
     if (auto it = j.find("volumes"); it != j.end() && it->is_object())
         for (const auto& [bus, gain] : it->items())
@@ -378,14 +421,15 @@ bool save()
         prefs::remove(ctx, kPrefsKey);
     else
         prefs::setString(ctx, kPrefsKey, toJson(values()));
-    return true;
+    // An explicit save is the one moment Prefs writes at once (owner answer 80).
+    return prefs::save(ctx);
 }
 
 void resetToDefaults() { replace(Values{}); }
 
 void setVolume(const std::string& bus, float volume)
 {
-    if (!usable(volume, "settings.setVolume")) return;
+    if (!usable(volume, "Settings.Audio.setVolume")) return;
     const std::string name = bus.empty() ? std::string(kMaster) : bus;
     state().values.volumes[name] = clampVolume(volume);
     applyVolume(name);
@@ -395,16 +439,74 @@ float volume(const std::string& bus)
 {
     const std::string name = bus.empty() ? std::string(kMaster) : bus;
     const State& s = state();
-    if (auto it = s.values.volumes.find(name); it != s.values.volumes.end()) return it->second;
-    return s.host.currentVolume ? s.host.currentVolume(name) : 1.0f;
+    const auto it = s.values.volumes.find(name);
+    return it != s.values.volumes.end() ? it->second : 1.0f;
 }
+
+std::vector<std::string> buses()
+{
+    std::vector<std::string> out{ kMaster };
+    if (const Host& h = state().host; h.buses)
+        for (std::string& b : h.buses())
+            if (b != kMaster) out.push_back(std::move(b));
+    return out;
+}
+
+void setWindowMode(HE::WindowMode mode)
+{
+    state().values.windowMode = mode;
+    applyDisplay();
+}
+
+HE::WindowMode windowMode() { return effectiveWindowMode(); }
+
+std::vector<DisplayMode> availableResolutions()
+{
+    const Host& h = state().host;
+    return h.displayModes ? h.displayModes() : std::vector<DisplayMode>{};
+}
+
+bool setResolution(const DisplayMode& mode)
+{
+    if (effectiveWindowMode() != HE::WindowMode::Fullscreen)
+    {
+        HE_LOG_DEBUG(Script, "Settings.Display.setResolution: only exclusive Fullscreen has a resolution — ignored");
+        return false;
+    }
+    const std::vector<DisplayMode> all = availableResolutions();
+    if (std::find(all.begin(), all.end(), mode) == all.end())
+    {
+        HE_LOG_WARN(Script, "Settings.Display.setResolution: %dx%d @ %.2f Hz is not a mode of this display — ignored "
+                    "(availableResolutions lists them)", mode.width, mode.height, mode.refreshRate);
+        return false;
+    }
+    state().values.resolution = mode;
+    applyDisplay();
+    return true;
+}
+
+DisplayMode resolution()
+{
+    const State& s = state();
+    if (effectiveWindowMode() == HE::WindowMode::Fullscreen && s.values.resolution) return *s.values.resolution;
+    return s.host.windowResolution ? s.host.windowResolution() : DisplayMode{};
+}
+
+void setMouseSensitivityScale(float scale)
+{
+    if (!usable(scale, "Settings.Controls.setMouseLookSensitivity")) return;
+    state().values.mouseSensitivityScale = clampScale(scale);
+}
+float mouseSensitivityScale() { return values().mouseSensitivityScale.value_or(1.0f); }
+void  setMouseInvertY(bool invert) { state().values.mouseInvertY = invert; }
+bool  mouseInvertY() { return values().mouseInvertY.value_or(false); }
 
 bool setQualityPreset(const std::string& name)
 {
     HE::QualityPreset p;
     if (!HE::qualityPresetFromName(name, p))
     {
-        HE_LOG_WARN(Script, "settings.setQualityPreset: \"%s\" is not a preset (Low, Medium, High, Ultra)",
+        HE_LOG_WARN(Script, "Settings.Graphics.setLevel: \"%s\" is not a preset (Low, Medium, High, Ultra)",
                     name.c_str());
         return false;
     }
@@ -434,11 +536,11 @@ std::vector<std::string> qualityPresetNames()
 
 bool setQualityValue(const std::string& field, float value)
 {
-    if (!usable(value, "settings.setQualityValue")) return false;
+    if (!usable(value, "Settings.Graphics.setValue")) return false;
     float n = 0.0f;
     if (!normalisedQuality(field, value, n))
     {
-        HE_LOG_WARN(Script, "settings.setQualityValue: \"%s\" is not a quality field (see qualityFields)",
+        HE_LOG_WARN(Script, "Settings.Graphics.setValue: \"%s\" is not a quality field",
                     field.c_str());
         return false;
     }
@@ -452,7 +554,7 @@ float qualityValue(const std::string& field)
     const EffectiveQuality e = effectiveQuality();
     float v = 0.0f;
     if (!HE::getQualityField(e.graphics, e.shadows, field, v))
-        HE_LOG_WARN(Script, "settings.qualityValue: \"%s\" is not a quality field (see qualityFields)",
+        HE_LOG_WARN(Script, "Settings.Graphics.value: \"%s\" is not a quality field",
                     field.c_str());
     return v;
 }
@@ -468,7 +570,7 @@ int qualityLevel(int setting)
 {
     if (setting < 0 || setting >= HE::kQualitySettingCount)
     {
-        HE_LOG_WARN(Script, "settings.qualityLevel: %d is not a QualitySetting (0..%d)",
+        HE_LOG_WARN(Script, "Settings.Graphics.level: %d is not a QualitySetting (0..%d)",
                     setting, HE::kQualitySettingCount - 1);
         return static_cast<int>(HE::QualityLevel::Custom);
     }
@@ -480,13 +582,13 @@ bool setQualityLevel(int setting, int level)
 {
     if (setting < 0 || setting >= HE::kQualitySettingCount)
     {
-        HE_LOG_WARN(Script, "settings.setQualityLevel: %d is not a QualitySetting (0..%d)",
+        HE_LOG_WARN(Script, "Settings.Graphics.setLevel: %d is not a QualitySetting (0..%d)",
                     setting, HE::kQualitySettingCount - 1);
         return false;
     }
     if (level < 0 || level >= HE::kQualityPresetCount)
     {
-        HE_LOG_WARN(Script, "settings.setQualityLevel: %d is not a QualityLevel (0 Low … 4 Custom)", level);
+        HE_LOG_WARN(Script, "Settings.Graphics.setLevel: %d is not a QualityLevel (0 Low … 4 Custom)", level);
         return false;
     }
     const auto area = static_cast<HE::QualitySetting>(setting);
@@ -508,10 +610,6 @@ bool setQualityLevel(int setting, int level)
     return true;
 }
 
-uint32_t engineSettings() { return kEngineSettingsRef; }
-int  qualityOf(uint32_t, int setting) { return qualityLevel(setting); }
-bool setQualityOf(uint32_t, int setting, int level) { return setQualityLevel(setting, level); }
-
 bool autoQuality() { return autoActive(state()) && state().governorOn; }
 
 bool setAutoQuality(bool on)
@@ -519,7 +617,7 @@ bool setAutoQuality(bool on)
     State& s = state();
     if (!s.host.autoQualityAvailable)
     {
-        HE_LOG_WARN(Script, "settings.setAutoQuality: automatic quality runs in the exported game only — "
+        HE_LOG_WARN(Script, "Settings.Graphics.setAutoQuality: automatic quality runs in the exported game only — "
                     "ignored here");
         return false;
     }
@@ -573,7 +671,7 @@ void setUpscaler(const std::string& name)
 {
     if (!isUpscalerAvailable(name))
     {
-        HE_LOG_WARN(Script, "settings.setUpscaler: \"%s\" is not available here — ignored "
+        HE_LOG_WARN(Script, "Rendering.setActiveUpscaler: \"%s\" is not available here — ignored "
                     "(settings.upscalers lists what is)", name.c_str());
         return;
     }
@@ -599,8 +697,8 @@ void setUpscalerMode(const std::string& mode)
     const std::vector<std::string> modes = upscalerModes();
     if (std::find(modes.begin(), modes.end(), mode) == modes.end())
     {
-        HE_LOG_WARN(Script, "settings.setUpscalerMode: \"%s\" is not available here — ignored "
-                    "(settings.upscalerModes lists what is)", mode.c_str());
+        HE_LOG_WARN(Script, "Rendering.<Tech>.Upscaling.setMode: \"%s\" is not available here — ignored "
+                    "(Rendering.<Tech>.Upscaling.availableModes lists what is)", mode.c_str());
         return;
     }
     state().values.upscalerMode = mode;
@@ -645,8 +743,8 @@ void setFrameGeneration(int multiplier)
 {
     if (multiplier > 1 && multiplier > frameGenerationMax())
     {
-        HE_LOG_WARN(Script, "settings.setFrameGeneration: %dx is not available here — ignored "
-                    "(settings.frameGenerationModes lists what is; it needs FSR, DLSS, XeSS or MetalFX as the upscaler)", multiplier);
+        HE_LOG_WARN(Script, "Rendering.<Tech>.FrameGen.setMode: %dx is not available here — ignored "
+                    "(Rendering.<Tech>.FrameGen.availableModes lists what is; it needs FSR, DLSS, XeSS or MetalFX as the upscaler)", multiplier);
         return;
     }
     state().values.frameGeneration = std::max(multiplier, 1);
@@ -667,7 +765,7 @@ void setFrameGenerationDynamic(bool on)
 {
     if (on && !isFrameGenerationDynamicAvailable())
     {
-        HE_LOG_WARN(Script, "%s", "settings.setFrameGenerationDynamic: dynamic frame generation is not available here — "
+        HE_LOG_WARN(Script, "%s", "Rendering.DLSS.FrameGen.setDynamic: dynamic frame generation is not available here — "
                     "ignored (it needs DLSS as the upscaler on a GPU with NVIDIA dynamic multi frame generation)");
         return;
     }
@@ -696,7 +794,7 @@ void setLowLatency(const std::string& mode)
     const std::vector<std::string> modes = lowLatencyModes();
     if (std::find(modes.begin(), modes.end(), mode) == modes.end())
     {
-        HE_LOG_WARN(Script, "settings.setLowLatency: \"%s\" is not available here — ignored "
+        HE_LOG_WARN(Script, "Rendering.<Tech>.LowLatency.setMode: \"%s\" is not available here — ignored "
                     "(settings.lowLatencyModes lists what is: NVIDIA Reflex or AMD Anti-Lag 2)", mode.c_str());
         return;
     }
@@ -748,7 +846,7 @@ float renderScaleFor(float configuredScale)
 namespace input {
 void setStickDeadzone(float deadzone)
 {
-    if (!settings::usable(deadzone, "input.setStickDeadzone")) return;
+    if (!settings::usable(deadzone, "Settings.Controls.setStickDeadzone")) return;
     settings::state().values.stickDeadzone = settings::clampDeadzone(deadzone);
     settings::applyDeadzone();
 }
@@ -758,7 +856,7 @@ float stickDeadzone() { return settings::effectiveDeadzone(); }
 namespace camera {
 void setStickSensitivityScale(float scale)
 {
-    if (!settings::usable(scale, "camera.setStickSensitivityScale")) return;
+    if (!settings::usable(scale, "Settings.Controls.setStickLookSensitivity")) return;
     settings::state().values.stickSensitivityScale = settings::clampScale(scale);
 }
 float stickSensitivityScale() { return settings::values().stickSensitivityScale.value_or(1.0f); }
@@ -773,12 +871,6 @@ void setVSync(bool enabled)
     settings::applyVSync();
 }
 bool vsync() { return settings::effectiveVSync(); }
-void setFullscreen(bool fullscreen)
-{
-    settings::state().values.fullscreen = fullscreen;
-    settings::applyFullscreen();
-}
-bool isFullscreen() { return settings::effectiveFullscreen(); }
 } // namespace app
 
-} // namespace HE::api
+} // namespace HE::impl

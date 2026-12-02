@@ -18,7 +18,7 @@ enum class ProjectPreset
 	Tool,        // Assets, Source sub-folders
 	Tutorial,    // Game skeleton + a furnished sandbox scene for the guided tour
 	// A project that can be played the moment it opens: ground, light, sky, and a
-	// PlayerController + PlayerCharacter already wired to WASD, the mouse and
+	// Player + PlayerCharacter already wired to WASD, the mouse and
 	// Space. Every other preset is a folder skeleton, and that is what made the
 	// first hour of this engine a scavenger hunt — the pieces a player is made of
 	// are five assets in four places, and nothing said so.
@@ -109,8 +109,8 @@ namespace HE::tools
 // ─── Native C++ gameplay scaffolding ─────────────────────────────────────────
 // A Cpp project authors gameplay as a native GameLogic shared library instead of
 // engine assets. These generators emit self-contained C++ source (under the
-// project's Source/ folder) that compiles against only <IGameLogic.h> — every
-// generated method is an empty stub, so the tree builds before the user writes a
+// project's Source/ folder) that links the engine and derives from its classes
+// (Engine/Class.h) — every generated method is an empty stub, so the tree builds before the user writes a
 // line. The CMakeLists globs Source/*.cpp into a GameLogic library, and per-level
 // scripts self-register by scene name, so adding a class or a level needs no
 // hand-editing of the existing files. projectRoot is the project folder (the
@@ -124,8 +124,8 @@ namespace HE::tools
 }
 
 // Create the whole Source/ tree for a freshly created Cpp project: the runtime
-// header/impl, a GameInstance class, a LevelScript for the startup scene, the
-// IGameLogic entry point, a CMakeLists and a README. Existing files are left
+// header/impl, a GameInstance class, a LevelScript for the startup scene, a
+// CMakeLists and a README. Existing files are left
 // untouched. Returns false only on a filesystem failure.
 HE_TOOLS_API bool scaffoldCppProject(const std::string& projectRoot,
                                      const std::string& projectName,
@@ -145,7 +145,7 @@ HE_TOOLS_API bool scaffoldTutorialProject(const std::string& projectRoot,
 // The five assets a ProjectPreset::ThirdPerson project needs in order to be
 // playable on first open, written straight as .hasset containers:
 //
-//   Content/Gameplay/PlayerController.hasset  Begin Play → Create Object → Possess
+//   Content/Gameplay/Player.hasset  Begin Play → Create Object → Possess
 //   Content/Gameplay/PlayerCharacter.hasset   Move on the Move axis, Jump on Jump
 //   Content/Input/Move.hasset                 Axis2D
 //   Content/Input/Look.hasset                 Axis2D
@@ -163,19 +163,21 @@ HE_TOOLS_API bool scaffoldTutorialProject(const std::string& projectRoot,
 // is safe. Returns false only on a write failure.
 HE_TOOLS_API bool scaffoldThirdPersonProject(const std::string& projectRoot);
 
-// Emit Source/<Scene>LevelScript.{h,cpp} with the level event stubs
-// (OnLevelLoaded / OnLevelUnloaded / OnUpdate) and a REGISTER_LEVEL_SCRIPT for
-// the scene. Called when a scene is created in a Cpp project. No-op (returns
-// true) if the files already exist. Returns false only on a write failure.
-HE_TOOLS_API bool writeCppLevelScript(const std::string& projectRoot,
-                                      const std::string& sceneName);
 
-// Emit Source/<Class>.{h,cpp} — a plain gameplay-class stub. Auto-uniquifies the
-// file name if it exists. On success, outCreatedPath (when non-null) receives the
-// absolute path of the generated header. Returns false only on a write failure.
-HE_TOOLS_API bool writeCppClass(const std::string& projectRoot,
-                                const std::string& className,
-                                std::string* outCreatedHeaderPath = nullptr);
+
+// A NATIVE class (Thema 360): Source/<Class>.{h,cpp} deriving from the engine class
+// `baseClass` ("Object", "Entity", "PlayerCharacter", "GameInstance") AND its class
+// asset Content/<Class>.hasset (CHUNK_HCNC names the C++ class), from which the
+// engine writes the registration before each build. Auto-uniquifies the name.
+HE_TOOLS_API bool writeNativeClass(const std::string& projectRoot,
+                                   const std::string& className,
+                                   const std::string& baseClass,
+                                   std::string* outCreatedHeaderPath = nullptr,
+                                   const std::string& target = {});
+// A level's native level script (base LevelScript, target = the level's
+// content-relative scene path): Source/<Scene>LevelScript.{h,cpp} + its class asset.
+HE_TOOLS_API bool writeNativeLevelScript(const std::string& projectRoot,
+                                         const std::string& sceneRelativePath);
 
 // A named, persisted packaging preset (Build > Export Project). Stored in the
 // .heproj manifest so export settings survive editor restarts. The editor maps

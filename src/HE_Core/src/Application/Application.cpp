@@ -318,15 +318,11 @@ namespace HE
 		}
 
 		const ApplicationConfig cfg = GetConfig();
-		HE_LOG_INFO(Core, "Configuration: backend=%s, window='%s' %ux%u mode=%d, vsync=%s, "
-		                  "fixedTimestep=%.4f s, maxFixedSteps=%u",
+		HE_LOG_INFO(Core, "Configuration: backend=%s, window='%s' %ux%u mode=%d, vsync=%s",
 		            rhiName(cfg.backend), cfg.windowprops.title.c_str(),
 		            cfg.windowprops.width, cfg.windowprops.height,
 		            static_cast<int>(cfg.windowprops.mode),
-		            cfg.windowprops.vsync ? "on" : "off",
-		            cfg.fixedTimestep, cfg.maxFixedSteps);
-
-		m_loop = GameLoop({ cfg.fixedTimestep, cfg.maxFixedSteps });
+		            cfg.windowprops.vsync ? "on" : "off");
 
 		// Startup timeline, every backend alike (Thema 196: D3D started far
 		// slower than Metal/Vulkan). "[startup]" lines, one grep away in the log;
@@ -991,16 +987,6 @@ namespace HE
 			// numbers instead of the first one draining it for the rest.
 			m_input.EndFrame();
 
-			if (m_world)
-			{
-				HE_PROFILE_SCOPE_N("GameLogicTick");
-				// GAME time, not the raw frame time: C++ game logic obeys the
-				// same pause and slow motion as scripts, physics and the ECS
-				// systems do. Ticking it on the wall clock is how a paused game
-				// kept moving in exactly the one language that could not see it.
-				m_loop.tick(*m_world, m_logicLoader.logic(), GameLogicDeltaTime(dt));
-			}
-
 			// No swap for a frame that was only ticked: presenting an unchanged
 			// image still costs a full buffer flip and, with VSync on, blocks
 			// until the next refresh — which is exactly the cost this is here to
@@ -1173,7 +1159,6 @@ namespace HE
     void Application::Quit()
     {
         m_running = false;
-        m_loop.requestStop();
     }
 
     HE::WindowHandle Application::createSecondaryWindow(const WindowProps& props)

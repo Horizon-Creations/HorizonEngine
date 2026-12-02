@@ -8,7 +8,7 @@
 // the four things that have to hold for it:
 //
 //   1. the scene has ground with COLLISION, or the character falls through it
-//   2. the controller is discoverable AS a PlayerController, or PlayerHost never
+//   2. the controller is discoverable AS a Player, or PlayerHost never
 //      instantiates it and nothing responds to input
 //   3. the controller's graph really spawns and possesses a character
 //   4. the character it spawns arrives with a body — controller, movement,
@@ -16,6 +16,7 @@
 //
 // Each of those has failed in this engine at some point, silently.
 #include "doctest.h"
+#include <Engine/Engine.h>
 #include "TestFsUtil.h"
 #include "ProjectManager.h"
 #include <ContentManager/ContentManager.h>
@@ -79,7 +80,7 @@ TEST_CASE("third person: the six assets a player is made of are all on disk")
 
 	CHECK(fs::is_directory(content / "Gameplay"));
 	CHECK(fs::is_directory(content / "Input"));
-	CHECK(fs::exists(content / "Gameplay" / "PlayerController.hasset"));
+	CHECK(fs::exists(content / "Gameplay" / "Player.hasset"));
 	CHECK(fs::exists(content / "Gameplay" / "PlayerCharacter.hasset"));
 	CHECK(fs::exists(content / "Input" / "Move.hasset"));
 	CHECK(fs::exists(content / "Input" / "Look.hasset"));
@@ -157,11 +158,11 @@ TEST_CASE("third person: the ground is solid, through the real scene loader")
 
 // The assertion that the whole template stands on. PlayerHost finds a controller
 // by RESOLVING each HorizonCode class asset and asking whether its engine base
-// is a PlayerController — so a template whose base-class chunk is wrong produces
+// is a Player — so a template whose base-class chunk is wrong produces
 // a project that opens, looks complete, and never responds to a key.
 //
 // MUTATION: in scaffoldThirdPersonProject, write "Entity" instead of
-// "PlayerController" as the base class — everything below still loads, and
+// "Player" as the base class — everything below still loads, and
 // nothing is ever a player.
 TEST_CASE("third person: the controller and character resolve as what they claim to be")
 {
@@ -177,7 +178,7 @@ TEST_CASE("third person: the controller and character resolve as what they claim
 	bool controllerHasBlob = true;
 	{
 		const HorizonCodeClassAsset* a =
-			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset"));
+			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset"));
 		REQUIRE(a != nullptr);
 		controllerBase    = a->baseClass;
 		controllerPath    = a->path;
@@ -193,14 +194,14 @@ TEST_CASE("third person: the controller and character resolve as what they claim
 		characterPath    = a->path;
 		characterHasBlob = !a->componentBlob.empty();
 	}
-	CHECK(controllerBase == "PlayerController");
+	CHECK(controllerBase == "Player");
 	CHECK(characterBase  == "PlayerCharacter");
 
 	// Resolved the way PlayerHost resolves them, not by string comparison: a
 	// class deriving from one of these is one too, and that is the test the host
 	// actually runs.
 	CHECK(HorizonCode::engineClassIsA(
-		HorizonCode::resolveClassAsset(cm, controllerPath).engineBase, "PlayerController"));
+		HorizonCode::resolveClassAsset(cm, controllerPath).engineBase, "Player"));
 	CHECK(HorizonCode::engineClassIsA(
 		HorizonCode::resolveClassAsset(cm, characterPath).engineBase, "PlayerCharacter"));
 
@@ -223,7 +224,7 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 	ContentManager cm((root / "Content").string());
 
 	const HorizonCodeClassAsset* a =
-		cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset"));
+		cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset"));
 	REQUIRE(a != nullptr);
 
 	HorizonCode::Graph g;
@@ -231,10 +232,10 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 
 	// Every node survived the round trip. fromJson drops an unrecognised type
 	// silently, so the count IS the assertion. 5 + 5 are the spawn-and-possess
-	// literal; 8 nodes and 9 links more are the settings menu (created after
+	// literal; 9 nodes and 10 links more are the settings menu (created after
 	// Possess, shown by the Menu action — see the settings-menu case below).
-	CHECK(g.nodes.size() == 5 + 8);
-	CHECK(g.links.size() == 5 + 9);
+	CHECK(g.nodes.size() == 5 + 9);   // the UI Only mode is a constant wired in
+	CHECK(g.links.size() == 5 + 10);
 
 	const HorizonCode::Node* spawn = nullptr;
 	const HorizonCode::Node* possess = nullptr;
@@ -243,7 +244,7 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 	{
 		if (n.type == HorizonCode::NodeType::Event && n.s == "BeginPlay") hasBeginPlay = true;
 		if (n.type == HorizonCode::NodeType::CreateObject) spawn = &n;
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "player.possess") possess = &n;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Player.possess") possess = &n;
 	}
 	CHECK(hasBeginPlay);
 	REQUIRE(spawn != nullptr);
@@ -257,7 +258,7 @@ TEST_CASE("third person: the controller graph really spawns and possesses")
 	// Possess takes object references, and its leading parameter is NOT named
 	// "entity", so it gets no self-default — the controller has to be wired in.
 	REQUIRE(possess->params.size() == 2);
-	CHECK(possess->params[0].name == "controller");
+	CHECK(possess->params[0].name == "player");
 	bool controllerWired = false;
 	for (const auto& l : g.links)
 		if (l.dstNode == possess->id && l.dstPin == 2) controllerWired = true;
@@ -287,8 +288,8 @@ TEST_CASE("third person: the character graph drives Move and Jump from the input
 	bool hasBreak = false, hasMake = false, hasJumpAction = false;
 	for (const HorizonCode::Node& n : g.nodes)
 	{
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "locomotion.move") move = &n;
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "locomotion.jump") jump = &n;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Locomotion.move") move = &n;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Locomotion.jump") jump = &n;
 		if (n.type == HorizonCode::NodeType::InputAction && n.s == "Move") moveAction = &n;
 		if (n.type == HorizonCode::NodeType::InputAction && n.s == "Jump") hasJumpAction = true;
 		if (n.type == HorizonCode::NodeType::BreakVector2) hasBreak = true;
@@ -520,15 +521,15 @@ TEST_CASE("third person: the character can walk across the ground without fallin
 	// Walk for six seconds, the way the shipped character graph does it: a
 	// direction pushed into Move every frame, then the movement system and
 	// physics ticked in the order the game ticks them.
-	HE::api::Ctx c{ &world, &phys, &cm };
-	const HE::api::ApiFn* move = HE::api::find("locomotion.move");
+	HE::impl::Ctx c{ &world, &phys, &cm };
+	const HE::impl::ApiFn* move = HE::impl::find("Gameplay.Locomotion.move");
 	REQUIRE(move != nullptr);
-	const auto entityArg = HE::api::Value::ofInt(static_cast<int>(s.entity));
+	const auto entityArg = HE::impl::Value::ofInt(static_cast<int>(s.entity));
 
 	float lowestY = reg.get<TransformComponent>(s.entity).position.y;
 	for (int i = 0; i < 360; ++i)
 	{
-		std::vector<HE::api::Value> args{ entityArg, HE::api::Value::ofVec3({ 1.0f, 0.0f, 0.0f }) };
+		std::vector<HE::impl::Value> args{ entityArg, HE::impl::Value::ofVec3({ 1.0f, 0.0f, 0.0f }) };
 		move->invoke(c, args);
 		MovementSystem::update(world, &phys, 1.0f / 60.0f);
 		phys.step(world, 1.0f / 60.0f);
@@ -594,10 +595,10 @@ TEST_CASE("third person: forward is where the camera looks")
 	phys.initialize(world);
 	for (int i = 0; i < 60; ++i) phys.step(world, 1.0f / 60.0f);
 
-	HE::api::Ctx c{ &world, &phys, &cm };
-	const HE::api::ApiFn* move = HE::api::find("locomotion.move");
+	HE::impl::Ctx c{ &world, &phys, &cm };
+	const HE::impl::ApiFn* move = HE::impl::find("Gameplay.Locomotion.move");
 	REQUIRE(move != nullptr);
-	const auto entityArg = HE::api::Value::ofInt(static_cast<int>(s.entity));
+	const auto entityArg = HE::impl::Value::ofInt(static_cast<int>(s.entity));
 
 	// "Push forward" is -Z in the input frame, the same convention the rig uses
 	// for its own forward vector.
@@ -609,8 +610,8 @@ TEST_CASE("third person: forward is where the camera looks")
 		reg.get<CameraRigComponent>(cameraEntity).yaw = cameraYaw;
 		for (int i = 0; i < 120; ++i)
 		{
-			std::vector<HE::api::Value> args{ entityArg,
-			                                  HE::api::Value::ofVec3({ 0.0f, 0.0f, -1.0f }) };
+			std::vector<HE::impl::Value> args{ entityArg,
+			                                  HE::impl::Value::ofVec3({ 0.0f, 0.0f, -1.0f }) };
 			move->invoke(c, args);
 			MovementSystem::update(world, &phys, 1.0f / 60.0f);
 			phys.step(world, 1.0f / 60.0f);
@@ -661,7 +662,7 @@ TEST_CASE("third person: picking another language does not produce a project wit
 // the row shifts pins or drops values without a word. So each one is held
 // against the registry here.
 //
-// MUTATION: in ProjectManager.cpp, declare input.setStickDeadzone's param as
+// MUTATION: in ProjectManager.cpp, declare Settings.Controls.setStickDeadzone's param as
 // Int — the menu still loads and the slider moves nothing.
 TEST_CASE("third person: every engine call in the template matches its registry row")
 {
@@ -669,7 +670,7 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 	ContentManager cm((root / "Content").string());
 
 	std::vector<std::string> graphs;
-	if (const auto* a = cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset")))
+	if (const auto* a = cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset")))
 		graphs.push_back(a->graphJson);
 	if (const auto* a = cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerCharacter.hasset")))
 		graphs.push_back(a->graphJson);
@@ -686,7 +687,7 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 		{
 			if (n.type != HorizonCode::NodeType::EngineCall) continue;
 			INFO("row: " << n.s);
-			const HE::api::ApiFn* fn = HE::api::find(n.s);
+			const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 			REQUIRE(fn != nullptr);
 			CHECK(n.hasArg == fn->isExec);
 			REQUIRE(n.params.size() == fn->params.size());
@@ -709,10 +710,10 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 // game wires it. Events are fired the way pointer input fires them.
 //
 // MUTATION: in settingsMenuGraphJson, wire the deadzone slider's event to
-// camera.setStickSensitivityScale — every check on the deadzone goes red.
+// Settings.Controls.setStickLookSensitivity — every check on the deadzone goes red.
 TEST_CASE("third person: the settings menu drives the player settings and the bindings")
 {
-	namespace api = HE::api;
+	namespace api = HE::impl;
 	const auto root = makeProject("he_tps_settings", "Starter");
 	ContentManager cm((root / "Content").string());
 	HorizonWorld world;
@@ -751,15 +752,15 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	bool listening = false;
 	std::string kbName = "Space";
 	api::input::setBindingService({
-		[&](const std::string& a, const std::string& d)
+		[&](const std::string& a, const std::string& d, size_t)
 		{ bindCalls.push_back("begin " + a + " " + d); listening = true; return true; },
-		[&]() { listening = false; },
-		[&]() { return listening; },
-		[&]() { return std::string(); },
-		[&](const std::string& a, const std::string& d)
+		[&](size_t) { listening = false; },
+		[&](size_t) { return listening; },
+		[&](size_t) { return std::string(); },
+		[&](const std::string& a, const std::string& d, size_t)
 		{ return a == "Jump" ? (d == "keyboard" ? kbName : std::string("A (South)")) : std::string(); },
-		[&]() { bindCalls.push_back("reset"); },
-		[&]() { bindCalls.push_back("save"); return true; } });
+		[&](size_t) { bindCalls.push_back("reset"); },
+		[&](size_t) { bindCalls.push_back("save"); return true; } });
 
 	WidgetManager& wm = world.widgets();
 	const int menu = wm.createWidget(cm, "UI/SettingsMenu.hasset");
@@ -806,8 +807,11 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(api::camera::stickInvertY());
 	runtime.fireOnCheckChanged(menu, vsync, false);
 	CHECK_FALSE(api::app::vsync());
+	CHECK_FALSE(prop(full, "Checked").b);
+	runtime.fireOnCheckChanged(menu, full, false);
+	CHECK(api::settings::windowMode() == HE::WindowMode::Windowed);
 	runtime.fireOnCheckChanged(menu, full, true);
-	CHECK(api::app::isFullscreen());
+	CHECK(api::settings::windowMode() == HE::WindowMode::Fullscreen);
 	runtime.fireOnValueChanged(menu, volume, 0.4f);
 	CHECK(api::settings::volume("Master") == doctest::Approx(0.4f));
 
@@ -828,19 +832,19 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	listening = false;
 
 	// Back: settings and bindings saved, the game's input back, the menu gone.
-	api::input::setModeUIOnly();
+	api::input::setMode(api::input::Mode::UIOnly);
 	runtime.fireOnClicked(menu, back);
 	CHECK(api::prefs::has(ctx, api::settings::kPrefsKey));
 	CHECK(bindCalls.back() == "save");
 	CHECK(api::input::mode() == api::input::Mode::GameOnly);
 	CHECK_FALSE(wm.isVisible(menu));
 
-	// Reopening: the controller calls Refresh through widget.callFunction, and
+	// Reopening: the controller calls Refresh through UI.Widget.callFunction, and
 	// the controls then show the player's values. Firing an event moves no
 	// control, so without this the reset checks below would pass on their own.
 	wm.showWidget(menu);
 	{
-		const api::ApiFn* callFn = api::find("widget.callFunction");
+		const api::ApiFn* callFn = api::find("UI.Widget.callFunction");
 		REQUIRE(callFn != nullptr);
 		api::Ctx c{ &world, nullptr, &cm };
 		const auto r = callFn->invoke(c, { HorizonCode::Value::ofRef((uint32_t)menu),
@@ -851,6 +855,8 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(prop(deadzone, "Value").f == doctest::Approx(0.3f));
 	CHECK(prop(sens, "Value").f == doctest::Approx(2.0f));
 	CHECK(prop(invert, "Checked").b);
+	CHECK(prop(full, "Checked").b);
+	CHECK(prop(volume, "Value").f == doctest::Approx(0.4f));
 
 	// Reset: the project's values again, and the controls show them.
 	runtime.fireOnClicked(menu, reset);
@@ -860,6 +866,7 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(prop(deadzone, "Value").f == doctest::Approx(0.15f));
 	CHECK(prop(sens, "Value").f == doctest::Approx(1.0f));
 	CHECK_FALSE(prop(invert, "Checked").b);
+	CHECK_FALSE(prop(full, "Checked").b);
 
 	api::input::setBindingService({});
 	api::input::setMode(api::input::Mode::GameAndUI);
@@ -870,15 +877,14 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 }
 
 // The graphics rows (upscaler, quality, frame generation, low latency) on a
-// machine with FSR + DLSS + DLSS-G + Reflex. The combos' options are fixed text,
-// so their row names are graph variables that must equal the API's lists, and a
-// pick the machine cannot run must snap back.
+// machine with FSR + DLSS + DLSS-G + Reflex. The combos' indices are the
+// Engine::Rendering enums, and a pick the machine cannot run must snap back.
 //
-// MUTATION: in ProjectManager.cpp swap "DLSS" and "XeSS" in kUpscalerEntries —
-// the name check and the DLSS pick go red.
+// MUTATION: in ProjectManager.cpp swap "DLSS" and "XeSS" in kTechs — the DLSS
+// pick goes red.
 TEST_CASE("third person: the settings menu's graphics rows follow what the machine runs")
 {
-	namespace api = HE::api;
+	namespace api = HE::impl;
 	const auto root = makeProject("he_tps_gfx", "Starter");
 	ContentManager cm((root / "Content").string());
 	HorizonWorld world;
@@ -909,24 +915,20 @@ TEST_CASE("third person: the settings menu's graphics rows follow what the machi
 	api::settings::install(host);
 	api::settings::resetToDefaults();
 
-	// The row names, entry for entry.
+	// The menu's combos ARE the public API's enums, index for index (Thema 360):
+	// the upscaler combo is Rendering.Upscaler, the quality combo a technology's
+	// mode minus Off, the low-latency combo Reflex's modes. If an enum changes
+	// order, the menu picks the wrong entry, so the orders are pinned here.
 	{
-		const auto* w = cm.getWidget(cm.loadAsset("UI/SettingsMenu.hasset"));
-		REQUIRE(w != nullptr);
-		HorizonCode::Graph g;
-		REQUIRE(HorizonCode::fromJson(w->graphJson, g));
-		auto namesOf = [&](const char* var)
-		{
-			std::vector<std::string> out;
-			for (const auto& v : g.variables)
-				if (v.name == var)
-					for (const auto& it : v.defaultItems) out.push_back(it.s);
-			return out;
-		};
-		auto list = [](const auto& arr) { return std::vector<std::string>(std::begin(arr), std::end(arr)); };
-		CHECK(namesOf("UpscalerNames") == list(api::settings::kUpscalers));
-		CHECK(namesOf("UpscalerModeNames") == list(api::settings::kUpscalerModes));
-		CHECK(namesOf("LowLatencyNames") == list(api::settings::kLowLatencyModes));
+		using V = std::vector<std::string>;
+		CHECK(enumDesc(Engine::Rendering::Upscaler{}).entries == V{ "Off", "FSR", "DLSS", "XeSS", "MetalFX" });
+		for (const auto* d : { &enumDesc(Engine::Rendering::FSR::FSRUpscalingMode{}),
+		                       &enumDesc(Engine::Rendering::XeSS::XeSSUpscalingMode{}),
+		                       &enumDesc(Engine::Rendering::MetalFX::MetalFXUpscalingMode{}) })
+			CHECK(d->entries == V{ "Off", "NativeAA", "Quality", "Balanced", "Performance", "UltraPerformance" });
+		CHECK(enumDesc(Engine::Rendering::DLSS::DLSSUpscalingMode{}).entries ==
+		      V{ "Off", "DLAA", "Quality", "Balanced", "Performance", "UltraPerformance" });
+		CHECK(enumDesc(Engine::Rendering::DLSS::DLSSLowLatencyMode{}).entries == V{ "Off", "On", "OnBoost" });
 	}
 
 	WidgetManager& wm = world.widgets();
@@ -1014,7 +1016,7 @@ TEST_CASE("third person: the Menu action opens the settings menu")
 	std::string graphJson;
 	{
 		const HorizonCodeClassAsset* a =
-			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/PlayerController.hasset"));
+			cm.getHorizonCodeClass(cm.loadAsset("Gameplay/Player.hasset"));
 		REQUIRE(a != nullptr);
 		graphJson = a->graphJson;
 	}
@@ -1043,8 +1045,17 @@ TEST_CASE("third person: the Menu action opens the settings menu")
 	// Possess's exec-out (pin 1) → Create Widget: made once the player exists.
 	int possess = 0;
 	for (const HorizonCode::Node& n : g.nodes)
-		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "player.possess") possess = n.id;
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Gameplay.Player.possess") possess = n.id;
 	CHECK(linked(possess, 1, create->id));
+	// Opening the menu routes input to the UI: Set Input Mode fed UI Only (2).
+	bool uiOnly = false;
+	for (const HorizonCode::Node& n : g.nodes)
+		if (n.type == HorizonCode::NodeType::EngineCall && n.s == "Input.Routing.setMode")
+			for (const HorizonCode::Node& c : g.nodes)
+				if (c.type == HorizonCode::NodeType::ConstEnum && c.typeName == "engine:Input.InputMode" &&
+				    c.f[0] == 2.0f && linked(c.id, 0, n.id))
+					uiOnly = true;
+	CHECK(uiOnly);
 
 	// …and the action is bound, on both devices, through the real loader.
 	const InputMappingContextAsset* ctx =
@@ -1073,7 +1084,7 @@ TEST_CASE("third person: the other presets are untouched by it")
 	REQUIRE(pm.createNewProject((root / "plain").string(), "Plain",
 	                            ProjectPreset::Game, ProjectScriptLanguage::Lua));
 	// No gameplay assets, and the language the user actually picked.
-	CHECK_FALSE(fs::exists(root / "plain" / "Content" / "Gameplay" / "PlayerController.hasset"));
+	CHECK_FALSE(fs::exists(root / "plain" / "Content" / "Gameplay" / "Player.hasset"));
 	CHECK_FALSE(fs::is_directory(root / "plain" / "Content" / "Input"));
 	{
 		std::ifstream in(root / "plain" / "Plain.heproj");

@@ -11,9 +11,7 @@
 #include <ContentManager/HAsset.h>
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonScene/EngineApi.h>
-#include <UIWidget/UIWidgetAnim.h>   // the easing + direction vocabularies, for their dropdowns
 #include <UIWidget/UIElement.h>      // control classes in the type picker
-#include <SDL3/SDL_gamepad.h>        // …and SDL's own spelling of the pad buttons and axes
 #include <Types/Enums.h>
 #include <filesystem>
 #include <algorithm>
@@ -268,8 +266,8 @@ std::string nodeDocTopic(const HorizonCode::Node& n)
 std::string drawNodeDoc(const HorizonCode::Node& n)
 {
 	using T = HorizonCode::NodeType;
-	const HE::api::ApiFn* fn =
-		(n.type == T::EngineCall && !n.s.empty()) ? HE::api::find(n.s) : nullptr;
+	const HE::impl::ApiFn* fn =
+		(n.type == T::EngineCall && !n.s.empty()) ? HE::impl::find(n.s) : nullptr;
 
 	// ── Heading ─────────────────────────────────────────────────────────────
 	// The name the node carries on the canvas, so the tooltip and the thing it
@@ -296,6 +294,15 @@ std::string drawNodeDoc(const HorizonCode::Node& n)
 		{
 			body = HE::Ed::NodeDocs::engineCall(fn->id);
 			if (body.empty()) body = "No description yet for this engine call.";
+		}
+		else if (n.type == T::EngineCall && !n.s.empty())
+		{
+			// An old graph's node: the engine API was rebuilt (Thema 360) and old
+			// projects are not converted; say what to use instead.
+			const std::string hint = HE::impl::replacementHint(n.s);
+			body = "This engine call no longer exists (" +
+			       (hint.empty() ? std::string("removed or renamed") : hint) +
+			       "). Replace the node with the new one.";
 		}
 		else if (const char* d = HorizonCode::nodeTooltip(n.type); d && *d)
 		{
@@ -849,9 +856,46 @@ bool variableRow(const VariableRowDesc& v, bool selected, VariableRowStyle style
 	return clicked;
 }
 
+const std::vector<EngineModuleStyle>& engineModuleStyles()
+{
+	// Hues spread round the wheel so two neighbouring modules never look alike
+	// in a stripe four pixels wide; none is the events' red or the functions'
+	// purple, which the headers already mean.
+	static const std::vector<EngineModuleStyle> k = {
+		{ "Core",      "CORE", IM_COL32(150, 160, 175, 255) },
+		{ "World",     "WLD",  IM_COL32( 92, 178,  96, 255) },
+		{ "Rendering", "RND",  IM_COL32(232, 150,  48, 255) },
+		{ "Physics",   "PHY",  IM_COL32( 64, 156, 230, 255) },
+		{ "Animation", "ANI",  IM_COL32(220, 104, 170, 255) },
+		{ "Gameplay",  "GAME", IM_COL32(222, 196,  64, 255) },
+		{ "Audio",     "AUD",  IM_COL32( 64, 200, 200, 255) },
+		{ "UI",        "UI",   IM_COL32(120, 200, 255, 255) },
+		{ "Input",     "INP",  IM_COL32(170, 220,  80, 255) },
+		{ "Net",       "NET",  IM_COL32( 96, 120, 240, 255) },
+		{ "Storage",   "STO",  IM_COL32(176, 132,  92, 255) },
+		{ "Platform",  "PLAT", IM_COL32(196, 196, 208, 255) },
+		{ "Content",   "CNT",  IM_COL32(140, 200, 160, 255) },
+		{ "Scripting", "SCR",  IM_COL32(200, 160, 240, 255) },
+		{ "Settings",  "SET",  IM_COL32(240, 120,  96, 255) },
+	};
+	return k;
+}
+
+const EngineModuleStyle* engineModuleStyleOf(const HorizonCode::Node& n)
+{
+	if (n.type != HorizonCode::NodeType::EngineCall || !HE::impl::isEngineApiId(n.s)) return nullptr;
+	const std::string module = n.s.substr(0, n.s.find('.'));
+	for (const EngineModuleStyle& m : engineModuleStyles())
+		if (module == m.module) return &m;
+	return nullptr;
+}
+
 std::uint32_t nodeHeaderColor(const HorizonCode::Node& n)
 {
 	using T = HorizonCode::NodeType;
+	// Design B: every public-API node shares one slate header; its module is the
+	// stripe and the tag (engineModuleStyleOf), not the header colour.
+	if (engineModuleStyleOf(n)) return IM_COL32(66, 72, 84, 255);
 	switch (n.type)
 	{
 		// Entry/exit + delegation are the "control" families with fixed colors.
@@ -1286,7 +1330,7 @@ void searchMenuEnd()
 
 bool apiGroupAllowed(const char* apiId, const std::vector<const char*>& allowedGroups)
 {
-	return !apiId || HE::api::groupAllowed(apiId, allowedGroups);
+	return !apiId || HE::impl::groupAllowed(apiId, allowedGroups);
 }
 
 namespace
@@ -1294,11 +1338,11 @@ namespace
 	// Registry rows the PALETTE does not offer, though the row itself stays —
 	// scripts and saved graphs still call them.
 	//
-	// "log" is the one case: the Print node does the same job, is a proper node
-	// with an exec pass-through, and Lua/Python reach the row directly as
-	// horizon.log. Two entries doing one thing is what this list exists to stop;
-	// deleting the row instead would take the script binding with it.
-	constexpr const char* kPaletteHidden[] = { "log" };
+	// "Core.Log.info" is the one case: the Print node does the same job, is a
+	// proper node with an exec pass-through, and Lua/Python reach the row directly
+	// as Engine.Core.Log.info. Two entries doing one thing is what this list
+	// exists to stop; deleting the row instead would take the script binding with it.
+	constexpr const char* kPaletteHidden[] = { "Core.Log.info" };
 
 	bool paletteHidden(const char* id)
 	{
@@ -1309,7 +1353,7 @@ namespace
 
 	// One place for "does this row belong in the menu right now", so the listing
 	// and the category scan below can never disagree about it.
-	bool apiRowMatches(const HE::api::ApiFn& fn, const std::string& lowerQuery,
+	bool apiRowMatches(const HE::impl::ApiFn& fn, const std::string& lowerQuery,
 	                   const std::vector<const char*>& allowedGroups)
 	{
 		if (paletteHidden(fn.id))                      return false;
@@ -1341,7 +1385,7 @@ std::vector<const char*> engineApiCategories(const std::string& lowerQuery,
                                              const std::vector<const char*>& allowedGroups)
 {
 	std::vector<const char*> out;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (!apiRowMatches(fn, lowerQuery, allowedGroups)) continue;
 		bool seen = false;
@@ -1358,7 +1402,7 @@ std::string drawEngineApiMenu(const std::string& lowerQuery,
 {
 	std::string picked;
 	const char* header = nullptr; // current category header, drawn lazily
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (onlyCategory && std::strcmp(fn.category, onlyCategory) != 0) continue;
 		if (!apiRowMatches(fn, lowerQuery, allowedGroups)) continue;
@@ -1386,8 +1430,8 @@ std::string drawEngineApiMenu(const std::string& lowerQuery,
 			HorizonCode::Node tmp;
 			tmp.type = HorizonCode::NodeType::EngineCall;
 			tmp.s = fn.id; tmp.hasArg = fn.isExec;
-			for (const auto& p : fn.params)  tmp.params.push_back(HE::api::toFuncParam(p));
-			for (const auto& r : fn.results) tmp.results.push_back(HE::api::toFuncParam(r));
+			for (const auto& p : fn.params)  tmp.params.push_back(HE::impl::toFuncParam(p));
+			for (const auto& r : fn.results) tmp.results.push_back(HE::impl::toFuncParam(r));
 			if (ImGui::BeginTooltip())
 			{
 				// Scoped: PopTextWrapPos acts on the CURRENT window, and EndTooltip
@@ -1407,9 +1451,12 @@ std::string drawEngineApiMenu(const std::string& lowerQuery,
 
 std::string engineCallTitle(const std::string& apiId)
 {
-	if (const HE::api::ApiFn* fn = HE::api::find(apiId))
+	if (const HE::impl::ApiFn* fn = HE::impl::find(apiId))
 		if (fn->displayName) return fn->displayName;
-	return apiId.empty() ? std::string("Engine Call") : apiId;
+	if (apiId.empty()) return "Engine Call";
+	// A node of an old graph: say where it went (no automatic rewrite).
+	const std::string hint = HE::impl::replacementHint(apiId);
+	return hint.empty() ? apiId : apiId + " (" + hint + ")";
 }
 
 std::string castTargetLabel(const std::string& targetKey)
@@ -1699,7 +1746,7 @@ namespace
 	bool pinDefaultsToSelf(const HorizonCode::Node& n, int dataInIndex)
 	{
 		if (n.type != HorizonCode::NodeType::EngineCall || dataInIndex < 0) return false;
-		const HE::api::ApiFn* fn = HE::api::find(n.s);
+		const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 		return fn && dataInIndex < (int)fn->params.size() &&
 		       fn->params[(size_t)dataInIndex].selfDefault;
 	}
@@ -1762,10 +1809,15 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 	}
 	// A pin shown for the first time starts at the registry's default, not at 0
 	// (ApiParam::def): drawing it is what writes the value into the graph.
-	if (n.pinDefaults.find(di) == n.pinDefaults.end() && pd.type == P::Float &&
+	// An Int pin takes one too when it is not 0 (a query's layerMask: 0 sees nothing).
+	if (n.pinDefaults.find(di) == n.pinDefaults.end() && (pd.type == P::Float || pd.type == P::Int) &&
 	    n.type == HorizonCode::NodeType::EngineCall)
-		if (const HE::api::ApiFn* fn = HE::api::find(n.s); fn && di < (int)fn->params.size())
-			n.pinDefaults[di] = V::ofFloat(fn->params[(size_t)di].def);
+		if (const HE::impl::ApiFn* fn = HE::impl::find(n.s); fn && di < (int)fn->params.size())
+		{
+			const float d = fn->params[(size_t)di].def;
+			if (pd.type == P::Float) n.pinDefaults[di] = V::ofFloat(d);
+			else if (d != 0.0f)      n.pinDefaults[di] = V::ofInt(static_cast<int>(d));
+		}
 	// The stored default keeps the PIN's type (retypes re-seed on next edit).
 	V& v = n.pinDefaults[di];
 	// Float → Double keeps the number: the datetime/fs rows moved from one to
@@ -1829,7 +1881,7 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 			HE::Ed::Help::Scope helpScope("Node Parameter");
 			const bool open = ImGui::BeginCombo("##pd", v.s.empty() ? "(pick one)" : v.s.c_str());
 			// The pin has no visible label, so the tooltip is looked up under the
-			// PARAMETER's name — "animation" asks for "Node Parameter/Animation".
+			// PARAMETER's name — "clip" asks for "Node Parameter/Clip".
 			// A parameter with no entry simply has no tooltip, which is what it
 			// had when it was a text box.
 			if (!open)
@@ -1856,11 +1908,35 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 			// and a stale index from the old one is worse read as "(pick)" again than as
 			// whatever entry happens to share its number in the new definition.
 			const std::string tn = pd.typeName ? pd.typeName : std::string();
-			if (v.typeName != tn) { v = V{}; v.type = P::Enum; v.typeName = tn; }
+			// A default loaded from disk carries no typeName (the file keeps the
+			// number only): it adopts the pin's rather than being wiped.
+			if (v.typeName.empty()) v.typeName = tn;
+			else if (v.typeName != tn) { v = V{}; v.type = P::Enum; v.typeName = tn; }
 			if (tn.empty()) { ImGui::TextDisabled("(no type)"); break; }
 			HE::EnumDef def;
 			if (!HE::TypeRegistry::instance().getEnum(tn, def) || def.entries.empty())
 			{ ImGui::TextDisabled("(no definition)"); break; }
+			if (def.flags)
+			{
+				// Bit flags (AntiCheatResponse): the value is a SET of entries, so
+				// each one is a tick and the popup stays open while they are set.
+				// 0 is a legal value of its own (none), not "(pick)".
+				if (ImGui::BeginCombo("##pd", enumFlagsLabel(def, v.i).c_str()))
+				{
+					for (const auto& e : def.entries)
+					{
+						bool on = (v.i & e.value) != 0;
+						if (ImGui::Checkbox(e.name.c_str(), &on))
+						{
+							v.i = on ? (v.i | e.value) : (v.i & ~e.value);
+							v.s.clear();   // saved as the number: no single entry names a set
+							committed = true;
+						}
+					}
+					ImGui::EndCombo();
+				}
+				break;
+			}
 			const HE::EnumEntry* cur = def.findValue(v.i);
 			if (ImGui::BeginCombo("##pd", cur ? cur->name.c_str() : "(pick)"))
 			{
@@ -1875,6 +1951,23 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 	}
 }
 
+std::string enumFlagsLabel(const HE::EnumDef& def, int value)
+{
+	std::string s;
+	int named = 0;
+	for (const auto& e : def.entries)
+		if (e.value != 0 && (value & e.value) == e.value)
+		{
+			if (!s.empty()) s += " | ";
+			s += e.name;
+			named |= e.value;
+		}
+	// Bits no entry names (a value from an Int wire or an older definition)
+	// are shown, not dropped: the label must not claim less than is set.
+	if (const int rest = value & ~named) s += (s.empty() ? "" : " | ") + std::to_string(rest);
+	return s.empty() ? std::string("(none)") : s;
+}
+
 // Both of these used to be their own combo on the node's BODY, under a pin that
 // still had a text box beside it — two controls for one value, one of which was
 // the error-prone kind. They are lists like every other list now, drawn at the
@@ -1883,9 +1976,9 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 const char* engineParamHint(const HorizonCode::Node& n)
 {
 	if (n.type != HorizonCode::NodeType::EngineCall) return nullptr;
-	if (n.s.rfind("scene.", 0) == 0)
-		return "Scenes come from the project and are packed and\nresolved by this exact string.";
-	if (n.s.rfind("save.", 0) == 0)
+	if (n.s.rfind("World.Level.", 0) == 0)
+		return "Levels come from the project and are packed and\nresolved by this exact string.";
+	if (n.s.rfind("Storage.SaveGame.", 0) == 0)
 		return "Fields come from the project's default SaveGame\nTemplate, filtered to what this call can carry.";
 	return nullptr;
 }
@@ -1896,66 +1989,43 @@ namespace
 	// engineParamChoices and engineParamHasChoices start here, so "has a list"
 	// and "the list is not empty" cannot disagree: if they did, a pin would flip
 	// between a text box and an empty dropdown.
-	enum class ChoiceSource { None, Vocabulary, Scenes, Assets, SaveFields };
+	enum class ChoiceSource { None, Scenes, Assets, SaveFields, AudioBuses };
 	struct ParamSource { ChoiceSource from = ChoiceSource::None; HE::AssetType type = HE::AssetType::Unknown; };
+
+	std::function<std::vector<std::string>()>& audioBusSource()
+	{
+		static std::function<std::vector<std::string>()> s;
+		return s;
+	}
 
 	ParamSource paramSourceOf(const HorizonCode::Node& n, const std::string& param)
 	{
 		using S = ChoiceSource;
 		if (n.type != HorizonCode::NodeType::EngineCall || param.empty()) return {};
 		const std::string& row = n.s;
+		// A typed asset pin (Thema 360, typeName "asset:<AssetType>") says itself
+		// what it takes — before the name rules below, which are the older rows'.
+		for (const HorizonCode::FuncParam& p : n.params)
+		{
+			if (p.name == param && p.typeName == HE::impl::kAudioBusTypeName) return { S::AudioBuses };
+			if (p.name != param || p.typeName.rfind("asset:", 0) != 0) continue;
+			const std::string kind = p.typeName.substr(6);
+			if (kind == HE::assetTypeName(HE::AssetType::Scene)) return { S::Scenes };
+			for (uint32_t t = 1; t <= static_cast<uint32_t>(HE::AssetType::CameraShake); ++t)
+				if (kind == HE::assetTypeName(static_cast<HE::AssetType>(t)))
+					return { S::Assets, static_cast<HE::AssetType>(t) };
+			return {};
+		}
 		auto startsWith = [&row](const char* p){ return row.rfind(p, 0) == 0; };
-		if (param == "easing" || param == "direction" ||
-		    (param == "mode" && row == "theme.setMode") ||
-		    (param == "button" && row == "input.gamepadButton") ||
-		    (param == "axis" && row == "input.gamepadAxis"))
-			return { S::Vocabulary };
-		if (param == "scene" || (param == "path" && startsWith("scene."))) return { S::Scenes };
 		if (param == "class")       return { S::Assets, HE::AssetType::HorizonCodeClass };
 		if (param == "widgetAsset") return { S::Assets, HE::AssetType::Widget };
 		if (param == "themeAsset")  return { S::Assets, HE::AssetType::Theme };
-		if (param == "asset" && startsWith("audio.")) return { S::Assets, HE::AssetType::Audio };
-		if (param == "field" && startsWith("save.")) return { S::SaveFields };
+		if (param == "field" && startsWith("Storage.SaveGame.")) return { S::SaveFields };
 		return {};
 	}
 
-	// The engine's own closed vocabularies.
-	std::vector<std::string> vocabularyChoices(const std::string& row, const std::string& param)
-	{
-		std::vector<std::string> out;
-		if (param == "easing")
-		{
-			for (int i = 0; i < (int)HE::UIEase::COUNT; ++i)
-				out.push_back(HE::uiEaseName((HE::UIEase)i));
-		}
-		else if (param == "direction")
-		{
-			for (int i = 0; i < (int)HE::UIAnimDirection::COUNT; ++i)
-				out.push_back(HE::uiAnimDirectionName((HE::UIAnimDirection)i));
-		}
-		else if (param == "mode" && row == "theme.setMode")
-		{
-			// The three ScriptApi::setThemeMode accepts, and the third is the point:
-			// "System" is a rule, not a colour.
-			out = { "Light", "Dark", "System" };
-		}
-		// Asked of SDL rather than written out here: these names are ITS spelling
-		// ("dpup", "lefttrigger"), and a second copy would be a list that drifts.
-		else if (param == "button" && row == "input.gamepadButton")
-		{
-			for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
-				if (const char* s = SDL_GetGamepadStringForButton((SDL_GamepadButton)i)) out.push_back(s);
-		}
-		else if (param == "axis" && row == "input.gamepadAxis")
-		{
-			for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i)
-				if (const char* s = SDL_GetGamepadStringForAxis((SDL_GamepadAxis)i)) out.push_back(s);
-		}
-		return out;
-	}
-
-	// The fields of the project's default SaveGame Template that a save.* call
-	// can carry. The accessor's TYPE decides which fields it may touch: Get Saved
+	// The fields of the project's default SaveGame Template that a Storage.SaveGame
+	// call can carry. The accessor's TYPE decides which fields it may touch: Get Saved
 	// Number offers the numbers, and offering it a string field would be
 	// offering a call that cannot work.
 	//
@@ -1967,7 +2037,7 @@ namespace
 	// template or no such asset.
 	const HE::StructDef* saveSchema(ContentManager* cm)
 	{
-		const std::string tpl = HE::api::save::defaultTemplate();
+		const std::string tpl = HE::impl::save::defaultTemplate();
 		if (!cm || tpl.empty()) return nullptr;
 		const SaveGameTemplateAsset* a = cm->getSaveGameTemplate(cm->loadAsset(tpl));
 		if (!a) return nullptr;
@@ -1988,11 +2058,15 @@ namespace
 	{
 		using P = HorizonCode::PinType;
 		if (f.isArray) return false;
-		if (row == "save.getNumber" || row == "save.setNumber")
+		// By the call's own name, so the Save handle's twins filter alike.
+		const std::string fn = row.substr(row.rfind('.') + 1);
+		if (fn == "number" || fn == "setNumber")
 			return f.type == P::Float || f.type == P::Int || f.type == P::Enum;
-		if (row == "save.getString" || row == "save.setString") return f.type == P::String;
-		if (row == "save.getBool"   || row == "save.setBool")   return f.type == P::Bool;
-		if (row == "save.getStruct" || row == "save.setStruct") return f.type == P::Struct;
+		if (fn == "string"      || fn == "setString") return f.type == P::String;
+		if (fn == "boolean"     || fn == "setBool")   return f.type == P::Bool;
+		if (fn == "structValue" || fn == "setStruct") return f.type == P::Struct;
+		if (fn == "vec3"        || fn == "setVec3")   return f.type == P::Vec3;
+		if (fn == "enumValue"   || fn == "setEnum")   return f.type == P::Enum;
 		return true;
 	}
 
@@ -2015,15 +2089,6 @@ namespace
 			[&row](const HE::StructField& f){ return acceptsSaveField(row, f); });
 	}
 
-	// Same answer as !vocabularyChoices(...).empty(). The UI vocabularies are
-	// closed enums, so only SDL's spellings still need asking.
-	bool hasVocabulary(const std::string& row, const std::string& param)
-	{
-		if (param == "easing")    return (int)HE::UIEase::COUNT > 0;
-		if (param == "direction") return (int)HE::UIAnimDirection::COUNT > 0;
-		if (param == "mode")      return row == "theme.setMode";
-		return !vocabularyChoices(row, param).empty();
-	}
 }
 
 bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
@@ -2033,12 +2098,17 @@ bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
 	switch (src.from)
 	{
 		case ChoiceSource::None:       return false;
-		case ChoiceSource::Vocabulary: return hasVocabulary(n.s, param);
 		case ChoiceSource::Scenes:     return cm && !cm->sceneFiles()->empty();
 		case ChoiceSource::Assets:     return cm && !cm->assetFiles(src.type)->empty();
 		case ChoiceSource::SaveFields: return hasSaveFields(n.s, cm);
+		case ChoiceSource::AudioBuses: return static_cast<bool>(audioBusSource());
 	}
 	return false;
+}
+
+void setAudioBusSource(std::function<std::vector<std::string>()> source)
+{
+	audioBusSource() = std::move(source);
 }
 
 std::vector<std::string> engineParamChoices(const HorizonCode::Node& n,
@@ -2051,7 +2121,6 @@ std::vector<std::string> engineParamChoices(const HorizonCode::Node& n,
 	switch (src.from)
 	{
 		case ChoiceSource::None: break;
-		case ChoiceSource::Vocabulary: out = vocabularyChoices(n.s, param); break;
 		case ChoiceSource::Scenes:
 			if (cm) for (const auto& s : *cm->sceneFiles()) out.push_back(s.path);
 			break;
@@ -2059,6 +2128,7 @@ std::vector<std::string> engineParamChoices(const HorizonCode::Node& n,
 			if (cm) for (const auto& a : *cm->assetFiles(src.type)) out.push_back(a.path);
 			break;
 		case ChoiceSource::SaveFields: out = saveFieldChoices(n.s, cm); break;
+		case ChoiceSource::AudioBuses: if (audioBusSource()) out = audioBusSource()(); break;
 	}
 	return out;
 }
@@ -2115,7 +2185,7 @@ int dragMatchPin(HorizonCode::NodeType t, HorizonCode::PinType dragType,
 	return dragMatchPinOn(tpl, dragType, dragCtr, srcIsInput, srcIsExec);
 }
 
-int dragMatchApiPin(const HE::api::ApiFn& fn, HorizonCode::PinType dragType,
+int dragMatchApiPin(const HE::impl::ApiFn& fn, HorizonCode::PinType dragType,
                     HorizonCode::ContainerKind dragCtr, bool srcIsInput, bool srcIsExec)
 {
 	// EngineCall unified pins: [execIn?][execOut?][params…][results…].

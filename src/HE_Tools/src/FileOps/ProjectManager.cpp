@@ -8,7 +8,9 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>   // std::size
 #include <limits>
+#include <tuple>
 #include <nlohmann/json.hpp>
 #include <Diagnostics/Log.h>
 #include <ContentManager/HAsset.h>        // application starter content (root widget)
@@ -820,36 +822,6 @@ bool writeTextFileIfAbsent(const fs::path& path, const std::string& content)
 }
 } // namespace
 
-bool writeCppLevelScript(const std::string& projectRoot, const std::string& sceneName)
-{
-	const fs::path source = fs::path(projectRoot) / "Source";
-	const std::string className = HE::tools::cppIdentifier(sceneName) + "LevelScript";
-	const fs::path header = source / (className + ".h");
-	const fs::path body   = source / (className + ".cpp");
-	// Idempotent: an existing level script for this scene is left untouched.
-	if (fs::exists(header) && fs::exists(body)) return true;
-	if (!writeTextFileIfAbsent(header, CppScaffold::levelScriptHeader(className, sceneName))) return false;
-	if (!writeTextFileIfAbsent(body,   CppScaffold::levelScriptSource(className, sceneName))) return false;
-	return true;
-}
-
-bool writeCppClass(const std::string& projectRoot, const std::string& className,
-                   std::string* outCreatedHeaderPath)
-{
-	const fs::path source = fs::path(projectRoot) / "Source";
-	const std::string base = HE::tools::cppIdentifier(className);
-	std::string name = base;
-	int counter = 1;
-	while (fs::exists(source / (name + ".h")) || fs::exists(source / (name + ".cpp")))
-		name = base + std::to_string(counter++);
-	const fs::path header = source / (name + ".h");
-	const fs::path body   = source / (name + ".cpp");
-	if (!writeTextFile(header, CppScaffold::gameplayClassHeader(name))) return false;
-	if (!writeTextFile(body,   CppScaffold::gameplayClassSource(name))) return false;
-	if (outCreatedHeaderPath) *outCreatedHeaderPath = header.string();
-	return true;
-}
-
 bool scaffoldTutorialProject(const std::string& projectRoot,
                              const std::string& projectName)
 {
@@ -947,9 +919,9 @@ constexpr const char* kControllerGraph = R"JSON({
       "s": "Gameplay/PlayerCharacter.hasset" },
     { "id": 5, "type": "Get Self",      "pos": [ 280.0, 150.0 ] },
     { "id": 4, "type": "Engine Call",   "pos": [ 460.0, 0.0 ],
-      "s": "player.possess", "hasArg": true,
-      "params": [ { "name": "controller", "type": 7 },
-                  { "name": "character",  "type": 7 } ] }
+      "s": "Gameplay.Player.possess", "hasArg": true,
+      "params": [ { "name": "player",    "type": 7 },
+                  { "name": "character", "type": 7 } ] }
   ],
   "links": [
     [ 1, 0, 2, 0 ],
@@ -981,13 +953,14 @@ constexpr const char* kCharacterGraph = R"JSON({
     { "id": 2, "type": "Break Vector 2", "pos": [ -140.0, 110.0 ] },
     { "id": 3, "type": "Make Vector 3",  "pos": [ 60.0, 110.0 ] },
     { "id": 4, "type": "Engine Call",    "pos": [ 280.0, 0.0 ],
-      "s": "locomotion.move", "hasArg": true,
+      "s": "Gameplay.Locomotion.move", "hasArg": true,
       "params": [ { "name": "entity",    "type": 3 },
                   { "name": "direction", "type": 11 } ] },
     { "id": 5, "type": "Input Action",   "pos": [ -360.0, 300.0 ], "s": "Jump" },
     { "id": 6, "type": "Engine Call",    "pos": [ 280.0, 300.0 ],
-      "s": "locomotion.jump", "hasArg": true,
-      "params":  [ { "name": "entity", "type": 3 } ],
+      "s": "Gameplay.Locomotion.jump", "hasArg": true,
+      "params":  [ { "name": "entity", "type": 3 },
+                   { "name": "speed",  "type": 1 } ],
       "results": [ { "name": "jumped", "type": 2 } ] }
   ],
   "links": [
@@ -1084,6 +1057,25 @@ struct GraphBuilder
 	void def(int node, int dataInIndex, HorizonCode::Value v)
 	{ g.findNode(node)->pinDefaults[dataInIndex] = std::move(v); }
 };
+
+// Engine.Input's pins (Input.md): the enums by their registry key, the player an
+// object reference left unwired (= local player 1).
+const char* const kInputDeviceEnum = "engine:Input.InputDevice";
+const char* const kInputModeEnum   = "engine:Input.InputMode";
+constexpr int kKeyboardDevice = 0, kGamepadDevice = 1;   // InputDevice
+constexpr int kGameOnly = 0, kUIOnly = 2;                 // InputMode
+const HorizonCode::FuncParam kDeviceParam{ "device", HcPin::Enum, false, kInputDeviceEnum };
+const HorizonCode::FuncParam kModeParam{ "mode", HcPin::Enum, false, kInputModeEnum };
+const HorizonCode::FuncParam kPlayerParam{ "player", HcPin::Ref, false, "handle:Player" };
+// An enum argument as a constant node wired in, below the call it feeds (a pin
+// default of an enum is stored by entry name and would need the pin's key).
+void enumInto(GraphBuilder& b, int to, int kIn, int entry, const char* key)
+{
+	const HorizonCode::Node* t = b.g.findNode(to);
+	HorizonCode::Node n;
+	n.type = HorizonCode::NodeType::ConstEnum; n.typeName = key; n.f[0] = (float)entry;
+	b.data(b.add(std::move(n), t->x, t->y + 120.0f), 0, to, kIn);
+}
 
 // The elements the graph talks to, by id.
 struct SettingsMenuIds
@@ -1247,35 +1239,69 @@ std::string settingsMenuTreeJson(SettingsMenuIds& ids)
 	return HE::uiWidgetTreeToJson(t);
 }
 
+
 std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 {
 	using HorizonCode::Value;
 	GraphBuilder b;
 	const HorizonCode::FuncParam fDeadzone{ "deadzone", HcPin::Float };
+	// Settings (Thema 360): the window mode is an enum, the bus an audio-bus pin
+	// (HE::impl::kAudioBusTypeName).
+	const std::string kWindowModeEnum = "engine:Settings.Display.WindowMode";
+	const HorizonCode::FuncParam kBusParam{ "bus", HcPin::String, false, "audiobus" };
 
-	// The graphics combos' row names, index for index with their options.
-	auto names = [&](const char* var, const auto& entries)
+	// Graphics (Thema 360): the public API, one module per upscaling technology.
+	// The combos' orders ARE the enums': the upscaler combo is Rendering.Upscaler
+	// (Off, FSR, DLSS, XeSS, MetalFX), the quality combo each technology's mode
+	// minus Off (NativeAA … UltraPerformance = 1 … 5), the low-latency combo
+	// Off, On, On + Boost. A technology that is not running answers Off (0), so the
+	// SUM of a feature's mode over the technologies is the running one's.
+	static constexpr const char* kTechs[] = { "FSR", "DLSS", "XeSS", "MetalFX" };   // Upscaler 1..4
+	const std::string kUpscalerEnum = "engine:Rendering.Upscaler";
+	auto modeEnum = [](const std::string& tech, const char* feature)
+	{ return "engine:Rendering." + tech + "." + tech + feature + "Mode"; };
+	auto activeUpscaler = [&](float x, float y)
 	{
-		HorizonCode::Variable v;
-		v.name = var; v.type = HcPin::String; v.isArray = true;
-		for (const ComboEntry& c : entries) v.defaultItems.push_back(Value::ofString(c.name));
-		b.g.variables.push_back(std::move(v));
+		return b.call("Rendering.activeUpscaler", false, {},
+		              { { "upscaler", HcPin::Enum, false, kUpscalerEnum } }, x, y);
 	};
-	names("UpscalerNames", kUpscalerEntries);
-	names("UpscalerModeNames", kUpscalerModeEntries);
-	names("LowLatencyNames", kLowLatencyEntries);
-	auto getNames = [&](const char* var, float x, float y)
+	// The sum of `feature`'s mode over `techs`, as a Float (an Add chain).
+	auto modeSum = [&](const char* feature, const std::vector<std::string>& techs, float x, float y)
 	{
-		HorizonCode::Node n;
-		n.type = HorizonCode::NodeType::GetVariable; n.s = var; n.propType = HcPin::String; n.isArray = true;
-		return b.add(std::move(n), x, y);
+		int acc = -1;
+		for (size_t i = 0; i < techs.size(); ++i)
+		{
+			const std::string row = "Rendering." + techs[i] + "." + feature + ".mode";
+			const int m = b.call(row.c_str(), false, {},
+			                     { { "mode", HcPin::Enum, false, modeEnum(techs[i], feature) } }, x, y + 70.0f * i);
+			if (acc < 0) { acc = m; continue; }
+			HorizonCode::Node add; add.type = HorizonCode::NodeType::Add;
+			const int sum = b.add(std::move(add), x + 220.0f, y + 70.0f * i);
+			b.data(acc, 0, sum, 0);
+			b.data(m, 0, sum, 1);
+			acc = sum;
+		}
+		return acc;
 	};
-	auto arrayNode = [&](HorizonCode::NodeType type, float x, float y)
+	// Whether any of `techs` has `feature` available (an Or chain).
+	auto anyAvailable = [&](const char* feature, const std::vector<std::string>& techs, float x, float y)
 	{
-		HorizonCode::Node n;
-		n.type = type; n.propType = HcPin::String;
-		return b.add(std::move(n), x, y);
+		int acc = -1;
+		for (size_t i = 0; i < techs.size(); ++i)
+		{
+			const std::string row = "Rendering." + techs[i] + "." + feature + ".isAvailable";
+			const int a = b.call(row.c_str(), false, {}, { { "available", HcPin::Bool } }, x, y + 70.0f * i);
+			if (acc < 0) { acc = a; continue; }
+			HorizonCode::Node orN; orN.type = HorizonCode::NodeType::Or;
+			const int o = b.add(std::move(orN), x + 220.0f, y + 70.0f * i);
+			b.data(acc, 0, o, 0);
+			b.data(a, 0, o, 1);
+			acc = o;
+		}
+		return acc;
 	};
+	const std::vector<std::string> allTechs(std::begin(kTechs), std::end(kTechs));
+	const std::vector<std::string> lowLatencyTechs = { "DLSS", "FSR" };
 
 	// ── Refresh: every control shows what the settings say NOW ───────────────
 	// Setting a property fires no event, so this cannot write the values back
@@ -1284,11 +1310,10 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	{
 		struct Row { const char* id; const char* result; HcPin type; int elem; const char* prop; };
 		const Row rows[] = {
-			{ "input.stickDeadzone",          "deadzone",   HcPin::Float, ids.deadzone,    "Value"   },
-			{ "camera.stickSensitivityScale", "scale",      HcPin::Float, ids.sensitivity, "Value"   },
-			{ "camera.stickInvertY",          "invert",     HcPin::Bool,  ids.invert,      "Checked" },
-			{ "app.vsync",                    "enabled",    HcPin::Bool,  ids.vsync,       "Checked" },
-			{ "app.isFullscreen",             "fullscreen", HcPin::Bool,  ids.fullscreen,  "Checked" },
+			{ "Settings.Controls.stickDeadzone",        "deadzone", HcPin::Float, ids.deadzone,    "Value"   },
+			{ "Settings.Controls.stickLookSensitivity", "scale",    HcPin::Float, ids.sensitivity, "Value"   },
+			{ "Settings.Controls.isStickLookInvertY",   "invert",   HcPin::Bool,  ids.invert,      "Checked" },
+			{ "Settings.Display.isVSyncEnabled",        "enabled",  HcPin::Bool,  ids.vsync,       "Checked" },
 		};
 		int prev = refresh;
 		float x = 260.0f;
@@ -1301,7 +1326,22 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 			prev = set;
 			x += 240.0f;
 		}
-		const int vol = b.call("settings.volume", false, { { "bus", HcPin::String } },
+		// The fullscreen box: checked while the window mode is Fullscreen (the last
+		// entry of Settings.Display.WindowMode: Windowed, Borderless, Fullscreen).
+		{
+			const int mode = b.call("Settings.Display.windowMode", false, {},
+			                        { { "mode", HcPin::Enum, false, kWindowModeEnum } }, x, 160.0f);
+			HorizonCode::Node gt; gt.type = HorizonCode::NodeType::Greater;
+			const int full = b.add(std::move(gt), x, 260.0f);
+			b.data(mode, 0, full, 0);
+			b.def(full, 1, Value::ofFloat(1.0f));
+			const int set = b.setProp(ids.fullscreen, "Checked", HcPin::Bool, x, 0.0f);
+			b.data(full, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 240.0f;
+		}
+		const int vol = b.call("Settings.Audio.volume", false, { kBusParam },
 		                       { { "volume", HcPin::Float } }, x, 160.0f);
 		b.def(vol, 0, Value::ofString("Master"));
 		const int setVol = b.setProp(ids.volume, "Value", HcPin::Float, x, 0.0f);
@@ -1310,52 +1350,58 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		prev = setVol;
 		x += 240.0f;
 
-		// Graphics: each combo on the entry the setting is at (its index in the
-		// row names), frame generation checked above 1x; what this machine
-		// cannot run is greyed out.
-		const struct { const char* row; const char* var; int elem; } combos[] = {
-			{ "settings.upscaler",     "UpscalerNames",     ids.upscaler     },
-			{ "settings.upscalerMode", "UpscalerModeNames", ids.upscalerMode },
-			{ "settings.lowLatency",   "LowLatencyNames",   ids.lowLatency   },
-		};
-		for (const auto& c : combos)
+		// Graphics: each combo on the entry in force, what this machine cannot run
+		// greyed out.
 		{
-			const int get = b.call(c.row, false, {}, { { c.row == std::string("settings.upscaler") ? "name" : "mode",
-			                                             HcPin::String } }, x, 320.0f);
-			const int list = getNames(c.var, x, 240.0f);
-			const int idx = arrayNode(HorizonCode::NodeType::ArrayIndexOf, x, 160.0f);
-			b.data(list, 0, idx, 0);
-			b.data(get, 0, idx, 1);
-			const int set = b.setProp(c.elem, "Selected Index", HcPin::Int, x, 0.0f);
-			b.data(idx, 0, set, 0);
+			const int up = activeUpscaler(x, 160.0f);
+			const int set = b.setProp(ids.upscaler, "Selected Index", HcPin::Int, x, 0.0f);
+			b.data(up, 0, set, 0);
 			b.exec(prev, set);
 			prev = set;
 			x += 240.0f;
 		}
+		for (const auto& [feature, techs, elem] :
+		     { std::tuple<const char*, const std::vector<std::string>*, int>{ "Upscaling",  &allTechs,        ids.upscalerMode },
+		       std::tuple<const char*, const std::vector<std::string>*, int>{ "LowLatency", &lowLatencyTechs, ids.lowLatency } })
 		{
-			const int fg = b.call("settings.frameGeneration", false, {}, { { "multiplier", HcPin::Int } }, x, 240.0f);
+			const int sum = modeSum(feature, *techs, x, 220.0f);
+			int value = sum;
+			if (std::string(feature) == "Upscaling")   // the quality combo has no Off entry
+			{
+				HorizonCode::Node sub; sub.type = HorizonCode::NodeType::Subtract;
+				value = b.add(std::move(sub), x + 440.0f, 160.0f);
+				b.data(sum, 0, value, 0);
+				b.def(value, 1, Value::ofFloat(1.0f));
+			}
+			const int set = b.setProp(elem, "Selected Index", HcPin::Int, x, 0.0f);
+			b.data(value, 0, set, 0);
+			b.exec(prev, set);
+			prev = set;
+			x += 700.0f;
+		}
+		{
+			// Frame generation checked while the running technology generates any.
+			const int sum = modeSum("FrameGen", allTechs, x, 240.0f);
 			HorizonCode::Node gt; gt.type = HorizonCode::NodeType::Greater;
-			const int on = b.add(std::move(gt), x, 160.0f);
-			b.data(fg, 0, on, 0);
-			b.def(on, 1, Value::ofFloat(1.0f));
+			const int on = b.add(std::move(gt), x + 440.0f, 160.0f);
+			b.data(sum, 0, on, 0);
+			b.def(on, 1, Value::ofFloat(0.0f));
 			const int set = b.setProp(ids.frameGeneration, "Checked", HcPin::Bool, x, 0.0f);
 			b.data(on, 0, set, 0);
 			b.exec(prev, set);
 			prev = set;
-			x += 240.0f;
+			x += 700.0f;
 		}
-		const struct { const char* row; int elem; } enables[] = {
-			{ "settings.isFrameGenerationAvailable", ids.frameGeneration },
-			{ "settings.isLowLatencyAvailable",      ids.lowLatency      },
-		};
-		for (const auto& e : enables)
+		for (const auto& [feature, techs, elem] :
+		     { std::tuple<const char*, const std::vector<std::string>*, int>{ "FrameGen",   &allTechs,        ids.frameGeneration },
+		       std::tuple<const char*, const std::vector<std::string>*, int>{ "LowLatency", &lowLatencyTechs, ids.lowLatency } })
 		{
-			const int avail = b.call(e.row, false, {}, { { "available", HcPin::Bool } }, x, 160.0f);
-			const int set = b.setProp(e.elem, "Enabled", HcPin::Bool, x, 0.0f);
+			const int avail = anyAvailable(feature, *techs, x, 160.0f);
+			const int set = b.setProp(elem, "Enabled", HcPin::Bool, x, 0.0f);
 			b.data(avail, 0, set, 0);
 			b.exec(prev, set);
 			prev = set;
-			x += 240.0f;
+			x += 700.0f;
 		}
 	}
 	b.endFn();
@@ -1365,14 +1411,14 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	{
 		int prev = refreshBind;
 		float x = 260.0f;
-		for (const auto& [device, labelElem] : { std::pair<const char*, int>{ "keyboard", ids.bindKeyboardLabel },
-		                                        std::pair<const char*, int>{ "gamepad",  ids.bindGamepadLabel } })
+		for (const auto& [device, labelElem] : { std::pair<int, int>{ kKeyboardDevice, ids.bindKeyboardLabel },
+		                                        std::pair<int, int>{ kGamepadDevice,  ids.bindGamepadLabel } })
 		{
-			const int name = b.call("input.bindingName", false,
-			                        { { "action", HcPin::String }, { "device", HcPin::String } },
+			const int name = b.call("Input.Actions.bindingName", false,
+			                        { { "action", HcPin::String }, kDeviceParam, kPlayerParam },
 			                        { { "name", HcPin::String } }, x, 560.0f);
 			b.def(name, 0, Value::ofString("Jump"));
-			b.def(name, 1, Value::ofString(device));
+			enumInto(b, name, 1, device, kInputDeviceEnum);
 			const int set = b.setProp(labelElem, "Text", HcPin::String, x, 400.0f);
 			b.data(name, 0, set, 0);
 			b.exec(prev, set);
@@ -1396,7 +1442,8 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	// listens, the new binding once the key is let go.
 	{
 		const int ev = b.event("Tick", 0, 0.0f, y);
-		const int busy = b.call("input.isRebinding", false, {}, { { "rebinding", HcPin::Bool } }, 0.0f, y + 100.0f);
+		const int busy = b.call("Input.Actions.isRebinding", false, { kPlayerParam },
+		                        { { "rebinding", HcPin::Bool } }, 0.0f, y + 100.0f);
 		HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
 		const int branch = b.add(std::move(br), 260.0f, y);
 		const int r = b.callFn("RefreshBindings", 500.0f, y);
@@ -1417,48 +1464,95 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		b.data(ev, 0, c, argPin);
 		y += 160.0f;
 	};
-	wire(ids.deadzone,    "OnValueChanged", HcPin::Float, "input.setStickDeadzone", { fDeadzone }, 0);
-	wire(ids.sensitivity, "OnValueChanged", HcPin::Float, "camera.setStickSensitivityScale",
+	wire(ids.deadzone,    "OnValueChanged", HcPin::Float, "Settings.Controls.setStickDeadzone", { fDeadzone }, 0);
+	wire(ids.sensitivity, "OnValueChanged", HcPin::Float, "Settings.Controls.setStickLookSensitivity",
 	     { { "scale", HcPin::Float } }, 0);
-	wire(ids.invert,      "OnCheckChanged", HcPin::Bool,  "camera.setStickInvertY", { { "invert", HcPin::Bool } }, 0);
-	wire(ids.vsync,       "OnCheckChanged", HcPin::Bool,  "app.setVSync", { { "enabled", HcPin::Bool } }, 0);
-	wire(ids.fullscreen,  "OnCheckChanged", HcPin::Bool,  "app.setFullscreen", { { "fullscreen", HcPin::Bool } }, 0);
-	wire(ids.volume,      "OnValueChanged", HcPin::Float, "settings.setVolume",
-	     { { "bus", HcPin::String }, { "volume", HcPin::Float } }, 1, "Master");
-
-	// Graphics: the picked index → its row name → the setter, then Refresh. The
-	// setter refuses what this machine cannot run, and Refresh puts the combo
-	// back on the setting in force (an upscaler also changes what frame
-	// generation and the quality modes offer).
-	auto pick = [&](int elem, const char* var, const char* row, const char* param)
+	wire(ids.invert,      "OnCheckChanged", HcPin::Bool,  "Settings.Controls.setStickLookInvertY",
+	     { { "invert", HcPin::Bool } }, 0);
+	wire(ids.vsync,       "OnCheckChanged", HcPin::Bool,  "Settings.Display.setVSync", { { "enabled", HcPin::Bool } }, 0);
+	wire(ids.volume,      "OnValueChanged", HcPin::Float, "Settings.Audio.setVolume",
+	     { kBusParam, { "volume", HcPin::Float } }, 1, "Master");
+	// The fullscreen box: checked = Fullscreen (2), cleared = Windowed (0). The
+	// Bool becomes a number in the Multiply, and a number names an enum entry.
 	{
-		const int ev   = b.event("OnSelectionChanged", elem, 0.0f, y, HcPin::Int);
-		const int list = getNames(var, 0.0f, y + 100.0f);
-		const int at   = arrayNode(HorizonCode::NodeType::ArrayGet, 260.0f, y + 100.0f);
-		b.data(list, 0, at, 0);
-		b.data(ev, 0, at, 1);
-		const int c = b.call(row, true, { { param, HcPin::String } }, {}, 300.0f, y);
-		b.data(at, 0, c, 0);
+		const int ev = b.event("OnCheckChanged", ids.fullscreen, 0.0f, y, HcPin::Bool);
+		HorizonCode::Node mul; mul.type = HorizonCode::NodeType::Multiply;
+		const int mode = b.add(std::move(mul), 300.0f, y + 100.0f);
+		b.data(ev, 0, mode, 0);
+		b.def(mode, 1, Value::ofFloat(2.0f));
+		const int c = b.call("Settings.Display.setWindowMode", true,
+		                     { { "mode", HcPin::Enum, false, kWindowModeEnum } }, {}, 560.0f, y);
+		b.data(mode, 0, c, 0);
+		b.exec(ev, c);
+		y += 200.0f;
+	}
+
+	// Graphics: the picked entry → the public API's setter, then Refresh. A setter
+	// refuses what this machine cannot run, and Refresh puts the combo back on the
+	// setting in force (a technology also changes what its features offer).
+	{
+		// The upscaler: the index IS the Rendering.Upscaler value.
+		const int ev = b.event("OnSelectionChanged", ids.upscaler, 0.0f, y, HcPin::Int);
+		const int c = b.call("Rendering.setActiveUpscaler", true,
+		                     { { "upscaler", HcPin::Enum, false, kUpscalerEnum } }, {}, 300.0f, y);
+		b.data(ev, 0, c, 0);
 		const int r = b.callFn("Refresh", 560.0f, y);
 		b.exec(ev, c); b.exec(c, r);
 		y += 200.0f;
-	};
-	pick(ids.upscaler,     "UpscalerNames",     "settings.setUpscaler",     "name");
-	pick(ids.upscalerMode, "UpscalerModeNames", "settings.setUpscalerMode", "mode");
-	pick(ids.lowLatency,   "LowLatencyNames",   "settings.setLowLatency",   "mode");
-	// Frame generation on = 2x, the one every frame-generating upscaler offers
-	// (3x/4x DLSS-G is a script's choice: settings.frameGenerationModes).
+	}
+	// A feature of the RUNNING technology: Switch on the active upscaler, and the
+	// matching technology's setMode with `value` (the event's argument, plus
+	// `offset`), then Refresh.
+	auto perTechnology = [&](int elem, const char* event, HcPin arg, const char* feature, float offset)
 	{
-		const int ev = b.event("OnCheckChanged", ids.frameGeneration, 0.0f, y, HcPin::Bool);
+		const int ev = b.event(event, elem, 0.0f, y, arg);
+		HorizonCode::Node sw; sw.type = HorizonCode::NodeType::SwitchOnEnum; sw.typeName = kUpscalerEnum;
+		for (const char* e : { "Off", "FSR", "DLSS", "XeSS", "MetalFX" })
+		{ HorizonCode::FuncParam p; p.name = e; p.type = HcPin::Exec; sw.params.push_back(p); }
+		const int swId = b.add(std::move(sw), 260.0f, y);
+		const int up = activeUpscaler(260.0f, y + 160.0f);
+		b.data(up, 0, swId, 0);
+		b.exec(ev, swId);
+		// Through an Add even with no offset: a Bool (the frame-generation box)
+		// becomes a number there, and a number can name an enum entry.
+		HorizonCode::Node add; add.type = HorizonCode::NodeType::Add;
+		const int value = b.add(std::move(add), 300.0f, y + 260.0f);
+		b.data(ev, 0, value, 0);
+		b.def(value, 1, Value::ofFloat(offset));
+		float by = y;
+		for (size_t k = 0; k < std::size(kTechs); ++k, by += 140.0f)
+		{
+			const std::string tech = kTechs[k];
+			const std::string row = "Rendering." + tech + "." + feature + ".setMode";
+			const int c = b.call(row.c_str(), true, { { "mode", HcPin::Enum, false, modeEnum(tech, feature) } },
+			                     {}, 560.0f, by);
+			b.data(value, 0, c, 0);
+			const int r = b.callFn("Refresh", 820.0f, by);
+			b.exec(swId, c, /*the entry after Off*/ static_cast<int>(k) + 1);
+			b.exec(c, r);
+		}
+		y += 140.0f * std::size(kTechs) + 120.0f;
+	};
+	perTechnology(ids.upscalerMode,    "OnSelectionChanged", HcPin::Int,  "Upscaling", 1.0f);   // no Off entry
+	perTechnology(ids.frameGeneration, "OnCheckChanged",     HcPin::Bool, "FrameGen",  0.0f);   // true = X2
+	// Low latency is the GPU's, not the upscaler's: NVIDIA Reflex where it runs,
+	// else AMD Anti-Lag 2.
+	{
+		const int ev = b.event("OnSelectionChanged", ids.lowLatency, 0.0f, y, HcPin::Int);
 		HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
 		const int branch = b.add(std::move(br), 260.0f, y);
+		const int reflex = b.call("Rendering.DLSS.LowLatency.isAvailable", false, {},
+		                          { { "available", HcPin::Bool } }, 260.0f, y + 140.0f);
+		b.data(reflex, 0, branch, 0);
 		b.exec(ev, branch);
-		b.data(ev, 0, branch, 0);
 		float by = y;
 		for (int k = 0; k < 2; ++k, by += 140.0f)
 		{
-			const int c = b.call("settings.setFrameGeneration", true, { { "multiplier", HcPin::Int } }, {}, 520.0f, by);
-			b.def(c, 0, Value::ofInt(k == 0 ? 2 : 1));
+			const std::string tech = k == 0 ? "DLSS" : "FSR";
+			const std::string row = "Rendering." + tech + ".LowLatency.setMode";
+			const int c = b.call(row.c_str(), true, { { "mode", HcPin::Enum, false, modeEnum(tech, "LowLatency") } },
+			                     {}, 520.0f, by);
+			b.data(ev, 0, c, 0);
 			const int r = b.callFn("Refresh", 780.0f, by);
 			b.exec(branch, c, /*True, False*/ k);
 			b.exec(c, r);
@@ -1467,27 +1561,27 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	}
 
 	// A rebind button: start listening on its device, and say so on the button.
-	auto rebind = [&](int button, int labelElem, const char* device, const char* prompt)
+	auto rebind = [&](int button, int labelElem, int device, const char* prompt)
 	{
 		const int ev = b.event("OnClicked", button, 0.0f, y);
-		const int c  = b.call("input.rebindBegin", true,
-		                      { { "action", HcPin::String }, { "device", HcPin::String } },
+		const int c  = b.call("Input.Actions.beginRebind", true,
+		                      { { "action", HcPin::String }, kDeviceParam, kPlayerParam },
 		                      { { "ok", HcPin::Bool } }, 300.0f, y);
 		b.def(c, 0, Value::ofString("Jump"));
-		b.def(c, 1, Value::ofString(device));
+		enumInto(b, c, 1, device, kInputDeviceEnum);
 		const int set = b.setProp(labelElem, "Text", HcPin::String, 600.0f, y);
 		b.def(set, 0, Value::ofString(prompt));
 		b.exec(ev, c); b.exec(c, set);
 		y += 160.0f;
 	};
-	rebind(ids.bindKeyboard, ids.bindKeyboardLabel, "keyboard", "Press a key...");
-	rebind(ids.bindGamepad,  ids.bindGamepadLabel,  "gamepad",  "Press a button...");
+	rebind(ids.bindKeyboard, ids.bindKeyboardLabel, kKeyboardDevice, "Press a key...");
+	rebind(ids.bindGamepad,  ids.bindGamepadLabel,  kGamepadDevice,  "Press a button...");
 
 	// Reset: the project's settings and bindings again (applied, not yet saved).
 	{
 		const int ev = b.event("OnClicked", ids.reset, 0.0f, y);
-		const int c1 = b.call("settings.resetToDefaults", true, {}, {}, 300.0f, y);
-		const int c2 = b.call("input.resetBindings", true, {}, {}, 560.0f, y);
+		const int c1 = b.call("Settings.reset", true, {}, {}, 300.0f, y);
+		const int c2 = b.call("Input.Actions.resetBindings", true, { kPlayerParam }, {}, 560.0f, y);
 		const int r1 = b.callFn("Refresh", 820.0f, y);
 		const int r2 = b.callFn("RefreshBindings", 1060.0f, y);
 		b.exec(ev, c1); b.exec(c1, c2); b.exec(c2, r1); b.exec(r1, r2);
@@ -1498,10 +1592,11 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	// controller shows the same instance again next time.
 	{
 		const int ev = b.event("OnClicked", ids.back, 0.0f, y);
-		const int s1 = b.call("settings.save", true, {}, { { "ok", HcPin::Bool } }, 300.0f, y);
-		const int s2 = b.call("input.saveBindings", true, {}, { { "ok", HcPin::Bool } }, 560.0f, y);
-		const int m  = b.call("input.setModeGameOnly", true, {}, {}, 820.0f, y);
-		const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 1080.0f, y);
+		const int s1 = b.call("Settings.save", true, {}, { { "ok", HcPin::Bool } }, 300.0f, y);
+		const int s2 = b.call("Input.Actions.saveBindings", true, { kPlayerParam }, { { "ok", HcPin::Bool } }, 560.0f, y);
+		const int m  = b.call("Input.Routing.setMode", true, { kModeParam }, {}, 820.0f, y);
+		enumInto(b, m, 0, kGameOnly, kInputModeEnum);
+		const int cur = b.call("UI.Cursor.setVisible", true, { { "visible", HcPin::Bool } }, {}, 1080.0f, y);
 		b.def(cur, 0, Value::ofBool(false));
 		HorizonCode::Node self; self.type = HorizonCode::NodeType::GetSelf;
 		const int selfId = b.add(std::move(self), 1080.0f, y + 120.0f);
@@ -1526,7 +1621,7 @@ std::string controllerGraphWithMenu(bool& ok)
 	ok = HorizonCode::fromJson(kControllerGraph, b.g);
 	if (!ok) return kControllerGraph;
 
-	constexpr int kPossess = 4;   // the Engine Call player.possess in the literal
+	constexpr int kPossess = 4;   // the Engine Call Gameplay.Player.possess in the literal
 
 	HorizonCode::Variable var;
 	var.name = "SettingsMenu"; var.type = HcPin::Ref;
@@ -1551,12 +1646,13 @@ std::string controllerGraphWithMenu(bool& ok)
 	HorizonCode::Node show;
 	show.type = HorizonCode::NodeType::ShowWidget;
 	const int showId = b.add(std::move(show), 20.0f, 360.0f);
-	const int refresh = b.call("widget.callFunction", true,
-	                           { { "widget", HcPin::Ref }, { "function", HcPin::String } },
+	const int refresh = b.call("UI.Widget.callFunction", true,
+	                           { { "widget", HcPin::Ref }, { "name", HcPin::String } },
 	                           { { "ok", HcPin::Bool } }, 260.0f, 360.0f);
 	b.def(refresh, 1, Value::ofString("Refresh"));
-	const int ui  = b.call("input.setModeUIOnly", true, {}, {}, 520.0f, 360.0f);
-	const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 780.0f, 360.0f);
+	const int ui  = b.call("Input.Routing.setMode", true, { kModeParam }, {}, 520.0f, 360.0f);
+	enumInto(b, ui, 0, kUIOnly, kInputModeEnum);
+	const int cur = b.call("UI.Cursor.setVisible", true, { { "visible", HcPin::Bool } }, {}, 780.0f, 360.0f);
 	b.def(cur, 0, Value::ofBool(true));
 	b.exec(menuId, showId, /*Pressed*/ 0);
 	b.data(getId, 0, showId, 0);
@@ -1569,6 +1665,50 @@ std::string controllerGraphWithMenu(bool& ok)
 	return HorizonCode::toJson(b.g);
 }
 } // namespace
+
+bool writeNativeClass(const std::string& projectRoot, const std::string& className,
+                      const std::string& baseClass, std::string* outCreatedHeaderPath,
+                      const std::string& target)
+{
+	const fs::path source  = fs::path(projectRoot) / "Source";
+	const fs::path content = fs::path(projectRoot) / "Content";
+	const std::string base = HE::tools::cppIdentifier(className);
+	std::string name = base;
+	int counter = 1;
+	while (fs::exists(source / (name + ".h")) || fs::exists(source / (name + ".cpp")) ||
+	       fs::exists(content / (name + ".hasset")))
+		name = base + std::to_string(counter++);
+	const fs::path header = source / (name + ".h");
+	const fs::path body   = source / (name + ".cpp");
+	std::error_code ec;
+	fs::create_directories(source, ec);
+	if (!writeTextFile(header, CppScaffold::nativeClassHeader(name, baseClass))) return false;
+	if (!writeTextFile(body,   CppScaffold::nativeClassSource(name, baseClass))) return false;
+	// The class asset: what a Script component, the player setup and the build's
+	// registration name the class by. An empty graph — the class is the C++ one.
+	std::vector<std::pair<uint32_t, std::string>> chunks = {
+		{ HAsset::CHUNK_HCGR, HorizonCode::toJson(HorizonCode::Graph{}) },
+		{ HAsset::CHUNK_HCNC, name + "\n" + name + ".h" + (target.empty() ? std::string() : "\n" + target) },
+	};
+	if (!baseClass.empty() && baseClass != "Object")
+		chunks.push_back({ HAsset::CHUNK_HCBC, baseClass });
+	if (!writeChunkedAsset(content / (name + ".hasset"), name + ".hasset", name,
+	                       HE::AssetType::HorizonCodeClass, chunks))
+		return false;
+	if (outCreatedHeaderPath) *outCreatedHeaderPath = header.string();
+	return true;
+}
+
+bool writeNativeLevelScript(const std::string& projectRoot, const std::string& sceneRelativePath)
+{
+	const std::string stem = fs::path(sceneRelativePath).stem().string();
+	const std::string name = HE::tools::cppIdentifier(stem) + "LevelScript";
+	// Idempotent: a level that has its script keeps it.
+	if (fs::exists(fs::path(projectRoot) / "Source" / (name + ".h"))) return true;
+	return writeNativeClass(projectRoot, name, "LevelScript", nullptr,
+	                        fs::path(sceneRelativePath).generic_string());
+}
+
 
 bool scaffoldThirdPersonProject(const std::string& projectRoot)
 {
@@ -1590,11 +1730,11 @@ bool scaffoldThirdPersonProject(const std::string& projectRoot)
 		HE_LOG_WARN(Config, "%s", "Third-person template: could not wire the settings menu "
 		                          "into the controller graph");
 	ok &= menuWired;
-	ok &= writeChunkedAsset(content / "Gameplay" / "PlayerController.hasset",
-	                        "Gameplay/PlayerController.hasset", "PlayerController",
+	ok &= writeChunkedAsset(content / "Gameplay" / "Player.hasset",
+	                        "Gameplay/Player.hasset", "Player",
 	                        HE::AssetType::HorizonCodeClass,
 	                        { { HAsset::CHUNK_HCGR, controllerGraph },
-	                          { HAsset::CHUNK_HCBC, "PlayerController" } });
+	                          { HAsset::CHUNK_HCBC, "Player" } });
 	ok &= writeChunkedAsset(content / "Gameplay" / "PlayerCharacter.hasset",
 	                        "Gameplay/PlayerCharacter.hasset", "PlayerCharacter",
 	                        HE::AssetType::HorizonCodeClass,
@@ -1683,19 +1823,21 @@ bool scaffoldCppProject(const std::string& projectRoot,
                         const std::string& projectName,
                         const std::string& startupSceneName)
 {
+	// A C++ project is native classes (Thema 360): the game instance and the
+	// startup level's script, each a class deriving from the engine's and a class
+	// asset naming it. The engine generates their registration before each build,
+	// so nothing in Source/ is boilerplate.
 	const fs::path source = fs::path(projectRoot) / "Source";
 	std::error_code ec;
 	fs::create_directories(source, ec);
+	const std::string id = HE::tools::cppIdentifier(projectName);
 
 	bool ok = true;
-	ok &= writeTextFileIfAbsent(source / "GameLogicRuntime.h",  CppScaffold::runtimeHeader());
-	ok &= writeTextFileIfAbsent(source / "GameLogicRuntime.cpp", CppScaffold::runtimeSource());
-	ok &= writeTextFileIfAbsent(source / "GameInstance.h",      CppScaffold::gameInstanceHeader());
-	ok &= writeTextFileIfAbsent(source / "GameInstance.cpp",    CppScaffold::gameInstanceSource());
-	ok &= writeTextFileIfAbsent(source / "GameLogic.cpp",       CppScaffold::gameLogicSource(startupSceneName));
-	ok &= writeTextFileIfAbsent(source / "CMakeLists.txt",      CppScaffold::cmakeLists(HE::tools::cppIdentifier(projectName)));
-	ok &= writeTextFileIfAbsent(source / "README.md",          CppScaffold::readme(projectName));
-	ok &= writeCppLevelScript(projectRoot, startupSceneName);
+	ok &= writeTextFileIfAbsent(source / "CMakeLists.txt", CppScaffold::cmakeLists(id));
+	ok &= writeTextFileIfAbsent(source / "README.md",      CppScaffold::readme(projectName));
+	if (!fs::exists(source / (id + "GameInstance.h")))
+		ok &= writeNativeClass(projectRoot, id + "GameInstance", "GameInstance");
+	ok &= writeNativeLevelScript(projectRoot, startupSceneName + ".hescene");
 	return ok;
 }
 

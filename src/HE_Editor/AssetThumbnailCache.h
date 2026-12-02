@@ -164,7 +164,7 @@ namespace AssetThumbnailCache
 
 	// A widget asset is a layout tree, so its tile is the widget really laid out
 	// and drawn — instantiated through WidgetManager, the same path
-	// horizon.createWidget takes. Laid out for a SQUARE viewport of the tile
+	// Engine.UI.Widget.create takes. Laid out for a SQUARE viewport of the tile
 	// size, so a 16:9 design composes differently than in game; every
 	// alternative distorts something, and this at least shows the real elements,
 	// colours and text. `relPath` is content-relative. Public for tests.

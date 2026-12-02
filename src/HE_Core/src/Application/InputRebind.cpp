@@ -228,7 +228,7 @@ bool BindingCapture::heldNow(const Input& input, const MouseFrame& mouse) const
 	if (m_captured.key != SDL_SCANCODE_UNKNOWN) return keyDown(input, m_captured.key);
 	if (m_captured.gamepadButton != SDL_GAMEPAD_BUTTON_INVALID)
 		return padDown(input, m_captured.gamepadButton);
-	if (m_captured.mouseButton >= 0) return (mouse.buttons >> m_captured.mouseButton) & 1u;
+	if (m_captured.mouseButton >= 0) return mouseBindingDown(mouse, m_captured.mouseButton);
 	return false;
 }
 
@@ -273,6 +273,9 @@ BindingCapture::Result BindingCapture::update(const Input& input, const MouseFra
 			for (int mb = 0; mb < kMouseButtonCount && what == Result::None; ++mb)
 				if (((mouse.buttons >> mb) & 1u) && !((m_mouse >> mb) & 1u))
 				{ hit.mouseButton = mb; what = Result::Captured; }
+			// A wheel notch: nothing is "already down" to snapshot, the turn is the answer.
+			for (int mb = kMouseWheelUp; mb < kMouseBindableCount && what == Result::None; ++mb)
+				if (mouseBindingDown(mouse, mb)) { hit.mouseButton = mb; what = Result::Captured; }
 		}
 		else
 		{

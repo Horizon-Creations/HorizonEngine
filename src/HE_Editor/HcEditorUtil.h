@@ -11,7 +11,8 @@ class ContentManager;
 namespace HorizonCode { enum class PinType : std::uint8_t; enum class NodeType : std::uint8_t;
                         enum class ContainerKind : std::uint8_t;
                         struct Graph; struct Node; struct Variable; struct Value; }
-namespace HE::api { struct ApiFn; }
+namespace HE::impl { struct ApiFn; }
+namespace HE { struct EnumDef; }
 
 // Small editor helper: enumerate the project's assets of a given type (for the
 // asset/object picker dropdowns — HorizonCode classes, widgets, textures, …).
@@ -89,6 +90,10 @@ namespace HcEditorUtil
 	// half of the old scene/save-field pickers that was worth keeping.
 	const char* engineParamHint(const HorizonCode::Node& n);
 
+	// What a bit-flags enum pin (EnumDef::flags) shows for a value: its entries
+	// joined with " | ", bits no entry names as a number, "(none)" for 0.
+	std::string enumFlagsLabel(const HE::EnumDef& def, int value);
+
 	// What a STRING parameter of an engine call is allowed to be, when the
 	// answer is a list: the easing curves, a play direction, the project's
 	// scenes, its HorizonCode classes, a savegame template's fields.
@@ -114,6 +119,10 @@ namespace HcEditorUtil
 	// only, plus a look at ContentManager's cached file index.
 	bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
 	                           ContentManager* cm);
+	// Where an audio-bus pin (HE::impl::kAudioBusTypeName) gets its dropdown: the
+	// open project's buses, Master first. The editor sets it once; unset, the pin
+	// is a text box.
+	void setAudioBusSource(std::function<std::vector<std::string>()> source);
 
 	// ── HC class registry ─────────────────────────────────────────────────────
 	// The public interface of one HorizonCode class the editor knows about — an
@@ -326,13 +335,13 @@ namespace HcEditorUtil
 	// Closes the session: settles which entry the highlight lands on next frame.
 	void searchMenuEnd();
 
-	// Draws the HE::api engine registry as an add-menu section: entries grouped by
+	// Draws the HE::impl engine registry as an add-menu section: entries grouped by
 	// category, filtered by `lowerQuery` (already lowercased; empty = show all).
 	// Returns the picked registry id when a selectable is clicked this frame, else
-	// "". The caller resolves it via HE::api::find and builds an EngineCall node
+	// "". The caller resolves it via HE::impl::find and builds an EngineCall node
 	// (copying the descriptor's isExec → hasArg and params/results onto the node).
 	// Entries go through searchMenuItem, so they join the keyboard ranking.
-	// `allowedGroups` restricts which HE::api groups are offered ("player",
+	// `allowedGroups` restricts which HE::impl groups are offered ("player",
 	// "math", …). Empty = everything, which is what every general-purpose editor
 	// passes. See HcGraphHost::MenuOpts::apiGroups.
 	//
@@ -354,7 +363,7 @@ namespace HcEditorUtil
 	                                             const std::vector<const char*>& allowedGroups = {});
 
 	// Is this api id in `allowedGroups`? Empty list = yes. Thin pass-through to
-	// HE::api::groupAllowed, which is where the rule lives — the two menus that
+	// HE::impl::groupAllowed, which is where the rule lives — the two menus that
 	// use it must not be able to disagree.
 	bool apiGroupAllowed(const char* apiId, const std::vector<const char*>& allowedGroups);
 	// Readable title for an EngineCall node ("Sine" for math.sin) — the registry's
@@ -459,10 +468,10 @@ namespace HcEditorUtil
 	// pins are the real ones, which a bare template probe does not have.
 	int dragMatchPinOn(const HorizonCode::Node& n, HorizonCode::PinType dragType,
 	                   HorizonCode::ContainerKind dragCtr, bool srcIsInput, bool srcIsExec);
-	// Same for an HE::api registry entry (an EngineCall node built from it).
+	// Same for an HE::impl registry entry (an EngineCall node built from it).
 	// The registry has no Set/Map parameters at all, so an api pin matches only a
 	// scalar or an array drag.
-	int dragMatchApiPin(const HE::api::ApiFn& fn, HorizonCode::PinType dragType,
+	int dragMatchApiPin(const HE::impl::ApiFn& fn, HorizonCode::PinType dragType,
 	                    HorizonCode::ContainerKind dragCtr, bool srcIsInput, bool srcIsExec);
 
 	// "Return from <fn>" picker for a FunctionReturn node's details — lists the
@@ -498,4 +507,11 @@ namespace HcEditorUtil
 	// gray, reference/object nodes purple, and data nodes (Get/Set/Const) colored
 	// by their value type so a Bool getter is always red, a Float getter green, …
 	std::uint32_t nodeHeaderColor(const HorizonCode::Node& n);
+	// Design B (Thema 360): a node of the public engine API (Engine::<Module>::…)
+	// has a slate header, a stripe in its MODULE's colour and the module's tag.
+	// One row per module; `tag` empty = not a public engine-API node.
+	struct EngineModuleStyle { const char* module; const char* tag; std::uint32_t color; };
+	const std::vector<EngineModuleStyle>& engineModuleStyles();
+	// The style for a node (an EngineCall naming a public-API row), or nullptr.
+	const EngineModuleStyle* engineModuleStyleOf(const HorizonCode::Node& n);
 }

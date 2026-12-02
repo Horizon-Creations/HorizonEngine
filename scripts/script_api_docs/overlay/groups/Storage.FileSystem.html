@@ -1,0 +1,64 @@
+          <p>
+            Relative paths point into the game's own data folder, the sandbox;
+            <code>..</code> cannot leave it. An absolute path works only for a file
+            or folder the user picked in a <a href="#UI-Dialog">file dialog</a>, or
+            when the project allows <a href="#permissions">Files outside the
+            project</a>. Anything else fails with the call's “failed” value and a
+            log line that names the path.
+          </p>
+          <p>
+            Where the sandbox is: in the editor, the <code>Saved</code> folder next
+            to the project file. In the exported game, a per-user folder named
+            after the project, <code>HorizonCreations/&lt;Project&gt;/Saved</code>
+            under <code>%APPDATA%</code> on Windows,
+            <code>~/Library/Application Support</code> on macOS and
+            <code>~/.local/share</code> on Linux. Savegames
+            (<code>Saves/</code>) and <a href="#Storage-Prefs">Storage.Prefs</a>
+            (<code>Prefs.json</code>) live there too, so these functions can see
+            and delete them.
+          </p>
+          <ul>
+            <li>
+              <code>writeText</code> creates missing folders on the way and
+              overwrites. <code>readText</code> returns an empty string for a
+              missing file; ask <code>exists</code> to tell it from an empty one.
+            </li>
+            <li>
+              <code>copy</code> copies files only and never overwrites: it returns
+              <code>false</code> when the target exists. <code>rename</code> also
+              moves, works for folders, and <strong>does</strong> overwrite an
+              existing file at the target, without asking.
+            </li>
+            <li>
+              <code>remove</code> deletes files only, never a folder.
+              <code>makeDirectory</code> returns <code>true</code> when the folder
+              already exists.
+            </li>
+            <li>
+              An empty path means the top of the sandbox for <code>list</code>
+              and <code>watch</code>, and is refused everywhere else.
+              <code>list</code> gives the sorted names one level deep.
+            </li>
+            <li>
+              <code>size</code> and <code>modifiedTime</code> return
+              <code>-1</code> for anything that is not there, and
+              <code>size</code> also for a folder. Both are doubles: a size is
+              exact in bytes, and <code>modifiedTime</code> is in seconds since
+              1970 like <a href="#Core-DateTime">Core.DateTime</a>'s
+              <code>now</code>.
+            </li>
+          </ul>
+          <div class="callout note">
+            <span class="callout-icon">◆</span>
+            <p>
+              <code>watch</code> returns a <code>FileWatch</code>; from then on a
+              change to the file, or to a folder's immediate contents, fires
+              <code>onFileChanged(self, path)</code> in Lua and Python, the
+              GameInstance's <em>On File Changed</em> and the level script's,
+              with the path spelled as <code>watch</code> got it. It works in the
+              editor's Play as in the exported game. Paths are checked about once
+              a second, so it is for reacting, not for timing. At most 32 watches
+              run at once; <code>stop()</code> on the FileWatch ends one, and an
+              invalid FileWatch means the path was out of reach.
+            </p>
+          </div>

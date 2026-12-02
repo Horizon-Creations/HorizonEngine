@@ -799,6 +799,17 @@ GraphEditor::Model buildModel(const Host& h)
 		return n ? h.title(*n) : std::string(); };
 	m.headerColor = [&graph](int id){ const HC::Node* n = graph.findNode(id);
 		return n ? HcEditorUtil::nodeHeaderColor(*n) : GraphEditor::categoryColor(""); };
+	// Design B: an engine-API node's module, as a stripe and a tag.
+	m.headerStripe = [&graph](int id) -> ImU32 {
+		const HC::Node* n = graph.findNode(id);
+		const auto* st = n ? HcEditorUtil::engineModuleStyleOf(*n) : nullptr;
+		return st ? st->color : 0;
+	};
+	m.headerTag = [&graph](int id) -> std::string {
+		const HC::Node* n = graph.findNode(id);
+		const auto* st = n ? HcEditorUtil::engineModuleStyleOf(*n) : nullptr;
+		return st ? std::string(st->tag) : std::string();
+	};
 	m.pins = [&graph](int id){ const HC::Node* n = graph.findNode(id);
 		return n ? nodePins(*n) : std::vector<GraphEditor::Pin>{}; };
 	m.links = [&h, &graph]{ std::vector<std::array<int,4>> ls; ls.reserve(graph.links.size());
@@ -1185,15 +1196,15 @@ int drawAddMenuTail(const Host& h, const std::string& q)
 		h.menus ? h.menus->apiGroups : std::vector<const char*>{};
 	auto createEngineCall = [&](const std::string& id)
 	{
-		const HE::api::ApiFn* fn = HE::api::find(id);
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
 		if (!fn) return;
 		const int nid = addNode(graph, NT::EngineCall, drop, h.currentGraph);
 		HC::Node* nn = graph.findNode(nid);
 		nn->s = fn->id;
 		nn->hasArg = fn->isExec;             // exec node vs pure data node
 		nn->params.clear(); nn->results.clear();
-		for (const auto& p : fn->params)  nn->params.push_back(HE::api::toFuncParam(p));
-		for (const auto& r : fn->results) nn->results.push_back(HE::api::toFuncParam(r));
+		for (const auto& p : fn->params)  nn->params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn->results) nn->results.push_back(HE::impl::toFuncParam(r));
 		created = nid;
 	};
 
@@ -1613,7 +1624,7 @@ int drawPinDragMenu(const Host& h, int srcNode, int srcPin, bool srcInput, const
 		}
 
 		// What the reference INHERITS: the members its engine base class brings
-		// with it. They are HE::api registry rows, not nodes in any graph, so
+		// with it. They are HE::impl registry rows, not nodes in any graph, so
 		// picking one inserts an Engine Call already wired to this reference —
 		// which is why the base class needs no dispatch machinery of its own.
 		{
@@ -1623,7 +1634,7 @@ int drawPinDragMenu(const Host& h, int srcNode, int srcPin, bool srcInput, const
 			for (const auto& m : HC::engineClassMembers(base))
 			{
 				if (!matches(m.label)) continue;
-				const HE::api::ApiFn* fn = HE::api::find(m.apiId);
+				const HE::impl::ApiFn* fn = HE::impl::find(m.apiId);
 				if (!fn) continue;   // a typo in the table; a test guards it too
 				if (!eh) { ImGui::TextDisabled("Inherited"); eh = true; }
 				if (!HcEditorUtil::searchMenuItem(m.label)) continue;
@@ -1631,8 +1642,8 @@ int drawPinDragMenu(const Host& h, int srcNode, int srcPin, bool srcInput, const
 				HC::Node* nn = graph.findNode(id);
 				nn->s = m.apiId;
 				nn->hasArg = fn->isExec;
-				for (const auto& p : fn->params)  nn->params.push_back(HE::api::toFuncParam(p));
-				for (const auto& r : fn->results) nn->results.push_back(HE::api::toFuncParam(r));
+				for (const auto& p : fn->params)  nn->params.push_back(HE::impl::toFuncParam(p));
+				for (const auto& r : fn->results) nn->results.push_back(HE::impl::toFuncParam(r));
 				// Wire this reference into the parameter that takes the target,
 				// so the node arrives usable rather than as one more thing to
 				// connect.
@@ -1775,7 +1786,7 @@ int drawPinDragMenu(const Host& h, int srcNode, int srcPin, bool srcInput, const
 	// ── Engine API calls with a compatible pin ─────────────────────────────
 	{
 		bool eh = false;
-		for (const HE::api::ApiFn& fn : HE::api::registry())
+		for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		{
 			// Same allow-list as the add menu — this is the second half of the
 			// restriction, and skipping it here would make the first half a
@@ -1791,8 +1802,8 @@ int drawPinDragMenu(const Host& h, int srcNode, int srcPin, bool srcInput, const
 				HC::Node* nn = graph.findNode(id);
 				nn->s = fn.id; nn->hasArg = fn.isExec;
 				nn->params.clear(); nn->results.clear();
-				for (const auto& p : fn.params)  nn->params.push_back(HE::api::toFuncParam(p));
-				for (const auto& r : fn.results) nn->results.push_back(HE::api::toFuncParam(r));
+				for (const auto& p : fn.params)  nn->params.push_back(HE::impl::toFuncParam(p));
+				for (const auto& r : fn.results) nn->results.push_back(HE::impl::toFuncParam(r));
 				wireAt(id, pin); created = id; ImGui::CloseCurrentPopup();
 			}
 		}
@@ -2527,15 +2538,15 @@ void drawQuickPickPopup(const Host& h)
 		ImGui::BeginChild("##qpEngineList", ImVec2(240.0f, 300.0f));
 		if (std::string picked = HcEditorUtil::drawEngineApiMenu(q); !picked.empty())
 		{
-			if (const HE::api::ApiFn* fn = HE::api::find(picked))
+			if (const HE::impl::ApiFn* fn = HE::impl::find(picked))
 			{
 				const int id = addNode(graph, NT::EngineCall, s_pick.pos, h.currentGraph);
 				HC::Node* nn = graph.findNode(id);
 				nn->s = fn->id;
 				nn->hasArg = fn->isExec;             // exec node vs pure data node
 				nn->params.clear(); nn->results.clear();
-				for (const auto& p : fn->params)  nn->params.push_back(HE::api::toFuncParam(p));
-				for (const auto& r : fn->results) nn->results.push_back(HE::api::toFuncParam(r));
+				for (const auto& p : fn->params)  nn->params.push_back(HE::impl::toFuncParam(p));
+				for (const auto& r : fn->results) nn->results.push_back(HE::impl::toFuncParam(r));
 				selectNode(h, id);
 				h.onEdit(true);
 			}

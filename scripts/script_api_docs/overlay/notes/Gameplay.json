@@ -1,0 +1,34 @@
+{
+  "_comment": "Hand-written additions per row id of Gameplay, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Gameplay.Locomotion.move": {
+    "note": "Does nothing, silently, on an entity without a Movement component.",
+    "examples": {
+      "file": "player_move",
+      "lua": "local M = {}\n\n-- On a Player Character. \"Move\" is an Axis2D input action (the WASD\n-- preset: W is +y), \"Sprint\" and \"Jump\" are button actions.\nfunction M.onTick(self, dt)\n    local loco = self.entity:locomotion()\n    local m = Engine.Input.Actions.axis2D(\"Move\")   -- an Engine.Vec2\n    -- Forward is -Z. With the Camera move space (the Player Character\n    -- default) that is away from the camera.\n    loco:move(Engine.Vec3(m.x, 0, -m.y))\n    loco:setMaxSpeed(Engine.Input.Actions.isDown(\"Sprint\") and 8 or 5)\nend\n\nfunction M.onInputPressed(self, player, action)\n    -- No speed: the Character Controller's own Jump Speed.\n    if action == \"Jump\" and self.entity:locomotion():jump() then\n        Engine.Core.Log.info(\"jump\")\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass PlayerMove(Engine.Scripting.Behavior):\n    # On a Player Character. \"Move\" is an Axis2D input action (the WASD\n    # preset: W is +y), \"Sprint\" and \"Jump\" are button actions.\n    def onTick(self, dt):\n        loco = self.entity.locomotion()\n        m = Engine.Input.Actions.axis2D(\"Move\")   # an Engine.Vec2\n        # Forward is -Z. With the Camera move space (the Player Character\n        # default) that is away from the camera.\n        loco.move(Engine.Vec3(m.x, 0, -m.y))\n        loco.setMaxSpeed(8 if Engine.Input.Actions.isDown(\"Sprint\") else 5)\n\n    def onInputPressed(self, player, action):\n        # No speed: the Character Controller's own Jump Speed.\n        if action == \"Jump\" and self.entity.locomotion().jump():\n            Engine.Core.Log.info(\"jump\")\n"
+    }
+  },
+  "Gameplay.Locomotion.look": {
+    "note": "Several calls in a frame add up."
+  },
+  "Gameplay.Locomotion.setMaxSpeed": {
+    "note": "Default 5 m/s. Not the speed of a Nav Agent, see <code>Gameplay.Navigation.setSpeed</code>."
+  },
+  "Gameplay.Navigation.moveTo": {
+    "note": "The point must lie on the NavMesh surface; the same x/z five metres above it is refused.",
+    "examples": {
+      "file": "patrol",
+      "lua": "local M = {}\n\n-- On an entity with a Nav Agent. World positions on the baked NavMesh.\nlocal POINTS = { Engine.Vec3(6, 0, -6), Engine.Vec3(6, 0, 6), Engine.Vec3(-6, 0, 6) }\n\nlocal function goNext(self)\n    self.i = self.i % #POINTS + 1\n    if not self.entity:navigation():moveTo(POINTS[self.i]) then\n        Engine.Core.Log.warning(\"patrol point \" .. self.i .. \" is not reachable\")\n    end\nend\n\nfunction M.onBeginPlay(self)\n    self.i = 0\n    goNext(self)\nend\n\nfunction M.onTick(self, dt)\n    -- isMoving turns false on arrival (and after a refusal).\n    if not self.entity:navigation():isMoving() then goNext(self) end\nend\n\nreturn M\n",
+      "python": "import Engine\n\n# On an entity with a Nav Agent. World positions on the baked NavMesh.\nPOINTS = [Engine.Vec3(6, 0, -6), Engine.Vec3(6, 0, 6), Engine.Vec3(-6, 0, 6)]\n\nclass Patrol(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.i = -1\n        self.goNext()\n\n    def goNext(self):\n        self.i = (self.i + 1) % len(POINTS)\n        if not self.entity.navigation().moveTo(POINTS[self.i]):\n            Engine.Core.Log.warning(f\"patrol point {self.i} is not reachable\")\n\n    def onTick(self, dt):\n        # isMoving turns false on arrival (and after a refusal).\n        if not self.entity.navigation().isMoving():\n            self.goNext()\n"
+    }
+  },
+  "Gameplay.Navigation.setSpeed": {
+    "note": "At speed 0 the agent stands still and <code>isMoving</code> stays <code>true</code>."
+  },
+  "Gameplay.Player.localCharacter": {
+    "note": "A <code>PlayerCharacter</code> handle, not an <code>Entity</code>; in C++ <code>character.entity()</code> is the entity it sits on."
+  },
+  "Gameplay.Player.possess": {
+    "note": "An invalid player does nothing."
+  }
+}

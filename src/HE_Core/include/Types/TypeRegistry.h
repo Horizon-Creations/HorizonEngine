@@ -59,6 +59,9 @@ struct HE_API EnumDef
     std::string name;        // display name (asset filename stem)
     std::string assetPath;   // project-relative path — the registry key
     std::vector<EnumEntry> entries;
+    // Bit flags (an engine enum such as Net.AntiCheat.AntiCheatResponse): a value
+    // is any OR of the entries, 0 = none, so the editor offers a set, not one.
+    bool flags = false;
 
     // The entry list is authoritative for both directions; misses return the
     // fallback (first entry / empty string) so stale saved ints stay harmless.
@@ -130,18 +133,20 @@ HE_API void noteEntryRename(EnumDef& def, size_t index, const std::string& oldNa
 // ── The engine's own types ───────────────────────────────────────────────────
 // A key that starts with kBuiltinTypePrefix is not a project-relative asset path:
 // it names a type the engine defines (so a graph can switch on it and a script can
-// read it as horizon.enums.<Name>) and that no project can change, overwrite or
+// read it as Engine.Scripting.HorizonCode.enums.<Name>) and that no project can change, overwrite or
 // delete. The registry holds them from its first use and again after clear().
-//   QualityLevel    Low 0, Medium 1, High 2, Ultra 3, Custom 4 — the values of
-//                   HE::QualityPreset; Custom = "matches no level".
-//   QualitySetting  which area a quality row means: Overall, Shadows, AntiAliasing,
-//                   RenderResolution, AmbientOcclusion, Reflections,
-//                   GlobalIllumination, RayTracedReflections, Textures, Materials.
+// The public API's enums (HE_ENGINE_ENUM, e.g. engine:Settings.Graphics.QualityLevel)
+// are registered under the same prefix by HorizonScene.
 inline constexpr const char* kBuiltinTypePrefix   = "engine:";
-inline constexpr const char* kQualityLevelEnum    = "engine:QualityLevel";
-inline constexpr const char* kQualitySettingEnum  = "engine:QualitySetting";
-// HardwareProperty: which value a hardware row means (Diagnostics/HardwareInfo.h: CpuName, CpuCores, ... OnBattery).
-inline constexpr const char* kHardwarePropertyEnum = "engine:HardwareProperty";
+// Physics.Contact {point, normal, relativeVelocity: Vec3; impulse: Float}: the payload of the public
+// API's OnCollisionEnter (Engine::Physics::Contact in C++).
+inline constexpr const char* kPhysicsContactStruct = "engine:Physics.Contact";
+// Settings.Display.DisplayResolution {width, height: Int, refreshRate: Float}: one display
+// mode (Engine::Settings::Display::DisplayResolution in C++).
+inline constexpr const char* kDisplayResolutionStruct = "engine:Settings.Display.DisplayResolution";
+// World.Streaming.StreamingCell {x, z: Int, exists: Bool}: one cell of a streamed level
+// (Engine::World::Streaming::StreamingCell in C++).
+inline constexpr const char* kStreamingCellStruct = "engine:World.Streaming.StreamingCell";
 
 // Process-global registry of every loaded struct/enum definition. Thread-safe
 // (script bootstrap and codegen run off the main thread).
@@ -160,6 +165,10 @@ public:
     // visited-guard so a hand-edited cycle degrades instead of recursing.
     void registerEnum(EnumDef def);
     void registerStruct(StructDef def);
+    // An enum of the public engine API (Engine::…, key "engine:<module path>.<Name>").
+    // Kept like the built-ins above: back after clear(), never replaced by a project.
+    // Idempotent: registering the same key again replaces its entries.
+    void registerEngineEnum(EnumDef def);
     void removeType(const std::string& assetPath);   // asset deleted
     void clear();                                    // project switch
     // Counts the four writes above. Equal twice = nothing registered or
@@ -184,7 +193,7 @@ public:
     std::vector<StructDef> structs() const;
 
     // True when another registered type (different assetPath) shares this
-    // display name — the generated horizon.enums.<Name>/C++ symbols would
+    // display name — the generated Engine.Scripting.HorizonCode.enums.<Name>/C++ symbols would
     // collide. Panels warn at save time.
     bool nameCollides(const std::string& name, const std::string& assetPath) const;
 

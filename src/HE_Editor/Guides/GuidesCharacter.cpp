@@ -54,10 +54,10 @@ std::vector<Docs::Page> characterPages()
 		secs.push_back(section("node", "Step 2", "Wire the node", {
 			lead("One node, on whatever event your jump action fires."),
 			table({ "Node", "What it does" }, {
-				{ "Jump", "Uses the character's own Jump Speed" },
-				{ "Jump With Speed", "Takes the speed as an input — a charged jump, a pad that launches you" },
+				{ "Jump, Speed empty", "Uses the character's own Jump Speed" },
+				{ "Jump, Speed wired", "Takes the speed as an input — a charged jump, a pad that launches you" },
 			}),
-			para("Both answer whether the jump actually happened. Branch on it if a "
+			para("It answers whether the jump actually happened. Branch on it if a "
 			     "sound or an animation should only play when it did."),
 			note("The Entity pin can stay empty", {
 				para("It reads Self, and that is what it means: the character this graph "

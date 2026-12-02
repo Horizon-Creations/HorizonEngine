@@ -43,6 +43,7 @@ enum class AxisSource
     GamepadRightY,
     GamepadLeftTrigger,  // 0..1
     GamepadRightTrigger, // 0..1
+    MouseWheelX,         // this frame's sideways wheel (tilt, trackpad)
 };
 
 // True for the sources that report a DISPLACEMENT rather than a held state.
@@ -53,7 +54,8 @@ enum class AxisSource
 // exactly like one.
 inline bool axisSourceIsDelta(AxisSource s)
 {
-    return s == AxisSource::MouseX || s == AxisSource::MouseY || s == AxisSource::MouseWheel;
+    return s == AxisSource::MouseX || s == AxisSource::MouseY || s == AxisSource::MouseWheel ||
+           s == AxisSource::MouseWheelX;
 }
 
 // One contribution to a named axis: a pair of keys/buttons producing

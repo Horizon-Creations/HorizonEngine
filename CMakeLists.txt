@@ -421,9 +421,22 @@ else()
     else()
         message(STATUS "HorizonEngine: OpenSSL not found — fetching mbedTLS for AES-256-GCM")
     endif()
+    # The release asset is served through a signed redirect that CI runners see
+    # fail now and then (HTTP 618, the whole configure stops). ExternalProject
+    # tries a URL list in turn, so the same asset listed three times is three
+    # attempts; the hash still pins the one tarball.
+    # The three come back within the same second, though, so CI also fetches the
+    # tarball beforehand with spaced retries and names it in HE_MBEDTLS_TARBALL.
+    set(_he_mbedtls_url https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2)
+    set(_he_mbedtls_urls ${_he_mbedtls_url} ${_he_mbedtls_url} ${_he_mbedtls_url})
+    if(DEFINED ENV{HE_MBEDTLS_TARBALL} AND EXISTS "$ENV{HE_MBEDTLS_TARBALL}")
+        # Alone: ExternalProject refuses a local file inside a URL list (it strips
+        # file:// itself), and the hash below still checks what CI fetched.
+        file(TO_CMAKE_PATH "$ENV{HE_MBEDTLS_TARBALL}" _he_mbedtls_urls)
+    endif()
     FetchContent_Declare(
         mbedtls
-        URL      https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+        URL      ${_he_mbedtls_urls}
         URL_HASH SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
     )
     set(ENABLE_PROGRAMS        OFF CACHE BOOL "" FORCE) # no sample apps

@@ -1,5 +1,4 @@
 #include <Types/TypeRegistry.h>
-#include "Diagnostics/HardwareInfo.h"   // HardwareProperty names for the built-in enum
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <ContentManager/HAsset.h>
@@ -111,40 +110,68 @@ void noteEntryRename(EnumDef& def, size_t index, const std::string& oldName)
 
 namespace {
 
-// The engine's own enums (kQualityLevelEnum / kQualitySettingEnum): there from the
-// first call, back after clear(), and not writable by a project. Their values are
-// part of the contract with HE::QualityLevel / HE::QualitySetting
-// (Project/QualitySettings.h) — a graph that saved "Medium" saved 1.
-EnumDef builtinQualityLevel()
+// Physics.Contact: what a collision enter hands a hit handler (Thema 360,
+// Engine::Physics::Contact mirrors it in C++). A struct pin, so a graph breaks it.
+StructDef builtinPhysicsContact()
 {
-    EnumDef d;
-    d.name      = "QualityLevel";
-    d.assetPath = kQualityLevelEnum;
-    d.entries   = { { "Low", 0, {} }, { "Medium", 1, {} }, { "High", 2, {} },
-                    { "Ultra", 3, {} }, { "Custom", 4, {} } };
+    StructDef d;
+    d.name      = "Contact";
+    d.assetPath = kPhysicsContactStruct;
+    for (const char* f : { "point", "normal", "relativeVelocity" })
+    {
+        StructField field;
+        field.name = f;
+        field.type = HorizonCode::PinType::Vec3;
+        field.defaultValue = HorizonCode::Value::ofVec3(glm::vec3(0.0f));
+        d.fields.push_back(std::move(field));
+    }
+    // Appended, so the three vectors keep their places in a saved Contact value.
+    StructField impulse;
+    impulse.name = "impulse";
+    impulse.type = HorizonCode::PinType::Float;
+    impulse.defaultValue = HorizonCode::Value::ofFloat(0.0f);
+    d.fields.push_back(std::move(impulse));
     return d;
 }
 
-EnumDef builtinQualitySetting()
+// Settings.Display.DisplayResolution: one display mode, what availableResolutions
+// lists and setResolution takes.
+StructDef builtinDisplayResolution()
 {
-    EnumDef d;
-    d.name      = "QualitySetting";
-    d.assetPath = kQualitySettingEnum;
-    d.entries   = { { "Overall", 0, {} },          { "Shadows", 1, {} },
-                    { "AntiAliasing", 2, {} },     { "RenderResolution", 3, {} },
-                    { "AmbientOcclusion", 4, {} }, { "Reflections", 5, {} },
-                    { "GlobalIllumination", 6, {} }, { "RayTracedReflections", 7, {} },
-                    { "Textures", 8, {} },         { "Materials", 9, {} } };
+    StructDef d;
+    d.name      = "DisplayResolution";
+    d.assetPath = kDisplayResolutionStruct;
+    for (const auto& [name, type] : { std::pair{ "width", HorizonCode::PinType::Int },
+                                      std::pair{ "height", HorizonCode::PinType::Int },
+                                      std::pair{ "refreshRate", HorizonCode::PinType::Float } })
+    {
+        StructField field;
+        field.name = name;
+        field.type = type;
+        field.defaultValue = type == HorizonCode::PinType::Int ? HorizonCode::Value::ofInt(0)
+                                                               : HorizonCode::Value::ofFloat(0.0f);
+        d.fields.push_back(std::move(field));
+    }
     return d;
 }
 
-EnumDef builtinHardwareProperty()
+// World.Streaming.StreamingCell: what cellAt answers and isLoaded takes.
+StructDef builtinStreamingCell()
 {
-    EnumDef d;
-    d.name      = "HardwareProperty";
-    d.assetPath = kHardwarePropertyEnum;
-    for (int i = 0; i < static_cast<int>(HardwareProperty::Count); ++i)
-        d.entries.push_back({ hardwarePropertyName(i), i, {} });
+    StructDef d;
+    d.name      = "StreamingCell";
+    d.assetPath = kStreamingCellStruct;
+    for (const auto& [name, type] : { std::pair{ "x", HorizonCode::PinType::Int },
+                                      std::pair{ "z", HorizonCode::PinType::Int },
+                                      std::pair{ "exists", HorizonCode::PinType::Bool } })
+    {
+        StructField field;
+        field.name = name;
+        field.type = type;
+        field.defaultValue = type == HorizonCode::PinType::Int ? HorizonCode::Value::ofInt(0)
+                                                               : HorizonCode::Value::ofBool(false);
+        d.fields.push_back(std::move(field));
+    }
     return d;
 }
 
@@ -156,13 +183,18 @@ struct TypeRegistry::Impl
     std::unordered_map<std::string, EnumDef>   enums;    // key = assetPath
     std::unordered_map<std::string, StructDef> structs;  // key = assetPath
     uint64_t generation = 0;                             // bumped by every write
+    // The public API's enums (Engine::…, HE_ENGINE_ENUM), added by HorizonScene
+    // when it builds its registry: HorizonCore cannot see their headers.
+    std::vector<EnumDef> engineEnums;
 
     Impl() { seedBuiltins(); }
     // Caller holds the lock (or is the constructor).
     void seedBuiltins()
     {
-        for (EnumDef d : { builtinQualityLevel(), builtinQualitySetting(), builtinHardwareProperty() })
-            enums[d.assetPath] = std::move(d);
+        // (HardwareProperty, QualityLevel and QualitySetting used to be built in
+        // here; the public API's HE_ENGINE_ENUMs replaced them.)
+        for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
+        for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution(), builtinStreamingCell() }) structs[d.assetPath] = std::move(d);
     }
 };
 
@@ -188,6 +220,19 @@ void TypeRegistry::registerEnum(EnumDef def)
     if (isBuiltin(def.assetPath)) return;   // the engine's own, never replaced by a project's
     Impl& im = impl();
     std::lock_guard<std::mutex> lk(im.mutex);
+    im.enums[def.assetPath] = std::move(def);
+    ++im.generation;
+}
+
+void TypeRegistry::registerEngineEnum(EnumDef def)
+{
+    if (!isBuiltin(def.assetPath)) return;  // only the engine's own keys come through here
+    Impl& im = impl();
+    std::lock_guard<std::mutex> lk(im.mutex);
+    bool known = false;
+    for (EnumDef& d : im.engineEnums)
+        if (d.assetPath == def.assetPath) { d = def; known = true; }
+    if (!known) im.engineEnums.push_back(def);
     im.enums[def.assetPath] = std::move(def);
     ++im.generation;
 }

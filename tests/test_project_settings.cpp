@@ -338,6 +338,36 @@ TEST_CASE("ProjectSettings: cooking static entities is on, rides in the game sec
 	CHECK(c.game.cookStaticEntities);
 }
 
+TEST_CASE("ProjectSettings: the fixed tick rides in the game section, losslessly, and an old file has the old defaults")
+{
+	// The defaults are what the removed ApplicationConfig fed GameLoop.
+	HE::ProjectSettings a;
+	CHECK(a.game.fixedTimestep == 1.0f / 60.0f);
+	CHECK(a.game.maxFixedSteps == 5);
+
+	a.game.fixedTimestep = 1.0f / 90.0f;   // not exact in binary: the float must come back bit for bit
+	a.game.maxFixedSteps = 3;
+	CHECK_FALSE(a.isDefault());
+	json j;
+	a.toJson(j);
+	HE::ProjectSettings b;
+	b.fromJson(json::parse(j.dump(2)));    // through the text, as the file holds it
+	CHECK(b.game.fixedTimestep == a.game.fixedTimestep);
+	CHECK(b.game.maxFixedSteps == 3);
+	CHECK(a == b);
+
+	HE::ProjectSettings c;
+	c.fromJson(json::parse(R"({"version":1,"game":{"title":"Old","localPlayers":2}})"));
+	CHECK(c.game.fixedTimestep == 1.0f / 60.0f);
+	CHECK(c.game.maxFixedSteps == 5);
+
+	// A hand-edited 0 cannot become a step that never ends or never runs.
+	HE::ProjectSettings d;
+	d.fromJson(json::parse(R"({"game":{"fixedTimestep":0,"maxFixedSteps":0}})"));
+	CHECK(d.game.fixedTimestep == HE::ProjectGameSettings::kMinFixedTimestep);
+	CHECK(d.game.maxFixedSteps == 1);
+}
+
 // ─── Anti-cheat (docs/anti-cheat-plan.md §4.4) ───────────────────────────────
 
 TEST_CASE("ProjectAntiCheatSettings: default-constructed is off, with the plan's policy")
@@ -885,6 +915,8 @@ TEST_CASE("ProjectSettings: operator== and isDefault see every field")
 	HE_FIELD(game.splashImage);
 	HE_FIELD(game.splashSubtitle);
 	HE_FIELD(game.cookStaticEntities);
+	HE_FIELD(game.fixedTimestep);
+	HE_FIELD(game.maxFixedSteps);
 
 	HE_FIELD(shadows.distance);
 	HE_FIELD(shadows.cascadeCount);
@@ -997,6 +1029,7 @@ TEST_CASE("ProjectSettings::clamp: a NaN or infinite float falls back, field by 
 	{
 		CAPTURE(bad);
 		HE::ProjectSettings s;
+		s.game.fixedTimestep          = bad;
 		s.physics.budgetMs            = bad;
 		s.physics.floatingOriginRadius = bad;
 		s.physics.gravity             = glm::vec3(bad);
@@ -1023,6 +1056,7 @@ TEST_CASE("ProjectSettings::clamp: a NaN or infinite float falls back, field by 
 #undef HE_X
 		s.clamp();
 
+		CHECK(s.game.fixedTimestep == def.game.fixedTimestep);
 		CHECK(s.physics.budgetMs == def.physics.budgetMs);
 		CHECK(s.physics.floatingOriginRadius == 0.0f);
 		CHECK(s.physics.gravity == glm::vec3(0.0f));
@@ -1149,6 +1183,23 @@ TEST_CASE("QualityPreset: a tag whose values have moved reads as Custom after cl
 	HE::ProjectSettings loaded;
 	loaded.fromJson(j);
 	CHECK(loaded.graphics.preset == HE::QualityPreset::Custom);
+}
+
+TEST_CASE("QualityPreset: a file from before the VFX area keeps its preset (backlog C)")
+{
+	// Saved as Low before particleDensity existed: the key is missing, and the
+	// preset's own density fills it, so the project still reads Low.
+	HE::ProjectSettings low;
+	HE::applyQualityPreset(HE::QualityPreset::Low, low.graphics, low.shadows);
+	json j;
+	low.toJson(j);
+	CHECK(j["graphics"]["particleDensity"].get<float>() == doctest::Approx(0.25f));
+	j["graphics"].erase("particleDensity");
+	HE::ProjectSettings loaded;
+	loaded.fromJson(j);
+	CHECK(loaded.graphics.particleDensity == doctest::Approx(0.25f));
+	CHECK(loaded.graphics.preset == HE::QualityPreset::Low);
+	CHECK(HE::qualityLevelOf(HE::QualitySetting::VFX, loaded.graphics, loaded.shadows) == HE::QualityLevel::Low);
 }
 
 TEST_CASE("QualityPreset: toJson/fromJson keeps the tag and the new fields; names parse case-insensitively")

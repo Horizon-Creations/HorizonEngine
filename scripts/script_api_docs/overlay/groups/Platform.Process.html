@@ -1,0 +1,25 @@
+          <p>
+            Other programs on the machine. <code>run</code> and <code>openUrl</code>
+            need the project permission <em>Run other programs</em>
+            (<a href="#Platform-Permissions-isProcessesGranted"><code>Permissions.isProcessesGranted</code></a>
+            says whether the project has it); <code>which</code> needs none, so a script
+            can find out what is installed before anyone decides to allow it.
+          </p>
+          <ul>
+            <li>
+              <strong><code>run</code> blocks the frame</strong> until the program ends
+              or the timeout kills it; a timeout of 0 means 30 seconds. Lua and Python
+              get one <code>ProcessResult</code> with <code>ok</code>,
+              <code>exitCode</code>, <code>out</code> and <code>err</code>:
+              <code>ok</code> is <code>true</code> for exit code 0, <code>out</code> and
+              <code>err</code> are the complete output. A program that could not be
+              started gives exit code −1. The arguments are a list (a Lua table, a
+              Python list), one entry each; nothing goes through a shell.
+            </li>
+            <li>
+              <code>openUrl</code> hands the address to the desktop (browser, mail
+              client, file manager) and answers <code>false</code> for an empty one or
+              when the desktop refuses it. <code>which</code> answers the full path, or
+              <code>""</code>.
+            </li>
+          </ul>

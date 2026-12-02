@@ -688,6 +688,32 @@ void drawGeneralPage(AppContext& ctx)
 	     "object, hands the entity back to normal handling by itself. The editor is not affected.");
 	ImGui::Spacing();
 
+	// ── Local players ────────────────────────────────────────────────────────
+	ImGui::SeparatorText("Players");
+	commit |= Row::sliderInt("Local players##localplayers", &p.settings.game.localPlayers, 1,
+	                         HE::ProjectGameSettings::kMaxLocalPlayers);
+	hint("How many people play on this machine (couch co-op). The engine makes one Player per "
+	     "local player when play starts: several instances of your Player class, or one per class "
+	     "when there are several. Player 2 and up read their own gamepad; player 1 also has the "
+	     "keyboard and mouse.");
+	ImGui::Spacing();
+
+	// ── Fixed tick ───────────────────────────────────────────────────────────
+	ImGui::SeparatorText("Fixed tick");
+	Row::dragFloat("Fixed timestep##fixedtimestep", &p.settings.game.fixedTimestep, 0.0005f,
+	               HE::ProjectGameSettings::kMinFixedTimestep, HE::ProjectGameSettings::kMaxFixedTimestep,
+	               "%.4f s");
+	commit |= ImGui::IsItemDeactivatedAfterEdit();
+	hint("The step of every object's Fixed Tick (onFixedTick), in game seconds. A frame runs as many "
+	     "whole steps as it holds, so the logic in there advances at the same rate whatever the frame "
+	     "rate. 0.0167 s (60 a second) is the default.");
+	commit |= Row::sliderInt("Max fixed steps##maxfixedsteps", &p.settings.game.maxFixedSteps, 1,
+	                         HE::ProjectGameSettings::kMaxFixedSteps);
+	hint("How many Fixed Ticks one frame may run before the rest of its time is dropped, so a long "
+	     "frame cannot pile up ever more catch-up work. Multiplied by the time scale when the game "
+	     "runs faster than real time.");
+	ImGui::Spacing();
+
 	// ── Startup scene ────────────────────────────────────────────────────────
 	// The manifest's, not the settings file's: the .heproj has carried it since
 	// the first project, and an export profile may still override it per build.
@@ -864,7 +890,7 @@ void drawQualityPage(AppContext& ctx)
 	}
 	hint("Low and Medium save frame time for slower machines, High is the everyday setting, "
 	     "Ultra turns every effect up. Scripts can change the player's choice at run time "
-	     "(Set Quality Preset).");
+	     "(Set Quality Level with Overall).");
 	{
 		// A suggestion from the hardware (Thema 337), not a setting: nothing is applied from it.
 		const HE::HardwareInfo hw = HE::hardwareInfo();

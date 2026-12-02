@@ -2,7 +2,7 @@
 
 // ─── Opt-in savegame serialization for one entity ────────────────────────────
 // An entity carrying this component can write its state into the ACTIVE save
-// (HE::api::save) and re-apply it later: entity.saveState stores the flagged
+// (HE::impl::save) and re-apply it later: entity.saveState stores the flagged
 // attributes under the entity's stable UUID (EntityIdComponent) in the save's
 // entities section; entity.applySavedState applies every attribute PRESENT in
 // the save back onto the instance (partial by design — what the save doesn't

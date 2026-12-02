@@ -1,4 +1,5 @@
 #include "UIEditorPanel.h"
+#include "ProjectManager.h"   // writeNativeClass (a widget's C++ class)
 #include <imgui_internal.h>
 #include <Types/TypeRegistry.h>
 #include "EditorToolbar.h"   // shared toolbar strip
@@ -24,7 +25,7 @@
 #include "HcExtractUi.h"                        // …and its sidebar section
 #include "HcRename.h"                           // targetClassOf (Bind Event's OnDestroyed helper)
 #include "UITimelineMath.h"                     // seconds ⇄ pixels for the animation strip
-#include <HorizonScene/EngineApi.h>             // HE::api registry (Engine Call nodes)
+#include <HorizonScene/EngineApi.h>             // HE::impl registry (Engine Call nodes)
 #include <HorizonScene/HcCodegen.h>             // in-editor compile check (Compile button)
 #include <MaterialGraph/MaterialGraph.h>        // MatDomain (widget materials are UI-domain)
 #include <UIWidget/UIWidgetTree.h>
@@ -3992,7 +3993,7 @@ void applyDesignWrites(HE::UIWidgetTree& t, int offset)
 // committed document (the undo snapshot every finished edit pushes — so a drag
 // re-runs when it is let go, not on every pixel) or one of the embedded assets.
 // The run happens on a throwaway WidgetManager whose runtime has only the
-// design-time Services: no world, no files, no network (HE::api::designTimeCallApi).
+// design-time Services: no world, no files, no network (HE::impl::designTimeCallApi).
 void refreshDesignTimeRun(State& st, AppContext& ctx)
 {
 	if (!EditorSettingsPanel::widgetRunPreConstruct() || !ctx.contentManager)
@@ -4036,7 +4037,7 @@ void refreshDesignTimeRun(State& st, AppContext& ctx)
 	WidgetManager wm;
 	wm.setRuntime(&rt);
 	HorizonCode::Runtime::Services svc;
-	svc.callApi = HE::api::designTimeCallApi(&wm, &refused);
+	svc.callApi = HE::impl::designTimeCallApi(&wm, &refused);
 	rt.setServices(std::move(svc));
 	// The theme the canvas resolves against, so a PreConstruct that reads a
 	// themed colour reads the one on screen.
@@ -5098,7 +5099,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		for (std::size_t i = 0; i < n && i < 4; ++i)
 		{
 			if (i) msg += ", ";
-			const HE::api::ApiFn* fn = HE::api::find(g_design->refused[i]);
+			const HE::impl::ApiFn* fn = HE::impl::find(g_design->refused[i]);
 			msg += fn && fn->displayName ? fn->displayName : g_design->refused[i].c_str();
 		}
 		if (n > 4) msg += ", +" + std::to_string(n - 4);
@@ -6198,7 +6199,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 				if (!st.gEvtNameEdit.empty() && used(st.gEvtNameEdit)) st.gEvtNameEdit = n->s; // reject dup
 				else { n->s = st.gEvtNameEdit; committed = true; }
 			}
-			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "Destruct" };
+			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "FixedTick", "Destruct" };
 			for (int k = 0; k < IM_ARRAYSIZE(kLifecycle); ++k)
 			{
 				if (k) ImGui::SameLine();
@@ -6207,7 +6208,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 				if (ImGui::SmallButton(kLifecycle[k]))
 				{
 					n->s = kLifecycle[k]; st.gEvtNameEdit = n->s;
-					n->hasArg = (n->s == "Tick");
+					n->hasArg = (n->s == "Tick" || n->s == "FixedTick");
 					n->propType = PT::Float;
 					n->elem = 0;
 					committed = true;
@@ -6252,7 +6253,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 	}
 
 	// Kept here: this editor's access labels and the "who can call this" hint are
-	// widget-specific (horizon.callWidgetFunction, not Lua/Python).
+	// widget-specific (UI.Widget.callFunction, not a script's own function).
 	case NT::FunctionEntry:
 	{
 		// Through a scratch buffer, so the Call + Return nodes can be renamed with
@@ -6279,7 +6280,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 			{ n->access = access; committed = true; }
 		EditorWidgets::helpForLabel("Access");
 		ImGui::TextDisabled(n->access == 0
-			? "Callable from scripts via\nhorizon.callWidgetFunction()."
+			? "Callable from scripts via\nwidget:callFunction()."
 			: "Internal — not script-callable.");
 		HcEditorUtil::drawFunctionInterface(st.graph, *n, committed);
 		break;
@@ -6402,7 +6403,7 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		-> std::vector<std::string>
 	{
 		std::vector<std::string> out;
-		if (node.s.rfind("widget.", 0) != 0) return out;
+		if (node.s.rfind("UI.Widget.", 0) != 0) return out;
 		// Named elements, optionally of one type. A name is what a graph can
 		// hold on to; an element without one is the asset's private business,
 		// which is also why it cannot be addressed and is not offered.
@@ -6412,7 +6413,7 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 				if (ep && !ep->name.empty() && (!only || ep->type() == *only))
 					out.push_back(ep->name);
 		};
-		if (param == "animation")
+		if (param == "clip")
 		{
 			for (const HE::UIAnimClip& c : st.tree.animations) out.push_back(c.name);
 			// An embedded component's clips play by name too (WidgetManager
@@ -6425,38 +6426,12 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 							if (std::find(out.begin(), out.end(), c.name) == out.end())
 								out.push_back(c.name);
 		}
+		else if (param == "name" && node.s != "UI.Widget.callFunction") named(std::nullopt);
 		else if (param == "element" || param == "parent") named(std::nullopt);
 		// Only the lists: a Set List Count pointed at a Button is a call that
 		// cannot work, and a menu that offers it is a menu that lies.
 		else if (param == "list") named(HE::UIWidgetType::ListView);
-		else if (param == "property")
-		{
-			// The properties of the element this same node names — which is why
-			// the provider is handed the NODE and not just the parameter. The
-			// element pin is the one before this one on every row that has both.
-			std::string elem;
-			for (std::size_t i = 0; i + 1 < node.params.size(); ++i)
-				if (node.params[i].name == "element" && node.params[i + 1].name == param)
-					if (auto it = node.pinDefaults.find((int)i);
-					    it != node.pinDefaults.end() && it->second.type == PT::String)
-						elem = it->second.s;
-			for (const auto& ep : st.tree.elements)
-				if (ep && ep->name == elem)
-				{
-					for (const UIPropDesc& pd : ep->allProperties())
-					{
-						// The animation rows can only move a number, a colour or
-						// a point; offering the rest would be offering a call
-						// that refuses itself at run time.
-						if (node.s.rfind("widget.animate", 0) == 0 &&
-						    pd.type != UIPropType::Float && pd.type != UIPropType::Color &&
-						    pd.type != UIPropType::Vec2) continue;
-						out.push_back(pd.name);
-					}
-					break;
-				}
-		}
-		else if (param == "function")
+		else if (param == "name")
 		{
 			// This widget's own public functions. A call at a widget somebody
 			// else made cannot be listed from here, and guessing at one would
@@ -6491,7 +6466,7 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 					if (gn.type == NT::Event && gn.elem == 0 && gn.s == nm) return true;
 				return false; };
 			bool eh = false;
-			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "Destruct" };
+			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "FixedTick", "Destruct" };
 			for (const char* ev : kLifecycle)
 			{
 				if (!matches(ev, "Events")) continue;
@@ -6502,7 +6477,7 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 					const int id = addGraphNode(st, NT::Event, st.geState.addMenuGraphPos);
 					HC::Node* nn = st.graph.findNode(id);
 					nn->s = ev; nn->elem = 0;
-					nn->hasArg = std::string(ev) == "Tick";   // Tick carries dt
+					nn->hasArg = std::string(ev) == "Tick" || std::string(ev) == "FixedTick";   // both carry dt
 					nn->propType = PT::Float;
 					created = id; ImGui::CloseCurrentPopup();
 				}
@@ -6672,14 +6647,14 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			{
 				const int id = addGraphNode(st, NT::EngineCall, st.geState.addMenuGraphPos);
 				HC::Node* nn = st.graph.findNode(id);
-				if (const HE::api::ApiFn* fn = HE::api::find("widget.childRef"))
+				if (const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.child"))
 				{
 					nn->s = fn->id;
 					nn->hasArg = fn->isExec;
 					for (const auto& p : fn->params)
-						nn->params.push_back(HE::api::toFuncParam(p));
+						nn->params.push_back(HE::impl::toFuncParam(p));
 					for (const auto& r : fn->results)
-						nn->results.push_back(HE::api::toFuncParam(r));
+						nn->results.push_back(HE::impl::toFuncParam(r));
 					HC::Value v; v.type = PT::String; v.s = tgt->name;
 					nn->pinDefaults[1] = std::move(v);
 				}
@@ -6961,6 +6936,33 @@ void render(AppContext& ctx, const std::string& assetPath,
 			             st.previewState != 0, true,
 			             "Show the selection hovered, pressed, focused or disabled", "ui.state-preview"))
 				openStatePopup = true;
+			bar.endGroup();
+		}
+
+		// A C++ project writes a widget's logic as a native class (Thema 360):
+		// Engine::UI::Widget, and a class asset naming this widget, from which the
+		// engine registers it before each build. One per widget.
+		if (ctx.projectManager && !ctx.projectManager->currentProject().path.empty() &&
+		    ctx.projectManager->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp && !st.relPath.empty())
+		{
+			const std::filesystem::path projRoot =
+				std::filesystem::path(ctx.projectManager->currentProject().path).parent_path();
+			const std::string cls = HE::tools::cppIdentifier(std::filesystem::path(st.relPath).stem().string()) + "Logic";
+			const bool exists = std::filesystem::exists(projRoot / "Source" / (cls + ".h"));
+			bar.group();
+			if (bar.item("##uicppclass", T::iconCode, "C++ Class", exists, !exists,
+			             exists ? "This widget's C++ class exists (Source/)" : "Write this widget's logic as a C++ class",
+			             "ui.cpp-class"))
+			{
+				std::string header;
+				if (writeNativeClass(projRoot.string(), cls, "Widget", &header, st.relPath))
+				{
+					HE_LOG_INFO(Editor, "%s", ("Editor: created the widget's C++ class at " + header).c_str());
+					ctx.contentRefreshPending = true;
+				}
+				else
+					HE_LOG_ERROR(Editor, "%s", ("Editor: could not write the C++ class for " + st.relPath).c_str());
+			}
 			bar.endGroup();
 		}
 	}
@@ -7679,7 +7681,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 		{
 			// Almost everything this pane prints under its widgets is a sentence —
 			// "Fires when the bound element raises this event.", "Callable from
-			// scripts via horizon.callWidgetFunction()." — and none of them fit in
+			// scripts via widget:callFunction()." — and none of them fit in
 			// 300 px. Clipped they lose their last words silently, which is worse
 			// than not showing them at all.
 			EditorWidgets::WrapText wrap;

@@ -130,7 +130,7 @@ struct McpHcDoc
 	// route (Event through its own section, Get/Set Variable through the
 	// sidebar), and mirroring those would refuse a client the very thing it
 	// came for. See kLevelScriptExcluded in EditorApplication::setupMcpTools.
-	std::vector<std::string> apiGroups;           // HE::api groups, e.g. "math"
+	std::vector<std::string> apiGroups;           // HE::impl groups, e.g. "math"
 	std::vector<std::string> excludedNodeTypes;   // stored node-type names
 };
 
@@ -778,7 +778,7 @@ void registerPrefabTools(McpToolRegistry& registry, ContentManager& content,
 //     contains itself never finishes seeding a default value. Refused here for
 //     the same reason and with the same question.
 //   • A NAME COLLISION IS REPORTED, NOT REFUSED. Two definitions with the same
-//     display name would generate colliding `horizon.enums.<Name>` and C++
+//     display name would generate colliding `Engine.Scripting.HorizonCode.enums.<Name>` and C++
 //     symbols. The panel WARNS and still saves (the file has to be nameable
 //     before it can be renamed), so the result carries `nameCollision` rather
 //     than refusing a write the human could have made.

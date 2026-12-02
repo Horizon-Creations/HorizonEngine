@@ -52,6 +52,13 @@ struct HostBindings
                         const Value&)> setPropertyOn;
     std::function<void (InstanceId id)> showSelf;
     std::function<void (InstanceId id)> hideSelf;
+    // A widget's: the WidgetElement handle of element `elem` of instance `id`
+    // (its Event nodes' Element pin, Context::elementHandle).
+    std::function<int  (InstanceId id, int elem)> elementHandle;
+    // Told of every engine event fired at the instance, before its own graph
+    // runs: the widget host hands its element events on to Lua and Python
+    // (WidgetManager::setScriptEventSink). `arg` is the value the graph gets.
+    std::function<void (InstanceId id, const char* event, int elem, const Value& arg)> onEvent;
 };
 
 // Which class an instance IS — the thing a Ref alone never said. Without it the
@@ -130,6 +137,25 @@ public:
     // one). Tooling and the Cast node's diagnostics; not a hot path.
     const std::string& classKeyOf(InstanceId id) const;
     const std::string& baseClassOf(InstanceId id) const;
+    // The instance as a compiled object (generated or native class); null when
+    // it runs interpreted, was destroyed or never existed.
+    CompiledInstance* compiledOf(InstanceId id) const;
+
+    // ── hot reload of a game library (GameLogicLoader::reload) ──────────────
+    // A native object's code, vtable and deleter live in its library, so none
+    // may outlive the unload. releaseCompiled runs while the old library is
+    // still mapped: every instance whose compiled class key `fromLibrary` claims
+    // hears its teardown (OnShutdown for the Game Instance, OnLevelUnloaded for
+    // a level script, Destruct for the rest) and loses its object. The INSTANCE
+    // stays, under the same id, so hosts, entities, watches, timers and refs to
+    // it are untouched. restoreCompiled, after the new library loaded, gives each
+    // a fresh object of its class and replays the start (OnInit / OnLevelLoaded /
+    // Construct, then BeginPlay for an Entity class), so Play goes on with the
+    // new code from a fresh state. A class the new library lacks leaves the
+    // instance bare: it answers nothing, like an engine-made Player.
+    struct ReleasedCompiled { InstanceId id; std::string key; };
+    std::vector<ReleasedCompiled> releaseCompiled(const std::function<bool(const std::string& key)>& fromLibrary);
+    void restoreCompiled(const std::vector<ReleasedCompiled>& released);
 
     // ── the scene entity an instance owns (Entity classes) ───────────────────
     // Deliberately an opaque uint32: HE_Core knows nothing about entt, and this
@@ -357,7 +383,7 @@ public:
     // tick) on its runtime; an un-ticked runtime simply never resumes.
     //
     // TWO clocks, because a Delay can be either: `dt` is game time (already
-    // scaled by HE::api::time, so a pause stops these waits), `unscaledDt` is
+    // scaled by HE::impl::time, so a pause stops these waits), `unscaledDt` is
     // real frame time for the Delays whose Real Time pin is set — the only ones
     // that may still finish while the game is paused. Omitting the second
     // argument means "same clock for both", which is what every caller that has
@@ -398,10 +424,8 @@ public:
     void fireOnClicked(InstanceId id, int elem);
     void fireOnPressed(InstanceId id, int elem);
     void fireOnReleased(InstanceId id, int elem);
-    void fireOnHovered(InstanceId id, int elem);
-    void fireOnUnhovered(InstanceId id, int elem);
-    void fireOnMouseEnter(InstanceId id, int elem);
-    void fireOnMouseLeave(InstanceId id, int elem);
+    void fireOnHoverEnter(InstanceId id, int elem);
+    void fireOnHoverExit(InstanceId id, int elem);
     void fireOnFocused(InstanceId id, int elem);
     void fireOnUnfocused(InstanceId id, int elem);
     void fireOnTextChanged(InstanceId id, int elem, const std::string& text);
@@ -426,7 +450,7 @@ public:
     // …and one in the menu bar (elem 0 for the same reason).
     void fireOnMenuItem(InstanceId id, int elem, const std::string& itemId);
     // A second window has closed (elem 0: a window belongs to the application,
-    // not to any element). The payload is the id window.open handed back.
+    // not to any element). The payload is the Window Platform.Window.open handed back.
     void fireOnWindowClosed(InstanceId id, int elem, int windowId);
     // An HTTP request this application started has been answered (elem 0: it
     // belongs to the application). The payload is the TICKET, not the answer —
@@ -462,7 +486,9 @@ public:
     void fireOnDragEnter(InstanceId id, int elem, const std::string& payload);
     void fireOnDragLeave(InstanceId id, int elem);
     void fireOnDrop(InstanceId id, int elem, const std::string& payload);
-    // An animation reached its target — the payload is the property's name.
+    // An animation reached its target. `prop` is the designer's name ("Text
+    // Color"); the event carries it as the engine enum UI.WidgetProperty. A
+    // name that is no WidgetProperty is not fired (0 would be RenderOpacity).
     void fireOnAnimationFinished(InstanceId id, int elem, const std::string& prop);
     // An authored CLIP reached its end — the payload is the clip's name. Its
     // own event, because a clip belongs to the widget and a tween to one
@@ -477,6 +503,11 @@ public:
     void fireDestruct(InstanceId id);
     void fireBeginPlay(InstanceId id);
     void fireTick(InstanceId id, float dt);
+    // One step of the project's fixed tick (HE::runFixedTicks): the one
+    // instance, or every live one (a snapshot, so a handler may create or
+    // destroy objects; what it creates hears the next step).
+    void fireFixedTick(InstanceId id, float dt);
+    void fireFixedTickAll(float dt);
     void fireOnInit(InstanceId id);
     void fireOnShutdown(InstanceId id);
     void fireOnWindowFocusChanged(InstanceId id, bool focused);
@@ -487,21 +518,35 @@ public:
     // §7.4). Fired on the Game Instance and the level script, like the report
     // above; NetEvents::dispatch is the one place that decides who hears what,
     // so the packaged game and the editor's play mode cannot drift.
+    // `player` is the public API's Player handle (HE::impl::net::playerHandle).
     void fireOnPlayerJoined(InstanceId id, int player);
     void fireOnPlayerLeft(InstanceId id, int player);
     void fireOnConnected(InstanceId id);
     void fireOnDisconnected(InstanceId id, int reason);
     void fireOnSessionStarted(InstanceId id);
     void fireOnSessionEnded(InstanceId id);
+    // The LAN browser's list changed (Net.Session.onLanSessionsChanged).
+    void fireOnLanSessionsChanged(InstanceId id);
     void fireOnLevelLoaded(InstanceId id);
     void fireOnLevelUnloaded(InstanceId id);
-    // Physics contacts (Entity classes). `other` is the other entity's id, which
-    // is what the whole event carries — CollisionEvent holds two ids and nothing
-    // else. Overlap = a trigger was involved, Hit = a blocking contact.
+    // Physics contacts (Entity classes). `other` is the other entity's id.
+    // Overlap = a trigger was involved.
     void fireOnBeginOverlap(InstanceId id, uint32_t other);
     void fireOnEndOverlap(InstanceId id, uint32_t other);
-    void fireOnHit(InstanceId id, uint32_t other);
-    void fireOnHitEnd(InstanceId id, uint32_t other);
+    // The public API's contact events: the enter with the Physics.Contact struct
+    // (point, normal, relativeVelocity, impulse), the exit with the other entity only.
+    void fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact);
+    void fireOnCollisionExit(InstanceId id, uint32_t other);
+    // World.Water's events: which entity went in / came out, its speed through the
+    // surface and its centre of mass.
+    void fireOnEnterWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
+    void fireOnLeaveWater(InstanceId id, uint32_t entity, float speed, const glm::vec3& position);
+    // Physics.Joint's: the joint entity `a` owned (tied to `b`) broke and is gone.
+    void fireOnJointBroken(InstanceId id, uint32_t a, uint32_t b);
+    // Gameplay.Player's (a Player class): it took `character` over / the character
+    // it drove was destroyed. PlayerHost notices both and fires them.
+    void fireOnPossessed(InstanceId id, uint32_t character);
+    void fireOnCharacterDestroyed(InstanceId id, uint32_t character);
     // Animation notifies (Entity classes and animator sync graphs). The payload
     // is the notify's NAME and nothing else — that is all one carries. Fire is
     // the point event, Begin/End the two edges of a notify state.
@@ -534,7 +579,7 @@ public:
                                const float* rotationEuler)> createObject;
         std::function<void(uint32_t)> destroyObject;
         // Generic engine-API dispatch, forwarded to every instance's Context so any
-        // EngineCall node reaches the HE::api registry. The app binds it to the
+        // EngineCall node reaches the HE::impl registry. The app binds it to the
         // current world's registry Ctx (world/physics/content).
         // `self` is the instance whose graph made the call. The engine API
         // needs it for the handful of rows that answer "who am I" — which
@@ -546,13 +591,13 @@ public:
         // generated C++ (Context::apiCtx). A host binds both from the ONE place
         // that fills its Ctx, so a direct call and a dispatched one cannot see
         // different worlds. Unbound = direct calls get the null Ctx.
-        std::function<void(InstanceId self, HE::api::Ctx& out)> apiCtx;
+        std::function<void(InstanceId self, HE::impl::Ctx& out)> apiCtx;
     };
     void setServices(Services s) { m_services = std::move(s); }
 
     // Who is creating, for a call that does not go through callApi: generated
-    // C++ calling HE::api directly pushes itself here for as long as its call
-    // runs (HE::api::Scope), so an object it spawns names it as its Creator
+    // C++ calling HE::impl directly pushes itself here for as long as its call
+    // runs (Engine::Scripting::HorizonCode::Scope), so an object it spawns names it as its Creator
     // exactly like one spawned through an EngineCall node. Pairs strictly.
     void pushCreator(InstanceId id) { m_creatorStack.push_back(id); }
     void popCreator() { if (!m_creatorStack.empty()) m_creatorStack.pop_back(); }

@@ -1,6 +1,7 @@
 #include "HorizonScene/RopeTrailSystem.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
+#include "HorizonScene/ParticleSystem.h"   // the VFX quality's density
 #include "HorizonScene/Components/RopeComponent.h"
 #include "HorizonScene/Components/TrailComponent.h"
 #include <ContentManager/ContentManager.h>
@@ -232,8 +233,9 @@ void appendTrailGuides(const TrailComponent& trail, DebugDrawBuffer& out)
     }
 }
 
-void stepTrail(TrailComponent& trail, const glm::vec3& worldPos, float dt)
+void stepTrail(TrailComponent& trail, const glm::vec3& worldPos, float dt, float density)
 {
+    const float share = std::isfinite(density) ? std::clamp(density, 0.1f, 1.0f) : 1.0f;
     for (auto& p : trail.points) p.age += dt;
 
     // Oldest first, so expiry is a prefix — and a lifetime of zero or less means
@@ -247,7 +249,7 @@ void stepTrail(TrailComponent& trail, const glm::vec3& worldPos, float dt)
 
     if (trail.emitting)
     {
-        const float minD = std::max(0.0f, trail.minVertexDistance);
+        const float minD = std::max(0.0f, trail.minVertexDistance) / share;
         const bool  far  = !trail.hasLastEmit
                         || glm::length(worldPos - trail.lastEmitPos) >= minD;
         if (far)
@@ -258,7 +260,8 @@ void stepTrail(TrailComponent& trail, const glm::vec3& worldPos, float dt)
         }
     }
 
-    const size_t cap = static_cast<size_t>(std::max(2, trail.maxPoints));
+    const size_t cap = static_cast<size_t>(
+        std::max(2, static_cast<int>(std::lround(static_cast<float>(trail.maxPoints) * share))));
     if (trail.points.size() > cap)
         trail.points.erase(trail.points.begin(),
                            trail.points.begin() + static_cast<std::ptrdiff_t>(trail.points.size() - cap));
@@ -292,7 +295,7 @@ void update(HorizonWorld& world, ContentManager& cm, IRenderer* renderer,
     // worldMatrix: nothing has propagated transforms yet this frame, and the
     // entity a trail hangs on is by definition the one that just moved.
     for (auto [e, trail] : reg.view<TrailComponent>().each())
-        stepTrail(trail, HE::worldPositionOf(world, e), dt);
+        stepTrail(trail, HE::worldPositionOf(world, e), dt, ParticleSystem::density());
 
     // ── Ropes: rebuild only what changed ─────────────────────────────────────
     auto& owned = g_ropeMeshes[&world];

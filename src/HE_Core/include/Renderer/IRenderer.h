@@ -346,7 +346,7 @@ public:
         bool supportsDLSS = false;
         bool supportsXeSS = false;
         // AntiAliasingSettings::renderScale sizes the scene targets (render below the window, upscale after). Off =
-        // the backend ignores it and renders at the viewport size; the editor greys the slider, settings.upscalerModes
+        // the backend ignores it and renders at the viewport size; the editor greys the slider, Rendering.<Tech>.Upscaling.availableModes
         // answers NativeAA only.
         bool supportsRenderScale = false;
         // Frame generation: the most frames shown per rendered one (2 = one generated in between). 1 = none.

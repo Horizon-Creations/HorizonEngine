@@ -468,71 +468,71 @@ TEST_CASE("TrailField: catching up on healing that passed while nothing ticked")
 TEST_CASE("Trail API: press leaves a pit, drag a groove with heaps, queries answer, rows reach the script frontends")
 {
 	HorizonWorld world;
-	HE::api::Ctx c;
+	HE::impl::Ctx c;
 	c.world = &world;
-	const auto& reg = HE::api::registry();
-	auto row = [&](const char* id) -> const HE::api::ApiFn* {
-		for (const HE::api::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
+	const auto& reg = HE::impl::registry();
+	auto row = [&](const char* id) -> const HE::impl::ApiFn* {
+		for (const HE::impl::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
 		return nullptr;
 	};
-	for (const char* id : { "trail.footprint", "trail.press", "trail.drag", "trail.depthAt", "trail.heightAt",
-	                        "trail.clear", "trail.save", "trail.load", "trail.pageCount" })
+	for (const char* id : { "World.Trails.stampFootprint", "World.Trails.stampCapsule", "World.Trails.plowCapsule",
+	                        "World.Trails.depthAt", "World.Trails.heightOffsetAt", "World.Trails.clear",
+	                        "World.Trails.saveToSaveGame", "World.Trails.loadFromSaveGame", "Core.Debug.trailPageCount" })
 		CHECK_MESSAGE(row(id) != nullptr, id);
-	CHECK(HE::api::isScriptGroup("trail"));
 	using V = HorizonCode::Value;
 
 	// No world, no marks, queries answer 0.
-	HE::api::Ctx none;
-	HE::api::trail::footprint(none, 0, 0, 1, 1, 0, 1, 0);
-	CHECK(HE::api::trail::depthAt(none, 0, 0) == 0.0f);
-	CHECK_FALSE(HE::api::trail::save(none));
+	HE::impl::Ctx none;
+	HE::impl::trail::footprint(none, 0, 0, 1, 1, 0, 1, 0);
+	CHECK(HE::impl::trail::depthAt(none, 0, 0) == 0.0f);
+	CHECK_FALSE(HE::impl::trail::save(none));
 
 	// A footprint through the C++ function and a drag through the registry row.
-	HE::api::trail::footprint(c, 10.125f, 10.125f, 1.0f, 0.5f, 0.0f, 0.8f, 0);   // the field's texel is 0.25 m: a print needs about a texel to show
-	CHECK(HE::api::trail::pageCount(c) == 1);
-	CHECK(HE::api::trail::depthAt(c, 10.125f, 10.125f) == doctest::Approx(0.8f).epsilon(0.05));
-	CHECK(HE::api::trail::heightAt(c, 10.125f, 10.125f) < -0.2f);                  // a pit lowers the ground
-	row("trail.drag")->invoke(c, { V::ofFloat(20), V::ofFloat(30), V::ofFloat(30), V::ofFloat(30), V::ofFloat(0.4f),
-	                               V::ofFloat(0.7f), V::ofFloat(0.6f), V::ofFloat(0.5f), V::ofInt(1) });
-	CHECK(row("trail.depthAt")->invoke(c, { V::ofFloat(25), V::ofFloat(30) })[0].f > 0.5f);
-	CHECK(row("trail.depthAt")->invoke(c, { V::ofFloat(25), V::ofFloat(30.65f) })[0].f == 0.0f);   // the heap is not "deep"
-	CHECK(row("trail.heightAt")->invoke(c, { V::ofFloat(25), V::ofFloat(30.65f) })[0].f > 0.05f);  // ... it is high
+	HE::impl::trail::footprint(c, 10.125f, 10.125f, 1.0f, 0.5f, 0.0f, 0.8f, 0);   // the field's texel is 0.25 m: a print needs about a texel to show
+	CHECK(HE::impl::trail::pageCount(c) == 1);
+	CHECK(HE::impl::trail::depthAt(c, 10.125f, 10.125f) == doctest::Approx(0.8f).epsilon(0.05));
+	CHECK(HE::impl::trail::heightAt(c, 10.125f, 10.125f) < -0.2f);                  // a pit lowers the ground
+	row("World.Trails.plowCapsule")->invoke(c, { V::ofVec2({ 20, 30 }), V::ofVec2({ 30, 30 }), V::ofFloat(0.4f),
+	                                             V::ofFloat(0.7f), V::ofFloat(0.6f), V::ofFloat(0.5f), V::ofInt(1) });
+	CHECK(row("World.Trails.depthAt")->invoke(c, { V::ofVec2({ 25, 30 }) })[0].f > 0.5f);
+	CHECK(row("World.Trails.depthAt")->invoke(c, { V::ofVec2({ 25, 30.65f }) })[0].f == 0.0f);   // the heap is not "deep"
+	CHECK(row("World.Trails.heightOffsetAt")->invoke(c, { V::ofVec2({ 25, 30.65f }) })[0].f > 0.05f);  // ... it is high
 	// A press sets down pits only.
-	row("trail.press")->invoke(c, { V::ofFloat(40), V::ofFloat(40), V::ofFloat(50), V::ofFloat(40), V::ofFloat(0.3f), V::ofFloat(0.6f), V::ofInt(0) });
-	CHECK(row("trail.heightAt")->invoke(c, { V::ofFloat(45), V::ofFloat(40.4f) })[0].f == 0.0f);
+	row("World.Trails.stampCapsule")->invoke(c, { V::ofVec2({ 40, 40 }), V::ofVec2({ 50, 40 }), V::ofFloat(0.3f), V::ofFloat(0.6f), V::ofInt(0) });
+	CHECK(row("World.Trails.heightOffsetAt")->invoke(c, { V::ofVec2({ 45, 40.4f }) })[0].f == 0.0f);
 
 	// Save / load through the world's JSON document: the same marks, healing applied for the time that passed.
 	const std::string doc = TrailSystem::toJson(world);
 	CHECK_FALSE(doc.empty());
 	HorizonWorld other;
-	const float before = HE::api::trail::depthAt(c, 10.125f, 10.125f);
+	const float before = HE::impl::trail::depthAt(c, 10.125f, 10.125f);
 	REQUIRE(TrailSystem::fromJson(other, doc, 0.0, nullptr));
-	HE::api::Ctx c2; c2.world = &other;
-	CHECK(HE::api::trail::depthAt(c2, 10.125f, 10.125f) == before);
-	CHECK(HE::api::trail::pageCount(c2) == HE::api::trail::pageCount(c));
+	HE::impl::Ctx c2; c2.world = &other;
+	CHECK(HE::impl::trail::depthAt(c2, 10.125f, 10.125f) == before);
+	CHECK(HE::impl::trail::pageCount(c2) == HE::impl::trail::pageCount(c));
 	// An hour later in snowfall, the pits have filled.
 	WeatherComponent snow;
 	snow.curPrecip = 1.0f; snow.curPrecipType = PrecipType::Snow;
 	HorizonWorld later;
 	REQUIRE(TrailSystem::fromJson(later, doc, 3600.0, &snow));
-	HE::api::Ctx c3; c3.world = &later;
-	CHECK(HE::api::trail::pageCount(c3) == 0);
+	HE::impl::Ctx c3; c3.world = &later;
+	CHECK(HE::impl::trail::pageCount(c3) == 0);
 	// Not one of ours: refused, nothing touched.
 	CHECK_FALSE(TrailSystem::fromJson(other, "not json", 0.0, nullptr));
 	CHECK_FALSE(TrailSystem::fromJson(other, "{\"v\":2,\"data\":\"AAAA\"}", 0.0, nullptr));
 	CHECK_FALSE(TrailSystem::fromJson(other, "{\"v\":1,\"data\":\"AAAAAAAA\"}", 0.0, nullptr));
-	CHECK(HE::api::trail::depthAt(c2, 10.125f, 10.125f) == before);
+	CHECK(HE::impl::trail::depthAt(c2, 10.125f, 10.125f) == before);
 	// Clean ground is a document too, and loading it clears.
 	HorizonWorld clean;
 	const std::string cleanDoc = TrailSystem::toJson(clean);
 	CHECK_FALSE(cleanDoc.empty());
 	REQUIRE(TrailSystem::fromJson(other, cleanDoc, 0.0, nullptr));
-	CHECK(HE::api::trail::pageCount(c2) == 0);
+	CHECK(HE::impl::trail::pageCount(c2) == 0);
 	// Without an active save the slot cannot be written or read.
-	CHECK_FALSE(HE::api::trail::save(c));
-	CHECK_FALSE(HE::api::trail::load(c, 0.0f));
-	HE::api::trail::clear(c);
-	CHECK(HE::api::trail::pageCount(c) == 0);
+	CHECK_FALSE(HE::impl::trail::save(c));
+	CHECK_FALSE(HE::impl::trail::load(c, 0.0f));
+	HE::impl::trail::clear(c);
+	CHECK(HE::impl::trail::pageCount(c) == 0);
 }
 
 TEST_CASE("Refined terrain chunk, cached: updating only the changed vertices equals building it again, bit for bit")

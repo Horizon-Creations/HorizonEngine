@@ -147,14 +147,14 @@ struct Fx
     int forEach(PT elem)     { Node n; n.type = NT::ForEach; n.propType = elem; return add(n); }
     int branch()             { return op(NT::Branch); }
     int sequence()           { return op(NT::Sequence); }
-    // EngineCall with pins mirrored from the HE::api registry (like the editor).
+    // EngineCall with pins mirrored from the HE::impl registry (like the editor).
     int engineCall(const std::string& id)
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         must(fn != nullptr, "engine api id");
         Node n; n.type = NT::EngineCall; n.s = id; n.hasArg = fn->isExec;
-        for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
-        for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+        for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
+        for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
         return add(n);
     }
 
@@ -494,7 +494,7 @@ inline HE::hccg::ClassSource fxMath()
 
 // 3a — bitwise_ops: the six Int bit operations (registry rows math.bitAnd …
 // math.shiftRight), every one a pure EngineCall, so both backends reach the
-// same HE::api::math function and parity is structural. What the fixture
+// same HE::impl::math function and parity is structural. What the fixture
 // pins is the seam: full 32-bit patterns cross the Value marshalling
 // unrounded (an operand above 2^24 would be lossy on a Float pin), negative
 // operands keep their sign through the uint32_t detour, and the guarded shift
@@ -521,19 +521,19 @@ inline HE::hccg::ClassSource fxBitwise()
         f.exec(prev, s);
         prev = s;
     };
-    call("math.bitAnd",     0x5A5A5A5A, 0x0FF00FF0, "andv");          // 173017680, above 2^24
-    call("math.bitOr",      0x12340000, 0x00005678, "orv");           // 305419896
-    call("math.bitXor",     -1,         0x0F,       "xorv");          // -16
-    call("math.bitNot",     5,          0,          "notv", true);    // -6
-    call("math.shiftLeft",  3,          4,          "shl");           // 48
-    call("math.shiftLeft",  1,          31,         "shlTop");        // INT_MIN: the sign bit is just a bit
-    call("math.shiftLeft",  1,          32,         "shlBig");        // 0, not UB
-    call("math.shiftLeft",  -8,         -1,         "shlNeg");        // = shiftRight(-8, 1) = -4
-    call("math.shiftRight", 0x7FFFFFFF, 31,         "shr");           // 0
-    call("math.shiftRight", -8,         1,          "shrNeg");        // -4: arithmetic
-    call("math.shiftRight", 0x7FFFFFFF, 40,         "shrBig");        // 0
-    call("math.shiftRight", -1,         40,         "shrBigNeg");     // -1: the sign kept sliding in
-    call("math.shiftRight", 3,          -4,         "shrCountNeg");   // = shiftLeft(3, 4) = 48
+    call("Core.Math.bitAnd",     0x5A5A5A5A, 0x0FF00FF0, "andv");          // 173017680, above 2^24
+    call("Core.Math.bitOr",      0x12340000, 0x00005678, "orv");           // 305419896
+    call("Core.Math.bitXor",     -1,         0x0F,       "xorv");          // -16
+    call("Core.Math.bitNot",     5,          0,          "notv", true);    // -6
+    call("Core.Math.shiftLeft",  3,          4,          "shl");           // 48
+    call("Core.Math.shiftLeft",  1,          31,         "shlTop");        // INT_MIN: the sign bit is just a bit
+    call("Core.Math.shiftLeft",  1,          32,         "shlBig");        // 0, not UB
+    call("Core.Math.shiftLeft",  -8,         -1,         "shlNeg");        // = shiftRight(-8, 1) = -4
+    call("Core.Math.shiftRight", 0x7FFFFFFF, 31,         "shr");           // 0
+    call("Core.Math.shiftRight", -8,         1,          "shrNeg");        // -4: arithmetic
+    call("Core.Math.shiftRight", 0x7FFFFFFF, 40,         "shrBig");        // 0
+    call("Core.Math.shiftRight", -1,         40,         "shrBigNeg");     // -1: the sign kept sliding in
+    call("Core.Math.shiftRight", 3,          -4,         "shrCountNeg");   // = shiftLeft(3, 4) = 48
     return f.done("bitwise_ops");
 }
 
@@ -603,17 +603,17 @@ inline HE::hccg::ClassSource fxVectorOps()
     }
     // Angle conversion, both directions, and degrees(radians(x)) back to x.
     {
-        const int r = f.engineCall("math.radians");
+        const int r = f.engineCall("Core.Math.radians");
         f.g.findNode(r)->pinDefaults[0] = Value::ofFloat(180.0f);
         chainSet("rad", r, 0);
 
-        const int d = f.engineCall("math.degrees");
+        const int d = f.engineCall("Core.Math.degrees");
         f.g.findNode(d)->pinDefaults[0] = Value::ofFloat(3.14159265f);
         chainSet("deg", d, 0);
 
-        const int r2 = f.engineCall("math.radians");
+        const int r2 = f.engineCall("Core.Math.radians");
         f.g.findNode(r2)->pinDefaults[0] = Value::ofFloat(57.5f);
-        const int d2 = f.engineCall("math.degrees");
+        const int d2 = f.engineCall("Core.Math.degrees");
         f.data(r2, 0, d2, 0);
         chainSet("roundTrip", d2, 0);
     }
@@ -631,27 +631,27 @@ inline HE::hccg::ClassSource fxVectorOps()
         const int a = mk3(3.0f, 4.0f, 0.0f);     // length 5
         const int b = mk3(0.0f, 0.0f, 2.0f);
 
-        const int len = f.engineCall("math.length3");
+        const int len = f.engineCall("Core.Math.length3");
         f.data(a, 0, len, 0);
         chainSet("len3", len, 0);
 
-        const int dist = f.engineCall("math.distance3");
+        const int dist = f.engineCall("Core.Math.distance3");
         f.data(a, 0, dist, 0); f.data(b, 0, dist, 1);
         chainSet("dist3", dist, 0);
 
-        const int dot = f.engineCall("math.dot3");
+        const int dot = f.engineCall("Core.Math.dot");
         f.data(a, 0, dot, 0); f.data(b, 0, dot, 1);
         chainSet("dot", dot, 0);
 
         // normalize3 returns a Vec3 → straight back through a Break Vector 3.
-        const int nrm = f.engineCall("math.normalize3");
+        const int nrm = f.engineCall("Core.Math.normalize");
         f.data(a, 0, nrm, 0);
         const int bn = f.op(NT::BreakVector3);
         f.data(nrm, 0, bn, 0);
         chainSet("nx", bn, 0);                   // 3/5
 
         // cross((3,4,0), (0,0,2)) = (8, -6, 0)
-        const int crs = f.engineCall("math.cross");
+        const int crs = f.engineCall("Core.Math.cross");
         f.data(a, 0, crs, 0); f.data(b, 0, crs, 1);
         const int bc = f.op(NT::BreakVector3);
         f.data(crs, 0, bc, 0);
@@ -1187,8 +1187,8 @@ inline HE::hccg::ClassSource fxEnginePureMultiout()
     f.var("sinv", PT::Float);
 
     const int ev = f.event("Query");
-    // physics.raycast (pure, 5 results) against a null world → deterministic miss.
-    const int rc = f.engineCall("physics.raycast");
+    // Physics.Query.raycast (pure, 6 results) against a null world → deterministic miss.
+    const int rc = f.engineCall("Physics.Query.raycast");
     { Node* n = f.g.findNode(rc);
       n->pinDefaults[0] = Value::ofColor({ 0, 1, 0, 0 });   // origin
       n->pinDefaults[1] = Value::ofColor({ 0, -1, 0, 0 });  // direction
@@ -1205,7 +1205,7 @@ inline HE::hccg::ClassSource fxEnginePureMultiout()
     chainSet("dist", PT::Float, rc, 4);   // dispatch 2
     chainSet("pt", PT::Color, rc, 2);     // dispatch 3
     chainSet("hit2", PT::Bool, rc, 0);    // SAME output read again → dispatch 4
-    const int sin = f.engineCall("math.sin");
+    const int sin = f.engineCall("Core.Math.sin");
     f.g.findNode(sin)->pinDefaults[0] = Value::ofFloat(0.5f);
     chainSet("sinv", PT::Float, sin, 0);  // dispatch 5
     return f.done("engine_pure_multiout");
@@ -1231,8 +1231,8 @@ inline HE::hccg::ClassSource fxAnimatorSync()
 
     const int ev = f.event("Update", 0, /*hasArg=*/true, PT::Float);   // dt
 
-    const int self = f.engineCall("entity.self");
-    const int set  = f.engineCall("animator.setParam");
+    const int self = f.engineCall("World.Entity.self");
+    const int set  = f.engineCall("Animation.Animator.setParam");
     f.data(self, 0, set, 0);                                  // entity
     { Node* n = f.g.findNode(set);
       n->pinDefaults[1] = Value::ofString("speed");
@@ -1242,7 +1242,7 @@ inline HE::hccg::ClassSource fxAnimatorSync()
     // Read it straight back through getParam, so the fixture also pins down the
     // round trip rather than just the call reaching the seam. With a null world
     // both sides answer 0 — what matters is that they answer the SAME.
-    const int get = f.engineCall("animator.getParam");
+    const int get = f.engineCall("Animation.Animator.param");
     f.data(self, 0, get, 0);
     f.g.findNode(get)->pinDefaults[1] = Value::ofString("speed");
     const int s = f.setVar("wrote", PT::Float);
@@ -1269,54 +1269,54 @@ inline HE::hccg::ClassSource fxSequenceTransport()
     f.var("other", PT::Float);
 
     const int ev   = f.event("Skip");
-    const int self = f.engineCall("entity.self");
+    const int self = f.engineCall("World.Entity.self");
 
-    const int play = f.engineCall("sequence.play");
+    const int play = f.engineCall("Animation.Sequence.play");
     f.data(self, 0, play, 0);
     f.exec(ev, play);
     const int sStarted = f.setVar("started", PT::Bool);
     f.data(play, 0, sStarted, 0);   // exec row: its result is cached, read once
     f.exec(play, sStarted);
 
-    const int setT = f.engineCall("sequence.setTime");
+    const int setT = f.engineCall("Animation.Sequence.setTime");
     f.data(self, 0, setT, 0);
     f.g.findNode(setT)->pinDefaults[1] = Value::ofFloat(1.5f);
     f.exec(sStarted, setT);
 
-    const int getT = f.engineCall("sequence.getTime");
+    const int getT = f.engineCall("Animation.Sequence.time");
     f.data(self, 0, getT, 0);
     const int sT = f.setVar("t", PT::Float);
     f.data(getT, 0, sT, 0);
     f.exec(setT, sT);
 
-    const int dur = f.engineCall("sequence.duration");
+    const int dur = f.engineCall("Animation.Sequence.duration");
     f.data(self, 0, dur, 0);
     const int sLen = f.setVar("len", PT::Float);
     f.data(dur, 0, sLen, 0);
     f.exec(sT, sLen);
 
-    const int isP = f.engineCall("sequence.isPlaying");
+    const int isP = f.engineCall("Animation.Sequence.isPlaying");
     f.data(self, 0, isP, 0);
     const int sP = f.setVar("playing", PT::Bool);
     f.data(isP, 0, sP, 0);
     f.exec(sLen, sP);
 
-    const int bind = f.engineCall("sequence.bindSlot");
+    const int bind = f.engineCall("Animation.Sequence.bindSlot");
     f.data(self, 0, bind, 0);
     f.g.findNode(bind)->pinDefaults[1] = Value::ofString("Hero");
     f.data(self, 0, bind, 2);
     f.exec(sP, bind);
 
-    const int pause = f.engineCall("sequence.pause");
+    const int pause = f.engineCall("Animation.Sequence.pause");
     f.data(self, 0, pause, 0);
     f.exec(bind, pause);
-    const int stop = f.engineCall("sequence.stop");
+    const int stop = f.engineCall("Animation.Sequence.stop");
     f.data(self, 0, stop, 0);
     f.exec(pause, stop);
 
     // The end: one notify handler, told apart by name.
     const int evN = f.event("OnAnimationNotify", 0, true, PT::String);
-    const int eq  = f.engineCall("string.equals");
+    const int eq  = f.engineCall("Core.String.equals");
     f.data(evN, 0, eq, 0);
     f.data(f.constS("SequenceFinished"), 0, eq, 1);
     const int br = f.branch();
@@ -1344,10 +1344,10 @@ inline HE::hccg::ClassSource fxEngineExecCached()
     f.var("saved", PT::Float);
 
     const int ev = f.event("Roll");
-    const int seed = f.engineCall("random.seed");
+    const int seed = f.engineCall("Core.Random.setSeed");
     f.g.findNode(seed)->pinDefaults[0] = Value::ofFloat(42.7f);   // Float → Int arg coercion
     f.exec(ev, seed);
-    const int roll = f.engineCall("random.value");
+    const int roll = f.engineCall("Core.Random.value");
     f.exec(seed, roll);
     const int s1 = f.setVar("v1", PT::Float);
     f.data(roll, 0, s1, 0);      // cached read — no re-dispatch
@@ -1355,7 +1355,7 @@ inline HE::hccg::ClassSource fxEngineExecCached()
     const int s1b = f.setVar("v1b", PT::Float);
     f.data(roll, 0, s1b, 0);     // second cached read — still no dispatch
     f.exec(s1, s1b);
-    const int range = f.engineCall("random.range");
+    const int range = f.engineCall("Core.Random.range");
     { Node* n = f.g.findNode(range);
       n->pinDefaults[0] = Value::ofFloat(0.0f);
       n->pinDefaults[1] = Value::ofFloat(10.0f); }
@@ -1367,12 +1367,12 @@ inline HE::hccg::ClassSource fxEngineExecCached()
     // set returns false, get returns the default. Parity still must hold
     // (identical dispatch through the same registry lambda on both backends);
     // the VALUE round-trip is covered by test_engine_api's save-v2 cases.
-    const int save = f.engineCall("save.setNumber");
+    const int save = f.engineCall("Storage.SaveGame.setNumber");
     { Node* n = f.g.findNode(save);
       n->pinDefaults[0] = Value::ofString("hc.parity");
       n->pinDefaults[1] = Value::ofFloat(3.5f); }
     f.exec(s2, save);
-    const int load = f.engineCall("save.getNumber");
+    const int load = f.engineCall("Storage.SaveGame.number");
     { Node* n = f.g.findNode(load);
       n->pinDefaults[0] = Value::ofString("hc.parity");
       n->pinDefaults[1] = Value::ofFloat(-1.0f); }
@@ -1944,6 +1944,8 @@ inline HE::hccg::ClassSource fxEngineEvents()
     f.var("built", PT::Float);
     f.var("pre", PT::Float);
     f.var("notify", PT::String);
+    f.var("prop", PT::Int);
+    f.var("animElem", PT::Int, 7.0f);   // the Element pin writes 0 without a widget host
 
     auto append = [&f](int ev, const char* what) {
         const int s = f.setVar("trace", PT::String);
@@ -1988,6 +1990,16 @@ inline HE::hccg::ClassSource fxEngineEvents()
     const int sN  = f.setVar("notify", PT::String);
     f.data(evN, 0, sN, 0);
     f.exec(evN, sN);
+
+    // An element event with several values (UI.WidgetProperty) and the Element
+    // pin after them: the hook is onAnimationFinished(int elem, int property).
+    const int evA = f.event("OnAnimationFinished");
+    const int sProp = f.setVar("prop", PT::Int);
+    const int sEl = f.setVar("animElem", PT::Int);
+    f.data(evA, 0, sProp, 0);   // Property
+    f.data(evA, 1, sEl, 0);     // Element
+    f.exec(evA, sProp);
+    f.exec(sProp, sEl);
     return f.done("engine_events");
 }
 
@@ -2058,7 +2070,7 @@ inline HE::hccg::ClassSource fxCasts()
     step("fix/cast_target",  "exact", true,  "gotRef");  // exact HC class → hc::as
     step("PlayerCharacter",  "base",  true,  nullptr);   // its own engine base
     step("Entity",           "up",    true,  nullptr);   // up the chain
-    step("PlayerController", "side",  false, nullptr);   // sideways → Failure
+    step("Player", "side",  false, nullptr);   // sideways → Failure
     step("fix/ref_target",   "other", false, nullptr);   // another class → Failure
 
     // A null reference takes Failure too — Cast doubles as the Is Valid guard.
@@ -2246,6 +2258,7 @@ inline HE::hccg::ClassSource fxInputActions()
     f.var("ups", PT::Float);
     f.var("axis", PT::Float);
     f.var("look", PT::Vec2);
+    f.var("who", PT::Ref);
 
     // Digital: two exec-outs off ONE node, counting separately so a chain that
     // ran the wrong body shows up as the wrong number rather than not at all.
@@ -2260,9 +2273,14 @@ inline HE::hccg::ClassSource fxInputActions()
             f.data(f.constF(1.0f), 0, add, 1);
             f.data(add, 0, s, 0);
             f.exec(a, s, outPin);
+            return s;
         };
-        bump(0, "downs");
+        const int down = bump(0, "downs");
         bump(1, "ups");
+        // …then whose press it was: the node's Player pin (the host's elem).
+        const int w = f.setVar("who", PT::Ref);
+        f.data(a, 0, w, 0);
+        f.exec(down, w);
     }
     // Axis: one chain, and the value arrives on the event argument.
     {
@@ -2793,12 +2811,13 @@ inline HE::hccg::ClassSource fxContainers()
     return f.done("containers");
 }
 
-// The anti-cheat event (docs/anti-cheat-plan.md §5.4): an Int argument on an
+// The anti-cheat event (docs/anti-cheat-plan.md §5.4): the AntiCheatReport on an
 // event with NO element — the shape the codegen derives the hook from — feeding
-// the ticket into the anticheat.* readers. Against a null Ctx every reader
-// answers its neutral default on both backends, and `check` answers TRUE, the
-// one inverted default; that the generated `HE::api::anticheat::…` calls
-// compile and link at all is what this fixture proves.
+// the report into Net.AntiCheat.AntiCheatReport's readers. The node is built as
+// one saved before the report was typed (a one-value Int event): it loads with
+// the typed pin at the same index. Against a null Ctx every reader answers its
+// neutral default on both backends; that the generated `Engine::Net::AntiCheat::…`
+// calls compile and link at all is what this fixture proves.
 inline HE::hccg::ClassSource fxCheatEvent()
 {
     Fx f;
@@ -2812,28 +2831,41 @@ inline HE::hccg::ClassSource fxCheatEvent()
     f.data(ev, 0, sT, 0);
     f.exec(ev, sT);
 
-    const int lvl = f.engineCall("anticheat.reportLevel");
+    const int lvl = f.engineCall("Net.AntiCheat.AntiCheatReport.level");
     f.data(ev, 0, lvl, 0);
     const int sL = f.setVar("level", PT::Int);
     f.data(lvl, 0, sL, 0);
     f.exec(sT, sL);
 
-    const int rule = f.engineCall("anticheat.reportRule");
+    const int rule = f.engineCall("Net.AntiCheat.AntiCheatReport.rule");
     f.data(ev, 0, rule, 0);
     const int sR = f.setVar("rule", PT::String);
     f.data(rule, 0, sR, 0);
     f.exec(sL, sR);
 
-    // An exec row with a result: check(rule, value, player) → ok.
-    const int chk = f.engineCall("anticheat.check");
-    { Node* n = f.g.findNode(chk);
-      n->pinDefaults[0] = Value::ofString("Damage");
-      n->pinDefaults[1] = Value::ofFloat(50.0f);
-      n->pinDefaults[2] = Value::ofInt(1); }
-    f.exec(sR, chk);
+    // An exec row on the report (respond, log only), then a pure one: is it on?
+    // The responses from a typed variable (Flag), as a graph that keeps its policy holds them.
+    f.enumVar("policy", "engine:Net.AntiCheat.AntiCheatResponse", "Flag");
+    const int resp = f.engineCall("Net.AntiCheat.AntiCheatReport.respond");
+    f.data(ev, 0, resp, 0);
+    f.data(f.getVarT("policy", PT::Enum, "engine:Net.AntiCheat.AntiCheatResponse"), 0, resp, 1);
+    f.exec(sR, resp);
+    const int on = f.engineCall("Net.AntiCheat.isEnabled");
     const int sO = f.setVar("ok", PT::Bool);
-    f.data(chk, 0, sO, 0);
-    f.exec(chk, sO);
+    f.data(on, 0, sO, 0);
+    f.exec(resp, sO);
+    // A bit-flags pin default (Flag | Telemetry = 12) is a SET no single entry
+    // names: both backends carry the number, neither snaps it to an entry.
+    const char* kResp = "engine:Net.AntiCheat.AntiCheatResponse";
+    const int toInt = f.enumOp(NT::EnumToInt, kResp);
+    Value mask = Value::ofInt(12);
+    mask.type = PT::Enum;
+    mask.typeName = kResp;
+    f.g.findNode(toInt)->pinDefaults[0] = mask;
+    f.var("mask", PT::Int);
+    const int sM = f.setVar("mask", PT::Int);
+    f.data(toInt, 0, sM, 0);
+    f.exec(sO, sM);
     return f.done("cheat_event");
 }
 
@@ -2864,12 +2896,12 @@ inline HE::hccg::ClassSource fxDatetimeDouble()
     };
 
     // A Double literal on a Double parameter pin → Int result.
-    const int sec = f.engineCall("datetime.second");
+    const int sec = f.engineCall("Core.DateTime.second");
     f.g.findNode(sec)->pinDefaults[0] = Value::ofDouble(kFixEpoch);
     chainSet("sec", PT::Int, sec, 0);
 
     // …and into the formatter, which shares the parameter shape.
-    const int fmt = f.engineCall("datetime.format");
+    const int fmt = f.engineCall("Core.DateTime.format");
     { Node* n = f.g.findNode(fmt);
       n->pinDefaults[0] = Value::ofDouble(kFixEpoch);
       n->pinDefaults[1] = Value::ofString("%S"); }
@@ -2880,7 +2912,7 @@ inline HE::hccg::ClassSource fxDatetimeDouble()
     f.g.findNode(setStamp)->pinDefaults[0] = Value::ofDouble(kFixEpoch);
     f.exec(prev, setStamp);
     prev = setStamp;
-    const int sec2 = f.engineCall("datetime.second");
+    const int sec2 = f.engineCall("Core.DateTime.second");
     f.data(f.getVar("stamp", PT::Double), 0, sec2, 0);
     chainSet("sec2", PT::Int, sec2, 0);
 
@@ -2900,7 +2932,7 @@ inline HE::hccg::ClassSource fxInputRumble()
     f.var("okTriggers", PT::Bool);
 
     const int ev = f.event("Buzz");
-    const int rum = f.engineCall("input.rumble");
+    const int rum = f.engineCall("Input.Gamepad.rumble");
     { Node* n = f.g.findNode(rum);
       n->pinDefaults[0] = Value::ofFloat(0.5f);
       n->pinDefaults[1] = Value::ofFloat(1.0f);
@@ -2910,7 +2942,7 @@ inline HE::hccg::ClassSource fxInputRumble()
     f.data(rum, 0, s1, 0);
     f.exec(rum, s1);
 
-    const int trg = f.engineCall("input.rumbleTriggers");
+    const int trg = f.engineCall("Input.Gamepad.rumbleTriggers");
     { Node* n = f.g.findNode(trg);
       n->pinDefaults[0] = Value::ofFloat(0.25f);
       n->pinDefaults[1] = Value::ofFloat(0.75f);
@@ -2920,15 +2952,16 @@ inline HE::hccg::ClassSource fxInputRumble()
     f.data(trg, 0, s2, 0);
     f.exec(trg, s2);
 
-    const int stop = f.engineCall("input.stopRumble");
+    const int stop = f.engineCall("Input.Gamepad.stopRumble");
     f.exec(s2, stop);
     return f.done("input_rumble");
 }
 
-// input_rebind: the seven rebinding rows. Exec rows with String args and Bool
-// results, pure rows answering Bool and String — all of them reach the
-// session's binding service, which the parity test replaces with a recorder,
-// so both backends must hand it the same strings and read back the same.
+// input_rebind: the seven rebinding rows. Exec rows with String and InputDevice
+// args and Bool results, pure rows answering Bool, String and a String list —
+// all of them reach the session's binding service, which the parity test
+// replaces with a recorder, so both backends must hand it the same strings and
+// read back the same. The player pins stay unwired: local player 1.
 inline HE::hccg::ClassSource fxInputRebind()
 {
     Fx f;
@@ -2936,41 +2969,41 @@ inline HE::hccg::ClassSource fxInputRebind()
     f.var("busy", PT::Bool);
     f.var("name", PT::String);
     f.var("conflict", PT::String);
+    f.g.variables.back().isArray = true;
     f.var("saved", PT::Bool);
+    const char* kDevice = "engine:Input.InputDevice";
 
     const int ev = f.event("Rebind");
-    const int beg = f.engineCall("input.rebindBegin");
-    { Node* n = f.g.findNode(beg);
-      n->pinDefaults[0] = Value::ofString("Jump");
-      n->pinDefaults[1] = Value::ofString("gamepad"); }
+    const int beg = f.engineCall("Input.Actions.beginRebind");
+    f.g.findNode(beg)->pinDefaults[0] = Value::ofString("Jump");
+    f.data(f.constEnum(kDevice, 1), 0, beg, 1);   // Gamepad
     f.exec(ev, beg);
     const int s1 = f.setVar("ok", PT::Bool);
     f.data(beg, 0, s1, 0);
     f.exec(beg, s1);
 
-    const int busy = f.engineCall("input.isRebinding");
+    const int busy = f.engineCall("Input.Actions.isRebinding");
     const int s2 = f.setVar("busy", PT::Bool);
     f.data(busy, 0, s2, 0);
     f.exec(s1, s2);
 
-    const int nm = f.engineCall("input.bindingName");
-    { Node* n = f.g.findNode(nm);
-      n->pinDefaults[0] = Value::ofString("Fire");
-      n->pinDefaults[1] = Value::ofString("keyboard"); }
+    const int nm = f.engineCall("Input.Actions.bindingName");
+    f.g.findNode(nm)->pinDefaults[0] = Value::ofString("Fire");
+    f.data(f.constEnum(kDevice, 0), 0, nm, 1);    // Keyboard
     const int s3 = f.setVar("name", PT::String);
     f.data(nm, 0, s3, 0);
     f.exec(s2, s3);
 
-    const int cf = f.engineCall("input.rebindConflict");
-    const int s4 = f.setVar("conflict", PT::String);
+    const int cf = f.engineCall("Input.Actions.rebindConflicts");
+    const int s4 = f.setVar("conflict", PT::String, /*isArray=*/true);
     f.data(cf, 0, s4, 0);
     f.exec(s3, s4);
 
-    const int cancel = f.engineCall("input.rebindCancel");
+    const int cancel = f.engineCall("Input.Actions.cancelRebind");
     f.exec(s4, cancel);
-    const int reset = f.engineCall("input.resetBindings");
+    const int reset = f.engineCall("Input.Actions.resetBindings");
     f.exec(cancel, reset);
-    const int save = f.engineCall("input.saveBindings");
+    const int save = f.engineCall("Input.Actions.saveBindings");
     f.exec(reset, save);
     const int s5 = f.setVar("saved", PT::Bool);
     f.data(save, 0, s5, 0);
@@ -2978,27 +3011,27 @@ inline HE::hccg::ClassSource fxInputRebind()
     return f.done("input_rebind");
 }
 
-// quality_levels: the engine's own enums in a graph — Get Engine Settings (a Ref),
-// Set Quality Of over it, Get Quality Level, a Switch on Enum over QualityLevel,
-// and the plain Set/Get pair into an enum variable. Both halves run it against
-// the same settings store, so the switch and the enum pins agree.
+// quality_levels: the public Settings enums in a graph — Set Quality Level,
+// Get Quality Level, a Switch on Enum over QualityLevel, and the answer kept in an
+// enum variable. Both halves run it against the same settings store, so the
+// switch and the enum pins agree.
 inline HE::hccg::ClassSource fxQualityLevels()
 {
+    const char* kSetting = "engine:Settings.Graphics.QualitySetting";
+    const char* kLevel   = "engine:Settings.Graphics.QualityLevel";
     Fx f;
     f.var("route", PT::String);
-    f.enumVar("shadows", HE::kQualityLevelEnum, "Low");
+    f.enumVar("shadows", kLevel, "Low");
 
-    // Apply: Textures to Low through the settings OBJECT, read back, route by level.
+    // Apply: Textures to Low, read back, route by level.
     const int ev   = f.event("Apply");
-    const int eng  = f.engineCall("settings.engine");
-    const int set1 = f.engineCall("settings.setQualityOf");
-    f.data(eng, 0, set1, 0);
-    f.data(f.constEnum(HE::kQualitySettingEnum, 8), 0, set1, 1);   // Textures
-    f.data(f.constEnum(HE::kQualityLevelEnum, 0), 0, set1, 2);     // Low
+    const int set1 = f.engineCall("Settings.Graphics.setLevel");
+    f.data(f.constEnum(kSetting, 8), 0, set1, 0);   // Textures
+    f.data(f.constEnum(kLevel, 0), 0, set1, 1);     // Low
     f.exec(ev, set1);
-    const int get1 = f.engineCall("settings.qualityLevel");
-    f.data(f.constEnum(HE::kQualitySettingEnum, 8), 0, get1, 0);
-    const int sw = f.switchEnum(HE::kQualityLevelEnum);
+    const int get1 = f.engineCall("Settings.Graphics.level");
+    f.data(f.constEnum(kSetting, 8), 0, get1, 0);
+    const int sw = f.switchEnum(kLevel);
     f.data(get1, 0, sw, 0);
     f.exec(set1, sw);
     { const char* names[] = { "low", "medium", "high", "ultra", "custom" };
@@ -3009,58 +3042,58 @@ inline HE::hccg::ClassSource fxQualityLevels()
           f.exec(sw, s, i);
       } }
 
-    // Shadows: the plain pair, no object, the answer kept in an enum variable.
+    // Shadows: the answer kept in an enum variable.
     const int evS  = f.event("Shadows");
-    const int set2 = f.engineCall("settings.setQualityLevel");
-    f.data(f.constEnum(HE::kQualitySettingEnum, 1), 0, set2, 0);   // Shadows
-    f.data(f.constEnum(HE::kQualityLevelEnum, 3), 0, set2, 1);     // Ultra
+    const int set2 = f.engineCall("Settings.Graphics.setLevel");
+    f.data(f.constEnum(kSetting, 1), 0, set2, 0);   // Shadows
+    f.data(f.constEnum(kLevel, 3), 0, set2, 1);     // Ultra
     f.exec(evS, set2);
-    const int sShadows = f.setVarT("shadows", PT::Enum, HE::kQualityLevelEnum);
-    const int get2 = f.engineCall("settings.qualityLevel");
-    f.data(f.constEnum(HE::kQualitySettingEnum, 1), 0, get2, 0);
+    const int sShadows = f.setVarT("shadows", PT::Enum, kLevel);
+    const int get2 = f.engineCall("Settings.Graphics.level");
+    f.data(f.constEnum(kSetting, 1), 0, get2, 0);
     f.data(get2, 0, sShadows, 0);
     f.exec(set2, sShadows);
     return f.done("quality_levels");
 }
 
-// quality_settings: the graphics-quality rows of the settings store — a preset,
-// one single value over it, then the preset and the value read back, and a reset.
+// quality_settings: the graphics-quality rows of the settings store — a level,
+// one single value over it, then the level and the value read back, and a reset.
 // Same store for both halves; the parity test records what the host was handed.
 inline HE::hccg::ClassSource fxQualitySettings()
 {
+    const char* kSetting = "engine:Settings.Graphics.QualitySetting";
+    const char* kLevel   = "engine:Settings.Graphics.QualityLevel";
+    const char* kField   = "engine:Settings.Graphics.QualityField";
     Fx f;
-    f.var("preset", PT::String);
+    f.enumVar("preset", kLevel, "Low");
     f.var("tex", PT::Float);
 
     const int ev = f.event("Apply");
-    const int sp = f.engineCall("settings.setQualityPreset");
-    f.g.findNode(sp)->pinDefaults[0] = Value::ofString("Low");
-    const int sv = f.engineCall("settings.setQualityValue");
-    { Node* n = f.g.findNode(sv);
-      n->pinDefaults[0] = Value::ofString("textureQuality");
-      n->pinDefaults[1] = Value::ofFloat(1.0f); }
+    const int sp = f.engineCall("Settings.Graphics.setLevel");
+    f.data(f.constEnum(kSetting, 0), 0, sp, 0);    // Overall
+    f.data(f.constEnum(kLevel, 0), 0, sp, 1);      // Low
+    const int sv = f.engineCall("Settings.Graphics.setValue");
+    f.data(f.constEnum(kField, 10), 0, sv, 0);     // textureQuality
+    f.g.findNode(sv)->pinDefaults[1] = Value::ofFloat(1.0f);
     f.exec(ev, sp); f.exec(sp, sv);
 
-    int last = sv;
-    auto read = [&](const char* id, const char* var, PT type)
-    {
-        const int g = f.engineCall(id);
-        const int s = f.setVar(var, type);
-        f.data(g, 0, s, 0);
-        f.exec(last, s);
-        last = s;
-        return g;
-    };
-    read("settings.qualityPreset", "preset", PT::String);
-    const int tv = read("settings.qualityValue", "tex", PT::Float);
-    f.g.findNode(tv)->pinDefaults[0] = Value::ofString("textureQuality");
-    const int reset = f.engineCall("settings.resetToDefaults");
-    f.exec(last, reset);
+    const int gl = f.engineCall("Settings.Graphics.level");
+    f.data(f.constEnum(kSetting, 0), 0, gl, 0);
+    const int s1 = f.setVarT("preset", PT::Enum, kLevel);
+    f.data(gl, 0, s1, 0);
+    f.exec(sv, s1);
+    const int gv = f.engineCall("Settings.Graphics.value");
+    f.data(f.constEnum(kField, 10), 0, gv, 0);
+    const int s2 = f.setVar("tex", PT::Float);
+    f.data(gv, 0, s2, 0);
+    f.exec(s1, s2);
+    const int reset = f.engineCall("Settings.reset");
+    f.exec(s2, reset);
     return f.done("quality_settings");
 }
 
-// hardware_rows: the hardware rows read into variables - typed numbers and text, the by-name row and the
-// enum row. Same module for both halves; the parity test installs a fake machine first.
+// hardware_rows: the Platform.Hardware rows read into variables - typed numbers and text, an enum
+// result and the enum-keyed info row. Same module for both halves; the parity test installs a fake machine first.
 inline HE::hccg::ClassSource fxHardwareRows()
 {
     Fx f;
@@ -3070,7 +3103,7 @@ inline HE::hccg::ClassSource fxHardwareRows()
     f.var("gpu", PT::String);
     f.var("vram", PT::Int);
     f.var("hz", PT::Float);
-    f.var("api", PT::String);
+    f.var("api", PT::Int);
     f.var("byName", PT::String);
 
     const int ev = f.event("Apply");
@@ -3084,30 +3117,47 @@ inline HE::hccg::ClassSource fxHardwareRows()
         last = s;
         return g;
     };
-    read("hardware.cpuName", "cpu", PT::String);
-    read("hardware.cpuThreads", "threads", PT::Int);
-    read("hardware.ramTotalMB", "ram", PT::Int);
-    read("hardware.gpuName", "gpu", PT::String);
-    read("hardware.gpuVramMB", "vram", PT::Int);
-    read("hardware.displayRefreshHz", "hz", PT::Float);
-    read("hardware.graphicsApi", "api", PT::String);
-    const int bn = read("hardware.value", "byName", PT::String);
-    f.g.findNode(bn)->pinDefaults[0] = Value::ofString("OsName");
+    read("Platform.Hardware.cpuName", "cpu", PT::String);
+    read("Platform.Hardware.cpuThreads", "threads", PT::Int);
+    read("Platform.Hardware.ramTotalMB", "ram", PT::Int);
+    read("Platform.Hardware.gpuName", "gpu", PT::String);
+    read("Platform.Hardware.gpuVramMB", "vram", PT::Int);
+    read("Platform.Hardware.displayRefreshRate", "hz", PT::Float);
+    // The API is the GraphicsApi enum now: its number, through Enum To Int.
+    {
+        const char* kApi = "engine:Platform.Hardware.GraphicsApi";
+        const int g = f.engineCall("Platform.Hardware.graphicsApi");
+        const int toInt = f.enumOp(NT::EnumToInt, kApi);
+        f.data(g, 0, toInt, 0);
+        const int s = f.setVar("api", PT::Int);
+        f.data(toInt, 0, s, 0);
+        f.exec(last, s);
+        last = s;
+    }
+    // The by-name row is gone; info takes the HardwareProperty enum (OsName).
+    // From a typed variable, as cheat_event's responses: a pin default leaves
+    // the file as its bare number, and the trace compares the typed value.
+    const char* kProp = "engine:Platform.Hardware.HardwareProperty";
+    f.enumVar("property", kProp, "OsName");
+    const int bn = read("Platform.Hardware.info", "byName", PT::String);
+    f.data(f.getVarT("property", PT::Enum, kProp), 0, bn, 0);
     return f.done("hardware_rows");
 }
 
-// player_settings: the settings rows — setters filed under input, camera, app
-// and settings, then every getter read back into a variable. They share one
-// store (PlayerSettings.cpp), so the compiled half starts from what the
-// interpreted half left; the parity test resets between the two and compares.
+// player_settings: the Settings rows — the setters of Controls, Display and
+// Audio, then every getter read back into a variable. They share one store
+// (PlayerSettings.cpp), so the compiled half starts from what the interpreted
+// half left; the parity test resets between the two and compares.
 inline HE::hccg::ClassSource fxPlayerSettings()
 {
+    const char* kMode = "engine:Settings.Display.WindowMode";
     Fx f;
     f.var("dz", PT::Float);
     f.var("scale", PT::Float);
     f.var("invert", PT::Bool);
+    f.var("mouse", PT::Float);
     f.var("vsync", PT::Bool);
-    f.var("full", PT::Bool);
+    f.enumVar("mode", kMode, "Windowed");
     f.var("music", PT::Float);
     f.var("saved", PT::Bool);
 
@@ -3118,42 +3168,45 @@ inline HE::hccg::ClassSource fxPlayerSettings()
         f.g.findNode(n)->pinDefaults[0] = v;
         return n;
     };
-    const int dz    = call1("input.setStickDeadzone", Value::ofFloat(0.25f));
-    const int scale = call1("camera.setStickSensitivityScale", Value::ofFloat(1.5f));
-    const int inv   = call1("camera.setStickInvertY", Value::ofBool(true));
-    const int vs    = call1("app.setVSync", Value::ofBool(false));
-    const int fs    = call1("app.setFullscreen", Value::ofBool(true));
-    const int vol = f.engineCall("settings.setVolume");
+    const int dz    = call1("Settings.Controls.setStickDeadzone", Value::ofFloat(0.25f));
+    const int scale = call1("Settings.Controls.setStickLookSensitivity", Value::ofFloat(1.5f));
+    const int inv   = call1("Settings.Controls.setStickLookInvertY", Value::ofBool(true));
+    const int ms    = call1("Settings.Controls.setMouseLookSensitivity", Value::ofFloat(2.0f));
+    const int vs    = call1("Settings.Display.setVSync", Value::ofBool(false));
+    const int wm    = f.engineCall("Settings.Display.setWindowMode");
+    f.data(f.constEnum(kMode, 2), 0, wm, 0);   // Fullscreen
+    const int vol = f.engineCall("Settings.Audio.setVolume");
     { Node* n = f.g.findNode(vol);
       n->pinDefaults[0] = Value::ofString("Music");
       n->pinDefaults[1] = Value::ofFloat(0.5f); }
-    f.exec(ev, dz); f.exec(dz, scale); f.exec(scale, inv);
-    f.exec(inv, vs); f.exec(vs, fs); f.exec(fs, vol);
+    f.exec(ev, dz); f.exec(dz, scale); f.exec(scale, inv); f.exec(inv, ms);
+    f.exec(ms, vs); f.exec(vs, wm); f.exec(wm, vol);
 
     int last = vol;
-    auto read = [&](const char* id, const char* var, PT type)
+    auto read = [&](const char* id, const char* var, PT type, const char* typeName = nullptr)
     {
         const int g = f.engineCall(id);
-        const int s = f.setVar(var, type);
+        const int s = typeName ? f.setVarT(var, type, typeName) : f.setVar(var, type);
         f.data(g, 0, s, 0);
         f.exec(last, s);
         last = s;
         return g;
     };
-    read("input.stickDeadzone", "dz", PT::Float);
-    read("camera.stickSensitivityScale", "scale", PT::Float);
-    read("camera.stickInvertY", "invert", PT::Bool);
-    read("app.vsync", "vsync", PT::Bool);
-    read("app.isFullscreen", "full", PT::Bool);
-    const int mv = read("settings.volume", "music", PT::Float);
+    read("Settings.Controls.stickDeadzone", "dz", PT::Float);
+    read("Settings.Controls.stickLookSensitivity", "scale", PT::Float);
+    read("Settings.Controls.isStickLookInvertY", "invert", PT::Bool);
+    read("Settings.Controls.mouseLookSensitivity", "mouse", PT::Float);
+    read("Settings.Display.isVSyncEnabled", "vsync", PT::Bool);
+    read("Settings.Display.windowMode", "mode", PT::Enum, kMode);
+    const int mv = read("Settings.Audio.volume", "music", PT::Float);
     f.g.findNode(mv)->pinDefaults[0] = Value::ofString("Music");
 
-    const int save = f.engineCall("settings.save");
+    const int save = f.engineCall("Settings.save");
     f.exec(last, save);
     const int s = f.setVar("saved", PT::Bool);
     f.data(save, 0, s, 0);
     f.exec(save, s);
-    const int reset = f.engineCall("settings.resetToDefaults");
+    const int reset = f.engineCall("Settings.reset");
     f.exec(s, reset);
     return f.done("player_settings");
 }
@@ -3169,19 +3222,19 @@ inline HE::hccg::ClassSource fxPlayerSlots()
     f.var("count", PT::Int);
 
     const int ev = f.event("Who");
-    const int at1 = f.engineCall("player.controllerAt");
+    const int at1 = f.engineCall("Gameplay.Player.localPlayer");
     f.g.findNode(at1)->pinDefaults[0] = Value::ofInt(1);
     const int s1 = f.setVar("second", PT::Ref);
     f.data(at1, 0, s1, 0);
     f.exec(ev, s1);
 
-    const int at9 = f.engineCall("player.controllerAt");
+    const int at9 = f.engineCall("Gameplay.Player.localPlayer");
     f.g.findNode(at9)->pinDefaults[0] = Value::ofInt(9);
     const int s2 = f.setVar("beyond", PT::Ref);
     f.data(at9, 0, s2, 0);
     f.exec(s1, s2);
 
-    const int n = f.engineCall("player.localPlayerCount");
+    const int n = f.engineCall("Gameplay.Player.localCount");
     const int s3 = f.setVar("count", PT::Int);
     f.data(n, 0, s3, 0);
     f.exec(s2, s3);
@@ -3321,7 +3374,7 @@ inline HE::hccg::ClassSource fxExtractListener()
 }
 
 // Engine rows against a REAL world (Thema 211 step 7). Generated code calls these
-// directly (HE::api through HorizonEngine/HorizonEngineApi.h), the interpreter
+// directly (HE::impl through HorizonEngine/HorizonEngineApi.h), the interpreter
 // through callApi and the registry's invoke — so what they DID is compared in the
 // world each leaves behind, which the null-world parity harness cannot see:
 // world_parity.h runs both on twin worlds (in he_tests, and against the
@@ -3338,19 +3391,19 @@ inline HE::hccg::ClassSource fxEngineWorld()
     f.var("dist", PT::Float);
 
     const int ev = f.event("Act");
-    const int setPos = f.engineCall("transform.setPosition");
+    const int setPos = f.engineCall("World.Transform.setPosition");
     f.g.findNode(setPos)->pinDefaults[1] = Value::ofVec3({ 1.0f, 2.0f, 3.0f });
     f.exec(ev, setPos);
-    const int setScale = f.engineCall("transform.setScale");
+    const int setScale = f.engineCall("World.Transform.setScale");
     f.g.findNode(setScale)->pinDefaults[1] = Value::ofVec3({ 2.0f, 2.0f, 2.0f });
     f.exec(setPos, setScale);
-    const int spawn = f.engineCall("entity.spawn");
+    const int spawn = f.engineCall("World.Entity.spawn");
     f.g.findNode(spawn)->pinDefaults[1] = Value::ofString("Spawned");
     f.exec(setScale, spawn);
     const int keep = f.setVar("spawned", PT::Int);
     f.data(spawn, 0, keep, 0);
     f.exec(spawn, keep);
-    const int moveIt = f.engineCall("transform.setPosition");
+    const int moveIt = f.engineCall("World.Transform.setPosition");
     f.data(spawn, 0, moveIt, 0);
     f.g.findNode(moveIt)->pinDefaults[1] = Value::ofVec3({ 4.0f, 6.0f, 3.0f });
     f.exec(keep, moveIt);
@@ -3366,15 +3419,15 @@ inline HE::hccg::ClassSource fxEngineWorld()
         last = s;
         return r;
     };
-    read("pos", PT::Vec3, "transform.getPosition", 0);
-    read("scale", PT::Vec3, "transform.getScale", 0);
-    read("name", PT::String, "entity.getName", 0);
+    read("pos", PT::Vec3, "World.Transform.position", 0);
+    read("scale", PT::Vec3, "World.Transform.scale", 0);
+    read("name", PT::String, "World.Entity.name", 0);
     {
-        const int r = read("found", PT::Int, "entity.findByName", 0);
+        const int r = read("found", PT::Int, "World.Entity.findByName", 0);
         f.g.findNode(r)->pinDefaults[0] = Value::ofString("Spawned");
     }
     {
-        const int r = read("dist", PT::Float, "entity.distance", 0);
+        const int r = read("dist", PT::Float, "World.Transform.distance", 0);
         f.data(f.getVar("spawned", PT::Int), 0, r, 1);
     }
     return f.done("engine_world");

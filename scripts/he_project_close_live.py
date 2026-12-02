@@ -10,7 +10,7 @@ plays no sound at all. Three runs, the witness is the Audio trace
   close   HE_CLOSE_PROJECT_AT_FRAME: File > Close Project at frame 200, leave at 400.
           The preview's OnShutdown runs before the world is cleared; no sound.
   reopen  ...and HE_REOPEN_PROJECT_AT_FRAME=300: the preview starts again; no sound.
-  pin     Remote Control (MCP) hc_set_pin_default on the GameInstance's audio.play
+  pin     Remote Control (MCP) hc_set_pin_default on the GameInstance's Audio.Playback.play
           node: clear the asset, then set it back. Each is a commit that rebuilds
           the preview; no sound.
 
@@ -72,7 +72,7 @@ def pin_edits(endpoint, ed):
     b = he_mcp.Bridge(str(endpoint)); b.ensure()
     call = lambda tool, args: b.request("tools/call", {"name": tool, "arguments": args})["result"]
     graph = call("hc_get", {"key": "gameinstance"}).get("structuredContent") or {}
-    node = next(n for n in graph.get("nodes", []) if n.get("s") == "audio.play")
+    node = next(n for n in graph.get("nodes", []) if n.get("s") == "Audio.Playback.play")
     clip = next(p["v"] for p in node.get("pinDefaults", []) if p.get("i") == 0)
     for value in (None, clip):
         call("hc_set_pin_default", {"key": "gameinstance", "node": node["id"], "pin": "asset", "value": value})

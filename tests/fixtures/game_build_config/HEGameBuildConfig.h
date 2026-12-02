@@ -88,6 +88,9 @@ inline constexpr HE::GameBuildConfig kConfig = {
   },
   "game": {
     "cookStaticEntities": true,
+    "fixedTimestep": 0.01666666753590107,
+    "localPlayers": 1,
+    "maxFixedSteps": 5,
     "splashEnabled": false,
     "splashImage": "",
     "splashSubtitle": "",
@@ -122,6 +125,7 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "motionBlurIntensity": 0.5,
     "motionBlurMax": 24.0,
     "occlusionCulling": false,
+    "particleDensity": 1.0,
     "qualityPreset": "Custom",
     "renderPath": 1,
     "renderScale": 1.0,

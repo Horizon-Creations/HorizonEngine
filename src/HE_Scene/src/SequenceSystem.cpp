@@ -55,7 +55,7 @@ void resolve(HorizonWorld& world, entt::entity player, const SequenceAsset& seq,
             {
                 HE_LOG_THROTTLE(Animation, Warning, 5.0,
                                 "Entity %u: the sequence has no binding named \"%s\" — "
-                                "sequence.bindSlot binds nothing", static_cast<uint32_t>(player),
+                                "Animation.Sequence.bindSlot binds nothing", static_cast<uint32_t>(player),
                                 n.name.c_str());
                 continue;
             }

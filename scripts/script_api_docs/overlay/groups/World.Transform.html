@@ -1,0 +1,27 @@
+          <p>
+            Where an entity is and which way it faces. Every function is also a method
+            of the entity's transform view: <code>e:transform():forward()</code> in
+            Lua, <code>e.transform().forward()</code> in Python. Vectors are
+            <code>Engine.Vec3</code> objects.
+          </p>
+          <ul>
+            <li>
+              <code>position</code>, <code>rotation</code> and <code>scale</code> are
+              <strong>local</strong>: relative to the parent, in metres and Euler
+              degrees (X pitch, Y yaw, Z roll). Without a parent, local and world are
+              the same.
+            </li>
+            <li>
+              <code>worldPosition</code>, <code>distance</code> and the three
+              directions are in <strong>world</strong> space, composed through the
+              parents. <code>forward</code> is the entity's −Z axis, <code>right</code>
+              +X, <code>up</code> +Y. <code>distance</code> answers -1 when either
+              entity is invalid.
+            </li>
+            <li>
+              On an entity with a rigid body or a character controller, the setters
+              teleport the body as well and keep its velocity, so the physics step
+              does not pull it back; nothing checks for walls on the way. To also
+              stop the body, use <a href="#Physics-Body-teleport"><code>Physics.Body.teleport</code></a>.
+            </li>
+          </ul>

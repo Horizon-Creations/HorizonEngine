@@ -200,7 +200,7 @@ struct EditorConfig
 	int   AntiAliasing        = 1;
 	float AASharpness         = 0.35f; // temporal modes only
 	float RenderScale         = 1.0f;  // < 1 upscales, > 1 supersamples
-	// The packaged game's frame generation until the player chooses (settings.setFrameGeneration): frames shown per
+	// The packaged game's frame generation until the player chooses (Rendering.<Tech>.FrameGen.setMode): frames shown per
 	// rendered one, 1 = off. Needs FSR or DLSS as the AA; the editor viewport never generates frames.
 	int   FrameGeneration     = 1;
 	// NVIDIA dynamic multi frame generation (DLSS): the multiplier follows the display's rate, FrameGeneration the most.
@@ -212,6 +212,9 @@ struct EditorConfig
 	// instead of the CPU pool. Default on; the backend's supportsGpuParticles gates it
 	// (GL + Metal = yes, so it's the path used unless the user turns it off).
 	bool  GpuParticles  = true;
+	// The VFX quality (Settings::Graphics, area VFX): the share of every emitter's and
+	// the weather's particles that is drawn. 1 = all of them (High, Ultra).
+	float ParticleDensity = 1.0f;
 
 	// Weather sounds (rain, wind, thunder …) in the edit-mode viewport, not just in
 	// Play. On by default — the weather is part of the scene you are editing, and

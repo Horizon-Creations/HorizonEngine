@@ -64,17 +64,17 @@ namespace
 			s.callApi = [this](InstanceId self, const std::string& apiId,
 			                   const std::vector<Value>& args) -> std::vector<Value>
 			{
-				const HE::api::ApiFn* fn = HE::api::find(apiId);
+				const HE::impl::ApiFn* fn = HE::impl::find(apiId);
 				if (!fn) return {};
-				HE::api::Ctx c = ctx(self);
+				HE::impl::Ctx c = ctx(self);
 				return fn->invoke(c, args);
 			};
-			s.apiCtx = [this](InstanceId self, HE::api::Ctx& out) { out = ctx(self); };
+			s.apiCtx = [this](InstanceId self, HE::impl::Ctx& out) { out = ctx(self); };
 			rt.setServices(std::move(s));
 		}
-		HE::api::Ctx ctx(InstanceId self)
+		HE::impl::Ctx ctx(InstanceId self)
 		{
-			HE::api::Ctx c;
+			HE::impl::Ctx c;
 			c.world   = &world;
 			c.runtime = &rt;
 			c.self    = self;

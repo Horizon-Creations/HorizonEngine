@@ -180,14 +180,14 @@ void install(Docs::Library& lib)
 	}
 
 	// ── Engine API ───────────────────────────────────────────────────────────
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		HC::Node probe;
 		probe.type   = HC::NodeType::EngineCall;
 		probe.s      = fn.id;
 		probe.hasArg = fn.isExec;
-		for (const auto& p : fn.params)  probe.params.push_back(HE::api::toFuncParam(p));
-		for (const auto& r : fn.results) probe.results.push_back(HE::api::toFuncParam(r));
+		for (const auto& p : fn.params)  probe.params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn.results) probe.results.push_back(HE::impl::toFuncParam(r));
 
 		// The Target rule is written once, here, for every row that has it —
 		// rather than repeated into sixty hand-written descriptions, where it

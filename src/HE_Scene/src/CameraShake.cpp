@@ -1,5 +1,7 @@
 #include "HorizonScene/CameraShake.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -127,6 +129,47 @@ float evaluateFovKick(FovKick& kick, float dt)
     else                                   env = 1.0f - (kick.elapsed - attack - hold) / decay;
 
     return kick.amplitude * std::clamp(env, 0.0f, 1.0f);
+}
+
+std::string shakeToJson(const ShakeInstance& s)
+{
+    auto v3 = [](const glm::vec3& v) { return nlohmann::json::array({ v.x, v.y, v.z }); };
+    nlohmann::json j;
+    j["posAmplitude"] = v3(s.posAmplitude);
+    j["rotAmplitude"] = v3(s.rotAmplitude);
+    j["frequency"]    = s.frequency;
+    j["duration"]     = s.duration;
+    j["blendIn"]      = s.blendIn;
+    j["blendOut"]     = s.blendOut;
+    j["seed"]         = s.seed;
+    return j.dump();
+}
+
+bool shakeFromJson(const std::string& json, ShakeInstance& out)
+{
+    const nlohmann::json j = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);
+    if (!j.is_object()) return false;
+    ShakeInstance s;
+    auto v3 = [&j](const char* key, glm::vec3& v) {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_array() || it->size() != 3) return;
+        for (int i = 0; i < 3; ++i)
+            if ((*it)[i].is_number()) v[i] = (*it)[i].get<float>();
+    };
+    auto f = [&j](const char* key, float& v) {
+        const auto it = j.find(key);
+        if (it != j.end() && it->is_number()) v = it->get<float>();
+    };
+    v3("posAmplitude", s.posAmplitude);
+    v3("rotAmplitude", s.rotAmplitude);
+    f("frequency", s.frequency);
+    f("duration",  s.duration);
+    f("blendIn",   s.blendIn);
+    f("blendOut",  s.blendOut);
+    if (const auto it = j.find("seed"); it != j.end() && it->is_number_unsigned())
+        s.seed = it->get<uint32_t>();
+    out = s;
+    return true;
 }
 
 } // namespace HE

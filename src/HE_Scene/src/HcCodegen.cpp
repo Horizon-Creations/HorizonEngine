@@ -1,6 +1,9 @@
 #include "HorizonScene/HcCodegen.h"
 #include <HorizonCode/HorizonCodeGenSupport.h>   // hc::kMaxSteps — one definition of the limit
 #include <Types/TypeRegistry.h>   // enum defs at generation time
+#include <ContentManager/HAsset.h>   // native class assets (CHUNK_HCNC)
+#include <Hpak/ProjectExporter.h>   // kGameInstanceEntry, level script keys
+#include <Types/Enums.h>             // HE::AssetType
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -1000,27 +1003,27 @@ const EngineEvent* engineEventFor(const std::string& name)
 // EngineApiCpp so that test_engine_api_direct.cpp overrides every engine event
 // with the very parameter list written here, and a hook that disagrees with
 // engineEvents() fails that build instead of a user's export.
-const char* hookArgType(PT arg) { return HE::api::cpp::hookArgType(arg); }
-std::string hookParams(const EngineEvent& e, bool argUsed)
-{ return HE::api::cpp::hookParams(e, argUsed); }
+const char* hookArgType(PT arg) { return HE::impl::cpp::hookArgType(arg); }
+std::string hookParams(const EngineEvent& e, bool argUsed, bool withElem = true)
+{ return HE::impl::cpp::hookParams(e, argUsed, withElem); }
 
 // ── engine calls: the row an Engine Call node calls directly ─────────────────
 // A row whose cppForm is Ctx or Free comes out as the C++ function it names
 // (ApiFn::cppCall), through HorizonEngine/HorizonEngineApi.h. A Thunk row (its
 // invoke does more than forward) keeps hc::callApi, and so does a row with a
 // Struct pin: a generated struct is its own C++ type, the API's is a Value.
-const HE::api::ApiFn* directRow(const std::string& id)
+const HE::impl::ApiFn* directRow(const std::string& id)
 {
-    const HE::api::ApiFn* fn = HE::api::find(id);
-    if (!fn || fn->cppForm == HE::api::CppForm::Thunk) return nullptr;
+    const HE::impl::ApiFn* fn = HE::impl::find(id);
+    if (!fn || fn->cppForm == HE::impl::CppForm::Thunk) return nullptr;
     // A pin of an engine-defined enum (QualityLevel, …) stays on the Value path
     // too, like a Struct pin: the generated code holds it as its own `enum class`,
     // the row takes and returns an `int`, and hc::callApi is what converts.
-    const auto typedEnum = [](const HE::api::ApiParam& p)
+    const auto typedEnum = [](const HE::impl::ApiParam& p)
     { return p.type == PT::Enum && p.typeName && *p.typeName; };
-    for (const HE::api::ApiParam& p : fn->params)
+    for (const HE::impl::ApiParam& p : fn->params)
         if (p.type == PT::Struct || typedEnum(p)) return nullptr;
-    for (const HE::api::ApiParam& r : fn->results)
+    for (const HE::impl::ApiParam& r : fn->results)
         if (r.type == PT::Struct || typedEnum(r)) return nullptr;
     return fn;
 }
@@ -1029,10 +1032,10 @@ const HE::api::ApiFn* directRow(const std::string& id)
 // differ from what the function returns (an Entity on an Int pin, an RGB colour
 // on a Color pin, …); the rest are used as returned, which the API parity
 // source pins per row with a static_assert.
-std::string asPin(const HE::api::ApiFn& fn, size_t k, const std::string& e)
+std::string asPin(const HE::impl::ApiFn& fn, size_t k, const std::string& e)
 {
-    const char* helper = HE::api::cpp::asPinHelper(fn, k);
-    return helper ? "HE::api::pin::" + std::string(helper) + "(" + e + ")" : e;
+    const char* helper = HE::impl::cpp::asPinHelper(fn, k);
+    return helper ? "Engine::detail::pin::" + std::string(helper) + "(" + e + ")" : e;
 }
 
 // Does this C++ expression call anything? Two arguments that do have to be
@@ -1185,7 +1188,7 @@ private:
     // its own initializer reads, not a temporary of an enclosing block.
     std::unordered_set<std::string>              m_bodyNames;
     std::string temp(const std::string& base) { return uniqueName(base, m_bodyNames); }
-    bool m_apiUsed    = false;   // this body calls a Ctx row → `HE::api::Scope api(m_ctx);`
+    bool m_apiUsed    = false;   // this body calls a Ctx row → `Engine::Scripting::HorizonCode::Scope api(m_ctx);`
     bool m_directUsed = false;   // this class calls the engine directly → includes the API header
 
     // ── what this class actually needs from the per-run scaffolding ─────────
@@ -1193,9 +1196,10 @@ private:
     // RunState, no step guard, no `rs` parameter — just the statements.
     bool m_guard        = false;   // step/depth guards can be reached at all
     bool m_usesEventArg = false;   // some Event data-out is read
+    bool m_usesEventElem = false;  // an Element / Player pin is read (the fire's elem)
     bool m_rsTouched    = false;   // the body being emitted right now mentions `rs`
     int  m_stmtCount    = 0;       // statements emitted in this translation pass
-    bool useRunState() const { return m_guard || m_usesEventArg || !m_slots.empty(); }
+    bool useRunState() const { return m_guard || m_usesEventArg || m_usesEventElem || !m_slots.empty(); }
     std::string rsParam(bool used = true) const
     { return useRunState() ? (used ? "RunState& rs" : "RunState&") : std::string(); }
     std::string rsArg() const { return useRunState() ? "rs" : std::string(); }
@@ -1415,10 +1419,14 @@ private:
         for (Node& n : m_g.nodes)
         {
             if (n.type != NT::EngineCall) continue;
-            const HE::api::ApiFn* fn = HE::api::find(n.s);
-            if (!fn) throw FallbackError{ "unknown engine api '" + n.s + "'", n.id };
+            const HE::impl::ApiFn* fn = HE::impl::find(n.s);
+            if (!fn)
+            {
+                const std::string hint = HE::impl::replacementHint(n.s);
+                throw FallbackError{ "unknown engine api '" + n.s + "'" + (hint.empty() ? "" : " (" + hint + ")"), n.id };
+            }
             auto mirrors = [](const std::vector<HorizonCode::FuncParam>& have,
-                              const std::vector<HE::api::ApiParam>& want)
+                              const std::vector<HE::impl::ApiParam>& want)
             {
                 if (have.size() != want.size()) return false;
                 for (size_t i = 0; i < have.size(); ++i)
@@ -1432,9 +1440,9 @@ private:
                 warn("engine call '" + n.s + "' re-mirrored from the registry (stale asset)");
                 n.hasArg = fn->isExec;
                 n.params.clear();
-                for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
+                for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
                 n.results.clear();
-                for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+                for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
             }
         }
 
@@ -1669,7 +1677,7 @@ private:
     {
         // The fields are named after their node and pin ("raycast_hit",
         // "forEach_index"), in graph order, unique within the RunState.
-        std::unordered_set<std::string> fields = { "steps", "depth", "aborted", "eventArg" };
+        std::unordered_set<std::string> fields = { "steps", "depth", "aborted", "eventArg", "eventElem" };
         auto resultName = [](const std::vector<HorizonCode::FuncParam>& rs, size_t k)
         { return rs[k].name.empty() ? "result" + std::to_string(k) : camelIdent(rs[k].name, false); };
         for (const Node& n : m_g.nodes)
@@ -1694,7 +1702,7 @@ private:
                 case NT::EngineCall:
                     if (n.hasArg)
                     {
-                        const HE::api::ApiFn* fn = HE::api::find(n.s);
+                        const HE::impl::ApiFn* fn = HE::impl::find(n.s);
                         const std::string title = camelIdent(fn && fn->displayName ? fn->displayName
                                                                                    : n.s, false);
                         for (size_t k = 0; k < n.results.size(); ++k)
@@ -1842,6 +1850,18 @@ private:
 
     // ── expressions (pull evaluation, re-emitted at every read — §3.3) ───────
     // fnCtx = the FunctionEntry id whose body we are emitting (0 = event graph).
+    // An Engine Call's unwired Widget pin means the calling widget; the Value
+    // carries the mark the engine's thunk reads (HorizonCode::kUnwiredSelf).
+    std::string markUnwiredSelf(const Node& n, int inIdx, const std::string& value)
+    {
+        if (n.type != NT::EngineCall || inIdx < 0 || inIdx >= (int)n.params.size() ||
+            !HorizonCode::isWidgetSelfPin(n.params[(size_t)inIdx]) ||
+            dataLinkTo(n.id, pinRanges(n).dataIn0 + inIdx))
+            return value;
+        return "hc::unwiredSelf(" + value + ")";
+    }
+    bool inputWired(const Node& n, int inIdx) { return dataLinkTo(n.id, pinRanges(n).dataIn0 + inIdx) != nullptr; }
+
     std::string input(const Node& n, int inIdx, int fnCtx)
     {
         const PinRanges r = pinRanges(n);
@@ -1899,14 +1919,36 @@ private:
         switch (n.type)
         {
         case NT::Event:
+            // A widget event's Element pin: the sender's handle, from the elem
+            // the run was fired with (HorizonCode::eventElementPin).
+            if (outIdx == HorizonCode::eventElementPin(n))
+            {
+                m_usesEventElem = m_rsTouched = true;
+                return "(m_ctx.elementHandle ? m_ctx.elementHandle(rs.eventElem) : 0)";
+            }
             // §3.3: Event data-out ← this run's arg coerced to propType.
             m_usesEventArg = m_rsTouched = true;
+            // A several-argument event: output k is item k (HorizonCode::eventArgs).
+            if (const EngineEvent* e = engineEventFor(n.s); e && !e->args.empty() &&
+                outIdx >= 0 && outIdx < (int)e->args.size())
+            {
+                const std::string k = std::to_string(outIdx);
+                const HorizonCode::FuncParam& a = e->args[(size_t)outIdx];
+                return coerceCall("(rs.eventArg.items.size() > " + k + " ? rs.eventArg.items[" + k +
+                                  "] : hc::Value{})", trOf(a.type, false, a.typeName));
+            }
             return coerceCall("rs.eventArg", trOf(n.propType, false, n.typeName));
         case NT::InputAction:
             // An axis action's Value rides in on the same argument (the host
             // sends it with the axis event); a digital one has no data-out.
             // Vec2 for a two-dimensional axis — coercing that to a Float would
             // silently hand the graph one component or a zero.
+            // The last output is the Player the host fired it for (its elem).
+            if (outIdx == (n.hasArg ? 1 : 0))
+            {
+                m_usesEventElem = m_rsTouched = true;
+                return coerceCall("hc::Value::ofRef(static_cast<uint32_t>(rs.eventElem))", out);
+            }
             m_usesEventArg = m_rsTouched = true;
             return coerceCall("rs.eventArg",
                               trOf(n.propType == PT::Vec2 ? PT::Vec2 : PT::Float, false, {}));
@@ -2035,14 +2077,15 @@ private:
         {
             if (n.hasArg) return slotRef(n, outIdx);
             // Pure engine call: dispatched on EVERY data-out read (§3.4).
-            if (const HE::api::ApiFn* fn = directRow(n.s);
+            if (const HE::impl::ApiFn* fn = directRow(n.s);
                 fn && outIdx >= 0 && outIdx < (int)fn->results.size())
                 return directRead(n, *fn, outIdx, fnCtx);
             std::string args = "std::vector<hc::Value>{";
             for (size_t i = 0; i < n.params.size(); ++i)
             {
                 if (i) args += ", ";
-                args += toValueCall(input(n, (int)i, fnCtx), dataInType(n, (int)i), m_opt.namespaceName);
+                args += markUnwiredSelf(n, (int)i,
+                                        toValueCall(input(n, (int)i, fnCtx), dataInType(n, (int)i), m_opt.namespaceName));
             }
             args += "}";
             return fromValueCall("hc::callApi(m_ctx, " + strLit(n.s) + ", " + args + ")",
@@ -2399,7 +2442,7 @@ private:
     // first, in pin order, into `hoisted` (one declaration each), because the
     // interpreter evaluates its inputs left to right and a C++ argument list
     // does not. The names are the parameters' (temp()).
-    std::string directCall(const Node& n, const HE::api::ApiFn& fn, int fnCtx,
+    std::string directCall(const Node& n, const HE::impl::ApiFn& fn, int fnCtx,
                            std::vector<std::string>& hoisted)
     {
         std::vector<std::string> args;
@@ -2413,28 +2456,32 @@ private:
         {
             for (size_t i = 0; i < args.size(); ++i)
             {
-                const HE::api::ApiParam& p = fn.params[i];
+                const HE::impl::ApiParam& p = fn.params[i];
                 const std::string name = temp(cppIdent(p.name ? p.name : "arg"));
-                hoisted.push_back("const " + HE::api::cpp::valueType(p.type, p.isArray) + " " +
+                hoisted.push_back("const " + HE::impl::cpp::valueType(p.type, p.isArray) + " " +
                                   name + " = " + args[i] + ";");
                 args[i] = name;
             }
         }
-        bool needsCtx = fn.cppForm == HE::api::CppForm::Ctx;
-        for (const HE::api::ApiParam& p : fn.params) needsCtx = needsCtx || p.selfDefault;
+        // The public API's functions read the caller from the Scope (Engine/Context.h).
+        bool needsCtx = fn.cppForm == HE::impl::CppForm::Ctx || HE::impl::isEngineApiId(fn.id);
+        for (const HE::impl::ApiParam& p : fn.params) needsCtx = needsCtx || p.selfDefault;
         if (needsCtx) m_apiUsed = true;
         m_directUsed = true;
-        return HE::api::cpp::callExpr(fn, "api", args);
+        // Which pins are wired: a wired Widget pin holding 0 is no widget, not the caller.
+        std::vector<bool> wired(n.params.size());
+        for (size_t i = 0; i < n.params.size(); ++i) wired[i] = inputWired(n, (int)i);
+        return HE::impl::cpp::callExpr(fn, "api", args, &wired);
     }
 
     // A pure Engine Call read at output `outIdx`: dispatched at every read, like
     // the interpreter's (§3.4). Hoisted arguments need statements, so that
     // rarer form is a lambda run in place.
-    std::string directRead(const Node& n, const HE::api::ApiFn& fn, int outIdx, int fnCtx)
+    std::string directRead(const Node& n, const HE::impl::ApiFn& fn, int outIdx, int fnCtx)
     {
         std::vector<std::string> hoisted;
         std::string call = directCall(n, fn, fnCtx, hoisted);
-        if (fn.results.size() > 1) call += "." + HE::api::cpp::resultMember(fn, (size_t)outIdx);
+        if (fn.results.size() > 1) call += "." + HE::impl::cpp::resultMember(fn, (size_t)outIdx);
         call = asPin(fn, (size_t)outIdx, call);
         if (hoisted.empty()) return call;
         std::string s = "[&] { ";
@@ -2445,7 +2492,7 @@ private:
     // An exec Engine Call: the call, and its results into the node's RunState
     // fields (read later by whatever wires them). Several results are taken
     // apart from the returned struct, member by member.
-    void directStmt(const Node& n, const HE::api::ApiFn& fn, int fnCtx, Body& b)
+    void directStmt(const Node& n, const HE::impl::ApiFn& fn, int fnCtx, Body& b)
     {
         std::vector<std::string> hoisted;
         const std::string call = directCall(n, fn, fnCtx, hoisted);
@@ -2468,7 +2515,7 @@ private:
             b.line("const auto " + r + " = " + call + ";");
             for (size_t k = 0; k < it->second.size() && k < fn.results.size(); ++k)
                 b.line("rs." + it->second[k].field + " = " +
-                       asPin(fn, k, r + "." + HE::api::cpp::resultMember(fn, k)) + ";");
+                       asPin(fn, k, r + "." + HE::impl::cpp::resultMember(fn, k)) + ";");
         }
         if (block) { --b.indent; b.line("}"); }
     }
@@ -2490,8 +2537,8 @@ private:
         for (size_t i = 0; i < n.params.size(); ++i)
         {
             const int pin = (int)i + firstArgPin;
-            b.line(av + ".push_back(" +
-                   toValueCall(input(n, pin, fnCtx), dataInType(n, pin), m_opt.namespaceName) + ");");
+            b.line(av + ".push_back(" + markUnwiredSelf(n, pin,
+                   toValueCall(input(n, pin, fnCtx), dataInType(n, pin), m_opt.namespaceName)) + ");");
         }
         const auto it = m_slots.find(n.id);
         // The answer is only named when something keeps it.
@@ -2950,7 +2997,7 @@ private:
             break;
         }
         case NT::EngineCall:
-            if (const HE::api::ApiFn* fn = directRow(n.s))
+            if (const HE::impl::ApiFn* fn = directRow(n.s))
             {
                 directStmt(n, *fn, fnCtx, b);
                 break;
@@ -3168,7 +3215,7 @@ private:
             if (start) chain(*start, pinRanges(*start).execOut0 + outPin, fnCtx, b);
             // The engine calls of this body all run against one Ctx: the one
             // the host builds for this instance (HorizonEngineApi.h, Scope).
-            if (m_apiUsed) b.text = "        HE::api::Scope api(m_ctx);\n" + b.text;
+            if (m_apiUsed) b.text = "        Engine::Scripting::HorizonCode::Scope api(m_ctx);\n" + b.text;
             f.body   = std::move(b.text);
             f.rsUsed = m_rsTouched;
             out.push_back(std::move(f));
@@ -3536,6 +3583,7 @@ private:
                 h += "        bool aborted = false;\n";
             }
             if (m_usesEventArg) h += "        hc::Value eventArg;\n";
+            if (m_usesEventElem) h += "        int eventElem = 0;\n";
             std::vector<int> slotIds;
             for (const auto& [id, _] : m_slots) slotIds.push_back(id);
             std::sort(slotIds.begin(), slotIds.end());
@@ -3767,10 +3815,11 @@ private:
             // this class does not handle is passed on, so `elem` and `arg` are
             // used even when none of its own handlers reads them.
             r += "void " + m_cls + "::fireEvent(const std::string& name, " +
-                 p("int", "elem", anyElemFilter || par != nullptr) + ", " +
+                 p("int", "elem", anyElemFilter || m_usesEventElem || par != nullptr) + ", " +
                  p("const hc::Value&", "arg", m_usesEventArg || par != nullptr) + ")\n{\n";
             if (rsOn) r += "    RunState rs;\n";
             if (m_usesEventArg) r += "    rs.eventArg = arg;\n";
+            if (m_usesEventElem) r += "    rs.eventElem = elem;\n";
             bool first = true;
             for (const auto& [name, nodes] : groups)
             {
@@ -3820,20 +3869,41 @@ private:
             for (const Node* n : nodes)
                 if (e->elem || n->elem == 0) reachable.push_back(n);   // no elem ⇒ only 0 matches
             if (reachable.empty()) continue;
-            const bool usesArg = m_usesEventArg && e->arg != PT::Exec;
-            const bool usesElem = e->elem &&
+            const bool multi = !e->args.empty();
+            const bool usesArg = m_usesEventArg && (e->arg != PT::Exec || multi);
+            const bool readsElem = m_usesEventElem && HorizonCode::engineEventHasElement(name);
+            const bool usesElem = e->elem && (readsElem ||
                 std::any_of(reachable.begin(), reachable.end(),
-                            [](const Node* n) { return n->elem != 0; });
+                            [](const Node* n) { return n->elem != 0; }));
             std::string params;
             if (e->elem) params = usesElem ? "int elem" : "int";
-            if (e->arg != PT::Exec)
+            if (multi)
+            {
+                if (!params.empty()) params += ", ";
+                params += hookParams(*e, usesArg, /*withElem=*/false);
+            }
+            else if (e->arg != PT::Exec)
             {
                 if (!params.empty()) params += ", ";
                 params += std::string(hookArgType(e->arg)) + (usesArg ? " arg" : "");
             }
             c += "void " + m_cls + "::" + e->hook + "(" + params + ")\n{\n";
             if (rsOn) c += "    RunState rs;\n";
-            if (usesArg) c += "    rs.eventArg = hc::toValue(arg);\n";
+            if (usesArg && multi)
+            {
+                // The arguments travel as one Value (HorizonCode::eventArgs), as
+                // the interpreter receives them; output k reads item k.
+                std::string items;
+                for (size_t i = 0; i < e->args.size(); ++i)
+                {
+                    const std::string a = HE::impl::cpp::hookArgName(*e, i);
+                    items += (i ? ", " : "") +
+                             (e->args[i].type == PT::Struct ? a : "hc::toValue(" + a + ")");
+                }
+                c += "    rs.eventArg = HorizonCode::eventArgs({ " + items + " });\n";
+            }
+            else if (usesArg) c += "    rs.eventArg = hc::toValue(arg);\n";
+            if (readsElem) c += "    rs.eventElem = elem;\n";
             for (const Node* n : reachable)
             {
                 const std::string call = m_evName.at(n->id) + "(" + rsArg() + ");";
@@ -4384,7 +4454,7 @@ std::string generateCMakeLists(const Options& opt, const std::vector<std::string
     s += "# Only HE_HorizonCodeGenClasses leaves this library — see hc_registry.cpp.\n";
     s += "set_target_properties(HorizonCodeGen PROPERTIES\n";
     s += "    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)\n";
-    s += "# The engine: Engine Call nodes are direct HE::api calls\n";
+    s += "# The engine: Engine Call nodes are direct Engine:: calls\n";
     s += "# (HorizonEngine/HorizonEngineApi.h), so the classes link HorizonScene too.\n";
     s += "# An installed engine SDK is used through its package (HorizonEngine_DIR, or\n";
     s += "# HE_SDK_DIR holding lib/cmake/HorizonEngine); otherwise explicit dirs — a\n";
@@ -4441,7 +4511,7 @@ SdkInfo sdkFromRoot(const std::filesystem::path& root)
     SdkInfo info;
     if (const fs::path core = root / "src" / "HE_Core" / "include"; fs::is_directory(core, ec))
         info.includeDirs.push_back(core);
-    // HorizonEngine/HorizonEngineApi.h and HE::api, which every Engine Call
+    // HorizonEngine/HorizonEngineApi.h and HE::impl, which every Engine Call
     // node of the generated code calls directly.
     if (const fs::path scene = root / "src" / "HE_Scene" / "include"; fs::is_directory(scene, ec))
         info.includeDirs.push_back(scene);
@@ -5304,8 +5374,89 @@ std::filesystem::path engineRootFromSdk(const SdkInfo& sdk)
     return {};
 }
 
+std::vector<std::string> sdkDefines(const SdkInfo& sdk);   // below, beside buildDylib
+
+std::vector<NativeClassRef> findNativeClasses(const std::filesystem::path& projectRoot)
+{
+    std::vector<NativeClassRef> out;
+    const std::filesystem::path content = projectRoot / "Content";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(content, ec)) return out;
+    for (std::filesystem::recursive_directory_iterator it(content, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!it->is_regular_file(ec) || it->path().extension() != ".hasset") continue;
+        HAsset::Reader r;
+        if (!r.open(it->path().string())) continue;
+        if (r.assetType() != static_cast<uint16_t>(HE::AssetType::HorizonCodeClass)) continue;
+        const auto* c = r.findChunk(HAsset::CHUNK_HCNC);
+        if (!c) continue;
+        const std::string v(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+        const auto nl = v.find('\n');
+        NativeClassRef ref;
+        if (const auto* b = r.findChunk(HAsset::CHUNK_HCBC))
+            ref.baseClass.assign(reinterpret_cast<const char*>(b->data.data()), b->data.size());
+        ref.className = v.substr(0, nl);
+        // "<Class>\n<header>[\n<target>]": the target is the widget asset a Widget
+        // class runs, or the level a LevelScript class belongs to.
+        std::string rest = nl == std::string::npos ? std::string() : v.substr(nl + 1);
+        const auto nl2 = rest.find('\n');
+        ref.header = rest.empty() ? ref.className + ".h" : rest.substr(0, nl2);
+        if (nl2 != std::string::npos) ref.target = rest.substr(nl2 + 1);
+        ref.assetKey  = std::filesystem::relative(it->path(), content, ec).generic_string();
+        if (!ref.className.empty()) out.push_back(std::move(ref));
+    }
+    // Stable output: the file only changes when the classes do.
+    std::sort(out.begin(), out.end(),
+              [](const NativeClassRef& a, const NativeClassRef& b) { return a.assetKey < b.assetKey; });
+    return out;
+}
+
+std::string nativeClassesSource(const std::vector<NativeClassRef>& classes)
+{
+    std::string s;
+    s += "// GENERATED by the engine from the project's class assets (Thema 360) — do not edit.\n"
+         "// Each native class asset names its C++ class; this file registers them all\n"
+         "// and exports them to the engine (Engine/Class.h). Rewritten before every build.\n"
+         "#include <Engine/Class.h>\n";
+    for (const NativeClassRef& c : classes)
+        s += "#include \"" + c.header + "\"\n";
+    s += "\n";
+    for (const NativeClassRef& c : classes)
+    {
+        s += "HE_ENGINE_CLASS(" + c.className + ", \"" + c.assetKey + "\")\n";
+        // The keys the hosts ask by, besides the class asset: the game instance's
+        // (kGameInstanceEntry), a widget's asset, a level's "level:<uuid>".
+        if (c.baseClass == "GameInstance")
+            s += "HE_ENGINE_CLASS_AS(" + c.className + ", GameInstance_, \"" + kGameInstanceEntry + "\")\n";
+        else if (c.baseClass == "Widget" && !c.target.empty())
+            s += "HE_ENGINE_CLASS_AS(" + c.className + ", Widget_, \"" + c.target + "\")\n";
+        else if (c.baseClass == "LevelScript" && !c.target.empty())
+            s += "HE_ENGINE_CLASS_AS(" + c.className + ", Level_, \"" +
+                 levelScriptKeyForUuid(sceneUuidForPath(c.target)) + "\")\n";
+    }
+    s += "\nHE_IMPLEMENT_NATIVE_CLASSES()\n";
+    return s;
+}
+
+bool writeNativeClassesSource(const std::filesystem::path& projectRoot,
+                              const std::filesystem::path& outFile)
+{
+    const std::string text = nativeClassesSource(findNativeClasses(projectRoot));
+    std::error_code ec;
+    if (std::filesystem::exists(outFile, ec))
+    {
+        std::ifstream in(outFile, std::ios::binary);
+        const std::string old((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (old == text) return true;
+    }
+    std::filesystem::create_directories(outFile.parent_path(), ec);
+    std::ofstream o(outFile, std::ios::binary | std::ios::trunc);
+    o << text;
+    return static_cast<bool>(o);
+}
+
 DylibBuildSpec gameLogicSpec(const std::filesystem::path& projectFile,
-                             const std::filesystem::path& engineRoot)
+                             const std::filesystem::path& engineRoot, const SdkInfo* sdk)
 {
     DylibBuildSpec spec;
     spec.sourceDir     = gameLogicSourceDir(projectFile);
@@ -5321,7 +5472,40 @@ DylibBuildSpec gameLogicSpec(const std::filesystem::path& projectFile,
     // by hand.
     spec.defines       = { "HORIZON_ENGINE_DIR=" + engineRoot.string() };
     spec.what          = "GameLogic library";
+    // Native classes (Thema 360) link the engine and call Engine:: directly, so
+    // the project is told where the engine's headers and libraries are, like the
+    // codegen build is.
+    if (sdk)
+        for (std::string& d : sdkDefines(*sdk)) spec.defines.push_back(std::move(d));
+    // The registration of the project's native classes, written from its class
+    // assets right before the build (the scaffold's CMakeLists compiles it in).
+    if (!spec.buildDir.empty())
+    {
+        const std::filesystem::path gen = spec.buildDir / "HorizonNativeClasses.gen.cpp";
+        if (writeNativeClassesSource(projectFile.parent_path(), gen))
+            spec.defines.push_back("HORIZON_NATIVE_CLASSES_SOURCE=" + gen.generic_string());
+    }
     return spec;
+}
+
+// How a CMake project is told where the engine is: the include and library
+// dirs, and an installed SDK's package when there is one (preferred by both the
+// codegen's and a game project's CMakeLists).
+std::vector<std::string> sdkDefines(const SdkInfo& sdk)
+{
+    std::string includes;
+    for (size_t i = 0; i < sdk.includeDirs.size(); ++i)
+    {
+        if (i) includes += ";";
+        includes += sdk.includeDirs[i].string();
+    }
+    std::string libDirs = sdk.libDir.string();
+    for (const std::filesystem::path& d : sdk.extraLibDirs) libDirs += ";" + d.string();
+    std::vector<std::string> defines = { "HE_SDK_INCLUDE_DIRS=" + includes,
+                                         "HE_SDK_LIB_DIR=" + libDirs };
+    if (!sdk.packageDir.empty())
+        defines.push_back("HorizonEngine_DIR=" + sdk.packageDir.string());
+    return defines;
 }
 
 BuildOutcome buildDylib(const std::filesystem::path& genDir, const SdkInfo& sdk,
@@ -5335,22 +5519,9 @@ BuildOutcome buildDylib(const std::filesystem::path& genDir, const SdkInfo& sdk,
         return out;
     }
 
-    std::string includes;
-    for (size_t i = 0; i < sdk.includeDirs.size(); ++i)
-    {
-        if (i) includes += ";";
-        includes += sdk.includeDirs[i].string();
-    }
-    std::string libDirs = sdk.libDir.string();
-    for (const std::filesystem::path& d : sdk.extraLibDirs) libDirs += ";" + d.string();
     DylibBuildSpec spec;
     spec.sourceDir = genDir;
-    spec.defines   = { "HE_SDK_INCLUDE_DIRS=" + includes,
-                       "HE_SDK_LIB_DIR=" + libDirs };
-    // An installed engine SDK: its package knows the libraries, their
-    // definitions and the profile — generateCMakeLists prefers it.
-    if (!sdk.packageDir.empty())
-        spec.defines.push_back("HorizonEngine_DIR=" + sdk.packageDir.string());
+    spec.defines   = sdkDefines(sdk);
     // One build folder per lib set: a tree configured against dev and then
     // reconfigured against release would be a dev/release mix in one cache.
     if (!sdk.profile.empty())

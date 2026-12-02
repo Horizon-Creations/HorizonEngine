@@ -137,6 +137,12 @@ HE_API std::uint32_t uiFontScripts();
 // The engine-wide default UI font (Roboto Condensed Bold), baked lazily.
 HE_API const BakedUIFont& sharedUIFont();
 
+// Tests only: back to the engine's defaults (bold, no extra scripts) and unbaked,
+// so the next sharedUIFont() bakes again IN PLACE (its address stays). The suite
+// runs in one process, and a test that asked for Regular or Cyrillic must not
+// leave every later text test drawing with that.
+HE_API void uiResetSharedFontForTests();
+
 // An atlas's mip chain: each level the one before box-filtered to half size,
 // down to 1x1 (level 1 first). Text drawn smaller than the atlas was baked —
 // 9 px from a 64 px bake is seven texels per pixel — reads these, the way an

@@ -1,8 +1,9 @@
-// The engine's own enums, QualityLevel and QualitySetting (Types/TypeRegistry.h):
-// what a HorizonCode graph switches on and a script reads as horizon.enums.*.
-// Their numbers are part of a contract — a graph that saved "Medium" saved 1, and
-// the quality rows (HE::QualityPreset) use the same values — so they are pinned
-// here, together with the rule that keeps a project from changing them.
+// The quality enums a graph switches on and a script reads are the public API's
+// Engine::Settings::Graphics::QualityLevel / QualitySetting (HE_ENGINE_ENUM, keys
+// engine:Settings.Graphics.*). Their numbers are part of a contract with
+// HE::QualityLevel / HE::QualitySetting (Project/QualitySettings.h), pinned here.
+// The engine's enums (Platform.Hardware.HardwareProperty stands for them) keep the
+// rule that a project cannot change them.
 #include "doctest.h"
 
 #include <HorizonScene/EngineApi.h>
@@ -13,16 +14,27 @@
 
 using HE::TypeRegistry;
 
-TEST_CASE("Built-in enums: QualityLevel and QualitySetting are there from the first call")
+namespace {
+// An engine enum, registered when HorizonScene builds its registry (the built-in
+// engine:HardwareProperty it replaced is gone, Platform step).
+const char* hardwareProperty()
 {
+    REQUIRE(HE::impl::find("Platform.Hardware.info") != nullptr);
+    return "engine:Platform.Hardware.HardwareProperty";
+}
+} // namespace
+
+TEST_CASE("Quality enums: one pair, the public API's, numbered like HE::QualityLevel")
+{
+    REQUIRE(HE::impl::find("Settings.Graphics.level") != nullptr);   // HorizonScene registers its enums
     TypeRegistry& reg = TypeRegistry::instance();
     HE::EnumDef level, setting;
-    REQUIRE(reg.getEnum(HE::kQualityLevelEnum, level));
-    REQUIRE(reg.getEnum(HE::kQualitySettingEnum, setting));
-    CHECK(level.name == "QualityLevel");
-    CHECK(setting.name == "QualitySetting");
+    REQUIRE(reg.getEnum("engine:Settings.Graphics.QualityLevel", level));
+    REQUIRE(reg.getEnum("engine:Settings.Graphics.QualitySetting", setting));
+    // The pre-360 duplicates are gone, not lying beside them unused.
+    CHECK_FALSE(reg.hasEnum("engine:QualityLevel"));
+    CHECK_FALSE(reg.hasEnum("engine:QualitySetting"));
 
-    // The numbers are HE::QualityPreset's, entry by entry.
     REQUIRE(level.entries.size() == static_cast<size_t>(HE::kQualityPresetCount));
     for (int i = 0; i < HE::kQualityPresetCount; ++i)
     {
@@ -30,27 +42,21 @@ TEST_CASE("Built-in enums: QualityLevel and QualitySetting are there from the fi
         CHECK(level.entries[i].value == i);
         CHECK(level.entries[i].name == HE::qualityPresetName(static_cast<HE::QualityPreset>(i)));
     }
-
-    // Every area a quality row can mean, in one place, numbered from 0.
-    const char* const kAreas[] = { "Overall", "Shadows", "AntiAliasing", "RenderResolution",
-                                   "AmbientOcclusion", "Reflections", "GlobalIllumination",
-                                   "RayTracedReflections", "Textures", "Materials" };
-    REQUIRE(setting.entries.size() == std::size(kAreas));
-    for (size_t i = 0; i < std::size(kAreas); ++i)
+    // HE::QualitySetting's areas in order, VFX the last (backlog C).
+    REQUIRE(setting.entries.size() == static_cast<size_t>(HE::kQualitySettingCount));
+    for (int i = 0; i < HE::kQualitySettingCount; ++i)
     {
-        CHECK(setting.entries[i].name == kAreas[i]);
-        CHECK(setting.entries[i].value == static_cast<int>(i));
+        CHECK(setting.entries[i].name == HE::qualitySettingName(static_cast<HE::QualitySetting>(i)));
+        CHECK(setting.entries[i].value == i);
     }
-
-    // They are what the editor's pickers and a script's horizon.enums list.
-    bool inPicker = false;
-    for (const HE::EnumDef& d : reg.enums()) inPicker |= d.assetPath == HE::kQualityLevelEnum;
-    CHECK(inPicker);
+    CHECK(setting.entries.back().name == "VFX");
 }
 
 TEST_CASE("Built-in enums: a project switch keeps them, and a project cannot change or delete them")
 {
     TypeRegistry& reg = TypeRegistry::instance();
+    HE::EnumDef original;
+    REQUIRE(reg.getEnum(hardwareProperty(), original));
 
     // A project's own enum, and the engine's, side by side.
     HE::EnumDef mine;
@@ -61,23 +67,21 @@ TEST_CASE("Built-in enums: a project switch keeps them, and a project cannot cha
 
     reg.clear();   // the project switch
     CHECK_FALSE(reg.hasEnum("Types/Mood.hasset"));
-    CHECK(reg.hasEnum(HE::kQualityLevelEnum));
-    CHECK(reg.hasEnum(HE::kQualitySettingEnum));
+    CHECK(reg.hasEnum(hardwareProperty()));
 
     // Writing under the engine's key is ignored, not an upsert.
     HE::EnumDef imposter;
-    imposter.name = "QualityLevel"; imposter.assetPath = HE::kQualityLevelEnum;
+    imposter.name = "HardwareProperty"; imposter.assetPath = hardwareProperty();
     imposter.entries = { { "Only", 7, {} } };
     const uint64_t before = reg.generation();
     reg.registerEnum(imposter);
-    reg.removeType(HE::kQualityLevelEnum);
+    reg.removeType(hardwareProperty());
     CHECK(reg.generation() == before);   // nothing was written
-    HE::EnumDef level;
-    REQUIRE(reg.getEnum(HE::kQualityLevelEnum, level));
-    CHECK(level.entries.size() == 5);
-    CHECK(level.entries[1].name == "Medium");
+    HE::EnumDef now;
+    REQUIRE(reg.getEnum(hardwareProperty(), now));
+    CHECK(now.entries.size() == original.entries.size());
 
-    CHECK(TypeRegistry::isBuiltin(HE::kQualityLevelEnum));
+    CHECK(TypeRegistry::isBuiltin(hardwareProperty()));
     CHECK_FALSE(TypeRegistry::isBuiltin("Types/Mood.hasset"));
     CHECK_FALSE(TypeRegistry::isBuiltin(""));
 }
@@ -87,15 +91,15 @@ TEST_CASE("Built-in enums: a project enum with the same display name is flagged,
     TypeRegistry& reg = TypeRegistry::instance();
     reg.clear();
     HE::EnumDef mine;
-    mine.name = "QualityLevel"; mine.assetPath = "Types/QualityLevel.hasset";
+    mine.name = "HardwareProperty"; mine.assetPath = "Types/HardwareProperty.hasset";
     mine.entries = { { "Good", 0, {} }, { "Bad", 1, {} } };
     reg.registerEnum(mine);
 
     // Both exist, under their own keys; the generated symbols would collide, which
     // is exactly what the enum panel's warning is for.
-    CHECK(reg.hasEnum("Types/QualityLevel.hasset"));
-    CHECK(reg.hasEnum(HE::kQualityLevelEnum));
-    CHECK(reg.nameCollides("QualityLevel", "Types/QualityLevel.hasset"));
+    CHECK(reg.hasEnum("Types/HardwareProperty.hasset"));
+    CHECK(reg.hasEnum(hardwareProperty()));
+    CHECK(reg.nameCollides("HardwareProperty", "Types/HardwareProperty.hasset"));
     reg.clear();   // leave the process the way the first test found it
 }
 
@@ -112,15 +116,15 @@ QualityLevel levelOf(QualitySetting s, const HE::ProjectSettings& p)
 
 struct Clean
 {
-    Clean()  { HE::api::settings::uninstall(); HE::api::settings::resetToDefaults(); }
-    ~Clean() { HE::api::settings::uninstall(); HE::api::settings::resetToDefaults(); }
+    Clean()  { HE::impl::settings::uninstall(); HE::impl::settings::resetToDefaults(); }
+    ~Clean() { HE::impl::settings::uninstall(); HE::impl::settings::resetToDefaults(); }
 };
 struct Recorder
 {
     HE::ProjectGraphics graphics; HE::ProjectShadowSettings shadows; int calls = 0;
-    HE::api::settings::Host host()
+    HE::impl::settings::Host host()
     {
-        HE::api::settings::Host h;
+        HE::impl::settings::Host h;
         h.applyQuality = [this](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
         { ++calls; graphics = g; shadows = s; };
         return h;
@@ -225,8 +229,8 @@ TEST_CASE("Quality levels: the settings rows work in levels, over the player sto
 {
     Clean clean;
     Recorder rec;
-    HE::api::settings::install(rec.host());
-    namespace S = HE::api::settings;
+    HE::impl::settings::install(rec.host());
+    namespace S = HE::impl::settings;
 
     // The project's own values: textures read High (the lowest row with value 2).
     CHECK(S::qualityLevel(areaIndex(QualitySetting::Textures)) == kHigh);
@@ -258,15 +262,9 @@ TEST_CASE("Quality levels: the settings rows work in levels, over the player sto
     CHECK(S::qualityLevel(99) == kCustom);
     CHECK(rec.calls == calls);
 
-    // The settings object: one fixed reference that is never a script instance's id,
-    // and the Of rows are the same two rows with it in front (0 works as well).
-    const uint32_t eng = S::engineSettings();
-    CHECK(eng == S::kEngineSettingsRef);
-    CHECK(eng != 0u);
-    CHECK(S::setQualityOf(eng, areaIndex(QualitySetting::Reflections), kUltra));
+    CHECK(S::setQualityLevel(areaIndex(QualitySetting::Reflections), kUltra));
     CHECK(rec.graphics.ssrEnabled);
-    CHECK(S::qualityOf(eng, areaIndex(QualitySetting::Reflections)) == kUltra);
-    CHECK(S::qualityOf(0u, areaIndex(QualitySetting::Reflections)) == kUltra);
+    CHECK(S::qualityLevel(areaIndex(QualitySetting::Reflections)) == kUltra);
 
     // And it all goes back to the project's values with the rest of the store.
     S::resetToDefaults();
@@ -278,40 +276,36 @@ TEST_CASE("Quality levels: the registry rows carry the enum types on their pins 
 {
     Clean clean;
     Recorder rec;
-    HE::api::settings::install(rec.host());
+    HE::impl::settings::install(rec.host());
 
-    const HE::api::ApiFn* get = HE::api::find("settings.qualityLevel");
-    const HE::api::ApiFn* set = HE::api::find("settings.setQualityOf");
-    const HE::api::ApiFn* obj = HE::api::find("settings.engine");
-    REQUIRE(get); REQUIRE(set); REQUIRE(obj);
+    // The public rows (Engine::Settings::Graphics) carry their own enums.
+    const HE::impl::ApiFn* get = HE::impl::find("Settings.Graphics.level");
+    const HE::impl::ApiFn* set = HE::impl::find("Settings.Graphics.setLevel");
+    REQUIRE(get); REQUIRE(set);
+    const std::string settingKey = "engine:Settings.Graphics.QualitySetting";
+    const std::string levelKey   = "engine:Settings.Graphics.QualityLevel";
 
     // The pins: Enum, and which enum — the editor draws them in its name and a Switch
     // on Enum connects to them.
     REQUIRE(get->params.size() == 1);
     CHECK(get->params[0].type == HorizonCode::PinType::Enum);
-    CHECK(std::string(get->params[0].typeName) == HE::kQualitySettingEnum);
+    CHECK(std::string(get->params[0].typeName) == settingKey);
     REQUIRE(get->results.size() == 1);
     CHECK(get->results[0].type == HorizonCode::PinType::Enum);
-    CHECK(std::string(get->results[0].typeName) == HE::kQualityLevelEnum);
-    CHECK(obj->results[0].type == HorizonCode::PinType::Ref);
-    REQUIRE(set->params.size() == 3);
-    CHECK(set->params[0].type == HorizonCode::PinType::Ref);
+    CHECK(std::string(get->results[0].typeName) == levelKey);
+    REQUIRE(set->params.size() == 2);
     // The node pin built from it keeps the key (toFuncParam is the one place that does).
-    const HorizonCode::FuncParam fp = HE::api::toFuncParam(get->results[0]);
-    CHECK(fp.typeName == HE::kQualityLevelEnum);
-    CHECK(HE::api::toFuncParam(obj->results[0]).typeName.empty());
+    const HorizonCode::FuncParam fp = HE::impl::toFuncParam(get->results[0]);
+    CHECK(fp.typeName == levelKey);
 
-    HE::api::Ctx ctx;
-    const Value ref = obj->invoke(ctx, {})[0];
-    CHECK(ref.ref == HE::api::settings::kEngineSettingsRef);
-    auto asEnum = [](int v, const char* tn) { Value e = Value::ofInt(v); e.type = HorizonCode::PinType::Enum; e.typeName = tn; return e; };
-    const auto ok = set->invoke(ctx, { ref, asEnum(areaIndex(QualitySetting::Textures), HE::kQualitySettingEnum),
-                                       asEnum(kLow, HE::kQualityLevelEnum) });
+    HE::impl::Ctx ctx;
+    auto asEnum = [](int v, const std::string& tn) { Value e = Value::ofInt(v); e.type = HorizonCode::PinType::Enum; e.typeName = tn; return e; };
+    const auto ok = set->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), settingKey), asEnum(kLow, levelKey) });
     REQUIRE(ok.size() == 1);
     CHECK(ok[0].b);
-    const auto level = get->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), HE::kQualitySettingEnum) });
+    const auto level = get->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), settingKey) });
     REQUIRE(level.size() == 1);
     CHECK(level[0].type == HorizonCode::PinType::Enum);
     CHECK(level[0].i == kLow);
-    CHECK(level[0].typeName == HE::kQualityLevelEnum);   // the result says which enum it is
+    CHECK(level[0].typeName == levelKey);   // the result says which enum it is
 }

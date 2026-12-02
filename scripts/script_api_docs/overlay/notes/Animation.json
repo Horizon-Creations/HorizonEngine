@@ -1,0 +1,20 @@
+{
+  "_comment": "Hand-written additions per row id of Animation, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Animation.Animator.setParam": {
+    "note": "The value is a number: a yes/no parameter is 1 or 0. A name the state machine asset never declared is created.",
+    "examples": {
+      "file": "anim_speed",
+      "lua": "local M = {}\n\n-- On a character with Movement and an Animator State Machine whose\n-- transitions test \"Speed\" (m/s) and \"Grounded\" (1 or 0).\nfunction M.onTick(self, dt)\n    local e = self.entity\n    e:animator():setParam(\"Speed\", e:movement():speed())\n    -- Parameters are numbers: a boolean has to become 1 or 0.\n    e:animator():setParam(\"Grounded\", e:movement():isGrounded() and 1 or 0)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass AnimSpeed(Engine.Scripting.Behavior):\n    # On a character with Movement and an Animator State Machine whose\n    # transitions test \"Speed\" (m/s) and \"Grounded\" (1 or 0).\n    def onTick(self, dt):\n        e = self.entity\n        e.animator().setParam(\"Speed\", e.movement().speed())\n        # Parameters are numbers: a boolean has to become 1 or 0.\n        e.animator().setParam(\"Grounded\", 1 if e.movement().isGrounded() else 0)\n"
+    }
+  },
+  "Animation.Animator.setLayerWeight": {
+    "note": "With two layers of the same name, the first one."
+  },
+  "Animation.Animator.layerWeight": {
+    "note": "With two layers of the same name, the first one."
+  },
+  "Animation.Animator.notifiesOf": {
+    "note": "Loads the clip if it is not in memory yet."
+  }
+}

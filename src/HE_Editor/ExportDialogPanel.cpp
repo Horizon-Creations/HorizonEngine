@@ -180,6 +180,7 @@ static std::string buildGameConfigJson(const AppContext& ctx)
     };
 
     put("GpuParticles",              cfg.GpuParticles);
+    put("ParticleDensity",           cfg.ParticleDensity);
     put("BloomEnabled",              cfg.BloomEnabled);
     put("BloomThreshold",            cfg.BloomThreshold);
     put("BloomIntensity",            cfg.BloomIntensity);

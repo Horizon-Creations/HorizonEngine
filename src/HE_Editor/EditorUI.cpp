@@ -17,6 +17,7 @@
 #include "TypeAssetPanel.h"
 #include "ThemeAssetPanel.h"
 #include "BoneMaskPanel.h"
+#include "CameraShakePanel.h"
 #include "BlendSpacePanel.h"
 #include "SequencerPanel.h"
 #include "CinematicPanel.h"
@@ -1073,6 +1074,12 @@ constexpr AssetPanelOps kAssetPanels[] = {
 	  BoneMaskPanel::save, BoneMaskPanel::appendSnapshots,
 	  nullptr, BoneMaskPanel::forget,
 	  BoneMaskPanel::reloadFromDisk },
+	{ "Camera Shake",
+	  CameraShakePanel::isCameraShakeAsset, CameraShakePanel::render,
+	  CameraShakePanel::isDirty, CameraShakePanel::appendDirtyPaths,
+	  CameraShakePanel::save, CameraShakePanel::appendSnapshots,
+	  nullptr, CameraShakePanel::forget,
+	  CameraShakePanel::reloadFromDisk },
 	{ "Blend Space",
 	  BlendSpacePanel::isBlendSpaceAsset, BlendSpacePanel::render,
 	  BlendSpacePanel::isDirty, BlendSpacePanel::appendDirtyPaths,

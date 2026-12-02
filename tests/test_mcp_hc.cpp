@@ -122,9 +122,9 @@ std::vector<std::string> signaturePinLabels(const HC::Node& n)
 // The first engine-API row that takes at least one parameter and runs on exec —
 // picked from the registry rather than named, so a renamed row does not turn
 // this file red for a reason that has nothing to do with MCP.
-const HE::api::ApiFn* someExecApiRow()
+const HE::impl::ApiFn* someExecApiRow()
 {
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		if (fn.isExec && !fn.params.empty()) return &fn;
 	return nullptr;
 }
@@ -229,7 +229,7 @@ TEST_CASE("hc tools: an unknown node type is refused, and an excluded one too")
 
 TEST_CASE("hc tools: an Engine Call node mirrors the registry row, and a bad id is refused")
 {
-	const HE::api::ApiFn* row = someExecApiRow();
+	const HE::impl::ApiFn* row = someExecApiRow();
 	REQUIRE(row != nullptr);
 
 	Fixture f;

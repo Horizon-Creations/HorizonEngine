@@ -109,7 +109,7 @@ void start(AppContext& ctx)
 	// one is a single step that either happened or did not, so it never fills
 	// gradually — but it is a step, because "compiled" and "running" are
 	// different answers and the window has to be able to say which one it got to.
-	const HE::hccg::DylibBuildSpec spec = HE::hccg::gameLogicSpec(projectFile, engineRoot);
+	const HE::hccg::DylibBuildSpec spec = HE::hccg::gameLogicSpec(projectFile, engineRoot, &sdk);
 
 	Build::begin({ "Compile", "Reload" }, BuildProgressDialog::Kind::GameLogic);
 	BuildProgressDialog::requestOpen();

@@ -177,7 +177,7 @@ HE_API std::string hardwareSummary();
 
 // ── Properties by name (scripts, the editor page) ───────────────────────────
 // Every value as one entry of an enum: the built-in HorizonCode enum "HardwareProperty" has these entries,
-// in this order, with these names; Lua and Python ask by name (hardware.fields / hardware.value).
+// in this order, with these names; scripts pass it as Engine.Platform.Hardware.HardwareProperty (Platform::Hardware::info).
 enum class HardwareProperty : int
 {
     CpuName = 0, CpuCores, CpuThreads, CpuArchitecture,
