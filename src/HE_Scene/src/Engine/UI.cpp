@@ -1,5 +1,5 @@
 // Engine::UI (Thema 360, UI.md). Widget, Hud, Theme, Cursor and Dialog forward to
-// HE::api; the element rows read and write the live element through the
+// HE::impl; the element rows read and write the live element through the
 // caller's WidgetManager, the way a graph's Get/Set Property nodes do.
 #include <Engine/UI/Widget.h>
 #include <Engine/UI/Hud.h>
@@ -15,7 +15,7 @@
 
 namespace Engine {
 
-namespace wi = HE::api::widget;
+namespace wi = HE::impl::widget;
 
 namespace {
 
@@ -91,7 +91,7 @@ namespace detail {
 
 WidgetElement widgetElementOfCaller(int element)
 {
-    HE::api::Ctx& c = ctx();
+    HE::impl::Ctx& c = ctx();
     if (!c.world || element == 0) return {};
     const WidgetManager& m = c.world->widgets();
     return intern(static_cast<uint32_t>(m.widgetIdForScript(c.self)), m.hostElementId(c.self, element));
@@ -113,7 +113,7 @@ static_assert(static_cast<int>(HE::UIAnimDirection::COUNT) == 3, "UI::WidgetAnim
 
 namespace {
 int  w(::Engine::Widget x) { return static_cast<int>(x.id()); }
-HE::api::Ctx& c() { return detail::ctx(); }
+HE::impl::Ctx& c() { return detail::ctx(); }
 const char* dirName(WidgetAnimDirection d) { return HE::uiAnimDirectionName(static_cast<HE::UIAnimDirection>(d)); }
 }
 
@@ -194,7 +194,7 @@ int  Widget::stopAllAnimations(::Engine::Widget x) { return wi::stopAllAnimation
 int  Widget::restoreOriginalState(::Engine::Widget x) { return wi::restoreOriginalState(c(), w(x)); }
 
 ::Engine::Widget Widget::self() const
-{ return ::Engine::Widget(HE::api::widgetOrSelf(c(), 0u, "UI.Widget.self")); }
+{ return ::Engine::Widget(HE::impl::widgetOrSelf(c(), 0u, "UI.Widget.self")); }
 
 namespace WidgetElement {
 
@@ -310,19 +310,19 @@ int stopAllAnimations(::Engine::WidgetElement e)
 namespace Engine::UI {
 
 namespace Hud {
-namespace { HE::api::Entity id(const ::Engine::Entity& e) { return e.id(); } }
-std::string text(const ::Engine::Entity& e)            { return HE::api::ui::getText(detail::ctx(), id(e)); }
-void setText(const ::Engine::Entity& e, const std::string& t) { HE::api::ui::setText(detail::ctx(), id(e), t); }
-Color color(const ::Engine::Entity& e)                 { return HE::api::ui::getColor(detail::ctx(), id(e)); }
-void  setColor(const ::Engine::Entity& e, Color c)     { HE::api::ui::setColor(detail::ctx(), id(e), c); }
-bool isVisible(const ::Engine::Entity& e)              { return HE::api::ui::getVisible(detail::ctx(), id(e)); }
-void setVisible(const ::Engine::Entity& e, bool v)     { HE::api::ui::setVisible(detail::ctx(), id(e), v); }
-Vec2 position(const ::Engine::Entity& e)               { return HE::api::ui::getPosition(detail::ctx(), id(e)); }
-void setPosition(const ::Engine::Entity& e, Vec2 p)    { HE::api::ui::setPosition(detail::ctx(), id(e), p); }
-Vec2 size(const ::Engine::Entity& e)                   { return HE::api::ui::getSize(detail::ctx(), id(e)); }
-void setSize(const ::Engine::Entity& e, Vec2 s)        { HE::api::ui::setSize(detail::ctx(), id(e), s); }
+namespace { HE::impl::Entity id(const ::Engine::Entity& e) { return e.id(); } }
+std::string text(const ::Engine::Entity& e)            { return HE::impl::ui::getText(detail::ctx(), id(e)); }
+void setText(const ::Engine::Entity& e, const std::string& t) { HE::impl::ui::setText(detail::ctx(), id(e), t); }
+Color color(const ::Engine::Entity& e)                 { return HE::impl::ui::getColor(detail::ctx(), id(e)); }
+void  setColor(const ::Engine::Entity& e, Color c)     { HE::impl::ui::setColor(detail::ctx(), id(e), c); }
+bool isVisible(const ::Engine::Entity& e)              { return HE::impl::ui::getVisible(detail::ctx(), id(e)); }
+void setVisible(const ::Engine::Entity& e, bool v)     { HE::impl::ui::setVisible(detail::ctx(), id(e), v); }
+Vec2 position(const ::Engine::Entity& e)               { return HE::impl::ui::getPosition(detail::ctx(), id(e)); }
+void setPosition(const ::Engine::Entity& e, Vec2 p)    { HE::impl::ui::setPosition(detail::ctx(), id(e), p); }
+Vec2 size(const ::Engine::Entity& e)                   { return HE::impl::ui::getSize(detail::ctx(), id(e)); }
+void setSize(const ::Engine::Entity& e, Vec2 s)        { HE::impl::ui::setSize(detail::ctx(), id(e), s); }
 bool setMaterialParam(const ::Engine::Entity& e, const std::string& n, Color v)
-{ return HE::api::ui::setMaterialParam(detail::ctx(), id(e), n, v); }
+{ return HE::impl::ui::setMaterialParam(detail::ctx(), id(e), n, v); }
 } // namespace Hud
 
 EntityHud::EntityHud(const ::Engine::Entity& e) : m_entity(e.id()) {}
@@ -341,38 +341,38 @@ bool EntityHud::setMaterialParam(const std::string& n, Color v) const { return H
 namespace Theme {
 // The preference is kept by NAME in the engine (and its save files); the enum's
 // names are those names.
-bool set(const Content::ThemeAsset& t) { return HE::api::theme::set(detail::ctx(), t.path()); }
-void setPreference(ThemePreference p)  { HE::api::theme::setMode(detail::ctx(), enumName(p)); }
+bool set(const Content::ThemeAsset& t) { return HE::impl::theme::set(detail::ctx(), t.path()); }
+void setPreference(ThemePreference p)  { HE::impl::theme::setMode(detail::ctx(), enumName(p)); }
 ThemePreference preference()
 {
     ThemePreference p = ThemePreference::System;
-    enumFromName(HE::api::theme::preference(detail::ctx()), p);
+    enumFromName(HE::impl::theme::preference(detail::ctx()), p);
     return p;
 }
 ThemeMode mode()
 {
     ThemeMode m = ThemeMode::Dark;
-    enumFromName(HE::api::theme::mode(detail::ctx()), m);
+    enumFromName(HE::impl::theme::mode(detail::ctx()), m);
     return m;
 }
-void  setFontScale(float s) { HE::api::theme::setFontScale(detail::ctx(), s); }
-float fontScale()           { return HE::api::theme::fontScale(detail::ctx()); }
+void  setFontScale(float s) { HE::impl::theme::setFontScale(detail::ctx(), s); }
+float fontScale()           { return HE::impl::theme::fontScale(detail::ctx()); }
 } // namespace Theme
 
 namespace Cursor {
-void setVisible(bool v) { HE::api::cursor::setVisible(detail::ctx(), v); }
-bool isVisible()        { return HE::api::cursor::isVisible(detail::ctx()); }
-bool isPointerOverUI()  { return HE::api::ui::pointerOverUI(detail::ctx()); }
+void setVisible(bool v) { HE::impl::cursor::setVisible(detail::ctx(), v); }
+bool isVisible()        { return HE::impl::cursor::isVisible(detail::ctx()); }
+bool isPointerOverUI()  { return HE::impl::ui::pointerOverUI(detail::ctx()); }
 } // namespace Cursor
 
 namespace Dialog {
 void showMessage(const std::string& title, const std::string& text, MessageKind kind)
-{ HE::api::dialog::message(detail::ctx(), title, text, static_cast<int>(kind)); }
+{ HE::impl::dialog::message(detail::ctx(), title, text, static_cast<int>(kind)); }
 bool confirm(const std::string& title, const std::string& text, const std::string& yes, const std::string& no)
-{ return HE::api::dialog::confirm(detail::ctx(), title, text, yes, no); }
-std::string openFile(const std::string& filter) { return HE::api::dialog::openFile(detail::ctx(), filter); }
-std::string saveFile(const std::string& filter) { return HE::api::dialog::saveFile(detail::ctx(), filter); }
-std::string pickFolder() { return HE::api::dialog::pickFolder(detail::ctx()); }
+{ return HE::impl::dialog::confirm(detail::ctx(), title, text, yes, no); }
+std::string openFile(const std::string& filter) { return HE::impl::dialog::openFile(detail::ctx(), filter); }
+std::string saveFile(const std::string& filter) { return HE::impl::dialog::saveFile(detail::ctx(), filter); }
+std::string pickFolder() { return HE::impl::dialog::pickFolder(detail::ctx()); }
 } // namespace Dialog
 
 } // namespace Engine::UI

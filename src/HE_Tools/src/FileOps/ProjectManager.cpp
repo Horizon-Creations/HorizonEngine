@@ -1246,7 +1246,7 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	GraphBuilder b;
 	const HorizonCode::FuncParam fDeadzone{ "deadzone", HcPin::Float };
 	// Settings (Thema 360): the window mode is an enum, the bus an audio-bus pin
-	// (HE::api::kAudioBusTypeName).
+	// (HE::impl::kAudioBusTypeName).
 	const std::string kWindowModeEnum = "engine:Settings.Display.WindowMode";
 	const HorizonCode::FuncParam kBusParam{ "bus", HcPin::String, false, "audiobus" };
 

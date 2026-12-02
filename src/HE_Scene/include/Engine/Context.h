@@ -7,7 +7,7 @@
 //
 //   * the registry dispatch (HorizonCode interpreter, Lua, Python) — EngineApi.cpp
 //     wraps every Engine row's invoke;
-//   * generated HorizonCode C++ — HE::api::Scope (HorizonEngineApi.h) opens one;
+//   * generated HorizonCode C++ — Engine::Scripting::HorizonCode::Scope (HorizonEngineApi.h) opens one;
 //   * native game classes — the host, around each callback it makes.
 //
 // A stack, per thread: calls nest (a script's call runs a graph that calls the
@@ -17,17 +17,17 @@
 // Reached through functions, never a data symbol: HorizonScene exports through
 // WINDOWS_EXPORT_ALL_SYMBOLS, which does not export variables, and MSVC refuses
 // a dll-exported thread_local anyway.
-namespace HE::api { struct Ctx; }
+namespace HE::impl { struct Ctx; }
 
 namespace Engine::detail {
 
 // The innermost open scope's context; nullptr outside any.
-HE::api::Ctx* currentCtx();
+HE::impl::Ctx* currentCtx();
 
 class CallerScope
 {
 public:
-    explicit CallerScope(HE::api::Ctx& ctx);
+    explicit CallerScope(HE::impl::Ctx& ctx);
     ~CallerScope();
     CallerScope(const CallerScope&) = delete;
     CallerScope& operator=(const CallerScope&) = delete;

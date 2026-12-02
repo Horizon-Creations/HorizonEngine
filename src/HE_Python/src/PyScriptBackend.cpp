@@ -14,7 +14,7 @@
 // the question instead of two that had to agree.
 
 #include "HorizonScene/ScriptApi.h"
-#include "HorizonScene/EngineApi.h"      // HE::api registry (registry-driven groups)
+#include "HorizonScene/EngineApi.h"      // HE::impl registry (registry-driven groups)
 #include "HorizonScene/ScriptContext.h"  // ScriptContext::hostQuitHandler (Platform.App.quit)
 #define PY_SSIZE_T_CLEAN
 // Most Windows Python installs (incl. python.org's) ship release-only libs — no
@@ -37,7 +37,7 @@
 
 // The interpreter is a process singleton driven from the main thread. A single
 // active backend feeds the module functions the current world/physics through
-// these file-statics (set by the backend; the `horizon` C functions read them).
+// these file-statics (set by the backend; the `_Engine` C functions read them).
 namespace {
 HorizonWorld*   g_world   = nullptr;
 PhysicsWorld*   g_physics = nullptr;
@@ -47,20 +47,20 @@ ContentManager* g_content = nullptr;
 // through it, because the alternative is what this file used to do: each call
 // site assembled its own from the three file-statics above, and everything else
 // — audio, the entity host, the HorizonCode runtime — silently stayed null. The
-// HE::api rows reading those then returned their neutral default, so
+// HE::impl rows reading those then returned their neutral default, so
 // horizon.audio.* was a no-op in every Python script ever written. One builder
-// means the next row added to HE::api works from Python on the day it lands.
+// means the next row added to HE::impl works from Python on the day it lands.
 //
 // The services are NOT file-statics here: this plugin has no channel through
 // which the host could hand it any (IScriptBackend carries the world/physics/
 // content pointers, nothing else). They are read from the engine module
 // instead, which is the same set the Lua side gets — see ScriptContext.
-HE::api::Ctx apiCtx()
+HE::impl::Ctx apiCtx()
 {
 	const ScriptContext::HostServices& hs = ScriptContext::hostServices();
 	// Assigned member by member rather than built as an aggregate: Ctx grows,
 	// and a positional list silently mis-assigns when a field is inserted.
-	HE::api::Ctx c{};
+	HE::impl::Ctx c{};
 	c.world    = g_world;
 	c.physics  = g_physics;
 	c.content  = g_content;
@@ -79,21 +79,14 @@ HE::api::Ctx apiCtx()
 	return c;
 }
 
-// ── Registry-driven engine API (HE::api) ────────────────────────────────────
+// ── Registry-driven engine API (HE::impl) ────────────────────────────────────
 // A single generic dispatcher marshals HorizonCode Values by pin type, so a whole
 // group of engine functions is exposed by iterating the registry — no per-function
 // C shim. Args after the id are read per the entry's param types (a vec2 = 2
 // numbers, a Color = 4 — the same spread as the hand-written bindings); results
 // spread the same way (1 → scalar, more → tuple). A Python bootstrap (built from
-// the registry) wraps each entry as horizon.<group>.<fn>. WHICH namespaces arrive
-// here is decided by HE::api::isScriptGroup, not by this file — it started as math
-// only and has grown since; read that list, not this comment, for the current
-// surface (Lua and Python MUST expose the identical set).
-// The FLAT gameplay functions above keep their ergonomic hand-written shims.
-// Routing them through here instead would change their script-visible arity (a
-// packed vec3 spreads as 4 numbers on this path), i.e. it breaks existing user
-// scripts — a migration, not a cleanup, deliberately deferred:
-// docs/rework-2026-07-deferrals.md §1.
+// the registry) wraps each public row as Engine.<Module>.<Submodule>.<fn>, the
+// same surface Lua gets.
 // ── Struct values on the Python boundary ─────────────────────────────────────
 // A struct crosses as a plain dict: named fields plus "__type" = the definition
 // asset's path (what Engine.Scripting.HorizonCode.structs.<Name>() emit). Field
@@ -505,19 +498,19 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 	if (n < 1) { PyErr_SetString(PyExc_TypeError, "_engineCall(id, ...) needs an id"); return nullptr; }
 	PyObject* idObj = PyTuple_GetItem(args, 0);
 	const char* id = idObj ? PyUnicode_AsUTF8(idObj) : nullptr;
-	const HE::api::ApiFn* fn = id ? HE::api::find(id) : nullptr;
+	const HE::impl::ApiFn* fn = id ? HE::impl::find(id) : nullptr;
 	if (!fn)
 	{
-		const std::string hint = HE::api::replacementHint(id ? id : "");
+		const std::string hint = HE::impl::replacementHint(id ? id : "");
 		PyErr_Format(PyExc_KeyError, "unknown engine function '%s'%s%s%s", id ? id : "?",
 		             hint.empty() ? "" : " (", hint.c_str(), hint.empty() ? "" : ")");
 		return nullptr;
 	}
 
-	HE::api::Ctx c = apiCtx();
+	HE::impl::Ctx c = apiCtx();
 	std::vector<HorizonCode::Value> in; in.reserve(fn->params.size());
 	Py_ssize_t idx = 1;                                   // arg 0 is the id
-	const bool engineRow = HE::api::isEngineApiId(fn->id);
+	const bool engineRow = HE::impl::isEngineApiId(fn->id);
 	for (const auto& p : fn->params)
 	{
 		// The public API's trailing parameters may be left off; the row answers
@@ -737,8 +730,8 @@ PyObject* py_netCallServer(PyObject*, PyObject* args)
 	const long entity = PyLong_AsLong(PyTuple_GetItem(args, 0));
 	const char* fn    = PyUnicode_AsUTF8(PyTuple_GetItem(args, 1));
 	if (PyErr_Occurred() || !fn) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	const bool ok = HE::api::net::callServer(c, (int)entity, fn, pyVarargs(args, 2));
+	HE::impl::Ctx c = apiCtx();
+	const bool ok = HE::impl::net::callServer(c, (int)entity, fn, pyVarargs(args, 2));
 	return PyBool_FromLong(ok ? 1 : 0);
 }
 
@@ -751,8 +744,8 @@ PyObject* py_netCallClient(PyObject*, PyObject* args)
 	const long entity = PyLong_AsLong(PyTuple_GetItem(args, 1));
 	const char* fn    = PyUnicode_AsUTF8(PyTuple_GetItem(args, 2));
 	if (PyErr_Occurred() || !fn) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	const bool ok = HE::api::net::callClient(c, HE::api::net::rosterOf(c, static_cast<uint32_t>(player)),
+	HE::impl::Ctx c = apiCtx();
+	const bool ok = HE::impl::net::callClient(c, HE::impl::net::rosterOf(c, static_cast<uint32_t>(player)),
 	                                         (int)entity, fn, pyVarargs(args, 3));
 	return PyBool_FromLong(ok ? 1 : 0);
 }
@@ -765,8 +758,8 @@ PyObject* py_netCallAllClients(PyObject*, PyObject* args)
 	const long entity = PyLong_AsLong(PyTuple_GetItem(args, 0));
 	const char* fn    = PyUnicode_AsUTF8(PyTuple_GetItem(args, 1));
 	if (PyErr_Occurred() || !fn) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	const bool ok = HE::api::net::callAllClients(c, (int)entity, fn, pyVarargs(args, 2));
+	HE::impl::Ctx c = apiCtx();
+	const bool ok = HE::impl::net::callAllClients(c, (int)entity, fn, pyVarargs(args, 2));
 	return PyBool_FromLong(ok ? 1 : 0);
 }
 
@@ -778,8 +771,8 @@ PyObject* py_netDeclareVariable(PyObject*, PyObject* args)
 	if (!PyArg_ParseTuple(args, "OsO|p", &e, &name, &v, &notify)) return nullptr;
 	const long entity = PyLong_AsLong(e);
 	if (PyErr_Occurred()) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	return PyBool_FromLong(HE::api::net::declareVarValue(c, (int)entity, name, pyGuessValue(v, 0), notify != 0) ? 1 : 0);
+	HE::impl::Ctx c = apiCtx();
+	return PyBool_FromLong(HE::impl::net::declareVarValue(c, (int)entity, name, pyGuessValue(v, 0), notify != 0) ? 1 : 0);
 }
 
 PyObject* py_netSetVariable(PyObject*, PyObject* args)
@@ -788,8 +781,8 @@ PyObject* py_netSetVariable(PyObject*, PyObject* args)
 	if (!PyArg_ParseTuple(args, "OsO", &e, &name, &v)) return nullptr;
 	const long entity = PyLong_AsLong(e);
 	if (PyErr_Occurred()) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	return PyBool_FromLong(HE::api::net::setVarValue(c, (int)entity, name, pyGuessValue(v, 0)) ? 1 : 0);
+	HE::impl::Ctx c = apiCtx();
+	return PyBool_FromLong(HE::impl::net::setVarValue(c, (int)entity, name, pyGuessValue(v, 0)) ? 1 : 0);
 }
 
 PyObject* py_netVariable(PyObject*, PyObject* args)
@@ -798,8 +791,8 @@ PyObject* py_netVariable(PyObject*, PyObject* args)
 	if (!PyArg_ParseTuple(args, "Os", &e, &name)) return nullptr;
 	const long entity = PyLong_AsLong(e);
 	if (PyErr_Occurred()) return nullptr;
-	HE::api::Ctx c = apiCtx();
-	const HorizonCode::Value v = HE::api::net::varValue(c, (int)entity, name);
+	HE::impl::Ctx c = apiCtx();
+	const HorizonCode::Value v = HE::impl::net::varValue(c, (int)entity, name);
 	switch (v.type)
 	{
 		case HorizonCode::PinType::Bool:   return PyBool_FromLong(v.b ? 1 : 0);
@@ -832,45 +825,32 @@ PyMethodDef kHorizonMethods[] = {
 	 "_netSetVariable(entity, name, value) -> bool"},
 	{"_netVariable",        py_netVariable,        METH_VARARGS,
 	 "_netVariable(entity, name) -> value or None"},
-	{"_engineCall", py_engineCall,  METH_VARARGS, "_engineCall(id, *args) — dispatch through the HE::api registry"},
+	{"_engineCall", py_engineCall,  METH_VARARGS, "_engineCall(id, *args) — dispatch through the HE::impl registry"},
 	{nullptr, nullptr, 0, nullptr}
 };
 PyModuleDef kHorizonModule = {
-	PyModuleDef_HEAD_INIT, "horizon", "HorizonEngine gameplay API", -1, kHorizonMethods,
+	PyModuleDef_HEAD_INIT, "_Engine", "The native half of the Engine module (internal)", -1, kHorizonMethods,
 	nullptr, nullptr, nullptr, nullptr
 };
-PyObject* PyInit_horizon() { return PyModule_Create(&kHorizonModule); }
+PyObject* PyInit__Engine() { return PyModule_Create(&kHorizonModule); }
 
-// Build horizon.<group>.<fn> wrappers from the registry (each forwards to
-// _engineCall). Run once, after the horizon module exists. Registry-driven:
-// adding an entry to a registered group exposes it here for free.
-void bootstrapEngineApiGroups()
+// Build the Engine module from the registry (each row forwards to
+// _Engine._engineCall, the native half). Run once, after _Engine exists.
+void bootstrapEngineApi()
 {
-	std::string src = "import horizon, types\n";
-	std::string lastGroup;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
-	{
-		const std::string id = fn.id;
-		const auto dot = id.find('.');
-		if (dot == std::string::npos) continue;       // only namespaced ("math.clamp")
-		const std::string group = id.substr(0, dot), name = id.substr(dot + 1);
-		// Registry-driven groups exposed as horizon.<group>.<fn> — one shared list
-		// (HE::api::isScriptGroup) so Python and Lua expose the same surface.
-		if (!HE::api::isScriptGroup(group)) continue;
-		if (group != lastGroup)
-		{
-			src += "if not isinstance(getattr(horizon, '" + group + "', None), types.SimpleNamespace):\n"
-			       "    horizon." + group + " = types.SimpleNamespace()\n";
-			lastGroup = group;
-		}
-		src += "horizon." + group + "." + name +
-		       " = lambda *a, _id='" + id + "': horizon._engineCall(_id, *a)\n";
-	}
-	// AFTER the loop, so these replace the generated lambdas: a remote call's
-	// arguments are whatever the called function takes, and the row-derived
-	// lambda would hand the registry only the two the row declares. The rows
-	// still exist and still work — a graph uses them — but from Python the
-	// variadic form is the only one worth having.
+	std::string src = "import _Engine, types\n";
+	// `horizon` was the scripts' root before Thema 360; Engine is the only one
+	// now. Importing it says so instead of a bare ModuleNotFoundError.
+	src += "import sys\n"
+	       "class _HeHorizonGone:\n"
+	       "    @staticmethod\n"
+	       "    def find_spec(name, path=None, target=None):\n"
+	       "        if name == 'horizon' or name.startswith('horizon.'):\n"
+	       "            raise ImportError(\"'horizon' is gone: the engine's script root is Engine \"\n"
+	       "                              \"(import Engine; Engine.<Module>.<Submodule>, e.g. Engine.Core.Log.info)\", name=name)\n"
+	       "        return None\n"
+	       "if not any(getattr(f, '__name__', '') == '_HeHorizonGone' for f in sys.meta_path):\n"
+	       "    sys.meta_path.insert(0, _HeHorizonGone)\n";
 	// The public engine API (Thema 360): `import Engine`, spelled like C++ —
 	// Engine.Rendering.DLSS.Upscaling.setMode(...). Every level is a real module
 	// in sys.modules, so `import Engine` and `from Engine.Rendering import DLSS`
@@ -964,12 +944,12 @@ void bootstrapEngineApiGroups()
 	       "    cls = type(name, (int,), {'__repr__': lambda self: '%s(%d)' % (name, int(self))})\n"
 	       "    setattr(_he_engine, name, cls)\n"
 	       "    return cls\n";
-	for (const HE::api::EngineHandle& h : HE::api::engineHandles())
+	for (const HE::impl::EngineHandle& h : HE::impl::engineHandles())
 		src += std::string("_he_handle('") + h.name + "')\n";
 	std::vector<std::pair<std::string, std::vector<std::string>>> views;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
-		if (!HE::api::isEngineApiId(fn.id)) continue;
+		if (!HE::impl::isEngineApiId(fn.id)) continue;
 		const std::string id = fn.id;
 		const auto dot = id.rfind('.');
 		if (dot == std::string::npos) continue;
@@ -981,17 +961,17 @@ void bootstrapEngineApiGroups()
 		                  fn.results[0].type == HorizonCode::PinType::Vec3;
 		const bool vec2 = fn.results.size() == 1 && !fn.results[0].isArray &&
 		                  fn.results[0].type == HorizonCode::PinType::Vec2;
-		const std::string callExpr = "horizon._engineCall(_id, *_he_flat(a))";
+		const std::string callExpr = "_Engine._engineCall(_id, *_he_flat(a))";
 		src += "setattr(_he_path('" + path + "'), '" + name + "', lambda *a, _id='" + id + "': " +
 		       (wrap   ? "_he_engine." + std::string(fn.results[0].handle) + "(" + callExpr + ")"
 		        : vec3 ? "Vec3(*" + callExpr + ")"
 		        : vec2 ? "Vec2(*" + callExpr + ")"
 		               : callExpr) + ")\n";
-		const HE::api::HandleRole role = HE::api::handleRoleOf(fn);
-		if (role.form == HE::api::HandleForm::None) continue;
-		const HE::api::EngineHandle* h = role.handle;
+		const HE::impl::HandleRole role = HE::impl::handleRoleOf(fn);
+		if (role.form == HE::impl::HandleForm::None) continue;
+		const HE::impl::EngineHandle* h = role.handle;
 		const std::string cls = std::string("_he_engine.") + h->name;
-		if (role.form == HE::api::HandleForm::Method)
+		if (role.form == HE::impl::HandleForm::Method)
 			src += "setattr(" + cls + ", '" + role.name + "', lambda self, *a, _p='" + path + "', _n='" + name +
 			       "': getattr(_he_path(_p), _n)(self, *a))\n";
 		else
@@ -1020,11 +1000,11 @@ void bootstrapEngineApiGroups()
 	       "def _he_alias(row, k):\n"
 	       "    p, n = row.rsplit('.', 1)\n"
 	       "    return lambda self, *a: getattr(_he_path(p), n)(*(a[:k] + (self,) + a[k:]))\n";
-	for (const HE::api::EngineHandle& h : HE::api::engineHandles())
+	for (const HE::impl::EngineHandle& h : HE::impl::engineHandles())
 	{
 		std::vector<std::pair<std::string, std::string>> aliasViews;   // view -> dict entries
 		const std::string cls = std::string("_he_engine.") + h.name;
-		for (const HE::api::EngineHandleAlias& a : h.aliases)
+		for (const HE::impl::EngineHandleAlias& a : h.aliases)
 		{
 			const std::string fn = "_he_alias('" + std::string(a.rowId) + "', " + std::to_string(a.handleArg) + ")";
 			if (!*a.view) { src += "setattr(" + cls + ", '" + a.name + "', " + fn + ")\n"; continue; }
@@ -1049,13 +1029,13 @@ void bootstrapEngineApiGroups()
 	// and a script's replicated variable has the one dynamic form C++'s overloads
 	// are. The typed rows stay, for graphs and for explicit typing.
 	src += "_he_rpc = _he_path('Net.Rpc')\n"
-	       "_he_rpc.callServer = lambda e, n, *a: horizon._netCallServer(e, n, *a)\n"
-	       "_he_rpc.callClient = lambda p, e, n, *a: horizon._netCallClient(p, e, n, *a)\n"
-	       "_he_rpc.callAllClients = lambda e, n, *a: horizon._netCallAllClients(e, n, *a)\n"
+	       "_he_rpc.callServer = lambda e, n, *a: _Engine._netCallServer(e, n, *a)\n"
+	       "_he_rpc.callClient = lambda p, e, n, *a: _Engine._netCallClient(p, e, n, *a)\n"
+	       "_he_rpc.callAllClients = lambda e, n, *a: _Engine._netCallAllClients(e, n, *a)\n"
 	       "_he_rep = _he_path('Net.Replication')\n"
-	       "_he_rep.declareVariable = lambda e, n, v, notify=False: horizon._netDeclareVariable(e, n, v, notify)\n"
-	       "_he_rep.setVariable = lambda e, n, v: horizon._netSetVariable(e, n, v)\n"
-	       "_he_rep.variable = lambda e, n: horizon._netVariable(e, n)\n"
+	       "_he_rep.declareVariable = lambda e, n, v, notify=False: _Engine._netDeclareVariable(e, n, v, notify)\n"
+	       "_he_rep.setVariable = lambda e, n, v: _Engine._netSetVariable(e, n, v)\n"
+	       "_he_rep.variable = lambda e, n: _Engine._netVariable(e, n)\n"
 	       // e.net().callClient(player, fn, ...): the one view call whose entity is
 	       // not the first argument (Rpc.callClient takes the player first).
 	       "class _HeNetView(_HeView):\n"
@@ -1073,11 +1053,11 @@ void bootstrapEngineApiGroups()
 	       // a str wherever one is taken, with the handle's members.
 	       "class AudioBus(str):\n"
 	       "    def __new__(cls, name='Master'):\n"
-	       "        return str.__new__(cls, horizon._engineCall('Audio.AudioBus.AudioBus', name))\n"
+	       "        return str.__new__(cls, _Engine._engineCall('Audio.AudioBus.AudioBus', name))\n"
 	       "    def name(self): return str(self)\n"
-	       "    def isValid(self): return horizon._engineCall('Audio.AudioBus.isValid', self)\n"
-	       "    def setVolume(self, v): return horizon._engineCall('Audio.Mixer.setVolume', self, v)\n"
-	       "    def volume(self): return horizon._engineCall('Audio.Mixer.volume', self)\n"
+	       "    def isValid(self): return _Engine._engineCall('Audio.AudioBus.isValid', self)\n"
+	       "    def setVolume(self, v): return _Engine._engineCall('Audio.Mixer.setVolume', self, v)\n"
+	       "    def volume(self): return _Engine._engineCall('Audio.Mixer.volume', self)\n"
 	       "AudioBus.AudioBus = staticmethod(lambda name: AudioBus(name))\n"
 	       "_he_path('Audio').AudioBus = AudioBus\n"
 	       "sys.modules['Engine.Audio.AudioBus'] = AudioBus\n"
@@ -1114,7 +1094,7 @@ void bootstrapEngineApiGroups()
 	       "    _he_pp.run = (lambda f: lambda *a: ProcessResult(*f(*a)))(_he_pp.run)\n"
 	       // Scripting.md: the base class of a script, and Object.as. `as` is a
 	       // Python keyword, so obj.as_(cls) is the spelling (getattr(obj, 'as') too).
-	       "_he_path('Scripting').Behavior = horizon.Behavior\n"
+	       "_he_path('Scripting').Behavior = _Engine.Behavior\n"
 	       "_he_engine.Object.as_ = _he_engine.Object.__dict__['as']\n"
 	       // A JSON document (Core.md "Handles"): the text (a str wherever one is
 	       // taken) with Core.Json's functions as methods; Object.variable answers one.
@@ -1377,7 +1357,7 @@ struct PyScriptBackend::Impl {
 	HorizonWorld*   world   = nullptr;
 	PhysicsWorld*   physics = nullptr;
 	ContentManager* content = nullptr;
-	PyObject*     behaviorBase = nullptr;                 // horizon.Behavior
+	PyObject*     behaviorBase = nullptr;                 // Engine.Scripting.Behavior
 	std::unordered_map<std::string, PyObject*> classes;  // script name → class object
 	struct Inst { PyObject* obj = nullptr; std::string script; };
 	std::unordered_map<InstanceId, Inst> instances;
@@ -1398,7 +1378,7 @@ PyScriptBackend::PyScriptBackend(HorizonWorld& world)
 
 	if (!g_pyInited)
 	{
-		PyImport_AppendInittab("horizon", &PyInit_horizon);
+		PyImport_AppendInittab("_Engine", &PyInit__Engine);
 		Py_Initialize();
 		g_pyInited = true;
 		// The interpreter version and prefix are the first things to check when a
@@ -1406,15 +1386,14 @@ PyScriptBackend::PyScriptBackend(HorizonWorld& world)
 		HE_LOG_INFO(Python, "CPython initialised: %s", Py_GetVersion());
 	}
 
-	// Define the required base class once: Engine.Scripting.Behavior (the
-	// bootstrap below publishes it there; horizon.Behavior is the same class
-	// until the horizon root goes, queue item 13). `entity` is set per instance.
-	PyObject* mod = PyImport_ImportModule("horizon");
+	// Define the required base class once in the native half; the bootstrap
+	// below publishes it as Engine.Scripting.Behavior. `entity` is set per instance.
+	PyObject* mod = PyImport_ImportModule("_Engine");
 	if (!mod)
 	{
 		// Without the module every Python script fails to load, one by one, with
 		// a confusing per-script error. Report the real cause once, here.
-		HE_LOG_ERROR(Python, "Failed to import the built-in 'horizon' module: %s — "
+		HE_LOG_ERROR(Python, "Failed to import the built-in '_Engine' module: %s — "
 		                     "no Python script will be able to run", takePyError().c_str());
 	}
 	if (mod)
@@ -1430,9 +1409,9 @@ PyScriptBackend::PyScriptBackend(HorizonWorld& world)
 		Py_DECREF(mod);
 	}
 
-	// Layer the registry-driven groups (horizon.math.*, …) onto the module once.
+	// Build the Engine module from the registry once.
 	static bool s_engineApiBootstrapped = false;
-	if (!s_engineApiBootstrapped) { bootstrapEngineApiGroups(); s_engineApiBootstrapped = true; }
+	if (!s_engineApiBootstrapped) { bootstrapEngineApi(); s_engineApiBootstrapped = true; }
 	// User types re-bootstrap every time — the project's defs may have changed.
 	bootstrapUserTypes();
 }
@@ -1442,7 +1421,7 @@ PyScriptBackend::~PyScriptBackend()
 	if (m_impl)
 	{
 		// Dropping the last ref to an instance runs its Python finalizer (__del__)
-		// synchronously here, and a finalizer may call horizon.setVelocity/raycast/
+		// synchronously here, and a finalizer may call Engine.Physics.Body.setVelocity/raycast/
 		// isGrounded. The owner often frees the PhysicsWorld *before* destroying this
 		// backend (e.g. editor play-mode stop resets physics, then the script
 		// context), leaving g_physics dangling. Null it first so those calls hit the
@@ -1471,7 +1450,7 @@ void PyScriptBackend::setContentManager(ContentManager* cm)
 	g_content = cm;
 }
 
-// Exec `source`, find the single horizon.Behavior subclass, return it (new ref).
+// Exec `source`, find the single Engine.Scripting.Behavior subclass, return it (new ref).
 // Compiled under `name` rather than PyRun_String's "<string>": the name is what
 // every traceback frame of the script then carries as its file, and what a
 // SyntaxError reports as filename — so takePyError can say `name:line:` and the
@@ -1499,8 +1478,8 @@ static PyObject* extractBehaviorClass(PyObject* base, const std::string& name,
 	}
 	if (count != 1)
 	{
-		err = count == 0 ? "no horizon.Behavior subclass found in script"
-		                 : "more than one horizon.Behavior subclass in script";
+		err = count == 0 ? "no Engine.Scripting.Behavior subclass found in script"
+		                 : "more than one Engine.Scripting.Behavior subclass in script";
 		Py_DECREF(globals);
 		return nullptr;
 	}

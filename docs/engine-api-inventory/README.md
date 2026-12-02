@@ -286,7 +286,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 10. done — AntiCheat + Storage (save, prefs, fs, db), step 10
 11. done — Platform (hardware, app, window, clipboard, process, print), step 11
 12. done — Scripting (hc, events), step 12. Checkpoint.
-13. Step 10: HE::api, C ABI, horizon.* root. 14. Step 11: docs + release notes.
+13. done — HE::api, C ABI, horizon.* root, step 13. 14. Step 11: docs + release notes.
 
 ### Done: Settings module, step 4c
 - **Rows (35):** `Settings.{save,reset}`; `Settings.Graphics.*` (11: level/setLevel, value/setValue, renderScale/setRenderScale, isAutoQuality/setAutoQuality, autoQualityLevel, recommendedLevel(+Reason)); `Settings.Audio.{setVolume,volume,buses}`; `Settings.Display.*` (7: window mode, resolution, availableResolutions, VSync); `Settings.Controls.*` (10: stick deadzone/look/invert and the mouse twins, the owner follow-up). Headers `Engine/Settings/*.h`, `Engine/Audio/AudioBus.h`; impl `src/Engine/Settings.cpp`.
@@ -411,4 +411,12 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Object handle:** `::Engine::Object` (Ref pin `handle:Object`; Player/PlayerCharacter/Widget/Get Self wire in). An `Entity` converts to it and stays that entity, so a script-only entity can subscribe; an Int on an Object pin is that entity (Lua/Python pass `Engine.Entity`). Typed now: `World.Entity.{object,selfObject,owner,destroyObject}`, `UI.Widget.ofScript`. Members `variable/watchVariable/unwatchVariable/as/owner/ofScript`, C++ `as<T>()` (via `CompiledInstance::nativeObject`).
 - **Events:** a native class as subscriber hears `Scripting::Object::onVariableChanged(source, var, Core::Value old, new)` (instance token, `HcWatchEvents`; `kNativeClassAbi` 6). `Scripting::Events` holds only Construct/Destruct/BeginPlay/Tick; every other hook already lives in its module (Lua/Python names as in C++).
 - **Flags for the owner:** display names "Get Game Instance Object" / "Cast Object To Class" (the built-in Get Game Instance and Cast To nodes keep theirs); Python spells `as` as `as_`; the C++ change hook is one `onVariableChanged` (name chosen here); Core.Value has no HC node (a graph has no untyped value pin).
-- **Open:** `HE::api::Scope` → `Engine::Scripting::HorizonCode::Scope`, the `HE::api::pin` helpers, the C ABI watch (`he::hc`, `IGameLogic::onHcVariableChanged`, the native-module overload's delivery) and `horizon.Behavior` are item 13; docs item 14.
+- **Open:** (closed, item 13) `HE::api::Scope` → `Engine::Scripting::HorizonCode::Scope`, the `HE::api::pin` helpers, the C ABI watch (`he::hc`, `IGameLogic::onHcVariableChanged`, the native-module overload's delivery) and `horizon.Behavior` are item 13; docs item 14.
+
+### Done: HE::api, C ABI, horizon.* root, item 13
+- **C ABI gone:** `HorizonGameServices.h`, `IGameLogic.h`, the `He*Services` tables, `he::` wrappers, `GameServicesBinding`/`fill*Services`, `GameLoop` (fixed-step onUpdate) and `GameLogicDeltaTime`. A game library links the engine, calls `Engine::` and registers native classes (`HE_IMPLEMENT_NATIVE_CLASSES`); `GameLogicLoader` is `load/unload/reload/isLoaded` and refuses a library without `HE_NativeClasses`. Every `cabi:` row is marked done; each survivor exists in its submodule header (`AntiCheat::check` stays removed, answer 70).
+- **New native hooks:** `World::EntityObject::onRep(variable, old)` and `onRemoteCall(function, args) -> bool` (through `NativeInstance::callFunction`, so NetEvents' station 1 reaches a native class); `HorizonCode::watchVariable(target, variable)` subscribes the caller (was the module token). `argsToJson` and the native watch token are gone.
+- **HE::api → HE::impl** (internal registry + implementations, sed over 130 files). Generated code names only `Engine::`: `Engine::Scripting::HorizonCode::Scope`, `Engine::detail::pin`, `Engine::detail::entityOrSelf/widgetOrSelf/widgetOrNone` (HorizonEngineApi.h). SDK probe migrated.
+- **horizon root:** Lua `horizon` is a table that errors on any use, naming Engine; Python's native module is `_Engine`, `import horizon` raises ImportError naming Engine. `isScriptGroup` and the group bootstraps are gone.
+- **Remap:** no load-time old-id remap existed; the "now X" hints (`replacementHint`) stay.
+- **Open:** docs/website/release notes are item 14.

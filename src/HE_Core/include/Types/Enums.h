@@ -106,7 +106,7 @@ namespace HE
         AnimatorStateMachine, // authored states/transitions graph, referenced by AnimatorStateMachineComponent
         StructType,       // user-defined struct (named typed fields) — see HE::TypeRegistry
         EnumType,         // user-defined enum (named int-backed entries) — see HE::TypeRegistry
-        SaveGameTemplate, // savegame field schema (typed fields + defaults), consumed by HE::api::save
+        SaveGameTemplate, // savegame field schema (typed fields + defaults), consumed by HE::impl::save
         Theme,            // UI colour roles + sizes + shadows, light and dark (docs/he-apps-plan.md D1)
         BoneMask,         // which joints an animation layer may touch, by joint NAME (HE::BoneMask)
         BlendSpace,       // N clips in a 1D/2D parameter space, mixed by parameter (HE::BlendSpace)
@@ -190,8 +190,7 @@ namespace HE
     }
 
     // The enumerator's own spelling, for the boundaries that cannot carry the
-    // enum: the scripting API's content.typeName and the C-ABI table a native
-    // C++ game module reads it through (HorizonGameServices.h). The names are
+    // enum: the scripting API's Content.Assets.type. The names are
     // the enumerator names deliberately — they are what the editor, the docs and
     // the asset headers already call these things, so a script comparing against
     // "StaticMesh" is comparing against the one spelling in the project.
@@ -231,7 +230,7 @@ namespace HE
             // The two that were added after this switch was written and fell
             // through to "" — the exact failure the comment above predicts, with
             // the warning and everything. A BoneMask reported itself as unknown
-            // to content.typeName, to the C ABI and to anything listing assets by
+            // to Content.Assets.type and to anything listing assets by
             // type name.
             case AssetType::BoneMask:             return "BoneMask";
             case AssetType::BlendSpace:           return "BlendSpace";

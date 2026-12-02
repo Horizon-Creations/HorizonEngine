@@ -400,8 +400,7 @@ CompiledPtr makeCompiled(Args&&... args)
                        CompiledDeleter{ [](CompiledInstance* p) { delete p; } });
 }
 
-// One row of the manifest the generated dylib exports (same pattern as
-// IGameLogic's C factory exports):
+// One row of the manifest the generated dylib exports:
 //
 //   extern "C" HE_GAME_API const HorizonCode::CompiledClassEntry*
 //       HE_HorizonCodeGenClasses(int* count, const char** engineVersion);
@@ -426,6 +425,7 @@ struct CompiledClassEntry
 // 4: Object::onCheatDetected(const AntiCheatReport&), Object::onFileChanged (step 10).
 // 5: Object::onTrayItem/onMenuItem/onWindowClosed(const Window&)/onWindowFocusChanged (Platform).
 // 6: CompiledInstance::onVariableChanged/nativeObject, Object::onVariableChanged (Scripting).
-inline constexpr int kNativeClassAbi = 6;
+// 7: EntityObject::onRep/onRemoteCall, Scope moved to Engine::Scripting::HorizonCode (item 13).
+inline constexpr int kNativeClassAbi = 7;
 
 } // namespace HorizonCode

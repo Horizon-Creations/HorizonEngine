@@ -44,8 +44,8 @@
 
 namespace fs = std::filesystem;
 namespace water = HE::water;
-using HE::api::Ctx;
-using HE::api::Value;
+using HE::impl::Ctx;
+using HE::impl::Value;
 
 namespace
 {
@@ -59,7 +59,7 @@ namespace
 
     std::vector<Value> call(Ctx& c, const char* id, std::vector<Value> args = {})
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         REQUIRE_MESSAGE(fn != nullptr, id);
         return fn->invoke(c, args);
     }
@@ -178,7 +178,7 @@ namespace
 
 TEST_CASE("Water api (physics): the new rows are there, with the shapes a graph and the text languages rely on")
 {
-    using P = HE::api::PinType;
+    using P = HE::impl::PinType;
     struct Row { const char* id; bool exec; size_t params; size_t results; };
     for (const Row& r : { Row{ "World.Water.surfaceAt", false, 1, 2 }, Row{ "World.Water.depthAt", false, 1, 1 },
                           Row{ "World.Water.flowAt", false, 1, 1 },    Row{ "World.Water.submergedShare", false, 1, 1 },
@@ -186,7 +186,7 @@ TEST_CASE("Water api (physics): the new rows are there, with the shapes a graph 
                           Row{ "World.Water.disturb", true, 3, 0 },    Row{ "World.Water.setFlow", true, 3, 1 } })
     {
         INFO("row: " << r.id);
-        const HE::api::ApiFn* fn = HE::api::find(r.id);
+        const HE::impl::ApiFn* fn = HE::impl::find(r.id);
         REQUIRE(fn != nullptr);
         CHECK(std::string(fn->category) == "World » Water");   // the add menu groups Module » Submodule
         CHECK(fn->isExec == r.exec);
@@ -195,14 +195,14 @@ TEST_CASE("Water api (physics): the new rows are there, with the shapes a graph 
         CHECK(std::string(fn->cppCall).rfind("Engine::World::Water::", 0) == 0);
     }
 
-    const HE::api::ApiFn* surface = HE::api::find("World.Water.surfaceAt");
+    const HE::impl::ApiFn* surface = HE::impl::find("World.Water.surfaceAt");
     CHECK(surface->params[0].type == P::Vec2);          // world X, Z
     CHECK(surface->results[0].type == P::Bool);         // isWet, then the height: read isWet first
     CHECK(surface->results[1].type == P::Float);
-    CHECK(HE::api::find("World.Water.flowAt")->results[0].type == P::Vec3);
+    CHECK(HE::impl::find("World.Water.flowAt")->results[0].type == P::Vec3);
 
     // Entering and leaving are events with three values each, not a row to poll.
-    CHECK(HE::api::find("water.pollImmersion") == nullptr);
+    CHECK(HE::impl::find("water.pollImmersion") == nullptr);
     for (const char* name : { "OnEnterWater", "OnLeaveWater" })
     {
         INFO("event: " << name);
@@ -244,10 +244,10 @@ TEST_CASE("Water api (physics): surface, depth and flow answer in WORLD space, f
 
         // The C++ function behind the row says the same thing.
         float h = -1.0f;
-        CHECK(HE::api::water::surfaceAt(noPhysics, 30.0f, -20.0f, h));
+        CHECK(HE::impl::water::surfaceAt(noPhysics, 30.0f, -20.0f, h));
         CHECK(h == doctest::Approx(at[1].f));
         h = 123.0f;
-        CHECK_FALSE(HE::api::water::surfaceAt(noPhysics, 55.0f, -20.0f, h));
+        CHECK_FALSE(HE::impl::water::surfaceAt(noPhysics, 55.0f, -20.0f, h));
         CHECK(h == 123.0f);                              // untouched when dry
     }
     SUBCASE("with one, the waves move with the physics clock")
@@ -371,8 +371,8 @@ TEST_CASE("Water api (physics): submerged and buoyancy follow a body in the wate
     CHECK(call(c, "World.Water.buoyancy", { I(asInt(onLand)) })[0].f == 0.0f);
     CHECK(call(c, "World.Water.submergedShare", { I(asInt(pond.terrain)) })[0].f == 0.0f);
     CHECK(call(c, "World.Water.submergedShare", { I(123456) })[0].f == 0.0f);
-    CHECK(HE::api::water::submerged(c, static_cast<HE::api::Entity>(stone)) == doctest::Approx(1.0f).epsilon(1.0e-3));
-    CHECK(HE::api::water::buoyancy(c, static_cast<HE::api::Entity>(stone)) ==
+    CHECK(HE::impl::water::submerged(c, static_cast<HE::impl::Entity>(stone)) == doctest::Approx(1.0f).epsilon(1.0e-3));
+    CHECK(HE::impl::water::buoyancy(c, static_cast<HE::impl::Entity>(stone)) ==
           doctest::Approx(1000.0f / 2600.0f).epsilon(0.01));
 
     // Without a physics world there is nothing to ask.

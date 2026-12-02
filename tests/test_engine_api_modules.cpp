@@ -11,7 +11,7 @@
 #include <Diagnostics/Log.h>
 #include <Types/TypeRegistry.h>
 
-namespace settings = HE::api::settings;
+namespace settings = HE::impl::settings;
 using HorizonCode::Value;
 using Engine::Rendering::DLSS::DLSSUpscalingMode;
 namespace Upscaling = Engine::Rendering::DLSS::Upscaling;
@@ -39,9 +39,9 @@ struct DlssMachine
 
 std::vector<Value> call(const char* id, std::vector<Value> args = {})
 {
-    const HE::api::ApiFn* fn = HE::api::find(id);
+    const HE::impl::ApiFn* fn = HE::impl::find(id);
     REQUIRE(fn != nullptr);
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     return fn->invoke(c, args);
 }
 
@@ -61,7 +61,7 @@ TEST_CASE("Engine enums: one declaration gives names, values and the registry en
     CHECK(d.entries.size() == 6);
 
     // Building the registry registers it, and a project switch keeps it.
-    (void)HE::api::registry();
+    (void)HE::impl::registry();
     HE::EnumDef def;
     REQUIRE(HE::TypeRegistry::instance().getEnum(d.key, def));
     CHECK(def.entries.size() == 6);
@@ -91,9 +91,9 @@ TEST_CASE("Engine::Rendering::DLSS::Upscaling: C++ and the registry drive the sa
     CHECK(Upscaling::mode() == DLSSUpscalingMode::DLAA);
 
     // The registry row (what HorizonCode and the scripts call) answers in the enum.
-    const HE::api::ApiFn* setRow = HE::api::find("Rendering.DLSS.Upscaling.setMode");
+    const HE::impl::ApiFn* setRow = HE::impl::find("Rendering.DLSS.Upscaling.setMode");
     REQUIRE(setRow != nullptr);
-    CHECK(setRow->cppForm == HE::api::CppForm::Free);
+    CHECK(setRow->cppForm == HE::impl::CppForm::Free);
     REQUIRE(setRow->params.size() == 1);
     CHECK(std::string(setRow->params[0].typeName) == "engine:Rendering.DLSS.DLSSUpscalingMode");
     call("Rendering.DLSS.Upscaling.setMode", { Value::ofInt(static_cast<int>(DLSSUpscalingMode::Performance)) });
@@ -154,11 +154,11 @@ TEST_CASE("Engine API from Lua: Engine.Rendering.DLSS spelled like C++, enums in
 
 TEST_CASE("Engine API in generated C++: the enum argument is cast, the call is the C++ path")
 {
-    const HE::api::ApiFn* setRow = HE::api::find("Rendering.DLSS.Upscaling.setMode");
+    const HE::impl::ApiFn* setRow = HE::impl::find("Rendering.DLSS.Upscaling.setMode");
     REQUIRE(setRow != nullptr);
-    CHECK(HE::api::cpp::callExpr(*setRow, "api", { "m" }) ==
+    CHECK(HE::impl::cpp::callExpr(*setRow, "api", { "m" }) ==
           "Engine::Rendering::DLSS::Upscaling::setMode(static_cast<::Engine::Rendering::DLSS::DLSSUpscalingMode>(m))");
-    CHECK(HE::api::cpp::engineEnumCppType("engine:HardwareProperty").empty());   // pre-360 key: stays int
+    CHECK(HE::impl::cpp::engineEnumCppType("engine:HardwareProperty").empty());   // pre-360 key: stays int
 }
 
 // ── The caller's context and the Entity handle (Engine/Context.h) ────────────
@@ -179,7 +179,7 @@ TEST_CASE("Engine API: functions read the caller's world from the scope, and not
     CHECK_FALSE(e.isValid());
     CHECK(glm::length(Engine::World::Transform::forward(e)) == doctest::Approx(0.0f));
 
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         CHECK(e.isValid());
@@ -191,7 +191,7 @@ TEST_CASE("Engine API: functions read the caller's world from the scope, and not
         CHECK(glm::length(e.transform().up() - Engine::Vec3(0, 1, 0)) == doctest::Approx(0.0f).epsilon(0.001));
 
         // Scopes nest: an inner caller without a world, then back to the outer one.
-        HE::api::Ctx none;
+        HE::impl::Ctx none;
         {
             Engine::detail::CallerScope inner(none);
             CHECK_FALSE(e.isValid());
@@ -201,7 +201,7 @@ TEST_CASE("Engine API: functions read the caller's world from the scope, and not
     CHECK_FALSE(e.isValid());
 
     // The registry row opens the scope itself: same answer, through invoke.
-    const HE::api::ApiFn* row = HE::api::find("World.Transform.forward");
+    const HE::impl::ApiFn* row = HE::impl::find("World.Transform.forward");
     REQUIRE(row != nullptr);
     const auto r = row->invoke(c, { HorizonCode::Value::ofInt(static_cast<int>(static_cast<uint32_t>(child))) });
     REQUIRE(r.size() == 1);
@@ -235,7 +235,7 @@ TEST_CASE("Engine API handles: an Entity is an object with methods in Lua, as in
     world.addComponent(probe, TransformComponent{});
 
     // C++
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e = Engine::World::Entity::findByName("Probe");
@@ -265,31 +265,31 @@ TEST_CASE("Engine API handles: an Entity is an object with methods in Lua, as in
 
 TEST_CASE("Engine API: an old id says where it went (no automatic rewrite)")
 {
-    const std::string split = HE::api::replacementHint("settings.setUpscalerMode");
+    const std::string split = HE::impl::replacementHint("settings.setUpscalerMode");
     CHECK(split.find("Rendering.DLSS.Upscaling.setMode") != std::string::npos);
     CHECK(split.find("Rendering.FSR.Upscaling.setMode") != std::string::npos);
-    CHECK(HE::api::replacementHint("transform.getPosition") == "now World.Transform.position");
-    CHECK(HE::api::replacementHint("anticheat.check") == "removed without replacement");
-    CHECK(HE::api::replacementHint("not.aRow").empty());
+    CHECK(HE::impl::replacementHint("transform.getPosition") == "now World.Transform.position");
+    CHECK(HE::impl::replacementHint("anticheat.check") == "removed without replacement");
+    CHECK(HE::impl::replacementHint("not.aRow").empty());
     // A PUBLIC id a later step moved again (step 5b's row, gone in step 10).
-    CHECK(HE::api::replacementHint("World.Entity.saveState") == "now Storage.SaveGame.saveEntityState");
-    CHECK(HE::api::replacementHint("World.Entity.applySavedState") == "now Storage.SaveGame.applyEntityState");
-    CHECK(HE::api::replacementHint("World.Entity.hasSavedState") == "now Storage.SaveGame.hasEntityState");
+    CHECK(HE::impl::replacementHint("World.Entity.saveState") == "now Storage.SaveGame.saveEntityState");
+    CHECK(HE::impl::replacementHint("World.Entity.applySavedState") == "now Storage.SaveGame.applyEntityState");
+    CHECK(HE::impl::replacementHint("World.Entity.hasSavedState") == "now Storage.SaveGame.hasEntityState");
     // …and the Platform step's (queue item 11).
-    CHECK(HE::api::replacementHint("app.setTitle") == "now Platform.Window.Window.setTitle");
-    CHECK(HE::api::replacementHint("hardware.cpuArch") == "now Platform.Hardware.cpuArchitecture");
+    CHECK(HE::impl::replacementHint("app.setTitle") == "now Platform.Window.Window.setTitle");
+    CHECK(HE::impl::replacementHint("hardware.cpuArch") == "now Platform.Hardware.cpuArchitecture");
     // A live public id has no hint.
-    CHECK(HE::api::replacementHint("Storage.SaveGame.saveEntityState").empty());
+    CHECK(HE::impl::replacementHint("Storage.SaveGame.saveEntityState").empty());
 }
 
 TEST_CASE("Engine API asset pins: a typed path, offered by kind in the editor, a typed handle in C++")
 {
-    const HE::api::ApiFn* row = HE::api::find("World.Level.load");
+    const HE::impl::ApiFn* row = HE::impl::find("World.Level.load");
     REQUIRE(row != nullptr);
     REQUIRE(row->params.size() == 2);
     CHECK(row->params[0].type == HorizonCode::PinType::String);       // the path travels as text
     CHECK(std::string(row->params[0].typeName) == "asset:Scene");     // …typed for the editor's dropdown
-    CHECK(HE::api::cpp::callExpr(*row, "api", { "p", "h" }) == "Engine::World::Level::load(p, h)");
+    CHECK(HE::impl::cpp::callExpr(*row, "api", { "p", "h" }) == "Engine::World::Level::load(p, h)");
 
     // The C++ handle: built from a path (what the pin and the scripts carry).
     const Engine::Content::LevelAsset arena = std::string("Levels/Arena.hescene");
@@ -325,7 +325,7 @@ TEST_CASE("Engine::Rendering::Camera: enums for the rig, a CameraShake handle fo
     HorizonWorld world;
     const auto cam = mainCamera(world, true);
     const auto hero = world.createEntity("Hero");
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         CHECK(Cam::hasRig());
@@ -375,26 +375,26 @@ TEST_CASE("Engine::Rendering::Camera: enums for the rig, a CameraShake handle fo
     }
 
     // The registry: enum pins and results, the handle as an Int pin typed for the editor.
-    const HE::api::ApiFn* play = HE::api::find("Rendering.Camera.playShake");
+    const HE::impl::ApiFn* play = HE::impl::find("Rendering.Camera.playShake");
     REQUIRE(play != nullptr);
     CHECK(std::string(play->params[0].typeName) == "engine:Rendering.Camera.ShakePreset");
     CHECK(std::string(play->results[0].handle) == "CameraShake");
-    CHECK(HE::api::toFuncParam(play->results[0]).typeName == "handle:CameraShake");
+    CHECK(HE::impl::toFuncParam(play->results[0]).typeName == "handle:CameraShake");
     const auto shake = play->invoke(c, { Value::ofInt(static_cast<int>(Cam::ShakePreset::Small)) });
     REQUIRE(shake.size() == 1);
-    CHECK(HE::api::find("Rendering.Camera.CameraShake.isPlaying")->invoke(c, shake)[0].b);
-    const auto mode = HE::api::find("Rendering.Camera.rigMode")->invoke(c, {});
+    CHECK(HE::impl::find("Rendering.Camera.CameraShake.isPlaying")->invoke(c, shake)[0].b);
+    const auto mode = HE::impl::find("Rendering.Camera.rigMode")->invoke(c, {});
     CHECK(mode[0].type == HorizonCode::PinType::Enum);
     CHECK(mode[0].i == static_cast<int>(Cam::CameraRigMode::ThirdPerson));
     // 0 is "follow the player" here, never Self.
-    CHECK_FALSE(HE::api::find("Rendering.Camera.setRigTarget")->params[0].selfDefault);
-    CHECK(HE::api::cpp::callExpr(*play, "api", { "p" }) ==
+    CHECK_FALSE(HE::impl::find("Rendering.Camera.setRigTarget")->params[0].selfDefault);
+    CHECK(HE::impl::cpp::callExpr(*play, "api", { "p" }) ==
           "Engine::Rendering::Camera::playShake(static_cast<::Engine::Rendering::Camera::ShakePreset>(p))");
 
     // Without a rig: nothing shakes, and the handle says so.
     HorizonWorld bare;
     mainCamera(bare, false);
-    HE::api::Ctx b{ &bare, nullptr, nullptr };
+    HE::impl::Ctx b{ &bare, nullptr, nullptr };
     Engine::detail::CallerScope scope(b);
     CHECK_FALSE(Cam::hasRig());
     CHECK(Cam::rigMode() == Cam::CameraRigMode::FirstPerson);
@@ -447,7 +447,7 @@ TEST_CASE("Engine::Rendering::Camera::playShake(asset): an authored CameraShake,
     ContentManager cm(p.dir.string());
     HorizonWorld world;
     const auto cam = mainCamera(world, true);
-    HE::api::Ctx c{ &world, nullptr, &cm };
+    HE::impl::Ctx c{ &world, nullptr, &cm };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Content::CameraShakeAsset boom = std::string("Shakes/Boom.hasset");
@@ -474,17 +474,17 @@ TEST_CASE("Engine::Rendering::Camera::playShake(asset): an authored CameraShake,
     }
 
     // The registry: an asset pin of kind CameraShake, a CameraShake handle out.
-    const HE::api::ApiFn* row = HE::api::find("Rendering.Camera.playShakeAsset");
+    const HE::impl::ApiFn* row = HE::impl::find("Rendering.Camera.playShakeAsset");
     REQUIRE(row != nullptr);
     REQUIRE(row->params.size() == 1);
     CHECK(row->params[0].type == HorizonCode::PinType::String);
     CHECK(std::string(row->params[0].typeName) == "asset:CameraShake");
     CHECK(std::string(row->results[0].handle) == "CameraShake");
-    CHECK(HE::api::cpp::callExpr(*row, "api", { "p" }) == "Engine::Rendering::Camera::playShakeAsset(p)");
+    CHECK(HE::impl::cpp::callExpr(*row, "api", { "p" }) == "Engine::Rendering::Camera::playShakeAsset(p)");
     const auto shake = row->invoke(c, { Value::ofString("Shakes/Boom.hasset") });
     REQUIRE(shake.size() == 1);
     CHECK(shake[0].i != 0);
-    CHECK(HE::api::find("Rendering.Camera.CameraShake.isPlaying")->invoke(c, shake)[0].b);
+    CHECK(HE::impl::find("Rendering.Camera.CameraShake.isPlaying")->invoke(c, shake)[0].b);
 
     // Lua: the path in, an Engine.CameraShake with its methods out.
     ScriptContext ctx(world);
@@ -501,7 +501,7 @@ TEST_CASE("Engine::Rendering::Camera::playShake(asset): an authored CameraShake,
     // Without a rig nothing shakes, asset or not.
     HorizonWorld bare;
     mainCamera(bare, false);
-    HE::api::Ctx b{ &bare, nullptr, &cm };
+    HE::impl::Ctx b{ &bare, nullptr, &cm };
     Engine::detail::CallerScope scope(b);
     CHECK(Cam::playShake(Engine::Content::CameraShakeAsset("Shakes/Boom.hasset")).id() == 0u);
 }
@@ -514,7 +514,7 @@ TEST_CASE("Engine::Rendering::Effects and Material: the entity's emitter and mat
     world.addComponent(fx, TransformComponent{});
     world.registry().emplace<ParticleSystemComponent>(fx, ParticleSystemComponent{});
     const auto plain = world.createEntity("Plain");
-    HE::api::Ctx c{ &world, nullptr, &cm };
+    HE::impl::Ctx c{ &world, nullptr, &cm };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(static_cast<uint32_t>(fx));
@@ -558,14 +558,14 @@ TEST_CASE("Engine API handles in HorizonCode: an emitter wire does not land on a
 {
     auto engineNode = [](const char* id)
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         REQUIRE(fn != nullptr);
         HorizonCode::Node n;
         n.type = HorizonCode::NodeType::EngineCall;
         n.s = fn->id;
         n.hasArg = fn->isExec;
-        for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
-        for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+        for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
+        for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
         return n;
     };
     HorizonCode::Graph g;
@@ -629,7 +629,7 @@ TEST_CASE("Engine::Core::DateTime: UTC twins, a Weekday enum and a sub-second no
 
 TEST_CASE("Engine::Core::Timer: a Timer handle in C++ and Lua, logs at three levels")
 {
-    HE::api::timer::cancelAll();
+    HE::impl::timer::cancelAll();
     const Engine::Timer t = Engine::Core::Timer::after(5.0f);
     CHECK(t.id() != 0);
     CHECK(t.isActive());
@@ -657,14 +657,14 @@ TEST_CASE("Engine::Core::Timer: a Timer handle in C++ and Lua, logs at three lev
     CHECK(engine.getGlobalNumber("_after") == doctest::Approx(0.0));
     CHECK(engine.getGlobalNumber("_len") == doctest::Approx(2.0));
     CHECK(engine.getGlobalNumber("_wd") == doctest::Approx(6.0));
-    HE::api::timer::cancelAll();
+    HE::impl::timer::cancelAll();
 }
 
 // ── Engine::World part A (World.md): Level, Entity, Transform; Content.Assets ─
 TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, queued like the load")
 {
-    (void)HE::api::scene::takeRequests();
-    HE::api::scene::clearZones();
+    (void)HE::impl::scene::takeRequests();
+    HE::impl::scene::clearZones();
     // C++: the zone is not there before the app carried the load out.
     const Engine::Zone z = Engine::World::Level::loadAdditive("Levels/Cave.hescene", true, Engine::Vec3(5, 0, 0));
     CHECK(z.id() != 0);
@@ -672,7 +672,7 @@ TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, que
     CHECK(z.isValid());
     CHECK_FALSE(Engine::Zone(z.id() + 100).isValid());
     z.setVisible(true);   // queued behind the load
-    auto reqs = HE::api::scene::takeRequests();
+    auto reqs = HE::impl::scene::takeRequests();
     CHECK(z.isValid());                                   // taken by the app, still loading
     REQUIRE(reqs.size() == 2);
     CHECK(reqs[0].kind == 1);
@@ -681,7 +681,7 @@ TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, que
     CHECK(reqs[1].flag);
 
     // …the app reports it loaded: now it is valid and knows its level.
-    HE::api::scene::noteZoneLoaded(static_cast<int>(z.id()), { "Levels/Cave.hescene", 0, {} });
+    HE::impl::scene::noteZoneLoaded(static_cast<int>(z.id()), { "Levels/Cave.hescene", 0, {} });
     CHECK(z.isValid());
     CHECK(z.level().path() == "Levels/Cave.hescene");
     REQUIRE(Engine::World::Level::loadedZones().size() == 1);
@@ -690,8 +690,8 @@ TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, que
     // Registry: zone pins are Zone handles; the old show/hide pair is one setVisible.
     CHECK(call("World.Level.Zone.isValid", { Value::ofInt(static_cast<int>(z.id())) })[0].b);
     CHECK(call("World.Level.Zone.level", { Value::ofInt(static_cast<int>(z.id())) })[0].s == "Levels/Cave.hescene");
-    CHECK(std::string(HE::api::find("World.Level.Zone.setVisible")->params[0].handle) == "Zone");
-    CHECK(HE::api::find("scene.showZone") == nullptr);
+    CHECK(std::string(HE::impl::find("World.Level.Zone.setVisible")->params[0].handle) == "Zone");
+    CHECK(HE::impl::find("scene.showZone") == nullptr);
 
     // Lua: a Zone object with methods.
     HorizonWorld world;
@@ -703,11 +703,11 @@ TEST_CASE("Engine::World::Level: a Zone handle in C++, the registry and Lua, que
         "_G._valid = zz:isValid() and 1 or 0\n"
         "zz:unload()\n"));
     CHECK(engine.getGlobalNumber("_valid") == doctest::Approx(1.0));
-    reqs = HE::api::scene::takeRequests();
+    reqs = HE::impl::scene::takeRequests();
     REQUIRE(reqs.size() == 1);
     CHECK(reqs[0].kind == 2);
     CHECK(reqs[0].zone == static_cast<int>(z.id()));
-    HE::api::scene::clearZones();
+    HE::impl::scene::clearZones();
     CHECK_FALSE(z.isValid());
 }
 
@@ -720,7 +720,7 @@ TEST_CASE("Engine::World::Entity and Transform: free functions, members and view
     world.addComponent(other, TransformComponent{});
     world.registry().get<TransformComponent>(other).position = { 3.0f, 4.0f, 0.0f };
 
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(static_cast<uint32_t>(hero));
@@ -777,7 +777,7 @@ TEST_CASE("Engine::World::Environment, Weather, Trails and Water: enums, colours
     world.addComponent(sky, EnvironmentComponent{});
     const auto& env = world.registry().get<EnvironmentComponent>(sky);
 
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         Env::setCloudMode(Env::CloudMode::Volumetric);
@@ -811,11 +811,11 @@ TEST_CASE("Engine::World::Environment, Weather, Trails and Water: enums, colours
     }
 
     // The registry: an enum pin, the weather fields in their own submodule.
-    CHECK(HE::api::find("World.Environment.setCloudStyle")->params[0].type == HorizonCode::PinType::Enum);
-    CHECK(HE::api::find("World.Environment.windSpeed") == nullptr);
-    CHECK(HE::api::find("World.Weather.windSpeed") != nullptr);
-    CHECK(HE::api::find("env.getWindSpeed") == nullptr);
-    CHECK(HE::api::replacementHint("env.setTimeOfDay") == "now World.Environment.setTimeOfDay");
+    CHECK(HE::impl::find("World.Environment.setCloudStyle")->params[0].type == HorizonCode::PinType::Enum);
+    CHECK(HE::impl::find("World.Environment.windSpeed") == nullptr);
+    CHECK(HE::impl::find("World.Weather.windSpeed") != nullptr);
+    CHECK(HE::impl::find("env.getWindSpeed") == nullptr);
+    CHECK(HE::impl::replacementHint("env.setTimeOfDay") == "now World.Environment.setTimeOfDay");
 
     // Lua: the enum tables and the setters.
     ScriptContext ctx(world);
@@ -858,7 +858,7 @@ TEST_CASE("Engine::Physics: a query skips its excluded entities in C++, the regi
     const uint32_t bottom = physBox(world, "Bottom", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
     PhysicsWorld phys;
     phys.initialize(world);
-    HE::api::Ctx c{ &world, &phys, nullptr };
+    HE::impl::Ctx c{ &world, &phys, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         CHECK(Qu::raycast(Engine::Vec3(0, 10, 0), Engine::Vec3(0, -1, 0)).entity.id() == top);
@@ -877,11 +877,11 @@ TEST_CASE("Engine::Physics: a query skips its excluded entities in C++, the regi
     // and the list off still sees every channel.
     Value excl = Value::ofArray(HorizonCode::PinType::Int);
     excl.items.push_back(Value::ofInt(static_cast<int>(top)));
-    auto out = HE::api::find("Physics.Query.raycast")->invoke(c,
+    auto out = HE::impl::find("Physics.Query.raycast")->invoke(c,
         { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }), Value::ofFloat(100.0f), Value::ofInt(65535), excl });
     REQUIRE(out.size() == 6);
     CHECK(out[1].i == static_cast<int>(bottom));
-    out = HE::api::find("Physics.Query.raycast")->invoke(c, { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }) });
+    out = HE::impl::find("Physics.Query.raycast")->invoke(c, { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }) });
     CHECK(out[0].b);
     CHECK(out[1].i == static_cast<int>(top));
 
@@ -914,7 +914,7 @@ TEST_CASE("Engine::Physics: a broken joint is the event OnJointBroken in Horizon
     const uint32_t load = physBox(world, "Load", { 0.0f, 8.0f, 0.0f }, RigidBodyType::Dynamic);
     PhysicsWorld phys;
     phys.initialize(world);
-    HE::api::Ctx c{ &world, &phys, nullptr };
+    HE::impl::Ctx c{ &world, &phys, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         REQUIRE(Engine::Entity(load).joint().add(Engine::Entity(hook), Engine::Physics::JointType::Distance,
@@ -963,7 +963,7 @@ TEST_CASE("Engine::Animation: rows, the entity views and neutral answers")
 {
     HorizonWorld world;
     const auto bare = static_cast<uint32_t>(world.createEntity("Bare"));
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(bare);
@@ -975,9 +975,9 @@ TEST_CASE("Engine::Animation: rows, the entity views and neutral answers")
         CHECK(e.sequence().duration() == 0.0f);
         CHECK(Engine::Animation::Animator::notifiesOf("Content/Nope.hasset").empty());
     }
-    CHECK(HE::api::find("animator.setParam") == nullptr);
-    CHECK(HE::api::replacementHint("animator.getParam") == "now Animation.Animator.param");
-    CHECK(std::string(HE::api::find("Animation.Animator.notifiesOf")->params[0].typeName).rfind("asset:", 0) == 0);
+    CHECK(HE::impl::find("animator.setParam") == nullptr);
+    CHECK(HE::impl::replacementHint("animator.getParam") == "now Animation.Animator.param");
+    CHECK(std::string(HE::impl::find("Animation.Animator.notifiesOf")->params[0].typeName).rfind("asset:", 0) == 0);
 
     ScriptContext ctx(world);
     const std::string script =
@@ -1009,7 +1009,7 @@ TEST_CASE("Engine::Gameplay: entity views, one jump, look pitch on the rig, Play
     world.addComponent(cam, rig);
     const auto id = static_cast<uint32_t>(hero);
 
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(id);
@@ -1023,13 +1023,13 @@ TEST_CASE("Engine::Gameplay: entity views, one jump, look pitch on the rig, Play
     MovementSystem::update(world, nullptr, 1.0f / 60.0f);
     CHECK(world.registry().get<CameraRigComponent>(cam).pitch == doctest::Approx(10.0f));
 
-    CHECK(HE::api::find("locomotion.jumpWith") == nullptr);
-    CHECK(HE::api::replacementHint("locomotion.jumpWith") == "now Gameplay.Locomotion.jump");
-    CHECK(HE::api::find("Gameplay.Locomotion.jump")->params.size() == 2);
-    CHECK(HE::api::find("Gameplay.Player.possess")->params[0].type == HorizonCode::PinType::Ref);
+    CHECK(HE::impl::find("locomotion.jumpWith") == nullptr);
+    CHECK(HE::impl::replacementHint("locomotion.jumpWith") == "now Gameplay.Locomotion.jump");
+    CHECK(HE::impl::find("Gameplay.Locomotion.jump")->params.size() == 2);
+    CHECK(HE::impl::find("Gameplay.Player.possess")->params[0].type == HorizonCode::PinType::Ref);
 
-    HE::api::player::clear();
-    HE::api::player::setControllers({ 7 });
+    HE::impl::player::clear();
+    HE::impl::player::setControllers({ 7 });
     CHECK(Engine::Gameplay::Player::localPlayer(0).id() == 7u);
     CHECK(Engine::Gameplay::Player::localCount() == 1);
     CHECK(Engine::Player(7).index() == 0);
@@ -1049,8 +1049,8 @@ TEST_CASE("Engine::Gameplay: entity views, one jump, look pitch on the rig, Play
     CHECK(ctx.engine().getGlobalNumber("_back") == 7.0);
     CHECK(ctx.engine().getGlobalNumber("_idx") == 0.0);
     CHECK(ctx.engine().getGlobalNumber("_ms") == doctest::Approx(7.0));
-    CHECK(HE::api::player::possessed(7) == 8u);
-    HE::api::player::clear();
+    CHECK(HE::impl::player::possessed(7) == 8u);
+    HE::impl::player::clear();
 }
 
 // ── Engine::Audio (Audio.md): Playback with a Sound handle, the runtime Mixer ──
@@ -1063,7 +1063,7 @@ TEST_CASE("Engine::Audio: play answers a Sound and success, the Mixer is its own
     AudioEngine engine;
     REQUIRE(engine.init(/*noDevice=*/true));
     REQUIRE(engine.createBus("Music", 0.8f));
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.audio = &engine; c.content = &cm;
     const std::string clip = "Engine/Audio/Weather/Thunder.hasset";
     {
@@ -1104,13 +1104,13 @@ TEST_CASE("Engine::Audio: play answers a Sound and success, the Mixer is its own
     }
 
     // The registry: two results, the Sound pin a handle.
-    const HE::api::ApiFn* play = HE::api::find("Audio.Playback.play");
+    const HE::impl::ApiFn* play = HE::impl::find("Audio.Playback.play");
     REQUIRE(play != nullptr);
     REQUIRE(play->results.size() == 2);
     CHECK(std::string(play->results[0].handle) == "Sound");
-    CHECK(HE::api::find("audio.play") == nullptr);
-    CHECK(HE::api::replacementHint("audio.getTime") == "now Audio.Playback.Sound.time");
-    CHECK(HE::api::replacementHint("audio.setBusVolume") == "now Audio.Mixer.setVolume");
+    CHECK(HE::impl::find("audio.play") == nullptr);
+    CHECK(HE::impl::replacementHint("audio.getTime") == "now Audio.Playback.Sound.time");
+    CHECK(HE::impl::replacementHint("audio.setBusVolume") == "now Audio.Mixer.setVolume");
 
     // Lua: two returns, the first a Sound with its methods.
     HorizonWorld world;
@@ -1148,7 +1148,7 @@ TEST_CASE("Engine::Input: an enum pin default survives the file, Lua reads the d
     n.type = HorizonCode::NodeType::EngineCall;
     n.s = "Input.Routing.setMode";
     n.hasArg = true;
-    for (const auto& p : HE::api::find(n.s)->params) n.params.push_back(HE::api::toFuncParam(p));
+    for (const auto& p : HE::impl::find(n.s)->params) n.params.push_back(HE::impl::toFuncParam(p));
     Value ui = Value::ofInt(static_cast<int>(Engine::Input::InputMode::UIOnly));
     ui.type = HorizonCode::PinType::Enum;
     ui.typeName = "engine:Input.InputMode";
@@ -1163,12 +1163,12 @@ TEST_CASE("Engine::Input: an enum pin default survives the file, Lua reads the d
     CHECK(axisSourceIsDelta(AxisSource::MouseWheelX));
 
     // Lua: the enums are tables of numbers, the rows take them.
-    HE::api::input::clear();
-    HE::api::input::setKeysDown({ "Left Shift" });
+    HE::impl::input::clear();
+    HE::impl::input::setKeysDown({ "Left Shift" });
     float axes[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f };
     bool buttons[16] = {};
     buttons[2] = true;   // West
-    HE::api::input::setGamepad(true, axes, 6, buttons, 16);
+    HE::impl::input::setGamepad(true, axes, 6, buttons, 16);
     HorizonWorld world;
     ScriptContext ctx(world);
     const bool ran = ctx.engine().exec(
@@ -1184,8 +1184,8 @@ TEST_CASE("Engine::Input: an enum pin default survives the file, Lua reads the d
     CHECK(ctx.engine().getGlobalNumber("_west") == 1.0);
     CHECK(ctx.engine().getGlobalNumber("_rt") == doctest::Approx(0.5));
     CHECK(ctx.engine().getGlobalNumber("_mode") == 2.0);
-    HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
-    HE::api::input::clear();
+    HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
+    HE::impl::input::clear();
 }
 
 // ── Engine::UI (UI.md): the Widget and WidgetElement handles, typed events ─────
@@ -1251,7 +1251,7 @@ TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry a
         cm.registerWidget(std::move(a));
     }
     HorizonWorld world;
-    HE::api::Ctx c{ &world, nullptr, &cm };
+    HE::impl::Ctx c{ &world, nullptr, &cm };
 
     using Engine::UI::WidgetProperty;
     Engine::Widget w;
@@ -1303,17 +1303,17 @@ TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry a
     CHECK(Engine::UI::WidgetElement::text(Engine::WidgetElement(1)).empty());
 
     // The registry: the Widget is a Ref (what Create Widget hands out), the element an Int.
-    const auto el = HE::api::find("UI.Widget.element")->invoke(c, { Value::ofRef(w.id()), Value::ofString("Title") });
+    const auto el = HE::impl::find("UI.Widget.element")->invoke(c, { Value::ofRef(w.id()), Value::ofString("Title") });
     REQUIRE(el.size() == 1);
-    const auto txt = HE::api::find("UI.WidgetElement.text")->invoke(c, { el[0] });
+    const auto txt = HE::impl::find("UI.WidgetElement.text")->invoke(c, { el[0] });
     REQUIRE(txt.size() == 1);
     CHECK(txt[0].s == "Hello");
-    CHECK(HE::api::find("widget.animate") == nullptr);
-    CHECK(HE::api::replacementHint("widget.animate") == "now UI.WidgetElement.animate");
+    CHECK(HE::impl::find("widget.animate") == nullptr);
+    CHECK(HE::impl::replacementHint("widget.animate") == "now UI.WidgetElement.animate");
 
     // A widget event's sender, as the native adapter makes it: the caller's own element.
     {
-        HE::api::Ctx self = c;
+        HE::impl::Ctx self = c;
         self.self = w.id();
         Engine::detail::CallerScope scope(self);
         CHECK(Engine::detail::widgetElementOfCaller(title) == w.element("Title"));
@@ -1374,7 +1374,7 @@ TEST_CASE("Engine::UI: the two hover pairs are one, and old graphs load as it")
 TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
 {
     using namespace HorizonCode;
-    (void)HE::api::registry();   // registers UI.WidgetProperty
+    (void)HE::impl::registry();   // registers UI.WidgetProperty
     HE::UIWidgetTree tree;
     const int play = tree.add(HE::UIWidgetType::Button);
     tree.find(play)->name = "Play";
@@ -1426,7 +1426,7 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         cm.registerWidget(std::move(a));
     }
     HorizonWorld world;
-    HE::api::Ctx c{ &world, nullptr, &cm };
+    HE::impl::Ctx c{ &world, nullptr, &cm };
     ScriptContext ctx(world);
     ctx.setContentManager(&cm);
     REQUIRE(ctx.loadScript("menu",
@@ -1473,7 +1473,7 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         CHECK(Engine::UI::Widget::ofScript(w.id()) == w);
         CHECK_FALSE(Engine::UI::Widget::ofScript(987654).isValid());
     }
-    const auto of = HE::api::find("UI.Widget.ofScript")->invoke(c, { Value::ofRef(w.id()) });
+    const auto of = HE::impl::find("UI.Widget.ofScript")->invoke(c, { Value::ofRef(w.id()) });
     REQUIRE(of.size() == 1);
     CHECK(of[0].ref == w.id());
 
@@ -1547,7 +1547,7 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
         CHECK(Engine::UI::WidgetElement::stopAllAnimations(backEl) == 1);
         REQUIRE(backEl.animate(WidgetProperty::CornerRadius, 3.0f, 2.0f));
     }
-    const auto stopped = HE::api::find("UI.WidgetElement.stopAllAnimations")->invoke(
+    const auto stopped = HE::impl::find("UI.WidgetElement.stopAllAnimations")->invoke(
         c, { Value::ofInt(static_cast<int>(backEl.id())) });
     REQUIRE(stopped.size() == 1);
     CHECK(stopped[0].i == 1);
@@ -1564,15 +1564,15 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
     // Item 4 / backlog B item 30: an UNWIRED Widget pin (the interpreter's mark)
     // is the calling widget; a wired 0 (an unset variable) is no widget and does
     // nothing, Hide and Destroy included.
-    HE::api::Ctx self = c;
+    HE::impl::Ctx self = c;
     self.self = w.id();
     {
         Engine::detail::CallerScope scope(c);
         w.show();
         CHECK(w.isVisible());
     }
-    HE::api::find("UI.Widget.hide")->invoke(self, { Value::ofRef(0) });             // wired, empty
-    HE::api::find("UI.Widget.destroy")->invoke(self, { Value::ofRef(0) });
+    HE::impl::find("UI.Widget.hide")->invoke(self, { Value::ofRef(0) });             // wired, empty
+    HE::impl::find("UI.Widget.destroy")->invoke(self, { Value::ofRef(0) });
     {
         Engine::detail::CallerScope scope(c);
         CHECK(w.isValid());
@@ -1580,7 +1580,7 @@ TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
     }
     Value unwired = Value::ofRef(0);
     unwired.typeName = HorizonCode::kUnwiredSelf;
-    HE::api::find("UI.Widget.hide")->invoke(self, { unwired });
+    HE::impl::find("UI.Widget.hide")->invoke(self, { unwired });
     {
         Engine::detail::CallerScope scope(c);
         CHECK_FALSE(w.isVisible());
@@ -1597,7 +1597,7 @@ TEST_CASE("Engine::Audio: AudioBus(name), name() and isValid()")
     const auto made = call("Audio.AudioBus.AudioBus", { Value::ofString("Master") });
     REQUIRE(made.size() == 1);
     CHECK(made[0].s == "Master");
-    CHECK(std::string(HE::api::find("Audio.AudioBus.AudioBus")->results[0].typeName) == HE::api::kAudioBusTypeName);
+    CHECK(std::string(HE::impl::find("Audio.AudioBus.AudioBus")->results[0].typeName) == HE::impl::kAudioBusTypeName);
     CHECK(call("Audio.AudioBus.name", { Value::ofString("Music") })[0].s == "Music");
     CHECK(call("Audio.AudioBus.isValid", { Value::ofString("Master") })[0].b);
     CHECK_FALSE(call("Audio.AudioBus.isValid", { Value::ofString("Nope") })[0].b);
@@ -1623,7 +1623,7 @@ TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, Mess
     world.addComponent(label, UIElementComponent{});
     world.addComponent(label, UITextComponent{});
     const auto id = static_cast<uint32_t>(label);
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(id);
@@ -1640,10 +1640,10 @@ TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, Mess
         CHECK(Engine::UI::Theme::mode() == Engine::UI::ThemeMode::Light);
         CHECK_FALSE(Engine::UI::Theme::set("missing.hasset"));
     }
-    CHECK(HE::api::find("ui.setText") == nullptr);
-    CHECK(HE::api::replacementHint("theme.setMode") == "now UI.Theme.setPreference");
-    CHECK(HE::api::find("UI.Hud.setText")->params[0].selfDefault);   // a leading entity, as everywhere
-    CHECK(std::string(HE::api::find("UI.Dialog.showMessage")->params[2].typeName) == "engine:UI.MessageKind");
+    CHECK(HE::impl::find("ui.setText") == nullptr);
+    CHECK(HE::impl::replacementHint("theme.setMode") == "now UI.Theme.setPreference");
+    CHECK(HE::impl::find("UI.Hud.setText")->params[0].selfDefault);   // a leading entity, as everywhere
+    CHECK(std::string(HE::impl::find("UI.Dialog.showMessage")->params[2].typeName) == "engine:UI.MessageKind");
     CHECK(Engine::enumName(Engine::UI::MessageKind::Error) == "Error");
 
     ScriptApi::setCursorVisible(true);
@@ -1659,7 +1659,7 @@ TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, Mess
     CHECK(ctx.engine().getGlobalString("_txt") == "Score: 3");
     CHECK_FALSE(ScriptApi::cursorVisible());
     ScriptApi::setCursorVisible(true);
-    HE::api::Ctx c2{ &world, nullptr, nullptr };
+    HE::impl::Ctx c2{ &world, nullptr, nullptr };
     Engine::detail::CallerScope scope(c2);
     CHECK(Engine::UI::Theme::preference() == Engine::UI::ThemePreference::Dark);
 }
@@ -1694,7 +1694,7 @@ TEST_CASE("Engine::Net: the enums mirror NetGameSession's, one to one")
     REQUIRE(ev != nullptr);
     REQUIRE(ev->args.size() == 1);
     CHECK(ev->args[0].typeName == "engine:Net.Session.DisconnectReason");
-    (void)HE::api::registry();
+    (void)HE::impl::registry();
     HE::EnumDef def;
     CHECK(HE::TypeRegistry::instance().getEnum("engine:Net.Session.DisconnectReason", def));
     CHECK(def.entries.size() == 6);
@@ -1705,7 +1705,7 @@ TEST_CASE("Engine::Net: offline answers, replicated variables and Http from C++,
 {
     HorizonWorld world;
     const auto id = static_cast<uint32_t>(world.createEntity("Crate"));
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         namespace Se = Engine::Net::Session;
@@ -1746,9 +1746,9 @@ TEST_CASE("Engine::Net: offline answers, replicated variables and Http from C++,
         CHECK(r.status() == 0);
     }
     CHECK(call("Net.Replication.variableInt", { Value::ofInt(static_cast<int>(id)), Value::ofString("hp") }).at(0).i == 0);
-    CHECK(HE::api::replacementHint("net.getVarInt") == "now Net.Replication.variableInt");
-    CHECK(HE::api::replacementHint("net.localCharacter") == "now Gameplay.Player.localCharacter");
-    CHECK(HE::api::find("Net.Session.kick")->params[0].type == HorizonCode::PinType::Ref);
+    CHECK(HE::impl::replacementHint("net.getVarInt") == "now Net.Replication.variableInt");
+    CHECK(HE::impl::replacementHint("net.localCharacter") == "now Gameplay.Player.localCharacter");
+    CHECK(HE::impl::find("Net.Session.kick")->params[0].type == HorizonCode::PinType::Ref);
 
     ScriptContext ctx(world);
     const std::string script =
@@ -1839,18 +1839,18 @@ TEST_CASE("Engine::Net: session and HTTP events reach HorizonCode and Lua with t
     NetGameSession::Event ev;
     ev.kind = NetGameSession::Event::Kind::PlayerJoined;
     ev.player = 7;
-    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances, nullptr);
+    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances);
     ev = {};
     ev.kind = NetGameSession::Event::Kind::Disconnected;
     ev.reason = static_cast<int>(NetGameSession::DisconnectReason::Kicked);
-    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances, nullptr);
+    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances);
     ev = {};
     ev.kind = NetGameSession::Event::Kind::LanSessionsChanged;
-    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances, nullptr);
+    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances);
     NetEvents::dispatchHttp(42, &rt, &world, &ctx, &instances);
 
     // A joining player is a remote Player, the same handle the Session rows answer.
-    const uint32_t seven = HE::api::net::remotePlayerHandle(7);
+    const uint32_t seven = HE::impl::net::remotePlayerHandle(7);
     CHECK(rt.getVariable(gi, "who").ref == seven);
     CHECK(rt.getVariable(gi, "valid").b);
     CHECK(ctx.engine().getGlobalString("_pn").empty());        // a handle object, its members work
@@ -1861,8 +1861,8 @@ TEST_CASE("Engine::Net: session and HTTP events reach HorizonCode and Lua with t
     CHECK(ctx.engine().getGlobalNumber("_r") == 2.0);
     CHECK(ctx.engine().getGlobalNumber("_lan") == 1.0);
     CHECK(ctx.engine().getGlobalNumber("_req") == 42.0);
-    HE::api::Ctx c;
-    CHECK(HE::api::net::rosterOf(c, seven) == 7);
+    HE::impl::Ctx c;
+    CHECK(HE::impl::net::rosterOf(c, seven) == 7);
 
     // What decides that a LAN list changed: the rows a lobby shows.
     using Browser = HE::Net::LanBeacon::Browser;
@@ -1885,7 +1885,7 @@ TEST_CASE("Backlog B: tags on the entity in C++, the registry and Lua")
     HorizonWorld world;
     const auto coin = world.createEntity("Coin");
     const auto id = static_cast<uint32_t>(coin);
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(id);
@@ -1906,11 +1906,11 @@ TEST_CASE("Backlog B: tags on the entity in C++, the registry and Lua")
     // The last tag gone, the component goes too (a scene then writes no key).
     CHECK(world.registry().all_of<TagComponent>(coin));
     {
-        const auto r = HE::api::find("World.Entity.tags")->invoke(c, { Value::ofInt(static_cast<int>(id)) });
+        const auto r = HE::impl::find("World.Entity.tags")->invoke(c, { Value::ofInt(static_cast<int>(id)) });
         REQUIRE(r.size() == 1);
         REQUIRE(r[0].items.size() == 1);
         CHECK(r[0].items[0].s == "Coin");
-        CHECK(HE::api::find("World.Entity.hasTag")->params[0].selfDefault);
+        CHECK(HE::impl::find("World.Entity.hasTag")->params[0].selfDefault);
     }
     ScriptContext ctx(world);
     REQUIRE(ctx.engine().exec(
@@ -1939,7 +1939,7 @@ TEST_CASE("Backlog B: MoveSpace on Locomotion, the Player class name, and in Lua
     const auto hero = world.createEntity("Hero");
     world.addComponent(hero, MovementComponent{});
     const auto bare = world.createEntity("Bare");
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(static_cast<uint32_t>(hero));
@@ -1951,8 +1951,8 @@ TEST_CASE("Backlog B: MoveSpace on Locomotion, the Player class name, and in Lua
         CHECK(Lo::moveSpace(e) == Lo::MoveSpace::Camera);
         CHECK(Lo::moveSpace(Engine::Entity(static_cast<uint32_t>(bare))) == Lo::MoveSpace::World);
     }
-    CHECK(HE::api::find("Gameplay.Locomotion.setMoveSpace")->params[1].type == HorizonCode::PinType::Enum);
-    HE::api::find("Gameplay.Locomotion.setMoveSpace")->invoke(c,
+    CHECK(HE::impl::find("Gameplay.Locomotion.setMoveSpace")->params[1].type == HorizonCode::PinType::Enum);
+    HE::impl::find("Gameplay.Locomotion.setMoveSpace")->invoke(c,
         { Value::ofInt(static_cast<int>(hero)), Value::ofInt(0) });
     CHECK(world.registry().get<MovementComponent>(hero).moveSpace == MovementComponent::Space::World);
 
@@ -1970,7 +1970,7 @@ TEST_CASE("Backlog B: the finer Water forms on Entity, lake() and WaterBody, in 
     HorizonWorld world;
     const auto rock = world.createEntity("Rock");
     const auto id = static_cast<uint32_t>(rock);
-    HE::api::Ctx c{ &world, nullptr, nullptr };
+    HE::impl::Ctx c{ &world, nullptr, nullptr };
     {
         Engine::detail::CallerScope scope(c);
         const Engine::Entity e(id);
@@ -1987,8 +1987,8 @@ TEST_CASE("Backlog B: the finer Water forms on Entity, lake() and WaterBody, in 
         CHECK_FALSE(body.spline(e).isValid());
     }
     // The aliases are in the handle table the scripts are built from.
-    const HE::api::EngineHandle* entity = nullptr;
-    for (const auto& h : HE::api::engineHandles()) if (std::string(h.name) == "Entity") entity = &h;
+    const HE::impl::EngineHandle* entity = nullptr;
+    for (const auto& h : HE::impl::engineHandles()) if (std::string(h.name) == "Entity") entity = &h;
     REQUIRE(entity != nullptr);
     CHECK(entity->aliases.size() == 7);
 
@@ -2123,12 +2123,12 @@ struct StorageRig
 
     StorageRig() : root(std::filesystem::temp_directory_path() / "he_engine_storage_test")
     {
-        (void)HE::api::registry();   // registers the engine enum the Enum field names
+        (void)HE::impl::registry();   // registers the engine enum the Enum field names
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
-        oldRoot = HE::api::fs::sandboxRoot();
-        HE::api::fs::setSandboxRoot(root.string());
-        HE::api::save::close();
+        oldRoot = HE::impl::fs::sandboxRoot();
+        HE::impl::fs::setSandboxRoot(root.string());
+        HE::impl::save::close();
         HE::StructDef stats;
         stats.name = "StorageStats"; stats.assetPath = kStats;
         HE::StructField lvl; lvl.name = "level"; lvl.type = HorizonCode::PinType::Int;
@@ -2150,14 +2150,14 @@ struct StorageRig
         a.path = kTpl;
         a.json = HE::TypeRegistry::structToJson(tpl);
         cm.registerSaveGameTemplate(std::move(a));
-        HE::api::save::setDefaultTemplate(kTpl);
+        HE::impl::save::setDefaultTemplate(kTpl);
     }
     ~StorageRig()
     {
-        HE::api::save::close();
-        HE::api::save::setDefaultTemplate("");
+        HE::impl::save::close();
+        HE::impl::save::setDefaultTemplate("");
         HE::TypeRegistry::instance().removeType(kStats);
-        HE::api::fs::setSandboxRoot(oldRoot);
+        HE::impl::fs::setSandboxRoot(oldRoot);
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
     }
@@ -2175,7 +2175,7 @@ TEST_CASE("Engine::Storage::SaveGame: a save in today's file form loads, the Sav
         << R"({"template":"mem://storage_template","fields":{"hp":42,"title":"Ada","spawn":[1,2,3],)"
            R"("mode":2,"stats":{"__type":"Content/T/StorageStats.hasset","level":7}},"entities":{}})";
 
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.content = &rig.cm;
     {
         Engine::detail::CallerScope scope(c);
@@ -2219,16 +2219,16 @@ TEST_CASE("Engine::Storage::SaveGame: a save in today's file form loads, the Sav
     }
 
     // The registry: create answers the Save, its rows act on it.
-    const auto* create = HE::api::find("Storage.SaveGame.create");
+    const auto* create = HE::impl::find("Storage.SaveGame.create");
     REQUIRE(create != nullptr);
     CHECK(std::string(create->results[0].handle) == "Save");
     const Value save = create->invoke(c, { Value::ofString("row") }).at(0);
-    CHECK(HE::api::find("Storage.SaveGame.Save.isValid")->invoke(c, { save }).at(0).b);
-    const Value v3 = HE::api::find("Storage.SaveGame.vec3")->invoke(
+    CHECK(HE::impl::find("Storage.SaveGame.Save.isValid")->invoke(c, { save }).at(0).b);
+    const Value v3 = HE::impl::find("Storage.SaveGame.vec3")->invoke(
         c, { Value::ofString("spawn"), Value::ofVec3({ 9, 9, 9 }) }).at(0);
     CHECK(v3.v3 == Engine::Vec3(0));   // the field's default, not the fallback
-    CHECK(HE::api::replacementHint("save.getNumber") == "now Storage.SaveGame.number");
-    CHECK(HE::api::replacementHint("entity.saveState") == "now Storage.SaveGame.saveEntityState");
+    CHECK(HE::impl::replacementHint("save.getNumber") == "now Storage.SaveGame.number");
+    CHECK(HE::impl::replacementHint("entity.saveState") == "now Storage.SaveGame.saveEntityState");
 
     // Lua: the handle, Vec3, enum members and a struct table.
     HorizonWorld world;
@@ -2267,11 +2267,11 @@ TEST_CASE("Engine::Storage::Prefs: a set is memory; the interval, save() and a r
     StorageRig rig;
     namespace Pr = Engine::Storage::Prefs;
     const auto file = rig.root / "Prefs.json";
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     {
         Engine::detail::CallerScope scope(c);
         Pr::clear();
-        HE::api::prefs::flush();
+        HE::impl::prefs::flush();
         Pr::setString("folder", "/work");
         Pr::setNumber("width", 1024.0f);
         Pr::setBool("tips", false);
@@ -2286,9 +2286,9 @@ TEST_CASE("Engine::Storage::Prefs: a set is memory; the interval, save() and a r
         return text.find(key) != std::string::npos;
     };
     CHECK_FALSE(onDisk("folder"));                       // owner answer 80: no write per set
-    HE::api::prefs::poll(1.0);
+    HE::impl::prefs::poll(1.0);
     CHECK_FALSE(onDisk("folder"));                       // the interval is not up
-    HE::api::prefs::poll(1.5);
+    HE::impl::prefs::poll(1.5);
     CHECK(onDisk("folder"));                             // …now it is
 
     CHECK(call("Storage.Prefs.has", { Value::ofString("width") }).at(0).b);
@@ -2300,10 +2300,10 @@ TEST_CASE("Engine::Storage::Prefs: a set is memory; the interval, save() and a r
     // A pending change belongs to the root it was made under.
     call("Storage.Prefs.setString", { Value::ofString("late"), Value::ofString("x") });
     const auto other = rig.root / "elsewhere";
-    HE::api::fs::setSandboxRoot(other.string());
+    HE::impl::fs::setSandboxRoot(other.string());
     CHECK(onDisk("late"));
     CHECK_FALSE(call("Storage.Prefs.has", { Value::ofString("late") }).at(0).b);   // the new root's file
-    HE::api::fs::setSandboxRoot(rig.root.string());
+    HE::impl::fs::setSandboxRoot(rig.root.string());
     CHECK(call("Storage.Prefs.string", { Value::ofString("late"), Value::ofString("") }).at(0).s == "x");
 
     HorizonWorld world;
@@ -2315,14 +2315,14 @@ TEST_CASE("Engine::Storage::Prefs: a set is memory; the interval, save() and a r
     CHECK(ctx.engine().getGlobalNumber("_s") == 1.0);
     CHECK(onDisk("volume"));
     call("Storage.Prefs.clear");
-    HE::api::prefs::flush();
+    HE::impl::prefs::flush();
 }
 
 TEST_CASE("Engine::Storage::FileSystem: a FileWatch, and onFileChanged in HorizonCode and Lua")
 {
     StorageRig rig;
     namespace Fs = Engine::Storage::FileSystem;
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     Engine::FileWatch w;
     {
         Engine::detail::CallerScope scope(c);
@@ -2341,7 +2341,7 @@ TEST_CASE("Engine::Storage::FileSystem: a FileWatch, and onFileChanged in Horizo
         w = Fs::watch("notes");
         REQUIRE(w.isValid());
     }
-    CHECK(std::string(HE::api::find("Storage.FileSystem.watch")->results[0].handle) == "FileWatch");
+    CHECK(std::string(HE::impl::find("Storage.FileSystem.watch")->results[0].handle) == "FileWatch");
 
     // The Game Instance's On File Changed and a Lua instance's onFileChanged.
     using namespace HorizonCode;
@@ -2385,7 +2385,7 @@ TEST_CASE("Engine::Storage::FileSystem: a FileWatch, and onFileChanged in Horizo
         REQUIRE(Fs::writeText("notes/more.txt", "y"));
     }
     CHECK(StorageEvents::dispatch(1.1, &rt, &world, &ctx, &instances) == 0);
-    HE::api::fs::clearWatches();
+    HE::impl::fs::clearWatches();
 }
 
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>
@@ -2399,7 +2399,7 @@ TEST_CASE("Engine::Net::AntiCheat: a set of responses as Respond To Report's pin
 {
     using namespace HorizonCode;
     const char* kResp = "engine:Net.AntiCheat.AntiCheatResponse";
-    REQUIRE(HE::api::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);
+    REQUIRE(HE::impl::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);
     HE::EnumDef def;
     REQUIRE(HE::TypeRegistry::instance().getEnum(kResp, def));
     CHECK(def.flags);
@@ -2416,9 +2416,9 @@ TEST_CASE("Engine::Net::AntiCheat: a set of responses as Respond To Report's pin
         Graph g;
         Node ev; ev.type = NodeType::Event; ev.s = "OnCheatDetected"; ev.hasArg = true; ev.propType = PinType::Int;
         const int en = g.addNode(std::move(ev));
-        const HE::api::ApiFn* fn = HE::api::find("Net.AntiCheat.AntiCheatReport.respond");
+        const HE::impl::ApiFn* fn = HE::impl::find("Net.AntiCheat.AntiCheatReport.respond");
         Node call; call.type = NodeType::EngineCall; call.s = fn->id; call.hasArg = true;
-        for (const auto& p : fn->params) call.params.push_back(HE::api::toFuncParam(p));
+        for (const auto& p : fn->params) call.params.push_back(HE::impl::toFuncParam(p));
         Value v = Value::ofInt(mask); v.type = PinType::Enum; v.typeName = kResp;
         call.pinDefaults[1] = v;
         const int rn = g.addNode(std::move(call));
@@ -2435,15 +2435,15 @@ TEST_CASE("Engine::Net::AntiCheat: a set of responses as Respond To Report's pin
         Runtime::Services s;
         s.callApi = [&](InstanceId, const std::string& id, const std::vector<Value>& args)
         {
-            HE::api::Ctx c{};
+            HE::impl::Ctx c{};
             c.antiCheat = &host;
-            const HE::api::ApiFn* row = HE::api::find(id);
+            const HE::impl::ApiFn* row = HE::impl::find(id);
             return row ? row->invoke(c, args) : std::vector<Value>{};
         };
         rt.setServices(std::move(s));
         REQUIRE(rt.setGameInstance(std::move(back)) != 0);
         host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
-            AntiCheatEvents::dispatch(reportId, r, &rt, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            AntiCheatEvents::dispatch(reportId, r, &rt, nullptr, nullptr, nullptr, nullptr, nullptr);
         });
         svc.report(5, "Sight", 25.0f, "through a wall");   // Confirmed
         REQUIRE(host.pump() == 1);
@@ -2479,16 +2479,16 @@ TEST_CASE("Engine::Net::AntiCheat: the enums, the report's C++ class, the handle
              { "Net.AntiCheat.report", "report" }, { "Net.AntiCheat.setPlayerLabel", "setLabel" },
              { "Net.AntiCheat.playerScore", "score" } })
     {
-        const HE::api::HandleRole r = HE::api::handleRoleOf(*HE::api::find(row));
+        const HE::impl::HandleRole r = HE::impl::handleRoleOf(*HE::impl::find(row));
         REQUIRE(r.handle != nullptr);
         CHECK(std::string(r.handle->name) == "Player");
         CHECK(r.name == member);
     }
-    const HE::api::HandleRole d = HE::api::handleRoleOf(*HE::api::find("Net.AntiCheat.expectDisplacement"));
-    CHECK(d.form == HE::api::HandleForm::View);
+    const HE::impl::HandleRole d = HE::impl::handleRoleOf(*HE::impl::find("Net.AntiCheat.expectDisplacement"));
+    CHECK(d.form == HE::impl::HandleForm::View);
     CHECK(d.name == "net");
-    const HE::api::HandleRole s = HE::api::handleRoleOf(*HE::api::find("Storage.SaveGame.saveEntityState"));
-    CHECK(s.form == HE::api::HandleForm::Method);
+    const HE::impl::HandleRole s = HE::impl::handleRoleOf(*HE::impl::find("Storage.SaveGame.saveEntityState"));
+    CHECK(s.form == HE::impl::HandleForm::Method);
     CHECK(s.name == "saveState");
 }
 
@@ -2498,7 +2498,7 @@ TEST_CASE("Engine::Net::AntiCheat: the enums, the report's C++ class, the handle
 // real window opens. Window 7 is the one Open Window gets.
 struct WindowRig
 {
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     std::string mainTitle, titleOf;
     glm::vec2   mainSize{ 0.0f }, sizeOf{ 0.0f };
     int         closed = -1, shownIn = -1, minimized = 0;
@@ -2560,30 +2560,30 @@ TEST_CASE("Engine::Platform::Window: the main window and a second one through on
     }
     // Unbound (the editor): open is refused with an invalid handle.
     {
-        HE::api::Ctx bare{};
+        HE::impl::Ctx bare{};
         Engine::detail::CallerScope scope(bare);
         CHECK_FALSE(Wn::open("Tools", Engine::Vec2(400.0f, 300.0f)).isValid());
         CHECK(Wn::main().size() == Engine::Vec2(0.0f));
     }
 
     // The rows: Window is an Int handle, its own submodule's rows are members.
-    const HE::api::ApiFn* setTitle = HE::api::find("Platform.Window.Window.setTitle");
+    const HE::impl::ApiFn* setTitle = HE::impl::find("Platform.Window.Window.setTitle");
     REQUIRE(setTitle != nullptr);
     CHECK(std::string(setTitle->params[0].handle) == "Window");
-    const HE::api::HandleRole r = HE::api::handleRoleOf(*setTitle);
+    const HE::impl::HandleRole r = HE::impl::handleRoleOf(*setTitle);
     REQUIRE(r.handle != nullptr);
-    CHECK(r.form == HE::api::HandleForm::Method);
+    CHECK(r.form == HE::impl::HandleForm::Method);
     CHECK(r.name == "setTitle");
-    const Value mainId = HE::api::find("Platform.Window.main")->invoke(rig.c, {})[0];
+    const Value mainId = HE::impl::find("Platform.Window.main")->invoke(rig.c, {})[0];
     CHECK(static_cast<uint32_t>(mainId.i) == Engine::Window::kMain);
     setTitle->invoke(rig.c, { mainId, Value::ofString("From a graph") });
     CHECK(rig.mainTitle == "From a graph");
-    const Value tools = HE::api::find("Platform.Window.open")->invoke(rig.c,
+    const Value tools = HE::impl::find("Platform.Window.open")->invoke(rig.c,
         { Value::ofString("T"), Value::ofVec2(glm::vec2(100.0f, 100.0f)) })[0];
     CHECK(tools.i == 7);
-    CHECK(HE::api::find("Platform.Window.Window.size")->invoke(rig.c, { tools })[0].v2 == glm::vec2(400.0f, 300.0f));
-    CHECK(HE::api::replacementHint("window.open") == "now Platform.Window.open");
-    CHECK(HE::api::replacementHint("hardware.displayWidth") == "now Platform.Hardware.displaySize");
+    CHECK(HE::impl::find("Platform.Window.Window.size")->invoke(rig.c, { tools })[0].v2 == glm::vec2(400.0f, 300.0f));
+    CHECK(HE::impl::replacementHint("window.open") == "now Platform.Window.open");
+    CHECK(HE::impl::replacementHint("hardware.displayWidth") == "now Platform.Hardware.displaySize");
 
     // Lua: the handle object, its members, the refused second window.
     HorizonWorld world;
@@ -2601,7 +2601,7 @@ TEST_CASE("Engine::Platform::Window: the main window and a second one through on
 
 TEST_CASE("Engine::Platform: menu, tray, notification, permissions and Run Program's ProcessResult")
 {
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     std::vector<std::string> log;
     c.addMenu     = [&](const std::string& id, const std::string& label) { log.push_back("menu " + id + " " + label); };
     c.addMenuItem = [&](const std::string& m, const std::string& id, const std::string& label, const std::string& sc)
@@ -2625,7 +2625,7 @@ TEST_CASE("Engine::Platform: menu, tray, notification, permissions and Run Progr
     CHECK(log[1] == "item file save Save Ctrl+S");
 
     // Permissions are read, not changed. Run Program refused without them: nothing starts.
-    HE::api::perm::set({ true, false, true });
+    HE::impl::perm::set({ true, false, true });
     {
         Engine::detail::CallerScope scope(c);
         namespace Pm = Engine::Platform::Permissions;
@@ -2637,7 +2637,7 @@ TEST_CASE("Engine::Platform: menu, tray, notification, permissions and Run Progr
         CHECK_FALSE(r.ok);
         CHECK(r.exitCode == -1);
     }
-    const auto pins = HE::api::find("Platform.Process.run")->invoke(c,
+    const auto pins = HE::impl::find("Platform.Process.run")->invoke(c,
         { Value::ofString("definitely-not-a-program"), Value::ofArray(HorizonCode::PinType::String), Value::ofFloat(1.0f) });
     REQUIRE(pins.size() == 4);   // HorizonCode keeps four result pins
     CHECK_FALSE(pins[0].b);
@@ -2655,7 +2655,7 @@ TEST_CASE("Engine::Platform: menu, tray, notification, permissions and Run Progr
     CHECK(ctx.engine().getGlobalNumber("_ok") == 0.0);
     CHECK(ctx.engine().getGlobalNumber("_code") == -1.0);
     CHECK(ctx.engine().getGlobalNumber("_files") == 1.0);
-    HE::api::perm::set({});
+    HE::impl::perm::set({});
 }
 
 TEST_CASE("Engine::Platform: the tray, menu, window-closed and focus events reach the Game Instance and Lua")
@@ -2727,7 +2727,7 @@ TEST_CASE("Engine::Scripting: the Object handle, the Game Instance, Json and Cor
     ScriptContext::HostServices hs;
     hs.runtime = &rt;
     ctx.setHostServices(hs);
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.world = &world;
     c.runtime = &rt;
 
@@ -2758,21 +2758,21 @@ TEST_CASE("Engine::Scripting: the Object handle, the Game Instance, Json and Cor
 
     // The registry: Object pins are Ref pins typed handle:Object; an Int there
     // is an entity (what a script's Engine.Entity arrives as).
-    CHECK(std::string(HE::api::find("World.Entity.object")->results[0].handle) == "Object");
-    CHECK(std::string(HE::api::find("UI.Widget.ofScript")->params[0].handle) == "Object");
-    const auto own = HE::api::find("World.Entity.owner")->invoke(c, { Value::ofInt(77) });
+    CHECK(std::string(HE::impl::find("World.Entity.object")->results[0].handle) == "Object");
+    CHECK(std::string(HE::impl::find("UI.Widget.ofScript")->params[0].handle) == "Object");
+    const auto own = HE::impl::find("World.Entity.owner")->invoke(c, { Value::ofInt(77) });
     REQUIRE(own.size() == 1);
     CHECK(own[0].i == 77);
-    const auto giRow = HE::api::find("Scripting.gameInstance")->invoke(c, {});
+    const auto giRow = HE::impl::find("Scripting.gameInstance")->invoke(c, {});
     REQUIRE(giRow.size() == 1);
     CHECK(giRow[0].ref == gi);
-    const auto var = HE::api::find("Scripting.HorizonCode.variable")->invoke(
+    const auto var = HE::impl::find("Scripting.HorizonCode.variable")->invoke(
         c, { Value::ofRef(gi), Value::ofString("Score") });
     REQUIRE(var.size() == 1);
     CHECK(var[0].s == "5");
-    CHECK(HE::api::handleRoleOf(*HE::api::find("Scripting.HorizonCode.variable")).name == "variable");
-    CHECK(HE::api::handleRoleOf(*HE::api::find("World.Entity.owner")).form == HE::api::HandleForm::Method);
-    CHECK(HE::api::handleRoleOf(*HE::api::find("Scripting.Object.as")).form == HE::api::HandleForm::Method);
+    CHECK(HE::impl::handleRoleOf(*HE::impl::find("Scripting.HorizonCode.variable")).name == "variable");
+    CHECK(HE::impl::handleRoleOf(*HE::impl::find("World.Entity.owner")).form == HE::impl::HandleForm::Method);
+    CHECK(HE::impl::handleRoleOf(*HE::impl::find("Scripting.Object.as")).form == HE::impl::HandleForm::Method);
 
     REQUIRE(ctx.engine().exec(
         "local gi = Engine.Scripting.gameInstance()\n"

@@ -31,11 +31,10 @@
 #include <HorizonScene/AudioEngine.h>
 #include <future>
 #include <HorizonScene/WeatherAudio.h>
-#include <HorizonScene/EngineApi.h>   // GameServicesBinding (C++ GameLogic services)
+#include <HorizonScene/EngineApi.h>
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected + frame-end responses
 #include <HorizonScene/Net/NetGameSession.h>        // the multiplayer session (plan §5.7)
 #include <UIWidget/UIWindowFrame.h>   // the borderless window's own frame (F3)
-#include <HorizonGameServices.h>      // the injected C-ABI tables + their umbrella
 
 class ScriptContext;
 
@@ -64,8 +63,6 @@ protected:
     // A second window is going (A5, docs/he-apps-plan.md §13.3): its widgets go
     // with it and the graph is told, while the window still exists.
     void            OnWindowClosing(HE::WindowHandle handle) override;
-    // C++ game logic runs on the same clock as everything else that IS the game.
-    float           GameLogicDeltaTime(float) override { return HE::api::time::deltaTime(); }
 
     std::unique_ptr<IRenderer> CreateRenderer()      override;
 
@@ -206,20 +203,6 @@ private:
     bool             m_devHotkeys = false;   // V and F10; set in OnInit
 #endif
 
-    // C++ GameLogic services (HorizonGameServices.h): the tables + their binding
-    // must outlive the loaded library, so they live here. Filled + injected
-    // right after the library loads. m_engineServices is the umbrella that
-    // points at the other four and is what the loader actually hands over.
-    HE::api::GameServicesBinding m_gameServicesBinding;
-    HeSaveServices               m_saveServices{};
-    HePhysicsServices            m_physicsServices{};
-    HeInputServices              m_inputServices{};
-    HeContentServices            m_contentServices{};
-    HeAntiCheatServices          m_antiCheatServices{};
-    HeNetServices                m_netServices{};
-    HeHcServices                 m_hcServices{};
-    HeEngineServices             m_engineServices{};
-
     // The anti-cheat's event/response side (docs/anti-cheat-plan.md §5): the
     // `anticheat` rows of every frontend go through it, its pump() fires
     // OnCheatDetected at the frame's start and its flush() executes the
@@ -297,7 +280,7 @@ private:
     // window in (Engine::Settings::Display). Starts as m_windowMode, which stays
     // the CONFIGURED one (what reset() goes back to).
     HE::WindowMode m_playerWindowMode = HE::WindowMode::Fullscreen;
-    std::optional<HE::api::settings::DisplayMode> m_playerResolution;
+    std::optional<HE::impl::settings::DisplayMode> m_playerResolution;
     void installPlayerSettings();
     // Mirror of ProjectConfig::appMode, latched by applyShippedConfig before the
     // window exists (docs/he-apps-plan.md A1). True = this build is an
@@ -334,7 +317,7 @@ private:
     std::future<bool> m_audioInit;
     WeatherAudio::State m_weatherAudio;    // rain/wind/snow/storm beds + thunder, driven by the weather
 
-    // ── Scene transitions (HE::api::scene requests, executed at frame start) ──
+    // ── Scene transitions (HE::impl::scene requests, executed at frame start) ──
     void executeSceneRequests();
     bool performSceneSwitch(const std::string& scenePath);
 
@@ -366,7 +349,7 @@ private:
                        bool additive, std::vector<entt::entity>* outCreated);
     int  startScriptsFor(const std::vector<entt::entity>& entities); // additive zones
     // Level preload (scene.load with hidden=true): built here, swapped in on
-    // scene.activate(). Zone bookkeeping lives centrally in HE::api::scene.
+    // scene.activate(). Zone bookkeeping lives centrally in HE::impl::scene.
     std::unique_ptr<HorizonWorld> m_pendingWorld;
     std::string                   m_pendingScenePath;
 
@@ -397,7 +380,7 @@ private:
                           const std::vector<uint32_t>& entities) override;
     // The game's own Ctx (apiCtx), so a cell's Save Game variables go through the
     // script runtime the entities run in (CellState).
-    void cellApiCtx(HE::api::Ctx& ctx) override;
+    void cellApiCtx(HE::impl::Ctx& ctx) override;
     // A cell's scripts start when it is built and stop before it goes, through the
     // helper the editor's Play calls too (HE::startCellScripts / stopCellScripts).
     void cellLoaded(HorizonWorld& world, entt::entity root, const std::vector<entt::entity>& created) override;

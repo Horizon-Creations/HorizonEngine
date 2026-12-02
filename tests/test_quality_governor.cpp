@@ -157,7 +157,7 @@ TEST_CASE("Governor: the target frame rate is the project's, not 60")
 
 // ── In the player's settings store ───────────────────────────────────────────
 
-namespace S = HE::api::settings;
+namespace S = HE::impl::settings;
 
 namespace {
 struct Clean
@@ -314,16 +314,16 @@ TEST_CASE("Auto quality: the registry rows, with the level as the engine's enum"
     Recorder rec;
     S::install(rec.host(true, false));
     using HorizonCode::Value;
-    const HE::api::ApiFn* get   = HE::api::find("Settings.Graphics.isAutoQuality");
-    const HE::api::ApiFn* set   = HE::api::find("Settings.Graphics.setAutoQuality");
-    const HE::api::ApiFn* level = HE::api::find("Settings.Graphics.autoQualityLevel");
+    const HE::impl::ApiFn* get   = HE::impl::find("Settings.Graphics.isAutoQuality");
+    const HE::impl::ApiFn* set   = HE::impl::find("Settings.Graphics.setAutoQuality");
+    const HE::impl::ApiFn* level = HE::impl::find("Settings.Graphics.autoQualityLevel");
     const std::string levelKey  = "engine:Settings.Graphics.QualityLevel";
     REQUIRE(get); REQUIRE(set); REQUIRE(level);
     REQUIRE(level->results.size() == 1);
     CHECK(level->results[0].type == HorizonCode::PinType::Enum);
     CHECK(std::string(level->results[0].typeName) == levelKey);
 
-    HE::api::Ctx ctx;
+    HE::impl::Ctx ctx;
     CHECK_FALSE(get->invoke(ctx, {})[0].b);
     CHECK(set->invoke(ctx, { Value::ofBool(true) })[0].b);
     CHECK(get->invoke(ctx, {})[0].b);

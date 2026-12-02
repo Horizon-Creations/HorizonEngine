@@ -7,7 +7,7 @@
 //                                            fallback (the export's Stop mode)
 //   hc_codegen --api-direct FILE             write the engine-API parity source:
 //                                            every registry row called directly
-//                                            (HE::api::cpp::directCallsSource)
+//                                            (HE::impl::cpp::directCallsSource)
 //   hc_codegen --native-classes PROJECT FILE write a C++ project's native-class
 //                                            registration from its class assets
 //                                            (what the editor's build does first;
@@ -67,7 +67,7 @@ int main(int argc, char** argv)
             const fs::path file = argv[++i];
             std::error_code ec;
             if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
-            if (!writeIfChanged(file, HE::api::cpp::directCallsSource()))
+            if (!writeIfChanged(file, HE::impl::cpp::directCallsSource()))
             { std::fprintf(stderr, "hc_codegen: cannot write %s\n", file.string().c_str()); return 1; }
             return 0;
         }

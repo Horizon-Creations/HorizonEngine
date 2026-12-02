@@ -1,5 +1,5 @@
 // Engine::Storage::{Prefs, FileSystem, Database, SaveGame} (Thema 360, Storage.md).
-// Each forwards to the HE::api function that does the work, in the caller's
+// Each forwards to the HE::impl function that does the work, in the caller's
 // context; the handles carry the ids those functions hand out.
 #include <Engine/Storage/Prefs.h>
 #include <Engine/Storage/FileSystem.h>
@@ -13,7 +13,7 @@ namespace Engine {
 
 // ── Prefs ────────────────────────────────────────────────────────────────────
 namespace Storage::Prefs {
-namespace pr = HE::api::prefs;
+namespace pr = HE::impl::prefs;
 std::string string(const std::string& key, const std::string& fallback) { return pr::getString(detail::ctx(), key, fallback); }
 float number(const std::string& key, float fallback)
 { return static_cast<float>(pr::getNumber(detail::ctx(), key, fallback)); }
@@ -29,7 +29,7 @@ bool save()                         { return pr::save(detail::ctx()); }
 
 // ── FileSystem ───────────────────────────────────────────────────────────────
 namespace Storage::FileSystem {
-namespace fs = HE::api::fs;
+namespace fs = HE::impl::fs;
 bool writeText(const std::string& path, const std::string& text) { return fs::writeText(path, text); }
 std::string readText(const std::string& path) { return fs::readText(path); }
 bool exists(const std::string& path)        { return fs::exists(path); }
@@ -54,7 +54,7 @@ void FileWatch::stop() const { Storage::FileSystem::FileWatch::stop(*this); }
 
 // ── Database ─────────────────────────────────────────────────────────────────
 namespace Storage::Database {
-namespace db = HE::api::db;
+namespace db = HE::impl::db;
 namespace {
 int handle(::Engine::Connection c) { return static_cast<int>(c.id()); }
 } // namespace
@@ -84,7 +84,7 @@ std::string Connection::lastError() const { return Dbc::lastError(*this); }
 
 // ── SaveGame ─────────────────────────────────────────────────────────────────
 namespace Storage::SaveGame {
-namespace sv = HE::api::save;
+namespace sv = HE::impl::save;
 namespace {
 // The document now active, as a handle (its generation); none when it failed.
 ::Engine::Save current(bool ok) { return ok ? static_cast<uint32_t>(sv::generation()) : 0u; }
@@ -110,9 +110,9 @@ bool setEnum(const std::string& f, int v)      { return sv::setEnum(f, v); }
 int enumValue(const std::string& f, int fb)    { return sv::getEnum(f, fb); }
 bool setStruct(const std::string& f, const std::string& json) { return sv::setStructJson(f, json); }
 std::string structValue(const std::string& f)  { return sv::getStructJson(f); }
-bool saveEntityState(const ::Engine::Entity& e)  { return HE::api::entity::saveState(detail::ctx(), e.id()); }
-bool applyEntityState(const ::Engine::Entity& e) { return HE::api::entity::applySavedState(detail::ctx(), e.id()); }
-bool hasEntityState(const ::Engine::Entity& e)   { return HE::api::entity::hasSavedState(detail::ctx(), e.id()); }
+bool saveEntityState(const ::Engine::Entity& e)  { return HE::impl::entity::saveState(detail::ctx(), e.id()); }
+bool applyEntityState(const ::Engine::Entity& e) { return HE::impl::entity::applySavedState(detail::ctx(), e.id()); }
+bool hasEntityState(const ::Engine::Entity& e)   { return HE::impl::entity::hasSavedState(detail::ctx(), e.id()); }
 
 namespace Save {
 // A handle from an older (or a closed) document acts on nothing: it would

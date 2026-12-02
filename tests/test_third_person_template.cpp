@@ -521,15 +521,15 @@ TEST_CASE("third person: the character can walk across the ground without fallin
 	// Walk for six seconds, the way the shipped character graph does it: a
 	// direction pushed into Move every frame, then the movement system and
 	// physics ticked in the order the game ticks them.
-	HE::api::Ctx c{ &world, &phys, &cm };
-	const HE::api::ApiFn* move = HE::api::find("Gameplay.Locomotion.move");
+	HE::impl::Ctx c{ &world, &phys, &cm };
+	const HE::impl::ApiFn* move = HE::impl::find("Gameplay.Locomotion.move");
 	REQUIRE(move != nullptr);
-	const auto entityArg = HE::api::Value::ofInt(static_cast<int>(s.entity));
+	const auto entityArg = HE::impl::Value::ofInt(static_cast<int>(s.entity));
 
 	float lowestY = reg.get<TransformComponent>(s.entity).position.y;
 	for (int i = 0; i < 360; ++i)
 	{
-		std::vector<HE::api::Value> args{ entityArg, HE::api::Value::ofVec3({ 1.0f, 0.0f, 0.0f }) };
+		std::vector<HE::impl::Value> args{ entityArg, HE::impl::Value::ofVec3({ 1.0f, 0.0f, 0.0f }) };
 		move->invoke(c, args);
 		MovementSystem::update(world, &phys, 1.0f / 60.0f);
 		phys.step(world, 1.0f / 60.0f);
@@ -595,10 +595,10 @@ TEST_CASE("third person: forward is where the camera looks")
 	phys.initialize(world);
 	for (int i = 0; i < 60; ++i) phys.step(world, 1.0f / 60.0f);
 
-	HE::api::Ctx c{ &world, &phys, &cm };
-	const HE::api::ApiFn* move = HE::api::find("Gameplay.Locomotion.move");
+	HE::impl::Ctx c{ &world, &phys, &cm };
+	const HE::impl::ApiFn* move = HE::impl::find("Gameplay.Locomotion.move");
 	REQUIRE(move != nullptr);
-	const auto entityArg = HE::api::Value::ofInt(static_cast<int>(s.entity));
+	const auto entityArg = HE::impl::Value::ofInt(static_cast<int>(s.entity));
 
 	// "Push forward" is -Z in the input frame, the same convention the rig uses
 	// for its own forward vector.
@@ -610,8 +610,8 @@ TEST_CASE("third person: forward is where the camera looks")
 		reg.get<CameraRigComponent>(cameraEntity).yaw = cameraYaw;
 		for (int i = 0; i < 120; ++i)
 		{
-			std::vector<HE::api::Value> args{ entityArg,
-			                                  HE::api::Value::ofVec3({ 0.0f, 0.0f, -1.0f }) };
+			std::vector<HE::impl::Value> args{ entityArg,
+			                                  HE::impl::Value::ofVec3({ 0.0f, 0.0f, -1.0f }) };
 			move->invoke(c, args);
 			MovementSystem::update(world, &phys, 1.0f / 60.0f);
 			phys.step(world, 1.0f / 60.0f);
@@ -687,7 +687,7 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 		{
 			if (n.type != HorizonCode::NodeType::EngineCall) continue;
 			INFO("row: " << n.s);
-			const HE::api::ApiFn* fn = HE::api::find(n.s);
+			const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 			REQUIRE(fn != nullptr);
 			CHECK(n.hasArg == fn->isExec);
 			REQUIRE(n.params.size() == fn->params.size());
@@ -713,7 +713,7 @@ TEST_CASE("third person: every engine call in the template matches its registry 
 // Settings.Controls.setStickLookSensitivity — every check on the deadzone goes red.
 TEST_CASE("third person: the settings menu drives the player settings and the bindings")
 {
-	namespace api = HE::api;
+	namespace api = HE::impl;
 	const auto root = makeProject("he_tps_settings", "Starter");
 	ContentManager cm((root / "Content").string());
 	HorizonWorld world;
@@ -884,7 +884,7 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 // pick goes red.
 TEST_CASE("third person: the settings menu's graphics rows follow what the machine runs")
 {
-	namespace api = HE::api;
+	namespace api = HE::impl;
 	const auto root = makeProject("he_tps_gfx", "Starter");
 	ContentManager cm((root / "Content").string());
 	HorizonWorld world;

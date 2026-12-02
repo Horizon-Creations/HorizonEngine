@@ -478,7 +478,7 @@ int animPinOf(const Node& n)
 int addPlay(Graph& g, const std::string& clip,
             const char* row = "UI.Widget.playClip")
 {
-	const HE::api::ApiFn* fn = HE::api::find(row);
+	const HE::impl::ApiFn* fn = HE::impl::find(row);
 	REQUIRE(fn != nullptr);
 	Node n;
 	n.id = (int)g.nodes.size() + 1;
@@ -633,7 +633,7 @@ TEST_CASE("Animation rename: the animation parameter is found by its name, not b
 	const int play = addPlay(g, "Fade");
 	const int pin  = animPinOf(*g.findNode(play));
 	REQUIRE(pin >= 0);
-	const HE::api::ApiFn* fn = HE::api::find("UI.Widget.playClip");
+	const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.playClip");
 	REQUIRE(fn != nullptr);
 	// Whatever index the row's parameters end up in, the one the rename writes to
 	// is the one CALLED "clip" — the test asks the registry the same way.

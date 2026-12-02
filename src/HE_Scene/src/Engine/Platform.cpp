@@ -1,6 +1,6 @@
 // Engine::Platform::{App, Window, Tray, Menu, Notification, Clipboard, Process,
 // Permissions, Printing, Hardware} (Thema 360, Platform.md). Each forwards to the
-// HE::api function that does the work, in the caller's context.
+// HE::impl function that does the work, in the caller's context.
 #include <Engine/Platform/App.h>
 #include <Engine/Platform/Window.h>
 #include <Engine/Platform/Tray.h>
@@ -20,30 +20,30 @@
 namespace Engine {
 
 namespace {
-HE::api::Ctx& c() { return detail::ctx(); }
-// The HE::api window id: 0 is the main window there.
+HE::impl::Ctx& c() { return detail::ctx(); }
+// The HE::impl window id: 0 is the main window there.
 int apiId(::Engine::Window w) { return w.isMain() ? 0 : static_cast<int>(w.id()); }
 } // namespace
 
 // ── App ──────────────────────────────────────────────────────────────────────
 namespace Platform::App {
-void quit()                       { HE::api::app::quit(c()); }
-void requestRedraw()              { HE::api::app::requestRedraw(c()); }
-void setAutostart(bool enabled)   { HE::api::app::setAutostart(c(), enabled); }
-bool isAutostartEnabled()         { return HE::api::app::autostart(c()); }
+void quit()                       { HE::impl::app::quit(c()); }
+void requestRedraw()              { HE::impl::app::requestRedraw(c()); }
+void setAutostart(bool enabled)   { HE::impl::app::setAutostart(c(), enabled); }
+bool isAutostartEnabled()         { return HE::impl::app::autostart(c()); }
 } // namespace Platform::App
 
 // ── Window ───────────────────────────────────────────────────────────────────
 namespace Platform::Window {
 ::Engine::Window open(const std::string& title, Vec2 size)
 {
-    const int id = HE::api::window::open(c(), title, static_cast<int>(size.x), static_cast<int>(size.y));
+    const int id = HE::impl::window::open(c(), title, static_cast<int>(size.x), static_cast<int>(size.y));
     return ::Engine::Window(id > 0 ? static_cast<uint32_t>(id) : 0u);
 }
 ::Engine::Window main()            { return ::Engine::Window(::Engine::Window::kMain); }
-void minimize()                    { HE::api::app::minimize(c()); }
-void setMaximized(bool maximized)  { HE::api::app::maximize(c(), maximized); }
-bool isMaximized()                 { return HE::api::app::isMaximized(c()); }
+void minimize()                    { HE::impl::app::minimize(c()); }
+void setMaximized(bool maximized)  { HE::impl::app::maximize(c(), maximized); }
+bool isMaximized()                 { return HE::impl::app::isMaximized(c()); }
 
 namespace Window {
 bool isValid(::Engine::Window w) { return w.isValid(); }
@@ -56,19 +56,19 @@ void close(::Engine::Window w)
                                   "Platform.App.quit");
         return;
     }
-    HE::api::window::close(c(), apiId(w));
+    HE::impl::window::close(c(), apiId(w));
 }
 void setTitle(::Engine::Window w, const std::string& title)
-{ if (w.isValid()) HE::api::window::setTitle(c(), apiId(w), title); }
+{ if (w.isValid()) HE::impl::window::setTitle(c(), apiId(w), title); }
 void setSize(::Engine::Window w, Vec2 size)
 {
     if (w.isValid())
-        HE::api::window::setSize(c(), apiId(w), static_cast<int>(size.x), static_cast<int>(size.y));
+        HE::impl::window::setSize(c(), apiId(w), static_cast<int>(size.x), static_cast<int>(size.y));
 }
 Vec2 size(::Engine::Window w)
-{ return w.isValid() ? HE::api::window::size(c(), apiId(w)) : Vec2(0.0f); }
+{ return w.isValid() ? HE::impl::window::size(c(), apiId(w)) : Vec2(0.0f); }
 void show(::Engine::Window w, const ::Engine::Widget& widget)
-{ if (w.isValid()) HE::api::window::show(c(), apiId(w), static_cast<int>(widget.id())); }
+{ if (w.isValid()) HE::impl::window::show(c(), apiId(w), static_cast<int>(widget.id())); }
 } // namespace Window
 } // namespace Platform::Window
 
@@ -81,63 +81,63 @@ void Window::show(const ::Engine::Widget& w) const  { Pw::show(*this, w); }
 
 // ── Tray, Menu, Notification ─────────────────────────────────────────────────
 namespace Platform::Tray {
-void show(const std::string& tooltip)                      { HE::api::app::showTray(c(), tooltip); }
-void hide()                                                { HE::api::app::hideTray(c()); }
-void addItem(const std::string& id, const std::string& label) { HE::api::app::addTrayItem(c(), id, label); }
-void clearMenu()                                           { HE::api::app::clearTrayMenu(c()); }
+void show(const std::string& tooltip)                      { HE::impl::app::showTray(c(), tooltip); }
+void hide()                                                { HE::impl::app::hideTray(c()); }
+void addItem(const std::string& id, const std::string& label) { HE::impl::app::addTrayItem(c(), id, label); }
+void clearMenu()                                           { HE::impl::app::clearTrayMenu(c()); }
 } // namespace Platform::Tray
 
 namespace Platform::Menu {
-void add(const std::string& id, const std::string& label) { HE::api::app::addMenu(c(), id, label); }
+void add(const std::string& id, const std::string& label) { HE::impl::app::addMenu(c(), id, label); }
 void addItem(const std::string& menu, const std::string& id, const std::string& label,
              const std::string& shortcut)
-{ HE::api::app::addMenuItem(c(), menu, id, label, shortcut); }
-void addSeparator(const std::string& menu)               { HE::api::app::addMenuSeparator(c(), menu); }
-void clear()                                             { HE::api::app::clearMenuBar(c()); }
-void setItemEnabled(const std::string& id, bool enabled) { HE::api::app::setMenuItemEnabled(c(), id, enabled); }
-void setItemChecked(const std::string& id, bool checked) { HE::api::app::setMenuItemChecked(c(), id, checked); }
-bool isItemEnabled(const std::string& id)                { return HE::api::app::menuItemEnabled(c(), id); }
-bool isItemChecked(const std::string& id)                { return HE::api::app::menuItemChecked(c(), id); }
+{ HE::impl::app::addMenuItem(c(), menu, id, label, shortcut); }
+void addSeparator(const std::string& menu)               { HE::impl::app::addMenuSeparator(c(), menu); }
+void clear()                                             { HE::impl::app::clearMenuBar(c()); }
+void setItemEnabled(const std::string& id, bool enabled) { HE::impl::app::setMenuItemEnabled(c(), id, enabled); }
+void setItemChecked(const std::string& id, bool checked) { HE::impl::app::setMenuItemChecked(c(), id, checked); }
+bool isItemEnabled(const std::string& id)                { return HE::impl::app::menuItemEnabled(c(), id); }
+bool isItemChecked(const std::string& id)                { return HE::impl::app::menuItemChecked(c(), id); }
 } // namespace Platform::Menu
 
 namespace Platform::Notification {
-bool show(const std::string& title, const std::string& text) { return HE::api::app::notify(c(), title, text); }
-bool isAvailable()                                           { return HE::api::app::notifyAvailable(c()); }
+bool show(const std::string& title, const std::string& text) { return HE::impl::app::notify(c(), title, text); }
+bool isAvailable()                                           { return HE::impl::app::notifyAvailable(c()); }
 } // namespace Platform::Notification
 
 // ── Clipboard, Process, Permissions, Printing ───────────────────────────────
 namespace Platform::Clipboard {
-std::string text()                   { return HE::api::clipboard::getText(c()); }
-void setText(const std::string& t)   { HE::api::clipboard::setText(c(), t); }
-bool hasText()                       { return HE::api::clipboard::hasText(c()); }
+std::string text()                   { return HE::impl::clipboard::getText(c()); }
+void setText(const std::string& t)   { HE::impl::clipboard::setText(c(), t); }
+bool hasText()                       { return HE::impl::clipboard::hasText(c()); }
 } // namespace Platform::Clipboard
 
 namespace Platform::Process {
 ProcessResult run(const std::string& exe, const std::vector<std::string>& args, float timeoutSeconds)
 {
-    const HE::api::process::RunResult r = HE::api::process::run(c(), exe, args, timeoutSeconds);
+    const HE::impl::process::RunResult r = HE::impl::process::run(c(), exe, args, timeoutSeconds);
     return { r.ok, r.exitCode, r.out, r.err };
 }
-bool openUrl(const std::string& url)      { return HE::api::process::openUrl(c(), url); }
-std::string which(const std::string& exe) { return HE::api::process::which(c(), exe); }
+bool openUrl(const std::string& url)      { return HE::impl::process::openUrl(c(), url); }
+std::string which(const std::string& exe) { return HE::impl::process::which(c(), exe); }
 } // namespace Platform::Process
 
 namespace Platform::Permissions {
-bool isFilesGranted()     { return HE::api::perm::get().files; }
-bool isProcessesGranted() { return HE::api::perm::get().processes; }
-bool isNetworkGranted()   { return HE::api::perm::get().network; }
+bool isFilesGranted()     { return HE::impl::perm::get().files; }
+bool isProcessesGranted() { return HE::impl::perm::get().processes; }
+bool isNetworkGranted()   { return HE::impl::perm::get().network; }
 } // namespace Platform::Permissions
 
 namespace Platform::Printing {
 bool toPdf(const std::string& path, const std::string& text, const std::string& title)
-{ return HE::api::print::toPdf(c(), path, text, title); }
-bool printFile(const std::string& path) { return HE::api::print::file(c(), path); }
-bool isAvailable()                      { return HE::api::print::available(c()); }
+{ return HE::impl::print::toPdf(c(), path, text, title); }
+bool printFile(const std::string& path) { return HE::impl::print::file(c(), path); }
+bool isAvailable()                      { return HE::impl::print::available(c()); }
 } // namespace Platform::Printing
 
 // ── Hardware ─────────────────────────────────────────────────────────────────
 namespace Platform::Hardware {
-namespace hw = HE::api::hardware;
+namespace hw = HE::impl::hardware;
 static_assert(static_cast<int>(HE::HardwareProperty::Count) == 20,
               "Platform::Hardware::HardwareProperty mirrors HE::HardwareProperty one to one");
 

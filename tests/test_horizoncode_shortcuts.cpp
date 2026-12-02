@@ -202,7 +202,7 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	// source the editor sets; no source, no dropdown.
 	{
 		HC::Node vol = call("Settings.Audio.setVolume", { { "bus", HC::PinType::String }, { "volume", HC::PinType::Float } });
-		vol.params[0].typeName = HE::api::kAudioBusTypeName;
+		vol.params[0].typeName = HE::impl::kAudioBusTypeName;
 		HcEditorUtil::setAudioBusSource(nullptr);
 		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(vol, "bus", nullptr));
 		HcEditorUtil::setAudioBusSource([] { return std::vector<std::string>{ "Master", "Music" }; });
@@ -260,8 +260,8 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		n.type = HC::NodeType::EngineCall;
 		n.s = id;
 		// A typed asset pin answers from its typeName (World.Level.load's level).
-		if (const HE::api::ApiFn* fn = HE::api::find(id))
-			for (const HE::api::ApiParam& p : fn->params)
+		if (const HE::impl::ApiFn* fn = HE::impl::find(id))
+			for (const HE::impl::ApiParam& p : fn->params)
 				if (p.typeName) n.params.push_back({ p.name, p.type, false, p.typeName });
 		return n;
 	};
@@ -340,7 +340,7 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 		a.path = path;
 		a.json = HE::TypeRegistry::structToJson(def);
 		cm.registerSaveGameTemplate(std::move(a));
-		HE::api::save::setDefaultTemplate(path);
+		HE::impl::save::setDefaultTemplate(path);
 	};
 	auto agree = [&](ContentManager* cm)
 	{
@@ -359,7 +359,7 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 	std::filesystem::create_directories(proj / "Content");
 	{
 		ContentManager cm((proj / "Content").string());
-		HE::api::save::setDefaultTemplate("mem://missing");   // named, but nothing behind it
+		HE::impl::save::setDefaultTemplate("mem://missing");   // named, but nothing behind it
 		agree(&cm);
 
 		use(cm, "mem://tpl_mixed", { field("hp", HC::PinType::Float), field("title", HC::PinType::String),
@@ -394,7 +394,7 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.Save.number"), "field", &cm) ==
 		      std::vector<std::string>{ "mode" });   // number covers Enum fields too
 	}
-	HE::api::save::setDefaultTemplate("");
+	HE::impl::save::setDefaultTemplate("");
 	std::error_code ec;
 	std::filesystem::remove_all(proj, ec);
 }

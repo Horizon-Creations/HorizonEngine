@@ -53,7 +53,6 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Types/TypeRegistry.h>   // save-template schemas + struct field values
-#include <HorizonGameServices.h>   // the C-ABI table fillSaveServices populates
 #include "HorizonScene/AntiCheat/AntiCheatHost.h"   // the anticheat group's service
 #include "HorizonScene/Net/NetGameSession.h"        // the net group's service
 #include "HorizonScene/Net/ValueWire.h"             // …and what may cross at all
@@ -102,10 +101,10 @@ namespace fs = std::filesystem;
 // thin promotion of the language-neutral ScriptApi — same behavior, now bundled
 // behind an explicit Ctx and grouped by subsystem, so one call reads the same in
 // every frontend. The math group is native (pure C++). A later phase inverts the
-// dependency (ScriptApi becomes a shim over HE::api) and adds the subsystems that
+// dependency (ScriptApi becomes a shim over HE::impl) and adds the subsystems that
 // need new Ctx providers: audio, input, camera, time, scene, fs/save.
 
-namespace HE::api {
+namespace HE::impl {
 
 
 namespace {
@@ -4239,15 +4238,6 @@ int entityOfNetId(Ctx& c, int netId)
 
 // ── HorizonCode variables from outside a graph (plan §4.5) ───────────────────
 namespace hc {
-uint32_t targetInstance(Ctx& c, int target)
-{
-    if (!c.runtime) return 0;
-    if (target == 0) return c.runtime->gameInstance();
-    // The CLASS on the entity, asked of EntityHost for the reason
-    // entity::instance gives: several instances may own one entity.
-    return c.entities ? static_cast<uint32_t>(c.entities->instanceOf((entt::entity)target)) : 0u;
-}
-
 uint32_t sourceEntity(const HorizonCode::Runtime& rt, uint32_t owner)
 {
     if (owner == 0 || owner == rt.gameInstance()) return 0;
@@ -4282,13 +4272,6 @@ std::string valueJson(Ctx& c, uint32_t instance, const std::string& variable)
     if (!c.runtime || !instance || !c.runtime->getPublicVariable(instance, variable, v)) return {};
     return save::valueToJson(v).dump();
 }
-
-bool watchNative(Ctx& c, int target, const std::string& variable)
-{ return watchToken(c, targetInstance(c, target), variable, nativeToken()); }
-void unwatchNative(Ctx& c, int target, const std::string& variable)
-{ unwatchToken(c, targetInstance(c, target), variable, nativeToken()); }
-std::string getJson(Ctx& c, int target, const std::string& variable)
-{ return valueJson(c, targetInstance(c, target), variable); }
 } // namespace hc
 
 // ── Printing ─────────────────────────────────────────────────────────────────
@@ -5831,7 +5814,7 @@ void clear(Ctx& c)
 bool save(Ctx& c)
 {
     if (!c.world) return false;
-    return ::HE::api::save::setEntityState(kSaveSlot, TrailSystem::toJson(*c.world));
+    return ::HE::impl::save::setEntityState(kSaveSlot, TrailSystem::toJson(*c.world));
 }
 bool load(Ctx& c, float elapsedSeconds)
 {
@@ -10027,15 +10010,6 @@ HandleRole handleRoleOf(const ApiFn& fn)
     return r;
 }
 
-bool isScriptGroup(std::string_view group)
-{
-    // Every old group has moved to the public API (the last, "hc", is
-    // Engine.Scripting.HorizonCode): scripts reach only Engine.*. The function
-    // and its two callers go with HE::api (queue item 13).
-    (void)group;
-    return false;
-}
-
 bool groupAllowed(std::string_view apiId, const std::vector<const char*>& allowed)
 {
     if (allowed.empty()) return true;
@@ -10119,418 +10093,4 @@ const ApiFn* find(const std::string& id)
     return it == index.end() ? nullptr : it->second;
 }
 
-} // namespace HE::api
-
-// ── C++ GameLogic services (HorizonGameServices.h) ───────────────────────────
-// Every bridge below is a captureless lambda decaying to a C function pointer;
-// `host` carries the GameServicesBinding. World and physics are resolved PER
-// CALL through the binding so a scene switch — which replaces both — never
-// leaves a stale pointer in the game library's hands.
-//
-// Nothing here reimplements engine behaviour: each row calls the matching
-// HE::api function, which is what keeps the C++ boundary honest. The rule that
-// makes it matter is the local↔world split — physics::setPosition takes a LOCAL
-// position and PhysicsWorld underneath speaks world poses, and the conversion
-// lives at that one boundary in this file. A second conversion out here would be
-// a fourth chance to get it wrong.
-
-namespace HE::api {
-namespace {
-
-Ctx bindingCtx(void* host)
-{
-    auto* b = static_cast<GameServicesBinding*>(host);
-    Ctx c;
-    c.world     = b && b->world ? b->world() : nullptr;
-    c.physics   = b && b->physics ? b->physics() : nullptr;
-    c.content   = b ? b->content : nullptr;
-    c.antiCheat = b && b->antiCheat ? b->antiCheat() : nullptr;
-    c.runtime   = b && b->runtime ? b->runtime() : nullptr;
-    c.entities  = b && b->entities ? b->entities() : nullptr;
-    return c;
-}
-// float[3]/float[2] ↔ glm, the only vector shapes that cross the C boundary.
-glm::vec3 toVec3(const float v[3])
-{ return v ? glm::vec3(v[0], v[1], v[2]) : glm::vec3(0.0f); }
-void copyVec3(const glm::vec3& v, float out[3])
-{ if (out) { out[0] = v.x; out[1] = v.y; out[2] = v.z; } }
-void copyVec2(const glm::vec2& v, float out[2])
-{ if (out) { out[0] = v.x; out[1] = v.y; } }
-void copyHit(const physics::RaycastHit& h, ::HeRaycastHit* out)
-{
-    if (!out) return;
-    *out = {};
-    out->hit      = h.hit;
-    out->entity   = (uint32_t)h.entity;
-    copyVec3(h.point, out->point);
-    copyVec3(h.normal, out->normal);
-    out->distance = h.distance;
-}
-// (host, buf, cap) string return: copy up to cap-1 bytes, always NUL-terminate,
-// report the FULL length so the caller can grow and retry.
-int copyOut(const std::string& s, char* buf, int cap)
-{
-    if (buf && cap > 0)
-    {
-        const int n = (int)std::min<size_t>(s.size(), (size_t)cap - 1);
-        std::memcpy(buf, s.data(), (size_t)n);
-        buf[n] = '\0';
-    }
-    return (int)s.size();
-}
-std::string joinLines(const std::vector<std::string>& v)
-{
-    std::string out;
-    for (size_t i = 0; i < v.size(); ++i) { if (i) out += '\n'; out += v[i]; }
-    return out;
-}
-
-} // namespace
-
-void fillSaveServices(::HeSaveServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_SAVE_ABI_VERSION;
-    out.host       = binding;
-
-    out.create = [](void* h, const char* id) {
-        auto* b = static_cast<GameServicesBinding*>(h);
-        return save::create(id ? id : "", b ? b->content : nullptr); };
-    out.load = [](void* h, const char* id) {
-        auto* b = static_cast<GameServicesBinding*>(h);
-        return save::load(id ? id : "", b ? b->content : nullptr); };
-    out.write      = [](void*) { return save::write(); };
-    out.close      = [](void*) { save::close(); };
-    out.exists     = [](void*, const char* id) { return save::exists(id ? id : ""); };
-    out.removeSave = [](void*, const char* id) { return save::remove(id ? id : ""); };
-    out.activeId   = [](void*, char* buf, int cap) { return copyOut(save::activeId(), buf, cap); };
-    out.listIds    = [](void*, char* buf, int cap) { return copyOut(joinLines(save::list()), buf, cap); };
-    out.fields     = [](void*, char* buf, int cap) { return copyOut(joinLines(save::fields()), buf, cap); };
-
-    out.setNumber = [](void*, const char* f, float v) { return save::setNumber(f ? f : "", v); };
-    out.getNumber = [](void*, const char* f, float d) { return save::getNumber(f ? f : "", d); };
-    out.setString = [](void*, const char* f, const char* v) { return save::setString(f ? f : "", v ? v : ""); };
-    out.getString = [](void*, const char* f, char* buf, int cap) {
-        return copyOut(save::getString(f ? f : "", ""), buf, cap); };
-    out.setBool = [](void*, const char* f, bool v) { return save::setBool(f ? f : "", v); };
-    out.getBool = [](void*, const char* f, bool d) { return save::getBool(f ? f : "", d); };
-    out.setStructJson = [](void*, const char* f, const char* json) {
-        return save::setStructJson(f ? f : "", json ? json : ""); };
-    out.getStructJson = [](void*, const char* f, char* buf, int cap) {
-        return copyOut(save::getStructJson(f ? f : ""), buf, cap); };
-
-    out.findEntityByName = [](void* h, const char* name) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)entity::findByName(c, name ? name : ""); };
-    out.entitySaveState = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return entity::saveState(c, e); };
-    out.entityHasSavedState = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return entity::hasSavedState(c, e); };
-    out.entityApplySavedState = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return entity::applySavedState(c, e); };
-}
-
-void fillPhysicsServices(::HePhysicsServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_PHYSICS_ABI_VERSION;
-    out.host       = binding;
-
-    out.raycast = [](void* h, const float o[3], const float d[3], float maxDist,
-                     ::HeRaycastHit* hit) {
-        Ctx c = bindingCtx(h);
-        copyHit(physics::raycast(c, toVec3(o), toVec3(d), maxDist), hit); };
-    out.sphereCast = [](void* h, const float o[3], const float d[3], float radius,
-                        float maxDist, ::HeRaycastHit* hit) {
-        Ctx c = bindingCtx(h);
-        copyHit(physics::sphereCast(c, toVec3(o), toVec3(d), radius, maxDist), hit); };
-    // Writes what fits and reports the FULL count, so a caller that guessed too
-    // small can grow and ask again instead of silently losing hits.
-    out.overlapSphere = [](void* h, const float center[3], float radius,
-                           uint32_t* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        const std::vector<Entity> hits = physics::overlapSphere(c, toVec3(center), radius);
-        if (buf && cap > 0)
-        {
-            const int n = (int)std::min<size_t>(hits.size(), (size_t)cap);
-            for (int i = 0; i < n; ++i) buf[i] = (uint32_t)hits[(size_t)i];
-        }
-        return (int)hits.size(); };
-
-    out.addForce = [](void* h, uint32_t e, const float f[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::addForce(c, e, toVec3(f)); };
-    out.addImpulse = [](void* h, uint32_t e, const float i[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::addImpulse(c, e, toVec3(i)); };
-    out.addTorque = [](void* h, uint32_t e, const float t[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::addTorque(c, e, toVec3(t)); };
-
-    out.setVelocity = [](void* h, uint32_t e, const float v[3]) {
-        Ctx c = bindingCtx(h);
-        physics::setVelocity(c, e, toVec3(v)); };
-    out.getVelocity = [](void* h, uint32_t e, float o[3]) {
-        Ctx c = bindingCtx(h);
-        copyVec3(physics::getVelocity(c, e), o); };
-    out.isGrounded = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return physics::isGrounded(c, e); };
-
-    // LOCAL position in, exactly like transform.setPosition — the conversion to
-    // the world pose PhysicsWorld wants happens inside physics::setPosition.
-    out.setPosition = [](void* h, uint32_t e, const float p[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::setPosition(c, e, toVec3(p)); };
-    out.setPositionAndReset = [](void* h, uint32_t e, const float p[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::setPositionAndReset(c, e, toVec3(p)); };
-    out.hasPhysics = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return physics::hasPhysics(c, e); };
-
-    out.setGravity = [](void* h, const float g[3]) {
-        Ctx c = bindingCtx(h);
-        physics::setGravity(c, toVec3(g)); };
-    out.getGravity = [](void* h, float o[3]) {
-        Ctx c = bindingCtx(h);
-        copyVec3(physics::getGravity(c), o); };
-}
-
-void fillInputServices(::HeInputServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_INPUT_ABI_VERSION;
-    out.host       = binding;   // unused today: the snapshot is process-global
-
-    out.keyDown = [](void*, const char* name) {
-        return input::keyDown(name ? name : ""); };
-    out.mouseButton   = [](void*, int index) { return input::mouseButton(index); };
-    out.mousePosition = [](void*, float o[2]) { copyVec2(input::mousePosition(), o); };
-    out.mouseDelta    = [](void*, float o[2]) { copyVec2(input::mouseDelta(), o); };
-    out.scrollDelta   = [](void*) { return input::scrollDelta().y; };   // the C ABI has the vertical wheel only
-
-    out.gamepadConnected = [](void*) { return input::gamepadConnected(); };
-    out.gamepadButton = [](void*, const char* name) {
-        return input::gamepadButton(name ? name : ""); };
-    out.gamepadAxis = [](void*, const char* name) {
-        return input::gamepadAxis(name ? name : ""); };
-
-    out.mode = [](void*) { return (int)input::mode(); };
-    // Range-checked rather than cast through: `Mode` is an enum class over a
-    // uint8_t, and a game library handing in a 7 would otherwise plant a value
-    // the routing switch has no case for. Out of range is ignored, which leaves
-    // the mode the host set.
-    out.setMode = [](void*, int m) {
-        if (m < (int)input::Mode::GameOnly || m > (int)input::Mode::UIOnly) return;
-        input::setMode((input::Mode)m); };
-
-    out.rumble = [](void*, float low, float high, float duration) {
-        return input::rumble(low, high, duration); };
-    out.rumbleTriggers = [](void*, float left, float right, float duration) {
-        return input::rumbleTriggers(left, right, duration); };
-    out.stopRumble = [](void*) { input::stopRumble(); };
-
-    out.rebindBegin = [](void*, const char* action, const char* device) {
-        return input::rebindBegin(action ? action : "", device ? device : ""); };
-    out.rebindCancel = [](void*) { input::rebindCancel(); };
-    out.isRebinding  = [](void*) { return input::isRebinding(); };
-    out.rebindConflict = [](void*, char* buf, int cap) {
-        return copyOut(input::rebindConflict(), buf, cap); };
-    out.bindingName = [](void*, const char* action, const char* device, char* buf, int cap) {
-        return copyOut(input::bindingName(action ? action : "", device ? device : ""), buf, cap); };
-    out.resetBindings = [](void*) { input::resetBindings(); };
-    out.saveBindings  = [](void*) { return input::saveBindings(); };
-
-    out.setStickDeadzone = [](void*, float deadzone) { input::setStickDeadzone(deadzone); };
-    out.stickDeadzone    = [](void*) { return input::stickDeadzone(); };
-}
-
-void fillContentServices(::HeContentServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_CONTENT_ABI_VERSION;
-    out.host       = binding;
-
-    // The id crosses as two integers and is copied on both sides — no pointer
-    // into the asset pool leaves the engine here, which is the whole rule this
-    // table exists under.
-    out.loadAsset = [](void* h, const char* path, ::HeAssetId* id) {
-        if (id) *id = {};
-        Ctx c = bindingCtx(h);
-        const HE::UUID uuid = content::loadId(c, path ? path : "");
-        if (uuid == HE::UUID{}) return false;
-        if (id) { id->hi = uuid.hi; id->lo = uuid.lo; }
-        return true; };
-    out.unloadAsset = [](void* h, ::HeAssetId id) {
-        Ctx c = bindingCtx(h);
-        return content::unloadId(c, HE::UUID{ id.hi, id.lo }); };
-    out.isLoadedId = [](void* h, ::HeAssetId id) {
-        Ctx c = bindingCtx(h);
-        return content::isLoadedId(c, HE::UUID{ id.hi, id.lo }); };
-    out.assetTypeName = [](void* h, ::HeAssetId id, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(content::typeNameId(c, HE::UUID{ id.hi, id.lo }), buf, cap); };
-}
-
-void fillAntiCheatServices(::HeAntiCheatServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_ANTICHEAT_ABI_VERSION;
-    out.host       = binding;
-
-    // Every row goes through the same anticheat::* the registry rows use, so a
-    // module and a graph see one anti-cheat and not two. The Ctx resolves the
-    // host per call (bindingCtx), which is what keeps a session's end from
-    // leaving a dangling pointer in the module's hands.
-    out.check = [](void* h, const char* rule, float value, uint32_t player) {
-        Ctx c = bindingCtx(h);
-        return anticheat::check(c, rule ? rule : "", value, (int)player) ? 1 : 0; };
-    out.expectDisplacement = [](void* h, uint32_t entity, float maxDistance) {
-        Ctx c = bindingCtx(h);
-        anticheat::expectDisplacement(c, (int)entity, maxDistance); };
-    out.report = [](void* h, uint32_t player, const char* rule, float weight, const char* detail) {
-        Ctx c = bindingCtx(h);
-        anticheat::report(c, (int)player, rule ? rule : "", weight, detail ? detail : ""); };
-    out.setPlayerLabel = [](void* h, uint32_t player, const char* label) {
-        Ctx c = bindingCtx(h);
-        anticheat::setPlayerLabel(c, (int)player, label ? label : ""); };
-    out.respond = [](void* h, int reportId, int response) {
-        Ctx c = bindingCtx(h);
-        anticheat::respond(c, reportId, response); };
-    out.kick = [](void* h, uint32_t player, int reasonCode) {
-        Ctx c = bindingCtx(h);
-        anticheat::kick(c, (int)player, reasonCode); };
-    out.reportLevel = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return anticheat::reportLevel(c, reportId); };
-    out.reportRule = [](void* h, int reportId, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(anticheat::reportRule(c, reportId), buf, cap); };
-    out.reportPlayer = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)anticheat::reportPlayer(c, reportId); };
-    out.reportEntity = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)anticheat::reportEntity(c, reportId); };
-    out.reportScore = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return anticheat::reportScore(c, reportId); };
-    out.reportDetail = [](void* h, int reportId, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(anticheat::reportDetail(c, reportId), buf, cap); };
-    out.reportReason = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return anticheat::reportReason(c, reportId); };
-    out.playerScore = [](void* h, uint32_t player) {
-        Ctx c = bindingCtx(h);
-        return anticheat::playerScore(c, (int)player); };
-    out.isEnabled = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return anticheat::isEnabled(c); };
-}
-
-// ── Multiplayer services for a native module (plan §7.2) ─────────────────────
-
-namespace {
-// The inverse of HE::Net::Game::argsToJson, as far as it goes. Scalars, strings
-// and arrays of those round-trip; a Vec3 does NOT come back as a Vec3, because
-// argsToJson wrote it as three numbers and nothing in the text says which
-// three-number array was a vector. That is the same boundary setStructJson
-// draws, and it is stated at HeNetServices: a native module hands over scalars
-// and lists of scalars.
-HorizonCode::Value valueFromRpcJson(const nlohmann::json& j)
-{
-    using P = HorizonCode::PinType;
-    using V = HorizonCode::Value;
-    if (j.is_boolean()) return V::ofBool(j.get<bool>());
-    // is_number_integer covers the unsigned case too; a float stays a float.
-    if (j.is_number_integer()) return V::ofInt(j.get<int>());
-    if (j.is_number())  return V::ofFloat(j.get<float>());
-    if (j.is_string())  return V::ofString(j.get<std::string>());
-    if (j.is_array())
-    {
-        V arr;
-        arr.isArray   = true;
-        arr.container = HorizonCode::ContainerKind::Array;
-        for (const auto& e : j) arr.items.push_back(valueFromRpcJson(e));
-        arr.type = arr.items.empty() ? P::Float : arr.items.front().type;
-        return arr;
-    }
-    return V{};
-}
-
-std::vector<HorizonCode::Value> argsFromJson(const char* json)
-{
-    std::vector<HorizonCode::Value> out;
-    if (!json || !*json) return out;
-    // Never throws: the string comes from a module that may have built it by
-    // hand, and a malformed one is an ordinary event, not a crash.
-    const nlohmann::json j = nlohmann::json::parse(json, nullptr, /*allow_exceptions*/ false);
-    if (!j.is_array()) return out;
-    for (const auto& e : j) out.push_back(valueFromRpcJson(e));
-    return out;
-}
-} // namespace
-
-void fillNetServices(::HeNetServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_NET_ABI_VERSION;
-    out.host       = binding;
-
-    // Every row goes through the same net::* the registry rows use, so a module
-    // and a graph reach one router and not two. The Ctx is resolved per call
-    // (bindingCtx), which is what keeps a session ending from leaving a
-    // dangling pointer in the module's hands — the rule fillAntiCheatServices
-    // follows for the same reason.
-    out.callServer = [](void* h, uint32_t entity, const char* fn, const char* argsJson) {
-        Ctx c = bindingCtx(h);
-        return net::callServer(c, (int)entity, fn ? fn : "", argsFromJson(argsJson)); };
-    out.callClient = [](void* h, uint32_t player, uint32_t entity, const char* fn,
-                        const char* argsJson) {
-        Ctx c = bindingCtx(h);
-        return net::callClient(c, (int)player, (int)entity, fn ? fn : "",
-                               argsFromJson(argsJson)); };
-    out.callAllClients = [](void* h, uint32_t entity, const char* fn, const char* argsJson) {
-        Ctx c = bindingCtx(h);
-        return net::callAllClients(c, (int)entity, fn ? fn : "", argsFromJson(argsJson)); };
-    out.allowAnyClient = [](void* h, uint32_t entity, const char* fn) {
-        Ctx c = bindingCtx(h);
-        return net::allowAnyClient(c, (int)entity, fn ? fn : ""); };
-    out.rpcSender = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)net::rpcSender(c); };
-    out.isAuthority = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return net::isAuthority(c); };
-    out.localPlayer = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)net::localPlayer(c); };
-}
-
-// ── HorizonCode variables for a native module (plan §4.5) ────────────────────
-void fillHcServices(::HeHcServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_HC_ABI_VERSION;
-    out.host       = binding;
-
-    // The same hc::* the registry rows use, with the module's one token. The
-    // change itself arrives as IGameLogic::onHcVariableChanged, routed by the
-    // host (HcWatchEvents); the value is read back through valueJson.
-    out.watch = [](void* h, uint32_t target, const char* var) {
-        Ctx c = bindingCtx(h);
-        return hc::watchNative(c, (int)target, var ? var : ""); };
-    out.unwatch = [](void* h, uint32_t target, const char* var) {
-        Ctx c = bindingCtx(h);
-        hc::unwatchNative(c, (int)target, var ? var : ""); };
-    out.valueJson = [](void* h, uint32_t target, const char* var, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(hc::getJson(c, (int)target, var ? var : ""), buf, cap); };
-}
-
-} // namespace HE::api
+} // namespace HE::impl

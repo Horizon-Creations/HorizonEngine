@@ -10,7 +10,7 @@
 // ── HE::hccg — HorizonCode → C++ code generation ─────────────────────────────
 // Turns HorizonCode graphs into CompiledInstance subclasses (see
 // docs/horizoncode-cpp-codegen-implementation-plan.md). Lives in HE_Scene
-// because it needs both the graph model (HE_Core) and the HE::api registry
+// because it needs both the graph model (HE_Core) and the HE::impl registry
 // (EngineCall validation). Consumers: the editor's export worker (in-process),
 // the hc_codegen CLI, and the parity tests.
 //
@@ -96,7 +96,7 @@ struct Result
 Result generate(const std::vector<ClassSource>& sources, const Options& opt);
 
 // Whether an Engine Call node on this registry row comes out as a direct C++
-// call (HE::api::animator::setParam(api, …), through HorizonEngine/
+// call (HE::impl::animator::setParam(api, …), through HorizonEngine/
 // HorizonEngineApi.h) instead of the hc::callApi dispatch. False for a Thunk row
 // (its invoke does more than forward), a row with a Struct pin, and an unknown id.
 // The direct call never passes Services::callApi, so a host that records that

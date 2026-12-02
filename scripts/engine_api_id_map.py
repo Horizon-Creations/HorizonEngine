@@ -52,7 +52,7 @@ for kind, body in re.findall(r'#define HE_ENV_FIELDS_(\w+)\(X\)((?:.*\\\n)*.*)',
 json.dump(dict(sorted(out.items())), open('docs/engine-api-inventory/id-map.json', 'w'), indent=1)
 
 # The editor's and the hosts' hint for a graph that still names an old row
-# (HE::api::replacementHint). Only registry ids: that is what a saved
+# (HE::impl::replacementHint). Only registry ids: that is what a saved
 # EngineCall node carries.
 # The registry's ids today, plus every old registry id the inventory lists: a row
 # that a module step has already removed still needs its hint.

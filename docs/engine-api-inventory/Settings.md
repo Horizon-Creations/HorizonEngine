@@ -114,10 +114,10 @@ The mouse twins (owner follow-up, README "Follow-ups") are in since step 4c: the
 | new:Engine::Settings::Controls::mouseLookSensitivity | n/a | Engine::Settings::Controls::mouseLookSensitivity | mouseLookSensitivity() -> float | Get Mouse Look Sensitivity | new (owner follow-up) (done, step 4c) | 1 when never chosen. |
 | new:Engine::Settings::Controls::setMouseLookInvertY | n/a | Engine::Settings::Controls::setMouseLookInvertY | setMouseLookInvertY(invert: bool) -> void | Set Invert Mouse Look | new (owner follow-up) (done, step 4c) | Flips the mouse's pitch; persisted. |
 | new:Engine::Settings::Controls::isMouseLookInvertY | n/a | Engine::Settings::Controls::isMouseLookInvertY | isMouseLookInvertY() -> bool | Get Invert Mouse Look | new (owner follow-up) (done, step 4c) | False until chosen. |
-| cabi:HeInputServices.setStickDeadzone | setStickDeadzone(host, float) -> void | Engine::Settings::Controls::setStickDeadzone | n/a | n/a | remove | C ABI removed; merged into `Settings::Controls::setStickDeadzone`. Row stays in Input.md. |
-| cabi:HeInputServices.stickDeadzone | stickDeadzone(host) -> float | Engine::Settings::Controls::stickDeadzone | n/a | n/a | remove | C ABI removed; merged into `Settings::Controls::stickDeadzone`. |
-| cabi:he::input::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Engine::Settings::Controls::setStickDeadzone | n/a | n/a | remove | C ABI wrapper; merged. |
-| cabi:he::input::stickDeadzone | stickDeadzone() -> float | Engine::Settings::Controls::stickDeadzone | n/a | n/a | remove | C ABI wrapper; merged. |
+| cabi:HeInputServices.setStickDeadzone | setStickDeadzone(host, float) -> void | Engine::Settings::Controls::setStickDeadzone | n/a | n/a | remove (done, item 13) | C ABI removed; merged into `Settings::Controls::setStickDeadzone`. Row stays in Input.md. |
+| cabi:HeInputServices.stickDeadzone | stickDeadzone(host) -> float | Engine::Settings::Controls::stickDeadzone | n/a | n/a | remove (done, item 13) | C ABI removed; merged into `Settings::Controls::stickDeadzone`. |
+| cabi:he::input::setStickDeadzone | setStickDeadzone(deadzone: float) -> void | Engine::Settings::Controls::setStickDeadzone | n/a | n/a | remove (done, item 13) | C ABI wrapper; merged. |
+| cabi:he::input::stickDeadzone | stickDeadzone() -> float | Engine::Settings::Controls::stickDeadzone | n/a | n/a | remove (done, item 13) | C ABI wrapper; merged. |
 
 ## New enums
 

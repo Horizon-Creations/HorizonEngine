@@ -7,7 +7,6 @@
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/ScriptContext.h"
 #include <HorizonCode/HorizonCodeRuntime.h>
-#include <IGameLogic.h>
 #include <Scripting/ScriptEngine.h>
 #include <Scripting/ScriptTypes.h>
 #include <Diagnostics/Log.h>
@@ -24,8 +23,7 @@
 //   1. the HorizonCode Game Instance — a session is session-wide by definition,
 //   2. the level script,
 //   3. every Lua/Python script instance of the session (onPlayerJoined /
-//      in both languages …; every instance hears every event, like a timer),
-//   4. the native C++ GameLogic module (IGameLogic::onPlayerJoined …).
+//      in both languages …; every instance hears every event, like a timer).
 //
 // NO ENTITY STATION, unlike AntiCheatEvents. A report names the entity the
 // flagged connection drives, so there is one obvious class to tell; a join does
@@ -46,8 +44,7 @@ struct NetEvents
 
     static void dispatch(const NetGameSession::Event& ev,
                          HorizonCode::Runtime* runtime, HorizonWorld* world,
-                         ScriptContext* scripts, const InstanceMap* instances,
-                         IGameLogic* logic)
+                         ScriptContext* scripts, const InstanceMap* instances)
     {
         // The three shapes an event has, decided once here rather than at each
         // of the four stations: which hook, and what integer it carries.
@@ -59,11 +56,11 @@ struct NetEvents
             // leaving is never this machine's own player, so a remote handle.
             case NetGameSession::Event::Kind::PlayerJoined:
                 kind = NetScriptEvent::PlayerJoined;
-                arg  = static_cast<int>(HE::api::net::remotePlayerHandle(ev.player));
+                arg  = static_cast<int>(HE::impl::net::remotePlayerHandle(ev.player));
                 break;
             case NetGameSession::Event::Kind::PlayerLeft:
                 kind = NetScriptEvent::PlayerLeft;
-                arg  = static_cast<int>(HE::api::net::remotePlayerHandle(ev.player));
+                arg  = static_cast<int>(HE::impl::net::remotePlayerHandle(ev.player));
                 break;
             case NetGameSession::Event::Kind::Connected:
                 kind = NetScriptEvent::Connected;
@@ -96,12 +93,7 @@ struct NetEvents
             {
                 (void)entityId;
                 scripts->callOnNetEvent(inst, kind, arg);
-            }
-        // The C ABI still speaks roster ids (it goes in step 10).
-        if (logic)
-            fireLogic(*logic, kind, kind == NetScriptEvent::PlayerJoined || kind == NetScriptEvent::PlayerLeft
-                                        ? static_cast<int>(ev.player) : arg);
-    }
+            }    }
 
 private:
     static void fireHc(HorizonCode::Runtime& rt, HorizonCode::InstanceId id,
@@ -123,7 +115,7 @@ private:
 public:
     // ── An HTTP request was answered (Net.Http.onHttpResponse) ───────────────
     // Session-wide like the lifecycle above, and for the same reason one entry
-    // point: both applications drain HE::api::http::takeFinished into it. The
+    // point: both applications drain HE::impl::http::takeFinished into it. The
     // value is the HttpRequest handle (its ticket).
     static void dispatchHttp(int request,
                              HorizonCode::Runtime* runtime, HorizonWorld* world,
@@ -152,14 +144,15 @@ public:
     // changed. Passing both through one function would mean a `target` that is
     // meaningless half the time.
     //
-    // Three stations, not four — there is no Game Instance and no level script
-    // here for that same reason: the value belongs to an entity.
+    // Two stations — there is no Game Instance and no level script here for
+    // that same reason: the value belongs to an entity.
     //
     //   1. the entity's HorizonCode class — OnRep_<Var>(old), called with
     //      requirePublic = false, because a notify handler is the class's own
     //      business and nobody outside calls it,
-    //   2. the Lua/Python instance on that entity — onRep_<var> (both languages),
-    //   3. the native module — IGameLogic::onRep(entity, name).
+    //   2. the Lua/Python instance on that entity — onRep_<var> (both languages).
+    // A native class on the entity is station 1 (callFunction reaches
+    // EntityObject::onRep).
     //
     // NEVER ON THE HOST. The replicator queues nothing there (it set the value
     // and knows it), so this is only ever reached on a client — the guard lives
@@ -167,8 +160,7 @@ public:
     static void dispatchRep(const PropertyReplicator::Notification& n,
                             HorizonCode::Runtime* runtime,
                             HorizonCode::InstanceId classInstance,
-                            ScriptContext* scripts, const InstanceMap* instances,
-                            IGameLogic* logic)
+                            ScriptContext* scripts, const InstanceMap* instances)
     {
         if (runtime && classInstance)
             runtime->callFunction(classInstance, "OnRep_" + n.name,
@@ -180,8 +172,6 @@ public:
             if (it != instances->end())
                 scripts->callOnRep(it->second, n.name, n.oldValue);
         }
-
-        if (logic) logic->onRep(static_cast<uint32_t>(n.entity), n.name.c_str());
     }
 
     // ── A remote call arrived (plan §7.2) ────────────────────────────────────
@@ -194,8 +184,8 @@ public:
     //   1. the entity's HorizonCode class — callFunction with
     //      requirePublic = false, because a function somebody else triggers
     //      over the network is still the class's own business,
-    //   2. the Lua/Python instance on that entity — the method of that name,
-    //   3. the native module — IGameLogic::onRpc(entity, name, argsJson).
+    //   2. the Lua/Python instance on that entity — the method of that name.
+    // A native class on the entity is station 1 (EntityObject::onRemoteCall).
     //
     // The first one that HAS the function takes it, and nobody after it is
     // asked; a client's Lua calling a host's HorizonCode function is therefore
@@ -206,8 +196,7 @@ public:
     static void dispatchRpc(const RpcRouter::Call& call,
                             HorizonCode::Runtime* runtime,
                             HorizonCode::InstanceId classInstance,
-                            ScriptContext* scripts, const InstanceMap* instances,
-                            IGameLogic* logic)
+                            ScriptContext* scripts, const InstanceMap* instances)
     {
         if (runtime && classInstance &&
             runtime->callFunction(classInstance, call.name, /*requirePublic*/ false, call.args))
@@ -220,31 +209,9 @@ public:
                 return;
         }
 
-        if (logic)
-        {
-            logic->onRpc(static_cast<uint32_t>(call.entity), call.name.c_str(),
-                         HE::Net::Game::argsToJson(call.args).c_str());
-            return;
-        }
-
         HE_LOG_INFO(Replication,
                     "Remote call '%s' for net id %u: no frontend on this entity has that "
                     "function; nothing ran", call.name.c_str(), (unsigned)call.netId);
     }
 
-private:
-    static void fireLogic(IGameLogic& logic, NetScriptEvent kind, int arg)
-    {
-        switch (kind)
-        {
-            case NetScriptEvent::PlayerJoined:   logic.onPlayerJoined(arg);  break;
-            case NetScriptEvent::PlayerLeft:     logic.onPlayerLeft(arg);    break;
-            case NetScriptEvent::Connected:      logic.onConnected();        break;
-            case NetScriptEvent::Disconnected:   logic.onDisconnected(arg);  break;
-            case NetScriptEvent::SessionStarted: logic.onSessionStarted();   break;
-            case NetScriptEvent::SessionEnded:   logic.onSessionEnded();     break;
-            case NetScriptEvent::LanSessionsChanged:
-            case NetScriptEvent::HttpResponse:   break;   // the C ABI has no such hooks (it goes in step 10)
-        }
-    }
 };

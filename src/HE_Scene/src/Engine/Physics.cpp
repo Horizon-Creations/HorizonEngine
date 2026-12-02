@@ -1,5 +1,5 @@
 // Engine::Physics::{Body, Query, Joint, Simulation} (Thema 360, Physics.md). Each
-// forwards to the HE::api function that does the work, in the caller's context.
+// forwards to the HE::impl function that does the work, in the caller's context.
 #include <Engine/Physics/Body.h>
 #include <Engine/Physics/Query.h>
 #include <Engine/Physics/Joint.h>
@@ -9,13 +9,13 @@
 
 namespace Engine::Physics {
 
-namespace ph = HE::api::physics;
+namespace ph = HE::impl::physics;
 
 namespace Body {
 bool setVelocity(const ::Engine::Entity& e, Vec3 v)
 {
-    // HE::api's setVelocity answers nothing; "no body" is the same question hasBody asks.
-    HE::api::Ctx& c = detail::ctx();
+    // HE::impl's setVelocity answers nothing; "no body" is the same question hasBody asks.
+    HE::impl::Ctx& c = detail::ctx();
     if (!ph::hasPhysics(c, e.id())) return false;
     ph::setVelocity(c, e.id(), v);
     return true;
@@ -64,11 +64,11 @@ RaycastHit hitOf(const ph::RaycastHit& r)
 {
     return { r.hit, ::Engine::Entity(r.entity), r.point, r.normal, r.distance, r.layer };
 }
-std::vector<::Engine::Entity> entities(const std::vector<HE::api::Entity>& v)
+std::vector<::Engine::Entity> entities(const std::vector<HE::impl::Entity>& v)
 {
     return { v.begin(), v.end() };
 }
-// HE::api takes the mask as the int a pin carries; the bits are what count.
+// HE::impl takes the mask as the int a pin carries; the bits are what count.
 int maskOf(uint32_t m) { return static_cast<int>(m); }
 } // namespace
 
@@ -102,7 +102,7 @@ namespace Joint {
 bool add(const ::Engine::Entity& a, const ::Engine::Entity& b, JointType type, Vec3 anchorA, Vec3 anchorB,
          Vec3 axis, float minLimit, float maxLimit)
 {
-    // An unknown type is refused, not built as Fixed (HE::api's fallback for old graphs).
+    // An unknown type is refused, not built as Fixed (HE::impl's fallback for old graphs).
     const int t = static_cast<int>(type);
     if (t < 0 || t > static_cast<int>(JointType::Distance)) return false;
     return ph::addJoint(detail::ctx(), a.id(), b.id(), t, anchorA, anchorB, axis, minLimit, maxLimit);

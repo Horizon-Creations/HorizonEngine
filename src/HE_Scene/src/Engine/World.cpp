@@ -19,19 +19,19 @@ namespace Engine {
 
 bool Entity::isValid() const
 {
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     return m_id != 0 && c.world && c.world->registry().valid(static_cast<entt::entity>(m_id));
 }
 
 namespace World {
 ::Engine::Entity EntityObject::self() const
 {
-    return ::Engine::Entity(HE::api::entity::self(detail::ctx()));
+    return ::Engine::Entity(HE::impl::entity::self(detail::ctx()));
 }
 } // namespace World
 
 namespace World::Level {
-namespace sc = HE::api::scene;
+namespace sc = HE::impl::scene;
 void load(const Content::LevelAsset& level, bool hidden) { sc::load(level.path(), hidden); }
 ::Engine::Zone loadAdditive(const Content::LevelAsset& level, bool hidden, Vec3 position)
 {
@@ -69,7 +69,7 @@ Content::LevelAsset level(::Engine::Zone zone) { return Content::LevelAsset(sc::
 } // namespace World::Level
 
 namespace World::Entity {
-namespace en = HE::api::entity;
+namespace en = HE::impl::entity;
 std::string name(::Engine::Entity entity) { return en::getName(detail::ctx(), entity.id()); }
 ::Engine::Entity spawn(::Engine::Entity parent, const std::string& name)
 {
@@ -111,7 +111,7 @@ std::vector<std::string> tags(::Engine::Entity entity) { return en::tags(detail:
 } // namespace World::Entity
 
 namespace World::Streaming {
-namespace st = HE::api::streaming;
+namespace st = HE::impl::streaming;
 StreamingCell cellAt(Vec3 position)
 {
     const st::Cell c = st::cellAt(detail::ctx(), position);
@@ -134,7 +134,7 @@ bool unpin(::Engine::StreamingPin pin) { return st::unpin(detail::ctx(), static_
 } // namespace World::Streaming
 
 namespace Content::Assets {
-namespace co = HE::api::content;
+namespace co = HE::impl::content;
 AnyAsset load(const std::string& path)
 {
     return co::loadId(detail::ctx(), path) != HE::UUID{} ? AnyAsset(path) : AnyAsset();
@@ -145,7 +145,7 @@ AssetType type(const std::string& path)
 {
     // The two lists match entry for entry (Assets.h); Scene is spelled Level.
     static_assert(static_cast<int>(AssetType::CameraShake) == static_cast<int>(HE::AssetType::CameraShake));
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     if (!c.content || path.empty()) return AssetType::Unknown;
     const HE::UUID id = c.content->idForPath(path);
     return id == HE::UUID{} ? AssetType::Unknown : static_cast<AssetType>(c.content->assetType(id));
@@ -159,7 +159,7 @@ namespace {
 // one is a frame old), signed and normalised. Zero without a world or transform.
 Vec3 worldAxis(::Engine::Entity e, const Vec3& local)
 {
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     if (!c.world || !e.isValid()) return Vec3(0.0f);
     const auto id = static_cast<entt::entity>(e.id());
     if (!c.world->registry().all_of<TransformComponent>(id)) return Vec3(0.0f);
@@ -169,7 +169,7 @@ Vec3 worldAxis(::Engine::Entity e, const Vec3& local)
 }
 } // namespace
 
-namespace tf = HE::api::transform;
+namespace tf = HE::impl::transform;
 Vec3 position(::Engine::Entity e) { return tf::getPosition(detail::ctx(), e.id()); }
 void setPosition(::Engine::Entity e, Vec3 p) { tf::setPosition(detail::ctx(), e.id(), p); }
 Vec3 rotation(::Engine::Entity e) { return tf::getRotation(detail::ctx(), e.id()); }
@@ -178,10 +178,10 @@ Vec3 scale(::Engine::Entity e) { return tf::getScale(detail::ctx(), e.id()); }
 void setScale(::Engine::Entity e, Vec3 s) { tf::setScale(detail::ctx(), e.id(), s); }
 Vec3 worldPosition(::Engine::Entity e) { return tf::getWorldPosition(detail::ctx(), e.id()); }
 void setWorldPosition(::Engine::Entity e, Vec3 p) { tf::setWorldPosition(detail::ctx(), e.id(), p); }
-// Entity 0 is the world root to HE::api, but "no entity" here: -1 for it too.
+// Entity 0 is the world root to HE::impl, but "no entity" here: -1 for it too.
 float distance(::Engine::Entity a, ::Engine::Entity b)
 {
-    return a.isValid() && b.isValid() ? HE::api::entity::distance(detail::ctx(), a.id(), b.id()) : -1.0f;
+    return a.isValid() && b.isValid() ? HE::impl::entity::distance(detail::ctx(), a.id(), b.id()) : -1.0f;
 }
 
 Vec3 forward(::Engine::Entity entity) { return worldAxis(entity, Vec3(0.0f, 0.0f, -1.0f)); }
@@ -207,10 +207,10 @@ Vec3 EntityTransform::up() const      { return Transform::up(::Engine::Entity(m_
 } // namespace World
 
 namespace World::Water {
-namespace wa = HE::api::water;
+namespace wa = HE::impl::water;
 namespace {
 using Body = ::Engine::WaterBody;
-// HE::api speaks bodies as int, 0 = none (and out of range is no body either).
+// HE::impl speaks bodies as int, 0 = none (and out of range is no body either).
 Body bodyOf(int id) { return Body(id > 0 && id <= 65535 ? static_cast<uint32_t>(id) : 0u); }
 int idOf(Body b) { return static_cast<int>(b.id()); }
 } // namespace
@@ -320,9 +320,9 @@ int WaterBody::wetCellCount(const Entity& terrain) const { return World::Water::
 Entity WaterBody::spline(const Entity& terrain) const    { return World::Water::lakeSpline(terrain, *this); }
 
 // Environment and Weather: generated from the field lists (EnvironmentFields.h),
-// forwarding to the HE::api::env pair of each field.
+// forwarding to the HE::impl::env pair of each field.
 namespace World::Environment {
-namespace ev = HE::api::env;
+namespace ev = HE::impl::env;
 namespace {
 // An int the component holds as one of the enum's entries; anything else is
 // clamped into its range.
@@ -360,7 +360,7 @@ HE_ENV_FIELDS_COLOR(HE_ENV_IMPL_COLOR)
 } // namespace World::Environment
 
 namespace World::Weather {
-namespace ev = HE::api::env;
+namespace ev = HE::impl::env;
 #define HE_WX_IMPL_FLOAT_Environment(m, Name)
 #define HE_WX_IMPL_FLOAT_Weather(m, Name)                                                 \
     float m() { return ev::get##Name(detail::ctx()); }                                    \
@@ -373,7 +373,7 @@ HE_ENV_FIELDS_FLOAT(HE_WX_IMPL_FLOAT)
 } // namespace World::Weather
 
 namespace World::Trails {
-namespace tr = HE::api::trail;
+namespace tr = HE::impl::trail;
 void stampFootprint(Vec2 p, float length, float width, float yawDegrees, float depth, TrailSurface surface)
 {
     tr::footprint(detail::ctx(), p.x, p.y, length, width, yawDegrees, depth, static_cast<int>(surface));

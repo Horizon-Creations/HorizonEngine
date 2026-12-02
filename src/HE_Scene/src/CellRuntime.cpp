@@ -18,9 +18,9 @@ namespace
 {
 // The context the cells' state goes through: the world streamed into, the host's
 // physics world, and whatever the host adds (its script runtime).
-api::Ctx stateCtx(ICellHost& host, HorizonWorld& world)
+impl::Ctx stateCtx(ICellHost& host, HorizonWorld& world)
 {
-	api::Ctx c;
+	impl::Ctx c;
 	c.world   = &world;
 	c.physics = host.cellPhysics();
 	host.cellApiCtx(c);
@@ -69,7 +69,7 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 	{
 		// First what the session remembers of what changed in the cell: a thing that
 		// moved stands where it was before its body is made, so the body is made there.
-		api::Ctx ctx = stateCtx(m_host, *m_world);
+		impl::Ctx ctx = stateCtx(m_host, *m_world);
 		m_state.sliceBuilt(ctx, root, created, m_streamer.keepsIds(root));
 		// The slice's bodies go in as one charge (cellSliceBodies is the call the
 		// tests make too).
@@ -95,7 +95,7 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 		m_host.cellLoaded(*m_world, root, created);
 		// The Save Game variables last: they need the class instances, which are the
 		// host's to start.
-		api::Ctx ctx = stateCtx(m_host, *m_world);
+		impl::Ctx ctx = stateCtx(m_host, *m_world);
 		m_state.cellBuilt(ctx, root);
 	};
 	hooks.unloading = [this](entt::entity root)
@@ -109,7 +109,7 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 			m_state.forgetCell(root);
 		else
 		{
-			api::Ctx ctx = stateCtx(m_host, *m_world);
+			impl::Ctx ctx = stateCtx(m_host, *m_world);
 			m_state.cellUnloading(ctx, root);
 		}
 		m_host.cellUnloading(*m_world, root);

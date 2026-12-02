@@ -58,7 +58,7 @@ public:
     //
     // The SANDBOX is the runtime this manager runs on, so call it on a
     // throwaway manager whose runtime the caller filled with design-time
-    // Services (HE::api::designTimeCallApi). This class does not know which
+    // Services (HE::impl::designTimeCallApi). This class does not know which
     // engine calls are safe; it only builds, fires and reports.
     struct DesignTimeRun
     {
@@ -613,7 +613,7 @@ public:
 
     // What the last processPointer answered. Both apps drop that return value,
     // so this is how anyone else — gameplay code and scripts, through
-    // HE::api::ui::pointerOverUI — finds out that this frame's click belongs to
+    // HE::impl::ui::pointerOverUI — finds out that this frame's click belongs to
     // the UI: pressing "Start" in a menu must not also fire into the world.
     bool pointerOverUI() const { return m_pointerOverUI; }
 

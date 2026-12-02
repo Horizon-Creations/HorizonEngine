@@ -959,7 +959,7 @@ TEST_CASE("Engine::Net::AntiCheat::expectDisplacement: an entity's allowance rea
     opt.maxSpeed = 1.0f;
     HostedRig h(opt);
     const ConnectionId conn = LoopbackTransport::kPeer;
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.world     = &h.rig->serverWorld;
     c.antiCheat = &h.server;
     const Engine::Entity mover(static_cast<uint32_t>(h.rig->serverEntity));
@@ -986,7 +986,7 @@ TEST_CASE("Engine::Net::AntiCheat::expectDisplacement: an entity's allowance rea
     {
         HorizonWorld other;
         const auto stranger = other.createEntity("Stranger");
-        HE::api::Ctx o{};
+        HE::impl::Ctx o{};
         o.world = &other;
         o.antiCheat = &h.server;
         Engine::detail::CallerScope scope(o);

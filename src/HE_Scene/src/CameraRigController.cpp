@@ -352,7 +352,7 @@ CameraRigController::Frame CameraRigController::update(HorizonWorld& world,
     // The PLAYER's settings sit on top (Engine::Settings::Controls): the speed
     // as a scale on the rig's own, so rigs keep their designed difference;
     // invert flips pitch only, the way every "invert look" option means it.
-    const HE::api::settings::Values& player = HE::api::settings::values();
+    const HE::impl::settings::Values& player = HE::impl::settings::values();
     const float mouseSens = rig.sensitivity * player.mouseSensitivityScale.value_or(1.0f);
     rig.yaw   -= look.mouse.dx * mouseSens;
     rig.pitch -= look.mouse.dy * mouseSens * (player.mouseInvertY.value_or(false) ? -1.0f : 1.0f);

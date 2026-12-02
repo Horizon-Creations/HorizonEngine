@@ -22,7 +22,7 @@
 
 // Defined in HE_Scene (HorizonScene/EngineApi.h). Context::apiCtx only passes a
 // reference to one on, so the interpreter never needs to see what is inside.
-namespace HE::api { struct Ctx; }
+namespace HE::impl { struct Ctx; }
 
 namespace HorizonCode {
 
@@ -217,7 +217,7 @@ enum class NodeType : uint8_t
     // Writes the owning function's return values (s = function name); one data-in
     // per declared result. Terminal in the exec chain (no exec-out).
     FunctionReturn,
-    // Generic engine-API call routed through the HE::api registry (the one node
+    // Generic engine-API call routed through the HE::impl registry (the one node
     // that exposes every engine subsystem without growing this enum). s = the
     // registry id (e.g. "transform.setPosition"); params/results mirror the
     // ApiFn descriptor (so pins resolve without the registry, which lives a layer
@@ -1018,7 +1018,7 @@ struct EngineEventDesc
     std::vector<FuncParam> args = {};
 };
 // A reference with this bit names something the engine hands out that is no
-// instance here: a remote player (Engine::Net, HE::api::net::remotePlayerHandle).
+// instance here: a remote player (Engine::Net, HE::impl::net::remotePlayerHandle).
 // Is Valid answers true for it; nothing else resolves it to an object.
 inline constexpr uint32_t kRemoteRefTag = 0x40000000u;
 // The single Value a several-argument event travels as (EngineEventDesc::args).
@@ -1073,7 +1073,7 @@ HE_API int  eventElementPin(const Node& n);
 // so assets authored before this table — they carry no CHUNK_HCBC — keep
 // loading and keep behaving exactly as they did.
 //
-// A member is spelled as an HE::api registry id rather than getting a dispatch
+// A member is spelled as an HE::impl registry id rather than getting a dispatch
 // of its own: the editor inserts an Engine Call node with `targetParam` already
 // wired to the reference the menu was opened on. The member surface therefore
 // costs no runtime machinery, and Lua/Python/codegen get the same function for
@@ -1083,7 +1083,7 @@ HE_API int  eventElementPin(const Node& n);
 struct EngineClassMember
 {
     const char* label;        // what the member menu shows ("Possess")
-    const char* apiId;        // HE::api registry id ("Gameplay.Player.possess")
+    const char* apiId;        // HE::impl registry id ("Gameplay.Player.possess")
     int         targetParam;  // which of its params takes the target reference
 };
 struct EngineClassDesc
@@ -1360,17 +1360,17 @@ struct Context
 
     // Generic engine-API dispatch: the EngineCall node passes its registry id +
     // evaluated argument Values and gets back the function's result Values. The
-    // app binds this to the HE::api registry (HE_Scene); empty when unbound or
+    // app binds this to the HE::impl registry (HE_Scene); empty when unbound or
     // the id is unknown. This is the seam that keeps the interpreter (HE_Core)
     // decoupled from the engine surface it drives.
     std::function<std::vector<Value>(const std::string& apiId, const std::vector<Value>& args)> callApi;
-    // The same seam for a DIRECT call: fill `out` with the HE::api::Ctx that
+    // The same seam for a DIRECT call: fill `out` with the HE::impl::Ctx that
     // callApi would have built for this instance, so generated C++ can call
-    // HE::api::animator::setParam(ctx, …) itself instead of boxing its arguments
-    // through the registry (HorizonEngine/HorizonEngineApi.h, HE::api::Scope).
+    // HE::impl::animator::setParam(ctx, …) itself instead of boxing its arguments
+    // through the registry (HorizonEngine/HorizonEngineApi.h, Engine::Scripting::HorizonCode::Scope).
     // False = nothing bound, `out` untouched: the null-Ctx tolerance then makes
     // every direct call the no-op an unbound callApi is.
-    std::function<bool(HE::api::Ctx& out)> apiCtx;
+    std::function<bool(HE::impl::Ctx& out)> apiCtx;
 
     // Call a function on THIS instance that the running graph does not itself
     // declare — an INHERITED one. A class's graph only holds its own members,

@@ -30,10 +30,8 @@ namespace HE::AntiCheat { class AntiCheatHost; }
 //     so Lua-only ids stay bit-identical); per-instance calls decode it and
 //     dispatch to the right backend.
 //
-// API available to scripts (Lua `horizon.*` table / Python `import horizon`):
-//   log(msg), getName(id)→str, get/setPosition(id[,x,y,z]),
-//   get/setRotation (Euler degrees), get/setScale, spawn(parentId,name)→id,
-//   destroy(id), setVelocity(id,vx,vy,vz), isGrounded(id)→bool.
+// API available to scripts: the Engine root (Lua global `Engine`, Python
+// `import Engine`), spelled like C++ (Engine.<Module>.<Submodule>.<fn>).
 //
 // Each instance is bound to its entity (self.entity, an Engine.Entity, in Lua
 // and Python).
@@ -193,16 +191,16 @@ public:
     void setQuitHandler(std::function<void()> fn);
 
     // The same handler for a backend that lives in ANOTHER module: the CPython
-    // plugin builds its own HE::api::Ctx and never holds a ScriptContext, so it
+    // plugin builds its own HE::impl::Ctx and never holds a ScriptContext, so it
     // reads the hook from here. Process-wide and last-writer-wins, like the
     // world/physics/content pointers that backend already keeps in file-statics.
     // Empty until a host binds one.
     static const std::function<void()>& hostQuitHandler();
 
     // ── Everything else a text-script frontend cannot reach on its own ───────
-    // A Lua or Python call ends up in HE::api through a Ctx, and until now the
+    // A Lua or Python call ends up in HE::impl through a Ctx, and until now the
     // backends could only fill the three handles they hold themselves (world,
-    // physics, content). Every HE::api row that reads Ctx::audio, ::entities or
+    // physics, content). Every HE::impl row that reads Ctx::audio, ::entities or
     // ::runtime therefore returned its neutral default from Lua and Python —
     // eleven audio rows were dead in both languages and nobody noticed, because
     // "no sound" and "a no-op" look the same.
@@ -259,14 +257,14 @@ public:
     void setHostServices(HostServices s);
 
     // The same services for a backend that lives in ANOTHER module: the CPython
-    // plugin builds its own HE::api::Ctx and never holds a ScriptContext, so it
+    // plugin builds its own HE::impl::Ctx and never holds a ScriptContext, so it
     // reads them from here — exactly the arrangement hostQuitHandler() already
     // uses, and for exactly the same reason. Process-wide and last-writer-wins;
     // a context that dies withdraws only its OWN publication, so a stale pointer
     // to a destroyed EntityHost can never outlive the session that published it.
     // Default-constructed (all null/empty) until a host binds one, which is the
     // right answer for a context with no session at all (editor property
-    // inspection, tests) — the affected HE::api rows then return their neutral
+    // inspection, tests) — the affected HE::impl rows then return their neutral
     // default, like every other null-Ctx call.
     static const HostServices& hostServices();
 

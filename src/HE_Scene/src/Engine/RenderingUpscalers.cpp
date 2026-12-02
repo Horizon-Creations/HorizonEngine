@@ -1,6 +1,6 @@
 // Engine::Rendering::{DLSS, FSR, XeSS, MetalFX} and the choice between them
 // (Thema 360, Rendering.md). One shape for all four technologies, written once:
-// each forwards to the player's settings store (HE::api::settings), which keeps
+// each forwards to the player's settings store (HE::impl::settings), which keeps
 // the choice, saves it and pushes it to the renderer every frame. The store keeps
 // ONE quality mode, so switching technology keeps the mode the player chose.
 #include <Engine/Rendering/Upscaler.h>
@@ -15,7 +15,7 @@
 
 namespace Engine::Rendering {
 
-namespace settings = HE::api::settings;
+namespace settings = HE::impl::settings;
 
 namespace {
 

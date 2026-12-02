@@ -41,7 +41,7 @@ class ScriptContext;
 //
 // ── Local players (couch co-op) ──────────────────────────────────────────────
 // Controllers are spawned sorted by asset path, so "player 1" is the same
-// class on every machine; HE::api::player::controllerAt(i) names them.
+// class on every machine; HE::impl::player::controllerAt(i) names them.
 //   * ONE controller (every single-player project): it reads everything — the
 //     keyboard, the mouse and ALL pads merged — exactly as before there were
 //     pad slots.
@@ -56,7 +56,7 @@ class ScriptContext;
 // shared class), one per class at least.
 //
 // Every input event carries the Player it came from (Engine::Input, Input.md),
-// and the polling rows take one (HE::api::input::setActions per player).
+// and the polling rows take one (HE::impl::input::setActions per player).
 //
 // A project with no Player class still gets its player: the host
 // makes a bare engine Player (no graph), so Gameplay.Player.localPlayer(0), possession
@@ -78,7 +78,7 @@ class ScriptContext;
 // action) and friends, Lua and Python alike), under the same pause and UI-only silence the graphs get. Which of
 // them cares is the script's business: a handler that is not defined costs a
 // table lookup and nothing else. The same tick also publishes the frame's
-// action states to HE::api::input::setActions, the polling twin of the events.
+// action states to HE::impl::input::setActions, the polling twin of the events.
 //
 // Bindings are the union of every InputMappingContext asset in the project:
 // the contexts are applied sorted by path, and an action named in several
@@ -97,7 +97,7 @@ class ScriptContext;
 // merged contexts, per action and device class — one layer per local player.
 // begin() loads each from prefs (bindingsPrefsKey(player)) once the players
 // are known and before any BeginPlay runs; the script rows
-// (HE::api::input::rebindBegin …) reach this host through the BindingService it
+// (HE::impl::input::rebindBegin …) reach this host through the BindingService it
 // installs for the length of the session. The capture (HE::BindingCapture)
 // reads Input in tick() BEFORE the mapping, so a menu in UI-only mode — where
 // every gameplay action is silent — can still hear the press. While it runs,
@@ -169,7 +169,7 @@ public:
 	// The session's player controllers, in spawn order — sorted by asset path,
 	// and index i is local player i (the one bare engine Player when the
 	// project has no Player class). Exposed so a caller can
-	// ask each one what it possesses (HE::api::player::possessed) and map that
+	// ask each one what it possesses (HE::impl::player::possessed) and map that
 	// instance to its scene entity via EntityHost::entityOf — which is what lets
 	// a camera rig default to "follow the player" without the project having to
 	// name an entity. Possession, not spawn order: the character the player
@@ -214,7 +214,7 @@ public:
 	bool        rebindBegin(const std::string& action, const std::string& device,
 	                        size_t player = 0);
 	// `player`'s capture, or every player's (kAllPlayers: Escape, a session's end).
-	static constexpr size_t kAllPlayers = static_cast<size_t>(-1);   // == HE::api::input::kAllPlayers
+	static constexpr size_t kAllPlayers = static_cast<size_t>(-1);   // == HE::impl::input::kAllPlayers
 	void        rebindCancel(size_t player = kAllPlayers);
 	// True while that player's capture listens (or drains its button); for
 	// kAllPlayers, while any player's does.

@@ -1,5 +1,5 @@
 // Engine::Audio::{Playback, Mixer} (Thema 360, Audio.md). Each forwards to the
-// HE::api::audio function that does the work, in the caller's context.
+// HE::impl::audio function that does the work, in the caller's context.
 #include <Engine/Audio/Playback.h>
 #include <Engine/Audio/Mixer.h>
 #include <Engine/Settings/Audio.h>
@@ -9,7 +9,7 @@
 
 namespace Engine::Audio {
 
-namespace au = HE::api::audio;
+namespace au = HE::impl::audio;
 
 bool AudioBus::isValid() const
 {

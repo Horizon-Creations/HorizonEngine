@@ -38,7 +38,7 @@ struct HE_API ProjectConfig {
     // LOUD warning instead of a silent slowdown.
     bool         horizonCodeCompiled = false;
     // Content-relative path of the project's default SaveGameTemplate asset —
-    // what save.create() bases a new save on (see HE::api::save). Empty = the
+    // what save.create() bases a new save on (see HE::impl::save). Empty = the
     // project defined none (v2 configs load as empty).
     std::string  defaultSaveTemplate;
 
@@ -76,7 +76,7 @@ struct HE_API ProjectConfig {
     //
     // allowFiles is about what a SCRIPT may name on its own. A path the person
     // using the app picked in a file dialog is granted for that session either
-    // way — the choosing is the permission (HE::api::fs::grantPath).
+    // way — the choosing is the permission (HE::impl::fs::grantPath).
     bool         allowFiles     = false;
     bool         allowProcesses = false;
     bool         allowNetwork   = false;   // reserved for `http` (Welle 3)

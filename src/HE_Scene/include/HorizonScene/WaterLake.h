@@ -28,7 +28,7 @@ struct TerrainComponent;
 //   - the ENTITY one on a HorizonWorld (the spline's polygon in the terrain's
 //     space, create / reshape / dig by entity, the per-frame sync, converting a
 //     brushed body into a lake). Used by the Lake panel, the engine API
-//     (HE::api::water), HorizonCode and the MCP tool.
+//     (HE::impl::water), HorizonCode and the MCP tool.
 //
 // ── WHAT EDITS TOUCH WHAT ────────────────────────────────────────────────────
 //   Anything that changes the    the water (reshape) AND, for a lake that digs its

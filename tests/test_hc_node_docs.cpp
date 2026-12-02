@@ -23,11 +23,11 @@ using namespace HE::Ed;
 
 TEST_CASE("node docs: every engine call in the registry has a description")
 {
-	const std::vector<HE::api::ApiFn>& registry = HE::api::registry();
+	const std::vector<HE::impl::ApiFn>& registry = HE::impl::registry();
 	REQUIRE(registry.size() > 150);
 
 	int checked = 0;
-	for (const HE::api::ApiFn& fn : registry)
+	for (const HE::impl::ApiFn& fn : registry)
 	{
 		const std::string id(fn.id ? fn.id : "");
 		CHECK_MESSAGE(NodeDocs::hasEngineCall(id),
@@ -48,7 +48,7 @@ TEST_CASE("node docs: every engine call in the registry has a description")
 TEST_CASE("node docs: the table has no entry for a call that no longer exists")
 {
 	std::set<std::string> ids;
-	for (const HE::api::ApiFn& fn : HE::api::registry()) ids.insert(fn.id ? fn.id : "");
+	for (const HE::impl::ApiFn& fn : HE::impl::registry()) ids.insert(fn.id ? fn.id : "");
 
 	std::set<std::string> seen;
 	for (int i = 0; i < NodeDocs::explicitCount(); ++i)
@@ -98,7 +98,7 @@ TEST_CASE("node reference: the manual has an entry per callable thing")
 	std::set<std::string> ids;
 	for (const HE::Ed::Docs::Section& s : page->sections) ids.insert(s.id);
 
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		CHECK_MESSAGE(ids.count(fn.id) == 1,
 		              "engine call missing from the node reference: ", std::string(fn.id));
 	for (HorizonCode::NodeType t : HorizonCode::nodeRegistry())
@@ -172,7 +172,7 @@ TEST_CASE("node docs: the generated sky rows are covered by the field list")
 	const auto isSky = [](const std::string& id)
 	{ return id.rfind("World.Environment.", 0) == 0 || id.rfind("World.Weather.", 0) == 0; };
 	int env = 0;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		const std::string id(fn.id ? fn.id : "");
 		if (!isSky(id)) continue;
@@ -192,7 +192,7 @@ TEST_CASE("node docs: the generated sky rows are covered by the field list")
 	// engine's field list would sit here forever, describing something that no
 	// longer exists and that nothing will ever show.
 	std::set<std::string> ids;
-	for (const HE::api::ApiFn& fn : HE::api::registry()) ids.insert(fn.id ? fn.id : "");
+	for (const HE::impl::ApiFn& fn : HE::impl::registry()) ids.insert(fn.id ? fn.id : "");
 	for (int i = 0; i < NodeDocs::envFieldCount(); ++i)
 	{
 		const std::string name(NodeDocs::envFieldName(i));

@@ -11,7 +11,7 @@ class ContentManager;
 namespace HorizonCode { enum class PinType : std::uint8_t; enum class NodeType : std::uint8_t;
                         enum class ContainerKind : std::uint8_t;
                         struct Graph; struct Node; struct Variable; struct Value; }
-namespace HE::api { struct ApiFn; }
+namespace HE::impl { struct ApiFn; }
 namespace HE { struct EnumDef; }
 
 // Small editor helper: enumerate the project's assets of a given type (for the
@@ -119,7 +119,7 @@ namespace HcEditorUtil
 	// only, plus a look at ContentManager's cached file index.
 	bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
 	                           ContentManager* cm);
-	// Where an audio-bus pin (HE::api::kAudioBusTypeName) gets its dropdown: the
+	// Where an audio-bus pin (HE::impl::kAudioBusTypeName) gets its dropdown: the
 	// open project's buses, Master first. The editor sets it once; unset, the pin
 	// is a text box.
 	void setAudioBusSource(std::function<std::vector<std::string>()> source);
@@ -335,13 +335,13 @@ namespace HcEditorUtil
 	// Closes the session: settles which entry the highlight lands on next frame.
 	void searchMenuEnd();
 
-	// Draws the HE::api engine registry as an add-menu section: entries grouped by
+	// Draws the HE::impl engine registry as an add-menu section: entries grouped by
 	// category, filtered by `lowerQuery` (already lowercased; empty = show all).
 	// Returns the picked registry id when a selectable is clicked this frame, else
-	// "". The caller resolves it via HE::api::find and builds an EngineCall node
+	// "". The caller resolves it via HE::impl::find and builds an EngineCall node
 	// (copying the descriptor's isExec → hasArg and params/results onto the node).
 	// Entries go through searchMenuItem, so they join the keyboard ranking.
-	// `allowedGroups` restricts which HE::api groups are offered ("player",
+	// `allowedGroups` restricts which HE::impl groups are offered ("player",
 	// "math", …). Empty = everything, which is what every general-purpose editor
 	// passes. See HcGraphHost::MenuOpts::apiGroups.
 	//
@@ -363,7 +363,7 @@ namespace HcEditorUtil
 	                                             const std::vector<const char*>& allowedGroups = {});
 
 	// Is this api id in `allowedGroups`? Empty list = yes. Thin pass-through to
-	// HE::api::groupAllowed, which is where the rule lives — the two menus that
+	// HE::impl::groupAllowed, which is where the rule lives — the two menus that
 	// use it must not be able to disagree.
 	bool apiGroupAllowed(const char* apiId, const std::vector<const char*>& allowedGroups);
 	// Readable title for an EngineCall node ("Sine" for math.sin) — the registry's
@@ -468,10 +468,10 @@ namespace HcEditorUtil
 	// pins are the real ones, which a bare template probe does not have.
 	int dragMatchPinOn(const HorizonCode::Node& n, HorizonCode::PinType dragType,
 	                   HorizonCode::ContainerKind dragCtr, bool srcIsInput, bool srcIsExec);
-	// Same for an HE::api registry entry (an EngineCall node built from it).
+	// Same for an HE::impl registry entry (an EngineCall node built from it).
 	// The registry has no Set/Map parameters at all, so an api pin matches only a
 	// scalar or an array drag.
-	int dragMatchApiPin(const HE::api::ApiFn& fn, HorizonCode::PinType dragType,
+	int dragMatchApiPin(const HE::impl::ApiFn& fn, HorizonCode::PinType dragType,
 	                    HorizonCode::ContainerKind dragCtr, bool srcIsInput, bool srcIsExec);
 
 	// "Return from <fn>" picker for a FunctionReturn node's details — lists the

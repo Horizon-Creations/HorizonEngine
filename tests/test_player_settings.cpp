@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-using namespace HE::api;
+using namespace HE::impl;
 using HorizonCode::Value;
 
 namespace {

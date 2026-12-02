@@ -118,7 +118,7 @@ struct HE_API ProjectShadowSettings
 // ─── Quality presets ──────────────────────────────────────────────────────────
 // Named bundles over the fields above and the shadow settings: one word instead
 // of a dozen sliders, for the editor's quality page and for a game's graphics
-// menu (HE::api). A preset is NOT a second set of values — it is a function that
+// menu (HE::impl). A preset is NOT a second set of values — it is a function that
 // writes the cost-driving fields of ProjectGraphics + ProjectShadowSettings, so
 // every existing consumer (viewport, export, game) keeps reading the same
 // members and a preset change reaches them without a new road.

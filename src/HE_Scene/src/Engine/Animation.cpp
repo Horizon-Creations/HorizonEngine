@@ -1,5 +1,5 @@
 // Engine::Animation::{Animator, Sequence} (Thema 360, Animation.md). Each forwards
-// to the HE::api function that does the work, in the caller's context.
+// to the HE::impl function that does the work, in the caller's context.
 #include <Engine/Animation/Animator.h>
 #include <Engine/Animation/Sequence.h>
 #include <Engine/World/Entity.h>
@@ -7,8 +7,8 @@
 
 namespace Engine::Animation {
 
-namespace an = HE::api::animator;
-namespace sq = HE::api::sequence;
+namespace an = HE::impl::animator;
+namespace sq = HE::impl::sequence;
 
 namespace Animator {
 void setParam(const ::Engine::Entity& e, const std::string& n, float v) { an::setParam(detail::ctx(), e.id(), n, v); }

@@ -109,8 +109,8 @@ namespace HE::tools
 // ─── Native C++ gameplay scaffolding ─────────────────────────────────────────
 // A Cpp project authors gameplay as a native GameLogic shared library instead of
 // engine assets. These generators emit self-contained C++ source (under the
-// project's Source/ folder) that compiles against only <IGameLogic.h> — every
-// generated method is an empty stub, so the tree builds before the user writes a
+// project's Source/ folder) that links the engine and derives from its classes
+// (Engine/Class.h) — every generated method is an empty stub, so the tree builds before the user writes a
 // line. The CMakeLists globs Source/*.cpp into a GameLogic library, and per-level
 // scripts self-register by scene name, so adding a class or a level needs no
 // hand-editing of the existing files. projectRoot is the project folder (the
@@ -124,8 +124,8 @@ namespace HE::tools
 }
 
 // Create the whole Source/ tree for a freshly created Cpp project: the runtime
-// header/impl, a GameInstance class, a LevelScript for the startup scene, the
-// IGameLogic entry point, a CMakeLists and a README. Existing files are left
+// header/impl, a GameInstance class, a LevelScript for the startup scene, a
+// CMakeLists and a README. Existing files are left
 // untouched. Returns false only on a filesystem failure.
 HE_TOOLS_API bool scaffoldCppProject(const std::string& projectRoot,
                                      const std::string& projectName,

@@ -422,7 +422,7 @@ inline constexpr const char* kAssetTypeIndexEntry = "__asset_types__";
 // Well-known name (→ sceneUuidForPath UUID) of the pak's SCENE index: a JSON
 // array of every packed scene's project-relative path, so scene.available() can
 // enumerate scenes in a shipped build (pak entries are UUID-keyed — the paths
-// aren't recoverable from them). Mirrored by HE::api::scene::kSceneIndexEntry in
+// aren't recoverable from them). Mirrored by HE::impl::scene::kSceneIndexEntry in
 // HE_Scene (which cannot depend on this header); the two literals MUST match or
 // the game looks up a UUID the exporter never wrote. "__scene_index__".
 inline constexpr const char* kSceneIndexEntry = "__scene_index__";
@@ -430,7 +430,7 @@ inline constexpr const char* kSceneIndexEntry = "__scene_index__";
 // Well-known name (→ sceneUuidForPath UUID) of the pak's USER-TYPE index: a JSON
 // array of the project-relative paths of every packed type DEFINITION asset —
 // Struct, Enum and SaveGameTemplate. The game loads these eagerly at startup —
-// BEFORE the script backends bootstrap — so horizon.enums/horizon.structs and
+// BEFORE the script backends bootstrap — so Engine.Scripting.HorizonCode.enums/Engine.Scripting.HorizonCode.structs and
 // every graph's type pins resolve without waiting for on-demand streaming to
 // happen to touch them. "__type_index__".
 //

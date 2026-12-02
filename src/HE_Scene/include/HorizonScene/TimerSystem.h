@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <cstdint>
 
-// Advances the script timers (HE::api::timer) by one frame and delivers every
+// Advances the script timers (HE::impl::timer) by one frame and delivers every
 // timer that came due. Sibling of CollisionSystem and AnimationNotifySystem,
 // built the same way and for the same reason: ONE dispatch entry point that
 // serves every frontend at once, called from both applications.
@@ -37,9 +37,9 @@ struct TimerSystem
                         HorizonCode::Runtime* runtime,
                         ScriptContext* scripts, const InstanceMap* instances)
     {
-        HE::api::timer::poll(dtSeconds);
+        HE::impl::timer::poll(dtSeconds);
         int fired = 0, handle = 0;
-        while (HE::api::timer::takeFired(handle))
+        while (HE::impl::timer::takeFired(handle))
         {
             ++fired;
             if (runtime)

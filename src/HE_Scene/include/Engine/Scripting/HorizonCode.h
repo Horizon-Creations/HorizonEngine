@@ -28,8 +28,7 @@ namespace HorizonCode {
 // no public variable of that name; watching twice is one subscription.
 bool watchVariable(const ::Engine::Object& subscriber, const ::Engine::Object& target,
                    const std::string& variable);
-// The native module's own subscription (one per game library): the change
-// arrives as IGameLogic::onHcVariableChanged.
+// The caller (the native class or graph whose event is running) as the subscriber.
 bool watchVariable(const ::Engine::Object& target, const std::string& variable);
 // Ends a subscription; nothing when there is none.
 void unwatchVariable(const ::Engine::Object& subscriber, const ::Engine::Object& target,

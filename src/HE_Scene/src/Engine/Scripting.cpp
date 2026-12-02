@@ -26,12 +26,12 @@ Value::Value(const ::HorizonCode::Value& v)
 }
 } // namespace Core
 
-namespace hc = HE::api::hc;
+namespace hc = HE::impl::hc;
 
 namespace detail {
 Scripting::Object* nativeObjectOf(uint32_t ref)
 {
-    HE::api::Ctx& c = ctx();
+    HE::impl::Ctx& c = ctx();
     ::HorizonCode::CompiledInstance* ci = c.runtime && ref ? c.runtime->compiledOf(ref) : nullptr;
     return ci ? static_cast<Scripting::Object*>(ci->nativeObject()) : nullptr;
 }
@@ -44,7 +44,7 @@ Object::Object(const ::Engine::Widget& widget) : m_ref(widget.id()) {}
 uint32_t Object::id() const
 {
     if (m_ref != 0 || m_entity == 0) return m_ref;
-    return HE::api::entity::instance(detail::ctx(), m_entity);
+    return HE::impl::entity::instance(detail::ctx(), m_entity);
 }
 
 Json Object::variable(const std::string& name) const { return Scripting::HorizonCode::variable(*this, name); }
@@ -65,7 +65,7 @@ namespace Scripting {
 
 ::Engine::Object Object::as(const ::Engine::Object& object, const Content::ClassAsset& cls)
 {
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     const uint32_t ref = object.id();
     return c.runtime && ref != 0 && !cls.path().empty() && c.runtime->instanceIsA(ref, cls.path())
                ? ::Engine::Object(ref) : ::Engine::Object();
@@ -73,14 +73,14 @@ namespace Scripting {
 
 ::Engine::Object gameInstance()
 {
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     return ::Engine::Object(c.runtime ? static_cast<uint32_t>(c.runtime->gameInstance()) : 0u);
 }
 
 namespace HorizonCode {
 namespace {
 // The token `subscriber` subscribes with; none = the caller (a graph's own object).
-uint64_t tokenOf(HE::api::Ctx& c, const ::Engine::Object& subscriber)
+uint64_t tokenOf(HE::impl::Ctx& c, const ::Engine::Object& subscriber)
 {
     if (subscriber.sourceEntity() != 0) return hc::subscriberToken(c, 0, subscriber.sourceEntity());
     const uint32_t ref = subscriber.id();
@@ -90,23 +90,21 @@ uint64_t tokenOf(HE::api::Ctx& c, const ::Engine::Object& subscriber)
 
 bool watchVariable(const ::Engine::Object& subscriber, const ::Engine::Object& target, const std::string& variable)
 {
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     return hc::watchToken(c, target.id(), variable, tokenOf(c, subscriber));
 }
 bool watchVariable(const ::Engine::Object& target, const std::string& variable)
 {
-    HE::api::Ctx& c = detail::ctx();
-    return hc::watchToken(c, target.id(), variable, hc::nativeToken());
+    return watchVariable(::Engine::Object(), target, variable);
 }
 void unwatchVariable(const ::Engine::Object& subscriber, const ::Engine::Object& target, const std::string& variable)
 {
-    HE::api::Ctx& c = detail::ctx();
+    HE::impl::Ctx& c = detail::ctx();
     hc::unwatchToken(c, target.id(), variable, tokenOf(c, subscriber));
 }
 void unwatchVariable(const ::Engine::Object& target, const std::string& variable)
 {
-    HE::api::Ctx& c = detail::ctx();
-    hc::unwatchToken(c, target.id(), variable, hc::nativeToken());
+    unwatchVariable(::Engine::Object(), target, variable);
 }
 ::Engine::Json variable(const ::Engine::Object& target, const std::string& name)
 {

@@ -1,5 +1,5 @@
 // Engine::Input::{Keyboard, Mouse, Gamepad, Actions, Routing} (Thema 360,
-// Input.md). Each forwards to HE::api::input, the snapshot the apps push every
+// Input.md). Each forwards to HE::impl::input, the snapshot the apps push every
 // frame; the enums become the SDL names that snapshot is keyed by.
 #include <Engine/Input/Keyboard.h>
 #include <Engine/Input/Mouse.h>
@@ -12,7 +12,7 @@
 
 namespace Engine::Input {
 
-namespace in = HE::api::input;
+namespace in = HE::impl::input;
 
 namespace {
 
@@ -58,7 +58,7 @@ static_assert(static_cast<int>(GamepadAxis::LeftX) == SDL_GAMEPAD_AXIS_LEFTX &&
 static_assert(static_cast<int>(InputMode::GameOnly) == static_cast<int>(in::Mode::GameOnly) &&
               static_cast<int>(InputMode::GameAndUI) == static_cast<int>(in::Mode::GameAndUI) &&
               static_cast<int>(InputMode::UIOnly) == static_cast<int>(in::Mode::UIOnly),
-              "InputMode follows HE::api::input::Mode");
+              "InputMode follows HE::impl::input::Mode");
 
 const char* sdlKeyName(Key key)
 {

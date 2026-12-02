@@ -6,13 +6,13 @@ Module "-" holds the plumbing that has no home in the module tree: the helpers i
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| cabi:he::detail::netSvc | `netSvc() -> const HeNetServices*` | - | - | - | remove | Table accessor of the removed C ABI. The same applies to svc, physSvc, inputSvc, contentSvc and antiCheatSvc (lines 496-500, outside the range) and to hcSvc. |
-| cabi:he::detail::hcSvc | `hcSvc() -> const HeHcServices*` | - | - | - | remove | See netSvc. |
-| cabi:he::detail::toC(AssetId) | `toC(const AssetId&) -> ::HeAssetId` | - | - | - | remove | C struct marshalling. `Asset<T>` handles replace `AssetId`. |
-| cabi:he::detail::fromC(HeAssetId) | `fromC(const ::HeAssetId&) -> AssetId` | - | - | - | remove | See toC(AssetId). |
-| cabi:he::detail::fromC(HeRaycastHit) | `fromC(const HeRaycastHit&) -> RaycastHit` | - | - | - | remove | The struct itself survives as `Engine::Physics::Query::RaycastHit` `{bool hit; Entity entity; Vec3 point (WORLD); Vec3 normal; float distance; int layer}`. The `HeRaycastHit` conversion goes away. Owned by the Physics module inventory, not re-listed here. |
-| cabi:he::detail::fetchString | `template<Fn> fetchString(void* host, Fn fn) -> std::string` | - | - | - | remove | The two-call (buf, cap) string fetch is a C ABI artefact. The C++ API returns `String` directly. |
-| cabi:he::detail::splitLines | `splitLines(const std::string&) -> std::vector<std::string>` | - | - | - | remove | It existed because the C table returns newline-joined lists. The new API returns `List<String>`. |
+| cabi:he::detail::netSvc | `netSvc() -> const HeNetServices*` | - | - | - | remove (done, item 13) | Table accessor of the removed C ABI. The same applies to svc, physSvc, inputSvc, contentSvc and antiCheatSvc (lines 496-500, outside the range) and to hcSvc. |
+| cabi:he::detail::hcSvc | `hcSvc() -> const HeHcServices*` | - | - | - | remove (done, item 13) | See netSvc. |
+| cabi:he::detail::toC(AssetId) | `toC(const AssetId&) -> ::HeAssetId` | - | - | - | remove (done, item 13) | C struct marshalling. `Asset<T>` handles replace `AssetId`. |
+| cabi:he::detail::fromC(HeAssetId) | `fromC(const ::HeAssetId&) -> AssetId` | - | - | - | remove (done, item 13) | See toC(AssetId). |
+| cabi:he::detail::fromC(HeRaycastHit) | `fromC(const HeRaycastHit&) -> RaycastHit` | - | - | - | remove (done, item 13) | The struct itself survives as `Engine::Physics::Query::RaycastHit` `{bool hit; Entity entity; Vec3 point (WORLD); Vec3 normal; float distance; int layer}`. The `HeRaycastHit` conversion goes away. Owned by the Physics module inventory, not re-listed here. |
+| cabi:he::detail::fetchString | `template<Fn> fetchString(void* host, Fn fn) -> std::string` | - | - | - | remove (done, item 13) | The two-call (buf, cap) string fetch is a C ABI artefact. The C++ API returns `String` directly. |
+| cabi:he::detail::splitLines | `splitLines(const std::string&) -> std::vector<std::string>` | - | - | - | remove (done, item 13) | It existed because the C table returns newline-joined lists. The new API returns `List<String>`. |
 
 ## New enums
 

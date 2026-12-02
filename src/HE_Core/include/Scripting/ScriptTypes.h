@@ -96,7 +96,7 @@ enum class UIScriptEvent : uint8_t { Click = 0, HoverEnter = 1, HoverExit = 2 };
 // (once onPlayerJoined in Lua, on_player_joined in Python) — so the mapping belongs
 // in the backend, and six near-identical virtuals would only spread it out.
 //
-// `arg` is the Player (the public API's handle, HE::api::net::playerHandle) for
+// `arg` is the Player (the public API's handle, HE::impl::net::playerHandle) for
 // PlayerJoined/Left, the DisconnectReason for Disconnected, and unused (0) for
 // the others. Both languages spell the handlers like C++ (onPlayerJoined).
 enum class NetScriptEvent : uint8_t

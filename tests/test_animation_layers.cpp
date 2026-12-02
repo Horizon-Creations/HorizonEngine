@@ -701,10 +701,10 @@ TEST_CASE("EngineApi animator.*Layer* steers a layer from gameplay")
     lc.layers.push_back(l);
     rig->world.addComponent(rig->entity, lc);
 
-    HE::api::Ctx ctx{ &rig->world, nullptr, &rig->cm };
-    const auto eid = (int)(HE::api::Entity)rig->entity;
+    HE::impl::Ctx ctx{ &rig->world, nullptr, &rig->cm };
+    const auto eid = (int)(HE::impl::Entity)rig->entity;
     auto call = [&](const char* id, std::vector<HorizonCode::Value> a)
-    { return HE::api::find(id)->invoke(ctx, a); };
+    { return HE::impl::find(id)->invoke(ctx, a); };
     using V = HorizonCode::Value;
 
     const auto names = call("Animation.Animator.layerNames", { V::ofInt(eid) })[0];
@@ -745,7 +745,7 @@ TEST_CASE("EngineApi animator.*Layer* steers a layer from gameplay")
 
     entt::entity bare = rig->world.createEntity();
     rig->world.addComponent(bare, TransformComponent{});
-    const auto bid = (int)(HE::api::Entity)bare;
+    const auto bid = (int)(HE::impl::Entity)bare;
     CHECK_NOTHROW(call("Animation.Animator.setLayerWeight", { V::ofInt(bid), V::ofString("x"), V::ofFloat(1.0f) }));
     CHECK(call("Animation.Animator.layerNames", { V::ofInt(bid) })[0].items.empty());
 }

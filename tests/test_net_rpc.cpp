@@ -922,32 +922,6 @@ TEST_CASE("rpc: a truncated call is dropped and the next one still arrives") {
     CHECK(rig.host.runtime.getVariable(hostInst, "Opened").b == true);
 }
 
-// ─── 6. The arguments a native module sees ───────────────────────────────────
-
-TEST_CASE("rpc: arguments become JSON for the native module boundary") {
-    // IGameLogic::onRpc takes a string, the same trade onRep makes. What it
-    // takes has to be parseable, and a map has to keep its authored order —
-    // which is why a map is an array of pairs and not an object.
-    CHECK(argsToJson({}) == "[]");
-    CHECK(argsToJson({ Value::ofInt(3), Value::ofBool(true) }) == "[3,true]");
-    CHECK(argsToJson({ Value::ofString("a\"b") }) == "[\"a\\\"b\"]");
-    CHECK(argsToJson({ Value::ofVec3({ 1.0f, 2.0f, 3.0f }) }) == "[[1,2,3]]");
-
-    Value arr; arr.type = PinType::Int; arr.isArray = true;
-    arr.container = HorizonCode::ContainerKind::Array;
-    arr.items = { Value::ofInt(1), Value::ofInt(2) };
-    CHECK(argsToJson({ arr }) == "[[1,2]]");
-
-    Value map; map.type = PinType::Int; map.isArray = true;
-    map.container = HorizonCode::ContainerKind::Map;
-    map.keyType = PinType::String;
-    map.keys  = { Value::ofString("b"), Value::ofString("a") };
-    map.items = { Value::ofInt(1), Value::ofInt(2) };
-    // "b" first, because that is the order it was written in — the one thing a
-    // JSON object would have quietly changed.
-    CHECK(argsToJson({ map }) == "[[{\"key\":\"b\",\"value\":1},{\"key\":\"a\",\"value\":2}]]");
-}
-
 // ─── 7. Cross-frontend: a Lua client reaches a HorizonCode host (plan §7.2) ──
 // The case the whole design exists for. A script on one machine calls a
 // function it knows only by NAME; on the other machine a graph has that
@@ -1149,25 +1123,25 @@ TEST_CASE("Net.AntiCheat: a Lua script reports a Player and the report names tha
     INFO("lua said: " << lua.lastError());
 
     // The joined player is a remote Player whose connection the host knows.
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.net = rig.host.session.get();
     c.world = rig.host.world.get();
-    const int roster = HE::api::net::rosterOf(c, static_cast<std::uint32_t>(lua.engine().getGlobalNumber("_pid")));
+    const int roster = HE::impl::net::rosterOf(c, static_cast<std::uint32_t>(lua.engine().getGlobalNumber("_pid")));
     REQUIRE(roster == 2);
-    const int conn = HE::api::net::connectionOf(c, roster);
+    const int conn = HE::impl::net::connectionOf(c, roster);
     REQUIRE(conn > 0);
-    CHECK(HE::api::net::rosterOfConnection(c, conn) == roster);
+    CHECK(HE::impl::net::rosterOfConnection(c, conn) == roster);
     CHECK(lua.engine().getGlobalNumber("_score") == doctest::Approx(25.0));
     CHECK(ac->playerScore(static_cast<HE::Net::ConnectionId>(conn)) == doctest::Approx(25.0f));
     // The door is replicated, so the anti-cheat can name it by its network id.
-    const int net = HE::api::net::netIdOf(c, static_cast<int>(door));
+    const int net = HE::impl::net::netIdOf(c, static_cast<int>(door));
     CHECK(net != 0);
-    CHECK(HE::api::net::entityOfNetId(c, net) == static_cast<int>(door));
+    CHECK(HE::impl::net::entityOfNetId(c, net) == static_cast<int>(door));
 
     const AntiCheatEvents::InstanceMap instances{ { static_cast<std::uint32_t>(door), inst } };
     ac->setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
         AntiCheatEvents::dispatch(reportId, r, nullptr, rig.host.world.get(), nullptr, nullptr,
-                                  &lua, &instances, nullptr);
+                                  &lua, &instances);
     });
     REQUIRE(ac->pump() >= 1);
     CHECK(lua.engine().getGlobalNumber("_reported") == lua.engine().getGlobalNumber("_pid"));

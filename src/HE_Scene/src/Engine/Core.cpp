@@ -1,5 +1,5 @@
 // Engine::Core::{Log, Time, Timer, Math, Random, String, Json, DateTime, Debug}
-// (Thema 360, Core.md). Each forwards to the HE::api function that does the work;
+// (Thema 360, Core.md). Each forwards to the HE::impl function that does the work;
 // most of them need no caller context at all.
 #include <Engine/Core/Log.h>
 #include <Engine/Core/Time.h>
@@ -25,7 +25,7 @@ void error(const std::string& message)   { HE_LOG_ERROR(Script, "%s", HE::script
 } // namespace Log
 
 namespace Time {
-namespace t = HE::api::time;
+namespace t = HE::impl::time;
 float  deltaTime()              { return t::deltaTime(); }
 float  unscaledDeltaTime()      { return t::unscaledDeltaTime(); }
 double elapsed()                { return t::elapsed(); }
@@ -42,7 +42,7 @@ bool   isFrozen()               { return t::isFrozen(); }
 } // namespace Time
 
 namespace Timer {
-namespace tmr = HE::api::timer;
+namespace tmr = HE::impl::timer;
 ::Engine::Timer after(float seconds) { return ::Engine::Timer(static_cast<uint32_t>(tmr::after(seconds))); }
 ::Engine::Timer every(float seconds) { return ::Engine::Timer(static_cast<uint32_t>(tmr::every(seconds))); }
 bool cancel(::Engine::Timer timer)   { return tmr::cancel(static_cast<int>(timer.id())); }
@@ -51,7 +51,7 @@ void cancelAll()                     { tmr::cancelAll(); }
 } // namespace Timer
 
 namespace Math {
-namespace m = HE::api::math;
+namespace m = HE::impl::math;
 float sin(float x)                      { return m::sin(x); }
 float cos(float x)                      { return m::cos(x); }
 float tan(float x)                      { return m::tan(x); }
@@ -88,7 +88,7 @@ Vec3  cross(Vec3 a, Vec3 b)             { return m::cross(a, b); }
 } // namespace Math
 
 namespace Random {
-namespace r = HE::api::random;
+namespace r = HE::impl::random;
 void  setSeed(int seed)                 { r::seed(static_cast<uint32_t>(seed)); }
 float value()                           { return r::value(); }
 float range(float min, float max)       { return r::range(min, max); }
@@ -97,7 +97,7 @@ bool  chance(float probability)         { return r::chance(probability); }
 } // namespace Random
 
 namespace String {
-namespace s = HE::api::str;
+namespace s = HE::impl::str;
 using Str = std::string;
 int  length(const Str& v)                          { return s::length(v); }
 int  byteLength(const Str& v)                      { return s::byteLength(v); }
@@ -115,7 +115,7 @@ float toNumber(const Str& v)                       { return s::toNumber(v); }
 } // namespace String
 
 namespace Json {
-namespace j = HE::api::json;
+namespace j = HE::impl::json;
 using Str = std::string;
 Str   string(const Str& text, const Str& path, const Str& fallback) { return j::getString(detail::ctx(), text, path, fallback); }
 float number(const Str& text, const Str& path, float fallback)
@@ -131,7 +131,7 @@ Str   withBoolean(const Str& text, const Str& path, bool value)      { return j:
 } // namespace Json
 
 namespace DateTime {
-namespace d = HE::api::datetime;
+namespace d = HE::impl::datetime;
 double now() { return d::now(detail::ctx()); }
 
 std::string format(double s, const std::string& pattern)    { return d::format(detail::ctx(), s, pattern); }
@@ -155,13 +155,13 @@ Weekday utcWeekday(double s) { return static_cast<Weekday>(d::weekday(detail::ct
 } // namespace DateTime
 
 namespace Debug {
-namespace dbg = HE::api::debug;
+namespace dbg = HE::impl::debug;
 // The draw queue keeps an opaque RGB colour; alpha has nowhere to go.
 void drawLine(Vec3 from, Vec3 to, Color color, float seconds)     { dbg::line(from, to, Vec3(color), seconds); }
 void drawSphere(Vec3 center, float radius, Color color, float seconds) { dbg::sphere(center, radius, Vec3(color), seconds); }
 void drawBox(Vec3 min, Vec3 max, Color color, float seconds)      { dbg::box(min, max, Vec3(color), seconds); }
 void clearDrawings()  { dbg::clear(); }
-int  trailPageCount() { return HE::api::trail::pageCount(detail::ctx()); }
+int  trailPageCount() { return HE::impl::trail::pageCount(detail::ctx()); }
 } // namespace Debug
 
 } // namespace Engine::Core

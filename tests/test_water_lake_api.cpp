@@ -10,10 +10,10 @@
 #include <cmath>
 #include <vector>
 
-using HE::api::Ctx;
-using HE::api::Value;
+using HE::impl::Ctx;
+using HE::impl::Value;
 
-// The water group of HE::api (EngineApi.h): the same lakes and brush the editor's
+// The water group of HE::impl (EngineApi.h): the same lakes and brush the editor's
 // panels use, reached the way a HorizonCode graph, a Lua or Python script or an
 // MCP client reaches them. The model underneath is tested in test_water_lake.cpp;
 // what these say is that the rows are there, take WORLD coordinates, land on the
@@ -71,7 +71,7 @@ namespace
 
     std::vector<Value> call(Ctx& c, const char* id, std::vector<Value> args)
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         REQUIRE_MESSAGE(fn != nullptr, id);
         return fn->invoke(c, args);
     }
@@ -85,13 +85,13 @@ TEST_CASE("Water api: World.Water exists, and reads are pure while edits are not
                             "World.Water.wetCellCount" })
     {
         INFO("row: " << id);
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         REQUIRE(fn != nullptr);
         CHECK(std::string(fn->category) == "World » Water");   // the add menu groups Module » Submodule
     }
     // The terrain and the spline are Entity handles, the C++ path is Engine::World::Water.
-    CHECK(std::string(HE::api::find("World.Water.paint")->params[0].handle) == "Entity");
-    CHECK(std::string(HE::api::find("World.Water.bodyAt")->cppCall) == "Engine::World::Water::bodyAt");
+    CHECK(std::string(HE::impl::find("World.Water.paint")->params[0].handle) == "Entity");
+    CHECK(std::string(HE::impl::find("World.Water.bodyAt")->cppCall) == "Engine::World::Water::bodyAt");
 
     // Edits write the world, so they are exec rows and MCP will not call them
     // (it has terrain_lake, which goes through the undo gateway); the questions
@@ -99,12 +99,12 @@ TEST_CASE("Water api: World.Water exists, and reads are pure while edits are not
     for (const char* id : { "World.Water.createLake", "World.Water.createLakeAtGround", "World.Water.reshapeLake", "World.Water.digLake",
                             "World.Water.setLakeLevel", "World.Water.removeLake", "World.Water.convertToLake", "World.Water.paint",
                             "World.Water.erase" })
-        CHECK(HE::api::find(id)->isExec);
+        CHECK(HE::impl::find(id)->isExec);
     for (const char* id : { "World.Water.bodyAt", "World.Water.levelAt", "World.Water.lakeBody", "World.Water.lakeSpline", "World.Water.wetCellCount" })
-        CHECK_FALSE(HE::api::find(id)->isExec);
+        CHECK_FALSE(HE::impl::find(id)->isExec);
 
-    REQUIRE(HE::api::find("World.Water.levelAt")->results.size() == 2);       // wet, level
-    CHECK(HE::api::find("World.Water.createLake")->params.size() == 6);
+    REQUIRE(HE::impl::find("World.Water.levelAt")->results.size() == 2);       // wet, level
+    CHECK(HE::impl::find("World.Water.createLake")->params.size() == 6);
 }
 
 TEST_CASE("Water api: createLake takes a WORLD level, digs the bed, and the reads agree with it")

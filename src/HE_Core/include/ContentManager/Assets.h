@@ -569,7 +569,7 @@ struct EnumTypeAsset : public RuntimeAsset
 
 // Savegame field schema: which typed fields (incl. struct/enum refs) a save of
 // this template carries, with defaults. Same JSON shape as CHUNK_STDF
-// (TypeRegistry::structFromJson round-trips it); consumed by HE::api::save.
+// (TypeRegistry::structFromJson round-trips it); consumed by HE::impl::save.
 struct SaveGameTemplateAsset : public RuntimeAsset
 {
 	std::string json;

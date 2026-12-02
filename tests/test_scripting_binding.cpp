@@ -155,9 +155,9 @@ TEST_CASE("ScriptContext: getPosition reads entity transform")
     CHECK(engine.getGlobalNumber("_pz") == doctest::Approx(1.0));
 }
 
-TEST_CASE("ScriptContext: registry-driven horizon.math.* (Lua)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Math (Lua)")
 {
-    // The Math library reaches Lua through the HE::api registry (no per-function
+    // The Math library reaches Lua through the HE::impl registry (no per-function
     // C shim) — proves the registry drives the Lua frontend.
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -179,13 +179,13 @@ TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (L
 {
     // A graphics menu written in Lua: pick a level, nudge one value, read both
     // back; the controls and the display struct (a table) on the way.
-    HE::api::settings::uninstall();
-    HE::api::settings::resetToDefaults();
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
     HE::ProjectGraphics seen;
-    HE::api::settings::Host host;
+    HE::impl::settings::Host host;
     host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings&) { seen = g; };
-    host.displayModes = [] { return std::vector<HE::api::settings::DisplayMode>{ { 1920, 1080, 60.0f } }; };
-    HE::api::settings::install(std::move(host));
+    host.displayModes = [] { return std::vector<HE::impl::settings::DisplayMode>{ { 1920, 1080, 60.0f } }; };
+    HE::impl::settings::install(std::move(host));
 
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -218,8 +218,8 @@ TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (L
     CHECK(engine.getGlobalNumber("_vfx") == doctest::Approx(1.0));       // backlog C item 25
     CHECK(engine.getGlobalNumber("_density") == doctest::Approx(0.5));
     CHECK(seen.particleDensity == doctest::Approx(0.5f));
-    HE::api::settings::uninstall();
-    HE::api::settings::resetToDefaults();
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
 }
 
 TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registry rows (Lua)")
@@ -266,7 +266,7 @@ TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registr
     CHECK(engine.getGlobalNumber("_rBig") == -1.0);
 }
 
-TEST_CASE("ScriptContext: registry-driven horizon.random.* (Lua)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Random (Lua)")
 {
     // The Random group reaches Lua through the same registry-driven dispatcher.
     HorizonWorld world;
@@ -288,13 +288,13 @@ TEST_CASE("ScriptContext: registry-driven horizon.random.* (Lua)")
     CHECK(v < 1.0);
 }
 
-TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Lua)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Time and Engine.Input (Lua)")
 {
     // Push a frame's timing + input snapshot, then read it back through Lua.
-    HE::api::time::reset();
-    HE::api::time::advance(0.5f);
-    HE::api::input::setKeysDown({ "Space" });
-    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, (1u << 1), { 0.0f, 0.0f }); // right button
+    HE::impl::time::reset();
+    HE::impl::time::advance(0.5f);
+    HE::impl::input::setKeysDown({ "Space" });
+    HE::impl::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, (1u << 1), { 0.0f, 0.0f }); // right button
 
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -310,14 +310,14 @@ TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Lua)")
     CHECK(engine.getGlobalNumber("_rb") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_mx") == doctest::Approx(7.0));
     CHECK(engine.getGlobalNumber("_my") == doctest::Approx(8.0));
-    HE::api::input::clear();
+    HE::impl::input::clear();
 }
 
-TEST_CASE("ScriptContext: horizon.time.setTimeScale drives the game clock (Lua)")
+TEST_CASE("ScriptContext: Engine.Core.Time.setTimeScale drives the game clock (Lua)")
 {
     // The registry-driven binding is the whole point: nothing was hand-written
     // for these three, so this is what proves a new Time row reaches scripts.
-    HE::api::time::reset();
+    HE::impl::time::reset();
 
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -327,7 +327,7 @@ TEST_CASE("ScriptContext: horizon.time.setTimeScale drives the game clock (Lua)"
                         "_G._s = Engine.Core.Time.timeScale()\n"));
     CHECK(engine.getGlobalNumber("_s") == doctest::Approx(0.25));
 
-    HE::api::time::advance(0.4f);
+    HE::impl::time::advance(0.4f);
     REQUIRE(engine.exec("_G._dt = Engine.Core.Time.deltaTime()\n"
                         "_G._raw = Engine.Core.Time.unscaledDeltaTime()\n"));
     CHECK(engine.getGlobalNumber("_dt")  == doctest::Approx(0.1));  // slow motion
@@ -336,9 +336,9 @@ TEST_CASE("ScriptContext: horizon.time.setTimeScale drives the game clock (Lua)"
     // The clamp lives in C++, so a script cannot fast-forward past the cap.
     REQUIRE(engine.exec("Engine.Core.Time.setTimeScale(99)\n"
                         "_G._s = Engine.Core.Time.timeScale()\n"));
-    CHECK(engine.getGlobalNumber("_s") == doctest::Approx(HE::api::time::kMaxTimeScale));
+    CHECK(engine.getGlobalNumber("_s") == doctest::Approx(HE::impl::time::kMaxTimeScale));
 
-    HE::api::time::reset();
+    HE::impl::time::reset();
 }
 
 TEST_CASE("ScriptContext: setPosition modifies entity transform")
@@ -680,7 +680,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
     // pairs PLUS a `__keys` array carrying the iteration order. This drives both
     // directions through the real boundary: the engine seeds a save field, Lua
     // reads it, rewrites it, and the engine reads what came back.
-    namespace save = HE::api::save;
+    namespace save = HE::impl::save;
     using P = HorizonCode::PinType;
     using CK = HorizonCode::ContainerKind;
     using V = HorizonCode::Value;
@@ -689,7 +689,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
     const auto root = std::filesystem::temp_directory_path() / "he_lua_ctr_test";
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
-    HE::api::fs::setSandboxRoot(root.string());
+    HE::impl::fs::setSandboxRoot(root.string());
     save::close();
 
     HE::StructDef bag;
@@ -781,7 +781,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
     // A table a script built by hand carries no order. `pairs` order is a hash
     // artefact, so the boundary SORTS the keys instead — arbitrary, but the same
     // on every run, which is the property a map actually needs.
-    namespace save = HE::api::save;
+    namespace save = HE::impl::save;
     using P = HorizonCode::PinType;
     using CK = HorizonCode::ContainerKind;
     auto& reg = HE::TypeRegistry::instance();
@@ -789,7 +789,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
     const auto root = std::filesystem::temp_directory_path() / "he_lua_ctr_test2";
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
-    HE::api::fs::setSandboxRoot(root.string());
+    HE::impl::fs::setSandboxRoot(root.string());
     save::close();
 
     HE::StructDef bag;
@@ -837,7 +837,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
 }
 
 // ═══ The host half of the Lua Ctx ═════════════════════════════════════════════
-// A Lua call lands in HE::api through a Ctx, and this backend used to build that
+// A Lua call lands in HE::impl through a Ctx, and this backend used to build that
 // Ctx out of the only three handles it holds itself — world, physics, content.
 // Every row reading Ctx::audio, ::entities or ::runtime therefore got a nullptr
 // and returned its neutral default: eleven audio rows were dead in Lua and in
@@ -1025,7 +1025,7 @@ _G._drift   = math.abs(Engine.Core.DateTime.now() - os.time())
 _G._nowType = math.type(Engine.Core.DateTime.now()) == 'float' and 1 or 0
 )lua";
 
-TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Lua")
+TEST_CASE("ScriptContext: Engine.Core.DateTime keeps whole seconds in Lua")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1057,6 +1057,24 @@ TEST_CASE("ScriptContext: the application groups reach Lua")
 // overrules the policy from inside the handler. The host has a service and no
 // session, so the observation is reported on its connection directly (a Player
 // needs a roster: test_net_rpc.cpp has that path).
+// The pre-Thema-360 root is gone; touching it says where the engine went
+// instead of failing later on an unexplained nil.
+TEST_CASE("ScriptContext: horizon names Engine in Lua")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    for (const char* code : { "local x = horizon.Behavior", "horizon.log = 1", "horizon()" })
+    {
+        INFO(code);
+        CHECK_FALSE(engine.exec(code));
+        CHECK(engine.lastError().find("'horizon' is gone") != std::string::npos);
+        CHECK(engine.lastError().find("Engine") != std::string::npos);
+    }
+    CHECK(engine.exec("_G._ok = type(Engine.Core.Log.info) == 'function' and 1 or 0"));
+    CHECK(engine.getGlobalNumber("_ok") == 1.0);
+}
+
 static const char* kLuaCheatHandler = R"lua(
 local M = {}
 function M.onCheatDetected(self, report)
@@ -1106,7 +1124,7 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance as an AntiCheat
     host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
         fired = reportId;
         // The application's dispatch: a script without the handler is a no-op.
-        AntiCheatEvents::dispatch(reportId, r, nullptr, &world, nullptr, nullptr, &ctx, &instances, nullptr);
+        AntiCheatEvents::dispatch(reportId, r, nullptr, &world, nullptr, nullptr, &ctx, &instances);
     });
     REQUIRE(host.pump() == 1);
     REQUIRE(fired != 0);

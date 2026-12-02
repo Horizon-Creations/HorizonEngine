@@ -25,7 +25,7 @@
 #include "HcExtractUi.h"                        // …and its sidebar section
 #include "HcRename.h"                           // targetClassOf (Bind Event's OnDestroyed helper)
 #include "UITimelineMath.h"                     // seconds ⇄ pixels for the animation strip
-#include <HorizonScene/EngineApi.h>             // HE::api registry (Engine Call nodes)
+#include <HorizonScene/EngineApi.h>             // HE::impl registry (Engine Call nodes)
 #include <HorizonScene/HcCodegen.h>             // in-editor compile check (Compile button)
 #include <MaterialGraph/MaterialGraph.h>        // MatDomain (widget materials are UI-domain)
 #include <UIWidget/UIWidgetTree.h>
@@ -3993,7 +3993,7 @@ void applyDesignWrites(HE::UIWidgetTree& t, int offset)
 // committed document (the undo snapshot every finished edit pushes — so a drag
 // re-runs when it is let go, not on every pixel) or one of the embedded assets.
 // The run happens on a throwaway WidgetManager whose runtime has only the
-// design-time Services: no world, no files, no network (HE::api::designTimeCallApi).
+// design-time Services: no world, no files, no network (HE::impl::designTimeCallApi).
 void refreshDesignTimeRun(State& st, AppContext& ctx)
 {
 	if (!EditorSettingsPanel::widgetRunPreConstruct() || !ctx.contentManager)
@@ -4037,7 +4037,7 @@ void refreshDesignTimeRun(State& st, AppContext& ctx)
 	WidgetManager wm;
 	wm.setRuntime(&rt);
 	HorizonCode::Runtime::Services svc;
-	svc.callApi = HE::api::designTimeCallApi(&wm, &refused);
+	svc.callApi = HE::impl::designTimeCallApi(&wm, &refused);
 	rt.setServices(std::move(svc));
 	// The theme the canvas resolves against, so a PreConstruct that reads a
 	// themed colour reads the one on screen.
@@ -5099,7 +5099,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		for (std::size_t i = 0; i < n && i < 4; ++i)
 		{
 			if (i) msg += ", ";
-			const HE::api::ApiFn* fn = HE::api::find(g_design->refused[i]);
+			const HE::impl::ApiFn* fn = HE::impl::find(g_design->refused[i]);
 			msg += fn && fn->displayName ? fn->displayName : g_design->refused[i].c_str();
 		}
 		if (n > 4) msg += ", +" + std::to_string(n - 4);
@@ -6647,14 +6647,14 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			{
 				const int id = addGraphNode(st, NT::EngineCall, st.geState.addMenuGraphPos);
 				HC::Node* nn = st.graph.findNode(id);
-				if (const HE::api::ApiFn* fn = HE::api::find("UI.Widget.child"))
+				if (const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.child"))
 				{
 					nn->s = fn->id;
 					nn->hasArg = fn->isExec;
 					for (const auto& p : fn->params)
-						nn->params.push_back(HE::api::toFuncParam(p));
+						nn->params.push_back(HE::impl::toFuncParam(p));
 					for (const auto& r : fn->results)
-						nn->results.push_back(HE::api::toFuncParam(r));
+						nn->results.push_back(HE::impl::toFuncParam(r));
 					HC::Value v; v.type = PT::String; v.s = tgt->name;
 					nn->pinDefaults[1] = std::move(v);
 				}

@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-// ── Spelling HE::api calls as C++ source ─────────────────────────────────────
+// ── Spelling HE::impl calls as C++ source ─────────────────────────────────────
 // The generator side of HorizonEngine/HorizonEngineApi.h: given a registry row,
 // how generated code writes the direct call. Everything is read off the row
 // (cppCall, cppForm, params, selfDefault), so a row added to the registry is
@@ -12,12 +12,12 @@
 // Used by `hc_codegen --api-direct`, which writes the parity source
 // test_engine_api_direct.cpp compiles (every non-Thunk row called directly and
 // compared with ApiFn::invoke), and meant for the HorizonCode emitter.
-namespace HE::api::cpp {
+namespace HE::impl::cpp {
 
 // "Float", "Vec3", … — the PinType enumerator, for `HorizonCode::PinType::<name>`.
 const char* pinTypeName(PinType t);
 
-// The C++ type a value of this pin lives in (HE::api::pin::type, spelled out):
+// The C++ type a value of this pin lives in (Engine::detail::pin::type, spelled out):
 // "float", "glm::vec3", "std::vector<int>".
 std::string valueType(PinType t, bool isArray);
 
@@ -41,7 +41,7 @@ std::string callExpr(const ApiFn& fn, const std::string& ctx,
 // Empty for a row that is no handle's member and for a Thunk row.
 std::string memberCallExpr(const ApiFn& fn, const std::string& ctx, const std::vector<std::string>& args);
 
-// The HE::api::pin helper ("asInt", "asRef", "asColor", "asVec4", "asFloat")
+// The Engine::detail::pin helper ("asInt", "asRef", "asColor", "asVec4", "asFloat")
 // that turns result k of `fn` into its pin's C++ type, or nullptr where the
 // answer is used as returned. directCallsSource() static_asserts the nullptr
 // cases row by row: a function returning anything else there stops the build.
@@ -70,4 +70,4 @@ std::string hookArgName(const HorizonCode::EngineEventDesc& e, size_t i);
 // Included by nothing but the test; regenerated on every he_tests build.
 std::string directCallsSource();
 
-} // namespace HE::api::cpp
+} // namespace HE::impl::cpp

@@ -1,6 +1,6 @@
 // Engine::Net::{Session, Replication, Rpc, Http, AntiCheat} (Thema 360, Net.md).
-// Each forwards to the HE::api function that does the work, in the caller's
-// context; players cross as the Gameplay handle (HE::api::net::playerHandle / rosterOf).
+// Each forwards to the HE::impl function that does the work, in the caller's
+// context; players cross as the Gameplay handle (HE::impl::net::playerHandle / rosterOf).
 #include <Engine/Net/Session.h>
 #include <Engine/Net/Replication.h>
 #include <Engine/Net/Rpc.h>
@@ -11,8 +11,8 @@
 
 namespace Engine {
 
-namespace ne = HE::api::net;
-namespace ht = HE::api::http;
+namespace ne = HE::impl::net;
+namespace ht = HE::impl::http;
 
 namespace {
 ::Engine::Player toPlayer(int roster) { return ne::playerHandle(detail::ctx(), roster); }
@@ -159,9 +159,9 @@ void EntityNet::expectDisplacement(float maxDistance) const { AntiCheat::expectD
 
 // ── AntiCheat ────────────────────────────────────────────────────────────────
 // The host knows connections and network ids; these turn them into players and
-// entities (HE::api::net::connectionOf / entityOfNetId).
+// entities (HE::impl::net::connectionOf / entityOfNetId).
 namespace Net::AntiCheat {
-namespace ac = HE::api::anticheat;
+namespace ac = HE::impl::anticheat;
 namespace {
 int conn(::Engine::Player p) { return ne::connectionOf(detail::ctx(), roster(p)); }
 int ticket(::Engine::AntiCheatReport r) { return static_cast<int>(r.id()); }

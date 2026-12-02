@@ -230,7 +230,7 @@ TEST_CASE("PreConstruct: the page's Construct sees what its embed set before it"
         pageG.variables.push_back(v);
         const int ev = addEvent(pageG, "Construct");
 
-        const HE::api::ApiFn* fn = HE::api::find("UI.Widget.child");
+        const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.child");
         REQUIRE(fn != nullptr);
         REQUIRE_FALSE(fn->isExec);   // pure: data pins only, params first
         HorizonCode::Node call; call.type = NodeType::EngineCall; call.s = fn->id;
@@ -264,7 +264,7 @@ TEST_CASE("PreConstruct: the page's Construct sees what its embed set before it"
     HorizonWorld world;
     world.setScriptRuntime(&rt);
     world.setWidgetManager(&wm);
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     c.world = &world;
     c.content = &cm;
     {
@@ -275,7 +275,7 @@ TEST_CASE("PreConstruct: the page's Construct sees what its embed set before it"
         {
             if (apiId != "UI.Widget.child" || args.size() < 2) return {};
             return { HorizonCode::Value::ofRef(
-                HE::api::widget::childRef(c, (int)args[0].ref, args[1].s)) };
+                HE::impl::widget::childRef(c, (int)args[0].ref, args[1].s)) };
         };
         rt.setServices(std::move(svc));
     }

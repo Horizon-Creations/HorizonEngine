@@ -367,7 +367,7 @@ public:
     // tick) on its runtime; an un-ticked runtime simply never resumes.
     //
     // TWO clocks, because a Delay can be either: `dt` is game time (already
-    // scaled by HE::api::time, so a pause stops these waits), `unscaledDt` is
+    // scaled by HE::impl::time, so a pause stops these waits), `unscaledDt` is
     // real frame time for the Delays whose Real Time pin is set — the only ones
     // that may still finish while the game is paused. Omitting the second
     // argument means "same clock for both", which is what every caller that has
@@ -497,7 +497,7 @@ public:
     // §7.4). Fired on the Game Instance and the level script, like the report
     // above; NetEvents::dispatch is the one place that decides who hears what,
     // so the packaged game and the editor's play mode cannot drift.
-    // `player` is the public API's Player handle (HE::api::net::playerHandle).
+    // `player` is the public API's Player handle (HE::impl::net::playerHandle).
     void fireOnPlayerJoined(InstanceId id, int player);
     void fireOnPlayerLeft(InstanceId id, int player);
     void fireOnConnected(InstanceId id);
@@ -558,7 +558,7 @@ public:
                                const float* rotationEuler)> createObject;
         std::function<void(uint32_t)> destroyObject;
         // Generic engine-API dispatch, forwarded to every instance's Context so any
-        // EngineCall node reaches the HE::api registry. The app binds it to the
+        // EngineCall node reaches the HE::impl registry. The app binds it to the
         // current world's registry Ctx (world/physics/content).
         // `self` is the instance whose graph made the call. The engine API
         // needs it for the handful of rows that answer "who am I" — which
@@ -570,13 +570,13 @@ public:
         // generated C++ (Context::apiCtx). A host binds both from the ONE place
         // that fills its Ctx, so a direct call and a dispatched one cannot see
         // different worlds. Unbound = direct calls get the null Ctx.
-        std::function<void(InstanceId self, HE::api::Ctx& out)> apiCtx;
+        std::function<void(InstanceId self, HE::impl::Ctx& out)> apiCtx;
     };
     void setServices(Services s) { m_services = std::move(s); }
 
     // Who is creating, for a call that does not go through callApi: generated
-    // C++ calling HE::api directly pushes itself here for as long as its call
-    // runs (HE::api::Scope), so an object it spawns names it as its Creator
+    // C++ calling HE::impl directly pushes itself here for as long as its call
+    // runs (Engine::Scripting::HorizonCode::Scope), so an object it spawns names it as its Creator
     // exactly like one spawned through an EngineCall node. Pairs strictly.
     void pushCreator(InstanceId id) { m_creatorStack.push_back(id); }
     void popCreator() { if (!m_creatorStack.empty()) m_creatorStack.pop_back(); }

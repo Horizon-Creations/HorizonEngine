@@ -269,9 +269,9 @@ namespace
 					t += valueStr(args[i]);
 				}
 				std::vector<Value> r;
-				if (const HE::api::ApiFn* fn = HE::api::find(id_))
+				if (const HE::impl::ApiFn* fn = HE::impl::find(id_))
 				{
-					HE::api::Ctx ctx;
+					HE::impl::Ctx ctx;
 					r = fn->invoke(ctx, args);
 				}
 				t += ") -> (";
@@ -351,7 +351,7 @@ namespace
 		}
 
 		// A trace without the rows generated code calls DIRECTLY: those never
-		// pass Services::callApi on the compiled side (HE::api::<group>::<fn>
+		// pass Services::callApi on the compiled side (HE::impl::<group>::<fn>
 		// through HorizonEngineApi.h), so only the interpreter would record
 		// them. What they did is compared through their effects instead (the
 		// variables below, and test_hc_codegen_world.cpp against a real world).
@@ -612,14 +612,14 @@ TEST_CASE("codegen: Divide lowers its zero branch onto hc::divideByZero, never a
 	CHECK(all.find(": 0.0f; }())") == std::string::npos);
 }
 
-TEST_CASE("HE::api::math::mod: a zero divisor is an error, a non-zero one is silent")
+TEST_CASE("HE::impl::math::mod: a zero divisor is an error, a non-zero one is silent")
 {
 	// One row behind the Modulo node (both backends), horizon.math.mod in Lua
 	// and in Python — so the check lives on the function, not on a graph.
 	LogLines seen;
-	CHECK(HE::api::math::mod(7.0f, 3.0f) == 1.0f);
+	CHECK(HE::impl::math::mod(7.0f, 3.0f) == 1.0f);
 	CHECK(seen.count("", HE::LogLevel::Warning) == 0);
-	CHECK(HE::api::math::mod(7.0f, 0.0f) == 0.0f);   // 0, not NaN
+	CHECK(HE::impl::math::mod(7.0f, 0.0f) == 0.0f);   // 0, not NaN
 	CHECK(seen.count("Core.Math.mod: modulo by zero", HE::LogLevel::Error) == 1);
 }
 
@@ -1325,11 +1325,11 @@ TEST_CASE("codegen parity: input_rumble (the writing input rows reach the sink i
 	// backends fire into the SAME sink, one after the other.
 	struct Call { char kind; float a, b; uint32_t ms; };
 	std::vector<Call> calls;
-	HE::api::input::setRumbleSink({
+	HE::impl::input::setRumbleSink({
 		[&](float a, float b, uint32_t ms) { calls.push_back({ 'r', a, b, ms }); return true; },
 		[&](float a, float b, uint32_t ms) { calls.push_back({ 't', a, b, ms }); return true; },
 		[&]()                              { calls.push_back({ 's', 0.0f, 0.0f, 0 }); } });
-	HE::api::input::setRumbleGate(true, false);
+	HE::impl::input::setRumbleGate(true, false);
 
 	ParityPair p("fix/input_rumble");
 	p.fire("Buzz");   // traces + variables compared across backends
@@ -1352,8 +1352,8 @@ TEST_CASE("codegen parity: input_rumble (the writing input rows reach the sink i
 		CHECK(calls[base + 2].kind == 's');
 	}
 
-	HE::api::input::setRumbleGate(false, false);
-	HE::api::input::setRumbleSink({});
+	HE::impl::input::setRumbleGate(false, false);
+	HE::impl::input::setRumbleSink({});
 }
 
 TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service identically)")
@@ -1361,7 +1361,7 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 	// A recording service in place of a session's PlayerHost. Both backends
 	// call into the SAME one, one after the other.
 	std::vector<std::string> calls;
-	HE::api::input::setBindingService({
+	HE::impl::input::setBindingService({
 		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("begin " + a + " " + d); return true; },
 		[&](size_t) { calls.push_back("cancel"); },
 		[&](size_t) { calls.push_back("busy?"); return true; },
@@ -1389,26 +1389,26 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 		CHECK(calls[one.size() + i] == one[i]);     // compiled
 	}
 
-	HE::api::input::setBindingService({});
+	HE::impl::input::setBindingService({});
 }
 
 TEST_CASE("codegen parity: player_settings (the settings rows reach one store identically)")
 {
 	// A recording host in place of an application. The fixture ends with
 	// resetToDefaults, so the compiled run starts where the interpreted one did.
-	HE::api::settings::resetToDefaults();
+	HE::impl::settings::resetToDefaults();
 	std::vector<std::string> calls;
-	HE::api::settings::Host host;
+	HE::impl::settings::Host host;
 	host.stickDeadzone = 0.15f;
 	host.vsync         = true;
 	host.applyStickDeadzone = [&](float dz) { calls.push_back("dz " + std::to_string(dz)); };
 	host.applyVSync         = [&](bool on) { calls.push_back(on ? "vsync on" : "vsync off"); };
-	host.applyDisplay       = [&](HE::WindowMode m, const std::optional<HE::api::settings::DisplayMode>&)
+	host.applyDisplay       = [&](HE::WindowMode m, const std::optional<HE::impl::settings::DisplayMode>&)
 	{ calls.push_back(m == HE::WindowMode::Fullscreen ? "full on" : "full off"); };
 	host.buses              = [] { return std::vector<std::string>{ "Music" }; };
 	host.applyVolume = [&](const std::string& bus, std::optional<float> v)
 	{ calls.push_back("vol " + bus + (v ? " " + std::to_string(*v) : " project")); };
-	HE::api::settings::install(std::move(host));
+	HE::impl::settings::install(std::move(host));
 	calls.clear();   // install's own start-up apply is not the fixture's
 
 	ParityPair p("fix/player_settings");
@@ -1436,9 +1436,9 @@ TEST_CASE("codegen parity: player_settings (the settings rows reach one store id
 
 	// Settings.save may have written into whatever sandbox an earlier case
 	// left set; take the key back out so no later case loads it.
-	HE::api::Ctx ctx;
-	HE::api::prefs::remove(ctx, HE::api::settings::kPrefsKey);
-	HE::api::settings::uninstall();
+	HE::impl::Ctx ctx;
+	HE::impl::prefs::remove(ctx, HE::impl::settings::kPrefsKey);
+	HE::impl::settings::uninstall();
 }
 
 TEST_CASE("codegen parity: hardware_rows (the hardware rows read one module identically)")
@@ -1476,17 +1476,17 @@ TEST_CASE("codegen parity: hardware_rows (the hardware rows read one module iden
 
 TEST_CASE("codegen parity: quality_settings (the quality rows reach one store identically)")
 {
-	HE::api::settings::resetToDefaults();
+	HE::impl::settings::resetToDefaults();
 	// A recording host: what the application would be told to draw with.
 	std::vector<std::string> calls;
-	HE::api::settings::Host host;
+	HE::impl::settings::Host host;
 	host.baseGraphics.textureQuality = 2;
 	host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
 	{
 		calls.push_back(std::string(HE::qualityPresetName(g.preset)) + " tex " + std::to_string(g.textureQuality)
 		                + " shadow " + std::to_string(s.resolution) + (g.enabled ? " on" : " off"));
 	};
-	HE::api::settings::install(std::move(host));
+	HE::impl::settings::install(std::move(host));
 	calls.clear();
 
 	ParityPair p("fix/quality_settings");
@@ -1509,20 +1509,20 @@ TEST_CASE("codegen parity: quality_settings (the quality rows reach one store id
 		CHECK(calls[i] == one[i]);                  // interpreter
 		CHECK(calls[one.size() + i] == one[i]);     // compiled
 	}
-	HE::api::settings::uninstall();
-	HE::api::settings::resetToDefaults();
+	HE::impl::settings::uninstall();
+	HE::impl::settings::resetToDefaults();
 }
 
 TEST_CASE("codegen parity: quality_levels (the Settings enums, interpreted and compiled)")
 {
-	HE::api::settings::resetToDefaults();
+	HE::impl::settings::resetToDefaults();
 	std::vector<std::string> calls;
-	HE::api::settings::Host host;
+	HE::impl::settings::Host host;
 	host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
 	{
 		calls.push_back("tex " + std::to_string(g.textureQuality) + " shadow " + std::to_string(s.resolution));
 	};
-	HE::api::settings::install(std::move(host));
+	HE::impl::settings::install(std::move(host));
 	calls.clear();
 
 	ParityPair p("fix/quality_levels");
@@ -1546,14 +1546,14 @@ TEST_CASE("codegen parity: quality_levels (the Settings enums, interpreted and c
 		INFO("call ", i);
 		CHECK(calls[i] == expected[i]);
 	}
-	HE::api::settings::uninstall();
-	HE::api::settings::resetToDefaults();
+	HE::impl::settings::uninstall();
+	HE::impl::settings::resetToDefaults();
 }
 
 TEST_CASE("codegen parity: player_slots (the local-player rows read one table identically)")
 {
 	// Three local players, as PlayerHost would register them.
-	HE::api::player::setControllers({ 11u, 22u, 33u });
+	HE::impl::player::setControllers({ 11u, 22u, 33u });
 
 	ParityPair p("fix/player_slots");
 	p.fire("Who");
@@ -1562,7 +1562,7 @@ TEST_CASE("codegen parity: player_slots (the local-player rows read one table id
 	CHECK(p.var("beyond").ref == 0u);   // no player 10
 	CHECK(p.var("count").i == 3);
 
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 TEST_CASE("codegen parity: engine_exec_cached (one dispatch, cached reads, save round-trip)")

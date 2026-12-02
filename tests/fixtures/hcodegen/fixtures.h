@@ -147,14 +147,14 @@ struct Fx
     int forEach(PT elem)     { Node n; n.type = NT::ForEach; n.propType = elem; return add(n); }
     int branch()             { return op(NT::Branch); }
     int sequence()           { return op(NT::Sequence); }
-    // EngineCall with pins mirrored from the HE::api registry (like the editor).
+    // EngineCall with pins mirrored from the HE::impl registry (like the editor).
     int engineCall(const std::string& id)
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         must(fn != nullptr, "engine api id");
         Node n; n.type = NT::EngineCall; n.s = id; n.hasArg = fn->isExec;
-        for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
-        for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+        for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
+        for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
         return add(n);
     }
 
@@ -494,7 +494,7 @@ inline HE::hccg::ClassSource fxMath()
 
 // 3a — bitwise_ops: the six Int bit operations (registry rows math.bitAnd …
 // math.shiftRight), every one a pure EngineCall, so both backends reach the
-// same HE::api::math function and parity is structural. What the fixture
+// same HE::impl::math function and parity is structural. What the fixture
 // pins is the seam: full 32-bit patterns cross the Value marshalling
 // unrounded (an operand above 2^24 would be lossy on a Float pin), negative
 // operands keep their sign through the uint32_t detour, and the guarded shift
@@ -3374,7 +3374,7 @@ inline HE::hccg::ClassSource fxExtractListener()
 }
 
 // Engine rows against a REAL world (Thema 211 step 7). Generated code calls these
-// directly (HE::api through HorizonEngine/HorizonEngineApi.h), the interpreter
+// directly (HE::impl through HorizonEngine/HorizonEngineApi.h), the interpreter
 // through callApi and the registry's invoke — so what they DID is compared in the
 // world each leaves behind, which the null-world parity harness cannot see:
 // world_parity.h runs both on twin worlds (in he_tests, and against the

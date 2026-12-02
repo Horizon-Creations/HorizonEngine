@@ -270,7 +270,7 @@ TEST_CASE("ui shot: the documentation's own figures")
 		node.type   = HorizonCode::NodeType::EngineCall;
 		node.s      = "Physics.Body.addImpulse";
 		node.hasArg = true;
-		if (const HE::api::ApiFn* fn = HE::api::find(node.s))
+		if (const HE::impl::ApiFn* fn = HE::impl::find(node.s))
 		{
 			for (const auto& p : fn->params)  node.params.push_back({ p.name, p.type, p.isArray });
 			for (const auto& r : fn->results) node.results.push_back({ r.name, r.type, r.isArray });
@@ -1091,7 +1091,7 @@ TEST_CASE("ui shot: a node explains itself on hover")
 	node.type   = HorizonCode::NodeType::EngineCall;
 	node.s      = "Physics.Body.addImpulse";
 	node.hasArg = true;   // an exec call
-	if (const HE::api::ApiFn* fn = HE::api::find(node.s))
+	if (const HE::impl::ApiFn* fn = HE::impl::find(node.s))
 	{
 		for (const auto& p : fn->params)  node.params.push_back({ p.name, p.type, p.isArray });
 		for (const auto& r : fn->results) node.results.push_back({ r.name, r.type, r.isArray });
@@ -1162,7 +1162,7 @@ namespace
 				const int nid = add(NT::EngineCall, x, y);
 				HC::Node* n = graph.findNode(nid);
 				n->s = id;
-				if (const HE::api::ApiFn* fn = HE::api::find(id))
+				if (const HE::impl::ApiFn* fn = HE::impl::find(id))
 				{
 					n->hasArg = fn->isExec;
 					for (const auto& p : fn->params)  n->params.push_back({ p.name, p.type, p.isArray });
@@ -2725,7 +2725,7 @@ TEST_CASE("ui shot: an enum pin becomes a dropdown right on the node")
 	// A bit-flags enum (Respond To Report's responses): the pin holds a SET, so
 	// a value no single entry names (Flag | Telemetry) is drawn and kept as it
 	// is, never reset to "(pick)" or to the first entry.
-	REQUIRE(HE::api::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);   // registers the enum
+	REQUIRE(HE::impl::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);   // registers the enum
 	HorizonCode::Node flagsNode;
 	flagsNode.type   = HorizonCode::NodeType::EngineCall;
 	flagsNode.s      = "Net.AntiCheat.AntiCheatReport.respond";
@@ -4437,11 +4437,11 @@ TEST_CASE("ui shot: the engine-settings nodes on the HorizonCode canvas")
 	};
 	const auto call = [&](const char* id, float x, float y)
 	{
-		const HE::api::ApiFn* fn = HE::api::find(id);
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
 		REQUIRE(fn != nullptr);
 		HC::Node n; n.type = HC::NodeType::EngineCall; n.s = id; n.hasArg = fn->isExec;
-		for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
-		for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+		for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
 		return add(std::move(n), x, y);
 	};
 	const auto constEnum = [&](const char* type, int v, float x, float y)
@@ -4552,13 +4552,13 @@ TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
 	using NT = HC::NodeType;
 	HC::Graph g;
 	const auto engineNode = [&](const char* id, float x, float y) {
-		const HE::api::ApiFn* fn = HE::api::find(id);
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
 		REQUIRE(fn != nullptr);
 		const int n = HcGraphHost::addNode(g, NT::EngineCall, ImVec2(x, y), 0);
 		HC::Node& node = *g.findNode(n);
 		node.s = fn->id; node.hasArg = fn->isExec;
-		for (const auto& p : fn->params)  node.params.push_back(HE::api::toFuncParam(p));
-		for (const auto& r : fn->results) node.results.push_back(HE::api::toFuncParam(r));
+		for (const auto& p : fn->params)  node.params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn->results) node.results.push_back(HE::impl::toFuncParam(r));
 		return n;
 	};
 	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);

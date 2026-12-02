@@ -133,7 +133,7 @@ HE_API void noteEntryRename(EnumDef& def, size_t index, const std::string& oldNa
 // ── The engine's own types ───────────────────────────────────────────────────
 // A key that starts with kBuiltinTypePrefix is not a project-relative asset path:
 // it names a type the engine defines (so a graph can switch on it and a script can
-// read it as horizon.enums.<Name>) and that no project can change, overwrite or
+// read it as Engine.Scripting.HorizonCode.enums.<Name>) and that no project can change, overwrite or
 // delete. The registry holds them from its first use and again after clear().
 // The public API's enums (HE_ENGINE_ENUM, e.g. engine:Settings.Graphics.QualityLevel)
 // are registered under the same prefix by HorizonScene.
@@ -193,7 +193,7 @@ public:
     std::vector<StructDef> structs() const;
 
     // True when another registered type (different assetPath) shares this
-    // display name — the generated horizon.enums.<Name>/C++ symbols would
+    // display name — the generated Engine.Scripting.HorizonCode.enums.<Name>/C++ symbols would
     // collide. Panels warn at save time.
     bool nameCollides(const std::string& name, const std::string& assetPath) const;
 

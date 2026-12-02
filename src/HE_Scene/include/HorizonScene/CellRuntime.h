@@ -14,7 +14,7 @@ class HorizonWorld;
 class PhysicsWorld;
 class NetGameSession;   // global, like the class itself (NetGameSession.h)
 
-namespace HE::api { struct Ctx; }
+namespace HE::impl { struct Ctx; }
 
 namespace HE
 {
@@ -81,7 +81,7 @@ public:
 	// runtime and its EntityHost, without which a class's Save Game variables are
 	// neither written out nor put back. Default: nothing added (transform and
 	// visibility only).
-	virtual void cellApiCtx(api::Ctx& ctx) { (void)ctx; }
+	virtual void cellApiCtx(impl::Ctx& ctx) { (void)ctx; }
 
 	// The players whose characters the cells must stand under, asked once a frame:
 	// on a server every player's, not only the one the camera follows, because the

@@ -68,7 +68,7 @@ const char* pinTypeName(HC t)
 // post-pass at the bottom of EngineApi.cpp for the leading `entity` parameter of
 // every row that acts on one. Asking the flag rather than keeping a list here is
 // the point of it existing: a row added later is covered without an edit.
-bool looksLikeEntity(const HE::api::ApiParam& p)
+bool looksLikeEntity(const HE::impl::ApiParam& p)
 {
 	return p.type == HC::Int &&
 	       (p.selfDefault || (p.name && std::strcmp(p.name, "entity") == 0));
@@ -78,7 +78,7 @@ bool looksLikeEntity(const HE::api::ApiParam& p)
 // The vectors are ARRAYS of numbers, exactly as the entity tools already spell a
 // position ([x, y, z]) — one shape for the whole interface, so a client that
 // learned it at `entity_set_transform` does not have to learn a second one here.
-json schemaFor(const HE::api::ApiParam& p)
+json schemaFor(const HE::impl::ApiParam& p)
 {
 	json s = json::object();
 	auto fixed = [](int n, const char* what) {
@@ -148,7 +148,7 @@ bool numbers(const json& j, int n, float* out)
 	return true;
 }
 
-bool scalarFromJson(const json& j, const HE::api::ApiParam& p, const McpApiHooks& hooks,
+bool scalarFromJson(const json& j, const HE::impl::ApiParam& p, const McpApiHooks& hooks,
                     Value& out, std::string& outError, std::string& outCode)
 {
 	const std::string name = p.name ? p.name : "";
@@ -279,7 +279,7 @@ bool scalarFromJson(const json& j, const HE::api::ApiParam& p, const McpApiHooks
 		{
 			const auto it = j.find(def.fields[i].name);
 			if (it == j.end()) continue;                          // keep the default
-			HE::api::ApiParam fp;
+			HE::impl::ApiParam fp;
 			fp.name = def.fields[i].name.c_str();
 			fp.type = def.fields[i].type;
 			Value fv;
@@ -298,7 +298,7 @@ bool scalarFromJson(const json& j, const HE::api::ApiParam& p, const McpApiHooks
 	return wrong("a value");
 }
 
-bool valueFromJson(const json& j, const HE::api::ApiParam& p, const McpApiHooks& hooks,
+bool valueFromJson(const json& j, const HE::impl::ApiParam& p, const McpApiHooks& hooks,
                    Value& out, std::string& outError, std::string& outCode)
 {
 	if (!p.isArray) return scalarFromJson(j, p, hooks, out, outError, outCode);
@@ -308,7 +308,7 @@ bool valueFromJson(const json& j, const HE::api::ApiParam& p, const McpApiHooks&
 		outError = "'" + std::string(p.name ? p.name : "") + "' has to be an array.";
 		return false;
 	}
-	HE::api::ApiParam elem = p;
+	HE::impl::ApiParam elem = p;
 	elem.isArray = false;
 	Value r = Value::ofArray(p.type);
 	for (const json& e : j)
@@ -359,7 +359,7 @@ json scalarToJson(const Value& v, HC t)
 	return nullptr;
 }
 
-json valueToJson(const Value& v, const HE::api::ApiParam& p)
+json valueToJson(const Value& v, const HE::impl::ApiParam& p)
 {
 	if (!p.isArray) return scalarToJson(v, p.type);
 	json a = json::array();
@@ -367,7 +367,7 @@ json valueToJson(const Value& v, const HE::api::ApiParam& p)
 	return a;
 }
 
-json paramList(const std::vector<HE::api::ApiParam>& ps)
+json paramList(const std::vector<HE::impl::ApiParam>& ps)
 {
 	json a = json::array();
 	for (const auto& p : ps)
@@ -395,7 +395,7 @@ std::string apiToolName(const std::string& id)
 
 // ── The policy ───────────────────────────────────────────────────────────────
 
-bool apiRowCallable(const HE::api::ApiFn& fn, std::string* outReason)
+bool apiRowCallable(const HE::impl::ApiFn& fn, std::string* outReason)
 {
 	auto no = [&](const char* why) { if (outReason) *outReason = why; return false; };
 	if (fn.isExec)
@@ -415,7 +415,7 @@ bool apiRowCallable(const HE::api::ApiFn& fn, std::string* outReason)
 
 // ── The row, as a tool ───────────────────────────────────────────────────────
 
-McpTool apiRowTool(const HE::api::ApiFn& fn, const McpApiHooks& hooks)
+McpTool apiRowTool(const HE::impl::ApiFn& fn, const McpApiHooks& hooks)
 {
 	McpTool t;
 	t.name = apiToolName(fn.id ? fn.id : "");
@@ -453,7 +453,7 @@ McpTool apiRowTool(const HE::api::ApiFn& fn, const McpApiHooks& hooks)
 
 	// `registry()` builds its table once into a function-local static, so the
 	// row's address outlives every tool that points at it.
-	const HE::api::ApiFn* row = &fn;
+	const HE::impl::ApiFn* row = &fn;
 	t.handler = [row, hooks](const json& args) -> ToolResult {
 		if (!hooks.makeCtx)
 			return ToolResult::fail("no_context",
@@ -479,7 +479,7 @@ McpTool apiRowTool(const HE::api::ApiFn& fn, const McpApiHooks& hooks)
 			in.push_back(std::move(v));
 		}
 
-		HE::api::Ctx ctx = hooks.makeCtx();
+		HE::impl::Ctx ctx = hooks.makeCtx();
 		std::vector<Value> out;
 		try
 		{
@@ -571,7 +571,7 @@ void registerApiTools(McpToolRegistry& registry, McpApiHooks hooks)
 
 			json rows      = json::array();
 			int  matched   = 0;
-			for (const HE::api::ApiFn& fn : HE::api::registry())
+			for (const HE::impl::ApiFn& fn : HE::impl::registry())
 			{
 				const std::string id    = fn.id ? fn.id : "";
 				const std::string shown = fn.displayName ? fn.displayName : id;
@@ -625,7 +625,7 @@ void registerApiTools(McpToolRegistry& registry, McpApiHooks hooks)
 	// `add` result is ignored deliberately — a name that collides or breaks the
 	// spelling rule is refused by the registry and caught by the test that walks
 	// this loop, rather than crashing an editor somebody is working in.
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (!apiRowCallable(fn)) continue;
 		registry.add(apiRowTool(fn, hooks));

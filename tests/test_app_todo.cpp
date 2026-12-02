@@ -2,8 +2,6 @@
 
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
-#include <Application/GameLoop.h>
-#include <IGameLogic.h>
 #include <Hpak/ProjectExporter.h>
 #include <nlohmann/json.hpp>
 
@@ -174,9 +172,9 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
                           const std::vector<HorizonCode::Value>& args)
             -> std::vector<HorizonCode::Value>
         {
-            const HE::api::ApiFn* fn = HE::api::find(id);
+            const HE::impl::ApiFn* fn = HE::impl::find(id);
             if (!fn) return {};
-            HE::api::Ctx c{ &world, nullptr, &cm };
+            HE::impl::Ctx c{ &world, nullptr, &cm };
             return fn->invoke(c, args);
         };
         runtime.setServices(std::move(svc));
@@ -662,50 +660,6 @@ TEST_CASE("Todo app: the other flavour ships the platform's own renderer")
     }
     CHECK(foundConfig);
     MESSAGE("advanced build left at " << out.string());
-}
-
-// ── What the acceptance found ────────────────────────────────────────────────
-// An event-driven application draws when something changes, so a frame at idle
-// is a tenth of a second long — six fixed steps for a cap of five, every frame,
-// forever. Carrying that backlog is the spiral of death; the exported todo app
-// warned about it once every two seconds with a number that only grew.
-TEST_CASE("A long frame does not leave a backlog that grows forever")
-{
-    HE::GameLoopConfig cfg;
-    cfg.fixedTimestep = 1.0f / 60.0f;
-    cfg.maxFixedSteps = 5;
-    HE::GameLoop loop(cfg);
-    HorizonWorld world;
-
-    int ran = 0;
-    struct CountingLogic final : IGameLogic
-    {
-        int* n = nullptr;
-        void onStart(HorizonWorld&) override {}
-        void onUpdate(HorizonWorld&, float) override { ++*n; }
-        void onStop(HorizonWorld&) override {}
-    } logic;
-    logic.n = &ran;
-
-    // Ten frames of an idle application's heartbeat: 100 ms each, which is more
-    // simulation time than the cap of five steps can run.
-    for (int i = 0; i < 10; ++i) CHECK(loop.tick(world, &logic, 0.1f));
-    CHECK(ran == 50);            // five per frame, the cap, and not one more
-
-    // A frame that fits again runs the steps IT is worth, not a hundred catching
-    // up — which is what "the backlog is gone" means from the outside.
-    ran = 0;
-    loop.tick(world, &logic, 1.0f / 60.0f);
-    CHECK(ran == 1);
-
-    // And an application, which ships no game-logic module at all, is never told
-    // that a simulation it does not have is running late.
-    HE::GameLoop quiet(cfg);
-    for (int i = 0; i < 10; ++i) CHECK(quiet.tick(world, nullptr, 0.1f));
-    int after = 0;
-    logic.n = &after;
-    quiet.tick(world, &logic, 1.0f / 60.0f);
-    CHECK(after == 1);           // no backlog was silently kept for later
 }
 
 // ── The start test the risk list has been asking for ─────────────────────────

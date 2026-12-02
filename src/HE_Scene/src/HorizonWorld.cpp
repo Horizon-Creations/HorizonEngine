@@ -55,7 +55,7 @@ void HorizonWorld::reserveComponentStorage()
     // Force-create the core component pools up front so each pool's type-erased
     // operations belong to THIS module (the editor/game executable), never to a
     // hot-loaded native game-logic dylib. entt bakes a pool's destroy/move thunks into
-    // whichever module first touches the type; if a dlopen'd IGameLogic is the first to
+    // whichever module first touches the type; if a dlopen'd game library is the first to
     // add e.g. a TransformComponent to an otherwise-empty world, that pool dangles the
     // moment the dylib is unloaded and the registry crashes at teardown. These five were
     // previously created implicitly by the constructor's default sky + sun/moon lights;

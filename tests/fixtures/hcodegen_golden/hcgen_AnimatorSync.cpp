@@ -7,9 +7,9 @@ namespace hcgen {
 
 void AnimatorSync::Update()
 {
-    HE::api::Scope api(m_ctx);
-    Engine::Animation::Animator::setParam(HE::api::entityOrSelf(api, HE::api::pin::asInt(Engine::World::Entity::self()), "Animation.Animator.setParam"), "speed", 1.5f);
-    wrote = Engine::Animation::Animator::param(HE::api::entityOrSelf(api, HE::api::pin::asInt(Engine::World::Entity::self()), "Animation.Animator.param"), "speed");
+    Engine::Scripting::HorizonCode::Scope api(m_ctx);
+    Engine::Animation::Animator::setParam(Engine::detail::entityOrSelf(api, Engine::detail::pin::asInt(Engine::World::Entity::self()), "Animation.Animator.setParam"), "speed", 1.5f);
+    wrote = Engine::Animation::Animator::param(Engine::detail::entityOrSelf(api, Engine::detail::pin::asInt(Engine::World::Entity::self()), "Animation.Animator.param"), "speed");
 }
 
 } // namespace hcgen

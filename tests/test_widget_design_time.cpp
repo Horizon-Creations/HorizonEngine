@@ -57,7 +57,7 @@ int addEvent(HorizonCode::Graph& g, const char* name)
 // [exec in][exec out][params…][results…], pure rows [params…][results…].
 int addEngineCall(HorizonCode::Graph& g, const char* id)
 {
-    const HE::api::ApiFn* fn = HE::api::find(id);
+    const HE::impl::ApiFn* fn = HE::impl::find(id);
     REQUIRE(fn != nullptr);
     HorizonCode::Node call; call.type = NodeType::EngineCall; call.s = fn->id;
     call.hasArg = fn->isExec;
@@ -102,7 +102,7 @@ struct DesignSandbox
     {
         wm.setRuntime(&rt);
         HorizonCode::Runtime::Services svc;
-        svc.callApi = HE::api::designTimeCallApi(&wm, &refused);
+        svc.callApi = HE::impl::designTimeCallApi(&wm, &refused);
         rt.setServices(std::move(svc));
     }
 };
@@ -118,7 +118,7 @@ const WidgetManager::DesignTimeRun::Write* findWrite(const WidgetManager::Design
 
 TEST_CASE("Is Design Time: a pure Widget row, false unless the Ctx says design time")
 {
-    const HE::api::ApiFn* fn = HE::api::find("UI.Widget.isDesignTime");
+    const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.isDesignTime");
     REQUIRE(fn != nullptr);
     CHECK_FALSE(fn->isExec);
     CHECK(std::string(fn->category) == "UI \xc2\xbb Widget");
@@ -128,17 +128,17 @@ TEST_CASE("Is Design Time: a pure Widget row, false unless the Ctx says design t
     REQUIRE(fn->results.size() == 1);
     CHECK(fn->results[0].type == PinType::Bool);
 
-    HE::api::Ctx game;   // the game, PIE, Lua, Python: never set
+    HE::impl::Ctx game;   // the game, PIE, Lua, Python: never set
     REQUIRE(fn->invoke(game, {}).size() == 1);
     CHECK_FALSE(fn->invoke(game, {})[0].b);
-    HE::api::Ctx designer;
+    HE::impl::Ctx designer;
     designer.designTime = true;
     CHECK(fn->invoke(designer, {})[0].b);
 }
 
 TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touches the machine")
 {
-    using HE::api::designTimeAllows;
+    using HE::impl::designTimeAllows;
     CHECK(designTimeAllows("Core.Math.clamp"));
     CHECK(designTimeAllows("Core.String.length"));
     CHECK(designTimeAllows("Core.Json.string"));
@@ -147,8 +147,8 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     CHECK(designTimeAllows("UI.Widget.child"));
 
     // Pure is not harmless: FileSystem.exists is a data row and reads the disk.
-    REQUIRE(HE::api::find("Storage.FileSystem.exists") != nullptr);
-    REQUIRE_FALSE(HE::api::find("Storage.FileSystem.exists")->isExec);
+    REQUIRE(HE::impl::find("Storage.FileSystem.exists") != nullptr);
+    REQUIRE_FALSE(HE::impl::find("Storage.FileSystem.exists")->isExec);
     CHECK_FALSE(designTimeAllows("Storage.FileSystem.exists"));
     CHECK_FALSE(designTimeAllows("Storage.FileSystem.writeText"));
     CHECK_FALSE(designTimeAllows("Storage.FileSystem.readText"));
@@ -163,7 +163,7 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     // the two named widget rows or a PURE row of one of the four groups. A row
     // added to one of those groups as exec stays out by itself.
     int allowed = 0;
-    for (const HE::api::ApiFn& fn : HE::api::registry())
+    for (const HE::impl::ApiFn& fn : HE::impl::registry())
     {
         if (!designTimeAllows(fn.id)) continue;
         ++allowed;
@@ -180,7 +180,7 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
 TEST_CASE("Design-time callApi: allowed rows answer, refused ones are listed once")
 {
     std::vector<std::string> refused;
-    const auto call = HE::api::designTimeCallApi(nullptr, &refused);
+    const auto call = HE::impl::designTimeCallApi(nullptr, &refused);
 
     const auto r = call(0, "Core.Math.clamp", { HorizonCode::Value::ofFloat(5.0f),
                                            HorizonCode::Value::ofFloat(0.0f),
@@ -212,8 +212,8 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
 {
     TempDir dir;
     ContentManager cm(dir.path.string());
-    const std::string oldRoot = HE::api::fs::sandboxRoot();
-    HE::api::fs::setSandboxRoot((dir.path / "saved").string());
+    const std::string oldRoot = HE::impl::fs::sandboxRoot();
+    HE::impl::fs::setSandboxRoot((dir.path / "saved").string());
 
     HE::UIWidgetTree t;
     t.canvasWidth = 200.0f; t.canvasHeight = 100.0f;
@@ -268,8 +268,8 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
     CHECK_FALSE(std::filesystem::exists(dir.path / "saved" / "dt.txt"));
     // …although the same row, called for real, would have written it.
     {
-        HE::api::Ctx c;
-        const auto ok = HE::api::find("Storage.FileSystem.writeText")->invoke(
+        HE::impl::Ctx c;
+        const auto ok = HE::impl::find("Storage.FileSystem.writeText")->invoke(
             c, { HorizonCode::Value::ofString("dt.txt"), HorizonCode::Value::ofString("x") });
         REQUIRE(ok.size() == 1);
         CHECK(ok[0].b);
@@ -293,7 +293,7 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
         CHECK(game.tree(id)->find(label)->getProp("Text").s == "constructed");
     }
 
-    HE::api::fs::setSandboxRoot(oldRoot);
+    HE::impl::fs::setSandboxRoot(oldRoot);
 }
 
 // Theme and language are already in the tree before any graph runs, so a

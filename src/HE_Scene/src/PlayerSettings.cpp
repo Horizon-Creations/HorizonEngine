@@ -10,7 +10,7 @@
 // the rows that change it, in one file rather than spread through EngineApi.cpp
 // beside the groups the rows are filed under: the rows share one state, one
 // clamp table and one "apply" path, and reading them together is the point.
-namespace HE::api {
+namespace HE::impl {
 
 namespace settings {
 namespace {
@@ -873,4 +873,4 @@ void setVSync(bool enabled)
 bool vsync() { return settings::effectiveVSync(); }
 } // namespace app
 
-} // namespace HE::api
+} // namespace HE::impl

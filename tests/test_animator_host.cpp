@@ -53,7 +53,7 @@ namespace
 
 		auto engineCall = [&g](const char* id)
 		{
-			const HE::api::ApiFn* fn = HE::api::find(id);
+			const HE::impl::ApiFn* fn = HE::impl::find(id);
 			REQUIRE(fn != nullptr);
 			Node n; n.type = NodeType::EngineCall; n.s = fn->id;
 			n.hasArg = fn->isExec;
@@ -93,16 +93,16 @@ namespace
 	}
 
 	// Wire the runtime's engine-call service the way both applications do, so an
-	// EngineCall node in a graph actually reaches HE::api.
+	// EngineCall node in a graph actually reaches HE::impl.
 	void bindApi(Runtime& rt, HorizonWorld& world, ContentManager& cm)
 	{
 		Runtime::Services svc;
 		svc.callApi = [&rt, &world, &cm](InstanceId self, const std::string& id,
 		                                 const std::vector<Value>& args) -> std::vector<Value>
 		{
-			const HE::api::ApiFn* fn = HE::api::find(id);
+			const HE::impl::ApiFn* fn = HE::impl::find(id);
 			if (!fn) return {};
-			HE::api::Ctx c{ &world, nullptr, &cm, nullptr, &rt, self };
+			HE::impl::Ctx c{ &world, nullptr, &cm, nullptr, &rt, self };
 			return fn->invoke(c, args);
 		};
 		rt.setServices(std::move(svc));
@@ -145,7 +145,7 @@ TEST_CASE("A sync graph's palette is restricted by GROUP, not by wishful thinkin
 	// character. Letting it switch scenes or write savegames from there is a
 	// footgun the editor should not hand over, so its palette is an allow-list.
 	//
-	// This checks the RULE both menus share (HE::api::groupAllowed). It lives in
+	// This checks the RULE both menus share (HE::impl::groupAllowed). It lives in
 	// the API rather than the editor precisely so they cannot disagree:
 	// filtering the add menu and forgetting the drag-off menu leaves a
 	// restriction you can drag around.
@@ -153,25 +153,25 @@ TEST_CASE("A sync graph's palette is restricted by GROUP, not by wishful thinkin
 		"Animation.Animator", "World.Entity", "World.Transform", "Physics.Query", "player", "Core.Math", "Core.Time",
 	};
 
-	CHECK(HE::api::groupAllowed("Animation.Animator.setParam", allowed));
-	CHECK(HE::api::groupAllowed("World.Entity.self", allowed));
-	CHECK(HE::api::groupAllowed("Physics.Query.raycast", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("Physics.Body.addImpulse", allowed));
-	CHECK(HE::api::groupAllowed("Core.Math.length3", allowed));
+	CHECK(HE::impl::groupAllowed("Animation.Animator.setParam", allowed));
+	CHECK(HE::impl::groupAllowed("World.Entity.self", allowed));
+	CHECK(HE::impl::groupAllowed("Physics.Query.raycast", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("Physics.Body.addImpulse", allowed));
+	CHECK(HE::impl::groupAllowed("Core.Math.length3", allowed));
 
 	// The ones a sync graph has no business doing from inside the animation pass.
-	CHECK_FALSE(HE::api::groupAllowed("World.Level.load", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("Storage.SaveGame.setNumber", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("UI.Widget.setZOrder", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("Audio.Playback.play", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("World.Level.load", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("Storage.SaveGame.setNumber", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("UI.Widget.setZOrder", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("Audio.Playback.play", allowed));
 
 	// A prefix that merely starts the same must not slip through — the group is
 	// the id up to the first dot, not a string prefix.
-	CHECK_FALSE(HE::api::groupAllowed("World.Entityfoo.bar", allowed));
-	CHECK_FALSE(HE::api::groupAllowed("World.Ent.bar", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("World.Entityfoo.bar", allowed));
+	CHECK_FALSE(HE::impl::groupAllowed("World.Ent.bar", allowed));
 
 	// No list = the general-purpose editors, unchanged.
-	CHECK(HE::api::groupAllowed("World.Level.load", {}));
+	CHECK(HE::impl::groupAllowed("World.Level.load", {}));
 }
 
 TEST_CASE("AnimatorHost: a sync graph steers the state machine in the same frame")
@@ -266,8 +266,8 @@ TEST_CASE("entity.instance answers with the CLASS on an entity, not the sync gra
 	REQUIRE(classInst != 0);
 	REQUIRE(animators.count() == 1);
 
-	HE::api::Ctx c{ &world, nullptr, &cm, nullptr, &rt, 0, &entities };
-	CHECK(HE::api::entity::instance(c, (HE::api::Entity)e) == classInst);
+	HE::impl::Ctx c{ &world, nullptr, &cm, nullptr, &rt, 0, &entities };
+	CHECK(HE::impl::entity::instance(c, (HE::impl::Entity)e) == classInst);
 
 	// …and the one-step version, asked from the vantage point that matters: the
 	// SYNC instance. Both own the same entity, so "my owner's object" has to
@@ -276,13 +276,13 @@ TEST_CASE("entity.instance answers with the CLASS on an entity, not the sync gra
 	REQUIRE(syncInst != 0);
 	REQUIRE(syncInst != classInst);   // genuinely two instances on one entity
 
-	HE::api::Ctx fromSync{ &world, nullptr, &cm, nullptr, &rt, syncInst, &entities };
-	CHECK(HE::api::entity::selfObject(fromSync) == classInst);
+	HE::impl::Ctx fromSync{ &world, nullptr, &cm, nullptr, &rt, syncInst, &entities };
+	CHECK(HE::impl::entity::selfObject(fromSync) == classInst);
 
 	// No EntityHost in the context (edit mode, a bare script call): 0, not a
 	// guess.
-	HE::api::Ctx bare{ &world, nullptr, &cm, nullptr, &rt, 0 };
-	CHECK(HE::api::entity::instance(bare, (HE::api::Entity)e) == 0u);
+	HE::impl::Ctx bare{ &world, nullptr, &cm, nullptr, &rt, 0 };
+	CHECK(HE::impl::entity::instance(bare, (HE::impl::Entity)e) == 0u);
 }
 
 TEST_CASE("AnimatorHost: a sync graph's variables ARE the machine's parameters")
@@ -358,7 +358,7 @@ TEST_CASE("AnimatorHost: a variable beats a setParam call for the same name")
 		const int e = g.addNode(std::move(ev));
 
 		// setParam("speed", 9) first…
-		const HE::api::ApiFn* fn = HE::api::find("Animation.Animator.setParam");
+		const HE::impl::ApiFn* fn = HE::impl::find("Animation.Animator.setParam");
 		REQUIRE(fn != nullptr);
 		Node call; call.type = NodeType::EngineCall; call.s = fn->id; call.hasArg = fn->isExec;
 		for (const auto& p : fn->params)  call.params.push_back({ p.name, p.type, p.isArray });
@@ -369,7 +369,7 @@ TEST_CASE("AnimatorHost: a variable beats a setParam call for the same name")
 			n->pinDefaults[1] = Value::ofString("speed");
 			n->pinDefaults[2] = Value::ofFloat(9.0f);
 		}
-		const HE::api::ApiFn* selfFn = HE::api::find("World.Entity.self");
+		const HE::impl::ApiFn* selfFn = HE::impl::find("World.Entity.self");
 		Node selfCall; selfCall.type = NodeType::EngineCall; selfCall.s = selfFn->id;
 		selfCall.hasArg = selfFn->isExec;
 		for (const auto& r : selfFn->results) selfCall.results.push_back({ r.name, r.type, r.isArray });

@@ -1671,7 +1671,7 @@ bool dataWireAllowed(const Node& s, int si, const Node& d, int di)
             if (!a.empty() && !b.empty() && a != b) return false;
         }
         // The public API's handles are Int pins typed "handle:<Name>"
-        // (HE::api::toFuncParam): an Entity is no ParticleEmitter. An untyped
+        // (HE::impl::toFuncParam): an Entity is no ParticleEmitter. An untyped
         // Int (a constant, an older row's entity id) still connects to either.
         if (pt == P::Int && dataPinType(d, true, di) == P::Int)
         {

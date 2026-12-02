@@ -18,7 +18,7 @@
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/PhysicsWorld.h"
 #include "HorizonScene/ScriptApi.h"
-#include "HorizonScene/EngineApi.h"   // HE::api registry (registry-driven groups)
+#include "HorizonScene/EngineApi.h"   // HE::impl registry (registry-driven groups)
 #include "HorizonScene/Components/ScriptComponent.h"
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
@@ -78,16 +78,16 @@ static const std::function<void()>* getQuit(lua_State* L)
 // it, because the alternative is what this file used to do: each call site
 // assembled its own, and each one filled in the three handles the Lua registry
 // happens to hold. Everything else — audio, the entity host, the HorizonCode
-// runtime — silently stayed null, so those HE::api rows returned their neutral
+// runtime — silently stayed null, so those HE::impl rows returned their neutral
 // default and horizon.audio.* was a no-op in every Lua script ever written. One
-// builder means the next row added to HE::api works from Lua on the day it
+// builder means the next row added to HE::impl works from Lua on the day it
 // lands, instead of the day someone notices.
-static HE::api::Ctx apiCtx(lua_State* L)
+static HE::impl::Ctx apiCtx(lua_State* L)
 {
     const ScriptContext::HostServices& hs = ScriptContext::hostServices();
     // Assigned member by member rather than built as an aggregate: Ctx grows,
     // and a positional list silently mis-assigns when a field is inserted.
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.world    = getWorld(L);
     c.physics  = getPhysics(L);
     c.content  = getContent(L);
@@ -111,16 +111,12 @@ static HE::api::Ctx apiCtx(lua_State* L)
     return c;
 }
 
-// ─── Registry-driven engine API (HE::api) ─────────────────────────────────────
+// ─── Registry-driven engine API (HE::impl) ─────────────────────────────────────
 // One generic dispatcher marshals HorizonCode Values by pin type, so a whole
 // group of engine functions is exposed by iterating the registry — no per-function
-// C shim. The Value ABI carries a vec2 as 2 numbers and a Color as 4 (the same
-// spread the hand-written bindings use), so scalars/vectors read and return the
-// familiar way. WHICH namespaces arrive here is decided by HE::api::isScriptGroup,
-// not by this file — it started as math only and has grown since; read that list,
-// not this comment, for the current surface.
-// The flat gameplay functions (horizon.setUIText, the widget calls, …) are gone:
-// the public API's rows (Engine.<Module>.*) replaced them (Thema 360).
+// C shim. The Value ABI carries a vec2 as 2 numbers and a Color as 4, so
+// scalars/vectors read and return the familiar way. Every public row arrives as
+// Engine.<Module>.<Submodule>.<fn> (registerEngineApi below).
 
 // ── Struct values on the Lua boundary ────────────────────────────────────────
 // A struct crosses as a plain table: named fields plus `__type` = the
@@ -529,12 +525,12 @@ static int luaPushValue(lua_State* L, const HorizonCode::Value& v, HorizonCode::
 // Upvalue 1 = the ApiFn* (a stable pointer into the process-lifetime registry).
 static int lua_engine_dispatch(lua_State* L)
 {
-    const auto* fn = static_cast<const HE::api::ApiFn*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const auto* fn = static_cast<const HE::impl::ApiFn*>(lua_touserdata(L, lua_upvalueindex(1)));
     if (!fn) return 0;
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     std::vector<HorizonCode::Value> args; args.reserve(fn->params.size());
     int idx = 1;
-    const bool engineRow = HE::api::isEngineApiId(fn->id);
+    const bool engineRow = HE::impl::isEngineApiId(fn->id);
     for (const auto& p : fn->params)
     {
         // The public API's trailing parameters may be left off; the row answers
@@ -831,31 +827,31 @@ static lua_Integer luaHandleArg(lua_State* L, int idx)
 // Engine.Net.Rpc.callServer(entity, "fn", …)
 static int lua_net_callServer(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* fn   = luaL_checkstring(L, 2);
-    lua_pushboolean(L, HE::api::net::callServer(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::callServer(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
     return 1;
 }
 
 // Engine.Net.Rpc.callClient(player, entity, "fn", …)
 static int lua_net_callClient(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
-    const int player = HE::api::net::rosterOf(c, static_cast<uint32_t>(luaHandleArg(L, 1)));
+    HE::impl::Ctx c = apiCtx(L);
+    const int player = HE::impl::net::rosterOf(c, static_cast<uint32_t>(luaHandleArg(L, 1)));
     const int entity = static_cast<int>(luaHandleArg(L, 2));
     const char* fn   = luaL_checkstring(L, 3);
-    lua_pushboolean(L, HE::api::net::callClient(c, player, entity, fn, luaVarargs(L, 4)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::callClient(c, player, entity, fn, luaVarargs(L, 4)) ? 1 : 0);
     return 1;
 }
 
 // Engine.Net.Rpc.callAllClients(entity, "fn", …)
 static int lua_net_callAllClients(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* fn   = luaL_checkstring(L, 2);
-    lua_pushboolean(L, HE::api::net::callAllClients(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::callAllClients(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
     return 1;
 }
 
@@ -863,21 +859,21 @@ static int lua_net_callAllClients(lua_State* L)
 // one function C++'s overloads are; the type is the initial value's.
 static int lua_net_declareVariable(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* name = luaL_checkstring(L, 2);
     const HorizonCode::Value v = luaGuessValue(L, 3, 0);
-    lua_pushboolean(L, HE::api::net::declareVarValue(c, entity, name, v, lua_toboolean(L, 4) != 0) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::declareVarValue(c, entity, name, v, lua_toboolean(L, 4) != 0) ? 1 : 0);
     return 1;
 }
 
 // Engine.Net.Replication.setVariable(entity, "name", value)
 static int lua_net_setVariable(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* name = luaL_checkstring(L, 2);
-    lua_pushboolean(L, HE::api::net::setVarValue(c, entity, name, luaGuessValue(L, 3, 0)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::setVarValue(c, entity, name, luaGuessValue(L, 3, 0)) ? 1 : 0);
     return 1;
 }
 
@@ -885,9 +881,9 @@ static int lua_net_setVariable(lua_State* L)
 // with; nil when it is not declared.
 static int lua_net_variable(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int entity = static_cast<int>(luaHandleArg(L, 1));
-    const HorizonCode::Value v = HE::api::net::varValue(c, entity, luaL_checkstring(L, 2));
+    const HorizonCode::Value v = HE::impl::net::varValue(c, entity, luaL_checkstring(L, 2));
     switch (v.type)
     {
         case HorizonCode::PinType::Bool:   lua_pushboolean(L, v.b ? 1 : 0); return 1;
@@ -984,52 +980,21 @@ static std::string luaParams(lua_State* L, int idx)
 // Engine.Storage.Database.Connection.execute(db, sql, params)
 static int lua_db_execute(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int db = static_cast<int>(luaHandleArg(L, 1));
-    lua_pushboolean(L, HE::api::db::exec(c, db, luaL_checkstring(L, 2), luaParams(L, 3)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::db::exec(c, db, luaL_checkstring(L, 2), luaParams(L, 3)) ? 1 : 0);
     return 1;
 }
 
 // Engine.Storage.Database.Connection.query(db, sql, params): a list of row tables.
 static int lua_db_query(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     const int db = static_cast<int>(luaHandleArg(L, 1));
-    const std::string rows = HE::api::db::query(c, db, luaL_checkstring(L, 2), luaParams(L, 3));
+    const std::string rows = HE::impl::db::query(c, db, luaL_checkstring(L, 2), luaParams(L, 3));
     const nlohmann::json j = nlohmann::json::parse(rows, nullptr, false);
     luaPushJson(L, j.is_discarded() ? nlohmann::json::array() : j);
     return 1;
-}
-
-// Expose namespaced HE::api entries as nested tables: horizon.<group>.<fn>.
-static void registerEngineApiGroups(lua_State* L)
-{
-    lua_getglobal(L, "horizon");                          // [horizon]
-    for (const HE::api::ApiFn& fn : HE::api::registry())
-    {
-        const std::string id = fn.id;
-        const auto dot = id.find('.');
-        if (dot == std::string::npos) continue;           // only namespaced ("math.clamp")
-        const std::string group = id.substr(0, dot), name = id.substr(dot + 1);
-        // Registry-driven groups exposed as horizon.<group>.<fn> — one shared list
-        // (HE::api::isScriptGroup) so Lua and Python expose the same surface.
-        if (!HE::api::isScriptGroup(group)) continue;
-        lua_getfield(L, -1, group.c_str());               // [horizon, group?]
-        if (!lua_istable(L, -1))
-        {
-            lua_pop(L, 1);                                 // [horizon]
-            lua_newtable(L);                               // [horizon, group]
-            lua_pushvalue(L, -1);                          // [horizon, group, group]
-            lua_setfield(L, -3, group.c_str());            // horizon[group]=group → [horizon, group]
-        }
-        lua_pushlightuserdata(L, const_cast<HE::api::ApiFn*>(&fn));  // [horizon, group, fn*]
-        lua_pushcclosure(L, lua_engine_dispatch, 1);       // [horizon, group, closure]
-        lua_setfield(L, -2, name.c_str());                 // group[name]=closure → [horizon, group]
-        lua_pop(L, 1);                                     // [horizon]
-    }
-
-
-    lua_pop(L, 1);                                         // []
 }
 
 // ── The public engine API: Engine.<Module>.<Submodule>.<fn> (Thema 360) ──────
@@ -1069,14 +1034,14 @@ static void registerEngineApi(lua_State* L)
         lua_pushvalue(L, -1);
         lua_setglobal(L, "Engine");
     }                                                      // [Engine]
-    for (const HE::api::ApiFn& fn : HE::api::registry())
+    for (const HE::impl::ApiFn& fn : HE::impl::registry())
     {
-        if (!HE::api::isEngineApiId(fn.id)) continue;
+        if (!HE::impl::isEngineApiId(fn.id)) continue;
         const std::string id = fn.id;
         const auto dot = id.rfind('.');
         if (dot == std::string::npos) continue;
         luaWalkPath(L, id.substr(0, dot));                 // [Engine, sub]
-        lua_pushlightuserdata(L, const_cast<HE::api::ApiFn*>(&fn));
+        lua_pushlightuserdata(L, const_cast<HE::impl::ApiFn*>(&fn));
         lua_pushcclosure(L, lua_engine_dispatch, 1);
         lua_setfield(L, -2, id.substr(dot + 1).c_str());
         lua_pop(L, 1);                                     // [Engine]
@@ -1106,7 +1071,7 @@ static void registerEngineApi(lua_State* L)
             lua_pop(L, 1);                                 // [Engine]
         }
     }
-    // Engine.Vec3, then the handles (HE::api::engineHandles): Engine.Entity is the
+    // Engine.Vec3, then the handles (HE::impl::engineHandles): Engine.Entity is the
     // object a script holds for an entity. Its own submodule's rows
     // (World.Entity.isValid …) are methods; every other submodule whose rows take
     // it first is a view, as in C++: e:transform():forward() ==
@@ -1170,7 +1135,7 @@ static void registerEngineApi(lua_State* L)
             "    return nil\n"
             "  end })\n"
             "end\n";
-        for (const HE::api::EngineHandle& h : HE::api::engineHandles())
+        for (const HE::impl::EngineHandle& h : HE::impl::engineHandles())
         {
             const std::string H = h.name;
             src += "do\n"
@@ -1182,13 +1147,13 @@ static void registerEngineApi(lua_State* L)
                    "  function E.new(id) return setmetatable({ id = id }, E) end\n";
             // view member → the submodules it holds, in registry order.
             std::vector<std::pair<std::string, std::vector<std::string>>> views;
-            for (const HE::api::ApiFn& fn : HE::api::registry())
+            for (const HE::impl::ApiFn& fn : HE::impl::registry())
             {
-                const HE::api::HandleRole role = HE::api::handleRoleOf(fn);
-                if (role.handle != &h || role.form == HE::api::HandleForm::None) continue;
+                const HE::impl::HandleRole role = HE::impl::handleRoleOf(fn);
+                if (role.handle != &h || role.form == HE::impl::HandleForm::None) continue;
                 const std::string id = fn.id;
                 const std::string path = id.substr(0, id.rfind('.'));
-                if (role.form == HE::api::HandleForm::Method)
+                if (role.form == HE::impl::HandleForm::Method)
                 {
                     src += "  E." + role.name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
                     continue;
@@ -1205,7 +1170,7 @@ static void registerEngineApi(lua_State* L)
             }
             // The second doors (EngineHandle::aliases): the handle goes in as the
             // row's argument handleArg (body:wetCellCount(terrain) has it second).
-            auto aliasFn = [](const HE::api::EngineHandleAlias& a, const std::string& owner)
+            auto aliasFn = [](const HE::impl::EngineHandleAlias& a, const std::string& owner)
             {
                 const std::string call = std::string("Engine.") + a.rowId;
                 if (a.handleArg == 0) return "function(_, ...) return " + call + "(" + owner + ", ...) end";
@@ -1216,7 +1181,7 @@ static void registerEngineApi(lua_State* L)
                        "    return " + call + "(table.unpack(a, 1, math.max(n + 1, " + k + "))) end";
             };
             std::vector<std::pair<std::string, std::string>> aliasViews;   // view -> its table's fields
-            for (const HE::api::EngineHandleAlias& a : h.aliases)
+            for (const HE::impl::EngineHandleAlias& a : h.aliases)
             {
                 if (!*a.view) { src += "  E." + std::string(a.name) + " = " + aliasFn(a, "_") + "\n"; continue; }
                 auto v = std::find_if(aliasViews.begin(), aliasViews.end(), [&](const auto& x){ return x.first == a.view; });
@@ -1462,13 +1427,28 @@ static void registerUserTypes(lua_State* L)
     }
 }
 
-// ─── Registration table ──────────────────────────────────────────────────────
+// ─── The old root ────────────────────────────────────────────────────────────
+// `horizon` was the scripts' root before Thema 360; Engine is the only one now.
+// The name stays as a table that says so on any use, instead of a script
+// failing later on an unexplained nil.
+static int lua_horizonGone(lua_State* L)
+{
+    return luaL_error(L, "'horizon' is gone: the engine's script root is Engine "
+                         "(Engine.<Module>.<Submodule>, e.g. Engine.Core.Log.info)");
+}
 
-// The flat horizon.* functions are gone: the engine is Engine.<Module>.* (Thema
-// 360); this table only gives `horizon` its registry groups.
-static const luaL_Reg kHorizonFuncs[] = {
-    { nullptr, nullptr }
-};
+static void registerRemovedHorizonRoot(lua_State* L)
+{
+    lua_newtable(L);                                       // [horizon]
+    lua_newtable(L);                                       // [horizon, mt]
+    for (const char* event : { "__index", "__newindex", "__call" })
+    {
+        lua_pushcfunction(L, lua_horizonGone);
+        lua_setfield(L, -2, event);
+    }
+    lua_setmetatable(L, -2);                               // [horizon]
+    lua_setglobal(L, "horizon");                           // []
+}
 
 // ─── ScriptContext ────────────────────────────────────────────────────────────
 
@@ -1629,12 +1609,7 @@ void ScriptContext::registerHorizonApi()
     lua_pushlightuserdata(L, &m_quitHandler);
     lua_setfield(L, LUA_REGISTRYINDEX, kQuitKey);
 
-    // Create `horizon` global table and register all functions
-    luaL_newlib(L, kHorizonFuncs);
-    lua_setglobal(L, "horizon");
-
-    // Registry-driven groups (horizon.math.*, …) layered on top of the flat API.
-    registerEngineApiGroups(L);
+    registerRemovedHorizonRoot(L);
     registerEngineApi(L);
     registerUserTypes(L);
 }
@@ -1707,11 +1682,11 @@ ScriptContext::~ScriptContext()
 void ScriptContext::dropScriptWatches(HorizonCode::Runtime* runtime)
 {
     // Every watchVariable of this context's scripts sits in the runtime
-    // under a script token (HE::api::hc::scriptToken). The runtime outlives the
+    // under a script token (HE::impl::hc::scriptToken). The runtime outlives the
     // context — the Game Instance's lives for the whole application — so a
     // context that lets go of it takes its subscriptions along; otherwise the
     // next scene's script on an entity of the same number would hear them.
-    if (runtime) runtime->unwatchIf(HE::api::hc::isScriptToken);
+    if (runtime) runtime->unwatchIf(HE::impl::hc::isScriptToken);
 }
 
 void ScriptContext::setHostServices(HostServices s)

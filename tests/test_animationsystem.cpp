@@ -736,11 +736,11 @@ TEST_CASE("EngineApi animator.* is what makes the state machine steerable")
     world.addComponent(e, smc);
     world.addComponent(e, makeSimpleSM(cm, clipAId, clipBId, /*transitionDuration=*/0.0f));
 
-    HE::api::Ctx ctx{ &world, nullptr, &cm };
-    const auto eid = (HE::api::Entity)e;
+    HE::impl::Ctx ctx{ &world, nullptr, &cm };
+    const auto eid = (HE::impl::Entity)e;
 
     auto call = [&](const char* id, std::vector<HorizonCode::Value> a)
-    { return HE::api::find(id)->invoke(ctx, a); };
+    { return HE::impl::find(id)->invoke(ctx, a); };
     using V = HorizonCode::Value;
 
     // Reading an unset parameter is 0, not an error.
@@ -761,7 +761,7 @@ TEST_CASE("EngineApi animator.* is what makes the state machine steerable")
     // An entity without a state machine answers instead of crashing.
     entt::entity bare = world.createEntity();
     world.addComponent(bare, TransformComponent{});
-    const auto bid = (int)(HE::api::Entity)bare;
+    const auto bid = (int)(HE::impl::Entity)bare;
     CHECK_NOTHROW(call("Animation.Animator.setParam", { V::ofInt(bid), V::ofString("x"), V::ofFloat(1.0f) }));
     CHECK(call("Animation.Animator.param", { V::ofInt(bid), V::ofString("x") })[0].f == doctest::Approx(0.0f));
     CHECK(call("Animation.Animator.state", { V::ofInt(bid) })[0].s == "");

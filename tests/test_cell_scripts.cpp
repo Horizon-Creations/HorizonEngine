@@ -233,7 +233,7 @@ struct Host final : HE::ICellHost
 		cellWholeAtUnload = there == 4;   // Guard, Wanderer, Torch, Rock
 		HE::stopCellScripts(scripts, world, root);
 	}
-	void cellApiCtx(HE::api::Ctx& ctx) override
+	void cellApiCtx(HE::impl::Ctx& ctx) override
 	{
 		ctx.content  = cm;
 		ctx.runtime  = scripts.runtime;

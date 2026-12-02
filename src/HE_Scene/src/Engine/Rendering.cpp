@@ -1,5 +1,5 @@
 // Engine::Rendering::{Camera, Material, Effects} (Thema 360, Rendering.md). Each
-// forwards to the HE::api function that does the work, in the caller's context.
+// forwards to the HE::impl function that does the work, in the caller's context.
 #include <Engine/Rendering/Camera.h>
 #include <Engine/Rendering/Material.h>
 #include <Engine/Rendering/Effects.h>
@@ -9,7 +9,7 @@
 
 namespace Engine::Rendering {
 
-namespace cam = HE::api::camera;
+namespace cam = HE::impl::camera;
 
 namespace Camera {
 
@@ -90,11 +90,11 @@ bool isPlaying(::Engine::CameraShake s) { return cam::isShakePlaying(detail::ctx
 namespace Material {
 Color param(::Engine::Entity e, const std::string& name)
 {
-    return HE::api::material::getParam(detail::ctx(), e.id(), name);
+    return HE::impl::material::getParam(detail::ctx(), e.id(), name);
 }
 bool setParam(::Engine::Entity e, const std::string& name, const Color& value)
 {
-    return HE::api::material::setParam(detail::ctx(), e.id(), name, value);
+    return HE::impl::material::setParam(detail::ctx(), e.id(), name, value);
 }
 } // namespace Material
 
@@ -109,13 +109,13 @@ namespace Effects {
 ::Engine::ParticleEmitter particleEmitter(::Engine::Entity e) { return ::Engine::ParticleEmitter(e.id()); }
 
 namespace ParticleEmitter {
-void play(::Engine::ParticleEmitter p)       { HE::api::particle::play(detail::ctx(), p.id()); }
-void stop(::Engine::ParticleEmitter p)       { HE::api::particle::stop(detail::ctx(), p.id()); }
+void play(::Engine::ParticleEmitter p)       { HE::impl::particle::play(detail::ctx(), p.id()); }
+void stop(::Engine::ParticleEmitter p)       { HE::impl::particle::stop(detail::ctx(), p.id()); }
 int  burst(::Engine::ParticleEmitter p, int count)
 {
-    return HE::api::particle::burst(detail::ctx(), p.id(), count);
+    return HE::impl::particle::burst(detail::ctx(), p.id(), count);
 }
-bool isPlaying(::Engine::ParticleEmitter p)  { return HE::api::particle::isPlaying(detail::ctx(), p.id()); }
+bool isPlaying(::Engine::ParticleEmitter p)  { return HE::impl::particle::isPlaying(detail::ctx(), p.id()); }
 } // namespace ParticleEmitter
 } // namespace Effects
 

@@ -1342,18 +1342,17 @@ TEST_CASE("sequence script: the sequence.* rows drive a real player")
 	r.make(std::move(s), /*autoplay=*/false);
 	auto& reg = r.world.registry();
 
-	HE::api::Ctx c;
+	HE::impl::Ctx c;
 	c.world   = &r.world;
 	c.content = &r.cm;
-	const auto owner = static_cast<HE::api::Entity>(r.owner);
+	const auto owner = static_cast<HE::impl::Entity>(r.owner);
 	const auto call  = [&](const char* id, std::vector<HorizonCode::Value> args) {
-		const HE::api::ApiFn* fn = HE::api::find(id);
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
 		REQUIRE(fn != nullptr);
 		return fn->invoke(c, args);
 	};
 	using V = HorizonCode::Value;
 
-	CHECK_FALSE(HE::api::isScriptGroup("sequence"));   // scripts use Engine.Animation.Sequence
 	CHECK(call("Animation.Sequence.duration", { V::ofInt(owner) })[0].f == doctest::Approx(2.0f));
 	CHECK(call("Animation.Sequence.isPlaying", { V::ofInt(owner) })[0].b == false);
 
@@ -1391,7 +1390,7 @@ TEST_CASE("sequence script: the sequence.* rows drive a real player")
 	CHECK(call("Animation.Sequence.time", { V::ofInt(owner) })[0].f == 0.0f);
 
 	// No player on the entity, or no entity: neutral answers, nothing thrown.
-	const auto doorId = static_cast<HE::api::Entity>(door);
+	const auto doorId = static_cast<HE::impl::Entity>(door);
 	CHECK(call("Animation.Sequence.play", { V::ofInt(doorId) })[0].b == false);
 	CHECK(call("Animation.Sequence.duration", { V::ofInt(doorId) })[0].f == 0.0f);
 	CHECK(call("Animation.Sequence.time", { V::ofInt(123456) })[0].f == 0.0f);

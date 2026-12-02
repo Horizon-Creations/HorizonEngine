@@ -128,7 +128,7 @@ TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its ty
 
     HorizonCode::Runtime rt;
     HorizonCode::Runtime::Services svc;
-    svc.apiCtx = [&](HorizonCode::InstanceId self, HE::api::Ctx& out)
+    svc.apiCtx = [&](HorizonCode::InstanceId self, HE::impl::Ctx& out)
     {
         out.world = &world; out.physics = &phys; out.runtime = &rt; out.self = self;
     };
@@ -184,7 +184,7 @@ TEST_CASE("Native classes: a Game Instance class hears onCheatDetected, onFileCh
     host.attach(&svc, nullptr);
     HorizonCode::Runtime rt;
     HorizonCode::Runtime::Services services;
-    services.apiCtx = [&](HorizonCode::InstanceId self, HE::api::Ctx& out) { out.antiCheat = &host; out.self = self; };
+    services.apiCtx = [&](HorizonCode::InstanceId self, HE::impl::Ctx& out) { out.antiCheat = &host; out.self = self; };
     rt.setServices(std::move(services));
 
     HorizonCode::CompiledPtr compiled = HorizonCode::compiledClasses().create("Content/Test/TestWarden.hasset");
@@ -243,9 +243,9 @@ TEST_CASE("Native classes: a native subscriber hears onVariableChanged, and an O
     REQUIRE(inst != 0);
     rt.onVariableChanged = [&](HorizonCode::InstanceId o, const std::string& var, const HorizonCode::Value& old,
                                const HorizonCode::Value& now, const std::vector<uint64_t>& tokens)
-    { HcWatchEvents::dispatch(rt, o, var, old, now, tokens, nullptr, nullptr, nullptr); };
+    { HcWatchEvents::dispatch(rt, o, var, old, now, tokens, nullptr, nullptr); };
 
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.runtime = &rt;
     {
         Engine::detail::CallerScope scope(c);
@@ -275,6 +275,26 @@ TEST_CASE("Native classes: a native subscriber hears onVariableChanged, and an O
     rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(8));
     rt.exchangeState();
     CHECK(listener->object().calls == 1);
+
+    // Without a subscriber the caller subscribes: inside the native class's own
+    // event (self = its instance) that is the class itself.
+    c.self = inst;
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(Engine::Scripting::HorizonCode::watchVariable(Engine::Scripting::gameInstance(), "Score"));
+    }
+    rt.exchangeState();   // the subscription's baseline
+    rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(9));
+    rt.exchangeState();
+    CHECK(listener->object().calls == 2);
+    CHECK(listener->object().newValue == doctest::Approx(9.0f));
+    {
+        Engine::detail::CallerScope scope(c);
+        Engine::Scripting::HorizonCode::unwatchVariable(Engine::Scripting::gameInstance(), "Score");
+    }
+    rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(10));
+    rt.exchangeState();
+    CHECK(listener->object().calls == 2);
 
     HorizonCode::compiledClasses().removeNative(&owner);
 }

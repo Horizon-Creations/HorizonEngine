@@ -112,44 +112,44 @@ One active, template-shaped document (`SaveGameTemplate` asset), saved as `Saves
 | cpp:HE::api::save::defaultTemplate (EngineApi.h 2611-3045) | defaultTemplate() -> String | (internal) | stays HE::save::defaultTemplate | - | remove | Duplicate. |
 | cpp:HE::api::save::setPlayMode (EngineApi.h 2611-3045) | setPlayMode(bool) -> void | (internal) | stays HE::save::setPlayMode | - | remove | Duplicate. |
 | cpp:HE::api::save::inPlayMode (EngineApi.h 2611-3045) | inPlayMode() -> bool | (internal) | stays HE::save::inPlayMode | - | remove | Duplicate. |
-| cabi:HeSaveServices.create | create(host, id) -> bool | Engine::Storage::SaveGame::create | create(id: String) -> bool | - | merge | C ABI removed; merge into create. |
-| cabi:HeSaveServices.load | load(host, id) -> bool | Engine::Storage::SaveGame::load | load(id: String) -> bool | - | merge | merge into load. |
-| cabi:HeSaveServices.write | write(host) -> bool | Engine::Storage::SaveGame::write | write() -> bool | - | merge | merge into write. |
-| cabi:HeSaveServices.close | close(host) -> void | Engine::Storage::SaveGame::close | close() -> void | - | merge | merge into close. |
-| cabi:HeSaveServices.exists | exists(host, id) -> bool | Engine::Storage::SaveGame::exists | exists(id: String) -> bool | - | merge | merge into exists. |
-| cabi:HeSaveServices.removeSave | removeSave(host, id) -> bool | Engine::Storage::SaveGame::remove | remove(id: String) -> bool | - | merge | merge into remove. |
-| cabi:HeSaveServices.activeId | activeId(host, buf, cap) -> int | Engine::Storage::SaveGame::activeId | activeId() -> String | - | merge | Buffer protocol gone. merge into activeId. |
-| cabi:HeSaveServices.listIds | listIds(host, buf, cap) -> int | Engine::Storage::SaveGame::list | list() -> String[] | - | merge | merge into list (name `list`, not `listIds`). |
-| cabi:HeSaveServices.fields | fields(host, buf, cap) -> int | Engine::Storage::SaveGame::fields | fields() -> String[] | - | merge | merge into fields. |
-| cabi:HeSaveServices.setNumber | setNumber(host, field, v: float) -> bool | Engine::Storage::SaveGame::setNumber | setNumber(field: String, value: float) -> bool | - | merge | merge into setNumber. |
-| cabi:HeSaveServices.getNumber | getNumber(host, field, def: float) -> float | Engine::Storage::SaveGame::number | number(field: String, fallback: float) -> float | - | merge | merge into number. |
-| cabi:HeSaveServices.setString | setString(host, field, v) -> bool | Engine::Storage::SaveGame::setString | setString(field: String, value: String) -> bool | - | merge | merge into setString. |
-| cabi:HeSaveServices.getString | getString(host, field, buf, cap) -> int | Engine::Storage::SaveGame::string | string(field: String, fallback: String) -> String | - | merge | C ABI had no default; fallback is the registry behavior. merge into string. |
-| cabi:HeSaveServices.setBool | setBool(host, field, v) -> bool | Engine::Storage::SaveGame::setBool | setBool(field: String, value: bool) -> bool | - | merge | merge into setBool. |
-| cabi:HeSaveServices.getBool | getBool(host, field, def) -> bool | Engine::Storage::SaveGame::boolean | boolean(field: String, fallback: bool) -> bool | - | merge | merge into boolean. |
-| cabi:HeSaveServices.setStructJson | setStructJson(host, field, json) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge | merge into setStruct. |
-| cabi:HeSaveServices.getStructJson | getStructJson(host, field, buf, cap) -> int | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge | merge into structValue. |
-| cabi:HeSaveServices.entitySaveState | entitySaveState(host, entity: u32) -> bool | Engine::Storage::SaveGame::saveEntityState | saveEntityState(entity: Entity) -> bool | Save Entity State | keep | Survivor of the registry `entity.saveState` family (SaveStateComponent). Play-mode and active-save gated. Owner of the registry row `entity.saveState` should point here (or keep it in World::Entity delegating to this). |
-| cabi:HeSaveServices.entityHasSavedState | entityHasSavedState(host, entity: u32) -> bool | Engine::Storage::SaveGame::hasEntityState | hasEntityState(entity: Entity) -> bool | Has Saved State | merge | merge into hasEntityState (same function as the cpp rows). |
-| cabi:HeSaveServices.entityApplySavedState | entityApplySavedState(host, entity: u32) -> bool | Engine::Storage::SaveGame::applyEntityState | applyEntityState(entity: Entity) -> bool | Apply Saved State | keep | Survivor of `entity.applySavedState`. Not the internal HE::entity::applyState. |
-| cabi:he::save::available | available() -> bool | (removed) | - | - | remove | No injected table any more; same for every he::<ns>::available(). |
-| cabi:he::save::create | create(id) -> bool | Engine::Storage::SaveGame::create | create(id: String) -> bool | - | merge | C++ wrapper over the removed C ABI; merge into create. |
-| cabi:he::save::load | load(id) -> bool | Engine::Storage::SaveGame::load | load(id: String) -> bool | - | merge | merge into load. |
-| cabi:he::save::write | write() -> bool | Engine::Storage::SaveGame::write | write() -> bool | - | merge | merge into write. |
-| cabi:he::save::close | close() -> void | Engine::Storage::SaveGame::close | close() -> void | - | merge | merge into close. |
-| cabi:he::save::exists | exists(id) -> bool | Engine::Storage::SaveGame::exists | exists(id: String) -> bool | - | merge | merge into exists. |
-| cabi:he::save::remove | remove(id) -> bool | Engine::Storage::SaveGame::remove | remove(id: String) -> bool | - | merge | merge into remove. |
-| cabi:he::save::activeId | activeId() -> String | Engine::Storage::SaveGame::activeId | activeId() -> String | - | merge | merge into activeId. |
-| cabi:he::save::list | list() -> List<String> | Engine::Storage::SaveGame::list | list() -> String[] | - | merge | merge into list. |
-| cabi:he::save::fields | fields() -> List<String> | Engine::Storage::SaveGame::fields | fields() -> String[] | - | merge | merge into fields. |
-| cabi:he::save::setNumber | setNumber(field, v: float) -> bool | Engine::Storage::SaveGame::setNumber | setNumber(field: String, value: float) -> bool | - | merge | merge into setNumber. |
-| cabi:he::save::getNumber | getNumber(field, def = 0) -> float | Engine::Storage::SaveGame::number | number(field: String, fallback: float) -> float | - | merge | merge into number. |
-| cabi:he::save::setString | setString(field, v) -> bool | Engine::Storage::SaveGame::setString | setString(field: String, value: String) -> bool | - | merge | merge into setString. |
-| cabi:he::save::getString | getString(field) -> String | Engine::Storage::SaveGame::string | string(field: String, fallback: String) -> String | - | merge | merge into string. |
-| cabi:he::save::setBool | setBool(field, v) -> bool | Engine::Storage::SaveGame::setBool | setBool(field: String, value: bool) -> bool | - | merge | merge into setBool. |
-| cabi:he::save::getBool | getBool(field, def = false) -> bool | Engine::Storage::SaveGame::boolean | boolean(field: String, fallback: bool) -> bool | - | merge | merge into boolean. |
-| cabi:he::save::setStructJson | setStructJson(field, json) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge | merge into setStruct. |
-| cabi:he::save::getStructJson | getStructJson(field) -> String | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge | merge into structValue. |
+| cabi:HeSaveServices.create | create(host, id) -> bool | Engine::Storage::SaveGame::create | create(id: String) -> bool | - | merge (done, item 13) | C ABI removed; merge into create. |
+| cabi:HeSaveServices.load | load(host, id) -> bool | Engine::Storage::SaveGame::load | load(id: String) -> bool | - | merge (done, item 13) | merge into load. |
+| cabi:HeSaveServices.write | write(host) -> bool | Engine::Storage::SaveGame::write | write() -> bool | - | merge (done, item 13) | merge into write. |
+| cabi:HeSaveServices.close | close(host) -> void | Engine::Storage::SaveGame::close | close() -> void | - | merge (done, item 13) | merge into close. |
+| cabi:HeSaveServices.exists | exists(host, id) -> bool | Engine::Storage::SaveGame::exists | exists(id: String) -> bool | - | merge (done, item 13) | merge into exists. |
+| cabi:HeSaveServices.removeSave | removeSave(host, id) -> bool | Engine::Storage::SaveGame::remove | remove(id: String) -> bool | - | merge (done, item 13) | merge into remove. |
+| cabi:HeSaveServices.activeId | activeId(host, buf, cap) -> int | Engine::Storage::SaveGame::activeId | activeId() -> String | - | merge (done, item 13) | Buffer protocol gone. merge into activeId. |
+| cabi:HeSaveServices.listIds | listIds(host, buf, cap) -> int | Engine::Storage::SaveGame::list | list() -> String[] | - | merge (done, item 13) | merge into list (name `list`, not `listIds`). |
+| cabi:HeSaveServices.fields | fields(host, buf, cap) -> int | Engine::Storage::SaveGame::fields | fields() -> String[] | - | merge (done, item 13) | merge into fields. |
+| cabi:HeSaveServices.setNumber | setNumber(host, field, v: float) -> bool | Engine::Storage::SaveGame::setNumber | setNumber(field: String, value: float) -> bool | - | merge (done, item 13) | merge into setNumber. |
+| cabi:HeSaveServices.getNumber | getNumber(host, field, def: float) -> float | Engine::Storage::SaveGame::number | number(field: String, fallback: float) -> float | - | merge (done, item 13) | merge into number. |
+| cabi:HeSaveServices.setString | setString(host, field, v) -> bool | Engine::Storage::SaveGame::setString | setString(field: String, value: String) -> bool | - | merge (done, item 13) | merge into setString. |
+| cabi:HeSaveServices.getString | getString(host, field, buf, cap) -> int | Engine::Storage::SaveGame::string | string(field: String, fallback: String) -> String | - | merge (done, item 13) | C ABI had no default; fallback is the registry behavior. merge into string. |
+| cabi:HeSaveServices.setBool | setBool(host, field, v) -> bool | Engine::Storage::SaveGame::setBool | setBool(field: String, value: bool) -> bool | - | merge (done, item 13) | merge into setBool. |
+| cabi:HeSaveServices.getBool | getBool(host, field, def) -> bool | Engine::Storage::SaveGame::boolean | boolean(field: String, fallback: bool) -> bool | - | merge (done, item 13) | merge into boolean. |
+| cabi:HeSaveServices.setStructJson | setStructJson(host, field, json) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge (done, item 13) | merge into setStruct. |
+| cabi:HeSaveServices.getStructJson | getStructJson(host, field, buf, cap) -> int | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge (done, item 13) | merge into structValue. |
+| cabi:HeSaveServices.entitySaveState | entitySaveState(host, entity: u32) -> bool | Engine::Storage::SaveGame::saveEntityState | saveEntityState(entity: Entity) -> bool | Save Entity State | keep (done, item 13) | Survivor of the registry `entity.saveState` family (SaveStateComponent). Play-mode and active-save gated. Owner of the registry row `entity.saveState` should point here (or keep it in World::Entity delegating to this). |
+| cabi:HeSaveServices.entityHasSavedState | entityHasSavedState(host, entity: u32) -> bool | Engine::Storage::SaveGame::hasEntityState | hasEntityState(entity: Entity) -> bool | Has Saved State | merge (done, item 13) | merge into hasEntityState (same function as the cpp rows). |
+| cabi:HeSaveServices.entityApplySavedState | entityApplySavedState(host, entity: u32) -> bool | Engine::Storage::SaveGame::applyEntityState | applyEntityState(entity: Entity) -> bool | Apply Saved State | keep (done, item 13) | Survivor of `entity.applySavedState`. Not the internal HE::entity::applyState. |
+| cabi:he::save::available | available() -> bool | (removed) | - | - | remove (done, item 13) | No injected table any more; same for every he::<ns>::available(). |
+| cabi:he::save::create | create(id) -> bool | Engine::Storage::SaveGame::create | create(id: String) -> bool | - | merge (done, item 13) | C++ wrapper over the removed C ABI; merge into create. |
+| cabi:he::save::load | load(id) -> bool | Engine::Storage::SaveGame::load | load(id: String) -> bool | - | merge (done, item 13) | merge into load. |
+| cabi:he::save::write | write() -> bool | Engine::Storage::SaveGame::write | write() -> bool | - | merge (done, item 13) | merge into write. |
+| cabi:he::save::close | close() -> void | Engine::Storage::SaveGame::close | close() -> void | - | merge (done, item 13) | merge into close. |
+| cabi:he::save::exists | exists(id) -> bool | Engine::Storage::SaveGame::exists | exists(id: String) -> bool | - | merge (done, item 13) | merge into exists. |
+| cabi:he::save::remove | remove(id) -> bool | Engine::Storage::SaveGame::remove | remove(id: String) -> bool | - | merge (done, item 13) | merge into remove. |
+| cabi:he::save::activeId | activeId() -> String | Engine::Storage::SaveGame::activeId | activeId() -> String | - | merge (done, item 13) | merge into activeId. |
+| cabi:he::save::list | list() -> List<String> | Engine::Storage::SaveGame::list | list() -> String[] | - | merge (done, item 13) | merge into list. |
+| cabi:he::save::fields | fields() -> List<String> | Engine::Storage::SaveGame::fields | fields() -> String[] | - | merge (done, item 13) | merge into fields. |
+| cabi:he::save::setNumber | setNumber(field, v: float) -> bool | Engine::Storage::SaveGame::setNumber | setNumber(field: String, value: float) -> bool | - | merge (done, item 13) | merge into setNumber. |
+| cabi:he::save::getNumber | getNumber(field, def = 0) -> float | Engine::Storage::SaveGame::number | number(field: String, fallback: float) -> float | - | merge (done, item 13) | merge into number. |
+| cabi:he::save::setString | setString(field, v) -> bool | Engine::Storage::SaveGame::setString | setString(field: String, value: String) -> bool | - | merge (done, item 13) | merge into setString. |
+| cabi:he::save::getString | getString(field) -> String | Engine::Storage::SaveGame::string | string(field: String, fallback: String) -> String | - | merge (done, item 13) | merge into string. |
+| cabi:he::save::setBool | setBool(field, v) -> bool | Engine::Storage::SaveGame::setBool | setBool(field: String, value: bool) -> bool | - | merge (done, item 13) | merge into setBool. |
+| cabi:he::save::getBool | getBool(field, def = false) -> bool | Engine::Storage::SaveGame::boolean | boolean(field: String, fallback: bool) -> bool | - | merge (done, item 13) | merge into boolean. |
+| cabi:he::save::setStructJson | setStructJson(field, json) -> bool | Engine::Storage::SaveGame::setStruct | setStruct(field: String, value: Json) -> bool | - | merge (done, item 13) | merge into setStruct. |
+| cabi:he::save::getStructJson | getStructJson(field) -> String | Engine::Storage::SaveGame::structValue | structValue(field: String) -> Json | - | merge (done, item 13) | merge into structValue. |
 
 ### Handle over the active document (owner: add it)
 

@@ -385,7 +385,7 @@ struct Host final : HE::ICellHost
 		unloadingMsMax = std::max(unloadingMsMax, ms);
 		unloadingMsSum += ms;
 	}
-	void cellApiCtx(HE::api::Ctx& ctx) override
+	void cellApiCtx(HE::impl::Ctx& ctx) override
 	{
 		ctx.content  = cm;
 		ctx.runtime  = scripts.runtime;

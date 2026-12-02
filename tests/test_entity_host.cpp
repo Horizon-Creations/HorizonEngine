@@ -230,16 +230,16 @@ TEST_CASE("a graph reaches its own entity through the engine API")
 	const InstanceId inst = host.instanceOf(e);
 	REQUIRE(inst != 0);
 
-	HE::api::Ctx c{ &world, nullptr, &cm, nullptr, &rt, inst };
-	CHECK(HE::api::entity::self(c) == static_cast<uint32_t>(e));
-	CHECK(HE::api::entity::owned(c, inst) == static_cast<uint32_t>(e));
+	HE::impl::Ctx c{ &world, nullptr, &cm, nullptr, &rt, inst };
+	CHECK(HE::impl::entity::self(c) == static_cast<uint32_t>(e));
+	CHECK(HE::impl::entity::owned(c, inst) == static_cast<uint32_t>(e));
 
 	// A caller that is not a HorizonCode instance, and an object that owns no
 	// entity, both answer 0 rather than something arbitrary.
-	HE::api::Ctx outside{ &world, nullptr, &cm, nullptr, &rt, 0 };
-	CHECK(HE::api::entity::self(outside) == 0u);
+	HE::impl::Ctx outside{ &world, nullptr, &cm, nullptr, &rt, 0 };
+	CHECK(HE::impl::entity::self(outside) == 0u);
 	const InstanceId plain = rt.add(Graph{});
-	CHECK(HE::api::entity::owned(c, plain) == 0u);
+	CHECK(HE::impl::entity::owned(c, plain) == 0u);
 }
 
 // ── Input routing: the controller is the central point of contact ───────────
@@ -281,8 +281,8 @@ TEST_CASE("input reaches the controller always, and the possessed character too"
 	const InstanceId pawn = rt.add(eventCounter("Input.Jump.Pressed", "got"), {},
 	                               { "Content/Hero.hasset", "PlayerCharacter" });
 
-	HE::api::player::clear();
-	HE::api::player::setControllers({ ctrl });
+	HE::impl::player::clear();
+	HE::impl::player::setControllers({ ctrl });
 
 	// Unpossessed: the controller still handles its own input.
 	rt.fireEvent(ctrl, "Input.Jump.Pressed");
@@ -290,18 +290,18 @@ TEST_CASE("input reaches the controller always, and the possessed character too"
 	CHECK(rt.getVariable(pawn, "got").i == 0);
 
 	// Possessed: BOTH get it — the controller does not go quiet.
-	HE::api::player::possess(ctrl, pawn);
-	CHECK(HE::api::player::possessed(ctrl) == pawn);
+	HE::impl::player::possess(ctrl, pawn);
+	CHECK(HE::impl::player::possessed(ctrl) == pawn);
 	rt.fireEvent(ctrl, "Input.Jump.Pressed");
-	rt.fireEvent(HE::api::player::possessed(ctrl), "Input.Jump.Pressed");
+	rt.fireEvent(HE::impl::player::possessed(ctrl), "Input.Jump.Pressed");
 	CHECK(rt.getVariable(ctrl, "got").i == 2);
 	CHECK(rt.getVariable(pawn, "got").i == 1);
 
 	// A destroyed character must not be fired at — the handle stays in the table
 	// until someone unpossesses, so the liveness check is what covers it.
 	rt.destroy(pawn);
-	CHECK_FALSE(rt.alive(HE::api::player::possessed(ctrl)));
-	HE::api::player::clear();
+	CHECK_FALSE(rt.alive(HE::impl::player::possessed(ctrl)));
+	HE::impl::player::clear();
 }
 
 // ── The class's component list ──────────────────────────────────────────────
@@ -415,8 +415,8 @@ TEST_CASE("a spawned class brings its authored components, and survives a save/l
 	CHECK(reg.get<ColliderComponent>(s.entity).radius == doctest::Approx(2.5f));
 	// …and it is bound to the instance, so the graph can reach it.
 	CHECK(host.entityOf(s.instance) == s.entity);
-	HE::api::Ctx c{ &world, nullptr, &cm, nullptr, &rt, s.instance };
-	CHECK(HE::api::entity::self(c) == static_cast<uint32_t>(s.entity));
+	HE::impl::Ctx c{ &world, nullptr, &cm, nullptr, &rt, s.instance };
+	CHECK(HE::impl::entity::self(c) == static_cast<uint32_t>(s.entity));
 }
 
 // The state a class is in the moment the Content Browser makes one: a graph, a
@@ -790,7 +790,7 @@ TEST_CASE("EntityHost::spawn gives the whole spawned subtree its physics, at the
 // Object node reaches. Lua, Python and generated C++ had no route to it at all:
 // their entity.spawn is ScriptApi::spawn, a bare entity with a name and a
 // transform and nothing else — no mesh, no collider, no body, no logic. These
-// go through HE::api::entity::spawnClass, the row that closed that gap, with
+// go through HE::impl::entity::spawnClass, the row that closed that gap, with
 // the host service wired exactly as both applications wire it.
 
 TEST_CASE("entity.spawnClass hands a script the furnished entity, not a bare one")
@@ -837,7 +837,7 @@ TEST_CASE("entity.spawnClass hands a script the furnished entity, not a bare one
 
 		auto engineCall = [&g](const char* id)
 		{
-			const HE::api::ApiFn* fn = HE::api::find(id);
+			const HE::impl::ApiFn* fn = HE::impl::find(id);
 			REQUIRE(fn != nullptr);
 			Node n; n.type = NodeType::EngineCall; n.s = fn->id; n.hasArg = fn->isExec;
 			for (const auto& p : fn->params)  n.params.push_back({ p.name, p.type, p.isArray });
@@ -870,9 +870,9 @@ TEST_CASE("entity.spawnClass hands a script the furnished entity, not a bare one
 	svc.callApi = [&](InstanceId self, const std::string& id,
 	                  const std::vector<HorizonCode::Value>& args) -> std::vector<HorizonCode::Value>
 	{
-		const HE::api::ApiFn* fn = HE::api::find(id);
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
 		if (!fn) return {};
-		HE::api::Ctx c;
+		HE::impl::Ctx c;
 		c.world = &world; c.physics = &phys; c.content = &cm; c.runtime = &rt;
 		c.self = self; c.entities = &host;
 		return fn->invoke(c, args);
@@ -891,12 +891,12 @@ TEST_CASE("entity.spawnClass hands a script the furnished entity, not a bare one
 	// The Ctx a script call arrives in, assembled member by member — the same
 	// two services the runtime got, so a Create Object node and this row are one
 	// operation rather than two implementations that can drift.
-	HE::api::Ctx c;
+	HE::impl::Ctx c;
 	c.world = &world; c.physics = &phys; c.content = &cm; c.runtime = &rt; c.entities = &host;
 	c.createObject  = svc.createObject;
 	c.destroyObject = svc.destroyObject;
 
-	const HE::api::Entity spawned = HE::api::entity::spawnClass(c, cls, 50.0f, 12.0f, -25.0f);
+	const HE::impl::Entity spawned = HE::impl::entity::spawnClass(c, cls, 50.0f, 12.0f, -25.0f);
 	REQUIRE(spawned != 0u);
 	const Entity ent = static_cast<Entity>(spawned);
 	REQUIRE(world.registry().valid(ent));
@@ -940,15 +940,15 @@ TEST_CASE("entity.spawnClass hands a script the furnished entity, not a bare one
 
 	// spawnClassRotated is the other request, and it is a different one — a
 	// defaulted 0,0,0 could not tell "as authored" from "face north".
-	const HE::api::Entity aimed =
-		HE::api::entity::spawnClassRotated(c, cls, 0.0f, 30.0f, 0.0f, 0.0f, 90.0f, 0.0f);
+	const HE::impl::Entity aimed =
+		HE::impl::entity::spawnClassRotated(c, cls, 0.0f, 30.0f, 0.0f, 0.0f, 90.0f, 0.0f);
 	REQUIRE(aimed != 0u);
 	CHECK(reg.get<TransformComponent>(static_cast<Entity>(aimed)).rotation.y == doctest::Approx(90.0f));
 
 	// And the counterpart: destroying the OBJECT takes its entity with it.
 	const InstanceId aimedInst = host.instanceOf(static_cast<Entity>(aimed));
 	REQUIRE(aimedInst != 0);
-	HE::api::entity::destroyObject(c, static_cast<uint32_t>(aimedInst));
+	HE::impl::entity::destroyObject(c, static_cast<uint32_t>(aimedInst));
 	CHECK_FALSE(reg.valid(static_cast<Entity>(aimed)));
 	CHECK_FALSE(rt.alive(aimedInst));
 }

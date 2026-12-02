@@ -419,14 +419,14 @@ namespace
 // The runtime the streaming rows ask, installed for one test and taken away again.
 struct Installed
 {
-	explicit Installed(HE::CellRuntime* rt) { HE::api::streaming::install(rt); }
-	~Installed() { HE::api::streaming::install(nullptr); }
+	explicit Installed(HE::CellRuntime* rt) { HE::impl::streaming::install(rt); }
+	~Installed() { HE::impl::streaming::install(nullptr); }
 };
 
 using HorizonCode::Value;
-std::vector<Value> callRow(HE::api::Ctx& c, const char* id, std::vector<Value> args)
+std::vector<Value> callRow(HE::impl::Ctx& c, const char* id, std::vector<Value> args)
 {
-	const HE::api::ApiFn* fn = HE::api::find(id);
+	const HE::impl::ApiFn* fn = HE::impl::find(id);
 	REQUIRE(fn != nullptr);
 	return fn->invoke(c, args);
 }
@@ -454,7 +454,7 @@ TEST_CASE("CellRuntime: a script's pin keeps the cells around it loaded, and the
 	world.setCellManifestJson(kManifest);
 	HE::CellRuntime rt(host);
 	const Installed installed(&rt);
-	HE::api::Ctx c{ &world, nullptr, nullptr };
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
 
 	// Cell (2,0) spans absolute x 200..300; its middle, as a script sees it, is -250.
 	const glm::vec3 inCell2{ -250.0f, 0.0f, 50.0f };
@@ -523,8 +523,8 @@ TEST_CASE("CellRuntime: pins go with the session, and the streaming rows answer 
 
 	// Nothing installed (the editor outside Play, an app without a scene): no cell, no
 	// pin, and settled — a teleport gate must not hang where nothing streams.
-	HE::api::streaming::install(nullptr);
-	HE::api::Ctx c{ &world, nullptr, nullptr };
+	HE::impl::streaming::install(nullptr);
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
 	CHECK(callRow(c, "World.Streaming.pin", { Value::ofVec3({ 0.0f, 0.0f, 0.0f }), Value::ofFloat(10.0f) })[0].i == 0);
 	CHECK_FALSE(callRow(c, "World.Streaming.StreamingPin.unpin", { Value::ofInt(1) })[0].b);
 	CHECK_FALSE(callRow(c, "World.Streaming.cellAt", { Value::ofVec3({ 0.0f, 0.0f, 0.0f }) })[0].items[2].b);

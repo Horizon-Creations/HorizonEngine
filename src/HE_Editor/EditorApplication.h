@@ -35,10 +35,9 @@
 #include <HorizonScene/EntityHost.h>
 #include <HorizonScene/AnimatorHost.h>
 #include <HorizonScene/HcCodegen.h>
-#include <HorizonScene/EngineApi.h>   // GameServicesBinding + the fill* functions
+#include <HorizonScene/EngineApi.h>
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected in the preview (no kick)
 #include <HorizonScene/Net/NetGameSession.h>        // the multiplayer session (plan Â§5.6)
-#include <HorizonGameServices.h>      // the C-ABI tables a GameLogic module receives
 #include <SourceControl/GitInstall.h>
 #include <SourceControl/GitProbe.h>
 #ifdef HE_HAVE_LIBSSH2
@@ -635,10 +634,6 @@ protected:
 	void OnRender(float dt)                          override;
 	void OnShutdown()                                override;
 	bool OnEvent(const SDL_Event& event)             override;
-	// Zero outside play mode: a C++ game-logic module has no business ticking
-	// while somebody is building the level. Inside it, the game clock — which
-	// the editor's own pause already holds at zero.
-	float GameLogicDeltaTime(float rawDt)            override;
 
 	std::unique_ptr<IRenderer> CreateRenderer()      override;
 
@@ -659,7 +654,7 @@ private:
 	EditorConfig m_userGraphics;
 	bool         m_graphicsFromProject = false;
 	// The graphics a script's quality rows chose while the preview plays
-	// (HE::api::settings). Kept apart from the open project's settings so that a
+	// (HE::impl::settings). Kept apart from the open project's settings so that a
 	// script never edits, or dirties, the project: the settings host writes here,
 	// syncGraphicsSource and projectShadowSettings read it while active, and
 	// stopping play drops it.
@@ -728,27 +723,6 @@ private:
 	// Never creates instances; only loadScript + getScriptProperties.
 	std::unique_ptr<ScriptEngine> m_propScriptEngine;
 
-	// ── Native C++ game logic (PIE only) ─────────────────────────────────────
-	// The module a C++ project builds from its Source/ folder. Loaded when play
-	// mode starts and unloaded when it ends, so outside a session
-	// logicLoader().logic() is null: the base loop ticks whatever is loaded as
-	// soon as a world exists (Application.cpp), and a module started against the
-	// EDIT world would have had its onStart fired on the scene somebody is
-	// building.
-	//
-	// The tables and their binding must outlive the loaded library, so they live
-	// here — same argument, same layout as GameApplication's block. World and
-	// physics resolve per call (both are replaced on a scene switch and on every
-	// play session), the ContentManager is bound once because it outlives both.
-	HE::api::GameServicesBinding m_gameServicesBinding;
-	HeSaveServices               m_saveServices{};
-	HePhysicsServices            m_physicsServices{};
-	HeInputServices              m_inputServices{};
-	HeContentServices            m_contentServices{};
-	HeAntiCheatServices          m_antiCheatServices{};
-	HeNetServices                m_netServices{};
-	HeHcServices                 m_hcServices{};
-	HeEngineServices             m_engineServices{};
 	// The anti-cheat's event/response side for the preview (docs/anti-cheat-
 	// plan.md §6.2.6): in PREVIEW mode from construction, so a report fires
 	// OnCheatDetected and goes to the log, but nobody is kicked from a session
@@ -778,11 +752,6 @@ private:
 	void dispatchNetEvents();
 	// Open whatever the toolbar asked for, once the play world exists.
 	void startPlayNetSession();
-	// Fill the block above from the editor's own world/physics/content. Called
-	// before every injection — never once at startup: the binding's resolvers
-	// are what make a scene switch transparent, and the umbrella has to point at
-	// tables that were filled for THIS session.
-	void  bindGameServices();
 	// Where the current project's built GameLogic module is, or empty when the
 	// project is not a C++ one or nothing has been built yet.
 	std::filesystem::path builtGameLogicPath();

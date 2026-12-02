@@ -1,6 +1,6 @@
 #pragma once
 // The EnvironmentComponent's fields as X-lists: the single source of truth for
-// its scripting API (HE::api::env, the public World::Environment and
+// its scripting API (HE::impl::env, the public World::Environment and
 // World::Weather, their registry rows and display names) and its scene file
 // (SceneSerializer). Adding a field to the component = adding one row here.
 //   X(member, Name, "Display", …)  →  getter `member()`, setter `set<Name>()`

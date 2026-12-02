@@ -13,10 +13,10 @@
 #include <HorizonScene/FixedStep.h>
 #include <vector>
 
-using HE::api::time::PauseReason;
+using HE::impl::time::PauseReason;
 // Not `tm` and not `clock`: both names are already taken at global scope by the C
 // library (struct tm, ::clock), and an alias would redefine them.
-namespace hetime = HE::api::time;
+namespace hetime = HE::impl::time;
 
 // ═══ The three channels ═══════════════════════════════════════════════════════
 
@@ -314,17 +314,17 @@ TEST_CASE("FixedStep: every step gets the fixed rate, never the frame's own dt")
 
 // ═══ The way in from a script ═════════════════════════════════════════════════
 // Everything above is the C++ API. Lua, Python and HorizonCode never see it —
-// they see the HE::api registry, and a channel with no row in it is a channel no
+// they see the HE::impl registry, and a channel with no row in it is a channel no
 // game can reach. These go through `invoke` rather than calling the functions, so
 // a row wired to the wrong callee fails here rather than in a shipped game.
 
 TEST_CASE("Time registry: every channel of the clock has a way in from a script")
 {
-    using HE::api::Value;
-    HE::api::Ctx c{};
+    using HE::impl::Value;
+    HE::impl::Ctx c{};
     auto call = [&](const char* id, std::vector<Value> args = {})
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         REQUIRE_MESSAGE(fn != nullptr, "missing registry row: ", id);
         return fn->invoke(c, args);
     };
@@ -368,9 +368,9 @@ TEST_CASE("Time registry: a script's resume cannot lift the window's pause")
     // would be able to un-pause a game whose window is still in the background,
     // and the pause-on-focus-loss switch would be a suggestion rather than a
     // rule. Scripts share one channel, with each other and with nobody else.
-    using HE::api::Value;
-    HE::api::Ctx c{};
-    auto call = [&](const char* id){ return HE::api::find(id)->invoke(c, {}); };
+    using HE::impl::Value;
+    HE::impl::Ctx c{};
+    auto call = [&](const char* id){ return HE::impl::find(id)->invoke(c, {}); };
 
     hetime::reset();
     hetime::pause(PauseReason::FocusLost);     // the window, on alt-tab

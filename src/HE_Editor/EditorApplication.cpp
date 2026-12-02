@@ -147,7 +147,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/AnimatorBlendComponent.h>
 #include <HorizonScene/Components/AnimatorStateMachineComponent.h>
 #include <HorizonScene/ScriptContext.h>
-#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable / he::hc::watch delivery
+#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable delivery
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
@@ -313,7 +313,7 @@ namespace fs = std::filesystem;
 
 namespace
 {
-// ── The host half of every HE::api::Ctx this file builds ─────────────────────
+// ── The host half of every HE::impl::Ctx this file builds ─────────────────────
 // The editor's twin of the block in GameApplication.cpp, and deliberately the
 // same shape: what a Ctx carries that belongs to the APPLICATION rather than to
 // the current scene or play session. Filled once in OnInit; the scene-scoped
@@ -364,10 +364,10 @@ HostCtxParts g_host;
 // The only Ctx factory in this file. `self` is the calling HorizonCode instance
 // (0 for everything that is not a graph — the PIE scene-request pump, Lua,
 // Python).
-HE::api::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
+HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
                     uint32_t self = 0)
 {
-	HE::api::Ctx c;
+	HE::impl::Ctx c;
 	c.world         = world;
 	c.physics       = physics;
 	c.content       = content;
@@ -598,7 +598,7 @@ void EditorApplication::OnInit()
 	// An audio-bus pin's dropdown (Settings.Audio.setVolume): the open project's buses.
 	HcEditorUtil::setAudioBusSource([this]
 	{
-		std::vector<std::string> out{ HE::api::settings::kMaster };
+		std::vector<std::string> out{ HE::impl::settings::kMaster };
 		for (const HE::AudioBusDef& d : m_projectManager.currentProject().audioBuses.buses) out.push_back(d.name);
 		return out;
 	});
@@ -648,7 +648,7 @@ void EditorApplication::OnInit()
 	// Rumble reaches the pads through Input, which the script API cannot see.
 	// Installed once; whether a request gets through is the per-frame gate's
 	// call (OnRender), which keeps it shut outside play. Removed in OnShutdown.
-	HE::api::input::setRumbleSink({
+	HE::impl::input::setRumbleSink({
 		[this](float low, float high, uint32_t ms) { return input().rumble(low, high, ms); },
 		[this](float l, float r, uint32_t ms)      { return input().rumbleTriggers(l, r, ms); },
 		[this]()                                   { input().stopRumble(); } });
@@ -2036,8 +2036,7 @@ void EditorApplication::OnInit()
 			       const std::vector<uint64_t>& tokens)
 			{
 				HcWatchEvents::dispatch(m_gameInstance.runtime(), owner, var, old, now, tokens,
-				                        m_scriptContext.get(), &m_scriptInstances,
-				                        logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+				                        m_scriptContext.get(), &m_scriptInstances);
 			};
 		// The session's hooks into this host, the same two the packaged game
 		// binds (GameApplication) — a preview that spawned differently from the
@@ -2070,7 +2069,7 @@ void EditorApplication::OnInit()
 			if (inst == 0) return;
 			const auto& controllers = m_playerHost.controllers();
 			if (controllers.empty()) { m_playerHost.addCharacter(inst); return; }
-			HE::api::player::possess(controllers.front(), inst);
+			HE::impl::player::possess(controllers.front(), inst);
 		});
 		// The same variable source the packaged game binds: EntityHost is what
 		// knows which HorizonCode instance sits on which entity, and the
@@ -2086,8 +2085,7 @@ void EditorApplication::OnInit()
 		m_antiCheat.setEventSink([this](int reportId, const HE::AntiCheat::Report& r) {
 			AntiCheatEvents::dispatch(reportId, r, &m_gameInstance.runtime(), m_editorWorld.get(),
 			                          &m_entityHost, m_antiCheat.replication(),
-			                          m_scriptContext.get(), &m_scriptInstances,
-			                          logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                          m_scriptContext.get(), &m_scriptInstances);
 		});
 		// In the editor "quit" is not closing the editor: a game played in a
 		// viewport is a preview, so its Exit button ends the preview. Parked
@@ -2187,20 +2185,20 @@ void EditorApplication::OnInit()
 		// Copies of one std::function, not a second implementation.
 		svc.createObject  = g_host.createObject;
 		svc.destroyObject = g_host.destroyObject;
-		// EngineCall nodes dispatch through the HE::api registry against the editor
+		// EngineCall nodes dispatch through the HE::impl registry against the editor
 		// world, physics and content — resolved at CALL time, so PIE entering and
 		// leaving play (which creates and destroys the physics world) needs no
 		// rebinding. Outside play mode physics is null and those nodes no-op,
 		// which is the honest answer: nothing is simulating.
 		//
 		// The Ctx a call runs against, for the dispatcher below and for compiled
-		// code calling HE::api directly — one builder, so the two cannot drift.
-		auto callCtx = [this](HorizonCode::InstanceId self) -> HE::api::Ctx {
+		// code calling HE::impl directly — one builder, so the two cannot drift.
+		auto callCtx = [this](HorizonCode::InstanceId self) -> HE::impl::Ctx {
 			// fs/save sandbox: the project's Saved/ directory (follows the loaded
 			// project; setSandboxRoot is a cheap string assign).
 			const std::string& projPath = m_projectManager.currentProject().path;
 			if (!projPath.empty())
-				HE::api::fs::setSandboxRoot(
+				HE::impl::fs::setSandboxRoot(
 					(std::filesystem::path(projPath).parent_path() / "Saved").string());
 			// …and what this project permits, refreshed here for the same reason
 			// and at the same cost. The editor is gated by the SAME block as the
@@ -2210,11 +2208,11 @@ void EditorApplication::OnInit()
 			// have been shipped.
 			{
 				const ProjectData& p = m_projectManager.currentProject();
-				HE::api::perm::Grants g;
+				HE::impl::perm::Grants g;
 				g.files     = p.allowFiles;
 				g.processes = p.allowProcesses;
 				g.network   = p.allowNetwork;
-				HE::api::perm::set(g);
+				HE::impl::perm::set(g);
 			}
 			// The caller travels along: a few rows answer "who am I" — which
 			// entity this object sits on, above all — and world state cannot.
@@ -2226,29 +2224,29 @@ void EditorApplication::OnInit()
 		svc.callApi = [callCtx](HorizonCode::InstanceId self, const std::string& id,
 		                     const std::vector<HorizonCode::Value>& args)
 			-> std::vector<HorizonCode::Value> {
-			const HE::api::ApiFn* fn = HE::api::find(id);
+			const HE::impl::ApiFn* fn = HE::impl::find(id);
 			// An id the registry does not know is almost always an OLD graph whose
 			// EngineCall node names a row that has since been removed or renamed
 			// (widget.create and its three lifecycle siblings, most recently).
 			// Returning {} silently made that look like a call that simply did
 			// nothing. The codegen path already throws on it; only the interpreter
-			// was quiet. Deliberately NOT inside HE::api::find(): nullptr is
+			// was quiet. Deliberately NOT inside HE::impl::find(): nullptr is
 			// ordinary control flow for its other callers, which run per frame
 			// while drawing.
 			if (!fn) {
 				{
-					const std::string hint = HE::api::replacementHint(id);
+					const std::string hint = HE::impl::replacementHint(id);
 					HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (%s) - call skipped", id.c_str(),
 					            hint.empty() ? "removed or renamed?" : hint.c_str());
 				}
 				return {};
 			}
-			HE::api::Ctx c = callCtx(self);
+			HE::impl::Ctx c = callCtx(self);
 			return fn->invoke(c, args);
 		};
-		// Compiled HorizonCode calling HE::api directly (HE::api::Scope) gets
+		// Compiled HorizonCode calling HE::impl directly (Engine::Scripting::HorizonCode::Scope) gets
 		// the Ctx the dispatcher above builds, sandbox and grants included.
-		svc.apiCtx = [callCtx](HorizonCode::InstanceId self, HE::api::Ctx& out) {
+		svc.apiCtx = [callCtx](HorizonCode::InstanceId self, HE::impl::Ctx& out) {
 			out = callCtx(self);
 		};
 		m_gameInstance.runtime().setServices(std::move(svc));
@@ -3124,7 +3122,7 @@ void EditorApplication::appendPlayLog(HE::LogLevel level, const char* message)
 		return;
 	}
 	if (m_playLog.size() >= 2000) return; // cap a runaway error loop of DISTINCT messages
-	m_playLog.push_back({ level, msg, static_cast<float>(HE::api::time::elapsed()), 1 });
+	m_playLog.push_back({ level, msg, static_cast<float>(HE::impl::time::elapsed()), 1 });
 }
 
 #ifdef HE_IMGUI_ENABLED
@@ -3382,7 +3380,7 @@ void EditorApplication::OnRender(float dt)
 	// before the preview start and restart below, so OnInit is held too. The
 	// packaged app and a game's Play session are untouched; auditions and the
 	// weather beds go to the engine directly and are not script sounds.
-	HE::api::audio::setPlaybackHeld(uiLive && !m_isPlaying);
+	HE::impl::audio::setPlaybackHeld(uiLive && !m_isPlaying);
 
 	// ── The multiplayer session, on `m_isPlaying` and NOT on `simulating` ────
 	// Before everything that reads world state (plan §5.2), and deliberately
@@ -3417,7 +3415,7 @@ void EditorApplication::OnRender(float dt)
 		// now (TimerSystem in the frame), and a timer.every started by project
 		// A would otherwise fire into project B's GameInstance as a handle it
 		// never issued. Same reason restartAppPreview cancels.
-		HE::api::timer::cancelAll();
+		HE::impl::timer::cancelAll();
 		m_gameInstance.fireInit();
 		m_appPreviewRestartPending = false;   // it just started; nothing to redo
 		// Say what came of it. "Nothing is previewed" has three possible causes —
@@ -3441,7 +3439,7 @@ void EditorApplication::OnRender(float dt)
 	// a breakpoint or the pause button is the one that has to stop the pads, and
 	// a graph preview in edit mode must never reach them. The game's own pause
 	// (time.pause) stops them too but keeps accepting, for pause-menu clicks.
-	HE::api::input::setRumbleGate(simulating, HE::api::time::isPaused());
+	HE::impl::input::setRumbleGate(simulating, HE::impl::time::isPaused());
 
 	// During play-in-editor, feed the engine clock + input snapshot so time.*/input.*
 	// nodes and scripts read fresh per-frame values (edit mode leaves them untouched).
@@ -3452,10 +3450,10 @@ void EditorApplication::OnRender(float dt)
 		// every consumer below reads exactly that — so a skip would tick the world
 		// straight through the pause. It also freezes elapsed(), which would
 		// otherwise jump the moment play resumes.
-		HE::api::time::advance(simulating ? dt : 0.0f);
+		HE::impl::time::advance(simulating ? dt : 0.0f);
 		// Same ownership rule as the player host below: the Mouse Delta node
 		// reads a movement (and the wheel) only while play mode holds the mouse.
-		HE::api::input::pushSdlSnapshot(
+		HE::impl::input::pushSdlSnapshot(
 			m_playMouseCaptured ? input().mouse().dx : 0.0f,
 			m_playMouseCaptured ? input().mouse().dy : 0.0f,
 			m_playMouseCaptured ? glm::vec2(input().mouse().wheelX, input().mouse().wheel) : glm::vec2(0.0f));
@@ -3472,31 +3470,31 @@ void EditorApplication::OnRender(float dt)
 		// UI-only routing is the stronger form of the same idea and takes
 		// precedence: there gameplay is not being played at all, so the keys and
 		// the pad go too, not just the buttons under the pointer.
-		const auto inputMode = HE::api::input::mode();
-		if (inputMode == HE::api::input::Mode::UIOnly)
+		const auto inputMode = HE::impl::input::mode();
+		if (inputMode == HE::impl::input::Mode::UIOnly)
 		{
-			HE::api::input::setKeysDown({});
-			HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
+			HE::impl::input::setKeysDown({});
+			HE::impl::input::setMouse(HE::impl::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
 		}
 		else if (!m_playMouseCaptured && m_editorWorld &&
 		         m_editorWorld->widgets().pointerOverUI())
-			HE::api::input::setMouse(HE::api::input::mousePosition(),
-			                         HE::api::input::mouseDelta(), 0u,
-			                         HE::api::input::scrollDelta());
+			HE::impl::input::setMouse(HE::impl::input::mousePosition(),
+			                         HE::impl::input::mouseDelta(), 0u,
+			                         HE::impl::input::scrollDelta());
 		// Gamepad snapshot: unlike the mouse it is NOT gated on the capture —
 		// a pad has no cursor to fight ImGui over, so while playing it always
 		// belongs to the game. Pushed from Input's merged frame, filtered.
 		// Under UI-only the pad is the menu's, so gameplay sees it as absent.
-		if (inputMode == HE::api::input::Mode::UIOnly)
+		if (inputMode == HE::impl::input::Mode::UIOnly)
 		{
-			HE::api::input::setGamepad(false, nullptr, 0, nullptr, 0);
+			HE::impl::input::setGamepad(false, nullptr, 0, nullptr, 0);
 		}
 		else
 		{
 			float axes[SDL_GAMEPAD_AXIS_COUNT];
 			for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a)
 				axes[a] = input().gamepadAxisFiltered(static_cast<SDL_GamepadAxis>(a));
-			HE::api::input::setGamepad(input().gamepad().connected,
+			HE::impl::input::setGamepad(input().gamepad().connected,
 			                           axes, SDL_GAMEPAD_AXIS_COUNT,
 			                           input().gamepad().buttons, SDL_GAMEPAD_BUTTON_COUNT);
 		}
@@ -3505,15 +3503,15 @@ void EditorApplication::OnRender(float dt)
 		// snapshot, which drops zone entities again. Only the FULL level switch
 		// and activate stay game-runtime-only (the play snapshot belongs to THIS
 		// scene), consumed loudly so a graph author sees why nothing happened.
-		using Kind = HE::api::scene::RequestKind;
-		for (const auto& r : HE::api::scene::takeRequests())
+		using Kind = HE::impl::scene::RequestKind;
+		for (const auto& r : HE::impl::scene::takeRequests())
 		{
 			// Physics travels in the Ctx, exactly as it does in the packaged
 			// game: a zone request that reaches a row touching physics (and
 			// setZonePosition is one) must find the running simulation, not a
 			// null that turns it into a silent no-op. Null outside play mode is
 			// the honest answer — nothing is simulating then.
-			HE::api::Ctx c = apiCtx(m_editorWorld.get(), m_physicsWorld.get(),
+			HE::impl::Ctx c = apiCtx(m_editorWorld.get(), m_physicsWorld.get(),
 			                        &contentManager());
 			if (r.kindOf() == Kind::Additive && m_editorWorld) // additive zone
 			{
@@ -3530,7 +3528,7 @@ void EditorApplication::OnRender(float dt)
 						("PIE: scene.loadAdditive failed — '" + r.path + "' not found in the project").c_str());
 					continue;
 				}
-				HE::api::scene::ZoneInfo info;
+				HE::impl::scene::ZoneInfo info;
 				info.path = r.path;
 				info.entities.reserve(created.size());
 				for (entt::entity e : created) info.entities.push_back((uint32_t)e);
@@ -3540,9 +3538,9 @@ void EditorApplication::OnRender(float dt)
 					if (h && h->parent == m_editorWorld->rootEntity()) { info.root = (uint32_t)e; break; }
 				}
 				if (info.root == 0 && !created.empty()) info.root = (uint32_t)created.front();
-				HE::api::scene::noteZoneLoaded(r.zone, std::move(info));
-				if (r.pos != glm::vec3(0.0f)) HE::api::scene::setZonePosition(c, r.zone, r.pos);
-				if (r.hidden)                 HE::api::scene::setZoneVisible(c, r.zone, false);
+				HE::impl::scene::noteZoneLoaded(r.zone, std::move(info));
+				if (r.pos != glm::vec3(0.0f)) HE::impl::scene::setZonePosition(c, r.zone, r.pos);
+				if (r.hidden)                 HE::impl::scene::setZoneVisible(c, r.zone, false);
 				// A streamed-in zone gets physics too, or the level it adds is
 				// scenery: the player walks through its walls and falls through
 				// its floor. Per created entity rather than a walk from the
@@ -3562,7 +3560,7 @@ void EditorApplication::OnRender(float dt)
 			}
 			else if (r.kindOf() == Kind::UnloadZone && m_editorWorld) // unload zone
 			{
-				if (const auto* z = HE::api::scene::zoneInfo(r.zone))
+				if (const auto* z = HE::impl::scene::zoneInfo(r.zone))
 				{
 					auto& reg = m_editorWorld->registry();
 					// The bodies go back in a pass of their OWN, before anything
@@ -3579,11 +3577,11 @@ void EditorApplication::OnRender(float dt)
 					for (uint32_t id : z->entities)
 						if (reg.valid((entt::entity)id))
 							ScriptApi::destroy(*m_editorWorld, id);
-					HE::api::scene::noteZoneUnloaded(r.zone);
+					HE::impl::scene::noteZoneUnloaded(r.zone);
 				}
 			}
-			else if (r.kindOf() == Kind::ZoneVisible)  HE::api::scene::setZoneVisible(c, r.zone, r.flag);
-			else if (r.kindOf() == Kind::ZonePosition) HE::api::scene::setZonePosition(c, r.zone, r.pos);
+			else if (r.kindOf() == Kind::ZoneVisible)  HE::impl::scene::setZoneVisible(c, r.zone, r.flag);
+			else if (r.kindOf() == Kind::ZonePosition) HE::impl::scene::setZonePosition(c, r.zone, r.pos);
 			else
 				HE_LOG_WARN(Editor, "%s",
 					("scene." + std::string(r.kindOf() == Kind::Switch ? "load" : "activate")
@@ -3607,7 +3605,7 @@ void EditorApplication::OnRender(float dt)
 	// camera rig, particles, weather, animation, the day-night cycle) freezes
 	// without a second gate. What needs the explicit `simulating` below is only
 	// what runs per frame regardless of dt: script callbacks and the hosts.
-	const float gameDt = m_isPlaying ? HE::api::time::deltaTime() : dt;
+	const float gameDt = m_isPlaying ? HE::impl::time::deltaTime() : dt;
 
 	// What last frame's edit did to a placed prefab, before anything else
 	// reads the override list this frame (the Details panel lists it).
@@ -4309,7 +4307,7 @@ void EditorApplication::OnRender(float dt)
 			// shrugged off turned a preview into catch-up steps forever.
 			HE::advanceFixedSteps(m_physicsAccum, gameDt,
 			                      m_projectManager.currentProject().settings.physics.fixedDt(),
-			                      HE::api::time::timeScale(),
+			                      HE::impl::time::timeScale(),
 			                      [&](float step){ m_physicsWorld->step(*m_editorWorld, step); });
 		}
 
@@ -4459,7 +4457,7 @@ void EditorApplication::OnRender(float dt)
 				// mouse button you want" works in a menu with a free cursor.
 				// The host silences every action while it listens.
 				MouseFrame playerMouse = m_playMouseCaptured ? input().mouse() : MouseFrame{};
-				if (!m_playMouseCaptured && m_uiPointerValid && HE::api::input::isRebinding())
+				if (!m_playMouseCaptured && m_uiPointerValid && HE::impl::input::isRebinding())
 					playerMouse.buttons = input().mouse().buttons;
 				// A cutscene with Lock Player Input silences it like a pause.
 				m_playerHost.tick(input(), gameDt, playerMouse,
@@ -4613,13 +4611,13 @@ void EditorApplication::OnRender(float dt)
 			// the call: processPointer still has to run with an invalid pointer,
 			// because that is what clears a hover the UI is already showing.
 			const bool uiTakesInput =
-				HE::api::input::mode() != HE::api::input::Mode::GameOnly;
+				HE::impl::input::mode() != HE::impl::input::Mode::GameOnly;
 			const bool uiPointerLive = m_uiPointerValid && !m_playMouseCaptured && uiTakesInput;
 			// A rebind that is listening owns every button (input.rebindBegin):
 			// the UI keeps its hover but hears no press, Back, Tab or
 			// navigation, or the press being captured would also activate the
 			// focused "Rebind" button again. Same rule as the packaged game.
-			const bool rebinding = HE::api::input::isRebinding();
+			const bool rebinding = HE::impl::input::isRebinding();
 			const bool uiDown    = m_uiPointerDown && !rebinding;
 			const bool uiWantsPointer = m_editorWorld->widgets().processPointer(
 				m_uiViewportW, m_uiViewportH, m_uiPointerX, m_uiPointerY,
@@ -5179,14 +5177,14 @@ void EditorApplication::OnRender(float dt)
 			// the whole list anew every frame.
 			m_lastDebugLines.assign(dbg.lines().begin(), dbg.lines().end());
 			const std::size_t editorLines = m_lastDebugLines.size();
-			HE::api::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
+			HE::impl::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
 			if (!show.scriptDebug) m_lastDebugLines.resize(editorLines);
 			renderer()->SetDebugLines(m_lastDebugLines);
 		}
 		else
 		{
 			m_lastDebugLines.clear();
-			HE::api::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
+			HE::impl::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
 			renderer()->SetDebugLines(m_lastDebugLines);
 			m_mcpGizmoLineBegin = m_mcpGizmoLineEnd = 0;
 		}
@@ -5654,12 +5652,11 @@ void EditorApplication::dispatchNetEvents()
 	NetGameSession::Event ev;
 	while (m_netSession.takeEvent(ev))
 		NetEvents::dispatch(ev, &m_gameInstance.runtime(), m_editorWorld.get(),
-		                    m_scriptContext.get(), &m_scriptInstances,
-		                    logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+		                    m_scriptContext.get(), &m_scriptInstances);
 
 	// The packaged game's HTTP drain (GameApplication::dispatchNetEvents), so a
 	// request made in Play is answered in Play too.
-	for (int ticket = 0; HE::api::http::takeFinished(ticket);)
+	for (int ticket = 0; HE::impl::http::takeFinished(ticket);)
 		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_editorWorld.get(),
 		                        m_scriptContext.get(), &m_scriptInstances);
 
@@ -5671,8 +5668,7 @@ void EditorApplication::dispatchNetEvents()
 		while (props->takeNotification(rep))
 			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
 			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances,
-			                       logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                       m_scriptContext.get(), &m_scriptInstances);
 	}
 
 	// ── Remote calls, after OnRep and still before the script tick ──
@@ -5689,8 +5685,7 @@ void EditorApplication::dispatchNetEvents()
 		while (rpc->takeCall(call))
 			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
 			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances,
-			                       logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                       m_scriptContext.get(), &m_scriptInstances);
 	}
 }
 
@@ -14489,7 +14484,7 @@ void EditorApplication::setupMcpTools()
 
 	HE::Ed::registerHcTools(m_mcp->registry(), std::move(hc));
 
-	// The engine's own API, one tool per pure row of HE::api::registry(). No
+	// The engine's own API, one tool per pure row of HE::impl::registry(). No
 	// list here: what the engine registers is what a client can call, and the
 	// rows that CHANGE the world are refused by the policy in McpToolsApi.cpp
 	// rather than by an omission somebody has to maintain.
@@ -16496,7 +16491,7 @@ void EditorApplication::updatePlayCameraController(float dt)
 	Entity possessed = entt::null;
 	for (const HorizonCode::InstanceId ctrl : m_playerHost.controllers())
 	{
-		const HorizonCode::InstanceId pawn = HE::api::player::possessed(ctrl);
+		const HorizonCode::InstanceId pawn = HE::impl::player::possessed(ctrl);
 		if (pawn != 0 && (possessed = m_entityHost.entityOf(pawn)) != entt::null) break;
 	}
 	// Physics only exists while playing, and this whole function is gated on
@@ -16589,7 +16584,7 @@ void EditorApplication::setPlayMode(bool play)
 	// Same reasoning for the input routing: it is session state. A game that
 	// stopped while its pause menu was up left the mode on UI-only, and without
 	// this the NEXT session would start with gameplay deaf for no visible reason.
-	HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
+	HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
 
 	const std::filesystem::path snapshot =
 		std::filesystem::temp_directory_path() / "he_play_snapshot.hescene_bin";
@@ -16604,10 +16599,10 @@ void EditorApplication::setPlayMode(bool play)
 			return;
 		}
 		m_isPlaying = true;
-		HE::api::time::reset(); // play-relative clock (elapsed/frameCount start at 0)
+		HE::impl::time::reset(); // play-relative clock (elapsed/frameCount start at 0)
 		// Open now rather than at the next frame's gate feed, or a rumble from
 		// BeginPlay/OnInit, which run before that frame, would be refused.
-		HE::api::input::setRumbleGate(true, false);
+		HE::impl::input::setRumbleGate(true, false);
 		// Capture warnings/errors for the post-PIE report.
 		{
 			std::lock_guard<std::mutex> lk(m_playLogMutex);
@@ -16624,23 +16619,23 @@ void EditorApplication::setPlayMode(bool play)
 
 		// fs/save sandbox: the project's Saved/ dir. Set HERE — before OnInit and
 		// the script starts below — because Lua/Python dispatch straight into the
-		// HE::api registry without the HC callApi lambda that also assigns it; in
+		// HE::impl registry without the HC callApi lambda that also assigns it; in
 		// a pure Lua/Python project this is the only place the root gets a value.
 		{
 			const std::string& projPath = m_projectManager.currentProject().path;
 			if (!projPath.empty())
-				HE::api::fs::setSandboxRoot(
+				HE::impl::fs::setSandboxRoot(
 					(std::filesystem::path(projPath).parent_path() / "Saved").string());
 		}
 		// The player's settings from that sandbox's prefs, as the packaged game
 		// reads them at start — so a session begins from what was SAVED, not from
 		// the last session's unsaved slider moves. Applied below with the buses.
-		HE::api::settings::load();
+		HE::impl::settings::load();
 		// Savegames: PIE mirrors the packaged game — the project's default
 		// template resolves save.create(), and the play-mode gate opens for the
 		// entity save-state API. Mirrored teardown below.
-		HE::api::save::setDefaultTemplate(m_projectManager.currentProject().defaultSaveTemplate);
-		HE::api::save::setPlayMode(true);
+		HE::impl::save::setDefaultTemplate(m_projectManager.currentProject().defaultSaveTemplate);
+		HE::impl::save::setPlayMode(true);
 
 		// GameInstance OnInit fires first — before scripts, the level and any
 		// widgets — mirroring the packaged game's "before anything loads".
@@ -16684,7 +16679,7 @@ void EditorApplication::setPlayMode(bool play)
 		// initialize(), together with the hold that keeps a body from falling through
 		// a floor whose cell is not built yet — the game's order in startPhysics.
 		if (!m_playCells) m_playCells = std::make_unique<PlayCellStreaming>(contentManager());
-		m_playCells->setApiCtx([this](HE::api::Ctx& c)
+		m_playCells->setApiCtx([this](HE::impl::Ctx& c)
 		{
 			c = apiCtx(m_editorWorld.get(), m_physicsWorld.get(), &contentManager());
 		});
@@ -16707,7 +16702,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_playCells->begin([this] { return m_physicsWorld.get(); });
 		// The script API's streaming group (cellAt, isSettled, pin) asks this runtime
 		// while the session plays; taken away again at Stop. Before any script runs.
-		HE::api::streaming::install(&m_playCells->runtime());
+		HE::impl::streaming::install(&m_playCells->runtime());
 		m_physicsWorld->setRegionHold([this](const glm::vec3& p)
 		{
 			return m_editorWorld && HE::cellHolds(m_playCells->runtime().streamer(), *m_editorWorld, p);
@@ -16740,7 +16735,7 @@ void EditorApplication::setPlayMode(bool play)
 		// NOT applied: the window is the editor's, and a settings menu tried in
 		// the preview must not take the editor fullscreen.
 		{
-			HE::api::settings::Host host;
+			HE::impl::settings::Host host;
 			host.stickDeadzone = playStickDeadzone();
 			input().stickDeadzone   = playStickDeadzone();
 			input().triggerDeadzone = playTriggerDeadzone();
@@ -16750,7 +16745,7 @@ void EditorApplication::setPlayMode(bool play)
 			// the choice is recorded only: no applyDisplay.
 			host.displayModes = [this]
 			{
-				std::vector<HE::api::settings::DisplayMode> out;
+				std::vector<HE::impl::settings::DisplayMode> out;
 				if (window())
 					for (const HE::Window::DisplayModeInfo& m : window()->GetFullscreenModes())
 						out.push_back({ m.width, m.height, m.refreshRate });
@@ -16758,7 +16753,7 @@ void EditorApplication::setPlayMode(bool play)
 			};
 			host.windowResolution = [this]
 			{
-				HE::api::settings::DisplayMode m;
+				HE::impl::settings::DisplayMode m;
 				if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
 				{
 					SDL_GetWindowSizeInPixels(w, &m.width, &m.height);
@@ -16771,7 +16766,7 @@ void EditorApplication::setPlayMode(bool play)
 			{
 				if (!m_audioEngine.isInitialized()) return;
 				const float gain = volume.value_or(1.0f);
-				if (bus == HE::api::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
+				if (bus == HE::impl::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
 				m_audioEngine.setBusPlayerGain(bus, gain);
 			};
 			host.buses = [this]
@@ -16806,13 +16801,13 @@ void EditorApplication::setPlayMode(bool play)
 			// Upscaler and frame generation: answered from the editor's renderer, so a
 			// settings menu lists what the machine runs; the choice is recorded, not
 			// applied (the viewport's AA stays the Preferences one, like VSync).
-			host.upscaler    = HE::api::settings::upscalerNameOf(m_editorConfig.AntiAliasing);
+			host.upscaler    = HE::impl::settings::upscalerNameOf(m_editorConfig.AntiAliasing);
 			host.renderScale = m_editorConfig.RenderScale;
 			host.frameGeneration = m_editorConfig.FrameGeneration;
 			host.frameGenerationDynamic = m_editorConfig.FrameGenerationDynamic;
 			host.graphicsSupport = [this]
 			{
-				HE::api::settings::GraphicsSupport g;
+				HE::impl::settings::GraphicsSupport g;
 				IRenderer* const r = renderer();
 				if (!r) return g;
 				const IRenderer::Capabilities c = r->GetCapabilities();
@@ -16826,7 +16821,7 @@ void EditorApplication::setPlayMode(bool play)
 				g.antiLag = c.supportsAntiLag;
 				return g;
 			};
-			HE::api::settings::install(std::move(host));
+			HE::impl::settings::install(std::move(host));
 		}
 
 		// Initialise script context and start all enabled scripts
@@ -16841,7 +16836,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_scriptContext->setQuitHandler([this]{ m_playStopRequested = true; });
 		// What a text script cannot reach on its own, the same set the packaged
 		// game binds in GameApplication::startScripts. Without it a Lua or Python
-		// call lands in HE::api with audio, runtime and entity host null, which
+		// call lands in HE::impl with audio, runtime and entity host null, which
 		// is not an error there but a neutral no-op — audio.* would be silent and
 		// entity.spawnClass dead in exactly the two languages it exists for.
 		// The entity host is handed over BEFORE begin() below, which is safe: it
@@ -16973,14 +16968,14 @@ void EditorApplication::setPlayMode(bool play)
 		// (onStop, Destruct, OnShutdown) still runs, and none of them may start
 		// a buzz that nothing is left to stop — a `duration <= 0` rumble would
 		// otherwise run until the next Play.
-		HE::api::input::setRumbleGate(false, false);
+		HE::impl::input::setRumbleGate(false, false);
 		// The player's settings end with the session: hooks down (they capture
 		// `this`), and the editor's own deadzone and the project's mixer back.
 		// The values stay in memory, unused, until the next Play reloads them.
 		// Their camera half needs no undo: nothing drives a rig outside play.
-		if (HE::api::settings::installed())
+		if (HE::impl::settings::installed())
 		{
-			HE::api::settings::uninstall();
+			HE::impl::settings::uninstall();
 			m_playQualityActive = false;   // the viewport goes back to the project's graphics
 			input().stickDeadzone   = m_editorConfig.GamepadStickDeadzone;
 			input().triggerDeadzone = m_editorConfig.GamepadTriggerDeadzone;
@@ -16999,15 +16994,9 @@ void EditorApplication::setPlayMode(bool play)
 		// scripts, while their runtime is intact.
 		dispatchNetEvents();
 		m_netSession.setWorld(nullptr);
-		// The native module goes FIRST: its onStop runs against the world it was
-		// started on, and everything below this line takes that world apart. The
-		// module is unloaded rather than parked, so outside a play session
-		// logicLoader().logic() is null and the base loop has nothing to tick.
-		if (logicLoader().isLoaded())
-			logicLoader().unload(*m_editorWorld);
-		// The Game Instance's runtime outlives the session; the module's
-		// subscriptions (he::hc::watch) must not.
-		HcWatchEvents::dropNative(m_gameInstance.runtime());
+		// The game library stays loaded: instances of its classes (the Game
+		// Instance among them) may outlive the session, and their code is in it.
+		// Build and Reload swaps it during a session.
 
 		// Runs stopped at a breakpoint die with the session: the GameInstance's
 		// runtime outlives it, and a stopped run of the GameInstance would
@@ -17061,11 +17050,11 @@ void EditorApplication::setPlayMode(bool play)
 		}
 		// PIE-loaded zones die with the snapshot restore below — drop the table
 		// so stale zone ids don't survive into the next play session.
-		HE::api::scene::clearZones();
+		HE::impl::scene::clearZones();
 		// The active save dies with the session too (the old KV store leaked
 		// across PIE runs and even project switches); the play-mode gate closes.
-		HE::api::save::close();
-		HE::api::save::setPlayMode(false);
+		HE::impl::save::close();
+		HE::impl::save::setPlayMode(false);
 		// …and the three other process-wide tables a play session can fill. They
 		// are statics in EngineApi, so without this every PIE run leaks: the
 		// timers of the last one keep counting, its file watches keep stat-ing,
@@ -17073,13 +17062,13 @@ void EditorApplication::setPlayMode(bool play)
 		// simply refuses until the editor is restarted. The packaged host does the
 		// same three at shutdown — a play session IS that host's whole life, and
 		// so is the preferences' last write, the quit of a game.
-		HE::api::timer::cancelAll();
-		HE::api::fs::clearWatches();
-		HE::api::db::closeAll();
-		HE::api::prefs::flush();
+		HE::impl::timer::cancelAll();
+		HE::impl::fs::clearWatches();
+		HE::impl::db::closeAll();
+		HE::impl::prefs::flush();
 		// The streaming group's runtime belongs to the session too; its pins went with
 		// the cells (PlayCellStreaming::end → CellRuntime::clear).
-		HE::api::streaming::install(nullptr);
+		HE::impl::streaming::install(nullptr);
 
 		// The entity host borrows the physics world and end() deliberately does
 		// not clear that pointer (the apps set it before begin()), so it is
@@ -17187,7 +17176,7 @@ void EditorApplication::stopAppPreview()
 	// The timers the old OnInit started die with it: now that the preview
 	// dispatches them (TimerSystem in the frame), a timer.every left standing
 	// would fire into the restarted graph as a handle it never issued.
-	HE::api::timer::cancelAll();
+	HE::impl::timer::cancelAll();
 	// So do its sounds. A looping Play Sound in OnInit otherwise kept playing
 	// through every rebuild (one more copy each time) and through Close Project
 	// into the Hub. All of them, as leaving play mode does: the engine does not
@@ -17284,7 +17273,7 @@ void EditorApplication::endProjectRuntime()
 	// again; it stayed keyed to that path and the reopened app showed nothing.
 	m_appUiStartedFor.clear();
 	m_appPreviewRestartPending = false;
-	HE::api::timer::cancelAll();
+	HE::impl::timer::cancelAll();
 	// Edit-mode sounds (the weather beds, an audition) are the project's too.
 	WeatherAudio::stop(m_weatherAudio, m_audioEngine);
 	m_audioEngine.stopAll();
@@ -18199,49 +18188,7 @@ std::string EditorApplication::levelScriptKeyForCurrentScene()
 	return levelScriptKeyForUuid(sceneUuidForPath(rel.generic_string()));
 }
 
-// The gate on m_isPlaying is the load-bearing half: outside play mode the editor
-// never calls time::advance at all, so deltaTime() would hand back whatever the
-// last play session left behind and C++ game logic would tick through edit mode
-// on a stale number.
-float EditorApplication::GameLogicDeltaTime(float rawDt)
-{
-	(void)rawDt;
-	return m_isPlaying ? HE::api::time::deltaTime() : 0.0f;
-}
-
 // ── Native C++ game logic in PIE ────────────────────────────────────────────
-
-void EditorApplication::bindGameServices()
-{
-	// Resolvers, not pointers, for the two things a play session replaces: the
-	// physics world is rebuilt on every Play and the editor world is what a
-	// scene switch clears. The ContentManager belongs to the Application and
-	// outlives both, so it is bound flat — the same split GameApplication makes,
-	// and the reason it is worth repeating is that getting it wrong leaves a
-	// dangling pointer inside a loaded dylib.
-	m_gameServicesBinding.world   = [this]() { return m_editorWorld.get(); };
-	m_gameServicesBinding.physics = [this]() { return m_physicsWorld.get(); };
-	m_gameServicesBinding.content = &contentManager();
-	m_gameServicesBinding.antiCheat = [this]() { return &m_antiCheat; };
-	m_gameServicesBinding.runtime   = [this]() { return &m_gameInstance.runtime(); };
-	m_gameServicesBinding.entities  = [this]() { return &m_entityHost; };
-	HE::api::fillSaveServices(m_saveServices, &m_gameServicesBinding);
-	HE::api::fillPhysicsServices(m_physicsServices, &m_gameServicesBinding);
-	HE::api::fillInputServices(m_inputServices, &m_gameServicesBinding);
-	HE::api::fillContentServices(m_contentServices, &m_gameServicesBinding);
-	HE::api::fillAntiCheatServices(m_antiCheatServices, &m_gameServicesBinding);
-	HE::api::fillNetServices(m_netServices, &m_gameServicesBinding);
-	HE::api::fillHcServices(m_hcServices, &m_gameServicesBinding);
-	m_engineServices            = {};
-	m_engineServices.abiVersion = HE_SERVICES_ABI_VERSION;
-	m_engineServices.save       = &m_saveServices;
-	m_engineServices.physics    = &m_physicsServices;
-	m_engineServices.input      = &m_inputServices;
-	m_engineServices.content    = &m_contentServices;
-	m_engineServices.anticheat  = &m_antiCheatServices;
-	m_engineServices.net        = &m_netServices;
-	m_engineServices.hc         = &m_hcServices;
-}
 
 std::filesystem::path EditorApplication::builtGameLogicPath()
 {
@@ -18266,8 +18213,8 @@ void EditorApplication::startGameLogic()
 				"Build and Reload Game Logic to compile the project's Source/ folder");
 		return;
 	}
-	bindGameServices();
-	if (logicLoader().loadAndStart(lib, *m_editorWorld, &m_engineServices))
+	if (logicLoader().isLoaded()) return;   // kept from an earlier session (see play stop)
+	if (logicLoader().load(lib))
 		HE_LOG_INFO(Editor, "%s",
 			("EditorApplication: native game logic started (" +
 			 lib.filename().string() + ")").c_str());
@@ -18281,14 +18228,7 @@ bool EditorApplication::reloadGameLogic()
 	const std::filesystem::path lib = builtGameLogicPath();
 	if (lib.empty()) return false;
 
-	bindGameServices();
-	// The fresh image subscribes again in its onStart; what the old one asked
-	// for goes with it.
-	HcWatchEvents::dropNative(m_gameInstance.runtime());
-	// One call, because the sequence is the trap: reload() alone hands the fresh
-	// image no service tables and every he::* call in it becomes a silent no-op
-	// (GameLogicLoader.h).
-	if (!logicLoader().reloadAndStart(lib, *m_editorWorld, &m_engineServices))
+	if (!logicLoader().reload(lib))
 	{
 		HE_LOG_ERROR(Editor, "%s",
 			("EditorApplication: game logic reload failed — nothing is loaded now (" +
@@ -18312,7 +18252,7 @@ void EditorApplication::OnShutdown()
 	ProjectPreflight::shutdown();   // joins a still-running engine-content check
 	// Preferences changed since their last interval write (an application's
 	// GameInstance runs without Play), written on quit like the game's.
-	HE::api::prefs::flush();
+	HE::impl::prefs::flush();
 	// Give the network back what a session took, FIRST and synchronously: the
 	// UPnP port forward, the IPv6 pinhole, the directory entry. A user who quits
 	// while hosting never presses "leave", and none of those clean themselves up
@@ -18329,11 +18269,11 @@ void EditorApplication::OnShutdown()
 
 	// Shut the gate (stops the pads) while the sink still points at a live
 	// Input, then take the sink down — it captures `this`.
-	HE::api::input::setRumbleGate(false, false);
-	HE::api::input::setRumbleSink({});
+	HE::impl::input::setRumbleGate(false, false);
+	HE::impl::input::setRumbleSink({});
 	// A PIE session's settings hooks capture `this` too (normally already gone
 	// with the session).
-	HE::api::settings::uninstall();
+	HE::impl::settings::uninstall();
 
 	// The recovery snapshot goes only when this is the exit the user asked for:
 	// the UI's quit (after the unsaved-changes prompt — saved, or "Don't Save"
@@ -18362,13 +18302,6 @@ void EditorApplication::OnShutdown()
 	EditorUI::joinPendingExport();
 	EditorUI::joinPendingGameLogicBuild();
 
-	// Quitting straight out of a play session: the native module has to be let
-	// go while the world it was started on is still there, because unload() runs
-	// its onStop against that world. m_editorWorld is a member of THIS object
-	// and the loader a member of the base — the base is destroyed last, so
-	// waiting for either destructor would mean calling onStop on a dead world.
-	if (logicLoader().isLoaded() && m_editorWorld)
-		logicLoader().unload(*m_editorWorld);
 
 	// Which docked panels were open. Written as it changes during the session;
 	// this catches a toggle made in the last half-second before quitting. Before
@@ -18449,7 +18382,6 @@ void EditorApplication::OnShutdown()
 	// below, which returns early in a headless build.
 	if (m_scriptContext) m_scriptContext->setHostServices({});
 	g_host = {};
-	HcWatchEvents::dropNative(m_gameInstance.runtime());
 	m_gameInstance.runtime().onVariableChanged = nullptr;
 	// The sink captured `this` and names the script context; drop it here, for
 	// the reason the block above gives.
@@ -18783,7 +18715,7 @@ bool EditorApplication::OnEvent(const SDL_Event& event)
 					// a dialog is — see the twin in GameApplication. Only for a
 					// drop that actually reached the application: a file let go
 					// over the Outliner was never handed to it.
-					for (const std::string& p : m_dropPaths) HE::api::fs::grantPath(p);
+					for (const std::string& p : m_dropPaths) HE::impl::fs::grantPath(p);
 					wm.processDrop(m_uiViewportW, m_uiViewportH, m_dropX, m_dropY,
 					               m_dropPaths);
 				}
@@ -18965,9 +18897,9 @@ bool EditorApplication::OnEvent(const SDL_Event& event)
 	// which consumes the key, so the capture's own Escape check never sees it.
 	// Same order as the packaged game.
 	if (m_isPlaying && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-	    && event.key.key == SDLK_ESCAPE && HE::api::input::isRebinding())
+	    && event.key.key == SDLK_ESCAPE && HE::impl::input::isRebinding())
 	{
-		HE::api::input::rebindCancel();
+		HE::impl::input::rebindCancel();
 		return true;
 	}
 

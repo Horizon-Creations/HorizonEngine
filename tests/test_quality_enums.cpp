@@ -19,14 +19,14 @@ namespace {
 // engine:HardwareProperty it replaced is gone, Platform step).
 const char* hardwareProperty()
 {
-    REQUIRE(HE::api::find("Platform.Hardware.info") != nullptr);
+    REQUIRE(HE::impl::find("Platform.Hardware.info") != nullptr);
     return "engine:Platform.Hardware.HardwareProperty";
 }
 } // namespace
 
 TEST_CASE("Quality enums: one pair, the public API's, numbered like HE::QualityLevel")
 {
-    REQUIRE(HE::api::find("Settings.Graphics.level") != nullptr);   // HorizonScene registers its enums
+    REQUIRE(HE::impl::find("Settings.Graphics.level") != nullptr);   // HorizonScene registers its enums
     TypeRegistry& reg = TypeRegistry::instance();
     HE::EnumDef level, setting;
     REQUIRE(reg.getEnum("engine:Settings.Graphics.QualityLevel", level));
@@ -116,15 +116,15 @@ QualityLevel levelOf(QualitySetting s, const HE::ProjectSettings& p)
 
 struct Clean
 {
-    Clean()  { HE::api::settings::uninstall(); HE::api::settings::resetToDefaults(); }
-    ~Clean() { HE::api::settings::uninstall(); HE::api::settings::resetToDefaults(); }
+    Clean()  { HE::impl::settings::uninstall(); HE::impl::settings::resetToDefaults(); }
+    ~Clean() { HE::impl::settings::uninstall(); HE::impl::settings::resetToDefaults(); }
 };
 struct Recorder
 {
     HE::ProjectGraphics graphics; HE::ProjectShadowSettings shadows; int calls = 0;
-    HE::api::settings::Host host()
+    HE::impl::settings::Host host()
     {
-        HE::api::settings::Host h;
+        HE::impl::settings::Host h;
         h.applyQuality = [this](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
         { ++calls; graphics = g; shadows = s; };
         return h;
@@ -229,8 +229,8 @@ TEST_CASE("Quality levels: the settings rows work in levels, over the player sto
 {
     Clean clean;
     Recorder rec;
-    HE::api::settings::install(rec.host());
-    namespace S = HE::api::settings;
+    HE::impl::settings::install(rec.host());
+    namespace S = HE::impl::settings;
 
     // The project's own values: textures read High (the lowest row with value 2).
     CHECK(S::qualityLevel(areaIndex(QualitySetting::Textures)) == kHigh);
@@ -276,11 +276,11 @@ TEST_CASE("Quality levels: the registry rows carry the enum types on their pins 
 {
     Clean clean;
     Recorder rec;
-    HE::api::settings::install(rec.host());
+    HE::impl::settings::install(rec.host());
 
     // The public rows (Engine::Settings::Graphics) carry their own enums.
-    const HE::api::ApiFn* get = HE::api::find("Settings.Graphics.level");
-    const HE::api::ApiFn* set = HE::api::find("Settings.Graphics.setLevel");
+    const HE::impl::ApiFn* get = HE::impl::find("Settings.Graphics.level");
+    const HE::impl::ApiFn* set = HE::impl::find("Settings.Graphics.setLevel");
     REQUIRE(get); REQUIRE(set);
     const std::string settingKey = "engine:Settings.Graphics.QualitySetting";
     const std::string levelKey   = "engine:Settings.Graphics.QualityLevel";
@@ -295,10 +295,10 @@ TEST_CASE("Quality levels: the registry rows carry the enum types on their pins 
     CHECK(std::string(get->results[0].typeName) == levelKey);
     REQUIRE(set->params.size() == 2);
     // The node pin built from it keeps the key (toFuncParam is the one place that does).
-    const HorizonCode::FuncParam fp = HE::api::toFuncParam(get->results[0]);
+    const HorizonCode::FuncParam fp = HE::impl::toFuncParam(get->results[0]);
     CHECK(fp.typeName == levelKey);
 
-    HE::api::Ctx ctx;
+    HE::impl::Ctx ctx;
     auto asEnum = [](int v, const std::string& tn) { Value e = Value::ofInt(v); e.type = HorizonCode::PinType::Enum; e.typeName = tn; return e; };
     const auto ok = set->invoke(ctx, { asEnum(areaIndex(QualitySetting::Textures), settingKey), asEnum(kLow, levelKey) });
     REQUIRE(ok.size() == 1);

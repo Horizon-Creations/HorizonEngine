@@ -3,7 +3,7 @@
 // ─── The engine's own API, as MCP tools ──────────────────────────────────────
 // The three tool files before this one were written by hand: somebody decided
 // `entity_set_transform` should exist, spelled its schema and wrote its handler.
-// This one is not. `HE::api::registry()` already describes every gameplay
+// This one is not. `HE::impl::registry()` already describes every gameplay
 // function the engine has — id, category, typed params, typed results, the
 // exec/pure split and a thunk that calls it — and five places already walk that
 // table to build something (Lua's `horizon.<group>.<fn>`, Python's twin, the
@@ -66,7 +66,7 @@ struct McpApiHooks
 	// HorizonCode graph reaches it. Unset = every tool refuses with
 	// `no_context`; a Ctx assembled here would be one with half its fields
 	// defaulted, which is the failure EngineApi.h's own comment warns about.
-	std::function<HE::api::Ctx()> makeCtx;
+	std::function<HE::impl::Ctx()> makeCtx;
 
 	// uuid → raw entt handle, and back. -1 = no entity with that uuid (0 cannot
 	// mean that: it is the first handle entt hands out). Unset = a uuid string
@@ -82,11 +82,11 @@ std::string apiToolName(const std::string& id);
 
 // May this row be handed to a client at all? `outReason` is filled with the
 // wire code ("exec", "denied_group", "unsupported_signature") when not.
-bool apiRowCallable(const HE::api::ApiFn& fn, std::string* outReason = nullptr);
+bool apiRowCallable(const HE::impl::ApiFn& fn, std::string* outReason = nullptr);
 
 // The row as an MCP tool: schema, description, handler. Only meaningful for a
 // row `apiRowCallable` accepts — the caller checks, this builds.
-McpTool apiRowTool(const HE::api::ApiFn& fn, const McpApiHooks& hooks);
+McpTool apiRowTool(const HE::impl::ApiFn& fn, const McpApiHooks& hooks);
 
 // One tool per callable row, plus `api_list` — the catalogue of the whole
 // registry, callable or not, so a client can find out what exists and why the

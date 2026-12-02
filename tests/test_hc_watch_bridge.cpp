@@ -1,12 +1,12 @@
-// The OnChanged_<Var> bridge to the text languages and the native module
+// The OnChanged_<Var> bridge to the text languages
 // (docs/bind-to-variable-binding-plan.md §4.5, Thema 137 step 5): a Lua script
 // subscribes with horizon.hc.watch, the runtime reports the change at the
 // frame-end compare (Runtime::exchangeState), and HcWatchEvents — the same
 // dispatcher both applications point Runtime::onVariableChanged at — hands it
 // to onChanged_<Var>(self, source, old, new). Driven through the real Lua door
 // (the registry row, as a script reaches it) and the real dispatcher, so what
-// is tested here is what the hosts run. Python and the loaded C++ module have
-// their own cases in test_python_scripting / test_gamelogic_services.
+// is tested here is what the hosts run. Python and native classes have their
+// own cases in test_python_scripting / test_engine_native_classes.
 #include "doctest.h"
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
@@ -21,7 +21,6 @@
 #include <HorizonScene/Components/TransformComponent.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
-#include <IGameLogic.h>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -30,7 +29,7 @@
 using HorizonCode::PinType;
 using HorizonCode::Value;
 using HorizonCode::Variable;
-namespace hc = HE::api::hc;
+namespace hc = HE::impl::hc;
 
 namespace
 {
@@ -61,17 +60,6 @@ end
 return M
 )lua";
 
-	struct NativeRecorder final : IGameLogic
-	{
-		void onStart(HorizonWorld&) override {}
-		void onUpdate(HorizonWorld&, float) override {}
-		void onStop(HorizonWorld&) override {}
-		void onHcVariableChanged(uint32_t entity, const char* name) override
-		{ calls.push_back({ entity, name ? name : "" }); }
-		struct Call { uint32_t entity; std::string name; };
-		std::vector<Call> calls;
-	};
-
 	// A host in miniature: the runtime, the script context publishing it, the
 	// entity → instance map, and the hook pointed at HcWatchEvents exactly as
 	// GameApplication::OnInit points it.
@@ -81,7 +69,6 @@ return M
 		HorizonCode::Runtime  rt;
 		std::unique_ptr<ScriptContext> ctx;   // destroyed before rt, as in the hosts
 		ScriptContext::InstanceMap     instances;
-		IGameLogic*                    logic = nullptr;
 		EntityHost*                    entities = nullptr;
 
 		Rig()
@@ -93,7 +80,7 @@ return M
 			                              const std::vector<uint64_t>& tokens)
 			{
 				HcWatchEvents::dispatch(rt, owner, var, old, now, tokens,
-				                        ctx.get(), &instances, logic);
+				                        ctx.get(), &instances);
 			};
 		}
 		~Rig() { ctx.reset(); }
@@ -123,9 +110,9 @@ return M
 		}
 		int calls() { return (int)lua().getGlobalNumber("_calls"); }
 
-		HE::api::Ctx apiCtx()
+		HE::impl::Ctx apiCtx()
 		{
-			HE::api::Ctx c{};
+			HE::impl::Ctx c{};
 			c.world    = &world;
 			c.runtime  = &rt;
 			c.entities = entities;
@@ -186,7 +173,7 @@ TEST_CASE("hc.watch: what may not be watched says so, and the HorizonCode side s
 {
 	Rig rig;
 	const auto gi = rig.rt.setGameInstance(scoreGraph(5));
-	HE::api::Ctx c = rig.apiCtx();
+	HE::impl::Ctx c = rig.apiCtx();
 	const entt::entity ear = rig.world.createEntity("Ear");
 	const ::Engine::Entity e((uint32_t)ear);
 	namespace Shc = ::Engine::Scripting::HorizonCode;
@@ -207,7 +194,7 @@ TEST_CASE("hc.watch: what may not be watched says so, and the HorizonCode side s
 		CHECK(Shc::variable(gio, "Nope").isNull());
 	}
 	{
-		HE::api::Ctx none{};
+		HE::impl::Ctx none{};
 		::Engine::detail::CallerScope scope(none);
 		CHECK_FALSE(::Engine::Scripting::gameInstance().id());     // no runtime: neutral, no crash
 		CHECK_FALSE(Shc::watchVariable(e, ::Engine::Object(gi), "Score"));
@@ -216,12 +203,11 @@ TEST_CASE("hc.watch: what may not be watched says so, and the HorizonCode side s
 	}
 
 	// The registry reaches the same functions; the old group is gone.
-	CHECK_FALSE(HE::api::isScriptGroup("hc"));
-	CHECK_FALSE(HE::api::find("hc.watch"));
-	REQUIRE(HE::api::find("Scripting.HorizonCode.watchVariable"));
-	REQUIRE(HE::api::find("Scripting.HorizonCode.unwatchVariable"));
-	REQUIRE(HE::api::find("Scripting.HorizonCode.variable"));
-	REQUIRE(HE::api::find("Scripting.gameInstance"));
+	CHECK_FALSE(HE::impl::find("hc.watch"));
+	REQUIRE(HE::impl::find("Scripting.HorizonCode.watchVariable"));
+	REQUIRE(HE::impl::find("Scripting.HorizonCode.unwatchVariable"));
+	REQUIRE(HE::impl::find("Scripting.HorizonCode.variable"));
+	REQUIRE(HE::impl::find("Scripting.gameInstance"));
 
 	// A subscription is no Notify on Change: no OnChanged_ on the owner. The
 	// owner has none here, so watch it through a declared listener instead —
@@ -273,9 +259,8 @@ TEST_CASE("hc.watch: a script context that lets go of its runtime takes its scri
 {
 	Rig rig;
 	const auto gi = rig.rt.setGameInstance(scoreGraph(5));
-	NativeRecorder native;
-	rig.logic = &native;
-	CHECK(rig.rt.watch(gi, "Score", hc::nativeToken()));   // the module's survives the sweep
+	// A native class instance's subscription survives the sweep.
+	CHECK(rig.rt.watch(gi, "Score", hc::instanceToken(gi)));
 
 	SUBCASE("withdrawn services (play stop, shutdown)")
 	{
@@ -301,7 +286,7 @@ TEST_CASE("hc.watch: a script context that lets go of its runtime takes its scri
 	{ seen = tokens; };
 	rig.rt.setVariable(gi, "Score", Value::ofInt(6));
 	rig.rt.exchangeState();
-	CHECK(seen == std::vector<uint64_t>{ hc::nativeToken() });
+	CHECK(seen == std::vector<uint64_t>{ hc::instanceToken(gi) });
 }
 
 TEST_CASE("hc.watch: an entity's class is a target, and its entity is the source")
@@ -334,8 +319,6 @@ TEST_CASE("hc.watch: an entity's class is a target, and its entity is the source
 		REQUIRE(inst != 0);
 		rig.entities = &host;
 		rig.publish();
-		HE::api::Ctx c = rig.apiCtx();
-		CHECK(hc::targetInstance(c, (int)(uint32_t)owner) == inst);
 		CHECK(hc::sourceEntity(rig.rt, inst) == (uint32_t)owner);
 
 		rig.startWatcher((int)(uint32_t)owner);
@@ -352,39 +335,4 @@ TEST_CASE("hc.watch: an entity's class is a target, and its entity is the source
 		host.end();
 	}
 	std::filesystem::remove_all(dir, ec);
-}
-
-TEST_CASE("hc.watch: the native module hears onHcVariableChanged(source, var), and only while loaded")
-{
-	Rig rig;
-	const auto gi = rig.rt.setGameInstance(scoreGraph(5));
-	NativeRecorder native;
-	rig.logic = &native;
-	HE::api::Ctx c = rig.apiCtx();
-	CHECK(hc::watchNative(c, 0, "Score"));
-	CHECK_FALSE(hc::watchNative(c, 0, "Hidden"));
-	rig.rt.exchangeState();
-
-	rig.rt.setVariable(gi, "Score", Value::ofInt(6));
-	rig.rt.exchangeState();
-	REQUIRE(native.calls.size() == 1);
-	CHECK(native.calls[0].entity == 0u);
-	CHECK(native.calls[0].name == "Score");
-
-	// No module loaded: the delivery is dropped and so is the subscription —
-	// a module loaded later does not hear what this one asked for.
-	rig.logic = nullptr;
-	rig.rt.setVariable(gi, "Score", Value::ofInt(7));
-	rig.rt.exchangeState();
-	rig.logic = &native;
-	rig.rt.setVariable(gi, "Score", Value::ofInt(8));
-	rig.rt.exchangeState();
-	CHECK(native.calls.size() == 1);
-
-	// dropNative is the explicit form the hosts call at unload.
-	CHECK(hc::watchNative(c, 0, "Score"));
-	HcWatchEvents::dropNative(rig.rt);
-	rig.rt.setVariable(gi, "Score", Value::ofInt(9));
-	rig.rt.exchangeState();
-	CHECK(native.calls.size() == 1);
 }

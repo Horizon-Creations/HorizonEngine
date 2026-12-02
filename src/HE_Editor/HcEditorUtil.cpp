@@ -266,8 +266,8 @@ std::string nodeDocTopic(const HorizonCode::Node& n)
 std::string drawNodeDoc(const HorizonCode::Node& n)
 {
 	using T = HorizonCode::NodeType;
-	const HE::api::ApiFn* fn =
-		(n.type == T::EngineCall && !n.s.empty()) ? HE::api::find(n.s) : nullptr;
+	const HE::impl::ApiFn* fn =
+		(n.type == T::EngineCall && !n.s.empty()) ? HE::impl::find(n.s) : nullptr;
 
 	// ── Heading ─────────────────────────────────────────────────────────────
 	// The name the node carries on the canvas, so the tooltip and the thing it
@@ -299,7 +299,7 @@ std::string drawNodeDoc(const HorizonCode::Node& n)
 		{
 			// An old graph's node: the engine API was rebuilt (Thema 360) and old
 			// projects are not converted; say what to use instead.
-			const std::string hint = HE::api::replacementHint(n.s);
+			const std::string hint = HE::impl::replacementHint(n.s);
 			body = "This engine call no longer exists (" +
 			       (hint.empty() ? std::string("removed or renamed") : hint) +
 			       "). Replace the node with the new one.";
@@ -883,7 +883,7 @@ const std::vector<EngineModuleStyle>& engineModuleStyles()
 
 const EngineModuleStyle* engineModuleStyleOf(const HorizonCode::Node& n)
 {
-	if (n.type != HorizonCode::NodeType::EngineCall || !HE::api::isEngineApiId(n.s)) return nullptr;
+	if (n.type != HorizonCode::NodeType::EngineCall || !HE::impl::isEngineApiId(n.s)) return nullptr;
 	const std::string module = n.s.substr(0, n.s.find('.'));
 	for (const EngineModuleStyle& m : engineModuleStyles())
 		if (module == m.module) return &m;
@@ -1330,7 +1330,7 @@ void searchMenuEnd()
 
 bool apiGroupAllowed(const char* apiId, const std::vector<const char*>& allowedGroups)
 {
-	return !apiId || HE::api::groupAllowed(apiId, allowedGroups);
+	return !apiId || HE::impl::groupAllowed(apiId, allowedGroups);
 }
 
 namespace
@@ -1353,7 +1353,7 @@ namespace
 
 	// One place for "does this row belong in the menu right now", so the listing
 	// and the category scan below can never disagree about it.
-	bool apiRowMatches(const HE::api::ApiFn& fn, const std::string& lowerQuery,
+	bool apiRowMatches(const HE::impl::ApiFn& fn, const std::string& lowerQuery,
 	                   const std::vector<const char*>& allowedGroups)
 	{
 		if (paletteHidden(fn.id))                      return false;
@@ -1385,7 +1385,7 @@ std::vector<const char*> engineApiCategories(const std::string& lowerQuery,
                                              const std::vector<const char*>& allowedGroups)
 {
 	std::vector<const char*> out;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (!apiRowMatches(fn, lowerQuery, allowedGroups)) continue;
 		bool seen = false;
@@ -1402,7 +1402,7 @@ std::string drawEngineApiMenu(const std::string& lowerQuery,
 {
 	std::string picked;
 	const char* header = nullptr; // current category header, drawn lazily
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (onlyCategory && std::strcmp(fn.category, onlyCategory) != 0) continue;
 		if (!apiRowMatches(fn, lowerQuery, allowedGroups)) continue;
@@ -1430,8 +1430,8 @@ std::string drawEngineApiMenu(const std::string& lowerQuery,
 			HorizonCode::Node tmp;
 			tmp.type = HorizonCode::NodeType::EngineCall;
 			tmp.s = fn.id; tmp.hasArg = fn.isExec;
-			for (const auto& p : fn.params)  tmp.params.push_back(HE::api::toFuncParam(p));
-			for (const auto& r : fn.results) tmp.results.push_back(HE::api::toFuncParam(r));
+			for (const auto& p : fn.params)  tmp.params.push_back(HE::impl::toFuncParam(p));
+			for (const auto& r : fn.results) tmp.results.push_back(HE::impl::toFuncParam(r));
 			if (ImGui::BeginTooltip())
 			{
 				// Scoped: PopTextWrapPos acts on the CURRENT window, and EndTooltip
@@ -1451,11 +1451,11 @@ std::string drawEngineApiMenu(const std::string& lowerQuery,
 
 std::string engineCallTitle(const std::string& apiId)
 {
-	if (const HE::api::ApiFn* fn = HE::api::find(apiId))
+	if (const HE::impl::ApiFn* fn = HE::impl::find(apiId))
 		if (fn->displayName) return fn->displayName;
 	if (apiId.empty()) return "Engine Call";
 	// A node of an old graph: say where it went (no automatic rewrite).
-	const std::string hint = HE::api::replacementHint(apiId);
+	const std::string hint = HE::impl::replacementHint(apiId);
 	return hint.empty() ? apiId : apiId + " (" + hint + ")";
 }
 
@@ -1746,7 +1746,7 @@ namespace
 	bool pinDefaultsToSelf(const HorizonCode::Node& n, int dataInIndex)
 	{
 		if (n.type != HorizonCode::NodeType::EngineCall || dataInIndex < 0) return false;
-		const HE::api::ApiFn* fn = HE::api::find(n.s);
+		const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 		return fn && dataInIndex < (int)fn->params.size() &&
 		       fn->params[(size_t)dataInIndex].selfDefault;
 	}
@@ -1812,7 +1812,7 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 	// An Int pin takes one too when it is not 0 (a query's layerMask: 0 sees nothing).
 	if (n.pinDefaults.find(di) == n.pinDefaults.end() && (pd.type == P::Float || pd.type == P::Int) &&
 	    n.type == HorizonCode::NodeType::EngineCall)
-		if (const HE::api::ApiFn* fn = HE::api::find(n.s); fn && di < (int)fn->params.size())
+		if (const HE::impl::ApiFn* fn = HE::impl::find(n.s); fn && di < (int)fn->params.size())
 		{
 			const float d = fn->params[(size_t)di].def;
 			if (pd.type == P::Float) n.pinDefaults[di] = V::ofFloat(d);
@@ -2007,7 +2007,7 @@ namespace
 		// what it takes — before the name rules below, which are the older rows'.
 		for (const HorizonCode::FuncParam& p : n.params)
 		{
-			if (p.name == param && p.typeName == HE::api::kAudioBusTypeName) return { S::AudioBuses };
+			if (p.name == param && p.typeName == HE::impl::kAudioBusTypeName) return { S::AudioBuses };
 			if (p.name != param || p.typeName.rfind("asset:", 0) != 0) continue;
 			const std::string kind = p.typeName.substr(6);
 			if (kind == HE::assetTypeName(HE::AssetType::Scene)) return { S::Scenes };
@@ -2037,7 +2037,7 @@ namespace
 	// template or no such asset.
 	const HE::StructDef* saveSchema(ContentManager* cm)
 	{
-		const std::string tpl = HE::api::save::defaultTemplate();
+		const std::string tpl = HE::impl::save::defaultTemplate();
 		if (!cm || tpl.empty()) return nullptr;
 		const SaveGameTemplateAsset* a = cm->getSaveGameTemplate(cm->loadAsset(tpl));
 		if (!a) return nullptr;
@@ -2185,7 +2185,7 @@ int dragMatchPin(HorizonCode::NodeType t, HorizonCode::PinType dragType,
 	return dragMatchPinOn(tpl, dragType, dragCtr, srcIsInput, srcIsExec);
 }
 
-int dragMatchApiPin(const HE::api::ApiFn& fn, HorizonCode::PinType dragType,
+int dragMatchApiPin(const HE::impl::ApiFn& fn, HorizonCode::PinType dragType,
                     HorizonCode::ContainerKind dragCtr, bool srcIsInput, bool srcIsExec)
 {
 	// EngineCall unified pins: [execIn?][execOut?][params…][results…].

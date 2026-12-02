@@ -34,11 +34,11 @@ struct StorageEvents
     static int dispatch(double dtSeconds, HorizonCode::Runtime* runtime, HorizonWorld* world,
                         ScriptContext* scripts, const InstanceMap* instances)
     {
-        HE::api::prefs::poll(dtSeconds);
-        HE::api::fs::pollWatches(dtSeconds);
+        HE::impl::prefs::poll(dtSeconds);
+        HE::impl::fs::pollWatches(dtSeconds);
         int fired = 0;
         std::string changed;
-        while (HE::api::fs::takeChange(changed))
+        while (HE::impl::fs::takeChange(changed))
         {
             ++fired;
             if (runtime)

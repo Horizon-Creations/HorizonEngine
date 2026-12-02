@@ -2,13 +2,14 @@
 // Engine::Net::Rpc (docs/engine-api-inventory/Net.md "Rpc"): run a function of the
 // class on an entity on another machine. Fire-and-forget: nothing comes back.
 // The receiver is the first frontend on that entity that has the function: its
-// HorizonCode class, then its Lua/Python script, then the native module.
+// class (HorizonCode, or a native class through EntityObject::onRemoteCall),
+// then its Lua/Python script.
 //
 //   Engine::Net::Rpc::callServer(door, "Open", 5, "north");
 //
 // Offline, and on the host, callServer runs the function here: a single-player
-// game is its own server. Only HorizonCode classes run a local call; a script
-// calls its own method directly.
+// game is its own server. Only classes (HorizonCode or native) run a local call;
+// a script calls its own method directly.
 #include <Engine/EngineTypes.h>
 #include <Engine/Net/Replication.h>
 #include <cstdint>

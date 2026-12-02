@@ -1,5 +1,5 @@
 // Engine::Gameplay::{Movement, Locomotion, Navigation, Player} (Thema 360,
-// Gameplay.md). Each forwards to the HE::api function that does the work, in the
+// Gameplay.md). Each forwards to the HE::impl function that does the work, in the
 // caller's context.
 #include <Engine/Gameplay/Movement.h>
 #include <Engine/Gameplay/Locomotion.h>
@@ -10,10 +10,10 @@
 
 namespace Engine::Gameplay {
 
-namespace mo = HE::api::movement;
-namespace lo = HE::api::locomotion;
-namespace na = HE::api::nav;
-namespace pl = HE::api::player;
+namespace mo = HE::impl::movement;
+namespace lo = HE::impl::locomotion;
+namespace na = HE::impl::nav;
+namespace pl = HE::impl::player;
 
 namespace Movement {
 float speed(const ::Engine::Entity& e)         { return mo::speed(detail::ctx(), e.id()); }
@@ -76,7 +76,7 @@ bool EntityNavigation::hasPath() const                { return Navigation::hasPa
 float EntityNavigation::remainingDistance() const     { return Navigation::remainingDistance(m_entity); }
 void EntityNavigation::setSpeed(float v) const        { Navigation::setSpeed(m_entity, v); }
 
-// The possession table (HE::api::player) is process-global and speaks in object
+// The possession table (HE::impl::player) is process-global and speaks in object
 // references, which is what both handles are.
 void Player::possess(::Engine::Player p, ::Engine::PlayerCharacter c) { pl::possess(p.id(), c.id()); }
 void Player::unpossess(::Engine::Player p)                            { pl::unpossess(p.id()); }
@@ -111,7 +111,7 @@ int Player::index() const                             { return GP::Player::index
 
 ::Engine::Entity PlayerCharacter::entity() const
 {
-    return m_id ? ::Engine::Entity(HE::api::entity::owned(detail::ctx(), m_id)) : ::Engine::Entity();
+    return m_id ? ::Engine::Entity(HE::impl::entity::owned(detail::ctx(), m_id)) : ::Engine::Entity();
 }
 Player PlayerCharacter::controllerOf() const          { return GP::Player::controllerOf(*this); }
 } // namespace Engine

@@ -945,15 +945,15 @@ struct ScopedSink
     SinkLog log;
     ScopedSink()
     {
-        HE::api::input::setRumbleSink({
+        HE::impl::input::setRumbleSink({
             [this](float lo, float hi, uint32_t ms) { ++log.rumbles; log.a = lo; log.b = hi; log.ms = ms; return true; },
             [this](float l, float r, uint32_t ms)   { ++log.triggers; log.a = l; log.b = r; log.ms = ms; return true; },
             [this]()                                { ++log.stops; } });
     }
     ~ScopedSink()
     {
-        HE::api::input::setRumbleGate(false, false);
-        HE::api::input::setRumbleSink({});
+        HE::impl::input::setRumbleGate(false, false);
+        HE::impl::input::setRumbleSink({});
     }
 };
 }
@@ -961,64 +961,64 @@ struct ScopedSink
 TEST_CASE("Rumble API: closed gate refuses, open gate passes, closing stops")
 {
     ScopedSink s;
-    HE::api::input::setRumbleGate(false, false);
+    HE::impl::input::setRumbleGate(false, false);
     const int stopsBefore = s.log.stops;
 
     // Closed (edit mode, halted PIE): refused, the sink never hears of it.
-    CHECK_FALSE(HE::api::input::rumble(1.0f, 1.0f, 0.5f));
-    CHECK_FALSE(HE::api::input::rumbleTriggers(1.0f, 1.0f, 0.5f));
+    CHECK_FALSE(HE::impl::input::rumble(1.0f, 1.0f, 0.5f));
+    CHECK_FALSE(HE::impl::input::rumbleTriggers(1.0f, 1.0f, 0.5f));
     CHECK(s.log.rumbles == 0);
     CHECK(s.log.triggers == 0);
 
-    HE::api::input::setRumbleGate(true, false);
-    CHECK(HE::api::input::rumble(0.25f, 0.75f, 0.5f));
+    HE::impl::input::setRumbleGate(true, false);
+    CHECK(HE::impl::input::rumble(0.25f, 0.75f, 0.5f));
     CHECK(s.log.rumbles == 1);
     CHECK(s.log.a == 0.25f);
     CHECK(s.log.b == 0.75f);
     CHECK(s.log.ms == 500);
-    CHECK(HE::api::input::rumbleTriggers(0.5f, 0.5f, 0.1f));
+    CHECK(HE::impl::input::rumbleTriggers(0.5f, 0.5f, 0.1f));
     CHECK(s.log.triggers == 1);
 
     // Held open frame after frame: no edge, no stop.
-    HE::api::input::setRumbleGate(true, false);
+    HE::impl::input::setRumbleGate(true, false);
     CHECK(s.log.stops == stopsBefore);
 
     // Stop pressed: the pads are told, and further requests are refused.
-    HE::api::input::setRumbleGate(false, false);
+    HE::impl::input::setRumbleGate(false, false);
     CHECK(s.log.stops == stopsBefore + 1);
-    CHECK_FALSE(HE::api::input::rumble(1.0f, 1.0f, 0.5f));
+    CHECK_FALSE(HE::impl::input::rumble(1.0f, 1.0f, 0.5f));
     CHECK(s.log.rumbles == 1);
     // Staying closed is not another edge.
-    HE::api::input::setRumbleGate(false, false);
+    HE::impl::input::setRumbleGate(false, false);
     CHECK(s.log.stops == stopsBefore + 1);
 }
 
 TEST_CASE("Rumble API: the game pausing stops the pads but keeps accepting")
 {
     ScopedSink s;
-    HE::api::input::setRumbleGate(true, false);
-    CHECK(HE::api::input::rumble(1.0f, 1.0f, 0.0f));   // the endless engine hum
+    HE::impl::input::setRumbleGate(true, false);
+    CHECK(HE::impl::input::rumble(1.0f, 1.0f, 0.0f));   // the endless engine hum
     const int stops = s.log.stops;
 
-    HE::api::input::setRumbleGate(true, true);   // time.pause()
+    HE::impl::input::setRumbleGate(true, true);   // time.pause()
     CHECK(s.log.stops == stops + 1);
-    HE::api::input::setRumbleGate(true, true);   // still paused: no second stop
+    HE::impl::input::setRumbleGate(true, true);   // still paused: no second stop
     CHECK(s.log.stops == stops + 1);
 
     // The pause menu's click is felt.
-    CHECK(HE::api::input::rumble(0.0f, 0.3f, 0.05f));
+    CHECK(HE::impl::input::rumble(0.0f, 0.3f, 0.05f));
     CHECK(s.log.rumbles == 2);
 
-    HE::api::input::setRumbleGate(true, false);  // resume: no stop on the way out
+    HE::impl::input::setRumbleGate(true, false);  // resume: no stop on the way out
     CHECK(s.log.stops == stops + 1);
 }
 
 TEST_CASE("Rumble API: seconds become SDL milliseconds, never an accidental forever")
 {
     ScopedSink s;
-    HE::api::input::setRumbleGate(true, false);
+    HE::impl::input::setRumbleGate(true, false);
     auto msFor = [&](float seconds) {
-        HE::api::input::rumble(0.5f, 0.5f, seconds);
+        HE::impl::input::rumble(0.5f, 0.5f, seconds);
         return s.log.ms;
     };
     CHECK(msFor(0.25f) == 250);
@@ -1031,18 +1031,18 @@ TEST_CASE("Rumble API: seconds become SDL milliseconds, never an accidental fore
     CHECK(msFor(1000.0f) == 65535);  // SDL's cap, applied here so it is visible
 
     // stopRumble is not gated: stopping is always safe.
-    HE::api::input::setRumbleGate(false, false);
+    HE::impl::input::setRumbleGate(false, false);
     const int stops = s.log.stops;
-    HE::api::input::stopRumble();
+    HE::impl::input::stopRumble();
     CHECK(s.log.stops == stops + 1);
 }
 
 TEST_CASE("Rumble API: no sink installed → false, no crash")
 {
-    HE::api::input::setRumbleSink({});
-    HE::api::input::setRumbleGate(true, false);
-    CHECK_FALSE(HE::api::input::rumble(1.0f, 1.0f, 0.1f));
-    CHECK_FALSE(HE::api::input::rumbleTriggers(1.0f, 1.0f, 0.1f));
-    HE::api::input::stopRumble();
-    HE::api::input::setRumbleGate(false, false);
+    HE::impl::input::setRumbleSink({});
+    HE::impl::input::setRumbleGate(true, false);
+    CHECK_FALSE(HE::impl::input::rumble(1.0f, 1.0f, 0.1f));
+    CHECK_FALSE(HE::impl::input::rumbleTriggers(1.0f, 1.0f, 0.1f));
+    HE::impl::input::stopRumble();
+    HE::impl::input::setRumbleGate(false, false);
 }

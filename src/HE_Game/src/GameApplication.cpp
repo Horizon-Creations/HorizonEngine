@@ -41,7 +41,7 @@
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
 #include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
-#include <DebugDraw/DebugDraw.h>     // DebugLine (HE::api::debug drain)
+#include <DebugDraw/DebugDraw.h>     // DebugLine (HE::impl::debug drain)
 #include <Hpak/ProjectExporter.h>    // sceneUuidForPath (packed scene lookup)
 #include <Integrity/IntegrityProbe.h> // exe/dylib/pak hashes for the join check (anti-cheat plan §3.5)
 #include <Platform/GameLayout.h>      // data/ and HorizonEngine/ beside the executable
@@ -49,7 +49,7 @@
 #include <HorizonCode/HcClassResolve.h>
 #include "HorizonVersion.h"          // HE_VERSION_STRING (compiled-classes handshake)
 #include <HorizonScene/ScriptContext.h>
-#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable / he::hc::watch delivery
+#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable delivery
 #include <HorizonScene/ScriptApi.h>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/EnvironmentPush.h>      // makeEnvironmentSettings (shared with the editor)
@@ -114,7 +114,7 @@ constexpr float kFrameBorderPoints = 6.0f;
 // platform we resize ourselves stop at the same place.
 constexpr struct { int w, h; } kFrameMinPoints{ 320, 200 };
 
-// ── The host half of every HE::api::Ctx this file builds ─────────────────────
+// ── The host half of every HE::impl::Ctx this file builds ─────────────────────
 // Everything a Ctx carries that belongs to the APPLICATION rather than to the
 // current scene: it is filled once in OnInit and outlives every world, physics
 // world and script context. The scene-scoped handles (world, physics, content)
@@ -346,10 +346,10 @@ void trayClearMenu()
 
 // The only Ctx factory in this file. `self` is the calling HorizonCode instance
 // (0 for everything that is not a graph — the scene-request pump, Lua, Python).
-HE::api::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
+HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
                     uint32_t self = 0)
 {
-	HE::api::Ctx c;
+	HE::impl::Ctx c;
 	c.world         = world;
 	c.physics       = physics;
 	c.content       = content;
@@ -660,11 +660,11 @@ void GameApplication::OnInit()
 	// The gate opens right away — the packaged game is always "playing", and
 	// a start-up script may want to rumble before the first frame. OnRender
 	// feeds the pause edge; OnShutdown takes both down again.
-	HE::api::input::setRumbleSink({
+	HE::impl::input::setRumbleSink({
 		[this](float low, float high, uint32_t ms) { return input().rumble(low, high, ms); },
 		[this](float l, float r, uint32_t ms)      { return input().rumbleTriggers(l, r, ms); },
 		[this]()                                   { input().stopRumble(); } });
-	HE::api::input::setRumbleGate(true, false);
+	HE::impl::input::setRumbleGate(true, false);
 
 	// Grab the mouse on startup (FPS-style look). Done first so it holds even on
 	// the early-return paths below (no hcfg / no pak); Esc toggles it back so the
@@ -730,7 +730,7 @@ void GameApplication::OnInit()
 	// needed before OnInit (applyShippedConfig).
 	// The gamepad deadzones the project set (Project Settings > Input). Without
 	// them the game keeps Input's own defaults, as every build has. Set before the
-	// player's settings menu reads them back (api::settings::Host below), so the
+	// player's settings menu reads them back (impl::settings::Host below), so the
 	// menu starts from what the game really uses.
 	if (m_projectSettings.input.enabled)
 	{
@@ -880,7 +880,7 @@ void GameApplication::OnInit()
 
 	// User-defined types (Struct/Enum assets): register their definitions in the
 	// process-global TypeRegistry BEFORE anything scripts — the Lua/Python
-	// bootstrap generates horizon.enums/horizon.structs from it, and graph type
+	// bootstrap generates Engine.Scripting.HorizonCode.enums/Engine.Scripting.HorizonCode.structs from it, and graph type
 	// pins resolve against it. Packed builds read the exporter's type index
 	// (pak entries are UUID-keyed, on-demand streaming would never "happen to"
 	// touch a definition); loose dev runs walk the content dir.
@@ -1003,7 +1003,7 @@ void GameApplication::OnInit()
 		const std::string app = m_config.projectName.empty() ? "HorizonGame" : m_config.projectName;
 		if (char* pref = SDL_GetPrefPath(org.c_str(), app.c_str()))
 		{
-			HE::api::fs::setSandboxRoot((std::filesystem::path(pref) / "Saved").string());
+			HE::impl::fs::setSandboxRoot((std::filesystem::path(pref) / "Saved").string());
 			SDL_free(pref);
 		}
 	}
@@ -1011,17 +1011,17 @@ void GameApplication::OnInit()
 	// be read from here on — before fireInit, so a start-up script asking
 	// settings.volume sees the saved value. APPLIED later (installPlayerSettings),
 	// once the audio device and its buses exist.
-	HE::api::settings::load();
+	HE::impl::settings::load();
 	// What this build may reach outside itself, straight off the hcfg. Set even
 	// when everything is false: perm::set replaces the whole struct, and a
 	// process that ran an application with permissions and then one without has
 	// to end up with the second one's answer.
 	{
-		HE::api::perm::Grants g;
+		HE::impl::perm::Grants g;
 		g.files     = m_config.allowFiles;
 		g.processes = m_config.allowProcesses;
 		g.network   = m_config.allowNetwork;
-		HE::api::perm::set(g);
+		HE::impl::perm::set(g);
 	}
 	// Which scripts the text in this build is written in, straight off the hcfg
 	// and before anything draws: the atlas is baked once, on first use, so this
@@ -1032,8 +1032,8 @@ void GameApplication::OnInit()
 
 	// Savegames: the shipped game IS play mode, and save.create() resolves the
 	// project's default template from the hcfg.
-	HE::api::save::setDefaultTemplate(m_config.defaultSaveTemplate);
-	HE::api::save::setPlayMode(true);
+	HE::impl::save::setDefaultTemplate(m_config.defaultSaveTemplate);
+	HE::impl::save::setPlayMode(true);
 
 	// The GameInstance's UI is APP-LEVEL: widgets live in m_widgets (owned here,
 	// not by any world), so they exist before the first world and PERSIST across
@@ -1051,18 +1051,17 @@ void GameApplication::OnInit()
 	// The drawn menu bar's entries (Windows, Linux) reach the scripts too, like the macOS bar's below.
 	m_widgets.setMenuItemSink([this](const std::string& id)
 	{ PlatformEvents::menuItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances); });
-	// Script and native subscriptions to HorizonCode variables (watchVariable,
-	// he::hc::watch) are reported through this one hook at the frame-end
+	// Script and native subscriptions to HorizonCode variables (watchVariable)
+	// are reported through this one hook at the frame-end
 	// compare; HcWatchEvents routes them, the same code the editor's play mode
 	// runs. Everything is looked up at call time: the script context is
-	// replaced on every scene switch and the module may be reloaded.
+	// replaced on every scene switch.
 	m_gameInstance.runtime().onVariableChanged =
 		[this](HorizonCode::InstanceId owner, const std::string& var, const HorizonCode::Value& old,
 		       const HorizonCode::Value& now, const std::vector<uint64_t>& tokens)
 		{
 			HcWatchEvents::dispatch(m_gameInstance.runtime(), owner, var, old, now, tokens,
-			                        m_scriptContext.get(), &m_scriptInstances,
-			                        logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                        m_scriptContext.get(), &m_scriptInstances);
 		};
 	{
 		HorizonCode::Runtime::Services svc;
@@ -1124,8 +1123,7 @@ void GameApplication::OnInit()
 		m_antiCheat.setEventSink([this](int reportId, const HE::AntiCheat::Report& r) {
 			AntiCheatEvents::dispatch(reportId, r, &m_gameInstance.runtime(), m_world.get(),
 			                          &m_entityHost, m_antiCheat.replication(),
-			                          m_scriptContext.get(), &m_scriptInstances,
-			                          logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                          m_scriptContext.get(), &m_scriptInstances);
 		});
 		// Where the reports go (plan §3.7): the project's URL, empty by default
 		// and then nothing leaves the machine. The shipped build has no
@@ -1366,7 +1364,7 @@ void GameApplication::OnInit()
 		// builds. Copies of one std::function, not a second implementation.
 		svc.createObject  = g_host.createObject;
 		svc.destroyObject = g_host.destroyObject;
-		// EngineCall nodes dispatch through the HE::api registry against the CURRENT
+		// EngineCall nodes dispatch through the HE::impl registry against the CURRENT
 		// world, physics and content — all resolved at CALL time, which is what
 		// lets this be bound before OnInit has built any of them, and what makes a
 		// scene switch (which replaces both the world and the physics world)
@@ -1375,12 +1373,12 @@ void GameApplication::OnInit()
 		svc.callApi = [this](HorizonCode::InstanceId self, const std::string& id,
 		                     const std::vector<HorizonCode::Value>& args)
 			-> std::vector<HorizonCode::Value> {
-			const HE::api::ApiFn* fn = HE::api::find(id);
+			const HE::impl::ApiFn* fn = HE::impl::find(id);
 			// Unknown id — an old graph naming a row that was removed or renamed.
 			// See the editor's twin for why this is said here and not in find().
 			if (!fn) {
 				{
-					const std::string hint = HE::api::replacementHint(id);
+					const std::string hint = HE::impl::replacementHint(id);
 					HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (%s) - call skipped", id.c_str(),
 					            hint.empty() ? "removed or renamed?" : hint.c_str());
 				}
@@ -1390,14 +1388,14 @@ void GameApplication::OnInit()
 			// whole app-level half of the Ctx (audio, runtime, entity host, the
 			// object services, the window rows, quit): apiCtx() is the one place
 			// that fills it.
-			HE::api::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(),
+			HE::impl::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(),
 			                        &contentManager(), self);
 			return fn->invoke(c, args);
 		};
-		// Compiled HorizonCode calling HE::api directly gets the Ctx the
+		// Compiled HorizonCode calling HE::impl directly gets the Ctx the
 		// dispatcher above would have built, from the same builder and resolved
-		// at the same moment (when its HE::api::Scope opens).
-		svc.apiCtx = [this](HorizonCode::InstanceId self, HE::api::Ctx& out) {
+		// at the same moment (when its Engine::Scripting::HorizonCode::Scope opens).
+		svc.apiCtx = [this](HorizonCode::InstanceId self, HE::impl::Ctx& out) {
 			out = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager(), self);
 		};
 		m_gameInstance.runtime().setServices(std::move(svc));
@@ -1523,7 +1521,7 @@ void GameApplication::OnInit()
 	// The script API's streaming group (cellAt, isSettled, pin) asks the game's cell
 	// runtime, for the whole life of the application — before the first script runs,
 	// so a pin set in BeginPlay lands.
-	HE::api::streaming::install(&m_cellRuntime);
+	HE::impl::streaming::install(&m_cellRuntime);
 
 	// The renderer is up: a prewarmed sky noise it did not take (a backend with no sky) is dead
 	// weight from here on.
@@ -1547,9 +1545,9 @@ void GameApplication::OnInit()
 	}
 
 	// Native C++ game logic: an optional GameLogic library next to the executable
-	// (built from the game's C++ project). Once loaded, the base Application loop
-	// ticks logic->onUpdate at the fixed timestep automatically. Absent library =
-	// pure script game, no warning needed.
+	// (built from the game's C++ project). Its native classes join the
+	// compiled-class table and hear the engine's events like every other class.
+	// Absent library = pure script game, no warning needed.
 #ifdef _WIN32
 	const auto logicPath = exeDir / "GameLogic.dll";
 #elif defined(__APPLE__)
@@ -1557,40 +1555,8 @@ void GameApplication::OnInit()
 #else
 	const auto logicPath = exeDir / "GameLogic.so";
 #endif
-	if (std::filesystem::exists(logicPath) && logicLoader().load(logicPath))
-	{
-		// Engine services (savegames, physics, input, content) go in BEFORE
-		// onStart, so "load the save on startup", a first raycast or a warm-up
-		// load works from the first native line. World and physics resolve per
-		// call — both are replaced on a scene switch, which stays transparent to
-		// the library that way; the ContentManager outlives every switch and is
-		// bound once.
-		m_gameServicesBinding.world   = [this]() { return m_world.get(); };
-		m_gameServicesBinding.physics = [this]() { return m_physicsWorld.get(); };
-		m_gameServicesBinding.content = &contentManager();
-		m_gameServicesBinding.antiCheat = [this]() { return &m_antiCheat; };
-		m_gameServicesBinding.runtime   = [this]() { return &m_gameInstance.runtime(); };
-		m_gameServicesBinding.entities  = [this]() { return &m_entityHost; };
-		HE::api::fillSaveServices(m_saveServices, &m_gameServicesBinding);
-		HE::api::fillPhysicsServices(m_physicsServices, &m_gameServicesBinding);
-		HE::api::fillInputServices(m_inputServices, &m_gameServicesBinding);
-		HE::api::fillContentServices(m_contentServices, &m_gameServicesBinding);
-		HE::api::fillAntiCheatServices(m_antiCheatServices, &m_gameServicesBinding);
-		HE::api::fillNetServices(m_netServices, &m_gameServicesBinding);
-		HE::api::fillHcServices(m_hcServices, &m_gameServicesBinding);
-		m_engineServices = {};
-		m_engineServices.abiVersion = HE_SERVICES_ABI_VERSION;
-		m_engineServices.save       = &m_saveServices;
-		m_engineServices.physics    = &m_physicsServices;
-		m_engineServices.input      = &m_inputServices;
-		m_engineServices.content    = &m_contentServices;
-		m_engineServices.anticheat  = &m_antiCheatServices;
-		m_engineServices.net        = &m_netServices;
-		m_engineServices.hc         = &m_hcServices;
-		logicLoader().injectServices(&m_engineServices);
-		logicLoader().logic()->onStart(*m_world);
-		HE_LOG_INFO(Core, "%s", "GameApplication: native game logic started");
-	}
+	if (std::filesystem::exists(logicPath))
+		logicLoader().load(logicPath);
 
 	// Engine.UI.Cursor.setVisible: scripts release/re-grab the mouse.
 	ScriptApi::setCursorHook([this](bool show){ setMouseCaptured(!show); });
@@ -1677,7 +1643,7 @@ void GameApplication::streamCellAssets(HorizonWorld& world, const HE::CancelToke
 	streamSceneAssets(world, token, &entities);
 }
 
-void GameApplication::cellApiCtx(HE::api::Ctx& ctx)
+void GameApplication::cellApiCtx(HE::impl::Ctx& ctx)
 {
 	ctx = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
 }
@@ -1868,7 +1834,7 @@ void GameApplication::possessLocally(Entity character)
 		m_playerHost.addCharacter(inst);
 		return;
 	}
-	HE::api::player::possess(controllers.front(), inst);
+	HE::impl::player::possess(controllers.front(), inst);
 	HE_LOG_INFO(Replication, "%s", "Local controller possessed the character the host assigned");
 }
 
@@ -1877,8 +1843,7 @@ void GameApplication::dispatchNetEvents()
 	NetGameSession::Event ev;
 	while (m_netSession.takeEvent(ev))
 		NetEvents::dispatch(ev, &m_gameInstance.runtime(), m_world.get(),
-		                    m_scriptContext.get(), &m_scriptInstances,
-		                    logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+		                    m_scriptContext.get(), &m_scriptInstances);
 
 	// OnRep, after the session events and still before the script tick (plan
 	// §6.4). Only a client ever has any: the replicator queues nothing on the
@@ -1889,8 +1854,7 @@ void GameApplication::dispatchNetEvents()
 		while (props->takeNotification(rep))
 			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
 			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances,
-			                       logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                       m_scriptContext.get(), &m_scriptInstances);
 	}
 
 	// ── Remote calls, after OnRep and still before the script tick ──
@@ -1907,8 +1871,7 @@ void GameApplication::dispatchNetEvents()
 		while (rpc->takeCall(call))
 			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
 			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances,
-			                       logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                       m_scriptContext.get(), &m_scriptInstances);
 	}
 }
 
@@ -1940,14 +1903,14 @@ void GameApplication::applyNetLaunchArguments()
 	}
 	if (!wantHost && joinTarget.empty()) return;
 
-	HE::api::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
+	HE::impl::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
 
 	if (wantHost)
 	{
-		if (!HE::api::net::host(c, hostPort, displayName.empty() ? "Host" : displayName))
+		if (!HE::impl::net::host(c, hostPort, displayName.empty() ? "Host" : displayName))
 		{
 			HE_LOG_ERROR(Replication, "--host failed: %s",
-			             HE::api::net::lastError(c).c_str());
+			             HE::impl::net::lastError(c).c_str());
 			return;
 		}
 		// AT INFO AND ON PURPOSE: without this line a second process has no way
@@ -1969,9 +1932,9 @@ void GameApplication::applyNetLaunchArguments()
 	}
 	const std::string address = joinTarget.substr(0, colon);
 	const int         port    = std::atoi(joinTarget.substr(colon + 1).c_str());
-	if (!HE::api::net::joinDirect(c, address, port, joinCode,
+	if (!HE::impl::net::joinDirect(c, address, port, joinCode,
 	                              displayName.empty() ? "Player" : displayName))
-		HE_LOG_ERROR(Replication, "--join failed: %s", HE::api::net::lastError(c).c_str());
+		HE_LOG_ERROR(Replication, "--join failed: %s", HE::impl::net::lastError(c).c_str());
 }
 
 bool GameApplication::performSceneSwitch(const std::string& scenePath)
@@ -2013,7 +1976,7 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	m_scriptInstances.clear();
 	WeatherAudio::stop(m_weatherAudio, m_audioEngine);   // the new scene's weather fades in on its own
 	m_audioEngine.stopAll();
-	HE::api::scene::clearZones();
+	HE::impl::scene::clearZones();
 	// The segments are keyed by entt::entity of the outgoing m_world; a handle from
 	// that registry can alias an unrelated entity in the new one (same reason the
 	// entity/animator hosts below are torn down and rebuilt rather than carried over).
@@ -2030,7 +1993,7 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	// nothing in the new scene knows to lift a scale it never set. elapsed() and
 	// frameCount() deliberately keep running: they are session clocks, and a
 	// session clock that restarts at every door is not one.
-	HE::api::time::resetControls();
+	HE::impl::time::resetControls();
 
 	// A SCENE SWITCH INSIDE A SESSION IS NOT IMPLEMENTED (plan §5.5:
 	// kMsgScene/kMsgSceneReady, message ids 214/215 reserved and unused). And it
@@ -2082,8 +2045,8 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 
 void GameApplication::executeSceneRequests()
 {
-	using Kind = HE::api::scene::RequestKind;
-	const auto requests = HE::api::scene::takeRequests();
+	using Kind = HE::impl::scene::RequestKind;
+	const auto requests = HE::impl::scene::takeRequests();
 	for (const auto& r : requests)
 	{
 		switch (r.kindOf())
@@ -2109,7 +2072,7 @@ void GameApplication::executeSceneRequests()
 			const size_t refCount = streamSceneAssets(*pending, m_pendingStreamToken);
 			m_pendingWorld     = std::move(pending);
 			m_pendingScenePath = r.path;
-			HE::api::scene::notePendingLevel(true);
+			HE::impl::scene::notePendingLevel(true);
 			HE_LOG_INFO(Core, "%s",
 				("GameApplication: preloaded scene '" + r.path + "' ("
 				 + std::to_string(refCount) + " asset roots streaming) — awaiting activate").c_str());
@@ -2128,7 +2091,7 @@ void GameApplication::executeSceneRequests()
 			swapToWorld(std::move(m_pendingWorld), m_pendingScenePath,
 			            std::exchange(m_pendingStreamToken, HE::CancelToken{}));
 			m_pendingScenePath.clear();
-			HE::api::scene::notePendingLevel(false);
+			HE::impl::scene::notePendingLevel(false);
 			break;
 		}
 		case Kind::Additive:    // additive zone
@@ -2144,7 +2107,7 @@ void GameApplication::executeSceneRequests()
 			// Register the zone centrally (queries/show/hide/position work off it).
 			// Root = the merged scene's fresh sub-root: the created entity parented
 			// directly under the world root.
-			HE::api::scene::ZoneInfo info;
+			HE::impl::scene::ZoneInfo info;
 			info.path = r.path;
 			info.entities.reserve(created.size());
 			for (entt::entity e : created) info.entities.push_back((uint32_t)e);
@@ -2154,16 +2117,16 @@ void GameApplication::executeSceneRequests()
 				if (h && h->parent == m_world->rootEntity()) { info.root = (uint32_t)e; break; }
 			}
 			if (info.root == 0 && !created.empty()) info.root = (uint32_t)created.front();
-			HE::api::scene::noteZoneLoaded(r.zone, std::move(info));
+			HE::impl::scene::noteZoneLoaded(r.zone, std::move(info));
 
-			HE::api::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
+			HE::impl::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
 			// Placement: move the zone's root to the requested position (zero =
 			// as authored; the merge root is a fresh identity entity).
 			if (r.pos != glm::vec3(0.0f))
-				HE::api::scene::setZonePosition(c, r.zone, r.pos);
+				HE::impl::scene::setZonePosition(c, r.zone, r.pos);
 			// Hidden zones load with their renderables invisible until Show Zone.
 			if (r.hidden)
-				HE::api::scene::setZoneVisible(c, r.zone, false);
+				HE::impl::scene::setZoneVisible(c, r.zone, false);
 
 			// A streamed-in zone needs COLLISION, or the player walks through its
 			// floor: loadSceneInto only deserialises components, and nothing
@@ -2206,8 +2169,8 @@ void GameApplication::executeSceneRequests()
 		case Kind::ZoneVisible: // show/hide a zone (queued so it orders after a load)
 		{
 			if (!m_world) break;
-			HE::api::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
-			HE::api::scene::setZoneVisible(c, r.zone, r.flag);
+			HE::impl::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
+			HE::impl::scene::setZoneVisible(c, r.zone, r.flag);
 			break;
 		}
 		case Kind::ZonePosition: // move a zone (queued so it orders after a load)
@@ -2219,13 +2182,13 @@ void GameApplication::executeSceneRequests()
 			// the root AND rebuilds every zone entity that already has physics,
 			// at the place it now stands. With a null here that rebuild is
 			// skipped and the zone would keep colliding where it was authored.
-			HE::api::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
-			HE::api::scene::setZonePosition(c, r.zone, r.pos);
+			HE::impl::Ctx c = apiCtx(m_world.get(), m_physicsWorld.get(), &contentManager());
+			HE::impl::scene::setZonePosition(c, r.zone, r.pos);
 			break;
 		}
 		case Kind::UnloadZone:  // unload additive zone
 		{
-			const HE::api::scene::ZoneInfo* z = HE::api::scene::zoneInfo(r.zone);
+			const HE::impl::scene::ZoneInfo* z = HE::impl::scene::zoneInfo(r.zone);
 			if (!z || !m_world) break;
 			auto& reg = m_world->registry();
 			// Bodies go back in a pass of their OWN, before anything is
@@ -2245,11 +2208,11 @@ void GameApplication::executeSceneRequests()
 				// Drop the per-entity script instance before the entity dies,
 				// and what it subscribed to (watchVariable) with it.
 				m_scriptInstances.erase(id);
-				m_gameInstance.runtime().unwatch(HE::api::hc::scriptToken(id));
+				m_gameInstance.runtime().unwatch(HE::impl::hc::scriptToken(id));
 				ScriptApi::destroy(*m_world, id);
 				++gone;
 			}
-			HE::api::scene::noteZoneUnloaded(r.zone);
+			HE::impl::scene::noteZoneUnloaded(r.zone);
 			// Loads still queued for the zone are dropped, unless the rest of
 			// the world asked for the same asset.
 			if (const auto t = m_zoneStreamTokens.find(r.zone); t != m_zoneStreamTokens.end())
@@ -2345,7 +2308,7 @@ void GameApplication::startScripts()
 	// real. Bound BEFORE the scripts start — an onStart may already call it.
 	m_scriptContext->setQuitHandler([this]{ Quit(); });
 	// What a text script cannot reach on its own. Lua and Python build their own
-	// HE::api::Ctx from world/physics/content alone, so without this the rows
+	// HE::impl::Ctx from world/physics/content alone, so without this the rows
 	// behind audio.*, the runtime and the entity host answer with their neutral
 	// default and say nothing — and entity.spawnClass would be dead in exactly
 	// the two languages it was added for. Bound BEFORE the scripts start, like
@@ -2475,7 +2438,7 @@ void GameApplication::updateUIInput()
 	// processPointer still has to RUN with an invalid pointer, because that is
 	// what clears a hover the UI is already showing. Returning early would leave
 	// the last hovered button lit for as long as the mode lasts.
-	const bool uiTakesInput = HE::api::input::mode() != HE::api::input::Mode::GameOnly;
+	const bool uiTakesInput = HE::impl::input::mode() != HE::impl::input::Mode::GameOnly;
 	// …and an edge drag owns the pointer while it lasts, the same way the
 	// fly-look does: the mouse is sizing the window, not pointing at anything in
 	// it, and a slider under the edge that starts following it would be the UI
@@ -2486,7 +2449,7 @@ void GameApplication::updateUIInput()
 	// (input.rebindBegin). The UI keeps its hover but hears no press, no Back,
 	// no Tab, no navigation: otherwise the South press or click being captured
 	// would also activate the focused "Rebind" button and start the next one.
-	const bool rebinding = HE::api::input::isRebinding();
+	const bool rebinding = HE::impl::input::isRebinding();
 	const bool uiLmb = (buttons & SDL_BUTTON_LMASK) != 0 && !rebinding;
 	const bool uiRmb = (buttons & SDL_BUTTON_RMASK) != 0 && !rebinding;
 
@@ -2692,7 +2655,7 @@ Entity GameApplication::possessedCharacterEntity() const
 	// one a controller is actually steering.
 	for (const HorizonCode::InstanceId ctrl : m_playerHost.controllers())
 	{
-		const HorizonCode::InstanceId pawn = HE::api::player::possessed(ctrl);
+		const HorizonCode::InstanceId pawn = HE::impl::player::possessed(ctrl);
 		if (pawn == 0) continue;
 		const Entity e = m_entityHost.entityOf(pawn);
 		if (e != entt::null) return e;
@@ -2822,9 +2785,9 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 	// capture's own Escape check would never fire, and the player would lose
 	// the settings menu they were rebinding in.
 	if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
-	    event.key.key == SDLK_ESCAPE && HE::api::input::isRebinding())
+	    event.key.key == SDLK_ESCAPE && HE::impl::input::isRebinding())
 	{
-		HE::api::input::rebindCancel();
+		HE::impl::input::rebindCancel();
 		return true;
 	}
 
@@ -2850,13 +2813,13 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 		// Resumed unconditionally, not only when m_pauseOnFocusLoss is set:
 		// resuming a reason nobody set is a no-op, and the alternative is a game
 		// stuck paused forever if the switch is ever flipped off mid-flight.
-		HE::api::time::resume(HE::api::time::PauseReason::FocusLost);
+		HE::impl::time::resume(HE::impl::time::PauseReason::FocusLost);
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
 	{
 		if (m_gameInstance.setWindowFocus(false))
 			PlatformEvents::focusChanged(false, m_scriptContext.get(), &m_scriptInstances);
-		if (m_pauseOnFocusLoss) HE::api::time::pause(HE::api::time::PauseReason::FocusLost);
+		if (m_pauseOnFocusLoss) HE::impl::time::pause(HE::impl::time::PauseReason::FocusLost);
 	}
 
 	// The desktop switched between light and dark while we were running. An
@@ -2916,8 +2879,8 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 			// which is a file drop that cannot open a file. The grant belongs
 			// HERE and not in the widget layer: turning a human gesture into a
 			// permission is the host's job, and the dialogs do it from the same
-			// side (HE::api::fs::grantPath).
-			for (const std::string& p : m_dropPaths) HE::api::fs::grantPath(p);
+			// side (HE::impl::fs::grantPath).
+			for (const std::string& p : m_dropPaths) HE::impl::fs::grantPath(p);
 			m_widgets.processDrop(static_cast<float>(pw), static_cast<float>(ph),
 			                      m_dropX, m_dropY, m_dropPaths);
 			m_dropPaths.clear();
@@ -2935,7 +2898,7 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 	// can be selected in and copied out of, and nothing else. Its own block
 	// rather than a widening of the one below, so a paragraph cannot swallow
 	// Return, Backspace or a letter the application bound to something.
-	if (m_world && HE::api::input::mode() != HE::api::input::Mode::GameOnly &&
+	if (m_world && HE::impl::input::mode() != HE::impl::input::Mode::GameOnly &&
 	    m_world->widgets().isSelectingText() && event.type == SDL_EVENT_KEY_DOWN)
 	{
 		WidgetManager& wm = m_world->widgets();
@@ -2967,7 +2930,7 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 		default: break;
 		}
 	}
-	if (m_world && HE::api::input::mode() != HE::api::input::Mode::GameOnly &&
+	if (m_world && HE::impl::input::mode() != HE::impl::input::Mode::GameOnly &&
 	    m_world->widgets().isEditingText())
 	{
 		if (event.type == SDL_EVENT_TEXT_INPUT)
@@ -3196,7 +3159,7 @@ void GameApplication::OnRender(float deltaTime)
 		const std::vector<std::string>& files = launchArguments();
 		if (!files.empty())
 		{
-			for (const std::string& p : files) HE::api::fs::grantPath(p);
+			for (const std::string& p : files) HE::impl::fs::grantPath(p);
 			int pw = 1, ph = 1;
 			if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
 				SDL_GetWindowSizeInPixels(w, &pw, &ph);
@@ -3220,7 +3183,7 @@ void GameApplication::OnRender(float deltaTime)
 	// Answered HTTP requests, collected on the worker thread and delivered here
 	// for the same reason the tray's clicks are: firing a graph belongs in the
 	// frame. The receivers get the HttpRequest and ask it what came back.
-	for (int ticket = 0; HE::api::http::takeFinished(ticket);)
+	for (int ticket = 0; HE::impl::http::takeFinished(ticket);)
 		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_world.get(),
 		                        m_scriptContext.get(), &m_scriptInstances);
 
@@ -3247,7 +3210,7 @@ void GameApplication::OnRender(float deltaTime)
 		// A timer coming due is not an OS event for this window, so the frame
 		// that draws the reaction has to be asked for.
 		if (fired > 0) requestRedraw();
-		const double due = HE::api::timer::nextDueSeconds();
+		const double due = HE::impl::timer::nextDueSeconds();
 		if (due >= 0.0)
 		{
 			// Rounded DOWN and never below one: waking a millisecond early costs
@@ -3289,50 +3252,50 @@ void GameApplication::OnRender(float deltaTime)
 
 	// Feed the per-frame engine clock + input snapshot so time.*/input.* nodes and
 	// scripts read fresh values this frame (before the ECS/script updates below).
-	HE::api::time::advance(deltaTime);
-	HE::api::input::pushSdlSnapshot(input().mouse().dx, input().mouse().dy,
+	HE::impl::time::advance(deltaTime);
+	HE::impl::input::pushSdlSnapshot(input().mouse().dx, input().mouse().dy,
 	                                glm::vec2(input().mouse().wheelX, input().mouse().wheel));
 	// A click that landed on a UI element belongs to the UI alone. Swallowing it
 	// at the widget call site would not be enough — scripts poll the buttons
 	// straight out of this snapshot — so they are masked out of the snapshot
 	// itself, which is the one place every frontend reads them from. Movement is
 	// deliberately left alone: only the buttons are the UI's.
-	const auto inputMode = HE::api::input::mode();
-	if (inputMode == HE::api::input::Mode::UIOnly)
+	const auto inputMode = HE::impl::input::mode();
+	if (inputMode == HE::impl::input::Mode::UIOnly)
 	{
 		// UI-only is the stronger form of the masking below: not "the click
 		// landed on a button" but "gameplay is not being played right now".
 		// Keys, buttons and the wheel go; the POSITION stays, because a widget
 		// graph asking where the pointer is deserves the truth and a position on
 		// its own moves nothing.
-		HE::api::input::setKeysDown({});
-		HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
+		HE::impl::input::setKeysDown({});
+		HE::impl::input::setMouse(HE::impl::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
 	}
 	else if (m_uiWantsPointer)
-		HE::api::input::setMouse(HE::api::input::mousePosition(),
-		                         HE::api::input::mouseDelta(), 0u,
-		                         HE::api::input::scrollDelta());
+		HE::impl::input::setMouse(HE::impl::input::mousePosition(),
+		                         HE::impl::input::mouseDelta(), 0u,
+		                         HE::impl::input::scrollDelta());
 	// Gamepad snapshot: PUSHED from Input's merged frame, deadzone-filtered —
 	// the snapshot never polls SDL itself (one owner per device stream).
 	// Reported as disconnected under UI-only: the pad is the menu's now, and a
 	// gameplay graph polling it must see the same nothing the keyboard shows.
-	if (inputMode == HE::api::input::Mode::UIOnly)
+	if (inputMode == HE::impl::input::Mode::UIOnly)
 	{
-		HE::api::input::setGamepad(false, nullptr, 0, nullptr, 0);
+		HE::impl::input::setGamepad(false, nullptr, 0, nullptr, 0);
 	}
 	else
 	{
 		float axes[SDL_GAMEPAD_AXIS_COUNT];
 		for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a)
 			axes[a] = input().gamepadAxisFiltered(static_cast<SDL_GamepadAxis>(a));
-		HE::api::input::setGamepad(input().gamepad().connected,
+		HE::impl::input::setGamepad(input().gamepad().connected,
 		                           axes, SDL_GAMEPAD_AXIS_COUNT,
 		                           input().gamepad().buttons, SDL_GAMEPAD_BUTTON_COUNT);
 	}
 	// Pausing stops the pads (the explosion before the pause menu must not keep
 	// shaking); requests made while paused still go through, for menu clicks.
 	// UI-only does NOT close it — a menu is exactly where a click may be felt.
-	HE::api::input::setRumbleGate(true, HE::api::time::isPaused());
+	HE::impl::input::setRumbleGate(true, HE::impl::time::isPaused());
 
 	// From here on there are TWO clocks, and which one a tick gets is a design
 	// decision, not a detail:
@@ -3342,7 +3305,7 @@ void GameApplication::OnRender(float deltaTime)
 	//            game is paused at scale 0: the UI (a pause menu that froze
 	//            could never unpause itself) and timed debug primitives (which
 	//            would otherwise never expire).
-	const float gameDt = HE::api::time::deltaTime();
+	const float gameDt = HE::impl::time::deltaTime();
 
 	// Automatic quality (project setting / the player's switch): the controller is fed the
 	// RAW frame time, not gameDt — a game paused at time scale 0 or in slow motion still
@@ -3350,7 +3313,7 @@ void GameApplication::OnRender(float deltaTime)
 	// A window nobody can see is held to a low frame rate on purpose (Window.h, background
 	// throttle): those frames say nothing about the machine, so they are not measured.
 	const bool throttled = window() && window()->IsInBackground() && HE::backgroundFrameInterval() != 0;
-	if (!throttled) HE::api::settings::tickAutoQuality(deltaTime);
+	if (!throttled) HE::impl::settings::tickAutoQuality(deltaTime);
 
 	// Deferred scene transitions requested by scripts/graphs last frame: executed
 	// at the frame START so nothing downstream touches a half-swapped world.
@@ -3359,7 +3322,7 @@ void GameApplication::OnRender(float deltaTime)
 	// Timed debug primitives (debug.* nodes/scripts) → the renderer's line pass.
 	{
 		std::vector<DebugLine> dbg;
-		HE::api::debug::collect(deltaTime, dbg);
+		HE::impl::debug::collect(deltaTime, dbg);
 		if (r) r->SetDebugLines(dbg);
 	}
 
@@ -3408,7 +3371,7 @@ void GameApplication::OnRender(float deltaTime)
 		// the rule lives in HE::advanceFixedSteps so the editor's preview cannot
 		// pace differently from the game it is previewing.
 		HE::advanceFixedSteps(m_physicsAccum, gameDt, m_projectSettings.physics.fixedDt(),
-		                      HE::api::time::timeScale(),
+		                      HE::impl::time::timeScale(),
 		                      [&](float step){ m_physicsWorld->step(*m_world, step); });
 
 		// ONE dispatch for both frontends: polling drains the queues, so a
@@ -3508,8 +3471,8 @@ void GameApplication::OnRender(float deltaTime)
 	// the pointer is on it, yet "click the mouse button you want" has to reach
 	// the capture. Harmless for gameplay — the host silences every action while
 	// it listens, and the UI hears no button meanwhile (updateUIInput).
-	if ((m_uiWantsPointer || inputMode == HE::api::input::Mode::UIOnly) &&
-	    !HE::api::input::isRebinding())
+	if ((m_uiWantsPointer || inputMode == HE::impl::input::Mode::UIOnly) &&
+	    !HE::impl::input::isRebinding())
 		playerMouse.buttons = 0;
 	// A cutscene with Lock Player Input silences gameplay input like a pause.
 	m_playerHost.tick(input(), gameDt, playerMouse,
@@ -3613,7 +3576,7 @@ void GameApplication::OnRender(float deltaTime)
 		WeatherAudio::Frame frame;
 		frame.realDt  = deltaTime;
 		frame.gameDt  = gameDt;
-		frame.audible = !HE::api::time::isPaused();
+		frame.audible = !HE::impl::time::isPaused();
 		WeatherAudio::update(m_weatherAudio, *m_world, m_audioEngine, contentManager(), frame);
 	}
 
@@ -3769,19 +3732,19 @@ void GameApplication::OnRender(float deltaTime)
 			IRenderer::AntiAliasingSettings aa;
 			// The live graphics (the project's, then the player's quality preset and values) with the player's
 			// upscaler and its mode (Rendering.setActiveUpscaler …) over them.
-			aa.method             = HE::api::settings::aaMethodFor(gfx.antiAliasing);
+			aa.method             = HE::impl::settings::aaMethodFor(gfx.antiAliasing);
 			aa.sharpness          = gfx.aaSharpness;
-			aa.renderScale        = HE::api::settings::renderScaleFor(gfx.renderScale);
+			aa.renderScale        = HE::impl::settings::renderScaleFor(gfx.renderScale);
 			aa.specularAA         = gfx.specularAA;
 			aa.specularAAStrength = gfx.specularAAStrength;
 			r->SetAntiAliasingSettings(aa);
 			// The player's (Rendering.<Tech>.FrameGen.setMode); 1 = off. HE_GAME_FRAMEGEN=n forces it for a witness run.
 			static const char* s_fgOverride = std::getenv("HE_GAME_FRAMEGEN");
-			r->SetFrameGeneration(s_fgOverride && *s_fgOverride ? std::atoi(s_fgOverride) : HE::api::settings::frameGeneration());
+			r->SetFrameGeneration(s_fgOverride && *s_fgOverride ? std::atoi(s_fgOverride) : HE::impl::settings::frameGeneration());
 			// Rendering.DLSS.FrameGen.setDynamic (NVIDIA dynamic MFG); HE_GAME_FRAMEGEN_DYNAMIC=1 forces it for a witness run.
 			static const bool s_fgDynamic = [] { const char* e = std::getenv("HE_GAME_FRAMEGEN_DYNAMIC"); return e && *e == '1'; }();
-			r->SetFrameGenerationDynamic(s_fgDynamic || HE::api::settings::frameGenerationDynamic());
-			r->SetLowLatencyMode(HE::api::settings::lowLatencyModeFor());   // Rendering.<Tech>.LowLatency.setMode (Reflex)
+			r->SetFrameGenerationDynamic(s_fgDynamic || HE::impl::settings::frameGenerationDynamic());
+			r->SetLowLatencyMode(HE::impl::settings::lowLatencyModeFor());   // Rendering.<Tech>.LowLatency.setMode (Reflex)
 
 			// Asset-detail levels of the quality presets (texture / material).
 			r->SetQualitySettings(IRenderer::QualitySettings{ gfx.textureQuality, gfx.materialQuality });
@@ -3864,7 +3827,7 @@ void GameApplication::OnWindowClosing(HE::WindowHandle handle)
 	PlatformEvents::windowClosed(handle.id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances);
 }
 
-// The player's settings (HE::api::settings) reach this application through
+// The player's settings (HE::impl::settings) reach this application through
 // these hooks: the API sits in HE_Scene and cannot see Input, the window or
 // this audio engine. Base values are the CONFIGURED ones, captured here once,
 // so "never chosen" and resetToDefaults both land on what the export said.
@@ -3872,7 +3835,7 @@ void GameApplication::installPlayerSettings()
 {
 	m_playerWindowMode = m_windowMode;
 
-	HE::api::settings::Host host;
+	HE::impl::settings::Host host;
 	host.stickDeadzone = input().stickDeadzone;
 	host.vsync         = m_vsyncOn;
 	host.windowMode    = m_windowMode;
@@ -3886,7 +3849,7 @@ void GameApplication::installPlayerSettings()
 		m_vsyncOn = on;
 		setVSync(on);
 	};
-	host.applyDisplay = [this](HE::WindowMode mode, const std::optional<HE::api::settings::DisplayMode>& res)
+	host.applyDisplay = [this](HE::WindowMode mode, const std::optional<HE::impl::settings::DisplayMode>& res)
 	{
 		if (mode == m_playerWindowMode && res == m_playerResolution) return;
 		// The exclusive mode first: SDL uses it the moment the window goes fullscreen.
@@ -3898,7 +3861,7 @@ void GameApplication::installPlayerSettings()
 	};
 	host.displayModes = [this]
 	{
-		std::vector<HE::api::settings::DisplayMode> out;
+		std::vector<HE::impl::settings::DisplayMode> out;
 		if (window())
 			for (const HE::Window::DisplayModeInfo& m : window()->GetFullscreenModes())
 				out.push_back({ m.width, m.height, m.refreshRate });
@@ -3906,7 +3869,7 @@ void GameApplication::installPlayerSettings()
 	};
 	host.windowResolution = [this]
 	{
-		HE::api::settings::DisplayMode m;
+		HE::impl::settings::DisplayMode m;
 		if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
 		{
 			SDL_GetWindowSizeInPixels(w, &m.width, &m.height);
@@ -3920,7 +3883,7 @@ void GameApplication::installPlayerSettings()
 	{
 		if (!m_audioEngine.isInitialized()) return;
 		const float gain = volume.value_or(1.0f);
-		if (bus == HE::api::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
+		if (bus == HE::impl::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
 		if (!m_audioEngine.hasBus(bus)) return;   // Settings::Audio refuses a bus the project does not have
 		m_audioEngine.setBusPlayerGain(bus, gain);
 	};
@@ -3947,13 +3910,13 @@ void GameApplication::installPlayerSettings()
 	host.autoQualityAvailable = !m_appMode;
 	// No apply hook for the upscaler: the renderer-settings push in OnRender
 	// reads the choice every frame (settings::aaMethodFor / renderScaleFor).
-	host.upscaler    = HE::api::settings::upscalerNameOf(GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1));
+	host.upscaler    = HE::impl::settings::upscalerNameOf(GlobalState::getInstance().getCustomConfigInt("AntiAliasing", 1));
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
 	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
 	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
 	host.graphicsSupport = [this]
 	{
-		HE::api::settings::GraphicsSupport g;
+		HE::impl::settings::GraphicsSupport g;
 		IRenderer* const r = renderer();
 		if (!r || m_appMode) return g;   // an application draws no world to upscale
 		const IRenderer::Capabilities c = r->GetCapabilities();
@@ -3967,7 +3930,7 @@ void GameApplication::installPlayerSettings()
 		g.antiLag = c.supportsAntiLag;
 		return g;
 	};
-	HE::api::settings::install(std::move(host));
+	HE::impl::settings::install(std::move(host));
 }
 
 void GameApplication::OnShutdown()
@@ -3984,10 +3947,10 @@ void GameApplication::OnShutdown()
 
 	// Shut the gate (stops the pads) while the sink still points at a live
 	// Input, then take the sink down — it captures `this`.
-	HE::api::input::setRumbleGate(false, false);
-	HE::api::input::setRumbleSink({});
+	HE::impl::input::setRumbleGate(false, false);
+	HE::impl::input::setRumbleSink({});
 	// Its hooks capture `this` as well.
-	HE::api::settings::uninstall();
+	HE::impl::settings::uninstall();
 
 	// The tray outlives the window unless it is taken down deliberately, and an
 	// icon left in the menu bar of a program that has exited is the worst thing
@@ -3997,20 +3960,20 @@ void GameApplication::OnShutdown()
 	// The HTTP worker before anything it could still answer into. A request in
 	// flight is waited out (up to its own timeout), which is why that timeout is
 	// five seconds and not ten.
-	HE::api::http::shutdown();
+	HE::impl::http::shutdown();
 	// The watches are this file's statics too, and one left standing would keep
 	// stat-ing a path for an application that has stopped listening.
-	HE::api::fs::clearWatches();
+	HE::impl::fs::clearWatches();
 	// …and so are the timers, for exactly the same reason.
-	HE::api::timer::cancelAll();
+	HE::impl::timer::cancelAll();
 	// The streaming group must not ask a runtime that is about to go.
-	HE::api::streaming::install(nullptr);
+	HE::impl::streaming::install(nullptr);
 	// The database connections last: closing one flushes it, and a file left
 	// half-written is the one of these three that costs somebody their data.
-	HE::api::db::closeAll();
+	HE::impl::db::closeAll();
 	// Preferences changed since the last interval write: quit is one of the three
 	// moments Prefs writes (owner answer 80).
-	HE::api::prefs::flush();
+	HE::impl::prefs::flush();
 #ifdef __APPLE__
 	// Ours out of the system bar again, SDL's own left standing. One application
 	// per process, and this file's statics outlive the object that filled them.
@@ -4071,10 +4034,6 @@ void GameApplication::OnShutdown()
 	m_scriptContext.reset();
 	m_scriptInstances.clear();
 
-	// Stop + unload native game logic before the world is torn down.
-	if (m_world && logicLoader().isLoaded())
-		logicLoader().unload(*m_world);
-	HcWatchEvents::dropNative(m_gameInstance.runtime());
 	m_gameInstance.runtime().onVariableChanged = nullptr;
 	HE_LOG_INFO(Core, "%s", "GameApplication::OnShutdown");
 }

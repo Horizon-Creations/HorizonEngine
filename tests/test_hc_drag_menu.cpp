@@ -119,7 +119,7 @@ TEST_CASE("HorizonCode drag-off menu: own functions and element properties match
 TEST_CASE("HorizonCode drag-off menu: every engine call with a pin of the dragged type is listed")
 {
 	std::vector<std::string> missing;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		for (const auto& p : fn.params)
 			if (HcEditorUtil::dragMatchApiPin(fn, p.type, p.isArray ? CK::Array : CK::None, false, false) < 0)
@@ -162,9 +162,9 @@ TEST_CASE("Design B: a public engine-API node gets a slate header, its module's 
 	// Every module of the API has a style, and every tag is distinct.
 	std::set<std::string> tags;
 	for (const auto& m : HcEditorUtil::engineModuleStyles()) CHECK(tags.insert(m.tag).second);
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
-		if (!HE::api::isEngineApiId(fn.id)) continue;
+		if (!HE::impl::isEngineApiId(fn.id)) continue;
 		HorizonCode::Node n = dlss;
 		n.s = fn.id;
 		INFO("row " << fn.id);

@@ -633,7 +633,7 @@ public:
     // an explosion's centre, a contact — is already a world point. Converting it
     // through the entity's parent chain would turn "push the door at its handle"
     // into a push at some point that depends on what the door happens to be
-    // parented to. Same rule at the HE::api::physics level, said again there.
+    // parented to. Same rule at the HE::impl::physics level, said again there.
     //
     // A point far from the body pushes it just as hard: Jolt does not care
     // whether the point is inside the shape. Passing the body's own centre makes

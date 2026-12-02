@@ -25,20 +25,13 @@ class WidgetManager;
 namespace HE::AntiCheat { class AntiCheatHost; }
 namespace HE { class CellRuntime; }
 struct DebugLine;      // HE_Core DebugDraw.h (renderer debug-line vertex pair)
-struct HeSaveServices;    // HorizonGameServices.h (global scope, C ABI)
-struct HePhysicsServices; //   "
-struct HeInputServices;   //   "
-struct HeContentServices; //   "
-struct HeAntiCheatServices; // "
-struct HeNetServices;     //   "
-struct HeHcServices;      //   "
 
-// ── HE::api ──────────────────────────────────────────────────────────────────
-// The single, engine-wide C++ gameplay API. Every scripting frontend reaches the
-// engine through THIS surface — Lua, Python, the HorizonCode interpreter, and the
-// future HorizonCode→C++ codegen — described once in a machine-readable registry
-// (see the bottom of this header). One row per function feeds all consumers, so
-// "completing HorizonCode" is filling the registry, not growing an enum + switch.
+// ── HE::impl: the engine API's registry and implementations (internal) ─────────
+// NOT the public API: that is Engine:: (Engine/Engine.h), spelled the same in
+// C++, HorizonCode, Lua and Python. This namespace is what Engine:: forwards to
+// and what the editor and HorizonCode need: the machine-readable registry (see
+// the bottom of this header) whose rows feed the interpreter, the Lua and Python
+// bindings and the codegen, and the functions those rows call.
 // See docs/horizoncode-cpp-codegen-plan.md and docs/horizoncode-completion-plan.md.
 //
 // Design shape (the constraint every entry obeys, so the same signature binds a
@@ -54,7 +47,7 @@ struct HeHcServices;      //   "
 // NB: HorizonCode has no Vec3 pin type yet, so a vec3 (position/rotation/scale,
 // ray hit point/normal) is carried on the wire in a Color value's xyz (w unused).
 // A dedicated Vec3 pin can replace this later without touching the C++ signatures.
-namespace HE::api {
+namespace HE::impl {
 
 using Value   = HorizonCode::Value;
 using PinType = HorizonCode::PinType;
@@ -2067,12 +2060,12 @@ namespace net {
 }
 
 // ── HorizonCode variables from outside a graph (docs/bind-to-variable-binding-plan.md §4.5) ──
-// A Lua or Python script, a native class, or the native module, subscribes to a
+// A Lua or Python script or a native class subscribes to a
 // PUBLIC variable of a HorizonCode instance — the class on an entity, or the
 // Game Instance — and hears every change the frame-end compare reports
 // (Runtime::exchangeState): onChanged_<Var>(self, source, old, new) in Lua and
 // Python, Scripting::Object::onVariableChanged(source, var, old, new) in a
-// native class, IGameLogic::onHcVariableChanged(source, var) in the module.
+// native class.
 // `source` is the entity whose class owns the variable, 0 for the Game
 // Instance. The HorizonCode side of the variable is untouched: a subscription
 // calls no OnChanged_<Var> and sends no <Var>Changed — those belong to the
@@ -2086,18 +2079,14 @@ namespace net {
 // subscriberToken answers.
 namespace hc {
     // Runtime::watch tokens as the hosts hand them out: the high half says
-    // which frontend, the low half which entity's script, which native class
-    // instance (0 for the native module, which has one subscriber per
-    // process). The hosts route on it (HcWatchEvents) and sweep a whole kind
+    // which frontend, the low half which entity's script or which native
+    // class instance. The hosts route on it (HcWatchEvents) and sweep a whole kind
     // when that frontend goes away.
     inline constexpr uint64_t kScriptTokenKind   = 1ull;
-    inline constexpr uint64_t kNativeTokenKind   = 2ull;
     inline constexpr uint64_t kInstanceTokenKind = 3ull;
     inline uint64_t scriptToken(uint32_t entity)     { return (kScriptTokenKind << 32) | entity; }
-    inline uint64_t nativeToken()                    { return kNativeTokenKind << 32; }
     inline uint64_t instanceToken(uint32_t instance) { return (kInstanceTokenKind << 32) | instance; }
     inline bool     isScriptToken(uint64_t t)        { return (t >> 32) == kScriptTokenKind; }
-    inline bool     isNativeToken(uint64_t t)        { return (t >> 32) == kNativeTokenKind; }
     inline bool     isInstanceToken(uint64_t t)      { return (t >> 32) == kInstanceTokenKind; }
     inline uint32_t tokenEntity(uint64_t t)          { return static_cast<uint32_t>(t); }
     inline uint32_t tokenInstance(uint64_t t)        { return static_cast<uint32_t>(t); }
@@ -2119,16 +2108,8 @@ namespace hc {
     // reads.
     std::string valueJson(Ctx&, uint32_t instance, const std::string& variable);
 
-    // ── Host side: the C ABI's entity-addressed forms (queue item 13) ────────
-    // `target` is an entity (its class) or 0 for the Game Instance.
-    std::string getJson(Ctx&, int target, const std::string& variable);
-    // The native module's subscription: one token for the whole module.
-    bool        watchNative(Ctx&, int target, const std::string& variable);
-    void        unwatchNative(Ctx&, int target, const std::string& variable);
-    // The instance `target` stands for (0 = the Game Instance), 0 if none.
-    uint32_t    targetInstance(Ctx&, int target);
-    // The other way round, for a callback: the entity an owner stands for, 0
-    // for the Game Instance (or anything not on an entity).
+    // For a callback: the entity an owner stands for, 0 for the Game Instance
+    // (or anything not on an entity).
     uint32_t    sourceEntity(const HorizonCode::Runtime& rt, uint32_t owner);
 }
 
@@ -2803,52 +2784,6 @@ namespace trail {
     int   pageCount(Ctx&);
 }
 
-// ── C++ GameLogic services (HorizonGameServices.h) ───────────────────────────
-// Fill the C-ABI tables a GameLogic library receives via HE_SetEngineServicesV2.
-// `binding` must outlive the tables' use (the app owns both).
-//
-// The two handle kinds are deliberately different. `world` and `physics` are
-// RESOLVERS, called per bridge call: both are rebuilt on a scene switch (the
-// bodies belong to the world that is going away), and a raw pointer to either
-// would be a dangling one in the game library's hands the moment a level
-// changed. `content` is a raw pointer because the ContentManager belongs to the
-// Application and survives every scene switch.
-struct GameServicesBinding
-{
-    std::function<HorizonWorld*()> world;     // may return null (calls then no-op loud)
-    std::function<PhysicsWorld*()> physics;   // may return null (physics rows then neutral)
-    ContentManager*                content = nullptr;
-    // A resolver like `world`: the anti-cheat host belongs to a SESSION, and a
-    // module that kept a raw pointer would hold one past the session's end.
-    // Null (unbound, or resolving to null) = anti-cheat OFF for the module —
-    // readers neutral, check passes, the rest no-ops.
-    std::function<HE::AntiCheat::AntiCheatHost*()> antiCheat;
-    // The HorizonCode side, resolvers like `world`: the runtime and the entity
-    // host the hc table reads and subscribes through. Unbound = the hc rows
-    // answer their neutral default (nothing watched, "" read).
-    std::function<HorizonCode::Runtime*()> runtime;
-    std::function<EntityHost*()>           entities;
-};
-void fillSaveServices(::HeSaveServices& out, GameServicesBinding* binding);
-void fillPhysicsServices(::HePhysicsServices& out, GameServicesBinding* binding);
-// Input is a process-global snapshot, so this one needs no binding at all —
-// `binding` is taken anyway so the three fill functions read the same at the
-// call site and a later input service that DOES need the world can be added
-// without changing every caller.
-void fillInputServices(::HeInputServices& out, GameServicesBinding* binding);
-// Content reaches the ContentManager through `binding->content` — the raw
-// pointer, for the reason the struct's comment gives.
-void fillContentServices(::HeContentServices& out, GameServicesBinding* binding);
-// Anti-cheat resolves per call through `binding->antiCheat`, like the world.
-void fillAntiCheatServices(::HeAntiCheatServices& out, GameServicesBinding* binding);
-// The multiplayer table (docs/gameplay-replication-plan.md §7). Same shape and
-// same lifetime rule as the one above: the binding resolves the session per
-// call, so a session that ends leaves nothing dangling in a module's hands.
-void fillNetServices(::HeNetServices& out, GameServicesBinding* binding);
-// HorizonCode variables (watch/unwatch/read), through the same hc::* the
-// registry rows use. Resolves runtime and entity host per call.
-void fillHcServices(::HeHcServices& out, GameServicesBinding* binding);
-
 // ── Scene transitions (process-global request queue; the app executes) ────────
 // load() requests a full deferred world switch at a safe frame boundary;
 // loadAdditive() streams another scene INTO the running world (returns a zone id
@@ -3256,7 +3191,7 @@ namespace input {
     // saveBindings: persist every player's bindings in prefs (key
     //   "input.overrides.<player>"). Loaded again at the start of every session.
     // Cancel, isRebinding and save take one player, or kAllPlayers (the
-    // default: Escape, the end of a session, the C ABI) for every one at once.
+    // default: Escape, the end of a session) for every one at once.
     bool        rebindBegin(const std::string& action, const std::string& device, size_t player = 0);
     void        rebindCancel(size_t player = kAllPlayers);
     bool        isRebinding(size_t player = kAllPlayers);
@@ -3461,7 +3396,7 @@ uint32_t widgetOrNone(Ctx& c, uint32_t widget, const char* row);
 // Python (PyScriptBackend) MUST agree on this, or the same script works in one
 // language and not the other — hence one list, not one per backend. The flat
 // gameplay functions keep their ergonomic hand-written bindings until ScriptApi
-// is inverted onto HE::api. NB: a packed vec3 (Color) param spreads as 4 numbers
+// is inverted onto HE::impl. NB: a packed vec3 (Color) param spreads as 4 numbers
 // (x, y, z, _) on this path. Widening the surface = adding a name to the list.
 // True for a row of the public engine API (Thema 360): its id is the C++ path
 // "Module.Submodule.fn", reached from Lua/Python as Engine.Module.Submodule.fn.
@@ -3516,7 +3451,6 @@ struct HandleRole
 std::string replacementHint(std::string_view oldId);
 const std::vector<EngineHandle>& engineHandles();
 HandleRole handleRoleOf(const ApiFn& fn);
-bool isScriptGroup(std::string_view group);
 
 // Is `apiId`'s group ("player.character" → "player") in `allowed`? An EMPTY list
 // means yes — no restriction, which is what every general-purpose caller wants
@@ -3551,4 +3485,4 @@ std::function<std::vector<Value>(uint32_t self, const std::string& apiId,
                                  const std::vector<Value>& args)>
 designTimeCallApi(WidgetManager* widgets, std::vector<std::string>* refused);
 
-} // namespace HE::api
+} // namespace HE::impl

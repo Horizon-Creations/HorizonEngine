@@ -10,8 +10,7 @@
 // `#include "Generated/GameTypes.h"` and use `enum class Weapon` /
 // `struct PlayerStats` with the authored defaults as member initializers.
 //
-// The header is self-contained (std:: only — GameLogic compiles against
-// <IGameLogic.h> alone, no glm/nlohmann): Vec2/Color/Transform fields map to
+// The header is self-contained (std:: only, no glm/nlohmann): Vec2/Color/Transform fields map to
 // tiny HeVec2/HeColor/HeTransform helper structs emitted once at the top.
 // Structs are emitted in dependency order (the panel's cycle guard makes that
 // a well-defined topological sort); names are sanitized into valid C++

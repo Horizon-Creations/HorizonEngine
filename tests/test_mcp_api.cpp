@@ -41,7 +41,7 @@ struct Fixture
 	{
 		HE::Ed::McpApiHooks hooks;
 		hooks.makeCtx = [this] {
-			HE::api::Ctx c;
+			HE::impl::Ctx c;
 			c.world = &world;
 			return c;
 		};
@@ -68,7 +68,7 @@ struct Fixture
 int callableRows()
 {
 	int n = 0;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		if (HE::Ed::apiRowCallable(fn)) ++n;
 	return n;
 }
@@ -86,7 +86,7 @@ TEST_CASE("Every admitted registry row becomes exactly one legal tool")
 	CHECK(reg.size() == static_cast<std::size_t>(callableRows()) + 1);
 	CHECK(callableRows() > 100);   // the surface is large; a policy that ate it would show
 
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (!HE::Ed::apiRowCallable(fn)) continue;
 		const std::string name = HE::Ed::apiToolName(fn.id);
@@ -130,7 +130,7 @@ TEST_CASE("Rows that change the world get no tool")
 	CHECK(reg.find("api_Platform_Clipboard_text") == nullptr);
 	CHECK(reg.find("api_Platform_Process_which") == nullptr);
 
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		if (fn.isExec) CHECK(reg.find(HE::Ed::apiToolName(fn.id)) == nullptr);
 }
 

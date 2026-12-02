@@ -1,5 +1,5 @@
 // Engine::Settings (Thema 360, Settings.md): the public face of the player's
-// settings store, HE::api::settings (PlayerSettings.cpp), which keeps the values,
+// settings store, HE::impl::settings (PlayerSettings.cpp), which keeps the values,
 // applies them through the application's hooks and saves them. Everything here
 // forwards; the only logic is the enum and type translation.
 #include <Engine/Settings/Settings.h>
@@ -10,7 +10,7 @@
 
 namespace Engine::Settings {
 
-namespace store = HE::api::settings;
+namespace store = HE::impl::settings;
 
 bool save()  { return store::save(); }
 void reset() { store::resetToDefaults(); }
@@ -46,10 +46,10 @@ QualityLevel autoQualityLevel()  { return static_cast<QualityLevel>(store::autoQ
 QualityLevel recommendedLevel()
 {
     HE::QualityPreset p = HE::QualityPreset::Low;
-    HE::qualityPresetFromName(HE::api::hardware::recommendedPreset(), p);
+    HE::qualityPresetFromName(HE::impl::hardware::recommendedPreset(), p);
     return static_cast<QualityLevel>(p);
 }
-std::string recommendedLevelReason() { return HE::api::hardware::recommendedPresetReason(); }
+std::string recommendedLevelReason() { return HE::impl::hardware::recommendedPresetReason(); }
 
 } // namespace Graphics
 
@@ -124,20 +124,20 @@ std::vector<DisplayResolution> availableResolutions()
     return out;
 }
 
-void setVSync(bool enabled) { HE::api::app::setVSync(enabled); }
-bool isVSyncEnabled()       { return HE::api::app::vsync(); }
+void setVSync(bool enabled) { HE::impl::app::setVSync(enabled); }
+bool isVSyncEnabled()       { return HE::impl::app::vsync(); }
 
 } // namespace Display
 
 // ── Controls ──────────────────────────────────────────────────────────────────
 namespace Controls {
 
-void  setStickDeadzone(float deadzone)    { HE::api::input::setStickDeadzone(deadzone); }
-float stickDeadzone()                     { return HE::api::input::stickDeadzone(); }
-void  setStickLookSensitivity(float s)    { HE::api::camera::setStickSensitivityScale(s); }
-float stickLookSensitivity()              { return HE::api::camera::stickSensitivityScale(); }
-void  setStickLookInvertY(bool invert)    { HE::api::camera::setStickInvertY(invert); }
-bool  isStickLookInvertY()                { return HE::api::camera::stickInvertY(); }
+void  setStickDeadzone(float deadzone)    { HE::impl::input::setStickDeadzone(deadzone); }
+float stickDeadzone()                     { return HE::impl::input::stickDeadzone(); }
+void  setStickLookSensitivity(float s)    { HE::impl::camera::setStickSensitivityScale(s); }
+float stickLookSensitivity()              { return HE::impl::camera::stickSensitivityScale(); }
+void  setStickLookInvertY(bool invert)    { HE::impl::camera::setStickInvertY(invert); }
+bool  isStickLookInvertY()                { return HE::impl::camera::stickInvertY(); }
 void  setMouseLookSensitivity(float s)    { store::setMouseSensitivityScale(s); }
 float mouseLookSensitivity()              { return store::mouseSensitivityScale(); }
 void  setMouseLookInvertY(bool invert)    { store::setMouseInvertY(invert); }

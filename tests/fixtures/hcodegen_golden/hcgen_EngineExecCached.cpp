@@ -9,7 +9,7 @@ void EngineExecCached::Roll() { RunState rs; Roll(rs); }
 
 void EngineExecCached::Roll(RunState& rs)
 {
-    HE::api::Scope api(m_ctx);
+    Engine::Scripting::HorizonCode::Scope api(m_ctx);
     Engine::Core::Random::setSeed(42);
     rs.randomValue_value = Engine::Core::Random::value();
     v1 = rs.randomValue_value;

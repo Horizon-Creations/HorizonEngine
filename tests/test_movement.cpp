@@ -33,8 +33,8 @@ TEST_CASE("MovementSystem: intent lasts exactly one frame")
 	HorizonWorld world;
 	const Entity e = makeMover(world);
 
-	HE::api::Ctx c{ &world, nullptr, nullptr };
-	HE::api::locomotion::move(c, (HE::api::Entity)e, { 1.0f, 0.0f, 0.0f });
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
+	HE::impl::locomotion::move(c, (HE::impl::Entity)e, { 1.0f, 0.0f, 0.0f });
 	CHECK(world.registry().get<MovementComponent>(e).moveInput.x == doctest::Approx(1.0f));
 
 	MovementSystem::update(world, nullptr, 0.016f);
@@ -48,9 +48,9 @@ TEST_CASE("MovementSystem: two move calls in one frame add up")
 	HorizonWorld world;
 	const Entity e = makeMover(world);
 
-	HE::api::Ctx c{ &world, nullptr, nullptr };
-	HE::api::locomotion::move(c, (HE::api::Entity)e, { 1.0f, 0.0f, 0.0f });
-	HE::api::locomotion::move(c, (HE::api::Entity)e, { 0.0f, 0.0f, 1.0f });
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
+	HE::impl::locomotion::move(c, (HE::impl::Entity)e, { 1.0f, 0.0f, 0.0f });
+	HE::impl::locomotion::move(c, (HE::impl::Entity)e, { 0.0f, 0.0f, 1.0f });
 
 	const auto& mv = world.registry().get<MovementComponent>(e);
 	CHECK(mv.moveInput.x == doctest::Approx(1.0f));
@@ -81,13 +81,13 @@ TEST_CASE("MovementSystem: the vertical velocity is left to the physics")
 	PhysicsWorld phys;
 	phys.initialize(world);
 
-	HE::api::Ctx c{ &world, &phys, nullptr };
+	HE::impl::Ctx c{ &world, &phys, nullptr };
 	float lastFall = 0.0f;
 	for (int i = 0; i < 20; ++i)
 	{
 		// Ask to walk sideways every frame — the horizontal request must not
 		// touch the fall.
-		HE::api::locomotion::move(c, (HE::api::Entity)e, { 1.0f, 0.0f, 0.0f });
+		HE::impl::locomotion::move(c, (HE::impl::Entity)e, { 1.0f, 0.0f, 0.0f });
 		MovementSystem::update(world, &phys, PhysicsWorld::kFixedDt);
 		phys.step(world, PhysicsWorld::kFixedDt);
 		lastFall = world.registry().get<CharacterControllerComponent>(e).velocity.y;
@@ -109,19 +109,19 @@ TEST_CASE("EngineApi movement.*: derived from the controller, not stored twice")
 	cc.velocity   = { 3.0f, -9.0f, 4.0f };   // horizontal 5, falling
 	cc.isGrounded = true;
 
-	HE::api::Ctx c{ &world, nullptr, nullptr };
-	const auto id = (HE::api::Entity)e;
-	CHECK(HE::api::movement::speed(c, id) == doctest::Approx(5.0f));          // ignores Y
-	CHECK(HE::api::movement::verticalSpeed(c, id) == doctest::Approx(-9.0f));
-	CHECK(HE::api::movement::isGrounded(c, id));
-	CHECK(HE::api::movement::velocity(c, id).y == doctest::Approx(-9.0f));
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
+	const auto id = (HE::impl::Entity)e;
+	CHECK(HE::impl::movement::speed(c, id) == doctest::Approx(5.0f));          // ignores Y
+	CHECK(HE::impl::movement::verticalSpeed(c, id) == doctest::Approx(-9.0f));
+	CHECK(HE::impl::movement::isGrounded(c, id));
+	CHECK(HE::impl::movement::velocity(c, id).y == doctest::Approx(-9.0f));
 
 	// An entity with no character controller answers neutrally instead of
 	// crashing — the same tolerance every other row has.
 	const Entity bare = world.createEntity("Bare");
 	world.addComponent(bare, TransformComponent{});
-	CHECK(HE::api::movement::speed(c, (HE::api::Entity)bare) == doctest::Approx(0.0f));
-	CHECK_FALSE(HE::api::movement::isGrounded(c, (HE::api::Entity)bare));
+	CHECK(HE::impl::movement::speed(c, (HE::impl::Entity)bare) == doctest::Approx(0.0f));
+	CHECK_FALSE(HE::impl::movement::isGrounded(c, (HE::impl::Entity)bare));
 }
 
 TEST_CASE("EngineApi movement.*: forward/right are in the character's own frame")
@@ -134,17 +134,17 @@ TEST_CASE("EngineApi movement.*: forward/right are in the character's own frame"
 
 	reg.get<CharacterControllerComponent>(e).velocity = { 0.0f, 0.0f, -4.0f };  // due -Z
 
-	HE::api::Ctx c{ &world, nullptr, nullptr };
-	const auto id = (HE::api::Entity)e;
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
+	const auto id = (HE::impl::Entity)e;
 
 	// Facing default (-Z): travelling -Z is straight forward.
-	CHECK(HE::api::movement::forwardAmount(c, id) == doctest::Approx(4.0f));
-	CHECK(HE::api::movement::rightAmount(c, id)   == doctest::Approx(0.0f).epsilon(0.01));
+	CHECK(HE::impl::movement::forwardAmount(c, id) == doctest::Approx(4.0f));
+	CHECK(HE::impl::movement::rightAmount(c, id)   == doctest::Approx(0.0f).epsilon(0.01));
 
 	// Turned 90°: the same world velocity is now pure strafe.
 	reg.get<TransformComponent>(e).rotation.y = 90.0f;
-	CHECK(HE::api::movement::forwardAmount(c, id) == doctest::Approx(0.0f).epsilon(0.01));
-	CHECK(std::abs(HE::api::movement::rightAmount(c, id)) == doctest::Approx(4.0f).epsilon(0.01));
+	CHECK(HE::impl::movement::forwardAmount(c, id) == doctest::Approx(0.0f).epsilon(0.01));
+	CHECK(std::abs(HE::impl::movement::rightAmount(c, id)) == doctest::Approx(4.0f).epsilon(0.01));
 }
 
 TEST_CASE("EngineApi movement.*: forward/right use the WORLD facing under a rotated parent")
@@ -159,8 +159,8 @@ TEST_CASE("EngineApi movement.*: forward/right use the WORLD facing under a rota
 	REQUIRE(world.reparentEntity(e, parent));
 	world.registry().get<CharacterControllerComponent>(e).velocity = { 0.0f, 0.0f, -4.0f };
 
-	HE::api::Ctx c{ &world, nullptr, nullptr };
-	const auto id = (HE::api::Entity)e;
-	CHECK(HE::api::movement::forwardAmount(c, id) == doctest::Approx(0.0f).epsilon(0.01));
-	CHECK(std::abs(HE::api::movement::rightAmount(c, id)) == doctest::Approx(4.0f).epsilon(0.01));
+	HE::impl::Ctx c{ &world, nullptr, nullptr };
+	const auto id = (HE::impl::Entity)e;
+	CHECK(HE::impl::movement::forwardAmount(c, id) == doctest::Approx(0.0f).epsilon(0.01));
+	CHECK(std::abs(HE::impl::movement::rightAmount(c, id)) == doctest::Approx(4.0f).epsilon(0.01));
 }

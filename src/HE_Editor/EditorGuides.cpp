@@ -216,7 +216,7 @@ Docs::Page page(std::string id, std::string title, std::string summary,
 // every point where the editor does nothing instead of complaining.
 //
 // Everything it names was read off the code that draws it — the component menu
-// and Details rows in InspectorPanel.cpp, the node display names in the HE::api
+// and Details rows in InspectorPanel.cpp, the node display names in the HE::impl
 // registry (EngineApi.cpp) and HorizonCode's own node names.
 namespace
 {

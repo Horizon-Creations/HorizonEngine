@@ -1552,8 +1552,8 @@ Context Runtime::makeContext(InstanceId id, size_t level)
         return m_services.callApi(id, apiId, args);
     };
     // No CreatorScope here: the Ctx is handed out, the calls come later, and
-    // HE::api::Scope pushes the creator for as long as they run.
-    ctx.apiCtx        = [this, id](HE::api::Ctx& out) -> bool
+    // Engine::Scripting::HorizonCode::Scope pushes the creator for as long as they run.
+    ctx.apiCtx        = [this, id](HE::impl::Ctx& out) -> bool
     {
         if (!m_services.apiCtx) return false;
         m_services.apiCtx(id, out);

@@ -56,13 +56,13 @@ namespace
 		outWidgetPin = -1;
 		outWidgetDefaultsToSelf = false;
 		if (n.type != NT::EngineCall) return pins;
-		const HE::api::ApiFn* fn = HE::api::find(n.s);
+		const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 		if (!fn) return pins;
 		const HorizonCode::NodeSig s = HorizonCode::signatureOf(n);
 		const int dataIn0 = (int)s.execIns.size() + (int)s.execOuts.size();
 		for (size_t i = 0; i < fn->params.size() && i < s.dataIns.size(); ++i)
 		{
-			const HE::api::ApiParam& p = fn->params[i];
+			const HE::impl::ApiParam& p = fn->params[i];
 			// std::strcmp, not ==: ApiParam::name is a const char*, so == compares
 			// POINTERS. It even seems to work while the linker happens to fold
 			// both literals into one, which is the worst way for a bug like this

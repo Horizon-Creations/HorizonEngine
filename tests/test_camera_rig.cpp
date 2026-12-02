@@ -29,13 +29,13 @@ struct Rig {
     TransformComponent& camXform() { return world.registry().get<TransformComponent>(camera); }
     TransformComponent& tgtXform() { return world.registry().get<TransformComponent>(target); }
 
-    // The context a script call arrives with. Going through HE::api rather than
+    // The context a script call arrives with. Going through HE::impl rather than
     // straight at the component is deliberate for a handful of cases below: the
     // registry rows are what Lua, Python and HorizonCode actually reach, and
     // glue that nothing exercises is glue that rots. It lives here rather than
-    // in a helper because api::Ctx is taken by non-const reference.
-    HE::api::Ctx ctx;
-    HE::api::Ctx& api() { ctx.world = &world; return ctx; }
+    // in a helper because impl::Ctx is taken by non-const reference.
+    HE::impl::Ctx ctx;
+    HE::impl::Ctx& api() { ctx.world = &world; return ctx; }
 };
 
 // A target at the origin and a rig camera pointed straight ahead. pitch is zeroed
@@ -177,7 +177,7 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
 {
     // Process-wide store: start clean and leave clean, or a later case turns at
     // somebody else's speed.
-    HE::api::settings::resetToDefaults();
+    HE::impl::settings::resetToDefaults();
 
     auto r = makeRig();
     r->rig().stickSensitivity = 90.0f;
@@ -187,7 +187,7 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
     look.dt     = 0.1f;
 
     // A SCALE on the rig's own speed, through the row a settings menu calls.
-    const HE::api::ApiFn* scale = HE::api::find("Settings.Controls.setStickLookSensitivity");
+    const HE::impl::ApiFn* scale = HE::impl::find("Settings.Controls.setStickLookSensitivity");
     REQUIRE(scale != nullptr);
     scale->invoke(r->api(), { HorizonCode::Value::ofFloat(2.0f) });
     HE::CameraRigController::update(r->world, look);
@@ -197,13 +197,13 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
 
     // Invert REPLACES the rig's choice once made — both ways.
     r->rig().yaw = r->rig().pitch = 0.0f;
-    HE::api::camera::setStickInvertY(true);
+    HE::impl::camera::setStickInvertY(true);
     HE::CameraRigController::update(r->world, look);
     CHECK(r->rig().pitch == doctest::Approx(18.0f));
 
     r->rig().pitch = 0.0f;
     r->rig().stickInvertY = true;            // the project inverts…
-    HE::api::camera::setStickInvertY(false); // …the player does not
+    HE::impl::camera::setStickInvertY(false); // …the player does not
     HE::CameraRigController::update(r->world, look);
     CHECK(r->rig().pitch == doctest::Approx(-18.0f));
 
@@ -216,10 +216,10 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
     CHECK(r->rig().yaw == doctest::Approx(-1.0f));
 
     // The mouse has its own two settings: a scale on the rig's mouse sensitivity, and invert.
-    const HE::api::ApiFn* mouseScale = HE::api::find("Settings.Controls.setMouseLookSensitivity");
+    const HE::impl::ApiFn* mouseScale = HE::impl::find("Settings.Controls.setMouseLookSensitivity");
     REQUIRE(mouseScale != nullptr);
     mouseScale->invoke(r->api(), { HorizonCode::Value::ofFloat(3.0f) });
-    HE::api::settings::setMouseInvertY(true);
+    HE::impl::settings::setMouseInvertY(true);
     r->rig().yaw = r->rig().pitch = 0.0f;
     mouse.mouse.dy = 10.0f;
     HE::CameraRigController::update(r->world, mouse);
@@ -228,7 +228,7 @@ TEST_CASE("CameraRig: the player's stick settings sit on top of the rig's")
     mouse.mouse.dy = 0.0f;
 
     // Reset: back to the rig's own speed and invert.
-    HE::api::settings::resetToDefaults();
+    HE::impl::settings::resetToDefaults();
     r->rig().yaw = r->rig().pitch = 0.0f;
     HE::CameraRigController::update(r->world, look);
     CHECK(r->rig().yaw   == doctest::Approx(-9.0f));
@@ -953,28 +953,28 @@ TEST_CASE("CameraShake: an endless shake runs until it is stopped")
     // duration <= 0 is the "engine rumble while the vehicle is running" case,
     // and it is the whole reason playShake hands back a handle.
     auto r = makeShakeRig();
-    const int h = HE::api::camera::playShake(r->api(), 0.5f, 5.0f, 12.0f, 0.0f);
+    const int h = HE::impl::camera::playShake(r->api(), 0.5f, 5.0f, 12.0f, 0.0f);
     REQUIRE(h > 0);
 
     stepTime(*r, 1.0f / 60.0f, 600);          // ten seconds
     CHECK(glm::length(r->camXform().position) > 1e-4f);
 
-    HE::api::camera::stopShake(r->api(), h);
+    HE::impl::camera::stopShake(r->api(), h);
     stepTime(*r, 1.0f / 60.0f, 1);
     CHECK(r->camXform().position.x == 0.0f);
     CHECK(r->camXform().position.z == 0.0f);
 
     // A handle that has already been spent is a no-op, not a crash — a script
     // that keeps one across a level load needs it to be.
-    HE::api::camera::stopShake(r->api(), h);
-    HE::api::camera::stopShake(r->api(), 9999);
+    HE::impl::camera::stopShake(r->api(), h);
+    HE::impl::camera::stopShake(r->api(), 9999);
 
     // And Stop All takes the ones nobody kept a handle for.
-    HE::api::camera::playShake(r->api(), 0.5f, 5.0f, 12.0f, 0.0f);
-    HE::api::camera::playShake(r->api(), 0.5f, 5.0f, 12.0f, 0.0f);
+    HE::impl::camera::playShake(r->api(), 0.5f, 5.0f, 12.0f, 0.0f);
+    HE::impl::camera::playShake(r->api(), 0.5f, 5.0f, 12.0f, 0.0f);
     stepTime(*r, 1.0f / 60.0f, 5);
     CHECK(glm::length(r->camXform().position) > 1e-4f);
-    HE::api::camera::stopAllShakes(r->api());
+    HE::impl::camera::stopAllShakes(r->api());
     stepTime(*r, 1.0f / 60.0f, 1);
     CHECK(r->camXform().position.x == 0.0f);
     CHECK(r->camXform().position.z == 0.0f);
@@ -1278,14 +1278,14 @@ TEST_CASE("CameraFov: a kick never writes the camera's own FOV")
     auto& cam = r->world.registry().get<CameraComponent>(r->camera);
     cam.fovDegrees = 72.0f;
 
-    HE::api::camera::kickFov(r->api(), 15.0f, 0.05f, 0.1f, 0.3f);
+    HE::impl::camera::kickFov(r->api(), 15.0f, 0.05f, 0.1f, 0.3f);
     for (int i = 0; i < 100; ++i)
     {
         stepTime(*r, 1.0f / 60.0f, 1);
         REQUIRE(cam.fovDegrees == 72.0f);
     }
     // And the value the script surface reports is still the authored one.
-    CHECK(HE::api::camera::getFov(r->api()) == doctest::Approx(72.0f));
+    CHECK(HE::impl::camera::getFov(r->api()) == doctest::Approx(72.0f));
 }
 
 TEST_CASE("CameraFov: the kick peaks, comes back and leaves fovOffset at exactly zero")
@@ -1294,7 +1294,7 @@ TEST_CASE("CameraFov: the kick peaks, comes back and leaves fovOffset at exactly
     auto& cam = r->world.registry().get<CameraComponent>(r->camera);
     cam.fovDegrees = 60.0f;
 
-    HE::api::camera::kickFov(r->api(), 20.0f, 0.1f, 0.1f, 0.2f);   // 0.4 s in all
+    HE::impl::camera::kickFov(r->api(), 20.0f, 0.1f, 0.1f, 0.2f);   // 0.4 s in all
 
     stepTime(*r, 1.0f / 60.0f, 9);        // 0.15 s — inside the hold, at full
     CHECK(cam.fovOffset == doctest::Approx(20.0f).epsilon(0.05));
@@ -1307,7 +1307,7 @@ TEST_CASE("CameraFov: the kick peaks, comes back and leaves fovOffset at exactly
     CHECK(cam.fovOffset == 0.0f);
 
     // Negative amplitude zooms IN, and lands back on zero the same way.
-    HE::api::camera::kickFov(r->api(), -12.0f, 0.05f, 0.0f, 0.1f);
+    HE::impl::camera::kickFov(r->api(), -12.0f, 0.05f, 0.0f, 0.1f);
     stepTime(*r, 1.0f / 60.0f, 4);
     CHECK(cam.fovOffset < 0.0f);
     stepTime(*r, 1.0f / 60.0f, 30);
@@ -1324,7 +1324,7 @@ TEST_CASE("CameraFov: a rig that stops driving hands the FOV back")
         auto& cam = r->world.registry().get<CameraComponent>(r->camera);
         cam.fovDegrees = 60.0f;
 
-        HE::api::camera::kickFov(r->api(), 25.0f, 0.05f, 5.0f, 0.2f);  // a long hold
+        HE::impl::camera::kickFov(r->api(), 25.0f, 0.05f, 5.0f, 0.2f);  // a long hold
         stepTime(*r, 1.0f / 60.0f, 6);
         REQUIRE(cam.fovOffset > 1.0f);
 
@@ -1343,7 +1343,7 @@ TEST_CASE("CameraFov: a rig that stops driving hands the FOV back")
         auto& cam = r->world.registry().get<CameraComponent>(r->camera);
         cam.fovDegrees = 60.0f;
 
-        HE::api::camera::kickFov(r->api(), 25.0f, 0.05f, 5.0f, 0.2f);
+        HE::impl::camera::kickFov(r->api(), 25.0f, 0.05f, 5.0f, 0.2f);
         stepTime(*r, 1.0f / 60.0f, 6);
         REQUIRE(cam.fovOffset > 1.0f);
 

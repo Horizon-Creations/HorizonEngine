@@ -6862,7 +6862,7 @@ TEST_CASE("Animation: the end fires an event, and a cancelled one does not")
     // OnAnimationFinished on the panel writes the property (the engine enum
     // UI.WidgetProperty) into a variable, so the test can read BOTH that it
     // fired and what it said.
-    (void)HE::api::registry();   // registers UI.WidgetProperty with the TypeRegistry
+    (void)HE::impl::registry();   // registers UI.WidgetProperty with the TypeRegistry
     HorizonCode::Graph g;
     HorizonCode::Variable said_; said_.name = "said"; said_.type = PinType::Enum;
     said_.typeName = "engine:UI.WidgetProperty";
@@ -7855,38 +7855,38 @@ TEST_CASE("Clips: a graph plays one by name through the engine API")
     REQUIRE(id != 0);
     wm.showWidget(id);
 
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     c.world = &world;
     c.content = &cm;
-    CHECK_FALSE(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));
-    CHECK_FALSE(HE::api::widget::playAnimation(c, id, "Nope"));
-    REQUIRE(HE::api::widget::playAnimation(c, id, "FadeIn"));
-    CHECK(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));
+    CHECK_FALSE(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));
+    CHECK_FALSE(HE::impl::widget::playAnimation(c, id, "Nope"));
+    REQUIRE(HE::impl::widget::playAnimation(c, id, "FadeIn"));
+    CHECK(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));
     wm.tick(0.5f);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(0.5f));
-    CHECK(HE::api::widget::stopAnimationClip(c, id, "FadeIn") == 1);
-    CHECK_FALSE(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));
+    CHECK(HE::impl::widget::stopAnimationClip(c, id, "FadeIn") == 1);
+    CHECK_FALSE(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));
 
     // The looped row overrides what the clip says, which is the only reason it
     // exists beside the plain one.
-    REQUIRE(HE::api::widget::playAnimationLooped(c, id, "FadeIn", true));
+    REQUIRE(HE::impl::widget::playAnimationLooped(c, id, "FadeIn", true));
     wm.tick(2.5f);
-    CHECK(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));   // still going
-    CHECK(HE::api::widget::stopAnimationClip(c, id, "") == 1);
+    CHECK(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));   // still going
+    CHECK(HE::impl::widget::stopAnimationClip(c, id, "") == 1);
 
     // Stop All and Restore, through the rows a graph calls. Restore puts the
     // opacity back to the 1.0 the widget was authored with, from wherever the
     // half-played clip left it.
-    REQUIRE(HE::api::widget::playAnimation(c, id, "FadeIn"));
+    REQUIRE(HE::impl::widget::playAnimation(c, id, "FadeIn"));
     wm.tick(0.5f);
-    CHECK(HE::api::widget::stopAllAnimations(c, id) == 1);
+    CHECK(HE::impl::widget::stopAllAnimations(c, id) == 1);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(0.5f));
-    CHECK(HE::api::widget::restoreOriginalState(c, id) == 1);
+    CHECK(HE::impl::widget::restoreOriginalState(c, id) == 1);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(1.0f));
 
     // Backwards and "put it back afterwards", the two knobs the Play node has,
     // through the row rather than through the manager.
-    REQUIRE(HE::api::widget::playAnimation(c, id, "FadeIn", /*restore=*/true, "Backward"));
+    REQUIRE(HE::impl::widget::playAnimation(c, id, "FadeIn", /*restore=*/true, "Backward"));
     wm.tick(0.25f);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(0.75f));
     wm.tick(1.0f);
@@ -7894,8 +7894,8 @@ TEST_CASE("Clips: a graph plays one by name through the engine API")
 
     // Nobody wired the Widget pin: with no calling instance either, there is no
     // widget to guess and the call is a no-op rather than a wrong guess.
-    CHECK_FALSE(HE::api::widget::playAnimation(c, 0, "FadeIn"));
-    CHECK(HE::api::widget::stopAllAnimations(c, 0) == 0);
+    CHECK_FALSE(HE::impl::widget::playAnimation(c, 0, "FadeIn"));
+    CHECK(HE::impl::widget::stopAllAnimations(c, 0) == 0);
 }
 
 // A component's clips are the component's: its tracks name elements by the ids
@@ -8089,16 +8089,16 @@ TEST_CASE("Get/Set Property (Ref): by name, inside whatever the reference points
     // (Ref), the page can drive the component's element from outside.
     HorizonWorld world;
     world.setWidgetManager(&wm);
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     c.world = &world;
     c.content = &cm;
-    CHECK(HE::api::widget::childRef(c, id, "Card") == child);
+    CHECK(HE::impl::widget::childRef(c, id, "Card") == child);
     // The slot has to be a slot: a plain element is not an instance, and a name
     // nobody carries is not one either.
-    CHECK(HE::api::widget::childRef(c, id, "Title") == 0u);
-    CHECK(HE::api::widget::childRef(c, id, "Nope") == 0u);
-    CHECK(HE::api::widget::childRef(c, id, "") == 0u);
-    CHECK(HE::api::widget::childRef(c, 0, "Card") == 0u);
+    CHECK(HE::impl::widget::childRef(c, id, "Title") == 0u);
+    CHECK(HE::impl::widget::childRef(c, id, "Nope") == 0u);
+    CHECK(HE::impl::widget::childRef(c, id, "") == 0u);
+    CHECK(HE::impl::widget::childRef(c, 0, "Card") == 0u);
 }
 
 // The layer decides what the arrows MEAN. With a list hanging open, up and down
@@ -10540,7 +10540,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
     ev.hasArg = true; ev.propType = PinType::Int;
     const int evId = g.addNode(std::move(ev));
 
-    const HE::api::ApiFn* fn = HE::api::find("UI.Widget.refreshList");
+    const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.refreshList");
     REQUIRE(fn != nullptr);
     HorizonCode::Node call; call.type = NodeType::EngineCall; call.s = fn->id;
     call.hasArg = fn->isExec;
@@ -10567,7 +10567,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
     int id = 0;
     // The dispatch an application installs, standing in for the world the
     // registry row would otherwise need: an Engine Call node lands on the same
-    // WidgetManager method HE::api::widget::setListCount lands on. That is the
+    // WidgetManager method HE::impl::widget::setListCount lands on. That is the
     // whole point of the test — the call arrives from INSIDE a bind.
     HorizonCode::Runtime rt;
     int calls = 0;
@@ -18928,7 +18928,7 @@ TEST_CASE("Tick: two clips ending in one frame both announce, though the first h
 
 TEST_CASE("Tick: two tweens ending in one frame both announce, though the first handler creates a widget")
 {
-    (void)HE::api::registry();   // the event names its UI.WidgetProperty
+    (void)HE::impl::registry();   // the event names its UI.WidgetProperty
     HandlerRig rig;
     HE::UIWidgetTree t = handlerRigTree(rig.panel);
     rig.build(t, "OnAnimationFinished", PinType::String, rig.panel);

@@ -101,7 +101,7 @@ const HC::Graph* resolveClassGraph(const HC::Node& srcNode, const HC::Graph& sel
 
 // The ENGINE BASE CLASS behind that same Ref output ("" when unknown or plain
 // Object). The graph above carries a class's authored members; this carries the
-// ones its base class brings with it, which are HE::api rows rather than nodes
+// ones its base class brings with it, which are HE::impl rows rather than nodes
 // in any graph — see HorizonCode::engineClassMembers.
 std::string resolveClassBase(const HC::Node& srcNode, const HC::Graph& selfGraph,
                              const std::string& selfBaseClass, ContentManager* content);

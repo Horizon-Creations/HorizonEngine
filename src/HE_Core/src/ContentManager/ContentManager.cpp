@@ -2101,7 +2101,7 @@ size_t ContentManager::streamMountedAssets(const std::unordered_set<HE::UUID>& e
 	// ProjectExporter.h belongs in this list; kTypeIndexEntry was missing and only
 	// went unnoticed because the exporter omits it for a project without any
 	// Struct/Enum/SaveGameTemplate asset. (kSceneIndexEntry mirrors
-	// HE::api::scene::kSceneIndexEntry.)
+	// HE::impl::scene::kSceneIndexEntry.)
 	const HE::UUID assetIdx = sceneUuidForPath(kAssetPathIndexEntry);
 	const HE::UUID typeIdx  = sceneUuidForPath(kAssetTypeIndexEntry);
 	const HE::UUID sceneIdx = sceneUuidForPath(kSceneIndexEntry);

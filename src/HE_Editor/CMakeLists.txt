@@ -142,7 +142,7 @@ add_executable(HorizonEditor WIN32
 	# documents as hooks and apply every item through the CollabDocSync adapter,
 	# so nothing here writes into a graph by hand either.
 	McpToolsHc.cpp
-	# The engine's own API as tools, generated from HE::api::registry() rather
+	# The engine's own API as tools, generated from HE::impl::registry() rather
 	# than written out — the sixth reader of that table after Lua, Python, the
 	# add menu, the node reference and the palette.
 	McpToolsApi.cpp
@@ -669,7 +669,7 @@ add_custom_command(TARGET HorizonEditor POST_BUILD
 #                            in the checkout's own layout, so <editor>/SDK is also
 #                            the HORIZON_ENGINE_DIR a C++ project's GameLogic
 #                            build asks for (engineRootFromSdk)
-#   SDK/src/HE_Scene/include <HorizonEngine/HorizonEngineApi.h> and HE::api: an
+#   SDK/src/HE_Scene/include <HorizonEngine/HorizonEngineApi.h> and HE::impl: an
 #                            Engine Call node is a direct engine call (Thema 211
 #                            step 7)
 #   SDK/include/glm          HorizonCode.h includes <glm/glm.hpp>

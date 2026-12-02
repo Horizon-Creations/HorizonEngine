@@ -1003,27 +1003,27 @@ const EngineEvent* engineEventFor(const std::string& name)
 // EngineApiCpp so that test_engine_api_direct.cpp overrides every engine event
 // with the very parameter list written here, and a hook that disagrees with
 // engineEvents() fails that build instead of a user's export.
-const char* hookArgType(PT arg) { return HE::api::cpp::hookArgType(arg); }
+const char* hookArgType(PT arg) { return HE::impl::cpp::hookArgType(arg); }
 std::string hookParams(const EngineEvent& e, bool argUsed, bool withElem = true)
-{ return HE::api::cpp::hookParams(e, argUsed, withElem); }
+{ return HE::impl::cpp::hookParams(e, argUsed, withElem); }
 
 // ── engine calls: the row an Engine Call node calls directly ─────────────────
 // A row whose cppForm is Ctx or Free comes out as the C++ function it names
 // (ApiFn::cppCall), through HorizonEngine/HorizonEngineApi.h. A Thunk row (its
 // invoke does more than forward) keeps hc::callApi, and so does a row with a
 // Struct pin: a generated struct is its own C++ type, the API's is a Value.
-const HE::api::ApiFn* directRow(const std::string& id)
+const HE::impl::ApiFn* directRow(const std::string& id)
 {
-    const HE::api::ApiFn* fn = HE::api::find(id);
-    if (!fn || fn->cppForm == HE::api::CppForm::Thunk) return nullptr;
+    const HE::impl::ApiFn* fn = HE::impl::find(id);
+    if (!fn || fn->cppForm == HE::impl::CppForm::Thunk) return nullptr;
     // A pin of an engine-defined enum (QualityLevel, …) stays on the Value path
     // too, like a Struct pin: the generated code holds it as its own `enum class`,
     // the row takes and returns an `int`, and hc::callApi is what converts.
-    const auto typedEnum = [](const HE::api::ApiParam& p)
+    const auto typedEnum = [](const HE::impl::ApiParam& p)
     { return p.type == PT::Enum && p.typeName && *p.typeName; };
-    for (const HE::api::ApiParam& p : fn->params)
+    for (const HE::impl::ApiParam& p : fn->params)
         if (p.type == PT::Struct || typedEnum(p)) return nullptr;
-    for (const HE::api::ApiParam& r : fn->results)
+    for (const HE::impl::ApiParam& r : fn->results)
         if (r.type == PT::Struct || typedEnum(r)) return nullptr;
     return fn;
 }
@@ -1032,10 +1032,10 @@ const HE::api::ApiFn* directRow(const std::string& id)
 // differ from what the function returns (an Entity on an Int pin, an RGB colour
 // on a Color pin, …); the rest are used as returned, which the API parity
 // source pins per row with a static_assert.
-std::string asPin(const HE::api::ApiFn& fn, size_t k, const std::string& e)
+std::string asPin(const HE::impl::ApiFn& fn, size_t k, const std::string& e)
 {
-    const char* helper = HE::api::cpp::asPinHelper(fn, k);
-    return helper ? "HE::api::pin::" + std::string(helper) + "(" + e + ")" : e;
+    const char* helper = HE::impl::cpp::asPinHelper(fn, k);
+    return helper ? "Engine::detail::pin::" + std::string(helper) + "(" + e + ")" : e;
 }
 
 // Does this C++ expression call anything? Two arguments that do have to be
@@ -1188,7 +1188,7 @@ private:
     // its own initializer reads, not a temporary of an enclosing block.
     std::unordered_set<std::string>              m_bodyNames;
     std::string temp(const std::string& base) { return uniqueName(base, m_bodyNames); }
-    bool m_apiUsed    = false;   // this body calls a Ctx row → `HE::api::Scope api(m_ctx);`
+    bool m_apiUsed    = false;   // this body calls a Ctx row → `Engine::Scripting::HorizonCode::Scope api(m_ctx);`
     bool m_directUsed = false;   // this class calls the engine directly → includes the API header
 
     // ── what this class actually needs from the per-run scaffolding ─────────
@@ -1419,14 +1419,14 @@ private:
         for (Node& n : m_g.nodes)
         {
             if (n.type != NT::EngineCall) continue;
-            const HE::api::ApiFn* fn = HE::api::find(n.s);
+            const HE::impl::ApiFn* fn = HE::impl::find(n.s);
             if (!fn)
             {
-                const std::string hint = HE::api::replacementHint(n.s);
+                const std::string hint = HE::impl::replacementHint(n.s);
                 throw FallbackError{ "unknown engine api '" + n.s + "'" + (hint.empty() ? "" : " (" + hint + ")"), n.id };
             }
             auto mirrors = [](const std::vector<HorizonCode::FuncParam>& have,
-                              const std::vector<HE::api::ApiParam>& want)
+                              const std::vector<HE::impl::ApiParam>& want)
             {
                 if (have.size() != want.size()) return false;
                 for (size_t i = 0; i < have.size(); ++i)
@@ -1440,9 +1440,9 @@ private:
                 warn("engine call '" + n.s + "' re-mirrored from the registry (stale asset)");
                 n.hasArg = fn->isExec;
                 n.params.clear();
-                for (const auto& p : fn->params)  n.params.push_back(HE::api::toFuncParam(p));
+                for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
                 n.results.clear();
-                for (const auto& r : fn->results) n.results.push_back(HE::api::toFuncParam(r));
+                for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
             }
         }
 
@@ -1702,7 +1702,7 @@ private:
                 case NT::EngineCall:
                     if (n.hasArg)
                     {
-                        const HE::api::ApiFn* fn = HE::api::find(n.s);
+                        const HE::impl::ApiFn* fn = HE::impl::find(n.s);
                         const std::string title = camelIdent(fn && fn->displayName ? fn->displayName
                                                                                    : n.s, false);
                         for (size_t k = 0; k < n.results.size(); ++k)
@@ -2077,7 +2077,7 @@ private:
         {
             if (n.hasArg) return slotRef(n, outIdx);
             // Pure engine call: dispatched on EVERY data-out read (§3.4).
-            if (const HE::api::ApiFn* fn = directRow(n.s);
+            if (const HE::impl::ApiFn* fn = directRow(n.s);
                 fn && outIdx >= 0 && outIdx < (int)fn->results.size())
                 return directRead(n, *fn, outIdx, fnCtx);
             std::string args = "std::vector<hc::Value>{";
@@ -2442,7 +2442,7 @@ private:
     // first, in pin order, into `hoisted` (one declaration each), because the
     // interpreter evaluates its inputs left to right and a C++ argument list
     // does not. The names are the parameters' (temp()).
-    std::string directCall(const Node& n, const HE::api::ApiFn& fn, int fnCtx,
+    std::string directCall(const Node& n, const HE::impl::ApiFn& fn, int fnCtx,
                            std::vector<std::string>& hoisted)
     {
         std::vector<std::string> args;
@@ -2456,32 +2456,32 @@ private:
         {
             for (size_t i = 0; i < args.size(); ++i)
             {
-                const HE::api::ApiParam& p = fn.params[i];
+                const HE::impl::ApiParam& p = fn.params[i];
                 const std::string name = temp(cppIdent(p.name ? p.name : "arg"));
-                hoisted.push_back("const " + HE::api::cpp::valueType(p.type, p.isArray) + " " +
+                hoisted.push_back("const " + HE::impl::cpp::valueType(p.type, p.isArray) + " " +
                                   name + " = " + args[i] + ";");
                 args[i] = name;
             }
         }
         // The public API's functions read the caller from the Scope (Engine/Context.h).
-        bool needsCtx = fn.cppForm == HE::api::CppForm::Ctx || HE::api::isEngineApiId(fn.id);
-        for (const HE::api::ApiParam& p : fn.params) needsCtx = needsCtx || p.selfDefault;
+        bool needsCtx = fn.cppForm == HE::impl::CppForm::Ctx || HE::impl::isEngineApiId(fn.id);
+        for (const HE::impl::ApiParam& p : fn.params) needsCtx = needsCtx || p.selfDefault;
         if (needsCtx) m_apiUsed = true;
         m_directUsed = true;
         // Which pins are wired: a wired Widget pin holding 0 is no widget, not the caller.
         std::vector<bool> wired(n.params.size());
         for (size_t i = 0; i < n.params.size(); ++i) wired[i] = inputWired(n, (int)i);
-        return HE::api::cpp::callExpr(fn, "api", args, &wired);
+        return HE::impl::cpp::callExpr(fn, "api", args, &wired);
     }
 
     // A pure Engine Call read at output `outIdx`: dispatched at every read, like
     // the interpreter's (§3.4). Hoisted arguments need statements, so that
     // rarer form is a lambda run in place.
-    std::string directRead(const Node& n, const HE::api::ApiFn& fn, int outIdx, int fnCtx)
+    std::string directRead(const Node& n, const HE::impl::ApiFn& fn, int outIdx, int fnCtx)
     {
         std::vector<std::string> hoisted;
         std::string call = directCall(n, fn, fnCtx, hoisted);
-        if (fn.results.size() > 1) call += "." + HE::api::cpp::resultMember(fn, (size_t)outIdx);
+        if (fn.results.size() > 1) call += "." + HE::impl::cpp::resultMember(fn, (size_t)outIdx);
         call = asPin(fn, (size_t)outIdx, call);
         if (hoisted.empty()) return call;
         std::string s = "[&] { ";
@@ -2492,7 +2492,7 @@ private:
     // An exec Engine Call: the call, and its results into the node's RunState
     // fields (read later by whatever wires them). Several results are taken
     // apart from the returned struct, member by member.
-    void directStmt(const Node& n, const HE::api::ApiFn& fn, int fnCtx, Body& b)
+    void directStmt(const Node& n, const HE::impl::ApiFn& fn, int fnCtx, Body& b)
     {
         std::vector<std::string> hoisted;
         const std::string call = directCall(n, fn, fnCtx, hoisted);
@@ -2515,7 +2515,7 @@ private:
             b.line("const auto " + r + " = " + call + ";");
             for (size_t k = 0; k < it->second.size() && k < fn.results.size(); ++k)
                 b.line("rs." + it->second[k].field + " = " +
-                       asPin(fn, k, r + "." + HE::api::cpp::resultMember(fn, k)) + ";");
+                       asPin(fn, k, r + "." + HE::impl::cpp::resultMember(fn, k)) + ";");
         }
         if (block) { --b.indent; b.line("}"); }
     }
@@ -2997,7 +2997,7 @@ private:
             break;
         }
         case NT::EngineCall:
-            if (const HE::api::ApiFn* fn = directRow(n.s))
+            if (const HE::impl::ApiFn* fn = directRow(n.s))
             {
                 directStmt(n, *fn, fnCtx, b);
                 break;
@@ -3215,7 +3215,7 @@ private:
             if (start) chain(*start, pinRanges(*start).execOut0 + outPin, fnCtx, b);
             // The engine calls of this body all run against one Ctx: the one
             // the host builds for this instance (HorizonEngineApi.h, Scope).
-            if (m_apiUsed) b.text = "        HE::api::Scope api(m_ctx);\n" + b.text;
+            if (m_apiUsed) b.text = "        Engine::Scripting::HorizonCode::Scope api(m_ctx);\n" + b.text;
             f.body   = std::move(b.text);
             f.rsUsed = m_rsTouched;
             out.push_back(std::move(f));
@@ -3896,7 +3896,7 @@ private:
                 std::string items;
                 for (size_t i = 0; i < e->args.size(); ++i)
                 {
-                    const std::string a = HE::api::cpp::hookArgName(*e, i);
+                    const std::string a = HE::impl::cpp::hookArgName(*e, i);
                     items += (i ? ", " : "") +
                              (e->args[i].type == PT::Struct ? a : "hc::toValue(" + a + ")");
                 }
@@ -4454,7 +4454,7 @@ std::string generateCMakeLists(const Options& opt, const std::vector<std::string
     s += "# Only HE_HorizonCodeGenClasses leaves this library — see hc_registry.cpp.\n";
     s += "set_target_properties(HorizonCodeGen PROPERTIES\n";
     s += "    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)\n";
-    s += "# The engine: Engine Call nodes are direct HE::api calls\n";
+    s += "# The engine: Engine Call nodes are direct Engine:: calls\n";
     s += "# (HorizonEngine/HorizonEngineApi.h), so the classes link HorizonScene too.\n";
     s += "# An installed engine SDK is used through its package (HorizonEngine_DIR, or\n";
     s += "# HE_SDK_DIR holding lib/cmake/HorizonEngine); otherwise explicit dirs — a\n";
@@ -4511,7 +4511,7 @@ SdkInfo sdkFromRoot(const std::filesystem::path& root)
     SdkInfo info;
     if (const fs::path core = root / "src" / "HE_Core" / "include"; fs::is_directory(core, ec))
         info.includeDirs.push_back(core);
-    // HorizonEngine/HorizonEngineApi.h and HE::api, which every Engine Call
+    // HorizonEngine/HorizonEngineApi.h and HE::impl, which every Engine Call
     // node of the generated code calls directly.
     if (const fs::path scene = root / "src" / "HE_Scene" / "include"; fs::is_directory(scene, ec))
         info.includeDirs.push_back(scene);

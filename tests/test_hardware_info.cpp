@@ -184,9 +184,9 @@ namespace
 {
 std::vector<HorizonCode::Value> callRow(const char* id, const std::vector<HorizonCode::Value>& args = {})
 {
-    const HE::api::ApiFn* fn = HE::api::find(id);
+    const HE::impl::ApiFn* fn = HE::impl::find(id);
     REQUIRE_MESSAGE(fn != nullptr, id);
-    HE::api::Ctx ctx;
+    HE::impl::Ctx ctx;
     return fn->invoke(ctx, args);
 }
 
@@ -231,7 +231,7 @@ TEST_CASE("hardware rows: every value reads what the module holds")
     CHECK(callRow("Platform.Hardware.summary")[0].s.find("GPU: Test GPU 4070") != std::string::npos);
 
     // C++ reads the same, typed: an unknown vendor/API/arch is Unknown, never a guess.
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     Engine::detail::CallerScope scope(c);
     CHECK(HW::displaySize() == Engine::Vec2(2560.0f, 1440.0f));
     CHECK(HW::gpuVendor() == HW::GpuVendor::Nvidia);
@@ -274,7 +274,7 @@ TEST_CASE("hardware rows: the HardwareProperty enum carries the property names i
 {
     // Platform.Hardware.HardwareProperty mirrors HE::HardwareProperty one to one;
     // the pre-360 built-in engine:HardwareProperty is gone.
-    REQUIRE(HE::api::find("Platform.Hardware.info") != nullptr);
+    REQUIRE(HE::impl::find("Platform.Hardware.info") != nullptr);
     HE::EnumDef def;
     REQUIRE(HE::TypeRegistry::instance().getEnum("engine:Platform.Hardware.HardwareProperty", def));
     CHECK_FALSE(HE::TypeRegistry::instance().hasEnum("engine:HardwareProperty"));
