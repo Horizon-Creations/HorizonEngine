@@ -8,7 +8,7 @@
 #include <Engine/EngineTypes.h>
 #include <string>
 
-namespace Engine { class Entity; class Player; class HttpRequest; class Timer; }
+namespace Engine { class Entity; class Player; class HttpRequest; class Timer; class AntiCheatReport; }
 namespace Engine::Net::Session { enum class DisconnectReason : int; }
 
 namespace Engine::Scripting {
@@ -67,6 +67,13 @@ public:
     // Core::Timer's: a timer this game started came due (a one-shot is gone by
     // now). Reaches the Game Instance.
     virtual void onTimer(const ::Engine::Timer& timer) { (void)timer; }
+    // Net::AntiCheat's: the host's anti-cheat made a report (on a client: the host
+    // sent a notice about this player). Reaches the Game Instance, the level
+    // script and the class on the entity the report names; respond() in here.
+    virtual void onCheatDetected(const ::Engine::AntiCheatReport& report) { (void)report; }
+    // Storage::FileSystem's: a watched path appeared, vanished or changed (spelled
+    // as watch() was called). Reaches the Game Instance and the level script.
+    virtual void onFileChanged(const std::string& path) { (void)path; }
 };
 
 // The one app-wide object: lives across levels.

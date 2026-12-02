@@ -1033,7 +1033,14 @@ void bootstrapEngineApiGroups()
 	       "class _HeNetView(_HeView):\n"
 	       "    def callClient(self, player, n, *a): return _he_rpc.callClient(player, self._owner, n, *a)\n"
 	       "if hasattr(_he_engine.Entity, 'net'):\n"
-	       "    _he_engine.Entity.net = lambda self: _HeNetView(self, _he_rep, _he_rpc)\n"
+	       "    _he_engine.Entity.net = lambda self: _HeNetView(self, _he_rep, _he_rpc, _he_path('Net.AntiCheat'))\n"
+	       // A query's rows and params are lists and dicts in Python (Storage.md);
+	       // C++ and HorizonCode keep the JSON text. A str still passes through.
+	       "import json as _he_json\n"
+	       "_he_dbc = _he_path('Storage.Database.Connection')\n"
+	       "def _he_params(p): return '[]' if p is None else (p if isinstance(p, str) else _he_json.dumps(p))\n"
+	       "_he_dbc.execute = (lambda f: lambda db, sql, params=None: f(db, sql, _he_params(params)))(_he_dbc.execute)\n"
+	       "_he_dbc.query = (lambda f: lambda db, sql, params=None: _he_json.loads(f(db, sql, _he_params(params)) or '[]'))(_he_dbc.query)\n"
 	       // Engine.Audio.AudioBus("Music") (Audio.md): the bus is its name, so it is
 	       // a str wherever one is taken, with the handle's members.
 	       "class AudioBus(str):\n"
@@ -1523,15 +1530,6 @@ bool PyScriptBackend::callOnAnimationNotifyBegin(InstanceId id, const std::strin
 
 bool PyScriptBackend::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
 { return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
-
-bool PyScriptBackend::callOnCheatDetected(InstanceId id, int reportId)
-{
-	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_cheat_detected")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_cheat_detected", "i", reportId);
-	if (!r) { m_lastError = takePyError(); return false; }
-	Py_DECREF(r); return true;
-}
 
 bool PyScriptBackend::callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
 {

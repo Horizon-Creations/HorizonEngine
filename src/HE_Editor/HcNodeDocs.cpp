@@ -89,12 +89,12 @@ namespace
 	{ "World.Entity.isVisible",
 	  "Whether the entity is currently drawn. True for an entity that has nothing "
 	  "to draw at all." },
-	{ "World.Entity.saveState",
+	{ "Storage.SaveGame.saveEntityState",
 	  "Stores this entity's flagged attributes (see its Save State component) in "
 	  "the active save, keyed by its UUID. Play mode only." },
-	{ "World.Entity.hasSavedState",
+	{ "Storage.SaveGame.hasEntityState",
 	  "Does the active save carry state for this entity?" },
-	{ "World.Entity.applySavedState",
+	{ "Storage.SaveGame.applyEntityState",
 	  "Applies every attribute the active save carries for this entity back onto "
 	  "it. Partial: what the save lacks stays as it is. Play mode only." },
 	{ "World.Entity.hasTag",
@@ -1037,30 +1037,35 @@ namespace
 	  "document as new text. Missing objects along the path are created." },
 
 	// ── Preferences ──────────────────────────────────────────────────────────
-	{ "prefs.getString",
+	{ "Storage.Prefs.string",
 	  "Reads a saved setting as text, or the fallback when it was never set. "
 	  "Preferences are small scraps like a last folder — not the save system, "
 	  "which is shaped by a template and belongs to a game's progress." },
-	{ "prefs.getNumber",
+	{ "Storage.Prefs.number",
 	  "Reads a saved setting as a number, or the fallback when it was never set "
 	  "or holds something else." },
-	{ "prefs.getBool",
+	{ "Storage.Prefs.boolean",
 	  "Reads a saved setting as true/false, or the fallback when it was never set. "
 	  "The natural home for \"don't show this again\"." },
-	{ "prefs.setString",
-	  "Saves a text setting under a key. Written to disk immediately, so a crash "
-	  "cannot cost more than the last change." },
-	{ "prefs.setNumber",
-	  "Saves a numeric setting under a key. Written to disk immediately." },
-	{ "prefs.setBool",
-	  "Saves a true/false setting under a key. Written to disk immediately." },
-	{ "prefs.has",
+	{ "Storage.Prefs.setString",
+	  "Saves a text setting under a key. Kept in memory and written to disk within "
+	  "two seconds, on quit, or right away with Save Prefs." },
+	{ "Storage.Prefs.setNumber",
+	  "Saves a numeric setting under a key. Written within two seconds, on quit "
+	  "or with Save Prefs." },
+	{ "Storage.Prefs.setBool",
+	  "Saves a true/false setting under a key. Written within two seconds, on "
+	  "quit or with Save Prefs." },
+	{ "Storage.Prefs.save",
+	  "Writes the changed settings to disk now instead of within the next two "
+	  "seconds. Ok is false when there is nowhere to write or the write failed." },
+	{ "Storage.Prefs.has",
 	  "True when this key has ever been set. Lets a first run be told apart from "
 	  "one where the user deliberately chose the default." },
-	{ "prefs.remove",
+	{ "Storage.Prefs.remove",
 	  "Forgets one setting, so the next read gets its fallback again. False when "
 	  "there was nothing under that key." },
-	{ "prefs.clear",
+	{ "Storage.Prefs.clear",
 	  "Forgets every setting at once — what a \"reset to defaults\" button does." },
 
 	// ── Player settings (Engine::Settings) ───────────────────────────────────
@@ -1977,51 +1982,54 @@ namespace
 	  "True for Master and for every bus the project's audio settings define." },
 
 	// ── File ─────────────────────────────────────────────────────────────────
-	{ "fs.writeText",
+	{ "Storage.FileSystem.writeText",
 	  "Writes a text file, replacing whatever was there. Paths are relative to the "
 	  "game's own data directory; it cannot write outside it. For savegames use "
 	  "the Save calls, which handle the format and the atomic write." },
-	{ "fs.readText",
+	{ "Storage.FileSystem.readText",
 	  "Reads a whole text file. Empty when the file does not exist — ask Exists "
 	  "first if the difference matters." },
-	{ "fs.exists",
+	{ "Storage.FileSystem.exists",
 	  "Is there a file at this path?" },
-	{ "fs.remove",
+	{ "Storage.FileSystem.remove",
 	  "Deletes a file. Ok is false if it was not there." },
-	{ "fs.makeDir",
+	{ "Storage.FileSystem.makeDirectory",
 	  "Creates a directory, parents included. Ok is true if it already existed." },
-	{ "fs.isDir",
+	{ "Storage.FileSystem.isDirectory",
 	  "Is there a DIRECTORY at this path? Exists answers about anything; this one "
 	  "answers about the thing you can list." },
-	{ "fs.size",
+	{ "Storage.FileSystem.size",
 	  "The file's size in bytes, or -1 for anything that is not a readable file — "
 	  "a directory included, since a folder's size is not a number one call can "
 	  "honestly give." },
-	{ "fs.modified",
+	{ "Storage.FileSystem.modifiedTime",
 	  "When the file was last written, in seconds, on the same clock Now uses. So "
 	  "\"how old is this file\" is Now minus this, and not a second time format to "
 	  "learn. -1 when there is nothing there. A Double, like Now; the math nodes "
 	  "still work in Float, so do that subtraction in a script when the answer "
 	  "has to be exact to the second." },
-	{ "fs.list",
+	{ "Storage.FileSystem.list",
 	  "The names of everything directly inside a directory, sorted. Names only, "
 	  "not full paths — joining stays yours. Empty for a path that is not a "
 	  "directory. Leave the path empty for the top of your own folder." },
-	{ "fs.rename",
+	{ "Storage.FileSystem.rename",
 	  "Moves or renames, in one step. Both paths follow the same rules as every "
 	  "other file call." },
-	{ "fs.copy",
+	{ "Storage.FileSystem.copy",
 	  "Copies a file. It will NOT overwrite: if something is already at the "
 	  "destination it does nothing and Ok is false. This is the one file call that "
 	  "could destroy something you did not name, so it refuses instead." },
-	{ "fs.watch",
+	{ "Storage.FileSystem.watch",
 	  "Keeps an eye on a file or a folder. From now on On File Changed fires "
 	  "with the path whenever it appears, disappears or changes; for a folder "
-	  "that means its immediate contents, one level deep. Returns a handle for "
-	  "Stop Watching, or 0 when the path is out of reach. Checked about once a "
-	  "second, so it is for reacting, not for timing." },
-	{ "fs.unwatch",
-	  "Stops a watch, using the handle Watch File gave you. Watches also all end "
+	  "that means its immediate contents, one level deep. Returns the File Watch "
+	  "for Stop Watching, not valid when the path is out of reach. Checked about "
+	  "once a second, so it is for reacting, not for timing." },
+	{ "Storage.FileSystem.FileWatch.isValid",
+	  "Did Watch File start? False when the path was out of reach or every one "
+	  "of the 32 watches is taken." },
+	{ "Storage.FileSystem.FileWatch.stop",
+	  "Stops a watch, using the File Watch Watch File gave you. Watches also all end "
 	  "when the application does." },
 
 	// ── Printing ─────────────────────────────────────────────────────────────
@@ -2046,33 +2054,37 @@ namespace
 	// Open needs the project's "Files outside the project" permission, for every
 	// path (EngineApi.cpp db::open checks it before resolving); a database is a
 	// file. The readers do not.
-	{ "db.open",
+	{ "Storage.Database.open",
 	  "Opens a SQLite database file, creating it if it is not there yet, and "
 	  "gives you a handle for the other Database nodes. A relative path lands in "
 	  "the project's Saved folder, like the file nodes. Needs the project's "
 	  "\"Files outside the project\" permission for EVERY path, a relative one "
 	  "included, and unlike the file nodes a path picked in a dialog does not "
-	  "stand in for it. 0 means it did not open." },
-	{ "db.close",
+	  "stand in for it. Is Database Open tells whether it opened." },
+	{ "Storage.Database.Connection.isValid",
+	  "Did Open Database open it? False without the permission, for a path out "
+	  "of reach, or when all 16 connections are taken." },
+	{ "Storage.Database.Connection.close",
 	  "Closes a database. They also all close when the application does." },
-	{ "db.exec",
+	{ "Storage.Database.Connection.execute",
 	  "Runs SQL that gives no rows back — CREATE, INSERT, UPDATE, DELETE. Put a "
 	  "? where each value goes and pass the values as a JSON array in Params "
 	  "(for example [\"Ada\", 36]); never paste them into the SQL yourself, or a "
 	  "name with a quote in it becomes somebody else's command. Ok is false when "
 	  "it failed, and Database Error says why." },
-	{ "db.query",
+	{ "Storage.Database.Connection.query",
 	  "Runs a SELECT and gives the rows back as JSON — an array of objects, one "
 	  "per row, which the JSON nodes read. Same ? and Params as Run SQL. An "
 	  "empty result and a failed one both come back as [], so check Database "
 	  "Error to tell them apart. Very large results are cut off (Database Error "
 	  "says so); use LIMIT." },
-	{ "db.changes",
+	{ "Storage.Database.Connection.changes",
 	  "How many rows the last Run SQL on this database actually changed. This is "
 	  "how you tell \"it worked\" from \"nothing matched\"." },
-	{ "db.lastInsertId",
-	  "The row id the last INSERT on this database created." },
-	{ "db.lastError",
+	{ "Storage.Database.Connection.lastInsertId",
+	  "The row id the last INSERT on this database created. A Double, so an id "
+	  "past two billion still comes back exact." },
+	{ "Storage.Database.Connection.lastError",
 	  "Why the last call on this database failed, in SQLite's own words, or "
 	  "empty when it did not." },
 
@@ -2157,68 +2169,56 @@ namespace
 	  "loud once instead of failing per request." },
 
 	// ── Anti-cheat ───────────────────────────────────────────────────────────
-	{ "anticheat.check",
-	  "Asks the host's anti-cheat whether a value a client claimed (damage, a "
-	  "pickup, a currency delta) is allowed by the rule of that name. True = "
-	  "apply it. The rule table is not built yet: the rules on the project's "
-	  "Anti-Cheat page are saved but never read, so every check answers true. "
-	  "That is also the answer on a client, with anti-cheat off and for a rule "
-	  "nobody declared: a check the engine cannot make never blocks the game. "
-	  "Player is a connection number, like Report Player's." },
-	{ "anticheat.expectDisplacement",
+	{ "Net.AntiCheat.expectDisplacement",
 	  "Tells the anti-cheat that this entity is about to move a long way on "
 	  "purpose (respawn, portal, dash), up to Max Distance. One shot: the next "
 	  "move is allowed, then the usual speed check is back. Without it a respawn "
-	  "would count as a teleport against the player." },
-	{ "anticheat.report",
+	  "would count as a teleport against the player. Only a replicated entity "
+	  "is watched; for any other this does nothing." },
+	{ "Net.AntiCheat.report",
 	  "Reports something the engine cannot see for itself — a shot through a "
 	  "wall, an impossible pickup — against this player, under a rule name of "
 	  "your choosing. Weight is what it adds to the player's score (5 is the "
 	  "default Suspect threshold, 20 Confirmed); the detail goes into the log." },
-	{ "anticheat.setPlayerLabel",
+	{ "Net.AntiCheat.setPlayerLabel",
 	  "Gives a player a name for the anti-cheat's log, reports and telemetry. "
-	  "Without one a player is only a connection number. Also what a Ban holds "
-	  "on to for the rest of the session." },
-	{ "anticheat.respond",
+	  "Without one a player is only a connection number there. Also what a Ban "
+	  "holds on to for the rest of the session." },
+	{ "Net.AntiCheat.AntiCheatReport.respond",
 	  "Inside On Cheat Detected: replaces what the host would do for this "
-	  "report. Response is a sum of 1 log, 2 event, 4 telemetry, 8 flag, 16 kick, "
-	  "32 ban; 0 means log only. The host acts at the END of the frame, so this "
-	  "only counts in the frame the event fired." },
-	{ "anticheat.kick",
-	  "Removes a player from the session at the end of this frame, whatever the "
-	  "score says. The client is told the Reason Code first, so it can show why "
-	  "instead of a dead connection. Ignored in the editor's play mode." },
-	{ "anticheat.reportLevel",
-	  "How serious the report is: 0 Info, 1 Suspect, 2 Confirmed, 3 Hard. Hard "
-	  "means a single thing no honest client can send; the other two are the "
-	  "decaying score crossing a threshold." },
-	{ "anticheat.reportRule",
+	  "report. Responses is a sum of the Anti Cheat Response values: 1 log, 2 "
+	  "event, 4 telemetry, 8 flag, 16 kick, 32 ban; 0 means log only. The host "
+	  "acts at the END of the frame, so this only counts in the frame the event "
+	  "fired. A kick of your own is Kick From Session." },
+	{ "Net.AntiCheat.AntiCheatReport.level",
+	  "How serious the report is: Info, Suspect, Confirmed or Hard. Hard means a "
+	  "single thing no honest client can send; the other two are the decaying "
+	  "score crossing a threshold." },
+	{ "Net.AntiCheat.AntiCheatReport.rule",
 	  "The name of what was violated: an engine rule like DtBudget or "
 	  "Displacement, or the name your own Report Observation used. On a client "
 	  "this is the one thing the host tells you about a kick." },
-	{ "anticheat.reportPlayer",
-	  "The connection the report is about — the number Check Rule, Report "
-	  "Observation, Set Player Label, Kick Player and Player Score take. Not a "
-	  "multiplayer player number: players are numbered 1, 2, … in join order, "
-	  "connections separately (the first joiner is usually player 2 on "
-	  "connection 1). 0 on a client, where the report is about you." },
-	{ "anticheat.reportEntity",
-	  "The network id of the entity involved, when the report names one (a "
-	  "movement report names the character). 0 when it does not." },
-	{ "anticheat.reportScore",
+	{ "Net.AntiCheat.AntiCheatReport.player",
+	  "The player the report is about — the one Report Observation, Set Player "
+	  "Label, Player Score and Kick From Session take. Empty on a client, where "
+	  "the report is about you." },
+	{ "Net.AntiCheat.AntiCheatReport.entity",
+	  "The entity involved, when the report names one (a movement report names "
+	  "the character). Empty when it does not." },
+	{ "Net.AntiCheat.AntiCheatReport.score",
 	  "The player's score when the report was made. 0 on a client: the host "
 	  "never tells a player their score." },
-	{ "anticheat.reportDetail",
+	{ "Net.AntiCheat.AntiCheatReport.detail",
 	  "The observations behind the report as one readable line, for a log or an "
 	  "admin overlay. On a client only the rule name — nothing about how the "
 	  "host decides." },
-	{ "anticheat.reportReason",
-	  "The reason code a kick carried (Kick Player's Reason Code), read on the "
+	{ "Net.AntiCheat.AntiCheatReport.reason",
+	  "The reason code a kick carried (Kick From Session's Reason Code), read on the "
 	  "client to show the right message. 0 when the host's policy kicked." },
-	{ "anticheat.playerScore",
+	{ "Net.AntiCheat.playerScore",
 	  "The player's current anti-cheat score, decaying over time. For a "
 	  "diagnostic overlay; 0 with anti-cheat off or on a client." },
-	{ "anticheat.isEnabled",
+	{ "Net.AntiCheat.isEnabled",
 	  "Is the anti-cheat running in this session? True only on a host that has "
 	  "it enabled in the project settings. Useful to hide an admin overlay "
 	  "everywhere else." },
@@ -2400,26 +2400,27 @@ namespace
 	  "such class or no public variable of that name." },
 
 	// ── Save ─────────────────────────────────────────────────────────────────
-	{ "save.create",
+	{ "Storage.SaveGame.create",
 	  "Starts a NEW save from the project's SaveGame Template, with the fields "
 	  "seeded from the template defaults, and makes it active. In memory only "
-	  "until Write Save." },
-	{ "save.load",
+	  "until Write Save. Returns the Save; Is Save Valid is false when it failed." },
+	{ "Storage.SaveGame.load",
 	  "Loads Saves/<id>.json, re-validates it against the template it names and "
-	  "makes it active. Fails if the save or its template is missing." },
-	{ "save.write",
+	  "makes it active. Fails if the save or its template is missing; the Save "
+	  "it returns is then not valid." },
+	{ "Storage.SaveGame.write",
 	  "Persists the active save to disk, atomically." },
-	{ "save.close",
+	{ "Storage.SaveGame.close",
 	  "Drops the active save without writing it." },
-	{ "save.activeId",
+	{ "Storage.SaveGame.activeId",
 	  "Id of the active save; empty when there is none." },
-	{ "save.list",
+	{ "Storage.SaveGame.list",
 	  "Ids of every save on disk." },
-	{ "save.exists",
+	{ "Storage.SaveGame.exists",
 	  "Is there a save with this id on disk?" },
-	{ "save.delete",
+	{ "Storage.SaveGame.remove",
 	  "Deletes a save file. Does not touch the active save." },
-	{ "save.fields",
+	{ "Storage.SaveGame.fields",
 	  "Field names the active save's template declares — so a graph never has to "
 	  "hardcode them." },
 	{ "World.Trails.stampFootprint",
@@ -2446,25 +2447,51 @@ namespace
 	  "save was written, at most one day, with the current weather). A save without trails clears them." },
 	{ "Core.Debug.trailPageCount",
 	  "How many 128 m pages of trodden ground exist right now (0 = untouched world)." },
-	{ "save.setNumber",
+	{ "Storage.SaveGame.setNumber",
 	  "Writes a Float, Int or Enum field of the active save. The field is picked "
 	  "from the template on the node itself." },
-	{ "save.getNumber",
+	{ "Storage.SaveGame.number",
 	  "Reads a Float, Int or Enum field. An unknown field, or no active save, "
-	  "yields the Default input rather than zero." },
-	{ "save.setString",
+	  "yields the Fallback input rather than zero." },
+	{ "Storage.SaveGame.setString",
 	  "Writes a String field of the active save." },
-	{ "save.getString",
-	  "Reads a String field; falls back to the Default input." },
-	{ "save.setBool",
+	{ "Storage.SaveGame.string",
+	  "Reads a String field; falls back to the Fallback input." },
+	{ "Storage.SaveGame.setBool",
 	  "Writes a Bool field of the active save." },
-	{ "save.getBool",
-	  "Reads a Bool field; falls back to the Default input." },
-	{ "save.setStruct",
+	{ "Storage.SaveGame.boolean",
+	  "Reads a Bool field; falls back to the Fallback input." },
+	{ "Storage.SaveGame.setStruct",
 	  "Writes a Struct field. The value's definition must match the one the "
 	  "template declares." },
-	{ "save.getStruct",
+	{ "Storage.SaveGame.structValue",
 	  "Reads a Struct field of the active save." },
+	{ "Storage.SaveGame.setVec3",
+	  "Writes a Vec3 field of the active save." },
+	{ "Storage.SaveGame.vec3",
+	  "Reads a Vec3 field; falls back to the Fallback input." },
+	{ "Storage.SaveGame.setEnum",
+	  "Writes an Enum field of the active save. Wire in a value of the field's "
+	  "own enum." },
+	{ "Storage.SaveGame.enumValue",
+	  "Reads an Enum field; falls back to the Fallback input." },
+	{ "Storage.SaveGame.Save.isValid",
+	  "Is this Save still the active one? False when Create Save or Load Save "
+	  "failed, after Close Save, and once another save was created or loaded." },
+	{ "Storage.SaveGame.Save.number",
+	  "Get Saved Number on this Save. Falls back when it is no longer the active "
+	  "save, instead of reading another one." },
+	{ "Storage.SaveGame.Save.setNumber",
+	  "Set Saved Number on this Save; false when it is no longer the active save." },
+	{ "Storage.SaveGame.Save.string",
+	  "Get Saved String on this Save. Falls back when it is no longer the active "
+	  "save." },
+	{ "Storage.SaveGame.Save.setString",
+	  "Set Saved String on this Save; false when it is no longer the active save." },
+	{ "Storage.SaveGame.Save.write",
+	  "Write Save for this Save; false when it is no longer the active save." },
+	{ "Storage.SaveGame.Save.close",
+	  "Close Save for this Save; does nothing when it is no longer the active save." },
 
 	// ── Level ────────────────────────────────────────────────────────────────
 	{ "World.Level.loadAdditive",

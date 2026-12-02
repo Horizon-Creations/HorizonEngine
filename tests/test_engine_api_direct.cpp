@@ -54,9 +54,9 @@ std::string subgroupOf(const char* id)
 // public Module.Submodule. The list is asserted below, so it cannot grow
 // without somebody reading this.
 const std::set<std::string> kNotRun = {
-    "anticheat", "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
-    "Core.Timer", "db", "fs", "Net", "prefs", "print", "process",
-    "save", "Settings", "UI.Cursor", "UI.Dialog", "window", "World.Level", "World.Streaming",
+    "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
+    "Core.Timer", "Net", "print", "process",
+    "Settings", "Storage", "UI.Cursor", "UI.Dialog", "window", "World.Level", "World.Streaming",
 };
 bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 
@@ -208,9 +208,9 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
         "Net.Session.lanSessions", "Physics.Query.raycastAll",
         "Settings.Audio.buses", "Settings.Display.availableResolutions",
         "Settings.Display.resolution", "Settings.Display.setResolution",
+        "Storage.SaveGame.setStruct", "Storage.SaveGame.structValue",
         "World.Level.Zone.level", "World.Level.available", "World.Level.loadedZones",
-        "World.Streaming.cellAt", "World.Streaming.isLoaded",
-        "save.create", "save.load" });
+        "World.Streaming.cellAt", "World.Streaming.isLoaded" });
 }
 
 TEST_CASE("Engine API direct: every engine event's hook has the signature the emitter writes")

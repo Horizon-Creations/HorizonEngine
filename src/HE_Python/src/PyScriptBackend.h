@@ -53,7 +53,6 @@ public:
 	bool callOnAnimationNotifyBegin(InstanceId id, const std::string& name) override;
 	bool callOnAnimationNotifyEnd(InstanceId id, const std::string& name) override;
 	bool callOnUIEvent(InstanceId id, UIScriptEvent ev) override;
-	bool callOnCheatDetected(InstanceId id, int reportId) override;
 	bool callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg) override;
 	bool callRpc(InstanceId id, const std::string& fn,
 	             const std::vector<HorizonCode::Value>& args) override;

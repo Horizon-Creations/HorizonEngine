@@ -1940,7 +1940,7 @@ const char* engineParamHint(const HorizonCode::Node& n)
 	if (n.type != HorizonCode::NodeType::EngineCall) return nullptr;
 	if (n.s.rfind("World.Level.", 0) == 0)
 		return "Levels come from the project and are packed and\nresolved by this exact string.";
-	if (n.s.rfind("save.", 0) == 0)
+	if (n.s.rfind("Storage.SaveGame.", 0) == 0)
 		return "Fields come from the project's default SaveGame\nTemplate, filtered to what this call can carry.";
 	return nullptr;
 }
@@ -1982,12 +1982,12 @@ namespace
 		if (param == "class")       return { S::Assets, HE::AssetType::HorizonCodeClass };
 		if (param == "widgetAsset") return { S::Assets, HE::AssetType::Widget };
 		if (param == "themeAsset")  return { S::Assets, HE::AssetType::Theme };
-		if (param == "field" && startsWith("save.")) return { S::SaveFields };
+		if (param == "field" && startsWith("Storage.SaveGame.")) return { S::SaveFields };
 		return {};
 	}
 
-	// The fields of the project's default SaveGame Template that a save.* call
-	// can carry. The accessor's TYPE decides which fields it may touch: Get Saved
+	// The fields of the project's default SaveGame Template that a Storage.SaveGame
+	// call can carry. The accessor's TYPE decides which fields it may touch: Get Saved
 	// Number offers the numbers, and offering it a string field would be
 	// offering a call that cannot work.
 	//
@@ -2020,11 +2020,15 @@ namespace
 	{
 		using P = HorizonCode::PinType;
 		if (f.isArray) return false;
-		if (row == "save.getNumber" || row == "save.setNumber")
+		// By the call's own name, so the Save handle's twins filter alike.
+		const std::string fn = row.substr(row.rfind('.') + 1);
+		if (fn == "number" || fn == "setNumber")
 			return f.type == P::Float || f.type == P::Int || f.type == P::Enum;
-		if (row == "save.getString" || row == "save.setString") return f.type == P::String;
-		if (row == "save.getBool"   || row == "save.setBool")   return f.type == P::Bool;
-		if (row == "save.getStruct" || row == "save.setStruct") return f.type == P::Struct;
+		if (fn == "string"      || fn == "setString") return f.type == P::String;
+		if (fn == "boolean"     || fn == "setBool")   return f.type == P::Bool;
+		if (fn == "structValue" || fn == "setStruct") return f.type == P::Struct;
+		if (fn == "vec3"        || fn == "setVec3")   return f.type == P::Vec3;
+		if (fn == "enumValue"   || fn == "setEnum")   return f.type == P::Enum;
 		return true;
 	}
 

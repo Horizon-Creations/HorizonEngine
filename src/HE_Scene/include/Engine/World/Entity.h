@@ -36,6 +36,7 @@ public:
     void setVisible(bool visible) const;
     bool isVisible() const;
     uint32_t object() const;
+    // Storage::SaveGame's entity state on the handle (Storage.md "Handles").
     bool saveState() const;
     bool hasSavedState() const;
     bool applySavedState() const;
@@ -164,10 +165,6 @@ bool isValid(::Engine::Entity entity);
 // for an entity with nothing to draw, and for a mixed one.
 void setVisible(::Engine::Entity entity, bool visible);
 bool isVisible(::Engine::Entity entity);
-// Its SaveStateComponent's state in the active save (play mode only).
-bool saveState(::Engine::Entity entity);
-bool hasSavedState(::Engine::Entity entity);
-bool applySavedState(::Engine::Entity entity);
 // Tags (World.md): exact, case-sensitive; adding a present tag or removing a
 // missing one does nothing; tags() is sorted and empty for an invalid entity.
 bool hasTag(::Engine::Entity entity, const std::string& tag);
@@ -182,9 +179,6 @@ inline void Entity::destroy() const          { World::Entity::destroy(*this); }
 inline void Entity::setVisible(bool v) const { World::Entity::setVisible(*this, v); }
 inline bool Entity::isVisible() const        { return World::Entity::isVisible(*this); }
 inline uint32_t Entity::object() const       { return World::Entity::object(*this); }
-inline bool Entity::saveState() const        { return World::Entity::saveState(*this); }
-inline bool Entity::hasSavedState() const    { return World::Entity::hasSavedState(*this); }
-inline bool Entity::applySavedState() const  { return World::Entity::applySavedState(*this); }
 inline bool Entity::hasTag(const std::string& t) const    { return World::Entity::hasTag(*this, t); }
 inline void Entity::addTag(const std::string& t) const    { World::Entity::addTag(*this, t); }
 inline void Entity::removeTag(const std::string& t) const { World::Entity::removeTag(*this, t); }

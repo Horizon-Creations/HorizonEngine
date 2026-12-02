@@ -1367,12 +1367,12 @@ inline HE::hccg::ClassSource fxEngineExecCached()
     // set returns false, get returns the default. Parity still must hold
     // (identical dispatch through the same registry lambda on both backends);
     // the VALUE round-trip is covered by test_engine_api's save-v2 cases.
-    const int save = f.engineCall("save.setNumber");
+    const int save = f.engineCall("Storage.SaveGame.setNumber");
     { Node* n = f.g.findNode(save);
       n->pinDefaults[0] = Value::ofString("hc.parity");
       n->pinDefaults[1] = Value::ofFloat(3.5f); }
     f.exec(s2, save);
-    const int load = f.engineCall("save.getNumber");
+    const int load = f.engineCall("Storage.SaveGame.number");
     { Node* n = f.g.findNode(load);
       n->pinDefaults[0] = Value::ofString("hc.parity");
       n->pinDefaults[1] = Value::ofFloat(-1.0f); }
@@ -2811,12 +2811,13 @@ inline HE::hccg::ClassSource fxContainers()
     return f.done("containers");
 }
 
-// The anti-cheat event (docs/anti-cheat-plan.md §5.4): an Int argument on an
+// The anti-cheat event (docs/anti-cheat-plan.md §5.4): the AntiCheatReport on an
 // event with NO element — the shape the codegen derives the hook from — feeding
-// the ticket into the anticheat.* readers. Against a null Ctx every reader
-// answers its neutral default on both backends, and `check` answers TRUE, the
-// one inverted default; that the generated `HE::api::anticheat::…` calls
-// compile and link at all is what this fixture proves.
+// the report into Net.AntiCheat.AntiCheatReport's readers. The node is built as
+// one saved before the report was typed (a one-value Int event): it loads with
+// the typed pin at the same index. Against a null Ctx every reader answers its
+// neutral default on both backends; that the generated `Engine::Net::AntiCheat::…`
+// calls compile and link at all is what this fixture proves.
 inline HE::hccg::ClassSource fxCheatEvent()
 {
     Fx f;
@@ -2830,28 +2831,29 @@ inline HE::hccg::ClassSource fxCheatEvent()
     f.data(ev, 0, sT, 0);
     f.exec(ev, sT);
 
-    const int lvl = f.engineCall("anticheat.reportLevel");
+    const int lvl = f.engineCall("Net.AntiCheat.AntiCheatReport.level");
     f.data(ev, 0, lvl, 0);
     const int sL = f.setVar("level", PT::Int);
     f.data(lvl, 0, sL, 0);
     f.exec(sT, sL);
 
-    const int rule = f.engineCall("anticheat.reportRule");
+    const int rule = f.engineCall("Net.AntiCheat.AntiCheatReport.rule");
     f.data(ev, 0, rule, 0);
     const int sR = f.setVar("rule", PT::String);
     f.data(rule, 0, sR, 0);
     f.exec(sL, sR);
 
-    // An exec row with a result: check(rule, value, player) → ok.
-    const int chk = f.engineCall("anticheat.check");
-    { Node* n = f.g.findNode(chk);
-      n->pinDefaults[0] = Value::ofString("Damage");
-      n->pinDefaults[1] = Value::ofFloat(50.0f);
-      n->pinDefaults[2] = Value::ofInt(1); }
-    f.exec(sR, chk);
+    // An exec row on the report (respond, log only), then a pure one: is it on?
+    // The responses from a typed variable (Flag), as a graph that keeps its policy holds them.
+    f.enumVar("policy", "engine:Net.AntiCheat.AntiCheatResponse", "Flag");
+    const int resp = f.engineCall("Net.AntiCheat.AntiCheatReport.respond");
+    f.data(ev, 0, resp, 0);
+    f.data(f.getVarT("policy", PT::Enum, "engine:Net.AntiCheat.AntiCheatResponse"), 0, resp, 1);
+    f.exec(sR, resp);
+    const int on = f.engineCall("Net.AntiCheat.isEnabled");
     const int sO = f.setVar("ok", PT::Bool);
-    f.data(chk, 0, sO, 0);
-    f.exec(chk, sO);
+    f.data(on, 0, sO, 0);
+    f.exec(resp, sO);
     return f.done("cheat_event");
 }
 

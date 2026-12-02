@@ -20,12 +20,14 @@
 //   1. the HorizonCode Game Instance — everything session-wide lives there,
 //   2. the level script,
 //   3. the HorizonCode class on the ENTITY the report names, if any,
-//   4. every Lua/Python script instance of the session (onCheatDetected /
-//      on_cheat_detected; every instance hears every report, like a timer),
+//   4. every Lua/Python script instance of the session (onCheatDetected(self,
+//      report), an Engine.AntiCheatReport; every instance hears every report,
+//      like a timer),
 //   5. the native C++ GameLogic module (IGameLogic::onCheatDetected).
-// The report itself travels as its ticket; the anticheat.report* readers open
-// it. A handler that wants to overrule the host calls anticheat.respond inside
-// its turn — the host executes at the frame's end, after all five.
+// The report travels as the AntiCheatReport handle (its ticket); its readers
+// (Net.AntiCheat.AntiCheatReport.*) open it. A handler that wants to overrule
+// the host calls report.respond inside its turn — the host executes at the
+// frame's end, after all five.
 struct AntiCheatEvents
 {
     // entity id → the Lua/Python script instance on it.
@@ -57,7 +59,7 @@ struct AntiCheatEvents
         }
         if (scripts && instances)
             for (const auto& [entityId, inst] : *instances)
-                scripts->callOnCheatDetected(inst, reportId);
+                scripts->callRpc(inst, "onCheatDetected", { HorizonCode::antiCheatReportValue(reportId) });
         if (logic) logic->onCheatDetected(reportId);
     }
 };

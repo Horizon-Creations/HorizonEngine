@@ -1105,7 +1105,7 @@
  },
  "cabi:he::entity::applySavedState": {
   "targets": [
-   "World.Entity.applySavedState"
+   "Storage.SaveGame.applyEntityState"
   ],
   "action": "merge"
  },
@@ -1117,13 +1117,13 @@
  },
  "cabi:he::entity::hasSavedState": {
   "targets": [
-   "World.Entity.hasSavedState"
+   "Storage.SaveGame.hasEntityState"
   ],
   "action": "merge"
  },
  "cabi:he::entity::saveState": {
   "targets": [
-   "World.Entity.saveState"
+   "Storage.SaveGame.saveEntityState"
   ],
   "action": "merge"
  },
@@ -2934,9 +2934,9 @@
  },
  "entity.applySavedState": {
   "targets": [
-   "World.Entity.applySavedState"
+   "Storage.SaveGame.applyEntityState"
   ],
-  "action": "keep"
+  "action": "moved"
  },
  "entity.destroy": {
   "targets": [
@@ -2982,9 +2982,9 @@
  },
  "entity.hasSavedState": {
   "targets": [
-   "World.Entity.hasSavedState"
+   "Storage.SaveGame.hasEntityState"
   ],
-  "action": "keep"
+  "action": "moved"
  },
  "entity.instance": {
   "targets": [
@@ -3000,9 +3000,9 @@
  },
  "entity.saveState": {
   "targets": [
-   "World.Entity.saveState"
+   "Storage.SaveGame.saveEntityState"
   ],
-  "action": "keep"
+  "action": "moved"
  },
  "entity.self": {
   "targets": [

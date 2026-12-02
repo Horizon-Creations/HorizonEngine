@@ -457,7 +457,7 @@ const SaveStateComponent* saveStateGuard(const char* op, Ctx& c, Entity e, std::
     }
     if (save::activeId().empty())
     {
-        HE_LOG_WARN(Script, "entity.%s: no active save — call save.create/load first", op);
+        HE_LOG_WARN(Script, "entity.%s: no active save — call SaveGame.create/load first", op);
         return nullptr;
     }
     uuid = entityUuidKey(c, e);
@@ -3019,6 +3019,7 @@ bool allowed(bool granted, const char* row)
 } // namespace perm
 
 // ── Sandboxed fs + save store ────────────────────────────────────────────────
+namespace prefs { void rootChanging(); }
 namespace fs {
 namespace {
 std::string& root() { static std::string r; return r; }
@@ -3088,7 +3089,13 @@ std::filesystem::path resolved(const std::string& rel)
     return std::filesystem::path(root()) / rel;
 }
 } // namespace
-void setSandboxRoot(const std::string& absDir) { root() = absDir; }
+void setSandboxRoot(const std::string& absDir)
+{
+    if (absDir == root()) return;
+    // Pending preferences are the OLD root's: write them there, not into the next.
+    prefs::rootChanging();
+    root() = absDir;
+}
 std::string sandboxRoot() { return root(); }
 void grantPath(const std::string& absPath)
 {
@@ -4190,6 +4197,38 @@ int rosterOf(Ctx& c, std::uint32_t p)
         if (player::controllerAt(i) == p) return localPlayer(c);
     return 0;
 }
+
+int connectionOf(Ctx& c, int roster)
+{
+    NetGameSession* s = live(c);
+    const auto* info = s ? s->roster().find(pid(roster)) : nullptr;
+    return info ? static_cast<int>(info->conn) : 0;
+}
+
+int rosterOfConnection(Ctx& c, int connection)
+{
+    NetGameSession* s = live(c);
+    if (!s || connection <= 0) return 0;
+    const auto* info = s->roster().findByConnection(static_cast<HE::Net::ConnectionId>(connection));
+    return info ? static_cast<int>(info->id) : 0;
+}
+
+int netIdOf(Ctx& c, int entity)
+{
+    if (!c.world || entity <= 0) return 0;
+    const auto e = static_cast<entt::entity>(entity);
+    if (!c.world->registry().valid(e)) return 0;
+    const auto* nc = c.world->registry().try_get<NetworkComponent>(e);
+    return nc ? static_cast<int>(nc->netId) : 0;
+}
+
+int entityOfNetId(Ctx& c, int netId)
+{
+    if (!c.world || netId <= 0) return 0;
+    for (auto [e, nc] : c.world->registry().view<NetworkComponent>().each())
+        if (nc.netId == static_cast<std::uint32_t>(netId)) return static_cast<int>(e);
+    return 0;
+}
 } // namespace net
 
 // ── HorizonCode variables from outside a graph (plan §4.5) ───────────────────
@@ -4583,7 +4622,7 @@ void bindParams(sqlite3_stmt* st, const std::string& params)
 
 int open(Ctx&, const std::string& path)
 {
-    if (!perm::allowed(perm::get().files, "db.open")) return 0;
+    if (!perm::allowed(perm::get().files, "Storage.Database.open")) return 0;
     if (static_cast<int>(conns().size()) >= kMaxConnections)
     {
         HE_LOG_WARN(Config, "db.open: %d connections are already open, refusing '%s'.",
@@ -5000,33 +5039,68 @@ namespace prefs {
 namespace {
 constexpr const char* kFile = "Prefs.json";
 
+struct State
+{
+    nlohmann::json doc = nlohmann::json::object();
+    bool   loaded = false;
+    bool   dirty  = false;
+    double sinceWrite = 0.0;
+};
+State& state() { static State s; return s; }
+
 nlohmann::json& doc()
 {
-    static nlohmann::json d = nlohmann::json::object();
-    static bool loaded = false;
-    if (!loaded)
+    State& s = state();
+    if (!s.loaded)
     {
-        loaded = true;   // set FIRST: a failed read must not retry on every call
+        s.loaded = true;   // set FIRST: a failed read must not retry on every call
         const std::string text = fs::readText(kFile);
         if (!text.empty())
         {
             nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
-            if (parsed.is_object()) d = std::move(parsed);
+            if (parsed.is_object()) s.doc = std::move(parsed);
             else
                 HE_LOG_WARN(Script, "%s", "prefs: Prefs.json is not a JSON object — starting empty");
         }
     }
-    return d;
+    return s.doc;
 }
 
-void store()
+// Memory only; poll/flush/save write it.
+void store() { state().dirty = true; }
+
+bool write()
 {
-    // Every set writes. These are a handful of keys, and the alternative is
-    // losing the user's settings to a crash for the sake of an fwrite.
-    if (!fs::writeText(kFile, doc().dump(2)))
+    State& s = state();
+    if (!s.dirty) return true;
+    if (fs::sandboxRoot().empty()) return false;
+    s.sinceWrite = 0.0;
+    if (!fs::writeText(kFile, s.doc.dump(2)))
+    {
         HE_LOG_WARN(Script, "%s", "prefs: could not write Prefs.json — settings will not persist");
+        return false;
+    }
+    s.dirty = false;
+    return true;
 }
 } // namespace
+
+bool save(Ctx&) { return write(); }
+void flush() { write(); }
+void poll(double dtSeconds)
+{
+    State& s = state();
+    if (!s.dirty) return;
+    s.sinceWrite += dtSeconds;
+    if (s.sinceWrite >= kFlushIntervalSeconds) write();
+}
+// The sandbox root moved (fs::setSandboxRoot): what is pending belongs to the old
+// one, and the next read loads the new one's file.
+void rootChanging()
+{
+    write();
+    state() = State{};
+}
 
 std::string getString(Ctx&, const std::string& key, const std::string& fallback)
 {
@@ -5199,6 +5273,7 @@ struct ActiveSave
     nlohmann::json     entities = nlohmann::json::object(); // uuid → state blob
 };
 std::unique_ptr<ActiveSave>& active() { static std::unique_ptr<ActiveSave> a; return a; }
+int& gen() { static int g = 0; return g; }
 std::string& defaultTpl() { static std::string t; return t; }
 bool& playMode() { static bool p = false; return p; }
 
@@ -5216,21 +5291,21 @@ std::string savePath(const std::string& id) { return "Saves/" + id + ".json"; }
 bool resolveTemplate(::ContentManager* cm, const std::string& path, HE::StructDef& out)
 {
     if (!cm)
-    { HE_LOG_WARN(Script, "%s", "save: no content manager — cannot resolve the template"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame: no content manager — cannot resolve the template"); return false; }
     if (path.empty())
-    { HE_LOG_WARN(Script, "%s", "save: no SaveGameTemplate configured (project default is empty)"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame: no SaveGameTemplate configured (project default is empty)"); return false; }
     const HE::UUID id = cm->loadAsset(path);
     const SaveGameTemplateAsset* a = cm->getSaveGameTemplate(id);
     if (!a)
     {
         HE_LOG_WARN(Script, "%s",
-            ("save: SaveGameTemplate '" + path + "' not found").c_str());
+            ("SaveGame: SaveGameTemplate '" + path + "' not found").c_str());
         return false;
     }
     if (!HE::TypeRegistry::structFromJson(a->json, out))
     {
         HE_LOG_WARN(Script, "%s",
-            ("save: SaveGameTemplate '" + path + "' has invalid JSON").c_str());
+            ("SaveGame: SaveGameTemplate '" + path + "' has invalid JSON").c_str());
         return false;
     }
     out.name = a->name;
@@ -5424,19 +5499,19 @@ int fieldIndex(const char* op, const std::string& name)
 {
     if (!active())
     {
-        HE_LOG_WARN(Script, "save.%s: no active save — call save.create/load first", op);
+        HE_LOG_WARN(Script, "SaveGame.%s: no active save — call SaveGame.create/load first", op);
         return -1;
     }
     for (size_t i = 0; i < active()->schema.fields.size(); ++i)
         if (active()->schema.fields[i].name == name) return (int)i;
-    HE_LOG_WARN(Script, "save.%s: template '%s' has no field '%s'",
+    HE_LOG_WARN(Script, "SaveGame.%s: template '%s' has no field '%s'",
         op, active()->templatePath.c_str(), name.c_str());
     return -1;
 }
 bool typeMismatch(const char* op, const HE::StructField& f, std::initializer_list<P> accepted)
 {
     for (P t : accepted) if (f.type == t && !f.isArray) return false;
-    HE_LOG_WARN(Script, "save.%s: field '%s' has a different type", op, f.name.c_str());
+    HE_LOG_WARN(Script, "SaveGame.%s: field '%s' has a different type", op, f.name.c_str());
     return true;
 }
 
@@ -5450,7 +5525,7 @@ bool inPlayMode() { return playMode(); }
 bool create(const std::string& id, ::ContentManager* cm, const std::string& templatePath)
 {
     if (!validId(id))
-    { HE_LOG_WARN(Script, "save.create: invalid id '%s' (use A-Z a-z 0-9 _ -)", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.create: invalid id '%s' (use A-Z a-z 0-9 _ -)", id.c_str()); return false; }
     const std::string tpl = templatePath.empty() ? defaultTpl() : templatePath;
     HE::StructDef schema;
     if (!resolveTemplate(cm, tpl, schema)) return false;
@@ -5460,19 +5535,20 @@ bool create(const std::string& id, ::ContentManager* cm, const std::string& temp
     doc->fields = seedFields(schema);
     doc->schema = std::move(schema);
     active() = std::move(doc);
+    ++gen();
     return true;
 }
 
 bool load(const std::string& id, ::ContentManager* cm)
 {
     if (!validId(id))
-    { HE_LOG_WARN(Script, "save.load: invalid id '%s'", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.load: invalid id '%s'", id.c_str()); return false; }
     const std::string text = fs::readText(savePath(id));
     if (text.empty())
-    { HE_LOG_WARN(Script, "save.load: no save '%s'", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.load: no save '%s'", id.c_str()); return false; }
     nlohmann::json j = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded() || !j.is_object())
-    { HE_LOG_WARN(Script, "save.load: save '%s' is corrupt", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.load: save '%s' is corrupt", id.c_str()); return false; }
 
     HE::StructDef schema;
     if (!resolveTemplate(cm, j.value("template", std::string{}), schema)) return false;
@@ -5494,13 +5570,14 @@ bool load(const std::string& id, ::ContentManager* cm)
         doc->entities = *e;
     doc->schema = std::move(schema);
     active() = std::move(doc);
+    ++gen();
     return true;
 }
 
 bool write()
 {
     if (!active())
-    { HE_LOG_WARN(Script, "%s", "save.write: no active save"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame.write: no active save"); return false; }
     nlohmann::json j;
     j["template"] = active()->templatePath;
     nlohmann::json f = nlohmann::json::object();
@@ -5514,14 +5591,14 @@ bool write()
     const std::string rel = savePath(active()->id);
     const std::string tmpRel = rel + ".tmp";
     if (!fs::writeText(tmpRel, j.dump(2)))
-    { HE_LOG_WARN(Script, "%s", "save.write: sandbox write failed (no sandbox root?)"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame.write: sandbox write failed (no sandbox root?)"); return false; }
     std::error_code ec;
     const std::filesystem::path root(fs::sandboxRoot());
     std::filesystem::rename(root / tmpRel, root / rel, ec);
     if (ec)
     {
         std::filesystem::remove(root / tmpRel, ec);
-        HE_LOG_WARN(Script, "%s", "save.write: atomic replace failed");
+        HE_LOG_WARN(Script, "%s", "SaveGame.write: atomic replace failed");
         return false;
     }
     return true;
@@ -5529,6 +5606,7 @@ bool write()
 
 void close() { active().reset(); }
 std::string activeId() { return active() ? active()->id : std::string{}; }
+int generation() { return gen(); }
 
 std::vector<std::string> list()
 {
@@ -5610,6 +5688,38 @@ bool getBool(const std::string& field, bool def)
     if (typeMismatch("getBool", active()->schema.fields[i], { P::Bool })) return def;
     return active()->fields[i].b;
 }
+bool setVec3(const std::string& field, const glm::vec3& v)
+{
+    const int i = fieldIndex("setVec3", field);
+    if (i < 0) return false;
+    if (typeMismatch("setVec3", active()->schema.fields[i], { P::Vec3 })) return false;
+    active()->fields[i] = Value::ofVec3(v);
+    return true;
+}
+glm::vec3 getVec3(const std::string& field, const glm::vec3& def)
+{
+    const int i = fieldIndex("vec3", field);
+    if (i < 0) return def;
+    if (typeMismatch("vec3", active()->schema.fields[i], { P::Vec3 })) return def;
+    return active()->fields[i].v3;
+}
+bool setEnum(const std::string& field, int v)
+{
+    const int i = fieldIndex("setEnum", field);
+    if (i < 0) return false;
+    const HE::StructField& f = active()->schema.fields[i];
+    if (typeMismatch("setEnum", f, { P::Enum })) return false;
+    Value& dst = active()->fields[i];
+    dst.type = P::Enum; dst.typeName = f.typeName; dst.i = v;
+    return true;
+}
+int getEnum(const std::string& field, int def)
+{
+    const int i = fieldIndex("enumValue", field);
+    if (i < 0) return def;
+    if (typeMismatch("enumValue", active()->schema.fields[i], { P::Enum })) return def;
+    return active()->fields[i].i;
+}
 bool setStructV(const std::string& field, const Value& v)
 {
     const int i = fieldIndex("setStruct", field);
@@ -5619,7 +5729,7 @@ bool setStructV(const std::string& field, const Value& v)
     if (v.type != P::Struct || v.typeName != f.typeName)
     {
         HE_LOG_WARN(Script, "%s",
-            ("save.setStruct: field '" + field + "' holds '" + f.typeName +
+            ("SaveGame.setStruct: field '" + field + "' holds '" + f.typeName +
              "', got '" + v.typeName + "'").c_str());
         return false;
     }
@@ -5645,7 +5755,7 @@ bool setStructJson(const std::string& field, const std::string& json)
     if (j.is_discarded() || !j.is_object())
     {
         HE_LOG_WARN(Script, "%s",
-            ("save.setStructJson: field '" + field + "' — invalid JSON").c_str());
+            ("SaveGame.setStructJson: field '" + field + "' — invalid JSON").c_str());
         return false;
     }
     active()->fields[i] = valueFromJson(j, f);
@@ -5663,7 +5773,7 @@ std::string getStructJson(const std::string& field)
 bool setEntityState(const std::string& uuid, const std::string& json)
 {
     if (!active())
-    { HE_LOG_WARN(Script, "%s", "save: entity state needs an active save"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame: entity state needs an active save"); return false; }
     nlohmann::json j = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded()) return false;
     active()->entities[uuid] = std::move(j);
@@ -6545,7 +6655,7 @@ const char* engineEnumKey()
         def.name      = d.name;
         def.assetPath = d.key;
         for (size_t i = 0; i < d.entries.size(); ++i)
-            def.entries.push_back({ d.entries[i], static_cast<int>(i), {} });
+            def.entries.push_back({ d.entries[i], d.valueOf(i), {} });
         HE::TypeRegistry::instance().registerEngineEnum(std::move(def));
         return d.key.c_str();
     }();
@@ -6768,37 +6878,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "clipboard.hasText", "Clipboard", false, {}, {{"has", P::Bool}},
             "HE::api::clipboard::hasText",
             [](Ctx& c, const VV&){ return VV{ Value::ofBool(clipboard::hasText(c)) }; } });
-
-        // Preferences — small persistent settings, separate from the save system.
-        t.push_back({ "prefs.getString", "Prefs", false,
-            {{"key", P::String}, {"fallback", P::String}}, {{"value", P::String}},
-            "HE::api::prefs::getString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(prefs::getString(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "prefs.getNumber", "Prefs", false,
-            {{"key", P::String}, {"fallback", P::Float}}, {{"value", P::Float}},
-            "HE::api::prefs::getNumber",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat((float)prefs::getNumber(c, aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "prefs.getBool", "Prefs", false,
-            {{"key", P::String}, {"fallback", P::Bool}}, {{"value", P::Bool}},
-            "HE::api::prefs::getBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(prefs::getBool(c, aS(a, 0), aB(a, 1))) }; } });
-        t.push_back({ "prefs.setString", "Prefs", true,
-            {{"key", P::String}, {"value", P::String}}, {}, "HE::api::prefs::setString",
-            [](Ctx& c, const VV& a){ prefs::setString(c, aS(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "prefs.setNumber", "Prefs", true,
-            {{"key", P::String}, {"value", P::Float}}, {}, "HE::api::prefs::setNumber",
-            [](Ctx& c, const VV& a){ prefs::setNumber(c, aS(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "prefs.setBool", "Prefs", true,
-            {{"key", P::String}, {"value", P::Bool}}, {}, "HE::api::prefs::setBool",
-            [](Ctx& c, const VV& a){ prefs::setBool(c, aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "prefs.has", "Prefs", false,
-            {{"key", P::String}}, {{"present", P::Bool}}, "HE::api::prefs::has",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(prefs::has(c, aS(a, 0))) }; } });
-        t.push_back({ "prefs.remove", "Prefs", true,
-            {{"key", P::String}}, {{"removed", P::Bool}}, "HE::api::prefs::remove",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(prefs::remove(c, aS(a, 0))) }; } });
-        t.push_back({ "prefs.clear", "Prefs", true, {}, {}, "HE::api::prefs::clear",
-            [](Ctx& c, const VV&){ prefs::clear(c); return VV{}; } });
 
         // Hardware (Thema 337): what the machine is, read-only. Typed rows for the common values, the summary
         // as text, and the by-name / by-enum pair for a screen that lists every field.
@@ -7379,12 +7458,6 @@ const std::vector<ApiFn>& registry()
                 [ent](Ctx&, const VV& a){ En::setVisible(ent(a, 0), aB(a, 1)); return VV{}; });
             row("World.Entity.isVisible", "Entity", false, { entityIn }, {{"visible", P::Bool}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::isVisible(ent(a, 0))) }; });
-            row("World.Entity.saveState", "Entity", true, { entityIn }, {{"ok", P::Bool}},
-                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::saveState(ent(a, 0))) }; });
-            row("World.Entity.hasSavedState", "Entity", false, { entityIn }, {{"has", P::Bool}},
-                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::hasSavedState(ent(a, 0))) }; });
-            row("World.Entity.applySavedState", "Entity", true, { entityIn }, {{"ok", P::Bool}},
-                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::applySavedState(ent(a, 0))) }; });
             // Tags (TagComponent): exact names, the list sorted.
             row("World.Entity.hasTag", "Entity", false, { entityIn, {"tag", P::String} }, {{"has", P::Bool}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::hasTag(ent(a, 0), aS(a, 1))) }; });
@@ -8664,43 +8737,236 @@ const std::vector<ApiFn>& registry()
                 [S, req](Ctx&, const VV& a){ return S(Hr::error(req(a))); });
             row("Net.Http.HttpRequest.forget", "HttpRequest", true, { requestIn }, {},
                 [req](Ctx&, const VV& a){ Hr::forget(req(a)); return VV{}; });
+
+            // AntiCheat (docs/anti-cheat-plan.md §4.3): what a game DECLARES or
+            // DECIDES, and the report onCheatDetected hands over (an Int handle).
+            namespace Ac = ::Engine::Net::AntiCheat;
+            namespace Ar = ::Engine::Net::AntiCheat::AntiCheatReport;
+            const ApiParam reportIn = handleP("report", "AntiCheatReport", P::Int);
+            auto rep = [](const VV& a) { return ::Engine::AntiCheatReport(static_cast<uint32_t>(aI(a, 0))); };
+            row("Net.AntiCheat.expectDisplacement", "AntiCheat", true, { entityIn, {"maxDistance", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Ac::expectDisplacement(ent(a, 0), aF(a, 1)); return VV{}; });
+            row("Net.AntiCheat.report", "AntiCheat", true,
+                { playerIn, {"rule", P::String}, {"weight", P::Float}, {"detail", P::String} }, {},
+                [pl](Ctx&, const VV& a){ Ac::report(pl(a, 0), aS(a, 1), aF(a, 2), aS(a, 3)); return VV{}; });
+            row("Net.AntiCheat.setPlayerLabel", "AntiCheat", true, { playerIn, {"label", P::String} }, {},
+                [pl](Ctx&, const VV& a){ Ac::setPlayerLabel(pl(a, 0), aS(a, 1)); return VV{}; });
+            row("Net.AntiCheat.playerScore", "AntiCheat", false, { playerIn }, {{"score", P::Float}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ac::playerScore(pl(a, 0))) }; });
+            row("Net.AntiCheat.isEnabled", "AntiCheat", false, {}, {{"enabled", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Ac::isEnabled()); });
+            row("Net.AntiCheat.AntiCheatReport.level", "AntiCheatReport", false, { reportIn },
+                { engineEnumP<Ac::AntiCheatLevel>("level") },
+                [rep](Ctx&, const VV& a){ return VV{ ofEngineEnum(Ar::level(rep(a))) }; });
+            row("Net.AntiCheat.AntiCheatReport.rule", "AntiCheatReport", false, { reportIn }, {{"rule", P::String}},
+                [S, rep](Ctx&, const VV& a){ return S(Ar::rule(rep(a))); });
+            row("Net.AntiCheat.AntiCheatReport.player", "AntiCheatReport", false, { reportIn }, { playerIn },
+                [pOut, rep](Ctx&, const VV& a){ return pOut(Ar::player(rep(a))); });
+            row("Net.AntiCheat.AntiCheatReport.entity", "AntiCheatReport", false, { reportIn }, { entityIn },
+                [I, rep](Ctx&, const VV& a){ return I(static_cast<int>(Ar::entity(rep(a)).id())); });
+            row("Net.AntiCheat.AntiCheatReport.score", "AntiCheatReport", false, { reportIn }, {{"score", P::Float}},
+                [rep](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ar::score(rep(a))) }; });
+            row("Net.AntiCheat.AntiCheatReport.detail", "AntiCheatReport", false, { reportIn }, {{"detail", P::String}},
+                [S, rep](Ctx&, const VV& a){ return S(Ar::detail(rep(a))); });
+            row("Net.AntiCheat.AntiCheatReport.reason", "AntiCheatReport", false, { reportIn }, {{"reasonCode", P::Int}},
+                [I, rep](Ctx&, const VV& a){ return I(Ar::reason(rep(a))); });
+            // An enum pin holding a SUM of the bits: the dropdown picks one, an Int
+            // wire (Flag + Kick = 24, or 0 for log only) carries a set.
+            row("Net.AntiCheat.AntiCheatReport.respond", "AntiCheatReport", true,
+                { reportIn, engineEnumP<Ac::AntiCheatResponse>("responses") }, {},
+                [rep](Ctx&, const VV& a){
+                    Ar::respond(rep(a), aE<Ac::AntiCheatResponse>(a, 1)); return VV{}; });
         }
 
-        // Sandboxed file I/O
-        t.push_back({ "fs.writeText", "File", true, {{"path", P::String}, {"text", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::writeText",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::writeText(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "fs.readText", "File", true, {{"path", P::String}}, {{"text", P::String}}, "HE::api::fs::readText",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(fs::readText(aS(a, 0))) }; } });
-        t.push_back({ "fs.exists", "File", false, {{"path", P::String}}, {{"exists", P::Bool}}, "HE::api::fs::exists",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::exists(aS(a, 0))) }; } });
-        t.push_back({ "fs.remove", "File", true, {{"path", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::remove",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::remove(aS(a, 0))) }; } });
-        t.push_back({ "fs.makeDir", "File", true, {{"path", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::makeDir",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::makeDir(aS(a, 0))) }; } });
-        t.push_back({ "fs.isDir", "File", false, {{"path", P::String}}, {{"isDir", P::Bool}}, "HE::api::fs::isDir",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::isDir(aS(a, 0))) }; } });
-        // Double for the same reason as datetime: `modified` is on that clock (a
-        // file's age is `now - modified`), and a float counts bytes exactly only
-        // up to 16 MiB.
-        t.push_back({ "fs.size", "File", false, {{"path", P::String}}, {{"bytes", P::Double}}, "HE::api::fs::size",
-            [](Ctx&, const VV& a){ return VV{ Value::ofDouble(fs::size(aS(a, 0))) }; } });
-        t.push_back({ "fs.modified", "File", false, {{"path", P::String}}, {{"time", P::Double}}, "HE::api::fs::modified",
-            [](Ctx&, const VV& a){ return VV{ Value::ofDouble(fs::modified(aS(a, 0))) }; } });
-        t.push_back({ "fs.list", "File", false, {{"dir", P::String}}, {{"names", P::String, /*isArray=*/true}}, "HE::api::fs::list",
-            [](Ctx&, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& n : fs::list(aS(a, 0))) arr.items.push_back(Value::ofString(std::move(n)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "fs.rename", "File", true, {{"from", P::String}, {"to", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::rename",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::rename(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "fs.copy", "File", true, {{"from", P::String}, {"to", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::copy",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::copy(aS(a, 0), aS(a, 1))) }; } });
-        // Watching. The handle is what turns it off again; 0 means it never
-        // started, the same shape http.get's ticket has.
-        t.push_back({ "fs.watch", "File", true, {{"path", P::String}}, {{"handle", P::Int}}, "HE::api::fs::watch",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(fs::watch(aS(a, 0))) }; } });
-        t.push_back({ "fs.unwatch", "File", true, {{"handle", P::Int}}, {}, "HE::api::fs::unwatch",
-            [](Ctx&, const VV& a){ fs::unwatch(aI(a, 0)); return VV{}; } });
+        // Engine::Storage: preferences, sandboxed files, SQLite and the savegame
+        // (Storage.md). FileWatch, Connection and Save are Int handles; the save's
+        // fields keep the template's dropdowns (HcEditorUtil, "Storage.SaveGame.").
+        {
+            namespace Pr = ::Engine::Storage::Prefs;
+            namespace Fs = ::Engine::Storage::FileSystem;
+            namespace Fw = ::Engine::Storage::FileSystem::FileWatch;
+            namespace Db = ::Engine::Storage::Database;
+            namespace Dc = ::Engine::Storage::Database::Connection;
+            namespace Sg = ::Engine::Storage::SaveGame;
+            namespace Sh = ::Engine::Storage::SaveGame::Save;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam entityIn = handleP("entity", "Entity", P::Int);
+            const ApiParam watchIn  = handleP("watch", "FileWatch", P::Int);
+            const ApiParam dbIn     = handleP("database", "Connection", P::Int);
+            const ApiParam saveIn   = handleP("save", "Save", P::Int);
+            const ApiParam pathIn{ "path", P::String }, keyIn{ "key", P::String }, fieldIn{ "field", P::String };
+            ApiParam names{ "names", P::String };
+            names.isArray = true;
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto F = [](float v) { return VV{ Value::ofFloat(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+            auto D = [](double v) { return VV{ Value::ofDouble(v) }; };
+            auto S = [](std::string v) { return VV{ Value::ofString(std::move(v)) }; };
+            auto L = [](const std::vector<std::string>& v) {
+                Value arr = Value::ofArray(P::String);
+                for (const std::string& s : v) arr.items.push_back(Value::ofString(s));
+                return VV{ std::move(arr) }; };
+            auto H = [](uint32_t id) { return VV{ Value::ofInt(static_cast<int>(id)) }; };
+            auto handleOf = [](const VV& a, size_t k) { return static_cast<uint32_t>(aI(a, k)); };
+            // Generic Enum pins: any template's enum wires in (an empty typeName
+            // accepts every definition, as the save's Struct pins do); the save
+            // checks the field.
+            const ApiParam enumIn{ "fallback", P::Enum }, enumValueIn{ "value", P::Enum };
+            auto E = [](int v) { Value e = Value::ofInt(v); e.type = P::Enum; return VV{ e }; };
+
+            // Prefs: memory, written every 2 s while changed, on quit and on save().
+            row("Storage.Prefs.string", "Prefs", false, { keyIn, {"fallback", P::String} }, {{"value", P::String}},
+                [S](Ctx&, const VV& a){ return S(Pr::string(aS(a, 0), aS(a, 1))); });
+            row("Storage.Prefs.number", "Prefs", false, { keyIn, {"fallback", P::Float} }, {{"value", P::Float}},
+                [F](Ctx&, const VV& a){ return F(Pr::number(aS(a, 0), aF(a, 1))); });
+            row("Storage.Prefs.boolean", "Prefs", false, { keyIn, {"fallback", P::Bool} }, {{"value", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::boolean(aS(a, 0), aB(a, 1))); });
+            row("Storage.Prefs.setString", "Prefs", true, { keyIn, {"value", P::String} }, {},
+                [](Ctx&, const VV& a){ Pr::setString(aS(a, 0), aS(a, 1)); return VV{}; });
+            row("Storage.Prefs.setNumber", "Prefs", true, { keyIn, {"value", P::Float} }, {},
+                [](Ctx&, const VV& a){ Pr::setNumber(aS(a, 0), aF(a, 1)); return VV{}; });
+            row("Storage.Prefs.setBool", "Prefs", true, { keyIn, {"value", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Pr::setBool(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("Storage.Prefs.has", "Prefs", false, { keyIn }, {{"present", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::has(aS(a, 0))); });
+            row("Storage.Prefs.remove", "Prefs", true, { keyIn }, {{"removed", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::remove(aS(a, 0))); });
+            row("Storage.Prefs.clear", "Prefs", true, {}, {}, [](Ctx&, const VV&){ Pr::clear(); return VV{}; });
+            row("Storage.Prefs.save", "Prefs", true, {}, {{"ok", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pr::save()); });
+
+            // FileSystem: the sandbox; a watch answers with onFileChanged.
+            row("Storage.FileSystem.writeText", "FileSystem", true, { pathIn, {"text", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::writeText(aS(a, 0), aS(a, 1))); });
+            row("Storage.FileSystem.readText", "FileSystem", true, { pathIn }, {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Fs::readText(aS(a, 0))); });
+            row("Storage.FileSystem.exists", "FileSystem", false, { pathIn }, {{"exists", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::exists(aS(a, 0))); });
+            row("Storage.FileSystem.remove", "FileSystem", true, { pathIn }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::remove(aS(a, 0))); });
+            row("Storage.FileSystem.makeDirectory", "FileSystem", true, { pathIn }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::makeDirectory(aS(a, 0))); });
+            row("Storage.FileSystem.isDirectory", "FileSystem", false, { pathIn }, {{"isDirectory", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::isDirectory(aS(a, 0))); });
+            // Doubles: `modifiedTime` is Core.DateTime's clock (a file's age is
+            // now - modifiedTime), and a float counts bytes exactly only to 16 MiB.
+            row("Storage.FileSystem.size", "FileSystem", false, { pathIn }, {{"bytes", P::Double}},
+                [D](Ctx&, const VV& a){ return D(Fs::size(aS(a, 0))); });
+            row("Storage.FileSystem.modifiedTime", "FileSystem", false, { pathIn }, {{"time", P::Double}},
+                [D](Ctx&, const VV& a){ return D(Fs::modifiedTime(aS(a, 0))); });
+            row("Storage.FileSystem.list", "FileSystem", false, { {"directory", P::String} }, { names },
+                [L](Ctx&, const VV& a){ return L(Fs::list(aS(a, 0))); });
+            row("Storage.FileSystem.rename", "FileSystem", true, { {"from", P::String}, {"to", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::rename(aS(a, 0), aS(a, 1))); });
+            row("Storage.FileSystem.copy", "FileSystem", true, { {"from", P::String}, {"to", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::copy(aS(a, 0), aS(a, 1))); });
+            row("Storage.FileSystem.watch", "FileSystem", true, { pathIn }, { watchIn },
+                [H](Ctx&, const VV& a){ return H(Fs::watch(aS(a, 0)).id()); });
+            row("Storage.FileSystem.FileWatch.isValid", "FileWatch", false, { watchIn }, {{"valid", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Fw::isValid(handleOf(a, 0))); });
+            row("Storage.FileSystem.FileWatch.stop", "FileWatch", true, { watchIn }, {},
+                [handleOf](Ctx&, const VV& a){ Fw::stop(handleOf(a, 0)); return VV{}; });
+
+            // Database: `open` is behind the Files permission; the readers answer
+            // about a connection this game already opened. `params` is a JSON array
+            // bound to the `?`s, the reason a graph never pastes a value into SQL.
+            row("Storage.Database.open", "Database", true, { pathIn }, { dbIn },
+                [H](Ctx&, const VV& a){ return H(Db::open(aS(a, 0)).id()); });
+            row("Storage.Database.Connection.isValid", "Connection", false, { dbIn }, {{"valid", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Dc::isValid(handleOf(a, 0))); });
+            row("Storage.Database.Connection.close", "Connection", true, { dbIn }, {},
+                [handleOf](Ctx&, const VV& a){ Dc::close(handleOf(a, 0)); return VV{}; });
+            row("Storage.Database.Connection.execute", "Connection", true,
+                { dbIn, {"sql", P::String}, {"params", P::String} }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Dc::execute(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.Database.Connection.query", "Connection", true,
+                { dbIn, {"sql", P::String}, {"params", P::String} }, {{"rows", P::String}},
+                [S, handleOf](Ctx&, const VV& a){ return S(Dc::query(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.Database.Connection.changes", "Connection", false, { dbIn }, {{"rows", P::Int}},
+                [I, handleOf](Ctx&, const VV& a){ return I(Dc::changes(handleOf(a, 0))); });
+            // A Double, not an Int: a row id past 2^31 must not wrap (HC converts on the wire).
+            row("Storage.Database.Connection.lastInsertId", "Connection", false, { dbIn }, {{"id", P::Double}},
+                [D, handleOf](Ctx&, const VV& a){ return D(Dc::lastInsertId(handleOf(a, 0))); });
+            row("Storage.Database.Connection.lastError", "Connection", false, { dbIn }, {{"error", P::String}},
+                [S, handleOf](Ctx&, const VV& a){ return S(Dc::lastError(handleOf(a, 0))); });
+
+            // SaveGame: ONE active template-shaped document (EngineApi.h). Field
+            // access validates against the template and fails LOUD.
+            row("Storage.SaveGame.create", "SaveGame", true, {{"id", P::String}}, { saveIn },
+                [H](Ctx&, const VV& a){ return H(Sg::create(aS(a, 0)).id()); });
+            row("Storage.SaveGame.load", "SaveGame", true, {{"id", P::String}}, { saveIn },
+                [H](Ctx&, const VV& a){ return H(Sg::load(aS(a, 0)).id()); });
+            row("Storage.SaveGame.write", "SaveGame", true, {}, {{"ok", P::Bool}}, [B](Ctx&, const VV&){ return B(Sg::write()); });
+            row("Storage.SaveGame.close", "SaveGame", true, {}, {}, [](Ctx&, const VV&){ Sg::close(); return VV{}; });
+            row("Storage.SaveGame.activeId", "SaveGame", false, {}, {{"id", P::String}},
+                [S](Ctx&, const VV&){ return S(Sg::activeId()); });
+            ApiParam ids{ "ids", P::String };
+            ids.isArray = true;
+            row("Storage.SaveGame.list", "SaveGame", false, {}, { ids }, [L](Ctx&, const VV&){ return L(Sg::list()); });
+            row("Storage.SaveGame.exists", "SaveGame", false, {{"id", P::String}}, {{"exists", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::exists(aS(a, 0))); });
+            row("Storage.SaveGame.remove", "SaveGame", true, {{"id", P::String}}, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::remove(aS(a, 0))); });
+            row("Storage.SaveGame.fields", "SaveGame", false, {}, { names }, [L](Ctx&, const VV&){ return L(Sg::fields()); });
+            row("Storage.SaveGame.setNumber", "SaveGame", true, { fieldIn, {"value", P::Float} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setNumber(aS(a, 0), aF(a, 1))); });
+            row("Storage.SaveGame.number", "SaveGame", false, { fieldIn, {"fallback", P::Float} }, {{"value", P::Float}},
+                [F](Ctx&, const VV& a){ return F(Sg::number(aS(a, 0), aF(a, 1))); });
+            row("Storage.SaveGame.setString", "SaveGame", true, { fieldIn, {"value", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setString(aS(a, 0), aS(a, 1))); });
+            row("Storage.SaveGame.string", "SaveGame", false, { fieldIn, {"fallback", P::String} }, {{"value", P::String}},
+                [S](Ctx&, const VV& a){ return S(Sg::string(aS(a, 0), aS(a, 1))); });
+            row("Storage.SaveGame.setBool", "SaveGame", true, { fieldIn, {"value", P::Bool} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setBool(aS(a, 0), aB(a, 1))); });
+            row("Storage.SaveGame.boolean", "SaveGame", false, { fieldIn, {"fallback", P::Bool} }, {{"value", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::boolean(aS(a, 0), aB(a, 1))); });
+            row("Storage.SaveGame.setVec3", "SaveGame", true, { fieldIn, {"value", P::Vec3} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setVec3(aS(a, 0), aV3(a, 1))); });
+            row("Storage.SaveGame.vec3", "SaveGame", false, { fieldIn, {"fallback", P::Vec3} }, {{"value", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofVec3(Sg::vec3(aS(a, 0), aV3(a, 1))) }; });
+            row("Storage.SaveGame.setEnum", "SaveGame", true, { fieldIn, enumValueIn }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setEnum(aS(a, 0), aI(a, 1))); });
+            row("Storage.SaveGame.enumValue", "SaveGame", false, { fieldIn, enumIn }, {{"value", P::Enum}},
+                [E](Ctx&, const VV& a){ return E(Sg::enumValue(aS(a, 0), aI(a, 1))); });
+            // Thunk rows: the pin is a typed Struct Value, C++ speaks the save's JSON.
+            row("Storage.SaveGame.setStruct", "SaveGame", true, { fieldIn, {"value", P::Struct} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(save::setStructV(aS(a, 0), a.size() > 1 ? a[1] : Value{})); });
+            row("Storage.SaveGame.structValue", "SaveGame", false, { fieldIn }, {{"value", P::Struct}},
+                [](Ctx&, const VV& a){ return VV{ save::getStructV(aS(a, 0)) }; });
+            row("Storage.SaveGame.saveEntityState", "SaveGame", true, { entityIn }, {{"ok", P::Bool}},
+                [B, ent](Ctx&, const VV& a){ return B(Sg::saveEntityState(ent(a, 0))); });
+            row("Storage.SaveGame.applyEntityState", "SaveGame", true, { entityIn }, {{"ok", P::Bool}},
+                [B, ent](Ctx&, const VV& a){ return B(Sg::applyEntityState(ent(a, 0))); });
+            row("Storage.SaveGame.hasEntityState", "SaveGame", false, { entityIn }, {{"has", P::Bool}},
+                [B, ent](Ctx&, const VV& a){ return B(Sg::hasEntityState(ent(a, 0))); });
+            // The Save handle: the same calls on a document that must still be the active one.
+            row("Storage.SaveGame.Save.isValid", "Save", false, { saveIn }, {{"valid", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::isValid(handleOf(a, 0))); });
+            row("Storage.SaveGame.Save.number", "Save", false, { saveIn, fieldIn, {"fallback", P::Float} }, {{"value", P::Float}},
+                [F, handleOf](Ctx&, const VV& a){ return F(Sh::number(handleOf(a, 0), aS(a, 1), aF(a, 2))); });
+            row("Storage.SaveGame.Save.setNumber", "Save", true, { saveIn, fieldIn, {"value", P::Float} }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::setNumber(handleOf(a, 0), aS(a, 1), aF(a, 2))); });
+            row("Storage.SaveGame.Save.string", "Save", false, { saveIn, fieldIn, {"fallback", P::String} }, {{"value", P::String}},
+                [S, handleOf](Ctx&, const VV& a){ return S(Sh::string(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.SaveGame.Save.setString", "Save", true, { saveIn, fieldIn, {"value", P::String} }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::setString(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.SaveGame.Save.write", "Save", true, { saveIn }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::write(handleOf(a, 0))); });
+            row("Storage.SaveGame.Save.close", "Save", true, { saveIn }, {},
+                [handleOf](Ctx&, const VV& a){ Sh::close(handleOf(a, 0)); return VV{}; });
+        }
 
         // ── Printing ─────────────────────────────────────────────────────────
         // Two permissions, because these are two different things: writing a
@@ -8719,43 +8985,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "print.available", "Print", false, {}, {{"available", P::Bool}},
             "HE::api::print::available",
             [](Ctx& c, const VV&){ return VV{ Value::ofBool(print::available(c)) }; } });
-
-        // ── SQLite ───────────────────────────────────────────────────────────
-        // `open` is behind the project's file permission and goes through the
-        // same resolved() every other path does. The readers are ungated for
-        // the reason the HTTP readers are: they answer about a connection this
-        // application already opened.
-        t.push_back({ "db.open", "Database", true, {{"path", P::String}}, {{"handle", P::Int}},
-            "HE::api::db::open",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(db::open(c, aS(a, 0))) }; } });
-        t.push_back({ "db.close", "Database", true, {{"handle", P::Int}}, {}, "HE::api::db::close",
-            [](Ctx& c, const VV& a){ db::close(c, aI(a, 0)); return VV{}; } });
-        // `params` is a JSON array bound to the `?`s — the reason a graph never
-        // has to paste a value into its SQL, which is the reason it never has
-        // an injection hole.
-        t.push_back({ "db.exec", "Database", true,
-            {{"handle", P::Int}, {"sql", P::String}, {"params", P::String}},
-            {{"ok", P::Bool}}, "HE::api::db::exec",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofBool(db::exec(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "db.query", "Database", true,
-            {{"handle", P::Int}, {"sql", P::String}, {"params", P::String}},
-            {{"rows", P::String}}, "HE::api::db::query",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofString(db::query(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "db.changes", "Database", false, {{"handle", P::Int}}, {{"rows", P::Int}},
-            "HE::api::db::changes",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(db::changes(c, aI(a, 0))) }; } });
-        // An Int pin, not a Float one: a row id is a whole number, and a 32-bit
-        // float stops counting exactly at 2^24 — a table with more rows than
-        // that would hand back an id that is off by one and looks fine.
-        t.push_back({ "db.lastInsertId", "Database", false, {{"handle", P::Int}}, {{"id", P::Int}},
-            "HE::api::db::lastInsertId",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofInt(static_cast<int>(db::lastInsertId(c, aI(a, 0)))) }; } });
-        t.push_back({ "db.lastError", "Database", false, {{"handle", P::Int}}, {{"error", P::String}},
-            "HE::api::db::lastError",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(db::lastError(c, aI(a, 0))) }; } });
 
         // ── Running another program ──────────────────────────────────────────
         // run() returns FOUR values rather than one: a caller that only wanted
@@ -8779,62 +9008,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "process.which", "Process", false, {{"exe", P::String}}, {{"path", P::String}}, "HE::api::process::which",
             [](Ctx& c, const VV& a){ return VV{ Value::ofString(process::which(c, aS(a, 0))) }; } });
 
-        // Anti-cheat (docs/anti-cheat-plan.md §4.3): the exec rows are what a
-        // game DECLARES or DECIDES, the readers take the ticket OnCheatDetected
-        // carries — the http.* shape, for the same reason. Players and entities
-        // are Ints (a ConnectionId, a network id), like every id in this API.
-        t.push_back({ "anticheat.check", "AntiCheat", true,
-            {{"rule", P::String}, {"value", P::Float}, {"player", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::anticheat::check",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(anticheat::check(c, aS(a, 0), aF(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "anticheat.expectDisplacement", "AntiCheat", true,
-            {{"entity", P::Int}, {"maxDistance", P::Float}}, {},
-            "HE::api::anticheat::expectDisplacement",
-            [](Ctx& c, const VV& a){ anticheat::expectDisplacement(c, aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.report", "AntiCheat", true,
-            {{"player", P::Int}, {"rule", P::String}, {"weight", P::Float}, {"detail", P::String}}, {},
-            "HE::api::anticheat::report",
-            [](Ctx& c, const VV& a){ anticheat::report(c, aI(a, 0), aS(a, 1), aF(a, 2), aS(a, 3)); return VV{}; } });
-        t.push_back({ "anticheat.setPlayerLabel", "AntiCheat", true,
-            {{"player", P::Int}, {"label", P::String}}, {},
-            "HE::api::anticheat::setPlayerLabel",
-            [](Ctx& c, const VV& a){ anticheat::setPlayerLabel(c, aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.respond", "AntiCheat", true,
-            {{"reportId", P::Int}, {"response", P::Int}}, {},
-            "HE::api::anticheat::respond",
-            [](Ctx& c, const VV& a){ anticheat::respond(c, aI(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.kick", "AntiCheat", true,
-            {{"player", P::Int}, {"reasonCode", P::Int}}, {},
-            "HE::api::anticheat::kick",
-            [](Ctx& c, const VV& a){ anticheat::kick(c, aI(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.reportLevel", "AntiCheat", false, {{"reportId", P::Int}}, {{"level", P::Int}},
-            "HE::api::anticheat::reportLevel",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportLevel(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportRule", "AntiCheat", false, {{"reportId", P::Int}}, {{"rule", P::String}},
-            "HE::api::anticheat::reportRule",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(anticheat::reportRule(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportPlayer", "AntiCheat", false, {{"reportId", P::Int}}, {{"player", P::Int}},
-            "HE::api::anticheat::reportPlayer",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportPlayer(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportEntity", "AntiCheat", false, {{"reportId", P::Int}}, {{"entity", P::Int}},
-            "HE::api::anticheat::reportEntity",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportEntity(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportScore", "AntiCheat", false, {{"reportId", P::Int}}, {{"score", P::Float}},
-            "HE::api::anticheat::reportScore",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(anticheat::reportScore(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportDetail", "AntiCheat", false, {{"reportId", P::Int}}, {{"detail", P::String}},
-            "HE::api::anticheat::reportDetail",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(anticheat::reportDetail(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportReason", "AntiCheat", false, {{"reportId", P::Int}}, {{"reasonCode", P::Int}},
-            "HE::api::anticheat::reportReason",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportReason(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.playerScore", "AntiCheat", false, {{"player", P::Int}}, {{"score", P::Float}},
-            "HE::api::anticheat::playerScore",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(anticheat::playerScore(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.isEnabled", "AntiCheat", false, {}, {{"enabled", P::Bool}},
-            "HE::api::anticheat::isEnabled",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(anticheat::isEnabled(c)) }; } });
-
         // HorizonCode variables from outside a graph (plan §4.5). `entity` is
         // the SUBSCRIBER — the entity whose Lua/Python script hears
         // onChanged_<Var> — so it takes the Self default like every leading
@@ -8853,50 +9026,6 @@ const std::vector<ApiFn>& registry()
             "HE::api::hc::getJson",
             [](Ctx& c, const VV& a){ return VV{ Value::ofString(
                 hc::getJson(c, aI(a, 0), aS(a, 1))) }; } });
-
-        // Savegames: ONE active template-shaped document (see the header block).
-        // create/load resolve the SaveGameTemplate through the Ctx's content
-        // manager; field access validates against it and fails LOUD.
-        t.push_back({ "save.create", "Save", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::save::create",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(save::create(aS(a, 0), c.content)) }; } });
-        t.push_back({ "save.load", "Save", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::save::load",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(save::load(aS(a, 0), c.content)) }; } });
-        t.push_back({ "save.write", "Save", true, {}, {{"ok", P::Bool}}, "HE::api::save::write",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(save::write()) }; } });
-        t.push_back({ "save.close", "Save", true, {}, {}, "HE::api::save::close",
-            [](Ctx&, const VV&){ save::close(); return VV{}; } });
-        t.push_back({ "save.activeId", "Save", false, {}, {{"id", P::String}}, "HE::api::save::activeId",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(save::activeId()) }; } });
-        t.push_back({ "save.list", "Save", false, {}, {{"ids", P::String, /*isArray=*/true}}, "HE::api::save::list",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& id : save::list()) arr.items.push_back(Value::ofString(std::move(id)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "save.exists", "Save", false, {{"id", P::String}}, {{"exists", P::Bool}}, "HE::api::save::exists",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::exists(aS(a, 0))) }; } });
-        t.push_back({ "save.delete", "Save", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::save::remove",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::remove(aS(a, 0))) }; } });
-        t.push_back({ "save.fields", "Save", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::save::fields",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& n : save::fields()) arr.items.push_back(Value::ofString(std::move(n)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "save.setNumber", "Save", true, {{"field", P::String}, {"value", P::Float}}, {{"ok", P::Bool}}, "HE::api::save::setNumber",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setNumber(aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "save.getNumber", "Save", false, {{"field", P::String}, {"default", P::Float}}, {{"value", P::Float}}, "HE::api::save::getNumber",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(save::getNumber(aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "save.setString", "Save", true, {{"field", P::String}, {"value", P::String}}, {{"ok", P::Bool}}, "HE::api::save::setString",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setString(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "save.getString", "Save", false, {{"field", P::String}, {"default", P::String}}, {{"value", P::String}}, "HE::api::save::getString",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(save::getString(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "save.setBool", "Save", true, {{"field", P::String}, {"value", P::Bool}}, {{"ok", P::Bool}}, "HE::api::save::setBool",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setBool(aS(a, 0), aB(a, 1))) }; } });
-        t.push_back({ "save.getBool", "Save", false, {{"field", P::String}, {"default", P::Bool}}, {{"value", P::Bool}}, "HE::api::save::getBool",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::getBool(aS(a, 0), aB(a, 1))) }; } });
-        t.push_back({ "save.setStruct", "Save", true, {{"field", P::String}, {"value", P::Struct}}, {{"ok", P::Bool}}, "HE::api::save::setStructV",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setStructV(aS(a, 0), a.size() > 1 ? a[1] : Value{})) }; } });
-        t.push_back({ "save.getStruct", "Save", false, {{"field", P::String}}, {{"value", P::Struct}}, "HE::api::save::getStructV",
-            [](Ctx&, const VV& a){ return VV{ save::getStructV(aS(a, 0)) }; } });
 
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
@@ -9009,9 +9138,6 @@ const std::vector<ApiFn>& registry()
             { "World.Entity.object", "Get Object On Entity" },
             { "World.Entity.selfObject", "Get Owning Object" },
             { "World.Entity.setVisible", "Set Entity Visible" }, { "World.Entity.isVisible", "Get Entity Visible" },
-            { "World.Entity.saveState", "Save Entity State" },
-            { "World.Entity.hasSavedState", "Has Saved State" },
-            { "World.Entity.applySavedState", "Apply Saved State" },
             { "World.Entity.hasTag", "Has Tag" }, { "World.Entity.addTag", "Add Tag" },
             { "World.Entity.removeTag", "Remove Tag" }, { "World.Entity.tags", "Get Tags" },
             { "World.Transform.position", "Get Position" }, { "World.Transform.setPosition", "Set Position" },
@@ -9225,11 +9351,6 @@ const std::vector<ApiFn>& registry()
             { "Core.Json.count", "JSON Array Count" },
             { "Core.Json.withString", "JSON Set String" }, { "Core.Json.withNumber", "JSON Set Number" },
             { "Core.Json.withBoolean", "JSON Set Bool" },
-            { "prefs.getString", "Get Pref String" }, { "prefs.getNumber", "Get Pref Number" },
-            { "prefs.getBool", "Get Pref Bool" },     { "prefs.setString", "Set Pref String" },
-            { "prefs.setNumber", "Set Pref Number" }, { "prefs.setBool", "Set Pref Bool" },
-            { "prefs.has", "Has Pref" }, { "prefs.remove", "Remove Pref" },
-            { "prefs.clear", "Clear Prefs" },
             { "Settings.save", "Save Settings" }, { "Settings.reset", "Reset Settings" },
             { "Settings.Graphics.level", "Get Quality Level" }, { "Settings.Graphics.setLevel", "Set Quality Level" },
             { "Settings.Graphics.value", "Get Quality Value" }, { "Settings.Graphics.setValue", "Set Quality Value" },
@@ -9390,39 +9511,49 @@ const std::vector<ApiFn>& registry()
             { "Audio.AudioBus.isValid", "Is Audio Bus Valid" },
             { "Core.Debug.drawLine", "Draw Debug Line" },   { "Core.Debug.drawSphere", "Draw Debug Sphere" },
             { "Core.Debug.drawBox", "Draw Debug Box" },     { "Core.Debug.clearDrawings", "Clear Debug Draw" },
-            { "fs.writeText", "Write Text File" }, { "fs.readText", "Read Text File" },
-            { "fs.exists", "File Exists" },        { "fs.remove", "Delete File" },
-            { "fs.makeDir", "Make Directory" },
-            { "fs.isDir", "Is Directory" },        { "fs.size", "File Size" },
-            { "fs.modified", "File Modified Time" },{ "fs.list", "List Directory" },
-            { "fs.rename", "Rename File" },        { "fs.copy", "Copy File" },
-            { "fs.watch", "Watch File" },          { "fs.unwatch", "Stop Watching File" },
+            { "Storage.Prefs.string", "Get Pref String" },   { "Storage.Prefs.number", "Get Pref Number" },
+            { "Storage.Prefs.boolean", "Get Pref Bool" },    { "Storage.Prefs.setString", "Set Pref String" },
+            { "Storage.Prefs.setNumber", "Set Pref Number" }, { "Storage.Prefs.setBool", "Set Pref Bool" },
+            { "Storage.Prefs.has", "Has Pref" },             { "Storage.Prefs.remove", "Remove Pref" },
+            { "Storage.Prefs.clear", "Clear Prefs" },        { "Storage.Prefs.save", "Save Prefs" },
+            { "Storage.FileSystem.writeText", "Write Text File" }, { "Storage.FileSystem.readText", "Read Text File" },
+            { "Storage.FileSystem.exists", "File Exists" },        { "Storage.FileSystem.remove", "Delete File" },
+            { "Storage.FileSystem.makeDirectory", "Make Directory" },
+            { "Storage.FileSystem.isDirectory", "Is Directory" },  { "Storage.FileSystem.size", "File Size" },
+            { "Storage.FileSystem.modifiedTime", "File Modified Time" },
+            { "Storage.FileSystem.list", "List Directory" },
+            { "Storage.FileSystem.rename", "Rename File" },        { "Storage.FileSystem.copy", "Copy File" },
+            { "Storage.FileSystem.watch", "Watch File" },
+            { "Storage.FileSystem.FileWatch.isValid", "Is Watching File" },
+            { "Storage.FileSystem.FileWatch.stop", "Stop Watching File" },
             { "print.toPdf", "Write PDF" },        { "print.file", "Print File" },
             { "print.available", "Printing Available" },
-            { "db.open", "Open Database" },        { "db.close", "Close Database" },
-            { "db.exec", "Run SQL" },              { "db.query", "Query SQL" },
-            { "db.changes", "Rows Changed" },      { "db.lastInsertId", "Last Insert Id" },
-            { "db.lastError", "Database Error" },
+            { "Storage.Database.open", "Open Database" },
+            { "Storage.Database.Connection.isValid", "Is Database Open" },
+            { "Storage.Database.Connection.close", "Close Database" },
+            { "Storage.Database.Connection.execute", "Run SQL" },
+            { "Storage.Database.Connection.query", "Query SQL" },
+            { "Storage.Database.Connection.changes", "Rows Changed" },
+            { "Storage.Database.Connection.lastInsertId", "Last Insert Id" },
+            { "Storage.Database.Connection.lastError", "Database Error" },
             { "Core.Timer.after", "Timer After" },      { "Core.Timer.every", "Timer Every" },
             { "Core.Timer.cancel", "Cancel Timer" },    { "Core.Timer.isActive", "Timer Is Running" },
             { "Core.Timer.cancelAll", "Cancel All Timers" },
             { "process.run", "Run Program" },      { "process.openUrl", "Open URL" },
             { "process.which", "Find Program" },
-            { "anticheat.check", "Check Rule" },
-            { "anticheat.expectDisplacement", "Expect Displacement" },
-            { "anticheat.report", "Report Observation" },
-            { "anticheat.setPlayerLabel", "Set Player Label" },
-            { "anticheat.respond", "Respond To Report" },
-            { "anticheat.kick", "Kick Player" },
-            { "anticheat.reportLevel", "Report Level" },
-            { "anticheat.reportRule", "Report Rule" },
-            { "anticheat.reportPlayer", "Report Player" },
-            { "anticheat.reportEntity", "Report Entity" },
-            { "anticheat.reportScore", "Report Score" },
-            { "anticheat.reportDetail", "Report Detail" },
-            { "anticheat.reportReason", "Report Reason" },
-            { "anticheat.playerScore", "Player Score" },
-            { "anticheat.isEnabled", "Anti-Cheat Enabled" },
+            { "Net.AntiCheat.expectDisplacement", "Expect Displacement" },
+            { "Net.AntiCheat.report", "Report Observation" },
+            { "Net.AntiCheat.setPlayerLabel", "Set Player Label" },
+            { "Net.AntiCheat.playerScore", "Player Score" },
+            { "Net.AntiCheat.isEnabled", "Anti-Cheat Enabled" },
+            { "Net.AntiCheat.AntiCheatReport.level", "Report Level" },
+            { "Net.AntiCheat.AntiCheatReport.rule", "Report Rule" },
+            { "Net.AntiCheat.AntiCheatReport.player", "Report Player" },
+            { "Net.AntiCheat.AntiCheatReport.entity", "Report Entity" },
+            { "Net.AntiCheat.AntiCheatReport.score", "Report Score" },
+            { "Net.AntiCheat.AntiCheatReport.detail", "Report Detail" },
+            { "Net.AntiCheat.AntiCheatReport.reason", "Report Reason" },
+            { "Net.AntiCheat.AntiCheatReport.respond", "Respond To Report" },
             { "Net.Session.host", "Host Session" },          { "Net.Session.joinDirect", "Join By Address" },
             { "Net.Session.joinLan", "Join LAN Session" },   { "Net.Session.leave", "Leave Session" },
             { "Net.Session.status", "Session Status" },      { "Net.Session.lastError", "Session Error" },
@@ -9470,15 +9601,27 @@ const std::vector<ApiFn>& registry()
             { "hc.watch", "Watch Variable" },
             { "hc.unwatch", "Stop Watching Variable" },
             { "hc.getJson", "Get Variable As JSON" },
-            { "save.create", "Create Save" },        { "save.load", "Load Save" },
-            { "save.write", "Write Save" },          { "save.close", "Close Save" },
-            { "save.activeId", "Active Save Id" },   { "save.list", "List Saves" },
-            { "save.exists", "Save Exists" },        { "save.delete", "Delete Save" },
-            { "save.fields", "Save Fields" },
-            { "save.setNumber", "Set Saved Number" }, { "save.getNumber", "Get Saved Number" },
-            { "save.setString", "Set Saved String" }, { "save.getString", "Get Saved String" },
-            { "save.setBool", "Set Saved Bool" },     { "save.getBool", "Get Saved Bool" },
-            { "save.setStruct", "Set Saved Struct" }, { "save.getStruct", "Get Saved Struct" },
+            { "Storage.SaveGame.create", "Create Save" },        { "Storage.SaveGame.load", "Load Save" },
+            { "Storage.SaveGame.write", "Write Save" },          { "Storage.SaveGame.close", "Close Save" },
+            { "Storage.SaveGame.activeId", "Active Save Id" },   { "Storage.SaveGame.list", "List Saves" },
+            { "Storage.SaveGame.exists", "Save Exists" },        { "Storage.SaveGame.remove", "Delete Save" },
+            { "Storage.SaveGame.fields", "Save Fields" },
+            { "Storage.SaveGame.setNumber", "Set Saved Number" }, { "Storage.SaveGame.number", "Get Saved Number" },
+            { "Storage.SaveGame.setString", "Set Saved String" }, { "Storage.SaveGame.string", "Get Saved String" },
+            { "Storage.SaveGame.setBool", "Set Saved Bool" },     { "Storage.SaveGame.boolean", "Get Saved Bool" },
+            { "Storage.SaveGame.setStruct", "Set Saved Struct" }, { "Storage.SaveGame.structValue", "Get Saved Struct" },
+            { "Storage.SaveGame.setVec3", "Set Saved Vec3" },     { "Storage.SaveGame.vec3", "Get Saved Vec3" },
+            { "Storage.SaveGame.setEnum", "Set Saved Enum" },     { "Storage.SaveGame.enumValue", "Get Saved Enum" },
+            { "Storage.SaveGame.saveEntityState", "Save Entity State" },
+            { "Storage.SaveGame.applyEntityState", "Apply Saved State" },
+            { "Storage.SaveGame.hasEntityState", "Has Saved State" },
+            { "Storage.SaveGame.Save.isValid", "Is Save Valid" },
+            { "Storage.SaveGame.Save.number", "Get Saved Number (Save)" },
+            { "Storage.SaveGame.Save.setNumber", "Set Saved Number (Save)" },
+            { "Storage.SaveGame.Save.string", "Get Saved String (Save)" },
+            { "Storage.SaveGame.Save.setString", "Set Saved String (Save)" },
+            { "Storage.SaveGame.Save.write", "Write Save (Save)" },
+            { "Storage.SaveGame.Save.close", "Close Save (Save)" },
             { "Core.Debug.trailPageCount", "Trail Page Count" },
         };
         for (auto& fn : t)
@@ -9665,7 +9808,7 @@ const std::vector<ApiFn>& registry()
         // mistake: test_engine_api_direct.cpp calls every row in the form named
         // here, so it stops compiling.
         static constexpr const char* kFreeGroups[] = {
-            "fs", "save", "hardware",
+            "hardware",
         };
         // `invoke` does more than forward, so a direct call would need a second
         // marshalling written somewhere else — exactly what this table exists to
@@ -9675,8 +9818,9 @@ const std::vector<ApiFn>& registry()
             "Physics.Query.raycastAll",
             // Every argument after `function` is forwarded as the call's own.
             "Net.Rpc.callServer", "Net.Rpc.callClient", "Net.Rpc.callAllClients",
-            // The C++ signature takes the ContentManager, not a Ctx (save is Free).
-            "save.create", "save.load",
+            // A Struct field travels as a Value (its pin is typed); C++ reads and
+            // writes the save file's own JSON text of it.
+            "Storage.SaveGame.setStruct", "Storage.SaveGame.structValue",
             // The struct Settings.Display.DisplayResolution travels as a Value; the
             // C++ signature takes Engine::Settings::Display::DisplayResolution.
             "Settings.Display.setResolution", "Settings.Display.resolution",
@@ -9785,7 +9929,11 @@ const std::vector<EngineHandle>& engineHandles()
         { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
                                       "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence",
                                       "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation",
-                                      "UI.Hud", "Net.Replication:net", "Net.Rpc:net" }, {},
+                                      "UI.Hud", "Net.Replication:net", "Net.Rpc:net", "Net.AntiCheat:net" },
+          // The save state of an entity is the save's (Storage.md "Handles").
+          { { "Storage.SaveGame.saveEntityState", "saveState" },
+            { "Storage.SaveGame.applyEntityState", "applySavedState" },
+            { "Storage.SaveGame.hasEntityState", "hasSavedState" } },
           // World.md "Handles": the entity's own water reads, and the lake calls
           // on a lake spline named for the lake (both stay in water() too).
           { { "World.Water.submergedShare", "", "submergedShare" },
@@ -9809,7 +9957,10 @@ const std::vector<EngineHandle>& engineHandles()
         // possesses (Gameplay.md). controllerOf is the character's accessor.
         { "Player", "Gameplay.Player", {},
           // The roster's functions on the player (Net.md "Handles").
-          { { "Net.Session.playerName", "name" }, { "Net.Session.ping", "ping" }, { "Net.Session.kick", "kick" } } },
+          { { "Net.Session.playerName", "name" }, { "Net.Session.ping", "ping" }, { "Net.Session.kick", "kick" },
+            // …and the anti-cheat's.
+            { "Net.AntiCheat.report", "report" }, { "Net.AntiCheat.setPlayerLabel", "setLabel" },
+            { "Net.AntiCheat.playerScore", "score" } } },
         { "PlayerCharacter", "Gameplay.PlayerCharacter", {} },
         // A live widget (a Ref, like the players) and one element in it (UI.md).
         { "Widget", "UI.Widget", {} },
@@ -9817,6 +9968,12 @@ const std::vector<EngineHandle>& engineHandles()
         // A started HTTP request and a row of the LAN list (Net.md).
         { "HttpRequest", "Net.Http.HttpRequest", {} },
         { "LanSession", "Net.Session.LanSession", {} },
+        // An anti-cheat report (onCheatDetected), a file watch, a database
+        // connection and the active save document (Net.md, Storage.md).
+        { "AntiCheatReport", "Net.AntiCheat.AntiCheatReport", {} },
+        { "FileWatch", "Storage.FileSystem.FileWatch", {} },
+        { "Connection", "Storage.Database.Connection", {} },
+        { "Save", "Storage.SaveGame.Save", {} },
     };
     return k;
 }
@@ -9867,7 +10024,6 @@ bool isScriptGroup(std::string_view group)
 {
     static constexpr std::string_view kGroups[] = {
                                                     "camera",
-                                                    "fs", "save",
                                                     "app",
                                                     // The eight groups the application work
                                                     // (docs/he-apps-plan.md) added. They were
@@ -9884,20 +10040,13 @@ bool isScriptGroup(std::string_view group)
                                                     // (perm::allowed), so listing them here opens
                                                     // no door the project did not open.
                                                     "clipboard", "process",
-                                                    // "prefs" is a key/value store, the thing
-                                                    // every application script reaches for first.
-                                                    "prefs",
                                                     // "settings" is the store behind a settings
                                                     // menu: volume, save and reset. Its other
                                                     // rows are filed under input, camera and app.
                                                     "settings",
                                                     // "hardware": what a settings or about screen shows about the machine
                                                     "hardware",
-                                                    // "db" has no flat twin either, and it is the
-                                                    // one group a text script would otherwise have
-                                                    // to reimplement rather than route around.
-                                                    "db",
-                                                    // "print" likewise: writing a PDF by hand from
+                                                    // "print": writing a PDF by hand from
                                                     // Lua is not a workaround, it is a project.
                                                     "print",
                                                     // "window" is the second window (A5). No flat
@@ -9905,12 +10054,6 @@ bool isScriptGroup(std::string_view group)
                                                     // build a tool panel and never put it anywhere
                                                     // but on top of its own main page.
                                                     "window",
-                                                    // "anticheat" has no flat twin and never will:
-                                                    // the plan's Lua and Python examples (§4.3)
-                                                    // are horizon.anticheat.check / reportLevel /
-                                                    // respond, and onCheatDetected carries only a
-                                                    // ticket that these readers open.
-                                                    "anticheat",
                                                     // "hc" exists FOR the text languages: it
                                                     // is how a Lua or Python script hears a
                                                     // HorizonCode variable change (plan §4.5).

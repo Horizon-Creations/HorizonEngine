@@ -2073,7 +2073,7 @@ void Runtime::fireOnCheatDetected(InstanceId id, int reportId)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(reportId);
+    const Value arg = eventArgs({ antiCheatReportValue(reportId) });
     if (i->compiled) i->compiled->onCheatDetected(reportId);
     else runEventOnLevel(*i, id, "OnCheatDetected", 0, arg);
     static const EventId ev = eventId("OnCheatDetected");

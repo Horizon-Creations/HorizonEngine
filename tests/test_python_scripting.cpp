@@ -15,7 +15,8 @@
 #include <HorizonScene/ScriptContext.h>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/HcWatchEvents.h>             // on_changed_<Var> delivery, as the hosts run it
-#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // on_cheat_detected + horizon.anticheat.*
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // onCheatDetected + Engine.Net.AntiCheat
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/CollisionSystem.h>               // delivers onEnterWater
@@ -1328,7 +1329,7 @@ TEST_CASE("PyScriptBackend: Set and Map fields cross into Python and back, in or
 import horizon, Engine
 class Bagger(horizon.Behavior):
     def on_start(self):
-        b = horizon.save.getStruct("bag")
+        b = Engine.Storage.SaveGame.structValue("bag")
         ordered = 1.0 if b["tags"] == ["zeta", "alpha"] else 0.0
         keys = list(b["ammo"].keys())
         keyorder = 1.0 if keys == ["zeta", "alpha"] else 0.0
@@ -1336,7 +1337,7 @@ class Bagger(horizon.Behavior):
         b["tags"].append("zeta")   # a duplicate — the set drops it
         b["tags"].append("mid")
         b["ammo"]["omega"] = 5
-        horizon.save.setStruct("bag", b)
+        Engine.Storage.SaveGame.setStruct("bag", b)
         Engine.World.Transform.setPosition(self.entity_id, ordered, keyorder, first)
 )";
         REQUIRE(py->loadScript("bagger", kSrc));
@@ -1379,19 +1380,75 @@ import horizon, Engine
 
 class AppGroups(horizon.Behavior):
     def on_start(self):
-        # (widget, theme and dialog are Engine.UI.* now, reached by path.)
+        # (widget, theme and dialog are Engine.UI.* now, prefs and db
+        # Engine.Storage.*, reached by path.)
         names = [('clipboard', 'hasText'),
-                 ('process', 'which'),       ('prefs', 'has'),
-                 ('db', 'lastError'),
+                 ('process', 'which'),
                  ('print', 'available'),     ('window', 'open')]
         found = 0
         for g, f in names:
             ns = getattr(horizon, g, None)
             if ns is not None and callable(getattr(ns, f, None)):
                 found += 1
+        found += callable(Engine.Storage.Prefs.has) + callable(Engine.Storage.Database.Connection.lastError)
         Engine.World.Transform.setPosition(self.entity_id, found,
                             Engine.Core.Json.number('{"a":42}', 'a', 0), 0)
 )py";
+
+// Engine.Storage in Python (Storage.md): Prefs by key, a database that takes and
+// gives lists and dicts, the FileWatch and Save handles as their classes.
+static const char* kPyStorage = R"py(
+import horizon, Engine
+
+class Store(horizon.Behavior):
+    def on_start(self):
+        P = Engine.Storage.Prefs
+        P.setString('k', 'v')
+        a = 1.0 if P.string('k') == 'v' and P.has('k') and P.number('k', 3.0) == 3.0 else 0.0
+        db = Engine.Storage.Database.open('py.db')
+        db.execute('CREATE TABLE t(n INTEGER, s TEXT)')
+        db.execute('INSERT INTO t VALUES(?, ?)', [41, 'x'])
+        rows = db.query('SELECT n, s FROM t WHERE n > ?', [40])
+        b = float(rows[0]['n']) if isinstance(rows, list) and rows[0]['s'] == 'x' else -1.0
+        b += 100.0 * db.lastInsertId()
+        db.close()
+        w = Engine.Storage.FileSystem.watch('../outside')
+        s = Engine.Storage.SaveGame.create('nosuchtemplate')
+        c = 1.0 if isinstance(w, Engine.FileWatch) and not w.isValid() else 0.0
+        c += 2.0 if isinstance(s, Engine.Save) and not s.isValid() else 0.0
+        Engine.World.Transform.setPosition(self.entity_id, a, b, c)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Storage reaches Python")
+{
+    const auto root = std::filesystem::temp_directory_path() / "he_py_storage_test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const std::string oldRoot = HE::api::fs::sandboxRoot();
+    HE::api::fs::setSandboxRoot(root.string());
+    const HE::api::perm::Grants before = HE::api::perm::get();
+    HE::api::perm::Grants g = before; g.files = true;
+    HE::api::perm::set(g);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("store", kPyStorage, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "Store");
+    auto id = ctx.createInstance("store", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    INFO("python said: " << ctx.lastError());
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.x == doctest::Approx(1.0f));
+    CHECK(t.position.y == doctest::Approx(141.0f));   // the row, and lastInsertId 1
+    CHECK(t.position.z == doctest::Approx(3.0f));
+
+    HE::api::db::closeAll();
+    HE::api::prefs::flush();
+    HE::api::perm::set(before);
+    HE::api::fs::setSandboxRoot(oldRoot);
+    std::filesystem::remove_all(root, ec);
+}
 
 TEST_CASE("ScriptContext: the application groups reach Python")
 {
@@ -1517,7 +1574,7 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     auto d = ctx.createInstance("deaf", makeEntity(world, "Deaf"));
     CHECK_FALSE(ctx.callRpc(d, "onInputPressed", { player, Value::ofString("Jump") }));
     CHECK_FALSE(ctx.callRpc(d, "onTimer", { HorizonCode::timerValue(1) }));
-    CHECK(ctx.callOnCheatDetected(d, 1));
+    CHECK_FALSE(ctx.callRpc(d, "onCheatDetected", { HorizonCode::antiCheatReportValue(1) }));
 }
 
 // ─── Widget events, AudioBus, and a raising handler (backlog A) ─────────────
@@ -1588,30 +1645,30 @@ TEST_CASE("ScriptContext: widget events, AudioBus and a raising handler in Pytho
     CHECK(t.position.x == doctest::Approx(1000.0f + 7.0f + 300.0f + 0.5f + 20.0f));
 }
 
-// ─── Anti-cheat: the event and the group reach Python ───────────────────────
-// The plan's own Python example (docs/anti-cheat-plan.md §4.3): on_cheat_detected
-// gets a ticket, the readers open it, respond overrules the policy from inside
-// the handler. The host has a service and no wire, so a game-made observation
-// is the report. The handler writes what it read into the transform, which is
-// the one channel this test has back out of the interpreter.
+// ─── Anti-cheat: the event and Engine.Net.AntiCheat reach Python ────────────
+// The plan's own Python example (docs/anti-cheat-plan.md §4.3) in the public
+// form: onCheatDetected gets an Engine.AntiCheatReport, its members read it,
+// respond overrules the policy from inside the handler. The host has a service
+// and no session, so the observation is reported on its connection (a Player
+// needs a roster: test_net_rpc.cpp). The handler writes what it read into the
+// transform, the one channel this test has back out of the interpreter.
 static const char* kPyCheatHandler = R"py(
 import horizon, Engine
 
 class Warden(horizon.Behavior):
-    def on_start(self):
-        self.flagged = set()
-    def on_cheat_detected(self, report_id):
-        level = horizon.anticheat.reportLevel(report_id)
-        player = horizon.anticheat.reportPlayer(report_id)
-        rule = horizon.anticheat.reportRule(report_id)
-        if level >= 2:
-            self.flagged.add(player)
-            horizon.anticheat.respond(report_id, 8)   # Flag instead of the policy
-        # x = level, y = player, z = length of the rule name
-        Engine.World.Transform.setPosition(self.entity_id, float(level), float(player), float(len(rule)))
+    def onCheatDetected(self, report):
+        AC = Engine.Net.AntiCheat
+        level = report.level()
+        rule = report.rule()
+        handle = 1.0 if isinstance(report, Engine.AntiCheatReport) else 0.0
+        if level >= AC.AntiCheatLevel.Confirmed and AC.isEnabled():
+            report.respond(AC.AntiCheatResponse.Flag)   # instead of the policy
+        # x = level, y = 10 * handle + the player (none without a roster), z = length of the rule name
+        Engine.World.Transform.setPosition(self.entity_id, float(level), 10.0 * handle + int(report.player()),
+                                           float(len(rule)))
 )py";
 
-TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance with a readable ticket")
+TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance as an AntiCheatReport")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1634,16 +1691,17 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance with a reada
     svc.setPlayerLabel(5, "Mallory");
     svc.report(5, "Sight", 25.0f, "through a wall");
     int fired = 0;
-    host.setEventSink([&](int reportId, const HE::AntiCheat::Report&) {
+    const AntiCheatEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+    host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
         fired = reportId;
-        CHECK(ctx.callOnCheatDetected(id, reportId));
+        AntiCheatEvents::dispatch(reportId, r, nullptr, &world, nullptr, nullptr, &ctx, &instances, nullptr);
     });
     REQUIRE(host.pump() == 1);
     REQUIRE(fired != 0);
 
     const auto& t = world.registry().get<TransformComponent>(e);
     CHECK(t.position.x == doctest::Approx(2.0f));   // Confirmed
-    CHECK(t.position.y == doctest::Approx(5.0f));   // the player
+    CHECK(t.position.y == doctest::Approx(10.0f));  // an Engine.AntiCheatReport; no roster, no player
     CHECK(t.position.z == doctest::Approx(5.0f));   // "Sight"
     host.flush();
     CHECK(host.isFlagged(5));

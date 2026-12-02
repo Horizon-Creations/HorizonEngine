@@ -151,6 +151,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
+#include <HorizonScene/StorageEvents.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
 #include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
@@ -4477,6 +4478,11 @@ void EditorApplication::OnRender(float dt)
 			// shipped build did nothing in the preview.
 			TimerSystem::dispatch(dt, &m_gameInstance.runtime(),
 			                      m_scriptContext.get(), &m_scriptInstances);
+			// Watched files and the preferences' interval write, the packaged
+			// game's StorageEvents on the same clock, so an onFileChanged that
+			// works in the shipped build works in the preview.
+			StorageEvents::dispatch(dt, &m_gameInstance.runtime(), m_editorWorld.get(),
+			                        m_scriptContext.get(), &m_scriptInstances);
 			// Anti-cheat reports, the same two calls the packaged game makes:
 			// events now, responses at the frame's end (below). In preview mode
 			// the responses are log and flag only — see m_antiCheat.
@@ -17062,12 +17068,14 @@ void EditorApplication::setPlayMode(bool play)
 		// …and the three other process-wide tables a play session can fill. They
 		// are statics in EngineApi, so without this every PIE run leaks: the
 		// timers of the last one keep counting, its file watches keep stat-ing,
-		// and after sixteen runs that opened a database `db.open` simply refuses
-		// until the editor is restarted. The packaged host does the same three
-		// at shutdown — a play session IS that host's whole life.
+		// and after sixteen runs that opened a database `Storage.Database.open`
+		// simply refuses until the editor is restarted. The packaged host does the
+		// same three at shutdown — a play session IS that host's whole life, and
+		// so is the preferences' last write, the quit of a game.
 		HE::api::timer::cancelAll();
 		HE::api::fs::clearWatches();
 		HE::api::db::closeAll();
+		HE::api::prefs::flush();
 		// The streaming group's runtime belongs to the session too; its pins went with
 		// the cells (PlayCellStreaming::end → CellRuntime::clear).
 		HE::api::streaming::install(nullptr);
@@ -18301,6 +18309,9 @@ void EditorApplication::OnShutdown()
 	// the destructor it would call into a renderer that has been shut down and crash on the way out.
 	m_rvtLandscape.reset();
 	ProjectPreflight::shutdown();   // joins a still-running engine-content check
+	// Preferences changed since their last interval write (an application's
+	// GameInstance runs without Play), written on quit like the game's.
+	HE::api::prefs::flush();
 	// Give the network back what a session took, FIRST and synchronously: the
 	// UPnP port forward, the IPv6 pinhole, the directory entry. A user who quits
 	// while hosting never presses "leave", and none of those clean themselves up

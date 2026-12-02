@@ -119,6 +119,8 @@ public:
     template <typename... A> bool callAllClients(const std::string& function, A&&... a) const
     { return Rpc::callAllClients(entity(), function, std::vector<RpcArg>{ RpcArg(a)... }); }
     bool setAllowAnyClient(const std::string& function) const;
+    // Net::AntiCheat::expectDisplacement on this entity.
+    void expectDisplacement(float maxDistance) const;
 
 private:
     ::Engine::Entity entity() const;

@@ -36,6 +36,7 @@
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
+#include <HorizonScene/StorageEvents.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
 #include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
@@ -3210,24 +3211,14 @@ void GameApplication::OnRender(float deltaTime)
 		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_world.get(),
 		                        m_scriptContext.get(), &m_scriptInstances);
 
-	// Watched files. The scan itself happens HERE and not on a thread: the
-	// sandbox root, the granted paths and the permission bits are process-wide
-	// statics that no lock guards, so a watcher thread resolving a path would
-	// race every file dialog. It costs a stat per watch per second, and an idle
-	// application still reaches this line because the event-driven loop keeps a
-	// 100 ms heartbeat.
-	{
-		HE::api::fs::pollWatches(deltaTime);
-		std::string changed;
-		while (HE::api::fs::takeChange(changed))
-		{
-			if (const HorizonCode::InstanceId gi = m_gameInstance.runtime().gameInstance())
-				m_gameInstance.runtime().fireOnFileChanged(gi, 0, changed);
-			// Nothing about a file arriving is an OS event for this window, so
-			// the frame that would draw the reaction has to be asked for.
-			requestRedraw();
-		}
-	}
+	// Watched files and the preferences' interval write (StorageEvents, shared
+	// with the editor's play mode). An idle application still reaches this line
+	// because the event-driven loop keeps a 100 ms heartbeat.
+	// Nothing about a file arriving is an OS event for this window, so the frame
+	// that would draw the reaction has to be asked for.
+	if (StorageEvents::dispatch(deltaTime, &m_gameInstance.runtime(), m_world.get(),
+	                            m_scriptContext.get(), &m_scriptInstances) > 0)
+		requestRedraw();
 
 	// Timers. Same shape as the two above, and one thing more: the loop is
 	// event-driven and wakes on a 100 ms heartbeat, so a timer left to that
@@ -4006,6 +3997,9 @@ void GameApplication::OnShutdown()
 	// The database connections last: closing one flushes it, and a file left
 	// half-written is the one of these three that costs somebody their data.
 	HE::api::db::closeAll();
+	// Preferences changed since the last interval write: quit is one of the three
+	// moments Prefs writes (owner answer 80).
+	HE::api::prefs::flush();
 #ifdef __APPLE__
 	// Ours out of the system bar again, SDL's own left standing. One application
 	// per process, and this file's statics outlive the object that filled them.

@@ -39,6 +39,11 @@ public:
     float ping() const;
     void kick(int reasonCode = 0) const;
 
+    // Net::AntiCheat's functions on the handle (Net.md "Handles").
+    void report(const std::string& rule, float weight, const std::string& detail = "") const;
+    void setLabel(const std::string& label) const;
+    float score() const;
+
 private:
     uint32_t m_id = 0;
 };

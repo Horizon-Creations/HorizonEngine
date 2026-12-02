@@ -1,10 +1,11 @@
-// Engine::Net::{Session, Replication, Rpc, Http} (Thema 360, Net.md). Each
-// forwards to the HE::api function that does the work, in the caller's context;
-// players cross as the Gameplay handle (HE::api::net::playerHandle / rosterOf).
+// Engine::Net::{Session, Replication, Rpc, Http, AntiCheat} (Thema 360, Net.md).
+// Each forwards to the HE::api function that does the work, in the caller's
+// context; players cross as the Gameplay handle (HE::api::net::playerHandle / rosterOf).
 #include <Engine/Net/Session.h>
 #include <Engine/Net/Replication.h>
 #include <Engine/Net/Rpc.h>
 #include <Engine/Net/Http.h>
+#include <Engine/Net/AntiCheat.h>
 #include <Engine/World/Entity.h>
 #include "EngineImpl.h"
 
@@ -152,8 +153,62 @@ std::string EntityNet::variableString(const std::string& n) const { return R::va
 Vec3 EntityNet::variableVec3(const std::string& n) const { return R::variableVec3(entity(), n); }
 bool EntityNet::hasVariable(const std::string& n) const { return R::hasVariable(entity(), n); }
 bool EntityNet::setAllowAnyClient(const std::string& fn) const { return Rpc::setAllowAnyClient(entity(), fn); }
+void EntityNet::expectDisplacement(float maxDistance) const { AntiCheat::expectDisplacement(entity(), maxDistance); }
 
 } // namespace Net
+
+// ── AntiCheat ────────────────────────────────────────────────────────────────
+// The host knows connections and network ids; these turn them into players and
+// entities (HE::api::net::connectionOf / entityOfNetId).
+namespace Net::AntiCheat {
+namespace ac = HE::api::anticheat;
+namespace {
+int conn(::Engine::Player p) { return ne::connectionOf(detail::ctx(), roster(p)); }
+int ticket(::Engine::AntiCheatReport r) { return static_cast<int>(r.id()); }
+} // namespace
+void expectDisplacement(const ::Engine::Entity& e, float maxDistance)
+{
+    // Not replicated = nothing the anti-cheat watches; 0 would address no entity anyway.
+    if (const int net = ne::netIdOf(detail::ctx(), id(e))) ac::expectDisplacement(detail::ctx(), net, maxDistance);
+}
+void report(::Engine::Player p, const std::string& rule, float weight, const std::string& text)
+{ ac::report(detail::ctx(), conn(p), rule, weight, text); }
+void setPlayerLabel(::Engine::Player p, const std::string& label) { ac::setPlayerLabel(detail::ctx(), conn(p), label); }
+float playerScore(::Engine::Player p) { return ac::playerScore(detail::ctx(), conn(p)); }
+bool isEnabled() { return ac::isEnabled(detail::ctx()); }
+
+namespace AntiCheatReport {
+AntiCheatLevel level(::Engine::AntiCheatReport r)
+{ return static_cast<AntiCheatLevel>(ac::reportLevel(detail::ctx(), ticket(r))); }
+std::string rule(::Engine::AntiCheatReport r) { return ac::reportRule(detail::ctx(), ticket(r)); }
+::Engine::Player player(::Engine::AntiCheatReport r)
+{ return toPlayer(ne::rosterOfConnection(detail::ctx(), ac::reportPlayer(detail::ctx(), ticket(r)))); }
+::Engine::Entity entity(::Engine::AntiCheatReport r)
+{
+    const int e = ne::entityOfNetId(detail::ctx(), ac::reportEntity(detail::ctx(), ticket(r)));
+    return ::Engine::Entity(static_cast<uint32_t>(e));
+}
+float score(::Engine::AntiCheatReport r)       { return ac::reportScore(detail::ctx(), ticket(r)); }
+std::string detail(::Engine::AntiCheatReport r) { return ac::reportDetail(detail::ctx(), ticket(r)); }
+int reason(::Engine::AntiCheatReport r)        { return ac::reportReason(detail::ctx(), ticket(r)); }
+void respond(::Engine::AntiCheatReport r, AntiCheatResponse responses)
+{ ac::respond(detail::ctx(), ticket(r), static_cast<int>(responses)); }
+} // namespace AntiCheatReport
+} // namespace Net::AntiCheat
+
+namespace Acr = Net::AntiCheat::AntiCheatReport;
+Net::AntiCheat::AntiCheatLevel AntiCheatReport::level() const { return Acr::level(*this); }
+std::string AntiCheatReport::rule() const      { return Acr::rule(*this); }
+::Engine::Player AntiCheatReport::player() const { return Acr::player(*this); }
+::Engine::Entity AntiCheatReport::entity() const { return Acr::entity(*this); }
+float AntiCheatReport::score() const           { return Acr::score(*this); }
+std::string AntiCheatReport::detail() const    { return Acr::detail(*this); }
+int AntiCheatReport::reason() const            { return Acr::reason(*this); }
+void AntiCheatReport::respond(Net::AntiCheat::AntiCheatResponse responses) const { Acr::respond(*this, responses); }
+void Player::report(const std::string& rule, float weight, const std::string& text) const
+{ Net::AntiCheat::report(*this, rule, weight, text); }
+void Player::setLabel(const std::string& label) const { Net::AntiCheat::setPlayerLabel(*this, label); }
+float Player::score() const { return Net::AntiCheat::playerScore(*this); }
 
 // ── Http ─────────────────────────────────────────────────────────────────────
 namespace Net::Http {

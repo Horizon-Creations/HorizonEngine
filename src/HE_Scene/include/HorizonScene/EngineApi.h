@@ -2044,6 +2044,13 @@ namespace net {
     { return roster ? (kRemotePlayerTag | roster) : 0u; }
     std::uint32_t playerHandle(Ctx&, int roster);
     int           rosterOf(Ctx&, std::uint32_t player);
+    // The anti-cheat speaks transport connections and network ids (AntiCheatHost);
+    // the public API speaks players and entities. 0 both ways for none (the host's
+    // own player has no connection; an entity that is not replicated no net id).
+    int           connectionOf(Ctx&, int roster);
+    int           rosterOfConnection(Ctx&, int connection);
+    int           netIdOf(Ctx&, int entity);
+    int           entityOfNetId(Ctx&, int netId);
 
     // Replicated variables of any type, for the scripts' dynamic forms
     // (declareVariable / setVariable / variable). setVarValue converts a number
@@ -2303,8 +2310,11 @@ namespace json {
 // again". Deliberately NOT the save system — that one is shaped by a
 // SaveGameTemplate asset and belongs to a game's progress, while these are
 // key/value scraps an application accumulates. Stored as one JSON file inside
-// the same sandbox the fs group uses, written on every change so a crash cannot
-// lose more than the last setting.
+// the same sandbox the fs group uses, kept in memory: a change is written at
+// most once per kFlushIntervalSeconds (poll, from the frame loop), on quit
+// (flush, from the hosts) and on an explicit save() — never per set, which a
+// slider dragged every frame would turn into sixty writes a second (owner
+// answer 80). A crash loses at most the last interval.
 namespace prefs {
     std::string getString(Ctx&, const std::string& key, const std::string& fallback);
     double      getNumber(Ctx&, const std::string& key, double fallback);
@@ -2315,6 +2325,16 @@ namespace prefs {
     bool        has      (Ctx&, const std::string& key);
     bool        remove   (Ctx&, const std::string& key);
     void        clear    (Ctx&);
+    // Write pending changes now. False without a sandbox or when the write failed;
+    // true when there was nothing to write.
+    bool        save     (Ctx&);
+
+    // ── Host side (not script rows) ──────────────────────────────────────────
+    // The frame loop: writes when something changed and the interval is up.
+    void poll(double dtSeconds);
+    // Quit, and a sandbox root about to move: write what is pending.
+    void flush();
+    inline constexpr double kFlushIntervalSeconds = 2.0;
 }
 
 // ── Player settings: what a settings menu changes ────────────────────────────
@@ -2701,6 +2721,9 @@ namespace save {
     bool write();                    // persist the active save (atomic)
     void close();                    // drop the active save (PIE stop / project switch)
     std::string activeId();          // "" = none
+    // Counts every create/load that made a document active (Storage::SaveGame::Save
+    // holds it: a handle from an older document is no longer valid). 0 = none yet.
+    int  generation();
 
     // Disk queries (independent of the active save).
     std::vector<std::string> list(); // ids of every save under Saves/
@@ -2719,6 +2742,11 @@ namespace save {
     std::string getString(const std::string& field, const std::string& def);
     bool        setBool(const std::string& field, bool v);
     bool        getBool(const std::string& field, bool def);
+    // Vec3 and Enum fields by their own type (Thema 360, Storage.md).
+    bool        setVec3(const std::string& field, const glm::vec3& v);
+    glm::vec3   getVec3(const std::string& field, const glm::vec3& def);
+    bool        setEnum(const std::string& field, int v);
+    int         getEnum(const std::string& field, int def);
     bool               setStructV(const std::string& field, const HorizonCode::Value& v);
     HorizonCode::Value getStructV(const std::string& field);
     // JSON text form of a Struct field (the save file's own encoding) — the

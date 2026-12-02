@@ -23,6 +23,7 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Diagnostics/Log.h>
+#include <nlohmann/json.hpp>   // Storage.Database's rows as Lua tables
 
 #include <string>
 #include <vector>
@@ -879,6 +880,100 @@ static int lua_net_variable(lua_State* L)
     }
 }
 
+// ── Storage.Database in Lua: tables, not JSON text (Storage.md) ──────────────
+// A Lua table is an array when its keys are exactly 1..n (an empty one too: a
+// query's params and a result with no rows are both lists).
+static nlohmann::json luaToJson(lua_State* L, int idx, int depth = 0)
+{
+    idx = lua_absindex(L, idx);
+    switch (lua_type(L, idx))
+    {
+        case LUA_TBOOLEAN: return lua_toboolean(L, idx) != 0;
+        case LUA_TNUMBER:
+            if (lua_isinteger(L, idx)) return static_cast<long long>(lua_tointeger(L, idx));
+            return lua_tonumber(L, idx);
+        case LUA_TSTRING: return std::string(lua_tostring(L, idx));
+        case LUA_TTABLE:
+        {
+            if (depth > 32) return nullptr;   // a table that holds itself
+            const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, idx));
+            lua_Integer keys = 0;
+            lua_pushnil(L);
+            while (lua_next(L, idx)) { ++keys; lua_pop(L, 1); }
+            if (keys == n)
+            {
+                nlohmann::json a = nlohmann::json::array();
+                for (lua_Integer i = 1; i <= n; ++i)
+                {
+                    lua_rawgeti(L, idx, i);
+                    a.push_back(luaToJson(L, -1, depth + 1));
+                    lua_pop(L, 1);
+                }
+                return a;
+            }
+            nlohmann::json o = nlohmann::json::object();
+            lua_pushnil(L);
+            while (lua_next(L, idx))
+            {
+                lua_pushvalue(L, -2);   // tostring on a copy: lua_next needs the key as it was
+                const char* k = lua_tostring(L, -1);
+                o[k ? k : ""] = luaToJson(L, -2, depth + 1);
+                lua_pop(L, 2);
+            }
+            return o;
+        }
+        default: return nullptr;
+    }
+}
+
+static void luaPushJson(lua_State* L, const nlohmann::json& j)
+{
+    if (j.is_boolean())               lua_pushboolean(L, j.get<bool>() ? 1 : 0);
+    else if (j.is_number_integer())   lua_pushinteger(L, static_cast<lua_Integer>(j.get<long long>()));
+    else if (j.is_number())           lua_pushnumber(L, j.get<double>());
+    else if (j.is_string())           lua_pushstring(L, j.get_ref<const std::string&>().c_str());
+    else if (j.is_array())
+    {
+        lua_createtable(L, static_cast<int>(j.size()), 0);
+        lua_Integer i = 1;
+        for (const nlohmann::json& e : j) { luaPushJson(L, e); lua_rawseti(L, -2, i++); }
+    }
+    else if (j.is_object())
+    {
+        lua_createtable(L, 0, static_cast<int>(j.size()));
+        for (auto it = j.begin(); it != j.end(); ++it) { luaPushJson(L, it.value()); lua_setfield(L, -2, it.key().c_str()); }
+    }
+    else lua_pushnil(L);   // SQL NULL, a BLOB
+}
+
+// `params` as a table (or the JSON text C++ and HorizonCode pass; nil = none).
+static std::string luaParams(lua_State* L, int idx)
+{
+    if (lua_isnoneornil(L, idx)) return "[]";
+    if (lua_type(L, idx) == LUA_TSTRING) return lua_tostring(L, idx);
+    return luaToJson(L, idx).dump();
+}
+
+// Engine.Storage.Database.Connection.execute(db, sql, params)
+static int lua_db_execute(lua_State* L)
+{
+    HE::api::Ctx c = apiCtx(L);
+    const int db = static_cast<int>(luaHandleArg(L, 1));
+    lua_pushboolean(L, HE::api::db::exec(c, db, luaL_checkstring(L, 2), luaParams(L, 3)) ? 1 : 0);
+    return 1;
+}
+
+// Engine.Storage.Database.Connection.query(db, sql, params): a list of row tables.
+static int lua_db_query(lua_State* L)
+{
+    HE::api::Ctx c = apiCtx(L);
+    const int db = static_cast<int>(luaHandleArg(L, 1));
+    const std::string rows = HE::api::db::query(c, db, luaL_checkstring(L, 2), luaParams(L, 3));
+    const nlohmann::json j = nlohmann::json::parse(rows, nullptr, false);
+    luaPushJson(L, j.is_discarded() ? nlohmann::json::array() : j);
+    return 1;
+}
+
 // Expose namespaced HE::api entries as nested tables: horizon.<group>.<fn>.
 static void registerEngineApiGroups(lua_State* L)
 {
@@ -972,6 +1067,9 @@ static void registerEngineApi(lua_State* L)
             { "Net.Replication", "declareVariable", lua_net_declareVariable },
             { "Net.Replication", "setVariable", lua_net_setVariable },
             { "Net.Replication", "variable", lua_net_variable },
+            // A query's rows and params are tables in Lua (Storage.md).
+            { "Storage.Database.Connection", "execute", lua_db_execute },
+            { "Storage.Database.Connection", "query", lua_db_query },
         };
         for (const Hand& h : kHand)
         {
@@ -1849,12 +1947,6 @@ bool ScriptContext::callOnUIEvent(ScriptEngine::InstanceId id, UIScriptEvent ev)
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onUIEvent", b->callOnUIEvent(rawId(id), ev));
-}
-
-bool ScriptContext::callOnCheatDetected(ScriptEngine::InstanceId id, int reportId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
-    HE_SCRIPT_CALL("onCheatDetected", b->callOnCheatDetected(rawId(id), reportId));
 }
 
 bool ScriptContext::callOnRep(ScriptEngine::InstanceId id, const std::string& varName,

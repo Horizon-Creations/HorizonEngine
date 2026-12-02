@@ -241,18 +241,6 @@ bool ScriptEngine::callOnUpdate(InstanceId id, float dt)
     return pcall(2, 0);
 }
 
-// The handlers that take one integer differ only in the method name, so they
-// share one body.
-bool ScriptEngine::callIntegerMethod(InstanceId id, const char* method, long long arg)
-{
-    InstanceRef* inst = requireInstance(id);
-    if (!inst) return false;
-
-    if (!pushInstanceMethod(m_L, inst->luaRef, method)) return true;
-    lua_pushinteger(m_L, static_cast<lua_Integer>(arg));
-    return pcall(2, 0);
-}
-
 // The three notify handlers differ only in the method name, so they share one
 // body — three copies of five lines is three places for a typo in a Lua method
 // name that would fail by simply never being called.
@@ -274,9 +262,6 @@ bool ScriptEngine::callOnAnimationNotifyBegin(InstanceId id, const std::string& 
 
 bool ScriptEngine::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
 { return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
-
-bool ScriptEngine::callOnCheatDetected(InstanceId id, int reportId)
-{ return callIntegerMethod(id, "onCheatDetected", reportId); }
 
 bool ScriptEngine::callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
 {

@@ -140,16 +140,9 @@ const char* asPinHelper(const ApiFn& fn, size_t k)
         case P::Ref:   return "asRef";
         case P::Color: return "asColor";
         case P::Vec4:  return "asVec4";
-        case P::Float:
-        {
-            // The rows that store a number as double and hand it to a Float
-            // pin. The static_assert in directCallsSource() is what keeps this
-            // list complete: a new one fails the he_tests build at its row.
-            static const char* const kDoubleOnFloat[] = { "prefs.getNumber" };
-            for (const char* id : kDoubleOnFloat)
-                if (std::string(fn.id) == id) return "asFloat";
-            return nullptr;
-        }
+        // A row whose C++ answers a double on a Float pin would need "asFloat"
+        // here; the static_assert in directCallsSource() names it at its row.
+        // None does since Storage.Prefs.number answers a float (Thema 360).
         default:       return nullptr;
     }
 }

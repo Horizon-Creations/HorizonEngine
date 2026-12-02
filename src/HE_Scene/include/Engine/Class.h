@@ -23,6 +23,7 @@
 #include <Engine/UI/Widget.h>
 #include <Engine/Net/Session.h>
 #include <Engine/Net/Http.h>
+#include <Engine/Net/AntiCheat.h>
 #include <Engine/Core/Timer.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
@@ -138,6 +139,15 @@ public:
         (void)elem;
         HE::api::Scope s(m_ctx);
         m_obj.onTimer(::Engine::Timer(static_cast<uint32_t>(timer)));
+    }
+    // Net.AntiCheat's and Storage.FileSystem's events.
+    void onCheatDetected(int reportId) override
+    { HE::api::Scope s(m_ctx); m_obj.onCheatDetected(::Engine::AntiCheatReport(static_cast<uint32_t>(reportId))); }
+    void onFileChanged(int elem, const std::string& path) override
+    {
+        (void)elem;
+        HE::api::Scope s(m_ctx);
+        m_obj.onFileChanged(path);
     }
 
     // Gameplay.Player's events, on a Player class.

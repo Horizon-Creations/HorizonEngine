@@ -26,6 +26,7 @@
 #include <HorizonScene/Components/ScriptComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/EntityHost.h>
+#include <HorizonScene/ScriptContext.h>   // Storage.Database's tables in Lua
 #include <HorizonCode/HorizonCodeRuntime.h>
 #include <HorizonScene/AudioEngine.h>
 #include <HorizonScene/SceneSerializer.h>
@@ -2728,29 +2729,61 @@ TEST_CASE("db: the rows are in the registry and reach every frontend")
         for (const HE::api::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
         return nullptr;
     };
-    for (const char* id : { "db.open", "db.close", "db.exec", "db.query",
-                            "db.changes", "db.lastInsertId", "db.lastError" })
+    for (const char* id : { "Storage.Database.open", "Storage.Database.Connection.isValid",
+                            "Storage.Database.Connection.close", "Storage.Database.Connection.execute",
+                            "Storage.Database.Connection.query", "Storage.Database.Connection.changes",
+                            "Storage.Database.Connection.lastInsertId", "Storage.Database.Connection.lastError" })
         CHECK_MESSAGE(row(id) != nullptr, id);
 
-    const auto opened = row("db.open")->invoke(c, { HorizonCode::Value::ofString("r.db") });
+    const auto opened = row("Storage.Database.open")->invoke(c, { HorizonCode::Value::ofString("r.db") });
     REQUIRE(opened.size() == 1);
     const int h = opened[0].i;
     REQUIRE(h != 0);
-    CHECK(row("db.exec")->invoke(c, { HorizonCode::Value::ofInt(h),
+    CHECK(row("Storage.Database.Connection.isValid")->invoke(c, { HorizonCode::Value::ofInt(h) })[0].b);
+    CHECK(row("Storage.Database.Connection.execute")->invoke(c, { HorizonCode::Value::ofInt(h),
                                       HorizonCode::Value::ofString("CREATE TABLE k(v TEXT)"),
                                       HorizonCode::Value::ofString("") })[0].b);
-    CHECK(row("db.exec")->invoke(c, { HorizonCode::Value::ofInt(h),
+    CHECK(row("Storage.Database.Connection.execute")->invoke(c, { HorizonCode::Value::ofInt(h),
                                       HorizonCode::Value::ofString("INSERT INTO k VALUES(?)"),
                                       HorizonCode::Value::ofString(R"(["v"])") })[0].b);
-    const std::string out = row("db.query")->invoke(
+    // A Double: a row id past 2^31 must not wrap (Storage.md).
+    const auto id = row("Storage.Database.Connection.lastInsertId")->invoke(c, { HorizonCode::Value::ofInt(h) });
+    CHECK(id[0].type == HorizonCode::PinType::Double);
+    CHECK(id[0].d == doctest::Approx(1.0));
+    const std::string out = row("Storage.Database.Connection.query")->invoke(
         c, { HorizonCode::Value::ofInt(h),
              HorizonCode::Value::ofString("SELECT v FROM k"),
              HorizonCode::Value::ofString("") })[0].s;
     CHECK(out == R"([{"v":"v"}])");
     // …and the json group reads it, which is the whole reason the result is text.
     CHECK(HE::api::json::getString(c, out, "[0].v", "") == "v");
+    row("Storage.Database.Connection.close")->invoke(c, { HorizonCode::Value::ofInt(h) });
+    CHECK(row("Storage.Database.Connection.query")->invoke(
+        c, { HorizonCode::Value::ofInt(h), HorizonCode::Value::ofString("SELECT v FROM k"),
+             HorizonCode::Value::ofString("") })[0].s == "[]");
 
-    CHECK(HE::api::isScriptGroup("db"));
+    // Lua takes and gives tables, not JSON text (Storage.md).
+    {
+        HorizonWorld world;
+        ScriptContext lua(world);
+        REQUIRE(lua.engine().exec(
+            "local db = Engine.Storage.Database.open('l.db')\n"
+            "_G._open = db:isValid() and 1 or 0\n"
+            "db:execute('CREATE TABLE p(name TEXT, age INTEGER)')\n"
+            "db:execute('INSERT INTO p VALUES(?, ?)', { 'Ada', 36 })\n"
+            "local rows = db:query('SELECT name, age FROM p WHERE age > ?', { 30 })\n"
+            "_G._n = #rows\n"
+            "_G._name = rows[1].name\n"
+            "_G._age = rows[1].age\n"
+            "_G._none = #db:query('SELECT name FROM p WHERE age > 99')\n"
+            "db:close()"));
+        CHECK(lua.engine().getGlobalNumber("_open") == doctest::Approx(1.0));
+        CHECK(lua.engine().getGlobalNumber("_n") == doctest::Approx(1.0));
+        CHECK(lua.engine().getGlobalString("_name") == "Ada");
+        CHECK(lua.engine().getGlobalNumber("_age") == doctest::Approx(36.0));
+        CHECK(lua.engine().getGlobalNumber("_none") == doctest::Approx(0.0));
+    }
+
     HE::api::db::closeAll();
     std::filesystem::remove_all(root, ec);
 }
@@ -3040,7 +3073,7 @@ TEST_CASE("http: shut by default, and a ticket is the only way in")
 
 // ─── Anti-cheat (docs/anti-cheat-plan.md §4.3) ───────────────────────────────
 
-TEST_CASE("anticheat: the rows are in the registry, and a null host answers neutral — except check")
+TEST_CASE("Net.AntiCheat: the rows are in the registry, and a null host answers neutral")
 {
     const auto& reg = HE::api::registry();
     auto row = [&](const char* id) -> const HE::api::ApiFn*
@@ -3048,52 +3081,60 @@ TEST_CASE("anticheat: the rows are in the registry, and a null host answers neut
         for (const HE::api::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
         return nullptr;
     };
-    // The plan's table, one row each, plus reportReason: the notice carries a
-    // reason code (§5.5) and a client has to be able to read it back.
-    for (const char* id : { "anticheat.check", "anticheat.expectDisplacement",
-                            "anticheat.report", "anticheat.setPlayerLabel",
-                            "anticheat.respond", "anticheat.kick" })
+    // The plan's table, one row each (check waits for the rule table, answer 70;
+    // the kick is Net.Session.kick, answer 62), plus the report's reason: the
+    // notice carries a reason code (§5.5) and a client has to read it back.
+    for (const char* id : { "Net.AntiCheat.expectDisplacement", "Net.AntiCheat.report",
+                            "Net.AntiCheat.setPlayerLabel", "Net.AntiCheat.AntiCheatReport.respond" })
     {
         const HE::api::ApiFn* f = row(id);
         REQUIRE_MESSAGE(f != nullptr, id);
         CHECK_MESSAGE(f->isExec, id);
     }
-    for (const char* id : { "anticheat.reportLevel", "anticheat.reportRule",
-                            "anticheat.reportPlayer", "anticheat.reportEntity",
-                            "anticheat.reportScore", "anticheat.reportDetail",
-                            "anticheat.reportReason", "anticheat.playerScore",
-                            "anticheat.isEnabled" })
+    for (const char* id : { "Net.AntiCheat.AntiCheatReport.level", "Net.AntiCheat.AntiCheatReport.rule",
+                            "Net.AntiCheat.AntiCheatReport.player", "Net.AntiCheat.AntiCheatReport.entity",
+                            "Net.AntiCheat.AntiCheatReport.score", "Net.AntiCheat.AntiCheatReport.detail",
+                            "Net.AntiCheat.AntiCheatReport.reason", "Net.AntiCheat.playerScore",
+                            "Net.AntiCheat.isEnabled" })
     {
         const HE::api::ApiFn* f = row(id);
         REQUIRE_MESSAGE(f != nullptr, id);
         CHECK_MESSAGE(!f->isExec, id);
     }
+    CHECK(row("anticheat.check") == nullptr);
+    CHECK(row("anticheat.kick") == nullptr);
+    CHECK(HE::api::replacementHint("anticheat.kick") == "now Net.Session.kick");
+    // The report's Player is a Ref like every Player; its level the enum.
+    CHECK(row("Net.AntiCheat.AntiCheatReport.player")->results[0].type == P::Ref);
+    CHECK(std::string(row("Net.AntiCheat.AntiCheatReport.level")->results[0].typeName) ==
+          "engine:Net.AntiCheat.AntiCheatLevel");
 
     // No host bound: anti-cheat OFF. Every reader is its type's zero, every
-    // exec row does nothing — and check answers TRUE, the one inverted default,
-    // because a check the engine cannot make must never block the game.
+    // exec row does nothing.
     Ctx c;
-    CHECK(row("anticheat.check")->invoke(c, { Value::ofString("Damage"), Value::ofFloat(50.0f),
-                                             Value::ofInt(1) })[0].b);
-    CHECK_FALSE(row("anticheat.isEnabled")->invoke(c, {})[0].b);
-    CHECK(row("anticheat.reportLevel")->invoke(c, { Value::ofInt(1) })[0].i == 0);
-    CHECK(row("anticheat.reportRule")->invoke(c, { Value::ofInt(1) })[0].s.empty());
-    CHECK(row("anticheat.reportPlayer")->invoke(c, { Value::ofInt(1) })[0].i == 0);
-    CHECK(row("anticheat.reportEntity")->invoke(c, { Value::ofInt(1) })[0].i == 0);
-    CHECK(row("anticheat.reportScore")->invoke(c, { Value::ofInt(1) })[0].f == 0.0f);
-    CHECK(row("anticheat.reportDetail")->invoke(c, { Value::ofInt(1) })[0].s.empty());
-    CHECK(row("anticheat.reportReason")->invoke(c, { Value::ofInt(1) })[0].i == 0);
-    CHECK(row("anticheat.playerScore")->invoke(c, { Value::ofInt(1) })[0].f == 0.0f);
-    row("anticheat.expectDisplacement")->invoke(c, { Value::ofInt(1), Value::ofFloat(5.0f) });
-    row("anticheat.report")->invoke(c, { Value::ofInt(1), Value::ofString("Sight"),
-                                          Value::ofFloat(5.0f), Value::ofString("") });
-    row("anticheat.setPlayerLabel")->invoke(c, { Value::ofInt(1), Value::ofString("x") });
-    row("anticheat.respond")->invoke(c, { Value::ofInt(1), Value::ofInt(16) });
-    row("anticheat.kick")->invoke(c, { Value::ofInt(1), Value::ofInt(7) });
+    Value none = Value::ofRef(1u);
+    CHECK_FALSE(row("Net.AntiCheat.isEnabled")->invoke(c, {})[0].b);
+    CHECK(row("Net.AntiCheat.AntiCheatReport.level")->invoke(c, { Value::ofInt(1) })[0].i == 0);
+    CHECK(row("Net.AntiCheat.AntiCheatReport.rule")->invoke(c, { Value::ofInt(1) })[0].s.empty());
+    CHECK(row("Net.AntiCheat.AntiCheatReport.player")->invoke(c, { Value::ofInt(1) })[0].ref == 0u);
+    CHECK(row("Net.AntiCheat.AntiCheatReport.entity")->invoke(c, { Value::ofInt(1) })[0].i == 0);
+    CHECK(row("Net.AntiCheat.AntiCheatReport.score")->invoke(c, { Value::ofInt(1) })[0].f == 0.0f);
+    CHECK(row("Net.AntiCheat.AntiCheatReport.detail")->invoke(c, { Value::ofInt(1) })[0].s.empty());
+    CHECK(row("Net.AntiCheat.AntiCheatReport.reason")->invoke(c, { Value::ofInt(1) })[0].i == 0);
+    CHECK(row("Net.AntiCheat.playerScore")->invoke(c, { none })[0].f == 0.0f);
+    row("Net.AntiCheat.expectDisplacement")->invoke(c, { Value::ofInt(1), Value::ofFloat(5.0f) });
+    row("Net.AntiCheat.report")->invoke(c, { none, Value::ofString("Sight"),
+                                              Value::ofFloat(5.0f), Value::ofString("") });
+    row("Net.AntiCheat.setPlayerLabel")->invoke(c, { none, Value::ofString("x") });
+    row("Net.AntiCheat.AntiCheatReport.respond")->invoke(c, { Value::ofInt(1), Value::ofInt(16) });
 
-    // On the list the text frontends build their tables from: the plan's Lua
-    // and Python examples are horizon.anticheat.check / reportLevel / respond.
-    CHECK(HE::api::isScriptGroup("anticheat"));
+    // The response set keeps the project policy's bits (Log 1 … Ban 32), so a
+    // sum of them means the same in a graph, a script and C++.
+    using R = ::Engine::Net::AntiCheat::AntiCheatResponse;
+    CHECK(static_cast<int>(R::Flag | R::Kick) == 24);
+    CHECK(static_cast<int>(R::Ban) == static_cast<int>(HE::AntiCheat::Ban));
+    CHECK(::Engine::enumName(R::Telemetry) == "Telemetry");
+    CHECK_FALSE(HE::api::isScriptGroup("anticheat"));
 }
 
 TEST_CASE("Net.Session: the neutral answers are what makes one graph run online and offline")
@@ -3229,10 +3270,11 @@ TEST_CASE("Net: a Player and the roster id behind it round-trip")
     HE::api::player::clear();
 }
 
-TEST_CASE("anticheat: with a host the rows read the report a game's own observation made")
+TEST_CASE("Net.AntiCheat: with a host the report's rows read what an observation made")
 {
-    // A host with a service and no wire: the readers answer, report makes a
-    // report, respond replaces the policy, kick has nobody to drop.
+    // A host with a service and no session: the readers answer, respond replaces
+    // the policy. Without a roster the report names no Player (the session path
+    // from Player to connection is test_net_rpc.cpp's).
     HE::AntiCheat::AntiCheatService svc;
     HE::AntiCheat::AntiCheatHost    host;
     host.attach(&svc, nullptr);
@@ -3241,33 +3283,37 @@ TEST_CASE("anticheat: with a host the rows read the report a game's own observat
     auto call = [&](const char* id, std::vector<Value> a)
     { return HE::api::find(id)->invoke(c, a); };
 
-    CHECK(call("anticheat.isEnabled", {})[0].b);
-    // check is still "passes": the rule table is step 5.
-    CHECK(call("anticheat.check", { Value::ofString("Damage"), Value::ofFloat(1e9f),
-                                    Value::ofInt(7) })[0].b);
-
-    call("anticheat.setPlayerLabel", { Value::ofInt(7), Value::ofString("Mallory") });
+    CHECK(call("Net.AntiCheat.isEnabled", {})[0].b);
+    host.setPlayerLabel(7, "Mallory");
     // Weight above the Confirmed threshold: one observation, one report.
-    call("anticheat.report", { Value::ofInt(7), Value::ofString("Sight"),
-                               Value::ofFloat(25.0f), Value::ofString("through a wall") });
-    CHECK(call("anticheat.playerScore", { Value::ofInt(7) })[0].f == doctest::Approx(25.0f));
+    host.report(7, "Sight", 25.0f, "through a wall");
 
     int fired = 0;
     host.setEventSink([&](int id, const HE::AntiCheat::Report&) { fired = id; });
     REQUIRE(host.pump() == 1);
     REQUIRE(fired != 0);
-    CHECK(call("anticheat.reportLevel",  { Value::ofInt(fired) })[0].i == 2);   // Confirmed
-    CHECK(call("anticheat.reportRule",   { Value::ofInt(fired) })[0].s == "Sight");
-    CHECK(call("anticheat.reportPlayer", { Value::ofInt(fired) })[0].i == 7);
-    CHECK(call("anticheat.reportEntity", { Value::ofInt(fired) })[0].i == 0);
-    CHECK(call("anticheat.reportScore",  { Value::ofInt(fired) })[0].f == doctest::Approx(25.0f));
-    CHECK(call("anticheat.reportDetail", { Value::ofInt(fired) })[0].s.find("through a wall")
+    const Value report = HorizonCode::antiCheatReportValue(fired);
+    CHECK(call("Net.AntiCheat.AntiCheatReport.level",  { report })[0].i == 2);   // Confirmed
+    CHECK(call("Net.AntiCheat.AntiCheatReport.rule",   { report })[0].s == "Sight");
+    CHECK(call("Net.AntiCheat.AntiCheatReport.player", { report })[0].ref == 0u);
+    CHECK(call("Net.AntiCheat.AntiCheatReport.entity", { report })[0].i == 0);
+    CHECK(call("Net.AntiCheat.AntiCheatReport.score",  { report })[0].f == doctest::Approx(25.0f));
+    CHECK(call("Net.AntiCheat.AntiCheatReport.detail", { report })[0].s.find("through a wall")
           != std::string::npos);
-    CHECK(call("anticheat.reportReason", { Value::ofInt(fired) })[0].i == 0);
+    CHECK(call("Net.AntiCheat.AntiCheatReport.reason", { report })[0].i == 0);
+    {
+        // The C++ form reads the same, in the caller's context.
+        ::Engine::detail::CallerScope scope(c);
+        const ::Engine::AntiCheatReport r(static_cast<uint32_t>(fired));
+        CHECK(r.level() == ::Engine::Net::AntiCheat::AntiCheatLevel::Confirmed);
+        CHECK(r.rule() == "Sight");
+        CHECK(r.score() == doctest::Approx(25.0f));
+        CHECK_FALSE(::Engine::AntiCheatReport().isValid());
+    }
 
-    // respond(id, 8) = flag only, replacing the Confirmed policy; executed at
-    // flush, visible through the host's own reader.
-    call("anticheat.respond", { Value::ofInt(fired), Value::ofInt(8) });
+    // Flag only, replacing the Confirmed policy; executed at flush, visible
+    // through the host's own reader.
+    call("Net.AntiCheat.AntiCheatReport.respond", { report, Value::ofInt(8) });
     host.flush();
     CHECK(host.isFlagged(7));
     CHECK(host.stats().kicked == 0);
@@ -4426,8 +4472,8 @@ TEST_CASE("datetime: the registry rows carry whole seconds (Double pins)")
         REQUIRE(!fn->params.empty());
         CHECK_MESSAGE(fn->params[0].type == P::Double, id);
     }
-    CHECK(HE::api::find("fs.modified")->results[0].type == P::Double);
-    CHECK(HE::api::find("fs.size")->results[0].type == P::Double);
+    CHECK(HE::api::find("Storage.FileSystem.modifiedTime")->results[0].type == P::Double);
+    CHECK(HE::api::find("Storage.FileSystem.size")->results[0].type == P::Double);
 
     // A caller still handing over a Float or an Int means that number — the
     // reader goes by the value's own type rather than reading `.d` blind.
@@ -4561,7 +4607,9 @@ TEST_CASE("prefs: typed round-trip inside the fs sandbox")
     // Wrong type asked for → the fallback, not a coerced value.
     CHECK(prefs::getNumber(c, "lastFolder", -1.0) == doctest::Approx(-1.0));
 
-    // Every set writes through, so the file is on disk by now.
+    // A set is memory only (owner answer 80); save() puts it on disk.
+    CHECK_FALSE(std::filesystem::exists(sandbox / "Prefs.json"));
+    CHECK(prefs::save(c));
     CHECK(std::filesystem::exists(sandbox / "Prefs.json"));
 
     CHECK(prefs::remove(c, "showTips"));
@@ -4570,6 +4618,7 @@ TEST_CASE("prefs: typed round-trip inside the fs sandbox")
 
     prefs::clear(c);
     CHECK_FALSE(prefs::has(c, "lastFolder"));
+    prefs::save(c);   // nothing pending for the next root to inherit
 
     std::filesystem::remove_all(sandbox);
 }
@@ -4843,10 +4892,10 @@ TEST_CASE("EngineApi: the application groups are script groups")
     // eight of these were HorizonCode-only. The last three arrived already on
     // the list. The language halves are in test_scripting_binding and
     // test_python_scripting; this is the predicate they both hang on. (json,
-    // datetime, timer, widget, theme and dialog are public rows now, reached by
-    // path: Engine.Core.*, Engine.UI.*.)
+    // datetime, timer, widget, theme, dialog, prefs and db are public rows now,
+    // reached by path: Engine.Core.*, Engine.UI.*, Engine.Storage.*.)
     for (const char* g : { "clipboard",
-                           "process", "prefs", "db", "print",
+                           "process", "print",
                            // …and the second window (A5), which arrived with
                            // the same promise attached.
                            "window" })

@@ -283,7 +283,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 7. done — Audio + Input (input events carry the Player), step 7a. Checkpoint.
 8. done — UI (widget, ui, theme, dialog, cursor), step 8
 9. done — Net + Http, step 9
-10. AntiCheat + Storage (save, prefs, fs, db)
+10. done — AntiCheat + Storage (save, prefs, fs, db), step 10
 11. Platform (hardware, app, window, clipboard, process)
 12. Scripting (hc, events). Checkpoint.
 13. Step 10: HE::api, C ABI, horizon.* root. 14. Step 11: docs + release notes.
@@ -388,3 +388,11 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Handler shapes** documented per module ("Lua/Python handler arguments" in Input/UI/World/Physics/Core.md) and pinned in one Lua + one Python test.
 - **`--api-direct`** emits each handle row's call through its C++ member (`::Engine::Entity(e).transform().forward()`), type-checked against the free call and compared with `invoke` in the null-Ctx and lockstep passes.
 - **Open:** nothing.
+
+### Done: AntiCheat + Storage, step 10
+- **Rows (13 + 63):** `Net.AntiCheat.{expectDisplacement,report,setPlayerLabel,playerScore,isEnabled}` + `AntiCheatReport.{level,rule,player,entity,score,detail,reason,respond}`; `Storage.Prefs.*` (10 with `save`), `Storage.FileSystem.*` (12 + `FileWatch.{isValid,stop}`), `Storage.Database.open` + `Connection.*` (7, `lastInsertId` Double), `Storage.SaveGame.*` (24 with `vec3/setVec3/enumValue/setEnum` and the entity state, moved from `World.Entity.*`) + `Save.*` (7). Headers `Engine/Net/AntiCheat.h`, `Engine/Storage/{Prefs,FileSystem,Database,SaveGame}.h`; impl `Net.cpp`, `Storage.cpp`.
+- **Gone:** every `anticheat.*`, `prefs.*`, `fs.*`, `db.*`, `save.*` row (`anticheat.check` without replacement, answer 70; `anticheat.kick` → `Net.Session.kick`, which takes the anti-cheat path), `World.Entity.{saveState,hasSavedState,applySavedState}` (now `entity:saveState()` etc. via `EngineHandle::members`), the five script groups, `callOnCheatDetected` (IScriptBackend, ScriptEngine, ScriptContext, Python `on_cheat_detected`).
+- **Handles/enums:** `AntiCheatReport`, `FileWatch`, `Connection`, `Save` (generation of the active document: stale after another create/load or close, its calls then fall back); Player members `report/setLabel/score`, `entity.net().expectDisplacement`. `AntiCheatLevel`; `AntiCheatResponse` is bit flags (`EnumDesc::flags`, values 1…32, `operator|`); its HC pin is the enum, an Int wire carries a sum (0 = log only). Players/entities map to connections/net ids via `HE::api::net::{connectionOf,rosterOfConnection,netIdOf,entityOfNetId}`.
+- **Events:** OnCheatDetected carries `handle:AntiCheatReport` (args form, same index); Lua/Python `onCheatDetected(self, report)` via `callRpc`; native `Object::onCheatDetected/onFileChanged` (`kNativeClassAbi` 4). OnFileChanged now reaches the level script, Lua/Python and the editor's Play (`StorageEvents::dispatch`).
+- **Behaviour:** Prefs write at most every 2 s (`prefs::poll` in `StorageEvents`), on quit/Play stop (`prefs::flush`), on `save()` and `Settings.save`; a sandbox-root change writes the pending ones to the old root and reloads. Lua/Python `query/execute` take and return tables/lists. Save files keep their format (old-form load test).
+- **Open:** nothing. The C ABI (`HeSaveServices`, `HeAntiCheatServices`, `IGameLogic::onCheatDetected(int)`) is item 13.

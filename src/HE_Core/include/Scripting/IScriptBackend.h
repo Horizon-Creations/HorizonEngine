@@ -71,16 +71,9 @@ public:
     virtual bool callOnUIEvent(InstanceId id, UIScriptEvent ev) = 0;
     // Input actions (onInputPressed(self, player, action) and friends) arrive
     // through callRpc (PlayerHost::tick), and so does onTimer(self, timer)
-    // with its Engine.Timer (TimerSystem).
-    // The host's anti-cheat made a report, or — on a client — the host sent a
-    // notice about this player (docs/anti-cheat-plan.md §5.4). `reportId` is
-    // the ticket the horizon.anticheat.report* readers take. Every instance
-    // hears every report, like a timer; the readers say whom it concerns.
-    //
-    // Defaulted: a backend from before this existed keeps compiling and simply
-    // never delivers one.
-    virtual bool callOnCheatDetected(InstanceId id, int reportId)
-    { (void)id; (void)reportId; return true; }
+    // with its Engine.Timer (TimerSystem), onCheatDetected(self, report) with its
+    // Engine.AntiCheatReport (AntiCheatEvents) and onFileChanged(self, path)
+    // (StorageEvents).
 
     // The multiplayer session's lifecycle (docs/gameplay-replication-plan.md
     // §7.4): onPlayerJoined / onPlayerLeft / onConnected / onDisconnected /
@@ -88,8 +81,8 @@ public:
     // Every instance of the session hears every one, like a timer; `arg` is the
     // PlayerId, the disconnect reason, or 0 (see NetScriptEvent).
     //
-    // Defaulted like callOnCheatDetected, for the same reason: a backend from
-    // before this existed keeps compiling and simply never delivers one.
+    // Defaulted: a backend from before this existed keeps compiling and simply
+    // never delivers one.
     virtual bool callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
     { (void)id; (void)ev; (void)arg; return true; }
 

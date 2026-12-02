@@ -146,12 +146,12 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     CHECK(designTimeAllows("UI.Widget.isDesignTime"));
     CHECK(designTimeAllows("UI.Widget.child"));
 
-    // Pure is not harmless: fs.exists is a data row and reads the disk.
-    REQUIRE(HE::api::find("fs.exists") != nullptr);
-    REQUIRE_FALSE(HE::api::find("fs.exists")->isExec);
-    CHECK_FALSE(designTimeAllows("fs.exists"));
-    CHECK_FALSE(designTimeAllows("fs.writeText"));
-    CHECK_FALSE(designTimeAllows("fs.readText"));
+    // Pure is not harmless: FileSystem.exists is a data row and reads the disk.
+    REQUIRE(HE::api::find("Storage.FileSystem.exists") != nullptr);
+    REQUIRE_FALSE(HE::api::find("Storage.FileSystem.exists")->isExec);
+    CHECK_FALSE(designTimeAllows("Storage.FileSystem.exists"));
+    CHECK_FALSE(designTimeAllows("Storage.FileSystem.writeText"));
+    CHECK_FALSE(designTimeAllows("Storage.FileSystem.readText"));
     CHECK_FALSE(designTimeAllows("Core.Random.value"));     // turns the process-wide generator
     CHECK_FALSE(designTimeAllows("print.file"));
     CHECK_FALSE(designTimeAllows("UI.WidgetElement.addChild"));
@@ -197,11 +197,11 @@ TEST_CASE("Design-time callApi: allowed rows answer, refused ones are listed onc
     CHECK(child[0].ref == 0u);
     CHECK(refused.empty());
 
-    CHECK(call(0, "fs.writeText", {}).empty());
+    CHECK(call(0, "Storage.FileSystem.writeText", {}).empty());
     CHECK(call(0, "Net.Http.get", {}).empty());
-    CHECK(call(0, "fs.writeText", {}).empty());   // twice
+    CHECK(call(0, "Storage.FileSystem.writeText", {}).empty());   // twice
     REQUIRE(refused.size() == 2);
-    CHECK(refused[0] == "fs.writeText");
+    CHECK(refused[0] == "Storage.FileSystem.writeText");
     CHECK(refused[1] == "Net.Http.get");
 }
 
@@ -232,7 +232,7 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
     {
         const int ev = addEvent(g, "PreConstruct");
         // Write Text File first: refused, outputs default, chain goes on.
-        const int fsw = addEngineCall(g, "fs.writeText");
+        const int fsw = addEngineCall(g, "Storage.FileSystem.writeText");
         // Keyed by DATA-IN index, past the exec pins.
         g.findNode(fsw)->pinDefaults[0] = HorizonCode::Value::ofString("dt.txt");
         g.findNode(fsw)->pinDefaults[1] = HorizonCode::Value::ofString("x");
@@ -264,12 +264,12 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
 
     // The file write was refused and nothing reached the disk…
     REQUIRE(sb.refused.size() == 1);
-    CHECK(sb.refused[0] == "fs.writeText");
+    CHECK(sb.refused[0] == "Storage.FileSystem.writeText");
     CHECK_FALSE(std::filesystem::exists(dir.path / "saved" / "dt.txt"));
     // …although the same row, called for real, would have written it.
     {
         HE::api::Ctx c;
-        const auto ok = HE::api::find("fs.writeText")->invoke(
+        const auto ok = HE::api::find("Storage.FileSystem.writeText")->invoke(
             c, { HorizonCode::Value::ofString("dt.txt"), HorizonCode::Value::ofString("x") });
         REQUIRE(ok.size() == 1);
         CHECK(ok[0].b);

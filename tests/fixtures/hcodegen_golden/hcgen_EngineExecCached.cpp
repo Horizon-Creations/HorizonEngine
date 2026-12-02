@@ -16,8 +16,8 @@ void EngineExecCached::Roll(RunState& rs)
     v1b = rs.randomValue_value;
     rs.randomRange_value = Engine::Core::Random::range(0.0f, 10.0f);
     v2 = rs.randomRange_value;
-    rs.setSavedNumber_ok = HE::api::save::setNumber("hc.parity", 3.5f);
-    saved = HE::api::save::getNumber("hc.parity", -1.0f);
+    rs.setSavedNumber_ok = Engine::Storage::SaveGame::setNumber("hc.parity", 3.5f);
+    saved = Engine::Storage::SaveGame::number("hc.parity", -1.0f);
 }
 
 } // namespace hcgen

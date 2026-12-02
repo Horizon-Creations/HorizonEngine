@@ -118,10 +118,6 @@ public:
     // action, x, y), the same spelling in Lua and Python — come through callRpc
     // (PlayerHost::tick), to every text-script instance of the session.
 
-    // onCheatDetected(self, reportId) / on_cheat_detected — the anti-cheat made
-    // a report, or the host sent this client a notice. Every instance hears
-    // every report; horizon.anticheat.report* say whom it concerns.
-    bool callOnCheatDetected(ScriptEngine::InstanceId id, int reportId);
     // onPlayerJoined(self, player) in both languages and their five siblings —
     // the multiplayer session's lifecycle (docs/gameplay-replication-plan.md
     // §7.4). Every instance hears every one, like a report above.
@@ -239,9 +235,9 @@ public:
         // object it then cannot name. destroyObject takes that same ref.
         std::function<uint32_t(const std::string&, const float*, const float*)> createObject;
         std::function<void(uint32_t)> destroyObject;
-        // The anti-cheat's event/response side (horizon.anticheat.*). Null is
-        // anti-cheat OFF: the readers answer their neutral default, check says
-        // "passes", every other row is a no-op.
+        // The anti-cheat's event/response side (Engine.Net.AntiCheat.*). Null is
+        // anti-cheat OFF: the readers answer their neutral default, every other
+        // row is a no-op.
         HE::AntiCheat::AntiCheatHost* antiCheat = nullptr;
         // The multiplayer session (docs/gameplay-replication-plan.md §7.1).
         // Without it EVERY Engine.Net.* row was dead from Lua and Python: the

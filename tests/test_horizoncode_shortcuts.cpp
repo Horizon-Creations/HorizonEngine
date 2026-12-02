@@ -227,7 +227,7 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	// …and what must stay a text box, because there is no list to draw: a save
 	// key, a window title, a URL. An empty answer is the signal for that, so it
 	// is as load-bearing as the lists above.
-	const HC::Node pref = call("prefs.setString",
+	const HC::Node pref = call("Storage.Prefs.setString",
 		{ { "key", HC::PinType::String }, { "value", HC::PinType::String } });
 	CHECK(choices(pref, "key").empty());
 	CHECK(choices(pref, "value").empty());
@@ -272,7 +272,7 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "app.setTitle", "path" },
 		{ "object.spawn", "class" }, { "widget.create", "widgetAsset" },
 		{ "UI.Theme.set", "theme" }, { "Audio.Playback.play", "asset" }, { "prefs.load", "asset" },
-		{ "save.getNumber", "field" }, { "prefs.setString", "key" }, { "app.setTitle", "title" },
+		{ "Storage.SaveGame.number", "field" }, { "Storage.Prefs.setString", "key" }, { "app.setTitle", "title" },
 	};
 	auto agree = [&](ContentManager* cm)
 	{
@@ -308,7 +308,7 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 	std::filesystem::remove_all(proj, ec);
 }
 
-// The save.* field list comes from the default SaveGame Template and is filtered
+// The Storage.SaveGame field list comes from the default SaveGame Template and is filtered
 // by the accessor's type; engineParamHasChoices must say the same as the list
 // for every accessor, whatever mix of fields the template holds.
 TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list")
@@ -320,9 +320,11 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 		n.s = id;
 		return n;
 	};
-	const char* rows[] = { "save.getNumber", "save.setNumber", "save.getString", "save.setString",
-	                       "save.getBool", "save.setBool", "save.getStruct", "save.setStruct",
-	                       "save.has" };
+	const char* rows[] = { "Storage.SaveGame.number", "Storage.SaveGame.setNumber", "Storage.SaveGame.string", "Storage.SaveGame.setString",
+	                       "Storage.SaveGame.boolean", "Storage.SaveGame.setBool", "Storage.SaveGame.structValue", "Storage.SaveGame.setStruct",
+	                       "Storage.SaveGame.vec3", "Storage.SaveGame.setVec3", "Storage.SaveGame.enumValue",
+	                       "Storage.SaveGame.setEnum", "Storage.SaveGame.Save.number",
+	                       "Storage.SaveGame.has" };
 	auto field = [](const char* name, HC::PinType t, bool isArray = false)
 	{
 		HE::StructField f;
@@ -363,24 +365,34 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 		use(cm, "mem://tpl_mixed", { field("hp", HC::PinType::Float), field("title", HC::PinType::String),
 		                              field("tags", HC::PinType::String, true) });
 		agree(&cm);
-		CHECK(HcEditorUtil::engineParamHasChoices(call("save.getNumber"), "field", &cm));
-		CHECK(HcEditorUtil::engineParamHasChoices(call("save.getString"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.getBool"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.getStruct"), "field", &cm));
-		CHECK(HcEditorUtil::engineParamChoices(call("save.has"), "field", &cm) ==
+		CHECK(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.number"), "field", &cm));
+		CHECK(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.string"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.boolean"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.structValue"), "field", &cm));
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.has"), "field", &cm) ==
 		      std::vector<std::string>{ "hp", "title" });   // an array field is never offered
 
 		// only an array field: nothing is offered for any accessor
 		use(cm, "mem://tpl_arrays", { field("ids", HC::PinType::Int, true) });
 		agree(&cm);
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.getNumber"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.has"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.number"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.has"), "field", &cm));
 
 		// the text changes while the same path stays the default: the list follows it
 		use(cm, "mem://tpl_bool", { field("hardcore", HC::PinType::Bool) });
 		agree(&cm);
-		CHECK(HcEditorUtil::engineParamHasChoices(call("save.setBool"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.setNumber"), "field", &cm));
+		CHECK(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.setBool"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.setNumber"), "field", &cm));
+
+		// Vec3 and Enum fields go to their own accessors; the Save handle's twins filter alike.
+		use(cm, "mem://tpl_typed", { field("spawn", HC::PinType::Vec3), field("mode", HC::PinType::Enum) });
+		agree(&cm);
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.vec3"), "field", &cm) ==
+		      std::vector<std::string>{ "spawn" });
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.setEnum"), "field", &cm) ==
+		      std::vector<std::string>{ "mode" });
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.Save.number"), "field", &cm) ==
+		      std::vector<std::string>{ "mode" });   // number covers Enum fields too
 	}
 	HE::api::save::setDefaultTemplate("");
 	std::error_code ec;

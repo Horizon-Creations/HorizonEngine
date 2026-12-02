@@ -1,7 +1,8 @@
 #include "doctest.h"
 #include <HorizonScene/ScriptContext.h>
 #include <HorizonScene/EngineApi.h>
-#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected + horizon.anticheat.*
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected + Engine.Net.AntiCheat
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
 #include <Types/TypeRegistry.h>
 #include <Diagnostics/HardwareInfo.h>
 #include <memory>
@@ -728,7 +729,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
         ScriptContext ctx(world);
         auto& engine = ctx.engine();
         REQUIRE(engine.exec(
-            "local b = horizon.save.getStruct(\"bag\")\n"
+            "local b = Engine.Storage.SaveGame.structValue(\"bag\")\n"
             // A set arrives as an ordered 1-based list.
             "_G._t1 = b.tags[1] == \"zeta\" and 1 or 0\n"
             "_G._t2 = b.tags[2] == \"alpha\" and 1 or 0\n"
@@ -741,7 +742,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
             "table.insert(b.tags, \"mid\")\n"
             "b.ammo[\"omega\"] = 5\n"
             "table.insert(b.ammo.__keys, \"omega\")\n"
-            "horizon.save.setStruct(\"bag\", b)\n"));
+            "Engine.Storage.SaveGame.setStruct(\"bag\", b)\n"));
         CHECK(engine.getGlobalNumber("_t1") == doctest::Approx(1.0));
         CHECK(engine.getGlobalNumber("_t2") == doctest::Approx(1.0));
         CHECK(engine.getGlobalNumber("_byKey") == doctest::Approx(9.0));
@@ -812,7 +813,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
         HorizonWorld world;
         ScriptContext ctx(world);
         REQUIRE(ctx.engine().exec(
-            "horizon.save.setStruct(\"bag\", { __type = \"Content/T/LuaBag2.hasset\",\n"
+            "Engine.Storage.SaveGame.setStruct(\"bag\", { __type = \"Content/T/LuaBag2.hasset\",\n"
             "  ammo = { zeta = 9, alpha = 1, mid = 5 } })\n"));
     }
 
@@ -990,16 +991,18 @@ TEST_CASE("ScriptContext: Engine.World.Entity.spawnClass spawns a furnished enti
 // permission, and this test wants none of the three. json, datetime and timer
 // have moved to Engine.Core (Thema 360); the last line reaches one of them.
 static const char* kLuaAppGroups = R"lua(
--- (widget, theme and dialog are Engine.UI.* now, reached by path.)
+-- (widget, theme and dialog are Engine.UI.* now, prefs and db Engine.Storage.*,
+-- reached by path.)
 local names = { { 'clipboard', 'hasText' },
-                { 'process', 'which' },       { 'prefs', 'has' },
-                { 'db', 'lastError' },
+                { 'process', 'which' },
                 { 'print', 'available' },     { 'window', 'open' } }
 local found = 0
 for _, n in ipairs(names) do
     local t = horizon[n[1]]
     if type(t) == 'table' and type(t[n[2]]) == 'function' then found = found + 1 end
 end
+if type(Engine.Storage.Prefs.has) == 'function' then found = found + 1 end
+if type(Engine.Storage.Database.Connection.lastError) == 'function' then found = found + 1 end
 _G._found = found
 _G._json  = Engine.Core.Json.number('{"a":42}', 'a', 0)
 )lua";
@@ -1043,30 +1046,28 @@ TEST_CASE("ScriptContext: the application groups reach Lua")
     CHECK(engine.getGlobalNumber("_json") == doctest::Approx(42.0));
 }
 
-// ─── Anti-cheat: the event and the group reach Lua ───────────────────────────
-// The plan's own Lua example (docs/anti-cheat-plan.md §4.3), nearly verbatim:
-// onCheatDetected gets a ticket, the readers open it, respond overrules the
-// policy from inside the handler. The host has a service and no wire, so a
-// game-made observation is the report.
+// ─── Anti-cheat: the event and Engine.Net.AntiCheat reach Lua ────────────────
+// The plan's own Lua example (docs/anti-cheat-plan.md §4.3) in the public form:
+// onCheatDetected gets an Engine.AntiCheatReport, its members read it, respond
+// overrules the policy from inside the handler. The host has a service and no
+// session, so the observation is reported on its connection directly (a Player
+// needs a roster: test_net_rpc.cpp has that path).
 static const char* kLuaCheatHandler = R"lua(
 local M = {}
-function M.onStart(self)
-    self.seen = 0
-end
-function M.onCheatDetected(self, reportId)
-    self.seen = reportId
-    _G._level  = horizon.anticheat.reportLevel(reportId)
-    _G._rule   = horizon.anticheat.reportRule(reportId)
-    _G._player = horizon.anticheat.reportPlayer(reportId)
-    _G._detail = horizon.anticheat.reportDetail(reportId)
-    if _G._level >= 2 then
-        horizon.anticheat.respond(reportId, 8)   -- Flag instead of the policy
+function M.onCheatDetected(self, report)
+    _G._isHandle = getmetatable(report) == Engine.AntiCheatReport and 1 or 0
+    _G._level  = report:level()
+    _G._rule   = report:rule()
+    _G._detail = report:detail()
+    _G._player = report:player().id
+    if _G._level >= Engine.Net.AntiCheat.AntiCheatLevel.Confirmed then
+        report:respond(Engine.Net.AntiCheat.AntiCheatResponse.Flag)   -- instead of the policy
     end
 end
 return M
 )lua";
 
-TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance with a readable ticket")
+TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance as an AntiCheatReport")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1079,41 +1080,40 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance with a readable
         ctx.setHostServices(std::move(hs));
     }
     auto& engine = ctx.engine();
-    REQUIRE(engine.exec("_G._enabled = horizon.anticheat.isEnabled() and 1 or 0\n"
-                        "_G._ok = horizon.anticheat.check('Damage', 50, 3) and 1 or 0"));
+    REQUIRE(engine.exec("_G._enabled = Engine.Net.AntiCheat.isEnabled() and 1 or 0\n"
+                        "_G._flag = Engine.Net.AntiCheat.AntiCheatResponse.Flag"));
     CHECK(engine.getGlobalNumber("_enabled") == doctest::Approx(1.0));
-    CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_flag") == doctest::Approx(8.0));   // the bit, not an index
 
     REQUIRE(ctx.loadScript("cheat", kLuaCheatHandler));
     auto e  = world.createEntity("Ears");
     auto id = ctx.createInstance("cheat", e);
     REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(ctx.callOnStart(id));
+    REQUIRE(ctx.loadScript("deaf", kNameReader));
+    auto d = ctx.createInstance("deaf", world.createEntity("Deaf"));
+    const AntiCheatEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id },
+                                                  { static_cast<uint32_t>(world.createEntity("Deaf2")), d } };
 
-    // A game observation heavy enough for Confirmed, from Lua itself.
-    REQUIRE(engine.exec("horizon.anticheat.setPlayerLabel(3, 'Mallory')\n"
-                        "horizon.anticheat.report(3, 'Sight', 25, 'through a wall')"));
+    // A game observation heavy enough for Confirmed.
+    host.setPlayerLabel(3, "Mallory");
+    host.report(3, "Sight", 25.0f, "through a wall");
     int fired = 0;
-    host.setEventSink([&](int reportId, const HE::AntiCheat::Report&) {
+    host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
         fired = reportId;
-        CHECK(ctx.callOnCheatDetected(id, reportId));
+        // The application's dispatch: a script without the handler is a no-op.
+        AntiCheatEvents::dispatch(reportId, r, nullptr, &world, nullptr, nullptr, &ctx, &instances, nullptr);
     });
     REQUIRE(host.pump() == 1);
     REQUIRE(fired != 0);
+    CHECK(engine.getGlobalNumber("_isHandle") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_level") == doctest::Approx(2.0));
-    CHECK(engine.getGlobalNumber("_player") == doctest::Approx(3.0));
+    CHECK(engine.getGlobalNumber("_player") == doctest::Approx(0.0));   // no roster, no Player
     CHECK(engine.getGlobalString("_rule") == "Sight");
     CHECK(engine.getGlobalString("_detail").find("through a wall") != std::string::npos);
     // The handler's respond replaced the policy: flagged, nobody kicked.
     host.flush();
     CHECK(host.isFlagged(3));
     CHECK(host.stats().kicked == 0);
-
-    // A script without the handler is a no-op success, like every other
-    // optional callback — this is what lets the pump fire at EVERY instance.
-    REQUIRE(ctx.loadScript("deaf", kNameReader));
-    auto d = ctx.createInstance("deaf", world.createEntity("Deaf"));
-    CHECK(ctx.callOnCheatDetected(d, fired));
 
     ctx.setHostServices({});
 }

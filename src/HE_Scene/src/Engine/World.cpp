@@ -96,9 +96,6 @@ uint32_t object(::Engine::Entity entity) { return en::instance(detail::ctx(), en
 bool isValid(::Engine::Entity entity) { return entity.isValid(); }
 void setVisible(::Engine::Entity entity, bool visible) { en::setVisible(detail::ctx(), entity.id(), visible); }
 bool isVisible(::Engine::Entity entity) { return en::getVisible(detail::ctx(), entity.id()); }
-bool saveState(::Engine::Entity entity) { return en::saveState(detail::ctx(), entity.id()); }
-bool hasSavedState(::Engine::Entity entity) { return en::hasSavedState(detail::ctx(), entity.id()); }
-bool applySavedState(::Engine::Entity entity) { return en::applySavedState(detail::ctx(), entity.id()); }
 bool hasTag(::Engine::Entity entity, const std::string& tag) { return en::hasTag(detail::ctx(), entity.id(), tag); }
 void addTag(::Engine::Entity entity, const std::string& tag) { en::addTag(detail::ctx(), entity.id(), tag); }
 void removeTag(::Engine::Entity entity, const std::string& tag) { en::removeTag(detail::ctx(), entity.id(), tag); }

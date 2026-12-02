@@ -2907,10 +2907,10 @@ const std::vector<EngineEventDesc>& engineEvents()
         // say the rest (Net.Http.HttpRequest.*).
         { "OnHttpResponse",       "onHttpResponse",       P::Int,    true  },
         // A path this application watched has appeared, vanished or changed.
-        // String payload: the path, spelled the way fs.watch was called — an
-        // absolute one would be exactly what the sandbox refuses to reopen.
-        // Which of the three happened is fs.exists/fs.size's answer, not the
-        // event's: an event carries one value.
+        // String payload: the path, spelled the way Storage.FileSystem.watch was
+        // called — an absolute one would be exactly what the sandbox refuses to
+        // reopen. Which of the three happened is FileSystem.exists/size's
+        // answer, not the event's: an event carries one value.
         { "OnFileChanged",        "onFileChanged",        P::String, true  },
         // A timer came due. It carries the Timer (Core.Timer's handle), because
         // "which timer" is the only part a graph cannot work out for itself. A
@@ -2946,12 +2946,14 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnShutdown",           "onShutdown",           P::Exec,   false },
         { "OnWindowFocusChanged", "onWindowFocusChanged", P::Bool,   false },
         // The host's anti-cheat made a report (docs/anti-cheat-plan.md §5.4), or
-        // — on a client — the host sent a notice about this very player. Int
-        // payload: the report TICKET, exactly like OnHttpResponse's, because an
-        // event carries one value and a report is a dozen; the anticheat.report*
-        // readers say the rest. No element: it belongs to the Game Instance, the
-        // level script and the Entity the report names, never to a widget.
-        { "OnCheatDetected",      "onCheatDetected",      P::Int,    false },
+        // — on a client — the host sent a notice about this very player. It
+        // carries the AntiCheatReport (Net.AntiCheat's handle, args form so the
+        // pin is typed; same index as the Int it was), because an event carries
+        // one value and a report is a dozen: Net.AntiCheat.AntiCheatReport.* say
+        // the rest. No element: it belongs to the Game Instance, the level script
+        // and the Entity the report names, never to a widget.
+        { "OnCheatDetected",      "onCheatDetected",      P::Exec,   false,
+          { { "Report", P::Int, false, "handle:AntiCheatReport" } } },
         // The multiplayer session's lifecycle (docs/gameplay-replication-plan.md
         // §7.4). Session-wide like OnCheatDetected and with no element, so they
         // belong to the Game Instance and the level script; an entity that wants

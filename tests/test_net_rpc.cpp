@@ -11,6 +11,8 @@
 #include <HorizonScene/Net/RpcRouter.h>
 #include <HorizonScene/Net/ValueWire.h>
 #include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/EngineApi.h>
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
 
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
@@ -1101,4 +1103,76 @@ TEST_CASE("rpc: a function that declares an array parameter accepts an array") {
     pump(rig);
     CHECK(rig.host.session->rpc()->stats().formatMismatch == 1u);
     CHECK(rig.host.session->rpc()->stats().delivered == 1u);
+}
+
+// ─── Engine.Net.AntiCheat on a host with a real roster (Thema 360, step 10) ──
+// The public API names a Player; the anti-cheat speaks connections. A Lua script
+// on the host reports against the joined player through player:report(), and
+// the report it gets back in onCheatDetected names that same Player.
+TEST_CASE("Net.AntiCheat: a Lua script reports a Player and the report names that Player") {
+    Rig rig;
+    const Entity door = authoredEntity(*rig.host.world, "Door");
+    startHost(rig, guardedHost());
+    Peer& client = addClient(rig, 70);
+    pump(rig);
+    REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+    HE::AntiCheat::AntiCheatHost* ac = rig.host.session->antiCheat();
+    REQUIRE(ac != nullptr);
+    REQUIRE(ac->isEnabled());
+
+    ScriptContext lua(*rig.host.world);
+    ScriptContext::HostServices hs;
+    hs.runtime   = &rig.host.runtime;
+    hs.net       = rig.host.session.get();
+    hs.antiCheat = ac;
+    lua.setHostServices(std::move(hs));
+    const std::string src =
+        "Warden = {}\n"
+        "function Warden:watch(door)\n"
+        "  local p = Engine.Net.Session.playerAt(1)\n"
+        "  _G._pid = p.id\n"
+        "  p:setLabel('Mallory')\n"
+        "  p:report('Sight', 25, 'through a wall')\n"
+        "  _G._score = p:score()\n"
+        "  door:net():expectDisplacement(50)\n"
+        "end\n"
+        "function Warden:onCheatDetected(report)\n"
+        "  _G._reported = report:player().id\n"
+        "  _G._rule = report:rule()\n"
+        "  report:respond(Engine.Net.AntiCheat.AntiCheatResponse.Flag)\n"
+        "end\n"
+        "return Warden\n";
+    REQUIRE(lua.loadScript("warden", src));
+    const auto inst = lua.createInstance("warden", door);
+    REQUIRE(inst != 0);
+    REQUIRE(lua.callRpc(inst, "watch", { Value::ofInt(static_cast<int>(door)) }));
+    INFO("lua said: " << lua.lastError());
+
+    // The joined player is a remote Player whose connection the host knows.
+    HE::api::Ctx c{};
+    c.net = rig.host.session.get();
+    c.world = rig.host.world.get();
+    const int roster = HE::api::net::rosterOf(c, static_cast<std::uint32_t>(lua.engine().getGlobalNumber("_pid")));
+    REQUIRE(roster == 2);
+    const int conn = HE::api::net::connectionOf(c, roster);
+    REQUIRE(conn > 0);
+    CHECK(HE::api::net::rosterOfConnection(c, conn) == roster);
+    CHECK(lua.engine().getGlobalNumber("_score") == doctest::Approx(25.0));
+    CHECK(ac->playerScore(static_cast<HE::Net::ConnectionId>(conn)) == doctest::Approx(25.0f));
+    // The door is replicated, so the anti-cheat can name it by its network id.
+    const int net = HE::api::net::netIdOf(c, static_cast<int>(door));
+    CHECK(net != 0);
+    CHECK(HE::api::net::entityOfNetId(c, net) == static_cast<int>(door));
+
+    const AntiCheatEvents::InstanceMap instances{ { static_cast<std::uint32_t>(door), inst } };
+    ac->setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
+        AntiCheatEvents::dispatch(reportId, r, nullptr, rig.host.world.get(), nullptr, nullptr,
+                                  &lua, &instances, nullptr);
+    });
+    REQUIRE(ac->pump() >= 1);
+    CHECK(lua.engine().getGlobalNumber("_reported") == lua.engine().getGlobalNumber("_pid"));
+    CHECK(lua.engine().getGlobalString("_rule") == "Sight");
+    ac->flush();
+    CHECK(ac->isFlagged(static_cast<HE::Net::ConnectionId>(conn)));
+    lua.setHostServices({});
 }

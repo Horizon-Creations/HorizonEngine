@@ -533,7 +533,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 		// note further down, and the only widget between them is a button with an
 		// explicit size, which a wrap column cannot disturb.
 		EditorWidgets::WrapText wrap;
-		ImGui::TextDisabled("The fields a save of this template carries. save.create()");
+		ImGui::TextDisabled("The fields a save of this template carries. SaveGame.create()");
 		ImGui::TextDisabled("seeds them from the defaults; get/set validate against them.");
 		if (ctx.projectManager)
 		{
@@ -542,7 +542,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 			if (isDefault)
 			{
 				ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(120, 210, 140, 255));
-				ImGui::TextUnformatted("Project default â save.create() uses this template.");
+				ImGui::TextUnformatted("Project default â SaveGame.create() uses this template.");
 				ImGui::PopStyleColor();
 			}
 			else if (EditorWidgets::button("Set as Project Default", ImVec2(220.0f, 0.0f)))

@@ -4537,7 +4537,7 @@ TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
 	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);
 	g.findNode(ev)->s = "BeginPlay";
 	const int set = engineNode("Rendering.DLSS.Upscaling.setMode", 200, 20);
-	const int old = engineNode("fs.writeText", 470, 20);
+	const int old = engineNode("clipboard.setText", 470, 20);
 	engineNode("World.Transform.forward", 200, 150);
 	engineNode("World.Entity.findByName", 470, 150);
 	CHECK(g.connect(ev, HcGraphHost::pinRanges(*g.findNode(ev)).execOut0,

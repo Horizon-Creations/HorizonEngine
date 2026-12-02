@@ -274,11 +274,11 @@ public:
     virtual void onWindowFocusChanged(bool focused)
     { fireEvent("OnWindowFocusChanged", 0, Value::ofBool(focused)); }
     // The anti-cheat made a report (or, on a client, the host sent a notice).
-    // The argument is the report TICKET; the anticheat.report* readers say
+    // The argument is the AntiCheatReport; Net.AntiCheat.AntiCheatReport.* say
     // what it holds. No element: it goes to the Game Instance, the level
     // script and the Entity the report names.
     virtual void onCheatDetected(int reportId)
-    { fireEvent("OnCheatDetected", 0, Value::ofInt(reportId)); }
+    { fireEvent("OnCheatDetected", 0, eventArgs({ antiCheatReportValue(reportId) })); }
     // The multiplayer session's lifecycle (Net.Session). The player events carry
     // the Player handle (an object reference), OnDisconnected the enum
     // Net.Session.DisconnectReason; no element on any of them — they belong to
@@ -412,6 +412,7 @@ struct CompiledClassEntry
 // a library built against another layout would call through the wrong vtable.
 // 2: onAnimationFinished(int elem, int property), Context::elementHandle (backlog A).
 // 3: Object::onTimer(const Timer&), Physics::Contact::impulse (backlog C).
-inline constexpr int kNativeClassAbi = 3;
+// 4: Object::onCheatDetected(const AntiCheatReport&), Object::onFileChanged (step 10).
+inline constexpr int kNativeClassAbi = 4;
 
 } // namespace HorizonCode

@@ -421,7 +421,8 @@ bool save()
         prefs::remove(ctx, kPrefsKey);
     else
         prefs::setString(ctx, kPrefsKey, toJson(values()));
-    return true;
+    // An explicit save is the one moment Prefs writes at once (owner answer 80).
+    return prefs::save(ctx);
 }
 
 void resetToDefaults() { replace(Values{}); }

@@ -2094,3 +2094,324 @@ TEST_CASE("Backlog B: the C++ AudioBus constructor warns about an unknown name")
     REQUIRE(said.size() == 1);
     CHECK(said[0].find("NoSuchBus") != std::string::npos);
 }
+
+// ── Engine::Storage (step 10) ────────────────────────────────────────────────
+#include <HorizonScene/StorageEvents.h>
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+// A sandbox in the temp directory (never the player's real one) and a template
+// with a Float, a String, a Vec3, an Enum and a Struct field.
+struct StorageRig
+{
+    ContentManager cm;
+    std::filesystem::path root;
+    std::string oldRoot;
+    static constexpr const char* kStats = "Content/T/StorageStats.hasset";
+    static constexpr const char* kTpl   = "mem://storage_template";
+
+    StorageRig() : root(std::filesystem::temp_directory_path() / "he_engine_storage_test")
+    {
+        (void)HE::api::registry();   // registers the engine enum the Enum field names
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        oldRoot = HE::api::fs::sandboxRoot();
+        HE::api::fs::setSandboxRoot(root.string());
+        HE::api::save::close();
+        HE::StructDef stats;
+        stats.name = "StorageStats"; stats.assetPath = kStats;
+        HE::StructField lvl; lvl.name = "level"; lvl.type = HorizonCode::PinType::Int;
+        lvl.defaultValue = Value::ofInt(1);
+        stats.fields = { lvl };
+        HE::TypeRegistry::instance().registerStruct(stats);
+
+        HE::StructDef tpl;
+        HE::StructField hp; hp.name = "hp"; hp.type = HorizonCode::PinType::Float;
+        hp.defaultValue = Value::ofFloat(100.0f);
+        HE::StructField title; title.name = "title"; title.type = HorizonCode::PinType::String;
+        HE::StructField spawn; spawn.name = "spawn"; spawn.type = HorizonCode::PinType::Vec3;
+        HE::StructField mode; mode.name = "mode"; mode.type = HorizonCode::PinType::Enum;
+        mode.typeName = "engine:Net.AntiCheat.AntiCheatLevel";
+        HE::StructField st; st.name = "stats"; st.type = HorizonCode::PinType::Struct; st.typeName = kStats;
+        tpl.fields = { hp, title, spawn, mode, st };
+        SaveGameTemplateAsset a;
+        a.name = "StorageTemplate";
+        a.path = kTpl;
+        a.json = HE::TypeRegistry::structToJson(tpl);
+        cm.registerSaveGameTemplate(std::move(a));
+        HE::api::save::setDefaultTemplate(kTpl);
+    }
+    ~StorageRig()
+    {
+        HE::api::save::close();
+        HE::api::save::setDefaultTemplate("");
+        HE::TypeRegistry::instance().removeType(kStats);
+        HE::api::fs::setSandboxRoot(oldRoot);
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+};
+} // namespace
+
+TEST_CASE("Engine::Storage::SaveGame: a save in today's file form loads, the Save handle, Vec3 and Enum")
+{
+    StorageRig rig;
+    namespace Sg = Engine::Storage::SaveGame;
+    using Level = Engine::Net::AntiCheat::AntiCheatLevel;
+    // The file shape is unchanged by the rework: a save written before it loads.
+    std::filesystem::create_directories(rig.root / "Saves");
+    std::ofstream(rig.root / "Saves" / "old.json")
+        << R"({"template":"mem://storage_template","fields":{"hp":42,"title":"Ada","spawn":[1,2,3],)"
+           R"("mode":2,"stats":{"__type":"Content/T/StorageStats.hasset","level":7}},"entities":{}})";
+
+    HE::api::Ctx c{};
+    c.content = &rig.cm;
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Save old = Sg::load("old");
+        REQUIRE(old.isValid());
+        CHECK(Sg::activeId() == "old");
+        CHECK(old.number("hp") == doctest::Approx(42.0f));
+        CHECK(old.string("title") == "Ada");
+        CHECK(Sg::vec3("spawn") == Engine::Vec3(1, 2, 3));
+        CHECK(Sg::enumValue("mode", Level::Info) == Level::Confirmed);
+        CHECK(Sg::number("mode") == doctest::Approx(2.0f));      // number still reads an Enum field
+        CHECK(Sg::structValue("stats").find("\"level\":7") != std::string::npos);
+        CHECK_FALSE(Sg::setVec3("hp", Engine::Vec3(0)));            // wrong field type: loud false
+        CHECK(Sg::setVec3("spawn", Engine::Vec3(4, 5, 6)));
+        CHECK(Sg::setEnum("mode", Level::Hard));
+        CHECK(Sg::setStruct("stats", R"({"__type":"Content/T/StorageStats.hasset","level":9})"));
+        CHECK(old.setNumber("hp", 50.0f));
+        CHECK(old.write());
+
+        // Another document makes the old handle stale: it reads its fallback and
+        // writes nothing, instead of acting on the new one.
+        const Engine::Save fresh = Sg::create("fresh");
+        REQUIRE(fresh.isValid());
+        CHECK_FALSE(old.isValid());
+        CHECK(old.number("hp", -1.0f) == doctest::Approx(-1.0f));
+        CHECK_FALSE(old.setNumber("hp", 1.0f));
+        CHECK(fresh.number("hp") == doctest::Approx(100.0f));      // the template default
+        fresh.close();
+        CHECK_FALSE(fresh.isValid());
+        CHECK(Sg::activeId().empty());
+        CHECK_FALSE(Sg::create("bad id").isValid());
+
+        // What was written reads back through load.
+        REQUIRE(Sg::load("old").isValid());
+        CHECK(Sg::number("hp") == doctest::Approx(50.0f));
+        CHECK(Sg::vec3("spawn") == Engine::Vec3(4, 5, 6));
+        CHECK(Sg::enumValue("mode", 0) == 3);
+        CHECK(Sg::structValue("stats").find("\"level\":9") != std::string::npos);
+        CHECK(Sg::list() == std::vector<std::string>{ "old" });
+        CHECK_FALSE(Engine::Entity(0u).saveState());   // no play mode: the member answers false
+    }
+
+    // The registry: create answers the Save, its rows act on it.
+    const auto* create = HE::api::find("Storage.SaveGame.create");
+    REQUIRE(create != nullptr);
+    CHECK(std::string(create->results[0].handle) == "Save");
+    const Value save = create->invoke(c, { Value::ofString("row") }).at(0);
+    CHECK(HE::api::find("Storage.SaveGame.Save.isValid")->invoke(c, { save }).at(0).b);
+    const Value v3 = HE::api::find("Storage.SaveGame.vec3")->invoke(
+        c, { Value::ofString("spawn"), Value::ofVec3({ 9, 9, 9 }) }).at(0);
+    CHECK(v3.v3 == Engine::Vec3(0));   // the field's default, not the fallback
+    CHECK(HE::api::replacementHint("save.getNumber") == "now Storage.SaveGame.number");
+    CHECK(HE::api::replacementHint("entity.saveState") == "now Storage.SaveGame.saveEntityState");
+
+    // Lua: the handle, Vec3, enum members and a struct table.
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ctx.setContentManager(&rig.cm);
+    const bool ran = ctx.engine().exec(
+        "local S = Engine.Storage.SaveGame\n"
+        "local save = S.load('old')\n"
+        "_G._valid = save:isValid() and 1 or 0\n"
+        "_G._hp = save:number('hp')\n"
+        "_G._y = S.vec3('spawn').y\n"
+        "_G._mode = S.enumValue('mode')\n"
+        "_G._hard = Engine.Net.AntiCheat.AntiCheatLevel.Hard\n"
+        "local st = S.structValue('stats')\n"
+        "st.level = st.level + 1\n"
+        "_G._setStruct = S.setStruct('stats', st) and 1 or 0\n"
+        "_G._level = S.structValue('stats').level\n"
+        "save:setString('title', 'Grace')\n"
+        "local other = S.create('lua')\n"
+        "_G._stale = save:isValid() and 0 or 1\n"
+        "_G._title = save:string('title', 'gone')\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_valid") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_hp") == 50.0);
+    CHECK(ctx.engine().getGlobalNumber("_y") == 5.0);
+    CHECK(ctx.engine().getGlobalNumber("_mode") == ctx.engine().getGlobalNumber("_hard"));
+    CHECK(ctx.engine().getGlobalNumber("_setStruct") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_level") == 10.0);
+    CHECK(ctx.engine().getGlobalNumber("_stale") == 1.0);
+    CHECK(ctx.engine().getGlobalString("_title") == "gone");
+}
+
+TEST_CASE("Engine::Storage::Prefs: a set is memory; the interval, save() and a root change write")
+{
+    StorageRig rig;
+    namespace Pr = Engine::Storage::Prefs;
+    const auto file = rig.root / "Prefs.json";
+    HE::api::Ctx c{};
+    {
+        Engine::detail::CallerScope scope(c);
+        Pr::clear();
+        HE::api::prefs::flush();
+        Pr::setString("folder", "/work");
+        Pr::setNumber("width", 1024.0f);
+        Pr::setBool("tips", false);
+        CHECK(Pr::string("folder") == "/work");
+        CHECK(Pr::number("width") == doctest::Approx(1024.0f));
+        CHECK_FALSE(Pr::boolean("tips", true));
+        CHECK(Pr::number("folder", -1.0f) == doctest::Approx(-1.0f));   // another type: the fallback
+    }
+    auto onDisk = [&](const char* key) {
+        std::ifstream in(file);
+        const std::string text((std::istreambuf_iterator<char>(in)), {});
+        return text.find(key) != std::string::npos;
+    };
+    CHECK_FALSE(onDisk("folder"));                       // owner answer 80: no write per set
+    HE::api::prefs::poll(1.0);
+    CHECK_FALSE(onDisk("folder"));                       // the interval is not up
+    HE::api::prefs::poll(1.5);
+    CHECK(onDisk("folder"));                             // …now it is
+
+    CHECK(call("Storage.Prefs.has", { Value::ofString("width") }).at(0).b);
+    call("Storage.Prefs.setString", { Value::ofString("theme"), Value::ofString("dark") });
+    CHECK_FALSE(onDisk("theme"));
+    CHECK(call("Storage.Prefs.save").at(0).b);           // explicit: at once
+    CHECK(onDisk("theme"));
+
+    // A pending change belongs to the root it was made under.
+    call("Storage.Prefs.setString", { Value::ofString("late"), Value::ofString("x") });
+    const auto other = rig.root / "elsewhere";
+    HE::api::fs::setSandboxRoot(other.string());
+    CHECK(onDisk("late"));
+    CHECK_FALSE(call("Storage.Prefs.has", { Value::ofString("late") }).at(0).b);   // the new root's file
+    HE::api::fs::setSandboxRoot(rig.root.string());
+    CHECK(call("Storage.Prefs.string", { Value::ofString("late"), Value::ofString("") }).at(0).s == "x");
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.engine().exec("Engine.Storage.Prefs.setNumber('volume', 0.5)\n"
+                              "_G._v = Engine.Storage.Prefs.number('volume', 1)\n"
+                              "_G._s = Engine.Storage.Prefs.save() and 1 or 0"));
+    CHECK(ctx.engine().getGlobalNumber("_v") == doctest::Approx(0.5));
+    CHECK(ctx.engine().getGlobalNumber("_s") == 1.0);
+    CHECK(onDisk("volume"));
+    call("Storage.Prefs.clear");
+    HE::api::prefs::flush();
+}
+
+TEST_CASE("Engine::Storage::FileSystem: a FileWatch, and onFileChanged in HorizonCode and Lua")
+{
+    StorageRig rig;
+    namespace Fs = Engine::Storage::FileSystem;
+    HE::api::Ctx c{};
+    Engine::FileWatch w;
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(Fs::makeDirectory("notes"));
+        CHECK(Fs::isDirectory("notes"));
+        CHECK(Fs::writeText("notes/a.txt", "hi"));
+        CHECK(Fs::readText("notes/a.txt") == "hi");
+        CHECK(Fs::size("notes/a.txt") == doctest::Approx(2.0));
+        CHECK(Fs::modifiedTime("notes/a.txt") > 0.0);
+        CHECK(Fs::list("notes") == std::vector<std::string>{ "a.txt" });
+        CHECK(Fs::copy("notes/a.txt", "notes/b.txt"));
+        CHECK(Fs::rename("notes/b.txt", "notes/c.txt"));
+        CHECK(Fs::remove("notes/c.txt"));
+        CHECK_FALSE(Fs::exists("notes/c.txt"));
+        CHECK_FALSE(Fs::watch("../outside").isValid());
+        w = Fs::watch("notes");
+        REQUIRE(w.isValid());
+    }
+    CHECK(std::string(HE::api::find("Storage.FileSystem.watch")->results[0].handle) == "FileWatch");
+
+    // The Game Instance's On File Changed and a Lua instance's onFileChanged.
+    using namespace HorizonCode;
+    Graph g;
+    Variable got; got.name = "got"; got.type = PinType::String; g.variables.push_back(got);
+    Node ev; ev.type = NodeType::Event; ev.s = "OnFileChanged"; ev.hasArg = true; ev.propType = PinType::String;
+    const int en = g.addNode(std::move(ev));
+    Node set; set.type = NodeType::SetVariable; set.s = "got"; set.propType = PinType::String;
+    const int sn = g.addNode(std::move(set));
+    REQUIRE(g.connect(en, 0, sn, 0));
+    REQUIRE(g.connect(en, 1, sn, 2));
+    Runtime rt;
+    const InstanceId gi = rt.setGameInstance(std::move(g));
+    REQUIRE(gi != 0);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("ears", "local M = {}\n"
+                                   "function M.onFileChanged(self, path) _G._path = path end\n"
+                                   "return M\n"));
+    const auto ent = world.createEntity("Ears");
+    const auto lua = ctx.createInstance("ears", ent);
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+    const StorageEvents::InstanceMap instances{ { static_cast<uint32_t>(ent), lua } };
+
+    StorageEvents::dispatch(1.1, &rt, &world, &ctx, &instances);   // the baseline scan
+    {
+        Engine::detail::CallerScope scope(c);
+        REQUIRE(Fs::writeText("notes/new.txt", "x"));
+    }
+    int fired = 0;
+    for (int i = 0; i < 3 && fired == 0; ++i) fired = StorageEvents::dispatch(1.1, &rt, &world, &ctx, &instances);
+    CHECK(fired == 1);
+    CHECK(rt.getVariable(gi, "got").s == "notes/new.txt");
+    CHECK(ctx.engine().getGlobalString("_path") == "notes/new.txt");
+
+    // Stopped, the folder is quiet again.
+    w.stop();
+    {
+        Engine::detail::CallerScope scope(c);
+        REQUIRE(Fs::writeText("notes/more.txt", "y"));
+    }
+    CHECK(StorageEvents::dispatch(1.1, &rt, &world, &ctx, &instances) == 0);
+    HE::api::fs::clearWatches();
+}
+
+TEST_CASE("Engine::Net::AntiCheat: the enums, the report's C++ class, the handle table")
+{
+    using L = Engine::Net::AntiCheat::AntiCheatLevel;
+    CHECK(static_cast<int>(L::Info) == static_cast<int>(HE::AntiCheat::Level::Info));
+    CHECK(static_cast<int>(L::Suspect) == static_cast<int>(HE::AntiCheat::Level::Suspect));
+    CHECK(static_cast<int>(L::Confirmed) == static_cast<int>(HE::AntiCheat::Level::Confirmed));
+    CHECK(static_cast<int>(L::Hard) == static_cast<int>(HE::AntiCheat::Level::Hard));
+    // The response bits are the policy's, one to one (HE::AntiCheat::Response).
+    using R = Engine::Net::AntiCheat::AntiCheatResponse;
+    CHECK(static_cast<int>(R::Log) == static_cast<int>(HE::AntiCheat::Log));
+    CHECK(static_cast<int>(R::Event) == static_cast<int>(HE::AntiCheat::Event));
+    CHECK(static_cast<int>(R::Telemetry) == static_cast<int>(HE::AntiCheat::Telemetry));
+    CHECK(static_cast<int>(R::Flag) == static_cast<int>(HE::AntiCheat::Flag));
+    CHECK(static_cast<int>(R::Kick) == static_cast<int>(HE::AntiCheat::Kick));
+    CHECK(static_cast<int>(R::Ban) == static_cast<int>(HE::AntiCheat::Ban));
+    R parsed{};
+    CHECK(Engine::enumFromName("Kick", parsed));
+    CHECK(parsed == R::Kick);
+
+    // Player's members and the entity's net() view reach the anti-cheat rows.
+    for (const auto& [row, member] : std::vector<std::pair<const char*, const char*>>{
+             { "Net.AntiCheat.report", "report" }, { "Net.AntiCheat.setPlayerLabel", "setLabel" },
+             { "Net.AntiCheat.playerScore", "score" } })
+    {
+        const HE::api::HandleRole r = HE::api::handleRoleOf(*HE::api::find(row));
+        REQUIRE(r.handle != nullptr);
+        CHECK(std::string(r.handle->name) == "Player");
+        CHECK(r.name == member);
+    }
+    const HE::api::HandleRole d = HE::api::handleRoleOf(*HE::api::find("Net.AntiCheat.expectDisplacement"));
+    CHECK(d.form == HE::api::HandleForm::View);
+    CHECK(d.name == "net");
+    const HE::api::HandleRole s = HE::api::handleRoleOf(*HE::api::find("Storage.SaveGame.saveEntityState"));
+    CHECK(s.form == HE::api::HandleForm::Method);
+    CHECK(s.name == "saveState");
+}

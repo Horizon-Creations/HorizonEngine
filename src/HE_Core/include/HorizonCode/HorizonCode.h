@@ -1036,6 +1036,14 @@ inline Value timerValue(int timer)
     v.typeName = "handle:Timer";
     return v;
 }
+// OnCheatDetected's one argument, the same way: the report ticket, typed as
+// Net.AntiCheat's AntiCheatReport handle.
+inline Value antiCheatReportValue(int report)
+{
+    Value v = Value::ofInt(report);
+    v.typeName = "handle:AntiCheatReport";
+    return v;
+}
 HE_API const std::vector<EngineEventDesc>& engineEvents();
 HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 // A widget's element event (UI.md: OnClicked … OnDrop): its Event node has an

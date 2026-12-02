@@ -231,35 +231,12 @@ TEST_CASE("ScriptEngine: every handler on an unknown instance fails with the sam
     expectInvalid(engine.callOnStart(bad));
     expectInvalid(engine.callOnUpdate(bad, 0.016f));
     expectInvalid(engine.callOnAnimationNotify(bad, "n"));
-    expectInvalid(engine.callOnCheatDetected(bad, 3));
     expectInvalid(engine.callOnNetEvent(bad, NetScriptEvent::Connected, 0));
     expectInvalid(engine.callOnUIEvent(bad, UIScriptEvent::Click));
     expectInvalid(engine.callInstanceMethod(bad, "f", nullptr));
     // hasInstanceMethod is a question: false, error untouched.
     CHECK_FALSE(engine.hasInstanceMethod(bad, "f"));
     CHECK(engine.lastError().empty());
-}
-
-TEST_CASE("ScriptEngine: the one-integer handlers push their argument as an integer")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("ints",
-        "local M = {}\n"
-        "local function rec(name) return function(self, v) _G[name] = v; _G[name .. 'T'] = math.type(v) end end\n"
-        "M.onCheatDetected  = rec('ch')\n"
-        "return M\n"));
-    const auto id = engine.createInstance("ints");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-
-    // An integer arrives as a Lua integer.
-    CHECK(engine.callOnCheatDetected(id, 7));
-    CHECK(engine.getGlobalNumber("ch") == 7.0);
-    CHECK(engine.getGlobalString("chT") == "integer");
-
-    // A script that defines none of them is a silent no-op for each.
-    REQUIRE(engine.loadScript("none", "return {}"));
-    const auto bare = engine.createInstance("none");
-    CHECK(engine.callOnCheatDetected(bare, 1));
 }
 
 TEST_CASE("ScriptEngine: unload removes script")

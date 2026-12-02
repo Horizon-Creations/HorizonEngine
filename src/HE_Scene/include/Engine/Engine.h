@@ -63,3 +63,8 @@
 #include <Engine/Net/Replication.h>
 #include <Engine/Net/Rpc.h>
 #include <Engine/Net/Http.h>
+#include <Engine/Net/AntiCheat.h>
+#include <Engine/Storage/Prefs.h>
+#include <Engine/Storage/FileSystem.h>
+#include <Engine/Storage/Database.h>
+#include <Engine/Storage/SaveGame.h>

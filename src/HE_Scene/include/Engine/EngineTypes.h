@@ -30,10 +30,15 @@ struct EnumDesc
 {
     std::string              name;
     std::string              path;      // module path, '.'-separated
-    std::vector<std::string> entries;   // entry i has value i
+    std::vector<std::string> entries;   // entry i has value i (1 << i for flags)
     // The TypeRegistry key: "engine:Rendering.DLSS.DLSSUpscalingMode". A member,
     // not computed, so a pin can hold its c_str() for the program's lifetime.
     std::string              key;
+    // Bit flags (Net::AntiCheat::AntiCheatResponse): written by hand with explicit
+    // values, since HE_ENGINE_ENUM numbers 0, 1, 2.
+    bool                     flags = false;
+
+    int valueOf(size_t i) const { return flags ? 1 << i : static_cast<int>(i); }
 
     EnumDesc(const char* n, const char* p, std::string_view list)
         : name(n), path(p), key(std::string("engine:") + p + "." + n)
@@ -67,8 +72,9 @@ const std::string& enumName(E value)
 {
     static const std::string kNone;
     const auto& d = enumDesc(E{});
-    const auto i = static_cast<size_t>(value);
-    return i < d.entries.size() ? d.entries[i] : kNone;
+    for (size_t i = 0; i < d.entries.size(); ++i)
+        if (d.valueOf(i) == static_cast<int>(value)) return d.entries[i];
+    return kNone;
 }
 
 // The value whose name is `name`; false when there is none.
@@ -77,7 +83,7 @@ bool enumFromName(std::string_view name, E& out)
 {
     const auto& d = enumDesc(E{});
     for (size_t i = 0; i < d.entries.size(); ++i)
-        if (d.entries[i] == name) { out = static_cast<E>(i); return true; }
+        if (d.entries[i] == name) { out = static_cast<E>(d.valueOf(i)); return true; }
     return false;
 }
 

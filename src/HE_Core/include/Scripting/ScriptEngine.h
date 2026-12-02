@@ -75,9 +75,6 @@ public:
     // Call script.onClick/onHoverEnter/onHoverExit(self). No-op if not defined.
     bool callOnUIEvent(InstanceId id, UIScriptEvent ev) override;
 
-    // Call script.onCheatDetected(self, reportId) — the anti-cheat made a report
-    // (or the host sent this client a notice). No-op if not defined.
-    bool callOnCheatDetected(InstanceId id, int reportId) override;
     // Call script.onPlayerJoined(self, player) and its five siblings — the
     // multiplayer session's lifecycle. No-op if not defined.
     bool callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg) override;
@@ -152,10 +149,6 @@ private:
     // Shared body of the three notify handlers above: they differ only in the
     // Lua method name they look for.
     bool callNotifyMethod(InstanceId id, const char* method, const std::string& name);
-    // Shared body of the handlers whose only argument is one integer (the four
-    // collision / overlap callbacks, onTimer, onCheatDetected); pushed as a
-    // lua_Integer, which is a long long.
-    bool callIntegerMethod(InstanceId id, const char* method, long long arg);
 
     struct ScriptRef  { int luaRef = -1; };   // LUA_NOREF sentinel
     struct InstanceRef { int luaRef = -1; std::string scriptName; };
