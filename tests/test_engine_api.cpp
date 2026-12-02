@@ -796,7 +796,7 @@ TEST_CASE("Physics: the rows are neutral without a PhysicsWorld")
 
 TEST_CASE("App: quit calls the host's handler, and only warns without one")
 {
-    const auto* row = HE::api::find("app.quit");
+    const auto* row = HE::api::find("Platform.App.quit");
     REQUIRE(row != nullptr);
     CHECK(row->isExec);
     CHECK(row->params.empty());
@@ -818,13 +818,13 @@ TEST_CASE("App: quit calls the host's handler, and only warns without one")
 }
 
 // The other two buttons a window that draws its own frame has to answer for
-// (plan F3). Close was app.quit from the start; these were the two that had
+// (plan F3). Close was Quit Application from the start; these were the two that had
 // nothing behind them.
 TEST_CASE("App: minimize, maximize and isMaximized reach the host's window")
 {
-    const auto* mini = HE::api::find("app.minimize");
-    const auto* maxi = HE::api::find("app.maximize");
-    const auto* isMax = HE::api::find("app.isMaximized");
+    const auto* mini = HE::api::find("Platform.Window.minimize");
+    const auto* maxi = HE::api::find("Platform.Window.setMaximized");
+    const auto* isMax = HE::api::find("Platform.Window.isMaximized");
     REQUIRE(mini != nullptr);
     REQUIRE(maxi != nullptr);
     REQUIRE(isMax != nullptr);
@@ -865,10 +865,10 @@ TEST_CASE("App: minimize, maximize and isMaximized reach the host's window")
 
 TEST_CASE("App: a menu row can be greyed out and ticked by its own id")
 {
-    const auto* setEn = HE::api::find("app.setMenuItemEnabled");
-    const auto* setCh = HE::api::find("app.setMenuItemChecked");
-    const auto* getEn = HE::api::find("app.menuItemEnabled");
-    const auto* getCh = HE::api::find("app.menuItemChecked");
+    const auto* setEn = HE::api::find("Platform.Menu.setItemEnabled");
+    const auto* setCh = HE::api::find("Platform.Menu.setItemChecked");
+    const auto* getEn = HE::api::find("Platform.Menu.isItemEnabled");
+    const auto* getCh = HE::api::find("Platform.Menu.isItemChecked");
     REQUIRE(setEn != nullptr);
     REQUIRE(setCh != nullptr);
     REQUIRE(getEn != nullptr);
@@ -4882,26 +4882,18 @@ TEST_CASE("EngineApi: particle emitter rows are safe on an entity with no emitte
         CHECK_FALSE(HE::api::find(row)->params[0].selfDefault);
 }
 
-// MUTATION: remove any of these names from isScriptGroup's list in
-// EngineApi.cpp — the group vanishes from horizon.<group> in Lua AND Python at
-// once, because both frontends build their tables from this one predicate.
-TEST_CASE("EngineApi: the application groups are script groups")
+// The application groups (clipboard, process, print, window, app, hardware) are
+// Engine.Platform.* public rows now (Platform.md), reached by path in Lua and
+// Python; the old flat groups are gone from both.
+TEST_CASE("EngineApi: the application groups are Engine.Platform's submodules")
 {
-    // The merge analysis found the gap: the plan promises every registry group
-    // lights up in HorizonCode, Lua and Python at the same time, and the first
-    // eight of these were HorizonCode-only. The last three arrived already on
-    // the list. The language halves are in test_scripting_binding and
-    // test_python_scripting; this is the predicate they both hang on. (json,
-    // datetime, timer, widget, theme, dialog, prefs and db are public rows now,
-    // reached by path: Engine.Core.*, Engine.UI.*, Engine.Storage.*.)
-    for (const char* g : { "clipboard",
-                           "process", "print",
-                           // …and the second window (A5), which arrived with
-                           // the same promise attached.
-                           "window" })
+    for (const char* g : { "app", "clipboard", "process", "print", "window", "hardware" })
+        CHECK_FALSE(HE::api::isScriptGroup(g));
+    for (const char* g : { "Platform.App", "Platform.Window", "Platform.Tray", "Platform.Menu",
+                           "Platform.Notification", "Platform.Clipboard", "Platform.Process",
+                           "Platform.Permissions", "Platform.Printing", "Platform.Hardware" })
     {
-        CHECK(HE::api::isScriptGroup(g));
-        // …and the group is not empty, or listing it would expose nothing.
+        INFO(g);
         bool any = false;
         const std::string prefix = std::string(g) + ".";
         for (const HE::api::ApiFn& fn : HE::api::registry())

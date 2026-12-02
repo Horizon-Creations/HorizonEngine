@@ -32,8 +32,9 @@ public:
     void fireInit();
     void fireShutdown();
     // Forward the OS window focus state; fires "OnWindowFocusChanged" (Bool arg)
-    // on a real change while the GameInstance is running.
-    void setWindowFocus(bool focused);
+    // on a real change while the GameInstance is running. True when it fired, so
+    // the host tells the Lua/Python scripts too (PlatformEvents::focusChanged).
+    bool setWindowFocus(bool focused);
 
     bool isRunning() const { return m_running; }
 

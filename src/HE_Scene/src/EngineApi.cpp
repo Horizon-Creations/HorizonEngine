@@ -1893,7 +1893,7 @@ void quit(Ctx& c)
     // means here (an editor tool window, a test rig).
     if (!c.requestQuit)
     {
-        HE_LOG_WARN(Script, "%s", "app.quit: no quit handler bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.App.quit: no quit handler bound by the host — ignored");
         return;
     }
     c.requestQuit();
@@ -1903,7 +1903,7 @@ void setTitle(Ctx& c, const std::string& title)
 {
     if (!c.setWindowTitle)
     {
-        HE_LOG_WARN(Script, "%s", "app.setTitle: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Window.setTitle: no window bound by the host — ignored");
         return;
     }
     c.setWindowTitle(title);
@@ -1913,7 +1913,7 @@ void showTray(Ctx& c, const std::string& tooltip)
 {
     if (!c.showTray)
     {
-        HE_LOG_WARN(Script, "%s", "app.showTray: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.show: no tray bound by the host — ignored");
         return;
     }
     c.showTray(tooltip);
@@ -1923,7 +1923,7 @@ void hideTray(Ctx& c)
 {
     if (!c.hideTray)
     {
-        HE_LOG_WARN(Script, "%s", "app.hideTray: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.hide: no tray bound by the host — ignored");
         return;
     }
     c.hideTray();
@@ -1933,14 +1933,14 @@ void addTrayItem(Ctx& c, const std::string& id, const std::string& label)
 {
     if (!c.addTrayItem)
     {
-        HE_LOG_WARN(Script, "%s", "app.addTrayItem: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.addItem: no tray bound by the host — ignored");
         return;
     }
     // An entry with no id could never be told apart in OnTrayItem, so it is
     // refused here rather than becoming a menu row that does nothing.
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.addTrayItem: an entry needs an id — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.addItem: an entry needs an id — ignored");
         return;
     }
     c.addTrayItem(id, label.empty() ? id : label);
@@ -1950,7 +1950,7 @@ void clearTrayMenu(Ctx& c)
 {
     if (!c.clearTrayMenu)
     {
-        HE_LOG_WARN(Script, "%s", "app.clearTrayMenu: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.clearMenu: no tray bound by the host — ignored");
         return;
     }
     c.clearTrayMenu();
@@ -1960,13 +1960,13 @@ void addMenu(Ctx& c, const std::string& id, const std::string& label)
 {
     if (!c.addMenu)
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenu: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.add: no menu bar bound by the host — ignored");
         return;
     }
     // A menu with no id could never be filled, since addMenuItem names it.
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenu: a menu needs an id — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.add: a menu needs an id — ignored");
         return;
     }
     c.addMenu(id, label.empty() ? id : label);
@@ -1977,12 +1977,12 @@ void addMenuItem(Ctx& c, const std::string& menuId, const std::string& id,
 {
     if (!c.addMenuItem)
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenuItem: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.addItem: no menu bar bound by the host — ignored");
         return;
     }
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenuItem: an entry needs an id — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.addItem: an entry needs an id — ignored");
         return;
     }
     // A chord that does not parse is dropped and SAID, not carried along: it
@@ -1995,7 +1995,7 @@ void addMenuItem(Ctx& c, const std::string& menuId, const std::string& id,
         HE::UIShortcut parsed;
         if (!HE::uiParseShortcut(chord, parsed))
         {
-            HE_LOG_WARN(Script, "app.addMenuItem: '%s' is not a shortcut this engine can "
+            HE_LOG_WARN(Script, "Platform.Menu.addItem: '%s' is not a shortcut this engine can "
                                 "express — entry '%s' gets none",
                         chord.c_str(), id.c_str());
             chord.clear();
@@ -2008,7 +2008,7 @@ void addMenuSeparator(Ctx& c, const std::string& menuId)
 {
     if (!c.addMenuSeparator)
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenuSeparator: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.addSeparator: no menu bar bound by the host — ignored");
         return;
     }
     c.addMenuSeparator(menuId);
@@ -2019,12 +2019,12 @@ void setMenuItemEnabled(Ctx& c, const std::string& id, bool enabled)
     if (!c.setMenuItemEnabled)
     {
         HE_LOG_WARN(Script, "%s",
-                    "app.setMenuItemEnabled: no menu bar bound by the host — ignored");
+                    "Platform.Menu.setItemEnabled: no menu bar bound by the host — ignored");
         return;
     }
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.setMenuItemEnabled: which entry? — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.setItemEnabled: which entry? — ignored");
         return;
     }
     c.setMenuItemEnabled(id, enabled);
@@ -2035,12 +2035,12 @@ void setMenuItemChecked(Ctx& c, const std::string& id, bool checked)
     if (!c.setMenuItemChecked)
     {
         HE_LOG_WARN(Script, "%s",
-                    "app.setMenuItemChecked: no menu bar bound by the host — ignored");
+                    "Platform.Menu.setItemChecked: no menu bar bound by the host — ignored");
         return;
     }
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.setMenuItemChecked: which entry? — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.setItemChecked: which entry? — ignored");
         return;
     }
     c.setMenuItemChecked(id, checked);
@@ -2060,7 +2060,7 @@ void clearMenuBar(Ctx& c)
 {
     if (!c.clearMenuBar)
     {
-        HE_LOG_WARN(Script, "%s", "app.clearMenuBar: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.clear: no menu bar bound by the host — ignored");
         return;
     }
     c.clearMenuBar();
@@ -2071,14 +2071,14 @@ bool notify(Ctx& c, const std::string& title, const std::string& body)
     if (!c.notify)
     {
         HE_LOG_WARN(Script, "%s",
-                    "app.notify: no notification centre bound by the host — ignored");
+                    "Platform.Notification.show: no notification centre bound by the host — ignored");
         return false;
     }
     // A banner with nothing on it is a banner nobody can act on, and every
     // platform draws the title differently when it is missing.
     if (title.empty() && body.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.notify: neither title nor text — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Notification.show: neither title nor text — ignored");
         return false;
     }
     return c.notify(title, body);
@@ -2091,14 +2091,14 @@ void setAutostart(Ctx& c, bool enabled)
 {
     // The permission first: this asks the system to run a program at every
     // login, which is a bigger thing than running one now, not a smaller one.
-    if (!perm::allowed(perm::get().processes, "app.setAutostart")) return;
+    if (!perm::allowed(perm::get().processes, "Platform.App.setAutostart")) return;
     if (!c.setAutostart)
     {
-        HE_LOG_WARN(Script, "%s", "app.setAutostart: no host support — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.App.setAutostart: no host support — ignored");
         return;
     }
     if (!c.setAutostart(enabled))
-        HE_LOG_WARN(Script, "app.setAutostart: the system refused to %s the entry",
+        HE_LOG_WARN(Script, "Platform.App.setAutostart: the system refused to %s the entry",
                     enabled ? "write" : "remove");
 }
 
@@ -2114,7 +2114,7 @@ void setSize(Ctx& c, int width, int height)
 {
     if (!c.setWindowSize)
     {
-        HE_LOG_WARN(Script, "%s", "app.setSize: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Window.setSize: no window bound by the host — ignored");
         return;
     }
     // A window of zero or negative size is not a window. Rejected here rather
@@ -2140,7 +2140,7 @@ void minimize(Ctx& c)
 {
     if (!c.minimizeWindow)
     {
-        HE_LOG_WARN(Script, "%s", "app.minimize: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Window.minimize: no window bound by the host — ignored");
         return;
     }
     c.minimizeWindow();
@@ -2150,7 +2150,7 @@ void maximize(Ctx& c, bool maximized)
 {
     if (!c.setWindowMaximized)
     {
-        HE_LOG_WARN(Script, "%s", "app.maximize: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Window.setMaximized: no window bound by the host — ignored");
         return;
     }
     c.setWindowMaximized(maximized);
@@ -2185,7 +2185,7 @@ int open(Ctx& c, const std::string& title, int width, int height)
         // path to draw into one, which is where the host's own warning names
         // the backend.
         HE_LOG_WARN(Script, "%s",
-            "window.open: no window service bound by the host — nothing opened");
+            "Platform.Window.open: no window service bound by the host — nothing opened");
         return 0;
     }
     // A window of no size is a window nobody can find again. Clamped rather
@@ -2203,13 +2203,13 @@ void close(Ctx& c, int id)
         // 0 is the main window, and closing THAT is app.quit — a different
         // thing with a different name, and not something to reach by accident.
         HE_LOG_WARN(Script, "%s",
-            "window.close: 0 is the main window — use app.quit to end the application");
+            "Window.close: this is the main window — use Platform.App.quit to end the application");
         return;
     }
     if (!c.closeWindow)
     {
         HE_LOG_WARN(Script, "%s",
-            "window.close: no window service bound by the host — ignored");
+            "Window.close: no window service bound by the host — ignored");
         return;
     }
     c.closeWindow(static_cast<uint32_t>(id));
@@ -2223,7 +2223,7 @@ void setTitle(Ctx& c, int id, const std::string& title)
     if (!c.setWindowTitleOf)
     {
         HE_LOG_WARN(Script, "%s",
-            "window.setTitle: no window service bound by the host — ignored");
+            "Window.setTitle: no window service bound by the host — ignored");
         return;
     }
     c.setWindowTitleOf(static_cast<uint32_t>(id), title);
@@ -2235,16 +2235,22 @@ void setSize(Ctx& c, int id, int width, int height)
     if (!c.setWindowSizeOf)
     {
         HE_LOG_WARN(Script, "%s",
-            "window.setSize: no window service bound by the host — ignored");
+            "Window.setSize: no window service bound by the host — ignored");
         return;
     }
     if (width <= 0 || height <= 0)
     {
-        HE_LOG_WARN(Script, "window.setSize: %dx%d is not a size — ignored", width, height);
+        HE_LOG_WARN(Script, "Window.setSize: %dx%d is not a size — ignored", width, height);
         return;
     }
     c.setWindowSizeOf(static_cast<uint32_t>(id),
                       static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+}
+
+glm::vec2 size(Ctx& c, int id)
+{
+    if (id <= 0) return app::size(c);
+    return c.windowSizeOf ? c.windowSizeOf(static_cast<uint32_t>(id)) : glm::vec2(0.0f);
 }
 
 void show(Ctx& c, int id, int widgetId)
@@ -3452,7 +3458,7 @@ RunResult run(Ctx&, const std::string& exe, const std::vector<std::string>& args
               double timeoutSeconds)
 {
     RunResult r;
-    if (!perm::allowed(perm::get().processes, "process.run")) return r;
+    if (!perm::allowed(perm::get().processes, "Platform.Process.run")) return r;
     if (exe.empty()) return r;
 
     HE::Proc::Options o;
@@ -3471,23 +3477,23 @@ RunResult run(Ctx&, const std::string& exe, const std::vector<std::string>& args
     r.out      = res.out;
     r.err      = res.err;
     if (res.launchFailed)
-        HE_LOG_WARN(Config, "process.run: could not start '%s' — is it installed and on PATH?",
+        HE_LOG_WARN(Config, "Platform.Process.run: could not start '%s' — is it installed and on PATH?",
                     exe.c_str());
     else if (res.timedOut)
-        HE_LOG_WARN(Config, "process.run: '%s' was killed after %.0f s", exe.c_str(),
+        HE_LOG_WARN(Config, "Platform.Process.run: '%s' was killed after %.0f s", exe.c_str(),
                     timeoutSeconds > 0.0 ? timeoutSeconds : 30.0);
     return r;
 }
 
 bool openUrl(Ctx&, const std::string& url)
 {
-    if (!perm::allowed(perm::get().processes, "process.openUrl")) return false;
+    if (!perm::allowed(perm::get().processes, "Platform.Process.openUrl")) return false;
     if (url.empty()) return false;
     // SDL's own opener rather than a shelled-out "open"/"xdg-open"/"start": it is
     // the one that already knows what this platform does, and it is not a shell,
     // so a URL with a quote in it is a URL and not an injection.
     if (SDL_OpenURL(url.c_str())) return true;
-    HE_LOG_WARN(Config, "process.openUrl: %s", SDL_GetError());
+    HE_LOG_WARN(Config, "Platform.Process.openUrl: %s", SDL_GetError());
     return false;
 }
 
@@ -4386,7 +4392,7 @@ std::vector<std::string> layoutRows(const std::string& text)
 
 bool toPdf(Ctx&, const std::string& path, const std::string& text, const std::string& title)
 {
-    if (!perm::allowed(perm::get().files, "print.toPdf")) return false;
+    if (!perm::allowed(perm::get().files, "Platform.Printing.toPdf")) return false;
     const std::filesystem::path p = fs::resolved(path);
     if (p.empty()) return false;
 
@@ -4501,10 +4507,10 @@ bool available(Ctx&)
 
 bool file(Ctx& c, const std::string& path)
 {
-    if (!perm::allowed(perm::get().processes, "print.file")) return false;
+    if (!perm::allowed(perm::get().processes, "Platform.Printing.printFile")) return false;
     if (!available(c))
     {
-        HE_LOG_WARN(Config, "%s", "print.file: this build has no spooler to hand a file to.");
+        HE_LOG_WARN(Config, "%s", "Platform.Printing.printFile: this build has no spooler to hand a file to.");
         return false;
     }
     // Its own resolved() as well: printing a file is reading it, and the path
@@ -4524,7 +4530,7 @@ bool file(Ctx& c, const std::string& path)
     o.timeoutMs = 15000;
     const HE::Proc::Result res = HE::Proc::run(o);
     if (!res.ok())
-        HE_LOG_WARN(Config, "print.file: lp returned %d: %s", res.exitCode, res.err.c_str());
+        HE_LOG_WARN(Config, "Platform.Printing.printFile: lp returned %d: %s", res.exitCode, res.err.c_str());
     return res.ok();
 #endif
 }
@@ -5199,17 +5205,6 @@ std::string gpuChoiceNote()
 }
 std::string recommendedPreset()       { return HE::qualityPresetName(HE::recommendQualityPreset(HE::hardwareInfo())); }
 std::string recommendedPresetReason() { return HE::recommendQualityReason(HE::hardwareInfo()); }
-std::vector<std::string> fields()
-{
-    std::vector<std::string> out;
-    for (int i = 0; i < static_cast<int>(HE::HardwareProperty::Count); ++i) out.push_back(HE::hardwarePropertyName(i));
-    return out;
-}
-std::string value(const std::string& field)
-{
-    const int p = HE::hardwarePropertyFromName(field);
-    return p < 0 ? std::string{} : HE::hardwarePropertyText(p);
-}
 std::string info(int property) { return HE::hardwarePropertyText(property); }
 } // namespace hardware
 
@@ -6654,6 +6649,7 @@ const char* engineEnumKey()
         HE::EnumDef def;
         def.name      = d.name;
         def.assetPath = d.key;
+        def.flags     = d.flags;
         for (size_t i = 0; i < d.entries.size(); ++i)
             def.entries.push_back({ d.entries[i], d.valueOf(i), {} });
         HE::TypeRegistry::instance().registerEngineEnum(std::move(def));
@@ -6760,196 +6756,6 @@ const std::vector<ApiFn>& registry()
     {
         std::vector<ApiFn> t;
 
-        // Application — what a main menu's last button does, plus the window an
-        // application owns (docs/he-apps-plan.md A4). A game leaves the window
-        // rows unbound, so they warn once and do nothing there.
-        t.push_back({ "app.quit", "App", true, {}, {}, "HE::api::app::quit",
-            [](Ctx& c, const VV&){ app::quit(c); return VV{}; } });
-        t.push_back({ "app.setTitle", "App", true, {{"title", P::String}}, {}, "HE::api::app::setTitle",
-            [](Ctx& c, const VV& a){ app::setTitle(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "app.setSize", "App", true, {{"width", P::Int}, {"height", P::Int}}, {},
-            "HE::api::app::setSize",
-            [](Ctx& c, const VV& a){ app::setSize(c, aI(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "app.size", "App", false, {}, {{"size", P::Vec2}}, "HE::api::app::size",
-            [](Ctx& c, const VV&){ return VV{ Value::ofVec2(app::size(c)) }; } });
-        t.push_back({ "app.requestRedraw", "App", true, {}, {}, "HE::api::app::requestRedraw",
-            [](Ctx& c, const VV&){ app::requestRedraw(c); return VV{}; } });
-        // The other two title-bar buttons (plan F3). One bool covers maximise
-        // and restore, because one button does both.
-        t.push_back({ "app.minimize", "App", true, {}, {}, "HE::api::app::minimize",
-            [](Ctx& c, const VV&){ app::minimize(c); return VV{}; } });
-        t.push_back({ "app.maximize", "App", true, {{"maximized", P::Bool}}, {},
-            "HE::api::app::maximize",
-            [](Ctx& c, const VV& a){ app::maximize(c, aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.isMaximized", "App", false, {}, {{"maximized", P::Bool}},
-            "HE::api::app::isMaximized",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::isMaximized(c)) }; } });
-        // The tray. Bound by the packaged application and by nothing else, so a
-        // graph previewed in the editor logs once and leaves the menu bar alone.
-        t.push_back({ "app.showTray", "App", true, {{"tooltip", P::String}}, {},
-            "HE::api::app::showTray",
-            [](Ctx& c, const VV& a){ app::showTray(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "app.hideTray", "App", true, {}, {}, "HE::api::app::hideTray",
-            [](Ctx& c, const VV&){ app::hideTray(c); return VV{}; } });
-        t.push_back({ "app.addTrayItem", "App", true,
-            {{"id", P::String}, {"label", P::String}}, {}, "HE::api::app::addTrayItem",
-            [](Ctx& c, const VV& a){ app::addTrayItem(c, aS(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "app.clearTrayMenu", "App", true, {}, {}, "HE::api::app::clearTrayMenu",
-            [](Ctx& c, const VV&){ app::clearTrayMenu(c); return VV{}; } });
-        // A SECOND window (A5). Its own group and not more pins on app.*: pin
-        // indices are what a saved graph holds on to. Unbound in the editor and
-        // on a renderer that cannot draw into one — open answers 0 there.
-        t.push_back({ "window.open", "Window", true,
-            {{"title", P::String}, {"width", P::Int}, {"height", P::Int}},
-            {{"window", P::Int}}, "HE::api::window::open",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofInt(window::open(c, aS(a, 0), aI(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "window.close", "Window", true, {{"window", P::Int}}, {},
-            "HE::api::window::close",
-            [](Ctx& c, const VV& a){ window::close(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "window.setTitle", "Window", true,
-            {{"window", P::Int}, {"title", P::String}}, {}, "HE::api::window::setTitle",
-            [](Ctx& c, const VV& a){ window::setTitle(c, aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "window.setSize", "Window", true,
-            {{"window", P::Int}, {"width", P::Int}, {"height", P::Int}}, {},
-            "HE::api::window::setSize",
-            [](Ctx& c, const VV& a){ window::setSize(c, aI(a, 0), aI(a, 1), aI(a, 2));
-                                     return VV{}; } });
-        t.push_back({ "window.show", "Window", true,
-            {{"window", P::Int}, {"widget", P::Ref}}, {}, "HE::api::window::show",
-            [](Ctx& c, const VV& a){ window::show(c, aI(a, 0), (int)aR(a, 1)); return VV{}; } });
-        // The menu bar, built row by row from a graph.
-        t.push_back({ "app.addMenu", "App", true,
-            {{"id", P::String}, {"label", P::String}}, {}, "HE::api::app::addMenu",
-            [](Ctx& c, const VV& a){ app::addMenu(c, aS(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "app.addMenuItem", "App", true,
-            // The chord goes LAST, so every graph that was drawn before it
-            // existed keeps its three pins where they were and the fourth simply
-            // arrives empty, which is exactly what "no shortcut" is.
-            {{"menu", P::String}, {"id", P::String}, {"label", P::String},
-             {"shortcut", P::String}}, {},
-            "HE::api::app::addMenuItem",
-            [](Ctx& c, const VV& a){ app::addMenuItem(c, aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3)); return VV{}; } });
-        t.push_back({ "app.addMenuSeparator", "App", true, {{"menu", P::String}}, {},
-            "HE::api::app::addMenuSeparator",
-            [](Ctx& c, const VV& a){ app::addMenuSeparator(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "app.clearMenuBar", "App", true, {}, {}, "HE::api::app::clearMenuBar",
-            [](Ctx& c, const VV&){ app::clearMenuBar(c); return VV{}; } });
-        // The two things about a row that change while the program runs. By the
-        // ENTRY's id — the id OnMenuItem carries — not by menu and position.
-        t.push_back({ "app.setMenuItemEnabled", "App", true,
-            {{"id", P::String}, {"enabled", P::Bool}}, {},
-            "HE::api::app::setMenuItemEnabled",
-            [](Ctx& c, const VV& a){ app::setMenuItemEnabled(c, aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "app.setMenuItemChecked", "App", true,
-            {{"id", P::String}, {"checked", P::Bool}}, {},
-            "HE::api::app::setMenuItemChecked",
-            [](Ctx& c, const VV& a){ app::setMenuItemChecked(c, aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "app.menuItemEnabled", "App", false, {{"id", P::String}},
-            {{"enabled", P::Bool}}, "HE::api::app::menuItemEnabled",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(app::menuItemEnabled(c, aS(a, 0))) }; } });
-        t.push_back({ "app.menuItemChecked", "App", false, {{"id", P::String}},
-            {{"checked", P::Bool}}, "HE::api::app::menuItemChecked",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(app::menuItemChecked(c, aS(a, 0))) }; } });
-        // A notification is exec (it does something out there) and answers
-        // whether the system took it, not whether anybody read it.
-        t.push_back({ "app.notify", "App", true,
-            {{"title", P::String}, {"text", P::String}}, {{"shown", P::Bool}},
-            "HE::api::app::notify",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(app::notify(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "app.notifyAvailable", "App", false, {}, {{"available", P::Bool}},
-            "HE::api::app::notifyAvailable",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::notifyAvailable(c)) }; } });
-        t.push_back({ "app.setAutostart", "App", true, {{"enabled", P::Bool}}, {},
-            "HE::api::app::setAutostart",
-            [](Ctx& c, const VV& a){ app::setAutostart(c, aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.autostart", "App", false, {}, {{"enabled", P::Bool}},
-            "HE::api::app::autostart",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::autostart(c)) }; } });
-
-        // Clipboard — the same system clipboard Ctrl+C/V already use in a focused
-        // text field, reachable from a graph.
-        t.push_back({ "clipboard.getText", "Clipboard", false, {}, {{"text", P::String}},
-            "HE::api::clipboard::getText",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(clipboard::getText(c)) }; } });
-        t.push_back({ "clipboard.setText", "Clipboard", true, {{"text", P::String}}, {},
-            "HE::api::clipboard::setText",
-            [](Ctx& c, const VV& a){ clipboard::setText(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "clipboard.hasText", "Clipboard", false, {}, {{"has", P::Bool}},
-            "HE::api::clipboard::hasText",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(clipboard::hasText(c)) }; } });
-
-        // Hardware (Thema 337): what the machine is, read-only. Typed rows for the common values, the summary
-        // as text, and the by-name / by-enum pair for a screen that lists every field.
-        {
-            auto str = [&](const char* id, const char* out, std::string(*fn)(), const char* cpp) {
-                t.push_back({ id, "Hardware", false, {}, {{out, P::String}}, cpp,
-                    [fn](Ctx&, const VV&){ return VV{ Value::ofString(fn()) }; } }); };
-            auto num = [&](const char* id, const char* out, int(*fn)(), const char* cpp) {
-                t.push_back({ id, "Hardware", false, {}, {{out, P::Int}}, cpp,
-                    [fn](Ctx&, const VV&){ return VV{ Value::ofInt(fn()) }; } }); };
-            str("hardware.cpuName",      "name",     hardware::cpuName,      "HE::api::hardware::cpuName");
-            num("hardware.cpuCores",     "cores",    hardware::cpuCores,     "HE::api::hardware::cpuCores");
-            num("hardware.cpuThreads",   "threads",  hardware::cpuThreads,   "HE::api::hardware::cpuThreads");
-            str("hardware.cpuArch",      "arch",     hardware::cpuArch,      "HE::api::hardware::cpuArch");
-            num("hardware.ramTotalMB",   "mb",       hardware::ramTotalMB,   "HE::api::hardware::ramTotalMB");
-            num("hardware.ramFreeMB",    "mb",       hardware::ramFreeMB,    "HE::api::hardware::ramFreeMB");
-            str("hardware.gpuName",      "name",     hardware::gpuName,      "HE::api::hardware::gpuName");
-            str("hardware.gpuVendor",    "vendor",   hardware::gpuVendor,    "HE::api::hardware::gpuVendor");
-            str("hardware.gpuDriver",    "driver",   hardware::gpuDriver,    "HE::api::hardware::gpuDriver");
-            num("hardware.gpuVramMB",    "mb",       hardware::gpuVramMB,    "HE::api::hardware::gpuVramMB");
-            str("hardware.graphicsApi",  "api",      hardware::graphicsApi,  "HE::api::hardware::graphicsApi");
-            str("hardware.osName",       "name",     hardware::osName,       "HE::api::hardware::osName");
-            str("hardware.osVersion",    "version",  hardware::osVersion,    "HE::api::hardware::osVersion");
-            num("hardware.displayWidth", "pixels",   hardware::displayWidth, "HE::api::hardware::displayWidth");
-            num("hardware.displayHeight","pixels",   hardware::displayHeight,"HE::api::hardware::displayHeight");
-            str("hardware.displayName",  "name",     hardware::displayName,  "HE::api::hardware::displayName");
-            str("hardware.summary",      "text",     hardware::summary,      "HE::api::hardware::summary");
-            t.push_back({ "hardware.displayRefreshHz", "Hardware", false, {}, {{"hz", P::Float}}, "HE::api::hardware::displayRefreshHz",
-                [](Ctx&, const VV&){ return VV{ Value::ofFloat(hardware::displayRefreshHz()) }; } });
-            t.push_back({ "hardware.displayScale", "Hardware", false, {}, {{"scale", P::Float}}, "HE::api::hardware::displayScale",
-                [](Ctx&, const VV&){ return VV{ Value::ofFloat(hardware::displayScale()) }; } });
-            t.push_back({ "hardware.hasBattery", "Hardware", false, {}, {{"yes", P::Bool}}, "HE::api::hardware::hasBattery",
-                [](Ctx&, const VV&){ return VV{ Value::ofBool(hardware::hasBattery()) }; } });
-            t.push_back({ "hardware.onBattery", "Hardware", false, {}, {{"yes", P::Bool}}, "HE::api::hardware::onBattery",
-                [](Ctx&, const VV&){ return VV{ Value::ofBool(hardware::onBattery()) }; } });
-            num("hardware.gpuCount", "count", hardware::gpuCount, "HE::api::hardware::gpuCount");
-            str("hardware.activeGpuId", "id", hardware::activeGpuId, "HE::api::hardware::activeGpuId");
-            num("hardware.displayCount", "count", hardware::displayCount, "HE::api::hardware::displayCount");
-            num("hardware.currentDisplayIndex", "index", hardware::currentDisplayIndex, "HE::api::hardware::currentDisplayIndex");
-            t.push_back({ "hardware.displayNames", "Hardware", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::hardware::displayNames",
-                [](Ctx&, const VV&){
-                    Value arr; arr.isArray = true; arr.type = P::String;
-                    for (auto& n : hardware::displayNames()) arr.items.push_back(Value::ofString(std::move(n)));
-                    return VV{ std::move(arr) }; } });
-            t.push_back({ "hardware.displayAt", "Hardware", false, {{"index", P::Int}}, {{"text", P::String}}, "HE::api::hardware::displayAt",
-                [](Ctx&, const VV& a){ return VV{ Value::ofString(hardware::displayAt(aI(a, 0))) }; } });
-            str("hardware.preferredGpu", "id", hardware::preferredGpu, "HE::api::hardware::preferredGpu");
-            str("hardware.gpuChoiceNote", "text", hardware::gpuChoiceNote, "HE::api::hardware::gpuChoiceNote");
-            t.push_back({ "hardware.setPreferredGpu", "Hardware", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::hardware::setPreferredGpu",
-                [](Ctx&, const VV& a){ return VV{ Value::ofBool(hardware::setPreferredGpu(aS(a, 0))) }; } });
-            t.push_back({ "hardware.gpuNames", "Hardware", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::hardware::gpuNames",
-                [](Ctx&, const VV&){
-                    Value arr; arr.isArray = true; arr.type = P::String;
-                    for (auto& n : hardware::gpuNames()) arr.items.push_back(Value::ofString(std::move(n)));
-                    return VV{ std::move(arr) }; } });
-            t.push_back({ "hardware.gpuIds", "Hardware", false, {}, {{"ids", P::String, /*isArray=*/true}}, "HE::api::hardware::gpuIds",
-                [](Ctx&, const VV&){
-                    Value arr; arr.isArray = true; arr.type = P::String;
-                    for (auto& n : hardware::gpuIds()) arr.items.push_back(Value::ofString(std::move(n)));
-                    return VV{ std::move(arr) }; } });
-            t.push_back({ "hardware.gpuAt", "Hardware", false, {{"index", P::Int}}, {{"text", P::String}}, "HE::api::hardware::gpuAt",
-                [](Ctx&, const VV& a){ return VV{ Value::ofString(hardware::gpuAt(aI(a, 0))) }; } });
-            t.push_back({ "hardware.fields", "Hardware", false, {}, {{"fields", P::String, /*isArray=*/true}}, "HE::api::hardware::fields",
-                [](Ctx&, const VV&){
-                    Value arr; arr.isArray = true; arr.type = P::String;
-                    for (auto& n : hardware::fields()) arr.items.push_back(Value::ofString(std::move(n)));
-                    return VV{ std::move(arr) }; } });
-            t.push_back({ "hardware.value", "Hardware", false, {{"field", P::String}}, {{"text", P::String}}, "HE::api::hardware::value",
-                [](Ctx&, const VV& a){ return VV{ Value::ofString(hardware::value(aS(a, 0))) }; } });
-            t.push_back({ "hardware.info", "Hardware", false, { enumP("property", HE::kHardwarePropertyEnum) }, {{"text", P::String}}, "HE::api::hardware::info",
-                [](Ctx&, const VV& a){ return VV{ Value::ofString(hardware::info(aI(a, 0))) }; } });
-        }
         // ── Public engine API (Thema 360): Engine::<Module>::<Submodule>. The id is
         // the C++ path with '.' (scripts spell it the same, under the root Engine).
         {
@@ -8968,45 +8774,208 @@ const std::vector<ApiFn>& registry()
                 [handleOf](Ctx&, const VV& a){ Sh::close(handleOf(a, 0)); return VV{}; });
         }
 
-        // ── Printing ─────────────────────────────────────────────────────────
-        // Two permissions, because these are two different things: writing a
-        // PDF is writing a file, handing one to the spooler is running another
-        // program. `available` is neither and is therefore ungated, like
-        // process.which — an application must be able to say "no printing here"
-        // without first being allowed to print.
-        t.push_back({ "print.toPdf", "Print", true,
-            {{"path", P::String}, {"text", P::String}, {"title", P::String}},
-            {{"ok", P::Bool}}, "HE::api::print::toPdf",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofBool(print::toPdf(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "print.file", "Print", true, {{"path", P::String}}, {{"ok", P::Bool}},
-            "HE::api::print::file",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(print::file(c, aS(a, 0))) }; } });
-        t.push_back({ "print.available", "Print", false, {}, {{"available", P::Bool}},
-            "HE::api::print::available",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(print::available(c)) }; } });
+        // Engine::Platform: the application, its windows, tray, menu bar and
+        // notifications, the clipboard, other programs, the project's
+        // permissions, printing and the machine (Platform.md). Window is an Int
+        // handle (the main window a tag, Window::kMain); the four Process.run
+        // results are ProcessResult's members.
+        {
+            namespace Ap = ::Engine::Platform::App;
+            namespace Wn = ::Engine::Platform::Window;
+            namespace Ww = ::Engine::Platform::Window::Window;
+            namespace Tr = ::Engine::Platform::Tray;
+            namespace Mn = ::Engine::Platform::Menu;
+            namespace Nt = ::Engine::Platform::Notification;
+            namespace Cb = ::Engine::Platform::Clipboard;
+            namespace Pr = ::Engine::Platform::Process;
+            namespace Pm = ::Engine::Platform::Permissions;
+            namespace Pt = ::Engine::Platform::Printing;
+            namespace Hw = ::Engine::Platform::Hardware;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam windowIn = handleP("window", "Window", P::Int);
+            const ApiParam idIn{ "id", P::String }, menuIn{ "menu", P::String }, labelIn{ "label", P::String };
+            auto win = [](const VV& a, size_t k) { return ::Engine::Window(static_cast<uint32_t>(aI(a, k))); };
+            auto W = [](::Engine::Window w) { return VV{ Value::ofInt(static_cast<int>(w.id())) }; };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+            auto F = [](float v) { return VV{ Value::ofFloat(v) }; };
+            auto S = [](std::string v) { return VV{ Value::ofString(std::move(v)) }; };
+            auto L = [](const std::vector<std::string>& v) {
+                Value arr = Value::ofArray(P::String);
+                for (const std::string& s : v) arr.items.push_back(Value::ofString(s));
+                return VV{ std::move(arr) }; };
+            ApiParam namesOut{ "names", P::String }, idsOut{ "ids", P::String };
+            namesOut.isArray = idsOut.isArray = true;
 
-        // ── Running another program ──────────────────────────────────────────
-        // run() returns FOUR values rather than one: a caller that only wanted
-        // to know whether it worked reads `ok`, and one that has to explain a
-        // failure to a person needs the exit code and stderr. Folding them into
-        // a bool would make the second caller shell out a second time to find
-        // out why the first attempt failed.
-        t.push_back({ "process.run", "Process", true,
-            {{"exe", P::String}, {"args", P::String, /*isArray=*/true}, {"timeoutSeconds", P::Float}},
-            {{"ok", P::Bool}, {"exitCode", P::Int}, {"out", P::String}, {"err", P::String}},
-            "HE::api::process::run",
-            [](Ctx& c, const VV& a){
-                std::vector<std::string> args;
-                if (a.size() > 1) for (const Value& v : a[1].items) args.push_back(v.s);
-                const process::RunResult r =
-                    process::run(c, aS(a, 0), args, a.size() > 2 ? (double)a[2].f : 0.0);
-                return VV{ Value::ofBool(r.ok), Value::ofInt(r.exitCode),
-                           Value::ofString(r.out), Value::ofString(r.err) }; } });
-        t.push_back({ "process.openUrl", "Process", true, {{"url", P::String}}, {{"ok", P::Bool}}, "HE::api::process::openUrl",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(process::openUrl(c, aS(a, 0))) }; } });
-        t.push_back({ "process.which", "Process", false, {{"exe", P::String}}, {{"path", P::String}}, "HE::api::process::which",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(process::which(c, aS(a, 0))) }; } });
+            // App: the lifecycle. In the editor quit stops play mode.
+            row("Platform.App.quit", "App", true, {}, {}, [](Ctx&, const VV&){ Ap::quit(); return VV{}; });
+            row("Platform.App.requestRedraw", "App", true, {}, {},
+                [](Ctx&, const VV&){ Ap::requestRedraw(); return VV{}; });
+            row("Platform.App.setAutostart", "App", true, { {"enabled", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Ap::setAutostart(aB(a, 0)); return VV{}; });
+            row("Platform.App.isAutostartEnabled", "App", false, {}, {{"enabled", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Ap::isAutostartEnabled()); });
+
+            // Window: the main window's three title-bar buttons, then any window.
+            row("Platform.Window.open", "Window", true, { {"title", P::String}, {"size", P::Vec2} }, { windowIn },
+                [W](Ctx&, const VV& a){ return W(Wn::open(aS(a, 0), aV2(a, 1))); });
+            row("Platform.Window.main", "Window", false, {}, { windowIn },
+                [W](Ctx&, const VV&){ return W(Wn::main()); });
+            row("Platform.Window.minimize", "Window", true, {}, {},
+                [](Ctx&, const VV&){ Wn::minimize(); return VV{}; });
+            row("Platform.Window.setMaximized", "Window", true, { {"maximized", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Wn::setMaximized(aB(a, 0)); return VV{}; });
+            row("Platform.Window.isMaximized", "Window", false, {}, {{"maximized", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Wn::isMaximized()); });
+            row("Platform.Window.Window.isValid", "Window", false, { windowIn }, {{"valid", P::Bool}},
+                [B, win](Ctx&, const VV& a){ return B(Ww::isValid(win(a, 0))); });
+            row("Platform.Window.Window.close", "Window", true, { windowIn }, {},
+                [win](Ctx&, const VV& a){ Ww::close(win(a, 0)); return VV{}; });
+            row("Platform.Window.Window.setTitle", "Window", true, { windowIn, {"title", P::String} }, {},
+                [win](Ctx&, const VV& a){ Ww::setTitle(win(a, 0), aS(a, 1)); return VV{}; });
+            row("Platform.Window.Window.setSize", "Window", true, { windowIn, {"size", P::Vec2} }, {},
+                [win](Ctx&, const VV& a){ Ww::setSize(win(a, 0), aV2(a, 1)); return VV{}; });
+            row("Platform.Window.Window.size", "Window", false, { windowIn }, {{"size", P::Vec2}},
+                [win](Ctx&, const VV& a){ return VV{ Value::ofVec2(Ww::size(win(a, 0))) }; });
+            row("Platform.Window.Window.show", "Window", true, { windowIn, handleP("widget", "Widget", P::Ref) }, {},
+                [win](Ctx&, const VV& a){ Ww::show(win(a, 0), ::Engine::Widget(aR(a, 1))); return VV{}; });
+
+            // Tray and menu bar: entries by id; choosing one fires onTrayItem / onMenuItem.
+            row("Platform.Tray.show", "Tray", true, { {"tooltip", P::String} }, {},
+                [](Ctx&, const VV& a){ Tr::show(aS(a, 0)); return VV{}; });
+            row("Platform.Tray.hide", "Tray", true, {}, {}, [](Ctx&, const VV&){ Tr::hide(); return VV{}; });
+            row("Platform.Tray.addItem", "Tray", true, { idIn, labelIn }, {},
+                [](Ctx&, const VV& a){ Tr::addItem(aS(a, 0), aS(a, 1)); return VV{}; });
+            row("Platform.Tray.clearMenu", "Tray", true, {}, {}, [](Ctx&, const VV&){ Tr::clearMenu(); return VV{}; });
+            row("Platform.Menu.add", "Menu", true, { idIn, labelIn }, {},
+                [](Ctx&, const VV& a){ Mn::add(aS(a, 0), aS(a, 1)); return VV{}; });
+            // The chord goes last: empty is "no shortcut".
+            row("Platform.Menu.addItem", "Menu", true, { menuIn, idIn, labelIn, {"shortcut", P::String} }, {},
+                [](Ctx&, const VV& a){ Mn::addItem(aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3)); return VV{}; });
+            row("Platform.Menu.addSeparator", "Menu", true, { menuIn }, {},
+                [](Ctx&, const VV& a){ Mn::addSeparator(aS(a, 0)); return VV{}; });
+            row("Platform.Menu.clear", "Menu", true, {}, {}, [](Ctx&, const VV&){ Mn::clear(); return VV{}; });
+            row("Platform.Menu.setItemEnabled", "Menu", true, { idIn, {"enabled", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Mn::setItemEnabled(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("Platform.Menu.setItemChecked", "Menu", true, { idIn, {"checked", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Mn::setItemChecked(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("Platform.Menu.isItemEnabled", "Menu", false, { idIn }, {{"enabled", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Mn::isItemEnabled(aS(a, 0))); });
+            row("Platform.Menu.isItemChecked", "Menu", false, { idIn }, {{"checked", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Mn::isItemChecked(aS(a, 0))); });
+            row("Platform.Notification.show", "Notification", true, { {"title", P::String}, {"text", P::String} },
+                {{"shown", P::Bool}}, [B](Ctx&, const VV& a){ return B(Nt::show(aS(a, 0), aS(a, 1))); });
+            row("Platform.Notification.isAvailable", "Notification", false, {}, {{"available", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Nt::isAvailable()); });
+
+            row("Platform.Clipboard.text", "Clipboard", false, {}, {{"text", P::String}},
+                [S](Ctx&, const VV&){ return S(Cb::text()); });
+            row("Platform.Clipboard.setText", "Clipboard", true, { {"text", P::String} }, {},
+                [](Ctx&, const VV& a){ Cb::setText(aS(a, 0)); return VV{}; });
+            row("Platform.Clipboard.hasText", "Clipboard", false, {}, {{"has", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Cb::hasText()); });
+
+            // run answers four pins, ProcessResult's members: a caller that only
+            // wants "did it work" reads ok, one that explains a failure needs the rest.
+            ApiParam argsIn{ "args", P::String };
+            argsIn.isArray = true;
+            row("Platform.Process.run", "Process", true, { {"exe", P::String}, argsIn, {"timeoutSeconds", P::Float} },
+                { {"ok", P::Bool}, {"exitCode", P::Int}, {"out", P::String}, {"err", P::String} },
+                [](Ctx&, const VV& a){
+                    std::vector<std::string> args;
+                    if (a.size() > 1) for (const Value& v : a[1].items) args.push_back(v.s);
+                    const Pr::ProcessResult r = Pr::run(aS(a, 0), args, aF(a, 2));
+                    return VV{ Value::ofBool(r.ok), Value::ofInt(r.exitCode),
+                               Value::ofString(r.out), Value::ofString(r.err) }; });
+            row("Platform.Process.openUrl", "Process", true, { {"url", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::openUrl(aS(a, 0))); });
+            row("Platform.Process.which", "Process", false, { {"exe", P::String} }, {{"path", P::String}},
+                [S](Ctx&, const VV& a){ return S(Pr::which(aS(a, 0))); });
+
+            row("Platform.Permissions.isFilesGranted", "Permissions", false, {}, {{"granted", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pm::isFilesGranted()); });
+            row("Platform.Permissions.isProcessesGranted", "Permissions", false, {}, {{"granted", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pm::isProcessesGranted()); });
+            row("Platform.Permissions.isNetworkGranted", "Permissions", false, {}, {{"granted", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pm::isNetworkGranted()); });
+
+            // Printing: a PDF is a file ("Files outside the project"), a print job
+            // runs another program ("Run other programs"), isAvailable is neither.
+            row("Platform.Printing.toPdf", "Printing", true,
+                { {"path", P::String}, {"text", P::String}, {"title", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pt::toPdf(aS(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Platform.Printing.printFile", "Printing", true, { {"path", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pt::printFile(aS(a, 0))); });
+            row("Platform.Printing.isAvailable", "Printing", false, {}, {{"available", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pt::isAvailable()); });
+
+            // Hardware: read-only, ungated; unknown reads empty, 0 or Unknown.
+            auto hs = [&](const char* id, const char* out, std::string (*fn)()) {
+                row(id, "Hardware", false, {}, {{out, P::String}}, [S, fn](Ctx&, const VV&){ return S(fn()); }); };
+            auto hi = [&](const char* id, const char* out, int (*fn)()) {
+                row(id, "Hardware", false, {}, {{out, P::Int}}, [I, fn](Ctx&, const VV&){ return I(fn()); }); };
+            hs("Platform.Hardware.cpuName", "name", Hw::cpuName);
+            hi("Platform.Hardware.cpuCores", "cores", Hw::cpuCores);
+            hi("Platform.Hardware.cpuThreads", "threads", Hw::cpuThreads);
+            row("Platform.Hardware.cpuArchitecture", "Hardware", false, {},
+                { engineEnumP<Hw::CpuArchitecture>("architecture") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Hw::cpuArchitecture()) }; });
+            hi("Platform.Hardware.ramTotalMB", "mb", Hw::ramTotalMB);
+            hi("Platform.Hardware.ramFreeMB", "mb", Hw::ramFreeMB);
+            hs("Platform.Hardware.gpuName", "name", Hw::gpuName);
+            row("Platform.Hardware.gpuVendor", "Hardware", false, {}, { engineEnumP<Hw::GpuVendor>("vendor") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Hw::gpuVendor()) }; });
+            hs("Platform.Hardware.gpuDriver", "driver", Hw::gpuDriver);
+            hi("Platform.Hardware.gpuVramMB", "mb", Hw::gpuVramMB);
+            row("Platform.Hardware.graphicsApi", "Hardware", false, {}, { engineEnumP<Hw::GraphicsApi>("api") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Hw::graphicsApi()) }; });
+            hs("Platform.Hardware.osName", "name", Hw::osName);
+            hs("Platform.Hardware.osVersion", "version", Hw::osVersion);
+            row("Platform.Hardware.displaySize", "Hardware", false, {}, {{"pixels", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(Hw::displaySize()) }; });
+            row("Platform.Hardware.displayRefreshRate", "Hardware", false, {}, {{"hz", P::Float}},
+                [F](Ctx&, const VV&){ return F(Hw::displayRefreshRate()); });
+            row("Platform.Hardware.displayScale", "Hardware", false, {}, {{"scale", P::Float}},
+                [F](Ctx&, const VV&){ return F(Hw::displayScale()); });
+            hs("Platform.Hardware.displayName", "name", Hw::displayName);
+            row("Platform.Hardware.hasBattery", "Hardware", false, {}, {{"yes", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Hw::hasBattery()); });
+            row("Platform.Hardware.isOnBattery", "Hardware", false, {}, {{"yes", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Hw::isOnBattery()); });
+            hs("Platform.Hardware.summary", "text", Hw::summary);
+            row("Platform.Hardware.info", "Hardware", false, { engineEnumP<Hw::HardwareProperty>("property") },
+                {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Hw::info(aE<Hw::HardwareProperty>(a, 0))); });
+            hi("Platform.Hardware.displayCount", "count", Hw::displayCount);
+            row("Platform.Hardware.displayNames", "Hardware", false, {}, { namesOut },
+                [L](Ctx&, const VV&){ return L(Hw::displayNames()); });
+            row("Platform.Hardware.displayDescription", "Hardware", false, { {"index", P::Int} }, {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Hw::displayDescription(aI(a, 0))); });
+            hi("Platform.Hardware.currentDisplayIndex", "index", Hw::currentDisplayIndex);
+            hi("Platform.Hardware.gpuCount", "count", Hw::gpuCount);
+            row("Platform.Hardware.gpuNames", "Hardware", false, {}, { namesOut },
+                [L](Ctx&, const VV&){ return L(Hw::gpuNames()); });
+            row("Platform.Hardware.gpuIds", "Hardware", false, {}, { idsOut },
+                [L](Ctx&, const VV&){ return L(Hw::gpuIds()); });
+            row("Platform.Hardware.gpuDescription", "Hardware", false, { {"index", P::Int} }, {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Hw::gpuDescription(aI(a, 0))); });
+            hs("Platform.Hardware.activeGpuId", "id", Hw::activeGpuId);
+            hs("Platform.Hardware.preferredGpu", "id", Hw::preferredGpu);
+            row("Platform.Hardware.setPreferredGpu", "Hardware", true, { {"id", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Hw::setPreferredGpu(aS(a, 0))); });
+            hs("Platform.Hardware.gpuChoiceNote", "text", Hw::gpuChoiceNote);
+        }
 
         // HorizonCode variables from outside a graph (plan §4.5). `entity` is
         // the SUBSCRIBER — the entity whose Lua/Python script hears
@@ -9321,31 +9290,40 @@ const std::vector<ApiFn>& registry()
             { "UI.WidgetElement.animateVec2", "Animate Vec2" },
             { "UI.WidgetElement.stopAnimation", "Stop Animating Property" },
             { "UI.WidgetElement.stopAllAnimations", "Stop All Element Animations" },
-            { "app.quit", "Quit Game" },
-            { "app.setTitle", "Set Window Title" }, { "app.setSize", "Set Window Size" },
-            { "app.size", "Get Window Size" },      { "app.requestRedraw", "Request Redraw" },
-            { "app.minimize", "Minimize Window" },   { "app.maximize", "Maximize Window" },
-            { "app.isMaximized", "Is Window Maximized" },
-            { "app.showTray", "Show Tray Icon" },    { "app.hideTray", "Hide Tray Icon" },
-            { "app.addTrayItem", "Add Tray Item" },  { "app.clearTrayMenu", "Clear Tray Menu" },
-            { "app.addMenu", "Add Menu" },           { "app.addMenuItem", "Add Menu Item" },
-            { "app.addMenuSeparator", "Add Menu Separator" },
-            { "app.notify", "Notify" },
-            { "app.notifyAvailable", "Notifications Available" },
-            { "app.clearMenuBar", "Clear Menu Bar" },
-            { "app.setMenuItemEnabled", "Set Menu Item Enabled" },
-            { "app.setMenuItemChecked", "Set Menu Item Checked" },
-            { "app.menuItemEnabled", "Is Menu Item Enabled" },
-            { "app.menuItemChecked", "Is Menu Item Checked" },
-            { "app.setAutostart", "Set Start at Login" },
-            { "app.autostart", "Starts at Login" },
-            { "window.open", "Open Window" },        { "window.close", "Close Window" },
-            { "window.setTitle", "Set Title Of Window" },
-            { "window.setSize", "Set Size Of Window" },
-            { "window.show", "Show Widget In Window" },
-            { "clipboard.getText", "Get Clipboard Text" },
-            { "clipboard.setText", "Set Clipboard Text" },
-            { "clipboard.hasText", "Has Clipboard Text" },
+            { "Platform.App.quit", "Quit Application" },
+            { "Platform.App.requestRedraw", "Request Redraw" },
+            { "Platform.App.setAutostart", "Set Start at Login" },
+            { "Platform.App.isAutostartEnabled", "Starts at Login" },
+            { "Platform.Window.open", "Open Window" },          { "Platform.Window.main", "Main Window" },
+            { "Platform.Window.minimize", "Minimize Window" },  { "Platform.Window.setMaximized", "Maximize Window" },
+            { "Platform.Window.isMaximized", "Is Window Maximized" },
+            { "Platform.Window.Window.isValid", "Is Window Valid" },
+            { "Platform.Window.Window.close", "Close Window" },
+            { "Platform.Window.Window.setTitle", "Set Window Title" },
+            { "Platform.Window.Window.setSize", "Set Window Size" },
+            { "Platform.Window.Window.size", "Get Window Size" },
+            { "Platform.Window.Window.show", "Show Widget In Window" },
+            { "Platform.Tray.show", "Show Tray Icon" },         { "Platform.Tray.hide", "Hide Tray Icon" },
+            { "Platform.Tray.addItem", "Add Tray Item" },       { "Platform.Tray.clearMenu", "Clear Tray Menu" },
+            { "Platform.Menu.add", "Add Menu" },                { "Platform.Menu.addItem", "Add Menu Item" },
+            { "Platform.Menu.addSeparator", "Add Menu Separator" },
+            { "Platform.Menu.clear", "Clear Menu Bar" },
+            { "Platform.Menu.setItemEnabled", "Set Menu Item Enabled" },
+            { "Platform.Menu.setItemChecked", "Set Menu Item Checked" },
+            { "Platform.Menu.isItemEnabled", "Is Menu Item Enabled" },
+            { "Platform.Menu.isItemChecked", "Is Menu Item Checked" },
+            { "Platform.Notification.show", "Notify" },
+            { "Platform.Notification.isAvailable", "Notifications Available" },
+            { "Platform.Clipboard.text", "Get Clipboard Text" },
+            { "Platform.Clipboard.setText", "Set Clipboard Text" },
+            { "Platform.Clipboard.hasText", "Has Clipboard Text" },
+            { "Platform.Process.run", "Run Program" },          { "Platform.Process.openUrl", "Open URL" },
+            { "Platform.Process.which", "Find Program" },
+            { "Platform.Permissions.isFilesGranted", "Is File Access Granted" },
+            { "Platform.Permissions.isProcessesGranted", "Is Process Access Granted" },
+            { "Platform.Permissions.isNetworkGranted", "Is Network Access Granted" },
+            { "Platform.Printing.toPdf", "Write PDF" },         { "Platform.Printing.printFile", "Print File" },
+            { "Platform.Printing.isAvailable", "Printing Available" },
             { "Core.Json.string", "JSON Get String" }, { "Core.Json.number", "JSON Get Number" },
             { "Core.Json.boolean", "JSON Get Bool" },     { "Core.Json.has", "JSON Has" },
             { "Core.Json.count", "JSON Array Count" },
@@ -9375,36 +9353,38 @@ const std::vector<ApiFn>& registry()
             { "Settings.Controls.mouseLookSensitivity", "Get Mouse Look Sensitivity" },
             { "Settings.Controls.setMouseLookInvertY", "Set Invert Mouse Look" },
             { "Settings.Controls.isMouseLookInvertY", "Get Invert Mouse Look" },
-            { "hardware.cpuName", "Get CPU Name" },
-            { "hardware.cpuCores", "Get CPU Cores" },
-            { "hardware.cpuThreads", "Get CPU Threads" },
-            { "hardware.cpuArch", "Get CPU Architecture" },
-            { "hardware.ramTotalMB", "Get RAM Total" },
-            { "hardware.ramFreeMB", "Get RAM Free" },
-            { "hardware.gpuName", "Get GPU Name" },
-            { "hardware.gpuVendor", "Get GPU Vendor" },
-            { "hardware.gpuDriver", "Get GPU Driver" },
-            { "hardware.gpuVramMB", "Get GPU Memory" },
-            { "hardware.graphicsApi", "Get Graphics API" },
-            { "hardware.osName", "Get OS Name" },
-            { "hardware.osVersion", "Get OS Version" },
-            { "hardware.displayWidth", "Get Display Width" },
-            { "hardware.displayHeight", "Get Display Height" },
-            { "hardware.displayRefreshHz", "Get Display Refresh Rate" },
-            { "hardware.displayScale", "Get Display Scale" },
-            { "hardware.displayName", "Get Display Name" },
-            { "hardware.hasBattery", "Has Battery" },
-            { "hardware.onBattery", "Is On Battery" },
-            { "hardware.summary", "Get Hardware Summary" },
-            { "hardware.gpuCount", "Get GPU Count" }, { "hardware.activeGpuId", "Get Active GPU Id" },
-            { "hardware.preferredGpu", "Get Preferred GPU" }, { "hardware.setPreferredGpu", "Set Preferred GPU" },
-            { "hardware.gpuChoiceNote", "Get GPU Choice Note" },
-            { "hardware.displayCount", "Get Display Count" }, { "hardware.currentDisplayIndex", "Get Current Display Index" },
-            { "hardware.displayNames", "Display Names" }, { "hardware.displayAt", "Get Display At" },
-            { "hardware.gpuNames", "GPU Names" }, { "hardware.gpuIds", "GPU Ids" }, { "hardware.gpuAt", "Get GPU At" },
-            { "hardware.fields", "Hardware Fields" },
-            { "hardware.value", "Get Hardware Value" },
-            { "hardware.info", "Get Hardware Info" },
+            { "Platform.Hardware.cpuName", "Get CPU Name" },
+            { "Platform.Hardware.cpuCores", "Get CPU Cores" },
+            { "Platform.Hardware.cpuThreads", "Get CPU Threads" },
+            { "Platform.Hardware.cpuArchitecture", "Get CPU Architecture" },
+            { "Platform.Hardware.ramTotalMB", "Get RAM Total" },
+            { "Platform.Hardware.ramFreeMB", "Get RAM Free" },
+            { "Platform.Hardware.gpuName", "Get GPU Name" },
+            { "Platform.Hardware.gpuVendor", "Get GPU Vendor" },
+            { "Platform.Hardware.gpuDriver", "Get GPU Driver" },
+            { "Platform.Hardware.gpuVramMB", "Get GPU Memory" },
+            { "Platform.Hardware.graphicsApi", "Get Graphics API" },
+            { "Platform.Hardware.osName", "Get OS Name" },
+            { "Platform.Hardware.osVersion", "Get OS Version" },
+            { "Platform.Hardware.displaySize", "Get Display Size" },
+            { "Platform.Hardware.displayRefreshRate", "Get Display Refresh Rate" },
+            { "Platform.Hardware.displayScale", "Get Display Scale" },
+            { "Platform.Hardware.displayName", "Get Display Name" },
+            { "Platform.Hardware.hasBattery", "Has Battery" },
+            { "Platform.Hardware.isOnBattery", "Is On Battery" },
+            { "Platform.Hardware.summary", "Get Hardware Summary" },
+            { "Platform.Hardware.info", "Get Hardware Info" },
+            { "Platform.Hardware.gpuCount", "Get GPU Count" },
+            { "Platform.Hardware.activeGpuId", "Get Active GPU Id" },
+            { "Platform.Hardware.preferredGpu", "Get Preferred GPU" },
+            { "Platform.Hardware.setPreferredGpu", "Set Preferred GPU" },
+            { "Platform.Hardware.gpuChoiceNote", "Get GPU Choice Note" },
+            { "Platform.Hardware.displayCount", "Get Display Count" },
+            { "Platform.Hardware.currentDisplayIndex", "Get Current Display Index" },
+            { "Platform.Hardware.displayNames", "Display Names" },
+            { "Platform.Hardware.displayDescription", "Get Display Description" },
+            { "Platform.Hardware.gpuNames", "GPU Names" }, { "Platform.Hardware.gpuIds", "GPU Ids" },
+            { "Platform.Hardware.gpuDescription", "Get GPU Description" },
             
             
             
@@ -9526,8 +9506,6 @@ const std::vector<ApiFn>& registry()
             { "Storage.FileSystem.watch", "Watch File" },
             { "Storage.FileSystem.FileWatch.isValid", "Is Watching File" },
             { "Storage.FileSystem.FileWatch.stop", "Stop Watching File" },
-            { "print.toPdf", "Write PDF" },        { "print.file", "Print File" },
-            { "print.available", "Printing Available" },
             { "Storage.Database.open", "Open Database" },
             { "Storage.Database.Connection.isValid", "Is Database Open" },
             { "Storage.Database.Connection.close", "Close Database" },
@@ -9539,8 +9517,6 @@ const std::vector<ApiFn>& registry()
             { "Core.Timer.after", "Timer After" },      { "Core.Timer.every", "Timer Every" },
             { "Core.Timer.cancel", "Cancel Timer" },    { "Core.Timer.isActive", "Timer Is Running" },
             { "Core.Timer.cancelAll", "Cancel All Timers" },
-            { "process.run", "Run Program" },      { "process.openUrl", "Open URL" },
-            { "process.which", "Find Program" },
             { "Net.AntiCheat.expectDisplacement", "Expect Displacement" },
             { "Net.AntiCheat.report", "Report Observation" },
             { "Net.AntiCheat.setPlayerLabel", "Set Player Label" },
@@ -9802,14 +9778,9 @@ const std::vector<ApiFn>& registry()
         }
 
         // ── Fourth post-pass: how generated C++ calls each row (CppForm) ─────
-        // Ctx unless named here. Whole groups first: these namespaces are plain
-        // functions over process-wide state and none of their rows takes a Ctx.
-        // A wrong entry is not a silent
-        // mistake: test_engine_api_direct.cpp calls every row in the form named
-        // here, so it stops compiling.
-        static constexpr const char* kFreeGroups[] = {
-            "hardware",
-        };
+        // Ctx unless named here. A wrong entry is not a silent mistake:
+        // test_engine_api_direct.cpp calls every row in the form named here, so
+        // it stops compiling.
         // `invoke` does more than forward, so a direct call would need a second
         // marshalling written somewhere else — exactly what this table exists to
         // prevent. These stay on hc::callApi:
@@ -9844,13 +9815,7 @@ const std::vector<ApiFn>& registry()
         };
         for (auto& fn : t)
         {
-            const std::string_view id = fn.id;
-            const std::string_view group = id.substr(0, id.find('.'));
-            bool freeGroup = false;
-            for (const char* g : kFreeGroups)
-                if (group == g) { freeGroup = true; break; }
             if (named(fn.id, kThunkRows))                     fn.cppForm = CppForm::Thunk;
-            else if (freeGroup)                              fn.cppForm = CppForm::Free;
             // The public API (Engine::…) never takes a Ctx: it reads the caller's
             // through Engine's ambient context, so every one of its rows is Free.
             else if (isEngineApiId(fn.id))                    fn.cppForm = CppForm::Free;
@@ -9974,6 +9939,8 @@ const std::vector<EngineHandle>& engineHandles()
         { "FileWatch", "Storage.FileSystem.FileWatch", {} },
         { "Connection", "Storage.Database.Connection", {} },
         { "Save", "Storage.SaveGame.Save", {} },
+        // A window (Platform.md): Window.main() and open() hand it out.
+        { "Window", "Platform.Window.Window", {} },
     };
     return k;
 }
@@ -10024,36 +9991,11 @@ bool isScriptGroup(std::string_view group)
 {
     static constexpr std::string_view kGroups[] = {
                                                     "camera",
-                                                    "app",
-                                                    // The eight groups the application work
-                                                    // (docs/he-apps-plan.md) added. They were
-                                                    // HorizonCode-only until the merge analysis
-                                                    // found the gap: the plan promises every
-                                                    // registry group "lights up in HorizonCode,
-                                                    // Lua and Python at the same time", and for
-                                                    // these it did not. Nothing else was needed —
-                                                    // the two frontends build their tables from
-                                                    // this list alone. (ui, widget, theme, dialog
-                                                    // and cursor are Engine.UI.* public rows now.)
-                                                    // "clipboard" and "process" are gated by the
-                                                    // project's permissions either way
-                                                    // (perm::allowed), so listing them here opens
-                                                    // no door the project did not open.
-                                                    "clipboard", "process",
+                                                    // (app, window, clipboard, process, print and
+                                                    // hardware are Engine.Platform.* public rows now.)
                                                     // "settings" is the store behind a settings
-                                                    // menu: volume, save and reset. Its other
-                                                    // rows are filed under input, camera and app.
+                                                    // menu: volume, save and reset.
                                                     "settings",
-                                                    // "hardware": what a settings or about screen shows about the machine
-                                                    "hardware",
-                                                    // "print": writing a PDF by hand from
-                                                    // Lua is not a workaround, it is a project.
-                                                    "print",
-                                                    // "window" is the second window (A5). No flat
-                                                    // twin either: without it a Lua application can
-                                                    // build a tool panel and never put it anywhere
-                                                    // but on top of its own main page.
-                                                    "window",
                                                     // "hc" exists FOR the text languages: it
                                                     // is how a Lua or Python script hears a
                                                     // HorizonCode variable change (plan §4.5).

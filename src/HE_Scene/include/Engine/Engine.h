@@ -68,3 +68,13 @@
 #include <Engine/Storage/FileSystem.h>
 #include <Engine/Storage/Database.h>
 #include <Engine/Storage/SaveGame.h>
+#include <Engine/Platform/App.h>
+#include <Engine/Platform/Window.h>
+#include <Engine/Platform/Tray.h>
+#include <Engine/Platform/Menu.h>
+#include <Engine/Platform/Notification.h>
+#include <Engine/Platform/Clipboard.h>
+#include <Engine/Platform/Process.h>
+#include <Engine/Platform/Permissions.h>
+#include <Engine/Platform/Printing.h>
+#include <Engine/Platform/Hardware.h>

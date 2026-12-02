@@ -176,6 +176,9 @@ TEST_CASE("hardware info: GPU vendor names from PCI ids and from API text")
 
 #include <HorizonScene/EngineApi.h>
 #include <Types/TypeRegistry.h>
+#include <Engine/Context.h>   // CallerScope: the C++ form in the caller's context
+#include <Engine/Platform/Hardware.h>
+namespace HW = Engine::Platform::Hardware;
 
 namespace
 {
@@ -205,27 +208,38 @@ TEST_CASE("hardware rows: every value reads what the module holds")
     RestoreProvider restore;
     installFullFake();
     using HorizonCode::Value;
-    CHECK(callRow("hardware.cpuName")[0].s == "Test CPU 9000");
-    CHECK(callRow("hardware.cpuCores")[0].i == 8);
-    CHECK(callRow("hardware.cpuThreads")[0].i == 16);
-    CHECK(callRow("hardware.cpuArch")[0].s == "x64");
-    CHECK(callRow("hardware.ramTotalMB")[0].i == 32768);
-    CHECK(callRow("hardware.ramFreeMB")[0].i == 12000);
-    CHECK(callRow("hardware.gpuName")[0].s == "Test GPU 4070");
-    CHECK(callRow("hardware.gpuVendor")[0].s == "NVIDIA");
-    CHECK(callRow("hardware.gpuDriver")[0].s == "621.01");
-    CHECK(callRow("hardware.gpuVramMB")[0].i == 12010);
-    CHECK(callRow("hardware.graphicsApi")[0].s == "D3D12");
-    CHECK(callRow("hardware.osName")[0].s == "Windows 11");
-    CHECK(callRow("hardware.osVersion")[0].s == "Windows 11 (10.0 build 26300)");
-    CHECK(callRow("hardware.displayWidth")[0].i == 2560);
-    CHECK(callRow("hardware.displayHeight")[0].i == 1440);
-    CHECK(callRow("hardware.displayRefreshHz")[0].f == doctest::Approx(59.94f));
-    CHECK(callRow("hardware.displayScale")[0].f == doctest::Approx(1.25f));
-    CHECK(callRow("hardware.displayName")[0].s == "Test Monitor");
-    CHECK(callRow("hardware.hasBattery")[0].b);
-    CHECK_FALSE(callRow("hardware.onBattery")[0].b);
-    CHECK(callRow("hardware.summary")[0].s.find("GPU: Test GPU 4070") != std::string::npos);
+    CHECK(callRow("Platform.Hardware.cpuName")[0].s == "Test CPU 9000");
+    CHECK(callRow("Platform.Hardware.cpuCores")[0].i == 8);
+    CHECK(callRow("Platform.Hardware.cpuThreads")[0].i == 16);
+    CHECK(callRow("Platform.Hardware.cpuArchitecture")[0].i == static_cast<int>(HW::CpuArchitecture::X64));
+    CHECK(callRow("Platform.Hardware.ramTotalMB")[0].i == 32768);
+    CHECK(callRow("Platform.Hardware.ramFreeMB")[0].i == 12000);
+    CHECK(callRow("Platform.Hardware.gpuName")[0].s == "Test GPU 4070");
+    CHECK(callRow("Platform.Hardware.gpuVendor")[0].i == static_cast<int>(HW::GpuVendor::Nvidia));
+    CHECK(callRow("Platform.Hardware.gpuDriver")[0].s == "621.01");
+    CHECK(callRow("Platform.Hardware.gpuVramMB")[0].i == 12010);
+    CHECK(callRow("Platform.Hardware.graphicsApi")[0].i == static_cast<int>(HW::GraphicsApi::D3D12));
+    CHECK(callRow("Platform.Hardware.osName")[0].s == "Windows 11");
+    CHECK(callRow("Platform.Hardware.osVersion")[0].s == "Windows 11 (10.0 build 26300)");
+    CHECK(callRow("Platform.Hardware.displaySize")[0].v2.x == doctest::Approx(2560.0f));
+    CHECK(callRow("Platform.Hardware.displaySize")[0].v2.y == doctest::Approx(1440.0f));
+    CHECK(callRow("Platform.Hardware.displayRefreshRate")[0].f == doctest::Approx(59.94f));
+    CHECK(callRow("Platform.Hardware.displayScale")[0].f == doctest::Approx(1.25f));
+    CHECK(callRow("Platform.Hardware.displayName")[0].s == "Test Monitor");
+    CHECK(callRow("Platform.Hardware.hasBattery")[0].b);
+    CHECK_FALSE(callRow("Platform.Hardware.isOnBattery")[0].b);
+    CHECK(callRow("Platform.Hardware.summary")[0].s.find("GPU: Test GPU 4070") != std::string::npos);
+
+    // C++ reads the same, typed: an unknown vendor/API/arch is Unknown, never a guess.
+    HE::api::Ctx c{};
+    Engine::detail::CallerScope scope(c);
+    CHECK(HW::displaySize() == Engine::Vec2(2560.0f, 1440.0f));
+    CHECK(HW::gpuVendor() == HW::GpuVendor::Nvidia);
+    HE::GpuInfo odd;
+    odd.name = "Odd GPU"; odd.vendor = "Matrox"; odd.api = "Glide";
+    HE::setGpuInfo(odd);
+    CHECK(HW::gpuVendor() == HW::GpuVendor::Unknown);
+    CHECK(HW::graphicsApi() == HW::GraphicsApi::Unknown);
 }
 
 TEST_CASE("hardware rows: by name and by enum, unknown values read empty")
@@ -234,38 +248,36 @@ TEST_CASE("hardware rows: by name and by enum, unknown values read empty")
     installFullFake();
     using HorizonCode::Value;
 
-    const auto fields = callRow("hardware.fields");
-    REQUIRE(fields.size() == 1);
-    CHECK(fields[0].isArray);
-    REQUIRE(fields[0].items.size() == static_cast<size_t>(HE::HardwareProperty::Count));
-    CHECK(fields[0].items.front().s == "CpuName");
-    CHECK(fields[0].items.back().s == "OnBattery");
-
-    CHECK(callRow("hardware.value", { Value::ofString("GpuName") })[0].s == "Test GPU 4070");
-    CHECK(callRow("hardware.value", { Value::ofString("gpuvramMB") })[0].s == "12010");   // not case sensitive
-    CHECK(callRow("hardware.value", { Value::ofString("DisplayRefreshHz") })[0].s == "59.94");
-    CHECK(callRow("hardware.value", { Value::ofString("DisplayScale") })[0].s == "1.25");
-    CHECK(callRow("hardware.value", { Value::ofString("HasBattery") })[0].s == "true");
-    CHECK(callRow("hardware.value", { Value::ofString("Nonsense") })[0].s.empty());
-
-    // The enum pin: ordinal -> text, the same strings.
-    CHECK(callRow("hardware.info", { Value::ofInt(static_cast<int>(HE::HardwareProperty::CpuName)) })[0].s == "Test CPU 9000");
-    CHECK(callRow("hardware.info", { Value::ofInt(static_cast<int>(HE::HardwareProperty::RamTotalMB)) })[0].s == "32768");
-    CHECK(callRow("hardware.info", { Value::ofInt(999) })[0].s.empty());
+    // The enum pin (Platform.Hardware.HardwareProperty, replacing the by-name
+    // fields/value pair): ordinal -> text.
+    auto info = [](HW::HardwareProperty p) { return callRow("Platform.Hardware.info", { Value::ofInt(static_cast<int>(p)) })[0].s; };
+    CHECK(info(HW::HardwareProperty::CpuName) == "Test CPU 9000");
+    CHECK(info(HW::HardwareProperty::RamTotalMB) == "32768");
+    CHECK(info(HW::HardwareProperty::GpuName) == "Test GPU 4070");
+    CHECK(info(HW::HardwareProperty::GpuVramMB) == "12010");
+    CHECK(info(HW::HardwareProperty::DisplayRefreshHz) == "59.94");
+    CHECK(info(HW::HardwareProperty::DisplayScale) == "1.25");
+    CHECK(info(HW::HardwareProperty::HasBattery) == "true");
+    CHECK(callRow("Platform.Hardware.info", { Value::ofInt(999) })[0].s.empty());
 
     // Nothing handed over yet = empty, not a made-up zero.
     HE::setHardwareProvider(makeFake());
-    CHECK(callRow("hardware.gpuName")[0].s.empty());
-    CHECK(callRow("hardware.gpuVramMB")[0].i == 0);
-    CHECK(callRow("hardware.displayWidth")[0].i == 0);
-    CHECK(callRow("hardware.displayScale")[0].f == doctest::Approx(0.0f));
-    CHECK(callRow("hardware.value", { Value::ofString("DisplayRefreshHz") })[0].s.empty());
+    CHECK(callRow("Platform.Hardware.gpuName")[0].s.empty());
+    CHECK(callRow("Platform.Hardware.gpuVramMB")[0].i == 0);
+    CHECK(callRow("Platform.Hardware.displaySize")[0].v2.x == doctest::Approx(0.0f));
+    CHECK(callRow("Platform.Hardware.displayScale")[0].f == doctest::Approx(0.0f));
+    CHECK(info(HW::HardwareProperty::DisplayRefreshHz).empty());
+    CHECK(callRow("Platform.Hardware.graphicsApi")[0].i == static_cast<int>(HW::GraphicsApi::Unknown));
 }
 
-TEST_CASE("hardware rows: the built-in HorizonCode enum carries the property names in order")
+TEST_CASE("hardware rows: the HardwareProperty enum carries the property names in order")
 {
+    // Platform.Hardware.HardwareProperty mirrors HE::HardwareProperty one to one;
+    // the pre-360 built-in engine:HardwareProperty is gone.
+    REQUIRE(HE::api::find("Platform.Hardware.info") != nullptr);
     HE::EnumDef def;
-    REQUIRE(HE::TypeRegistry::instance().getEnum(HE::kHardwarePropertyEnum, def));
+    REQUIRE(HE::TypeRegistry::instance().getEnum("engine:Platform.Hardware.HardwareProperty", def));
+    CHECK_FALSE(HE::TypeRegistry::instance().hasEnum("engine:HardwareProperty"));
     REQUIRE(def.entries.size() == static_cast<size_t>(HE::HardwareProperty::Count));
     for (size_t i = 0; i < def.entries.size(); ++i)
     {
@@ -349,12 +361,13 @@ TEST_CASE("hardware rows: with the real detection the rows and the module agree"
     RestoreProvider restore;
     HE::setHardwareProvider(nullptr);
     const HE::HardwareInfo h = HE::hardwareInfo();
-    CHECK(callRow("hardware.cpuName")[0].s == h.cpuName);
-    CHECK(callRow("hardware.ramTotalMB")[0].i == static_cast<int>(h.ramTotalMB));
-    CHECK(callRow("hardware.osVersion")[0].s == h.osVersion);
-    CHECK(callRow("hardware.value", { HorizonCode::Value::ofString("CpuThreads") })[0].s == std::to_string(h.cpuThreads));
+    CHECK(callRow("Platform.Hardware.cpuName")[0].s == h.cpuName);
+    CHECK(callRow("Platform.Hardware.ramTotalMB")[0].i == static_cast<int>(h.ramTotalMB));
+    CHECK(callRow("Platform.Hardware.osVersion")[0].s == h.osVersion);
+    CHECK(callRow("Platform.Hardware.info", { HorizonCode::Value::ofInt(static_cast<int>(HW::HardwareProperty::CpuThreads)) })[0].s ==
+          std::to_string(h.cpuThreads));
     // The summary is what the startup log prints, line for line.
-    CHECK(callRow("hardware.summary")[0].s == HE::hardwareSummary());
+    CHECK(callRow("Platform.Hardware.summary")[0].s == HE::hardwareSummary());
 }
 
 // ── More than one GPU (Thema 337 step 7) ─────────────────────────────────────────────────────────
@@ -479,20 +492,20 @@ TEST_CASE("gpu list: the summary names the other adapters, the rows describe all
     CHECK(s.find("Other GPU: NVIDIA") == std::string::npos);    // the active card is not listed twice
 
     using HorizonCode::Value;
-    CHECK(callRow("hardware.gpuCount")[0].i == 3);
-    CHECK(callRow("hardware.activeGpuId")[0].s == "10de:2786:0");
-    const auto names = callRow("hardware.gpuNames")[0];
+    CHECK(callRow("Platform.Hardware.gpuCount")[0].i == 3);
+    CHECK(callRow("Platform.Hardware.activeGpuId")[0].s == "10de:2786:0");
+    const auto names = callRow("Platform.Hardware.gpuNames")[0];
     REQUIRE(names.items.size() == 3);
     CHECK(names.items[0].s == "AMD Radeon(TM) Graphics");
     CHECK(names.items[1].s == "NVIDIA GeForce RTX 4070");
-    const auto ids = callRow("hardware.gpuIds")[0];
+    const auto ids = callRow("Platform.Hardware.gpuIds")[0];
     REQUIRE(ids.items.size() == 3);
     CHECK(ids.items[0].s == "1002:13c0:0");
     CHECK(ids.items[1].s == "10de:2786:0");
-    CHECK(callRow("hardware.gpuAt", { Value::ofInt(1) })[0].s == "NVIDIA GeForce RTX 4070 (12010 MB, driver 621.01)");
-    CHECK(callRow("hardware.gpuAt", { Value::ofInt(2) })[0].s == "Microsoft Basic Render Driver (driver 10.0, software)");
-    CHECK(callRow("hardware.gpuAt", { Value::ofInt(3) })[0].s.empty());
-    CHECK(callRow("hardware.gpuAt", { Value::ofInt(-1) })[0].s.empty());
+    CHECK(callRow("Platform.Hardware.gpuDescription", { Value::ofInt(1) })[0].s == "NVIDIA GeForce RTX 4070 (12010 MB, driver 621.01)");
+    CHECK(callRow("Platform.Hardware.gpuDescription", { Value::ofInt(2) })[0].s == "Microsoft Basic Render Driver (driver 10.0, software)");
+    CHECK(callRow("Platform.Hardware.gpuDescription", { Value::ofInt(3) })[0].s.empty());
+    CHECK(callRow("Platform.Hardware.gpuDescription", { Value::ofInt(-1) })[0].s.empty());
 }
 
 // ── Choosing the GPU (Thema 337 step 8) ──────────────────────────────────────────────────────────
@@ -577,7 +590,7 @@ TEST_CASE("gpu choice: the run's choice and what came of it")
     HE::setGpuSelection(s);
     CHECK_FALSE(HE::gpuSelection().honored);
     CHECK_FALSE(HE::gpuSelection().canChoose);
-    CHECK(callRow("hardware.gpuChoiceNote")[0].s == "OpenGL cannot choose");
+    CHECK(callRow("Platform.Hardware.gpuChoiceNote")[0].s == "OpenGL cannot choose");
 
     HE::setPreferredGpuId("");                                  // a new start resets the outcome
     CHECK(HE::gpuSelection().note.empty());
@@ -591,17 +604,17 @@ TEST_CASE("gpu choice: the rows save a known id for the next start and refuse an
     HE::setHardwareProvider(twoGpuMachine());
     using HorizonCode::Value;
 
-    CHECK(callRow("hardware.preferredGpu")[0].s.empty());
-    CHECK(callRow("hardware.setPreferredGpu", { Value::ofString("10de:2786:0") })[0].b);
-    CHECK(callRow("hardware.preferredGpu")[0].s == "10de:2786:0");
+    CHECK(callRow("Platform.Hardware.preferredGpu")[0].s.empty());
+    CHECK(callRow("Platform.Hardware.setPreferredGpu", { Value::ofString("10de:2786:0") })[0].b);
+    CHECK(callRow("Platform.Hardware.preferredGpu")[0].s == "10de:2786:0");
     CHECK(HE::loadPreferredGpu() == "10de:2786:0");
     CHECK(HE::preferredGpuId().empty());                        // the running game keeps its card
 
-    CHECK_FALSE(callRow("hardware.setPreferredGpu", { Value::ofString("dead:beef:0") })[0].b);
-    CHECK(callRow("hardware.preferredGpu")[0].s == "10de:2786:0");   // the refused id changed nothing
+    CHECK_FALSE(callRow("Platform.Hardware.setPreferredGpu", { Value::ofString("dead:beef:0") })[0].b);
+    CHECK(callRow("Platform.Hardware.preferredGpu")[0].s == "10de:2786:0");   // the refused id changed nothing
 
-    CHECK(callRow("hardware.setPreferredGpu", { Value::ofString("") })[0].b);   // back to the default
-    CHECK(callRow("hardware.preferredGpu")[0].s.empty());
+    CHECK(callRow("Platform.Hardware.setPreferredGpu", { Value::ofString("") })[0].b);   // back to the default
+    CHECK(callRow("Platform.Hardware.preferredGpu")[0].s.empty());
 }
 
 // ── More than one display (Thema 337 step 9) ─────────────────────────────────────────────────────
@@ -689,14 +702,14 @@ TEST_CASE("displays: lines for the summary and the rows")
     CHECK(s.find("Other display: Laptop") == std::string::npos);    // the current one is not listed twice
 
     using HorizonCode::Value;
-    CHECK(callRow("hardware.displayCount")[0].i == 3);
-    CHECK(callRow("hardware.currentDisplayIndex")[0].i == 0);
-    const auto names = callRow("hardware.displayNames")[0];
+    CHECK(callRow("Platform.Hardware.displayCount")[0].i == 3);
+    CHECK(callRow("Platform.Hardware.currentDisplayIndex")[0].i == 0);
+    const auto names = callRow("Platform.Hardware.displayNames")[0];
     REQUIRE(names.items.size() == 3);
     CHECK(names.items[1].s == "DELL U2723QE");
-    CHECK(callRow("hardware.displayAt", { Value::ofInt(0) })[0].s == "Laptop panel (1920x1080 @ 60 Hz, scale 1.25, primary, current)");
-    CHECK(callRow("hardware.displayAt", { Value::ofInt(3) })[0].s.empty());
+    CHECK(callRow("Platform.Hardware.displayDescription", { Value::ofInt(0) })[0].s == "Laptop panel (1920x1080 @ 60 Hz, scale 1.25, primary, current)");
+    CHECK(callRow("Platform.Hardware.displayDescription", { Value::ofInt(3) })[0].s.empty());
     HE::setDisplays(threeMonitors(), 1);
-    CHECK(callRow("hardware.currentDisplayIndex")[0].i == 1);
-    CHECK(callRow("hardware.displayName")[0].s == "DELL U2723QE");   // the single-display rows follow the window
+    CHECK(callRow("Platform.Hardware.currentDisplayIndex")[0].i == 1);
+    CHECK(callRow("Platform.Hardware.displayName")[0].s == "DELL U2723QE");   // the single-display rows follow the window
 }

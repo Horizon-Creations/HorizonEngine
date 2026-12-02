@@ -8,7 +8,7 @@
 #include <Engine/EngineTypes.h>
 #include <string>
 
-namespace Engine { class Entity; class Player; class HttpRequest; class Timer; class AntiCheatReport; }
+namespace Engine { class Entity; class Player; class HttpRequest; class Timer; class AntiCheatReport; class Window; }
 namespace Engine::Net::Session { enum class DisconnectReason : int; }
 
 namespace Engine::Scripting {
@@ -74,6 +74,13 @@ public:
     // Storage::FileSystem's: a watched path appeared, vanished or changed (spelled
     // as watch() was called). Reaches the Game Instance and the level script.
     virtual void onFileChanged(const std::string& path) { (void)path; }
+    // Platform's: a tray or menu-bar entry was chosen (its id, never its label), a
+    // second window closed (it still exists; its widgets are gone), the main
+    // window gained or lost the system's focus. They reach the Game Instance.
+    virtual void onTrayItem(const std::string& id) { (void)id; }
+    virtual void onMenuItem(const std::string& id) { (void)id; }
+    virtual void onWindowClosed(const ::Engine::Window& window) { (void)window; }
+    virtual void onWindowFocusChanged(bool focused) { (void)focused; }
 };
 
 // The one app-wide object: lives across levels.

@@ -59,6 +59,9 @@ struct HE_API EnumDef
     std::string name;        // display name (asset filename stem)
     std::string assetPath;   // project-relative path — the registry key
     std::vector<EnumEntry> entries;
+    // Bit flags (an engine enum such as Net.AntiCheat.AntiCheatResponse): a value
+    // is any OR of the entries, 0 = none, so the editor offers a set, not one.
+    bool flags = false;
 
     // The entry list is authoritative for both directions; misses return the
     // fallback (first entry / empty string) so stale saved ints stay harmless.
@@ -135,8 +138,6 @@ HE_API void noteEntryRename(EnumDef& def, size_t index, const std::string& oldNa
 // The public API's enums (HE_ENGINE_ENUM, e.g. engine:Settings.Graphics.QualityLevel)
 // are registered under the same prefix by HorizonScene.
 inline constexpr const char* kBuiltinTypePrefix   = "engine:";
-// HardwareProperty: which value a hardware row means (Diagnostics/HardwareInfo.h: CpuName, CpuCores, ... OnBattery).
-inline constexpr const char* kHardwarePropertyEnum = "engine:HardwareProperty";
 // Physics.Contact {point, normal, relativeVelocity: Vec3; impulse: Float}: the payload of the public
 // API's OnCollisionEnter (Engine::Physics::Contact in C++).
 inline constexpr const char* kPhysicsContactStruct = "engine:Physics.Contact";

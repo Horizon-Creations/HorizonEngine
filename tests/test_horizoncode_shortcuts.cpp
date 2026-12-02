@@ -231,7 +231,7 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 		{ { "key", HC::PinType::String }, { "value", HC::PinType::String } });
 	CHECK(choices(pref, "key").empty());
 	CHECK(choices(pref, "value").empty());
-	const HC::Node title = call("app.setTitle", { { "title", HC::PinType::String } });
+	const HC::Node title = call("Platform.Window.Window.setTitle", { { "window", HC::PinType::Int }, { "title", HC::PinType::String } });
 	CHECK(choices(title, "title").empty());
 
 	// A node that is not an engine call has no parameters to answer about.
@@ -269,10 +269,10 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		{ "UI.Widget.playClip", "direction" }, { "UI.WidgetElement.animate", "ease" },
 		{ "UI.Theme.setPreference", "preference" }, { "Input.Routing.setMode", "mode" },
 		{ "Input.Gamepad.isDown", "button" }, { "Input.Gamepad.axis", "axis" },
-		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "app.setTitle", "path" },
+		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "Platform.Window.Window.setTitle", "path" },
 		{ "object.spawn", "class" }, { "widget.create", "widgetAsset" },
 		{ "UI.Theme.set", "theme" }, { "Audio.Playback.play", "asset" }, { "prefs.load", "asset" },
-		{ "Storage.SaveGame.number", "field" }, { "Storage.Prefs.setString", "key" }, { "app.setTitle", "title" },
+		{ "Storage.SaveGame.number", "field" }, { "Storage.Prefs.setString", "key" }, { "Platform.Window.Window.setTitle", "title" },
 	};
 	auto agree = [&](ContentManager* cm)
 	{

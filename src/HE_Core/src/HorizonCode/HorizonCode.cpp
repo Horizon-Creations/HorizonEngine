@@ -2897,11 +2897,13 @@ const std::vector<EngineEventDesc>& engineEvents()
         // tray, for the same reason: the id comes back, never the label.
         { "OnMenuItem",           "onMenuItem",           P::String, true  },
         // A second window this application opened has closed — by its own close
-        // button, or because window.close was called. Int payload: the id
-        // window.open handed back, because that is the one thing a graph cannot
-        // work out for itself when it has two of them open. It fires while the
-        // window still exists; the widgets that hung in it are already gone.
-        { "OnWindowClosed",       "onWindowClosed",       P::Int,    true  },
+        // button, or because Window.close was called. It carries the Window
+        // (Platform.Window's handle, the one Open Window handed back; args form,
+        // same index as the Int it was), because that is the one thing a graph
+        // cannot work out for itself when it has two of them open. It fires while
+        // the window still exists; the widgets that hung in it are already gone.
+        { "OnWindowClosed",       "onWindowClosed",       P::Exec,   true,
+          { { "Window", P::Int, false, "handle:Window" } } },
         // An HTTP request this application started has been answered. Int
         // payload: the HttpRequest Net.Http.get/post handed back; its readers
         // say the rest (Net.Http.HttpRequest.*).

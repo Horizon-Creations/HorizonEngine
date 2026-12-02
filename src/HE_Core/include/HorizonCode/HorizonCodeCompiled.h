@@ -221,9 +221,9 @@ public:
     // An entry in the menu bar was chosen; the argument is its id.
     virtual void onMenuItem(int elem, const std::string& id)
     { fireEvent("OnMenuItem", elem, Value::ofString(id)); }
-    // A second window closed; the argument is the id window.open handed back.
+    // A second window closed; the argument is its Window (the id Platform.Window.open handed back).
     virtual void onWindowClosed(int elem, int windowId)
-    { fireEvent("OnWindowClosed", elem, Value::ofInt(windowId)); }
+    { fireEvent("OnWindowClosed", elem, eventArgs({ windowValue(windowId) })); }
     // An HTTP request came back; the argument is its ticket, and the readers
     // say what the answer was.
     virtual void onHttpResponse(int elem, int ticket)
@@ -413,6 +413,7 @@ struct CompiledClassEntry
 // 2: onAnimationFinished(int elem, int property), Context::elementHandle (backlog A).
 // 3: Object::onTimer(const Timer&), Physics::Contact::impulse (backlog C).
 // 4: Object::onCheatDetected(const AntiCheatReport&), Object::onFileChanged (step 10).
-inline constexpr int kNativeClassAbi = 4;
+// 5: Object::onTrayItem/onMenuItem/onWindowClosed(const Window&)/onWindowFocusChanged (Platform).
+inline constexpr int kNativeClassAbi = 5;
 
 } // namespace HorizonCode

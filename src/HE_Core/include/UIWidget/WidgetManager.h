@@ -233,7 +233,7 @@ public:
     // A strip along the top of the render target, drawn by the MANAGER and not
     // by any widget: it belongs to the application, and no page should have to
     // contain it in order for the application to have one. Setting it replaces
-    // it whole — the API that fills it (app.addMenu…) rebuilds rather than
+    // it whole — the API that fills it (Platform.Menu.add…) rebuilds rather than
     // patches, because a menu usually changes as a set.
     //
     // It OVERLAYS the canvas rather than shrinking it, and eats the pointer in
@@ -532,6 +532,11 @@ public:
     using ScriptEventSink = std::function<void(int widgetId, uint32_t element, const char* event,
                                                const HorizonCode::Value& arg)>;
     void setScriptEventSink(ScriptEventSink sink) { m_scriptEventSink = std::move(sink); }
+    // A drawn menu-bar entry was chosen (a click or its shortcut): the app's door
+    // to OnMenuItem at the Game Instance AND its Lua/Python scripts
+    // (PlatformEvents::menuItem). Unset: the Game Instance alone.
+    using MenuItemSink = std::function<void(const std::string& id)>;
+    void setMenuItemSink(MenuItemSink sink) { m_menuItemSink = std::move(sink); }
     // The text-script instance that made the widget (its ScriptContext id), the
     // only one whose script hears its events (UI.md); 0 = none (a widget made by
     // HorizonCode). An embedded component's events count as its page's.
@@ -1349,6 +1354,7 @@ private:
     HorizonCode::Runtime  m_ownRuntime;        // fallback when none is injected
     HorizonCode::Runtime* m_runtime = nullptr; // injected shared runtime (null → own)
     ScriptEventSink       m_scriptEventSink;   // Lua/Python's door (setScriptEventSink)
+    MenuItemSink          m_menuItemSink;      // setMenuItemSink
     // True while runDesignTimePreConstruct builds its instance: compiled
     // classes are skipped for the widget and every embed.
     bool m_designTime = false;

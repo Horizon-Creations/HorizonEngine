@@ -54,9 +54,11 @@ std::string subgroupOf(const char* id)
 // public Module.Submodule. The list is asserted below, so it cannot grow
 // without somebody reading this.
 const std::set<std::string> kNotRun = {
-    "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
-    "Core.Timer", "Net", "print", "process",
-    "Settings", "Storage", "UI.Cursor", "UI.Dialog", "window", "World.Level", "World.Streaming",
+    "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
+    "Core.Timer", "Net", "Platform.App", "Platform.Clipboard", "Platform.Menu",
+    "Platform.Notification", "Platform.Printing", "Platform.Process", "Platform.Tray",
+    "Platform.Window",
+    "Settings", "Storage", "UI.Cursor", "UI.Dialog", "World.Level", "World.Streaming",
 };
 bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 

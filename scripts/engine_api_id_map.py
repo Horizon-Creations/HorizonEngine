@@ -56,9 +56,15 @@ json.dump(dict(sorted(out.items())), open('docs/engine-api-inventory/id-map.json
 # EngineCall node carries.
 # The registry's ids today, plus every old registry id the inventory lists: a row
 # that a module step has already removed still needs its hint.
-ids = set(re.findall(r't\.push_back\(\{ *"([^"]+)"', open('src/HE_Scene/src/EngineApi.cpp', encoding='utf-8').read()))
+registry = set(re.findall(r'(?:t\.push_back\(\{|\brow\() *"([^"]+)"',
+                          open('src/HE_Scene/src/EngineApi.cpp', encoding='utf-8').read()))
+ids = set(registry)
 # Digits too (math.length3), and the one undotted id ("log").
 ids |= {o for o in out if re.fullmatch(r'[a-z][A-Za-z]*\.[A-Za-z0-9]+|log', o)}
+# A public id a later step removed again (World.Entity.saveState, step 10): the
+# module file lists it as an old id. Never one that is still registered, whose
+# node is fine as it is.
+ids |= {o for o in out if re.fullmatch(r'[A-Z][A-Za-z]*(\.[A-Za-z0-9]+)+', o) and o not in registry}
 def cstr(s):
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 with open('src/HE_Scene/src/EngineApiRenames.inc', 'w', encoding='utf-8') as inc:

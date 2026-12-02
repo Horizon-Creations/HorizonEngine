@@ -12,6 +12,7 @@ namespace HorizonCode { enum class PinType : std::uint8_t; enum class NodeType :
                         enum class ContainerKind : std::uint8_t;
                         struct Graph; struct Node; struct Variable; struct Value; }
 namespace HE::api { struct ApiFn; }
+namespace HE { struct EnumDef; }
 
 // Small editor helper: enumerate the project's assets of a given type (for the
 // asset/object picker dropdowns — HorizonCode classes, widgets, textures, …).
@@ -88,6 +89,10 @@ namespace HcEditorUtil
 	// from, or null. The lists themselves are drawn at the pins; this is the
 	// half of the old scene/save-field pickers that was worth keeping.
 	const char* engineParamHint(const HorizonCode::Node& n);
+
+	// What a bit-flags enum pin (EnumDef::flags) shows for a value: its entries
+	// joined with " | ", bits no entry names as a number, "(none)" for 0.
+	std::string enumFlagsLabel(const HE::EnumDef& def, int value);
 
 	// What a STRING parameter of an engine call is allowed to be, when the
 	// answer is a list: the easing curves, a play direction, the project's

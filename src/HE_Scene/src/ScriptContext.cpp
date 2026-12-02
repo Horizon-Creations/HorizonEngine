@@ -102,7 +102,7 @@ static HE::api::Ctx apiCtx(lua_State* L)
     c.destroyObject = hs.destroyObject;
     c.antiCheat     = hs.antiCheat;
     c.net           = hs.net;
-    // What "quit" means, as the host bound it — horizon.app.quit is a logged
+    // What "quit" means, as the host bound it — Engine.Platform.App.quit is a logged
     // no-op without it, so a Lua-only project could not close its own game. Read
     // from the registry rather than from HostServices: the quit hook predates
     // that holder and points AT the owning context's member, so a later
@@ -550,6 +550,22 @@ static int lua_engine_dispatch(lua_State* L)
                     lua_rawgeti(L, idx, k);
                     if (lua_istable(L, -1)) { lua_getfield(L, -1, "id"); lua_replace(L, -2); }
                     list.items.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
+                    lua_pop(L, 1);
+                }
+            ++idx;
+            args.push_back(std::move(list));
+            continue;
+        }
+        // A list of strings (Platform.Process.run's args): a table of strings.
+        if (engineRow && p.isArray && p.type == HorizonCode::PinType::String)
+        {
+            HorizonCode::Value list = HorizonCode::Value::ofArray(HorizonCode::PinType::String);
+            if (lua_istable(L, idx))
+                for (lua_Integer k = 1, n = static_cast<lua_Integer>(lua_rawlen(L, idx)); k <= n; ++k)
+                {
+                    lua_rawgeti(L, idx, k);
+                    const char* s = lua_tostring(L, -1);
+                    list.items.push_back(HorizonCode::Value::ofString(s ? s : ""));
                     lua_pop(L, 1);
                 }
             ++idx;
@@ -1244,6 +1260,20 @@ static void registerEngineApi(lua_State* L)
                "      end\n"
                "      return out\n"
                "    end end\n"
+               "  end\n"
+               "end\n";
+        // Process.run answers ONE Engine.Platform.Process.ProcessResult table
+        // {ok, exitCode, out, err}, as C++ (Platform.md); the row keeps four pins.
+        src += "do\n"
+               "  local P = Engine.Platform and Engine.Platform.Process\n"
+               "  if P and P.run then\n"
+               "    local run = P.run\n"
+               "    P.ProcessResult = function(t) t = t or {}\n"
+               "      return { ok = t.ok or false, exitCode = t.exitCode or -1, out = t.out or '', err = t.err or '' } end\n"
+               "    P.run = function(...)\n"
+               "      local ok, code, out, err = run(...)\n"
+               "      return { ok = ok, exitCode = code, out = out, err = err }\n"
+               "    end\n"
                "  end\n"
                "end\n";
         if (luaL_dostring(L, src.c_str()) != LUA_OK)

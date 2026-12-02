@@ -284,7 +284,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 8. done — UI (widget, ui, theme, dialog, cursor), step 8
 9. done — Net + Http, step 9
 10. done — AntiCheat + Storage (save, prefs, fs, db), step 10
-11. Platform (hardware, app, window, clipboard, process)
+11. done — Platform (hardware, app, window, clipboard, process, print), step 11
 12. Scripting (hc, events). Checkpoint.
 13. Step 10: HE::api, C ABI, horizon.* root. 14. Step 11: docs + release notes.
 
@@ -396,3 +396,11 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Events:** OnCheatDetected carries `handle:AntiCheatReport` (args form, same index); Lua/Python `onCheatDetected(self, report)` via `callRpc`; native `Object::onCheatDetected/onFileChanged` (`kNativeClassAbi` 4). OnFileChanged now reaches the level script, Lua/Python and the editor's Play (`StorageEvents::dispatch`).
 - **Behaviour:** Prefs write at most every 2 s (`prefs::poll` in `StorageEvents`), on quit/Play stop (`prefs::flush`), on `save()` and `Settings.save`; a sandbox-root change writes the pending ones to the old root and reloads. Lua/Python `query/execute` take and return tables/lists. Save files keep their format (old-form load test).
 - **Open:** nothing. The C ABI (`HeSaveServices`, `HeAntiCheatServices`, `IGameLogic::onCheatDetected(int)`) is item 13.
+
+### Done: Platform, step 11 (with the step 10 leftovers)
+- **Rows (74):** `Platform.App.*` (4), `Platform.Window.{open,main,minimize,setMaximized,isMaximized}` + `Window.{isValid,close,setTitle,setSize,size,show}`, `Platform.Tray.*` (4), `Platform.Menu.*` (8), `Platform.Notification.{show,isAvailable}`, `Platform.Clipboard.*` (3), `Platform.Process.{run,openUrl,which}` (run answers `ProcessResult{ok,exitCode,out,err}`; HC keeps four pins, Lua/Python one table/object; a String-list pin now takes a Lua table / Python sequence), `Platform.Permissions.*` (3, new), `Platform.Printing.{toPdf,printFile,isAvailable}`, `Platform.Hardware.*` (33). Headers `Engine/Platform/*.h`; impl `src/Engine/Platform.cpp`. Over the ~50 guideline: 33 are Hardware's one-line getters.
+- **Gone:** every `app.*`, `window.*`, `clipboard.*`, `process.*`, `print.*`, `hardware.*` row (`app.setTitle/setSize/size` merged into the Window handle on `Window::main()`, `displayWidth/Height` → `displaySize`, `fields/value` → `info(HardwareProperty)`), the six script groups, `kFreeGroups`, `HE::api::hardware::{fields,value}`, the built-in `engine:HardwareProperty` (now `engine:Platform.Hardware.HardwareProperty`).
+- **Handle/enums:** `::Engine::Window` (Int; second windows by id, the main window the tag `Window::kMain`; `Ctx::windowSizeOf` new, bound by the game). `CpuArchitecture`, `GpuVendor`, `GraphicsApi` (each with `Unknown`: empty/unknown strings, never a guess; flag for the owner: the inventory listed no Unknown for arch and API), `HardwareProperty` (static_assert 1:1).
+- **Events:** OnWindowClosed carries `handle:Window` (args form, same index). Tray/menu/window/focus reach Lua/Python and native classes (`Object::onTrayItem/onMenuItem/onWindowClosed/onWindowFocusChanged`, `kNativeClassAbi` 5) through `PlatformEvents` (game; editor focus), the drawn menu bar through `WidgetManager::setMenuItemSink`. OnInit/OnShutdown stay the Game Instance's (semantics unchanged).
+- **Step 10 leftovers:** flags enums carry `EnumDef::flags`; the pin editor shows a tick list (`HcEditorUtil::enumFlagsLabel`), a set survives the file and both backends (cheat_event fixture). Tests: `expectDisplacement` through the public call (allowance used, exceeded), Python `onFileChanged` + `entity.net().expectDisplacement`, a native class hearing `onCheatDetected`/`onFileChanged`. `engine_api_id_map.py` hints removed PUBLIC ids too (inventory rows `World.Entity.saveState` …).
+- **Open:** nothing. The C ABI and `HE::api` (incl. `perm`, `settings::install`) are item 13; the website manual's `horizon.hardware` examples are item 14.

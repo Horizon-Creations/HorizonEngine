@@ -24,22 +24,16 @@ namespace
 {
 
 // ── Refused groups ───────────────────────────────────────────────────────────
-// The pure rows that read something outside the project. `clipboard.getText`
+// The pure rows that read something outside the project. `Platform.Clipboard.text`
 // hands over whatever the human last copied — a password, a private URL — and
-// `process.which` probes the machine for installed binaries. Neither is needed
+// `Platform.Process.which` probes the machine for installed binaries. Neither is needed
 // to place an object or author a graph, and both would be a strange thing for a
 // scene editor's remote control to be able to do.
 //
 // Everything else stays in by default, on purpose: a group added to the engine
 // later should become reachable without an edit here, and the exec/pure split
 // already keeps the writing half out.
-constexpr const char* kDeniedGroups[] = { "clipboard", "process" };
-
-std::string groupOf(const std::string& id)
-{
-	const auto dot = id.find('.');
-	return dot == std::string::npos ? std::string() : id.substr(0, dot);
-}
+constexpr const char* kDeniedGroups[] = { "Platform.Clipboard", "Platform.Process" };
 
 std::string lowered(std::string v)
 {
@@ -410,9 +404,9 @@ bool apiRowCallable(const HE::api::ApiFn& fn, std::string* outReason)
 		// telling a collaboration session. The mutations a client may make are
 		// the entity_* and hc_* tools, and those go through EditorCommands.
 		return no("exec");
-	const std::string group = groupOf(fn.id ? fn.id : "");
+	const std::string id = fn.id ? fn.id : "";
 	for (const char* denied : kDeniedGroups)
-		if (group == denied) return no("denied_group");
+		if (id.rfind(std::string(denied) + ".", 0) == 0) return no("denied_group");
 	for (const auto& p : fn.params)
 		if (p.type == HC::Exec) return no("unsupported_signature");
 	if (outReason) outReason->clear();

@@ -11,6 +11,24 @@
   ],
   "action": "replaced"
  },
+ "World.Entity.applySavedState": {
+  "targets": [
+   "Storage.SaveGame.applyEntityState"
+  ],
+  "action": "moved"
+ },
+ "World.Entity.hasSavedState": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "moved"
+ },
+ "World.Entity.saveState": {
+  "targets": [
+   "Storage.SaveGame.saveEntityState"
+  ],
+  "action": "moved"
+ },
  "animator.getLayerWeight": {
   "targets": [
    "Animation.Animator.layerWeight"
@@ -4384,6 +4402,12 @@
   ],
   "action": "keep"
  },
+ "hardware.activeGpuId": {
+  "targets": [
+   "Platform.Hardware.activeGpuId"
+  ],
+  "action": "keep"
+ },
  "hardware.cpuArch": {
   "targets": [
    "Platform.Hardware.cpuArchitecture"
@@ -4408,11 +4432,23 @@
   ],
   "action": "keep"
  },
+ "hardware.currentDisplayIndex": {
+  "targets": [
+   "Platform.Hardware.currentDisplayIndex"
+  ],
+  "action": "keep"
+ },
  "hardware.displayAt": {
   "targets": [
    "Platform.Hardware.displayDescription"
   ],
   "action": "rename"
+ },
+ "hardware.displayCount": {
+  "targets": [
+   "Platform.Hardware.displayCount"
+  ],
+  "action": "keep"
  },
  "hardware.displayHeight": {
   "targets": [
@@ -4461,6 +4497,18 @@
    "Platform.Hardware.gpuDescription"
   ],
   "action": "rename"
+ },
+ "hardware.gpuChoiceNote": {
+  "targets": [
+   "Platform.Hardware.gpuChoiceNote"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuCount": {
+  "targets": [
+   "Platform.Hardware.gpuCount"
+  ],
+  "action": "keep"
  },
  "hardware.gpuDriver": {
   "targets": [
@@ -4531,6 +4579,12 @@
  "hardware.osVersion": {
   "targets": [
    "Platform.Hardware.osVersion"
+  ],
+  "action": "keep"
+ },
+ "hardware.preferredGpu": {
+  "targets": [
+   "Platform.Hardware.preferredGpu"
   ],
   "action": "keep"
  },

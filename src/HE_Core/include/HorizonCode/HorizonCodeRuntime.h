@@ -431,7 +431,7 @@ public:
     // …and one in the menu bar (elem 0 for the same reason).
     void fireOnMenuItem(InstanceId id, int elem, const std::string& itemId);
     // A second window has closed (elem 0: a window belongs to the application,
-    // not to any element). The payload is the id window.open handed back.
+    // not to any element). The payload is the Window Platform.Window.open handed back.
     void fireOnWindowClosed(InstanceId id, int elem, int windowId);
     // An HTTP request this application started has been answered (elem 0: it
     // belongs to the application). The payload is the TICKET, not the answer —

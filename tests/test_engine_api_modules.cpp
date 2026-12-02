@@ -271,6 +271,15 @@ TEST_CASE("Engine API: an old id says where it went (no automatic rewrite)")
     CHECK(HE::api::replacementHint("transform.getPosition") == "now World.Transform.position");
     CHECK(HE::api::replacementHint("anticheat.check") == "removed without replacement");
     CHECK(HE::api::replacementHint("not.aRow").empty());
+    // A PUBLIC id a later step moved again (step 5b's row, gone in step 10).
+    CHECK(HE::api::replacementHint("World.Entity.saveState") == "now Storage.SaveGame.saveEntityState");
+    CHECK(HE::api::replacementHint("World.Entity.applySavedState") == "now Storage.SaveGame.applyEntityState");
+    CHECK(HE::api::replacementHint("World.Entity.hasSavedState") == "now Storage.SaveGame.hasEntityState");
+    // …and the Platform step's (queue item 11).
+    CHECK(HE::api::replacementHint("app.setTitle") == "now Platform.Window.Window.setTitle");
+    CHECK(HE::api::replacementHint("hardware.cpuArch") == "now Platform.Hardware.cpuArchitecture");
+    // A live public id has no hint.
+    CHECK(HE::api::replacementHint("Storage.SaveGame.saveEntityState").empty());
 }
 
 TEST_CASE("Engine API asset pins: a typed path, offered by kind in the editor, a typed handle in C++")
@@ -2379,6 +2388,73 @@ TEST_CASE("Engine::Storage::FileSystem: a FileWatch, and onFileChanged in Horizo
     HE::api::fs::clearWatches();
 }
 
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
+#include <HorizonScene/AntiCheat/AntiCheatService.h>
+#include "HcEditorUtil.h"
+// AntiCheatResponse is bit flags: HorizonCode's Respond To Report takes a SET as
+// its pin default (the editor's ticks, HcEditorUtil enumFlagsLabel), it survives
+// the file as the number, and the host gets exactly that set: 12 = Flag |
+// Telemetry, and 0 = log only, neither of which is an entry of its own.
+TEST_CASE("Engine::Net::AntiCheat: a set of responses as Respond To Report's pin default")
+{
+    using namespace HorizonCode;
+    const char* kResp = "engine:Net.AntiCheat.AntiCheatResponse";
+    REQUIRE(HE::api::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);
+    HE::EnumDef def;
+    REQUIRE(HE::TypeRegistry::instance().getEnum(kResp, def));
+    CHECK(def.flags);
+    CHECK(HcEditorUtil::enumFlagsLabel(def, 12) == "Telemetry | Flag");
+    CHECK(HcEditorUtil::enumFlagsLabel(def, 0) == "(none)");
+    CHECK(HcEditorUtil::enumFlagsLabel(def, 8 | 128) == "Flag | 128");
+    HE::EnumDef plain;
+    REQUIRE(HE::TypeRegistry::instance().getEnum("engine:Net.AntiCheat.AntiCheatLevel", plain));
+    CHECK_FALSE(plain.flags);
+
+    for (const int mask : { 12, 0 })
+    {
+        INFO("responses: " << mask);
+        Graph g;
+        Node ev; ev.type = NodeType::Event; ev.s = "OnCheatDetected"; ev.hasArg = true; ev.propType = PinType::Int;
+        const int en = g.addNode(std::move(ev));
+        const HE::api::ApiFn* fn = HE::api::find("Net.AntiCheat.AntiCheatReport.respond");
+        Node call; call.type = NodeType::EngineCall; call.s = fn->id; call.hasArg = true;
+        for (const auto& p : fn->params) call.params.push_back(HE::api::toFuncParam(p));
+        Value v = Value::ofInt(mask); v.type = PinType::Enum; v.typeName = kResp;
+        call.pinDefaults[1] = v;
+        const int rn = g.addNode(std::move(call));
+        REQUIRE(g.connect(en, 0, rn, 0));
+        REQUIRE(g.connect(en, 1, rn, 2));
+        Graph back;
+        REQUIRE(fromJson(toJson(g), back));
+        REQUIRE(back.findNode(rn)->pinDefaults.at(1).i == mask);
+
+        HE::AntiCheat::AntiCheatService svc;
+        HE::AntiCheat::AntiCheatHost host;
+        host.attach(&svc, nullptr);
+        Runtime rt;
+        Runtime::Services s;
+        s.callApi = [&](InstanceId, const std::string& id, const std::vector<Value>& args)
+        {
+            HE::api::Ctx c{};
+            c.antiCheat = &host;
+            const HE::api::ApiFn* row = HE::api::find(id);
+            return row ? row->invoke(c, args) : std::vector<Value>{};
+        };
+        rt.setServices(std::move(s));
+        REQUIRE(rt.setGameInstance(std::move(back)) != 0);
+        host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
+            AntiCheatEvents::dispatch(reportId, r, &rt, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        });
+        svc.report(5, "Sight", 25.0f, "through a wall");   // Confirmed
+        REQUIRE(host.pump() == 1);
+        CHECK(host.stats().responded == 1);
+        host.flush();
+        CHECK(host.isFlagged(5) == (mask != 0));
+        CHECK((host.stats().telemetryQueued > 0) == (mask != 0));
+        CHECK(host.stats().kicked == 0);   // the policy's own answer was replaced
+    }
+}
+
 TEST_CASE("Engine::Net::AntiCheat: the enums, the report's C++ class, the handle table")
 {
     using L = Engine::Net::AntiCheat::AntiCheatLevel;
@@ -2414,4 +2490,225 @@ TEST_CASE("Engine::Net::AntiCheat: the enums, the report's C++ class, the handle
     const HE::api::HandleRole s = HE::api::handleRoleOf(*HE::api::find("Storage.SaveGame.saveEntityState"));
     CHECK(s.form == HE::api::HandleForm::Method);
     CHECK(s.name == "saveState");
+}
+
+// ── Engine::Platform (Platform.md) ────────────────────────────────────────────
+#include <HorizonScene/PlatformEvents.h>
+// A recording window host: what the shipped game binds (GameApplication), so no
+// real window opens. Window 7 is the one Open Window gets.
+struct WindowRig
+{
+    HE::api::Ctx c{};
+    std::string mainTitle, titleOf;
+    glm::vec2   mainSize{ 0.0f }, sizeOf{ 0.0f };
+    int         closed = -1, shownIn = -1, minimized = 0;
+    bool        maximized = false;
+    WindowRig()
+    {
+        c.openWindow       = [](const std::string&, uint32_t, uint32_t) -> uint32_t { return 7; };
+        c.closeWindow      = [this](uint32_t id) { closed = static_cast<int>(id); };
+        c.setWindowTitleOf = [this](uint32_t, const std::string& t) { titleOf = t; };
+        c.setWindowSizeOf  = [this](uint32_t, uint32_t w, uint32_t h) { sizeOf = { float(w), float(h) }; };
+        c.windowSizeOf     = [](uint32_t id) { return id == 7 ? glm::vec2(400.0f, 300.0f) : glm::vec2(0.0f); };
+        c.setWindowTitle   = [this](const std::string& t) { mainTitle = t; };
+        c.setWindowSize    = [this](uint32_t w, uint32_t h) { mainSize = { float(w), float(h) }; };
+        c.windowSize       = [] { return glm::vec2(1280.0f, 720.0f); };
+        c.minimizeWindow     = [this] { ++minimized; };
+        c.setWindowMaximized = [this](bool on) { maximized = on; };
+        c.windowMaximized    = [this] { return maximized; };
+    }
+};
+
+TEST_CASE("Engine::Platform::Window: the main window and a second one through one handle")
+{
+    namespace Wn = Engine::Platform::Window;
+    WindowRig rig;
+    {
+        Engine::detail::CallerScope scope(rig.c);
+        const Engine::Window main = Wn::main();
+        CHECK(main.isValid());
+        CHECK(main.isMain());
+        main.setTitle("Notes");                    // was app.setTitle
+        CHECK(rig.mainTitle == "Notes");
+        main.setSize(Engine::Vec2(800.0f, 600.0f)); // was app.setSize
+        CHECK(rig.mainSize == glm::vec2(800.0f, 600.0f));
+        CHECK(main.size() == Engine::Vec2(1280.0f, 720.0f));
+        main.close();                              // refused: that is App::quit
+        CHECK(rig.closed == -1);
+
+        const Engine::Window tools = Wn::open("Tools", Engine::Vec2(0.0f));
+        REQUIRE(tools.isValid());
+        CHECK(tools.id() == 7u);
+        CHECK_FALSE(tools.isMain());
+        tools.setTitle("Palette");
+        CHECK(rig.titleOf == "Palette");
+        tools.setSize(Engine::Vec2(640.0f, 480.0f));
+        CHECK(rig.sizeOf == glm::vec2(640.0f, 480.0f));
+        CHECK(tools.size() == Engine::Vec2(400.0f, 300.0f));
+        tools.close();
+        CHECK(rig.closed == 7);
+
+        Wn::minimize();
+        Wn::setMaximized(true);
+        CHECK(Wn::isMaximized());
+        CHECK(rig.minimized == 1);
+
+        // An invalid handle does nothing at all.
+        Engine::Window none;
+        none.setTitle("x");
+        CHECK(none.size() == Engine::Vec2(0.0f));
+    }
+    // Unbound (the editor): open is refused with an invalid handle.
+    {
+        HE::api::Ctx bare{};
+        Engine::detail::CallerScope scope(bare);
+        CHECK_FALSE(Wn::open("Tools", Engine::Vec2(400.0f, 300.0f)).isValid());
+        CHECK(Wn::main().size() == Engine::Vec2(0.0f));
+    }
+
+    // The rows: Window is an Int handle, its own submodule's rows are members.
+    const HE::api::ApiFn* setTitle = HE::api::find("Platform.Window.Window.setTitle");
+    REQUIRE(setTitle != nullptr);
+    CHECK(std::string(setTitle->params[0].handle) == "Window");
+    const HE::api::HandleRole r = HE::api::handleRoleOf(*setTitle);
+    REQUIRE(r.handle != nullptr);
+    CHECK(r.form == HE::api::HandleForm::Method);
+    CHECK(r.name == "setTitle");
+    const Value mainId = HE::api::find("Platform.Window.main")->invoke(rig.c, {})[0];
+    CHECK(static_cast<uint32_t>(mainId.i) == Engine::Window::kMain);
+    setTitle->invoke(rig.c, { mainId, Value::ofString("From a graph") });
+    CHECK(rig.mainTitle == "From a graph");
+    const Value tools = HE::api::find("Platform.Window.open")->invoke(rig.c,
+        { Value::ofString("T"), Value::ofVec2(glm::vec2(100.0f, 100.0f)) })[0];
+    CHECK(tools.i == 7);
+    CHECK(HE::api::find("Platform.Window.Window.size")->invoke(rig.c, { tools })[0].v2 == glm::vec2(400.0f, 300.0f));
+    CHECK(HE::api::replacementHint("window.open") == "now Platform.Window.open");
+    CHECK(HE::api::replacementHint("hardware.displayWidth") == "now Platform.Hardware.displaySize");
+
+    // Lua: the handle object, its members, the refused second window.
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.engine().exec(
+        "local W = Engine.Platform.Window\n"
+        "local m = W.main()\n"
+        "_G._main = (m:isValid() and m.id == W.main().id) and 1 or 0\n"
+        "_G._open = W.open('Tools', Engine.Vec2.new(400, 300)):isValid() and 1 or 0\n"
+        "_G._maxi = W.isMaximized() and 1 or 0\n"));
+    CHECK(ctx.engine().getGlobalNumber("_main") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_open") == 0.0);   // nothing bound in a bare ScriptContext
+    CHECK(ctx.engine().getGlobalNumber("_maxi") == 0.0);
+}
+
+TEST_CASE("Engine::Platform: menu, tray, notification, permissions and Run Program's ProcessResult")
+{
+    HE::api::Ctx c{};
+    std::vector<std::string> log;
+    c.addMenu     = [&](const std::string& id, const std::string& label) { log.push_back("menu " + id + " " + label); };
+    c.addMenuItem = [&](const std::string& m, const std::string& id, const std::string& label, const std::string& sc)
+    { log.push_back("item " + m + " " + id + " " + label + " " + sc); };
+    std::map<std::string, bool> enabled;
+    c.setMenuItemEnabled = [&](const std::string& id, bool on) { enabled[id] = on; };
+    c.menuItemEnabled = [&](const std::string& id) { return enabled.count(id) ? enabled[id] : false; };
+    {
+        Engine::detail::CallerScope scope(c);
+        namespace Mn = Engine::Platform::Menu;
+        Mn::add("file", "File");
+        Mn::addItem("file", "save", "Save", "Ctrl+S");
+        Mn::setItemEnabled("save", true);
+        CHECK(Mn::isItemEnabled("save"));
+        CHECK_FALSE(Mn::isItemEnabled("nope"));
+        CHECK_FALSE(Engine::Platform::Notification::show("t", "x"));   // nothing bound: refused, with a warning
+        CHECK_FALSE(Engine::Platform::Notification::isAvailable());
+    }
+    REQUIRE(log.size() == 2);
+    CHECK(log[0] == "menu file File");
+    CHECK(log[1] == "item file save Save Ctrl+S");
+
+    // Permissions are read, not changed. Run Program refused without them: nothing starts.
+    HE::api::perm::set({ true, false, true });
+    {
+        Engine::detail::CallerScope scope(c);
+        namespace Pm = Engine::Platform::Permissions;
+        CHECK(Pm::isFilesGranted());
+        CHECK_FALSE(Pm::isProcessesGranted());
+        CHECK(Pm::isNetworkGranted());
+        const Engine::Platform::Process::ProcessResult r =
+            Engine::Platform::Process::run("definitely-not-a-program", { "--x" }, 1.0f);
+        CHECK_FALSE(r.ok);
+        CHECK(r.exitCode == -1);
+    }
+    const auto pins = HE::api::find("Platform.Process.run")->invoke(c,
+        { Value::ofString("definitely-not-a-program"), Value::ofArray(HorizonCode::PinType::String), Value::ofFloat(1.0f) });
+    REQUIRE(pins.size() == 4);   // HorizonCode keeps four result pins
+    CHECK_FALSE(pins[0].b);
+
+    // Lua: one ProcessResult table; the permission readers.
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    const bool ran = ctx.engine().exec(
+        "local r = Engine.Platform.Process.run('definitely-not-a-program', {'--x'}, 1)\n"
+        "_G._ok = r.ok and 1 or 0\n"
+        "_G._code = r.exitCode\n"
+        "_G._files = Engine.Platform.Permissions.isFilesGranted() and 1 or 0\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_ok") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_code") == -1.0);
+    CHECK(ctx.engine().getGlobalNumber("_files") == 1.0);
+    HE::api::perm::set({});
+}
+
+TEST_CASE("Engine::Platform: the tray, menu, window-closed and focus events reach the Game Instance and Lua")
+{
+    using namespace HorizonCode;
+    // A Game Instance graph storing what On Window Closed (typed Window) and On
+    // Menu Item carry.
+    Graph g;
+    Variable win; win.name = "win"; win.type = PinType::Int; g.variables.push_back(win);
+    Variable menu; menu.name = "menu"; menu.type = PinType::String; g.variables.push_back(menu);
+    Node closedEv; closedEv.type = NodeType::Event; closedEv.s = "OnWindowClosed"; closedEv.hasArg = true; closedEv.propType = PinType::Int;
+    const int ce = g.addNode(std::move(closedEv));
+    {
+        const auto sig = signatureOf(*g.findNode(ce));
+        REQUIRE(sig.dataOuts.size() >= 1);
+        CHECK(std::string(sig.dataOuts[0].typeName ? sig.dataOuts[0].typeName : "") == "handle:Window");
+    }
+    Node setWin; setWin.type = NodeType::SetVariable; setWin.s = "win"; setWin.propType = PinType::Int;
+    const int sw = g.addNode(std::move(setWin));
+    REQUIRE(g.connect(ce, 0, sw, 0));
+    REQUIRE(g.connect(ce, 1, sw, 2));
+    Node menuEv; menuEv.type = NodeType::Event; menuEv.s = "OnMenuItem"; menuEv.hasArg = true; menuEv.propType = PinType::String;
+    const int me = g.addNode(std::move(menuEv));
+    Node setMenu; setMenu.type = NodeType::SetVariable; setMenu.s = "menu"; setMenu.propType = PinType::String;
+    const int sm = g.addNode(std::move(setMenu));
+    REQUIRE(g.connect(me, 0, sm, 0));
+    REQUIRE(g.connect(me, 1, sm, 2));
+    Runtime rt;
+    const InstanceId gi = rt.setGameInstance(std::move(g));
+    REQUIRE(gi != 0);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("shell", "local M = {}\n"
+        "function M.onTrayItem(self, id) _G._tray = id end\n"
+        "function M.onMenuItem(self, id) _G._menu = id end\n"
+        "function M.onWindowClosed(self, w) _G._win = w.id; _G._isWin = (getmetatable(w) == getmetatable(Engine.Platform.Window.main())) and 1 or 0 end\n"
+        "function M.onWindowFocusChanged(self, focused) _G._focus = focused and 1 or 0 end\n"
+        "return M\n"));
+    const auto ent = world.createEntity("Shell");
+    const auto lua = ctx.createInstance("shell", ent);
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+    const PlatformEvents::InstanceMap instances{ { static_cast<uint32_t>(ent), lua } };
+
+    PlatformEvents::trayItem("open", &rt, &ctx, &instances);
+    PlatformEvents::menuItem("save", &rt, &ctx, &instances);
+    PlatformEvents::windowClosed(7, &rt, &ctx, &instances);
+    PlatformEvents::focusChanged(false, &ctx, &instances);
+    CHECK(rt.getVariable(gi, "menu").s == "save");
+    CHECK(rt.getVariable(gi, "win").i == 7);
+    CHECK(ctx.engine().getGlobalString("_tray") == "open");
+    CHECK(ctx.engine().getGlobalString("_menu") == "save");
+    CHECK(ctx.engine().getGlobalNumber("_win") == 7.0);
+    CHECK(ctx.engine().getGlobalNumber("_isWin") == 1.0);   // an Engine.Window, not a number
+    CHECK(ctx.engine().getGlobalNumber("_focus") == 0.0);
 }

@@ -25,6 +25,7 @@
 #include <Engine/Net/Http.h>
 #include <Engine/Net/AntiCheat.h>
 #include <Engine/Core/Timer.h>
+#include <Engine/Platform/Window.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
 #include <HorizonEngine/HorizonEngineApi.h>   // HE::api::Scope: opens the caller's context
@@ -149,6 +150,15 @@ public:
         HE::api::Scope s(m_ctx);
         m_obj.onFileChanged(path);
     }
+    // Platform's events.
+    void onTrayItem(int elem, const std::string& id) override
+    { (void)elem; HE::api::Scope s(m_ctx); m_obj.onTrayItem(id); }
+    void onMenuItem(int elem, const std::string& id) override
+    { (void)elem; HE::api::Scope s(m_ctx); m_obj.onMenuItem(id); }
+    void onWindowClosed(int elem, int window) override
+    { (void)elem; HE::api::Scope s(m_ctx); m_obj.onWindowClosed(::Engine::Window(static_cast<uint32_t>(window))); }
+    void onWindowFocusChanged(bool focused) override
+    { HE::api::Scope s(m_ctx); m_obj.onWindowFocusChanged(focused); }
 
     // Gameplay.Player's events, on a Player class.
 #define HE_NATIVE_PLAYER_HOOK(hook)                                                         \

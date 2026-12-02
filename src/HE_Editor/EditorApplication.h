@@ -1225,7 +1225,7 @@ private:
 	std::mutex                m_playLogMutex;
 	bool                      m_playReportOpen = false;
 	void setPlayMode(bool play);
-	// app.quit() from a script asks to leave PLAY mode, not to close the editor —
+	// Platform.App.quit() from a script asks to leave PLAY mode, not to close the editor —
 	// a game testing its own main menu must not take the editor down with it. The
 	// request is parked rather than acted on where it arrives: it comes out of a
 	// running graph, and setPlayMode tears the runtime that graph is executing in

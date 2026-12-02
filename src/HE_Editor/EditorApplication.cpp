@@ -152,6 +152,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
 #include <HorizonScene/StorageEvents.h>
+#include <HorizonScene/PlatformEvents.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
 #include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
@@ -16832,7 +16833,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_scriptContext = std::make_unique<ScriptContext>(*m_editorWorld);
 		m_scriptContext->setPhysicsWorld(m_physicsWorld.get());
 		m_scriptContext->setContentManager(&contentManager()); // Rendering.Material.setParam
-		// horizon.app.quit from Lua/Python, and the same answer the HorizonCode
+		// Engine.Platform.App.quit from Lua/Python, and the same answer the HorizonCode
 		// services give in OnInit: in the editor "quit" ends the PREVIEW, not the
 		// tool. Parked rather than acted on — the call arrives from inside a
 		// running script and setPlayMode tears that script's context down.
@@ -18731,8 +18732,13 @@ bool EditorApplication::OnEvent(const SDL_Event& event)
 
 	// Forward OS window focus changes to the GameInstance (fires
 	// OnWindowFocusChanged only while play mode is running).
-	if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)      m_gameInstance.setWindowFocus(true);
-	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)   m_gameInstance.setWindowFocus(false);
+	// The play session's Lua/Python scripts hear it too (PlatformEvents).
+	if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED || event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+	{
+		const bool focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+		if (m_gameInstance.setWindowFocus(focused))
+			PlatformEvents::focusChanged(focused, m_scriptContext.get(), &m_scriptInstances);
+	}
 
 	// ── A file dragged onto the live preview (docs/he-apps-plan.md B7) ───────
 	// The same gesture the packaged application takes, aimed at the panel: the

@@ -17,6 +17,10 @@
 #include <HorizonScene/HcWatchEvents.h>             // on_changed_<Var> delivery, as the hosts run it
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // onCheatDetected + Engine.Net.AntiCheat
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>
+#include <HorizonScene/AntiCheat/AntiCheatService.h>   // the allowance a script announced
+#include <HorizonScene/StorageEvents.h>                  // onFileChanged, as the hosts run it
+#include <HorizonScene/PlatformEvents.h>                 // tray, menu, window and focus
+#include <HorizonScene/Components/NetworkComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/CollisionSystem.h>               // delivers onEnterWater
@@ -1382,12 +1386,13 @@ class AppGroups(horizon.Behavior):
     def on_start(self):
         # (widget, theme and dialog are Engine.UI.* now, prefs and db
         # Engine.Storage.*, reached by path.)
-        names = [('clipboard', 'hasText'),
-                 ('process', 'which'),
-                 ('print', 'available'),     ('window', 'open')]
+        # clipboard, process, print and window are Engine.Platform.* now.
+        names = [('Clipboard', 'hasText'),
+                 ('Process', 'which'),
+                 ('Printing', 'isAvailable'), ('Window', 'open')]
         found = 0
         for g, f in names:
-            ns = getattr(horizon, g, None)
+            ns = getattr(Engine.Platform, g, None)
             if ns is not None and callable(getattr(ns, f, None)):
                 found += 1
         found += callable(Engine.Storage.Prefs.has) + callable(Engine.Storage.Database.Connection.lastError)
@@ -1708,6 +1713,120 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance as an AntiCh
     CHECK(host.stats().kicked == 0);
 
     ctx.setHostServices({});
+}
+
+// ─── Storage.FileSystem's event and the entity's anti-cheat view, in Python ──
+// onFileChanged(self, path) reaches a Python instance through the same
+// StorageEvents::dispatch both applications call; entity.net().expectDisplacement
+// lands in the anti-cheat as the one-shot allowance of that entity's network id.
+static const char* kPyStorageAndDash = R"py(
+import horizon, Engine
+
+class Courier(horizon.Behavior):
+    def watch(self):
+        Fs = Engine.Storage.FileSystem
+        Fs.makeDirectory('pynotes')
+        self.w = Fs.watch('pynotes')
+        Engine.World.Transform.setPosition(self.entity_id, 0.0, 1.0 if self.w.isValid() else 0.0, 0.0)
+    def touch(self):
+        Engine.Storage.FileSystem.writeText('pynotes/seen.txt', 'x')
+    def dash(self):
+        Engine.Entity(self.entity_id).net().expectDisplacement(50.0)
+    def onFileChanged(self, path):
+        # x = how many changes, z = 1 when the path is the one written
+        p = Engine.World.Transform.position(self.entity_id)
+        Engine.World.Transform.setPosition(self.entity_id, p.x + 1.0, p.y, 1.0 if path == 'pynotes/seen.txt' else 0.0)
+)py";
+
+TEST_CASE("ScriptContext: onFileChanged and entity.net().expectDisplacement from Python")
+{
+    namespace fsys = std::filesystem;
+    const fsys::path root = fsys::temp_directory_path() / "he_py_storage_events";
+    std::error_code ec;
+    fsys::remove_all(root, ec);
+    const std::string oldRoot = HE::api::fs::sandboxRoot();
+    HE::api::fs::setSandboxRoot(root.string());
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    HE::AntiCheat::AntiCheatService svc;
+    HE::AntiCheat::AntiCheatHost    host;
+    host.attach(&svc, nullptr);
+    {
+        ScriptContext::HostServices hs;
+        hs.antiCheat = &host;
+        ctx.setHostServices(std::move(hs));
+    }
+    REQUIRE(ctx.loadScript("courier", kPyStorageAndDash, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Courier");
+    world.registry().emplace_or_replace<NetworkComponent>(e).netId = 7;
+    auto id = ctx.createInstance("courier", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const StorageEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+    const auto& t = world.registry().get<TransformComponent>(e);
+
+    // The watch, a baseline scan, the write, and the change arrives once.
+    REQUIRE(ctx.callRpc(id, "watch", {}));
+    CHECK(t.position.y == doctest::Approx(1.0f));   // a valid FileWatch
+    StorageEvents::dispatch(1.1, nullptr, &world, &ctx, &instances);
+    REQUIRE(ctx.callRpc(id, "touch", {}));
+    for (int i = 0; i < 3 && t.position.x < 0.5f; ++i) StorageEvents::dispatch(1.1, nullptr, &world, &ctx, &instances);
+    CHECK(t.position.x == doctest::Approx(1.0f));
+    CHECK(t.position.z == doctest::Approx(1.0f));
+
+    // The allowance: a 40-unit move of net id 7 passes once, the same move again does not.
+    REQUIRE(ctx.callRpc(id, "dash", {}));
+    HE::AntiCheat::MoveCheck move;
+    move.netId = 7;
+    move.after = glm::vec3(40.0f, 0.0f, 0.0f);
+    move.deltaTime = 0.1f;
+    move.limits.maxSpeed = 1.0f;
+    CHECK(svc.postApply(5, move));
+    CHECK_FALSE(svc.postApply(5, move));
+
+    ctx.setHostServices({});
+    HE::api::fs::clearWatches();
+    HE::api::fs::setSandboxRoot(oldRoot);
+    fsys::remove_all(root, ec);
+}
+
+// ─── Platform's events reach Python (PlatformEvents, as the hosts call it) ───
+static const char* kPyShell = R"py(
+import horizon, Engine
+
+class Shell(horizon.Behavior):
+    def onTrayItem(self, id):
+        self.tray = id
+    def onMenuItem(self, id):
+        self.menu = id
+    def onWindowClosed(self, window):
+        # x = the window id, y = 1 when it is an Engine.Window
+        Engine.World.Transform.setPosition(self.entity_id, float(int(window)), 1.0 if isinstance(window, Engine.Window) else 0.0, 0.0)
+    def onWindowFocusChanged(self, focused):
+        p = Engine.World.Transform.position(self.entity_id)
+        ok = getattr(self, 'tray', '') == 'open' and getattr(self, 'menu', '') == 'save'
+        Engine.World.Transform.setPosition(self.entity_id, p.x, p.y, (2.0 if ok else 0.0) + (1.0 if focused else 0.0))
+)py";
+
+TEST_CASE("ScriptContext: Platform's tray, menu, window and focus events reach a Python instance")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("shell", kPyShell, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Shell");
+    auto id = ctx.createInstance("shell", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const PlatformEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+    PlatformEvents::trayItem("open", nullptr, &ctx, &instances);
+    PlatformEvents::menuItem("save", nullptr, &ctx, &instances);
+    PlatformEvents::windowClosed(7, nullptr, &ctx, &instances);
+    PlatformEvents::focusChanged(false, &ctx, &instances);
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.x == doctest::Approx(7.0f));
+    CHECK(t.position.y == doctest::Approx(1.0f));
+    CHECK(t.position.z == doctest::Approx(2.0f));   // tray + menu heard, focus lost
 }
 
 // ─── The session's lifecycle reaches Python ──────────────────────────────────
@@ -2190,27 +2309,39 @@ TEST_CASE("ScriptContext: backlog B forms in Python (tags, MoveSpace, Water, Eng
 
 #endif // HE_HAVE_PYTHON
 
-// The hardware rows, from a Python about box: asserted inside the script.
+// Engine.Platform from a Python about box: the hardware facts with their enums,
+// the main Window, a refused second window, Run Program's ProcessResult without
+// the permission (nothing starts) and the permission readers. Asserted inside
+// the script; the clipboard is not touched (it is the user's).
 static const char* kPyHardware = R"py(
 import horizon, Engine
 
 class AboutBox(horizon.Behavior):
     def on_start(self):
-        assert horizon.hardware.cpuName() == "Py CPU"
-        assert horizon.hardware.cpuThreads() == 12
-        assert horizon.hardware.gpuName() == "Py GPU"
-        assert horizon.hardware.gpuVramMB() == 6144
-        assert horizon.hardware.graphicsApi() == "D3D11"
-        assert horizon.hardware.value("RamTotalMB") == "8192"
-        assert horizon.hardware.value("nonsense") == ""
-        fields = horizon.hardware.fields()
-        assert fields[0] == "CpuName" and fields[-1] == "OnBattery"
-        assert "GPU: Py GPU" in horizon.hardware.summary()
+        H = Engine.Platform.Hardware
+        assert H.cpuName() == "Py CPU"
+        assert H.cpuThreads() == 12
+        assert H.gpuName() == "Py GPU"
+        assert H.gpuVramMB() == 6144
+        assert H.graphicsApi() == H.GraphicsApi.D3D11
+        assert H.gpuVendor() == H.GpuVendor.Unknown
+        assert H.info(H.HardwareProperty.RamTotalMB) == "8192"
+        assert "GPU: Py GPU" in H.summary()
+        W = Engine.Platform.Window
+        main = W.main()
+        assert isinstance(main, Engine.Window) and main.isValid()
+        second = W.open("Tools", Engine.Vec2(400, 300))
+        assert not second.isValid()
+        P = Engine.Platform.Process
+        r = P.run("definitely-not-a-program", ["--x"], 1.0)
+        assert isinstance(r, P.ProcessResult) and not r.ok and r.exitCode == -1
+        assert Engine.Platform.Permissions.isProcessesGranted() == False
         Engine.World.Transform.setPosition(self.entity_id, 4, 5, 6)
 )py";
 
-TEST_CASE("ScriptContext: horizon.hardware rows read the machine's facts (Python)")
+TEST_CASE("ScriptContext: Engine.Platform reads the machine's facts (Python)")
 {
+    HE::api::perm::set({});   // Run Program is refused: nothing is started
     struct Restore { ~Restore() { HE::setHardwareProvider(nullptr); } } restore;
     struct Fake final : HE::HardwareProvider
     {
@@ -2233,7 +2364,9 @@ TEST_CASE("ScriptContext: horizon.hardware rows read the machine's facts (Python
     auto e  = makeEntity(world, "AboutHero");
     auto id = ctx.createInstance("pyhardware", e);
     REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(ctx.callOnStart(id));
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
     const auto& t = world.registry().get<TransformComponent>(e);
     CHECK(t.position.z == doctest::Approx(6.0f));   // the script's asserts all held
 }

@@ -9,7 +9,7 @@
 #include <utility>
 #include <Hpak/ProjectConfig.h>
 #include <Application/AppIcon.h>       // the window icon the export generated
-#include <Application/Autostart.h>     // …and the login entry app.setAutostart writes
+#include <Application/Autostart.h>     // …and the login entry Platform.App.setAutostart writes
 #include <Application/GameBackendRules.h> // shared with the export dialog that writes config.json
 #include <HorizonRendering/SkyNoise3D.h>   // the sky noise bake the constructor starts early
 #ifdef __APPLE__
@@ -37,6 +37,7 @@
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
 #include <HorizonScene/StorageEvents.h>
+#include <HorizonScene/PlatformEvents.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
 #include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
@@ -134,7 +135,7 @@ struct HostCtxParts
 	std::function<uint32_t(const std::string&, const float*, const float*)> createObject;
 	std::function<void(uint32_t)> destroyObject;
 	std::function<void()>         quit;
-	// The window rows (app.setTitle/setSize/size) and app.requestRedraw. They
+	// The main window rows (Platform.Window.Window.setTitle/setSize/size on Window.main()) and Platform.App.requestRedraw. They
 	// belong HERE and not at a call site, which is the lesson this struct exists
 	// to teach: they were bound at the one Ctx the HorizonCode path builds, so a
 	// Lua or Python script asking for the window size got a silent zero.
@@ -169,6 +170,7 @@ struct HostCtxParts
 	std::function<void(uint32_t)>                                   closeWindow;
 	std::function<void(uint32_t, const std::string&)>               setWindowTitleOf;
 	std::function<void(uint32_t, uint32_t, uint32_t)>               setWindowSizeOf;
+	std::function<glm::vec2(uint32_t)>                              windowSizeOf;
 	// The anti-cheat host, bound here for the reason every row above is: a
 	// graph's Respond To Report and a Lua onCheatDetected must reach the same
 	// pending report, not two.
@@ -303,7 +305,7 @@ void trayShow(const std::string& tooltip)
     if (icon) SDL_DestroySurface(icon);
     if (!g_tray)
     {
-        HE_LOG_WARN(Core, "app.showTray: the system refused a tray icon (%s)", SDL_GetError());
+        HE_LOG_WARN(Core, "Platform.Tray.show: the system refused a tray icon (%s)", SDL_GetError());
         return;
     }
     g_trayMenu = SDL_CreateTrayMenu(g_tray);
@@ -313,7 +315,7 @@ void trayAddItem(const std::string& id, const std::string& label)
 {
     if (!g_trayMenu)
     {
-        HE_LOG_WARN(Core, "%s", "app.addTrayItem: there is no tray yet — call Show Tray Icon first");
+        HE_LOG_WARN(Core, "%s", "Platform.Tray.addItem: there is no tray yet — call Show Tray Icon first");
         return;
     }
     g_trayIds.push_back({ id });
@@ -322,7 +324,7 @@ void trayAddItem(const std::string& id, const std::string& label)
     if (!entry)
     {
         g_trayIds.pop_back();
-        HE_LOG_WARN(Core, "app.addTrayItem: %s", SDL_GetError());
+        HE_LOG_WARN(Core, "Platform.Tray.addItem: %s", SDL_GetError());
         return;
     }
     SDL_SetTrayEntryCallback(entry, trayEntryClicked, &g_trayIds.back());
@@ -383,6 +385,7 @@ HE::api::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* 
 	c.closeWindow        = g_host.closeWindow;
 	c.setWindowTitleOf   = g_host.setWindowTitleOf;
 	c.setWindowSizeOf    = g_host.setWindowSizeOf;
+	c.windowSizeOf       = g_host.windowSizeOf;
 	c.antiCheat          = g_host.antiCheat;
 	c.net                = g_host.net;
 	// Not through g_host: notifications need nothing from the application object,
@@ -1045,6 +1048,9 @@ void GameApplication::OnInit()
 	m_widgets.setScriptEventSink([this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
 	{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, m_widgets.scriptOwner(widget),
 	                              widget, element, event, arg); });
+	// The drawn menu bar's entries (Windows, Linux) reach the scripts too, like the macOS bar's below.
+	m_widgets.setMenuItemSink([this](const std::string& id)
+	{ PlatformEvents::menuItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances); });
 	// Script and native subscriptions to HorizonCode variables (horizon.hc.watch,
 	// he::hc::watch) are reported through this one hook at the frame-end
 	// compare; HcWatchEvents routes them, the same code the editor's play mode
@@ -1128,7 +1134,7 @@ void GameApplication::OnInit()
 		// preview strips Telemetry from every response.
 		m_antiCheat.configureTelemetry(m_projectSettings.antiCheat.telemetryUrl, std::string(),
 		                               m_projectSettings.game.title);
-		// The shipped game IS the application, so app.quit leaves the loop for
+		// The shipped game IS the application, so Platform.App.quit leaves the loop for
 		// real (the editor binds the same hook to stopping play mode instead).
 		g_host.quit     = [this]{ Quit(); };
 		// The shipped build owns its window outright, so unlike the editor there
@@ -1192,7 +1198,7 @@ void GameApplication::OnInit()
 					g_menuDirty = true;
 					return;
 				}
-			HE_LOG_WARN(Core, "app.addMenuItem: no menu called '%s'", menuId.c_str());
+			HE_LOG_WARN(Core, "Platform.Menu.addItem: no menu called '%s'", menuId.c_str());
 		};
 		g_host.addMenuSeparator = [this](const std::string& menuId) {
 			std::vector<HE::AppMenu> menus = m_widgets.menuBar();
@@ -1212,13 +1218,13 @@ void GameApplication::OnInit()
 		// graph makes precisely while one is open.
 		g_host.setMenuItemEnabled = [this](const std::string& id, bool on) {
 			if (!m_widgets.setMenuItemEnabled(id, on))
-				HE_LOG_WARN(Core, "app.setMenuItemEnabled: no menu entry called '%s'",
+				HE_LOG_WARN(Core, "Platform.Menu.setItemEnabled: no menu entry called '%s'",
 				            id.c_str());
 			else g_menuDirty = true;
 		};
 		g_host.setMenuItemChecked = [this](const std::string& id, bool on) {
 			if (!m_widgets.setMenuItemChecked(id, on))
-				HE_LOG_WARN(Core, "app.setMenuItemChecked: no menu entry called '%s'",
+				HE_LOG_WARN(Core, "Platform.Menu.setItemChecked: no menu entry called '%s'",
 				            id.c_str());
 			else g_menuDirty = true;
 		};
@@ -1247,12 +1253,18 @@ void GameApplication::OnInit()
 		g_host.setWindowTitleOf = [this](uint32_t id, const std::string& t)
 		{
 			if (HE::Window* w = getWindow(HE::WindowHandle{ id })) w->SetTitle(t);
-			else HE_LOG_WARN(Script, "window.setTitle: no window with id %u", id);
+			else HE_LOG_WARN(Script, "Window.setTitle: no window with id %u", id);
 		};
 		g_host.setWindowSizeOf = [this](uint32_t id, uint32_t w, uint32_t h)
 		{
 			if (HE::Window* win = getWindow(HE::WindowHandle{ id })) win->SetSize(w, h);
-			else HE_LOG_WARN(Script, "window.setSize: no window with id %u", id);
+			else HE_LOG_WARN(Script, "Window.setSize: no window with id %u", id);
+		};
+		g_host.windowSizeOf = [this](uint32_t id)
+		{
+			const HE::Window* win = getWindow(HE::WindowHandle{ id });
+			return win ? glm::vec2(static_cast<float>(win->GetWidth()), static_cast<float>(win->GetHeight()))
+			           : glm::vec2(0.0f);
 		};
 		g_host.createObject = [this](const std::string& p, const float* pos,
 		                          const float* rot) -> uint32_t {
@@ -2329,7 +2341,7 @@ void GameApplication::startScripts()
 	m_scriptContext->setPhysicsWorld(m_physicsWorld.get());
 	m_scriptContext->setContentManager(&contentManager());
 	// The same meaning of "quit" the HorizonCode services bind in OnInit: the
-	// shipped game IS the application, so horizon.app.quit leaves the loop for
+	// shipped game IS the application, so Engine.Platform.App.quit leaves the loop for
 	// real. Bound BEFORE the scripts start — an onStart may already call it.
 	m_scriptContext->setQuitHandler([this]{ Quit(); });
 	// What a text script cannot reach on its own. Lua and Python build their own
@@ -2833,7 +2845,8 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 	// accidentally lift this one, and this one does not lift the script's.
 	if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
 	{
-		m_gameInstance.setWindowFocus(true);
+		if (m_gameInstance.setWindowFocus(true))
+			PlatformEvents::focusChanged(true, m_scriptContext.get(), &m_scriptInstances);
 		// Resumed unconditionally, not only when m_pauseOnFocusLoss is set:
 		// resuming a reason nobody set is a no-op, and the alternative is a game
 		// stuck paused forever if the switch is ever flipped off mid-flight.
@@ -2841,7 +2854,8 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
 	{
-		m_gameInstance.setWindowFocus(false);
+		if (m_gameInstance.setWindowFocus(false))
+			PlatformEvents::focusChanged(false, m_scriptContext.get(), &m_scriptInstances);
 		if (m_pauseOnFocusLoss) HE::api::time::pause(HE::api::time::PauseReason::FocusLost);
 	}
 
@@ -3199,9 +3213,8 @@ void GameApplication::OnRender(float deltaTime)
 	{
 		std::vector<std::string> clicks;
 		clicks.swap(g_trayClicks);
-		if (const HorizonCode::InstanceId gi = m_gameInstance.runtime().gameInstance())
-			for (const std::string& id : clicks)
-				m_gameInstance.runtime().fireOnTrayItem(gi, 0, id);
+		for (const std::string& id : clicks)
+			PlatformEvents::trayItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances);
 	}
 
 	// Answered HTTP requests, collected on the worker thread and delivered here
@@ -3270,8 +3283,7 @@ void GameApplication::OnRender(float deltaTime)
 	{
 		std::string menuItemId;
 		while (HE::AppMacMenu::take(menuItemId))
-			if (const HorizonCode::InstanceId gi = m_gameInstance.runtime().gameInstance())
-				m_gameInstance.runtime().fireOnMenuItem(gi, 0, menuItemId);
+			PlatformEvents::menuItem(menuItemId, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances);
 	}
 #endif
 
@@ -3849,8 +3861,7 @@ void GameApplication::OnWindowClosing(HE::WindowHandle handle)
 		m_widgets.processPointer(0u, 1.0f, 1.0f, 0.0f, 0.0f, false, false);
 	// …and the graph is told, LAST: a handler that opens the next window must
 	// land in a world where this one is already finished with.
-	if (const HorizonCode::InstanceId gi = m_gameInstance.runtime().gameInstance())
-		m_gameInstance.runtime().fireOnWindowClosed(gi, 0, static_cast<int>(handle.id));
+	PlatformEvents::windowClosed(handle.id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances);
 }
 
 // The player's settings (HE::api::settings) reach this application through

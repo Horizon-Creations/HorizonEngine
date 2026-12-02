@@ -184,10 +184,10 @@ public:
     // param. Pass nullptr to disable (default) — those calls then no-op.
     void setContentManager(ContentManager* cm);
 
-    // What "quit" means to the host: this is what horizon.app.quit calls, in Lua
+    // What "quit" means to the host: this is what Engine.Platform.App.quit calls, in Lua
     // and in Python. HE_Scene owns no Application, and the answer differs per
     // host — the packaged game leaves its loop, the editor stops play mode — so
-    // the host supplies it. Unset (the default) leaves app.quit a logged no-op,
+    // the host supplies it. Unset (the default) leaves Platform.App.quit a logged no-op,
     // which is the right answer for a context with no session to end (editor
     // property inspection, tests).
     void setQuitHandler(std::function<void()> fn);

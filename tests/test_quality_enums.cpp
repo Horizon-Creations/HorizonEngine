@@ -2,8 +2,8 @@
 // Engine::Settings::Graphics::QualityLevel / QualitySetting (HE_ENGINE_ENUM, keys
 // engine:Settings.Graphics.*). Their numbers are part of a contract with
 // HE::QualityLevel / HE::QualitySetting (Project/QualitySettings.h), pinned here.
-// The registry's own built-ins (only HardwareProperty now) keep the rule that a
-// project cannot change them.
+// The engine's enums (Platform.Hardware.HardwareProperty stands for them) keep the
+// rule that a project cannot change them.
 #include "doctest.h"
 
 #include <HorizonScene/EngineApi.h>
@@ -13,6 +13,16 @@
 #include <string>
 
 using HE::TypeRegistry;
+
+namespace {
+// An engine enum, registered when HorizonScene builds its registry (the built-in
+// engine:HardwareProperty it replaced is gone, Platform step).
+const char* hardwareProperty()
+{
+    REQUIRE(HE::api::find("Platform.Hardware.info") != nullptr);
+    return "engine:Platform.Hardware.HardwareProperty";
+}
+} // namespace
 
 TEST_CASE("Quality enums: one pair, the public API's, numbered like HE::QualityLevel")
 {
@@ -46,7 +56,7 @@ TEST_CASE("Built-in enums: a project switch keeps them, and a project cannot cha
 {
     TypeRegistry& reg = TypeRegistry::instance();
     HE::EnumDef original;
-    REQUIRE(reg.getEnum(HE::kHardwarePropertyEnum, original));
+    REQUIRE(reg.getEnum(hardwareProperty(), original));
 
     // A project's own enum, and the engine's, side by side.
     HE::EnumDef mine;
@@ -57,21 +67,21 @@ TEST_CASE("Built-in enums: a project switch keeps them, and a project cannot cha
 
     reg.clear();   // the project switch
     CHECK_FALSE(reg.hasEnum("Types/Mood.hasset"));
-    CHECK(reg.hasEnum(HE::kHardwarePropertyEnum));
+    CHECK(reg.hasEnum(hardwareProperty()));
 
     // Writing under the engine's key is ignored, not an upsert.
     HE::EnumDef imposter;
-    imposter.name = "HardwareProperty"; imposter.assetPath = HE::kHardwarePropertyEnum;
+    imposter.name = "HardwareProperty"; imposter.assetPath = hardwareProperty();
     imposter.entries = { { "Only", 7, {} } };
     const uint64_t before = reg.generation();
     reg.registerEnum(imposter);
-    reg.removeType(HE::kHardwarePropertyEnum);
+    reg.removeType(hardwareProperty());
     CHECK(reg.generation() == before);   // nothing was written
     HE::EnumDef now;
-    REQUIRE(reg.getEnum(HE::kHardwarePropertyEnum, now));
+    REQUIRE(reg.getEnum(hardwareProperty(), now));
     CHECK(now.entries.size() == original.entries.size());
 
-    CHECK(TypeRegistry::isBuiltin(HE::kHardwarePropertyEnum));
+    CHECK(TypeRegistry::isBuiltin(hardwareProperty()));
     CHECK_FALSE(TypeRegistry::isBuiltin("Types/Mood.hasset"));
     CHECK_FALSE(TypeRegistry::isBuiltin(""));
 }
@@ -88,7 +98,7 @@ TEST_CASE("Built-in enums: a project enum with the same display name is flagged,
     // Both exist, under their own keys; the generated symbols would collide, which
     // is exactly what the enum panel's warning is for.
     CHECK(reg.hasEnum("Types/HardwareProperty.hasset"));
-    CHECK(reg.hasEnum(HE::kHardwarePropertyEnum));
+    CHECK(reg.hasEnum(hardwareProperty()));
     CHECK(reg.nameCollides("HardwareProperty", "Types/HardwareProperty.hasset"));
     reg.clear();   // leave the process the way the first test found it
 }

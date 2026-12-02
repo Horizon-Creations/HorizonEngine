@@ -153,7 +153,7 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     CHECK_FALSE(designTimeAllows("Storage.FileSystem.writeText"));
     CHECK_FALSE(designTimeAllows("Storage.FileSystem.readText"));
     CHECK_FALSE(designTimeAllows("Core.Random.value"));     // turns the process-wide generator
-    CHECK_FALSE(designTimeAllows("print.file"));
+    CHECK_FALSE(designTimeAllows("Platform.Printing.printFile"));
     CHECK_FALSE(designTimeAllows("UI.WidgetElement.addChild"));
     CHECK_FALSE(designTimeAllows("UI.Widget.isVisible"));
     CHECK_FALSE(designTimeAllows("no.suchRow"));

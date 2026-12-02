@@ -142,7 +142,7 @@ void draw()
     HE::Ed::Help::Scope helpScope("Hardware");
 
     ImGui::TextWrapped("What this machine is, as the engine sees it. A game reads the same values "
-                       "through the hardware rows (Get Hardware Info in HorizonCode, horizon.hardware in "
+                       "through the hardware rows (Get Hardware Info in HorizonCode, Engine.Platform.Hardware in "
                        "Lua and Python) to show them on its own settings screen. Nothing here is sent anywhere.");
     ImGui::Spacing();
 

@@ -15,7 +15,7 @@
 
 #include "HorizonScene/ScriptApi.h"
 #include "HorizonScene/EngineApi.h"      // HE::api registry (registry-driven groups)
-#include "HorizonScene/ScriptContext.h"  // ScriptContext::hostQuitHandler (app.quit)
+#include "HorizonScene/ScriptContext.h"  // ScriptContext::hostQuitHandler (Platform.App.quit)
 #define PY_SSIZE_T_CLEAN
 // Most Windows Python installs (incl. python.org's) ship release-only libs — no
 // python3xx_d.lib. Debug builds define _DEBUG, which makes Python.h demand the
@@ -534,6 +534,25 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 					for (Py_ssize_t k = 0; k < PySequence_Fast_GET_SIZE(seq); ++k)
 						list.items.push_back(HorizonCode::Value::ofInt(
 							static_cast<int>(PyLong_AsLong(PySequence_Fast_GET_ITEM(seq, k)))));
+					Py_DECREF(seq);
+				}
+			in.push_back(std::move(list));
+			continue;
+		}
+		// A list of strings (Platform.Process.run's args): any sequence of str.
+		if (engineRow && p.isArray && p.type == HorizonCode::PinType::String)
+		{
+			HorizonCode::Value list = HorizonCode::Value::ofArray(HorizonCode::PinType::String);
+			PyObject* o = PyTuple_GetItem(args, idx++);                 // borrowed
+			if (o && o != Py_None)
+				if (PyObject* seq = PySequence_Fast(o, "a list of strings"))
+				{
+					for (Py_ssize_t k = 0; k < PySequence_Fast_GET_SIZE(seq); ++k)
+					{
+						const char* s = PyUnicode_AsUTF8(PySequence_Fast_GET_ITEM(seq, k));
+						if (!s) PyErr_Clear();
+						list.items.push_back(HorizonCode::Value::ofString(s ? s : ""));
+					}
 					Py_DECREF(seq);
 				}
 			in.push_back(std::move(list));
@@ -1071,7 +1090,19 @@ void bootstrapEngineApiGroups()
 	       "for _n in ('raycast', 'sphereCast', 'boxCast', 'capsuleCast'):\n"
 	       "    if hasattr(_he_q, _n): setattr(_he_q, _n, _he_hit(getattr(_he_q, _n)))\n"
 	       "if hasattr(_he_q, 'raycastAll'):\n"
-	       "    _he_q.raycastAll = (lambda f: lambda *a: [RaycastHit(True, *h) for h in zip(*f(*a))])(_he_q.raycastAll)\n";
+	       "    _he_q.raycastAll = (lambda f: lambda *a: [RaycastHit(True, *h) for h in zip(*f(*a))])(_he_q.raycastAll)\n"
+	       // Process.run answers ONE Engine.Platform.Process.ProcessResult, fields as
+	       // in C++ (Platform.md); the row keeps its four pins for HorizonCode.
+	       "class ProcessResult:\n"
+	       "    __slots__ = ('ok', 'exitCode', 'out', 'err')\n"
+	       "    def __init__(self, ok=False, exitCode=-1, out='', err=''):\n"
+	       "        self.ok, self.exitCode, self.out, self.err = bool(ok), int(exitCode), str(out), str(err)\n"
+	       "    def __repr__(self):\n"
+	       "        return 'ProcessResult(ok=%s, exitCode=%d)' % (self.ok, self.exitCode)\n"
+	       "_he_pp = _he_path('Platform.Process')\n"
+	       "_he_pp.ProcessResult = ProcessResult\n"
+	       "if hasattr(_he_pp, 'run'):\n"
+	       "    _he_pp.run = (lambda f: lambda *a: ProcessResult(*f(*a)))(_he_pp.run)\n";
 	PyRun_SimpleString(src.c_str());
 	PyErr_Clear();
 }

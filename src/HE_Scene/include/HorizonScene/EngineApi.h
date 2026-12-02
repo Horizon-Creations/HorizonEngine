@@ -198,6 +198,8 @@ struct Ctx
     std::function<void(uint32_t id)>                                closeWindow;
     std::function<void(uint32_t id, const std::string& title)>      setWindowTitleOf;
     std::function<void(uint32_t id, uint32_t w, uint32_t h)>        setWindowSizeOf;
+    // Logical points; (0,0) for a window that is gone (Platform.Window.Window.size).
+    std::function<glm::vec2(uint32_t id)>                           windowSizeOf;
     // The anti-cheat's event/response side (docs/anti-cheat-plan.md §5): the
     // `anticheat` rows read and write through it. Null is anti-cheat OFF —
     // every reader answers its neutral default, `check` says "passes" (the one
@@ -1304,6 +1306,8 @@ namespace window {
     void close(Ctx&, int id);
     void setTitle(Ctx&, int id, const std::string& title);
     void setSize(Ctx&, int id, int width, int height);
+    // Logical points; id 0 is the main window (app::size). (0,0) when unbound.
+    glm::vec2 size(Ctx&, int id);
     // Put a widget in it and show it. A real move: whatever the widget held in
     // the window it came from (a grab, the focus) stays behind, because a
     // dialog that keeps its old window modal is a window nobody can click.
@@ -2661,12 +2665,7 @@ namespace hardware {
     std::vector<std::string>  displayNames();
     std::string               displayAt(int index);
     int                       currentDisplayIndex();
-    // By name, for a settings screen that lists them all: fields() are the HardwareProperty names in
-    // order (CpuName ... OnBattery), value(name) is the text of one ("" for none; the name is
-    // case-insensitive and an unknown name reads "" too).
-    std::vector<std::string> fields();
-    std::string              value(const std::string& field);
-    // The same by HardwareProperty (a HorizonCode enum pin), as text.
+    // One HardwareProperty (Diagnostics/HardwareInfo.h) as text.
     std::string              info(int property);
 }
 

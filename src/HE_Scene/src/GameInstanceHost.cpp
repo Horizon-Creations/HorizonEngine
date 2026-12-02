@@ -48,10 +48,11 @@ void GameInstanceHost::fireShutdown()
     m_runtime.reseedVariables(m_runtime.gameInstance());
 }
 
-void GameInstanceHost::setWindowFocus(bool focused)
+bool GameInstanceHost::setWindowFocus(bool focused)
 {
-    if (!m_running || focused == m_focused) return;
+    if (!m_running || focused == m_focused) return false;
     m_focused = focused;
-    m_runtime.fireEvent(m_runtime.gameInstance(), "OnWindowFocusChanged", 0,
-                        HorizonCode::Value::ofBool(focused));
+    // The typed fire, so a native GameInstance class's onWindowFocusChanged hears it.
+    m_runtime.fireOnWindowFocusChanged(m_runtime.gameInstance(), focused);
+    return true;
 }

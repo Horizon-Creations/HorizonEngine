@@ -1,5 +1,4 @@
 #include <Types/TypeRegistry.h>
-#include "Diagnostics/HardwareInfo.h"   // HardwareProperty names for the built-in enum
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <ContentManager/HAsset.h>
@@ -111,19 +110,6 @@ void noteEntryRename(EnumDef& def, size_t index, const std::string& oldName)
 
 namespace {
 
-// The engine's own enum HardwareProperty: there from the first call, back after
-// clear(), and not writable by a project. (QualityLevel/QualitySetting used to sit
-// here too; Engine::Settings::Graphics' HE_ENGINE_ENUMs replaced them, backlog C.)
-EnumDef builtinHardwareProperty()
-{
-    EnumDef d;
-    d.name      = "HardwareProperty";
-    d.assetPath = kHardwarePropertyEnum;
-    for (int i = 0; i < static_cast<int>(HardwareProperty::Count); ++i)
-        d.entries.push_back({ hardwarePropertyName(i), i, {} });
-    return d;
-}
-
 // Physics.Contact: what a collision enter hands a hit handler (Thema 360,
 // Engine::Physics::Contact mirrors it in C++). A struct pin, so a graph breaks it.
 StructDef builtinPhysicsContact()
@@ -205,8 +191,8 @@ struct TypeRegistry::Impl
     // Caller holds the lock (or is the constructor).
     void seedBuiltins()
     {
-        for (EnumDef d : { builtinHardwareProperty() })
-            enums[d.assetPath] = std::move(d);
+        // (HardwareProperty, QualityLevel and QualitySetting used to be built in
+        // here; the public API's HE_ENGINE_ENUMs replaced them.)
         for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
         for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution(), builtinStreamingCell() }) structs[d.assetPath] = std::move(d);
     }

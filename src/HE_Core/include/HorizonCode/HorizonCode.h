@@ -1044,6 +1044,14 @@ inline Value antiCheatReportValue(int report)
     v.typeName = "handle:AntiCheatReport";
     return v;
 }
+// OnWindowClosed's one argument: the window id, typed as Platform.Window's
+// Window handle (a second window's id is its handle).
+inline Value windowValue(int window)
+{
+    Value v = Value::ofInt(window);
+    v.typeName = "handle:Window";
+    return v;
+}
 HE_API const std::vector<EngineEventDesc>& engineEvents();
 HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 // A widget's element event (UI.md: OnClicked … OnDrop): its Event node has an

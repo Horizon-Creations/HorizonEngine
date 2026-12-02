@@ -2721,6 +2721,33 @@ TEST_CASE("ui shot: an enum pin becomes a dropdown right on the node")
 	});
 	REQUIRE(img2.valid());
 	CHECK(img2.inkedPixels(kBgR, kBgG, kBgB) > 20);   // "(no definition)" still drew something
+
+	// A bit-flags enum (Respond To Report's responses): the pin holds a SET, so
+	// a value no single entry names (Flag | Telemetry) is drawn and kept as it
+	// is, never reset to "(pick)" or to the first entry.
+	REQUIRE(HE::api::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);   // registers the enum
+	HorizonCode::Node flagsNode;
+	flagsNode.type   = HorizonCode::NodeType::EngineCall;
+	flagsNode.s      = "Net.AntiCheat.AntiCheatReport.respond";
+	flagsNode.hasArg = true;
+	flagsNode.params = { { "report", P::Int }, { "responses", P::Enum, false, "engine:Net.AntiCheat.AntiCheatResponse" } };
+	HorizonCode::Value set = HorizonCode::Value::ofInt(12);
+	set.type = P::Enum;
+	set.typeName = "engine:Net.AntiCheat.AntiCheatResponse";
+	flagsNode.pinDefaults[1] = set;
+	const he_ui::Image img3 = shoot("graph-enum-flags-pin", W, H, 3, [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2((float)W, (float)H));
+		ImGui::Begin("##flagspin", nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		bool committed = false;
+		HcEditorUtil::drawPinDefaultEditor(flagsNode, 3, committed);
+		ImGui::End();
+	});
+	REQUIRE(img3.valid());
+	CHECK(img3.inkedPixels(kBgR, kBgG, kBgB) > 40);   // "Telemetry | Flag"
+	CHECK(flagsNode.pinDefaults.at(1).i == 12);
 }
 
 // ── Mesh material slots ──────────────────────────────────────────────────────
@@ -4537,7 +4564,7 @@ TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
 	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);
 	g.findNode(ev)->s = "BeginPlay";
 	const int set = engineNode("Rendering.DLSS.Upscaling.setMode", 200, 20);
-	const int old = engineNode("clipboard.setText", 470, 20);
+	const int old = engineNode("hc.watch", 470, 20);
 	engineNode("World.Transform.forward", 200, 150);
 	engineNode("World.Entity.findByName", 470, 150);
 	CHECK(g.connect(ev, HcGraphHost::pinRanges(*g.findNode(ev)).execOut0,

@@ -2854,6 +2854,18 @@ inline HE::hccg::ClassSource fxCheatEvent()
     const int sO = f.setVar("ok", PT::Bool);
     f.data(on, 0, sO, 0);
     f.exec(resp, sO);
+    // A bit-flags pin default (Flag | Telemetry = 12) is a SET no single entry
+    // names: both backends carry the number, neither snaps it to an entry.
+    const char* kResp = "engine:Net.AntiCheat.AntiCheatResponse";
+    const int toInt = f.enumOp(NT::EnumToInt, kResp);
+    Value mask = Value::ofInt(12);
+    mask.type = PT::Enum;
+    mask.typeName = kResp;
+    f.g.findNode(toInt)->pinDefaults[0] = mask;
+    f.var("mask", PT::Int);
+    const int sM = f.setVar("mask", PT::Int);
+    f.data(toInt, 0, sM, 0);
+    f.exec(sO, sM);
     return f.done("cheat_event");
 }
 
@@ -3080,8 +3092,8 @@ inline HE::hccg::ClassSource fxQualitySettings()
     return f.done("quality_settings");
 }
 
-// hardware_rows: the hardware rows read into variables - typed numbers and text, the by-name row and the
-// enum row. Same module for both halves; the parity test installs a fake machine first.
+// hardware_rows: the Platform.Hardware rows read into variables - typed numbers and text, an enum
+// result and the enum-keyed info row. Same module for both halves; the parity test installs a fake machine first.
 inline HE::hccg::ClassSource fxHardwareRows()
 {
     Fx f;
@@ -3091,7 +3103,7 @@ inline HE::hccg::ClassSource fxHardwareRows()
     f.var("gpu", PT::String);
     f.var("vram", PT::Int);
     f.var("hz", PT::Float);
-    f.var("api", PT::String);
+    f.var("api", PT::Int);
     f.var("byName", PT::String);
 
     const int ev = f.event("Apply");
@@ -3105,15 +3117,30 @@ inline HE::hccg::ClassSource fxHardwareRows()
         last = s;
         return g;
     };
-    read("hardware.cpuName", "cpu", PT::String);
-    read("hardware.cpuThreads", "threads", PT::Int);
-    read("hardware.ramTotalMB", "ram", PT::Int);
-    read("hardware.gpuName", "gpu", PT::String);
-    read("hardware.gpuVramMB", "vram", PT::Int);
-    read("hardware.displayRefreshHz", "hz", PT::Float);
-    read("hardware.graphicsApi", "api", PT::String);
-    const int bn = read("hardware.value", "byName", PT::String);
-    f.g.findNode(bn)->pinDefaults[0] = Value::ofString("OsName");
+    read("Platform.Hardware.cpuName", "cpu", PT::String);
+    read("Platform.Hardware.cpuThreads", "threads", PT::Int);
+    read("Platform.Hardware.ramTotalMB", "ram", PT::Int);
+    read("Platform.Hardware.gpuName", "gpu", PT::String);
+    read("Platform.Hardware.gpuVramMB", "vram", PT::Int);
+    read("Platform.Hardware.displayRefreshRate", "hz", PT::Float);
+    // The API is the GraphicsApi enum now: its number, through Enum To Int.
+    {
+        const char* kApi = "engine:Platform.Hardware.GraphicsApi";
+        const int g = f.engineCall("Platform.Hardware.graphicsApi");
+        const int toInt = f.enumOp(NT::EnumToInt, kApi);
+        f.data(g, 0, toInt, 0);
+        const int s = f.setVar("api", PT::Int);
+        f.data(toInt, 0, s, 0);
+        f.exec(last, s);
+        last = s;
+    }
+    // The by-name row is gone; info takes the HardwareProperty enum (OsName).
+    // From a typed variable, as cheat_event's responses: a pin default leaves
+    // the file as its bare number, and the trace compares the typed value.
+    const char* kProp = "engine:Platform.Hardware.HardwareProperty";
+    f.enumVar("property", kProp, "OsName");
+    const int bn = read("Platform.Hardware.info", "byName", PT::String);
+    f.data(f.getVarT("property", PT::Enum, kProp), 0, bn, 0);
     return f.done("hardware_rows");
 }
 

@@ -1478,7 +1478,8 @@ bool WidgetManager::fireMenuShortcut(const std::string& keyName, bool ctrl,
 	// A shortcut is the menu answered without opening it, so one that is open
 	// has been answered too and must not stay hanging over the page.
 	closeMenu();
-	if (const HorizonCode::InstanceId gi = rt().gameInstance())
+	if (m_menuItemSink) m_menuItemSink(id);
+	else if (const HorizonCode::InstanceId gi = rt().gameInstance())
 		rt().fireOnMenuItem(gi, 0, id);
 	// True even with no graph listening: the key was spoken for either way, and
 	// letting it fall through to the camera because nothing was bound yet is the
@@ -3401,8 +3402,10 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				const HE::AppMenu& m = m_menuBar[static_cast<std::size_t>(m_menuOpen)];
 				const std::string id = m.items[static_cast<std::size_t>(overItem)].id;
 				closeMenu();
-				if (const HorizonCode::InstanceId gi = rt().gameInstance())
-					if (!id.empty()) rt().fireOnMenuItem(gi, 0, id);
+				if (id.empty()) {}
+				else if (m_menuItemSink) m_menuItemSink(id);
+				else if (const HorizonCode::InstanceId gi = rt().gameInstance())
+					rt().fireOnMenuItem(gi, 0, id);
 			}
 			else if (overTitle < 0)
 			{

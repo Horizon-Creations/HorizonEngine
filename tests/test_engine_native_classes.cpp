@@ -44,9 +44,34 @@ public:
     }
 };
 
+// The Game Instance side (step 10's events): a report and a file change arrive
+// typed, and the report's readers answer through the caller's anti-cheat.
+class TestWarden : public Engine::Scripting::GameInstance
+{
+public:
+    uint32_t    report = 0;
+    std::string rule, path;
+    void onCheatDetected(const Engine::AntiCheatReport& r) override
+    {
+        report = r.id();
+        rule   = r.rule();
+    }
+    void onFileChanged(const std::string& p) override { path = p; }
+    // Platform's events (queue item 11).
+    std::string tray, menu;
+    uint32_t    window = 0;
+    bool        windowTyped = false;
+    int         focus = -1;
+    void onTrayItem(const std::string& id) override { tray = id; }
+    void onMenuItem(const std::string& id) override { menu = id; }
+    void onWindowClosed(const Engine::Window& w) override { window = w.id(); windowTyped = !w.isMain(); }
+    void onWindowFocusChanged(bool focused) override { focus = focused ? 1 : 0; }
+};
+
 } // namespace
 
 HE_ENGINE_CLASS(TestHero, "Content/Test/TestHero.hasset")
+HE_ENGINE_CLASS(TestWarden, "Content/Test/TestWarden.hasset")
 HE_IMPLEMENT_NATIVE_CLASSES()
 
 TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its typed events in context")
@@ -119,4 +144,55 @@ TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its ty
 
     HorizonCode::compiledClasses().removeNative(&owner);
     CHECK_FALSE(HorizonCode::compiledClasses().create("Content/Test/TestHero.hasset"));
+}
+
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>
+#include <HorizonScene/AntiCheat/AntiCheatService.h>
+TEST_CASE("Native classes: a Game Instance class hears onCheatDetected, onFileChanged and Platform's events, typed")
+{
+    int count = 0, abi = 0;
+    const HorizonCode::CompiledClassEntry* rows = HE_NativeClasses(&count, &abi);
+    static int owner = 0;
+    HorizonCode::compiledClasses().addNative(rows, count, &owner);
+
+    HE::AntiCheat::AntiCheatService svc;
+    HE::AntiCheat::AntiCheatHost host;
+    host.attach(&svc, nullptr);
+    HorizonCode::Runtime rt;
+    HorizonCode::Runtime::Services services;
+    services.apiCtx = [&](HorizonCode::InstanceId self, HE::api::Ctx& out) { out.antiCheat = &host; out.self = self; };
+    rt.setServices(std::move(services));
+
+    HorizonCode::CompiledPtr compiled = HorizonCode::compiledClasses().create("Content/Test/TestWarden.hasset");
+    REQUIRE(compiled);
+    CHECK(std::string(compiled->baseClassKey()) == "GameInstance");
+    auto* warden = static_cast<Engine::detail::NativeInstance<TestWarden>*>(compiled.get());
+    const HorizonCode::InstanceId inst =
+        rt.addCompiled(std::move(compiled), {}, { "Content/Test/TestWarden.hasset", "GameInstance" });
+    REQUIRE(inst != 0);
+
+    int fired = 0;
+    host.setEventSink([&](int reportId, const HE::AntiCheat::Report&) { fired = reportId; });
+    svc.report(5, "Sight", 25.0f, "through a wall");
+    REQUIRE(host.pump() == 1);
+    REQUIRE(fired != 0);
+    rt.fireOnCheatDetected(inst, fired);
+    CHECK(warden->object().report == static_cast<uint32_t>(fired));
+    CHECK(warden->object().rule == "Sight");   // read inside the event, through the caller's host
+
+    rt.fireOnFileChanged(inst, 0, "notes/a.txt");
+    CHECK(warden->object().path == "notes/a.txt");
+
+    // Platform's four, through the same compiled hooks the hosts fire.
+    rt.fireOnTrayItem(inst, 0, "open");
+    rt.fireOnMenuItem(inst, 0, "save");
+    rt.fireOnWindowClosed(inst, 0, 7);
+    rt.fireOnWindowFocusChanged(inst, false);
+    CHECK(warden->object().tray == "open");
+    CHECK(warden->object().menu == "save");
+    CHECK(warden->object().window == 7u);
+    CHECK(warden->object().windowTyped);
+    CHECK(warden->object().focus == 0);
+
+    HorizonCode::compiledClasses().removeNative(&owner);
 }

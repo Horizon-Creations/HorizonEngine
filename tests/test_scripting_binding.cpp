@@ -993,12 +993,13 @@ TEST_CASE("ScriptContext: Engine.World.Entity.spawnClass spawns a furnished enti
 static const char* kLuaAppGroups = R"lua(
 -- (widget, theme and dialog are Engine.UI.* now, prefs and db Engine.Storage.*,
 -- reached by path.)
-local names = { { 'clipboard', 'hasText' },
-                { 'process', 'which' },
-                { 'print', 'available' },     { 'window', 'open' } }
+-- clipboard, process, print and window are Engine.Platform.* now.
+local names = { { 'Clipboard', 'hasText' },
+                { 'Process', 'which' },
+                { 'Printing', 'isAvailable' }, { 'Window', 'open' } }
 local found = 0
 for _, n in ipairs(names) do
-    local t = horizon[n[1]]
+    local t = Engine.Platform[n[1]]
     if type(t) == 'table' and type(t[n[2]]) == 'function' then found = found + 1 end
 end
 if type(Engine.Storage.Prefs.has) == 'function' then found = found + 1 end
@@ -1373,9 +1374,9 @@ TEST_CASE("ScriptContext: Engine.World.Water makes a lake over a landscape and r
 	CHECK(world.registry().get<TerrainComponent>(land).water.bodies.size() == 2u);
 }
 
-TEST_CASE("ScriptContext: horizon.hardware rows read the machine's facts (Lua)")
+TEST_CASE("ScriptContext: Engine.Platform.Hardware reads the machine's facts (Lua)")
 {
-    // An about box written in Lua: the typed values, the summary and the by-name list.
+    // An about box written in Lua: the typed values, the enums, the summary and info by enum.
     struct Restore { ~Restore() { HE::setHardwareProvider(nullptr); } } restore;
     struct Fake final : HE::HardwareProvider
     {
@@ -1392,29 +1393,32 @@ TEST_CASE("ScriptContext: horizon.hardware rows read the machine's facts (Lua)")
     HE::setHardwareProvider(std::make_shared<Fake>());
     HE::GpuInfo gpu; gpu.name = "Lua GPU"; gpu.vendor = "NVIDIA"; gpu.vramMB = 8192; gpu.api = "Vulkan";
     HE::setGpuInfo(gpu);
+    HE::DisplayInfo disp; disp.width = 1920; disp.height = 1080; disp.refreshHz = 60.0f; disp.scale = 1.0f;
+    HE::setDisplayInfo(disp);
 
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "_G._cpu   = horizon.hardware.cpuName()\n"
-        "_G._cores = horizon.hardware.cpuCores()\n"
-        "_G._ram   = horizon.hardware.ramTotalMB()\n"
-        "_G._gpu   = horizon.hardware.gpuName()\n"
-        "_G._vram  = horizon.hardware.gpuVramMB()\n"
-        "_G._api   = horizon.hardware.graphicsApi()\n"
-        "_G._val   = horizon.hardware.value('GpuVendor')\n"
-        "_G._n     = #horizon.hardware.fields()\n"
-        "_G._first = horizon.hardware.fields()[1]\n"
-        "_G._sum   = horizon.hardware.summary()\n"));
+        "local H = Engine.Platform.Hardware\n"
+        "_G._cpu   = H.cpuName()\n"
+        "_G._cores = H.cpuCores()\n"
+        "_G._ram   = H.ramTotalMB()\n"
+        "_G._gpu   = H.gpuName()\n"
+        "_G._vram  = H.gpuVramMB()\n"
+        "_G._api   = (H.graphicsApi() == H.GraphicsApi.Vulkan) and 1 or 0\n"
+        "_G._ven   = (H.gpuVendor() == H.GpuVendor.Nvidia) and 1 or 0\n"
+        "_G._val   = H.info(H.HardwareProperty.GpuVendor)\n"
+        "_G._w     = H.displaySize().x\n"
+        "_G._sum   = H.summary()\n"));
     CHECK(engine.getGlobalString("_cpu") == "Lua CPU");
     CHECK(engine.getGlobalNumber("_cores") == doctest::Approx(4.0));
     CHECK(engine.getGlobalNumber("_ram") == doctest::Approx(16384.0));
     CHECK(engine.getGlobalString("_gpu") == "Lua GPU");
     CHECK(engine.getGlobalNumber("_vram") == doctest::Approx(8192.0));
-    CHECK(engine.getGlobalString("_api") == "Vulkan");
+    CHECK(engine.getGlobalNumber("_api") == 1.0);
+    CHECK(engine.getGlobalNumber("_ven") == 1.0);
     CHECK(engine.getGlobalString("_val") == "NVIDIA");
-    CHECK(engine.getGlobalNumber("_n") == doctest::Approx(static_cast<double>(HE::HardwareProperty::Count)));
-    CHECK(engine.getGlobalString("_first") == "CpuName");
+    CHECK(engine.getGlobalNumber("_w") == doctest::Approx(1920.0));
     CHECK(engine.getGlobalString("_sum").find("CPU: Lua CPU (4 cores, 8 threads)") != std::string::npos);
 }

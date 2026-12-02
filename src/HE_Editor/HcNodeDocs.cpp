@@ -861,78 +861,82 @@ namespace
 	  "Shows or hides the mouse cursor. A first-person game hides it while "
 	  "playing and shows it again for menus; see also the Input Mode calls, which "
 	  "decide who receives the clicks." },
-	{ "app.quit",
-	  "Ends the game. In the editor it stops play mode instead, so a quit button "
+	{ "Platform.App.quit",
+	  "Ends the application. In the editor it stops play mode instead, so a quit button "
 	  "can be tested without closing the editor." },
-	{ "app.setTitle",
-	  "Sets the text in the window's title bar. Only an application owns its "
-	  "window outright — in the editor this is ignored rather than renaming the "
-	  "editor itself." },
-	{ "window.open",
-	  "Opens a SECOND window with its own widget tree, and answers its id. A "
+	{ "Platform.Window.open",
+	  "Opens a SECOND window with its own widget tree, and answers its Window. A "
 	  "tool window beside the main one, a document per window, a panel off to "
-	  "the side. Answers 0 when it was refused: in the editor, and on a renderer "
+	  "the side. The size is in logical points; zero or less opens 640x480. The "
+	  "Window is not valid when it was refused: in the editor, and on a renderer "
 	  "with no path into a second window (Software and Metal have one)." },
-	{ "window.close",
+	{ "Platform.Window.main",
+	  "The main window, as a Window: what Set Window Title, Set Window Size and "
+	  "Get Window Size take to act on the application's own window. Always valid; "
+	  "where no window is bound (the editor) its calls warn once and do nothing." },
+	{ "Platform.Window.Window.isValid",
+	  "Whether this Window names a window at all. False for the one Open Window "
+	  "answered when it was refused, and for an unset variable." },
+	{ "Platform.Window.Window.close",
 	  "Closes a window this application opened. Everything that hung in it is "
 	  "destroyed with it and On Window Closed fires — the same event its own "
-	  "close button gives you, because it is the same thing happening. Ending "
-	  "the whole application is Quit Game, not this." },
-	{ "window.setTitle",
-	  "Sets the title of one window by its id. Window 0 is the main one, and "
-	  "for it this does exactly what Set Window Title does." },
-	{ "window.setSize",
-	  "Resizes one window by its id, in logical points. Window 0 is the main "
-	  "one. Both sides must be positive." },
-	{ "window.show",
+	  "close button gives you, because it is the same thing happening. The main "
+	  "window is not closed this way (a warning): ending the whole application is "
+	  "Quit Application." },
+	{ "Platform.Window.Window.setTitle",
+	  "Sets the text in a window's title bar; Main Window for the application's "
+	  "own. Only an application owns its window outright — in the editor this is "
+	  "ignored rather than renaming the editor itself." },
+	{ "Platform.Window.Window.setSize",
+	  "Resizes a window, in logical points; Main Window for the application's "
+	  "own. Both sides must be positive: a zero or negative size is refused "
+	  "rather than passed on to the platform." },
+	{ "Platform.Window.Window.show",
 	  "Puts a widget in a window and shows it there. A real move: anything the "
 	  "widget was holding in the window it came from — a dialog's grab, the "
 	  "keyboard focus — stays behind, because a dialog that keeps its old window "
-	  "sealed is a window nobody can click again. Window 0 brings it back to the "
-	  "main window." },
-	{ "app.setSize",
-	  "Resizes the window, in logical points. Both sides must be positive; a zero "
-	  "or negative size is refused rather than passed on to the platform." },
-	{ "app.size",
-	  "The window's current size in logical points, as X and Y. On a high-DPI "
-	  "display this is the points size, not the pixel count behind it." },
-	{ "app.minimize",
+	  "sealed is a window nobody can click again. Main Window brings it back." },
+	{ "Platform.Window.Window.size",
+	  "A window's current size in logical points, as X and Y (Main Window for the "
+	  "application's own). On a high-DPI display this is the points size, not the "
+	  "pixel count behind it. (0, 0) for a window that is gone." },
+	{ "Platform.Window.minimize",
 	  "Puts the window away into the dock or the taskbar. The other half of a "
 	  "title bar a window draws itself: without a system frame there is no "
 	  "minimise button but the one you drew." },
-	{ "app.maximize",
+	{ "Platform.Window.setMaximized",
 	  "Fills the screen's work area with the window, or puts it back where it "
 	  "was when this is off. One call for both, because one button on a title "
 	  "bar does both: wire it to Is Window Maximized inverted." },
-	{ "app.isMaximized",
+	{ "Platform.Window.isMaximized",
 	  "Whether the window is maximised right now. Asked of the system rather "
 	  "than remembered, so it stays right after somebody double-clicked the "
 	  "title bar or used the platform's own shortcut." },
-	{ "app.requestRedraw",
+	{ "Platform.App.requestRedraw",
 	  "Draws one more frame. An application sleeps until something happens, so "
 	  "anything that changes the screen without an input event behind it — a "
 	  "timer, a finished load — has to say so here." },
-	{ "app.showTray",
+	{ "Platform.Tray.show",
 	  "Puts the application's icon in the system tray (the menu bar on macOS) "
 	  "with a tooltip. Called again while it is up, it only changes the tooltip. "
 	  "The icon is the one the export generated, so the tray and the window agree "
 	  "about what this application looks like." },
-	{ "app.hideTray",
+	{ "Platform.Tray.hide",
 	  "Takes the tray icon away again. It also goes when the application exits — "
 	  "an icon left behind by a program that is gone is the worst thing a tray "
 	  "can do — so this is for hiding it while still running." },
-	{ "app.addTrayItem",
+	{ "Platform.Tray.addItem",
 	  "Adds an entry to the tray menu, in order. The ID is what On Tray Item "
 	  "receives when somebody chooses it, and the label is what they read: "
 	  "translating the menu then cannot quietly rewire what its entries do." },
-	{ "app.addMenu",
+	{ "Platform.Menu.add",
 	  "Adds a menu to the application's menu bar, in order. The id is how Add "
 	  "Menu Item names it afterwards; the label is what is drawn in the strip. "
 	  "Adding the same id twice is one menu, not two. On macOS the same menus go "
 	  "into the SYSTEM bar next to the Apple symbol instead, and the strip in the "
 	  "window is not drawn at all — a page that leaves room for the bar gets that "
 	  "room back there." },
-	{ "app.addMenuItem",
+	{ "Platform.Menu.addItem",
 	  "Adds an entry to the menu with that id. Choosing it fires On Menu Item "
 	  "with the ENTRY's id — the label is only what somebody reads, so "
 	  "translating the menu leaves what it does alone. Shortcut is the chord "
@@ -941,10 +945,10 @@ namespace
 	  "Item, because it is the same entry answered a faster way. Ctrl means "
 	  "Command on a Mac, so a chord is written once and is right on every "
 	  "platform; leave it empty for an entry that has none." },
-	{ "app.addMenuSeparator",
+	{ "Platform.Menu.addSeparator",
 	  "Adds a dividing line to a menu. It carries no id and cannot be chosen: it "
 	  "is there to group the entries above and below it." },
-	{ "app.notify",
+	{ "Platform.Notification.show",
 	  "Puts a banner in the system's notification centre — what an application "
 	  "says when it has finished something nobody is watching any more. It is "
 	  "not a dialog: nothing waits for it and nothing comes back. True means the "
@@ -952,54 +956,54 @@ namespace
 	  "system's decision (Do Not Disturb, this app's own switch). On macOS it "
 	  "needs the packaged app — a game runtime started straight from a build "
 	  "folder has no identity to post as." },
-	{ "app.notifyAvailable",
+	{ "Platform.Notification.isAvailable",
 	  "Can this program show notifications at all? False in the editor preview, "
 	  "and on a Linux without notify-send. Ask once instead of finding out per "
 	  "notification." },
-	{ "app.setMenuItemEnabled",
+	{ "Platform.Menu.setItemEnabled",
 	  "Greys a menu entry out, or brings it back. Addressed by the ENTRY's id — "
 	  "the same id On Menu Item carries — so an id used in two menus is one "
 	  "command offered twice and both rows follow. A disabled row cannot be "
 	  "chosen and its shortcut does nothing either, which is the half that "
 	  "matters: a greyed-out Save whose Ctrl+S still saves has said one thing "
 	  "and done another." },
-	{ "app.setMenuItemChecked",
+	{ "Platform.Menu.setItemChecked",
 	  "Puts a mark beside a menu entry, or takes it away — for a row that names "
 	  "a state (\"Show Toolbar\") rather than an action. Choosing the row still "
 	  "fires On Menu Item and nothing else: whether the mark then moves is the "
 	  "application's decision, because a menu that ticked itself would be wrong "
 	  "the moment the command it named failed." },
-	{ "app.menuItemEnabled",
+	{ "Platform.Menu.isItemEnabled",
 	  "Whether that menu entry can be chosen right now. False for an id no row "
 	  "carries." },
-	{ "app.menuItemChecked",
+	{ "Platform.Menu.isItemChecked",
 	  "Whether that menu entry carries its mark right now — what a row bound to "
 	  "a setting reads to flip it instead of remembering it." },
-	{ "app.clearMenuBar",
+	{ "Platform.Menu.clear",
 	  "Removes the whole menu bar. A menu usually changes as a set, so the way "
 	  "to change one is to clear it and build the new one." },
-	{ "app.setAutostart",
+	{ "Platform.App.setAutostart",
 	  "Arranges for this application to start when the user logs in, or takes "
 	  "that back. It needs the project's \"Run other programs\" permission: it "
 	  "asks the SYSTEM to run a program at every login, which is more than "
 	  "running one now, not less." },
-	{ "app.autostart",
+	{ "Platform.App.isAutostartEnabled",
 	  "Whether this application is currently set to start at login. Reads what "
 	  "the system was told, not what the application believes — so a checkbox "
 	  "bound to it stays right even after somebody changed it elsewhere." },
-	{ "app.clearTrayMenu",
+	{ "Platform.Tray.clearMenu",
 	  "Removes every entry from the tray menu, leaving the icon in place. What a "
 	  "menu offers usually depends on what the application is doing, and rebuilding "
 	  "it is how that stays true." },
 
 	// ── Clipboard ────────────────────────────────────────────────────────────
-	{ "clipboard.getText",
+	{ "Platform.Clipboard.text",
 	  "The text currently on the system clipboard, or an empty string when there "
 	  "is none. The same clipboard Ctrl+C and Ctrl+V use in a text field." },
-	{ "clipboard.setText",
+	{ "Platform.Clipboard.setText",
 	  "Puts text on the system clipboard, replacing whatever was there. Every "
 	  "other application on the machine can then paste it." },
-	{ "clipboard.hasText",
+	{ "Platform.Clipboard.hasText",
 	  "True when the system clipboard currently holds text. Use it to grey out a "
 	  "Paste button instead of pasting nothing." },
 
@@ -1177,87 +1181,82 @@ namespace
 	{ "Settings.Controls.isMouseLookInvertY",
 	  "The player's mouse invert choice; false when never chosen." },
 
-	{ "hardware.cpuName",
+	{ "Platform.Hardware.cpuName",
 	  "The processor's model name, for example \"AMD Ryzen 9 9950X 16-Core Processor\". Empty when the system does not say." },
-	{ "hardware.cpuCores",
+	{ "Platform.Hardware.cpuCores",
 	  "How many physical cores the processor has. 0 when the system cannot tell (some ARM boards)." },
-	{ "hardware.cpuThreads",
+	{ "Platform.Hardware.cpuThreads",
 	  "How many logical processors the machine runs threads on (cores times hyper-threading)." },
-	{ "hardware.cpuArch",
-	  "The processor family the game runs as: x64, arm64 or x86." },
-	{ "hardware.ramTotalMB",
+	{ "Platform.Hardware.cpuArchitecture",
+	  "The processor family the game runs as: X64, Arm64 or X86, Unknown for a "
+	  "build for anything else. An enum, so a Switch can branch on it." },
+	{ "Platform.Hardware.ramTotalMB",
 	  "The machine's installed working memory in megabytes." },
-	{ "hardware.ramFreeMB",
+	{ "Platform.Hardware.ramFreeMB",
 	  "The working memory currently available to programs, in megabytes. Read fresh every time, so it moves while the game runs." },
-	{ "hardware.gpuName",
+	{ "Platform.Hardware.gpuName",
 	  "The graphics card the game renders on, for example \"NVIDIA GeForce RTX 4070\". Empty only when no renderer is running." },
-	{ "hardware.gpuVendor",
-	  "Who makes the graphics card: NVIDIA, AMD, Intel, Apple, ... Empty when the vendor is not one the engine knows." },
-	{ "hardware.gpuDriver",
+	{ "Platform.Hardware.gpuVendor",
+	  "Who makes the graphics card: Nvidia, Amd, Intel or Apple; Unknown when the vendor is not one the engine knows. Handy for deciding which upscaler to offer." },
+	{ "Platform.Hardware.gpuDriver",
 	  "The graphics driver's version as the manufacturer prints it (NVIDIA: 621.01). Empty when the API does not tell." },
-	{ "hardware.gpuVramMB",
+	{ "Platform.Hardware.gpuVramMB",
 	  "The graphics card's own memory in megabytes. 0 when unknown. Cards that share the system's memory (Apple, many laptops) report the share the system gives them." },
-	{ "hardware.graphicsApi",
-	  "Which graphics API the game renders with: D3D11, D3D12, OpenGL, Vulkan, Metal or Software." },
-	{ "hardware.osName",
+	{ "Platform.Hardware.graphicsApi",
+	  "Which graphics API the game renders with: D3D11, D3D12, OpenGL, Vulkan, Metal or Software; Unknown before a renderer runs." },
+	{ "Platform.Hardware.osName",
 	  "The operating system, for example \"Windows 11\" or \"macOS 15.1\"." },
-	{ "hardware.osVersion",
+	{ "Platform.Hardware.osVersion",
 	  "The operating system with its build, as the log prints it, for example \"Windows 11 (10.0 build 26300)\"." },
-	{ "hardware.displayWidth",
-	  "The width in pixels of the display the game window is on." },
-	{ "hardware.displayHeight",
-	  "The height in pixels of the display the game window is on." },
-	{ "hardware.displayRefreshHz",
+	{ "Platform.Hardware.displaySize",
+	  "The size in pixels of the display the game window is on, as X (width) and Y (height). (0, 0) when unknown." },
+	{ "Platform.Hardware.displayRefreshRate",
 	  "The refresh rate of that display in hertz (59.94 reads as 59.94). 0 when unknown." },
-	{ "hardware.displayScale",
+	{ "Platform.Hardware.displayScale",
 	  "The operating system's interface scale for that display: 1 is 100 %, 1.25 is 125 %." },
-	{ "hardware.displayName",
+	{ "Platform.Hardware.displayName",
 	  "The display's name as the operating system gives it." },
-	{ "hardware.hasBattery",
+	{ "Platform.Hardware.hasBattery",
 	  "Yes when the machine has a battery (a laptop or tablet)." },
-	{ "hardware.onBattery",
+	{ "Platform.Hardware.isOnBattery",
 	  "Yes when the machine has a battery AND is running on it right now. Read fresh every time." },
-	{ "hardware.summary",
+	{ "Platform.Hardware.summary",
 	  "The main facts as text, one line each for CPU, RAM, GPU, display and operating system. A line says \"unknown\" when the machine could not tell. Ready to show in an about box." },
-	{ "hardware.gpuCount",
+	{ "Platform.Hardware.gpuCount",
 	  "How many graphics adapters the machine has (a laptop with an integrated and a dedicated card reads 2; the software "
-	  "adapter Windows always lists counts too). GPU Names, GPU Ids and Get GPU At describe them." },
-	{ "hardware.activeGpuId",
+	  "adapter Windows always lists counts too). GPU Names, GPU Ids and Get GPU Description describe them." },
+	{ "Platform.Hardware.activeGpuId",
 	  "The id of the graphics adapter the game renders on, in the form GPU Ids lists (vendor:device:number, for example "
 	  "10de:2786:0). Empty until a renderer is running." },
-	{ "hardware.displayCount",
+	{ "Platform.Hardware.displayCount",
 	  "How many displays are connected right now. Follows monitors being plugged in or taken out while the game runs." },
-	{ "hardware.currentDisplayIndex",
+	{ "Platform.Hardware.currentDisplayIndex",
 	  "Which display the window is on, as a position in Display Names (0 is the first); -1 when it is not known. "
 	  "Changes when the window is dragged to another monitor." },
-	{ "hardware.displayNames",
+	{ "Platform.Hardware.displayNames",
 	  "The names of every connected display, as the system gives them. Fills a display drop-down." },
-	{ "hardware.displayAt",
+	{ "Platform.Hardware.displayDescription",
 	  "One display as a text line, for example \"DELL U2723QE (3840x2160 @ 60 Hz, scale 1.50, primary, current)\", by its "
 	  "position in Display Names (0 is the first). Empty past the end." },
-	{ "hardware.preferredGpu",
+	{ "Platform.Hardware.preferredGpu",
 	  "The graphics card the game will start on next time, as an id from GPU Ids; empty means the system's default card. "
 	  "This is the saved choice, not necessarily the card running now (that is Get Active GPU Id)." },
-	{ "hardware.setPreferredGpu",
+	{ "Platform.Hardware.setPreferredGpu",
 	  "Chooses the graphics card for the next start. Pass an id from GPU Ids, or an empty text to go back to the default card. "
 	  "The running game keeps its card; a card that is gone at the next start falls back to the default with a warning. "
 	  "Returns false for an id that is not in GPU Ids, or when the choice could not be saved. OpenGL cannot choose a card." },
-	{ "hardware.gpuChoiceNote",
+	{ "Platform.Hardware.gpuChoiceNote",
 	  "One sentence on what came of the graphics-card choice at this start: which card was asked for, that it runs, or why "
 	  "the default card runs instead (card gone, backend cannot choose). Empty before the renderer is up." },
-	{ "hardware.gpuNames",
+	{ "Platform.Hardware.gpuNames",
 	  "The names of every graphics adapter, in the same order as GPU Ids. Fills a graphics-card drop-down." },
-	{ "hardware.gpuIds",
+	{ "Platform.Hardware.gpuIds",
 	  "The stable ids of every graphics adapter (vendor:device:number, lower-case hex), in the order of GPU Names. The id "
 	  "is what a graphics-card choice is saved as; it stays the same across restarts." },
-	{ "hardware.gpuAt",
+	{ "Platform.Hardware.gpuDescription",
 	  "One graphics adapter as a text line, for example \"NVIDIA GeForce RTX 4070 (12010 MB, driver 621.01)\", by its "
 	  "position in GPU Names (0 is the first). Empty past the end." },
-	{ "hardware.fields",
-	  "The names of every hardware value Get Hardware Value accepts, in order (CpuName, CpuCores, ... OnBattery). Fills a list on a settings screen without spelling the names in the graph." },
-	{ "hardware.value",
-	  "One hardware value as text by its field name (Hardware Fields lists them). The name is not case sensitive. Empty when the machine could not tell, or for an unknown name." },
-	{ "hardware.info",
+	{ "Platform.Hardware.info",
 	  "One hardware value as text, picked with the HardwareProperty enum (CPU name, GPU name, RAM, display size, battery, ...). Empty when the machine could not tell. Switch on the enum, or pass the same pin to several nodes." },
 	{ "World.Level.load",
 	  "Replace the current level with the chosen one, at the next frame. The pin "
@@ -2033,19 +2032,19 @@ namespace
 	  "when the application does." },
 
 	// ── Printing ─────────────────────────────────────────────────────────────
-	{ "print.toPdf",
+	{ "Platform.Printing.toPdf",
 	  "Writes text as a PDF: a relative path lands in the project's Saved folder, "
 	  "like the file nodes. It is set in Courier and laid out as a page of text: "
 	  "lines break at your newlines and at the page width, pages break when they "
 	  "are full; characters outside Latin-1 print as '?'. Needs the project's "
 	  "\"Files outside the project\" permission for EVERY path, a relative one "
 	  "included, and a path picked in a file dialog does not stand in for it." },
-	{ "print.file",
+	{ "Platform.Printing.printFile",
 	  "Hands a file to the system's printing. Ok means it was handed over, not "
 	  "that it came out of a printer — what the queue does next is between the "
 	  "user and their printer. Needs the \"Run other programs\" permission, "
 	  "because that is what this is. Not available on Windows yet." },
-	{ "print.available",
+	{ "Platform.Printing.isAvailable",
 	  "Is there anything here to print with? Check it before offering a Print "
 	  "button. It answers false on Windows, where printing still needs its own "
 	  "piece of work." },
@@ -2113,7 +2112,7 @@ namespace
 	// ── Process ──────────────────────────────────────────────────────────────
 	// All three need the project's "Run other programs" permission except Find
 	// Program, which runs nothing.
-	{ "process.run",
+	{ "Platform.Process.run",
 	  "Runs another program and WAITS for it. Arguments go in one at a time — this "
 	  "is not a command line, so a path with a space in it needs no quoting and "
 	  "cannot inject anything.\n\n"
@@ -2123,15 +2122,26 @@ namespace
 	  "It blocks the frame, so give it a timeout you are willing to wait; left at "
 	  "zero it is thirty seconds. Needs the project's \"Run other programs\" "
 	  "permission." },
-	{ "process.openUrl",
+	{ "Platform.Process.openUrl",
 	  "Hands a web address (or a file) to whatever this desktop opens it with — a "
 	  "browser, the file manager, the mail client. The usual way to show a manual "
 	  "or a release page. Needs the project's \"Run other programs\" permission." },
-	{ "process.which",
+	{ "Platform.Process.which",
 	  "Where the system would find this program, or empty if it would not find it "
 	  "at all. Deliberately needs NO permission: asking whether something is "
 	  "installed runs nothing, and it is how a script tells somebody what it "
 	  "would need before they decide to allow it." },
+
+	// ── Permissions (read-only, owner answer 81) ─────────────────────────────
+	{ "Platform.Permissions.isFilesGranted",
+	  "Whether the project grants \"Files outside the project\": file calls on an "
+	  "absolute path, and writing a PDF. Ask before offering a feature that needs "
+	  "it, instead of finding out from a warning." },
+	{ "Platform.Permissions.isProcessesGranted",
+	  "Whether the project grants \"Run other programs\": Run Program, Open URL, "
+	  "Print File and Set Start at Login need it." },
+	{ "Platform.Permissions.isNetworkGranted",
+	  "Whether the project grants network access, which the HTTP calls need." },
 
 	// ── HTTP ─────────────────────────────────────────────────────────────────
 	{ "Net.Http.get",

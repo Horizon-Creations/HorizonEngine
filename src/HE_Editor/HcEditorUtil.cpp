@@ -1916,6 +1916,27 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 			HE::EnumDef def;
 			if (!HE::TypeRegistry::instance().getEnum(tn, def) || def.entries.empty())
 			{ ImGui::TextDisabled("(no definition)"); break; }
+			if (def.flags)
+			{
+				// Bit flags (AntiCheatResponse): the value is a SET of entries, so
+				// each one is a tick and the popup stays open while they are set.
+				// 0 is a legal value of its own (none), not "(pick)".
+				if (ImGui::BeginCombo("##pd", enumFlagsLabel(def, v.i).c_str()))
+				{
+					for (const auto& e : def.entries)
+					{
+						bool on = (v.i & e.value) != 0;
+						if (ImGui::Checkbox(e.name.c_str(), &on))
+						{
+							v.i = on ? (v.i | e.value) : (v.i & ~e.value);
+							v.s.clear();   // saved as the number: no single entry names a set
+							committed = true;
+						}
+					}
+					ImGui::EndCombo();
+				}
+				break;
+			}
 			const HE::EnumEntry* cur = def.findValue(v.i);
 			if (ImGui::BeginCombo("##pd", cur ? cur->name.c_str() : "(pick)"))
 			{
@@ -1928,6 +1949,23 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 		}
 		default: break;
 	}
+}
+
+std::string enumFlagsLabel(const HE::EnumDef& def, int value)
+{
+	std::string s;
+	int named = 0;
+	for (const auto& e : def.entries)
+		if (e.value != 0 && (value & e.value) == e.value)
+		{
+			if (!s.empty()) s += " | ";
+			s += e.name;
+			named |= e.value;
+		}
+	// Bits no entry names (a value from an Int wire or an older definition)
+	// are shown, not dropped: the label must not claim less than is set.
+	if (const int rest = value & ~named) s += (s.empty() ? "" : " | ") + std::to_string(rest);
+	return s.empty() ? std::string("(none)") : s;
 }
 
 // Both of these used to be their own combo on the node's BODY, under a pin that

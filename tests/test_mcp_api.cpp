@@ -127,8 +127,8 @@ TEST_CASE("Rows that change the world get no tool")
 	CHECK(reg.find("api_World_Entity_name") != nullptr);
 
 	// The two pure groups that read past the project.
-	CHECK(reg.find("api_clipboard_getText") == nullptr);
-	CHECK(reg.find("api_process_which") == nullptr);
+	CHECK(reg.find("api_Platform_Clipboard_text") == nullptr);
+	CHECK(reg.find("api_Platform_Process_which") == nullptr);
 
 	for (const HE::api::ApiFn& fn : HE::api::registry())
 		if (fn.isExec) CHECK(reg.find(HE::Ed::apiToolName(fn.id)) == nullptr);

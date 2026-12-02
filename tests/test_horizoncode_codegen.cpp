@@ -16,6 +16,7 @@
 #include <HorizonCode/HorizonCodeGenSupport.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
 #include <HorizonScene/EngineApi.h>
+#include <Engine/Platform/Hardware.h>   // hardware_rows: the GraphicsApi enum
 #include <Diagnostics/Log.h>   // addSink — the divide-by-zero case reads what reached the log
 #include <Diagnostics/HardwareInfo.h>   // the hardware parity case installs a fake machine
 #include <memory>
@@ -1469,7 +1470,7 @@ TEST_CASE("codegen parity: hardware_rows (the hardware rows read one module iden
     CHECK(p.var("gpu").s == "Parity GPU");
     CHECK(p.var("vram").i == 12010);
     CHECK(p.var("hz").f == doctest::Approx(144.0f));
-    CHECK(p.var("api").s == "Vulkan");
+    CHECK(p.var("api").i == static_cast<int>(Engine::Platform::Hardware::GraphicsApi::Vulkan));
     CHECK(p.var("byName").s == "Parity OS");
 }
 
@@ -1770,6 +1771,7 @@ TEST_CASE("codegen parity: OnCheatDetected carries its report into the AntiCheat
 	CHECK(p.var("level").i == 0);
 	CHECK(p.var("rule").s.empty());
 	CHECK_FALSE(p.var("ok").b);
+	CHECK(p.var("mask").i == 12);   // a set of flags, not an entry (Flag | Telemetry)
 }
 
 TEST_CASE("codegen parity: a base class with no variables at all")
