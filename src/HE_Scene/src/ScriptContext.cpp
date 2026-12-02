@@ -124,7 +124,7 @@ static HE::api::Ctx apiCtx(lua_State* L)
 
 // ── Struct values on the Lua boundary ────────────────────────────────────────
 // A struct crosses as a plain table: named fields plus `__type` = the
-// definition asset's path (what horizon.structs.<Name>() constructors emit).
+// definition asset's path (what Engine.Scripting.HorizonCode.structs.<Name>() emit).
 // Field encodings inside the table: Vec2 = {x, y}, Color = {r, g, b, a},
 // Transform = { pos={x,y,z}, rot={x,y,z}, scl={x,y,z} }, arrays = sequences,
 // nested structs = nested tables. Missing fields keep the definition default;
@@ -577,9 +577,20 @@ static int lua_engine_dispatch(lua_State* L)
         if (((p.handle && *p.handle) || (engineRow && p.type == HorizonCode::PinType::Int)) &&
             lua_istable(L, idx))
         {
+            // An Engine.Entity for an Object pin stays the entity (an Int): the
+            // row takes it as that entity's object (C++'s Entity → Object).
+            bool entityForObject = false;
+            if (p.type == HorizonCode::PinType::Ref && p.handle && std::strcmp(p.handle, "Object") == 0 &&
+                lua_getmetatable(L, idx))
+            {
+                lua_getglobal(L, "Engine");
+                if (lua_istable(L, -1)) lua_getfield(L, -1, "Entity"); else lua_pushnil(L);
+                entityForObject = lua_rawequal(L, -1, -3) != 0;
+                lua_pop(L, 3);
+            }
             lua_getfield(L, idx++, "id");
             // An object handle (Engine.Player…) rides a Ref pin.
-            args.push_back(p.type == HorizonCode::PinType::Ref
+            args.push_back(p.type == HorizonCode::PinType::Ref && !entityForObject
                 ? HorizonCode::Value::ofRef(static_cast<uint32_t>(lua_tointeger(L, -1)))
                 : HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
             lua_pop(L, 1);
@@ -1276,6 +1287,44 @@ static void registerEngineApi(lua_State* L)
                "    end\n"
                "  end\n"
                "end\n";
+        // Scripting.md: the base a script table may take its defaults from (a
+        // script is a plain table in Lua; self.entity is set per instance).
+        // Core.md "Handles": Engine.Json(text), a JSON document with Core.Json's
+        // functions as methods; Scripting.HorizonCode.variable answers one.
+        // Core.Value: a watched variable's old/new value with a fallback for
+        // another type, as C++'s Engine::Core::Value reads it.
+        src += "do\n"
+               "  Engine.Scripting = Engine.Scripting or {}\n"
+               "  Engine.Scripting.Behavior = Engine.Scripting.Behavior or {}\n"
+               "  local CJ = Engine.Core and Engine.Core.Json\n"
+               "  local J = {}\n"
+               "  J.__index = J\n"
+               "  J.__tostring = function(d) return d.text end\n"
+               "  J.__eq = function(a, b) return a.text == b.text end\n"
+               "  function J.new(text) return setmetatable({ text = text or '' }, J) end\n"
+               "  setmetatable(J, { __call = function(_, text) return J.new(text) end })\n"
+               "  function J:isNull() return self.text == '' or self.text == 'null' end\n"
+               "  function J:string(p, f) return CJ.string(self.text, p, f or '') end\n"
+               "  function J:number(p, f) return CJ.number(self.text, p, f or 0) end\n"
+               "  function J:boolean(p, f) return CJ.boolean(self.text, p, f or false) end\n"
+               "  function J:has(p) return CJ.has(self.text, p) end\n"
+               "  function J:count(p) return CJ.count(self.text, p) end\n"
+               "  function J:withString(p, v) return J.new(CJ.withString(self.text, p, v)) end\n"
+               "  function J:withNumber(p, v) return J.new(CJ.withNumber(self.text, p, v)) end\n"
+               "  function J:withBoolean(p, v) return J.new(CJ.withBoolean(self.text, p, v)) end\n"
+               "  Engine.Json = J\n"
+               "  local H = Engine.Scripting.HorizonCode\n"
+               "  if H and H.variable then\n"
+               "    local variable = H.variable\n"
+               "    H.variable = function(...) return J.new(variable(...)) end\n"
+               "  end\n"
+               "  Engine.Core = Engine.Core or {}\n"
+               "  Engine.Core.Value = {\n"
+               "    number = function(v, f) if type(v) == 'number' then return v end return f or 0 end,\n"
+               "    string = function(v, f) if type(v) == 'string' then return v end return f or '' end,\n"
+               "    boolean = function(v, f) if type(v) == 'boolean' then return v end return f or false end,\n"
+               "  }\n"
+               "end\n";
         if (luaL_dostring(L, src.c_str()) != LUA_OK)
         {
             HE_LOG_WARN(Script, "ScriptContext: Engine handle bootstrap failed: %s",
@@ -1289,7 +1338,7 @@ static void registerEngineApi(lua_State* L)
     {
         if (!HE::TypeRegistry::isBuiltin(d.assetPath)) continue;
         const std::string key = d.assetPath.substr(std::strlen(HE::kBuiltinTypePrefix));
-        if (key.find('.') == std::string::npos) continue;  // a pre-360 engine enum: horizon.enums only
+        if (key.find('.') == std::string::npos) continue;  // a pre-360 engine enum: Scripting.HorizonCode.enums only
         luaWalkPath(L, key);                               // [Engine, Name]
         for (const auto& e : d.entries)
         {
@@ -1301,11 +1350,11 @@ static void registerEngineApi(lua_State* L)
     lua_pop(L, 1);                                         // []
 }
 
-// ── User-defined types: horizon.enums.<Name>.<Entry> + horizon.structs.<Name>() ──
+// ── User-defined types: Engine.Scripting.HorizonCode.enums.<Name>.<Entry> + .structs.<Name>() ──
 // Generated from the TypeRegistry at context creation (the registry is complete
 // by then: editor = project open, game = the pak's type index). Constructors
 // build the boundary-table form documented at luaToStructValue, so a table from
-// horizon.structs.X() round-trips through any Struct-typed API parameter.
+// structs.X() round-trips through any Struct-typed API parameter.
 static void registerUserTypes(lua_State* L)
 {
     auto& reg = HE::TypeRegistry::instance();
@@ -1387,17 +1436,22 @@ static void registerUserTypes(lua_State* L)
         }
     };
 
-    std::string src = "horizon.enums = horizon.enums or {}\n"
-                      "horizon.structs = horizon.structs or {}\n";
+    // Engine.Scripting.HorizonCode.enums / .structs (Scripting.md).
+    std::string src = "Engine = Engine or {}\n"
+                      "Engine.Scripting = Engine.Scripting or {}\n"
+                      "Engine.Scripting.HorizonCode = Engine.Scripting.HorizonCode or {}\n"
+                      "local H = Engine.Scripting.HorizonCode\n"
+                      "H.enums = H.enums or {}\n"
+                      "H.structs = H.structs or {}\n";
     for (const auto& d : reg.enums())
     {
-        src += "horizon.enums[" + luaStr(d.name) + "] = {";
+        src += "H.enums[" + luaStr(d.name) + "] = {";
         for (const auto& e : d.entries)
             src += "[" + luaStr(e.name) + "]=" + std::to_string(e.value) + ",";
         src += "}\n";
     }
     for (const auto& d : reg.structs())
-        src += "horizon.structs[" + luaStr(d.name) + "] = function() return "
+        src += "H.structs[" + luaStr(d.name) + "] = function() return "
              + lit(reg.makeDefaultValue(d.assetPath)) + " end\n";
 
     if (luaL_dostring(L, src.c_str()) != LUA_OK)
@@ -1652,7 +1706,7 @@ ScriptContext::~ScriptContext()
 
 void ScriptContext::dropScriptWatches(HorizonCode::Runtime* runtime)
 {
-    // Every horizon.hc.watch of this context's scripts sits in the runtime
+    // Every watchVariable of this context's scripts sits in the runtime
     // under a script token (HE::api::hc::scriptToken). The runtime outlives the
     // context — the Game Instance's lives for the whole application — so a
     // context that lets go of it takes its subscriptions along; otherwise the
@@ -1773,7 +1827,7 @@ ScriptEngine::InstanceId ScriptContext::createInstance(const std::string& script
         return IScriptBackend::kInvalidInstance; // Python requested, unavailable
     }
     m_lastBackend = backend;
-    // The entity binding (self.entityId / self.entity_id) is set by the backend.
+    // The entity binding (self.entity) is set by the backend.
     const InstanceId raw = backend->createInstance(scriptName, static_cast<uint32_t>(entity));
     if (raw == IScriptBackend::kInvalidInstance)
     {
@@ -1946,13 +2000,13 @@ ScriptEngine::InstanceId ScriptContext::callingInstance() { return t_callingInst
 bool ScriptContext::callOnStart(ScriptEngine::InstanceId id)
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
-    HE_SCRIPT_CALL("onStart", b->callOnStart(rawId(id)));
+    HE_SCRIPT_CALL("onBeginPlay", b->callOnStart(rawId(id)));
 }
 
 bool ScriptContext::callOnUpdate(ScriptEngine::InstanceId id, float dt)
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
-    HE_SCRIPT_CALL("onUpdate", b->callOnUpdate(rawId(id), dt));
+    HE_SCRIPT_CALL("onTick", b->callOnUpdate(rawId(id), dt));
 }
 
 bool ScriptContext::callOnAnimationNotify(ScriptEngine::InstanceId id, const std::string& name)

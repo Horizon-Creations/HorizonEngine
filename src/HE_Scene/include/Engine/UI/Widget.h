@@ -227,9 +227,7 @@ public:
     static ::Engine::WidgetElement element(::Engine::Widget widget, const std::string& name);
     // The widget a HorizonCode object is the logic of (an embedded component's
     // self is the page it sits in); invalid for any other object.
-    // shortcut: `script` is the object's reference id; typed as the Object
-    // handle with queue item 12 (Scripting).
-    static ::Engine::Widget ofScript(uint32_t script);
+    static ::Engine::Widget ofScript(const ::Engine::Object& script);
 
     // Lists (a ListView named `list`): it holds a count, onRowBind fills a row.
     static bool setListCount(::Engine::Widget widget, const std::string& list, int count);

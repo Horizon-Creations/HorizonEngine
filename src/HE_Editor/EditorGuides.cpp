@@ -440,19 +440,20 @@ namespace
 			code("enemy.lua",
 			     "local M = {}\n"
 			     "\n"
-			     "function M.onUpdate(self, dt)\n"
+			     "function M.onTick(self, dt)\n"
 			     "    local player = Engine.Gameplay.Player.localCharacter():entity()\n"
 			     "    local p = player:transform():worldPosition()\n"
-			     "    if not Engine.Gameplay.Navigation.moveTo(self.entityId, p) then\n"
+			     "    if not Engine.Gameplay.Navigation.moveTo(self.entity, p) then\n"
 			     "        -- no route: idle, bark, give up\n"
 			     "    end\n"
 			     "end\n"
 			     "\n"
 			     "return M\n"),
-			para("self.entityId is the entity the script sits on. Navigation is "
+			para("self.entity is the entity the script sits on. Navigation is "
 			     "there in both Lua and Python without any setup, and the calls are "
-			     "spelled the same in both — only the entry point differs: Python's "
-			     "starter class uses on_update(self, dt), not onUpdate."),
+			     "spelled the same in both, onTick(self, dt) included — only the "
+			     "shape differs: Python's starter is a class deriving from "
+			     "Engine.Scripting.Behavior."),
 			rich({ run("Every node on this page is listed with its pins in the "),
 			       link("HorizonCode Node Reference", nodes()), run(".") }),
 		}));

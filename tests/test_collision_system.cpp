@@ -16,7 +16,7 @@ static constexpr float kDt = 1.0f / 60.0f;
 // Lua script that counts collision enter/exit events
 static const char* kCountCollisions = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.enterCount = 0
     self.exitCount  = 0
 end
@@ -33,7 +33,7 @@ return M
 // ScriptEngine::getGlobalNumber (instance fields have no C++ getter).
 static const char* kCountCollisionsGlobal = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _heEnterCount = 0
     _heExitCount  = 0
     _heExitOther  = -1
@@ -503,7 +503,7 @@ TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")
 // "no event" apart from "an event about somebody else".
 static const char* kRememberEnter = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _heLiveEnters = 0
     _heLiveOther  = -1
 end

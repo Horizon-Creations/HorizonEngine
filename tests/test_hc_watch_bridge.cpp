@@ -11,6 +11,8 @@
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
 #include <HorizonScene/EngineApi.h>
+#include <Engine/Context.h>
+#include <Engine/Scripting/HorizonCode.h>
 #include <HorizonScene/EntityHost.h>
 #include <HorizonScene/HcWatchEvents.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -42,12 +44,13 @@ namespace
 		return g;
 	}
 
-	// The subscriber: watches _G._target's Score in onStart and records every
-	// report into globals.
+	// The subscriber: watches _G._target's Score in onBeginPlay (0 = the Game
+	// Instance, else that entity's class) and records every report into globals.
 	const char* kWatcher = R"lua(
 local M = {}
-function M.onStart(self)
-  _G._ok = horizon.hc.watch(self.entityId, _G._target, "Score") and 1 or 0
+function M.onBeginPlay(self)
+  local target = _G._target == 0 and Engine.Scripting.gameInstance() or Engine.Entity.new(_G._target)
+  _G._ok = Engine.Scripting.HorizonCode.watchVariable(self.entity, target, "Score") and 1 or 0
 end
 function M.onChanged_Score(self, source, old, new)
   _G._calls  = _G._calls + 1
@@ -164,13 +167,16 @@ TEST_CASE("hc.watch: a Lua script hears onChanged_<Var>(self, source, old, new) 
 	rig.rt.exchangeState();
 	CHECK(rig.calls() == 2);
 
-	// The reader the script has besides `new`.
-	REQUIRE(rig.lua().exec("_G._json = horizon.hc.getJson(0, 'Score')"));
+	// The reader the script has besides `new`: an Engine.Json document.
+	REQUIRE(rig.lua().exec("local d = Engine.Scripting.HorizonCode.variable(Engine.Scripting.gameInstance(), 'Score') "
+	                       "_G._json = d.text _G._num = d:number('', -1)"));
 	CHECK(rig.lua().getGlobalString("_json") == "9");
+	CHECK(rig.lua().getGlobalNumber("_num") == doctest::Approx(9.0));
 
 	// unwatch from the script ends it.
-	REQUIRE(rig.lua().exec("horizon.hc.unwatch(" + std::to_string(rig.instances.begin()->first) +
-	                       ", 0, 'Score')"));
+	REQUIRE(rig.lua().exec("Engine.Scripting.HorizonCode.unwatchVariable(Engine.Entity.new(" +
+	                       std::to_string(rig.instances.begin()->first) +
+	                       "), Engine.Scripting.gameInstance(), 'Score')"));
 	rig.rt.setVariable(gi, "Score", Value::ofInt(10));
 	rig.rt.exchangeState();
 	CHECK(rig.calls() == 2);
@@ -182,28 +188,40 @@ TEST_CASE("hc.watch: what may not be watched says so, and the HorizonCode side s
 	const auto gi = rig.rt.setGameInstance(scoreGraph(5));
 	HE::api::Ctx c = rig.apiCtx();
 	const entt::entity ear = rig.world.createEntity("Ear");
-	const int e = (int)(uint32_t)ear;
+	const ::Engine::Entity e((uint32_t)ear);
+	namespace Shc = ::Engine::Scripting::HorizonCode;
+	{
+		::Engine::detail::CallerScope scope(c);
+		const ::Engine::Object gio = ::Engine::Scripting::gameInstance();
+		CHECK(gio.id() == gi);
+		CHECK(Shc::watchVariable(e, gio, "Score"));
+		CHECK(Shc::watchVariable(e, gio, "Score"));               // twice is once
+		CHECK_FALSE(Shc::watchVariable(e, gio, "Hidden"));        // private: no door from outside
+		CHECK_FALSE(Shc::watchVariable(e, gio, "Nope"));
+		CHECK_FALSE(Shc::watchVariable(::Engine::Object(), gio, "Score"));   // no subscriber, no caller
+		CHECK_FALSE(Shc::watchVariable(e, ::Engine::Entity(12345u), "Score")); // no entity host: no class
+		CHECK(Shc::variable(gio, "Score").text() == "5");
+		CHECK(Shc::variable(gio, "Score").number("") == doctest::Approx(5.0f));
+		CHECK(gio.variable("Score").text() == "5");                // the handle's member
+		CHECK(Shc::variable(gio, "Hidden").isNull());              // private reads as nothing too
+		CHECK(Shc::variable(gio, "Nope").isNull());
+	}
+	{
+		HE::api::Ctx none{};
+		::Engine::detail::CallerScope scope(none);
+		CHECK_FALSE(::Engine::Scripting::gameInstance().id());     // no runtime: neutral, no crash
+		CHECK_FALSE(Shc::watchVariable(e, ::Engine::Object(gi), "Score"));
+		CHECK(Shc::variable(::Engine::Object(gi), "Score").isNull());
+		Shc::unwatchVariable(e, ::Engine::Object(gi), "Score");
+	}
 
-	CHECK(hc::watch(c, e, 0, "Score"));
-	CHECK(hc::watch(c, e, 0, "Score"));               // twice is once
-	CHECK_FALSE(hc::watch(c, e, 0, "Hidden"));        // private: no door from outside
-	CHECK_FALSE(hc::watch(c, e, 0, "Nope"));
-	CHECK_FALSE(hc::watch(c, 0, 0, "Score"));         // no subscriber
-	CHECK_FALSE(hc::watch(c, e, 12345, "Score"));     // no entity host: no class to name
-	CHECK(hc::getJson(c, 0, "Score") == "5");
-	CHECK(hc::getJson(c, 0, "Hidden").empty());       // private reads as nothing too
-	CHECK(hc::getJson(c, 0, "Nope").empty());
-
-	HE::api::Ctx none{};
-	CHECK_FALSE(hc::watch(none, e, 0, "Score"));      // no runtime: neutral, no crash
-	CHECK(hc::getJson(none, 0, "Score").empty());
-	hc::unwatch(none, e, 0, "Score");
-
-	// The registry reaches the same functions, and Lua and Python list the group.
-	CHECK(HE::api::isScriptGroup("hc"));
-	REQUIRE(HE::api::find("hc.watch"));
-	REQUIRE(HE::api::find("hc.unwatch"));
-	REQUIRE(HE::api::find("hc.getJson"));
+	// The registry reaches the same functions; the old group is gone.
+	CHECK_FALSE(HE::api::isScriptGroup("hc"));
+	CHECK_FALSE(HE::api::find("hc.watch"));
+	REQUIRE(HE::api::find("Scripting.HorizonCode.watchVariable"));
+	REQUIRE(HE::api::find("Scripting.HorizonCode.unwatchVariable"));
+	REQUIRE(HE::api::find("Scripting.HorizonCode.variable"));
+	REQUIRE(HE::api::find("Scripting.gameInstance"));
 
 	// A subscription is no Notify on Change: no OnChanged_ on the owner. The
 	// owner has none here, so watch it through a declared listener instead —

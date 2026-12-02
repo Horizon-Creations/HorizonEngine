@@ -14,9 +14,12 @@
 // same way so the packaged game and the editor's play mode cannot drift apart
 // on who hears a change.
 //
-// Who hears it is in the tokens (HE::api::hc::scriptToken / nativeToken):
+// Who hears it is in the tokens (HE::api::hc::scriptToken / instanceToken /
+// nativeToken):
 //   · a SCRIPT token names an entity; the Lua/Python instance on it gets
-//     onChanged_<Var>(self, source, old, new) / on_changed_<Var>,
+//     onChanged_<Var>(self, source, old, new),
+//   · an INSTANCE token names a native class instance; it gets
+//     Scripting::Object::onVariableChanged (CompiledInstance::onVariableChanged),
 //   · the NATIVE token is the module; it gets
 //     IGameLogic::onHcVariableChanged(source, var) and reads the value back.
 // `source` is the entity whose class owns the variable, 0 for the Game
@@ -56,6 +59,16 @@ struct HcWatchEvents
                     continue;
                 }
                 scripts->callOnChanged(it->second, var, source, oldValue, newValue);
+            }
+            else if (hc::isInstanceToken(token))
+            {
+                HorizonCode::CompiledInstance* ci = runtime.compiledOf(hc::tokenInstance(token));
+                if (!ci)
+                {
+                    runtime.unwatch(owner, var, token);
+                    continue;
+                }
+                ci->onVariableChanged(static_cast<int>(source), var, oldValue, newValue);
             }
             else if (hc::isNativeToken(token))
             {

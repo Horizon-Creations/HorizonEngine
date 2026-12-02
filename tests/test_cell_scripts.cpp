@@ -98,7 +98,7 @@ Graph guardGraph()
 // onStart counts in a Lua global, so a second start shows.
 constexpr const char* kTorchLua = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _torchStarts = (_torchStarts or 0) + 1
 end
 return M

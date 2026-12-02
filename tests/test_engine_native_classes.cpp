@@ -5,7 +5,9 @@
 #include <Engine/Class.h>
 #include <HorizonCode/HcCompiledLoader.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
+#include <Engine/Scripting/HorizonCode.h>
 #include <HorizonScene/CollisionSystem.h>
+#include <HorizonScene/HcWatchEvents.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/Components/TransformComponent.h>
@@ -68,10 +70,32 @@ public:
     void onWindowFocusChanged(bool focused) override { focus = focused ? 1 : 0; }
 };
 
+// Scripting's (queue item 12): a native class as the subscriber of a watched
+// HorizonCode variable, its values as Core::Value.
+class TestListener : public Engine::Scripting::Object
+{
+public:
+    int         calls = 0;
+    uint32_t    source = 99;
+    std::string variable, text;
+    float       oldValue = -1.0f, newValue = -1.0f;
+    void onVariableChanged(const Engine::Entity& s, const std::string& v,
+                           const Engine::Core::Value& o, const Engine::Core::Value& n) override
+    {
+        ++calls;
+        source = s.id();
+        variable = v;
+        oldValue = o.number(-1.0f);
+        newValue = n.number(-1.0f);
+        text = n.string("not a string");   // a number is no string: the fallback
+    }
+};
+
 } // namespace
 
 HE_ENGINE_CLASS(TestHero, "Content/Test/TestHero.hasset")
 HE_ENGINE_CLASS(TestWarden, "Content/Test/TestWarden.hasset")
+HE_ENGINE_CLASS(TestListener, "Content/Test/TestListener.hasset")
 HE_IMPLEMENT_NATIVE_CLASSES()
 
 TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its typed events in context")
@@ -193,6 +217,64 @@ TEST_CASE("Native classes: a Game Instance class hears onCheatDetected, onFileCh
     CHECK(warden->object().window == 7u);
     CHECK(warden->object().windowTyped);
     CHECK(warden->object().focus == 0);
+
+    HorizonCode::compiledClasses().removeNative(&owner);
+}
+
+TEST_CASE("Native classes: a native subscriber hears onVariableChanged, and an Object finds its class")
+{
+    int count = 0, abi = 0;
+    const HorizonCode::CompiledClassEntry* rows = HE_NativeClasses(&count, &abi);
+    static int owner = 0;
+    HorizonCode::compiledClasses().addNative(rows, count, &owner);
+
+    HorizonCode::Runtime rt;
+    HorizonCode::Graph gameInstance;
+    {
+        HorizonCode::Variable score; score.name = "Score"; score.type = HorizonCode::PinType::Int; score.f[0] = 5.0f;
+        gameInstance.variables = { score };
+    }
+    const HorizonCode::InstanceId gi = rt.setGameInstance(gameInstance);
+    HorizonCode::CompiledPtr compiled = HorizonCode::compiledClasses().create("Content/Test/TestListener.hasset");
+    REQUIRE(compiled);
+    auto* listener = static_cast<Engine::detail::NativeInstance<TestListener>*>(compiled.get());
+    const HorizonCode::InstanceId inst =
+        rt.addCompiled(std::move(compiled), {}, { "Content/Test/TestListener.hasset", "" });
+    REQUIRE(inst != 0);
+    rt.onVariableChanged = [&](HorizonCode::InstanceId o, const std::string& var, const HorizonCode::Value& old,
+                               const HorizonCode::Value& now, const std::vector<uint64_t>& tokens)
+    { HcWatchEvents::dispatch(rt, o, var, old, now, tokens, nullptr, nullptr, nullptr); };
+
+    HE::api::Ctx c{};
+    c.runtime = &rt;
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Object me(inst);
+        CHECK(me.as<TestListener>() == &listener->object());
+        CHECK(me.as<TestWarden>() == nullptr);                               // another class
+        CHECK(Engine::Scripting::gameInstance().as<TestListener>() == nullptr);  // a graph
+        CHECK(me.as(Engine::Content::ClassAsset("Content/Test/TestListener.hasset")) == me);
+        CHECK(me.as(Engine::Content::ClassAsset("Content/Test/TestWarden.hasset")).id() == 0u);
+        // The object subscribes as itself (it is a native class): its own hook hears it.
+        CHECK(me.watchVariable(Engine::Scripting::gameInstance(), "Score"));
+    }
+    rt.exchangeState();
+    rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(7));
+    rt.exchangeState();
+    CHECK(listener->object().calls == 1);
+    CHECK(listener->object().variable == "Score");
+    CHECK(listener->object().source == 0u);                 // the Game Instance
+    CHECK(listener->object().oldValue == doctest::Approx(5.0f));
+    CHECK(listener->object().newValue == doctest::Approx(7.0f));
+    CHECK(listener->object().text == "not a string");
+
+    {
+        Engine::detail::CallerScope scope(c);
+        Engine::Object(inst).unwatchVariable(Engine::Scripting::gameInstance(), "Score");
+    }
+    rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(8));
+    rt.exchangeState();
+    CHECK(listener->object().calls == 1);
 
     HorizonCode::compiledClasses().removeNative(&owner);
 }

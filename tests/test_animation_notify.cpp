@@ -593,7 +593,7 @@ TEST_CASE("notifies: one dispatch serves the script, the entity class and the sy
     ScriptContext sctx(world);
     static const char* kScript = R"lua(
 local M = {}
-function M.onStart(self) _heHeard = "" end
+function M.onBeginPlay(self) _heHeard = "" end
 function M.onAnimationNotify(self, name)      _heHeard = _heHeard .. name end
 function M.onAnimationNotifyBegin(self, name) _heHeard = _heHeard .. "+" .. name end
 function M.onAnimationNotifyEnd(self, name)   _heHeard = _heHeard .. "-" .. name end

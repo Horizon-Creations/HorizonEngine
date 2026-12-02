@@ -320,7 +320,7 @@ namespace
 	// A script that writes every event it hears into globals the test reads.
 	const char* kListener = R"lua(
 local M = {}
-function M.onStart(self) _heIn = "" _heAxis = 0 end
+function M.onBeginPlay(self) _heIn = "" _heAxis = 0 end
 function M.onInputPressed(self, player, action)  _heIn = _heIn .. "+" .. action _hePlayer = player.id _hePlayerObj = (getmetatable(player) == Engine.Player) and 1 or 0 end
 function M.onInputReleased(self, player, action) _heIn = _heIn .. "-" .. action end
 function M.onInputAxis(self, player, action, v)  _heAxis = v end

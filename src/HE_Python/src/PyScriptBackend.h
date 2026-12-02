@@ -11,7 +11,7 @@ class PhysicsWorld;
 class ContentManager;
 
 // Python (CPython) gameplay-script backend. Scripts define a subclass of
-// horizon.Behavior; one instance per entity receives on_start/on_update and the
+// Engine.Scripting.Behavior; one instance per entity receives onBeginPlay/onTick and the
 // engine's events, spelled as in C++ (onCollisionEnter(other, contact)). Exported properties are typed class
 // attributes. The `horizon` module delegates to the shared ScriptApi, so the
 // exposed API is identical to Lua's.

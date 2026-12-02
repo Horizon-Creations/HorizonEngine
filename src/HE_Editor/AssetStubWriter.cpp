@@ -25,14 +25,14 @@ const char* scriptStarterTemplate(HE::ScriptLanguage lang)
 {
 	static const char* kLua =
 		"local M = {}\n\n"
-		"function M.onStart(self)\nend\n\n"
-		"function M.onUpdate(self, dt)\nend\n\n"
+		"function M.onBeginPlay(self)\nend\n\n"
+		"function M.onTick(self, dt)\nend\n\n"
 		"return M\n";
 	static const char* kPy =
-		"import horizon\n\n"
-		"class NewScript(horizon.Behavior):\n"
-		"    def on_start(self):\n        pass\n\n"
-		"    def on_update(self, dt):\n        pass\n";
+		"import Engine\n\n"
+		"class NewScript(Engine.Scripting.Behavior):\n"
+		"    def onBeginPlay(self):\n        pass\n\n"
+		"    def onTick(self, dt):\n        pass\n";
 	return (lang == HE::ScriptLanguage::Python) ? kPy : kLua;
 }
 

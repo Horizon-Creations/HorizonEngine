@@ -85,8 +85,8 @@ namespace HE
 }
 
 // UI pointer events dispatched to a UI element's behavior script. Handler
-// names: Lua onClick/onHoverEnter/onHoverExit, Python on_click/on_hover_enter/
-// on_hover_exit — a missing handler is a silent no-op, like the collision pair.
+// names (Lua and Python alike): onClick/onHoverEnter/onHoverExit — a missing
+// handler is a silent no-op, like the collision pair.
 enum class UIScriptEvent : uint8_t { Click = 0, HoverEnter = 1, HoverExit = 2 };
 
 // The multiplayer session's lifecycle, as ONE event with a kind rather than six

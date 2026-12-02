@@ -750,6 +750,12 @@ const std::string& Runtime::baseClassOf(InstanceId id) const
     return inst ? inst->cls.baseClass : kNone;
 }
 
+CompiledInstance* Runtime::compiledOf(InstanceId id) const
+{
+    const Inst* inst = find(id);
+    return inst ? inst->compiled.get() : nullptr;
+}
+
 void Runtime::setOwnedEntity(InstanceId id, uint32_t entity)
 {
     if (Inst* inst = find(id)) inst->ownedEntity = entity;

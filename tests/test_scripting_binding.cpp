@@ -35,8 +35,8 @@
 // Script that reads its own position and stores it in self.x/y/z
 static const char* kPositionReader = R"lua(
 local M = {}
-function M.onStart(self)
-    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
+function M.onBeginPlay(self)
+    local _v = Engine.World.Transform.position(self.entity); local x, y, z = _v.x, _v.y, _v.z
     self.x = x
     self.y = y
     self.z = z
@@ -47,9 +47,9 @@ return M
 // Script that moves the entity by (1,0,0) per onStart
 static const char* kMover = R"lua(
 local M = {}
-function M.onStart(self)
-    local _v = Engine.World.Transform.position(self.entityId); local x, y, z = _v.x, _v.y, _v.z
-    Engine.World.Transform.setPosition(self.entityId, Engine.Vec3(x + 1, y, z))
+function M.onBeginPlay(self)
+    local _v = Engine.World.Transform.position(self.entity); local x, y, z = _v.x, _v.y, _v.z
+    Engine.World.Transform.setPosition(self.entity, Engine.Vec3(x + 1, y, z))
 end
 return M
 )lua";
@@ -57,12 +57,12 @@ return M
 // Script that accumulates dt into self.total each update
 static const char* kDtAccum = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.total = 0.0
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.total = self.total + dt
-    Engine.World.Transform.setPosition(self.entityId, Engine.Vec3(self.total, 0, 0))
+    Engine.World.Transform.setPosition(self.entity, Engine.Vec3(self.total, 0, 0))
 end
 return M
 )lua";
@@ -70,8 +70,8 @@ return M
 // Script that spawns a child entity and records its id
 static const char* kSpawner = R"lua(
 local M = {}
-function M.onStart(self)
-    self.childId = Engine.World.Entity.spawn(self.entityId, "SpawnedChild").id
+function M.onBeginPlay(self)
+    self.childId = Engine.World.Entity.spawn(self.entity, "SpawnedChild").id
 end
 return M
 )lua";
@@ -79,8 +79,9 @@ return M
 // Script that reads entity name
 static const char* kNameReader = R"lua(
 local M = {}
-function M.onStart(self)
-    self.readName = Engine.World.Entity.name(self.entityId)
+function M.onBeginPlay(self)
+    self.readName = Engine.World.Entity.name(self.entity)
+    if getmetatable(self.entity) == Engine.Entity then _G._heNameViaHandle = self.entity:name() end
 end
 return M
 )lua";
@@ -106,17 +107,19 @@ TEST_CASE("ScriptContext: loadScript delegates to engine")
 
 // ─── Entity binding ───────────────────────────────────────────────────────────
 
-TEST_CASE("ScriptContext: createInstance stores entityId in self")
+TEST_CASE("ScriptContext: createInstance stores the entity in self (an Engine.Entity)")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
-    // Use a simple script that reads self.entityId back via Engine.World.Entity.name
+    // Use a simple script that reads self.entity back via Engine.World.Entity.name
     ctx.loadScript("nr", kNameReader);
     auto entity = world.createEntity("TestEntity");
     auto id = ctx.createInstance("nr", entity);
     CHECK(id != ScriptEngine::kInvalidInstance);
-    CHECK(ctx.callOnStart(id)); // onStart reads name via Engine.World.Entity.name(self.entityId)
+    CHECK(ctx.callOnStart(id)); // onBeginPlay reads name via Engine.World.Entity.name(self.entity)
     CHECK(ctx.lastError().empty());
+    // self.entity is the handle object, with its methods (kNameReader).
+    CHECK(ctx.engine().getGlobalString("_heNameViaHandle") == "TestEntity");
 }
 
 // ─── Transform read/write ─────────────────────────────────────────────────────
@@ -556,11 +559,11 @@ TEST_CASE("ScriptContext: Engine.Rendering.Material.setParam drives the entity's
     world.registry().emplace<MaterialComponent>(entity, MaterialComponent{ matId });
 
     // onStart sets the scalar 'K'; onUpdate writes the vec4 'Tint' (module-table
-    // style, matching the other binding tests — self.entityId is injected).
+    // style, matching the other binding tests — self.entity is injected).
     const char* kPainter = R"lua(
 local M = {}
-function M.onStart(self) Engine.Rendering.Material.setParam(self.entityId, 'K', 0.7) end
-function M.onUpdate(self, dt) Engine.Entity.new(self.entityId):material():setParam('Tint', 0.1, 0.9, 0.2, 1.0) end
+function M.onBeginPlay(self) Engine.Rendering.Material.setParam(self.entity, 'K', 0.7) end
+function M.onTick(self, dt) self.entity:material():setParam('Tint', 0.1, 0.9, 0.2, 1.0) end
 return M
 )lua";
     REQUIRE(ctx.loadScript("painter", kPainter));
@@ -604,7 +607,7 @@ TEST_CASE("ScriptContext: Material.setParam is safe without a ContentManager")
     CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(0.0)); // false, no crash
 }
 
-TEST_CASE("ScriptContext: horizon.enums constants + horizon.structs constructors (Lua)")
+TEST_CASE("ScriptContext: Engine.Scripting.HorizonCode enums constants + structs constructors (Lua)")
 {
     // User-defined types bootstrap from the TypeRegistry at context creation:
     // enum entries become plain int constants, struct constructors return the
@@ -637,8 +640,9 @@ TEST_CASE("ScriptContext: horizon.enums constants + horizon.structs constructors
         ScriptContext ctx(world);
         auto& engine = ctx.engine();
         REQUIRE(engine.exec(
-            "_G._bow = horizon.enums.Weapon.Bow\n"
-            "local s = horizon.structs.PlayerStats()\n"
+            "local HC = Engine.Scripting.HorizonCode\n"
+            "_G._bow = HC.enums.Weapon.Bow\n"
+            "local s = HC.structs.PlayerStats()\n"
             "_G._hp = s.hp\n"
             "_G._w  = s.weapon\n"
             "_G._t  = s.__type == \"Content/T/PlayerStats.hasset\" and 1 or 0\n"
@@ -650,10 +654,10 @@ TEST_CASE("ScriptContext: horizon.enums constants + horizon.structs constructors
             "table.insert(s.tags, \"extra\")\n"
             "_G._grown = #s.tags\n"
             // A second construction is a FRESH table (no shared default state).
-            "local s2 = horizon.structs.PlayerStats()\n"
+            "local s2 = HC.structs.PlayerStats()\n"
             "s2.hp = 1\n"
-            "_G._fresh = horizon.structs.PlayerStats().hp\n"
-            "_G._freshN = #horizon.structs.PlayerStats().tags\n"));
+            "_G._fresh = HC.structs.PlayerStats().hp\n"
+            "_G._freshN = #HC.structs.PlayerStats().tags\n"));
         CHECK(engine.getGlobalNumber("_bow") == doctest::Approx(7.0));
         CHECK(engine.getGlobalNumber("_hp") == doctest::Approx(100.0));
         CHECK(engine.getGlobalNumber("_w") == doctest::Approx(7.0));
@@ -1126,7 +1130,7 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance as an AntiCheat
 // never fires and nothing says so. This is the test that says so.
 static const char* kLuaNetHandler = R"lua(
 local M = {}
-function M.onStart(self) self.n = 0 end
+function M.onBeginPlay(self) self.n = 0 end
 function M.onPlayerJoined(self, player)   _G._joined = player.id end   -- an Engine.Player
 function M.onPlayerLeft(self, player)     _G._left = player.id end
 function M.onConnected(self)              _G._connected = (_G._connected or 0) + 1 end
@@ -1182,7 +1186,7 @@ TEST_CASE("ScriptContext: the session's six events reach a Lua instance under th
 // second one written for this path.
 static const char* kLuaRepHandler = R"lua(
 local M = {}
-function M.onStart(self) self.n = 0 end
+function M.onBeginPlay(self) self.n = 0 end
 function M.onRep_health(self, old)  _G._oldHealth = old end
 function M.onRep_name(self, old)    _G._oldName = old end
 function M.onRep_Loadout(self, old) _G._oldSlot = old.slot _G._oldTag = old.tag end
@@ -1279,12 +1283,12 @@ TEST_CASE("ScriptContext: two instances failing in the same callback are BOTH re
 {
 	static const char* kFirst = R"lua(
 local M = {}
-function M.onUpdate(self, dt) error("first script broke") end
+function M.onTick(self, dt) error("first script broke") end
 return M
 )lua";
 	static const char* kSecond = R"lua(
 local M = {}
-function M.onUpdate(self, dt) error("second script broke") end
+function M.onTick(self, dt) error("second script broke") end
 return M
 )lua";
 	HorizonWorld world;
@@ -1309,7 +1313,7 @@ return M
 	CHECK(seen.count("first script broke")  == 1);
 	CHECK(seen.count("second script broke") == 1);
 	// The report says which instance and which callback, like before.
-	CHECK(seen.count("failed in onUpdate()") == 2);
+	CHECK(seen.count("failed in onTick()") == 2);
 }
 
 TEST_CASE("ScriptContext: Engine.World.Water makes a lake over a landscape and reads it back (Lua)")

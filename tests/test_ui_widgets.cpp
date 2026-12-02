@@ -1269,7 +1269,7 @@ TEST_CASE("Lua creates, drives and destroys a widget; world.clear() cleans up")
     ctx.setContentManager(&cm);
     REQUIRE(ctx.loadScript("hud", R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     local w = Engine.UI.Widget.create("mem://hud.hasset")
     -- Creating instantiates; showing is the second step (see createShown above).
     w:show()
@@ -1314,8 +1314,8 @@ TEST_CASE("Engine.UI.Cursor.setVisible routes through the host-app hook")
     ScriptContext ctx(world);
     REQUIRE(ctx.loadScript("cur", R"lua(
 local M = {}
-function M.onStart(self) Engine.UI.Cursor.setVisible(true) end
-function M.onUpdate(self, dt) Engine.UI.Cursor.setVisible(false) end
+function M.onBeginPlay(self) Engine.UI.Cursor.setVisible(true) end
+function M.onTick(self, dt) Engine.UI.Cursor.setVisible(false) end
 return M
 )lua", HE::ScriptLanguage::Lua));
     auto e = world.createEntity("driver");

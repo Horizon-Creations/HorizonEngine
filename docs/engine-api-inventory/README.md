@@ -285,7 +285,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 9. done — Net + Http, step 9
 10. done — AntiCheat + Storage (save, prefs, fs, db), step 10
 11. done — Platform (hardware, app, window, clipboard, process, print), step 11
-12. Scripting (hc, events). Checkpoint.
+12. done — Scripting (hc, events), step 12. Checkpoint.
 13. Step 10: HE::api, C ABI, horizon.* root. 14. Step 11: docs + release notes.
 
 ### Done: Settings module, step 4c
@@ -404,3 +404,11 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Events:** OnWindowClosed carries `handle:Window` (args form, same index). Tray/menu/window/focus reach Lua/Python and native classes (`Object::onTrayItem/onMenuItem/onWindowClosed/onWindowFocusChanged`, `kNativeClassAbi` 5) through `PlatformEvents` (game; editor focus), the drawn menu bar through `WidgetManager::setMenuItemSink`. OnInit/OnShutdown stay the Game Instance's (semantics unchanged).
 - **Step 10 leftovers:** flags enums carry `EnumDef::flags`; the pin editor shows a tick list (`HcEditorUtil::enumFlagsLabel`), a set survives the file and both backends (cheat_event fixture). Tests: `expectDisplacement` through the public call (allowance used, exceeded), Python `onFileChanged` + `entity.net().expectDisplacement`, a native class hearing `onCheatDetected`/`onFileChanged`. `engine_api_id_map.py` hints removed PUBLIC ids too (inventory rows `World.Entity.saveState` …).
 - **Open:** nothing. The C ABI and `HE::api` (incl. `perm`, `settings::install`) are item 13; the website manual's `horizon.hardware` examples are item 14.
+
+### Done: Scripting, step 12 (with the Object handle, Core.Value and the Json class)
+- **Rows (5):** `Scripting.gameInstance`, `Scripting.Object.as`, `Scripting.HorizonCode.{watchVariable,unwatchVariable,variable}` (variable is a Thunk row: C++ answers `::Engine::Json`, the pin is its text). Headers `Engine/Scripting/{Object,HorizonCode}.h`, `Engine/Core/{Value,Json}.h`; impl `src/Engine/Scripting.cpp`. No lowercase registry id is left; `isScriptGroup` answers false (goes with item 13).
+- **Gone:** `hc.watch/unwatch/getJson`, `HE::api::hc::{watch,unwatch}`, Lua `horizon.enums/structs` and Python's (now `Engine.Scripting.HorizonCode.enums/structs`), Lua `onStart/onUpdate`, Python `on_start/on_update/on_changed_*/on_click/on_hover_*`, `self.entityId`/`entity_id` (now `self.entity`, an `Engine.Entity`).
+- **Object handle:** `::Engine::Object` (Ref pin `handle:Object`; Player/PlayerCharacter/Widget/Get Self wire in). An `Entity` converts to it and stays that entity, so a script-only entity can subscribe; an Int on an Object pin is that entity (Lua/Python pass `Engine.Entity`). Typed now: `World.Entity.{object,selfObject,owner,destroyObject}`, `UI.Widget.ofScript`. Members `variable/watchVariable/unwatchVariable/as/owner/ofScript`, C++ `as<T>()` (via `CompiledInstance::nativeObject`).
+- **Events:** a native class as subscriber hears `Scripting::Object::onVariableChanged(source, var, Core::Value old, new)` (instance token, `HcWatchEvents`; `kNativeClassAbi` 6). `Scripting::Events` holds only Construct/Destruct/BeginPlay/Tick; every other hook already lives in its module (Lua/Python names as in C++).
+- **Flags for the owner:** display names "Get Game Instance Object" / "Cast Object To Class" (the built-in Get Game Instance and Cast To nodes keep theirs); Python spells `as` as `as_`; the C++ change hook is one `onVariableChanged` (name chosen here); Core.Value has no HC node (a graph has no untyped value pin).
+- **Open:** `HE::api::Scope` → `Engine::Scripting::HorizonCode::Scope`, the `HE::api::pin` helpers, the C ABI watch (`he::hc`, `IGameLogic::onHcVariableChanged`, the native-module overload's delivery) and `horizon.Behavior` are item 13; docs item 14.

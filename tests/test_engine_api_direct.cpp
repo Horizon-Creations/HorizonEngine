@@ -207,7 +207,7 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     CHECK(thunks == std::vector<std::string>{
         "Audio.AudioBus.AudioBus", "Audio.AudioBus.isValid", "Audio.AudioBus.name",
         "Content.Assets.load", "Net.Rpc.callAllClients", "Net.Rpc.callClient", "Net.Rpc.callServer",
-        "Net.Session.lanSessions", "Physics.Query.raycastAll",
+        "Net.Session.lanSessions", "Physics.Query.raycastAll", "Scripting.HorizonCode.variable",
         "Settings.Audio.buses", "Settings.Display.availableResolutions",
         "Settings.Display.resolution", "Settings.Display.setResolution",
         "Storage.SaveGame.setStruct", "Storage.SaveGame.structValue",

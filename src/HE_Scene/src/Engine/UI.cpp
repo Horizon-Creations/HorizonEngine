@@ -151,10 +151,10 @@ int  Widget::clearChildren(::Engine::Widget x, const std::string& p) { return wi
     return {};
 }
 
-::Engine::Widget Widget::ofScript(uint32_t script)
+::Engine::Widget Widget::ofScript(const ::Engine::Object& script)
 {
     WidgetManager* m = manager();
-    return ::Engine::Widget(m ? static_cast<uint32_t>(m->widgetIdForScript(script)) : 0u);
+    return ::Engine::Widget(m ? static_cast<uint32_t>(m->widgetIdForScript(script.id())) : 0u);
 }
 
 bool Widget::setListCount(::Engine::Widget x, const std::string& l, int n) { return wi::setListCount(c(), w(x), l, n); }

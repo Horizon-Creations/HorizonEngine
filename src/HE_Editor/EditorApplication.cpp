@@ -147,7 +147,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/AnimatorBlendComponent.h>
 #include <HorizonScene/Components/AnimatorStateMachineComponent.h>
 #include <HorizonScene/ScriptContext.h>
-#include <HorizonScene/HcWatchEvents.h>            // horizon.hc.watch / he::hc::watch delivery
+#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable / he::hc::watch delivery
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>

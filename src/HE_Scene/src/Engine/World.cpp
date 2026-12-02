@@ -84,11 +84,19 @@ void destroy(::Engine::Entity entity) { en::destroy(detail::ctx(), entity.id());
 {
     return ::Engine::Entity(en::spawnClassRotated(detail::ctx(), cls.path(), p.x, p.y, p.z, r.x, r.y, r.z));
 }
-void destroyObject(uint32_t object) { en::destroyObject(detail::ctx(), object); }
+void destroyObject(const ::Engine::Object& object) { en::destroyObject(detail::ctx(), object.id()); }
 ::Engine::Entity self() { return ::Engine::Entity(en::self(detail::ctx())); }
-uint32_t selfObject() { return en::selfObject(detail::ctx()); }
-uint32_t object(::Engine::Entity entity) { return en::instance(detail::ctx(), entity.id()); }
-::Engine::Entity owner(uint32_t object) { return ::Engine::Entity(en::owned(detail::ctx(), object)); }
+::Engine::Object selfObject() { return ::Engine::Object(en::selfObject(detail::ctx())); }
+::Engine::Object object(::Engine::Entity entity)
+{
+    return ::Engine::Object(static_cast<uint32_t>(en::instance(detail::ctx(), entity.id())));
+}
+::Engine::Entity owner(const ::Engine::Object& object)
+{
+    // Made from an entity, the object sits on that one (class or not).
+    if (object.sourceEntity()) return ::Engine::Entity(object.sourceEntity());
+    return ::Engine::Entity(en::owned(detail::ctx(), object.id()));
+}
 ::Engine::Entity findByName(const std::string& name)
 {
     return ::Engine::Entity(en::findByName(detail::ctx(), name));

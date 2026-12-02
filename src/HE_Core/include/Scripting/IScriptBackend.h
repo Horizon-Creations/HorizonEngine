@@ -43,7 +43,7 @@ public:
     virtual size_t instanceCount() const = 0;
 
     // Create an instance of a named script bound to an entity (the script sees
-    // the id, e.g. self.entityId in Lua / self.entity_id in Python).
+    // it as self.entity, an Engine.Entity, in Lua and Python).
     virtual InstanceId createInstance(const std::string& scriptName, uint32_t entityId) = 0;
     virtual void       destroyInstance(InstanceId id) = 0;
 
@@ -109,10 +109,10 @@ public:
                            const HorizonCode::Value& oldValue)
     { (void)id; (void)varName; (void)oldValue; return true; }
 
-    // A HorizonCode variable this instance subscribed to (horizon.hc.watch)
-    // changed (docs/bind-to-variable-binding-plan.md §4.5):
-    // onChanged_<name>(self, source, old, new) in Lua,
-    // on_changed_<name>(self, source, old, new) in Python. `source` is the
+    // A HorizonCode variable this instance subscribed to
+    // (Engine.Scripting.HorizonCode.watchVariable) changed
+    // (docs/bind-to-variable-binding-plan.md §4.5):
+    // onChanged_<name>(self, source, old, new) in Lua and Python. `source` is the
     // entity whose class owns the variable, 0 for the Game Instance. Unlike
     // onRep both values come along: the variable is somebody else's, and the
     // script has no field of its own to read the new one from.

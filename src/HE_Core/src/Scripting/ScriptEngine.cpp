@@ -179,8 +179,25 @@ ScriptEngine::InstanceId ScriptEngine::createInstance(const std::string& scriptN
                                                       uint32_t entityId)
 {
     const InstanceId id = createInstance(scriptName);
-    if (id != kInvalidInstance)
-        setInstanceField(id, "entityId", static_cast<double>(entityId));
+    if (id == kInvalidInstance) return id;
+    // self.entity: the entity it sits on, an Engine.Entity (Scripting.md
+    // "Behavior") once the Engine table is there; the bare id before it.
+    const int base = lua_gettop(m_L);
+    lua_rawgeti(m_L, LUA_REGISTRYINDEX, m_instances[id].luaRef);         // [inst]
+    bool made = false;
+    if (lua_getglobal(m_L, "Engine") == LUA_TTABLE && lua_getfield(m_L, -1, "Entity") == LUA_TTABLE &&
+        lua_getfield(m_L, -1, "new") == LUA_TFUNCTION)                   // [inst, Engine, E, new]
+    {
+        lua_pushinteger(m_L, static_cast<lua_Integer>(entityId));
+        made = lua_pcall(m_L, 1, 1, 0) == LUA_OK;                        // [inst, Engine, E, entity]
+    }
+    if (!made)
+    {
+        lua_settop(m_L, base + 1);                                       // [inst]
+        lua_pushinteger(m_L, static_cast<lua_Integer>(entityId));
+    }
+    lua_setfield(m_L, base + 1, "entity");
+    lua_settop(m_L, base);
     return id;
 }
 
@@ -227,7 +244,8 @@ bool ScriptEngine::callOnStart(InstanceId id)
     InstanceRef* inst = requireInstance(id);
     if (!inst) return false;
 
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onStart")) return true; // not defined
+    // The lifecycle hooks of Scripting::Events, named as in C++, Python and HorizonCode.
+    if (!pushInstanceMethod(m_L, inst->luaRef, "onBeginPlay")) return true; // not defined
     return pcall(1, 0);
 }
 
@@ -236,7 +254,7 @@ bool ScriptEngine::callOnUpdate(InstanceId id, float dt)
     InstanceRef* inst = requireInstance(id);
     if (!inst) return false;
 
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onUpdate")) return true;
+    if (!pushInstanceMethod(m_L, inst->luaRef, "onTick")) return true;
     lua_pushnumber(m_L, static_cast<lua_Number>(dt));
     return pcall(2, 0);
 }

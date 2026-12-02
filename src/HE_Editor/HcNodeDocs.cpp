@@ -2392,22 +2392,31 @@ namespace
 	  "entity's HorizonCode class? The one row that tells a missing declaration "
 	  "apart from a value still at its default." },
 
-	// ── Variable Watch ───────────────────────────────────────────────────────
-	// Made for Lua and Python: a graph has Notify on Change and Bind Event.
-	{ "hc.watch",
-	  "Lets the Lua or Python script on Entity hear whenever a public variable "
-	  "of Target changes: its onChanged_<Variable>(self, source, old, new) runs "
-	  "at the end of the frame (on_changed_<Variable> in Python). Target is an "
-	  "entity with a HorizonCode class, or 0 for the Game Instance. Ok is false "
-	  "when there is no such class or no public variable of that name. A graph "
-	  "does not hear it itself — for that, tick Notify on Change on the variable." },
-	{ "hc.unwatch",
-	  "Stops what Watch Variable started for the script on Entity. Nothing "
-	  "happens when it was not watching." },
-	{ "hc.getJson",
-	  "A public variable of Target (0 = the Game Instance) as JSON text: "
-	  "numbers, text, lists, and structs as objects. Empty when there is no "
-	  "such class or no public variable of that name." },
+	// ── Scripting ────────────────────────────────────────────────────────────
+	{ "Scripting.gameInstance",
+	  "The Game Instance as an Object: the one app-wide object that lives across "
+	  "levels. What Watch Variable and Get Variable As JSON take as Target for it." },
+	{ "Scripting.Object.as",
+	  "Object itself when it is an instance of Cls (that class or one deriving "
+	  "from it), otherwise none. The question a script asks; a graph's Cast To "
+	  "node answers it with its own success and failure pins." },
+	// Variable Watch. Made for Lua, Python and native classes: a graph has
+	// Notify on Change and Bind Event.
+	{ "Scripting.HorizonCode.watchVariable",
+	  "Lets Subscriber hear whenever a public variable of Target changes, at the "
+	  "end of the frame: a Lua or Python script runs onChanged_<Variable>(self, "
+	  "source, old, new), a native C++ class onVariableChanged. An entity as "
+	  "Subscriber names the script on it; left empty it is the caller. Target "
+	  "is an object (an entity's class, or Get Game Instance Object). Ok is "
+	  "false when there is no such object or no public variable of that name. A "
+	  "graph does not hear it itself — for that, tick Notify on Change." },
+	{ "Scripting.HorizonCode.unwatchVariable",
+	  "Stops what Watch Variable started for Subscriber. Nothing happens when it "
+	  "was not watching." },
+	{ "Scripting.HorizonCode.variable",
+	  "A public variable of Target as JSON text: numbers, text, lists, and "
+	  "structs as objects. Empty when there is no such object or no public "
+	  "variable of that name." },
 
 	// ── Save ─────────────────────────────────────────────────────────────────
 	{ "Storage.SaveGame.create",

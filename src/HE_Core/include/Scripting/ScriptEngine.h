@@ -14,8 +14,8 @@ struct lua_State;
 //
 // Script format (one module table returned from the chunk):
 //   local M = {}
-//   function M.onStart(self)  ... end
-//   function M.onUpdate(self, dt) ... end
+//   function M.onBeginPlay(self)  ... end
+//   function M.onTick(self, dt) ... end
 //   return M
 //
 // Usage:
@@ -52,7 +52,7 @@ public:
     InstanceId createInstance(const std::string& scriptName);
 
     // IScriptBackend variant: create an instance bound to an entity —
-    // sets self.entityId in the instance table.
+    // sets self.entity (an Engine.Entity) in the instance table.
     InstanceId createInstance(const std::string& scriptName, uint32_t entityId) override;
 
     // Destroy an instance and remove it from the Lua registry.
@@ -60,10 +60,10 @@ public:
 
     size_t instanceCount() const override { return m_instances.size(); }
 
-    // Call script.onStart(self). No-op (returns true) if not defined.
+    // Call script.onBeginPlay(self). No-op (returns true) if not defined.
     bool callOnStart(InstanceId id) override;
 
-    // Call script.onUpdate(self, dt). No-op (returns true) if not defined.
+    // Call script.onTick(self, dt). No-op (returns true) if not defined.
     bool callOnUpdate(InstanceId id, float dt) override;
 
     // Call script.onAnimationNotify/…Begin/…End(self, name) — the events an

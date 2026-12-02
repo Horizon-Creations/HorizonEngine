@@ -2712,3 +2712,86 @@ TEST_CASE("Engine::Platform: the tray, menu, window-closed and focus events reac
     CHECK(ctx.engine().getGlobalNumber("_isWin") == 1.0);   // an Engine.Window, not a number
     CHECK(ctx.engine().getGlobalNumber("_focus") == 0.0);
 }
+
+TEST_CASE("Engine::Scripting: the Object handle, the Game Instance, Json and Core::Value in C++, the registry and Lua")
+{
+    using namespace HorizonCode;
+    Graph g;
+    Variable score; score.name = "Score"; score.type = PinType::Int; score.f[0] = 5.0f;
+    g.variables.push_back(score);
+    Runtime rt;
+    const InstanceId gi = rt.setGameInstance(std::move(g));
+    REQUIRE(gi != 0);
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ScriptContext::HostServices hs;
+    hs.runtime = &rt;
+    ctx.setHostServices(hs);
+    HE::api::Ctx c{};
+    c.world = &world;
+    c.runtime = &rt;
+
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Object gio = Engine::Scripting::gameInstance();
+        CHECK(gio.id() == gi);
+        // An Entity converts to its object and stays that entity (no class here).
+        const Engine::Object onEntity = Engine::Entity(77u);
+        CHECK(onEntity.sourceEntity() == 77u);
+        CHECK(onEntity.id() == 0u);
+        CHECK(Engine::World::Entity::owner(Engine::Entity(77u)) == Engine::Entity(77u));
+        const Engine::Json doc = gio.variable("Score");
+        CHECK(doc.number("") == doctest::Approx(5.0f));
+        CHECK(std::string(doc) == "5");
+        CHECK(Engine::Json("{\"a\":{\"b\":2}}").withString("c", "x").string("c") == "x");
+        CHECK(Engine::Json("{\"a\":{\"b\":2}}").count("a") == 0);
+        CHECK(Engine::Json().isNull());
+        CHECK(Engine::Core::Value(Value::ofInt(3)).number() == doctest::Approx(3.0f));
+        CHECK(Engine::Core::Value(Value::ofDouble(2.5)).number() == doctest::Approx(2.5f));
+        CHECK(Engine::Core::Value(Value::ofString("s")).number(-1.0f) == doctest::Approx(-1.0f));
+        CHECK(Engine::Core::Value(Value::ofString("s")).string() == "s");
+        CHECK(Engine::Core::Value(Value::ofBool(true)).boolean());
+        CHECK_FALSE(Engine::Core::Value(Value::ofInt(1)).boolean());
+        // Not a class it is: none.
+        CHECK(gio.as(Engine::Content::ClassAsset("Content/Nope.hasset")).id() == 0u);
+    }
+
+    // The registry: Object pins are Ref pins typed handle:Object; an Int there
+    // is an entity (what a script's Engine.Entity arrives as).
+    CHECK(std::string(HE::api::find("World.Entity.object")->results[0].handle) == "Object");
+    CHECK(std::string(HE::api::find("UI.Widget.ofScript")->params[0].handle) == "Object");
+    const auto own = HE::api::find("World.Entity.owner")->invoke(c, { Value::ofInt(77) });
+    REQUIRE(own.size() == 1);
+    CHECK(own[0].i == 77);
+    const auto giRow = HE::api::find("Scripting.gameInstance")->invoke(c, {});
+    REQUIRE(giRow.size() == 1);
+    CHECK(giRow[0].ref == gi);
+    const auto var = HE::api::find("Scripting.HorizonCode.variable")->invoke(
+        c, { Value::ofRef(gi), Value::ofString("Score") });
+    REQUIRE(var.size() == 1);
+    CHECK(var[0].s == "5");
+    CHECK(HE::api::handleRoleOf(*HE::api::find("Scripting.HorizonCode.variable")).name == "variable");
+    CHECK(HE::api::handleRoleOf(*HE::api::find("World.Entity.owner")).form == HE::api::HandleForm::Method);
+    CHECK(HE::api::handleRoleOf(*HE::api::find("Scripting.Object.as")).form == HE::api::HandleForm::Method);
+
+    REQUIRE(ctx.engine().exec(
+        "local gi = Engine.Scripting.gameInstance()\n"
+        "_G._isObj = getmetatable(gi) == Engine.Object and 1 or 0\n"
+        "_G._id = gi.id\n"
+        "_G._score = gi:variable('Score'):number('', -1)\n"
+        "_G._as = gi:as('Content/Nope.hasset').id\n"
+        "_G._owner = Engine.World.Entity.owner(Engine.Entity.new(77)).id\n"
+        "_G._val = Engine.Core.Value.number('x', 4) + Engine.Core.Value.number(2)\n"
+        "_G._str = Engine.Core.Value.string(1, 'f') .. Engine.Core.Value.string('s')\n"
+        "_G._json = Engine.Json('{\"a\":1}'):withNumber('b', 2):number('b')\n"
+        "_G._beh = type(Engine.Scripting.Behavior) == 'table' and 1 or 0\n"));
+    CHECK(ctx.engine().getGlobalNumber("_isObj") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_id") == static_cast<double>(gi));
+    CHECK(ctx.engine().getGlobalNumber("_score") == 5.0);
+    CHECK(ctx.engine().getGlobalNumber("_as") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_owner") == 77.0);
+    CHECK(ctx.engine().getGlobalNumber("_val") == 6.0);
+    CHECK(ctx.engine().getGlobalString("_str") == "fs");
+    CHECK(ctx.engine().getGlobalNumber("_json") == 2.0);
+    CHECK(ctx.engine().getGlobalNumber("_beh") == 1.0);
+}

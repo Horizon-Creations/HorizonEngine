@@ -440,7 +440,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 	{
 		ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(214, 122, 30, 255));
 		ImGui::TextWrapped("Another type in this project is also named \"%s\" — the "
-			"generated horizon.enums/horizon.structs entries and C++ symbols will "
+			"generated Engine.Scripting.HorizonCode.enums/structs entries and C++ symbols will "
 			"collide. Rename one of them.", st.name.c_str());
 		ImGui::PopStyleColor();
 	}
@@ -459,7 +459,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 		{
 			EditorWidgets::WrapText wrap;
 			ImGui::TextDisabled("Named constants backed by an Int. Scripts read them as");
-			ImGui::TextDisabled("horizon.enums.%s.<Entry>; graphs get a dropdown.", st.name.c_str());
+			ImGui::TextDisabled("Engine.Scripting.HorizonCode.enums.%s.<Entry>; graphs get a dropdown.", st.name.c_str());
 		}
 		ImGui::Spacing();
 
@@ -556,7 +556,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 	{
 		EditorWidgets::WrapText wrap;
 		ImGui::TextDisabled("Named, typed fields with defaults. Scripts build one with");
-		ImGui::TextDisabled("horizon.structs.%s(); graphs get Make/Break nodes.", st.name.c_str());
+		ImGui::TextDisabled("Engine.Scripting.HorizonCode.structs.%s(); graphs get Make/Break nodes.", st.name.c_str());
 	}
 	ImGui::Spacing();
 

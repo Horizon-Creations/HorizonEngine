@@ -711,8 +711,8 @@ function M.onEnterWater(self, entity, speed, position)
     end
 end
 
-function M.onUpdate(self, dt)
-    local p = Engine.World.Transform.position(self.entityId)
+function M.onTick(self, dt)
+    local p = Engine.World.Transform.position(self.entity)
     local wet, surface = Engine.World.Water.surfaceAt(p.x, p.z)
     self.wading = wet and surface > p.y              -- the surface is above my feet
 end

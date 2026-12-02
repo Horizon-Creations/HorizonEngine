@@ -328,6 +328,17 @@ public:
     { fireEvent("OnAnimationNotifyBegin", 0, Value::ofString(name)); }
     virtual void onAnimationNotifyEnd(const std::string& name)
     { fireEvent("OnAnimationNotifyEnd", 0, Value::ofString(name)); }
+    // Scripting.HorizonCode.watchVariable with this instance as the subscriber
+    // (a native class's, HcWatchEvents): `source` owns the variable (0 for the
+    // Game Instance). A graph hears its own changes through Notify on Change.
+    virtual void onVariableChanged(int source, const std::string& variable,
+                                   const Value& oldValue, const Value& newValue)
+    { (void)source; (void)variable; (void)oldValue; (void)newValue; }
+    // The native C++ object behind a native class (an Engine::Scripting::Object*),
+    // null for a generated class. Object::as<T>() and the watch's subscriber
+    // rule read it.
+    virtual void* nativeObject() { return nullptr; }
+    const void* nativeObject() const { return const_cast<CompiledInstance*>(this)->nativeObject(); }
 
     // ── Extract on Destruct (docs/state-driven-data-exchange-design.md §3.7) ─
     // Fill `out` with this class's extract struct and say true, or say false
@@ -414,6 +425,7 @@ struct CompiledClassEntry
 // 3: Object::onTimer(const Timer&), Physics::Contact::impulse (backlog C).
 // 4: Object::onCheatDetected(const AntiCheatReport&), Object::onFileChanged (step 10).
 // 5: Object::onTrayItem/onMenuItem/onWindowClosed(const Window&)/onWindowFocusChanged (Platform).
-inline constexpr int kNativeClassAbi = 5;
+// 6: CompiledInstance::onVariableChanged/nativeObject, Object::onVariableChanged (Scripting).
+inline constexpr int kNativeClassAbi = 6;
 
 } // namespace HorizonCode

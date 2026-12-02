@@ -10,6 +10,7 @@
 #include <Engine/Core/Random.h>
 #include <Engine/Core/String.h>
 #include <Engine/Core/Json.h>
+#include <Engine/Core/Value.h>
 #include <Engine/Core/DateTime.h>
 #include <Engine/Core/Debug.h>
 #include <Engine/World/Entity.h>
@@ -47,6 +48,7 @@
 #include <Engine/Animation/Animator.h>
 #include <Engine/Animation/Sequence.h>
 #include <Engine/Scripting/Object.h>
+#include <Engine/Scripting/HorizonCode.h>
 #include <Engine/World/EntityObject.h>
 #include <Engine/Gameplay/Movement.h>
 #include <Engine/Gameplay/Locomotion.h>

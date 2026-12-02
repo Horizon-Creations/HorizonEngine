@@ -4254,43 +4254,41 @@ uint32_t sourceEntity(const HorizonCode::Runtime& rt, uint32_t owner)
     return rt.ownedEntity(owner);
 }
 
-namespace {
-bool watchWith(Ctx& c, int target, const std::string& variable, uint64_t token)
+uint64_t subscriberToken(Ctx& c, uint32_t objectRef, uint32_t entity)
 {
-    const uint32_t inst = targetInstance(c, target);
-    return inst != 0 && !variable.empty() && c.runtime->watch(inst, variable, token);
+    // An entity names its script, class or not. No subscriber, no token: the
+    // root is never a script's entity, and a token for it would be one nobody
+    // can ever hear.
+    if (entity != 0) return scriptToken(entity);
+    if (objectRef == 0 || !c.runtime) return 0;
+    if (const HorizonCode::CompiledInstance* ci = c.runtime->compiledOf(objectRef); ci && ci->nativeObject())
+        return instanceToken(objectRef);
+    const uint32_t owner = c.runtime->ownedEntity(objectRef);
+    return owner != 0 ? scriptToken(owner) : 0;
 }
-void unwatchWith(Ctx& c, int target, const std::string& variable, uint64_t token)
-{
-    if (const uint32_t inst = targetInstance(c, target))
-        c.runtime->unwatch(inst, variable, token);
-}
-} // namespace
 
-bool watch(Ctx& c, int entity, int target, const std::string& variable)
+bool watchToken(Ctx& c, uint32_t instance, const std::string& variable, uint64_t token)
 {
-    // No subscriber, no subscription: the root is never a script's entity, and
-    // a token for it would be one nobody can ever hear.
-    if (entity <= 0) return false;
-    return watchWith(c, target, variable, scriptToken(static_cast<uint32_t>(entity)));
+    return c.runtime && instance != 0 && token != 0 && !variable.empty() &&
+           c.runtime->watch(instance, variable, token);
 }
-void unwatch(Ctx& c, int entity, int target, const std::string& variable)
+void unwatchToken(Ctx& c, uint32_t instance, const std::string& variable, uint64_t token)
 {
-    if (entity <= 0) return;
-    unwatchWith(c, target, variable, scriptToken(static_cast<uint32_t>(entity)));
+    if (c.runtime && instance != 0 && token != 0) c.runtime->unwatch(instance, variable, token);
 }
-bool watchNative(Ctx& c, int target, const std::string& variable)
-{ return watchWith(c, target, variable, nativeToken()); }
-void unwatchNative(Ctx& c, int target, const std::string& variable)
-{ unwatchWith(c, target, variable, nativeToken()); }
-
-std::string getJson(Ctx& c, int target, const std::string& variable)
+std::string valueJson(Ctx& c, uint32_t instance, const std::string& variable)
 {
-    const uint32_t inst = targetInstance(c, target);
     Value v;
-    if (!inst || !c.runtime->getPublicVariable(inst, variable, v)) return {};
+    if (!c.runtime || !instance || !c.runtime->getPublicVariable(instance, variable, v)) return {};
     return save::valueToJson(v).dump();
 }
+
+bool watchNative(Ctx& c, int target, const std::string& variable)
+{ return watchToken(c, targetInstance(c, target), variable, nativeToken()); }
+void unwatchNative(Ctx& c, int target, const std::string& variable)
+{ unwatchToken(c, targetInstance(c, target), variable, nativeToken()); }
+std::string getJson(Ctx& c, int target, const std::string& variable)
+{ return valueJson(c, targetInstance(c, target), variable); }
 } // namespace hc
 
 // ── Printing ─────────────────────────────────────────────────────────────────
@@ -6673,6 +6671,23 @@ ApiParam assetP(const char* name, HE::AssetType type)
     p.typeName = stable;
     return p;
 }
+// An Object pin (Scripting.md, answer 100): a Ref pin typed handle:Object, so a
+// Player, a Widget or Get Self wires in. A script may hand it an Engine.Entity,
+// which arrives as an Int: then it is that entity's Object (C++'s implicit
+// Entity → Object), the entity kept so a script-only entity can subscribe.
+ApiParam objectP(const char* name)
+{
+    ApiParam p{ name, P::Ref };
+    p.handle = "Object";
+    return p;
+}
+::Engine::Object aObj(const VV& a, size_t k)
+{
+    if (k >= a.size()) return {};
+    if (a[k].type == P::Int) return ::Engine::Object(::Engine::Entity(static_cast<uint32_t>(a[k].i)));
+    return ::Engine::Object(a[k].ref);
+}
+Value ofObject(const ::Engine::Object& o) { return Value::ofRef(o.id()); }
 template <typename E> E        aE(const VV& a, size_t k) { return static_cast<E>(aI(a, k)); }
 template <typename E> Value    ofEngineEnum(E v) { return ofEnum(static_cast<int>(v), engineEnumKey<E>()); }
 template <typename E> Value    ofEngineEnums(const std::vector<E>& v)
@@ -7245,17 +7260,17 @@ const std::vector<ApiFn>& registry()
                 { assetP("cls", HE::AssetType::HorizonCodeClass), {"position", P::Vec3}, {"rotation", P::Vec3} }, { entityOut },
                 [entV](Ctx&, const VV& a){ return VV{ entV(En::spawnClass(aS(a, 0), aV3(a, 1), aV3(a, 2))) }; },
                 "Engine::World::Entity::spawnClass");
-            // Objects travel on Ref pins (an object read as an Int comes through as 0).
-            row("World.Entity.destroyObject", "Entity", true, {{"object", P::Ref}}, {},
-                [](Ctx&, const VV& a){ En::destroyObject(aR(a, 0)); return VV{}; });
+            // Objects travel on Ref pins typed handle:Object (Scripting.md).
+            row("World.Entity.destroyObject", "Entity", true, { objectP("object") }, {},
+                [](Ctx&, const VV& a){ En::destroyObject(aObj(a, 0)); return VV{}; });
             row("World.Entity.self", "Entity", false, {}, { entityOut },
                 [entV](Ctx&, const VV&){ return VV{ entV(En::self()) }; });
-            row("World.Entity.selfObject", "Entity", false, {}, {{"object", P::Ref}},
-                [](Ctx&, const VV&){ return VV{ Value::ofRef(En::selfObject()) }; });
-            row("World.Entity.object", "Entity", false, { entityIn }, {{"object", P::Ref}},
-                [ent](Ctx&, const VV& a){ return VV{ Value::ofRef(En::object(ent(a, 0))) }; });
-            row("World.Entity.owner", "Entity", false, {{"object", P::Ref}}, { entityOut },
-                [entV](Ctx&, const VV& a){ return VV{ entV(En::owner(aR(a, 0))) }; });
+            row("World.Entity.selfObject", "Entity", false, {}, { objectP("object") },
+                [](Ctx&, const VV&){ return VV{ ofObject(En::selfObject()) }; });
+            row("World.Entity.object", "Entity", false, { entityIn }, { objectP("object") },
+                [ent](Ctx&, const VV& a){ return VV{ ofObject(En::object(ent(a, 0))) }; });
+            row("World.Entity.owner", "Entity", false, { objectP("object") }, { entityOut },
+                [entV](Ctx&, const VV& a){ return VV{ entV(En::owner(aObj(a, 0))) }; });
             row("World.Entity.findByName", "Entity", false, {{"name", P::String}}, { entityOut },
                 [entV](Ctx&, const VV& a){ return VV{ entV(En::findByName(aS(a, 0))) }; });
             row("World.Entity.isValid", "Entity", false, { entityIn }, {{"valid", P::Bool}},
@@ -8182,8 +8197,8 @@ const std::vector<ApiFn>& registry()
             row("UI.Widget.element", "Widget", false, { widgetIn, {"name", P::String} }, { elementIn },
                 [wg, eOut](Ctx&, const VV& a){ return eOut(W::element(wg(a, 0), aS(a, 1))); });
             // A HorizonCode object (an embedded component's Get Self) → the widget it is the logic of.
-            row("UI.Widget.ofScript", "Widget", false, { {"script", P::Ref} }, { handleP("widget", "Widget", P::Ref) },
-                [wOut](Ctx&, const VV& a){ return wOut(W::ofScript(aR(a, 0))); });
+            row("UI.Widget.ofScript", "Widget", false, { objectP("script") }, { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::ofScript(aObj(a, 0))); });
 
             // Lists, addressed by the ListView's element name.
             row("UI.Widget.setListCount", "Widget", true, { widgetIn, {"list", P::String}, {"count", P::Int} }, {{"ok", P::Bool}},
@@ -8977,24 +8992,39 @@ const std::vector<ApiFn>& registry()
             hs("Platform.Hardware.gpuChoiceNote", "text", Hw::gpuChoiceNote);
         }
 
-        // HorizonCode variables from outside a graph (plan §4.5). `entity` is
-        // the SUBSCRIBER — the entity whose Lua/Python script hears
-        // onChanged_<Var> — so it takes the Self default like every leading
-        // entity; `target` is whose variable (0 = the Game Instance).
-        t.push_back({ "hc.watch", "Variable Watch", true,
-            {{"entity", P::Int}, {"target", P::Int}, {"variable", P::String}}, {{"ok", P::Bool}},
-            "HE::api::hc::watch",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                hc::watch(c, aI(a, 0), aI(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "hc.unwatch", "Variable Watch", true,
-            {{"entity", P::Int}, {"target", P::Int}, {"variable", P::String}}, {},
-            "HE::api::hc::unwatch",
-            [](Ctx& c, const VV& a){ hc::unwatch(c, aI(a, 0), aI(a, 1), aS(a, 2)); return VV{}; } });
-        t.push_back({ "hc.getJson", "Variable Watch", false,
-            {{"target", P::Int}, {"variable", P::String}}, {{"json", P::String}},
-            "HE::api::hc::getJson",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(
-                hc::getJson(c, aI(a, 0), aS(a, 1))) }; } });
+        // ── Engine::Scripting (Scripting.md): the Game Instance and HorizonCode
+        // variables from outside a graph (plan §4.5). The subscriber is whose
+        // script / native class hears onChanged_<Var>; left empty it is the
+        // caller (the C++ function's rule, so generated code needs none of its
+        // own). `target` is whose variable: gameInstance() for the Game Instance.
+        {
+            namespace Hc = ::Engine::Scripting::HorizonCode;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn,
+                           const char* cppCall) {
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), cppCall, std::move(fn) });
+            };
+            row("Scripting.gameInstance", "Scripting", false, {}, { objectP("gameInstance") },
+                [](Ctx&, const VV&){ return VV{ ofObject(::Engine::Scripting::gameInstance()) }; },
+                "Engine::Scripting::gameInstance");
+            row("Scripting.Object.as", "Object", false,
+                { objectP("object"), assetP("cls", HE::AssetType::HorizonCodeClass) }, { objectP("object") },
+                [](Ctx&, const VV& a){ return VV{ ofObject(::Engine::Scripting::Object::as(aObj(a, 0), aS(a, 1))) }; },
+                "Engine::Scripting::Object::as");
+            row("Scripting.HorizonCode.watchVariable", "HorizonCode", true,
+                { objectP("subscriber"), objectP("target"), {"variable", P::String} }, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Hc::watchVariable(aObj(a, 0), aObj(a, 1), aS(a, 2))) }; },
+                "Engine::Scripting::HorizonCode::watchVariable");
+            row("Scripting.HorizonCode.unwatchVariable", "HorizonCode", true,
+                { objectP("subscriber"), objectP("target"), {"variable", P::String} }, {},
+                [](Ctx&, const VV& a){ Hc::unwatchVariable(aObj(a, 0), aObj(a, 1), aS(a, 2)); return VV{}; },
+                "Engine::Scripting::HorizonCode::unwatchVariable");
+            // The pin stays String (the JSON text); C++ answers an Engine::Json.
+            row("Scripting.HorizonCode.variable", "HorizonCode", false,
+                { objectP("target"), {"name", P::String} }, {{"json", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Hc::variable(aObj(a, 0), aS(a, 1)).text()) }; },
+                "Engine::Scripting::HorizonCode::variable");
+        }
 
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
@@ -9574,9 +9604,11 @@ const std::vector<ApiFn>& registry()
             { "Net.Http.HttpRequest.isDone", "Response Arrived" }, { "Net.Http.HttpRequest.isOk", "Response OK" },
             { "Net.Http.HttpRequest.status", "Response Status" },  { "Net.Http.HttpRequest.body", "Response Body" },
             { "Net.Http.HttpRequest.error", "Response Error" },    { "Net.Http.HttpRequest.forget", "Forget Response" },
-            { "hc.watch", "Watch Variable" },
-            { "hc.unwatch", "Stop Watching Variable" },
-            { "hc.getJson", "Get Variable As JSON" },
+            { "Scripting.gameInstance", "Get Game Instance Object" },
+            { "Scripting.Object.as", "Cast Object To Class" },
+            { "Scripting.HorizonCode.watchVariable", "Watch Variable" },
+            { "Scripting.HorizonCode.unwatchVariable", "Stop Watching Variable" },
+            { "Scripting.HorizonCode.variable", "Get Variable As JSON" },
             { "Storage.SaveGame.create", "Create Save" },        { "Storage.SaveGame.load", "Load Save" },
             { "Storage.SaveGame.write", "Write Save" },          { "Storage.SaveGame.close", "Close Save" },
             { "Storage.SaveGame.activeId", "Active Save Id" },   { "Storage.SaveGame.list", "List Saves" },
@@ -9798,6 +9830,8 @@ const std::vector<ApiFn>& registry()
             "Settings.Display.availableResolutions",
             // C++ answers List<AudioBus>; the pin is the names.
             "Settings.Audio.buses",
+            // C++ answers an Engine::Json; the pin is its text.
+            "Scripting.HorizonCode.variable",
             // The AudioBus handle is a class: its constructor and members.
             "Audio.AudioBus.AudioBus", "Audio.AudioBus.name", "Audio.AudioBus.isValid",
             // Lists of handles and asset references, and the built-in struct
@@ -9941,6 +9975,12 @@ const std::vector<EngineHandle>& engineHandles()
         { "Save", "Storage.SaveGame.Save", {} },
         // A window (Platform.md): Window.main() and open() hand it out.
         { "Window", "Platform.Window.Window", {} },
+        // Any HorizonCode object (Scripting.md, answer 100): a Ref like the
+        // players and widgets. Its variables are Scripting.HorizonCode's.
+        { "Object", "Scripting.Object", {},
+          { { "Scripting.HorizonCode.variable", "variable" },
+            { "Scripting.HorizonCode.watchVariable", "watchVariable" },
+            { "Scripting.HorizonCode.unwatchVariable", "unwatchVariable" } } },
     };
     return k;
 }
@@ -9989,18 +10029,10 @@ HandleRole handleRoleOf(const ApiFn& fn)
 
 bool isScriptGroup(std::string_view group)
 {
-    static constexpr std::string_view kGroups[] = {
-                                                    "camera",
-                                                    // (app, window, clipboard, process, print and
-                                                    // hardware are Engine.Platform.* public rows now.)
-                                                    // "settings" is the store behind a settings
-                                                    // menu: volume, save and reset.
-                                                    "settings",
-                                                    // "hc" exists FOR the text languages: it
-                                                    // is how a Lua or Python script hears a
-                                                    // HorizonCode variable change (plan §4.5).
-                                                    "hc" };
-    for (std::string_view g : kGroups) if (group == g) return true;
+    // Every old group has moved to the public API (the last, "hc", is
+    // Engine.Scripting.HorizonCode): scripts reach only Engine.*. The function
+    // and its two callers go with HE::api (queue item 13).
+    (void)group;
     return false;
 }
 

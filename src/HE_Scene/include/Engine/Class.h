@@ -253,6 +253,16 @@ public:
         else if (kind == "Axis2D")   m_obj.onInputAxis2D(player, action, arg.v2);
     }
 
+    // Scripting.HorizonCode's watch with this object as the subscriber.
+    void onVariableChanged(int source, const std::string& variable,
+                           const HorizonCode::Value& oldValue, const HorizonCode::Value& newValue) override
+    {
+        HE::api::Scope s(m_ctx);
+        m_obj.onVariableChanged(::Engine::Entity(static_cast<uint32_t>(source)), variable,
+                                Core::Value(oldValue), Core::Value(newValue));
+    }
+    void* nativeObject() override { return static_cast<Scripting::Object*>(&m_obj); }
+
     T&       object()       { return m_obj; }
     const T& object() const { return m_obj; }
 

@@ -2067,53 +2067,61 @@ namespace net {
 }
 
 // ── HorizonCode variables from outside a graph (docs/bind-to-variable-binding-plan.md §4.5) ──
-// A Lua or Python script, or the native module, subscribes to a PUBLIC
-// variable of a HorizonCode instance — the class on an entity, or the Game
-// Instance — and hears every change the frame-end compare reports
-// (Runtime::exchangeState): onChanged_<Var>(self, source, old, new) in Lua,
-// on_changed_<Var>(self, source, old, new) in Python,
-// IGameLogic::onHcVariableChanged(source, var) in C++. `source` is the entity
-// whose class owns the variable, 0 for the Game Instance. The HorizonCode side
-// of the variable is untouched: a subscription calls no OnChanged_<Var> and
-// sends no <Var>Changed — those belong to the Notify on Change tick alone.
+// A Lua or Python script, a native class, or the native module, subscribes to a
+// PUBLIC variable of a HorizonCode instance — the class on an entity, or the
+// Game Instance — and hears every change the frame-end compare reports
+// (Runtime::exchangeState): onChanged_<Var>(self, source, old, new) in Lua and
+// Python, Scripting::Object::onVariableChanged(source, var, old, new) in a
+// native class, IGameLogic::onHcVariableChanged(source, var) in the module.
+// `source` is the entity whose class owns the variable, 0 for the Game
+// Instance. The HorizonCode side of the variable is untouched: a subscription
+// calls no OnChanged_<Var> and sends no <Var>Changed — those belong to the
+// Notify on Change tick alone.
 //
-// `target` names the instance: an entity (its class, EntityHost::instanceOf)
-// or 0 for the Game Instance. 0 is free for that because no gameplay entity is
-// ever numbered 0 (the world root is).
-//
-// The SUBSCRIBER is an entity too, and it is passed explicitly, for the reason
-// net.declareVar takes one: a Lua or Python call reaches this table without a
-// caller (Ctx::self is 0 for them), so the row cannot know which script asked.
-// The script on that entity is the one that hears it — one script instance per
-// entity, the addressing NetEvents::dispatchRep already uses. From a graph the
-// pin defaults to Self like every leading `entity`, and it is still the TEXT
-// script on that entity that hears it: a graph has Notify on Change and Bind
-// Event for itself.
+// The public rows are Scripting.HorizonCode.{watchVariable,unwatchVariable,
+// variable} (Engine/Scripting/HorizonCode.h): target and subscriber are
+// Objects. The SUBSCRIBER is passed explicitly, for the reason
+// Net.Replication's rows take an entity: a Lua or Python call reaches the
+// table without a caller (Ctx::self is 0 for them). Who hears it is the token
+// subscriberToken answers.
 namespace hc {
     // Runtime::watch tokens as the hosts hand them out: the high half says
-    // which frontend, the low half which entity's script (0 for the native
-    // module, which has one subscriber per process). The hosts route on it
-    // (HcWatchEvents) and sweep a whole kind when that frontend goes away.
-    inline constexpr uint64_t kScriptTokenKind = 1ull;
-    inline constexpr uint64_t kNativeTokenKind = 2ull;
-    inline uint64_t scriptToken(uint32_t entity) { return (kScriptTokenKind << 32) | entity; }
-    inline uint64_t nativeToken()                { return kNativeTokenKind << 32; }
-    inline bool     isScriptToken(uint64_t t)    { return (t >> 32) == kScriptTokenKind; }
-    inline bool     isNativeToken(uint64_t t)    { return (t >> 32) == kNativeTokenKind; }
-    inline uint32_t tokenEntity(uint64_t t)      { return static_cast<uint32_t>(t); }
+    // which frontend, the low half which entity's script, which native class
+    // instance (0 for the native module, which has one subscriber per
+    // process). The hosts route on it (HcWatchEvents) and sweep a whole kind
+    // when that frontend goes away.
+    inline constexpr uint64_t kScriptTokenKind   = 1ull;
+    inline constexpr uint64_t kNativeTokenKind   = 2ull;
+    inline constexpr uint64_t kInstanceTokenKind = 3ull;
+    inline uint64_t scriptToken(uint32_t entity)     { return (kScriptTokenKind << 32) | entity; }
+    inline uint64_t nativeToken()                    { return kNativeTokenKind << 32; }
+    inline uint64_t instanceToken(uint32_t instance) { return (kInstanceTokenKind << 32) | instance; }
+    inline bool     isScriptToken(uint64_t t)        { return (t >> 32) == kScriptTokenKind; }
+    inline bool     isNativeToken(uint64_t t)        { return (t >> 32) == kNativeTokenKind; }
+    inline bool     isInstanceToken(uint64_t t)      { return (t >> 32) == kInstanceTokenKind; }
+    inline uint32_t tokenEntity(uint64_t t)          { return static_cast<uint32_t>(t); }
+    inline uint32_t tokenInstance(uint64_t t)        { return static_cast<uint32_t>(t); }
 
-    // Subscribe the script on `entity` to `target`'s `variable`. False = no
-    // runtime, no subscriber, no such instance or no PUBLIC variable of that
-    // name (the door Get (Ref) uses). Subscribing twice is one subscription.
-    bool        watch(Ctx&, int entity, int target, const std::string& variable);
-    void        unwatch(Ctx&, int entity, int target, const std::string& variable);
+    // Who hears a subscription of the object `objectRef` / the entity `entity`
+    // (an Object made from an entity has only that): a native class instance
+    // itself (onVariableChanged), else the text script on the object's entity
+    // (a graph has Notify on Change and Bind Event for itself, so a graph's
+    // own watch still reaches its entity's script, as it always did). 0 = nobody.
+    uint64_t    subscriberToken(Ctx&, uint32_t objectRef, uint32_t entity);
+    // Subscribe `token` to `instance`'s `variable`. False = no runtime, no
+    // token, no such instance or no PUBLIC variable of that name (the door Get
+    // (Ref) uses). Subscribing twice is one subscription.
+    bool        watchToken(Ctx&, uint32_t instance, const std::string& variable, uint64_t token);
+    void        unwatchToken(Ctx&, uint32_t instance, const std::string& variable, uint64_t token);
     // The variable's current value as JSON text (the save document's shape:
     // numbers, strings, arrays, structs as objects), "" when it cannot be read
     // for any of watch's reasons. What a handler that wants more than `new`
-    // reads, and the only reader the native module has.
-    std::string getJson(Ctx&, int target, const std::string& variable);
+    // reads.
+    std::string valueJson(Ctx&, uint32_t instance, const std::string& variable);
 
-    // ── Host side (not script rows) ──────────────────────────────────────────
+    // ── Host side: the C ABI's entity-addressed forms (queue item 13) ────────
+    // `target` is an entity (its class) or 0 for the Game Instance.
+    std::string getJson(Ctx&, int target, const std::string& variable);
     // The native module's subscription: one token for the whole module.
     bool        watchNative(Ctx&, int target, const std::string& variable);
     void        unwatchNative(Ctx&, int target, const std::string& variable);

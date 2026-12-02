@@ -145,9 +145,9 @@ Pure text-in/text-out. Path syntax: dotted keys with `[i]` indices; empty path =
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| new:Engine::Core::Value::number | - | Engine::Core::Value::number | Value.number(fallback: float = 0) -> float | Value as Number | new (owner) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::number`. Used by `onChanged_<name>` payloads. |
-| new:Engine::Core::Value::string | - | Engine::Core::Value::string | Value.string(fallback: String = "") -> String | Value as String | new (owner) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::string`. Used by `onChanged_<name>` payloads. |
-| new:Engine::Core::Value::boolean | - | Engine::Core::Value::boolean | Value.boolean(fallback: bool = false) -> bool | Value as Boolean | new (owner) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::boolean`. Used by `onChanged_<name>` payloads. |
+| new:Engine::Core::Value::number | - | Engine::Core::Value::number | Value.number(fallback: float = 0) -> float | Value as Number | new (owner) (done, step 12: C++/Lua/Python; no HC node) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::number`. Used by `onChanged_<name>` payloads. |
+| new:Engine::Core::Value::string | - | Engine::Core::Value::string | Value.string(fallback: String = "") -> String | Value as String | new (owner) (done, step 12: C++/Lua/Python; no HC node) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::string`. Used by `onChanged_<name>` payloads. |
+| new:Engine::Core::Value::boolean | - | Engine::Core::Value::boolean | Value.boolean(fallback: bool = false) -> bool | Value as Boolean | new (owner) (done, step 12: C++/Lua/Python; no HC node) | Wraps the typed fields of `HE::Value` (HorizonCode.h:98: `f`/`d`, `s`, `b`, with `type`). Wrong type returns the fallback, like `Json::boolean`. Used by `onChanged_<name>` payloads. |
 
 ## DateTime
 
@@ -217,7 +217,7 @@ New handle type: `::Engine::Timer` (cancel(), isActive()); its own path is `Core
 ## Handles (member functions)
 
 - **Timer::Handle**: `handle.cancel()` ⇐ `Timer::cancel(handle)`; `handle.isActive()` ⇐ `Timer::active(handle)`. `after`/`every` stay free functions that return the handle (`auto t = Timer::after(2.0)`). `cancelAll()` stays free.
-- **Json document** (a JSON text value, `Json` type wrapping the text; free functions keep taking `text: String`): `doc.string(path, fallback)` ⇐ `Json::string(text, path, fallback)`; likewise `number`, `boolean`, `has(path)`, `count(path)`; `doc.withString(path, value)` ⇐ `Json::withString(text, path, value)`, likewise `withNumber`, `withBoolean`. The `with*` methods return a new `Json`, the receiver is unchanged. Chaining: `doc.withNumber("a.b", 1).withString("c", "x")`.
+- **Json document** (a JSON text value, `Json` type wrapping the text; free functions keep taking `text: String`): `doc.string(path, fallback)` ⇐ `Json::string(text, path, fallback)`; likewise `number`, `boolean`, `has(path)`, `count(path)`; `doc.withString(path, value)` ⇐ `Json::withString(text, path, value)`, likewise `withNumber`, `withBoolean`. The `with*` methods return a new `Json`, the receiver is unchanged. Chaining: `doc.withNumber("a.b", 1).withString("c", "x")`. (Done, step 12: C++ `::Engine::Json`, Lua `Engine.Json(text)`, Python `Engine.Json` (a `str`); HorizonCode keeps the String pin and the free rows.)
 
 ## Lua/Python handler arguments (backlog C; tested)
 

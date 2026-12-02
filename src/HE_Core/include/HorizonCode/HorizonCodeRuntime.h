@@ -137,6 +137,9 @@ public:
     // one). Tooling and the Cast node's diagnostics; not a hot path.
     const std::string& classKeyOf(InstanceId id) const;
     const std::string& baseClassOf(InstanceId id) const;
+    // The instance as a compiled object (generated or native class); null when
+    // it runs interpreted, was destroyed or never existed.
+    CompiledInstance* compiledOf(InstanceId id) const;
 
     // ── the scene entity an instance owns (Entity classes) ───────────────────
     // Deliberately an opaque uint32: HE_Core knows nothing about entt, and this

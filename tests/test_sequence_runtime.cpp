@@ -1412,7 +1412,7 @@ TEST_CASE("sequence script: Lua plays a cutscene and hears SequenceFinished")
 	sctx.setContentManager(&r.cm);
 	static const char* kScript = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _heHeard = ""
     _heStarted = Engine.Animation.Sequence.play(_heOwner) and 1 or 0
 end

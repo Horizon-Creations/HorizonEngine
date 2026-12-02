@@ -35,8 +35,8 @@ namespace HE::AntiCheat { class AntiCheatHost; }
 //   get/setRotation (Euler degrees), get/setScale, spawn(parentId,name)→id,
 //   destroy(id), setVelocity(id,vx,vy,vz), isGrounded(id)→bool.
 //
-// Each instance is bound to its entity (self.entityId in Lua / self.entity_id
-// in Python) set to the owning entity's raw handle.
+// Each instance is bound to its entity (self.entity, an Engine.Entity, in Lua
+// and Python).
 class NetGameSession;
 
 class ScriptContext
@@ -58,7 +58,7 @@ public:
                     HE::ScriptLanguage lang = HE::ScriptLanguage::Lua);
 
     // Create an instance of a named script bound to an entity.
-    // self.entityId is set to the raw entt::entity value.
+    // self.entity is that entity (an Engine.Entity).
     //
     // The 2-arg form routes by which backend currently owns the name (Python
     // first) — convenient, but ambiguous if the same name is loaded in both
@@ -94,10 +94,10 @@ public:
     int startScriptsFor(const std::vector<entt::entity>& entities,
                         ContentManager& cm, InstanceMap& out);
 
-    // Call onStart(self) on the instance.
+    // Call onBeginPlay(self) on the instance.
     bool callOnStart(ScriptEngine::InstanceId id);
 
-    // Call onUpdate(self, dt) on the instance.
+    // Call onTick(self, dt) on the instance.
     bool callOnUpdate(ScriptEngine::InstanceId id, float dt);
 
     // Call onAnimationNotify / onAnimationNotifyBegin / onAnimationNotifyEnd
@@ -147,8 +147,8 @@ public:
     bool callOnRep(ScriptEngine::InstanceId id, const std::string& varName,
                    const HorizonCode::Value& oldValue);
 
-    // onChanged_<name>(self, source, old, new) / on_changed_<name> — a
-    // HorizonCode variable THIS instance subscribed to with horizon.hc.watch
+    // onChanged_<name>(self, source, old, new) — a HorizonCode variable THIS
+    // instance subscribed to with Engine.Scripting.HorizonCode.watchVariable
     // changed (docs/bind-to-variable-binding-plan.md §4.5). Addressed like
     // onRep: the host routes it to the script on the subscribing entity
     // (HcWatchEvents). `source` is the entity whose class owns the variable,
@@ -274,7 +274,7 @@ public:
 
 private:
     void registerHorizonApi();
-    // Drops every script subscription (horizon.hc.watch) held in `runtime`:
+    // Drops every script subscription (watchVariable) held in `runtime`:
     // the context is letting go of it, and its scripts with it.
     static void dropScriptWatches(HorizonCode::Runtime* runtime);
 

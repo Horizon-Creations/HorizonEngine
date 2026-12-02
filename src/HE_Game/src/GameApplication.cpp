@@ -49,7 +49,7 @@
 #include <HorizonCode/HcClassResolve.h>
 #include "HorizonVersion.h"          // HE_VERSION_STRING (compiled-classes handshake)
 #include <HorizonScene/ScriptContext.h>
-#include <HorizonScene/HcWatchEvents.h>            // horizon.hc.watch / he::hc::watch delivery
+#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable / he::hc::watch delivery
 #include <HorizonScene/ScriptApi.h>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/EnvironmentPush.h>      // makeEnvironmentSettings (shared with the editor)
@@ -1051,7 +1051,7 @@ void GameApplication::OnInit()
 	// The drawn menu bar's entries (Windows, Linux) reach the scripts too, like the macOS bar's below.
 	m_widgets.setMenuItemSink([this](const std::string& id)
 	{ PlatformEvents::menuItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances); });
-	// Script and native subscriptions to HorizonCode variables (horizon.hc.watch,
+	// Script and native subscriptions to HorizonCode variables (watchVariable,
 	// he::hc::watch) are reported through this one hook at the frame-end
 	// compare; HcWatchEvents routes them, the same code the editor's play mode
 	// runs. Everything is looked up at call time: the script context is
@@ -2243,7 +2243,7 @@ void GameApplication::executeSceneRequests()
 				const auto e = (entt::entity)id;
 				if (!reg.valid(e)) continue;
 				// Drop the per-entity script instance before the entity dies,
-				// and what it subscribed to (horizon.hc.watch) with it.
+				// and what it subscribed to (watchVariable) with it.
 				m_scriptInstances.erase(id);
 				m_gameInstance.runtime().unwatch(HE::api::hc::scriptToken(id));
 				ScriptApi::destroy(*m_world, id);

@@ -355,8 +355,11 @@ std::string directCallsSource()
     for (const ApiFn& fn : registry())
     {
         const HandleRole role = handleRoleOf(fn);
-        // The remote calls' members are variadic (templates), with no address to take.
-        if (role.form == HandleForm::None || std::string_view(fn.id).rfind("Net.Rpc.call", 0) == 0) continue;
+        // The remote calls' members are variadic (templates), with no address to take;
+        // Object::as is overloaded with C++'s as<T>() (its call form is still checked above).
+        if (role.form == HandleForm::None || std::string_view(fn.id).rfind("Net.Rpc.call", 0) == 0 ||
+            std::string_view(fn.id) == "Scripting.Object.as")
+            continue;
         const std::string id = fn.id;
         const std::string path = id.substr(0, id.rfind('.'));
         const std::string name = id.substr(id.rfind('.') + 1);

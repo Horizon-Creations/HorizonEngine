@@ -102,7 +102,7 @@ namespace
 	  "boom behind it (third person). First person is simply an arm length of 0.",
 	  "", "rendering#cameras" },
 	{ "Component/Script", "Script",
-	  "Runs a Lua or Python script on this entity: onStart once, onUpdate every "
+	  "Runs a Lua or Python script on this entity: onBeginPlay once, onTick every "
 	  "frame. Properties the script exposes appear below it.",
 	  "", "scripting#attach" },
 	{ "Component/Terrain", "Terrain",
@@ -2202,8 +2202,8 @@ namespace
 	  "to \"why do I see nothing\": the entity has not moved.",
 	  "", "systems#particles" },
 	{ "Script/Enabled", "",
-	  "Off leaves the script attached but never calls it — neither onStart nor "
-	  "onUpdate. The way to take one out of the picture without losing its "
+	  "Off leaves the script attached but never calls it — neither onBeginPlay nor "
+	  "onTick. The way to take one out of the picture without losing its "
 	  "property values.",
 	  "", "scripting#attach" },
 	{ "Streaming/Mode", "",

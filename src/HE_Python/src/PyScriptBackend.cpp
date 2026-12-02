@@ -96,7 +96,7 @@ HE::api::Ctx apiCtx()
 // docs/rework-2026-07-deferrals.md §1.
 // ── Struct values on the Python boundary ─────────────────────────────────────
 // A struct crosses as a plain dict: named fields plus "__type" = the definition
-// asset's path (what horizon.structs.<Name>() constructors emit). Field
+// asset's path (what Engine.Scripting.HorizonCode.structs.<Name>() emit). Field
 // encodings inside the dict: Vec2 = [x, y], Color = [r, g, b, a], Transform =
 // {"pos": [x,y,z], "rot": [...], "scl": [...]}, arrays = lists, nested structs
 // = nested dicts. Missing fields keep the definition default; unknown keys are
@@ -582,6 +582,15 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 				continue;
 			}
 		}
+		// An Engine.Entity for an Object pin stays the entity (an Int): the row
+		// takes it as that entity's object (C++'s Entity → Object).
+		if (engineRow && p.type == HorizonCode::PinType::Ref && p.handle && std::strcmp(p.handle, "Object") == 0)
+			if (PyObject* o = PyTuple_GetItem(args, idx); o && std::strcmp(Py_TYPE(o)->tp_name, "Entity") == 0)
+			{
+				in.push_back(HorizonCode::Value::ofInt(static_cast<int>(PyLong_AsLong(o))));
+				++idx;
+				continue;
+			}
 		if (p.type == HorizonCode::PinType::Struct && !p.isArray && p.typeName && *p.typeName)
 			in.push_back(pyObjToStructValue(PyTuple_GetItem(args, idx++), 0, p.typeName));
 		else
@@ -1030,7 +1039,7 @@ void bootstrapEngineApiGroups()
 	{
 		if (!HE::TypeRegistry::isBuiltin(d.assetPath)) continue;
 		const std::string key = d.assetPath.substr(std::strlen(HE::kBuiltinTypePrefix));
-		if (key.find('.') == std::string::npos) continue;   // a pre-360 engine enum: horizon.enums only
+		if (key.find('.') == std::string::npos) continue;   // a pre-360 engine enum: Scripting.HorizonCode.enums only
 		src += "_he_path('" + key + "').__dict__.update({";
 		for (const auto& e : d.entries) src += "'" + e.name + "': " + std::to_string(e.value) + ", ";
 		src += "})\n";
@@ -1102,12 +1111,39 @@ void bootstrapEngineApiGroups()
 	       "_he_pp = _he_path('Platform.Process')\n"
 	       "_he_pp.ProcessResult = ProcessResult\n"
 	       "if hasattr(_he_pp, 'run'):\n"
-	       "    _he_pp.run = (lambda f: lambda *a: ProcessResult(*f(*a)))(_he_pp.run)\n";
+	       "    _he_pp.run = (lambda f: lambda *a: ProcessResult(*f(*a)))(_he_pp.run)\n"
+	       // Scripting.md: the base class of a script, and Object.as. `as` is a
+	       // Python keyword, so obj.as_(cls) is the spelling (getattr(obj, 'as') too).
+	       "_he_path('Scripting').Behavior = horizon.Behavior\n"
+	       "_he_engine.Object.as_ = _he_engine.Object.__dict__['as']\n"
+	       // A JSON document (Core.md "Handles"): the text (a str wherever one is
+	       // taken) with Core.Json's functions as methods; Object.variable answers one.
+	       "_he_cj = _he_path('Core.Json')\n"
+	       "class Json(str):\n"
+	       "    def text(self): return str(self)\n"
+	       "    def isNull(self): return str(self) in ('', 'null')\n"
+	       "    def string(self, path, fallback=''): return _he_cj.string(self, path, fallback)\n"
+	       "    def number(self, path, fallback=0.0): return _he_cj.number(self, path, fallback)\n"
+	       "    def boolean(self, path, fallback=False): return _he_cj.boolean(self, path, fallback)\n"
+	       "    def has(self, path): return _he_cj.has(self, path)\n"
+	       "    def count(self, path): return _he_cj.count(self, path)\n"
+	       "    def withString(self, path, v): return Json(_he_cj.withString(self, path, v))\n"
+	       "    def withNumber(self, path, v): return Json(_he_cj.withNumber(self, path, v))\n"
+	       "    def withBoolean(self, path, v): return Json(_he_cj.withBoolean(self, path, v))\n"
+	       "_he_engine.Json = Json\n"
+	       "_he_shc = _he_path('Scripting.HorizonCode')\n"
+	       "_he_shc.variable = (lambda f: lambda *a: Json(f(*a)))(_he_shc.variable)\n"
+	       // Core.Value (Core.md): a watched variable's old/new value with a
+	       // fallback for another type, as C++'s Engine::Core::Value reads it.
+	       "_he_cv = _he_path('Core.Value')\n"
+	       "_he_cv.number = lambda v, fallback=0.0: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else fallback\n"
+	       "_he_cv.string = lambda v, fallback='': v if isinstance(v, str) else fallback\n"
+	       "_he_cv.boolean = lambda v, fallback=False: v if isinstance(v, bool) else fallback\n";
 	PyRun_SimpleString(src.c_str());
 	PyErr_Clear();
 }
 
-// horizon.enums.<Name>.<Entry> constants + horizon.structs.<Name>() constructors,
+// Engine.Scripting.HorizonCode.enums.<Name>.<Entry> constants + .structs.<Name>() constructors,
 // generated from the TypeRegistry (complete by now: editor = project open, game
 // = the pak's type index). Constructors return the boundary-dict form documented
 // at pyObjToStructValue. Runs on every backend construction — the registry may
@@ -1194,18 +1230,21 @@ void bootstrapUserTypes()
 		}
 	};
 
-	std::string src = "import horizon, types\n"
-	                  "horizon.enums = types.SimpleNamespace()\n"
-	                  "horizon.structs = types.SimpleNamespace()\n";
+	// Engine.Scripting.HorizonCode.enums / .structs (Scripting.md); _he_path is
+	// the Engine bootstrap's, which ran first.
+	std::string src = "import types\n"
+	                  "_he_hc = _he_path('Scripting.HorizonCode')\n"
+	                  "_he_hc.enums = types.SimpleNamespace()\n"
+	                  "_he_hc.structs = types.SimpleNamespace()\n";
 	for (const auto& d : reg.enums())
 	{
-		src += "setattr(horizon.enums, " + pyStr(d.name) + ", types.SimpleNamespace(**{";
+		src += "setattr(_he_hc.enums, " + pyStr(d.name) + ", types.SimpleNamespace(**{";
 		for (const auto& e : d.entries)
 			src += pyStr(e.name) + ": " + std::to_string(e.value) + ",";
 		src += "}))\n";
 	}
 	for (const auto& d : reg.structs())
-		src += "setattr(horizon.structs, " + pyStr(d.name) + ", lambda _l=(lambda: "
+		src += "setattr(_he_hc.structs, " + pyStr(d.name) + ", lambda _l=(lambda: "
 		     + lit(reg.makeDefaultValue(d.assetPath)) + "): _l())\n";
 	PyRun_SimpleString(src.c_str());
 	PyErr_Clear();
@@ -1367,7 +1406,9 @@ PyScriptBackend::PyScriptBackend(HorizonWorld& world)
 		HE_LOG_INFO(Python, "CPython initialised: %s", Py_GetVersion());
 	}
 
-	// Define horizon.Behavior (the required base class) once.
+	// Define the required base class once: Engine.Scripting.Behavior (the
+	// bootstrap below publishes it there; horizon.Behavior is the same class
+	// until the horizon root goes, queue item 13). `entity` is set per instance.
 	PyObject* mod = PyImport_ImportModule("horizon");
 	if (!mod)
 	{
@@ -1381,7 +1422,7 @@ PyScriptBackend::PyScriptBackend(HorizonWorld& world)
 		if (!PyObject_HasAttrString(mod, "Behavior"))
 		{
 			PyObject* dict = PyModule_GetDict(mod);
-			Py_XDECREF(PyRun_String("class Behavior:\n    entity_id = 0\n",
+			Py_XDECREF(PyRun_String("class Behavior:\n    entity = 0\n",
 			                        Py_file_input, dict, dict));
 			PyErr_Clear();
 		}
@@ -1506,8 +1547,12 @@ IScriptBackend::InstanceId PyScriptBackend::createInstance(const std::string& sc
 
 	PyObject* obj = PyObject_CallNoArgs(it->second);
 	if (!obj) { m_lastError = takePyError(); return kInvalidInstance; }
-	PyObject* eid = PyLong_FromUnsignedLong(entityId);
-	PyObject_SetAttrString(obj, "entity_id", eid);
+	// self.entity: the entity it sits on, an Engine.Entity (Scripting.md "Behavior").
+	HorizonCode::Value ev = HorizonCode::Value::ofInt(static_cast<int>(entityId));
+	ev.typeName = "handle:Entity";
+	PyObject* eid = pyFieldValueToObj(ev, 0);
+	if (!eid) { PyErr_Clear(); eid = PyLong_FromUnsignedLong(entityId); }
+	PyObject_SetAttrString(obj, "entity", eid);
 	Py_DECREF(eid);
 
 	const InstanceId id = m_impl->nextId++;
@@ -1524,11 +1569,12 @@ void PyScriptBackend::destroyInstance(InstanceId id)
 }
 
 // Call an optional method; missing method = success no-op, exception = false+err.
+// The lifecycle hooks of Scripting::Events, named as in Lua, C++ and HorizonCode.
 bool PyScriptBackend::callOnStart(InstanceId id)
 {
 	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_start")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_start", nullptr);
+	if (!obj || !PyObject_HasAttrString(obj, "onBeginPlay")) return true;
+	PyObject* r = PyObject_CallMethod(obj, "onBeginPlay", nullptr);
 	if (!r) { m_lastError = takePyError(); return false; }
 	Py_DECREF(r); return true;
 }
@@ -1536,8 +1582,8 @@ bool PyScriptBackend::callOnStart(InstanceId id)
 bool PyScriptBackend::callOnUpdate(InstanceId id, float dt)
 {
 	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_update")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_update", "f", dt);
+	if (!obj || !PyObject_HasAttrString(obj, "onTick")) return true;
+	PyObject* r = PyObject_CallMethod(obj, "onTick", "f", dt);
 	if (!r) { m_lastError = takePyError(); return false; }
 	Py_DECREF(r); return true;
 }
@@ -1629,12 +1675,12 @@ bool PyScriptBackend::callOnChanged(InstanceId id, const std::string& varName, u
                                     const HorizonCode::Value& oldValue,
                                     const HorizonCode::Value& newValue)
 {
-	// on_changed_<name>(self, source, old, new), the snake_case twin of Lua's
-	// onChanged_<name>, the name VERBATIM after the prefix for on_rep_'s reason:
-	// it is the HorizonCode variable's own name, Score gives on_changed_Score.
-	// Four parameters, always — Python, unlike Lua, refuses a call with more
-	// arguments than the handler takes, so the arity is the contract.
-	const std::string fn = "on_changed_" + varName;
+	// onChanged_<name>(self, source, old, new), spelled like Lua's (Scripting.md:
+	// one name per hook in every language), the name VERBATIM after the prefix
+	// for onRep_'s reason: it is the HorizonCode variable's own name, Score gives
+	// onChanged_Score. Four parameters, always — Python, unlike Lua, refuses a
+	// call with more arguments than the handler takes, so the arity is the contract.
+	const std::string fn = "onChanged_" + varName;
 	PyObject* obj = m_impl->findInstance(id);
 	if (!obj || !PyObject_HasAttrString(obj, fn.c_str())) return true;
 
@@ -1700,8 +1746,9 @@ bool PyScriptBackend::callRpc(InstanceId id, const std::string& fn,
 
 bool PyScriptBackend::callOnUIEvent(InstanceId id, UIScriptEvent ev)
 {
-	const char* fn = ev == UIScriptEvent::Click      ? "on_click" :
-	                 ev == UIScriptEvent::HoverEnter ? "on_hover_enter" : "on_hover_exit";
+	// UI.Hud's entity-UI events, spelled like Lua's (Scripting.md).
+	const char* fn = ev == UIScriptEvent::Click      ? "onClick" :
+	                 ev == UIScriptEvent::HoverEnter ? "onHoverEnter" : "onHoverExit";
 	PyObject* obj = m_impl->findInstance(id);
 	if (!obj || !PyObject_HasAttrString(obj, fn)) return true;
 	PyObject* r = PyObject_CallMethod(obj, fn, nullptr);

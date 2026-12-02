@@ -16,6 +16,7 @@ namespace Gameplay { class EntityMovement; class EntityLocomotion; class EntityN
 namespace UI { class EntityHud; }
 namespace Net { class EntityNet; }
 class ParticleEmitter;
+class Object;
 
 class Entity
 {
@@ -35,7 +36,8 @@ public:
     void destroy() const;
     void setVisible(bool visible) const;
     bool isVisible() const;
-    uint32_t object() const;
+    // The object on it (its class's instance; Engine/Scripting/Object.h).
+    ::Engine::Object object() const;
     // Storage::SaveGame's entity state on the handle (Storage.md "Handles").
     bool saveState() const;
     bool hasSavedState() const;
@@ -130,10 +132,10 @@ inline Net::EntityNet Entity::net() const { return Net::EntityNet(*this); }
 // submodule shares its name with the handle; inside Engine::World the handle is
 // ::Engine::Entity.
 //
-// An object (a HorizonCode class instance, on an entity or the Game Instance)
-// travels as its raw instance reference here. shortcut: uint32_t until the
-// Scripting step brings the shared Object handle (Scripting.md, answer 100); an
-// Object overload of destroy() would be ambiguous with Entity on an integer.
+// An object (a HorizonCode class instance, on an entity or the Game Instance) is
+// the ::Engine::Object handle (Engine/Scripting/Object.h, Scripting.md answer
+// 100). destroyObject keeps its own name: an Object overload of destroy() would
+// be ambiguous with Entity, which converts to Object.
 namespace World::Entity {
 
 // Its name; "" for an invalid entity.
@@ -148,14 +150,14 @@ void destroy(::Engine::Entity entity);
 ::Engine::Entity spawnClass(const Content::ClassAsset& cls, Vec3 position);
 ::Engine::Entity spawnClass(const Content::ClassAsset& cls, Vec3 position, Vec3 rotation);
 // Destroys an object: its instance, its entity and the entity's bodies.
-void destroyObject(uint32_t object);
+void destroyObject(const ::Engine::Object& object);
 // The entity of the class making the call (none in a Game Instance or a widget).
 ::Engine::Entity self();
 // The object on self() (the animated character's, in an animator graph).
-uint32_t selfObject();
-// The object on `entity` (0 if it has no class) and the entity an object sits on.
-uint32_t object(::Engine::Entity entity);
-::Engine::Entity owner(uint32_t object);
+::Engine::Object selfObject();
+// The object on `entity` (none if it has no class) and the entity an object sits on.
+::Engine::Object object(::Engine::Entity entity);
+::Engine::Entity owner(const ::Engine::Object& object);
 
 // The first entity with this name in the caller's world; an invalid Entity if none.
 ::Engine::Entity findByName(const std::string& name);
@@ -178,7 +180,6 @@ inline std::string Entity::name() const      { return World::Entity::name(*this)
 inline void Entity::destroy() const          { World::Entity::destroy(*this); }
 inline void Entity::setVisible(bool v) const { World::Entity::setVisible(*this, v); }
 inline bool Entity::isVisible() const        { return World::Entity::isVisible(*this); }
-inline uint32_t Entity::object() const       { return World::Entity::object(*this); }
 inline bool Entity::hasTag(const std::string& t) const    { return World::Entity::hasTag(*this, t); }
 inline void Entity::addTag(const std::string& t) const    { World::Entity::addTag(*this, t); }
 inline void Entity::removeTag(const std::string& t) const { World::Entity::removeTag(*this, t); }

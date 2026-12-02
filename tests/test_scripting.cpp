@@ -5,10 +5,10 @@
 
 static const char* kCounterScript = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.count = 0
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.count = (self.count or 0) + 1
 end
 return M
@@ -16,10 +16,10 @@ return M
 
 static const char* kAccumScript = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.total = 0.0
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.total = self.total + dt
 end
 return M
@@ -75,10 +75,10 @@ TEST_CASE("ScriptEngine: a runtime error in a handler names the script and its l
     ScriptEngine engine;
     REQUIRE(engine.loadScript("faulty",
         "local M = {}\n"
-        "function M.onStart(self)\n"
+        "function M.onBeginPlay(self)\n"
         "    self.count = 0\n"
         "end\n"
-        "function M.onUpdate(self, dt)\n"
+        "function M.onTick(self, dt)\n"
         "    local t = nil\n"
         "    return t.field\n"          // line 7: index a nil value
         "end\n"
@@ -98,7 +98,7 @@ TEST_CASE("ScriptEngine: a hot-reloaded chunk keeps the script's name")
 {
     ScriptEngine engine;
     REQUIRE(engine.loadScript("live", kCounterScript));
-    CHECK_FALSE(engine.hotReloadScript("live", "local M = {}\nfunction M.onUpdate(self, dt)\n  error('boom')\nend\nreturn M\n"
+    CHECK_FALSE(engine.hotReloadScript("live", "local M = {}\nfunction M.onTick(self, dt)\n  error('boom')\nend\nreturn M\n"
                                                "syntax error here"));
     CHECK(engine.lastError().rfind("live:", 0) == 0);
 }
@@ -161,7 +161,7 @@ TEST_CASE("ScriptEngine: an error() value that is not a string gets a fixed text
     ScriptEngine engine;
     REQUIRE(engine.loadScript("thrower",
         "local M = {}\n"
-        "function M.onUpdate(self, dt)\n"
+        "function M.onTick(self, dt)\n"
         "  if self.mode == 1 then error({}) end\n"
         "  error()\n"
         "end\n"
@@ -308,8 +308,8 @@ TEST_CASE("ScriptEngine: onUpdate increments count each call")
     // Use exec() to run a self-contained script that stores results globally
     CHECK(engine.exec(R"lua(
         local M = {}
-        function M.onStart(self)  self.n = 0 end
-        function M.onUpdate(self, dt)  self.n = self.n + 1 end
+        function M.onBeginPlay(self)  self.n = 0 end
+        function M.onTick(self, dt)  self.n = self.n + 1 end
         _G._M = M
     )lua"));
 
@@ -350,7 +350,7 @@ TEST_CASE("ScriptEngine: runtime error in onStart returns false with message")
     ScriptEngine engine;
     engine.loadScript("err", R"lua(
         local M = {}
-        function M.onStart(self) error("boom") end
+        function M.onBeginPlay(self) error("boom") end
         return M
     )lua");
     auto id = engine.createInstance("err");
@@ -398,10 +398,10 @@ TEST_CASE("ScriptEngine: multiple scripts coexist in same state")
 // v1: onStart sets self.value = 10
 static const char* kHotV1 = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.value = 10
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.result = self.value * 1
 end
 return M
@@ -410,10 +410,10 @@ return M
 // v2: onUpdate multiplies by 2 instead of 1
 static const char* kHotV2 = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.value = 10
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.result = self.value * 2
 end
 return M
@@ -513,7 +513,7 @@ M.properties = {
     visible = true,
     tag     = "hero",
 }
-function M.onUpdate(self, dt) end
+function M.onTick(self, dt) end
 return M
 )lua";
 
@@ -562,7 +562,7 @@ TEST_CASE("ScriptEngine: getScriptProperties reads float/int/bool/string default
 static const char* kInjectScript = R"lua(
 local M = {}
 M.properties = { hp = 100, name = "enemy" }
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     _G._hp   = self.hp
     _G._name = self.name
 end

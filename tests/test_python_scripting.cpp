@@ -14,7 +14,7 @@
 #include <memory>
 #include <HorizonScene/ScriptContext.h>
 #include <HorizonScene/EngineApi.h>
-#include <HorizonScene/HcWatchEvents.h>             // on_changed_<Var> delivery, as the hosts run it
+#include <HorizonScene/HcWatchEvents.h>             // onChanged_<Var> delivery, as the hosts run it
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // onCheatDetected + Engine.Net.AntiCheat
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>
 #include <HorizonScene/AntiCheat/AntiCheatService.h>   // the allowance a script announced
@@ -103,7 +103,7 @@ struct PyBackend
 // ─── Test scripts ───────────────────────────────────────────────────────────
 
 // Writes a fixed position on start, integrates dt on update — exercises the
-// horizon module, self.entity_id injection, and ScriptApi delegation.
+// horizon module, self.entity injection, and ScriptApi delegation.
 static const char* kMover = R"py(
 import horizon, Engine
 
@@ -113,12 +113,12 @@ class Mover(horizon.Behavior):
     label  = "hero"
     count  = 3
 
-    def on_start(self):
-        Engine.World.Transform.setPosition(self.entity_id, 7.0, 8.0, 9.0)
+    def onBeginPlay(self):
+        Engine.World.Transform.setPosition(self.entity, 7.0, 8.0, 9.0)
 
-    def on_update(self, dt):
-        x, y, z = Engine.World.Transform.position(self.entity_id)
-        Engine.World.Transform.setPosition(self.entity_id, x + dt, y, z)
+    def onTick(self, dt):
+        x, y, z = Engine.World.Transform.position(self.entity)
+        Engine.World.Transform.setPosition(self.entity, x + dt, y, z)
 )py";
 
 // on_start echoes the (possibly injected) speed into the entity's X position.
@@ -127,8 +127,8 @@ import horizon, Engine
 
 class Echo(horizon.Behavior):
     speed = 1.0
-    def on_start(self):
-        Engine.World.Transform.setPosition(self.entity_id, self.speed, 0.0, 0.0)
+    def onBeginPlay(self):
+        Engine.World.Transform.setPosition(self.entity, self.speed, 0.0, 0.0)
 )py";
 
 static const char* kBadSyntax = "class Broken(:\n    pass\n";
@@ -136,7 +136,7 @@ static const char* kNoBehavior = "import horizon\nclass Plain:\n    pass\n";
 static const char* kRaises     = R"py(
 import horizon
 class Boom(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         raise ValueError("kaboom")
 )py";
 
@@ -298,7 +298,7 @@ TEST_CASE("PyScriptBackend: an error raised below a helper still points at the s
         "class Deep(horizon.Behavior):\n"
         "    def helper(self):\n"
         "        return {}['missing']\n"
-        "    def on_start(self):\n"
+        "    def onBeginPlay(self):\n"
         "        self.helper()\n"));
     auto e  = makeEntity(world, "E");
     auto id = py->createInstance("deep", static_cast<uint32_t>(e));
@@ -365,16 +365,16 @@ TEST_CASE("PyScriptBackend: hotReload swaps behavior, preserves instance data")
     static const char* v1 = R"py(
 import horizon, Engine
 class S(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.hp = 100
-    def on_update(self, dt):
-        Engine.World.Transform.setPosition(self.entity_id, self.hp, 0.0, 0.0)
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, self.hp, 0.0, 0.0)
 )py";
     static const char* v2 = R"py(
 import horizon, Engine
 class S(horizon.Behavior):
-    def on_update(self, dt):
-        Engine.World.Transform.setPosition(self.entity_id, self.hp + 1, 0.0, 0.0)
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, self.hp + 1, 0.0, 0.0)
 )py";
 
     REQUIRE(py->loadScript("s", v1));
@@ -411,8 +411,8 @@ TEST_CASE("PyScriptBackend: unload destroys instances")
 // Lua counterpart of kMover's on_start: sets X to 3.
 static const char* kLuaSetX = R"lua(
 local M = {}
-function M.onStart(self)
-    Engine.World.Transform.setPosition(self.entityId, 3, 0, 0)
+function M.onBeginPlay(self)
+    Engine.World.Transform.setPosition(self.entity, 3, 0, 0)
 end
 return M
 )lua";
@@ -440,11 +440,11 @@ static const char* kPyMath = R"py(
 import horizon, Engine
 
 class MathUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         c  = Engine.Core.Math.clamp(5, 0, 3)
         l  = Engine.Core.Math.lerp(0, 10, 0.5)
         mx = Engine.Core.Math.max(2, 9)
-        Engine.World.Transform.setPosition(self.entity_id, c, l, mx)
+        Engine.World.Transform.setPosition(self.entity, c, l, mx)
 )py";
 
 TEST_CASE("ScriptContext: registry-driven horizon.math.* (Python)")
@@ -476,7 +476,7 @@ from Engine import Settings
 from Engine.Settings import Graphics, Display, Audio
 
 class QualityUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         Level, Area, Field = Graphics.QualityLevel, Graphics.QualitySetting, Graphics.QualityField
         assert Graphics.setLevel(Area.Overall, Level.Ultra) is True
         assert Graphics.level(Area.Overall) == Level.Ultra
@@ -495,7 +495,7 @@ class QualityUser(horizon.Behavior):
         assert Display.resolution()["width"] == 2560
         Settings.reset()
         assert Display.windowMode() == Display.WindowMode.Windowed
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (Python)")
@@ -530,14 +530,14 @@ import Engine
 from Engine.Rendering import DLSS
 
 class EngineApiUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         Mode = DLSS.DLSSUpscalingMode
         assert Mode.Off == 0 and Mode.DLAA == 1 and Mode.UltraPerformance == 5
         assert DLSS.Upscaling.isAvailable() is True
         assert len(DLSS.Upscaling.availableModes()) == 6
         Engine.Rendering.DLSS.Upscaling.setMode(Mode.Quality)
         assert DLSS.Upscaling.mode() == Mode.Quality
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: the public API is `import Engine`, spelled like C++ (Python)")
@@ -574,10 +574,10 @@ import horizon
 import Engine
 
 class HandleUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         e = Engine.World.Entity.findByName("HandleHero")
         assert isinstance(e, Engine.Entity)
-        assert e == self.entity_id
+        assert e == self.entity
         assert e.isValid() is True
         f = e.transform().forward()
         assert isinstance(f, Engine.Vec3)
@@ -589,7 +589,7 @@ class HandleUser(horizon.Behavior):
         assert e.name() == "HandleHero"
         e.transform().setScale(Engine.Vec3(2, 2, 2))
         assert e.transform().scale() == Engine.Vec3(2, 2, 2)
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: Engine.Entity handles carry their methods (Python)")
@@ -610,7 +610,7 @@ import horizon
 import Engine
 
 class PlayerUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         p = Engine.Gameplay.Player.localPlayer(0)
         assert isinstance(p, Engine.Player) and p == 7
         p.possess(Engine.PlayerCharacter(8))
@@ -619,7 +619,7 @@ class PlayerUser(horizon.Behavior):
         assert p.index() == 0 and p.isLocal() is True
         e = Engine.World.Entity.findByName("GpHero")
         assert e.movement().isGrounded() is False
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: Gameplay Player handles and entity views (Python)")
@@ -645,7 +645,7 @@ import horizon
 import Engine
 
 class FxUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         e = Engine.World.Entity.findByName("FxHero")
         em = e.particleEmitter()
         assert isinstance(em, Engine.ParticleEmitter)
@@ -655,7 +655,7 @@ class FxUser(horizon.Behavior):
         assert Engine.Rendering.Effects.ParticleEmitter.burst(em, 2) == 2
         assert e.material().setParam("Tint", 1.0, 0.0, 0.0, 1.0) is False   # no material
         assert tuple(e.material().param("Tint")) == (0.0, 0.0, 0.0, 0.0)
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: a ParticleEmitter handle from an Entity, and Material colours (Python)")
@@ -680,7 +680,7 @@ import horizon
 import Engine
 
 class Painter(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         e = Engine.World.Entity.findByName("Painted")
         M = Engine.Rendering.Material
         assert M.setParam(e, "K", 0.7) is True
@@ -694,7 +694,7 @@ class Painter(horizon.Behavior):
         assert G.setLevel(G.QualitySetting.VFX, G.QualityLevel.Low) is True
         assert G.level(G.QualitySetting.VFX) == G.QualityLevel.Low
         assert abs(G.value(G.QualityField.particleDensity) - 0.25) < 1e-5
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: Material.setParam's Color short forms, and the VFX level (Python)")
@@ -728,7 +728,7 @@ static const char* kPyShapes = R"py(
 import horizon, Engine
 
 class Shapes(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.ok = set()
     def onInputPressed(self, player, action):
         if isinstance(player, Engine.Player) and action == "Jump": self.ok.add("in")
@@ -744,8 +744,8 @@ class Shapes(horizon.Behavior):
         if isinstance(widget, Engine.Widget) and clip == "Intro": self.ok.add("clip")
     def onTimer(self, timer):
         if isinstance(timer, Engine.Timer) and timer == 9: self.ok.add("tim")
-    def on_update(self, dt):
-        Engine.World.Transform.setPosition(self.entity_id, float(len(self.ok)), 0, 0)
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, float(len(self.ok)), 0, 0)
 )py";
 
 TEST_CASE("ScriptContext: the handler argument shapes of steps 7a..backlog C (Python)")
@@ -783,14 +783,14 @@ import horizon
 import Engine
 
 class ShakeUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         s = Engine.Rendering.Camera.playShakeAsset("Shakes/Boom.hasset")
         assert isinstance(s, Engine.CameraShake)
         assert s.isPlaying() is True
         s.stop()
         assert s.isPlaying() is False
         assert Engine.Rendering.Camera.playShakeAsset("Shakes/Nope.hasset") == 0
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: a CameraShake asset played by path (Python)")
@@ -832,7 +832,7 @@ static const char* kPyBitwise = R"py(
 import horizon, Engine
 
 class BitUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         assert (0x5A5A5A5A & 0x0FF00FF0) == 173017680
         assert (0x12340000 | 0x5678) == 305419896
         assert (6 ^ 3) == 5 and ~0 == -1 and (1 << 4) == 16 and (256 >> 4) == 16
@@ -846,7 +846,7 @@ class BitUser(horizon.Behavior):
         assert Engine.Core.Math.shiftRight(-8, 1) == -4
         assert Engine.Core.Math.shiftRight(-1, 40) == -1
         assert type(Engine.Core.Math.bitAnd(1, 1)) is int
-        Engine.World.Transform.setPosition(self.entity_id, 1.0, 0.0, 0.0)
+        Engine.World.Transform.setPosition(self.entity, 1.0, 0.0, 0.0)
 )py";
 
 TEST_CASE("ScriptContext: bitwise — Python's native operators AND the registry rows (Python)")
@@ -872,7 +872,7 @@ TEST_CASE("ScriptContext: bitwise — Python's native operators AND the registry
     static const char* kPyBitwiseWrong = R"py(
 import horizon, Engine
 class Wrong(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         assert Engine.Core.Math.shiftRight(-8, 1) == 2147483644, "logical shift"
 )py";
     REQUIRE(ctx.loadScript("pybitswrong", kPyBitwiseWrong, HE::ScriptLanguage::Python));
@@ -889,12 +889,12 @@ static const char* kPyRandom = R"py(
 import horizon, Engine
 
 class RandUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         Engine.Core.Random.setSeed(5)
         x = 1.0 if Engine.Core.Random.chance(1.0) else 0.0   # always true
         y = Engine.Core.Random.range(2, 2)                   # degenerate → 2
         z = float(Engine.Core.Random.rangeInt(7, 7))         # degenerate → 7
-        Engine.World.Transform.setPosition(self.entity_id, x, y, z)
+        Engine.World.Transform.setPosition(self.entity, x, y, z)
 )py";
 
 TEST_CASE("ScriptContext: registry-driven horizon.random.* (Python)")
@@ -921,7 +921,7 @@ import horizon
 import Engine
 
 class BusUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         Engine.Audio.Mixer.setVolume("SFX", 0.25)
         assert Engine.Audio.Mixer.volume("SFX") == 0.25
         # The Sound's rows are bound from the same registry; a missing one is an
@@ -983,11 +983,11 @@ static const char* kPyTimeInput = R"py(
 import horizon, Engine
 
 class TimeInputUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         dt = Engine.Core.Time.deltaTime()
         sp = 1.0 if Engine.Input.Keyboard.isDown(Engine.Input.Key.Space) else 0.0
         mx, my = Engine.Input.Mouse.position()
-        Engine.World.Transform.setPosition(self.entity_id, dt, sp, mx)
+        Engine.World.Transform.setPosition(self.entity, dt, sp, mx)
 )py";
 
 TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Python)")
@@ -1058,7 +1058,7 @@ TEST_CASE("ScriptContext: a Python division by zero is a runtime error with type
 	static const char* kDivZero = R"py(
 import horizon
 class Div(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.q = 1.0 / 0.0
 )py";
 	HorizonWorld world;
@@ -1175,14 +1175,14 @@ TEST_CASE("ScriptContext: hotReload routes by language when a name exists in bot
     // Reload the LUA "dup" → x=9. Name-only routing (Python-first) would send this
     // Lua source to the Python backend and fail; language routing sends it to Lua.
     static const char* kLuaV2 =
-        "local M={}\nfunction M.onStart(self) Engine.World.Transform.setPosition(self.entityId, 9,0,0) end\nreturn M\n";
+        "local M={}\nfunction M.onBeginPlay(self) Engine.World.Transform.setPosition(self.entity, 9,0,0) end\nreturn M\n";
     CHECK(ctx.hotReloadScript("dup", kLuaV2, HE::ScriptLanguage::Lua));
 
     static const char* kPyV2 = R"py(
 import horizon, Engine
 class Mover(horizon.Behavior):
-    def on_start(self):
-        Engine.World.Transform.setPosition(self.entity_id, 42.0, 0.0, 0.0)
+    def onBeginPlay(self):
+        Engine.World.Transform.setPosition(self.entity, 42.0, 0.0, 0.0)
 )py";
     CHECK(ctx.hotReloadScript("dup", kPyV2, HE::ScriptLanguage::Python));
 
@@ -1205,8 +1205,8 @@ TEST_CASE("PyScriptBackend: finalizer touching freed physics during teardown is 
 import horizon, Engine
 class F(horizon.Behavior):
     def __del__(self):
-        Engine.Physics.Body.setVelocity(self.entity_id, Engine.Vec3(1.0, 2.0, 3.0))
-        Engine.Physics.Body.hasBody(self.entity_id)
+        Engine.Physics.Body.setVelocity(self.entity, Engine.Vec3(1.0, 2.0, 3.0))
+        Engine.Physics.Body.hasBody(self.entity)
 )py";
     REQUIRE(py->loadScript("f", kFinalizer));
     {
@@ -1222,7 +1222,7 @@ class F(horizon.Behavior):
 // PyBackend — so a build without CPython would have failed to compile this file
 // rather than skipping it. It closes at the end of the file now.
 
-TEST_CASE("PyScriptBackend: horizon.enums constants + horizon.structs constructors")
+TEST_CASE("PyScriptBackend: Engine.Scripting.HorizonCode enums constants + structs constructors, Engine.Scripting.Behavior")
 {
     // User-defined types bootstrap from the TypeRegistry at backend creation.
     auto& reg = HE::TypeRegistry::instance();
@@ -1248,12 +1248,13 @@ TEST_CASE("PyScriptBackend: horizon.enums constants + horizon.structs constructo
         // x = the Bow constant, y = the constructed struct's hp default, z = 1
         // when __type round-trips.
         static const char* kSrc = R"(
-import horizon, Engine
-class Reporter(horizon.Behavior):
-    def on_start(self):
-        s = horizon.structs.PlayerStats()
-        ok = 1.0 if s["__type"] == "Content/T/PlayerStats.hasset" else 0.0
-        Engine.World.Transform.setPosition(self.entity_id, float(horizon.enums.Weapon.Bow), s["hp"], ok)
+import Engine
+HC = Engine.Scripting.HorizonCode
+class Reporter(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        s = HC.structs.PlayerStats()
+        ok = 1.0 if s["__type"] == "Content/T/PlayerStats.hasset" and isinstance(self.entity, Engine.Entity) else 0.0
+        Engine.World.Transform.setPosition(self.entity, float(HC.enums.Weapon.Bow), s["hp"], ok)
 )";
         REQUIRE(py->loadScript("reporter", kSrc));
         auto e  = makeEntity(world, "Hero");
@@ -1332,7 +1333,7 @@ TEST_CASE("PyScriptBackend: Set and Map fields cross into Python and back, in or
         static const char* kSrc = R"(
 import horizon, Engine
 class Bagger(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         b = Engine.Storage.SaveGame.structValue("bag")
         ordered = 1.0 if b["tags"] == ["zeta", "alpha"] else 0.0
         keys = list(b["ammo"].keys())
@@ -1342,7 +1343,7 @@ class Bagger(horizon.Behavior):
         b["tags"].append("mid")
         b["ammo"]["omega"] = 5
         Engine.Storage.SaveGame.setStruct("bag", b)
-        Engine.World.Transform.setPosition(self.entity_id, ordered, keyorder, first)
+        Engine.World.Transform.setPosition(self.entity, ordered, keyorder, first)
 )";
         REQUIRE(py->loadScript("bagger", kSrc));
         auto e  = makeEntity(world, "Bag");
@@ -1383,7 +1384,7 @@ static const char* kPyAppGroups = R"py(
 import horizon, Engine
 
 class AppGroups(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         # (widget, theme and dialog are Engine.UI.* now, prefs and db
         # Engine.Storage.*, reached by path.)
         # clipboard, process, print and window are Engine.Platform.* now.
@@ -1396,7 +1397,7 @@ class AppGroups(horizon.Behavior):
             if ns is not None and callable(getattr(ns, f, None)):
                 found += 1
         found += callable(Engine.Storage.Prefs.has) + callable(Engine.Storage.Database.Connection.lastError)
-        Engine.World.Transform.setPosition(self.entity_id, found,
+        Engine.World.Transform.setPosition(self.entity, found,
                             Engine.Core.Json.number('{"a":42}', 'a', 0), 0)
 )py";
 
@@ -1406,7 +1407,7 @@ static const char* kPyStorage = R"py(
 import horizon, Engine
 
 class Store(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         P = Engine.Storage.Prefs
         P.setString('k', 'v')
         a = 1.0 if P.string('k') == 'v' and P.has('k') and P.number('k', 3.0) == 3.0 else 0.0
@@ -1421,7 +1422,7 @@ class Store(horizon.Behavior):
         s = Engine.Storage.SaveGame.create('nosuchtemplate')
         c = 1.0 if isinstance(w, Engine.FileWatch) and not w.isValid() else 0.0
         c += 2.0 if isinstance(s, Engine.Save) and not s.isValid() else 0.0
-        Engine.World.Transform.setPosition(self.entity_id, a, b, c)
+        Engine.World.Transform.setPosition(self.entity, a, b, c)
 )py";
 
 TEST_CASE("ScriptContext: Engine.Storage reaches Python")
@@ -1480,13 +1481,13 @@ static const char* kPyDatetimePrecision = R"py(
 import horizon, time, Engine
 
 class DtProbe(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         T = 1758800007  # float(T) would be 1758800000: second 20, not 27
         want = time.localtime(T).tm_sec
         sec_ok = 1 if Engine.Core.DateTime.second(T) == want else 0
         fmt_ok = 1 if Engine.Core.DateTime.format(float(T), '%S') == '%02d' % want else 0
         drift = abs(Engine.Core.DateTime.now() - time.time())
-        Engine.World.Transform.setPosition(self.entity_id, sec_ok, fmt_ok, drift)
+        Engine.World.Transform.setPosition(self.entity, sec_ok, fmt_ok, drift)
 )py";
 
 TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Python")
@@ -1517,7 +1518,7 @@ static const char* kPyInputEcho = R"py(
 import horizon, Engine
 
 class Ears(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.log = ""
         self.axis = 0.0
         self.ax = 0.0
@@ -1537,9 +1538,9 @@ class Ears(horizon.Behavior):
     def onTimer(self, timer):
         assert isinstance(timer, Engine.Timer), timer
         self.timer = int(timer)
-    def on_update(self, dt):
+    def onTick(self, dt):
         # x = how many edges were heard, y = the axis, z = the timer handle
-        Engine.World.Transform.setPosition(self.entity_id, float(len(self.log)),
+        Engine.World.Transform.setPosition(self.entity, float(len(self.log)),
                             self.axis + self.ax * 10.0 + self.ay * 100.0,
                             float(self.timer))
 )py";
@@ -1590,7 +1591,7 @@ static const char* kPyWidgetEars = R"py(
 import horizon, Engine
 
 class Menu(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.score = 0.0
         bus = Engine.Audio.AudioBus("Master")
         if bus.name() == "Master" and bus.isValid() and not Engine.Audio.AudioBus("Nope").isValid():
@@ -1608,8 +1609,8 @@ class Menu(horizon.Behavior):
             self.score += 20.0
     def onDrop(self, element, payload):
         raise RuntimeError("drop handler broke")
-    def on_update(self, dt):
-        Engine.World.Transform.setPosition(self.entity_id, self.score, 0.0, 0.0)
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, self.score, 0.0, 0.0)
 )py";
 
 TEST_CASE("ScriptContext: widget events, AudioBus and a raising handler in Python")
@@ -1669,7 +1670,7 @@ class Warden(horizon.Behavior):
         if level >= AC.AntiCheatLevel.Confirmed and AC.isEnabled():
             report.respond(AC.AntiCheatResponse.Flag)   # instead of the policy
         # x = level, y = 10 * handle + the player (none without a roster), z = length of the rule name
-        Engine.World.Transform.setPosition(self.entity_id, float(level), 10.0 * handle + int(report.player()),
+        Engine.World.Transform.setPosition(self.entity, float(level), 10.0 * handle + int(report.player()),
                                            float(len(rule)))
 )py";
 
@@ -1727,15 +1728,15 @@ class Courier(horizon.Behavior):
         Fs = Engine.Storage.FileSystem
         Fs.makeDirectory('pynotes')
         self.w = Fs.watch('pynotes')
-        Engine.World.Transform.setPosition(self.entity_id, 0.0, 1.0 if self.w.isValid() else 0.0, 0.0)
+        Engine.World.Transform.setPosition(self.entity, 0.0, 1.0 if self.w.isValid() else 0.0, 0.0)
     def touch(self):
         Engine.Storage.FileSystem.writeText('pynotes/seen.txt', 'x')
     def dash(self):
-        Engine.Entity(self.entity_id).net().expectDisplacement(50.0)
+        Engine.Entity(self.entity).net().expectDisplacement(50.0)
     def onFileChanged(self, path):
         # x = how many changes, z = 1 when the path is the one written
-        p = Engine.World.Transform.position(self.entity_id)
-        Engine.World.Transform.setPosition(self.entity_id, p.x + 1.0, p.y, 1.0 if path == 'pynotes/seen.txt' else 0.0)
+        p = Engine.World.Transform.position(self.entity)
+        Engine.World.Transform.setPosition(self.entity, p.x + 1.0, p.y, 1.0 if path == 'pynotes/seen.txt' else 0.0)
 )py";
 
 TEST_CASE("ScriptContext: onFileChanged and entity.net().expectDisplacement from Python")
@@ -1802,11 +1803,11 @@ class Shell(horizon.Behavior):
         self.menu = id
     def onWindowClosed(self, window):
         # x = the window id, y = 1 when it is an Engine.Window
-        Engine.World.Transform.setPosition(self.entity_id, float(int(window)), 1.0 if isinstance(window, Engine.Window) else 0.0, 0.0)
+        Engine.World.Transform.setPosition(self.entity, float(int(window)), 1.0 if isinstance(window, Engine.Window) else 0.0, 0.0)
     def onWindowFocusChanged(self, focused):
-        p = Engine.World.Transform.position(self.entity_id)
+        p = Engine.World.Transform.position(self.entity)
         ok = getattr(self, 'tray', '') == 'open' and getattr(self, 'menu', '') == 'save'
-        Engine.World.Transform.setPosition(self.entity_id, p.x, p.y, (2.0 if ok else 0.0) + (1.0 if focused else 0.0))
+        Engine.World.Transform.setPosition(self.entity, p.x, p.y, (2.0 if ok else 0.0) + (1.0 if focused else 0.0))
 )py";
 
 TEST_CASE("ScriptContext: Platform's tray, menu, window and focus events reach a Python instance")
@@ -1839,7 +1840,7 @@ static const char* kPyNetHandler = R"py(
 import horizon, Engine
 
 class Lobby(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.joined = -1
         self.left = -1
         self.reason = -1
@@ -1864,7 +1865,7 @@ class Lobby(horizon.Behavior):
         self._report()
     def _report(self):
         # x = who joined, y = the disconnect reason, z = how many no-arg hooks ran
-        Engine.World.Transform.setPosition(self.entity_id, float(self.joined), float(self.reason),
+        Engine.World.Transform.setPosition(self.entity, float(self.joined), float(self.reason),
                             float(self.noarg))
 )py";
 
@@ -1913,7 +1914,7 @@ static const char* kPyRepHandler = R"py(
 import horizon, Engine
 
 class Door(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         self.old_health = -1
         self.old_slot = -1
         self.calls = 0
@@ -1927,7 +1928,7 @@ class Door(horizon.Behavior):
         self.calls += 1
         self._report()
     def _report(self):
-        Engine.World.Transform.setPosition(self.entity_id, float(self.old_health), float(self.old_slot),
+        Engine.World.Transform.setPosition(self.entity, float(self.old_health), float(self.old_slot),
                             float(self.calls))
 )py";
 
@@ -1976,26 +1977,35 @@ TEST_CASE("ScriptContext: OnRep reaches a Python instance under onRep_<name>, wi
 }
 
 // ─── A watched HorizonCode variable reaches Python (Thema 137 step 5) ────────
-// docs/bind-to-variable-binding-plan.md §4.5: horizon.hc.watch from Python, the
-// change reported at the frame-end compare, routed by HcWatchEvents (the hosts'
-// dispatcher) to on_changed_<Var>(self, source, old, new). The handler takes
-// exactly four parameters — Python refuses a call with more arguments than
-// that, so the arity is the contract and this case pins it.
+// docs/bind-to-variable-binding-plan.md §4.5: Engine.Scripting.HorizonCode.
+// watchVariable from Python, the change reported at the frame-end compare,
+// routed by HcWatchEvents (the hosts' dispatcher) to onChanged_<Var>(self,
+// source, old, new). The handler takes exactly four parameters — Python refuses
+// a call with more arguments than that, so the arity is the contract and this
+// case pins it. Also the Object handle (Scripting step): the Game Instance as
+// Engine.Object, its variable as an Engine.Json, Core.Value's readers, as_.
 static const char* kPyWatcher = R"py(
-import horizon, Engine
+import Engine
+HC = Engine.Scripting.HorizonCode
+V = Engine.Core.Value
 
-class Ear(horizon.Behavior):
-    def on_start(self):
+class Ear(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.calls = 0
-        ok = horizon.hc.watch(self.entity_id, 0, "Score")
-        Engine.World.Transform.setPosition(self.entity_id, 1.0 if ok else 0.0, 0.0, 0.0)
-    def on_changed_Score(self, source, old, new):
+        gi = Engine.Scripting.gameInstance()
+        doc = gi.variable("Score")
+        ok = (HC.watchVariable(self.entity, gi, "Score") and isinstance(gi, Engine.Object)
+              and isinstance(doc, Engine.Json) and doc.number("") == 5 and doc == "5"
+              and V.number(doc.number(""), -1) == 5 and V.string(3, "x") == "x" and V.boolean(True)
+              and gi.as_("Content/Nope.hasset") == 0 and getattr(gi, "as")("Content/Nope.hasset") == 0)
+        Engine.World.Transform.setPosition(self.entity, 1.0 if ok else 0.0, 0.0, 0.0)
+    def onChanged_Score(self, source, old, new):
         if source == 0:
             self.calls += 1
-        Engine.World.Transform.setPosition(self.entity_id, float(old), float(new), float(self.calls))
+        Engine.World.Transform.setPosition(self.entity, float(old), float(new), float(self.calls))
 )py";
 
-TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_changed_<Var>(source, old, new)")
+TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as onChanged_<Var>(source, old, new)")
 {
     HorizonWorld world;
     HorizonCode::Runtime rt;
@@ -2022,7 +2032,8 @@ TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_ch
         instances[(uint32_t)e] = id;
         REQUIRE(ctx.callOnStart(id));
         const auto& t = world.registry().get<TransformComponent>(e);
-        CHECK(t.position.x == doctest::Approx(1.0f));    // horizon.hc.watch said yes
+        CHECK(ctx.lastError().empty());
+        CHECK(t.position.x == doctest::Approx(1.0f));    // watchVariable said yes
 
         rt.exchangeState();                               // baseline: nothing
         rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(7));
@@ -2043,7 +2054,7 @@ static const char* kPyWater = R"py(
 import horizon, Engine
 
 class WaterUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         W = Engine.World.Water
         wet, y = W.surfaceAt(0.0, 0.0)
         assert wet
@@ -2057,10 +2068,10 @@ class WaterUser(horizon.Behavior):
         fx, fy, fz = W.flowAt(0.0, 0.0)
         assert abs(fz - 2.0) < 1e-4 and fx == 0.0, (fx, fz)
         assert not W.setFlow(LAND, LAKE + 40, 0.0, 2.0)   # no such body
-        assert W.submergedShare(self.entity_id) == 0.0
-        assert W.buoyancy(self.entity_id) == 0.0
+        assert W.submergedShare(self.entity) == 0.0
+        assert W.buoyancy(self.entity) == 0.0
         W.disturb(0.0, 0.0, 1.0, 0.5)                # no physics world to hold it: quietly nothing
-        Engine.World.Transform.setPosition(self.entity_id, 1.0, 0.0, 0.0)
+        Engine.World.Transform.setPosition(self.entity, 1.0, 0.0, 0.0)
 )py";
 
 TEST_CASE("ScriptContext: registry-driven Engine.World.Water physics rows (Python)")
@@ -2107,8 +2118,8 @@ class Splash(horizon.Behavior):
             Engine.World.Water.disturb(x, z, 1.0, min(1.0, speed / 6.0))
             Engine.Core.Log.info(f"entity {entity} hit the water at {speed:.1f} m/s")
 
-    def on_update(self, dt):
-        x, y, z = Engine.World.Transform.position(self.entity_id)
+    def onTick(self, dt):
+        x, y, z = Engine.World.Transform.position(self.entity)
         wet, surface = Engine.World.Water.surfaceAt(x, z)
         self.wading = wet and surface > y        # the surface is above my feet
 )py";
@@ -2181,7 +2192,7 @@ TEST_CASE("ScriptContext: the manual's Python water example runs, and rings wher
 static const char* kPyPhysics = R"py(import horizon, Engine
 
 class Probe(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         Q = Engine.Physics.Query
         # Backlog C item 21: ONE RaycastHit, fields as in C++.
         h = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0))
@@ -2256,7 +2267,7 @@ TEST_CASE("ScriptContext: Engine.Physics queries and onCollisionEnter with its C
 static const char* kPyBacklogB = R"py(import horizon, Engine
 
 class Probe(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         e = Engine.World.Entity.findByName("Hero")
         e.addTag("Coin"); e.addTag("Alpha"); e.addTag("Coin")
         assert e.tags() == ["Alpha", "Coin"], e.tags()
@@ -2285,7 +2296,7 @@ class Probe(horizon.Behavior):
     def onThing(self, p, q):
         assert isinstance(p, Engine.Vec3) and p.x == 1 and p[2] == 3, p
         assert isinstance(q, Engine.Vec2) and q.y == 4, q
-        Engine.World.Transform.setPosition(self.entity_id, 7, 0, 0)
+        Engine.World.Transform.setPosition(self.entity, 7, 0, 0)
 )py";
 
 TEST_CASE("ScriptContext: backlog B forms in Python (tags, MoveSpace, Water, Engine.Vec2, event vectors)")
@@ -2317,7 +2328,7 @@ static const char* kPyHardware = R"py(
 import horizon, Engine
 
 class AboutBox(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         H = Engine.Platform.Hardware
         assert H.cpuName() == "Py CPU"
         assert H.cpuThreads() == 12
@@ -2336,7 +2347,7 @@ class AboutBox(horizon.Behavior):
         r = P.run("definitely-not-a-program", ["--x"], 1.0)
         assert isinstance(r, P.ProcessResult) and not r.ok and r.exitCode == -1
         assert Engine.Platform.Permissions.isProcessesGranted() == False
-        Engine.World.Transform.setPosition(self.entity_id, 4, 5, 6)
+        Engine.World.Transform.setPosition(self.entity, 4, 5, 6)
 )py";
 
 TEST_CASE("ScriptContext: Engine.Platform reads the machine's facts (Python)")
@@ -2379,7 +2390,7 @@ import horizon
 import Engine
 
 class NetUser(horizon.Behavior):
-    def on_start(self):
+    def onBeginPlay(self):
         e = Engine.World.Entity.findByName("NetHero")
         R = Engine.Net.Replication
         assert R.declareVariable(e, "speed", 1.5) is True
@@ -2400,7 +2411,7 @@ class NetUser(horizon.Behavior):
         assert Engine.Net.Session.status() == Engine.Net.Session.SessionStatus.Idle
         r = Engine.Net.Http.get("")
         assert isinstance(r, Engine.HttpRequest) and r.isValid() is False
-        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
 TEST_CASE("ScriptContext: Engine.Net replication, views and handles (Python)")

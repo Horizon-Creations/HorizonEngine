@@ -4564,7 +4564,11 @@ TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
 	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);
 	g.findNode(ev)->s = "BeginPlay";
 	const int set = engineNode("Rendering.DLSS.Upscaling.setMode", 200, 20);
-	const int old = engineNode("hc.watch", 470, 20);
+	// A node saved before Thema 360: no row answers its old id any more (the
+	// last old group, hc, moved with queue item 12), so it is built by hand.
+	const int old = HcGraphHost::addNode(g, NT::EngineCall, ImVec2(470, 20), 0);
+	g.findNode(old)->s = "hc.watch";
+	g.findNode(old)->hasArg = true;
 	engineNode("World.Transform.forward", 200, 150);
 	engineNode("World.Entity.findByName", 470, 150);
 	CHECK(g.connect(ev, HcGraphHost::pinRanges(*g.findNode(ev)).execOut0,
