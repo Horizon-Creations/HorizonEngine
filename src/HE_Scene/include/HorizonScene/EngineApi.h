@@ -1922,7 +1922,9 @@ namespace net {
     float       ping(Ctx&, int player);
     // Host only: remove a player. One path with the anti-cheat's kick, so a
     // session that logs one logs the other (reason code 0 = "asked to leave").
-    void        kick(Ctx&, int player);
+    // `reasonCode` is the game's own number; with anti-cheat on the kick takes
+    // its path and the code reaches the report's reason.
+    void        kick(Ctx&, int player, int reasonCode = 0);
 
     // ── Entities ──
     // Who owns this entity, as a PlayerId. 0 = the host, or nobody.
@@ -1945,7 +1947,7 @@ namespace net {
     // property table both peers count indices with; setVar on an undeclared
     // name answers false rather than inventing one mid-session, when the other
     // side has no index for it. `notify` asks for onRep_<name>(self, old) /
-    // on_rep_<name> when a value arrives (never on the authority — it set it).
+    // (Python too) when a value arrives (never on the authority — it set it).
     //
     // TYPED, one row per type, like the savegame rows: a typed-pin graph has no
     // "any" pin, and the type is also what a client checks an arriving value
@@ -2016,6 +2018,29 @@ namespace net {
     // Who made the call being delivered right now, as a PlayerId. 0 outside a
     // delivery, which is what a graph asking at any other moment gets.
     int         rpcSender(Ctx&);
+
+    // ── The public API's Player (Engine::Net, Thema 360) ─────────────────────
+    // The public API names a player by its Gameplay handle, an object reference,
+    // and the roster speaks PlayerIds. This machine's roster id is its local
+    // Player (player::controllerAt(0)); every other player — the remote ones,
+    // and ours while no Player object exists — is its roster id with
+    // kRemotePlayerTag set, so it can never be mistaken for a live object.
+    // shortcut: assumes fewer than 2^30 HorizonCode instances per run; give remote
+    // players real Player objects if that ever stops holding.
+    inline constexpr std::uint32_t kRemotePlayerTag = HorizonCode::kRemoteRefTag;   // Is Valid knows it
+    constexpr std::uint32_t remotePlayerHandle(std::uint32_t roster)
+    { return roster ? (kRemotePlayerTag | roster) : 0u; }
+    std::uint32_t playerHandle(Ctx&, int roster);
+    int           rosterOf(Ctx&, std::uint32_t player);
+
+    // Replicated variables of any type, for the scripts' dynamic forms
+    // (declareVariable / setVariable / variable). setVarValue converts a number
+    // to the declared numeric type (Lua's 5 into a Float); varValue answers an
+    // empty Value when the name is not declared.
+    bool               declareVarValue(Ctx&, int entity, const std::string& name,
+                                       const HorizonCode::Value& initial, bool notify);
+    bool               setVarValue(Ctx&, int entity, const std::string& name, HorizonCode::Value value);
+    HorizonCode::Value varValue(Ctx&, int entity, const std::string& name);
 }
 
 // ── HorizonCode variables from outside a graph (docs/bind-to-variable-binding-plan.md §4.5) ──
@@ -3392,7 +3417,18 @@ bool isEngineApiId(std::string_view id);
 // takes an Entity first and is still no method of it. One table, so a new
 // handle (Sound → Audio.Playback, Connection → Storage.Database) is one line.
 // In C++ a handle is the class ::Engine::<name>, as Engine::Entity is.
-struct EngineHandle { const char* name; const char* ownPath; std::vector<const char*> views; };
+// A view entry may name its member ("Net.Replication:net"): several submodules
+// then share one view (e:net() holds Net.Replication and Net.Rpc). `members` are
+// rows of another submodule that are methods under a name of their own
+// (Net.Session.playerName → player:name()).
+struct EngineHandleMember { const char* rowId; const char* name; };
+struct EngineHandle
+{
+    const char* name;
+    const char* ownPath;
+    std::vector<const char*> views;
+    std::vector<EngineHandleMember> members = {};
+};
 // How a public row reaches a handle's object, the one answer Lua, Python and the
 // C++ member check (EngineApiCpp.cpp) all read. Method: a member named after the
 // row — the rows of the handle's own submodule, and an accessor elsewhere that
@@ -3401,7 +3437,15 @@ struct EngineHandle { const char* name; const char* ownPath; std::vector<const c
 // handle results included (e:water():bodyAt(p)): a view beats the accessor rule.
 // None: a plain function that only takes the handle.
 enum class HandleForm { None, Method, View };
-struct HandleRole { const EngineHandle* handle = nullptr; HandleForm form = HandleForm::None; };
+// `name`: the member a Method is (the row's own name unless `members` renames
+// it), or the view's member (e:transform → "transform"). In C++ a view is the
+// class ::Engine::<Module>::<Handle><Name> (Engine::Net::EntityNet).
+struct HandleRole
+{
+    const EngineHandle* handle = nullptr;
+    HandleForm form = HandleForm::None;
+    std::string name;
+};
 // For an id the registry no longer knows (a graph saved before Thema 360): what to
 // use instead, as a sentence — "now Rendering.DLSS.Upscaling.setMode" or "removed
 // without replacement". Empty when the id was never a row. Old projects are NOT

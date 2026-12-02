@@ -416,6 +416,14 @@ bool NetGameSession::refreshLan()
 
 void NetGameSession::stopLanBrowse() { m_browser.stop(); }
 
+std::string NetGameSession::lanListSignature(const std::vector<LanBeacon::Browser::Session>& sessions)
+{
+	std::string sig;
+	for (const auto& s : sessions)
+		sig += s.sessionId + '\n' + s.hostName + '\n' + std::to_string(s.participants) + '\n';
+	return sig;
+}
+
 bool NetGameSession::joinLan(std::size_t index, const JoinOptions& options)
 {
 	const auto& found = m_browser.sessions();
@@ -911,7 +919,7 @@ void NetGameSession::reapSeveredLinks()
 	                m_pending.end());
 }
 
-bool NetGameSession::kick(PlayerId player)
+bool NetGameSession::kick(PlayerId player, int reasonCode)
 {
 	if (!isAuthority() || !m_net) return false;
 	const PlayerInfo* info = m_roster.find(player);
@@ -922,7 +930,7 @@ bool NetGameSession::kick(PlayerId player)
 	// frame later — the rule that gives the notice time to leave the socket.
 	if (m_acHost && m_acHost->isEnabled())
 	{
-		m_acHost->kick(info->conn, HE::AntiCheat::kReasonPolicy);
+		m_acHost->kick(info->conn, reasonCode);
 		return true;
 	}
 
@@ -1020,9 +1028,15 @@ void NetGameSession::update(float dt)
 	// there is no session at all, and behind the guard it would only ever run
 	// once somebody had already joined one.
 	if (m_browser.running())
+	{
+		const std::string before = lanListSignature(m_browser.sessions());
 		m_browser.update(static_cast<std::uint64_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(
 				std::chrono::steady_clock::now().time_since_epoch()).count()));
+		// The lobby hears about a change instead of re-reading the list each frame.
+		if (lanListSignature(m_browser.sessions()) != before)
+			push(Event::Kind::LanSessionsChanged, kNoPlayer);
+	}
 
 	if (!m_net || !m_transport) return;
 

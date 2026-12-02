@@ -21,6 +21,8 @@
 #include <Engine/Gameplay/Player.h>
 #include <Engine/World/LevelScript.h>
 #include <Engine/UI/Widget.h>
+#include <Engine/Net/Session.h>
+#include <Engine/Net/Http.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
 #include <HorizonEngine/HorizonEngineApi.h>   // HE::api::Scope: opens the caller's context
@@ -111,6 +113,24 @@ public:
     { HE::api::Scope s(m_ctx); m_obj.onLeaveWater(::Engine::Entity(static_cast<uint32_t>(entity)), speed, position); }
     void onJointBroken(int a, int b) override
     { HE::api::Scope s(m_ctx); m_obj.onJointBroken(::Engine::Entity(static_cast<uint32_t>(a)), ::Engine::Entity(static_cast<uint32_t>(b))); }
+
+    // Net.Session's and Net.Http's events (the Game Instance and the level script).
+    void onPlayerJoined(int player) override
+    { HE::api::Scope s(m_ctx); m_obj.onPlayerJoined(::Engine::Player(static_cast<uint32_t>(player))); }
+    void onPlayerLeft(int player) override
+    { HE::api::Scope s(m_ctx); m_obj.onPlayerLeft(::Engine::Player(static_cast<uint32_t>(player))); }
+    void onConnected() override        { HE::api::Scope s(m_ctx); m_obj.onConnected(); }
+    void onDisconnected(int reason) override
+    { HE::api::Scope s(m_ctx); m_obj.onDisconnected(static_cast<Net::Session::DisconnectReason>(reason)); }
+    void onSessionStarted() override   { HE::api::Scope s(m_ctx); m_obj.onSessionStarted(); }
+    void onSessionEnded() override     { HE::api::Scope s(m_ctx); m_obj.onSessionEnded(); }
+    void onLanSessionsChanged() override { HE::api::Scope s(m_ctx); m_obj.onLanSessionsChanged(); }
+    void onHttpResponse(int elem, int ticket) override
+    {
+        (void)elem;
+        HE::api::Scope s(m_ctx);
+        m_obj.onHttpResponse(::Engine::HttpRequest(static_cast<uint32_t>(ticket)));
+    }
 
     // Gameplay.Player's events, on a Player class.
 #define HE_NATIVE_PLAYER_HOOK(hook)                                                         \

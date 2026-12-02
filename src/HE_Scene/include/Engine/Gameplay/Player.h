@@ -13,6 +13,7 @@
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/Entity.h>
 #include <cstdint>
+#include <string>
 
 namespace Engine {
 
@@ -32,6 +33,11 @@ public:
     PlayerCharacter possessed() const;
     bool isLocal() const;
     int index() const;
+
+    // Net::Session's roster functions on the handle (Net.md "Handles").
+    std::string name() const;
+    float ping() const;
+    void kick(int reasonCode = 0) const;
 
 private:
     uint32_t m_id = 0;

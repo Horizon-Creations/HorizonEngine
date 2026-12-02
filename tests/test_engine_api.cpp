@@ -3064,7 +3064,7 @@ TEST_CASE("anticheat: the rows are in the registry, and a null host answers neut
     CHECK(HE::api::isScriptGroup("anticheat"));
 }
 
-TEST_CASE("net: the neutral answers are what makes one graph run online and offline")
+TEST_CASE("Net.Session: the neutral answers are what makes one graph run online and offline")
 {
     // The whole point of the group's defaults (docs/gameplay-replication-plan.md
     // §7.1): a graph written as "Is Authority? → apply the damage" has to run
@@ -3079,45 +3079,52 @@ TEST_CASE("net: the neutral answers are what makes one graph run online and offl
         for (const HE::api::ApiFn& f : reg) if (std::string(f.id) == id) return &f;
         return nullptr;
     };
-    for (const char* id : { "net.host", "net.joinDirect", "net.joinLan", "net.leave",
-                            "net.refreshLan", "net.kick" })
+    for (const char* id : { "Net.Session.host", "Net.Session.joinDirect", "Net.Session.joinLan",
+                            "Net.Session.leave", "Net.Session.refreshLan", "Net.Session.kick" })
     {
         const HE::api::ApiFn* f = row(id);
         REQUIRE_MESSAGE(f != nullptr, id);
         CHECK_MESSAGE(f->isExec, id);
     }
-    for (const char* id : { "net.status", "net.lastError", "net.sessionId", "net.joinCode",
-                            "net.lanSessionCount", "net.lanSessionName", "net.lanSessionPlayers",
-                            "net.isAuthority", "net.isClient", "net.localPlayer",
-                            "net.playerCount", "net.playerAt", "net.playerName", "net.ping",
-                            "net.ownerOf", "net.isLocallyControlled", "net.localCharacter" })
+    for (const char* id : { "Net.Session.status", "Net.Session.lastError", "Net.Session.sessionId",
+                            "Net.Session.joinCode", "Net.Session.lanSessions", "Net.Session.lanSessionCount",
+                            "Net.Session.lanSessionName", "Net.Session.lanSessionPlayers",
+                            "Net.Session.isAuthority", "Net.Session.isClient", "Net.Session.localPlayer",
+                            "Net.Session.playerCount", "Net.Session.playerAt", "Net.Session.playerName",
+                            "Net.Session.ping", "Net.Replication.owner", "Net.Replication.isLocallyControlled" })
     {
         const HE::api::ApiFn* f = row(id);
         REQUIRE_MESSAGE(f != nullptr, id);
         CHECK_MESSAGE(!f->isExec, id);
     }
+    // The old rows are gone (no compatibility layer).
+    CHECK(row("net.isAuthority") == nullptr);
+    CHECK(row("net.localCharacter") == nullptr);
+    CHECK(row("http.get") == nullptr);
 
     SUBCASE("no session object at all")
     {
         Ctx c;
-        CHECK(row("net.isAuthority")->invoke(c, {})[0].b);          // the inverted default
-        CHECK_FALSE(row("net.isClient")->invoke(c, {})[0].b);
-        CHECK(row("net.localPlayer")->invoke(c, {})[0].i == 1);
-        CHECK(row("net.playerCount")->invoke(c, {})[0].i == 1);
-        CHECK(row("net.playerAt")->invoke(c, { Value::ofInt(0) })[0].i == 1);
-        CHECK(row("net.playerAt")->invoke(c, { Value::ofInt(1) })[0].i == 0);
-        CHECK(row("net.status")->invoke(c, {})[0].i == 0);          // Idle
-        CHECK(row("net.sessionId")->invoke(c, {})[0].s.empty());
-        CHECK(row("net.joinCode")->invoke(c, {})[0].s.empty());
-        CHECK(row("net.lanSessionCount")->invoke(c, {})[0].i == 0);
-        CHECK(row("net.ping")->invoke(c, { Value::ofInt(2) })[0].f == 0.0f);
-        CHECK(row("net.localCharacter")->invoke(c, {})[0].i == 0);
+        CHECK(row("Net.Session.isAuthority")->invoke(c, {})[0].b);          // the inverted default
+        CHECK_FALSE(row("Net.Session.isClient")->invoke(c, {})[0].b);
+        // Offline you are player one: a valid Player, and the roster id behind it is 1.
+        const uint32_t me = row("Net.Session.localPlayer")->invoke(c, {})[0].ref;
+        CHECK(me != 0u);
+        CHECK(HE::api::net::rosterOf(c, me) == 1);
+        CHECK(row("Net.Session.playerCount")->invoke(c, {})[0].i == 1);
+        CHECK(row("Net.Session.playerAt")->invoke(c, { Value::ofInt(0) })[0].ref == me);
+        CHECK(row("Net.Session.playerAt")->invoke(c, { Value::ofInt(1) })[0].ref == 0u);
+        CHECK(row("Net.Session.status")->invoke(c, {})[0].i == 0);          // Idle
+        CHECK(row("Net.Session.sessionId")->invoke(c, {})[0].s.empty());
+        CHECK(row("Net.Session.joinCode")->invoke(c, {})[0].s.empty());
+        CHECK(row("Net.Session.lanSessionCount")->invoke(c, {})[0].i == 0);
+        CHECK(row("Net.Session.lanSessions")->invoke(c, {})[0].items.empty());
+        CHECK(row("Net.Session.ping")->invoke(c, { Value::ofRef(me) })[0].f == 0.0f);
         // Exec rows without a session: no-ops, not crashes.
-        row("net.leave")->invoke(c, {});
-        row("net.refreshLan")->invoke(c, {});
-        row("net.kick")->invoke(c, { Value::ofInt(2) });
-        CHECK_FALSE(row("net.joinLan")->invoke(c, { Value::ofInt(0), Value::ofString("x"),
-                                                    Value::ofString("P") })[0].b);
+        row("Net.Session.leave")->invoke(c, {});
+        row("Net.Session.kick")->invoke(c, { Value::ofRef(HE::api::net::remotePlayerHandle(2)) });
+        CHECK_FALSE(row("Net.Session.joinLan")->invoke(c, { Value::ofInt(0), Value::ofString("x"),
+                                                            Value::ofString("P") })[0].b);
     }
 
     SUBCASE("a session object that exists but is IDLE reads exactly the same")
@@ -3125,26 +3132,23 @@ TEST_CASE("net: the neutral answers are what makes one graph run online and offl
         // THIS is the case a bare null check would get wrong, and it is the
         // normal one: both applications construct a session in OnInit and leave
         // it idle until somebody hosts or joins, so Ctx::net is non-null for
-        // every single-player game ever shipped.
+        // every single-player game ever shipped. (refreshLan is not called: it
+        // binds a UDP port, and a test opens no sockets.)
         //
         // MUTATION: change net::live() in EngineApi.cpp to `return c.net;` and
         // the first two CHECKs below fail.
         NetGameSession idle;
         Ctx c;
         c.net = &idle;
-        CHECK(row("net.isAuthority")->invoke(c, {})[0].b);
-        CHECK(row("net.localPlayer")->invoke(c, {})[0].i == 1);
-        CHECK(row("net.playerCount")->invoke(c, {})[0].i == 1);
-        CHECK_FALSE(row("net.isClient")->invoke(c, {})[0].b);
-        CHECK(row("net.status")->invoke(c, {})[0].i == 0);
-        CHECK(row("net.joinCode")->invoke(c, {})[0].s.empty());
-        // …but the rows that legitimately work OUTSIDE a session still reach it.
-        row("net.refreshLan")->invoke(c, {});
-        CHECK(idle.browsingLan());
-        idle.stopLanBrowse();
+        CHECK(row("Net.Session.isAuthority")->invoke(c, {})[0].b);
+        CHECK(HE::api::net::rosterOf(c, row("Net.Session.localPlayer")->invoke(c, {})[0].ref) == 1);
+        CHECK(row("Net.Session.playerCount")->invoke(c, {})[0].i == 1);
+        CHECK_FALSE(row("Net.Session.isClient")->invoke(c, {})[0].b);
+        CHECK(row("Net.Session.status")->invoke(c, {})[0].i == 0);
+        CHECK(row("Net.Session.joinCode")->invoke(c, {})[0].s.empty());
     }
 
-    SUBCASE("ownerOf and isLocallyControlled read the component, not the session")
+    SUBCASE("owner and isLocallyControlled read the component, not the session")
     {
         HorizonWorld world;
         const auto e = world.createEntity("Crate");
@@ -3154,24 +3158,43 @@ TEST_CASE("net: the neutral answers are what makes one graph run online and offl
 
         // No NetworkComponent at all: unowned, and ours to drive — offline
         // everything is, and a purely local effect stays local in a session too.
-        CHECK(row("net.ownerOf")->invoke(c, { ent })[0].i == 0);
-        CHECK(row("net.isLocallyControlled")->invoke(c, { ent })[0].b);
+        CHECK(row("Net.Replication.owner")->invoke(c, { ent })[0].ref == 0u);
+        CHECK(row("Net.Replication.isLocallyControlled")->invoke(c, { ent })[0].b);
 
         auto& nc = world.registry().emplace<NetworkComponent>(e);
         nc.netId = 12;
         nc.owner = 3;
-        CHECK(row("net.ownerOf")->invoke(c, { ent })[0].i == 3);
+        // Roster player 3 is not this machine: a remote Player.
+        CHECK(row("Net.Replication.owner")->invoke(c, { ent })[0].ref == HE::api::net::remotePlayerHandle(3));
         // Still true: with no LIVE session there is nobody else to own it.
-        CHECK(row("net.isLocallyControlled")->invoke(c, { ent })[0].b);
+        CHECK(row("Net.Replication.isLocallyControlled")->invoke(c, { ent })[0].b);
 
         // A dead entity id is an ordinary state, not a crash.
-        CHECK(row("net.ownerOf")->invoke(c, { Value::ofInt(999999) })[0].i == 0);
-        CHECK_FALSE(row("net.isLocallyControlled")->invoke(c, { Value::ofInt(0) })[0].b);
+        CHECK(row("Net.Replication.owner")->invoke(c, { Value::ofInt(999999) })[0].ref == 0u);
+        CHECK_FALSE(row("Net.Replication.isLocallyControlled")->invoke(c, { Value::ofInt(0) })[0].b);
     }
 
-    // On the list the text frontends build their tables from: without it a Lua
-    // or Python main menu could build a lobby screen and never open a session.
-    CHECK(HE::api::isScriptGroup("net"));
+    // The old flat groups are no script groups any more: scripts use Engine.Net.*.
+    CHECK_FALSE(HE::api::isScriptGroup("net"));
+    CHECK_FALSE(HE::api::isScriptGroup("http"));
+}
+
+TEST_CASE("Net: a Player and the roster id behind it round-trip")
+{
+    Ctx c;
+    // No session, no Player object: this machine is roster 1, a tagged handle.
+    CHECK(HE::api::net::playerHandle(c, 0) == 0u);
+    CHECK(HE::api::net::rosterOf(c, 0u) == 0);
+    for (int roster : { 1, 2, 77 })
+        CHECK(HE::api::net::rosterOf(c, HE::api::net::playerHandle(c, roster)) == roster);
+    // With a local Player object, roster 1 IS that object (Gameplay::Player::localPlayer(0)).
+    HE::api::player::setControllers({ 5u });
+    CHECK(HE::api::net::playerHandle(c, 1) == 5u);
+    CHECK(HE::api::net::rosterOf(c, 5u) == 1);
+    CHECK(HE::api::net::playerHandle(c, 2) == HE::api::net::remotePlayerHandle(2));
+    // An object that is no local Player is no roster player either.
+    CHECK(HE::api::net::rosterOf(c, 6u) == 0);
+    HE::api::player::clear();
 }
 
 TEST_CASE("anticheat: with a host the rows read the report a game's own observation made")

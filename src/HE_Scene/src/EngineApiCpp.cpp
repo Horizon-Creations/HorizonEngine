@@ -1,5 +1,7 @@
 #include "HorizonScene/EngineApiCpp.h"
+#include <cctype>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace HE::api::cpp {
@@ -300,16 +302,21 @@ std::string directCallsSource()
     for (const ApiFn& fn : registry())
     {
         const HandleRole role = handleRoleOf(fn);
-        if (role.form == HandleForm::None) continue;
+        // The remote calls' members are variadic (templates), with no address to take.
+        if (role.form == HandleForm::None || std::string_view(fn.id).rfind("Net.Rpc.call", 0) == 0) continue;
         const std::string id = fn.id;
         const std::string path = id.substr(0, id.rfind('.'));
         const std::string name = id.substr(id.rfind('.') + 1);
         std::string member;
         if (role.form == HandleForm::Method)
-            member = std::string("::Engine::") + fn.params[0].handle + "::" + name;
+            member = std::string("::Engine::") + fn.params[0].handle + "::" + role.name;
         else
+        {
+            std::string view = role.name;
+            view[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(view[0])));
             member = "::Engine::" + path.substr(0, path.find('.')) + "::" + fn.params[0].handle +
-                     path.substr(path.rfind('.') + 1) + "::" + name;
+                     view + "::" + name;
+        }
         s += "static_assert(std::is_member_function_pointer_v<decltype(&" + member + ")>, \"" +
              id + ": C++ has no member " + member + "\");\n";
     }

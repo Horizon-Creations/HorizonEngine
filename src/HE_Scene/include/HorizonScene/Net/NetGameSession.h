@@ -156,6 +156,7 @@ public:
 			PlayerLeft,       // host
 			Connected,        // client, after the baseline (Status::Joined)
 			Disconnected,     // client; `reason` is a DisconnectReason
+			LanSessionsChanged, // either side, or none: the LAN list gained, lost or updated a row
 		};
 		Kind                    kind   = Kind::SessionEnded;
 		HE::Net::Game::PlayerId player = HE::Net::Game::kNoPlayer;
@@ -268,6 +269,9 @@ public:
 	// Running it costs one bound UDP port and nothing else; it is independent of
 	// status(), so a main menu may browse before anything is hosted or joined.
 	bool         refreshLan();
+	// What onLanSessionsChanged compares: the rows a lobby shows (host name,
+	// player count) in order. Public so a test can check it without a socket.
+	static std::string lanListSignature(const std::vector<HE::Net::LanBeacon::Browser::Session>& sessions);
 	void         stopLanBrowse();
 	bool         browsingLan() const { return m_browser.running(); }
 	const std::vector<HE::Net::LanBeacon::Browser::Session>& lanSessions() const
@@ -360,7 +364,8 @@ public:
 	// ── Host: dropping somebody ──────────────────────────────────────────────
 	// By player id, so callers never handle a connection id that the transport
 	// may reuse. False = no such player.
-	bool kick(HE::Net::Game::PlayerId player);
+	// `reasonCode` reaches the anti-cheat's notice when it is on (0 = the policy's).
+	bool kick(HE::Net::Game::PlayerId player, int reasonCode = 0);
 
 	struct Stats
 	{

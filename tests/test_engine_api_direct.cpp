@@ -55,7 +55,7 @@ std::string subgroupOf(const char* id)
 // without somebody reading this.
 const std::set<std::string> kNotRun = {
     "anticheat", "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
-    "Core.Timer", "db", "fs", "http", "net", "prefs", "print", "process",
+    "Core.Timer", "db", "fs", "Net", "prefs", "print", "process",
     "save", "Settings", "UI.Cursor", "UI.Dialog", "window", "World.Level", "World.Streaming",
 };
 bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
@@ -203,12 +203,12 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     // (EngineApi.cpp, kThunkRows), so it has to show up here.
     std::sort(thunks.begin(), thunks.end());
     CHECK(thunks == std::vector<std::string>{
-        "Content.Assets.load", "Physics.Query.raycastAll",
+        "Content.Assets.load", "Net.Rpc.callAllClients", "Net.Rpc.callClient", "Net.Rpc.callServer",
+        "Net.Session.lanSessions", "Physics.Query.raycastAll",
         "Settings.Audio.buses", "Settings.Display.availableResolutions",
         "Settings.Display.resolution", "Settings.Display.setResolution",
         "World.Level.Zone.level", "World.Level.available", "World.Level.loadedZones",
         "World.Streaming.cellAt", "World.Streaming.isLoaded",
-        "net.callAllClients", "net.callClient", "net.callServer",
         "save.create", "save.load" });
 }
 

@@ -99,9 +99,9 @@ public:
 
     // A replicated variable this entity owns arrived from the authority
     // (docs/gameplay-replication-plan.md §6.4): onRep_<name>(self, old) in Lua,
-    // on_rep_<name>(self, old) in Python. `old` is the value this machine held
+    // onRep_<name>(self, old) in Python too. `old` is the value this machine held
     // before; the NEW one is already in the variable and is read with
-    // horizon.net.getVar*.
+    // Engine.Net.Replication.variable*.
     //
     // Unlike the six lifecycle events above, this goes to the ONE instance on
     // the entity whose property changed, not to every instance of the session:

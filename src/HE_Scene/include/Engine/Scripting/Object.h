@@ -8,7 +8,8 @@
 #include <Engine/EngineTypes.h>
 #include <string>
 
-namespace Engine { class Entity; class Player; }
+namespace Engine { class Entity; class Player; class HttpRequest; }
+namespace Engine::Net::Session { enum class DisconnectReason : int; }
 
 namespace Engine::Scripting {
 
@@ -49,6 +50,20 @@ public:
     // is gone for good. Reaches the Game Instance, the level script and the
     // classes on both entities.
     virtual void onJointBroken(const ::Engine::Entity& a, const ::Engine::Entity& b) { (void)a; (void)b; }
+
+    // Net::Session's events. They reach the Game Instance and the level script.
+    // The player events fire on the host; a client hears onConnected /
+    // onDisconnected about itself; onLanSessionsChanged after refreshLan().
+    virtual void onPlayerJoined(const ::Engine::Player& player) { (void)player; }
+    virtual void onPlayerLeft(const ::Engine::Player& player) { (void)player; }
+    virtual void onConnected() {}
+    virtual void onDisconnected(Net::Session::DisconnectReason reason) { (void)reason; }
+    virtual void onSessionStarted() {}
+    virtual void onSessionEnded() {}
+    virtual void onLanSessionsChanged() {}
+    // Net::Http's: a request this game started was answered (request.isDone()).
+    // Reaches the Game Instance and the level script.
+    virtual void onHttpResponse(const ::Engine::HttpRequest& request) { (void)request; }
 };
 
 // The one app-wide object: lives across levels.

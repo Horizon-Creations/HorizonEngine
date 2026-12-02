@@ -1,4 +1,5 @@
 #pragma once
+#include "HorizonScene/EngineApi.h"
 #include "HorizonScene/Net/NetGameSession.h"
 #include "HorizonScene/Net/PropertyReplicator.h"
 #include "HorizonScene/Net/RpcRouter.h"
@@ -23,7 +24,7 @@
 //   1. the HorizonCode Game Instance — a session is session-wide by definition,
 //   2. the level script,
 //   3. every Lua/Python script instance of the session (onPlayerJoined /
-//      on_player_joined …; every instance hears every event, like a timer),
+//      in both languages …; every instance hears every event, like a timer),
 //   4. the native C++ GameLogic module (IGameLogic::onPlayerJoined …).
 //
 // NO ENTITY STATION, unlike AntiCheatEvents. A report names the entity the
@@ -31,7 +32,7 @@
 // not. At OnPlayerJoined the player's character does not exist yet — the host
 // spawns and assigns it afterwards (plan §5.4) — so an entity station would be
 // reliably empty on the one event where somebody would expect it, which is
-// worse than not having one. An entity that wants to know asks net.playerCount.
+// worse than not having one. An entity that wants to know asks Net.Session.playerCount.
 //
 // WHY THIS IS NOT CALLED FROM A HANDLER. NetGameSession queues its events
 // rather than firing them, and this is drained at the frame's end. Running a
@@ -54,13 +55,15 @@ struct NetEvents
         int            arg  = 0;
         switch (ev.kind)
         {
+            // The public API's Player (Net.Session): somebody else joining or
+            // leaving is never this machine's own player, so a remote handle.
             case NetGameSession::Event::Kind::PlayerJoined:
                 kind = NetScriptEvent::PlayerJoined;
-                arg  = static_cast<int>(ev.player);
+                arg  = static_cast<int>(HE::api::net::remotePlayerHandle(ev.player));
                 break;
             case NetGameSession::Event::Kind::PlayerLeft:
                 kind = NetScriptEvent::PlayerLeft;
-                arg  = static_cast<int>(ev.player);
+                arg  = static_cast<int>(HE::api::net::remotePlayerHandle(ev.player));
                 break;
             case NetGameSession::Event::Kind::Connected:
                 kind = NetScriptEvent::Connected;
@@ -74,6 +77,9 @@ struct NetEvents
                 break;
             case NetGameSession::Event::Kind::SessionEnded:
                 kind = NetScriptEvent::SessionEnded;
+                break;
+            case NetGameSession::Event::Kind::LanSessionsChanged:
+                kind = NetScriptEvent::LanSessionsChanged;
                 break;
         }
 
@@ -91,7 +97,10 @@ struct NetEvents
                 (void)entityId;
                 scripts->callOnNetEvent(inst, kind, arg);
             }
-        if (logic) fireLogic(*logic, kind, arg);
+        // The C ABI still speaks roster ids (it goes in step 10).
+        if (logic)
+            fireLogic(*logic, kind, kind == NetScriptEvent::PlayerJoined || kind == NetScriptEvent::PlayerLeft
+                                        ? static_cast<int>(ev.player) : arg);
     }
 
 private:
@@ -106,10 +115,36 @@ private:
             case NetScriptEvent::Disconnected:   rt.fireOnDisconnected(id, arg);   break;
             case NetScriptEvent::SessionStarted: rt.fireOnSessionStarted(id);      break;
             case NetScriptEvent::SessionEnded:   rt.fireOnSessionEnded(id);        break;
+            case NetScriptEvent::LanSessionsChanged: rt.fireOnLanSessionsChanged(id); break;
+            case NetScriptEvent::HttpResponse:   break;   // dispatchHttp fires it
         }
     }
 
 public:
+    // ── An HTTP request was answered (Net.Http.onHttpResponse) ───────────────
+    // Session-wide like the lifecycle above, and for the same reason one entry
+    // point: both applications drain HE::api::http::takeFinished into it. The
+    // value is the HttpRequest handle (its ticket).
+    static void dispatchHttp(int request,
+                             HorizonCode::Runtime* runtime, HorizonWorld* world,
+                             ScriptContext* scripts, const InstanceMap* instances)
+    {
+        if (runtime)
+        {
+            if (const HorizonCode::InstanceId gi = runtime->gameInstance())
+                runtime->fireOnHttpResponse(gi, 0, request);
+            if (world)
+                if (const HorizonCode::InstanceId level = world->levelScriptInstance())
+                    runtime->fireOnHttpResponse(level, 0, request);
+        }
+        if (scripts && instances)
+            for (const auto& [entityId, inst] : *instances)
+            {
+                (void)entityId;
+                scripts->callOnNetEvent(inst, NetScriptEvent::HttpResponse, request);
+            }
+    }
+
     // ── OnRep: a replicated variable arrived (plan §6.4) ─────────────────────
     // A sibling of dispatch() above and deliberately a SEPARATE entry point,
     // because the two have opposite addressing: a session event is heard by
@@ -123,7 +158,7 @@ public:
     //   1. the entity's HorizonCode class — OnRep_<Var>(old), called with
     //      requirePublic = false, because a notify handler is the class's own
     //      business and nobody outside calls it,
-    //   2. the Lua/Python instance on that entity — onRep_<var> / on_rep_<var>,
+    //   2. the Lua/Python instance on that entity — onRep_<var> (both languages),
     //   3. the native module — IGameLogic::onRep(entity, name).
     //
     // NEVER ON THE HOST. The replicator queues nothing there (it set the value
@@ -208,6 +243,8 @@ private:
             case NetScriptEvent::Disconnected:   logic.onDisconnected(arg);  break;
             case NetScriptEvent::SessionStarted: logic.onSessionStarted();   break;
             case NetScriptEvent::SessionEnded:   logic.onSessionEnded();     break;
+            case NetScriptEvent::LanSessionsChanged:
+            case NetScriptEvent::HttpResponse:   break;   // the C ABI has no such hooks (it goes in step 10)
         }
     }
 };

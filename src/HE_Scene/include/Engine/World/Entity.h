@@ -14,6 +14,7 @@ namespace Physics { class EntityBody; class EntityJoint; }
 namespace Animation { class EntityAnimator; class EntitySequence; }
 namespace Gameplay { class EntityMovement; class EntityLocomotion; class EntityNavigation; }
 namespace UI { class EntityHud; }
+namespace Net { class EntityNet; }
 class ParticleEmitter;
 
 class Entity
@@ -60,6 +61,9 @@ public:
     Gameplay::EntityNavigation navigation() const;
     // Its entity UI element: entity.hud().setText("Score: 3").
     UI::EntityHud hud() const;
+    // Replication and remote calls on it: entity.net().setVariable("hp", 90),
+    // entity.net().callServer("Open").
+    Net::EntityNet net() const;
 
 private:
     uint32_t m_id = 0;
@@ -90,6 +94,7 @@ public:
 #include <Engine/Gameplay/Locomotion.h>
 #include <Engine/Gameplay/Navigation.h>
 #include <Engine/UI/Hud.h>
+#include <Engine/Net/Rpc.h>
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
@@ -104,6 +109,7 @@ inline Gameplay::EntityMovement Entity::movement() const { return Gameplay::Enti
 inline Gameplay::EntityLocomotion Entity::locomotion() const { return Gameplay::EntityLocomotion(*this); }
 inline Gameplay::EntityNavigation Entity::navigation() const { return Gameplay::EntityNavigation(*this); }
 inline UI::EntityHud Entity::hud() const { return UI::EntityHud(*this); }
+inline Net::EntityNet Entity::net() const { return Net::EntityNet(*this); }
 
 // Engine::World::Entity: creating, finding and checking entities (World.md). The
 // submodule shares its name with the handle; inside Engine::World the handle is

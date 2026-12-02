@@ -1375,3 +1375,214 @@ TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, Mess
     Engine::detail::CallerScope scope(c2);
     CHECK(Engine::UI::Theme::preference() == Engine::UI::ThemePreference::Dark);
 }
+
+// ── Engine::Net (Net.md): Session, Replication, Rpc, Http ────────────────────
+// Nothing here opens a socket: no host/join/refreshLan, and Http only with an
+// empty URL (which never starts a request).
+#include <HorizonScene/Net/NetGameSession.h>
+#include <HorizonScene/Net/NetEvents.h>
+
+TEST_CASE("Engine::Net: the enums mirror NetGameSession's, one to one")
+{
+    using S = NetGameSession::Status;
+    using D = NetGameSession::DisconnectReason;
+    using Engine::Net::Session::SessionStatus;
+    using Engine::Net::Session::DisconnectReason;
+    CHECK(enumDesc(SessionStatus{}).entries.size() == 5);
+    CHECK(static_cast<int>(SessionStatus::Idle) == static_cast<int>(S::Idle));
+    CHECK(static_cast<int>(SessionStatus::Hosting) == static_cast<int>(S::Hosting));
+    CHECK(static_cast<int>(SessionStatus::Connecting) == static_cast<int>(S::Connecting));
+    CHECK(static_cast<int>(SessionStatus::Joined) == static_cast<int>(S::Joined));
+    CHECK(static_cast<int>(SessionStatus::Failed) == static_cast<int>(S::Failed));
+    CHECK(enumDesc(DisconnectReason{}).entries.size() == 6);
+    CHECK(static_cast<int>(DisconnectReason::Leave) == static_cast<int>(D::Leave));
+    CHECK(static_cast<int>(DisconnectReason::Timeout) == static_cast<int>(D::Timeout));
+    CHECK(static_cast<int>(DisconnectReason::Kicked) == static_cast<int>(D::Kicked));
+    CHECK(static_cast<int>(DisconnectReason::Rejected) == static_cast<int>(D::Rejected));
+    CHECK(static_cast<int>(DisconnectReason::VersionMismatch) == static_cast<int>(D::VersionMismatch));
+    CHECK(static_cast<int>(DisconnectReason::WrongProject) == static_cast<int>(D::WrongProject));
+    // The event's argument names the enum, and building the registry registered it.
+    const HorizonCode::EngineEventDesc* ev = HorizonCode::findEngineEvent("OnDisconnected");
+    REQUIRE(ev != nullptr);
+    REQUIRE(ev->args.size() == 1);
+    CHECK(ev->args[0].typeName == "engine:Net.Session.DisconnectReason");
+    (void)HE::api::registry();
+    HE::EnumDef def;
+    CHECK(HE::TypeRegistry::instance().getEnum("engine:Net.Session.DisconnectReason", def));
+    CHECK(def.entries.size() == 6);
+    CHECK(HorizonCode::findEngineEvent("OnLanSessionsChanged") != nullptr);
+}
+
+TEST_CASE("Engine::Net: offline answers, replicated variables and Http from C++, the registry and Lua")
+{
+    HorizonWorld world;
+    const auto id = static_cast<uint32_t>(world.createEntity("Crate"));
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        namespace Se = Engine::Net::Session;
+        CHECK(Se::isAuthority());
+        CHECK_FALSE(Se::isClient());
+        CHECK(Se::status() == Se::SessionStatus::Idle);
+        const Engine::Player me = Se::localPlayer();
+        CHECK(me.id() != 0u);
+        CHECK(Se::playerAt(0) == me);
+        CHECK(Se::playerAt(1).id() == 0u);
+        CHECK(me.name().empty());          // no roster offline
+        CHECK(me.ping() == 0.0f);
+        me.kick(3);                        // not the host of anything: a no-op
+        CHECK(Se::lanSessions().empty());
+        CHECK_FALSE(Engine::LanSession().isValid());
+
+        const Engine::Entity e(id);
+        namespace Re = Engine::Net::Replication;
+        CHECK(Re::declareVariable(e, "hp", 100, true));
+        CHECK(Re::declareVariable(e, "tag", "red"));          // a literal is a string
+        CHECK(e.net().declareVariable("spot", Engine::Vec3(1, 2, 3)));
+        CHECK(e.net().setVariable("hp", 90));
+        CHECK_FALSE(e.net().setVariable("hp", 1.5f));        // declared Int: refused
+        CHECK(Re::variableInt(e, "hp") == 90);
+        CHECK(e.net().variableString("tag") == "red");
+        CHECK(Re::variableVec3(e, "spot") == Engine::Vec3(1, 2, 3));
+        CHECK(e.net().hasVariable("tag"));
+        CHECK_FALSE(Re::hasVariable(e, "nope"));
+        CHECK(e.net().owner().id() == 0u);
+        CHECK(e.net().isLocallyControlled());
+        // No HorizonCode class on it: a local call has nobody to run it.
+        CHECK_FALSE(e.net().callServer("Open", 5, "north"));
+        CHECK(Engine::Net::Rpc::sender().id() == 0u);
+
+        const Engine::HttpRequest r = Engine::Net::Http::get("");   // never starts
+        CHECK_FALSE(r.isValid());
+        CHECK_FALSE(r.isDone());
+        CHECK(r.status() == 0);
+    }
+    CHECK(call("Net.Replication.variableInt", { Value::ofInt(static_cast<int>(id)), Value::ofString("hp") }).at(0).i == 0);
+    CHECK(HE::api::replacementHint("net.getVarInt") == "now Net.Replication.variableInt");
+    CHECK(HE::api::replacementHint("net.localCharacter") == "now Gameplay.Player.localCharacter");
+    CHECK(HE::api::find("Net.Session.kick")->params[0].type == HorizonCode::PinType::Ref);
+
+    ScriptContext ctx(world);
+    const std::string script =
+        "local e = Engine.Entity.new(" + std::to_string(id) + ")\n"
+        "local R = Engine.Net.Replication\n"
+        "_G._decl = R.declareVariable(e, 'speed', 1.5, false) and 1 or 0\n"
+        "_G._set = R.setVariable(e, 'speed', 3) and 1 or 0\n"     // an integer into a Float
+        "_G._speed = R.variable(e, 'speed')\n"
+        "e:net():declareVariable('aim', Engine.Vec3(4, 5, 6))\n"
+        "_G._aimY = R.variable(e, 'aim').y\n"
+        "_G._typed = R.variableInt(e, 'hp')\n"
+        "_G._has = e:net():hasVariable('aim') and 1 or 0\n"
+        "_G._none = R.variable(e, 'nope') == nil and 1 or 0\n"
+        "_G._rpc = e:net():callServer('Open', 5, Engine.Vec3(1, 2, 3)) and 1 or 0\n"
+        "_G._cc = e:net():callClient(Engine.Net.Session.localPlayer(), 'Open') and 1 or 0\n"
+        "local r = Engine.Net.Http.get('')\n"
+        "_G._valid = r:isValid() and 1 or 0\n"
+        "_G._idle = Engine.Net.Session.status() == Engine.Net.Session.SessionStatus.Idle and 1 or 0\n"
+        "_G._name = Engine.Net.Session.localPlayer():name()\n";
+    const bool ran = ctx.engine().exec(script.c_str());
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_decl") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_set") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_speed") == 3.0);
+    CHECK(ctx.engine().getGlobalNumber("_aimY") == 5.0);
+    CHECK(ctx.engine().getGlobalNumber("_typed") == 90.0);
+    CHECK(ctx.engine().getGlobalNumber("_has") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_none") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_rpc") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_cc") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_valid") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_idle") == 1.0);
+    CHECK(ctx.engine().getGlobalString("_name").empty());
+}
+
+TEST_CASE("Engine::Net: session and HTTP events reach HorizonCode and Lua with typed values")
+{
+    using namespace HorizonCode;
+    HorizonWorld world;
+    // The Game Instance: OnPlayerJoined -> who := Player, OnDisconnected -> why := Reason.
+    Graph g;
+    Variable who; who.name = "who"; who.type = PinType::Ref; g.variables.push_back(who);
+    Variable why; why.name = "why"; why.type = PinType::Enum; why.typeName = "engine:Net.Session.DisconnectReason";
+    g.variables.push_back(why);
+    auto setOn = [&](const char* event, const char* var, PinType t, const char* typeName) {
+        Node ev; ev.type = NodeType::Event; ev.s = event;
+        const int e = g.addNode(std::move(ev));
+        Node sv; sv.type = NodeType::SetVariable; sv.s = var; sv.propType = t;
+        if (typeName) sv.typeName = typeName;
+        const int s = g.addNode(std::move(sv));
+        REQUIRE(g.connect(e, 0, s, 0));
+        return std::pair<int, int>{ e, s };
+    };
+    const auto joined = setOn("OnPlayerJoined", "who", PinType::Ref, nullptr);
+    g.findNode(joined.first)->hasArg = true;                // a one-value event, as the editor makes it
+    g.findNode(joined.first)->propType = PinType::Ref;
+    REQUIRE(g.connect(joined.first, 1, joined.second, 2));
+    // …then valid := Is Valid(Player): a remote player is a valid reference.
+    Variable valid; valid.name = "valid"; valid.type = PinType::Bool; g.variables.push_back(valid);
+    Node isv; isv.type = NodeType::IsValid;
+    const int iv = g.addNode(std::move(isv));
+    Node sv2; sv2.type = NodeType::SetVariable; sv2.s = "valid"; sv2.propType = PinType::Bool;
+    const int s2 = g.addNode(std::move(sv2));
+    REQUIRE(g.connect(joined.second, 1, s2, 0));
+    REQUIRE(g.connect(joined.first, 1, iv, 0));
+    REQUIRE(g.connect(iv, 1, s2, 2));
+    const auto gone = setOn("OnDisconnected", "why", PinType::Enum, "engine:Net.Session.DisconnectReason");
+    REQUIRE(signatureOf(*g.findNode(gone.first)).dataOuts.size() == 1);
+    REQUIRE(g.connect(gone.first, 1, gone.second, 2));
+    Runtime rt;
+    const InstanceId gi = rt.setGameInstance(std::move(g));
+    REQUIRE(gi != 0);
+
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("lobby",
+        "local M = {}\n"
+        "function M.onPlayerJoined(self, p) _G._p = p.id; _G._pn = p:name() end\n"
+        "function M.onDisconnected(self, r) _G._r = r end\n"
+        "function M.onLanSessionsChanged(self) _G._lan = (_G._lan or 0) + 1 end\n"
+        "function M.onHttpResponse(self, req) _G._req = req.id; _G._ok = req:isDone() and 1 or 0 end\n"
+        "return M\n"));
+    const auto ent = world.createEntity("Lobby");
+    const auto lua = ctx.createInstance("lobby", ent);
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+    const NetEvents::InstanceMap instances{ { static_cast<uint32_t>(ent), lua } };
+
+    NetGameSession::Event ev;
+    ev.kind = NetGameSession::Event::Kind::PlayerJoined;
+    ev.player = 7;
+    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances, nullptr);
+    ev = {};
+    ev.kind = NetGameSession::Event::Kind::Disconnected;
+    ev.reason = static_cast<int>(NetGameSession::DisconnectReason::Kicked);
+    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances, nullptr);
+    ev = {};
+    ev.kind = NetGameSession::Event::Kind::LanSessionsChanged;
+    NetEvents::dispatch(ev, &rt, &world, &ctx, &instances, nullptr);
+    NetEvents::dispatchHttp(42, &rt, &world, &ctx, &instances);
+
+    // A joining player is a remote Player, the same handle the Session rows answer.
+    const uint32_t seven = HE::api::net::remotePlayerHandle(7);
+    CHECK(rt.getVariable(gi, "who").ref == seven);
+    CHECK(rt.getVariable(gi, "valid").b);
+    CHECK(ctx.engine().getGlobalString("_pn").empty());        // a handle object, its members work
+    CHECK(ctx.engine().getGlobalNumber("_ok") == 0.0);
+    CHECK(rt.getVariable(gi, "why").i == static_cast<int>(Engine::Net::Session::DisconnectReason::Kicked));
+    CHECK(ctx.lastError().empty());
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_p")) == seven);
+    CHECK(ctx.engine().getGlobalNumber("_r") == 2.0);
+    CHECK(ctx.engine().getGlobalNumber("_lan") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_req") == 42.0);
+    HE::api::Ctx c;
+    CHECK(HE::api::net::rosterOf(c, seven) == 7);
+
+    // What decides that a LAN list changed: the rows a lobby shows.
+    using Browser = HE::Net::LanBeacon::Browser;
+    std::vector<Browser::Session> list(1);
+    list[0].hostName = "Ana";
+    list[0].participants = 1;
+    const std::string before = NetGameSession::lanListSignature(list);
+    list[0].participants = 2;
+    CHECK(NetGameSession::lanListSignature(list) != before);
+    CHECK(NetGameSession::lanListSignature({}) != before);
+}

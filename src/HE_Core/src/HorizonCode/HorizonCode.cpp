@@ -2893,8 +2893,8 @@ const std::vector<EngineEventDesc>& engineEvents()
         // window still exists; the widgets that hung in it are already gone.
         { "OnWindowClosed",       "onWindowClosed",       P::Int,    true  },
         // An HTTP request this application started has been answered. Int
-        // payload: the TICKET http.get/http.post handed back, because an event
-        // carries one value and a response is four — the readers say the rest.
+        // payload: the HttpRequest Net.Http.get/post handed back; its readers
+        // say the rest (Net.Http.HttpRequest.*).
         { "OnHttpResponse",       "onHttpResponse",       P::Int,    true  },
         // A path this application watched has appeared, vanished or changed.
         // String payload: the path, spelled the way fs.watch was called — an
@@ -2947,22 +2947,25 @@ const std::vector<EngineEventDesc>& engineEvents()
         // to know who is in the session asks net.playerCount instead of holding
         // six handlers of its own.
         //
-        // The Int on the two player events is the PlayerId — the id that is
-        // minted once per join and never handed out twice, so a score keyed on
-        // it cannot be inherited by whoever gets the connection next. Fires on
-        // the HOST only; a client hears OnConnected/OnDisconnected about itself.
-        { "OnPlayerJoined",       "onPlayerJoined",       P::Int,    false },
-        { "OnPlayerLeft",         "onPlayerLeft",         P::Int,    false },
-        // The client's own two. OnDisconnected's Int is the reason: 0 Leave,
-        // 1 Timeout, 2 Kicked, 3 Rejected, 4 VersionMismatch, 5 WrongProject.
-        // A kick arrives as OnCheatDetected FIRST and OnDisconnected(2) after,
-        // so a handler that wants to say WHY has the ticket by then.
+        // The player events carry the Player (Net.Session, Thema 360): the
+        // Gameplay handle, an object reference like OnPossessed's. Fires on the
+        // HOST only; a client hears OnConnected/OnDisconnected about itself.
+        { "OnPlayerJoined",       "onPlayerJoined",       P::Ref,    false },
+        { "OnPlayerLeft",         "onPlayerLeft",         P::Ref,    false },
+        // The client's own two. OnDisconnected's Reason is the enum
+        // Net.Session.DisconnectReason. A kick arrives as OnCheatDetected FIRST
+        // and OnDisconnected(Kicked) after, so a handler that wants to say WHY
+        // has the ticket by then.
         { "OnConnected",          "onConnected",          P::Exec,   false },
-        { "OnDisconnected",       "onDisconnected",       P::Int,    false },
+        { "OnDisconnected",       "onDisconnected",       P::Exec,   false,
+          { { "Reason", P::Enum, false, "engine:Net.Session.DisconnectReason" } } },
         // The session itself opening and closing. Both sides hear the end; only
         // the host hears the start, because only the host has one to start.
         { "OnSessionStarted",     "onSessionStarted",     P::Exec,   false },
         { "OnSessionEnded",       "onSessionEnded",       P::Exec,   false },
+        // The LAN browser's list gained, lost or updated a session after Refresh
+        // LAN Sessions: read it again (Net.Session.lanSessions).
+        { "OnLanSessionsChanged", "onLanSessionsChanged", P::Exec,   false },
         { "OnLevelLoaded",        "onLevelLoaded",        P::Exec,   false },
         { "OnLevelUnloaded",      "onLevelUnloaded",      P::Exec,   false },
         // Physics contacts on an Entity class (Physics.Body, Thema 360). The OTHER

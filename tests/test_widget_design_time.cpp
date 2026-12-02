@@ -198,11 +198,11 @@ TEST_CASE("Design-time callApi: allowed rows answer, refused ones are listed onc
     CHECK(refused.empty());
 
     CHECK(call(0, "fs.writeText", {}).empty());
-    CHECK(call(0, "http.get", {}).empty());
+    CHECK(call(0, "Net.Http.get", {}).empty());
     CHECK(call(0, "fs.writeText", {}).empty());   // twice
     REQUIRE(refused.size() == 2);
     CHECK(refused[0] == "fs.writeText");
-    CHECK(refused[1] == "http.get");
+    CHECK(refused[1] == "Net.Http.get");
 }
 
 // The whole thing on one widget, built from the DOCUMENT: PreConstruct sets a

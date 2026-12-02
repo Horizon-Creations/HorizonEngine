@@ -747,7 +747,7 @@ void drawVariableDetails(HC::Graph& graph, const std::vector<HC::InheritedVariab
 		// THIS CHECKBOX IS THE WHOLE DECLARATION. Nothing else has to be
 		// written: the session reads the variable out of the interpreter and
 		// sends it (Runtime::replicatedVariablesOf). A Lua or Python script has
-		// to say horizon.net.declareVar because its variables are invisible to
+		// to say Engine.Net.Replication.declareVariable because its variables are invisible to
 		// the engine; a graph does not.
 		//
 		// A Ref can never travel — an object handle names nothing on the other
@@ -1665,7 +1665,8 @@ void LevelScriptPanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2& 
 		                                                  "OnEnterWater", "OnLeaveWater", "OnJointBroken",
 		                                                  "OnPlayerJoined", "OnPlayerLeft",
 		                                                  "OnConnected", "OnDisconnected",
-		                                                  "OnSessionStarted", "OnSessionEnded" };
+		                                                  "OnSessionStarted", "OnSessionEnded",
+		                                                  "OnLanSessionsChanged", "OnHttpResponse" };
 		bool edited = false;
 		drawGraphBody(ctx.world->levelScript(), kEvents, /*allowCustomEvents=*/false, "Level Script",
 		              "Reacts to world events.", ctx.contentManager, ctx.gameInstanceGraph, edited);
@@ -1720,7 +1721,7 @@ void GameInstancePanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2&
 			// here and not in any level.
 			"OnPlayerJoined", "OnPlayerLeft",
 			"OnConnected", "OnDisconnected",
-			"OnSessionStarted", "OnSessionEnded",
+			"OnSessionStarted", "OnSessionEnded", "OnLanSessionsChanged",
 			// A body went into the water or came out of it (World.Water); any
 			// entity, so a splash or a drowning timer can live in one place.
 			"OnEnterWater", "OnLeaveWater",

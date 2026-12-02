@@ -59,3 +59,7 @@
 #include <Engine/UI/Theme.h>
 #include <Engine/UI/Cursor.h>
 #include <Engine/UI/Dialog.h>
+#include <Engine/Net/Session.h>
+#include <Engine/Net/Replication.h>
+#include <Engine/Net/Rpc.h>
+#include <Engine/Net/Http.h>

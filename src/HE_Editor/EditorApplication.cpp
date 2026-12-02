@@ -5639,6 +5639,12 @@ void EditorApplication::dispatchNetEvents()
 		                    m_scriptContext.get(), &m_scriptInstances,
 		                    logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
 
+	// The packaged game's HTTP drain (GameApplication::dispatchNetEvents), so a
+	// request made in Play is answered in Play too.
+	for (int ticket = 0; HE::api::http::takeFinished(ticket);)
+		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_editorWorld.get(),
+		                        m_scriptContext.get(), &m_scriptInstances);
+
 	// The same OnRep drain the packaged game has, in the same place — a handler
 	// that works in the preview has to work in the shipped build (plan §6.4).
 	if (PropertyReplicator* props = m_netSession.properties())

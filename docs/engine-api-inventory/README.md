@@ -282,7 +282,7 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 6. done — Gameplay (automatic Player), step 6b; PlayerId → Player is the Net step's
 7. done — Audio + Input (input events carry the Player), step 7a. Checkpoint.
 8. done — UI (widget, ui, theme, dialog, cursor), step 8
-9. Net + Http
+9. done — Net + Http, step 9
 10. AntiCheat + Storage (save, prefs, fs, db)
 11. Platform (hardware, app, window, clipboard, process)
 12. Scripting (hc, events). Checkpoint.
@@ -352,3 +352,10 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Events:** OnHovered/OnMouseEnter → `OnHoverEnter`, OnUnhovered/OnMouseLeave → `OnHoverExit` (WidgetManager fired both pairs back to back); old graphs load as the new names (`nodeFromJsonObj`). Native `UI::Widget` has the whole widget event table with a `WidgetElement` sender (`detail::widgetElementOfCaller`, embed ids shifted via `WidgetManager::hostElementId`) and `onAnimationFinished(element, WidgetProperty)`.
 - **Open:** HorizonCode widget Event nodes stay bound to an element (no Element output pin) and OnAnimationFinished still carries the property NAME there (String); `Widget::ofScript` (deferred in UI.md); the HC "self" default covers the clip rows, `child` and `element` only; widget events do not reach Lua/Python (they never did). `stopAnimation` lost its "empty = whole element" form (enum has no empty value; `Widget.stopAllAnimations` covers the widget).
 
+### Done: Net + Http, step 9
+- **Rows (57):** `Net.Session.*` (21 + `lanSessions` + `LanSession.{name,players}`; `kick(player, reasonCode)`), `Net.Replication.*` (18: `owner`, `isLocallyControlled`, five typed `declareVariable<T>`/`setVariable<T>` rows (C++ also has the overloaded `declareVariable`/`setVariable`; a script variable now refuses a value of another type, offline and in `PropertyReplicator`), `variable<T>`, `hasVariable`), `Net.Rpc.{callServer,callClient,callAllClients,setAllowAnyClient,sender}` (call* are Thunk rows, variadic in C++ `RpcArg`, Lua, Python), `Net.Http.{get,post,isAvailable}` + `HttpRequest.{isValid,isDone,isOk,status,body,error,forget}`. Headers `Engine/Net/{Session,Replication,Rpc,Http}.h`; impl `src/Engine/Net.cpp`.
+- **Gone:** every `net.*` and `http.*` row (`net.localCharacter` → `Gameplay.Player.localCharacter`), the `net`/`http` script groups, the `horizon.net.call*` overrides. Lua/Python have dynamic `Engine.Net.Replication.{declareVariable,setVariable,variable}` (a number takes the declared type) and variadic `Engine.Net.Rpc.call*` (Vec3 and handle objects cross).
+- **Player:** `HE::api::net::{playerHandle,rosterOf}`: this machine's roster id is `controllerAt(0)`, every other player the roster id with `kRemotePlayerTag` (`shortcut:` in EngineApi.h). `player.name()/ping()/kick()` via `EngineHandle::members`; `entity.net()` spans Replication + Rpc via a named view (`"Net.Replication:net"`), `HandleRole::name` is what Lua, Python and the `--api-direct` member check read.
+- **Handles/enums:** `HttpRequest`, `LanSession` (row + 1, valid until the list changes); `SessionStatus`, `DisconnectReason` (tested 1:1 against NetGameSession).
+- **Events:** OnPlayerJoined/Left carry the Player (Ref), OnDisconnected the enum (args form), new `OnLanSessionsChanged` (`NetGameSession` compares `lanListSignature` each update), OnHttpResponse now reaches the level script and Lua/Python (`NetEvents::dispatchHttp`, drained in the editor's Play too). Native `Scripting::Object::on{PlayerJoined,PlayerLeft,Connected,Disconnected,SessionStarted,SessionEnded,LanSessionsChanged,HttpResponse}`. Python hooks are camelCase like C++ (`onPlayerJoined`, `onRep_<name>`).
+- **Open:** AntiCheat rows, `onCheatDetected` and the Player's anti-cheat members are queue item 10; the C ABI (`HeNetServices`, `IGameLogic` net hooks) is item 13.

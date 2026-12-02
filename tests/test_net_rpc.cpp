@@ -293,7 +293,7 @@ HorizonCode::Graph callerClass(std::uint8_t runOn = (std::uint8_t)RunOn::Server,
 // station here — the Lua one needs a ScriptContext and gets its own case.
 struct Delivered {
     int      count        = 0;
-    PlayerId senderDuring = kNoPlayer;   // net.rpcSender WHILE the call ran
+    PlayerId senderDuring = kNoPlayer;   // Net.Rpc.sender WHILE the call ran
     PlayerId senderAfter  = kNoPlayer;   // …and after the drain loop ended
 };
 Delivered deliver(Peer& p) {
@@ -966,7 +966,7 @@ TEST_CASE("rpc: a Lua script on the client triggers a HorizonCode function on th
     REQUIRE(client.session->status() == NetGameSession::Status::Joined);
 
     // The client's Lua context, wired the way an application wires one — which
-    // includes the session, without which every horizon.net.* row answers its
+    // includes the session, without which every Engine.Net.* row answers its
     // offline default.
     ScriptContext lua(*client.world);
     ScriptContext::HostServices hs;
@@ -979,7 +979,7 @@ TEST_CASE("rpc: a Lua script on the client triggers a HorizonCode function on th
     const std::string src =
         "Knock = {}\n"
         "function Knock:pull(e)\n"
-        "  return horizon.net.callServer(e, 'Open', 5)\n"
+        "  return Engine.Net.Rpc.callServer(e, 'Open', 5)\n"
         "end\n"
         "return Knock\n";
     REQUIRE(lua.loadScript("knock", src));

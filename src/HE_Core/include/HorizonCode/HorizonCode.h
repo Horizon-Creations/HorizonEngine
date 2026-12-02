@@ -1006,6 +1006,10 @@ struct EngineEventDesc
     // items are the arguments in order. Empty for every one-value event.
     std::vector<FuncParam> args = {};
 };
+// A reference with this bit names something the engine hands out that is no
+// instance here: a remote player (Engine::Net, HE::api::net::remotePlayerHandle).
+// Is Valid answers true for it; nothing else resolves it to an object.
+inline constexpr uint32_t kRemoteRefTag = 0x40000000u;
 // The single Value a several-argument event travels as (EngineEventDesc::args).
 inline Value eventArgs(std::vector<Value> values)
 {

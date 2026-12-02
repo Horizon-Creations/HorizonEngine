@@ -631,6 +631,34 @@ static HorizonCode::Value luaGuessValue(lua_State* L, int idx, int depth)
     if (!lua_istable(L, idx)) return V{};
 
     const int t = lua_absindex(L, idx);
+    // The public API's objects: an Engine.Vec3 (x, y, z) and a handle (its id).
+    if (lua_getmetatable(L, t))
+    {
+        lua_pop(L, 1);
+        lua_getfield(L, t, "x");
+        const bool isVec = lua_isnumber(L, -1);
+        lua_pop(L, 1);
+        if (isVec)
+        {
+            float xyz[3] = { 0.0f, 0.0f, 0.0f };
+            const char* names[3] = { "x", "y", "z" };
+            for (int k = 0; k < 3; ++k)
+            {
+                lua_getfield(L, t, names[k]);
+                xyz[k] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            return V::ofVec3({ xyz[0], xyz[1], xyz[2] });
+        }
+        lua_getfield(L, t, "id");
+        if (lua_isinteger(L, -1))
+        {
+            const int id = static_cast<int>(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+            return V::ofInt(id);
+        }
+        lua_pop(L, 1);
+    }
     // A map, in the shape luaPushFieldValue writes and luaToStructValue reads:
     // the pairs plus `__keys` carrying the authored ORDER, which a plain table
     // would lose (Memory `horizoncode-containers`).
@@ -683,35 +711,93 @@ static std::vector<HorizonCode::Value> luaVarargs(lua_State* L, int from)
     return out;
 }
 
-// horizon.net.callServer(entity, "fn", …)
+// A handle argument: its object (Engine.Entity, Engine.Player …) or the bare id.
+static lua_Integer luaHandleArg(lua_State* L, int idx)
+{
+    if (!lua_istable(L, idx)) return luaL_checkinteger(L, idx);
+    lua_getfield(L, idx, "id");
+    const lua_Integer id = lua_tointeger(L, -1);
+    lua_pop(L, 1);
+    return id;
+}
+
+// Engine.Net.Rpc.callServer(entity, "fn", …)
 static int lua_net_callServer(lua_State* L)
 {
     HE::api::Ctx c = apiCtx(L);
-    const int entity = static_cast<int>(luaL_checkinteger(L, 1));
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* fn   = luaL_checkstring(L, 2);
     lua_pushboolean(L, HE::api::net::callServer(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
     return 1;
 }
 
-// horizon.net.callClient(player, entity, "fn", …)
+// Engine.Net.Rpc.callClient(player, entity, "fn", …)
 static int lua_net_callClient(lua_State* L)
 {
     HE::api::Ctx c = apiCtx(L);
-    const int player = static_cast<int>(luaL_checkinteger(L, 1));
-    const int entity = static_cast<int>(luaL_checkinteger(L, 2));
+    const int player = HE::api::net::rosterOf(c, static_cast<uint32_t>(luaHandleArg(L, 1)));
+    const int entity = static_cast<int>(luaHandleArg(L, 2));
     const char* fn   = luaL_checkstring(L, 3);
     lua_pushboolean(L, HE::api::net::callClient(c, player, entity, fn, luaVarargs(L, 4)) ? 1 : 0);
     return 1;
 }
 
-// horizon.net.callAllClients(entity, "fn", …)
+// Engine.Net.Rpc.callAllClients(entity, "fn", …)
 static int lua_net_callAllClients(lua_State* L)
 {
     HE::api::Ctx c = apiCtx(L);
-    const int entity = static_cast<int>(luaL_checkinteger(L, 1));
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* fn   = luaL_checkstring(L, 2);
     lua_pushboolean(L, HE::api::net::callAllClients(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
     return 1;
+}
+
+// Engine.Net.Replication.declareVariable(entity, "name", initial, notify): the
+// one function C++'s overloads are; the type is the initial value's.
+static int lua_net_declareVariable(lua_State* L)
+{
+    HE::api::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
+    const char* name = luaL_checkstring(L, 2);
+    const HorizonCode::Value v = luaGuessValue(L, 3, 0);
+    lua_pushboolean(L, HE::api::net::declareVarValue(c, entity, name, v, lua_toboolean(L, 4) != 0) ? 1 : 0);
+    return 1;
+}
+
+// Engine.Net.Replication.setVariable(entity, "name", value)
+static int lua_net_setVariable(lua_State* L)
+{
+    HE::api::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
+    const char* name = luaL_checkstring(L, 2);
+    lua_pushboolean(L, HE::api::net::setVarValue(c, entity, name, luaGuessValue(L, 3, 0)) ? 1 : 0);
+    return 1;
+}
+
+// Engine.Net.Replication.variable(entity, "name"): whatever type it was declared
+// with; nil when it is not declared.
+static int lua_net_variable(lua_State* L)
+{
+    HE::api::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
+    const HorizonCode::Value v = HE::api::net::varValue(c, entity, luaL_checkstring(L, 2));
+    switch (v.type)
+    {
+        case HorizonCode::PinType::Bool:   lua_pushboolean(L, v.b ? 1 : 0); return 1;
+        case HorizonCode::PinType::Int:    lua_pushinteger(L, v.i); return 1;
+        case HorizonCode::PinType::Float:  lua_pushnumber(L, v.f); return 1;
+        case HorizonCode::PinType::String: lua_pushstring(L, v.s.c_str()); return 1;
+        case HorizonCode::PinType::Vec3:
+            lua_getglobal(L, "Engine");
+            lua_getfield(L, -1, "Vec3");
+            lua_getfield(L, -1, "new");
+            lua_pushnumber(L, v.v3.x); lua_pushnumber(L, v.v3.y); lua_pushnumber(L, v.v3.z);
+            lua_call(L, 3, 1);
+            lua_replace(L, -3);
+            lua_pop(L, 1);
+            return 1;
+        default: lua_pushnil(L); return 1;
+    }
 }
 
 // Expose namespaced HE::api entries as nested tables: horizon.<group>.<fn>.
@@ -741,22 +827,6 @@ static void registerEngineApiGroups(lua_State* L)
         lua_pop(L, 1);                                     // [horizon]
     }
 
-    // AFTER the loop, so these replace the generic closures the registry rows
-    // produced. The rows still exist and still work — a graph uses them — but
-    // from Lua the variadic form is the only one worth having, and two
-    // functions of the same name would be a coin toss decided by iteration
-    // order.
-    lua_getfield(L, -1, "net");                            // [horizon, net?]
-    if (lua_istable(L, -1))
-    {
-        lua_pushcfunction(L, lua_net_callServer);
-        lua_setfield(L, -2, "callServer");
-        lua_pushcfunction(L, lua_net_callClient);
-        lua_setfield(L, -2, "callClient");
-        lua_pushcfunction(L, lua_net_callAllClients);
-        lua_setfield(L, -2, "callAllClients");
-    }
-    lua_pop(L, 1);                                         // [horizon]
 
     lua_pop(L, 1);                                         // []
 }
@@ -810,6 +880,28 @@ static void registerEngineApi(lua_State* L)
         lua_setfield(L, -2, id.substr(dot + 1).c_str());
         lua_pop(L, 1);                                     // [Engine]
     }
+    // AFTER the rows, so these replace their generic closures: a remote call's
+    // arguments are whatever the called function takes (the rows declare none),
+    // and a script's replicated variable has the one dynamic form C++'s
+    // overloads are. The typed rows stay, for graphs and for explicit typing.
+    {
+        struct Hand { const char* path; const char* name; lua_CFunction fn; };
+        static const Hand kHand[] = {
+            { "Net.Rpc", "callServer", lua_net_callServer },
+            { "Net.Rpc", "callClient", lua_net_callClient },
+            { "Net.Rpc", "callAllClients", lua_net_callAllClients },
+            { "Net.Replication", "declareVariable", lua_net_declareVariable },
+            { "Net.Replication", "setVariable", lua_net_setVariable },
+            { "Net.Replication", "variable", lua_net_variable },
+        };
+        for (const Hand& h : kHand)
+        {
+            luaWalkPath(L, h.path);                        // [Engine, sub]
+            lua_pushcfunction(L, h.fn);
+            lua_setfield(L, -2, h.name);
+            lua_pop(L, 1);                                 // [Engine]
+        }
+    }
     // Engine.Vec3, then the handles (HE::api::engineHandles): Engine.Entity is the
     // object a script holds for an entity. Its own submodule's rows
     // (World.Entity.isValid …) are methods; every other submodule whose rows take
@@ -838,11 +930,15 @@ static void registerEngineApi(lua_State* L)
             "function V:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end\n"
             "function V:cross(b) return V.new(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end\n"
             "function V:normalized() local l = self:length(); if l == 0 then return V.new() end; return self / l end\n"
-            "local function view(owner, module)\n"
+            // One view may span several submodules (e:net() = Net.Replication + Net.Rpc).
+            "local function view(owner, ...)\n"
+            "  local modules = { ... }\n"
             "  return setmetatable({}, { __index = function(_, k)\n"
-            "    local f = module[k]\n"
-            "    if f == nil then return nil end\n"
-            "    return function(_, ...) return f(owner, ...) end\n"
+            "    for _, module in ipairs(modules) do\n"
+            "      local f = module[k]\n"
+            "      if f ~= nil then return function(_, ...) return f(owner, ...) end end\n"
+            "    end\n"
+            "    return nil\n"
             "  end })\n"
             "end\n";
         for (const HE::api::EngineHandle& h : HE::api::engineHandles())
@@ -855,26 +951,43 @@ static void registerEngineApi(lua_State* L)
                    "  E.__eq = function(a, b) return a.id == b.id end\n"
                    "  E.__tostring = function(a) return '" + H + "(' .. tostring(a.id) .. ')' end\n"
                    "  function E.new(id) return setmetatable({ id = id }, E) end\n";
-            std::vector<std::string> views;
+            // view member → the submodules it holds, in registry order.
+            std::vector<std::pair<std::string, std::vector<std::string>>> views;
             for (const HE::api::ApiFn& fn : HE::api::registry())
             {
                 const HE::api::HandleRole role = HE::api::handleRoleOf(fn);
                 if (role.handle != &h || role.form == HE::api::HandleForm::None) continue;
                 const std::string id = fn.id;
-                const auto last = id.rfind('.');
-                const std::string path = id.substr(0, last), name = id.substr(last + 1);
+                const std::string path = id.substr(0, id.rfind('.'));
                 if (role.form == HE::api::HandleForm::Method)
-                    src += "  E." + name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
-                else if (std::find(views.begin(), views.end(), path) == views.end())
                 {
-                    views.push_back(path);
-                    std::string method = path.substr(path.rfind('.') + 1);
-                    method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
-                    src += "  E." + method + " = function(self) return view(self, Engine." + path + ") end\n";
+                    src += "  E." + role.name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
+                    continue;
                 }
+                auto v = std::find_if(views.begin(), views.end(), [&](const auto& x){ return x.first == role.name; });
+                if (v == views.end()) v = views.insert(views.end(), { role.name, {} });
+                if (std::find(v->second.begin(), v->second.end(), path) == v->second.end()) v->second.push_back(path);
+            }
+            for (const auto& [method, paths] : views)
+            {
+                src += "  E." + method + " = function(self) return view(self";
+                for (const std::string& p : paths) src += ", Engine." + p;
+                src += ") end\n";
             }
             src += "end\n";
         }
+        // e:net():callClient(player, fn, …): the one view call whose entity is not
+        // the first argument (Rpc.callClient takes the player first).
+        src += "do\n"
+               "  local netView = Engine.Entity.net\n"
+               "  if netView then\n"
+               "    Engine.Entity.net = function(self)\n"
+               "      local v = netView(self)\n"
+               "      return setmetatable({ callClient = function(_, player, ...)\n"
+               "        return Engine.Net.Rpc.callClient(player, self, ...) end }, { __index = v })\n"
+               "    end\n"
+               "  end\n"
+               "end\n";
         if (luaL_dostring(L, src.c_str()) != LUA_OK)
         {
             HE_LOG_WARN(Script, "ScriptContext: Engine handle bootstrap failed: %s",

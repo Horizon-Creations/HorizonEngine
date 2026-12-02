@@ -3577,12 +3577,12 @@ const Finished* look(int ticket)
 } // namespace
 
 int get(Ctx&, const std::string& url)
-{ return start("http.get", url, "GET", {}, {}); }
+{ return start("Net.Http.get", url, "GET", {}, {}); }
 
 int post(Ctx&, const std::string& url, const std::string& contentType,
          const std::string& body)
 {
-    return start("http.post", url, "POST",
+    return start("Net.Http.post", url, "POST",
                  contentType.empty() ? std::string("application/json") : contentType, body);
 }
 
@@ -3864,11 +3864,11 @@ std::string playerName(Ctx& c, int player)
 float ping(Ctx& c, int player)
 { NetGameSession* s = live(c); return s ? s->pingMs(pid(player)) : 0.0f; }
 
-void kick(Ctx& c, int player)
+void kick(Ctx& c, int player, int reasonCode)
 {
     NetGameSession* s = live(c);
     if (!s || !s->isAuthority()) return;
-    s->kick(pid(player));
+    s->kick(pid(player), reasonCode);
 }
 
 int ownerOf(Ctx& c, int entity)
@@ -3945,7 +3945,8 @@ bool setVar(Ctx& c, int entity, const std::string& name, const HorizonCode::Valu
     auto* rvc = c.world->registry().try_get<ReplicatedVarsComponent>(e);
     if (!rvc) return false;
     HorizonCode::Value* slot = rvc->find(name);
-    if (!slot) return false;
+    // The declared type is the variable's, offline as in a session.
+    if (!slot || slot->type != v.type) return false;
     *slot = v;
     return true;
 }
@@ -4098,6 +4099,55 @@ bool hasVar(Ctx& c, int entity, const std::string& name)
     if (PropertyReplicator* p = props(c)) return p->hasVar(e, name);
     const auto* rvc = c.world->registry().try_get<ReplicatedVarsComponent>(e);
     return rvc && rvc->find(name) != nullptr;
+}
+
+bool declareVarValue(Ctx& c, int entity, const std::string& name,
+                     const HorizonCode::Value& initial, bool notify)
+{
+    if (initial.kind() != HorizonCode::ContainerKind::None) return false;
+    return declareVar(c, entity, name, initial, notify);
+}
+
+HorizonCode::Value varValue(Ctx& c, int entity, const std::string& name)
+{
+    // "Not declared" is an Exec value: no type a variable can have.
+    HorizonCode::Value none;
+    none.type = HorizonCode::PinType::Exec;
+    const entt::entity e = varEntity(c, entity);
+    HorizonCode::Value out;
+    if (e == entt::null || name.empty()) return none;
+    if (PropertyReplicator* p = props(c)) return p->getVar(e, name, out) ? out : none;
+    const auto* rvc = c.world->registry().try_get<ReplicatedVarsComponent>(e);
+    const HorizonCode::Value* v = rvc ? rvc->find(name) : nullptr;
+    return v ? *v : none;
+}
+
+bool setVarValue(Ctx& c, int entity, const std::string& name, HorizonCode::Value v)
+{
+    using P = HorizonCode::PinType;
+    // A script's number has no declared type: it takes the variable's.
+    const HorizonCode::Value cur = varValue(c, entity, name);
+    if (cur.type == P::Float && v.type == P::Int)      v = HorizonCode::Value::ofFloat(static_cast<float>(v.i));
+    else if (cur.type == P::Int && v.type == P::Float) v = HorizonCode::Value::ofInt(static_cast<int>(v.f));
+    return setVar(c, entity, name, v);
+}
+
+std::uint32_t playerHandle(Ctx& c, int roster)
+{
+    if (roster <= 0) return 0u;
+    if (roster == localPlayer(c))
+        if (const std::uint32_t local = player::controllerAt(0)) return local;
+    return remotePlayerHandle(static_cast<std::uint32_t>(roster));
+}
+
+int rosterOf(Ctx& c, std::uint32_t p)
+{
+    if (p == 0u) return 0;
+    if (p & kRemotePlayerTag) return static_cast<int>(p & ~kRemotePlayerTag);
+    // Every local Player is this machine; the session knows it by one roster id.
+    for (int i = 0, n = player::localPlayerCount(); i < n; ++i)
+        if (player::controllerAt(i) == p) return localPlayer(c);
+    return 0;
 }
 } // namespace net
 
@@ -8322,6 +8372,195 @@ const std::vector<ApiFn>& registry()
                 [](Ctx&, const VV&){ return VV{ Value::ofString(Dg::pickFolder()) }; });
         }
 
+        // Engine::Net: sessions, replicated variables, remote calls and HTTP
+        // (Net.md). A player is the Gameplay handle (a Ref pin, like the Player
+        // rows); an HttpRequest and a LanSession are Ints.
+        {
+            namespace Se = ::Engine::Net::Session;
+            namespace Re = ::Engine::Net::Replication;
+            namespace Rp = ::Engine::Net::Rpc;
+            namespace Ht = ::Engine::Net::Http;
+            namespace Hr = ::Engine::Net::Http::HttpRequest;
+            namespace Ls = ::Engine::Net::Session::LanSession;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam playerIn = handleP("player", "Player", P::Ref);
+            const ApiParam entityIn = handleP("entity", "Entity", P::Int);
+            const ApiParam requestIn = handleP("request", "HttpRequest", P::Int);
+            const ApiParam lanIn = handleP("session", "LanSession", P::Int);
+            auto pl = [](const VV& a, size_t k) { return ::Engine::Player(aR(a, k)); };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            auto req = [](const VV& a) { return ::Engine::HttpRequest(static_cast<uint32_t>(aI(a, 0))); };
+            auto pOut = [](::Engine::Player p) { return VV{ Value::ofRef(p.id()) }; };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+            auto S = [](std::string v) { return VV{ Value::ofString(std::move(v)) }; };
+            // OnDisconnected carries this enum; no row does, so register it here.
+            (void)engineEnumKey<Se::DisconnectReason>();
+
+            // Session: opening, joining, the LAN list and the roster.
+            row("Net.Session.host", "Session", true, { {"port", P::Int}, {"displayName", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::host(aI(a, 0), aS(a, 1))); });
+            row("Net.Session.joinDirect", "Session", true,
+                { {"address", P::String}, {"port", P::Int}, {"code", P::String}, {"displayName", P::String} },
+                {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::joinDirect(aS(a, 0), aI(a, 1), aS(a, 2), aS(a, 3))); });
+            row("Net.Session.joinLan", "Session", true,
+                { {"index", P::Int}, {"code", P::String}, {"displayName", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::joinLan(aI(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Net.Session.leave", "Session", true, {}, {}, [](Ctx&, const VV&){ Se::leave(); return VV{}; });
+            row("Net.Session.status", "Session", false, {}, { engineEnumP<Se::SessionStatus>("status") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Se::status()) }; });
+            row("Net.Session.lastError", "Session", false, {}, {{"error", P::String}},
+                [S](Ctx&, const VV&){ return S(Se::lastError()); });
+            row("Net.Session.sessionId", "Session", false, {}, {{"sessionId", P::String}},
+                [S](Ctx&, const VV&){ return S(Se::sessionId()); });
+            row("Net.Session.joinCode", "Session", false, {}, {{"code", P::String}},
+                [S](Ctx&, const VV&){ return S(Se::joinCode()); });
+            row("Net.Session.refreshLan", "Session", true, {}, {}, [](Ctx&, const VV&){ Se::refreshLan(); return VV{}; });
+            ApiParam lanList = handleP("sessions", "LanSession", P::Int);
+            lanList.isArray = true;
+            row("Net.Session.lanSessions", "Session", false, {}, { lanList },
+                [](Ctx&, const VV&){
+                    Value list = Value::ofArray(P::Int);
+                    for (const ::Engine::LanSession& s : Se::lanSessions())
+                        list.items.push_back(Value::ofInt(static_cast<int>(s.id())));
+                    return VV{ list }; });
+            row("Net.Session.lanSessionCount", "Session", false, {}, {{"count", P::Int}},
+                [I](Ctx&, const VV&){ return I(Se::lanSessionCount()); });
+            row("Net.Session.lanSessionName", "Session", false, { {"index", P::Int} }, {{"name", P::String}},
+                [S](Ctx&, const VV& a){ return S(Se::lanSessionName(aI(a, 0))); });
+            row("Net.Session.lanSessionPlayers", "Session", false, { {"index", P::Int} }, {{"players", P::Int}},
+                [I](Ctx&, const VV& a){ return I(Se::lanSessionPlayers(aI(a, 0))); });
+            row("Net.Session.LanSession.name", "LanSession", false, { lanIn }, {{"name", P::String}},
+                [S](Ctx&, const VV& a){ return S(Ls::name(static_cast<uint32_t>(aI(a, 0)))); });
+            row("Net.Session.LanSession.players", "LanSession", false, { lanIn }, {{"players", P::Int}},
+                [I](Ctx&, const VV& a){ return I(Ls::players(static_cast<uint32_t>(aI(a, 0)))); });
+            // TRUE offline: a single-player game is its own authority (EngineApi.h).
+            row("Net.Session.isAuthority", "Session", false, {}, {{"isAuthority", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Se::isAuthority()); });
+            row("Net.Session.isClient", "Session", false, {}, {{"isClient", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Se::isClient()); });
+            row("Net.Session.localPlayer", "Session", false, {}, { playerIn },
+                [pOut](Ctx&, const VV&){ return pOut(Se::localPlayer()); });
+            row("Net.Session.playerCount", "Session", false, {}, {{"count", P::Int}},
+                [I](Ctx&, const VV&){ return I(Se::playerCount()); });
+            row("Net.Session.playerAt", "Session", false, { {"index", P::Int} }, { playerIn },
+                [pOut](Ctx&, const VV& a){ return pOut(Se::playerAt(aI(a, 0))); });
+            row("Net.Session.playerName", "Session", false, { playerIn }, {{"name", P::String}},
+                [S, pl](Ctx&, const VV& a){ return S(Se::playerName(pl(a, 0))); });
+            row("Net.Session.ping", "Session", false, { playerIn }, {{"ms", P::Float}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofFloat(Se::ping(pl(a, 0))) }; });
+            // One kick (answer 62); an omitted reason is 0.
+            row("Net.Session.kick", "Session", true, { playerIn, {"reasonCode", P::Int} }, {},
+                [pl](Ctx&, const VV& a){ Se::kick(pl(a, 0), a.size() > 1 ? aI(a, 1) : 0); return VV{}; });
+
+            // Replication: ownership and the replicated variables of Lua, Python and
+            // C++ classes (a HorizonCode class ticks Replicated instead). One typed
+            // row per type: a typed-pin graph has no "any" pin. C++ has the
+            // overloads besides; Lua and Python have one dynamic declareVariable,
+            // setVariable and variable besides (ScriptContext, PyScriptBackend).
+            row("Net.Replication.owner", "Replication", false, { entityIn }, { playerIn },
+                [ent, pOut](Ctx&, const VV& a){ return pOut(Re::owner(ent(a, 0))); });
+            row("Net.Replication.isLocallyControlled", "Replication", false, { entityIn }, {{"local", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Re::isLocallyControlled(ent(a, 0))); });
+            const ApiParam nameIn{ "name", P::String };
+            row("Net.Replication.declareVariableBool", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Bool}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aB(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableInt", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Int}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableFloat", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Float}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aF(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableString", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::String}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aS(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableVec3", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Vec3}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aV3(a, 2), aB(a, 3))); });
+            row("Net.Replication.setVariableBool", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aB(a, 2))); });
+            row("Net.Replication.setVariableInt", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Int} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aI(a, 2))); });
+            row("Net.Replication.setVariableFloat", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Float} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aF(a, 2))); });
+            row("Net.Replication.setVariableString", "Replication", true,
+                  { entityIn, nameIn, {"value", P::String} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Net.Replication.setVariableVec3", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Vec3} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aV3(a, 2))); });
+            row("Net.Replication.variableBool", "Replication", false, { entityIn, nameIn }, {{"value", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Re::variableBool(ent(a, 0), aS(a, 1))); });
+            row("Net.Replication.variableInt", "Replication", false, { entityIn, nameIn }, {{"value", P::Int}},
+                [ent, I](Ctx&, const VV& a){ return I(Re::variableInt(ent(a, 0), aS(a, 1))); });
+            row("Net.Replication.variableFloat", "Replication", false, { entityIn, nameIn }, {{"value", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Re::variableFloat(ent(a, 0), aS(a, 1))) }; });
+            row("Net.Replication.variableString", "Replication", false, { entityIn, nameIn }, {{"value", P::String}},
+                [ent, S](Ctx&, const VV& a){ return S(Re::variableString(ent(a, 0), aS(a, 1))); });
+            row("Net.Replication.variableVec3", "Replication", false, { entityIn, nameIn }, {{"value", P::Vec3}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec3(Re::variableVec3(ent(a, 0), aS(a, 1))) }; });
+            row("Net.Replication.hasVariable", "Replication", false, { entityIn, nameIn }, {{"declared", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Re::hasVariable(ent(a, 0), aS(a, 1))); });
+
+            // Rpc: the explicit form of a function header's Run On mode. The rows
+            // carry no arguments (a pin has a type, an argument list has no one
+            // shape); C++, Lua and Python pass the call's arguments after
+            // `function` (Thunk rows, hand-bound in ScriptContext/PyScriptBackend).
+            const ApiParam fnIn{ "function", P::String };
+            row("Net.Rpc.callServer", "Rpc", true, { entityIn, fnIn }, {{"ok", P::Bool}},
+                [](Ctx& c, const VV& a){ return VV{ Value::ofBool(net::callServer(c, aI(a, 0), aS(a, 1), VV(a.begin() + std::min<size_t>(a.size(), 2), a.end()))) }; });
+            row("Net.Rpc.callClient", "Rpc", true, { playerIn, entityIn, fnIn }, {{"ok", P::Bool}},
+                [](Ctx& c, const VV& a){
+                    return VV{ Value::ofBool(net::callClient(c, net::rosterOf(c, aR(a, 0)), aI(a, 1), aS(a, 2),
+                                                             VV(a.begin() + std::min<size_t>(a.size(), 3), a.end()))) }; });
+            row("Net.Rpc.callAllClients", "Rpc", true, { entityIn, fnIn }, {{"ok", P::Bool}},
+                [](Ctx& c, const VV& a){ return VV{ Value::ofBool(net::callAllClients(c, aI(a, 0), aS(a, 1), VV(a.begin() + std::min<size_t>(a.size(), 2), a.end()))) }; });
+            row("Net.Rpc.setAllowAnyClient", "Rpc", true, { entityIn, fnIn }, {{"ok", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Rp::setAllowAnyClient(ent(a, 0), aS(a, 1))); });
+            row("Net.Rpc.sender", "Rpc", false, {}, { playerIn },
+                [pOut](Ctx&, const VV&){ return pOut(Rp::sender()); });
+
+            // Http: the two that START something are exec rows, the readers are
+            // pure. A request answers later, as onHttpResponse.
+            row("Net.Http.get", "Http", true, { {"url", P::String} }, { requestIn },
+                [I](Ctx&, const VV& a){ return I(static_cast<int>(Ht::get(aS(a, 0)).id())); });
+            row("Net.Http.post", "Http", true, { {"url", P::String}, {"contentType", P::String}, {"body", P::String} },
+                { requestIn },
+                [I](Ctx&, const VV& a){ return I(static_cast<int>(Ht::post(aS(a, 0), aS(a, 1), aS(a, 2)).id())); });
+            row("Net.Http.isAvailable", "Http", false, {}, {{"available", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Ht::isAvailable()); });
+            row("Net.Http.HttpRequest.isValid", "HttpRequest", false, { requestIn }, {{"valid", P::Bool}},
+                [B, req](Ctx&, const VV& a){ return B(Hr::isValid(req(a))); });
+            row("Net.Http.HttpRequest.isDone", "HttpRequest", false, { requestIn }, {{"done", P::Bool}},
+                [B, req](Ctx&, const VV& a){ return B(Hr::isDone(req(a))); });
+            row("Net.Http.HttpRequest.isOk", "HttpRequest", false, { requestIn }, {{"ok", P::Bool}},
+                [B, req](Ctx&, const VV& a){ return B(Hr::isOk(req(a))); });
+            row("Net.Http.HttpRequest.status", "HttpRequest", false, { requestIn }, {{"status", P::Int}},
+                [I, req](Ctx&, const VV& a){ return I(Hr::status(req(a))); });
+            row("Net.Http.HttpRequest.body", "HttpRequest", false, { requestIn }, {{"body", P::String}},
+                [S, req](Ctx&, const VV& a){ return S(Hr::body(req(a))); });
+            row("Net.Http.HttpRequest.error", "HttpRequest", false, { requestIn }, {{"error", P::String}},
+                [S, req](Ctx&, const VV& a){ return S(Hr::error(req(a))); });
+            row("Net.Http.HttpRequest.forget", "HttpRequest", true, { requestIn }, {},
+                [req](Ctx&, const VV& a){ Hr::forget(req(a)); return VV{}; });
+        }
+
         // Sandboxed file I/O
         t.push_back({ "fs.writeText", "File", true, {{"path", P::String}, {"text", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::writeText",
             [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::writeText(aS(a, 0), aS(a, 1))) }; } });
@@ -8435,37 +8674,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "process.which", "Process", false, {{"exe", P::String}}, {{"path", P::String}}, "HE::api::process::which",
             [](Ctx& c, const VV& a){ return VV{ Value::ofString(process::which(c, aS(a, 0))) }; } });
 
-        // HTTP: the two that START something are exec rows, the readers are pure.
-        // Both halves are needed because a request answers later — see the header.
-        t.push_back({ "http.get", "HTTP", true, {{"url", P::String}}, {{"ticket", P::Int}},
-            "HE::api::http::get",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(http::get(c, aS(a, 0))) }; } });
-        t.push_back({ "http.post", "HTTP", true,
-            {{"url", P::String}, {"contentType", P::String}, {"body", P::String}},
-            {{"ticket", P::Int}}, "HE::api::http::post",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(http::post(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "http.done", "HTTP", false, {{"ticket", P::Int}}, {{"done", P::Bool}},
-            "HE::api::http::done",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(http::done(c, aI(a, 0))) }; } });
-        t.push_back({ "http.ok", "HTTP", false, {{"ticket", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::http::ok",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(http::ok(c, aI(a, 0))) }; } });
-        t.push_back({ "http.status", "HTTP", false, {{"ticket", P::Int}}, {{"status", P::Int}},
-            "HE::api::http::status",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(http::status(c, aI(a, 0))) }; } });
-        t.push_back({ "http.body", "HTTP", false, {{"ticket", P::Int}}, {{"body", P::String}},
-            "HE::api::http::body",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(http::body(c, aI(a, 0))) }; } });
-        t.push_back({ "http.error", "HTTP", false, {{"ticket", P::Int}}, {{"error", P::String}},
-            "HE::api::http::error",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(http::error(c, aI(a, 0))) }; } });
-        t.push_back({ "http.forget", "HTTP", true, {{"ticket", P::Int}}, {},
-            "HE::api::http::forget",
-            [](Ctx& c, const VV& a){ http::forget(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "http.available", "HTTP", false, {}, {{"available", P::Bool}},
-            "HE::api::http::available",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(http::available(c)) }; } });
-
         // Anti-cheat (docs/anti-cheat-plan.md §4.3): the exec rows are what a
         // game DECLARES or DECIDES, the readers take the ticket OnCheatDetected
         // carries — the http.* shape, for the same reason. Players and entities
@@ -8521,216 +8729,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "anticheat.isEnabled", "AntiCheat", false, {}, {{"enabled", P::Bool}},
             "HE::api::anticheat::isEnabled",
             [](Ctx& c, const VV&){ return VV{ Value::ofBool(anticheat::isEnabled(c)) }; } });
-
-        // ── Multiplayer (docs/gameplay-replication-plan.md §7.1) ──
-        t.push_back({ "net.host", "Multiplayer", true,
-            {{"port", P::Int}, {"displayName", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::host",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(net::host(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.joinDirect", "Multiplayer", true,
-            {{"address", P::String}, {"port", P::Int}, {"code", P::String},
-             {"displayName", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::joinDirect",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::joinDirect(c, aS(a, 0), aI(a, 1), aS(a, 2), aS(a, 3))) }; } });
-        t.push_back({ "net.joinLan", "Multiplayer", true,
-            {{"index", P::Int}, {"code", P::String}, {"displayName", P::String}},
-            {{"ok", P::Bool}},
-            "HE::api::net::joinLan",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::joinLan(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "net.leave", "Multiplayer", true, {}, {},
-            "HE::api::net::leave",
-            [](Ctx& c, const VV&){ net::leave(c); return VV{}; } });
-        t.push_back({ "net.status", "Multiplayer", false, {}, {{"status", P::Int}},
-            "HE::api::net::status",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::status(c)) }; } });
-        t.push_back({ "net.lastError", "Multiplayer", false, {}, {{"error", P::String}},
-            "HE::api::net::lastError",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(net::lastError(c)) }; } });
-        t.push_back({ "net.sessionId", "Multiplayer", false, {}, {{"sessionId", P::String}},
-            "HE::api::net::sessionId",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(net::sessionId(c)) }; } });
-        t.push_back({ "net.joinCode", "Multiplayer", false, {}, {{"code", P::String}},
-            "HE::api::net::joinCode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(net::joinCode(c)) }; } });
-        t.push_back({ "net.refreshLan", "Multiplayer", true, {}, {},
-            "HE::api::net::refreshLan",
-            [](Ctx& c, const VV&){ net::refreshLan(c); return VV{}; } });
-        t.push_back({ "net.lanSessionCount", "Multiplayer", false, {}, {{"count", P::Int}},
-            "HE::api::net::lanSessionCount",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::lanSessionCount(c)) }; } });
-        t.push_back({ "net.lanSessionName", "Multiplayer", false, {{"index", P::Int}},
-            {{"name", P::String}},
-            "HE::api::net::lanSessionName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(net::lanSessionName(c, aI(a, 0))) }; } });
-        t.push_back({ "net.lanSessionPlayers", "Multiplayer", false, {{"index", P::Int}},
-            {{"players", P::Int}},
-            "HE::api::net::lanSessionPlayers",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(net::lanSessionPlayers(c, aI(a, 0))) }; } });
-        t.push_back({ "net.isAuthority", "Multiplayer", false, {}, {{"isAuthority", P::Bool}},
-            "HE::api::net::isAuthority",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(net::isAuthority(c)) }; } });
-        t.push_back({ "net.isClient", "Multiplayer", false, {}, {{"isClient", P::Bool}},
-            "HE::api::net::isClient",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(net::isClient(c)) }; } });
-        t.push_back({ "net.localPlayer", "Multiplayer", false, {}, {{"player", P::Int}},
-            "HE::api::net::localPlayer",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::localPlayer(c)) }; } });
-        t.push_back({ "net.playerCount", "Multiplayer", false, {}, {{"count", P::Int}},
-            "HE::api::net::playerCount",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::playerCount(c)) }; } });
-        t.push_back({ "net.playerAt", "Multiplayer", false, {{"index", P::Int}},
-            {{"player", P::Int}},
-            "HE::api::net::playerAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(net::playerAt(c, aI(a, 0))) }; } });
-        t.push_back({ "net.playerName", "Multiplayer", false, {{"player", P::Int}},
-            {{"name", P::String}},
-            "HE::api::net::playerName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(net::playerName(c, aI(a, 0))) }; } });
-        t.push_back({ "net.ping", "Multiplayer", false, {{"player", P::Int}}, {{"ms", P::Float}},
-            "HE::api::net::ping",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(net::ping(c, aI(a, 0))) }; } });
-        t.push_back({ "net.kick", "Multiplayer", true, {{"player", P::Int}}, {},
-            "HE::api::net::kick",
-            [](Ctx& c, const VV& a){ net::kick(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "net.ownerOf", "Multiplayer", false, {{"entity", P::Int}},
-            {{"player", P::Int}},
-            "HE::api::net::ownerOf",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(net::ownerOf(c, aI(a, 0))) }; } });
-        t.push_back({ "net.isLocallyControlled", "Multiplayer", false, {{"entity", P::Int}},
-            {{"local", P::Bool}},
-            "HE::api::net::isLocallyControlled",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::isLocallyControlled(c, aI(a, 0))) }; } });
-        t.push_back({ "net.localCharacter", "Multiplayer", false, {}, {{"entity", P::Int}},
-            "HE::api::net::localCharacter",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::localCharacter(c)) }; } });
-
-        // ── Replicated variables (plan §6.1) ──
-        // Sixteen rows and not one generic pair, for the reason the savegame
-        // group has the same shape: a typed-pin graph has no "any" pin, and the
-        // declared type is also what a client checks an arriving value against.
-        // A HorizonCode class needs none of these — its checkbox IS the
-        // declaration — so these exist for Lua, Python and the native module.
-        t.push_back({ "net.declareVarBool", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Bool}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarBool(c, aI(a, 0), aS(a, 1), aB(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarInt", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Int}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarInt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarInt(c, aI(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarFloat", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Float}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarFloat",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarFloat(c, aI(a, 0), aS(a, 1), aF(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarString", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::String}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarString(c, aI(a, 0), aS(a, 1), aS(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarVec3", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Vec3}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarVec3",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarVec3(c, aI(a, 0), aS(a, 1), aV3(a, 2), aB(a, 3))) }; } });
-
-        t.push_back({ "net.setVarBool", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Bool}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarBool(c, aI(a, 0), aS(a, 1), aB(a, 2))) }; } });
-        t.push_back({ "net.setVarInt", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarInt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarInt(c, aI(a, 0), aS(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "net.setVarFloat", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarFloat",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarFloat(c, aI(a, 0), aS(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "net.setVarString", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarString(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "net.setVarVec3", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarVec3",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarVec3(c, aI(a, 0), aS(a, 1), aV3(a, 2))) }; } });
-
-        t.push_back({ "net.getVarBool", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Bool}},
-            "HE::api::net::getVarBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::getVarBool(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarInt", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Int}},
-            "HE::api::net::getVarInt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                net::getVarInt(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarFloat", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Float}},
-            "HE::api::net::getVarFloat",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(
-                net::getVarFloat(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarString", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::String}},
-            "HE::api::net::getVarString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(
-                net::getVarString(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarVec3", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Vec3}},
-            "HE::api::net::getVarVec3",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofVec3(
-                net::getVarVec3(c, aI(a, 0), aS(a, 1))) }; } });
-        // ── Remote calls (plan §7.2) ──
-        // The EXPLICIT form. For HorizonCode the implicit one is the mode at the
-        // function header, and these three carry no arguments on purpose: a pin
-        // has a type, and a call's argument list does not have one shape. Lua
-        // and Python reach the same router variadically, through a hand-written
-        // binding that the generic dispatcher cannot express.
-        t.push_back({ "net.callServer", "Multiplayer", true,
-            {{"entity", P::Int}, {"function", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::callServer",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::callServer(c, aI(a, 0), aS(a, 1), {})) }; } });
-        t.push_back({ "net.callClient", "Multiplayer", true,
-            {{"player", P::Int}, {"entity", P::Int}, {"function", P::String}},
-            {{"ok", P::Bool}},
-            "HE::api::net::callClient",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::callClient(c, aI(a, 0), aI(a, 1), aS(a, 2), {})) }; } });
-        t.push_back({ "net.callAllClients", "Multiplayer", true,
-            {{"entity", P::Int}, {"function", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::callAllClients",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::callAllClients(c, aI(a, 0), aS(a, 1), {})) }; } });
-        t.push_back({ "net.allowAnyClient", "Multiplayer", true,
-            {{"entity", P::Int}, {"function", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::allowAnyClient",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::allowAnyClient(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.rpcSender", "Multiplayer", false, {}, {{"player", P::Int}},
-            "HE::api::net::rpcSender",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::rpcSender(c)) }; } });
-
-        t.push_back({ "net.hasVar", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"declared", P::Bool}},
-            "HE::api::net::hasVar",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::hasVar(c, aI(a, 0), aS(a, 1))) }; } });
 
         // HorizonCode variables from outside a graph (plan §4.5). `entity` is
         // the SUBSCRIBER — the entity whose Lua/Python script hears
@@ -9296,11 +9294,6 @@ const std::vector<ApiFn>& registry()
             { "Core.Timer.cancelAll", "Cancel All Timers" },
             { "process.run", "Run Program" },      { "process.openUrl", "Open URL" },
             { "process.which", "Find Program" },
-            { "http.get", "HTTP Get" },              { "http.post", "HTTP Post" },
-            { "http.done", "Response Arrived" },     { "http.ok", "Response OK" },
-            { "http.status", "Response Status" },    { "http.body", "Response Body" },
-            { "http.error", "Response Error" },      { "http.forget", "Forget Response" },
-            { "http.available", "HTTP Available" },
             { "anticheat.check", "Check Rule" },
             { "anticheat.expectDisplacement", "Expect Displacement" },
             { "anticheat.report", "Report Observation" },
@@ -9316,42 +9309,50 @@ const std::vector<ApiFn>& registry()
             { "anticheat.reportReason", "Report Reason" },
             { "anticheat.playerScore", "Player Score" },
             { "anticheat.isEnabled", "Anti-Cheat Enabled" },
-            { "net.host", "Host Session" },          { "net.joinDirect", "Join By Address" },
-            { "net.joinLan", "Join LAN Session" },   { "net.leave", "Leave Session" },
-            { "net.status", "Session Status" },      { "net.lastError", "Session Error" },
-            { "net.sessionId", "Session Id" },       { "net.joinCode", "Join Code" },
-            { "net.refreshLan", "Refresh LAN Sessions" },
-            { "net.lanSessionCount", "LAN Session Count" },
-            { "net.lanSessionName", "LAN Session Name" },
-            { "net.lanSessionPlayers", "LAN Session Players" },
-            { "net.isAuthority", "Is Authority" },   { "net.isClient", "Is Client" },
-            { "net.localPlayer", "Local Player" },   { "net.playerCount", "Player Count" },
-            { "net.playerAt", "Player At" },         { "net.playerName", "Player Name" },
-            { "net.ping", "Player Ping" },           { "net.kick", "Kick From Session" },
-            { "net.ownerOf", "Owner Of" },
-            { "net.isLocallyControlled", "Is Locally Controlled" },
-            { "net.localCharacter", "Local Character" },
-            { "net.callServer", "Call Server" },
-            { "net.callClient", "Call Client" },
-            { "net.callAllClients", "Call All Clients" },
-            { "net.allowAnyClient", "Allow Any Client" },
-            { "net.rpcSender", "Call Sender" },
-            { "net.declareVarBool", "Declare Replicated Bool" },
-            { "net.declareVarInt", "Declare Replicated Int" },
-            { "net.declareVarFloat", "Declare Replicated Float" },
-            { "net.declareVarString", "Declare Replicated String" },
-            { "net.declareVarVec3", "Declare Replicated Vector" },
-            { "net.setVarBool", "Set Replicated Bool" },
-            { "net.setVarInt", "Set Replicated Int" },
-            { "net.setVarFloat", "Set Replicated Float" },
-            { "net.setVarString", "Set Replicated String" },
-            { "net.setVarVec3", "Set Replicated Vector" },
-            { "net.getVarBool", "Get Replicated Bool" },
-            { "net.getVarInt", "Get Replicated Int" },
-            { "net.getVarFloat", "Get Replicated Float" },
-            { "net.getVarString", "Get Replicated String" },
-            { "net.getVarVec3", "Get Replicated Vector" },
-            { "net.hasVar", "Has Replicated Variable" },
+            { "Net.Session.host", "Host Session" },          { "Net.Session.joinDirect", "Join By Address" },
+            { "Net.Session.joinLan", "Join LAN Session" },   { "Net.Session.leave", "Leave Session" },
+            { "Net.Session.status", "Session Status" },      { "Net.Session.lastError", "Session Error" },
+            { "Net.Session.sessionId", "Session Id" },       { "Net.Session.joinCode", "Join Code" },
+            { "Net.Session.refreshLan", "Refresh LAN Sessions" },
+            { "Net.Session.lanSessions", "LAN Sessions" },
+            { "Net.Session.lanSessionCount", "LAN Session Count" },
+            { "Net.Session.lanSessionName", "LAN Session Name" },
+            { "Net.Session.lanSessionPlayers", "LAN Session Players" },
+            { "Net.Session.LanSession.name", "LAN Session Name (Session)" },
+            { "Net.Session.LanSession.players", "LAN Session Players (Session)" },
+            { "Net.Session.isAuthority", "Is Authority" },   { "Net.Session.isClient", "Is Client" },
+            { "Net.Session.localPlayer", "Local Player" },   { "Net.Session.playerCount", "Player Count" },
+            { "Net.Session.playerAt", "Player At" },         { "Net.Session.playerName", "Player Name" },
+            { "Net.Session.ping", "Player Ping" },           { "Net.Session.kick", "Kick From Session" },
+            { "Net.Replication.owner", "Owner Of" },
+            { "Net.Replication.isLocallyControlled", "Is Locally Controlled" },
+            { "Net.Rpc.callServer", "Call Server" },
+            { "Net.Rpc.callClient", "Call Client" },
+            { "Net.Rpc.callAllClients", "Call All Clients" },
+            { "Net.Rpc.setAllowAnyClient", "Allow Any Client" },
+            { "Net.Rpc.sender", "Call Sender" },
+            { "Net.Replication.declareVariableBool", "Declare Replicated Bool" },
+            { "Net.Replication.declareVariableInt", "Declare Replicated Int" },
+            { "Net.Replication.declareVariableFloat", "Declare Replicated Float" },
+            { "Net.Replication.declareVariableString", "Declare Replicated String" },
+            { "Net.Replication.declareVariableVec3", "Declare Replicated Vector" },
+            { "Net.Replication.setVariableBool", "Set Replicated Bool" },
+            { "Net.Replication.setVariableInt", "Set Replicated Int" },
+            { "Net.Replication.setVariableFloat", "Set Replicated Float" },
+            { "Net.Replication.setVariableString", "Set Replicated String" },
+            { "Net.Replication.setVariableVec3", "Set Replicated Vector" },
+            { "Net.Replication.variableBool", "Get Replicated Bool" },
+            { "Net.Replication.variableInt", "Get Replicated Int" },
+            { "Net.Replication.variableFloat", "Get Replicated Float" },
+            { "Net.Replication.variableString", "Get Replicated String" },
+            { "Net.Replication.variableVec3", "Get Replicated Vector" },
+            { "Net.Replication.hasVariable", "Has Replicated Variable" },
+            { "Net.Http.get", "HTTP Get" },              { "Net.Http.post", "HTTP Post" },
+            { "Net.Http.isAvailable", "HTTP Available" },
+            { "Net.Http.HttpRequest.isValid", "Request Started" },
+            { "Net.Http.HttpRequest.isDone", "Response Arrived" }, { "Net.Http.HttpRequest.isOk", "Response OK" },
+            { "Net.Http.HttpRequest.status", "Response Status" },  { "Net.Http.HttpRequest.body", "Response Body" },
+            { "Net.Http.HttpRequest.error", "Response Error" },    { "Net.Http.HttpRequest.forget", "Forget Response" },
             { "hc.watch", "Watch Variable" },
             { "hc.unwatch", "Stop Watching Variable" },
             { "hc.getJson", "Get Variable As JSON" },
@@ -9562,7 +9563,7 @@ const std::vector<ApiFn>& registry()
             // Results are parallel arrays the thunk builds from a vector of structs.
             "Physics.Query.raycastAll",
             // Every argument after `function` is forwarded as the call's own.
-            "net.callServer", "net.callClient", "net.callAllClients",
+            "Net.Rpc.callServer", "Net.Rpc.callClient", "Net.Rpc.callAllClients",
             // The C++ signature takes the ContentManager, not a Ctx (save is Free).
             "save.create", "save.load",
             // The struct Settings.Display.DisplayResolution travels as a Value; the
@@ -9576,6 +9577,7 @@ const std::vector<ApiFn>& registry()
             // ids, paths and a Value.
             "World.Level.loadedZones", "World.Level.available", "World.Level.Zone.level",
             "World.Streaming.cellAt", "World.Streaming.isLoaded", "Content.Assets.load",
+            "Net.Session.lanSessions",
         };
         auto named = [](const char* id, const auto& list)
         {
@@ -9661,7 +9663,7 @@ const std::vector<EngineHandle>& engineHandles()
         { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
                                       "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence",
                                       "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation",
-                                      "UI.Hud" } },
+                                      "UI.Hud", "Net.Replication:net", "Net.Rpc:net" } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
@@ -9671,11 +9673,16 @@ const std::vector<EngineHandle>& engineHandles()
         { "WaterBody", "World.Water.WaterBody", {} },
         // Object references (Ref pins), not entities: a player and the character it
         // possesses (Gameplay.md). controllerOf is the character's accessor.
-        { "Player", "Gameplay.Player", {} },
+        { "Player", "Gameplay.Player", {},
+          // The roster's functions on the player (Net.md "Handles").
+          { { "Net.Session.playerName", "name" }, { "Net.Session.ping", "ping" }, { "Net.Session.kick", "kick" } } },
         { "PlayerCharacter", "Gameplay.PlayerCharacter", {} },
         // A live widget (a Ref, like the players) and one element in it (UI.md).
         { "Widget", "UI.Widget", {} },
         { "WidgetElement", "UI.WidgetElement", {} },
+        // A started HTTP request and a row of the LAN list (Net.md).
+        { "HttpRequest", "Net.Http.HttpRequest", {} },
+        { "LanSession", "Net.Session.LanSession", {} },
     };
     return k;
 }
@@ -9693,13 +9700,31 @@ HandleRole handleRoleOf(const ApiFn& fn)
     const bool accessor = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
     // A view's row stays in the view even when it answers a handle
     // (terrain.water().bodyAt(p) is a WaterBody, not an accessor of the terrain).
+    const std::string_view rowName = id.substr(id.rfind('.') + 1);
+    for (const EngineHandleMember& m : r.handle->members)
+        if (id == m.rowId) { r.form = HandleForm::Method; r.name = m.name; return r; }
     if (path == r.handle->ownPath)
+    {
         r.form = HandleForm::Method;
+        r.name = rowName;
+    }
     else
     {
         for (const char* v : r.handle->views)
-            if (path == v) r.form = HandleForm::View;
-        if (r.form == HandleForm::None && accessor) r.form = HandleForm::Method;
+        {
+            // "Path" or "Path:member"; the member defaults to the submodule's name.
+            const std::string_view entry = v;
+            const size_t colon = entry.find(':');
+            if (path != entry.substr(0, colon)) continue;
+            r.form = HandleForm::View;
+            if (colon != std::string_view::npos) r.name = entry.substr(colon + 1);
+            else
+            {
+                r.name = path.substr(path.rfind('.') + 1);
+                r.name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(r.name[0])));
+            }
+        }
+        if (r.form == HandleForm::None && accessor) { r.form = HandleForm::Method; r.name = rowName; }
     }
     return r;
 }
@@ -9709,12 +9734,6 @@ bool isScriptGroup(std::string_view group)
     static constexpr std::string_view kGroups[] = {
                                                     "camera",
                                                     "fs", "save",
-                                                    // "http" has no flat twin at
-                                                    // all: without it here a text
-                                                    // script cannot reach the
-                                                    // network, which is the state
-                                                    // Welle 3 exists to end.
-                                                    "http",
                                                     "app",
                                                     // The eight groups the application work
                                                     // (docs/he-apps-plan.md) added. They were
@@ -9758,14 +9777,6 @@ bool isScriptGroup(std::string_view group)
                                                     // respond, and onCheatDetected carries only a
                                                     // ticket that these readers open.
                                                     "anticheat",
-                                                    // "net" has no flat twin either, and it is
-                                                    // the group a Lua or Python main menu needs
-                                                    // most: without it such a project can build
-                                                    // a lobby screen and never open a session
-                                                    // from it. Nothing in it is HorizonCode-only
-                                                    // — a PlayerId and an entity are both
-                                                    // integers on every frontend.
-                                                    "net",
                                                     // "hc" exists FOR the text languages: it
                                                     // is how a Lua or Python script hears a
                                                     // HorizonCode variable change (plan §4.5).

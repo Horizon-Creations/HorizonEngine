@@ -587,6 +587,20 @@ HorizonCode::Value pyGuessValue(PyObject* o, int depth)
 		const char* str = PyUnicode_AsUTF8(o);
 		return V::ofString(str ? str : "");
 	}
+	// An Engine.Vec3 (anything with x, y and z that is not a container).
+	if (PyObject_HasAttrString(o, "x") && PyObject_HasAttrString(o, "y") && PyObject_HasAttrString(o, "z"))
+	{
+		float xyz[3] = { 0.0f, 0.0f, 0.0f };
+		const char* names[3] = { "x", "y", "z" };
+		for (int k = 0; k < 3; ++k)
+		{
+			PyObject* f = PyObject_GetAttrString(o, names[k]);
+			xyz[k] = f ? (float)PyFloat_AsDouble(f) : 0.0f;
+			Py_XDECREF(f);
+		}
+		PyErr_Clear();
+		return V::ofVec3({ xyz[0], xyz[1], xyz[2] });
+	}
 	if (PyDict_Check(o))
 	{
 		// A dict is a MAP, in insertion order — Python keeps it, which is the
@@ -644,13 +658,13 @@ PyObject* py_netCallClient(PyObject*, PyObject* args)
 	const Py_ssize_t n = PyTuple_Size(args);
 	if (n < 3) { PyErr_SetString(PyExc_TypeError,
 		"call_client(player, entity, name, *args)"); return nullptr; }
-	const long player = PyLong_AsLong(PyTuple_GetItem(args, 0));
+	const long player = PyLong_AsLong(PyTuple_GetItem(args, 0));   // the Player handle
 	const long entity = PyLong_AsLong(PyTuple_GetItem(args, 1));
 	const char* fn    = PyUnicode_AsUTF8(PyTuple_GetItem(args, 2));
 	if (PyErr_Occurred() || !fn) return nullptr;
 	HE::api::Ctx c = apiCtx();
-	const bool ok = HE::api::net::callClient(c, (int)player, (int)entity, fn,
-	                                         pyVarargs(args, 3));
+	const bool ok = HE::api::net::callClient(c, HE::api::net::rosterOf(c, static_cast<uint32_t>(player)),
+	                                         (int)entity, fn, pyVarargs(args, 3));
 	return PyBool_FromLong(ok ? 1 : 0);
 }
 
@@ -667,6 +681,55 @@ PyObject* py_netCallAllClients(PyObject*, PyObject* args)
 	return PyBool_FromLong(ok ? 1 : 0);
 }
 
+// Engine.Net.Replication's dynamic forms (declareVariable / setVariable /
+// variable): the type is the value's (bool before int: a bool IS an int).
+PyObject* py_netDeclareVariable(PyObject*, PyObject* args)
+{
+	PyObject *e = nullptr, *v = nullptr; const char* name = nullptr; int notify = 0;
+	if (!PyArg_ParseTuple(args, "OsO|p", &e, &name, &v, &notify)) return nullptr;
+	const long entity = PyLong_AsLong(e);
+	if (PyErr_Occurred()) return nullptr;
+	HE::api::Ctx c = apiCtx();
+	return PyBool_FromLong(HE::api::net::declareVarValue(c, (int)entity, name, pyGuessValue(v, 0), notify != 0) ? 1 : 0);
+}
+
+PyObject* py_netSetVariable(PyObject*, PyObject* args)
+{
+	PyObject *e = nullptr, *v = nullptr; const char* name = nullptr;
+	if (!PyArg_ParseTuple(args, "OsO", &e, &name, &v)) return nullptr;
+	const long entity = PyLong_AsLong(e);
+	if (PyErr_Occurred()) return nullptr;
+	HE::api::Ctx c = apiCtx();
+	return PyBool_FromLong(HE::api::net::setVarValue(c, (int)entity, name, pyGuessValue(v, 0)) ? 1 : 0);
+}
+
+PyObject* py_netVariable(PyObject*, PyObject* args)
+{
+	PyObject* e = nullptr; const char* name = nullptr;
+	if (!PyArg_ParseTuple(args, "Os", &e, &name)) return nullptr;
+	const long entity = PyLong_AsLong(e);
+	if (PyErr_Occurred()) return nullptr;
+	HE::api::Ctx c = apiCtx();
+	const HorizonCode::Value v = HE::api::net::varValue(c, (int)entity, name);
+	switch (v.type)
+	{
+		case HorizonCode::PinType::Bool:   return PyBool_FromLong(v.b ? 1 : 0);
+		case HorizonCode::PinType::Int:    return PyLong_FromLong(v.i);
+		case HorizonCode::PinType::Float:  return PyFloat_FromDouble(v.f);
+		case HorizonCode::PinType::String: return PyUnicode_FromString(v.s.c_str());
+		case HorizonCode::PinType::Vec3:
+		{
+			// An Engine.Vec3, as every Vec3 the public API hands out.
+			PyObject* mod = PyImport_ImportModule("Engine");
+			PyObject* cls = mod ? PyObject_GetAttrString(mod, "Vec3") : nullptr;
+			PyObject* r = cls ? PyObject_CallFunction(cls, "ddd", (double)v.v3.x, (double)v.v3.y, (double)v.v3.z) : nullptr;
+			Py_XDECREF(cls); Py_XDECREF(mod);
+			return r;
+		}
+		default: Py_RETURN_NONE;
+	}
+}
+
 PyMethodDef kHorizonMethods[] = {
 	{"_netCallServer",     py_netCallServer,     METH_VARARGS,
 	 "_netCallServer(entity, name, *args) -> bool"},
@@ -674,6 +737,12 @@ PyMethodDef kHorizonMethods[] = {
 	 "_netCallClient(player, entity, name, *args) -> bool"},
 	{"_netCallAllClients", py_netCallAllClients, METH_VARARGS,
 	 "_netCallAllClients(entity, name, *args) -> bool"},
+	{"_netDeclareVariable", py_netDeclareVariable, METH_VARARGS,
+	 "_netDeclareVariable(entity, name, initial, notify) -> bool"},
+	{"_netSetVariable",     py_netSetVariable,     METH_VARARGS,
+	 "_netSetVariable(entity, name, value) -> bool"},
+	{"_netVariable",        py_netVariable,        METH_VARARGS,
+	 "_netVariable(entity, name) -> value or None"},
 	{"_engineCall", py_engineCall,  METH_VARARGS, "_engineCall(id, *args) — dispatch through the HE::api registry"},
 	{nullptr, nullptr, 0, nullptr}
 };
@@ -768,19 +837,22 @@ void bootstrapEngineApiGroups()
 	       "        if isinstance(v, Vec3): out.extend((v.x, v.y, v.z))\n"
 	       "        else: out.append(v)\n"
 	       "    return out\n";
+	// One view may span several submodules (e.net() = Net.Replication + Net.Rpc).
 	src += "class _HeView:\n"
-	       "    def __init__(self, owner, module):\n"
-	       "        self._owner, self._module = owner, module\n"
+	       "    def __init__(self, owner, *modules):\n"
+	       "        self._owner, self._modules = owner, modules\n"
 	       "    def __getattr__(self, name):\n"
-	       "        f = getattr(self._module, name)\n"
-	       "        return lambda *a: f(self._owner, *a)\n"
+	       "        for m in self._modules:\n"
+	       "            f = getattr(m, name, None)\n"
+	       "            if f is not None: return lambda *a: f(self._owner, *a)\n"
+	       "        raise AttributeError(name)\n"
 	       "def _he_handle(name):\n"
 	       "    cls = type(name, (int,), {'__repr__': lambda self: '%s(%d)' % (name, int(self))})\n"
 	       "    setattr(_he_engine, name, cls)\n"
 	       "    return cls\n";
 	for (const HE::api::EngineHandle& h : HE::api::engineHandles())
 		src += std::string("_he_handle('") + h.name + "')\n";
-	std::vector<std::string> views;
+	std::vector<std::pair<std::string, std::vector<std::string>>> views;
 	for (const HE::api::ApiFn& fn : HE::api::registry())
 	{
 		if (!HE::api::isEngineApiId(fn.id)) continue;
@@ -803,16 +875,23 @@ void bootstrapEngineApiGroups()
 		const HE::api::EngineHandle* h = role.handle;
 		const std::string cls = std::string("_he_engine.") + h->name;
 		if (role.form == HE::api::HandleForm::Method)
-			src += "setattr(" + cls + ", '" + name + "', lambda self, *a, _p='" + path + "', _n='" + name +
+			src += "setattr(" + cls + ", '" + role.name + "', lambda self, *a, _p='" + path + "', _n='" + name +
 			       "': getattr(_he_path(_p), _n)(self, *a))\n";
-		else if (std::find(views.begin(), views.end(), h->name + std::string(":") + path) == views.end())
+		else
 		{
-			views.push_back(h->name + std::string(":") + path);
-			std::string method = path.substr(path.rfind('.') + 1);
-			method[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(method[0])));
-			src += "setattr(" + cls + ", '" + method + "', lambda self, _p='" + path +
-			       "': _HeView(self, _he_path(_p)))\n";
+			const std::string key = cls + "." + role.name;
+			auto v = std::find_if(views.begin(), views.end(), [&](const auto& x){ return x.first == key; });
+			if (v == views.end()) v = views.insert(views.end(), { key, {} });
+			if (std::find(v->second.begin(), v->second.end(), path) == v->second.end()) v->second.push_back(path);
 		}
+	}
+	// handle.view → the submodules it holds, in registry order.
+	for (const auto& [key, paths] : views)
+	{
+		const size_t dot = key.rfind('.');
+		src += "setattr(" + key.substr(0, dot) + ", '" + key.substr(dot + 1) + "', lambda self: _HeView(self";
+		for (const std::string& p : paths) src += ", _he_path('" + p + "')";
+		src += "))\n";
 	}
 	for (const auto& d : HE::TypeRegistry::instance().enums())
 	{
@@ -823,9 +902,24 @@ void bootstrapEngineApiGroups()
 		for (const auto& e : d.entries) src += "'" + e.name + "': " + std::to_string(e.value) + ", ";
 		src += "})\n";
 	}
-	src += "horizon.net.callServer = lambda e, n, *a: horizon._netCallServer(e, n, *a)\n"
-	       "horizon.net.callClient = lambda p, e, n, *a: horizon._netCallClient(p, e, n, *a)\n"
-	       "horizon.net.callAllClients = lambda e, n, *a: horizon._netCallAllClients(e, n, *a)\n";
+	// AFTER the rows, replacing their generated functions: a remote call's
+	// arguments are whatever the called function takes (the rows declare none),
+	// and a script's replicated variable has the one dynamic form C++'s overloads
+	// are. The typed rows stay, for graphs and for explicit typing.
+	src += "_he_rpc = _he_path('Net.Rpc')\n"
+	       "_he_rpc.callServer = lambda e, n, *a: horizon._netCallServer(e, n, *a)\n"
+	       "_he_rpc.callClient = lambda p, e, n, *a: horizon._netCallClient(p, e, n, *a)\n"
+	       "_he_rpc.callAllClients = lambda e, n, *a: horizon._netCallAllClients(e, n, *a)\n"
+	       "_he_rep = _he_path('Net.Replication')\n"
+	       "_he_rep.declareVariable = lambda e, n, v, notify=False: horizon._netDeclareVariable(e, n, v, notify)\n"
+	       "_he_rep.setVariable = lambda e, n, v: horizon._netSetVariable(e, n, v)\n"
+	       "_he_rep.variable = lambda e, n: horizon._netVariable(e, n)\n"
+	       // e.net().callClient(player, fn, ...): the one view call whose entity is
+	       // not the first argument (Rpc.callClient takes the player first).
+	       "class _HeNetView(_HeView):\n"
+	       "    def callClient(self, player, n, *a): return _he_rpc.callClient(player, self._owner, n, *a)\n"
+	       "if hasattr(_he_engine.Entity, 'net'):\n"
+	       "    _he_engine.Entity.net = lambda self: _HeNetView(self, _he_rep, _he_rpc)\n";
 	PyRun_SimpleString(src.c_str());
 	PyErr_Clear();
 }
@@ -1305,25 +1399,40 @@ bool PyScriptBackend::callOnCheatDetected(InstanceId id, int reportId)
 
 bool PyScriptBackend::callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
 {
-	// snake_case, like every other Python hook; the name is the whole
-	// difference between the six (ScriptTypes.h).
+	// Spelled like C++ (Engine::Scripting::Object::onPlayerJoined); the name is
+	// the whole difference between the seven (ScriptTypes.h).
+	// A handle argument arrives as its object (Engine.Player, Engine.HttpRequest).
 	const char* fn = nullptr;
+	const char* handle = nullptr;
 	bool carriesArg = true;
 	switch (ev)
 	{
-		case NetScriptEvent::PlayerJoined:   fn = "on_player_joined";   break;
-		case NetScriptEvent::PlayerLeft:     fn = "on_player_left";     break;
-		case NetScriptEvent::Connected:      fn = "on_connected";       carriesArg = false; break;
-		case NetScriptEvent::Disconnected:   fn = "on_disconnected";    break;
-		case NetScriptEvent::SessionStarted: fn = "on_session_started"; carriesArg = false; break;
-		case NetScriptEvent::SessionEnded:   fn = "on_session_ended";   carriesArg = false; break;
+		case NetScriptEvent::PlayerJoined:   fn = "onPlayerJoined";   handle = "Player"; break;
+		case NetScriptEvent::PlayerLeft:     fn = "onPlayerLeft";     handle = "Player"; break;
+		case NetScriptEvent::HttpResponse:   fn = "onHttpResponse";   handle = "HttpRequest"; break;
+		case NetScriptEvent::Connected:      fn = "onConnected";      carriesArg = false; break;
+		case NetScriptEvent::Disconnected:   fn = "onDisconnected";   break;
+		case NetScriptEvent::SessionStarted: fn = "onSessionStarted"; carriesArg = false; break;
+		case NetScriptEvent::SessionEnded:   fn = "onSessionEnded";   carriesArg = false; break;
+		case NetScriptEvent::LanSessionsChanged: fn = "onLanSessionsChanged"; carriesArg = false; break;
 	}
 	if (!fn) return true;
 
 	PyObject* obj = m_impl->findInstance(id);
 	if (!obj || !PyObject_HasAttrString(obj, fn)) return true;
-	PyObject* r = carriesArg ? PyObject_CallMethod(obj, fn, "i", arg)
+	PyObject* value = nullptr;
+	if (carriesArg && handle)
+	{
+		PyObject* mod = PyImport_ImportModule("Engine");
+		PyObject* cls = mod ? PyObject_GetAttrString(mod, handle) : nullptr;
+		value = cls ? PyObject_CallFunction(cls, "i", arg) : nullptr;
+		Py_XDECREF(cls); Py_XDECREF(mod);
+		PyErr_Clear();
+	}
+	if (carriesArg && !value) value = PyLong_FromLong(arg);
+	PyObject* r = carriesArg ? PyObject_CallMethod(obj, fn, "O", value)
 	                         : PyObject_CallMethod(obj, fn, nullptr);
+	Py_XDECREF(value);
 	if (!r) { m_lastError = takePyError(); return false; }
 	Py_DECREF(r); return true;
 }
@@ -1331,12 +1440,12 @@ bool PyScriptBackend::callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
 bool PyScriptBackend::callOnRep(InstanceId id, const std::string& varName,
                                 const HorizonCode::Value& oldValue)
 {
-	// on_rep_<name>, the snake_case twin of Lua's onRep_<name>. The variable's
-	// own name is used VERBATIM after the prefix — it is whatever the script
-	// passed to horizon.net.declareVar, so "health" gives on_rep_health and a
-	// variable somebody called "Health" gives on_rep_Health. Case-folding it
+	// onRep_<name>, spelled like Lua's and C++'s (Net.Replication). The
+	// variable's own name is used VERBATIM after the prefix — it is whatever the
+	// script passed to declareVariable, so "health" gives onRep_health and a
+	// variable somebody called "Health" gives onRep_Health. Case-folding it
 	// would make two different declarations collide on one handler.
-	const std::string fn = "on_rep_" + varName;
+	const std::string fn = "onRep_" + varName;
 	PyObject* obj = m_impl->findInstance(id);
 	if (!obj || !PyObject_HasAttrString(obj, fn.c_str())) return true;
 

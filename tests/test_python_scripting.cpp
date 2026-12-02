@@ -1472,7 +1472,7 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance with a reada
 
 // ─── The session's lifecycle reaches Python ──────────────────────────────────
 // docs/gameplay-replication-plan.md §7.4. The six events go through ONE backend
-// method with a kind, so the six snake_case NAMES live in a hand-written table
+// method with a kind, so the hook NAMES live in a hand-written table
 // in PyScriptBackend.cpp — and a typo there is silent: the hook never fires and
 // nothing says so. The handler writes what it saw into the transform, the one
 // channel this file has back out of the interpreter.
@@ -1485,22 +1485,22 @@ class Lobby(horizon.Behavior):
         self.left = -1
         self.reason = -1
         self.noarg = 0
-    def on_player_joined(self, player):
+    def onPlayerJoined(self, player):
         self.joined = player
         self._report()
-    def on_player_left(self, player):
+    def onPlayerLeft(self, player):
         self.left = player
         self._report()
-    def on_connected(self):
+    def onConnected(self):
         self.noarg += 1
         self._report()
-    def on_disconnected(self, reason):
+    def onDisconnected(self, reason):
         self.reason = reason
         self._report()
-    def on_session_started(self):
+    def onSessionStarted(self):
         self.noarg += 1
         self._report()
-    def on_session_ended(self):
+    def onSessionEnded(self):
         self.noarg += 1
         self._report()
     def _report(self):
@@ -1531,8 +1531,8 @@ TEST_CASE("ScriptContext: the session's six events reach a Python instance under
     CHECK(ctx.callOnNetEvent(id, NetScriptEvent::SessionEnded,   0));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(4.0f));   // on_player_joined saw the id
-    CHECK(t.position.y == doctest::Approx(3.0f));   // on_disconnected saw the reason
+    CHECK(t.position.x == doctest::Approx(4.0f));   // onPlayerJoined saw the id
+    CHECK(t.position.y == doctest::Approx(3.0f));   // onDisconnected saw the reason
     CHECK(t.position.z == doctest::Approx(3.0f));   // all three no-arg hooks ran
 
     // A script without the handlers is a no-op success, like every other
@@ -1546,7 +1546,7 @@ TEST_CASE("ScriptContext: the session's six events reach a Python instance under
 
 // ─── OnRep reaches Python, with the old value ────────────────────────────────
 // docs/gameplay-replication-plan.md §6.4. The handler's NAME is composed from
-// the variable's (on_rep_<name>), and its argument is a HorizonCode::Value that
+// the variable's (onRep_<name>), and its argument is a HorizonCode::Value that
 // may be a struct or a map — so it crosses as the same dict/list shape every
 // other value takes at this boundary (pyFieldValueToObj), rather than through a
 // second marshaller written for this path.
@@ -1558,11 +1558,11 @@ class Door(horizon.Behavior):
         self.old_health = -1
         self.old_slot = -1
         self.calls = 0
-    def on_rep_health(self, old):
+    def onRep_health(self, old):
         self.old_health = old
         self.calls += 1
         self._report()
-    def on_rep_loadout(self, old):
+    def onRep_loadout(self, old):
         # A struct arrives as a dict keyed by field name.
         self.old_slot = old["slot"]
         self.calls += 1
@@ -1572,7 +1572,7 @@ class Door(horizon.Behavior):
                             float(self.calls))
 )py";
 
-TEST_CASE("ScriptContext: OnRep reaches a Python instance under on_rep_<name>, with the old value")
+TEST_CASE("ScriptContext: OnRep reaches a Python instance under onRep_<name>, with the old value")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1601,7 +1601,7 @@ TEST_CASE("ScriptContext: OnRep reaches a Python instance under on_rep_<name>, w
     CHECK(ctx.callOnRep(id, "loadout", loadout));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(42.0f));   // on_rep_health saw the old value
+    CHECK(t.position.x == doctest::Approx(42.0f));   // onRep_health saw the old value
     CHECK(t.position.z == doctest::Approx(2.0f));    // both handlers ran
 
     // The name is used verbatim after the prefix, so a differently-cased
@@ -1928,4 +1928,50 @@ TEST_CASE("ScriptContext: horizon.hardware rows read the machine's facts (Python
     REQUIRE(ctx.callOnStart(id));
     const auto& t = world.registry().get<TransformComponent>(e);
     CHECK(t.position.z == doctest::Approx(6.0f));   // the script's asserts all held
+}
+
+// Net from Python: the dynamic replicated-variable forms, the entity's net()
+// view, the Player's roster members and an Http request that never starts.
+// Nothing opens a socket.
+static const char* kPyNet = R"py(
+import horizon
+import Engine
+
+class NetUser(horizon.Behavior):
+    def on_start(self):
+        e = Engine.World.Entity.findByName("NetHero")
+        R = Engine.Net.Replication
+        assert R.declareVariable(e, "speed", 1.5) is True
+        assert R.setVariable(e, "speed", 3) is True          # an int into a Float
+        assert R.variable(e, "speed") == 3.0
+        assert R.declareVariable(e, "alive", True) is True    # bool, not int
+        assert R.variableBool(e, "alive") is True
+        assert e.net().declareVariable("aim", Engine.Vec3(4, 5, 6)) is True
+        aim = R.variable(e, "aim")
+        assert isinstance(aim, Engine.Vec3) and aim.y == 5
+        assert e.net().hasVariable("aim") is True
+        assert R.variable(e, "nope") is None
+        assert e.net().callServer("Open", 5, Engine.Vec3(1, 2, 3)) is False   # no class here
+        me = Engine.Net.Session.localPlayer()
+        assert isinstance(me, Engine.Player)
+        assert me.name() == "" and me.ping() == 0
+        assert e.net().callClient(me, "Open") is False
+        assert Engine.Net.Session.status() == Engine.Net.Session.SessionStatus.Idle
+        r = Engine.Net.Http.get("")
+        assert isinstance(r, Engine.HttpRequest) and r.isValid() is False
+        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Net replication, views and handles (Python)")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pynet", kPyNet, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "NetHero");
+    auto id = ctx.createInstance("pynet", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
 }

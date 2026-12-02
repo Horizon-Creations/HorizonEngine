@@ -5508,31 +5508,31 @@
  },
  "net.declareVarBool": {
   "targets": [
-   "Net.Replication.declareVariable"
+   "Net.Replication.declareVariableBool"
   ],
   "action": "merge"
  },
  "net.declareVarFloat": {
   "targets": [
-   "Net.Replication.declareVariable"
+   "Net.Replication.declareVariableFloat"
   ],
   "action": "merge"
  },
  "net.declareVarInt": {
   "targets": [
-   "Net.Replication.declareVariable"
+   "Net.Replication.declareVariableInt"
   ],
   "action": "merge"
  },
  "net.declareVarString": {
   "targets": [
-   "Net.Replication.declareVariable"
+   "Net.Replication.declareVariableString"
   ],
   "action": "merge"
  },
  "net.declareVarVec3": {
   "targets": [
-   "Net.Replication.declareVariable"
+   "Net.Replication.declareVariableVec3"
   ],
   "action": "merge"
  },
@@ -5651,7 +5651,9 @@
   "action": "keep"
  },
  "net.localCharacter": {
-  "targets": [],
+  "targets": [
+   "Gameplay.Player.localCharacter"
+  ],
   "action": "remove"
  },
  "net.localPlayer": {
@@ -5710,31 +5712,31 @@
  },
  "net.setVarBool": {
   "targets": [
-   "Net.Replication.setVariable"
+   "Net.Replication.setVariableBool"
   ],
   "action": "merge"
  },
  "net.setVarFloat": {
   "targets": [
-   "Net.Replication.setVariable"
+   "Net.Replication.setVariableFloat"
   ],
   "action": "merge"
  },
  "net.setVarInt": {
   "targets": [
-   "Net.Replication.setVariable"
+   "Net.Replication.setVariableInt"
   ],
   "action": "merge"
  },
  "net.setVarString": {
   "targets": [
-   "Net.Replication.setVariable"
+   "Net.Replication.setVariableString"
   ],
   "action": "merge"
  },
  "net.setVarVec3": {
   "targets": [
-   "Net.Replication.setVariable"
+   "Net.Replication.setVariableVec3"
   ],
   "action": "merge"
  },

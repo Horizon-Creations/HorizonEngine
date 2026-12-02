@@ -485,12 +485,15 @@ public:
     // §7.4). Fired on the Game Instance and the level script, like the report
     // above; NetEvents::dispatch is the one place that decides who hears what,
     // so the packaged game and the editor's play mode cannot drift.
+    // `player` is the public API's Player handle (HE::api::net::playerHandle).
     void fireOnPlayerJoined(InstanceId id, int player);
     void fireOnPlayerLeft(InstanceId id, int player);
     void fireOnConnected(InstanceId id);
     void fireOnDisconnected(InstanceId id, int reason);
     void fireOnSessionStarted(InstanceId id);
     void fireOnSessionEnded(InstanceId id);
+    // The LAN browser's list changed (Net.Session.onLanSessionsChanged).
+    void fireOnLanSessionsChanged(InstanceId id);
     void fireOnLevelLoaded(InstanceId id);
     void fireOnLevelUnloaded(InstanceId id);
     // Physics contacts (Entity classes). `other` is the other entity's id.

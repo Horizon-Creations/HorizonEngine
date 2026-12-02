@@ -3197,13 +3197,10 @@ void GameApplication::OnRender(float deltaTime)
 
 	// Answered HTTP requests, collected on the worker thread and delivered here
 	// for the same reason the tray's clicks are: firing a graph belongs in the
-	// frame. The graph gets the TICKET and asks the readers what came back.
-	{
-		int ticket = 0;
-		while (HE::api::http::takeFinished(ticket))
-			if (const HorizonCode::InstanceId gi = m_gameInstance.runtime().gameInstance())
-				m_gameInstance.runtime().fireOnHttpResponse(gi, 0, ticket);
-	}
+	// frame. The receivers get the HttpRequest and ask it what came back.
+	for (int ticket = 0; HE::api::http::takeFinished(ticket);)
+		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_world.get(),
+		                        m_scriptContext.get(), &m_scriptInstances);
 
 	// Watched files. The scan itself happens HERE and not on a thread: the
 	// sandbox root, the granted paths and the permission bits are process-wide

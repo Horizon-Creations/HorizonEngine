@@ -286,23 +286,40 @@ bool ScriptEngine::callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
     InstanceRef* inst = requireInstance(id);
     if (!inst) return false;
 
-    // The name is the whole difference between the six (ScriptTypes.h).
+    // The name is the whole difference between them (ScriptTypes.h); a handle
+    // argument arrives as its object (Engine.Player, Engine.HttpRequest).
     const char* fn = nullptr;
+    const char* handle = nullptr;
     bool carriesArg = true;
     switch (ev)
     {
-        case NetScriptEvent::PlayerJoined:   fn = "onPlayerJoined";   break;
-        case NetScriptEvent::PlayerLeft:     fn = "onPlayerLeft";     break;
+        case NetScriptEvent::PlayerJoined:   fn = "onPlayerJoined";   handle = "Player"; break;
+        case NetScriptEvent::PlayerLeft:     fn = "onPlayerLeft";     handle = "Player"; break;
+        case NetScriptEvent::HttpResponse:   fn = "onHttpResponse";   handle = "HttpRequest"; break;
         case NetScriptEvent::Connected:      fn = "onConnected";      carriesArg = false; break;
         case NetScriptEvent::Disconnected:   fn = "onDisconnected";   break;
         case NetScriptEvent::SessionStarted: fn = "onSessionStarted"; carriesArg = false; break;
         case NetScriptEvent::SessionEnded:   fn = "onSessionEnded";   carriesArg = false; break;
+        case NetScriptEvent::LanSessionsChanged: fn = "onLanSessionsChanged"; carriesArg = false; break;
     }
     if (!fn) return true;
 
     if (!pushInstanceMethod(m_L, inst->luaRef, fn)) return true;
     if (!carriesArg) return pcall(1, 0);
     lua_pushinteger(m_L, static_cast<lua_Integer>(arg));
+    if (handle)
+    {
+        const int base = lua_gettop(m_L);                      // the number
+        lua_getglobal(m_L, "Engine");
+        if (lua_istable(m_L, -1) && lua_getfield(m_L, -1, handle) == LUA_TTABLE &&
+            lua_getfield(m_L, -1, "new") == LUA_TFUNCTION)
+        {
+            lua_pushvalue(m_L, base);
+            lua_call(m_L, 1, 1);                               // Engine.<handle>.new(arg)
+            lua_replace(m_L, base);
+        }
+        lua_settop(m_L, base);
+    }
     return pcall(2, 0);
 }
 

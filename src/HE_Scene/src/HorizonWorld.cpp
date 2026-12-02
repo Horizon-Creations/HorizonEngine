@@ -97,7 +97,7 @@ void HorizonWorld::reserveComponentStorage()
     // reads this pool through a const registry, which only ever finds a pool
     // that already exists — so it exists from the first frame.
     (void)m_registry.storage<InactiveComponent>();
-    // Replicated variables (plan §6.1). The C++ frontend's net.declareVar writes
+    // Replicated variables (plan §6.1). The C++ frontend's Net.Replication.declareVariable writes
     // this pool, and that call comes FROM the hot-loaded game-logic dylib — so
     // this is not merely a plausible first toucher, it is the expected one.
     (void)m_registry.storage<ReplicatedVarsComponent>();

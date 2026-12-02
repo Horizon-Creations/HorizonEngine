@@ -2090,32 +2090,36 @@ namespace
 	  "would need before they decide to allow it." },
 
 	// ── HTTP ─────────────────────────────────────────────────────────────────
-	{ "http.get",
-	  "Starts a GET and returns straight away with a ticket number. The answer "
-	  "arrives later as On Http Response, carrying that same ticket. Needs the "
-	  "project's \"Network access\" permission; 0 means it never started." },
-	{ "http.post",
+	{ "Net.Http.get",
+	  "Starts a GET and returns straight away with the request. The answer "
+	  "arrives later as On Http Response, carrying that same request. Needs the "
+	  "project's \"Network access\" permission; Request Started is false when it "
+	  "never started." },
+	{ "Net.Http.post",
 	  "Starts a POST with this body. An empty Content Type means "
-	  "application/json. Like Get it returns a ticket and answers later." },
-	{ "http.done",
-	  "Has this ticket been answered yet? Usually not needed — On Http Response "
+	  "application/json. Like Get it returns the request and answers later." },
+	{ "Net.Http.HttpRequest.isValid",
+	  "Did the request start? False when the URL was empty, the project lacks "
+	  "the Network permission, or the build has no HTTP backend." },
+	{ "Net.Http.HttpRequest.isDone",
+	  "Has this request been answered yet? Usually not needed — On Http Response "
 	  "fires exactly when it turns true — but useful for a screen that shows "
 	  "\"loading\" while it waits." },
-	{ "http.ok",
+	{ "Net.Http.HttpRequest.isOk",
 	  "Did the request REACH the server and come back? This is about the "
 	  "connection, not about the answer: a 404 is ok=true with status 404." },
-	{ "http.status",
+	{ "Net.Http.HttpRequest.status",
 	  "The HTTP status code, 200 for the ordinary success. 0 when the request "
 	  "never got an answer, and then Response Error says why." },
-	{ "http.body",
+	{ "Net.Http.HttpRequest.body",
 	  "What came back, as text. Feed it to the JSON nodes when it is JSON." },
-	{ "http.error",
+	{ "Net.Http.HttpRequest.error",
 	  "Why the request failed to reach anybody (no network, bad host, timed "
 	  "out). Empty when Response OK is true." },
-	{ "http.forget",
+	{ "Net.Http.HttpRequest.forget",
 	  "Drops a response you are finished with. Optional: the engine keeps the "
 	  "last 32 and forgets the oldest by itself." },
-	{ "http.available",
+	{ "Net.Http.isAvailable",
 	  "Does this build have a network stack at all? False only on a Linux build "
 	  "made without libcurl, where every request would fail — worth saying out "
 	  "loud once instead of failing per request." },
@@ -2188,7 +2192,7 @@ namespace
 	  "everywhere else." },
 
 	// ── Multiplayer ──────────────────────────────────────────────────────────
-	{ "net.host",
+	{ "Net.Session.host",
 	  "Opens a multiplayer session on this machine and makes it joinable. Port 0 "
 	  "takes the project's Default port (Project Settings, Game, Multiplayer), "
 	  "which is where the seats, the tick rate and the rest come from too. If "
@@ -2196,86 +2200,91 @@ namespace
 	  "game that tells joiners its port hosts on a fixed one; hand them the Join "
 	  "Code too. Hosting again ends the running session first. Everyone who "
 	  "joins plays in YOUR world: the host decides what really happened." },
-	{ "net.joinDirect",
+	{ "Net.Session.joinDirect",
 	  "Joins a session by address and port, with the host's Join Code. The code "
 	  "is not a password you can guess past: without the right one the "
 	  "connection never completes at all." },
-	{ "net.joinLan",
+	{ "Net.Session.joinLan",
 	  "Joins the session at this index in the LAN list (Refresh LAN Sessions "
 	  "first). Same Join Code as a direct join." },
-	{ "net.leave",
+	{ "Net.Session.leave",
 	  "Leaves the session, or closes it if you are the host. Says goodbye rather "
 	  "than vanishing, so the others learn the seat is free now instead of in "
 	  "thirty seconds." },
-	{ "net.status",
-	  "0 Idle, 1 Hosting, 2 Connecting, 3 Joined, 4 Failed. Joined means the "
+	{ "Net.Session.status",
+	  "Idle, Hosting, Connecting, Joined or Failed. Joined means the "
 	  "whole world has arrived, not just the connection — a lobby screen may "
 	  "wait for it before it hands over to the game." },
-	{ "net.lastError",
+	{ "Net.Session.lastError",
 	  "Why the last host or join attempt failed, in words meant for a player. "
 	  "Empty when nothing has failed." },
-	{ "net.sessionId",
+	{ "Net.Session.sessionId",
 	  "This session's short id, for showing to somebody who is about to join. "
 	  "Only the host has it: empty on a client and outside a session." },
-	{ "net.joinCode",
+	{ "Net.Session.joinCode",
 	  "The secret a joiner needs. Only the HOST gets it — on a client this is "
 	  "deliberately empty, so a client's own UI cannot hand out seats to a "
 	  "session it does not own." },
-	{ "net.refreshLan",
+	{ "Net.Session.refreshLan",
 	  "Starts listening for sessions announced on the local network, or starts "
 	  "over. Only game sessions are listed; an editor collaboration session on "
-	  "the same network is not one you can join." },
-	{ "net.lanSessionCount",
+	  "the same network is not one you can join. On LAN Sessions Changed fires "
+	  "when the list changes." },
+	{ "Net.Session.lanSessions",
+	  "The sessions the LAN browser is hearing now, one LAN Session each. On LAN "
+	  "Sessions Changed says when to read it again." },
+	{ "Net.Session.LanSession.name",
+	  "The host's display name for this LAN session." },
+	{ "Net.Session.LanSession.players",
+	  "How many players this LAN session has, as it last announced itself." },
+	{ "Net.Session.lanSessionCount",
 	  "How many sessions the LAN browser is currently hearing. Zero right after "
 	  "Refresh is normal: announcements arrive a moment later." },
-	{ "net.lanSessionName",
+	{ "Net.Session.lanSessionName",
 	  "The host's display name for the session at this index." },
-	{ "net.lanSessionPlayers",
+	{ "Net.Session.lanSessionPlayers",
 	  "How many players are in the session at this index, as it last announced "
 	  "itself." },
-	{ "net.isAuthority",
+	{ "Net.Session.isAuthority",
 	  "Is THIS machine the one that decides? True on the host and true with no "
 	  "session at all — a single-player game is its own authority. Ask this "
 	  "before anything that changes the world: simulation only with Is "
 	  "Authority, display everywhere, intentions through the server." },
-	{ "net.isClient",
+	{ "Net.Session.isClient",
 	  "Are we a client in somebody else's session? False offline, unlike Is "
 	  "Authority, because offline there is no host to be a client of." },
-	{ "net.localPlayer",
-	  "Our own player number. 1 on the host and 1 offline; the host hands out "
-	  "2 and up in join order. A number is minted once and never reused, so a "
-	  "score kept under it stays the right player's." },
-	{ "net.playerCount",
+	{ "Net.Session.localPlayer",
+	  "Our own player: the engine's Player object on this machine, on the host, "
+	  "on a client and offline alike. A remote player is a Player too, and a "
+	  "player is never reused, so a score kept under it stays the right one's." },
+	{ "Net.Session.playerCount",
 	  "How many players the session are known HERE. On the host that is all of "
 	  "them; on a client it is 1 — itself — because nothing sends a client the "
 	  "list yet. 1 offline as well." },
-	{ "net.playerAt",
-	  "The player number of the index'th player, in join order. 0 past the end, "
-	  "so a loop can stop on it. Only the host sees more than itself (see Player "
-	  "Count)." },
-	{ "net.playerName",
+	{ "Net.Session.playerAt",
+	  "The index'th player, in join order. Not valid past the end, so a loop can "
+	  "stop on it. Only the host sees more than itself (see Player Count)." },
+	{ "Net.Session.playerName",
 	  "The display name that player joined with. Empty for a player this machine "
 	  "does not know about — on a client that is everybody but itself." },
-	{ "net.ping",
+	{ "Net.Session.ping",
 	  "Round trip to that player in milliseconds, as the host measures it. 0 "
 	  "when there is nothing to measure: ourselves, a player nobody has timed "
 	  "yet, and every player on a client, which knows only itself." },
-	{ "net.kick",
-	  "Host only: remove a player from the session. With anti-cheat on it takes "
-	  "the anti-cheat's path: the player is told and sees reason 2, Kicked. "
-	  "Without, the connection is simply closed and the player sees reason 1, a "
+	{ "Net.Session.kick",
+	  "Host only: remove a player from the session. Reason Code is your own "
+	  "number (0 when unwired). With anti-cheat on it takes the anti-cheat's "
+	  "path: the player is told, sees Kicked, and the code reaches the report's "
+	  "reason. Without, the connection is simply closed and the player sees a "
 	  "lost connection." },
-	{ "net.ownerOf",
-	  "Which player this entity belongs to, or 0 for the host's own and for "
+	{ "Net.Replication.owner",
+	  "Which player this entity belongs to; not valid for the host's own and for "
 	  "anything nobody owns (a door, a crate)." },
-	{ "net.isLocallyControlled",
+	{ "Net.Replication.isLocallyControlled",
 	  "Do WE drive this entity? True for our own character, false for everybody "
 	  "else's, and true for anything not replicated at all. This is the question "
 	  "a character's graph asks before it reacts to input." },
-	{ "net.localCharacter",
-	  "The entity this machine drives — our own character — or 0 before the host "
-	  "has given us one." },
-	{ "net.callServer",
+	{ "Net.Rpc.callServer",
 	  "Ask the HOST to run a function on this entity. The ordinary way to say "
 	  "\"I pulled the lever\": a client may not change the world, so it asks. "
 	  "Nothing comes back — a remote call has no return value. Allowed for the "
@@ -2284,61 +2293,59 @@ namespace
 	  "that removes the caller. Offline and on the host it runs here, on the "
 	  "entity's HorizonCode class, so a graph works in single player; a Lua or "
 	  "Python method is not reached that way." },
-	{ "net.callClient",
+	{ "Net.Rpc.callClient",
 	  "Host only: run a function on ONE player's machine — the hit marker, the "
-	  "message only they should see. Addressed by PlayerId. Nothing comes back." },
-	{ "net.callAllClients",
+	  "message only they should see. Addressed by Player. Nothing comes back." },
+	{ "Net.Rpc.callAllClients",
 	  "Host only: run a function on EVERY machine, including this one — the "
 	  "round-over horn, the explosion everybody sees. Nothing comes back. Here "
 	  "on the host only the entity's HorizonCode class runs it (a Lua or Python "
 	  "method is not reached, and the result is then false although the clients "
 	  "were sent the call)." },
-	{ "net.allowAnyClient",
+	{ "Net.Rpc.setAllowAnyClient",
 	  "Let any client call that function on this entity, not just its owner. For "
 	  "Lua, Python and C++ classes, which have no function header to tick. A door "
 	  "belongs to nobody, so without this nobody could open it." },
-	{ "net.rpcSender",
-	  "Which player asked for the call being handled right now: a player number, "
-	  "as Player Name and Kick From Session take it. 0 at any other moment. Not "
-	  "a connection number, so it is not what the anti-cheat rows take (Report "
-	  "Player gives that one)." },
-	{ "net.declareVarBool",
+	{ "Net.Rpc.sender",
+	  "Which player asked for the call being handled right now, as Player Name "
+	  "and Kick From Session take it. Not valid at any other moment." },
+	{ "Net.Replication.declareVariableBool",
 	  "Declares a replicated Bool on this entity: the host owns it, every client "
-	  "is sent its value. Call it in On Init. With Notify on, the clients get "
+	  "is sent its value. Call it in Begin Play. With Notify on, the clients get "
 	  "On Rep when a value arrives. A HorizonCode class does not need this — it "
 	  "ticks Replicated in the variable list instead." },
-	{ "net.declareVarInt",
+	{ "Net.Replication.declareVariableInt",
 	  "Declares a replicated Int on this entity. See Declare Replicated Bool." },
-	{ "net.declareVarFloat",
+	{ "Net.Replication.declareVariableFloat",
 	  "Declares a replicated Float on this entity. See Declare Replicated Bool." },
-	{ "net.declareVarString",
+	{ "Net.Replication.declareVariableString",
 	  "Declares a replicated String on this entity. See Declare Replicated Bool." },
-	{ "net.declareVarVec3",
+	{ "Net.Replication.declareVariableVec3",
 	  "Declares a replicated Vector on this entity. See Declare Replicated Bool." },
-	{ "net.setVarBool",
+	{ "Net.Replication.setVariableBool",
 	  "Writes a declared Bool. On the host every client is sent the new value; on "
 	  "a client it takes effect HERE and the host's next value replaces it, which "
 	  "is what makes a prediction possible. False = never declared." },
-	{ "net.setVarInt",
+	{ "Net.Replication.setVariableInt",
 	  "Writes a declared Int. See Set Replicated Bool." },
-	{ "net.setVarFloat",
+	{ "Net.Replication.setVariableFloat",
 	  "Writes a declared Float. See Set Replicated Bool." },
-	{ "net.setVarString",
+	{ "Net.Replication.setVariableString",
 	  "Writes a declared String. See Set Replicated Bool." },
-	{ "net.setVarVec3",
+	{ "Net.Replication.setVariableVec3",
 	  "Writes a declared Vector. See Set Replicated Bool." },
-	{ "net.getVarBool",
+	{ "Net.Replication.variableBool",
 	  "Reads a declared Bool. False when the name was never declared here, which "
 	  "Has Replicated Variable tells apart from a value that is simply false." },
-	{ "net.getVarInt",
+	{ "Net.Replication.variableInt",
 	  "Reads a declared Int. 0 when the name was never declared here." },
-	{ "net.getVarFloat",
+	{ "Net.Replication.variableFloat",
 	  "Reads a declared Float. 0 when the name was never declared here." },
-	{ "net.getVarString",
+	{ "Net.Replication.variableString",
 	  "Reads a declared String. Empty when the name was never declared here." },
-	{ "net.getVarVec3",
+	{ "Net.Replication.variableVec3",
 	  "Reads a declared Vector. Zero when the name was never declared here." },
-	{ "net.hasVar",
+	{ "Net.Replication.hasVariable",
 	  "Is this name declared on this entity at all — by a script or by the "
 	  "entity's HorizonCode class? The one row that tells a missing declaration "
 	  "apart from a value still at its default." },

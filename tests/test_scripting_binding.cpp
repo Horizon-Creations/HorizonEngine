@@ -1055,8 +1055,8 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance with a readable
 static const char* kLuaNetHandler = R"lua(
 local M = {}
 function M.onStart(self) self.n = 0 end
-function M.onPlayerJoined(self, player)   _G._joined = player end
-function M.onPlayerLeft(self, player)     _G._left = player end
+function M.onPlayerJoined(self, player)   _G._joined = player.id end   -- an Engine.Player
+function M.onPlayerLeft(self, player)     _G._left = player.id end
 function M.onConnected(self)              _G._connected = (_G._connected or 0) + 1 end
 function M.onDisconnected(self, reason)   _G._reason = reason end
 function M.onSessionStarted(self)         _G._started = (_G._started or 0) + 1 end

@@ -1617,7 +1617,7 @@ Context Runtime::makeContext(InstanceId id, size_t level)
         return ok;
     };
     ctx.isValid = [this](uint32_t target)
-    { return find(target) != nullptr || elementSlot(target) != nullptr; };
+    { return find(target) != nullptr || elementSlot(target) != nullptr || (target & kRemoteRefTag) != 0; };
     ctx.isA = [this](uint32_t target, const std::string& classKey)
     { return instanceIsA(target, classKey); };
     ctx.getNodeState = [this, id, level](int nodeId) -> Value
@@ -2042,7 +2042,7 @@ void Runtime::fireOnPlayerJoined(InstanceId id, int player)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(player);
+    const Value arg = Value::ofRef(static_cast<uint32_t>(player));   // the Player handle
     if (i->compiled) i->compiled->onPlayerJoined(player);
     else runEventOnLevel(*i, id, "OnPlayerJoined", 0, arg);
     static const EventId ev = eventId("OnPlayerJoined");
@@ -2053,7 +2053,7 @@ void Runtime::fireOnPlayerLeft(InstanceId id, int player)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(player);
+    const Value arg = Value::ofRef(static_cast<uint32_t>(player));   // the Player handle
     if (i->compiled) i->compiled->onPlayerLeft(player);
     else runEventOnLevel(*i, id, "OnPlayerLeft", 0, arg);
     static const EventId ev = eventId("OnPlayerLeft");
@@ -2074,7 +2074,10 @@ void Runtime::fireOnDisconnected(InstanceId id, int reason)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(reason);
+    // One argument, the enum Net.Session.DisconnectReason (EngineEventDesc::args).
+    Value why = Value::ofInt(reason);
+    why.type = PinType::Enum;
+    const Value arg = eventArgs({ why });
     if (i->compiled) i->compiled->onDisconnected(reason);
     else runEventOnLevel(*i, id, "OnDisconnected", 0, arg);
     static const EventId ev = eventId("OnDisconnected");
@@ -2099,6 +2102,16 @@ void Runtime::fireOnSessionEnded(InstanceId id)
     else runEventOnLevel(*i, id, "OnSessionEnded", 0, Value{});
     static const EventId ev = eventId("OnSessionEnded");
     dispatchToListeners(id, ev, "OnSessionEnded", Value{});
+}
+
+void Runtime::fireOnLanSessionsChanged(InstanceId id)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    if (i->compiled) i->compiled->onLanSessionsChanged();
+    else runEventOnLevel(*i, id, "OnLanSessionsChanged", 0, Value{});
+    static const EventId ev = eventId("OnLanSessionsChanged");
+    dispatchToListeners(id, ev, "OnLanSessionsChanged", Value{});
 }
 
 void Runtime::fireEvent(InstanceId id, const std::string& event, int elem, const Value& arg)

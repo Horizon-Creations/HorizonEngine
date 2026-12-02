@@ -124,11 +124,11 @@ public:
     // a report, or the host sent this client a notice. Every instance hears
     // every report; horizon.anticheat.report* say whom it concerns.
     bool callOnCheatDetected(ScriptEngine::InstanceId id, int reportId);
-    // onPlayerJoined(self, player) / on_player_joined and their five siblings —
+    // onPlayerJoined(self, player) in both languages and their five siblings —
     // the multiplayer session's lifecycle (docs/gameplay-replication-plan.md
     // §7.4). Every instance hears every one, like a report above.
     bool callOnNetEvent(ScriptEngine::InstanceId id, NetScriptEvent ev, int arg);
-    // onRep_<name>(self, old) / on_rep_<name> — a replicated variable on THIS
+    // onRep_<name>(self, old) in both languages — a replicated variable on THIS
     // instance's entity arrived from the authority (plan §6.4). Unlike the
     // events above, this one is addressed: only the instance on the entity
     // whose property changed hears it.
@@ -240,7 +240,7 @@ public:
         // "passes", every other row is a no-op.
         HE::AntiCheat::AntiCheatHost* antiCheat = nullptr;
         // The multiplayer session (docs/gameplay-replication-plan.md §7.1).
-        // Without it EVERY horizon.net.* row was dead from Lua and Python: the
+        // Without it EVERY Engine.Net.* row was dead from Lua and Python: the
         // rows existed in the registry and the dispatcher exposed them, but
         // their Ctx arrived with a null session, so each one answered its
         // offline default and a script could not host, join, replicate a
