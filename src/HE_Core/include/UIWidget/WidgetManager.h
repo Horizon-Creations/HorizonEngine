@@ -512,6 +512,9 @@ public:
     // call from a widget's own graph mean "this widget" when nobody wired the
     // pin — the same courtesy the entity rows do for their Target.
     int  widgetIdForScript(HorizonCode::InstanceId scriptId) const;
+    // An element id as `scriptId`'s own events name it, in the tree of the widget
+    // widgetIdForScript answers (an embed's ids are shifted there). 0 stays 0.
+    int  hostElementId(HorizonCode::InstanceId scriptId, int elem) const;
     // Stop one clip, or (empty name) every clip of the widget. Values stay where
     // they got to, and nothing is reported — cancelled is not finished.
     int  stopAnimationClip(int widgetId, const std::string& clip = {});

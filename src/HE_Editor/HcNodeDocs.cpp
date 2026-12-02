@@ -555,77 +555,124 @@ namespace
 	  "can still have been erased since; Count Wet Cells says how much water it has." },
 
 	// ── UI ───────────────────────────────────────────────────────────────────
-	{ "ui.getText",
+	{ "UI.Hud.text",
 	  "The text of a UI Text element, by entity. Empty for an element that is not "
 	  "one." },
-	{ "ui.setText",
+	{ "UI.Hud.setText",
 	  "Replaces a UI Text element's text. The usual way a score, a timer or a "
 	  "subtitle reaches the screen." },
-	{ "ui.getColor",
+	{ "UI.Hud.color",
 	  "The element's colour, alpha included: an Image's tint, else a Text's colour, "
 	  "else a Button's normal colour. White for an element with none of the three." },
-	{ "ui.setColor",
+	{ "UI.Hud.setColor",
 	  "Sets the element's colour. On an Image element it is the tint over the "
 	  "texture, on a Text element the text itself, on a Button its normal colour. "
 	  "Any other element ignores it." },
-	{ "ui.getVisible",
+	{ "UI.Hud.isVisible",
 	  "Is this UI element currently shown?" },
-	{ "ui.setVisible",
+	{ "UI.Hud.setVisible",
 	  "Shows or hides one UI element. Hiding a container hides everything inside "
 	  "it, and a hidden element stops receiving clicks." },
-	{ "ui.getPosition",
+	{ "UI.Hud.position",
 	  "The element's position inside its canvas, in UI units from its anchor." },
-	{ "ui.setPosition",
+	{ "UI.Hud.setPosition",
 	  "Moves a UI element inside its canvas. Measured from its anchor, so what "
 	  "this means depends on which corner or edge the element is anchored to." },
-	{ "ui.getSize",
+	{ "UI.Hud.size",
 	  "The element's width and height in UI units." },
-	{ "ui.setSize",
+	{ "UI.Hud.setSize",
 	  "Resizes a UI element. A stretched anchor overrides this on the axes it "
 	  "stretches." },
-	{ "ui.setMaterialParam",
+	{ "UI.Hud.setMaterialParam",
 	  "Sets a material parameter for a UI Image element that uses a material — a "
 	  "progress bar's fill, a shader-driven panel. It writes the MATERIAL ASSET, "
 	  "not the element: every element and entity using the same material changes "
 	  "with it, so give an element that needs its own value its own material. Ok "
 	  "is false when the element has no material or the parameter is not "
 	  "declared." },
-	{ "ui.pointerOverUI",
+	{ "UI.Cursor.isPointerOverUI",
 	  "Is the pointer over any UI right now? The guard to put in front of a click "
 	  "that acts on the world, so a press on a button does not also shoot." },
 
 	// ── Widget ───────────────────────────────────────────────────────────────
-	// Creating, showing, hiding and destroying are the Create/Show/Hide/Destroy
-	// Widget nodes, not engine calls; these three take the Widget those nodes hand
-	// out.
-	{ "widget.setZOrder",
+	{ "UI.Widget.create",
+	  "Makes a live widget from a Widget asset, hidden until Show Widget (or Show "
+	  "Modal, Open Popup). The Widget it answers is what every other widget node "
+	  "takes; it is empty when the asset could not be made or there is no world." },
+	{ "UI.Widget.destroy",
+	  "Removes the widget for good: its elements, its logic and its live children. "
+	  "Hide it instead when it is coming back." },
+	{ "UI.Widget.show",
+	  "Puts the widget on screen. A new widget starts hidden." },
+	{ "UI.Widget.hide",
+	  "Takes the widget off screen and keeps it for the next Show. On a dialog or "
+	  "popup this is closing it: it lets go of the input and hears On Dismissed." },
+	{ "UI.Widget.element",
+	  "One element of the widget by its designer name: the Widget Element the "
+	  "element nodes (Set Element Text, Animate Number…) take, and the one every "
+	  "widget event names as its sender. Empty when there is no such element. "
+	  "Leave Widget unwired for this widget's own elements." },
+	{ "UI.Widget.selectionMode",
+	  "How the list lets the player pick: None, Single or Multiple (its Selection "
+	  "in the designer)." },
+	{ "UI.Widget.setSelectionMode",
+	  "Changes how the list lets the player pick. Switching to None clears the "
+	  "selection. Ok is false when there is no ListView of that name." },
+	{ "UI.WidgetElement.name",
+	  "The element's name in the designer; empty for an empty Widget Element." },
+	{ "UI.WidgetElement.parent",
+	  "The element this one sits in; empty for an element placed straight on the "
+	  "canvas." },
+	{ "UI.WidgetElement.text",
+	  "The words a Text, Text Input, Check Box or Radio Button shows, or a "
+	  "Button's caption. Empty for elements without text." },
+	{ "UI.WidgetElement.setText",
+	  "Writes the words of a Text, Text Input, Check Box, Radio Button or a "
+	  "Button's caption. Other elements ignore it." },
+	{ "UI.WidgetElement.setVisible",
+	  "Shows or hides one element. Hiding a container hides everything in it." },
+	{ "UI.WidgetElement.setItems",
+	  "Replaces a Combo Box's options. The pick stays when it still fits and "
+	  "clears when the list got shorter. A ListView holds a count, not items: use "
+	  "Set List Count there." },
+	{ "UI.WidgetElement.selectedIndex",
+	  "The picked entry of a Combo Box, ListView or Tree View, or -1 when nothing "
+	  "is picked." },
+	{ "UI.WidgetElement.selectedText",
+	  "The Combo Box option that is picked, as text; empty when none is." },
+	{ "UI.WidgetElement.value",
+	  "The number a Slider or Progress Bar shows; 0 for other elements." },
+	{ "UI.WidgetElement.setValue",
+	  "Moves a Slider or Progress Bar to that number. It does not fire On Value "
+	  "Changed: that event is the player's input, so a graph that answers it by "
+	  "setting the value cannot loop." },
+	{ "UI.Widget.setZOrder",
 	  "Which widget draws over which: higher is nearer the front. For keeping a "
 	  "pause menu above a HUD. Takes the Widget from a Create Widget node." },
-	{ "widget.isVisible",
+	{ "UI.Widget.isVisible",
 	  "Is this widget on screen? A new widget starts hidden, so this is false "
 	  "until Show Widget (or Show Modal, Open Popup), again after Hide Widget or "
 	  "a closed dialog, and for a Widget that was destroyed." },
-	{ "widget.callFunction",
+	{ "UI.Widget.callFunction",
 	  "Calls a public function on the widget's own graph by name — the way the "
 	  "outside talks to a screen. Ok is false when the widget or the function is "
 	  "not there." },
-	{ "widget.addChild",
-	  "Puts another widget INSIDE this one, while it runs: the asset is grafted "
-	  "under the element you name, so a Vertical Box called \"List\" stacks a row "
-	  "per call. That is how a list of unknown length is built — a todo list, "
+	{ "UI.WidgetElement.addChild",
+	  "Puts another widget INSIDE this element, while it runs: the asset is "
+	  "grafted under it, so a Vertical Box called \"List\" stacks a row per call. That is how a list of unknown length is built — a todo list, "
 	  "search results, a chat. The Child that comes back is a live object: Set "
 	  "External writes its public variables, Call External runs its functions, "
-	  "Bind Event listens to what it emits. 0 when the widget, the element or the "
-	  "asset is not there." },
-	{ "widget.removeChild",
+	  "Bind Event listens to what it emits. Empty when the element or the asset "
+	  "is not there." },
+	{ "UI.Widget.removeChild",
 	  "Takes one of those rows out again, by the Child the Add gave you. Its "
 	  "elements and its logic both go. Ok is false when that child is not in this "
 	  "widget (already removed, or it belongs to another one)." },
-	{ "widget.clearChildren",
+	{ "UI.Widget.clearChildren",
 	  "Empties one element of everything Add Widget Child put in it, and says how "
 	  "many went. The short way to rebuild a list from scratch instead of "
 	  "tracking every row you added." },
-	{ "widget.setListCount",
+	{ "UI.Widget.setListCount",
 	  "Tells a ListView how many items there are. It keeps no items of its own: "
 	  "it works out which of them fit on screen, puts up only those rows, and asks "
 	  "you to fill each one in through On Row Bind. That is why ten thousand items "
@@ -633,15 +680,15 @@ namespace
 	  "its element has in the designer. Safe to call from inside On Row Bind — an "
 	  "endless list that loads more when its last row appears is written exactly "
 	  "that way; the new count takes effect on the next frame." },
-	{ "widget.listCount",
+	{ "UI.Widget.listCount",
 	  "How many items the list was last told it has. Not how many rows are on "
 	  "screen — that is the list's own business." },
-	{ "widget.listRow",
+	{ "UI.Widget.listRow",
 	  "The live row showing that item, or 0 when it is scrolled out of sight. This "
 	  "is what an On Row Bind handler writes into: Set External for the row's "
 	  "public variables, Call External for its functions. Do not hold on to it — "
 	  "the same row is pointed at a different item as soon as the list scrolls." },
-	{ "widget.refreshList",
+	{ "UI.Widget.refreshList",
 	  "Asks every row on screen to be filled in again, without moving anything. "
 	  "What you call after sorting, filtering or editing your data: the list never "
 	  "saw it, so it cannot notice that it changed. The selection is by INDEX, so "
@@ -649,30 +696,30 @@ namespace
 	  "remap it yourself if it has to follow the same rows. Calling this from "
 	  "inside On Row Bind is allowed: it takes effect on the next frame rather "
 	  "than looping back into the bind that asked for it." },
-	{ "widget.setListSelected",
+	{ "UI.Widget.setListSelected",
 	  "Picks or unpicks one item. An index of -1 clears the selection. Does nothing "
 	  "when the list's Selection is None; in Single mode picking one drops the "
 	  "other. Fires On Selection Changed when the set really changed." },
-	{ "widget.listSelected",
+	{ "UI.Widget.selectedIndex",
 	  "The picked item's index, or -1 when nothing is picked. With Multiple "
 	  "selection this is the lowest of them." },
-	{ "widget.showModal",
+	{ "UI.Widget.showModal",
 	  "Puts this widget up as a DIALOG: the screen behind it dims, nothing under "
 	  "it can be clicked, scrolled or reached with the keyboard, and the focus "
 	  "starts inside it. It is raised above every other widget, so it cannot end "
 	  "up blocking input while drawing behind something. It stays until Close Top "
 	  "Layer, Escape or the Back button — that is what makes it modal." },
-	{ "widget.openPopup",
+	{ "UI.Widget.openPopup",
 	  "Puts the widget up at a point on screen — in render-target pixels — and "
 	  "lets a click anywhere else dismiss it. Its root elements are moved there "
 	  "and pushed back inside the screen, whatever anchors they were drawn with, "
 	  "so a menu near the bottom edge opens upwards instead of off the screen. No "
 	  "dimming: a popup is left by looking elsewhere, a dialog has to be answered." },
-	{ "widget.openPopupAtPointer",
+	{ "UI.Widget.openPopupAtPointer",
 	  "The same, at the mouse. This is the context menu: answer On Right Clicked "
 	  "with it and the menu appears where the click was. The engine remembers "
 	  "where the pointer last was, so the graph does not have to." },
-	{ "widget.closeTopLayer",
+	{ "UI.Widget.closeTopLayer",
 	  "Closes the topmost dialog, popup or open dropdown and says whether there "
 	  "was one. Exactly what Escape and the gamepad's Back button do — so a "
 	  "\"Cancel\" button is this node and nothing else. The widget that closes gets "
@@ -682,28 +729,27 @@ namespace
 	  "Dismissed too. This node is the one to reach for when you do not have the "
 	  "dialog's own id, which is the usual case for a Cancel button." },
 
-	{ "widget.scrollListToItem",
+	{ "UI.Widget.scrollListToItem",
 	  "Scrolls just far enough for that item to be fully visible, and does nothing "
 	  "when it already is — so stepping through a list does not re-centre it on "
 	  "every step." },
 
 	// ── Animation ────────────────────────────────────────────────────────────
-	{ "widget.animate",
-	  "Moves a NUMBER of one element from where it is to where you say, over "
-	  "the given seconds, along an easing curve (\"Linear\", \"Out Quad\", "
-	  "\"Out Back\"…). Opacity, corner radius, rotation, font size. Zero seconds "
+	{ "UI.WidgetElement.animate",
+	  "Moves a NUMBER of the element from where it is to where you say, over "
+	  "the given seconds, along an easing curve (Linear, OutQuad, OutBack…). Opacity, corner radius, rotation, font size. Zero seconds "
 	  "writes it at once. Starting a second one on the same property replaces the "
 	  "first from wherever the value has got to, so a value can be retargeted "
 	  "mid-flight without a jump. OnAnimationFinished says when it lands, and "
 	  "names the property it was." },
-	{ "widget.animateColor",
+	{ "UI.WidgetElement.animateColor",
 	  "The same for a COLOUR — a fade, a flash, a hover that arrives instead of "
 	  "snapping. Every colour an element has can be animated, including a "
 	  "button's hovered and pressed ones." },
-	{ "widget.animateVec2",
+	{ "UI.WidgetElement.animateVec2",
 	  "The same for a POINT: Position to slide something in, Size to grow it. "
-	  "\"Out Back\" is the curve that makes a dialog land rather than arrive." },
-	{ "widget.playAnimation",
+	  "OutBack is the curve that makes a dialog land rather than arrive." },
+	{ "UI.Widget.playClip",
 	  "Plays one of the animations the widget carries — the ones made in the "
 	  "Designer's timeline — picked from the dropdown. Leave Widget unwired and "
 	  "it plays this widget's own. Whether it loops is the animation's own "
@@ -713,78 +759,80 @@ namespace
 	  "An embedded component's animations count too, so a page can play what its "
 	  "component brought with it. OnClipFinished says when it ends; a looping "
 	  "one never does, and never restores either." },
-	{ "widget.playAnimationLooped",
+	{ "UI.Widget.playClipLooped",
 	  "The same, but you decide about looping instead of the animation. For the "
 	  "case where one clip is both the spinner that runs until you stop it and "
 	  "the flourish that plays once." },
-	{ "widget.childRef",
+	{ "UI.Widget.child",
 	  "A reference to the component sitting in one of this widget's slots, by "
 	  "the slot's name. A component is a class like any other, so this is how "
 	  "you call its functions, bind its events and read its public variables — "
 	  "and how a page tells one of three identical cards apart. Leave Widget "
 	  "unwired for this widget's own slots." },
-	{ "widget.isDesignTime",
+	{ "UI.Widget.isDesignTime",
 	  "True while the widget designer runs this graph's Pre Construct to draw "
 	  "what it does, false in the game and in Play. Branch on it in Pre "
 	  "Construct: placeholder text and colours for the designer on true, the "
 	  "real data on false. At design time only Set Property, variables and "
 	  "pure Math, String, JSON and Date/Time calls run; files, saves, the "
 	  "network and Create Widget are skipped." },
-	{ "widget.stopAllAnimations",
+	{ "UI.Widget.stopAllAnimations",
 	  "Stops everything moving in the widget: the authored animations and the "
 	  "single-property ones both. What a screen being torn down or swapped "
 	  "reaches for, because it does not have to name what it started. Values "
 	  "stay where they got to; Restore Original State is the one that puts them "
 	  "back." },
-	{ "widget.restoreOriginalState",
+	{ "UI.Widget.restoreOriginalState",
 	  "Stops everything and puts every property an animation ever touched back "
 	  "the way it was BEFORE anything animated it — not the way it was a moment "
 	  "ago. Stopping is part of it: a clip left running would write over the "
 	  "restored values on the next frame. Outputs how many properties were put "
 	  "back, which is 0 when nothing had been animated." },
-	{ "widget.stopAnimationClip",
+	{ "UI.Widget.stopClip",
 	  "Stops that animation, or every one of the widget's when the name is left "
 	  "empty. Values stay where they got to, and nothing is reported — cancelled "
 	  "is not finished." },
-	{ "widget.isPlayingAnimation",
+	{ "UI.Widget.isClipPlaying",
 	  "Whether that animation is running right now. What a toggle asks before "
 	  "deciding which way to go." },
-	{ "widget.stopAnimation",
-	  "Stops what is running on that property, or on the whole element when the "
-	  "property is left empty. The value stays where it got to — a stop is not a "
+	{ "UI.WidgetElement.stopAnimation",
+	  "Stops what is running on that property of the element. The value stays where it got to — a stop is not a "
 	  "rewind — and a stopped animation reports nothing, because cancelled is not "
 	  "finished." },
 
 	// ── Theme ────────────────────────────────────────────────────────────────
-	{ "theme.set",
+	{ "UI.Theme.set",
 	  "Switches the whole application to another Theme asset. Every element bound "
 	  "to a colour role takes the new colour at once — that is what a role is for. "
 	  "Ok is false when there is no such asset or it cannot be read." },
-	{ "theme.setMode",
-	  "\"Light\", \"Dark\" or \"System\". Both colours live in the SAME theme, so "
+	{ "UI.Theme.setPreference",
+	  "Light, Dark or System. Both colours live in the SAME theme, so "
 	  "this is a switch and not a second set of widgets: every bound colour "
 	  "re-resolves immediately. System is the default and follows the desktop, "
-	  "including while the application runs. Anything else is ignored." },
-	{ "theme.getMode",
+	  "including while the application runs." },
+	{ "UI.Theme.mode",
 	  "Which of the two colours is on screen right now — Light or Dark, never "
 	  "System. This is what to ask when the answer decides something else, like "
 	  "which icon to show." },
-	{ "theme.getPreference",
+	{ "UI.Theme.preference",
 	  "What was ASKED for: Light, Dark or System. This is what a Preferences "
 	  "screen shows and writes back, because System is a rule and not a colour — "
 	  "storing what it resolved to today would stop it following tomorrow." },
-	{ "theme.setFontScale",
+	{ "UI.Theme.setFontScale",
 	  "How big the text is for the person reading it: 1 is what the designer "
 	  "drew, 1.5 is half again. Only the TEXT grows — corners, padding and tab "
 	  "strips stay where they were authored, because a whole interface zoomed is "
 	  "a different setting (the display scale, which the system supplies). "
 	  "Clamped to 0.5 … 3." },
-	{ "theme.getFontScale",
+	{ "UI.Theme.fontScale",
 	  "The text size actually in use, after clamping — what a Preferences screen "
 	  "shows next to its slider." },
 
 	// ── Cursor / App ─────────────────────────────────────────────────────────
-	{ "cursor.setVisible",
+	{ "UI.Cursor.isVisible",
+	  "Whether the cursor is shown: the last Set Cursor Visible, true before any. "
+	  "For a menu that toggles the cursor back the way it found it." },
+	{ "UI.Cursor.setVisible",
 	  "Shows or hides the mouse cursor. A first-person game hides it while "
 	  "playing and shows it again for menus; see also the Input Mode calls, which "
 	  "decide who receives the clicks." },
@@ -931,9 +979,9 @@ namespace
 	  "Paste button instead of pasting nothing." },
 
 	// ── Dialogs ──────────────────────────────────────────────────────────────
-	{ "dialog.message",
+	{ "UI.Dialog.showMessage",
 	  "Shows a native message box and waits until the user dismisses it. Kind is "
-	  "0 for information, 1 for a warning, 2 for an error. Blocking on purpose: "
+	  "Info, Warning or Error. Blocking on purpose: "
 	  "it is for what must be read before anything else happens." },
 	// ── JSON ─────────────────────────────────────────────────────────────────
 	{ "Core.Json.string",
@@ -1358,12 +1406,12 @@ namespace
 	{ "Core.DateTime.utcSecond",  "The second of that time in UTC, 0 to 60 (leap seconds)." },
 	{ "Core.DateTime.utcWeekday", "The day of the week of that time in UTC, Sunday through Saturday." },
 
-	{ "dialog.confirm",
+	{ "UI.Dialog.confirm",
 	  "Asks a yes/no question in a native dialog and returns true for the first "
 	  "button. Both labels are yours, so it can ask \"Save\" against \"Discard\" "
 	  "rather than only ever Yes and No. Return takes the first button, Escape "
 	  "the second." },
-	{ "dialog.openFile",
+	{ "UI.Dialog.openFile",
 	  "The system's own file picker. Returns the chosen path, or empty if the "
 	  "person cancelled — cancelling is a normal answer, not a failure.\n\n"
 	  "What comes back is ALLOWED to the file calls from then on, even in a "
@@ -1371,11 +1419,11 @@ namespace
 	  "file is the permission. This is how an application opens a document.\n\n"
 	  "Filter is a description and its extensions in one string, "
 	  "\"Text files:txt;md\", or empty for anything." },
-	{ "dialog.saveFile",
+	{ "UI.Dialog.saveFile",
 	  "The system's own \"save as\" picker. Same as Open File Dialog in every "
 	  "other way, including that the path it returns becomes writable to the file "
 	  "calls. The file usually does not exist yet — that is the point." },
-	{ "dialog.pickFolder",
+	{ "UI.Dialog.pickFolder",
 	  "Asks for a directory. Everything INSIDE it becomes reachable to the file "
 	  "calls, not just the folder itself, which is what makes \"choose a workspace "
 	  "folder\" work with no permission set anywhere." },

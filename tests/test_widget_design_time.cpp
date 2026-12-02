@@ -118,10 +118,10 @@ const WidgetManager::DesignTimeRun::Write* findWrite(const WidgetManager::Design
 
 TEST_CASE("Is Design Time: a pure Widget row, false unless the Ctx says design time")
 {
-    const HE::api::ApiFn* fn = HE::api::find("widget.isDesignTime");
+    const HE::api::ApiFn* fn = HE::api::find("UI.Widget.isDesignTime");
     REQUIRE(fn != nullptr);
     CHECK_FALSE(fn->isExec);
-    CHECK(std::string(fn->category) == "Widget");
+    CHECK(std::string(fn->category) == "UI \xc2\xbb Widget");
     REQUIRE(fn->displayName != nullptr);
     CHECK(std::string(fn->displayName) == "Is Design Time");
     CHECK(fn->params.empty());
@@ -143,8 +143,8 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     CHECK(designTimeAllows("Core.String.length"));
     CHECK(designTimeAllows("Core.Json.string"));
     CHECK(designTimeAllows("Core.DateTime.format"));
-    CHECK(designTimeAllows("widget.isDesignTime"));
-    CHECK(designTimeAllows("widget.childRef"));
+    CHECK(designTimeAllows("UI.Widget.isDesignTime"));
+    CHECK(designTimeAllows("UI.Widget.child"));
 
     // Pure is not harmless: fs.exists is a data row and reads the disk.
     REQUIRE(HE::api::find("fs.exists") != nullptr);
@@ -154,8 +154,8 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     CHECK_FALSE(designTimeAllows("fs.readText"));
     CHECK_FALSE(designTimeAllows("Core.Random.value"));     // turns the process-wide generator
     CHECK_FALSE(designTimeAllows("print.file"));
-    CHECK_FALSE(designTimeAllows("widget.addChild"));
-    CHECK_FALSE(designTimeAllows("widget.isVisible"));
+    CHECK_FALSE(designTimeAllows("UI.WidgetElement.addChild"));
+    CHECK_FALSE(designTimeAllows("UI.Widget.isVisible"));
     CHECK_FALSE(designTimeAllows("no.suchRow"));
     CHECK_FALSE(designTimeAllows("mathx.clamp"));      // the group, not a prefix
 
@@ -170,7 +170,7 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
         const std::string id = fn.id;
         const std::string group = id.substr(0, id.rfind('.'));
         INFO(id);
-        const bool named = id == "widget.isDesignTime" || id == "widget.childRef";
+        const bool named = id == "UI.Widget.isDesignTime" || id == "UI.Widget.child";
         CHECK((named || ((group == "Core.Math" || group == "Core.String" || group == "Core.Json" ||
                           group == "Core.DateTime") && !fn.isExec)));
     }
@@ -187,11 +187,11 @@ TEST_CASE("Design-time callApi: allowed rows answer, refused ones are listed onc
                                            HorizonCode::Value::ofFloat(1.0f) });
     REQUIRE(r.size() == 1);
     CHECK(r[0].f == doctest::Approx(1.0f));
-    const auto dt = call(0, "widget.isDesignTime", {});
+    const auto dt = call(0, "UI.Widget.isDesignTime", {});
     REQUIRE(dt.size() == 1);
     CHECK(dt[0].b);
     // No manager given: Get Child Widget finds nothing, and says so as a Ref 0.
-    const auto child = call(0, "widget.childRef", { HorizonCode::Value::ofRef(1),
+    const auto child = call(0, "UI.Widget.child", { HorizonCode::Value::ofRef(1),
                                                     HorizonCode::Value::ofString("Card") });
     REQUIRE(child.size() == 1);
     CHECK(child[0].ref == 0u);
@@ -240,7 +240,7 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
         // Branch(Is Design Time): placeholder on true, "real" on false.
         HorizonCode::Node br; br.type = NodeType::Branch;
         const int brId = g.addNode(br);
-        const int isDt = addEngineCall(g, "widget.isDesignTime");
+        const int isDt = addEngineCall(g, "UI.Widget.isDesignTime");
         REQUIRE(g.connect(fsw, 1, brId, 0));
         REQUIRE(g.connect(isDt, 0, brId, 3));
         setTextAfter(g, brId, 1, label, "Placeholder");
@@ -379,7 +379,7 @@ TEST_CASE("Design-time run: an embed's PreConstruct lands under its ref, by offs
     HorizonCode::Graph pageG;
     {
         const int ev = addEvent(pageG, "PreConstruct");
-        const int child = addEngineCall(pageG, "widget.childRef");
+        const int child = addEngineCall(pageG, "UI.Widget.child");
         pageG.findNode(child)->pinDefaults[1] = HorizonCode::Value::ofString("Card");
         if (wireSelf)
         {

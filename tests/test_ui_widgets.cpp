@@ -1269,13 +1269,14 @@ TEST_CASE("Lua creates, drives and destroys a widget; world.clear() cleans up")
     REQUIRE(ctx.loadScript("hud", R"lua(
 local M = {}
 function M.onStart(self)
-    w = horizon.createWidget("mem://hud.hasset")
+    local w = Engine.UI.Widget.create("mem://hud.hasset")
     -- Creating instantiates; showing is the second step (see createShown above).
-    horizon.showWidget(w)
-    horizon.setWidgetZOrder(w, 3)
-    okPub  = horizon.callWidgetFunction(w, "Go")
-    okNone = horizon.callWidgetFunction(w, "Missing")
-    vis    = horizon.isWidgetVisible(w)
+    w:show()
+    w:setZOrder(3)
+    okPub  = w:callFunction("Go")
+    okNone = w:callFunction("Missing")
+    vis    = w:isVisible()
+    wid    = w.id
 end
 return M
 )lua", HE::ScriptLanguage::Lua));
@@ -1285,7 +1286,7 @@ return M
     REQUIRE(ctx.callOnStart(inst));
 
     ScriptEngine& lua = ctx.engine();
-    const int w = (int)lua.getGlobalNumber("w");
+    const int w = (int)lua.getGlobalNumber("wid");
     CHECK(w != 0);
     CHECK(world.widgets().isAlive(w));
     CHECK(world.widgets().zOrder(w) == 3);
@@ -1297,13 +1298,13 @@ return M
     world.widgets().extract(1920.0f, 1080.0f, out);
     CHECK(countGlyphs(out) == 2); // "ok"
 
-    lua.exec("horizon.createWidget('mem://hud.hasset')");
+    lua.exec("Engine.UI.Widget.create('mem://hud.hasset')");
     CHECK(world.widgets().count() == 2);
     world.clear();
     CHECK(world.widgets().count() == 0);
 }
 
-TEST_CASE("showCursor/hideCursor route through the host-app hook")
+TEST_CASE("Engine.UI.Cursor.setVisible routes through the host-app hook")
 {
     bool visible = false; int calls = 0;
     ScriptApi::setCursorHook([&](bool show){ visible = show; ++calls; });
@@ -1312,8 +1313,8 @@ TEST_CASE("showCursor/hideCursor route through the host-app hook")
     ScriptContext ctx(world);
     REQUIRE(ctx.loadScript("cur", R"lua(
 local M = {}
-function M.onStart(self) horizon.showCursor() end
-function M.onUpdate(self, dt) horizon.hideCursor() end
+function M.onStart(self) Engine.UI.Cursor.setVisible(true) end
+function M.onUpdate(self, dt) Engine.UI.Cursor.setVisible(false) end
 return M
 )lua", HE::ScriptLanguage::Lua));
     auto e = world.createEntity("driver");
@@ -10525,7 +10526,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
     ev.hasArg = true; ev.propType = PinType::Int;
     const int evId = g.addNode(std::move(ev));
 
-    const HE::api::ApiFn* fn = HE::api::find("widget.refreshList");
+    const HE::api::ApiFn* fn = HE::api::find("UI.Widget.refreshList");
     REQUIRE(fn != nullptr);
     HorizonCode::Node call; call.type = NodeType::EngineCall; call.s = fn->id;
     call.hasArg = fn->isExec;
@@ -10562,7 +10563,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
                           const std::vector<HorizonCode::Value>& args)
             -> std::vector<HorizonCode::Value>
         {
-            if (apiId != "widget.refreshList" || args.size() < 2) return {};
+            if (apiId != "UI.Widget.refreshList" || args.size() < 2) return {};
             // A runaway must fail the test, not hang the suite.
             if (++calls > 200) return {};
             return { HorizonCode::Value::ofBool(wm.refreshList(id, args[1].s)) };

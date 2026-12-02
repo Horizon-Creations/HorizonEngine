@@ -226,7 +226,7 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         const int ownerId = rowGraph.addNode(owner);
         Node self; self.type = NT::GetSelf;
         const int selfId = rowGraph.addNode(self);
-        Node call; call.type = NT::EngineCall; call.s = "widget.removeChild"; call.hasArg = true;
+        Node call; call.type = NT::EngineCall; call.s = "UI.Widget.removeChild"; call.hasArg = true;
         call.params  = { { "widget", P::Ref }, { "child", P::Ref } };
         call.results = { { "ok", P::Bool } };
         const int callId = rowGraph.addNode(call);
@@ -272,22 +272,27 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         const int parentId = pageGraph.addNode(parent);
         Node asset; asset.type = NT::ConstString; asset.s = "mem://TodoRow.hasset";
         const int assetId = pageGraph.addNode(asset);
-        Node add; add.type = NT::EngineCall; add.s = "widget.addChild"; add.hasArg = true;
-        add.params  = { { "widget", P::Ref }, { "parent", P::String },
-                        { "widgetAsset", P::String } };
+        // The list element (Get Widget Element), then Add Widget Child on it.
+        Node elem; elem.type = NT::EngineCall; elem.s = "UI.Widget.element";
+        elem.params  = { { "widget", P::Ref }, { "name", P::String } };
+        elem.results = { { "element", P::Int } };
+        const int elemId = pageGraph.addNode(elem);
+        REQUIRE(pageGraph.connect(selfId, 0, elemId, 0));
+        REQUIRE(pageGraph.connect(parentId, 0, elemId, 1));
+        Node add; add.type = NT::EngineCall; add.s = "UI.WidgetElement.addChild"; add.hasArg = true;
+        add.params  = { { "element", P::Int }, { "widgetTemplate", P::String } };
         add.results = { { "child", P::Ref } };
         const int addId = pageGraph.addNode(add);
         REQUIRE(pageGraph.connect(evId, 0, addId, 0));
-        REQUIRE(pageGraph.connect(selfId, 0, addId, 2));
-        REQUIRE(pageGraph.connect(parentId, 0, addId, 3));
-        REQUIRE(pageGraph.connect(assetId, 0, addId, 4));
+        REQUIRE(pageGraph.connect(elemId, 2, addId, 2));
+        REQUIRE(pageGraph.connect(assetId, 0, addId, 3));
 
         // Owner ← this page, so the row's delete button has something to call.
         Node setOwner; setOwner.type = NT::SetExternal; setOwner.s = "Owner";
         setOwner.propType = P::Ref;
         const int setOwnerId = pageGraph.addNode(setOwner);
         REQUIRE(pageGraph.connect(addId, 1, setOwnerId, 0));      // exec
-        REQUIRE(pageGraph.connect(addId, 5, setOwnerId, 2));      // child → Target
+        REQUIRE(pageGraph.connect(addId, 4, setOwnerId, 2));      // child → Target
         REQUIRE(pageGraph.connect(selfId, 0, setOwnerId, 3));     // this page → Value
 
         // …and the text, straight out of the field.
@@ -298,7 +303,7 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         callRow.params = { { "Text", P::String } };
         const int callRowId = pageGraph.addNode(callRow);
         REQUIRE(pageGraph.connect(setOwnerId, 1, callRowId, 0));
-        REQUIRE(pageGraph.connect(addId, 5, callRowId, 2));       // child → Target
+        REQUIRE(pageGraph.connect(addId, 4, callRowId, 2));       // child → Target
         REQUIRE(pageGraph.connect(textId, 0, callRowId, 3));      // field text → param
 
         // …and empty the field, the way every add-something form does. Not

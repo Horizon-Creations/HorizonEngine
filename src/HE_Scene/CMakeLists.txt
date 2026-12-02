@@ -125,6 +125,7 @@ add_library(HorizonScene SHARED
     src/Engine/Gameplay.cpp
     src/Engine/Audio.cpp
     src/Engine/Input.cpp
+    src/Engine/UI.cpp
     src/HcCodegen.cpp
     src/HiddenShell.cpp
     src/AudioEngine.cpp

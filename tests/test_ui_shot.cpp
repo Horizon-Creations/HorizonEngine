@@ -2461,10 +2461,10 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 	// a list, a flag, and a second name that is a list.
 	HorizonCode::Node node;
 	node.type = HorizonCode::NodeType::EngineCall;
-	node.s = "widget.playAnimation";
+	node.s = "UI.Widget.playClip";
 	node.hasArg = true;   // exec node
 	node.params = { { "widget", HorizonCode::PinType::Ref },
-	                { "animation", HorizonCode::PinType::String },
+	                { "clip", HorizonCode::PinType::String },
 	                { "restoreAfterCompleted", HorizonCode::PinType::Bool },
 	                { "direction", HorizonCode::PinType::String } };
 	node.results = { { "ok", HorizonCode::PinType::Bool } };
@@ -2472,7 +2472,7 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 		HorizonCode::Value v; v.type = HorizonCode::PinType::String; v.s = "Ping Pong";
 		node.pinDefaults[3] = v;   // data-in 3 = direction
 		v.s = "FadeIn";
-		node.pinDefaults[1] = v;   // data-in 1 = animation
+		node.pinDefaults[1] = v;   // data-in 1 = clip
 	}
 
 	GraphEditor::Model m;
@@ -2515,8 +2515,12 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 				// list at all: no widget behind the node, no animations, and the
 				// pin falls back to a text box, which is right but is NOT what
 				// somebody editing a widget sees.
-				if (param == "animation")
+				if (param == "clip")
 					return std::vector<std::string>{ "FadeIn", "Pulse", "SlideOut" };
+				// A string direction pin with a list, as a host may answer one (the
+				// engine's own direction is an enum pin now, with its enum combo).
+				if (param == "direction")
+					return std::vector<std::string>{ "Forward", "Backward", "Ping Pong" };
 				return HcEditorUtil::engineParamChoices(n, param, nullptr);
 			});
 	};

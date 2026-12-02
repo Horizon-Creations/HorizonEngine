@@ -55,3 +55,7 @@
 #include <Engine/Gameplay/Player.h>
 #include <Engine/World/LevelScript.h>
 #include <Engine/UI/Widget.h>
+#include <Engine/UI/Hud.h>
+#include <Engine/UI/Theme.h>
+#include <Engine/UI/Cursor.h>
+#include <Engine/UI/Dialog.h>

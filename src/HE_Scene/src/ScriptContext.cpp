@@ -110,185 +110,6 @@ static HE::api::Ctx apiCtx(lua_State* L)
     return c;
 }
 
-// ─── Lua C functions ─────────────────────────────────────────────────────────
-// Thin marshalling shims: all behavior lives in the language-neutral ScriptApi
-// (shared 1:1 with the Python backend).
-
-// ── In-game UI ────────────────────────────────────────────────────────────────
-
-// horizon.setUIText(entityId, text)
-static int lua_horizon_setUIText(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIText(*getWorld(L), id, luaL_checkstring(L, 2));
-    return 0;
-}
-
-// horizon.getUIText(entityId) → text
-static int lua_horizon_getUIText(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushstring(L, ScriptApi::getUIText(*getWorld(L), id).c_str());
-    return 1;
-}
-
-// horizon.setUIColor(entityId, r, g, b [, a=1])
-static int lua_horizon_setUIColor(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIColor(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)),
-          static_cast<float>(luaL_optnumber(L, 5, 1.0)) });
-    return 0;
-}
-
-// horizon.getUIColor(entityId) → r, g, b, a
-static int lua_horizon_getUIColor(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec4 c = ScriptApi::getUIColor(*getWorld(L), id);
-    lua_pushnumber(L, c.r); lua_pushnumber(L, c.g);
-    lua_pushnumber(L, c.b); lua_pushnumber(L, c.a);
-    return 4;
-}
-
-// horizon.setUIVisible(entityId, visible)
-static int lua_horizon_setUIVisible(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIVisible(*getWorld(L), id, lua_toboolean(L, 2) != 0);
-    return 0;
-}
-
-// horizon.isUIVisible(entityId) → bool
-static int lua_horizon_isUIVisible(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushboolean(L, ScriptApi::isUIVisible(*getWorld(L), id) ? 1 : 0);
-    return 1;
-}
-
-// horizon.setUIPosition(entityId, x, y) — canvas units
-static int lua_horizon_setUIPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIPosition(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)) });
-    return 0;
-}
-
-// horizon.getUIPosition(entityId) → x, y
-static int lua_horizon_getUIPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec2 v = ScriptApi::getUIPosition(*getWorld(L), id);
-    lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
-    return 2;
-}
-
-// horizon.setUISize(entityId, w, h) — canvas units
-static int lua_horizon_setUISize(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUISize(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)) });
-    return 0;
-}
-
-// horizon.getUISize(entityId) → w, h
-static int lua_horizon_getUISize(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec2 v = ScriptApi::getUISize(*getWorld(L), id);
-    lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
-    return 2;
-}
-
-// horizon.setUIMaterialParam(entityId, name, x [, y, z, w]) → bool
-static int lua_horizon_setUIMaterialParam(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name = luaL_checkstring(L, 2);
-    glm::vec4 v(0.0f);
-    v.x = static_cast<float>(luaL_checknumber(L, 3));
-    v.y = static_cast<float>(luaL_optnumber(L, 4, 0.0));
-    v.z = static_cast<float>(luaL_optnumber(L, 5, 0.0));
-    v.w = static_cast<float>(luaL_optnumber(L, 6, 0.0));
-    const bool ok = ScriptApi::setUIMaterialParam(*getWorld(L), getContent(L), id, name, v);
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-// ── Live widgets + cursor ─────────────────────────────────────────────────────
-
-// horizon.createWidget(assetPath) → widgetId (0 = failed)
-static int lua_horizon_createWidget(lua_State* L)
-{
-    const int id = ScriptApi::createWidget(*getWorld(L), getContent(L), luaL_checkstring(L, 1));
-    lua_pushinteger(L, id);
-    return 1;
-}
-
-static int lua_horizon_destroyWidget(lua_State* L)
-{
-    ScriptApi::destroyWidget(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)));
-    return 0;
-}
-
-static int lua_horizon_showWidget(lua_State* L)
-{
-    ScriptApi::showWidget(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)));
-    return 0;
-}
-
-static int lua_horizon_hideWidget(lua_State* L)
-{
-    ScriptApi::hideWidget(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)));
-    return 0;
-}
-
-// horizon.setWidgetZOrder(widgetId, z)
-static int lua_horizon_setWidgetZOrder(lua_State* L)
-{
-    ScriptApi::setWidgetZOrder(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)),
-                               static_cast<int>(luaL_checkinteger(L, 2)));
-    return 0;
-}
-
-static int lua_horizon_isWidgetVisible(lua_State* L)
-{
-    lua_pushboolean(L, ScriptApi::isWidgetVisible(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1))) ? 1 : 0);
-    return 1;
-}
-
-// horizon.callWidgetFunction(widgetId, name) → bool (public functions only)
-static int lua_horizon_callWidgetFunction(lua_State* L)
-{
-    const bool ok = ScriptApi::callWidgetFunction(*getWorld(L),
-        static_cast<int>(luaL_checkinteger(L, 1)), luaL_checkstring(L, 2));
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-// horizon.showCursor() / horizon.hideCursor() — release/re-grab the mouse.
-static int lua_horizon_showCursor(lua_State* L)
-{
-    (void)L;
-    ScriptApi::setCursorVisible(true);
-    return 0;
-}
-
-static int lua_horizon_hideCursor(lua_State* L)
-{
-    (void)L;
-    ScriptApi::setCursorVisible(false);
-    return 0;
-}
-
 // ─── Registry-driven engine API (HE::api) ─────────────────────────────────────
 // One generic dispatcher marshals HorizonCode Values by pin type, so a whole
 // group of engine functions is exposed by iterating the registry — no per-function
@@ -297,12 +118,8 @@ static int lua_horizon_hideCursor(lua_State* L)
 // familiar way. WHICH namespaces arrive here is decided by HE::api::isScriptGroup,
 // not by this file — it started as math only and has grown since; read that list,
 // not this comment, for the current surface.
-// The FLAT gameplay functions above (horizon.setUIText, the
-// widget calls, …) keep their ergonomic hand-written shims. Routing them through
-// here instead would change their script-visible arity (a packed vec3 spreads as 4
-// numbers on this path), i.e. it breaks existing user scripts — so it is a
-// migration, not a cleanup, and is deliberately deferred:
-// docs/rework-2026-07-deferrals.md §1.
+// The flat gameplay functions (horizon.setUIText, the widget calls, …) are gone:
+// the public API's rows (Engine.<Module>.*) replaced them (Thema 360).
 
 // ── Struct values on the Lua boundary ────────────────────────────────────────
 // A struct crosses as a plain table: named fields plus `__type` = the
@@ -1192,27 +1009,9 @@ static void registerUserTypes(lua_State* L)
 
 // ─── Registration table ──────────────────────────────────────────────────────
 
+// The flat horizon.* functions are gone: the engine is Engine.<Module>.* (Thema
+// 360); this table only gives `horizon` its registry groups.
 static const luaL_Reg kHorizonFuncs[] = {
-    { "setUIText",     lua_horizon_setUIText     },
-    { "getUIText",     lua_horizon_getUIText     },
-    { "setUIColor",    lua_horizon_setUIColor    },
-    { "getUIColor",    lua_horizon_getUIColor    },
-    { "setUIVisible",  lua_horizon_setUIVisible  },
-    { "isUIVisible",   lua_horizon_isUIVisible   },
-    { "setUIPosition", lua_horizon_setUIPosition },
-    { "getUIPosition", lua_horizon_getUIPosition },
-    { "setUISize",     lua_horizon_setUISize     },
-    { "getUISize",     lua_horizon_getUISize     },
-    { "setUIMaterialParam", lua_horizon_setUIMaterialParam },
-    { "createWidget",       lua_horizon_createWidget       },
-    { "destroyWidget",      lua_horizon_destroyWidget      },
-    { "showWidget",         lua_horizon_showWidget         },
-    { "hideWidget",         lua_horizon_hideWidget         },
-    { "setWidgetZOrder",    lua_horizon_setWidgetZOrder    },
-    { "isWidgetVisible",    lua_horizon_isWidgetVisible    },
-    { "callWidgetFunction", lua_horizon_callWidgetFunction },
-    { "showCursor",         lua_horizon_showCursor         },
-    { "hideCursor",         lua_horizon_hideCursor         },
     { nullptr, nullptr }
 };
 

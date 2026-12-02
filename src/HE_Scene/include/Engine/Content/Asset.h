@@ -9,7 +9,7 @@
 
 namespace Engine::Content {
 
-enum class AssetKind { Any, Level, Sound, Widget, Class, Texture, Material, Mesh, CameraShake, AnimationClip };
+enum class AssetKind { Any, Level, Sound, Widget, Class, Texture, Material, Mesh, CameraShake, AnimationClip, Theme };
 
 namespace Assets { enum class AssetType : int; }
 
@@ -46,6 +46,8 @@ using ClassAsset = Asset<AssetKind::Class>;
 // An authored shake (Content Browser: New > Rendering > Camera Shake), played by
 // Rendering::Camera::playShake.
 using CameraShakeAsset = Asset<AssetKind::CameraShake>;
+// A UI theme (UI::Theme::set).
+using ThemeAsset = Asset<AssetKind::Theme>;
 
 } // namespace Engine::Content
 

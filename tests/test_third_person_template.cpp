@@ -839,12 +839,12 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	CHECK(api::input::mode() == api::input::Mode::GameOnly);
 	CHECK_FALSE(wm.isVisible(menu));
 
-	// Reopening: the controller calls Refresh through widget.callFunction, and
+	// Reopening: the controller calls Refresh through UI.Widget.callFunction, and
 	// the controls then show the player's values. Firing an event moves no
 	// control, so without this the reset checks below would pass on their own.
 	wm.showWidget(menu);
 	{
-		const api::ApiFn* callFn = api::find("widget.callFunction");
+		const api::ApiFn* callFn = api::find("UI.Widget.callFunction");
 		REQUIRE(callFn != nullptr);
 		api::Ctx c{ &world, nullptr, &cm };
 		const auto r = callFn->invoke(c, { HorizonCode::Value::ofRef((uint32_t)menu),

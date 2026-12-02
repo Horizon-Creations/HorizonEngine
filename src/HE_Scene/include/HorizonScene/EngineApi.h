@@ -218,7 +218,7 @@ struct Ctx
     // The widget designer running a PreConstruct to show what it does
     // (docs/widget-pre-construct-design.md §5). Only designTimeCallApi below
     // builds a Ctx with it set; the game, PIE and every script frontend leave
-    // it false. What `widget.isDesignTime` answers.
+    // it false. What `UI.Widget.isDesignTime` answers.
     bool designTime = false;
 };
 
@@ -1143,6 +1143,7 @@ namespace theme {
 // ── Cursor (host-app hook) ───────────────────────────────────────────────────
 namespace cursor {
     void setVisible(Ctx&, bool show);
+    bool isVisible(Ctx&);
 }
 
 // ── Application (host-app hook) ──────────────────────────────────────────────
@@ -3428,12 +3429,12 @@ bool groupAllowed(std::string_view apiId, const std::vector<const char*>& allowe
 // "harmless" (fs, save and prefs have pure getters that read the disk) and a
 // group added later must stay out until somebody lets it in on purpose.
 //
-// Allowed: the pure rows of math, string, json and datetime; widget.isDesignTime;
-// widget.childRef (answered by the designer's own throwaway widgets).
+// Allowed: the pure rows of math, string, json and datetime; UI.Widget.isDesignTime;
+// UI.Widget.child (answered by the designer's own throwaway widgets).
 bool designTimeAllows(const std::string& apiId);
 
 // The Services::callApi a design-time runtime gets. Allowed rows run against a
-// Ctx with designTime = true and nothing else bound — except widget.childRef,
+// Ctx with designTime = true and nothing else bound — except UI.Widget.child,
 // which is answered from `widgets` (the throwaway manager the run builds on,
 // may be null). Every other id returns no results, so its outputs read as
 // their defaults, and is appended once to `refused` (may be null) — the

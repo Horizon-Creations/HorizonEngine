@@ -1596,7 +1596,7 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		const int s2 = b.call("Input.Actions.saveBindings", true, { kPlayerParam }, { { "ok", HcPin::Bool } }, 560.0f, y);
 		const int m  = b.call("Input.Routing.setMode", true, { kModeParam }, {}, 820.0f, y);
 		enumInto(b, m, 0, kGameOnly, kInputModeEnum);
-		const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 1080.0f, y);
+		const int cur = b.call("UI.Cursor.setVisible", true, { { "visible", HcPin::Bool } }, {}, 1080.0f, y);
 		b.def(cur, 0, Value::ofBool(false));
 		HorizonCode::Node self; self.type = HorizonCode::NodeType::GetSelf;
 		const int selfId = b.add(std::move(self), 1080.0f, y + 120.0f);
@@ -1646,13 +1646,13 @@ std::string controllerGraphWithMenu(bool& ok)
 	HorizonCode::Node show;
 	show.type = HorizonCode::NodeType::ShowWidget;
 	const int showId = b.add(std::move(show), 20.0f, 360.0f);
-	const int refresh = b.call("widget.callFunction", true,
-	                           { { "widget", HcPin::Ref }, { "function", HcPin::String } },
+	const int refresh = b.call("UI.Widget.callFunction", true,
+	                           { { "widget", HcPin::Ref }, { "name", HcPin::String } },
 	                           { { "ok", HcPin::Bool } }, 260.0f, 360.0f);
 	b.def(refresh, 1, Value::ofString("Refresh"));
 	const int ui  = b.call("Input.Routing.setMode", true, { kModeParam }, {}, 520.0f, 360.0f);
 	enumInto(b, ui, 0, kUIOnly, kInputModeEnum);
-	const int cur = b.call("cursor.setVisible", true, { { "show", HcPin::Bool } }, {}, 780.0f, 360.0f);
+	const int cur = b.call("UI.Cursor.setVisible", true, { { "visible", HcPin::Bool } }, {}, 780.0f, 360.0f);
 	b.def(cur, 0, Value::ofBool(true));
 	b.exec(menuId, showId, /*Pressed*/ 0);
 	b.data(getId, 0, showId, 0);

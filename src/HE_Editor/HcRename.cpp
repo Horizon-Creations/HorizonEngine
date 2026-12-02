@@ -41,8 +41,8 @@ namespace
 
 	// ── The pins that name an animation clip ─────────────────────────────────
 	// Asked of the REGISTRY, not of a list of row ids kept here: an engine row
-	// takes an animation by having a String parameter called "animation", and
-	// four of them do today. A list here would be a second opinion about which
+	// takes an animation by having a String parameter called "clip", and four
+	// of them do today (UI.Widget.playClip, playClipLooped, stopClip, isClipPlaying). A list here would be a second opinion about which
 	// rows those are, and the day somebody adds a fifth it would be wrong in the
 	// quiet way — a rename that silently misses one node.
 	//
@@ -67,7 +67,7 @@ namespace
 			// POINTERS. It even seems to work while the linker happens to fold
 			// both literals into one, which is the worst way for a bug like this
 			// to behave — right on this machine, wrong on the next.
-			const bool named = p.name && std::strcmp(p.name, "animation") == 0;
+			const bool named = p.name && std::strcmp(p.name, "clip") == 0;
 			if (named && p.type == PT::String)
 				pins.push_back(dataIn0 + (int)i);
 			// The Ref that says whose animation. `selfDefault` is the registry's

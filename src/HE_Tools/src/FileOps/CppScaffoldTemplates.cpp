@@ -85,7 +85,7 @@ std::vector<StarterEvent> starterEvents(const std::string& baseClass)
 		         { "void onTick(float deltaTime) override;", "onTick(float deltaTime)" } };
 	if (baseClass == "Widget")
 		return { { "void onConstruct() override;", "onConstruct()" },
-		         { "void onClicked(Engine::UI::WidgetElement element) override;", "onClicked(Engine::UI::WidgetElement element)" } };
+		         { "void onClicked(Engine::WidgetElement element) override;", "onClicked(Engine::WidgetElement element)" } };
 	if (baseClass == "PlayerController" || baseClass == "Player")
 		return { { "void onBeginPlay() override;", "onBeginPlay()" },
 		         { "void onInputPressed(const Engine::Player& player, const std::string& action) override;", "onInputPressed(const Engine::Player& player, const std::string& action)" } };

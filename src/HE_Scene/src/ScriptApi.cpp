@@ -393,13 +393,13 @@ bool setTheme(HorizonWorld& world, ContentManager* content, const std::string& p
 	const ThemeAsset* a = id == HE::UUID{} ? nullptr : content->getTheme(id);
 	if (!a)
 	{
-		HE_LOG_WARN(Script, "theme.set: no theme asset at '%s'", path.c_str());
+		HE_LOG_WARN(Script, "UI.Theme.set: no theme asset at '%s'", path.c_str());
 		return false;
 	}
 	HE::UITheme t;
 	if (!HE::uiThemeFromJson(a->json, t))
 	{
-		HE_LOG_WARN(Script, "theme.set: '%s' is not a readable theme", path.c_str());
+		HE_LOG_WARN(Script, "UI.Theme.set: '%s' is not a readable theme", path.c_str());
 		return false;
 	}
 	world.widgets().setTheme(t);
@@ -414,7 +414,7 @@ void setThemeMode(HorizonWorld& world, const std::string& mode)
 	// desktop has to be able to say so.
 	if (mode != "Light" && mode != "Dark" && mode != "System")
 	{
-		HE_LOG_WARN(Script, "theme.setMode: '%s' is not Light, Dark or System — ignored",
+		HE_LOG_WARN(Script, "UI.Theme.setPreference: '%s' is not Light, Dark or System — ignored",
 		            mode.c_str());
 		return;
 	}
@@ -450,10 +450,11 @@ bool pointerOverUI(HorizonWorld& world) { return world.widgets().pointerOverUI()
 
 // ── Cursor ────────────────────────────────────────────────────────────────────
 
-namespace { std::function<void(bool)> g_cursorHook; }
+namespace { std::function<void(bool)> g_cursorHook; bool g_cursorVisible = true; }
 
 void setCursorHook(std::function<void(bool)> hook) { g_cursorHook = std::move(hook); }
-void setCursorVisible(bool show) { if (g_cursorHook) g_cursorHook(show); }
+void setCursorVisible(bool show) { g_cursorVisible = show; if (g_cursorHook) g_cursorHook(show); }
+bool cursorVisible() { return g_cursorVisible; }
 
 } // namespace ScriptApi
 

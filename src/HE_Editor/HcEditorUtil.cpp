@@ -11,7 +11,6 @@
 #include <ContentManager/HAsset.h>
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonScene/EngineApi.h>
-#include <UIWidget/UIWidgetAnim.h>   // the easing + direction vocabularies, for their dropdowns
 #include <UIWidget/UIElement.h>      // control classes in the type picker
 #include <Types/Enums.h>
 #include <filesystem>
@@ -1882,7 +1881,7 @@ void drawPinDefaultEditor(HorizonCode::Node& n, int unifiedPin, bool& committed,
 			HE::Ed::Help::Scope helpScope("Node Parameter");
 			const bool open = ImGui::BeginCombo("##pd", v.s.empty() ? "(pick one)" : v.s.c_str());
 			// The pin has no visible label, so the tooltip is looked up under the
-			// PARAMETER's name — "animation" asks for "Node Parameter/Animation".
+			// PARAMETER's name — "clip" asks for "Node Parameter/Clip".
 			// A parameter with no entry simply has no tooltip, which is what it
 			// had when it was a text box.
 			if (!open)
@@ -1952,7 +1951,7 @@ namespace
 	// engineParamChoices and engineParamHasChoices start here, so "has a list"
 	// and "the list is not empty" cannot disagree: if they did, a pin would flip
 	// between a text box and an empty dropdown.
-	enum class ChoiceSource { None, Vocabulary, Scenes, Assets, SaveFields, AudioBuses };
+	enum class ChoiceSource { None, Scenes, Assets, SaveFields, AudioBuses };
 	struct ParamSource { ChoiceSource from = ChoiceSource::None; HE::AssetType type = HE::AssetType::Unknown; };
 
 	std::function<std::vector<std::string>()>& audioBusSource()
@@ -1980,37 +1979,11 @@ namespace
 			return {};
 		}
 		auto startsWith = [&row](const char* p){ return row.rfind(p, 0) == 0; };
-		if (param == "easing" || param == "direction" ||
-		    (param == "mode" && row == "theme.setMode"))
-			return { S::Vocabulary };
 		if (param == "class")       return { S::Assets, HE::AssetType::HorizonCodeClass };
 		if (param == "widgetAsset") return { S::Assets, HE::AssetType::Widget };
 		if (param == "themeAsset")  return { S::Assets, HE::AssetType::Theme };
 		if (param == "field" && startsWith("save.")) return { S::SaveFields };
 		return {};
-	}
-
-	// The engine's own closed vocabularies.
-	std::vector<std::string> vocabularyChoices(const std::string& row, const std::string& param)
-	{
-		std::vector<std::string> out;
-		if (param == "easing")
-		{
-			for (int i = 0; i < (int)HE::UIEase::COUNT; ++i)
-				out.push_back(HE::uiEaseName((HE::UIEase)i));
-		}
-		else if (param == "direction")
-		{
-			for (int i = 0; i < (int)HE::UIAnimDirection::COUNT; ++i)
-				out.push_back(HE::uiAnimDirectionName((HE::UIAnimDirection)i));
-		}
-		else if (param == "mode" && row == "theme.setMode")
-		{
-			// The three ScriptApi::setThemeMode accepts, and the third is the point:
-			// "System" is a rule, not a colour.
-			out = { "Light", "Dark", "System" };
-		}
-		return out;
 	}
 
 	// The fields of the project's default SaveGame Template that a save.* call
@@ -2074,15 +2047,6 @@ namespace
 			[&row](const HE::StructField& f){ return acceptsSaveField(row, f); });
 	}
 
-	// Same answer as !vocabularyChoices(...).empty(). The UI vocabularies are
-	// closed enums.
-	bool hasVocabulary(const std::string& row, const std::string& param)
-	{
-		if (param == "easing")    return (int)HE::UIEase::COUNT > 0;
-		if (param == "direction") return (int)HE::UIAnimDirection::COUNT > 0;
-		if (param == "mode")      return row == "theme.setMode";
-		return !vocabularyChoices(row, param).empty();
-	}
 }
 
 bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
@@ -2092,7 +2056,6 @@ bool engineParamHasChoices(const HorizonCode::Node& n, const std::string& param,
 	switch (src.from)
 	{
 		case ChoiceSource::None:       return false;
-		case ChoiceSource::Vocabulary: return hasVocabulary(n.s, param);
 		case ChoiceSource::Scenes:     return cm && !cm->sceneFiles()->empty();
 		case ChoiceSource::Assets:     return cm && !cm->assetFiles(src.type)->empty();
 		case ChoiceSource::SaveFields: return hasSaveFields(n.s, cm);
@@ -2116,7 +2079,6 @@ std::vector<std::string> engineParamChoices(const HorizonCode::Node& n,
 	switch (src.from)
 	{
 		case ChoiceSource::None: break;
-		case ChoiceSource::Vocabulary: out = vocabularyChoices(n.s, param); break;
 		case ChoiceSource::Scenes:
 			if (cm) for (const auto& s : *cm->sceneFiles()) out.push_back(s.path);
 			break;

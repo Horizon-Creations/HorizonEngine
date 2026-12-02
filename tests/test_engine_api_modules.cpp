@@ -1148,3 +1148,230 @@ TEST_CASE("Engine::Input: an enum pin default survives the file, Lua reads the d
     HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
     HE::api::input::clear();
 }
+
+// ── Engine::UI (UI.md): the Widget and WidgetElement handles, typed events ─────
+#include <ContentManager/ContentManager.h>
+#include <ContentManager/Assets.h>
+#include <UIWidget/UIElement.h>
+#include <UIWidget/UIWidgetTree.h>
+#include <UIWidget/WidgetManager.h>
+#include <set>
+
+TEST_CASE("Engine::UI: WidgetProperty is every animatable designer property, one to one")
+{
+    // The enum is the designer's number, colour and point rows without their
+    // spaces. Every element type and every shared row is checked, so a property
+    // added to an element without its WidgetProperty fails here.
+    std::set<std::string> designer;
+    auto collect = [&](const std::vector<HE::UIPropDesc>& props) {
+        for (const HE::UIPropDesc& d : props)
+            if (d.type == HE::UIPropType::Float || d.type == HE::UIPropType::Color || d.type == HE::UIPropType::Vec2)
+                designer.insert(d.name);
+    };
+    collect(HE::uiBaseProperties());
+    for (int t = 0; t < static_cast<int>(HE::UIWidgetType::COUNT); ++t)
+        if (auto e = HE::makeUIElement(static_cast<HE::UIWidgetType>(t))) collect(e->allProperties());
+
+    std::set<std::string> fromDesigner;
+    for (const std::string& name : designer)
+    {
+        Engine::UI::WidgetProperty p{};
+        INFO("designer property: " << name);
+        CHECK(Engine::detail::widgetPropertyOf(name, p));
+        fromDesigner.insert(Engine::enumName(p));
+    }
+    const auto& entries = enumDesc(Engine::UI::WidgetProperty{}).entries;
+    CHECK(fromDesigner.size() == designer.size());   // no two rows fold into one entry
+    for (const std::string& e : entries)
+    {
+        INFO("enum entry without a designer row: " << e);
+        CHECK(fromDesigner.count(e) == 1);
+    }
+}
+
+TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry and Lua")
+{
+    ContentManager cm;
+    int title = 0, box = 0, slider = 0, combo = 0, list = 0;
+    {
+        HE::UIWidgetTree tree;
+        box    = tree.add(HE::UIWidgetType::VerticalBox);
+        title  = tree.add(HE::UIWidgetType::Text);
+        slider = tree.add(HE::UIWidgetType::Slider);
+        combo  = tree.add(HE::UIWidgetType::ComboBox);
+        list   = tree.add(HE::UIWidgetType::ListView);
+        tree.find(box)->name = "Box";
+        tree.find(title)->name = "Title";
+        tree.find(title)->parentId = box;
+        tree.find(slider)->name = "Volume";
+        tree.find(combo)->name = "Mode";
+        tree.find(list)->name = "Items";
+        UIWidgetAsset a;
+        a.treeJson = HE::uiWidgetTreeToJson(tree);
+        a.path     = "mem://ui_module.hasset";
+        cm.registerWidget(std::move(a));
+    }
+    HorizonWorld world;
+    HE::api::Ctx c{ &world, nullptr, &cm };
+
+    using Engine::UI::WidgetProperty;
+    Engine::Widget w;
+    {
+        Engine::detail::CallerScope scope(c);
+        w = Engine::UI::Widget::create("mem://ui_module.hasset");
+        REQUIRE(w.isValid());
+        CHECK_FALSE(w.isVisible());               // made hidden
+        w.show();
+        CHECK(w.isVisible());
+
+        const Engine::WidgetElement t = w.element("Title");
+        REQUIRE(t.isValid());
+        CHECK(t == w.element("Title"));           // equal elements, equal handles
+        CHECK_FALSE(w.element("Nope").isValid());
+        CHECK(t.name() == "Title");
+        CHECK(t.parent() == w.element("Box"));
+        CHECK_FALSE(w.element("Box").parent().isValid());
+        t.setText("Hello");
+        CHECK(t.text() == "Hello");
+
+        const Engine::WidgetElement v = w.element("Volume");
+        v.setValue(0.25f);
+        CHECK(v.value() == doctest::Approx(0.25f));
+        // Zero seconds writes at once; a property the element lacks is refused.
+        CHECK(v.animateColor(WidgetProperty::HandleColor, Engine::Color(1, 0, 0, 1), 0.0f));
+        CHECK_FALSE(t.animate(WidgetProperty::HeaderHeight, 3.0f, 0.0f));
+        CHECK(t.animate(WidgetProperty::RenderOpacity, 0.5f, 1.0f, Engine::UI::UIEase::OutBack));
+        CHECK(t.stopAnimation(WidgetProperty::RenderOpacity) == 1);
+
+        const Engine::WidgetElement m = w.element("Mode");
+        m.setItems({ "Easy", "Normal", "Hard" });
+        CHECK(m.selectedIndex() == 0);           // a ComboBox starts on its first option
+        CHECK(m.selectedText() == "Easy");
+        REQUIRE(world.widgets().setElementProp(static_cast<int>(w.id()), combo, "Selected Index",
+                                               HE::UIPropValue::ofInt(2)));
+        CHECK(m.selectedText() == "Hard");
+        m.setItems({ "Easy" });                  // the pick no longer fits: cleared
+        CHECK(m.selectedIndex() == -1);
+        CHECK(m.selectedText().empty());
+
+        using Engine::UI::ListSelectionMode;
+        CHECK(w.setSelectionMode("Items", ListSelectionMode::Multiple));
+        CHECK(w.selectionMode("Items") == ListSelectionMode::Multiple);
+        CHECK_FALSE(w.setSelectionMode("Title", ListSelectionMode::None));   // not a list
+    }
+    // Outside a caller's scope there is no world: neutral answers.
+    CHECK_FALSE(Engine::UI::Widget::isVisible(w));
+    CHECK(Engine::UI::WidgetElement::text(Engine::WidgetElement(1)).empty());
+
+    // The registry: the Widget is a Ref (what Create Widget hands out), the element an Int.
+    const auto el = HE::api::find("UI.Widget.element")->invoke(c, { Value::ofRef(w.id()), Value::ofString("Title") });
+    REQUIRE(el.size() == 1);
+    const auto txt = HE::api::find("UI.WidgetElement.text")->invoke(c, { el[0] });
+    REQUIRE(txt.size() == 1);
+    CHECK(txt[0].s == "Hello");
+    CHECK(HE::api::find("widget.animate") == nullptr);
+    CHECK(HE::api::replacementHint("widget.animate") == "now UI.WidgetElement.animate");
+
+    // A widget event's sender, as the native adapter makes it: the caller's own element.
+    {
+        HE::api::Ctx self = c;
+        self.self = w.id();
+        Engine::detail::CallerScope scope(self);
+        CHECK(Engine::detail::widgetElementOfCaller(title) == w.element("Title"));
+        CHECK(Engine::UI::Widget().self() == w);
+    }
+
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    const bool ran = ctx.engine().exec(
+        "local w = Engine.UI.Widget.create('mem://ui_module.hasset')\n"
+        "local t = w:element('Title')\n"
+        "t:setText('from lua')\n"
+        "_G._txt = t:text()\n"
+        "_G._name = t:parent():name()\n"
+        "_G._vis = w:isVisible() and 1 or 0\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalString("_txt") == "from lua");
+    CHECK(ctx.engine().getGlobalString("_name") == "Box");
+    CHECK(ctx.engine().getGlobalNumber("_vis") == 0.0);
+}
+
+TEST_CASE("Engine::UI: the two hover pairs are one, and old graphs load as it")
+{
+    using HorizonCode::findEngineEvent;
+    CHECK(findEngineEvent("OnHoverEnter") != nullptr);
+    CHECK(findEngineEvent("OnHoverExit") != nullptr);
+    for (const char* old : { "OnHovered", "OnUnhovered", "OnMouseEnter", "OnMouseLeave" })
+    {
+        INFO(old);
+        CHECK(findEngineEvent(old) == nullptr);
+    }
+    HorizonCode::Graph g;
+    for (const char* old : { "OnMouseEnter", "OnUnhovered" })
+    {
+        HorizonCode::Node ev;
+        ev.type = HorizonCode::NodeType::Event;
+        ev.s = old;
+        ev.elem = 3;
+        g.addNode(ev);
+    }
+    HorizonCode::Graph back;
+    REQUIRE(HorizonCode::fromJson(HorizonCode::toJson(g), back));
+    REQUIRE(back.nodes.size() == 2);
+    CHECK(back.nodes[0].s == "OnHoverEnter");
+    CHECK(back.nodes[1].s == "OnHoverExit");
+    CHECK(back.nodes[0].elem == 3);
+}
+
+#include <HorizonScene/Components/UIElementComponent.h>
+#include <HorizonScene/Components/UITextComponent.h>
+#include <HorizonScene/ScriptApi.h>
+
+TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, MessageKind")
+{
+    HorizonWorld world;
+    const Entity label = world.createEntity("Label");
+    world.addComponent(label, UIElementComponent{});
+    world.addComponent(label, UITextComponent{});
+    const auto id = static_cast<uint32_t>(label);
+    HE::api::Ctx c{ &world, nullptr, nullptr };
+    {
+        Engine::detail::CallerScope scope(c);
+        const Engine::Entity e(id);
+        e.hud().setText("Score: 3");
+        CHECK(e.hud().text() == "Score: 3");
+        e.hud().setPosition({ 10.0f, 20.0f });
+        CHECK(e.hud().position().y == doctest::Approx(20.0f));
+        e.hud().setVisible(false);
+        CHECK_FALSE(Engine::UI::Hud::isVisible(e));
+
+        using Engine::UI::ThemePreference;
+        Engine::UI::Theme::setPreference(ThemePreference::Light);
+        CHECK(Engine::UI::Theme::preference() == ThemePreference::Light);
+        CHECK(Engine::UI::Theme::mode() == Engine::UI::ThemeMode::Light);
+        CHECK_FALSE(Engine::UI::Theme::set("missing.hasset"));
+    }
+    CHECK(HE::api::find("ui.setText") == nullptr);
+    CHECK(HE::api::replacementHint("theme.setMode") == "now UI.Theme.setPreference");
+    CHECK(HE::api::find("UI.Hud.setText")->params[0].selfDefault);   // a leading entity, as everywhere
+    CHECK(std::string(HE::api::find("UI.Dialog.showMessage")->params[2].typeName) == "engine:UI.MessageKind");
+    CHECK(Engine::enumName(Engine::UI::MessageKind::Error) == "Error");
+
+    ScriptApi::setCursorVisible(true);
+    ScriptContext ctx(world);
+    const bool ran = ctx.engine().exec(
+        "Engine.UI.Cursor.setVisible(false)\n"
+        "_G._cur = Engine.UI.Cursor.isVisible() and 1 or 0\n"
+        "_G._txt = Engine.Entity.new(" + std::to_string(id) + "):hud():text()\n"
+        "Engine.UI.Theme.setPreference(Engine.UI.ThemePreference.Dark)\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_cur") == 0.0);
+    CHECK(ctx.engine().getGlobalString("_txt") == "Score: 3");
+    CHECK_FALSE(ScriptApi::cursorVisible());
+    ScriptApi::setCursorVisible(true);
+    HE::api::Ctx c2{ &world, nullptr, nullptr };
+    Engine::detail::CallerScope scope(c2);
+    CHECK(Engine::UI::Theme::preference() == Engine::UI::ThemePreference::Dark);
+}

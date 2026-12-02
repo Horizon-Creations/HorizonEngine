@@ -919,8 +919,8 @@ TEST_CASE("ScriptContext: Engine.World.Entity.spawnClass spawns a furnished enti
 // permission, and this test wants none of the three. json, datetime and timer
 // have moved to Engine.Core (Thema 360); the last line reaches one of them.
 static const char* kLuaAppGroups = R"lua(
-local names = { { 'widget', 'setListCount' }, { 'theme', 'getMode' },
-                { 'dialog', 'confirm' },      { 'clipboard', 'hasText' },
+-- (widget, theme and dialog are Engine.UI.* now, reached by path.)
+local names = { { 'clipboard', 'hasText' },
                 { 'process', 'which' },       { 'prefs', 'has' },
                 { 'db', 'lastError' },
                 { 'print', 'available' },     { 'window', 'open' } }
@@ -967,7 +967,7 @@ TEST_CASE("ScriptContext: the application groups reach Lua")
     REQUIRE(engine.exec(kLuaAppGroups));
     // BEFORE THE CHANGE: 0 — isScriptGroup knew none of them, so
     // registerEngineApiGroups skipped every one of their rows.
-    CHECK(engine.getGlobalNumber("_found") == doctest::Approx(9.0));
+    CHECK(engine.getGlobalNumber("_found") == doctest::Approx(6.0));
     // …and one of them actually dispatches, not just exists.
     CHECK(engine.getGlobalNumber("_json") == doctest::Approx(42.0));
 }

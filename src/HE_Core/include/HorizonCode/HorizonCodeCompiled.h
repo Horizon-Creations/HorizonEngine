@@ -172,10 +172,8 @@ public:
     virtual void onClicked(int elem)    { fireEvent("OnClicked", elem, Value{}); }
     virtual void onPressed(int elem)    { fireEvent("OnPressed", elem, Value{}); }
     virtual void onReleased(int elem)   { fireEvent("OnReleased", elem, Value{}); }
-    virtual void onHovered(int elem)    { fireEvent("OnHovered", elem, Value{}); }
-    virtual void onUnhovered(int elem)  { fireEvent("OnUnhovered", elem, Value{}); }
-    virtual void onMouseEnter(int elem) { fireEvent("OnMouseEnter", elem, Value{}); }
-    virtual void onMouseLeave(int elem) { fireEvent("OnMouseLeave", elem, Value{}); }
+    virtual void onHoverEnter(int elem) { fireEvent("OnHoverEnter", elem, Value{}); }
+    virtual void onHoverExit(int elem)  { fireEvent("OnHoverExit", elem, Value{}); }
     virtual void onFocused(int elem)    { fireEvent("OnFocused", elem, Value{}); }
     virtual void onUnfocused(int elem)  { fireEvent("OnUnfocused", elem, Value{}); }
     // Widget value events — the argument is the new value.

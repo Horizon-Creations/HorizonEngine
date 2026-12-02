@@ -1571,7 +1571,7 @@ void GameApplication::OnInit()
 		HE_LOG_INFO(Core, "%s", "GameApplication: native game logic started");
 	}
 
-	// horizon.showCursor()/hideCursor(): scripts release/re-grab the mouse.
+	// Engine.UI.Cursor.setVisible: scripts release/re-grab the mouse.
 	ScriptApi::setCursorHook([this](bool show){ setMouseCaptured(!show); });
 
 	// ECS gameplay scripts (Lua/Python): the packaged game drives them exactly like

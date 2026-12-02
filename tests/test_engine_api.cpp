@@ -149,39 +149,35 @@ TEST_CASE("EngineApi: find() resolves ids, rejects unknown")
     CHECK(HE::api::find("") == nullptr);
 }
 
-TEST_CASE("EngineApi: widget lifecycle is the built-in nodes, not the registry")
+TEST_CASE("EngineApi: the UI.Widget rows take the Ref a Create Widget node hands out")
 {
-    // There used to be two halves of the same feature that could not be wired
-    // together: the built-in Create Widget node hands its id out as a Ref, the
-    // registry rows took an Int, and Ref/Int do not convert. The nodes won — Create
-    // Widget picks its asset from a list, where a row could only take a typed path
-    // — so the four lifecycle rows are gone and the rest speak Ref.
-    for (const char* id : { "widget.create", "widget.destroy", "widget.show", "widget.hide" })
+    // The built-in Create Widget node hands its id out as a Ref, and Ref/Int do
+    // not convert; the Widget handle is therefore a Ref pin, typed handle:Widget,
+    // so the node and the rows wire together. The old widget.* rows are gone.
+    for (const char* id : { "widget.setZOrder", "widget.isVisible", "widget.callFunction" })
     {
         INFO("id: " << id);
         CHECK(HE::api::find(id) == nullptr);
     }
+    CHECK(HE::api::replacementHint("widget.childRef") == "now UI.Widget.child");
 
-    // Only the ROWS went — HE::api::widget::create and friends are the C++ shape of
-    // the same operations and keep their callers. What survives on the registry
-    // takes the Ref a Create Widget node outputs, which is the whole point: as Int
-    // these three had no source for the id at all once the create row was gone.
-    const auto* z = HE::api::find("widget.setZOrder");
+    const auto* z = HE::api::find("UI.Widget.setZOrder");
     REQUIRE(z != nullptr);
     REQUIRE(z->params.size() == 2);
     CHECK(z->params[0].type == P::Ref);
+    CHECK(std::string(z->params[0].handle) == "Widget");
     CHECK(z->params[1].type == P::Int);      // the z-order itself is a plain number
 
-    const auto* vis = HE::api::find("widget.isVisible");
-    REQUIRE(vis != nullptr);
-    REQUIRE(vis->params.size() == 1);
-    CHECK(vis->params[0].type == P::Ref);
+    const auto* create = HE::api::find("UI.Widget.create");
+    REQUIRE(create != nullptr);
+    REQUIRE(create->results.size() == 1);
+    CHECK(create->results[0].type == P::Ref);
 
-    const auto* call = HE::api::find("widget.callFunction");
+    const auto* call = HE::api::find("UI.Widget.callFunction");
     REQUIRE(call != nullptr);
     REQUIRE(call->params.size() == 2);
     CHECK(call->params[0].type == P::Ref);
-    CHECK(call->params[1].type == P::String);
+    CHECK(std::string(call->params[1].name) == "name");
 }
 
 TEST_CASE("EngineApi: side-effect classification is correct")
@@ -910,7 +906,7 @@ TEST_CASE("App: a menu row can be greyed out and ticked by its own id")
     CHECK(checked.size() == 1);
 }
 
-TEST_CASE("UI: pointerOverUI answers the last widget hit test")
+TEST_CASE("UI: Cursor.isPointerOverUI answers the last widget hit test")
 {
     ContentManager cm;
     {
@@ -934,7 +930,7 @@ TEST_CASE("UI: pointerOverUI answers the last widget hit test")
     REQUIRE(pointerWidget != 0);
     HE::api::widget::show(c, pointerWidget);
 
-    const auto* row = HE::api::find("ui.pointerOverUI");
+    const auto* row = HE::api::find("UI.Cursor.isPointerOverUI");
     REQUIRE(row != nullptr);
     CHECK(row->isExec == false);        // a per-frame snapshot, like the input rows
     auto over = [&]{ return row->invoke(c, {})[0].b; };
@@ -4792,8 +4788,9 @@ TEST_CASE("EngineApi: the application groups are script groups")
     // eight of these were HorizonCode-only. The last three arrived already on
     // the list. The language halves are in test_scripting_binding and
     // test_python_scripting; this is the predicate they both hang on. (json,
-    // datetime and timer are Engine.Core public rows now, reached by path.)
-    for (const char* g : { "widget", "theme", "dialog", "clipboard",
+    // datetime, timer, widget, theme and dialog are public rows now, reached by
+    // path: Engine.Core.*, Engine.UI.*.)
+    for (const char* g : { "clipboard",
                            "process", "prefs", "db", "print",
                            // …and the second window (A5), which arrived with
                            // the same promise attached.
@@ -4953,11 +4950,10 @@ TEST_CASE("EngineApi: every row that acts on an entity carries the self-default"
     // Show, Destroy and Add Child lead with one too, and there an empty pin
     // must stay empty rather than quietly mean the caller.
     const std::set<std::string> widgetSelf = {
-        "widget.animate", "widget.animateColor", "widget.animateVec2",
-        "widget.stopAnimation", "widget.playAnimation", "widget.playAnimationLooped",
-        "widget.stopAnimationClip", "widget.isPlayingAnimation",
-        "widget.stopAllAnimations", "widget.restoreOriginalState",
-        "widget.childRef",
+        "UI.Widget.playClip", "UI.Widget.playClipLooped",
+        "UI.Widget.stopClip", "UI.Widget.isClipPlaying",
+        "UI.Widget.stopAllAnimations", "UI.Widget.restoreOriginalState",
+        "UI.Widget.child", "UI.Widget.element",
     };
 
     size_t flagged = 0, widgets = 0;

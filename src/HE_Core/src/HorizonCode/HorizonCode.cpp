@@ -1970,6 +1970,13 @@ bool nodeFromJsonObj(const nlohmann::json& e, Node& n)
     { n.x = p[0].get<float>(); n.y = p[1].get<float>(); }
     n.elem     = e.value("elem", 0);
     n.s        = e.value("s", std::string());
+    // The two hover pairs fired at the same moment and were merged (UI.md,
+    // answer 104); an Event node saved under an old name handles the new one.
+    if (n.type == NodeType::Event)
+    {
+        if (n.s == "OnHovered" || n.s == "OnMouseEnter") n.s = "OnHoverEnter";
+        else if (n.s == "OnUnhovered" || n.s == "OnMouseLeave") n.s = "OnHoverExit";
+    }
     n.propType = (PinType)e.value("propType", (int)P::Float);
     n.hasArg   = e.value("hasArg", false);
     n.access   = e.value("access", 0);
@@ -2819,10 +2826,11 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnClicked",            "onClicked",            P::Exec,   true  },
         { "OnPressed",            "onPressed",            P::Exec,   true  },
         { "OnReleased",           "onReleased",           P::Exec,   true  },
-        { "OnHovered",            "onHovered",            P::Exec,   true  },
-        { "OnUnhovered",          "onUnhovered",          P::Exec,   true  },
-        { "OnMouseEnter",         "onMouseEnter",         P::Exec,   true  },
-        { "OnMouseLeave",         "onMouseLeave",         P::Exec,   true  },
+        // One hover pair (UI.md, answer 104): OnHovered/OnUnhovered and
+        // OnMouseEnter/OnMouseLeave fired at the same moment; old graphs load
+        // as these (nodeFromJsonObj).
+        { "OnHoverEnter",         "onHoverEnter",         P::Exec,   true  },
+        { "OnHoverExit",          "onHoverExit",          P::Exec,   true  },
         { "OnFocused",            "onFocused",            P::Exec,   true  },
         { "OnUnfocused",          "onUnfocused",          P::Exec,   true  },
         { "OnTextChanged",        "onTextChanged",        P::String, true  },

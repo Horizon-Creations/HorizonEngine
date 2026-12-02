@@ -13,6 +13,7 @@ namespace Rendering { class EntityMaterial; }
 namespace Physics { class EntityBody; class EntityJoint; }
 namespace Animation { class EntityAnimator; class EntitySequence; }
 namespace Gameplay { class EntityMovement; class EntityLocomotion; class EntityNavigation; }
+namespace UI { class EntityHud; }
 class ParticleEmitter;
 
 class Entity
@@ -57,6 +58,8 @@ public:
     Gameplay::EntityMovement movement() const;
     Gameplay::EntityLocomotion locomotion() const;
     Gameplay::EntityNavigation navigation() const;
+    // Its entity UI element: entity.hud().setText("Score: 3").
+    UI::EntityHud hud() const;
 
 private:
     uint32_t m_id = 0;
@@ -86,6 +89,7 @@ public:
 #include <Engine/Gameplay/Movement.h>
 #include <Engine/Gameplay/Locomotion.h>
 #include <Engine/Gameplay/Navigation.h>
+#include <Engine/UI/Hud.h>
 
 namespace Engine {
 inline World::EntityTransform Entity::transform() const { return World::EntityTransform(*this); }
@@ -99,6 +103,7 @@ inline Animation::EntitySequence Entity::sequence() const { return Animation::En
 inline Gameplay::EntityMovement Entity::movement() const { return Gameplay::EntityMovement(*this); }
 inline Gameplay::EntityLocomotion Entity::locomotion() const { return Gameplay::EntityLocomotion(*this); }
 inline Gameplay::EntityNavigation Entity::navigation() const { return Gameplay::EntityNavigation(*this); }
+inline UI::EntityHud Entity::hud() const { return UI::EntityHud(*this); }
 
 // Engine::World::Entity: creating, finding and checking entities (World.md). The
 // submodule shares its name with the handle; inside Engine::World the handle is

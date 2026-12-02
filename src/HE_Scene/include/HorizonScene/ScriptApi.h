@@ -180,4 +180,6 @@ namespace ScriptApi
 	// registers the hook; without one the calls are no-ops.
 	void setCursorHook(std::function<void(bool)> hook);
 	void setCursorVisible(bool show);
+	// The last setCursorVisible (true before any), hook or not.
+	bool cursorVisible();
 }

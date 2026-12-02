@@ -212,29 +212,17 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 		HcEditorUtil::setAudioBusSource(nullptr);
 	}
 
-	const HC::Node play = call("widget.playAnimation",
-		{ { "widget", HC::PinType::Ref }, { "animation", HC::PinType::String },
-		  { "restoreAfterCompleted", HC::PinType::Bool }, { "direction", HC::PinType::String } });
+	// The play direction and the easing curve are enum pins now
+	// (UI.WidgetAnimDirection, UI.UIEase): the enum combo lists them, not a
+	// string vocabulary.
+	const HC::Node play = call("UI.Widget.playClip",
+		{ { "widget", HC::PinType::Ref }, { "clip", HC::PinType::String },
+		  { "restoreAfterCompleted", HC::PinType::Bool }, { "direction", HC::PinType::Enum } });
+	CHECK(choices(play, "direction").empty());
 
-	// The play direction: the enum, spelled the way it is stored.
-	const std::vector<std::string> dirs = choices(play, "direction");
-	CHECK(dirs.size() == (size_t)HE::UIAnimDirection::COUNT);
-	CHECK(has(dirs, "Forward"));
-	CHECK(has(dirs, "Backward"));
-	CHECK(has(dirs, "Ping Pong"));
-
-	// The easing curves, likewise — every one of them, or the dropdown would be
-	// a shorter vocabulary than the engine's.
-	const HC::Node anim = call("widget.animate",
-		{ { "widget", HC::PinType::Ref }, { "element", HC::PinType::String },
-		  { "property", HC::PinType::String }, { "to", HC::PinType::Float },
-		  { "seconds", HC::PinType::Float }, { "easing", HC::PinType::String } });
-	CHECK(choices(anim, "easing").size() == (size_t)HE::UIEase::COUNT);
-	CHECK(has(choices(anim, "easing"), "Out Back"));
-
-	// Three words and the third is the point: System is a rule, not a colour.
-	const HC::Node mode = call("theme.setMode", { { "mode", HC::PinType::String } });
-	CHECK(choices(mode, "mode") == std::vector<std::string>{ "Light", "Dark", "System" });
+	// The theme preference is an enum pin too (UI.ThemePreference: Light, Dark, System).
+	const HC::Node mode = call("UI.Theme.setPreference", { { "preference", HC::PinType::Enum } });
+	CHECK(choices(mode, "preference").empty());
 
 	// …and what must stay a text box, because there is no list to draw: a save
 	// key, a window title, a URL. An empty answer is the signal for that, so it
@@ -246,10 +234,6 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	const HC::Node title = call("app.setTitle", { { "title", HC::PinType::String } });
 	CHECK(choices(title, "title").empty());
 
-	// The row decides, not the parameter name alone: "mode" on the theme call is
-	// a list, and the same word elsewhere is not.
-	const HC::Node other = call("cursor.setMode", { { "mode", HC::PinType::String } });
-	CHECK(choices(other, "mode").empty());
 	// A node that is not an engine call has no parameters to answer about.
 	HC::Node plain; plain.type = HC::NodeType::ConstString;
 	CHECK(HcEditorUtil::engineParamChoices(plain, "easing", nullptr).empty());
@@ -282,12 +266,12 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		return n;
 	};
 	const std::vector<std::pair<const char*, const char*>> asks = {
-		{ "widget.playAnimation", "direction" }, { "widget.playAnimation", "easing" },
-		{ "theme.setMode", "mode" }, { "Input.Routing.setMode", "mode" },
+		{ "UI.Widget.playClip", "direction" }, { "UI.WidgetElement.animate", "ease" },
+		{ "UI.Theme.setPreference", "preference" }, { "Input.Routing.setMode", "mode" },
 		{ "Input.Gamepad.isDown", "button" }, { "Input.Gamepad.axis", "axis" },
 		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "app.setTitle", "path" },
 		{ "object.spawn", "class" }, { "widget.create", "widgetAsset" },
-		{ "theme.apply", "themeAsset" }, { "Audio.Playback.play", "asset" }, { "prefs.load", "asset" },
+		{ "UI.Theme.set", "theme" }, { "Audio.Playback.play", "asset" }, { "prefs.load", "asset" },
 		{ "save.getNumber", "field" }, { "prefs.setString", "key" }, { "app.setTitle", "title" },
 	};
 	auto agree = [&](ContentManager* cm)

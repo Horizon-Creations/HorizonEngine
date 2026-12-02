@@ -1270,8 +1270,8 @@ import horizon, Engine
 
 class AppGroups(horizon.Behavior):
     def on_start(self):
-        names = [('widget', 'setListCount'), ('theme', 'getMode'),
-                 ('dialog', 'confirm'),      ('clipboard', 'hasText'),
+        # (widget, theme and dialog are Engine.UI.* now, reached by path.)
+        names = [('clipboard', 'hasText'),
                  ('process', 'which'),       ('prefs', 'has'),
                  ('db', 'lastError'),
                  ('print', 'available'),     ('window', 'open')]
@@ -1298,7 +1298,7 @@ TEST_CASE("ScriptContext: the application groups reach Python")
     const auto& t = world.registry().get<TransformComponent>(e);
     // BEFORE THE CHANGE: 0 — bootstrapEngineApiGroups skipped every one of
     // their rows, exactly as the Lua side did.
-    CHECK(t.position.x == doctest::Approx(9.0f));
+    CHECK(t.position.x == doctest::Approx(6.0f));
     CHECK(t.position.y == doctest::Approx(42.0f));   // …and Engine.Core.Json dispatches
 }
 

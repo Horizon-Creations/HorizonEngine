@@ -16923,7 +16923,7 @@ void EditorApplication::setPlayMode(bool play)
 			}
 		}
 
-		// horizon.showCursor()/hideCursor(): scripts release/re-grab the PIE
+		// Engine.UI.Cursor.setVisible: scripts release/re-grab the PIE
 		// mouse capture (visible cursor = UI interaction mode).
 		ScriptApi::setCursorHook([this](bool show){ setPlayMouseCaptured(!show); });
 

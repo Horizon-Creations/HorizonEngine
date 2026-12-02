@@ -1840,6 +1840,7 @@ float fontScale(Ctx& c)
 // ── Cursor ───────────────────────────────────────────────────────────────────
 namespace cursor {
 void setVisible(Ctx&, bool show) { ScriptApi::setCursorVisible(show); }
+bool isVisible(Ctx&) { return ScriptApi::cursorVisible(); }
 } // namespace cursor
 
 // ── Application ──────────────────────────────────────────────────────────────
@@ -2247,7 +2248,7 @@ void message(Ctx&, const std::string& title, const std::string& text, int kind)
     // deadline. Logged instead, so the text is still on record.
     if (HE::hiddenWindowRequested())
     {
-        HE_LOG_INFO(Script, "dialog.message (hidden mode, not shown): %s — %s",
+        HE_LOG_INFO(Script, "UI.Dialog.showMessage (hidden mode, not shown): %s — %s",
                     title.c_str(), text.c_str());
         return;
     }
@@ -2255,7 +2256,7 @@ void message(Ctx&, const std::string& title, const std::string& text, int kind)
     // better than none. The call blocks until the user dismisses it, which is
     // the whole point of reaching for a native dialog.
     if (!SDL_ShowSimpleMessageBox(flag, title.c_str(), text.c_str(), nullptr))
-        HE_LOG_WARN(Script, "dialog.message failed: %s", SDL_GetError());
+        HE_LOG_WARN(Script, "UI.Dialog.showMessage failed: %s", SDL_GetError());
 }
 
 bool confirm(Ctx&, const std::string& title, const std::string& text,
@@ -2265,7 +2266,7 @@ bool confirm(Ctx&, const std::string& title, const std::string& text,
     // below — no. An unanswered question is not a yes.
     if (HE::hiddenWindowRequested())
     {
-        HE_LOG_INFO(Script, "dialog.confirm (hidden mode, not shown): %s — answering no",
+        HE_LOG_INFO(Script, "UI.Dialog.confirm (hidden mode, not shown): %s — answering no",
                     title.c_str());
         return false;
     }
@@ -2291,7 +2292,7 @@ bool confirm(Ctx&, const std::string& title, const std::string& text,
         // Answering "no" on failure is the safe direction: the caller asked
         // whether to go ahead with something, and an unanswered question is not
         // a yes.
-        HE_LOG_WARN(Script, "dialog.confirm failed: %s — answering no", SDL_GetError());
+        HE_LOG_WARN(Script, "UI.Dialog.confirm failed: %s — answering no", SDL_GetError());
         return false;
     }
     return chosen == 1;
@@ -2412,7 +2413,7 @@ std::string runPicker(const char* who, const std::string& filter,
 
 std::string openFile(Ctx&, const std::string& filter)
 {
-    return runPicker("dialog.openFile", filter,
+    return runPicker("UI.Dialog.openFile", filter,
         [](PickState& st, SDL_DialogFileCallback cb, void* ud) {
             SDL_ShowOpenFileDialog(cb, ud, nullptr,
                                    st.filters.empty() ? nullptr : st.filters.data(),
@@ -2423,7 +2424,7 @@ std::string openFile(Ctx&, const std::string& filter)
 
 std::string saveFile(Ctx&, const std::string& filter)
 {
-    return runPicker("dialog.saveFile", filter,
+    return runPicker("UI.Dialog.saveFile", filter,
         [](PickState& st, SDL_DialogFileCallback cb, void* ud) {
             SDL_ShowSaveFileDialog(cb, ud, nullptr,
                                    st.filters.empty() ? nullptr : st.filters.data(),
@@ -2433,7 +2434,7 @@ std::string saveFile(Ctx&, const std::string& filter)
 
 std::string pickFolder(Ctx&)
 {
-    return runPicker("dialog.pickFolder", {},
+    return runPicker("UI.Dialog.pickFolder", {},
         [](PickState&, SDL_DialogFileCallback cb, void* ud) {
             SDL_ShowOpenFolderDialog(cb, ud, nullptr, nullptr, /*allow_many=*/false);
         });
@@ -6538,236 +6539,6 @@ const std::vector<ApiFn>& registry()
     {
         std::vector<ApiFn> t;
 
-        // Entity UI
-        t.push_back({ "ui.getText", "UI", false, {{"entity", P::Int}}, {{"text", P::String}}, "HE::api::ui::getText",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(ui::getText(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setText", "UI", true, {{"entity", P::Int}, {"text", P::String}}, {}, "HE::api::ui::setText",
-            [](Ctx& c, const VV& a){ ui::setText(c, (Entity)aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getColor", "UI", false, {{"entity", P::Int}}, {{"color", P::Color}}, "HE::api::ui::getColor",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofColor(ui::getColor(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setColor", "UI", true, {{"entity", P::Int}, {"color", P::Color}}, {}, "HE::api::ui::setColor",
-            [](Ctx& c, const VV& a){ ui::setColor(c, (Entity)aI(a, 0), aV4(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getVisible", "UI", false, {{"entity", P::Int}}, {{"visible", P::Bool}}, "HE::api::ui::getVisible",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(ui::getVisible(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setVisible", "UI", true, {{"entity", P::Int}, {"visible", P::Bool}}, {}, "HE::api::ui::setVisible",
-            [](Ctx& c, const VV& a){ ui::setVisible(c, (Entity)aI(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getPosition", "UI", false, {{"entity", P::Int}}, {{"position", P::Vec2}}, "HE::api::ui::getPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofVec2(ui::getPosition(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setPosition", "UI", true, {{"entity", P::Int}, {"position", P::Vec2}}, {}, "HE::api::ui::setPosition",
-            [](Ctx& c, const VV& a){ ui::setPosition(c, (Entity)aI(a, 0), aV2(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getSize", "UI", false, {{"entity", P::Int}}, {{"size", P::Vec2}}, "HE::api::ui::getSize",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofVec2(ui::getSize(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setSize", "UI", true, {{"entity", P::Int}, {"size", P::Vec2}}, {}, "HE::api::ui::setSize",
-            [](Ctx& c, const VV& a){ ui::setSize(c, (Entity)aI(a, 0), aV2(a, 1)); return VV{}; } });
-        t.push_back({ "ui.setMaterialParam", "UI", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Color}}, {{"ok", P::Bool}}, "HE::api::ui::setMaterialParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(ui::setMaterialParam(c, (Entity)aI(a, 0), aS(a, 1), aV4(a, 2))) }; } });
-        // Pure: a snapshot the app refreshes once per frame, like the input rows.
-        t.push_back({ "ui.pointerOverUI", "UI", false, {}, {{"over", P::Bool}}, "HE::api::ui::pointerOverUI",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(ui::pointerOverUI(c)) }; } });
-
-        // Live widgets — the EXTRAS only. A widget's lifecycle belongs to the four
-        // built-in nodes (Create/Show/Hide/Destroy Widget), which are the better
-        // half: Create Widget picks its asset from a list instead of a typed path.
-        // Registry twins of those four existed and were a trap, because the node
-        // hands its id out as a Ref and these rows took an Int — and Ref/Int do not
-        // convert (canConvertPinType), so the two halves could not be wired
-        // together at all. Hence Ref here too: the id IS the widget reference
-        // (widget id == scriptId), so these three plug straight into the node.
-        t.push_back({ "widget.setZOrder", "Widget", true, {{"widget", P::Ref}, {"z", P::Int}}, {}, "HE::api::widget::setZOrder",
-            [](Ctx& c, const VV& a){ widget::setZOrder(c, (int)aR(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "widget.isVisible", "Widget", false, {{"widget", P::Ref}}, {{"visible", P::Bool}}, "HE::api::widget::isVisible",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(widget::isVisible(c, (int)aR(a, 0))) }; } });
-        t.push_back({ "widget.callFunction", "Widget", true, {{"widget", P::Ref}, {"function", P::String}}, {{"ok", P::Bool}}, "HE::api::widget::callFunction",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(widget::callFunction(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        // Building the interface while it runs. The child comes back as a Ref
-        // for the same reason the widget goes in as one: it IS a live object,
-        // and Set External / Call External / Bind Event are how one talks to it.
-        t.push_back({ "widget.addChild", "Widget", true,
-            {{"widget", P::Ref}, {"parent", P::String}, {"widgetAsset", P::String}},
-            {{"child", P::Ref}}, "HE::api::widget::addChild",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(
-                (uint64_t)widget::addChild(c, (int)aR(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "widget.removeChild", "Widget", true,
-            {{"widget", P::Ref}, {"child", P::Ref}}, {{"ok", P::Bool}},
-            "HE::api::widget::removeChild",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::removeChild(c, (int)aR(a, 0), (int)aR(a, 1))) }; } });
-        t.push_back({ "widget.clearChildren", "Widget", true,
-            {{"widget", P::Ref}, {"parent", P::String}}, {{"removed", P::Int}},
-            "HE::api::widget::clearChildren",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::clearChildren(c, (int)aR(a, 0), aS(a, 1))) }; } });
-
-        // Lists. The list is addressed by the NAME of its element, the way
-        // addChild addresses a parent — an id is a number nobody can look up.
-        // No row travels through these except as a Ref: the list holds a count
-        // and a template, and the items stay where they already are.
-        t.push_back({ "widget.setListCount", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}, {"count", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::widget::setListCount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::setListCount(c, (int)aR(a, 0), aS(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "widget.listCount", "Widget", false,
-            {{"widget", P::Ref}, {"list", P::String}}, {{"count", P::Int}},
-            "HE::api::widget::listCount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::listCount(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.listRow", "Widget", false,
-            {{"widget", P::Ref}, {"list", P::String}, {"index", P::Int}}, {{"row", P::Ref}},
-            "HE::api::widget::listRow",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(
-                (uint64_t)widget::listRow(c, (int)aR(a, 0), aS(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "widget.refreshList", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}}, {{"ok", P::Bool}},
-            "HE::api::widget::refreshList",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::refreshList(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.setListSelected", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}, {"index", P::Int}, {"selected", P::Bool}},
-            {{"ok", P::Bool}}, "HE::api::widget::setListSelected",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::setListSelected(c, (int)aR(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "widget.listSelected", "Widget", false,
-            {{"widget", P::Ref}, {"list", P::String}}, {{"index", P::Int}},
-            "HE::api::widget::listSelected",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::listSelected(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.scrollListToItem", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}, {"index", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::widget::scrollListToItem",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::scrollListToItem(c, (int)aR(a, 0), aS(a, 1), aI(a, 2))) }; } });
-
-        // Animation. Three rows for three pin types, not one row that takes
-        // "some value": a graph author wires a pin, and a pin has a type.
-        // `easing` is a NAME so the row survives a curve being added
-        // (HE::uiEaseName); an unknown one plays Linear rather than nothing.
-        t.push_back({ "widget.animate", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String},
-             {"to", P::Float}, {"seconds", P::Float}, {"easing", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::animate",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::animate(c, (int)aR(a, 0), aS(a, 1), aS(a, 2),
-                                aF(a, 3), aF(a, 4), aS(a, 5))) }; } });
-        t.push_back({ "widget.animateColor", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String},
-             {"to", P::Color}, {"seconds", P::Float}, {"easing", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::animateColor",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::animateColor(c, (int)aR(a, 0), aS(a, 1), aS(a, 2),
-                                     aV4(a, 3), aF(a, 4), aS(a, 5))) }; } });
-        t.push_back({ "widget.animateVec2", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String},
-             {"to", P::Vec2}, {"seconds", P::Float}, {"easing", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::animateVec2",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::animateVec2(c, (int)aR(a, 0), aS(a, 1), aS(a, 2),
-                                    aV2(a, 3), aF(a, 4), aS(a, 5))) }; } });
-        t.push_back({ "widget.stopAnimation", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String}},
-            {{"stopped", P::Int}}, "HE::api::widget::stopAnimation",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::stopAnimation(c, (int)aR(a, 0), aS(a, 1), aS(a, 2))) }; } });
-
-        // The widget's own authored clips, by name. `widget` left unwired means
-        // the widget whose graph is calling (widget::selfWidget), so playing
-        // one's own animation is "pick it from the dropdown" and nothing else.
-        //
-        // `restore` is the shortcut for the commonest pair of calls there is:
-        // play something, put it back. `direction` is a UIAnimDirection name
-        // ("Forward", "Backward", "Ping Pong"), a NAME for the same reason the
-        // easing is one — a row that survives the vocabulary growing.
-        t.push_back({ "widget.playAnimation", "Widget", true,
-            {{"widget", P::Ref}, {"animation", P::String},
-             {"restoreAfterCompleted", P::Bool}, {"direction", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::playAnimation",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::playAnimation(c, (int)aR(a, 0), aS(a, 1), aB(a, 2), aS(a, 3))) }; } });
-        t.push_back({ "widget.playAnimationLooped", "Widget", true,
-            {{"widget", P::Ref}, {"animation", P::String}, {"loop", P::Bool},
-             {"direction", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::playAnimationLooped",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::playAnimationLooped(c, (int)aR(a, 0), aS(a, 1), aB(a, 2),
-                                            aS(a, 3))) }; } });
-        t.push_back({ "widget.stopAnimationClip", "Widget", true,
-            {{"widget", P::Ref}, {"animation", P::String}}, {{"stopped", P::Int}},
-            "HE::api::widget::stopAnimationClip",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::stopAnimationClip(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.isPlayingAnimation", "Widget", false,
-            {{"widget", P::Ref}, {"animation", P::String}}, {{"playing", P::Bool}},
-            "HE::api::widget::isPlayingAnimation",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::isPlayingAnimation(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        // A reference to the component sitting in one of this widget's slots.
-        // Pure: it is a lookup, not an action. What makes a component reachable
-        // the way any other class is — its functions, its events, its public
-        // variables — instead of only through the elements it grafted in.
-        t.push_back({ "widget.childRef", "Widget", false,
-            {{"widget", P::Ref}, {"element", P::String}}, {{"child", P::Ref}},
-            "HE::api::widget::childRef",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(
-                widget::childRef(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        // True only while the designer runs PreConstruct to draw it (§5 of
-        // docs/widget-pre-construct-design.md). Pure: a Branch reads it.
-        t.push_back({ "widget.isDesignTime", "Widget", false,
-            {}, {{"designTime", P::Bool}},
-            "HE::api::widget::isDesignTime",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(widget::isDesignTime(c)) }; } });
-        t.push_back({ "widget.stopAllAnimations", "Widget", true,
-            {{"widget", P::Ref}}, {{"stopped", P::Int}},
-            "HE::api::widget::stopAllAnimations",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::stopAllAnimations(c, (int)aR(a, 0))) }; } });
-        t.push_back({ "widget.restoreOriginalState", "Widget", true,
-            {{"widget", P::Ref}}, {{"restored", P::Int}},
-            "HE::api::widget::restoreOriginalState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::restoreOriginalState(c, (int)aR(a, 0))) }; } });
-
-        // Layers. A dialog and a menu are the same thing to the engine: input
-        // belongs to them until they let go. Only the leaving differs.
-        t.push_back({ "widget.showModal", "Widget", true,
-            {{"widget", P::Ref}}, {}, "HE::api::widget::showModal",
-            [](Ctx& c, const VV& a){ widget::showModal(c, (int)aR(a, 0)); return VV{}; } });
-        t.push_back({ "widget.openPopup", "Widget", true,
-            {{"widget", P::Ref}, {"x", P::Float}, {"y", P::Float}}, {},
-            "HE::api::widget::openPopup",
-            [](Ctx& c, const VV& a){ widget::openPopup(c, (int)aR(a, 0), aF(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "widget.openPopupAtPointer", "Widget", true,
-            {{"widget", P::Ref}}, {}, "HE::api::widget::openPopupAtPointer",
-            [](Ctx& c, const VV& a){ widget::openPopupAtPointer(c, (int)aR(a, 0)); return VV{}; } });
-        t.push_back({ "widget.closeTopLayer", "Widget", true,
-            {}, {{"closed", P::Bool}}, "HE::api::widget::closeTopLayer",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(widget::closeTopLayer(c)) }; } });
-
-        // Theme — one place decides what the whole application looks like.
-        t.push_back({ "theme.set", "Theme", true, {{"themeAsset", P::String}}, {{"ok", P::Bool}},
-            "HE::api::theme::set",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(theme::set(c, aS(a, 0))) }; } });
-        t.push_back({ "theme.setMode", "Theme", true, {{"mode", P::String}}, {},
-            "HE::api::theme::setMode",
-            [](Ctx& c, const VV& a){ theme::setMode(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "theme.getMode", "Theme", false, {}, {{"mode", P::String}},
-            "HE::api::theme::mode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(theme::mode(c)) }; } });
-        t.push_back({ "theme.getPreference", "Theme", false, {}, {{"preference", P::String}},
-            "HE::api::theme::preference",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(theme::preference(c)) }; } });
-        // The reader's text size, beside the theme because it is the same kind
-        // of setting: one switch for the whole application (B10).
-        t.push_back({ "theme.setFontScale", "Theme", true, {{"scale", P::Float}}, {},
-            "HE::api::theme::setFontScale",
-            [](Ctx& c, const VV& a){ theme::setFontScale(c, aF(a, 0)); return VV{}; } });
-        t.push_back({ "theme.getFontScale", "Theme", false, {}, {{"scale", P::Float}},
-            "HE::api::theme::fontScale",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(theme::fontScale(c)) }; } });
-
-        // Cursor
-        t.push_back({ "cursor.setVisible", "Cursor", true, {{"show", P::Bool}}, {}, "HE::api::cursor::setVisible",
-            [](Ctx& c, const VV& a){ cursor::setVisible(c, aB(a, 0)); return VV{}; } });
-
         // Application — what a main menu's last button does, plus the window an
         // application owns (docs/he-apps-plan.md A4). A game leaves the window
         // rows unbound, so they warn once and do nothing there.
@@ -6886,34 +6657,6 @@ const std::vector<ApiFn>& registry()
         t.push_back({ "clipboard.hasText", "Clipboard", false, {}, {{"has", P::Bool}},
             "HE::api::clipboard::hasText",
             [](Ctx& c, const VV&){ return VV{ Value::ofBool(clipboard::hasText(c)) }; } });
-
-        // Native dialogs — the blocking, OS-drawn kind.
-        t.push_back({ "dialog.message", "Dialog", true,
-            {{"title", P::String}, {"text", P::String}, {"kind", P::Int}}, {},
-            "HE::api::dialog::message",
-            [](Ctx& c, const VV& a){ dialog::message(c, aS(a, 0), aS(a, 1), aI(a, 2)); return VV{}; } });
-        t.push_back({ "dialog.confirm", "Dialog", true,
-            {{"title", P::String}, {"text", P::String},
-             {"affirmative", P::String}, {"negative", P::String}},
-            {{"confirmed", P::Bool}}, "HE::api::dialog::confirm",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofBool(dialog::confirm(c, aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3))) }; } });
-        // The three pickers. What they return is GRANTED to the file rows for
-        // the rest of the session, which is why they belong to the same wave as
-        // unlocking `fs`: without them there is no way to hand a script a path
-        // that nobody had to type a permission for.
-        t.push_back({ "dialog.openFile", "Dialog", true,
-            {{"filter", P::String}}, {{"path", P::String}},
-            "HE::api::dialog::openFile",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(dialog::openFile(c, aS(a, 0))) }; } });
-        t.push_back({ "dialog.saveFile", "Dialog", true,
-            {{"filter", P::String}}, {{"path", P::String}},
-            "HE::api::dialog::saveFile",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(dialog::saveFile(c, aS(a, 0))) }; } });
-        t.push_back({ "dialog.pickFolder", "Dialog", true,
-            {}, {{"path", P::String}},
-            "HE::api::dialog::pickFolder",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(dialog::pickFolder(c)) }; } });
 
         // Preferences — small persistent settings, separate from the save system.
         t.push_back({ "prefs.getString", "Prefs", false,
@@ -8346,6 +8089,239 @@ const std::vector<ApiFn>& registry()
                 [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(aS(a, 0))) }; });
         }
 
+        // Engine::UI: live widgets and their elements (UI.md). A Widget is the
+        // object reference the Create Widget node hands out (a Ref pin), so the
+        // built-in nodes and these rows wire together; a WidgetElement is an Int.
+        {
+            using W = ::Engine::UI::Widget;
+            namespace El = ::Engine::UI::WidgetElement;
+            namespace U = ::Engine::UI;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam widgetIn = handleP("widget", "Widget", P::Ref);
+            const ApiParam elementIn = handleP("element", "WidgetElement", P::Int);
+            auto wg = [](const VV& a, size_t k) { return ::Engine::Widget(aR(a, k)); };
+            auto el = [](const VV& a, size_t k) { return ::Engine::WidgetElement(static_cast<uint32_t>(aI(a, k))); };
+            auto wOut = [](::Engine::Widget w) { return VV{ Value::ofRef(w.id()) }; };
+            auto eOut = [](::Engine::WidgetElement e) { return VV{ Value::ofInt(static_cast<int>(e.id())) }; };
+            auto en = [](const VV& a, size_t k) { return aI(a, k); };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+
+            // Lifecycle and layers.
+            row("UI.Widget.create", "Widget", true, { assetP("asset", HE::AssetType::Widget) },
+                { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::create(aS(a, 0))); });
+            row("UI.Widget.destroy", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::destroy(wg(a, 0)); return VV{}; });
+            row("UI.Widget.show", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::show(wg(a, 0)); return VV{}; });
+            row("UI.Widget.hide", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::hide(wg(a, 0)); return VV{}; });
+            row("UI.Widget.isVisible", "Widget", false, { widgetIn }, {{"visible", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::isVisible(wg(a, 0))); });
+            row("UI.Widget.setZOrder", "Widget", true, { widgetIn, {"z", P::Int} }, {},
+                [wg](Ctx&, const VV& a){ W::setZOrder(wg(a, 0), aI(a, 1)); return VV{}; });
+            row("UI.Widget.callFunction", "Widget", true, { widgetIn, {"name", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::callFunction(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.isDesignTime", "Widget", false, {}, {{"designTime", P::Bool}},
+                [B](Ctx&, const VV&){ return B(W::isDesignTime()); });
+            row("UI.Widget.showModal", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::showModal(wg(a, 0)); return VV{}; });
+            row("UI.Widget.openPopup", "Widget", true, { widgetIn, {"position", P::Vec2} }, {},
+                [wg](Ctx&, const VV& a){ W::openPopup(wg(a, 0), aV2(a, 1)); return VV{}; });
+            row("UI.Widget.openPopupAtPointer", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::openPopupAtPointer(wg(a, 0)); return VV{}; });
+            row("UI.Widget.closeTopLayer", "Widget", true, {}, {{"closed", P::Bool}},
+                [B](Ctx&, const VV&){ return B(W::closeTopLayer()); });
+
+            // Children: a child is a live widget, addressed in its parent by element name.
+            row("UI.Widget.removeChild", "Widget", true, { widgetIn, handleP("child", "Widget", P::Ref) }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::removeChild(wg(a, 0), wg(a, 1))); });
+            row("UI.Widget.clearChildren", "Widget", true, { widgetIn, {"parent", P::String} }, {{"removed", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::clearChildren(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.child", "Widget", false, { widgetIn, {"element", P::String} },
+                { handleP("child", "Widget", P::Ref) },
+                [wg, wOut](Ctx&, const VV& a){ return wOut(W::child(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.element", "Widget", false, { widgetIn, {"name", P::String} }, { elementIn },
+                [wg, eOut](Ctx&, const VV& a){ return eOut(W::element(wg(a, 0), aS(a, 1))); });
+
+            // Lists, addressed by the ListView's element name.
+            row("UI.Widget.setListCount", "Widget", true, { widgetIn, {"list", P::String}, {"count", P::Int} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::setListCount(wg(a, 0), aS(a, 1), aI(a, 2))); });
+            row("UI.Widget.listCount", "Widget", false, { widgetIn, {"list", P::String} }, {{"count", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::listCount(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.listRow", "Widget", false, { widgetIn, {"list", P::String}, {"index", P::Int} },
+                { handleP("row", "Widget", P::Ref) },
+                [wg, wOut](Ctx&, const VV& a){ return wOut(W::listRow(wg(a, 0), aS(a, 1), aI(a, 2))); });
+            row("UI.Widget.refreshList", "Widget", true, { widgetIn, {"list", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::refreshList(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.setListSelected", "Widget", true,
+                { widgetIn, {"list", P::String}, {"index", P::Int}, {"selected", P::Bool} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::setListSelected(wg(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))); });
+            row("UI.Widget.selectedIndex", "Widget", false, { widgetIn, {"list", P::String} }, {{"index", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::selectedIndex(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.scrollListToItem", "Widget", true, { widgetIn, {"list", P::String}, {"index", P::Int} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::scrollListToItem(wg(a, 0), aS(a, 1), aI(a, 2))); });
+            row("UI.Widget.selectionMode", "Widget", false, { widgetIn, {"list", P::String} },
+                { engineEnumP<U::ListSelectionMode>("mode") },
+                [wg](Ctx&, const VV& a){ return VV{ ofEngineEnum(W::selectionMode(wg(a, 0), aS(a, 1))) }; });
+            row("UI.Widget.setSelectionMode", "Widget", true,
+                { widgetIn, {"list", P::String}, engineEnumP<U::ListSelectionMode>("mode") }, {{"ok", P::Bool}},
+                [wg, en, B](Ctx&, const VV& a){
+                    return B(W::setSelectionMode(wg(a, 0), aS(a, 1), static_cast<U::ListSelectionMode>(en(a, 2)))); });
+
+            // Authored clips, by name.
+            row("UI.Widget.playClip", "Widget", true,
+                { widgetIn, {"clip", P::String}, {"restoreAfterCompleted", P::Bool},
+                  engineEnumP<U::WidgetAnimDirection>("direction") }, {{"ok", P::Bool}},
+                [wg, en, B](Ctx&, const VV& a){
+                    return B(W::playClip(wg(a, 0), aS(a, 1), aB(a, 2), static_cast<U::WidgetAnimDirection>(en(a, 3)))); });
+            row("UI.Widget.playClipLooped", "Widget", true,
+                { widgetIn, {"clip", P::String}, {"loop", P::Bool},
+                  engineEnumP<U::WidgetAnimDirection>("direction") }, {{"ok", P::Bool}},
+                [wg, en, B](Ctx&, const VV& a){
+                    return B(W::playClipLooped(wg(a, 0), aS(a, 1), aB(a, 2), static_cast<U::WidgetAnimDirection>(en(a, 3)))); });
+            row("UI.Widget.stopClip", "Widget", true, { widgetIn, {"clip", P::String} }, {{"stopped", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::stopClip(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.isClipPlaying", "Widget", false, { widgetIn, {"clip", P::String} }, {{"playing", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::isClipPlaying(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.stopAllAnimations", "Widget", true, { widgetIn }, {{"stopped", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::stopAllAnimations(wg(a, 0))); });
+            row("UI.Widget.restoreOriginalState", "Widget", true, { widgetIn }, {{"restored", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::restoreOriginalState(wg(a, 0))); });
+
+            // One element (element:setText(t) in Lua and Python).
+            row("UI.WidgetElement.name", "WidgetElement", false, { elementIn }, {{"name", P::String}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofString(El::name(el(a, 0))) }; });
+            row("UI.WidgetElement.parent", "WidgetElement", false, { elementIn }, { handleP("parent", "WidgetElement", P::Int) },
+                [el, eOut](Ctx&, const VV& a){ return eOut(El::parent(el(a, 0))); });
+            row("UI.WidgetElement.text", "WidgetElement", false, { elementIn }, {{"text", P::String}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofString(El::text(el(a, 0))) }; });
+            row("UI.WidgetElement.setText", "WidgetElement", true, { elementIn, {"text", P::String} }, {},
+                [el](Ctx&, const VV& a){ El::setText(el(a, 0), aS(a, 1)); return VV{}; });
+            row("UI.WidgetElement.setVisible", "WidgetElement", true, { elementIn, {"visible", P::Bool} }, {},
+                [el](Ctx&, const VV& a){ El::setVisible(el(a, 0), aB(a, 1)); return VV{}; });
+            row("UI.WidgetElement.setItems", "WidgetElement", true,
+                { elementIn, {"items", P::String, /*isArray=*/true} }, {},
+                [el](Ctx&, const VV& a){
+                    std::vector<std::string> items;
+                    if (a.size() > 1) for (const Value& v : a[1].items) items.push_back(v.s);
+                    El::setItems(el(a, 0), items);
+                    return VV{}; });
+            row("UI.WidgetElement.selectedIndex", "WidgetElement", false, { elementIn }, {{"index", P::Int}},
+                [el, I](Ctx&, const VV& a){ return I(El::selectedIndex(el(a, 0))); });
+            row("UI.WidgetElement.selectedText", "WidgetElement", false, { elementIn }, {{"text", P::String}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofString(El::selectedText(el(a, 0))) }; });
+            row("UI.WidgetElement.value", "WidgetElement", false, { elementIn }, {{"value", P::Float}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofFloat(El::value(el(a, 0))) }; });
+            row("UI.WidgetElement.setValue", "WidgetElement", true, { elementIn, {"value", P::Float} }, {},
+                [el](Ctx&, const VV& a){ El::setValue(el(a, 0), aF(a, 1)); return VV{}; });
+            row("UI.WidgetElement.addChild", "WidgetElement", true,
+                { elementIn, assetP("widgetTemplate", HE::AssetType::Widget) }, { handleP("child", "Widget", P::Ref) },
+                [el, wOut](Ctx&, const VV& a){ return wOut(El::addChild(el(a, 0), aS(a, 1))); });
+            // Three rows for three pin types: a graph wires a pin, and a pin has a type.
+            // Lua/Python may leave the ease off (Linear).
+            auto ease = [en](const VV& a, size_t k) { return static_cast<U::UIEase>(a.size() > k ? en(a, k) : 0); };
+            const ApiParam propIn = engineEnumP<U::WidgetProperty>("property");
+            const ApiParam easeIn = engineEnumP<U::UIEase>("ease");
+            auto prop = [en](const VV& a) { return static_cast<U::WidgetProperty>(en(a, 1)); };
+            row("UI.WidgetElement.animate", "WidgetElement", true,
+                { elementIn, propIn, {"to", P::Float}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
+                [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animate(el(a, 0), prop(a), aF(a, 2), aF(a, 3), ease(a, 4))); });
+            row("UI.WidgetElement.animateColor", "WidgetElement", true,
+                { elementIn, propIn, {"to", P::Color}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
+                [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animateColor(el(a, 0), prop(a), aV4(a, 2), aF(a, 3), ease(a, 4))); });
+            row("UI.WidgetElement.animateVec2", "WidgetElement", true,
+                { elementIn, propIn, {"to", P::Vec2}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
+                [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animateVec2(el(a, 0), prop(a), aV2(a, 2), aF(a, 3), ease(a, 4))); });
+            row("UI.WidgetElement.stopAnimation", "WidgetElement", true, { elementIn, propIn }, {{"stopped", P::Int}},
+                [el, prop, I](Ctx&, const VV& a){ return I(El::stopAnimation(el(a, 0), prop(a))); });
+
+            // Hud: an entity's UI element (entity:hud():setText(t) in Lua and Python).
+            namespace Hd = ::Engine::UI::Hud;
+            const ApiParam entityIn = handleP("entity", "Entity", P::Int);
+            auto ent = [](const VV& a) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, 0))); };
+            row("UI.Hud.text", "Hud", false, { entityIn }, {{"text", P::String}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofString(Hd::text(ent(a))) }; });
+            row("UI.Hud.setText", "Hud", true, { entityIn, {"text", P::String} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setText(ent(a), aS(a, 1)); return VV{}; });
+            row("UI.Hud.color", "Hud", false, { entityIn }, {{"color", P::Color}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofColor(Hd::color(ent(a))) }; });
+            row("UI.Hud.setColor", "Hud", true, { entityIn, {"color", P::Color} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setColor(ent(a), aV4(a, 1)); return VV{}; });
+            row("UI.Hud.isVisible", "Hud", false, { entityIn }, {{"visible", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Hd::isVisible(ent(a))); });
+            row("UI.Hud.setVisible", "Hud", true, { entityIn, {"visible", P::Bool} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setVisible(ent(a), aB(a, 1)); return VV{}; });
+            row("UI.Hud.position", "Hud", false, { entityIn }, {{"position", P::Vec2}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec2(Hd::position(ent(a))) }; });
+            row("UI.Hud.setPosition", "Hud", true, { entityIn, {"position", P::Vec2} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setPosition(ent(a), aV2(a, 1)); return VV{}; });
+            row("UI.Hud.size", "Hud", false, { entityIn }, {{"size", P::Vec2}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec2(Hd::size(ent(a))) }; });
+            row("UI.Hud.setSize", "Hud", true, { entityIn, {"size", P::Vec2} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setSize(ent(a), aV2(a, 1)); return VV{}; });
+            row("UI.Hud.setMaterialParam", "Hud", true, { entityIn, {"name", P::String}, {"value", P::Color} },
+                {{"ok", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Hd::setMaterialParam(ent(a), aS(a, 1), aV4(a, 2))); });
+
+            // Theme: one place decides what the whole application looks like, and
+            // the reader's text size beside it (one switch for the whole application).
+            namespace Th = ::Engine::UI::Theme;
+            row("UI.Theme.set", "Theme", true, { assetP("theme", HE::AssetType::Theme) }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Th::set(aS(a, 0))); });
+            row("UI.Theme.setPreference", "Theme", true, { engineEnumP<U::ThemePreference>("preference") }, {},
+                [en](Ctx&, const VV& a){ Th::setPreference(static_cast<U::ThemePreference>(en(a, 0))); return VV{}; });
+            row("UI.Theme.preference", "Theme", false, {}, { engineEnumP<U::ThemePreference>("preference") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Th::preference()) }; });
+            row("UI.Theme.mode", "Theme", false, {}, { engineEnumP<U::ThemeMode>("mode") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Th::mode()) }; });
+            row("UI.Theme.setFontScale", "Theme", true, { {"scale", P::Float} }, {},
+                [](Ctx&, const VV& a){ Th::setFontScale(aF(a, 0)); return VV{}; });
+            row("UI.Theme.fontScale", "Theme", false, {}, {{"scale", P::Float}},
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Th::fontScale()) }; });
+
+            // Cursor: process-wide. isPointerOverUI is a per-frame snapshot (pure,
+            // like the input rows), what stops a menu click reaching the game.
+            namespace Cu = ::Engine::UI::Cursor;
+            row("UI.Cursor.setVisible", "Cursor", true, { {"visible", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Cu::setVisible(aB(a, 0)); return VV{}; });
+            row("UI.Cursor.isVisible", "Cursor", false, {}, {{"visible", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Cu::isVisible()); });
+            row("UI.Cursor.isPointerOverUI", "Cursor", false, {}, {{"over", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Cu::isPointerOverUI()); });
+
+            // Dialog: the blocking, OS-drawn kind. What the pickers return is
+            // GRANTED to the file rows for the rest of the session.
+            namespace Dg = ::Engine::UI::Dialog;
+            row("UI.Dialog.showMessage", "Dialog", true,
+                { {"title", P::String}, {"text", P::String}, engineEnumP<U::MessageKind>("kind") }, {},
+                [en](Ctx&, const VV& a){
+                    Dg::showMessage(aS(a, 0), aS(a, 1), static_cast<U::MessageKind>(a.size() > 2 ? en(a, 2) : 0));
+                    return VV{}; });
+            row("UI.Dialog.confirm", "Dialog", true,
+                { {"title", P::String}, {"text", P::String}, {"affirmative", P::String}, {"negative", P::String} },
+                {{"confirmed", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Dg::confirm(aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3))); });
+            row("UI.Dialog.openFile", "Dialog", true, { {"filter", P::String} }, {{"path", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dg::openFile(aS(a, 0))) }; });
+            row("UI.Dialog.saveFile", "Dialog", true, { {"filter", P::String} }, {{"path", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dg::saveFile(aS(a, 0))) }; });
+            row("UI.Dialog.pickFolder", "Dialog", true, {}, {{"path", P::String}},
+                [](Ctx&, const VV&){ return VV{ Value::ofString(Dg::pickFolder()) }; });
+        }
+
         // Sandboxed file I/O
         t.push_back({ "fs.writeText", "File", true, {{"path", P::String}, {"text", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::writeText",
             [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::writeText(aS(a, 0), aS(a, 1))) }; } });
@@ -9049,51 +9025,67 @@ const std::vector<ApiFn>& registry()
             { "Physics.Joint.setBreakForce", "Set Joint Break Force" },
             { "Physics.Joint.setCollideConnected", "Set Joint Collide Connected" },
             { "Physics.Simulation.setGravity", "Set Gravity" }, { "Physics.Simulation.gravity", "Get Gravity" },
-            { "ui.getText", "Get UI Text" },        { "ui.setText", "Set UI Text" },
-            { "ui.getColor", "Get UI Color" },      { "ui.setColor", "Set UI Color" },
-            { "ui.getVisible", "Get UI Visible" },  { "ui.setVisible", "Set UI Visible" },
-            { "ui.getPosition", "Get UI Position" },{ "ui.setPosition", "Set UI Position" },
-            { "ui.getSize", "Get UI Size" },        { "ui.setSize", "Set UI Size" },
-            { "ui.setMaterialParam", "Set UI Material Param" },
-            { "ui.pointerOverUI", "Is Pointer Over UI" },
-            { "widget.setZOrder", "Set Widget Z-Order" }, { "widget.isVisible", "Is Widget Visible" },
-            { "widget.callFunction", "Call Widget Function" },
-            { "widget.addChild", "Add Widget Child" },
-            { "widget.removeChild", "Remove Widget Child" },
-            { "widget.clearChildren", "Clear Widget Children" },
-            { "widget.setListCount", "Set List Count" },
-            { "widget.listCount", "Get List Count" },
-            { "widget.listRow", "Get List Row" },
-            { "widget.refreshList", "Refresh List" },
-            { "widget.setListSelected", "Set List Selected" },
-            { "widget.listSelected", "Get List Selected" },
-            { "widget.scrollListToItem", "Scroll List To Item" },
+            { "UI.Hud.text", "Get UI Text" },        { "UI.Hud.setText", "Set UI Text" },
+            { "UI.Hud.color", "Get UI Color" },      { "UI.Hud.setColor", "Set UI Color" },
+            { "UI.Hud.isVisible", "Get UI Visible" }, { "UI.Hud.setVisible", "Set UI Visible" },
+            { "UI.Hud.position", "Get UI Position" }, { "UI.Hud.setPosition", "Set UI Position" },
+            { "UI.Hud.size", "Get UI Size" },        { "UI.Hud.setSize", "Set UI Size" },
+            { "UI.Hud.setMaterialParam", "Set UI Material Param" },
+            { "UI.Theme.set", "Set Theme" }, { "UI.Theme.setPreference", "Set Theme Mode" },
+            { "UI.Theme.mode", "Get Theme Mode" }, { "UI.Theme.preference", "Get Theme Preference" },
+            { "UI.Theme.setFontScale", "Set Text Size" }, { "UI.Theme.fontScale", "Get Text Size" },
+            { "UI.Cursor.setVisible", "Set Cursor Visible" }, { "UI.Cursor.isVisible", "Is Cursor Visible" },
+            { "UI.Cursor.isPointerOverUI", "Is Pointer Over UI" },
+            { "UI.Dialog.showMessage", "Show Message Dialog" }, { "UI.Dialog.confirm", "Show Confirm Dialog" },
+            { "UI.Dialog.openFile", "Open File Dialog" }, { "UI.Dialog.saveFile", "Save File Dialog" },
+            { "UI.Dialog.pickFolder", "Pick Folder Dialog" },
+            { "UI.Widget.create", "Create Widget" },   { "UI.Widget.destroy", "Destroy Widget" },
+            { "UI.Widget.show", "Show Widget" },       { "UI.Widget.hide", "Hide Widget" },
+            { "UI.Widget.setZOrder", "Set Widget Z-Order" }, { "UI.Widget.isVisible", "Is Widget Visible" },
+            { "UI.Widget.callFunction", "Call Widget Function" },
+            { "UI.Widget.isDesignTime", "Is Design Time" },
+            { "UI.Widget.showModal", "Show Modal Widget" },
+            { "UI.Widget.openPopup", "Open Popup" },
+            { "UI.Widget.openPopupAtPointer", "Open Popup At Pointer" },
+            { "UI.Widget.closeTopLayer", "Close Top Layer" },
+            { "UI.Widget.removeChild", "Remove Widget Child" },
+            { "UI.Widget.clearChildren", "Clear Widget Children" },
+            { "UI.Widget.child", "Get Child Widget" },
+            { "UI.Widget.element", "Get Widget Element" },
+            { "UI.Widget.setListCount", "Set List Count" },
+            { "UI.Widget.listCount", "Get List Count" },
+            { "UI.Widget.listRow", "Get List Row" },
+            { "UI.Widget.refreshList", "Refresh List" },
+            { "UI.Widget.setListSelected", "Set List Selected" },
+            { "UI.Widget.selectedIndex", "Get List Selected" },
+            { "UI.Widget.scrollListToItem", "Scroll List To Item" },
+            { "UI.Widget.selectionMode", "Get List Selection Mode" },
+            { "UI.Widget.setSelectionMode", "Set List Selection Mode" },
+            { "UI.Widget.playClip", "Play Animation" },
+            { "UI.Widget.playClipLooped", "Play Animation Looped" },
+            { "UI.Widget.stopClip", "Stop Animation" },
+            { "UI.Widget.isClipPlaying", "Is Animation Playing" },
+            { "UI.Widget.stopAllAnimations", "Stop All Animations" },
+            { "UI.Widget.restoreOriginalState", "Restore Original State" },
+            { "UI.WidgetElement.name", "Get Element Name" },
+            { "UI.WidgetElement.parent", "Get Element Parent" },
+            { "UI.WidgetElement.text", "Get Element Text" },
+            { "UI.WidgetElement.setText", "Set Element Text" },
+            { "UI.WidgetElement.setVisible", "Set Element Visible" },
+            { "UI.WidgetElement.setItems", "Set Element Items" },
+            { "UI.WidgetElement.selectedIndex", "Get Selected Index" },
+            { "UI.WidgetElement.selectedText", "Get Selected Text" },
+            { "UI.WidgetElement.value", "Get Element Value" },
+            { "UI.WidgetElement.setValue", "Set Element Value" },
+            { "UI.WidgetElement.addChild", "Add Widget Child" },
             // Animation. "Animate" alone would be a coin toss in the flat
             // drag-off list, so each says WHAT it animates — and the three
             // typed rows say it in the words a graph author is thinking in
             // ("a number", "a colour", "a point"), not in pin-type spelling.
-            { "widget.animate", "Animate Number" },
-            { "widget.animateColor", "Animate Color" },
-            { "widget.animateVec2", "Animate Position" },
-            { "widget.stopAnimation", "Stop Animating Property" },
-            { "widget.playAnimation", "Play Animation" },
-            { "widget.playAnimationLooped", "Play Animation Looped" },
-            { "widget.stopAnimationClip", "Stop Animation" },
-            { "widget.isPlayingAnimation", "Is Animation Playing" },
-            { "widget.childRef", "Get Child Widget" },
-            { "widget.isDesignTime", "Is Design Time" },
-            { "widget.stopAllAnimations", "Stop All Animations" },
-            { "widget.restoreOriginalState", "Restore Original State" },
-            { "widget.showModal", "Show Modal Widget" },
-            { "widget.openPopup", "Open Popup" },
-            { "widget.openPopupAtPointer", "Open Popup At Pointer" },
-            { "widget.closeTopLayer", "Close Top Layer" },
-            { "theme.set", "Set Theme" }, { "theme.setMode", "Set Theme Mode" },
-            { "theme.getMode", "Get Theme Mode" },
-            { "theme.getPreference", "Get Theme Preference" },
-            { "theme.setFontScale", "Set Text Size" },
-            { "theme.getFontScale", "Get Text Size" },
-            { "cursor.setVisible", "Set Cursor Visible" },
+            { "UI.WidgetElement.animate", "Animate Number" },
+            { "UI.WidgetElement.animateColor", "Animate Color" },
+            { "UI.WidgetElement.animateVec2", "Animate Vec2" },
+            { "UI.WidgetElement.stopAnimation", "Stop Animating Property" },
             { "app.quit", "Quit Game" },
             { "app.setTitle", "Set Window Title" }, { "app.setSize", "Set Window Size" },
             { "app.size", "Get Window Size" },      { "app.requestRedraw", "Request Redraw" },
@@ -9119,11 +9111,6 @@ const std::vector<ApiFn>& registry()
             { "clipboard.getText", "Get Clipboard Text" },
             { "clipboard.setText", "Set Clipboard Text" },
             { "clipboard.hasText", "Has Clipboard Text" },
-            { "dialog.message", "Show Message Dialog" },
-            { "dialog.confirm", "Show Confirm Dialog" },
-            { "dialog.openFile", "Open File Dialog" },
-            { "dialog.saveFile", "Save File Dialog" },
-            { "dialog.pickFolder", "Pick Folder Dialog" },
             { "Core.Json.string", "JSON Get String" }, { "Core.Json.number", "JSON Get Number" },
             { "Core.Json.boolean", "JSON Get Bool" },     { "Core.Json.has", "JSON Has" },
             { "Core.Json.count", "JSON Array Count" },
@@ -9528,14 +9515,13 @@ const std::vector<ApiFn>& registry()
         // a pin was empty is the mistake with no way back (the same argument
         // that keeps entity.destroy off the list above).
         static constexpr const char* kWidgetSelfRows[] = {
-            "widget.animate", "widget.animateColor", "widget.animateVec2",
-            "widget.stopAnimation",
-            "widget.playAnimation", "widget.playAnimationLooped",
-            "widget.stopAnimationClip", "widget.isPlayingAnimation",
-            "widget.stopAllAnimations", "widget.restoreOriginalState",
+            "UI.Widget.playClip", "UI.Widget.playClipLooped",
+            "UI.Widget.stopClip", "UI.Widget.isClipPlaying",
+            "UI.Widget.stopAllAnimations", "UI.Widget.restoreOriginalState",
             // Not an animation, same argument: "which component sits in my slot"
-            // is a question about oneself far more often than about a stranger.
-            "widget.childRef",
+            // and "my element called Title" are questions about oneself far more
+            // often than about a stranger.
+            "UI.Widget.child", "UI.Widget.element",
         };
         for (auto& fn : t)
         {
@@ -9674,7 +9660,8 @@ const std::vector<EngineHandle>& engineHandles()
     static const std::vector<EngineHandle> k = {
         { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
                                       "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence",
-                                      "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation" } },
+                                      "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation",
+                                      "UI.Hud" } },
         { "CameraShake", "Rendering.Camera.CameraShake", {} },
         { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
         { "Timer", "Core.Timer", {} },
@@ -9686,6 +9673,9 @@ const std::vector<EngineHandle>& engineHandles()
         // possesses (Gameplay.md). controllerOf is the character's accessor.
         { "Player", "Gameplay.Player", {} },
         { "PlayerCharacter", "Gameplay.PlayerCharacter", {} },
+        // A live widget (a Ref, like the players) and one element in it (UI.md).
+        { "Widget", "UI.Widget", {} },
+        { "WidgetElement", "UI.WidgetElement", {} },
     };
     return k;
 }
@@ -9719,18 +9709,13 @@ bool isScriptGroup(std::string_view group)
     static constexpr std::string_view kGroups[] = {
                                                     "camera",
                                                     "fs", "save",
-                                                    // "ui" adds no capability the flat
-                                                    // setUIText/… bindings lack — except
-                                                    // ui.pointerOverUI, which has no flat twin
-                                                    // and is exactly what a script needs to
-                                                    // stop a menu click reaching the game.
                                                     // "http" has no flat twin at
                                                     // all: without it here a text
                                                     // script cannot reach the
                                                     // network, which is the state
                                                     // Welle 3 exists to end.
                                                     "http",
-                                                    "ui", "app",
+                                                    "app",
                                                     // The eight groups the application work
                                                     // (docs/he-apps-plan.md) added. They were
                                                     // HorizonCode-only until the merge analysis
@@ -9738,23 +9723,14 @@ bool isScriptGroup(std::string_view group)
                                                     // registry group "lights up in HorizonCode,
                                                     // Lua and Python at the same time", and for
                                                     // these it did not. Nothing else was needed —
-                                                    // a widget travels as a Ref, which is an
-                                                    // integer on both sides, and the two frontends
-                                                    // build their tables from this list alone.
-                                                    //
-                                                    // "widget" is lists, layers, animation and
-                                                    // live children; without it a text script can
-                                                    // show a widget and never fill it.
-                                                    "widget",
-                                                    // "theme" is the light/dark switch and the
-                                                    // text size, which an application's own
-                                                    // settings screen is expected to offer.
-                                                    "theme",
-                                                    // "dialog", "clipboard" and "process" are
-                                                    // gated by the project's permissions either
-                                                    // way (perm::allowed), so listing them here
-                                                    // opens no door the project did not open.
-                                                    "dialog", "clipboard", "process",
+                                                    // the two frontends build their tables from
+                                                    // this list alone. (ui, widget, theme, dialog
+                                                    // and cursor are Engine.UI.* public rows now.)
+                                                    // "clipboard" and "process" are gated by the
+                                                    // project's permissions either way
+                                                    // (perm::allowed), so listing them here opens
+                                                    // no door the project did not open.
+                                                    "clipboard", "process",
                                                     // "prefs" is a key/value store, the thing
                                                     // every application script reaches for first.
                                                     "prefs",
@@ -9816,7 +9792,7 @@ bool groupAllowed(std::string_view apiId, const std::vector<const char*>& allowe
 
 bool designTimeAllows(const std::string& apiId)
 {
-    if (apiId == "widget.isDesignTime" || apiId == "widget.childRef") return true;
+    if (apiId == "UI.Widget.isDesignTime" || apiId == "UI.Widget.child") return true;
     // Groups whose pure rows compute from their arguments alone (datetime: and
     // the clock). Exec rows stay out even here — random's are exec because
     // they turn the process-wide generator, which is a side effect too.
@@ -9840,7 +9816,7 @@ designTimeCallApi(WidgetManager* widgets, std::vector<std::string>* refused)
         }
         // Get Child Widget: the world has no widgets at design time, the
         // throwaway manager does — the one the page and its embeds live in.
-        if (apiId == "widget.childRef")
+        if (apiId == "UI.Widget.child")
         {
             int id = args.empty() ? 0 : (int)args[0].ref;
             // An unwired Widget pin means the caller's own widget — the same

@@ -55,8 +55,8 @@ std::string subgroupOf(const char* id)
 // without somebody reading this.
 const std::set<std::string> kNotRun = {
     "anticheat", "app", "clipboard", "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
-    "Core.Timer", "cursor", "db", "dialog", "fs", "http", "net", "prefs", "print", "process",
-    "save", "Settings", "window", "World.Level", "World.Streaming",
+    "Core.Timer", "db", "fs", "http", "net", "prefs", "print", "process",
+    "save", "Settings", "UI.Cursor", "UI.Dialog", "window", "World.Level", "World.Streaming",
 };
 bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 

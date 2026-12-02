@@ -398,10 +398,8 @@ public:
     void fireOnClicked(InstanceId id, int elem);
     void fireOnPressed(InstanceId id, int elem);
     void fireOnReleased(InstanceId id, int elem);
-    void fireOnHovered(InstanceId id, int elem);
-    void fireOnUnhovered(InstanceId id, int elem);
-    void fireOnMouseEnter(InstanceId id, int elem);
-    void fireOnMouseLeave(InstanceId id, int elem);
+    void fireOnHoverEnter(InstanceId id, int elem);
+    void fireOnHoverExit(InstanceId id, int elem);
     void fireOnFocused(InstanceId id, int elem);
     void fireOnUnfocused(InstanceId id, int elem);
     void fireOnTextChanged(InstanceId id, int elem, const std::string& text);

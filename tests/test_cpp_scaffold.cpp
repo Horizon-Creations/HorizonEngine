@@ -77,7 +77,7 @@ TEST_CASE("scaffoldCppProject: a native game instance and the startup level's sc
 
 TEST_CASE("CppScaffold: each engine base class starts with its own events, and they compile-shaped")
 {
-	CHECK(CppScaffold::nativeClassHeader("Menu", "Widget").find("onClicked(Engine::UI::WidgetElement element) override") != std::string::npos);
+	CHECK(CppScaffold::nativeClassHeader("Menu", "Widget").find("onClicked(Engine::WidgetElement element) override") != std::string::npos);
 	CHECK(CppScaffold::nativeClassHeader("Me", "PlayerController").find("public Engine::Gameplay::Player") != std::string::npos);
 	CHECK(CppScaffold::nativeClassHeader("L", "LevelScript").find("onLevelLoaded() override") != std::string::npos);
 	const std::string src = CppScaffold::nativeClassSource("Hero", "PlayerCharacter");

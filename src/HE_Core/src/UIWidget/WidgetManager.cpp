@@ -2547,6 +2547,15 @@ int WidgetManager::restoreOriginalState(int widgetId)
 	return n;
 }
 
+int WidgetManager::hostElementId(HorizonCode::InstanceId scriptId, int elem) const
+{
+	if (!scriptId || elem == 0) return elem;
+	for (const Instance& w : m_instances)
+		for (const Instance::Embed& em : w.embeds)
+			if (em.scriptId == scriptId) return elem + em.idOffset;
+	return elem;
+}
+
 int WidgetManager::widgetIdForScript(HorizonCode::InstanceId scriptId) const
 {
 	if (!scriptId) return 0;
@@ -3074,8 +3083,7 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 		{
 			const std::string& n = b.name;
 			if (n == "OnClicked" || n == "OnPressed"    || n == "OnReleased" ||
-			    n == "OnHovered" || n == "OnUnhovered"  ||
-			    n == "OnMouseEnter" || n == "OnMouseLeave")
+			    n == "OnHoverEnter" || n == "OnHoverExit")
 				return true;
 		}
 	return false;
@@ -3668,20 +3676,12 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		};
 
 		// ── Hover transitions ────────────────────────────────────────────────
-		// Event names differ per type; fire BOTH candidate names — the Runner
-		// only matches Event nodes that actually exist.
+		// One pair for every type (UI.md, answer 104: the two name pairs this
+		// fired back to back were merged).
 		if (w.hoveredElem != hot)
 		{
-			if (w.hoveredElem != 0)
-			{
-				fireP(&HorizonCode::Runtime::fireOnUnhovered, w.hoveredElem);
-				fireP(&HorizonCode::Runtime::fireOnMouseLeave, w.hoveredElem);
-			}
-			if (hot != 0)
-			{
-				fireP(&HorizonCode::Runtime::fireOnHovered, hot);
-				fireP(&HorizonCode::Runtime::fireOnMouseEnter, hot);
-			}
+			if (w.hoveredElem != 0) fireP(&HorizonCode::Runtime::fireOnHoverExit, w.hoveredElem);
+			if (hot != 0)           fireP(&HorizonCode::Runtime::fireOnHoverEnter, hot);
 			w.hoveredElem = hot;
 		}
 

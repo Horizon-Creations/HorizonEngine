@@ -8001,7 +8001,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Variable/Access", "",
 	  "Public can be read and written from a script through "
-	  "horizon.callWidgetFunction and friends. Private is the widget's own "
+	  "widget:callFunction (UI.Widget.callFunction). Private is the widget's own "
 	  "business.",
 	  "", "ui#graph" },
 	{ "UI Variable/Expose on Spawn", "",
@@ -8068,7 +8068,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Graph Node/Access", "",
 	  "Public makes the function callable from a script through "
-	  "horizon.callWidgetFunction(). Private keeps it inside the widget.",
+	  "widget:callFunction() (UI.Widget.callFunction). Private keeps it inside the widget.",
 	  "", "ui#graph" },
 	{ "UI Graph Node/Event", "",
 	  "Which event this handler answers. Picked from the bound widget's own "
@@ -10329,34 +10329,21 @@ namespace
 	  "a renamed or moved scene cannot leave a path behind that no longer points "
 	  "anywhere.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Animation", "Animation",
+	{ "Node Parameter/Clip", "Clip",
 	  "Which of the widget's animations this call plays or asks about, picked "
 	  "from the ones it actually has — its own and the ones its embedded "
 	  "components brought with them. A typed name that does not match plays "
 	  "nothing and says nothing, which is the whole reason this is a list.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Direction", "Direction",
-	  "Which way the animation runs: forwards, backwards, or out and back. "
-	  "Backwards reads the same animation from its end, so \"the way it came in, "
-	  "in reverse\" is a setting rather than a second animation to maintain. "
-	  "Ping Pong takes twice as long, and with Loop it is the shape every "
-	  "breathing animation has.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Easing", "Easing",
-	  "The curve the value travels along. Out curves land softly, In curves "
-	  "leave softly, In Out does both, and Out Back overshoots and settles, "
-	  "which is what makes a dialog land instead of arrive.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/Element", "Element",
 	  "Which element of this widget the call acts on, by the name it carries in "
 	  "the Designer. Only named elements are offered: a name is what a graph can "
 	  "hold on to, and an element without one is the asset's private business.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Property", "Property",
-	  "Which property of the element named beside it. The list follows that "
-	  "element, so picking another one changes what is on offer — and on an "
-	  "Animate call it holds only what can be moved: a number, a colour, a "
-	  "point.",
+	{ "Node Parameter/Name", "Name",
+	  "Which element of this widget, by the name it carries in the Designer, or "
+	  "on Call Widget Function which of its public functions. Only named elements "
+	  "are offered: a name is what a graph can hold on to.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/List", "List",
 	  "Which list this call drives. Only ListView elements are offered, because "
