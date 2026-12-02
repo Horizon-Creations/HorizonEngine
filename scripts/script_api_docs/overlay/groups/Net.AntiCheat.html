@@ -13,21 +13,6 @@
             <code>player:score()</code>; <code>expectDisplacement</code> is the
             entity's <code>net():expectDisplacement(maxDistance)</code>.
           </p>
-          <div class="callout warning">
-            <span class="callout-icon">▲</span>
-            <p>
-              <strong>Known issue: in the exported game and in Play as Host the
-              anti-cheat does not run.</strong> Nothing hands the project's Anti-Cheat
-              settings to the session when it is hosted, and the anti-cheat that
-              scripts, graphs and C++ talk to is the application's own object, which no
-              session attaches to. So <code>isEnabled</code> is <code>false</code>,
-              <code>report</code>, <code>respond</code> and <code>setPlayerLabel</code>
-              do nothing, the readers answer 0 or empty, and
-              <code>onCheatDetected</code> never fires. The rest of this section
-              describes the anti-cheat with a session attached, the way the engine
-              intends it.
-            </p>
-          </div>
           <ul>
             <li>
               <strong>Score and level.</strong> <code>report</code> adds

@@ -187,6 +187,21 @@ public:
 	// have agreed on.
 	void setProjectDefaults(const HE::ProjectMultiplayerSettings& mp) { m_projectDefaults = mp; }
 	const HE::ProjectMultiplayerSettings& projectDefaults() const { return m_projectDefaults; }
+	// The project's Anti-Cheat page, copied for setProjectDefaults' reason.
+	// defaultHostOptions() points HostOptions::antiCheat at this copy, which is
+	// how every hosting entry point gets the anti-cheat the project switched on:
+	// nothing else set that pointer, so no hosted session ever ran it.
+	void setProjectAntiCheat(const HE::ProjectAntiCheatSettings& ac) { m_projectAntiCheat = ac; }
+	// The application's AntiCheatHost, used INSTEAD of one of the session's own.
+	// The application's host is the one the Net.AntiCheat rows read (Ctx::
+	// antiCheat), the one its event sink, telemetry and preview flag sit on and
+	// the one it pumps at the frame start and flushes at the frame end; a second
+	// host inside the session left all of that looking at a host no service was
+	// ever attached to. Adopted, the session attaches and detaches it per
+	// session and leaves the frame calls to the application. Null (a test, a
+	// headless server) = the session keeps its own and drives it in update().
+	// Not owned; must outlive the session's last leave().
+	void setAntiCheatHost(HE::AntiCheat::AntiCheatHost* host) { m_externalAcHost = host; }
 	// HostOptions / JoinOptions with everything the page decides already in
 	// place. A caller fills in the rest (display name, join code, scene) and
 	// overrides what it was told explicitly — a port typed into the Join dialog
@@ -351,7 +366,7 @@ public:
 	PropertyReplicator* properties() { return m_properties.get(); }
 	RpcRouter*          rpc()        { return m_rpc.get(); }
 	HE::Net::NetSession* session()  { return m_net.get(); }
-	HE::AntiCheat::AntiCheatHost* antiCheat() { return m_acHost.get(); }
+	HE::AntiCheat::AntiCheatHost* antiCheat() { return m_acHost; }
 	// The service is only built when the project asked for it; null = OFF.
 	HE::AntiCheat::AntiCheatService* antiCheatService() { return m_acService.get(); }
 
@@ -419,7 +434,10 @@ private:
 	std::unique_ptr<PropertyReplicator>   m_properties;
 	std::unique_ptr<RpcRouter>           m_rpc;
 	std::unique_ptr<HE::AntiCheat::AntiCheatService> m_acService;
-	std::unique_ptr<HE::AntiCheat::AntiCheatHost>    m_acHost;
+	// The host in use: m_ownedAcHost, or the application's (setAntiCheatHost).
+	std::unique_ptr<HE::AntiCheat::AntiCheatHost>    m_ownedAcHost;
+	HE::AntiCheat::AntiCheatHost*                    m_acHost = nullptr;
+	HE::AntiCheat::AntiCheatHost*                    m_externalAcHost = nullptr;
 
 	HostOptions m_hostOptions;
 	JoinOptions m_joinOptions;
@@ -482,6 +500,8 @@ private:
 	// Default-constructed until somebody does, which is the behaviour every
 	// session had before the page existed.
 	HE::ProjectMultiplayerSettings m_projectDefaults;
+	// The Anti-Cheat page, the same way. Default = off.
+	HE::ProjectAntiCheatSettings   m_projectAntiCheat;
 
 	std::deque<Event> m_events;
 	Stats             m_stats;

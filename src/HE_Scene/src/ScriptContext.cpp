@@ -102,12 +102,17 @@ static HE::impl::Ctx apiCtx(lua_State* L)
     c.destroyObject = hs.destroyObject;
     c.antiCheat     = hs.antiCheat;
     c.net           = hs.net;
+    // The window, tray, menu, notification and autostart callbacks, bound by
+    // the host's own binder so a script reaches what a graph reaches. Before
+    // `self` and quit below: those two are this builder's answer, not the host's.
+    if (hs.bindCtx) hs.bindCtx(c);
+    c.self = 0;
     // What "quit" means, as the host bound it — Engine.Platform.App.quit is a logged
     // no-op without it, so a Lua-only project could not close its own game. Read
     // from the registry rather than from HostServices: the quit hook predates
     // that holder and points AT the owning context's member, so a later
     // setQuitHandler is visible without re-registering anything.
-    if (const std::function<void()>* quit = getQuit(L)) c.requestQuit = *quit;
+    if (const std::function<void()>* quit = getQuit(L); quit && *quit) c.requestQuit = *quit;
     return c;
 }
 

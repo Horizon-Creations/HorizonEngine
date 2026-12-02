@@ -953,6 +953,56 @@ TEST_CASE("UI: Cursor.isPointerOverUI answers the last widget hit test")
     CHECK(HE::impl::ui::pointerOverUI(none) == false);
 }
 
+#include <HorizonScene/UIInputSystem.h>
+#include <HorizonScene/Components/UICanvasComponent.h>
+#include <HorizonScene/Components/UIElementComponent.h>
+#include <HorizonScene/Components/UIButtonComponent.h>
+// Entity UI counts too (Cursor.h says so): a UI button entity under the pointer
+// is a click on the UI as much as a widget button is. A plain element (an image,
+// a full-canvas layout panel) is not, or no click would ever reach the game.
+TEST_CASE("UI: Cursor.isPointerOverUI answers the entity UI's hit test as well")
+{
+    HorizonWorld world;
+    const auto canvas = world.createEntity("Canvas");
+    world.registry().emplace<UICanvasComponent>(canvas);            // 1920x1080, active
+    const auto backdrop = world.createEntity("Backdrop");
+    UIElementComponent full;
+    full.size = { 1920.0f, 1080.0f }; full.pivot = { 0.0f, 0.0f };
+    world.registry().emplace<UIElementComponent>(backdrop, full);    // not interactive
+    const auto button = world.createEntity("Start");
+    UIElementComponent el;
+    el.size = { 200.0f, 50.0f }; el.pivot = { 0.0f, 0.0f };          // top-left, (0,0)-(200,50)
+    world.registry().emplace<UIElementComponent>(button, el);
+    world.registry().emplace<UIButtonComponent>(button);
+
+    Ctx c{ &world, nullptr, nullptr };
+    const auto* row = HE::impl::find("UI.Cursor.isPointerOverUI");
+    REQUIRE(row != nullptr);
+    auto over = [&]{ return row->invoke(c, {})[0].b; };
+    UIInputSystem::InputState state;
+    std::vector<UIInputSystem::PointerEvent> events;
+    auto point = [&](float x, float y, bool valid = true) {
+        UIInputSystem::update(world, state, 1920.0f, 1080.0f, x, y, false, valid, events);
+    };
+
+    CHECK(over() == false);              // no pointer seen yet
+    point(100.0f, 25.0f);
+    CHECK(over() == true);               // on the button
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK(Engine::UI::Cursor::isPointerOverUI());   // the C++ path, the same answer
+    }
+    point(1000.0f, 600.0f);
+    CHECK(over() == false);              // on the backdrop only
+    point(100.0f, 25.0f, /*pointerValid*/ false);
+    CHECK(over() == false);              // captured mouse: no cursor at all
+
+    point(100.0f, 25.0f);
+    REQUIRE(over() == true);
+    world.clear();
+    CHECK(over() == false);              // no stale verdict after the world is torn down
+}
+
 // ═══ EngineCall node: interpreter routes through the registry ═════════════════
 
 namespace

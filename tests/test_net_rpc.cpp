@@ -975,6 +975,59 @@ TEST_CASE("rpc: a Lua script on the client triggers a HorizonCode function on th
     lua.setHostServices({});
 }
 
+#ifdef HE_HAVE_PYTHON
+// Python's entity view: e.net().callClient(player, fn, …) is Rpc.callClient with
+// the PLAYER first and the entity second — the one view call whose entity is
+// not the first argument. Asserted by where the call lands: the named client's
+// copy of THIS entity runs the function with the argument, the other client's
+// does not, and the host does not run it either.
+TEST_CASE("rpc: a Python e.net().callClient reaches the named player's copy of that entity") {
+    Rig rig;
+    const Entity door = authoredEntity(*rig.host.world, "Door");
+    const auto withArg = [] { return doorClass((std::uint8_t)RunOn::OwningClient, false, /*withParam*/ true); };
+    const HorizonCode::InstanceId hostInst = place(rig.host, door, withArg());
+    startHost(rig);
+
+    Peer& owner     = addClient(rig, 60, defaultJoin("Owner"));
+    Peer& bystander = addClient(rig, 61, defaultJoin("Bystander"));
+    const HorizonCode::InstanceId ownerInst =
+        place(owner, mirrorOf(*rig.host.world, door, *owner.world), withArg());
+    const HorizonCode::InstanceId byInst =
+        place(bystander, mirrorOf(*rig.host.world, door, *bystander.world), withArg());
+    pump(rig);
+    REQUIRE(owner.session->status() == NetGameSession::Status::Joined);
+    REQUIRE(bystander.session->status() == NetGameSession::Status::Joined);
+
+    ScriptContext py(*rig.host.world);
+    ScriptContext::HostServices hs;
+    hs.runtime = &rig.host.runtime;
+    hs.net     = rig.host.session.get();
+    py.setHostServices(std::move(hs));
+    const std::string src =
+        "import Engine\n"
+        "class Ringer(Engine.Scripting.Behavior):\n"
+        "    def onBeginPlay(self):\n"
+        "        S = Engine.Net.Session\n"
+        "        owner = [p for p in (S.playerAt(i) for i in range(S.playerCount())) if p.name() == 'Owner']\n"
+        "        assert len(owner) == 1\n"
+        "        assert self.entity.net().callClient(owner[0], 'Open', 7) is True\n";
+    REQUIRE(py.loadScript("ringer", src, HE::ScriptLanguage::Python));
+    const auto inst = py.createInstance("ringer", door);
+    REQUIRE(inst != ScriptEngine::kInvalidInstance);
+    const bool started = py.callOnStart(inst);
+    INFO("python said: " << py.lastError());
+    REQUIRE(started);
+
+    pump(rig);
+    CHECK(owner.runtime.getVariable(ownerInst, "Opened").b == true);
+    CHECK(owner.runtime.getVariable(ownerInst, "Amount").i == 7);   // the argument travelled
+    CHECK(bystander.runtime.getVariable(byInst, "Opened").b == false);
+    CHECK(rig.host.runtime.getVariable(hostInst, "Opened").b == false);
+
+    py.setHostServices({});
+}
+#endif // HE_HAVE_PYTHON
+
 // ─── 8. Two holes the review found (plan §7.7) ───────────────────────────────
 
 TEST_CASE("rpc: a peer that has not joined may not call anything") {

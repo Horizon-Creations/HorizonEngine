@@ -75,7 +75,11 @@ HE::impl::Ctx apiCtx()
 	c.destroyObject = hs.destroyObject;
 	c.antiCheat     = hs.antiCheat;
 	c.net           = hs.net;
-	c.requestQuit   = ScriptContext::hostQuitHandler();
+	// The window, tray, menu, notification and autostart callbacks, as the
+	// host binds them for its graphs (see the Lua twin for the order).
+	if (hs.bindCtx) hs.bindCtx(c);
+	c.self = 0;
+	if (const std::function<void()>& quit = ScriptContext::hostQuitHandler()) c.requestQuit = quit;
 	return c;
 }
 

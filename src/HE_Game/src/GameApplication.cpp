@@ -344,18 +344,13 @@ void trayClearMenu()
     g_trayIds.clear();
 }
 
-// The only Ctx factory in this file. `self` is the calling HorizonCode instance
-// (0 for everything that is not a graph — the scene-request pump, Lua, Python).
-HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
-                    uint32_t self = 0)
+// The application's half of every Ctx. Also what Lua and Python get
+// (ScriptContext::HostServices::bindCtx), so a script and a graph reach the same
+// window, tray and menu without a second list of fields to forget one in.
+void bindHostCtx(HE::impl::Ctx& c)
 {
-	HE::impl::Ctx c;
-	c.world         = world;
-	c.physics       = physics;
-	c.content       = content;
 	c.audio         = g_host.audio;
 	c.runtime       = g_host.runtime;
-	c.self          = self;
 	c.entities      = g_host.entities;
 	c.createObject  = g_host.createObject;
 	c.destroyObject = g_host.destroyObject;
@@ -392,6 +387,19 @@ HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager*
 	// so they are the platform function itself and there is no state to capture.
 	c.notify          = [](const std::string& t, const std::string& b) { return notifyShow(t, b); };
 	c.notifyAvailable = [] { return notifyAvailable(); };
+}
+
+// The only Ctx factory in this file. `self` is the calling HorizonCode instance
+// (0 for everything that is not a graph — the scene-request pump, Lua, Python).
+HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
+                    uint32_t self = 0)
+{
+	HE::impl::Ctx c;
+	c.world   = world;
+	c.physics = physics;
+	c.content = content;
+	c.self    = self;
+	bindHostCtx(c);
 	return c;
 }
 
@@ -1078,6 +1086,9 @@ void GameApplication::OnInit()
 		g_host.entities = &m_entityHost;
 		g_host.antiCheat = &m_antiCheat;
 		g_host.net       = &m_netSession;
+		// ONE anti-cheat host: the session attaches its service to the host the
+		// rows above read and the frame below pumps, not to a second one of its own.
+		m_netSession.setAntiCheatHost(&m_antiCheat);
 		// The session's two callbacks into the application, bound once here for
 		// the reason g_host exists at all: binding them per call site is how the
 		// half-filled Ctx got everywhere.
@@ -1578,6 +1589,7 @@ void GameApplication::OnInit()
 	// from — so a packaged game hosts on the port its author chose without a
 	// command line saying so.
 	m_netSession.setProjectDefaults(m_projectSettings.multiplayer);
+	m_netSession.setProjectAntiCheat(m_projectSettings.antiCheat);   // the Anti-Cheat page's switch
 	applyNetLaunchArguments();
 }
 
@@ -2323,6 +2335,7 @@ void GameApplication::startScripts()
 		hs.destroyObject = g_host.destroyObject;
 		hs.antiCheat     = &m_antiCheat;
 		hs.net           = &m_netSession;
+		hs.bindCtx       = bindHostCtx;      // window, tray, menu, notifications
 		m_scriptContext->setHostServices(std::move(hs));
 	}
 

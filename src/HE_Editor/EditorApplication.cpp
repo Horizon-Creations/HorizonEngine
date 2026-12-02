@@ -361,19 +361,14 @@ struct HostCtxParts
 // object its lambdas capture.
 HostCtxParts g_host;
 
-// The only Ctx factory in this file. `self` is the calling HorizonCode instance
-// (0 for everything that is not a graph — the PIE scene-request pump, Lua,
-// Python).
-HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
-                    uint32_t self = 0)
+// The editor's half of every Ctx, and what Lua and Python get through
+// ScriptContext::HostServices::bindCtx, so a previewed script reaches exactly
+// what a previewed graph does — the window size and a redraw, and NOT the tray,
+// the menu bar or a second window (see Ctx for why the editor leaves those out).
+void bindHostCtx(HE::impl::Ctx& c)
 {
-	HE::impl::Ctx c;
-	c.world         = world;
-	c.physics       = physics;
-	c.content       = content;
 	c.audio         = g_host.audio;
 	c.runtime       = g_host.runtime;
-	c.self          = self;
 	c.entities      = g_host.entities;
 	c.createObject  = g_host.createObject;
 	c.destroyObject = g_host.destroyObject;
@@ -382,6 +377,20 @@ HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager*
 	c.requestRedraw = g_host.requestRedraw;
 	c.antiCheat     = g_host.antiCheat;
 	c.net           = g_host.net;
+}
+
+// The only Ctx factory in this file. `self` is the calling HorizonCode instance
+// (0 for everything that is not a graph — the PIE scene-request pump, Lua,
+// Python).
+HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
+                    uint32_t self = 0)
+{
+	HE::impl::Ctx c;
+	c.world   = world;
+	c.physics = physics;
+	c.content = content;
+	c.self    = self;
+	bindHostCtx(c);
 	return c;
 }
 } // namespace
@@ -2026,6 +2035,9 @@ void EditorApplication::OnInit()
 		g_host.entities = &m_entityHost;
 		g_host.antiCheat = &m_antiCheat;
 		g_host.net       = &m_netSession;
+		// ONE anti-cheat host, as in the packaged game: the session attaches its
+		// service to the (preview) host the rows read and the frame pumps.
+		m_netSession.setAntiCheatHost(&m_antiCheat);
 		// Script and native subscriptions to HorizonCode variables, routed by the
 		// same HcWatchEvents the packaged game uses (GameApplication::OnInit).
 		// Looked up at call time: outside play there is no script context and no
@@ -5696,16 +5708,21 @@ void EditorApplication::dispatchNetEvents()
 
 void EditorApplication::startPlayNetSession()
 {
+	// Read HERE and not once at project load: the Multiplayer and Anti-Cheat
+	// pages save the moment an edit ends, and the next session started is the
+	// one that should carry them. A session already running keeps what it began
+	// with. Before the plain-Play return: a script's Host Session in a plain
+	// Play hosts with the same numbers and the same anti-cheat as Play as Host.
+	if (!m_projectManager.currentProject().path.empty())
+	{
+		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
+		m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
+	}
 	if (m_playNetIntent == PlayNetIntent::None) return;
 	const PlayNetIntent intent = m_playNetIntent;
 	m_playNetIntent = PlayNetIntent::None;   // one click, one attempt
 
 	m_netSession.setWorld(m_editorWorld.get());
-	// Read HERE and not once at project load: the Multiplayer page saves the
-	// moment an edit ends, and the next session started is the one that should
-	// carry it. A session already running keeps what it began with.
-	if (!m_projectManager.currentProject().path.empty())
-		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
 
 	if (intent == PlayNetIntent::Host)
 	{
@@ -16857,6 +16874,7 @@ void EditorApplication::setPlayMode(bool play)
 			hs.destroyObject = g_host.destroyObject;
 			hs.antiCheat     = &m_antiCheat;
 			hs.net           = &m_netSession;
+			hs.bindCtx       = bindHostCtx;     // the window size and a redraw, as graphs get
 			m_scriptContext->setHostServices(std::move(hs));
 		}
 

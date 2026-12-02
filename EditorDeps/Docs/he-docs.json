@@ -72020,7 +72020,15 @@
         },
         {
          "s": "",
-         "t": " is the guard for a click that acts on the world: it asks the widget layer, so an open widget dialog counts wherever the pointer is. Whose input it is, the game's or the UI's, is "
+         "t": " is the guard for a click that acts on the world: it is "
+        },
+        {
+         "s": "c",
+         "t": "true"
+        },
+        {
+         "s": "",
+         "t": " over a widget and over an entity UI button or scripted UI element, and an open widget dialog counts wherever the pointer is. Whose input it is, the game's or the UI's, is "
         },
         {
          "h": "#Input-Routing",
@@ -72178,7 +72186,7 @@
          [
           {
            "s": "",
-           "t": "Is the pointer over any UI right now? The guard to put in front of a click that acts on the world, so a press on a button does not also shoot. It asks the widget layer, and is "
+           "t": "Is the pointer over any UI right now? The guard to put in front of a click that acts on the world, so a press on a button does not also shoot. It asks the widget layer and the entity UI (a button, or an element with a script; a plain image or text does not count), and is "
           },
           {
            "s": "c",
@@ -72228,7 +72236,7 @@
      ],
      "eyebrow": "UI · 3 functions",
      "id": "UI-Cursor",
-     "text": "C++: Engine::UI::Cursor::<function> · Lua / Python: Engine.UI.Cursor.<function> The mouse cursor, for the whole process. Hiding it also captures the mouse for camera control, showing it releases the mouse again; in the editor this applies to play mode. isPointerOverUI is the guard for a click that acts on the world: it asks the widget layer, so an open widget dialog counts wherever the pointer is. Whose input it is, the game's or the UI's, is Input.Routing. Function Returns Description setVisible(visible: bool) — Shows or hides the mouse cursor. A first-person game hides it while playing and shows it again for menus; see also the Input Mode calls, which decide who receives the clicks.\nC++ Engine::UI::Cursor::setVisible · Lua/Python Engine.UI.Cursor.setVisible(visible) · HorizonCode Set Cursor Visible · action isVisible() visible: bool Whether the cursor is shown: the last Set Cursor Visible, true before any. For a menu that toggles the cursor back the way it found it.\nC++ Engine::UI::Cursor::isVisible · Lua/Python Engine.UI.Cursor.isVisible() · HorizonCode Is Cursor Visible · query isPointerOverUI() over: bool Is the pointer over any UI right now? The guard to put in front of a click that acts on the world, so a press on a button does not also shoot. It asks the widget layer, and is true the whole time a widget dialog (showModal) is open, wherever the pointer is.\nC++ Engine::UI::Cursor::isPointerOverUI · Lua/Python Engine.UI.Cursor.isPointerOverUI() · HorizonCode Is Pointer Over UI · query",
+     "text": "C++: Engine::UI::Cursor::<function> · Lua / Python: Engine.UI.Cursor.<function> The mouse cursor, for the whole process. Hiding it also captures the mouse for camera control, showing it releases the mouse again; in the editor this applies to play mode. isPointerOverUI is the guard for a click that acts on the world: it is true over a widget and over an entity UI button or scripted UI element, and an open widget dialog counts wherever the pointer is. Whose input it is, the game's or the UI's, is Input.Routing. Function Returns Description setVisible(visible: bool) — Shows or hides the mouse cursor. A first-person game hides it while playing and shows it again for menus; see also the Input Mode calls, which decide who receives the clicks.\nC++ Engine::UI::Cursor::setVisible · Lua/Python Engine.UI.Cursor.setVisible(visible) · HorizonCode Set Cursor Visible · action isVisible() visible: bool Whether the cursor is shown: the last Set Cursor Visible, true before any. For a menu that toggles the cursor back the way it found it.\nC++ Engine::UI::Cursor::isVisible · Lua/Python Engine.UI.Cursor.isVisible() · HorizonCode Is Cursor Visible · query isPointerOverUI() over: bool Is the pointer over any UI right now? The guard to put in front of a click that acts on the world, so a press on a button does not also shoot. It asks the widget layer and the entity UI (a button, or an element with a script; a plain image or text does not count), and is true the whole time a widget dialog (showModal) is open, wherever the pointer is.\nC++ Engine::UI::Cursor::isPointerOverUI · Lua/Python Engine.UI.Cursor.isPointerOverUI() · HorizonCode Is Pointer Over UI · query",
      "title": "UI.Cursor"
     },
     {
@@ -77852,73 +77860,6 @@
        ]
       },
       {
-       "blocks": [
-        {
-         "k": "p",
-         "r": [
-          {
-           "s": "b",
-           "t": "Known issue: in the exported game and in Play as Host the anti-cheat does not run."
-          },
-          {
-           "s": "",
-           "t": " Nothing hands the project's Anti-Cheat settings to the session when it is hosted, and the anti-cheat that scripts, graphs and C++ talk to is the application's own object, which no session attaches to. So "
-          },
-          {
-           "s": "c",
-           "t": "isEnabled"
-          },
-          {
-           "s": "",
-           "t": " is "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", "
-          },
-          {
-           "s": "c",
-           "t": "report"
-          },
-          {
-           "s": "",
-           "t": ", "
-          },
-          {
-           "s": "c",
-           "t": "respond"
-          },
-          {
-           "s": "",
-           "t": " and "
-          },
-          {
-           "s": "c",
-           "t": "setPlayerLabel"
-          },
-          {
-           "s": "",
-           "t": " do nothing, the readers answer 0 or empty, and "
-          },
-          {
-           "s": "c",
-           "t": "onCheatDetected"
-          },
-          {
-           "s": "",
-           "t": " never fires. The rest of this section describes the anti-cheat with a session attached, the way the engine intends it."
-          }
-         ]
-        }
-       ],
-       "k": "callout",
-       "tone": "warning"
-      },
-      {
        "items": [
         [
          {
@@ -78406,7 +78347,7 @@
      ],
      "eyebrow": "Net · 5 functions",
      "id": "Net-AntiCheat",
-     "text": "C++: Engine::Net::AntiCheat::<function> · Lua / Python: Engine.Net.AntiCheat.<function> The host's anti-cheat scores what clients send and decides what to do about it. It runs on the host of a multiplayer session whose project has anti-cheat switched on (Project Settings, Game, Anti-Cheat). Each report reaches every script as onCheatDetected(self, report), an Engine.AntiCheatReport whose methods read it; report:respond(responses) overrules the host's reaction. A client gets the same event once, when the host tells it that it is being removed. The player functions are also methods of the session's Engine.Player: player:report(rule, weight, detail), player:setLabel(label), player:score(); expectDisplacement is the entity's net():expectDisplacement(maxDistance). Known issue: in the exported game and in Play as Host the anti-cheat does not run. Nothing hands the project's Anti-Cheat settings to the session when it is hosted, and the anti-cheat that scripts, graphs and C++ talk to is the application's own object, which no session attaches to. So isEnabled is false, report, respond and setPlayerLabel do nothing, the readers answer 0 or empty, and onCheatDetected never fires. The rest of this section describes the anti-cheat with a session attached, the way the engine intends it. Score and level. report adds weight to that player's score, which halves every 30 seconds (the defaults on the Anti-Cheat page). Reaching 5 files a Suspect report, 20 a Confirmed one. Hard is a single observation no honest build sends, for example a remote call to an entity the client may not call. detail lists the observations behind the score. Reactions. Unless a handler says otherwise the host logs Suspect and Confirmed reports and kicks on Hard. respond replaces that, but only inside onCheatDetected, in the frame the report fired. Engine.Net.AntiCheat.AntiCheatResponse is bit flags: Log | Flag logs and flags, Log | Kick logs and kicks. A later call is ignored. Log is always kept. What the kicked client learns. Its scripts get onCheatDetected with a report whose player is not valid (“you”), then onDisconnected with Kicked and “Removed from the session.”. After kick(reasonCode) it reads reason = that code and an empty rule; after a kick by the host's policy or a respond, the rule's name and reason 0. Score and detail are never sent to a client. In the editor's Play mode nobody is kicked. Labels. A client's join name is its label from the start; setPlayerLabel replaces it in the log and in later reports. Function Returns Description expectDisplacement(entity: Entity, maxDistance: float) — Tells the anti-cheat that this entity is about to move a long way on purpose (respawn, portal, dash), up to Max Distance. One shot: the next move is allowed, then the usual speed check is back. Without it a respawn would count as a teleport against the player. Only a replicated entity is watched; for any other this does nothing.\nC++ Engine::Net::AntiCheat::expectDisplacement · Lua entity:net():expectDisplacement(maxDistance), Python entity.net().expectDisplacement(maxDistance) · HorizonCode Expect Displacement · action · entity is Self in HorizonCode report(player: Player, rule: string, weight: float, detail: string) — Reports something the engine cannot see for itself — a shot through a wall, an impossible pickup — against this player, under a rule name of your choosing. Weight is what it adds to the player's score (5 is the default Suspect threshold, 20 Confirmed); the detail goes into the log.\nC++ Engine::Net::AntiCheat::report · Lua player:report(rule, weight, detail), Python player.report(rule, weight, detail) · HorizonCode Report Observation · action setPlayerLabel(player: Player, label: string) — Gives a player a name for the anti-cheat's log, reports and telemetry. Without one a player is only a connection number there. Also what a Ban holds on to for the rest of the session.\nC++ Engine::Net::AntiCheat::setPlayerLabel · Lua player:setLabel(label), Python player.setLabel(label) · HorizonCode Set Player Label · action playerScore(player: Player) score: float The player's current anti-cheat score, decaying over time. For a diagnostic overlay; 0 with anti-cheat off or on a client. Halves every 30 seconds with the default settings.\nC++ Engine::Net::AntiCheat::playerScore · Lua player:score(), Python player.score() · HorizonCode Player Score · query isEnabled() enabled: bool Is the anti-cheat running in this session? True only on a host that has it enabled in the project settings. Useful to hide an admin overlay everywhere else.\nC++ Engine::Net::AntiCheat::isEnabled · Lua/Python Engine.Net.AntiCheat.isEnabled() · HorizonCode Anti-Cheat Enabled · query",
+     "text": "C++: Engine::Net::AntiCheat::<function> · Lua / Python: Engine.Net.AntiCheat.<function> The host's anti-cheat scores what clients send and decides what to do about it. It runs on the host of a multiplayer session whose project has anti-cheat switched on (Project Settings, Game, Anti-Cheat). Each report reaches every script as onCheatDetected(self, report), an Engine.AntiCheatReport whose methods read it; report:respond(responses) overrules the host's reaction. A client gets the same event once, when the host tells it that it is being removed. The player functions are also methods of the session's Engine.Player: player:report(rule, weight, detail), player:setLabel(label), player:score(); expectDisplacement is the entity's net():expectDisplacement(maxDistance). Score and level. report adds weight to that player's score, which halves every 30 seconds (the defaults on the Anti-Cheat page). Reaching 5 files a Suspect report, 20 a Confirmed one. Hard is a single observation no honest build sends, for example a remote call to an entity the client may not call. detail lists the observations behind the score. Reactions. Unless a handler says otherwise the host logs Suspect and Confirmed reports and kicks on Hard. respond replaces that, but only inside onCheatDetected, in the frame the report fired. Engine.Net.AntiCheat.AntiCheatResponse is bit flags: Log | Flag logs and flags, Log | Kick logs and kicks. A later call is ignored. Log is always kept. What the kicked client learns. Its scripts get onCheatDetected with a report whose player is not valid (“you”), then onDisconnected with Kicked and “Removed from the session.”. After kick(reasonCode) it reads reason = that code and an empty rule; after a kick by the host's policy or a respond, the rule's name and reason 0. Score and detail are never sent to a client. In the editor's Play mode nobody is kicked. Labels. A client's join name is its label from the start; setPlayerLabel replaces it in the log and in later reports. Function Returns Description expectDisplacement(entity: Entity, maxDistance: float) — Tells the anti-cheat that this entity is about to move a long way on purpose (respawn, portal, dash), up to Max Distance. One shot: the next move is allowed, then the usual speed check is back. Without it a respawn would count as a teleport against the player. Only a replicated entity is watched; for any other this does nothing.\nC++ Engine::Net::AntiCheat::expectDisplacement · Lua entity:net():expectDisplacement(maxDistance), Python entity.net().expectDisplacement(maxDistance) · HorizonCode Expect Displacement · action · entity is Self in HorizonCode report(player: Player, rule: string, weight: float, detail: string) — Reports something the engine cannot see for itself — a shot through a wall, an impossible pickup — against this player, under a rule name of your choosing. Weight is what it adds to the player's score (5 is the default Suspect threshold, 20 Confirmed); the detail goes into the log.\nC++ Engine::Net::AntiCheat::report · Lua player:report(rule, weight, detail), Python player.report(rule, weight, detail) · HorizonCode Report Observation · action setPlayerLabel(player: Player, label: string) — Gives a player a name for the anti-cheat's log, reports and telemetry. Without one a player is only a connection number there. Also what a Ban holds on to for the rest of the session.\nC++ Engine::Net::AntiCheat::setPlayerLabel · Lua player:setLabel(label), Python player.setLabel(label) · HorizonCode Set Player Label · action playerScore(player: Player) score: float The player's current anti-cheat score, decaying over time. For a diagnostic overlay; 0 with anti-cheat off or on a client. Halves every 30 seconds with the default settings.\nC++ Engine::Net::AntiCheat::playerScore · Lua player:score(), Python player.score() · HorizonCode Player Score · query isEnabled() enabled: bool Is the anti-cheat running in this session? True only on a host that has it enabled in the project settings. Useful to hide an admin overlay everywhere else.\nC++ Engine::Net::AntiCheat::isEnabled · Lua/Python Engine.Net.AntiCheat.isEnabled() · HorizonCode Anti-Cheat Enabled · query",
      "title": "Net.AntiCheat"
     },
     {
@@ -83951,61 +83892,9 @@
         },
         {
          "s": "",
-         "t": ") reach Lua and Python like every other event."
+         "t": ") reach Lua and Python like every other event, and the functions act the same from a graph, C++, Lua and Python."
         }
        ]
-      },
-      {
-       "blocks": [
-        {
-         "k": "p",
-         "r": [
-          {
-           "s": "b",
-           "t": "Known issue: from Lua and Python only "
-          },
-          {
-           "s": "c",
-           "t": "App.quit"
-          },
-          {
-           "s": "b",
-           "t": " reaches the host."
-          },
-          {
-           "s": "",
-           "t": " A script's call carries the application's quit handler and none of its window, menu, tray, autostart or notification services, in the exported application as well. Every other function of these submodules logs “no … bound by the host” and does nothing, or answers its empty value: a Window that is not valid, a size of (0, 0), "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ". "
-          },
-          {
-           "s": "c",
-           "t": "requestRedraw"
-          },
-          {
-           "s": "",
-           "t": " is silent. "
-          },
-          {
-           "h": "#Platform-Window-Window-show",
-           "s": "l",
-           "t": "Window.show"
-          },
-          {
-           "s": "",
-           "t": " works, it needs only the widgets. Build window chrome, menus and the tray from a HorizonCode graph for now."
-          }
-         ]
-        }
-       ],
-       "k": "callout",
-       "tone": "warning"
       },
       {
        "items": [
@@ -84077,16 +83966,7 @@
          [
           {
            "s": "",
-           "t": "Ends the application. In the editor it stops play mode instead, so a quit button can be tested without closing the editor. Works from Lua and Python as well: it is the one host service a script's call carries, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Ends the application. In the editor it stops play mode instead, so a quit button can be tested without closing the editor.\nC++ "
           },
           {
            "s": "c",
@@ -84130,16 +84010,7 @@
          [
           {
            "s": "",
-           "t": "Draws one more frame. An application sleeps until something happens, so anything that changes the screen without an input event behind it — a timer, a finished load — has to say so here. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Draws one more frame. An application sleeps until something happens, so anything that changes the screen without an input event behind it — a timer, a finished load — has to say so here.\nC++ "
           },
           {
            "s": "c",
@@ -84183,16 +84054,7 @@
          [
           {
            "s": "",
-           "t": "Arranges for this application to start when the user logs in, or takes that back. It needs the project's \"Run other programs\" permission: it asks the SYSTEM to run a program at every login, which is more than running one now, not less. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Arranges for this application to start when the user logs in, or takes that back. It needs the project's \"Run other programs\" permission: it asks the SYSTEM to run a program at every login, which is more than running one now, not less.\nC++ "
           },
           {
            "s": "c",
@@ -84241,24 +84103,7 @@
          [
           {
            "s": "",
-           "t": "Whether this application is currently set to start at login. Reads what the system was told, not what the application believes — so a checkbox bound to it stays right even after somebody changed it elsewhere. From Lua and Python always "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Whether this application is currently set to start at login. Reads what the system was told, not what the application believes — so a checkbox bound to it stays right even after somebody changed it elsewhere.\nC++ "
           },
           {
            "s": "c",
@@ -84291,7 +84136,7 @@
      ],
      "eyebrow": "Platform · 4 functions",
      "id": "Platform-App",
-     "text": "C++: Engine::Platform::App::<function> · Lua / Python: Engine.Platform.App.<function> The application around the game. Platform.App and its neighbours Window, Tray, Menu and Notification exist for desktop applications built with the engine and need a host that provides each piece. The exported application provides all of them; in the editor's Play mode quit stops play mode, a second window is refused, and the tray and notifications are not there. Their events (onMenuItem(self, id), onTrayItem(self, id), onWindowClosed(self, window), onWindowFocusChanged(self, focused)) reach Lua and Python like every other event. Known issue: from Lua and Python only App.quit reaches the host. A script's call carries the application's quit handler and none of its window, menu, tray, autostart or notification services, in the exported application as well. Every other function of these submodules logs “no … bound by the host” and does nothing, or answers its empty value: a Window that is not valid, a size of (0, 0), false. requestRedraw is silent. Window.show works, it needs only the widgets. Build window chrome, menus and the tray from a HorizonCode graph for now. setAutostart needs the project permission Run other programs; reading isAutostartEnabled needs none. Function Returns Description quit() — Ends the application. In the editor it stops play mode instead, so a quit button can be tested without closing the editor. Works from Lua and Python as well: it is the one host service a script's call carries, see Platform.App.\nC++ Engine::Platform::App::quit · Lua/Python Engine.Platform.App.quit() · HorizonCode Quit Application · action requestRedraw() — Draws one more frame. An application sleeps until something happens, so anything that changes the screen without an input event behind it — a timer, a finished load — has to say so here. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::App::requestRedraw · Lua/Python Engine.Platform.App.requestRedraw() · HorizonCode Request Redraw · action setAutostart(enabled: bool) — Arranges for this application to start when the user logs in, or takes that back. It needs the project's \"Run other programs\" permission: it asks the SYSTEM to run a program at every login, which is more than running one now, not less. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::App::setAutostart · Lua/Python Engine.Platform.App.setAutostart(enabled) · HorizonCode Set Start at Login · action · needs permission Run other programs isAutostartEnabled() enabled: bool Whether this application is currently set to start at login. Reads what the system was told, not what the application believes — so a checkbox bound to it stays right even after somebody changed it elsewhere. From Lua and Python always false, see Platform.App.\nC++ Engine::Platform::App::isAutostartEnabled · Lua/Python Engine.Platform.App.isAutostartEnabled() · HorizonCode Starts at Login · query",
+     "text": "C++: Engine::Platform::App::<function> · Lua / Python: Engine.Platform.App.<function> The application around the game. Platform.App and its neighbours Window, Tray, Menu and Notification exist for desktop applications built with the engine and need a host that provides each piece. The exported application provides all of them; in the editor's Play mode quit stops play mode, a second window is refused, and the tray and notifications are not there. Their events (onMenuItem(self, id), onTrayItem(self, id), onWindowClosed(self, window), onWindowFocusChanged(self, focused)) reach Lua and Python like every other event, and the functions act the same from a graph, C++, Lua and Python. setAutostart needs the project permission Run other programs; reading isAutostartEnabled needs none. Function Returns Description quit() — Ends the application. In the editor it stops play mode instead, so a quit button can be tested without closing the editor.\nC++ Engine::Platform::App::quit · Lua/Python Engine.Platform.App.quit() · HorizonCode Quit Application · action requestRedraw() — Draws one more frame. An application sleeps until something happens, so anything that changes the screen without an input event behind it — a timer, a finished load — has to say so here.\nC++ Engine::Platform::App::requestRedraw · Lua/Python Engine.Platform.App.requestRedraw() · HorizonCode Request Redraw · action setAutostart(enabled: bool) — Arranges for this application to start when the user logs in, or takes that back. It needs the project's \"Run other programs\" permission: it asks the SYSTEM to run a program at every login, which is more than running one now, not less.\nC++ Engine::Platform::App::setAutostart · Lua/Python Engine.Platform.App.setAutostart(enabled) · HorizonCode Set Start at Login · action · needs permission Run other programs isAutostartEnabled() enabled: bool Whether this application is currently set to start at login. Reads what the system was told, not what the application believes — so a checkbox bound to it stays right even after somebody changed it elsewhere.\nC++ Engine::Platform::App::isAutostartEnabled · Lua/Python Engine.Platform.App.isAutostartEnabled() · HorizonCode Starts at Login · query",
      "title": "Platform.App"
     },
     {
@@ -84388,16 +84233,7 @@
         },
         {
          "s": "",
-         "t": " while it still exists. From Lua and Python see the known issue under "
-        },
-        {
-         "h": "#Platform-App",
-         "s": "l",
-         "t": "Platform.App"
-        },
-        {
-         "s": "",
-         "t": "."
+         "t": " while it still exists."
         }
        ]
       },
@@ -84440,16 +84276,7 @@
          [
           {
            "s": "",
-           "t": "Opens a SECOND window with its own widget tree, and answers its Window. A tool window beside the main one, a document per window, a panel off to the side. The size is in logical points; zero or less opens 640x480. The Window is not valid when it was refused: in the editor, and on a renderer with no path into a second window (Software and Metal have one). From Lua and Python the Window is never valid, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Opens a SECOND window with its own widget tree, and answers its Window. A tool window beside the main one, a document per window, a panel off to the side. The size is in logical points; zero or less opens 640x480. The Window is not valid when it was refused: in the editor, and on a renderer with no path into a second window (Software and Metal have one).\nC++ "
           },
           {
            "s": "c",
@@ -84564,16 +84391,7 @@
          [
           {
            "s": "",
-           "t": "Puts the window away into the dock or the taskbar. The other half of a title bar a window draws itself: without a system frame there is no minimise button but the one you drew. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Puts the window away into the dock or the taskbar. The other half of a title bar a window draws itself: without a system frame there is no minimise button but the one you drew.\nC++ "
           },
           {
            "s": "c",
@@ -84626,16 +84444,7 @@
           },
           {
            "s": "",
-           "t": " inverted. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": " inverted.\nC++ "
           },
           {
            "s": "c",
@@ -84679,24 +84488,7 @@
          [
           {
            "s": "",
-           "t": "Whether the window is maximised right now. Asked of the system rather than remembered, so it stays right after somebody double-clicked the title bar or used the platform's own shortcut. From Lua and Python always "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Whether the window is maximised right now. Asked of the system rather than remembered, so it stays right after somebody double-clicked the title bar or used the platform's own shortcut.\nC++ "
           },
           {
            "s": "c",
@@ -84729,7 +84521,7 @@
      ],
      "eyebrow": "Platform · 5 functions",
      "id": "Platform-Window",
-     "text": "C++: Engine::Platform::Window::<function> · Lua / Python: Engine.Platform.Window.<function> The main window and second windows for a desktop application: a tool window beside the main one, a document per window. Every window is a Window handle; main() is the application's own, so Engine::Platform::Window::main().setTitle(\"Notes\") renames it and the main window's size is main().size(). close on the main window is refused with a pointer to App.quit. Only an exported application has second windows to give: in the editor open answers a Window that is not valid, and so it does on a renderer without a path into a second window (Software and Metal have one). A second window that closes fires onWindowClosed(self, window) while it still exists. From Lua and Python see the known issue under Platform.App. Function Returns Description open(title: string, size: Vec2) window: Window Opens a SECOND window with its own widget tree, and answers its Window. A tool window beside the main one, a document per window, a panel off to the side. The size is in logical points; zero or less opens 640x480. The Window is not valid when it was refused: in the editor, and on a renderer with no path into a second window (Software and Metal have one). From Lua and Python the Window is never valid, see Platform.App.\nC++ Engine::Platform::Window::open · Lua/Python Engine.Platform.Window.open(title, size) · HorizonCode Open Window · action main() window: Window The main window, as a Window: what Set Window Title, Set Window Size and Get Window Size take to act on the application's own window. Always valid; where no window is bound (the editor) its calls warn once and do nothing.\nC++ Engine::Platform::Window::main · Lua/Python Engine.Platform.Window.main() · HorizonCode Main Window · query minimize() — Puts the window away into the dock or the taskbar. The other half of a title bar a window draws itself: without a system frame there is no minimise button but the one you drew. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Window::minimize · Lua/Python Engine.Platform.Window.minimize() · HorizonCode Minimize Window · action setMaximized(maximized: bool) — Fills the screen's work area with the window, or puts it back where it was when this is off. One call for both, because one button on a title bar does both: wire it to Is Window Maximized inverted. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Window::setMaximized · Lua/Python Engine.Platform.Window.setMaximized(maximized) · HorizonCode Maximize Window · action isMaximized() maximized: bool Whether the window is maximised right now. Asked of the system rather than remembered, so it stays right after somebody double-clicked the title bar or used the platform's own shortcut. From Lua and Python always false, see Platform.App.\nC++ Engine::Platform::Window::isMaximized · Lua/Python Engine.Platform.Window.isMaximized() · HorizonCode Is Window Maximized · query",
+     "text": "C++: Engine::Platform::Window::<function> · Lua / Python: Engine.Platform.Window.<function> The main window and second windows for a desktop application: a tool window beside the main one, a document per window. Every window is a Window handle; main() is the application's own, so Engine::Platform::Window::main().setTitle(\"Notes\") renames it and the main window's size is main().size(). close on the main window is refused with a pointer to App.quit. Only an exported application has second windows to give: in the editor open answers a Window that is not valid, and so it does on a renderer without a path into a second window (Software and Metal have one). A second window that closes fires onWindowClosed(self, window) while it still exists. Function Returns Description open(title: string, size: Vec2) window: Window Opens a SECOND window with its own widget tree, and answers its Window. A tool window beside the main one, a document per window, a panel off to the side. The size is in logical points; zero or less opens 640x480. The Window is not valid when it was refused: in the editor, and on a renderer with no path into a second window (Software and Metal have one).\nC++ Engine::Platform::Window::open · Lua/Python Engine.Platform.Window.open(title, size) · HorizonCode Open Window · action main() window: Window The main window, as a Window: what Set Window Title, Set Window Size and Get Window Size take to act on the application's own window. Always valid; where no window is bound (the editor) its calls warn once and do nothing.\nC++ Engine::Platform::Window::main · Lua/Python Engine.Platform.Window.main() · HorizonCode Main Window · query minimize() — Puts the window away into the dock or the taskbar. The other half of a title bar a window draws itself: without a system frame there is no minimise button but the one you drew.\nC++ Engine::Platform::Window::minimize · Lua/Python Engine.Platform.Window.minimize() · HorizonCode Minimize Window · action setMaximized(maximized: bool) — Fills the screen's work area with the window, or puts it back where it was when this is off. One call for both, because one button on a title bar does both: wire it to Is Window Maximized inverted.\nC++ Engine::Platform::Window::setMaximized · Lua/Python Engine.Platform.Window.setMaximized(maximized) · HorizonCode Maximize Window · action isMaximized() maximized: bool Whether the window is maximised right now. Asked of the system rather than remembered, so it stays right after somebody double-clicked the title bar or used the platform's own shortcut.\nC++ Engine::Platform::Window::isMaximized · Lua/Python Engine.Platform.Window.isMaximized() · HorizonCode Is Window Maximized · query",
      "title": "Platform.Window"
     },
     {
@@ -84864,15 +84656,6 @@
           },
           {
            "s": "",
-           "t": ". From Lua and Python this only logs a warning, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
            "t": ".\nC++ "
           },
           {
@@ -84934,16 +84717,7 @@
           },
           {
            "s": "",
-           "t": " for the application's own. Only an application owns its window outright — in the editor this is ignored rather than renaming the editor itself. From Lua and Python this only logs a warning, the main window's included, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": " for the application's own. Only an application owns its window outright — in the editor this is ignored rather than renaming the editor itself.\nC++ "
           },
           {
            "s": "c",
@@ -85004,16 +84778,7 @@
           },
           {
            "s": "",
-           "t": " for the application's own. Both sides must be positive: a zero or negative size is refused rather than passed on to the platform. From Lua and Python this only logs a warning, the main window's included, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": " for the application's own. Both sides must be positive: a zero or negative size is refused rather than passed on to the platform.\nC++ "
           },
           {
            "s": "c",
@@ -85074,16 +84839,7 @@
           },
           {
            "s": "",
-           "t": " for the application's own). On a high-DPI display this is the points size, not the pixel count behind it. (0, 0) for a window that is gone. From Lua and Python always (0, 0), see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": " for the application's own). On a high-DPI display this is the points size, not the pixel count behind it. (0, 0) for a window that is gone.\nC++ "
           },
           {
            "s": "c",
@@ -85144,7 +84900,7 @@
           },
           {
            "s": "",
-           "t": " brings it back. Works from Lua and Python too: it needs only the widgets, not the host's window service.\nC++ "
+           "t": " brings it back.\nC++ "
           },
           {
            "s": "c",
@@ -85185,7 +84941,7 @@
      ],
      "eyebrow": "Platform · 6 functions",
      "id": "Platform-Window-Window",
-     "text": "C++: Engine::Platform::Window::Window::<function> · Lua / Python: Engine.Platform.Window.Window.<function> Function Returns Description isValid(window: Window) valid: bool Whether this Window names a window at all. False for the one Open Window answered when it was refused, and for an unset variable.\nC++ Engine::Platform::Window::Window::isValid · Lua window:isValid(), Python window.isValid() · HorizonCode Is Window Valid · query close(window: Window) — Closes a window this application opened. Everything that hung in it is destroyed with it and On Window Closed fires — the same event its own close button gives you, because it is the same thing happening. The main window is not closed this way (a warning): ending the whole application is Quit Application. From Lua and Python this only logs a warning, see Platform.App.\nC++ Engine::Platform::Window::Window::close · Lua window:close(), Python window.close() · HorizonCode Close Window · action setTitle(window: Window, title: string) — Sets the text in a window's title bar; Main Window for the application's own. Only an application owns its window outright — in the editor this is ignored rather than renaming the editor itself. From Lua and Python this only logs a warning, the main window's included, see Platform.App.\nC++ Engine::Platform::Window::Window::setTitle · Lua window:setTitle(title), Python window.setTitle(title) · HorizonCode Set Window Title · action setSize(window: Window, size: Vec2) — Resizes a window, in logical points; Main Window for the application's own. Both sides must be positive: a zero or negative size is refused rather than passed on to the platform. From Lua and Python this only logs a warning, the main window's included, see Platform.App.\nC++ Engine::Platform::Window::Window::setSize · Lua window:setSize(size), Python window.setSize(size) · HorizonCode Set Window Size · action size(window: Window) size: Vec2 A window's current size in logical points, as X and Y (Main Window for the application's own). On a high-DPI display this is the points size, not the pixel count behind it. (0, 0) for a window that is gone. From Lua and Python always (0, 0), see Platform.App.\nC++ Engine::Platform::Window::Window::size · Lua window:size(), Python window.size() · HorizonCode Get Window Size · query show(window: Window, widget: Widget) — Puts a widget in a window and shows it there. A real move: anything the widget was holding in the window it came from — a dialog's grab, the keyboard focus — stays behind, because a dialog that keeps its old window sealed is a window nobody can click again. Main Window brings it back. Works from Lua and Python too: it needs only the widgets, not the host's window service.\nC++ Engine::Platform::Window::Window::show · Lua window:show(widget), Python window.show(widget) · HorizonCode Show Widget In Window · action",
+     "text": "C++: Engine::Platform::Window::Window::<function> · Lua / Python: Engine.Platform.Window.Window.<function> Function Returns Description isValid(window: Window) valid: bool Whether this Window names a window at all. False for the one Open Window answered when it was refused, and for an unset variable.\nC++ Engine::Platform::Window::Window::isValid · Lua window:isValid(), Python window.isValid() · HorizonCode Is Window Valid · query close(window: Window) — Closes a window this application opened. Everything that hung in it is destroyed with it and On Window Closed fires — the same event its own close button gives you, because it is the same thing happening. The main window is not closed this way (a warning): ending the whole application is Quit Application.\nC++ Engine::Platform::Window::Window::close · Lua window:close(), Python window.close() · HorizonCode Close Window · action setTitle(window: Window, title: string) — Sets the text in a window's title bar; Main Window for the application's own. Only an application owns its window outright — in the editor this is ignored rather than renaming the editor itself.\nC++ Engine::Platform::Window::Window::setTitle · Lua window:setTitle(title), Python window.setTitle(title) · HorizonCode Set Window Title · action setSize(window: Window, size: Vec2) — Resizes a window, in logical points; Main Window for the application's own. Both sides must be positive: a zero or negative size is refused rather than passed on to the platform.\nC++ Engine::Platform::Window::Window::setSize · Lua window:setSize(size), Python window.setSize(size) · HorizonCode Set Window Size · action size(window: Window) size: Vec2 A window's current size in logical points, as X and Y (Main Window for the application's own). On a high-DPI display this is the points size, not the pixel count behind it. (0, 0) for a window that is gone.\nC++ Engine::Platform::Window::Window::size · Lua window:size(), Python window.size() · HorizonCode Get Window Size · query show(window: Window, widget: Widget) — Puts a widget in a window and shows it there. A real move: anything the widget was holding in the window it came from — a dialog's grab, the keyboard focus — stays behind, because a dialog that keeps its old window sealed is a window nobody can click again. Main Window brings it back.\nC++ Engine::Platform::Window::Window::show · Lua window:show(widget), Python window.show(widget) · HorizonCode Show Widget In Window · action",
      "title": "Platform.Window.Window"
     },
     {
@@ -85224,16 +84980,7 @@
         },
         {
          "s": "",
-         "t": " with the entry's id, never its label. An entry without an id is refused with a log line; an empty label shows the id. From Lua and Python see the known issue under "
-        },
-        {
-         "h": "#Platform-App",
-         "s": "l",
-         "t": "Platform.App"
-        },
-        {
-         "s": "",
-         "t": "."
+         "t": " with the entry's id, never its label. An entry without an id is refused with a log line; an empty label shows the id."
         }
        ]
       },
@@ -85276,16 +85023,7 @@
          [
           {
            "s": "",
-           "t": "Puts the application's icon in the system tray (the menu bar on macOS) with a tooltip. Called again while it is up, it only changes the tooltip. The icon is the one the export generated, so the tray and the window agree about what this application looks like. From Lua and Python this only logs a warning, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Puts the application's icon in the system tray (the menu bar on macOS) with a tooltip. Called again while it is up, it only changes the tooltip. The icon is the one the export generated, so the tray and the window agree about what this application looks like.\nC++ "
           },
           {
            "s": "c",
@@ -85329,16 +85067,7 @@
          [
           {
            "s": "",
-           "t": "Takes the tray icon away again. It also goes when the application exits — an icon left behind by a program that is gone is the worst thing a tray can do — so this is for hiding it while still running. From Lua and Python this only logs a warning, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Takes the tray icon away again. It also goes when the application exits — an icon left behind by a program that is gone is the worst thing a tray can do — so this is for hiding it while still running.\nC++ "
           },
           {
            "s": "c",
@@ -85382,16 +85111,7 @@
          [
           {
            "s": "",
-           "t": "Adds an entry to the tray menu, in order. The ID is what On Tray Item receives when somebody chooses it, and the label is what they read: translating the menu then cannot quietly rewire what its entries do. From Lua and Python this only logs a warning, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Adds an entry to the tray menu, in order. The ID is what On Tray Item receives when somebody chooses it, and the label is what they read: translating the menu then cannot quietly rewire what its entries do.\nC++ "
           },
           {
            "s": "c",
@@ -85435,16 +85155,7 @@
          [
           {
            "s": "",
-           "t": "Removes every entry from the tray menu, leaving the icon in place. What a menu offers usually depends on what the application is doing, and rebuilding it is how that stays true. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Removes every entry from the tray menu, leaving the icon in place. What a menu offers usually depends on what the application is doing, and rebuilding it is how that stays true.\nC++ "
           },
           {
            "s": "c",
@@ -85477,7 +85188,7 @@
      ],
      "eyebrow": "Platform · 4 functions",
      "id": "Platform-Tray",
-     "text": "C++: Engine::Platform::Tray::<function> · Lua / Python: Engine.Platform.Tray.<function> An icon in the system's tray or menu bar with a menu of the application's entries. The packaged application only; the editor logs once. Choosing an entry fires onTrayItem(self, id) with the entry's id, never its label. An entry without an id is refused with a log line; an empty label shows the id. From Lua and Python see the known issue under Platform.App. Function Returns Description show(tooltip: string) — Puts the application's icon in the system tray (the menu bar on macOS) with a tooltip. Called again while it is up, it only changes the tooltip. The icon is the one the export generated, so the tray and the window agree about what this application looks like. From Lua and Python this only logs a warning, see Platform.App.\nC++ Engine::Platform::Tray::show · Lua/Python Engine.Platform.Tray.show(tooltip) · HorizonCode Show Tray Icon · action hide() — Takes the tray icon away again. It also goes when the application exits — an icon left behind by a program that is gone is the worst thing a tray can do — so this is for hiding it while still running. From Lua and Python this only logs a warning, see Platform.App.\nC++ Engine::Platform::Tray::hide · Lua/Python Engine.Platform.Tray.hide() · HorizonCode Hide Tray Icon · action addItem(id: string, label: string) — Adds an entry to the tray menu, in order. The ID is what On Tray Item receives when somebody chooses it, and the label is what they read: translating the menu then cannot quietly rewire what its entries do. From Lua and Python this only logs a warning, see Platform.App.\nC++ Engine::Platform::Tray::addItem · Lua/Python Engine.Platform.Tray.addItem(id, label) · HorizonCode Add Tray Item · action clearMenu() — Removes every entry from the tray menu, leaving the icon in place. What a menu offers usually depends on what the application is doing, and rebuilding it is how that stays true. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Tray::clearMenu · Lua/Python Engine.Platform.Tray.clearMenu() · HorizonCode Clear Tray Menu · action",
+     "text": "C++: Engine::Platform::Tray::<function> · Lua / Python: Engine.Platform.Tray.<function> An icon in the system's tray or menu bar with a menu of the application's entries. The packaged application only; the editor logs once. Choosing an entry fires onTrayItem(self, id) with the entry's id, never its label. An entry without an id is refused with a log line; an empty label shows the id. Function Returns Description show(tooltip: string) — Puts the application's icon in the system tray (the menu bar on macOS) with a tooltip. Called again while it is up, it only changes the tooltip. The icon is the one the export generated, so the tray and the window agree about what this application looks like.\nC++ Engine::Platform::Tray::show · Lua/Python Engine.Platform.Tray.show(tooltip) · HorizonCode Show Tray Icon · action hide() — Takes the tray icon away again. It also goes when the application exits — an icon left behind by a program that is gone is the worst thing a tray can do — so this is for hiding it while still running.\nC++ Engine::Platform::Tray::hide · Lua/Python Engine.Platform.Tray.hide() · HorizonCode Hide Tray Icon · action addItem(id: string, label: string) — Adds an entry to the tray menu, in order. The ID is what On Tray Item receives when somebody chooses it, and the label is what they read: translating the menu then cannot quietly rewire what its entries do.\nC++ Engine::Platform::Tray::addItem · Lua/Python Engine.Platform.Tray.addItem(id, label) · HorizonCode Add Tray Item · action clearMenu() — Removes every entry from the tray menu, leaving the icon in place. What a menu offers usually depends on what the application is doing, and rebuilding it is how that stays true.\nC++ Engine::Platform::Tray::clearMenu · Lua/Python Engine.Platform.Tray.clearMenu() · HorizonCode Clear Tray Menu · action",
      "title": "Platform.Tray"
     },
     {
@@ -85529,15 +85240,6 @@
         {
          "s": "c",
          "t": "onMenuItem(self, id)"
-        },
-        {
-         "s": "",
-         "t": ". From Lua and Python see the known issue under "
-        },
-        {
-         "h": "#Platform-App",
-         "s": "l",
-         "t": "Platform.App"
         },
         {
          "s": "",
@@ -85630,16 +85332,7 @@
           },
           {
            "s": "",
-           "t": " names it afterwards; the label is what is drawn in the strip. Adding the same id twice is one menu, not two. On macOS the same menus go into the SYSTEM bar next to the Apple symbol instead, and the strip in the window is not drawn at all — a page that leaves room for the bar gets that room back there. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": " names it afterwards; the label is what is drawn in the strip. Adding the same id twice is one menu, not two. On macOS the same menus go into the SYSTEM bar next to the Apple symbol instead, and the strip in the window is not drawn at all — a page that leaves room for the bar gets that room back there.\nC++ "
           },
           {
            "s": "c",
@@ -85683,16 +85376,7 @@
          [
           {
            "s": "",
-           "t": "Adds an entry to the menu with that id. Choosing it fires On Menu Item with the ENTRY's id — the label is only what somebody reads, so translating the menu leaves what it does alone. Shortcut is the chord that chooses it without opening the menu, written the way people write one: \"Ctrl+Shift+S\", \"F5\", \"Alt+Left\". It fires the same On Menu Item, because it is the same entry answered a faster way. Ctrl means Command on a Mac, so a chord is written once and is right on every platform; leave it empty for an entry that has none. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Adds an entry to the menu with that id. Choosing it fires On Menu Item with the ENTRY's id — the label is only what somebody reads, so translating the menu leaves what it does alone. Shortcut is the chord that chooses it without opening the menu, written the way people write one: \"Ctrl+Shift+S\", \"F5\", \"Alt+Left\". It fires the same On Menu Item, because it is the same entry answered a faster way. Ctrl means Command on a Mac, so a chord is written once and is right on every platform; leave it empty for an entry that has none.\nC++ "
           },
           {
            "s": "c",
@@ -85736,16 +85420,7 @@
          [
           {
            "s": "",
-           "t": "Adds a dividing line to a menu. It carries no id and cannot be chosen: it is there to group the entries above and below it. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Adds a dividing line to a menu. It carries no id and cannot be chosen: it is there to group the entries above and below it.\nC++ "
           },
           {
            "s": "c",
@@ -85789,16 +85464,7 @@
          [
           {
            "s": "",
-           "t": "Removes the whole menu bar. A menu usually changes as a set, so the way to change one is to clear it and build the new one. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Removes the whole menu bar. A menu usually changes as a set, so the way to change one is to clear it and build the new one.\nC++ "
           },
           {
            "s": "c",
@@ -85842,16 +85508,7 @@
          [
           {
            "s": "",
-           "t": "Greys a menu entry out, or brings it back. Addressed by the ENTRY's id — the same id On Menu Item carries — so an id used in two menus is one command offered twice and both rows follow. A disabled row cannot be chosen and its shortcut does nothing either, which is the half that matters: a greyed-out Save whose Ctrl+S still saves has said one thing and done another. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Greys a menu entry out, or brings it back. Addressed by the ENTRY's id — the same id On Menu Item carries — so an id used in two menus is one command offered twice and both rows follow. A disabled row cannot be chosen and its shortcut does nothing either, which is the half that matters: a greyed-out Save whose Ctrl+S still saves has said one thing and done another.\nC++ "
           },
           {
            "s": "c",
@@ -85895,16 +85552,7 @@
          [
           {
            "s": "",
-           "t": "Puts a mark beside a menu entry, or takes it away — for a row that names a state (\"Show Toolbar\") rather than an action. Choosing the row still fires On Menu Item and nothing else: whether the mark then moves is the application's decision, because a menu that ticked itself would be wrong the moment the command it named failed. From Lua and Python this does nothing, see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Puts a mark beside a menu entry, or takes it away — for a row that names a state (\"Show Toolbar\") rather than an action. Choosing the row still fires On Menu Item and nothing else: whether the mark then moves is the application's decision, because a menu that ticked itself would be wrong the moment the command it named failed.\nC++ "
           },
           {
            "s": "c",
@@ -85948,24 +85596,7 @@
          [
           {
            "s": "",
-           "t": "Whether that menu entry can be chosen right now. False for an id no row carries. From Lua and Python always "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Whether that menu entry can be chosen right now. False for an id no row carries.\nC++ "
           },
           {
            "s": "c",
@@ -86009,24 +85640,7 @@
          [
           {
            "s": "",
-           "t": "Whether that menu entry carries its mark right now — what a row bound to a setting reads to flip it instead of remembering it. From Lua and Python always "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Whether that menu entry carries its mark right now — what a row bound to a setting reads to flip it instead of remembering it.\nC++ "
           },
           {
            "s": "c",
@@ -86059,7 +85673,7 @@
      ],
      "eyebrow": "Platform · 8 functions",
      "id": "Platform-Menu",
-     "text": "C++: Engine::Platform::Menu::<function> · Lua / Python: Engine.Platform.Menu.<function> The application's menu bar, built by clear() and add(). Windows and Linux draw it along the top of the window, macOS puts it in the system bar. Choosing an entry or pressing its shortcut fires onMenuItem(self, id). From Lua and Python see the known issue under Platform.App. Ids and labels. A menu or an entry without an id is refused with a log line; an empty label shows the id. Adding a menu id twice is one menu. A shortcut that does not parse is dropped with a log line and the entry arrives without it; \"Ctrl\" means Command on a Mac. Choosing an entry does not toggle its check mark: the handler does, with setItemChecked. A disabled entry's shortcut does nothing either. Function Returns Description add(id: string, label: string) — Adds a menu to the application's menu bar, in order. The id is how Add Menu Item names it afterwards; the label is what is drawn in the strip. Adding the same id twice is one menu, not two. On macOS the same menus go into the SYSTEM bar next to the Apple symbol instead, and the strip in the window is not drawn at all — a page that leaves room for the bar gets that room back there. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Menu::add · Lua/Python Engine.Platform.Menu.add(id, label) · HorizonCode Add Menu · action addItem(menu: string, id: string, label: string, shortcut: string) — Adds an entry to the menu with that id. Choosing it fires On Menu Item with the ENTRY's id — the label is only what somebody reads, so translating the menu leaves what it does alone. Shortcut is the chord that chooses it without opening the menu, written the way people write one: \"Ctrl+Shift+S\", \"F5\", \"Alt+Left\". It fires the same On Menu Item, because it is the same entry answered a faster way. Ctrl means Command on a Mac, so a chord is written once and is right on every platform; leave it empty for an entry that has none. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Menu::addItem · Lua/Python Engine.Platform.Menu.addItem(menu, id, label, shortcut) · HorizonCode Add Menu Item · action addSeparator(menu: string) — Adds a dividing line to a menu. It carries no id and cannot be chosen: it is there to group the entries above and below it. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Menu::addSeparator · Lua/Python Engine.Platform.Menu.addSeparator(menu) · HorizonCode Add Menu Separator · action clear() — Removes the whole menu bar. A menu usually changes as a set, so the way to change one is to clear it and build the new one. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Menu::clear · Lua/Python Engine.Platform.Menu.clear() · HorizonCode Clear Menu Bar · action setItemEnabled(id: string, enabled: bool) — Greys a menu entry out, or brings it back. Addressed by the ENTRY's id — the same id On Menu Item carries — so an id used in two menus is one command offered twice and both rows follow. A disabled row cannot be chosen and its shortcut does nothing either, which is the half that matters: a greyed-out Save whose Ctrl+S still saves has said one thing and done another. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Menu::setItemEnabled · Lua/Python Engine.Platform.Menu.setItemEnabled(id, enabled) · HorizonCode Set Menu Item Enabled · action setItemChecked(id: string, checked: bool) — Puts a mark beside a menu entry, or takes it away — for a row that names a state (\"Show Toolbar\") rather than an action. Choosing the row still fires On Menu Item and nothing else: whether the mark then moves is the application's decision, because a menu that ticked itself would be wrong the moment the command it named failed. From Lua and Python this does nothing, see Platform.App.\nC++ Engine::Platform::Menu::setItemChecked · Lua/Python Engine.Platform.Menu.setItemChecked(id, checked) · HorizonCode Set Menu Item Checked · action isItemEnabled(id: string) enabled: bool Whether that menu entry can be chosen right now. False for an id no row carries. From Lua and Python always false, see Platform.App.\nC++ Engine::Platform::Menu::isItemEnabled · Lua/Python Engine.Platform.Menu.isItemEnabled(id) · HorizonCode Is Menu Item Enabled · query isItemChecked(id: string) checked: bool Whether that menu entry carries its mark right now — what a row bound to a setting reads to flip it instead of remembering it. From Lua and Python always false, see Platform.App.\nC++ Engine::Platform::Menu::isItemChecked · Lua/Python Engine.Platform.Menu.isItemChecked(id) · HorizonCode Is Menu Item Checked · query",
+     "text": "C++: Engine::Platform::Menu::<function> · Lua / Python: Engine.Platform.Menu.<function> The application's menu bar, built by clear() and add(). Windows and Linux draw it along the top of the window, macOS puts it in the system bar. Choosing an entry or pressing its shortcut fires onMenuItem(self, id). Ids and labels. A menu or an entry without an id is refused with a log line; an empty label shows the id. Adding a menu id twice is one menu. A shortcut that does not parse is dropped with a log line and the entry arrives without it; \"Ctrl\" means Command on a Mac. Choosing an entry does not toggle its check mark: the handler does, with setItemChecked. A disabled entry's shortcut does nothing either. Function Returns Description add(id: string, label: string) — Adds a menu to the application's menu bar, in order. The id is how Add Menu Item names it afterwards; the label is what is drawn in the strip. Adding the same id twice is one menu, not two. On macOS the same menus go into the SYSTEM bar next to the Apple symbol instead, and the strip in the window is not drawn at all — a page that leaves room for the bar gets that room back there.\nC++ Engine::Platform::Menu::add · Lua/Python Engine.Platform.Menu.add(id, label) · HorizonCode Add Menu · action addItem(menu: string, id: string, label: string, shortcut: string) — Adds an entry to the menu with that id. Choosing it fires On Menu Item with the ENTRY's id — the label is only what somebody reads, so translating the menu leaves what it does alone. Shortcut is the chord that chooses it without opening the menu, written the way people write one: \"Ctrl+Shift+S\", \"F5\", \"Alt+Left\". It fires the same On Menu Item, because it is the same entry answered a faster way. Ctrl means Command on a Mac, so a chord is written once and is right on every platform; leave it empty for an entry that has none.\nC++ Engine::Platform::Menu::addItem · Lua/Python Engine.Platform.Menu.addItem(menu, id, label, shortcut) · HorizonCode Add Menu Item · action addSeparator(menu: string) — Adds a dividing line to a menu. It carries no id and cannot be chosen: it is there to group the entries above and below it.\nC++ Engine::Platform::Menu::addSeparator · Lua/Python Engine.Platform.Menu.addSeparator(menu) · HorizonCode Add Menu Separator · action clear() — Removes the whole menu bar. A menu usually changes as a set, so the way to change one is to clear it and build the new one.\nC++ Engine::Platform::Menu::clear · Lua/Python Engine.Platform.Menu.clear() · HorizonCode Clear Menu Bar · action setItemEnabled(id: string, enabled: bool) — Greys a menu entry out, or brings it back. Addressed by the ENTRY's id — the same id On Menu Item carries — so an id used in two menus is one command offered twice and both rows follow. A disabled row cannot be chosen and its shortcut does nothing either, which is the half that matters: a greyed-out Save whose Ctrl+S still saves has said one thing and done another.\nC++ Engine::Platform::Menu::setItemEnabled · Lua/Python Engine.Platform.Menu.setItemEnabled(id, enabled) · HorizonCode Set Menu Item Enabled · action setItemChecked(id: string, checked: bool) — Puts a mark beside a menu entry, or takes it away — for a row that names a state (\"Show Toolbar\") rather than an action. Choosing the row still fires On Menu Item and nothing else: whether the mark then moves is the application's decision, because a menu that ticked itself would be wrong the moment the command it named failed.\nC++ Engine::Platform::Menu::setItemChecked · Lua/Python Engine.Platform.Menu.setItemChecked(id, checked) · HorizonCode Set Menu Item Checked · action isItemEnabled(id: string) enabled: bool Whether that menu entry can be chosen right now. False for an id no row carries.\nC++ Engine::Platform::Menu::isItemEnabled · Lua/Python Engine.Platform.Menu.isItemEnabled(id) · HorizonCode Is Menu Item Enabled · query isItemChecked(id: string) checked: bool Whether that menu entry carries its mark right now — what a row bound to a setting reads to flip it instead of remembering it.\nC++ Engine::Platform::Menu::isItemChecked · Lua/Python Engine.Platform.Menu.isItemChecked(id) · HorizonCode Is Menu Item Checked · query",
      "title": "Platform.Menu"
     },
     {
@@ -86138,15 +85752,6 @@
         },
         {
          "s": "",
-         "t": ". From Lua and Python see the known issue under "
-        },
-        {
-         "h": "#Platform-App",
-         "s": "l",
-         "t": "Platform.App"
-        },
-        {
-         "s": "",
          "t": "."
         }
        ]
@@ -86190,24 +85795,7 @@
          [
           {
            "s": "",
-           "t": "Puts a banner in the system's notification centre — what an application says when it has finished something nobody is watching any more. It is not a dialog: nothing waits for it and nothing comes back. True means the system took it, not that somebody read it; whether it appears is the system's decision (Do Not Disturb, this app's own switch). On macOS it needs the packaged app — a game runtime started straight from a build folder has no identity to post as. From Lua and Python always "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Puts a banner in the system's notification centre — what an application says when it has finished something nobody is watching any more. It is not a dialog: nothing waits for it and nothing comes back. True means the system took it, not that somebody read it; whether it appears is the system's decision (Do Not Disturb, this app's own switch). On macOS it needs the packaged app — a game runtime started straight from a build folder has no identity to post as.\nC++ "
           },
           {
            "s": "c",
@@ -86251,24 +85839,7 @@
          [
           {
            "s": "",
-           "t": "Can this program show notifications at all? False in the editor preview, and on a Linux without notify-send. Ask once instead of finding out per notification. From Lua and Python always "
-          },
-          {
-           "s": "c",
-           "t": "false"
-          },
-          {
-           "s": "",
-           "t": ", see "
-          },
-          {
-           "h": "#Platform-App",
-           "s": "l",
-           "t": "Platform.App"
-          },
-          {
-           "s": "",
-           "t": ".\nC++ "
+           "t": "Can this program show notifications at all? False in the editor preview, and on a Linux without notify-send. Ask once instead of finding out per notification.\nC++ "
           },
           {
            "s": "c",
@@ -86301,7 +85872,7 @@
      ],
      "eyebrow": "Platform · 2 functions",
      "id": "Platform-Notification",
-     "text": "C++: Engine::Platform::Notification::<function> · Lua / Python: Engine.Platform.Notification.<function> A banner in the system's notification centre. Not a dialog: nothing waits for it, and the system decides whether it is shown, so true from show means the system took it, never that somebody read it. show with neither title nor text answers false. On macOS it needs the packaged app; in the editor isAvailable is false. From Lua and Python see the known issue under Platform.App. Function Returns Description show(title: string, text: string) shown: bool Puts a banner in the system's notification centre — what an application says when it has finished something nobody is watching any more. It is not a dialog: nothing waits for it and nothing comes back. True means the system took it, not that somebody read it; whether it appears is the system's decision (Do Not Disturb, this app's own switch). On macOS it needs the packaged app — a game runtime started straight from a build folder has no identity to post as. From Lua and Python always false, see Platform.App.\nC++ Engine::Platform::Notification::show · Lua/Python Engine.Platform.Notification.show(title, text) · HorizonCode Notify · action isAvailable() available: bool Can this program show notifications at all? False in the editor preview, and on a Linux without notify-send. Ask once instead of finding out per notification. From Lua and Python always false, see Platform.App.\nC++ Engine::Platform::Notification::isAvailable · Lua/Python Engine.Platform.Notification.isAvailable() · HorizonCode Notifications Available · query",
+     "text": "C++: Engine::Platform::Notification::<function> · Lua / Python: Engine.Platform.Notification.<function> A banner in the system's notification centre. Not a dialog: nothing waits for it, and the system decides whether it is shown, so true from show means the system took it, never that somebody read it. show with neither title nor text answers false. On macOS it needs the packaged app; in the editor isAvailable is false. Function Returns Description show(title: string, text: string) shown: bool Puts a banner in the system's notification centre — what an application says when it has finished something nobody is watching any more. It is not a dialog: nothing waits for it and nothing comes back. True means the system took it, not that somebody read it; whether it appears is the system's decision (Do Not Disturb, this app's own switch). On macOS it needs the packaged app — a game runtime started straight from a build folder has no identity to post as.\nC++ Engine::Platform::Notification::show · Lua/Python Engine.Platform.Notification.show(title, text) · HorizonCode Notify · action isAvailable() available: bool Can this program show notifications at all? False in the editor preview, and on a Linux without notify-send. Ask once instead of finding out per notification.\nC++ Engine::Platform::Notification::isAvailable · Lua/Python Engine.Platform.Notification.isAvailable() · HorizonCode Notifications Available · query",
      "title": "Platform.Notification"
     },
     {

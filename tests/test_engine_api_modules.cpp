@@ -2494,6 +2494,7 @@ TEST_CASE("Engine::Net::AntiCheat: the enums, the report's C++ class, the handle
 
 // ── Engine::Platform (Platform.md) ────────────────────────────────────────────
 #include <HorizonScene/PlatformEvents.h>
+#include "platform_host_recorder.h"
 // A recording window host: what the shipped game binds (GameApplication), so no
 // real window opens. Window 7 is the one Open Window gets.
 struct WindowRig
@@ -2597,6 +2598,69 @@ TEST_CASE("Engine::Platform::Window: the main window and a second one through on
     CHECK(ctx.engine().getGlobalNumber("_main") == 1.0);
     CHECK(ctx.engine().getGlobalNumber("_open") == 0.0);   // nothing bound in a bare ScriptContext
     CHECK(ctx.engine().getGlobalNumber("_maxi") == 0.0);
+}
+
+// The same rows from Lua with a host bound the way the applications bind their
+// scripts (HostServices::bindCtx). Before that hook the Lua Ctx carried quit and
+// nothing else here, so every one of these calls was a silent no-op.
+TEST_CASE("Engine::Platform from Lua: window, tray, menu, notification and autostart reach the host")
+{
+    PlatformHostRecorder host;
+    HE::impl::perm::set({ false, true, false });   // setAutostart needs "Run other programs"
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    {
+        ScriptContext::HostServices hs;
+        hs.bindCtx = host.binder();
+        ctx.setHostServices(std::move(hs));
+    }
+    const bool ran = ctx.engine().exec(
+        "local P = Engine.Platform\n"
+        "local W = P.Window\n"
+        "local m = W.main()\n"
+        "m:setTitle('Notes')\n"
+        "m:setSize(Engine.Vec2.new(800, 600))\n"
+        "_G._mainW = m:size().x\n"
+        "local t = W.open('Tools', Engine.Vec2.new(400, 300))\n"
+        "_G._toolsId = t.id\n"
+        "t:setTitle('Palette')\n"
+        "t:setSize(Engine.Vec2.new(640, 480))\n"
+        "_G._toolsW = t:size().x\n"
+        "t:close()\n"
+        "W.minimize()\n"
+        "W.setMaximized(true)\n"
+        "_G._maxi = W.isMaximized() and 1 or 0\n"
+        "P.App.requestRedraw()\n"
+        "P.App.setAutostart(true)\n"
+        "_G._auto = P.App.isAutostartEnabled() and 1 or 0\n"
+        "P.Tray.show('Tip')\n"
+        "P.Tray.addItem('show', 'Show')\n"
+        "P.Tray.clearMenu()\n"
+        "P.Tray.hide()\n"
+        "P.Menu.add('file', 'File')\n"
+        "P.Menu.addItem('file', 'save', 'Save', 'Ctrl+S')\n"
+        "P.Menu.addSeparator('file')\n"
+        "P.Menu.setItemEnabled('save', true)\n"
+        "P.Menu.setItemChecked('save', true)\n"
+        "_G._en = P.Menu.isItemEnabled('save') and 1 or 0\n"
+        "_G._ch = P.Menu.isItemChecked('save') and 1 or 0\n"
+        "P.Menu.clear()\n"
+        "_G._navail = P.Notification.isAvailable() and 1 or 0\n"
+        "_G._shown = P.Notification.show('Hi', 'Body') and 1 or 0\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(host.log == PlatformHostRecorder::expected());
+    CHECK(ctx.engine().getGlobalNumber("_mainW") == 1280.0);
+    CHECK(ctx.engine().getGlobalNumber("_toolsId") == 7.0);
+    CHECK(ctx.engine().getGlobalNumber("_toolsW") == 400.0);
+    CHECK(ctx.engine().getGlobalNumber("_maxi") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_auto") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_en") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_ch") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_navail") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_shown") == 1.0);
+    ctx.setHostServices({});
+    HE::impl::perm::set({});
 }
 
 TEST_CASE("Engine::Platform: menu, tray, notification, permissions and Run Program's ProcessResult")

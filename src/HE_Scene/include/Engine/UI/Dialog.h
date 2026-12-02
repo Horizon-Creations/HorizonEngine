@@ -1,7 +1,8 @@
 #pragma once
 // Engine::UI::Dialog (UI.md): the operating system's own dialogs. Each blocks the
-// script until it is answered. Behind the project's dialog permission; in hidden
-// mode (HE_HIDDEN_WINDOW) a message is only logged and a confirm answers false.
+// script until it is answered. No permission gates them (a person answers each
+// one); in hidden mode (HE_HIDDEN_WINDOW) a message is only logged and a confirm
+// answers false.
 // Widget layers (modals, popups) are UI::Widget's.
 #include <Engine/EngineTypes.h>
 #include <string>

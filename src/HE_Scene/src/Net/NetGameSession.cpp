@@ -104,6 +104,8 @@ NetGameSession::HostOptions NetGameSession::defaultHostOptions() const
 	o.timeoutSec  = mp.timeoutSec;
 	o.replication = defaultReplicationConfig(mp);
 	o.relayAddress = mp.relayAddress;
+	// The project's switch; hostOn reads `enabled`, so off stays off.
+	o.antiCheat   = &m_projectAntiCheat;
 	return o;
 }
 
@@ -496,7 +498,14 @@ bool NetGameSession::startCommon(std::unique_ptr<ITransport> transport, NetRole 
 
 	// The host is always present, even before anything else is: a session with
 	// nobody in it is a listening socket, not a session.
-	m_acHost = std::make_unique<HE::AntiCheat::AntiCheatHost>();
+	// The application's when it handed one over (setAntiCheatHost), so the rows,
+	// the event sink and the frame calls all reach the host the service is on.
+	if (m_externalAcHost) m_acHost = m_externalAcHost;
+	else
+	{
+		m_ownedAcHost = std::make_unique<HE::AntiCheat::AntiCheatHost>();
+		m_acHost      = m_ownedAcHost.get();
+	}
 
 	installHandlers();
 	return true;
@@ -534,7 +543,10 @@ bool NetGameSession::hostOn(std::unique_ptr<ITransport> transport, const HostOpt
 		// rather than two that each stay under the threshold.
 		if (m_rpc) m_rpc->setAntiCheat(m_acService.get());
 	}
-	m_acHost->setPreview(options.preview);
+	// Never cleared here: the editor marks its adopted host preview for the
+	// whole run, and a script's Host Session must not make the author's own
+	// window a place where players are kicked.
+	if (options.preview) m_acHost->setPreview(true);
 	m_acHost->attach(m_acService.get(), m_replication.get());
 
 	// The host is player 1, always, and has no connection of its own.
@@ -629,7 +641,8 @@ void NetGameSession::leave()
 	m_properties.reset();
 	m_spawns.reset();
 	m_replication.reset();
-	m_acHost.reset();
+	m_acHost = nullptr;
+	m_ownedAcHost.reset();
 	m_acService.reset();
 	m_net.reset();
 	m_transport.reset();
@@ -1110,10 +1123,13 @@ void NetGameSession::update(float dt)
 	// while a handler can still overrule the policy, flush executes what is
 	// left — the kick among it, which is why it is here and not where the
 	// observation was made.
-	if (m_acHost)
+	// An adopted host is the application's to drive (pump at its frame start,
+	// flush at its frame end); flushing it here as well would send a kick's
+	// disconnect in the same frame as its notice.
+	if (m_ownedAcHost)
 	{
-		m_acHost->pump();
-		m_acHost->flush();
+		m_ownedAcHost->pump();
+		m_ownedAcHost->flush();
 	}
 
 	// After the flush: a kick just severed a link, and nothing fires

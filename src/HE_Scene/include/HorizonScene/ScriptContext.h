@@ -19,6 +19,7 @@ class AudioEngine;
 class EntityHost;
 namespace HorizonCode { class Runtime; }
 namespace HE::AntiCheat { class AntiCheatHost; }
+namespace HE::impl { struct Ctx; }
 
 // Hosts the per-language script backends (Lua via ScriptEngine, Python via
 // PyScriptBackend) and binds them to a HorizonWorld, exposing the identical
@@ -248,6 +249,16 @@ public:
         // session in this process — which is what a tool, a test and an
         // editor outside play mode all are.
         NetGameSession*               net = nullptr;
+        // Everything else the host binds into the Ctx it builds for HorizonCode:
+        // the window, the second window, the tray, the menu bar, notifications,
+        // autostart, redraw. ONE callback — the host's own binder — rather than
+        // a copy of each field here, because a copy is what left every one of
+        // those rows a silent no-op from Lua and Python while graphs and C++
+        // worked: the fields were added to the HorizonCode Ctx and never here.
+        // The script builders call it after the members above and then put
+        // their own `self` (0) and quit back, so it may set anything. Unset is
+        // a host with no window to offer (a tool, a test).
+        std::function<void(HE::impl::Ctx&)> bindCtx;
     };
 
     // Bind the host's services for this session. Call it where setQuitHandler is

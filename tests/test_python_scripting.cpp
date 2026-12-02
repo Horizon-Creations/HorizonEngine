@@ -20,6 +20,7 @@
 #include <HorizonScene/AntiCheat/AntiCheatService.h>   // the allowance a script announced
 #include <HorizonScene/StorageEvents.h>                  // onFileChanged, as the hosts run it
 #include <HorizonScene/PlatformEvents.h>                 // tray, menu, window and focus
+#include "platform_host_recorder.h"                      // … and the host the functions reach
 #include <HorizonScene/Components/NetworkComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
@@ -1843,6 +1844,74 @@ TEST_CASE("ScriptContext: Platform's tray, menu, window and focus events reach a
     CHECK(t.position.z == doctest::Approx(2.0f));   // tray + menu heard, focus lost
 }
 
+// ─── Platform's functions reach the host from Python ─────────────────────────
+// The Lua twin is in test_engine_api_modules.cpp, held to the same expected list
+// (PlatformHostRecorder). The plugin reads HostServices across the module
+// boundary, so this is the case that proves bindCtx crosses it.
+static const char* kPyPlatformHost = R"py(
+import Engine
+
+class PlatformUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        P = Engine.Platform
+        W = P.Window
+        m = W.main()
+        m.setTitle("Notes")
+        m.setSize(Engine.Vec2(800, 600))
+        assert m.size().x == 1280
+        t = W.open("Tools", Engine.Vec2(400, 300))
+        assert t.isValid() and int(t) == 7
+        t.setTitle("Palette")
+        t.setSize(Engine.Vec2(640, 480))
+        assert t.size().x == 400
+        t.close()
+        W.minimize()
+        W.setMaximized(True)
+        assert W.isMaximized() is True
+        P.App.requestRedraw()
+        P.App.setAutostart(True)
+        assert P.App.isAutostartEnabled() is True
+        P.Tray.show("Tip")
+        P.Tray.addItem("show", "Show")
+        P.Tray.clearMenu()
+        P.Tray.hide()
+        P.Menu.add("file", "File")
+        P.Menu.addItem("file", "save", "Save", "Ctrl+S")
+        P.Menu.addSeparator("file")
+        P.Menu.setItemEnabled("save", True)
+        P.Menu.setItemChecked("save", True)
+        assert P.Menu.isItemEnabled("save") is True
+        assert P.Menu.isItemChecked("save") is True
+        P.Menu.clear()
+        assert P.Notification.isAvailable() is True
+        assert P.Notification.show("Hi", "Body") is True
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Platform's window, tray, menu, notification and autostart reach the host (Python)")
+{
+    PlatformHostRecorder host;
+    HE::impl::perm::set({ false, true, false });   // setAutostart needs "Run other programs"
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    {
+        ScriptContext::HostServices hs;
+        hs.bindCtx = host.binder();
+        ctx.setHostServices(std::move(hs));
+    }
+    REQUIRE(ctx.loadScript("pyplatformhost", kPyPlatformHost, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "PlatformHero");
+    auto id = ctx.createInstance("pyplatformhost", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));   // the asserts ran
+    CHECK(host.log == PlatformHostRecorder::expected());
+    ctx.setHostServices({});
+    HE::impl::perm::set({});
+}
+
 // ─── The session's lifecycle reaches Python ──────────────────────────────────
 // docs/gameplay-replication-plan.md §7.4. The six events go through ONE backend
 // method with a kind, so the hook NAMES live in a hand-written table
@@ -2383,8 +2452,6 @@ TEST_CASE("Fixed tick: Lua and Python scripts hear onFixedTick at the project's 
         CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(8.0f));
 }
 
-#endif // HE_HAVE_PYTHON
-
 // Engine.Platform from a Python about box: the hardware facts with their enums,
 // the main Window, a refused second window, Run Program's ProcessResult without
 // the permission (nothing starts) and the permission readers. Asserted inside
@@ -2492,3 +2559,5 @@ TEST_CASE("ScriptContext: Engine.Net replication, views and handles (Python)")
     REQUIRE(started);
     CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
 }
+
+#endif // HE_HAVE_PYTHON

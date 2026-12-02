@@ -21,7 +21,7 @@
     "note": "From Lua and Python the value is four numbers."
   },
   "UI.Cursor.isPointerOverUI": {
-    "note": "It asks the widget layer, and is <code>true</code> the whole time a widget dialog (<a href=\"#UI-Widget-showModal\">showModal</a>) is open, wherever the pointer is."
+    "note": "It asks the widget layer and the entity UI (a button, or an element with a script; a plain image or text does not count), and is <code>true</code> the whole time a widget dialog (<a href=\"#UI-Widget-showModal\">showModal</a>) is open, wherever the pointer is."
   },
   "UI.WidgetElement.addChild": {
     "note": "The child is a live <code>Widget</code> like any other: its <code>element</code> and <code>callFunction</code> work on it, and the parent widget's <code>removeChild</code> takes it out again."

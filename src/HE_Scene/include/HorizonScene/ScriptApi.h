@@ -169,9 +169,10 @@ namespace ScriptApi
 	// asked for.
 	void  setFontScale(HorizonWorld& world, float scale);
 	float fontScale(HorizonWorld& world);
-	// Is the pointer currently over an interactive widget element? The verdict
-	// of the last WidgetManager::processPointer — what gameplay needs to skip a
-	// click that belongs to the menu it just landed in.
+	// Is the pointer currently over an interactive widget element or entity-UI
+	// element? The verdicts of the last WidgetManager::processPointer and
+	// UIInputSystem::update — what gameplay needs to skip a click that belongs
+	// to the menu it just landed in.
 	bool pointerOverUI(HorizonWorld& world);
 
 	// ── Cursor (host-app hook) ──────────────────────────────────────────────

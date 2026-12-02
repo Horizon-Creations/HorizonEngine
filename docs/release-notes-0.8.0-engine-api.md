@@ -115,6 +115,4 @@ included (`onVariableChanged`).
 
 ## Known limits
 
-* Window, menu, tray, notification and autostart functions do nothing when called from Lua or
-  Python (their events do arrive). Graphs and C++ are not affected.
 * OnPossessed and OnCharacterDestroyed reach graphs and C++ only.

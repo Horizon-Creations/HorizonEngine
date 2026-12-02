@@ -2,6 +2,7 @@
 #include <cstdint>
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/PhysicsWorld.h"
+#include "HorizonScene/UIInputSystem.h"   // the entity UI's half of pointerOverUI
 #include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/CookedStatic.h"
 #include "HorizonScene/Components/NameComponent.h"
@@ -446,7 +447,12 @@ float fontScale(HorizonWorld& world)
 	return world.widgets().fontScale();
 }
 
-bool pointerOverUI(HorizonWorld& world) { return world.widgets().pointerOverUI(); }
+// Both UI systems: a click on an entity-UI button belongs to the UI as much as
+// one on a widget does.
+bool pointerOverUI(HorizonWorld& world)
+{
+	return world.widgets().pointerOverUI() || UIInputSystem::pointerOverUI(world);
+}
 
 // ── Cursor ────────────────────────────────────────────────────────────────────
 
