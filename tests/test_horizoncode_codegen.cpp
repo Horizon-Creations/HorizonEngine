@@ -614,7 +614,7 @@ TEST_CASE("codegen: Divide lowers its zero branch onto hc::divideByZero, never a
 
 TEST_CASE("HE::impl::math::mod: a zero divisor is an error, a non-zero one is silent")
 {
-	// One row behind the Modulo node (both backends), horizon.math.mod in Lua
+	// One row behind the Modulo node (both backends), Engine.Core.Math.mod in Lua
 	// and in Python — so the check lives on the function, not on a graph.
 	LogLines seen;
 	CHECK(HE::impl::math::mod(7.0f, 3.0f) == 1.0f);

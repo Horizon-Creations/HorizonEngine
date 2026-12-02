@@ -4470,7 +4470,7 @@ void EditorApplication::OnRender(float dt)
 				                  game.fixedTimestep, game.maxFixedSteps, &m_gameInstance.runtime(),
 				                  m_scriptContext.get(), m_scriptInstances);
 			}
-			// Script timers (horizon.timer.after / .every), the same drain the
+			// Script timers (Engine.Core.Timer.after / .every), the same drain the
 			// packaged game runs. Raw dt: a timer is a clock, and a game that
 			// scaled its own time to zero still wants its autosave. On uiLive
 			// and not on simulating for the same reason the widget tick is: an
@@ -16892,7 +16892,7 @@ void EditorApplication::setPlayMode(bool play)
 
 		// Lua/Python entity scripts start AFTER the hosts, the same order the
 		// packaged game has (GameApplication: hosts, then startScripts). PIE used
-		// to start them first, so an onStart asking horizon.player.controller()
+		// to start them first, so an onBeginPlay asking for its Player controller
 		// got an answer in the shipped game and nothing here — the same
 		// divergence as the level script below, one layer up.
 		m_scriptContext->startWorldScripts(contentManager(), m_scriptInstances);

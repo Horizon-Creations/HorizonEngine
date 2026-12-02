@@ -224,7 +224,7 @@ void endAddMenu();
 //   Event          — a level script / class picks from an event catalog (or names
 //                    its own); a widget binds an ELEMENT and that element's events.
 //   FunctionEntry  — different access labels and different "who can call this"
-//                    hint (Lua/Python vs horizon.callWidgetFunction).
+//                    hint (Lua/Python vs UI.Widget.callFunction).
 //   FunctionCall   — the level script hides unnamed functions, the widget does not.
 //   BindEvent /
 //   EmitEvent      — same widgets, but the hint says "script" vs "widget".

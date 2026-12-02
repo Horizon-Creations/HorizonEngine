@@ -51,7 +51,7 @@ namespace HE::impl {
 
 using Value   = HorizonCode::Value;
 using PinType = HorizonCode::PinType;
-using Entity  = uint32_t;   // raw entt handle, as scripts see it (self.entityId)
+using Entity  = uint32_t;   // raw entt handle, the id behind a script's Engine.Entity
 
 // The host handles every call needs; bundle them once instead of threading three
 // pointers through every signature. Any may be null (see the tolerance note).
@@ -3219,8 +3219,8 @@ namespace input {
     // snapshot is exactly what the events of the same frame were fired from —
     // including the pause/UI-only silence: an action that is silenced reads as
     // released, not as whatever the keyboard says. NOTE the frame order: both
-    // apps run the text scripts' onUpdate BEFORE the player host ticks, so a
-    // poll from onUpdate sees the PREVIOUS frame's actions; the events are
+    // apps run the text scripts' onTick BEFORE the player host ticks, so a
+    // poll from onTick sees the PREVIOUS frame's actions; the events are
     // always current. Empty (every query false/zero) outside a play session.
     struct ActionState
     {
@@ -3391,13 +3391,6 @@ uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row);
 // (throttled per row) and hands the 0 on, so the row does nothing.
 uint32_t widgetOrNone(Ctx& c, uint32_t widget, const char* row);
 
-// True for a registry id's namespace ("math" of "math.clamp") that the text
-// scripting frontends expose as horizon.<group>.<fn>. Lua (ScriptContext) and
-// Python (PyScriptBackend) MUST agree on this, or the same script works in one
-// language and not the other — hence one list, not one per backend. The flat
-// gameplay functions keep their ergonomic hand-written bindings until ScriptApi
-// is inverted onto HE::impl. NB: a packed vec3 (Color) param spreads as 4 numbers
-// (x, y, z, _) on this path. Widening the surface = adding a name to the list.
 // True for a row of the public engine API (Thema 360): its id is the C++ path
 // "Module.Submodule.fn", reached from Lua/Python as Engine.Module.Submodule.fn.
 bool isEngineApiId(std::string_view id);

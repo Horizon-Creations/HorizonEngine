@@ -676,7 +676,7 @@ TEST_CASE("docs bundle: the Quality Settings section exists, is the exact target
 	for (const Hit& h : lib.search("quality preset"))
 		found |= lib.pages()[h.page].sections[h.section].id == "quality";
 	CHECK(found);
-	CHECK(s.text.find("setQualityPreset") != std::string::npos);
+	CHECK(s.text.find("Engine.Settings.Graphics") != std::string::npos);
 }
 
 TEST_CASE("the shipped manual has a Hardware Info section (Thema 337)")
@@ -700,5 +700,5 @@ TEST_CASE("the shipped manual has a Hardware Info section (Thema 337)")
 	for (const Hit& h : lib.search("graphics card"))
 		found |= lib.pages()[h.page].sections[h.section].id == "hardware";
 	CHECK(found);
-	CHECK(s.text.find("horizon.hardware") != std::string::npos);
+	CHECK(s.text.find("Engine.Platform.Hardware") != std::string::npos);
 }

@@ -15,7 +15,7 @@
 // game polled the timers and fired OnTimer at its GameInstance; the editor's
 // play mode never polled them at all, so a timer.after in a graph worked in the
 // shipped build and did nothing in the preview — and neither application told
-// the Lua/Python scripts anything, although horizon.timer.after was already
+// the Lua/Python scripts anything, although the timer rows were already
 // theirs to call. This is the one place all of that happens now.
 //
 // Two receivers, in this order:

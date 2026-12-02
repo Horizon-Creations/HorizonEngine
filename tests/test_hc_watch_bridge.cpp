@@ -1,6 +1,6 @@
 // The OnChanged_<Var> bridge to the text languages
 // (docs/bind-to-variable-binding-plan.md §4.5, Thema 137 step 5): a Lua script
-// subscribes with horizon.hc.watch, the runtime reports the change at the
+// subscribes with Engine.Scripting.HorizonCode.watchVariable, the runtime reports the change at the
 // frame-end compare (Runtime::exchangeState), and HcWatchEvents — the same
 // dispatcher both applications point Runtime::onVariableChanged at — hands it
 // to onChanged_<Var>(self, source, old, new). Driven through the real Lua door

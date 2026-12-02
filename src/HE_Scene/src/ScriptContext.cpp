@@ -79,7 +79,7 @@ static const std::function<void()>* getQuit(lua_State* L)
 // assembled its own, and each one filled in the three handles the Lua registry
 // happens to hold. Everything else — audio, the entity host, the HorizonCode
 // runtime — silently stayed null, so those HE::impl rows returned their neutral
-// default and horizon.audio.* was a no-op in every Lua script ever written. One
+// default and every audio row was a no-op in every Lua script ever written. One
 // builder means the next row added to HE::impl works from Lua on the day it
 // lands, instead of the day someone notices.
 static HE::impl::Ctx apiCtx(lua_State* L)

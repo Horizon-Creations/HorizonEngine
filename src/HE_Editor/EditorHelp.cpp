@@ -5452,11 +5452,10 @@ namespace
 	  "Permissions page — the two are kept apart on purpose.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Name", "Rule name",
-	  "What the game's check names: anticheat.check(\"Damage\", value, player) "
-	  "finds the row called Damage. The engine cannot know what damage or loot "
-	  "means, so the game declares the value here once and asks about each "
-	  "claim with one call; a false answer means \"do not apply it\", and the "
-	  "score, report and log are already taken care of.",
+	  "The row's name. The engine cannot know what damage or loot means, so the "
+	  "game declares the value here once. The per-claim check that looked a row "
+	  "up by this name is not part of the 0.8 Engine API (it always allowed the "
+	  "claim); the table is kept for it.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Min", "Min",
 	  "The smallest value a single claim may carry. Anything below fails the "
@@ -5491,7 +5490,7 @@ namespace
 	// already running.
 	{ "Multiplayer/Default port", "Default port",
 	  "The port a host opens when nothing else names one — the editor's Play as "
-	  "Host, a packaged game started with --host, a script calling net.host "
+	  "Host, a packaged game started with --host, a script calling Engine.Net.Session.host "
 	  "without a number. 47824 is deliberately one above the port sessions "
 	  "announce themselves on, so a single firewall rule can name the pair.\n\n"
 	  "0 means \"let the system pick a free one\", which is what two instances on "
@@ -10075,8 +10074,8 @@ namespace
 	  "", "horizoncode#functions" },
 	{ "Script Variable/Save Game", "",
 	  "Part of the savegame. When an entity running this class has a Save State "
-	  "component, entity.saveState writes this variable's value into the active "
-	  "save and entity.applySavedState sets it back, by name. Unticked variables "
+	  "component, Storage.SaveGame.saveEntityState writes this variable's value into "
+	  "the active save and applyEntityState sets it back, by name. Unticked variables "
 	  "are never saved. An Object variable cannot be ticked: a reference points "
 	  "at something that exists only in this run — save a name or an id "
 	  "instead.",

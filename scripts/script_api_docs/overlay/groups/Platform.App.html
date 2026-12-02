@@ -1,0 +1,34 @@
+          <p>
+            The application around the game. <code>Platform.App</code> and its
+            neighbours <a href="#Platform-Window">Window</a>,
+            <a href="#Platform-Tray">Tray</a>, <a href="#Platform-Menu">Menu</a> and
+            <a href="#Platform-Notification">Notification</a> exist for desktop
+            applications built with the engine and need a host that provides each
+            piece. The exported application provides all of them; in the editor's Play
+            mode <code>quit</code> stops play mode, a second window is refused, and the
+            tray and notifications are not there. Their events (<code>onMenuItem(self,
+            id)</code>, <code>onTrayItem(self, id)</code>, <code>onWindowClosed(self,
+            window)</code>, <code>onWindowFocusChanged(self, focused)</code>) reach Lua
+            and Python like every other event.
+          </p>
+          <div class="callout warning">
+            <span class="callout-icon">▲</span>
+            <p>
+              <strong>Known issue: from Lua and Python only <code>App.quit</code>
+              reaches the host.</strong> A script's call carries the application's quit
+              handler and none of its window, menu, tray, autostart or notification
+              services, in the exported application as well. Every other function of
+              these submodules logs “no … bound by the host” and does nothing, or
+              answers its empty value: a Window that is not valid, a size of (0, 0),
+              <code>false</code>. <code>requestRedraw</code> is silent.
+              <a href="#Platform-Window-Window-show"><code>Window.show</code></a> works,
+              it needs only the widgets. Build window chrome, menus and the tray from a
+              HorizonCode graph for now.
+            </p>
+          </div>
+          <ul>
+            <li>
+              <code>setAutostart</code> needs the project permission <em>Run other
+              programs</em>; reading <code>isAutostartEnabled</code> needs none.
+            </li>
+          </ul>

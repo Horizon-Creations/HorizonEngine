@@ -6174,7 +6174,7 @@ float mod(float a, float b)
     if (b != 0.0f) return std::fmod(a, b);
     // The result stays 0 (not the NaN fmod would give), but a zero divisor is
     // said: the same row backs the HorizonCode Modulo node (both backends)
-    // and horizon.math.mod in Lua and Python, so one line here covers every
+    // and Engine.Core.Math.mod in Lua and Python, so one line here covers every
     // frontend (Lua's own `%` is language semantics and stays as it is).
     // Under Script like the rest of the API — a
     // HorizonCode caller is attributed to its node by the exec site, not by

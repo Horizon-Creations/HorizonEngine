@@ -6253,7 +6253,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 	}
 
 	// Kept here: this editor's access labels and the "who can call this" hint are
-	// widget-specific (horizon.callWidgetFunction, not Lua/Python).
+	// widget-specific (UI.Widget.callFunction, not a script's own function).
 	case NT::FunctionEntry:
 	{
 		// Through a scratch buffer, so the Call + Return nodes can be renamed with

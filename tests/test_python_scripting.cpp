@@ -2120,7 +2120,7 @@ TEST_CASE("ScriptContext: registry-driven Engine.World.Water physics rows (Pytho
 
 // The manual's Python water example (Systems, Water Physics) in its event form: the entry
 // arrives as onEnterWater(entity, speed, position) on every script instance. (The Lua one is in
-// test_water_api.cpp.) The website's text still polls and has to follow (docs step).
+// test_water_api.cpp.) The editor's manual (EditorDeps/Docs/he-docs.json) carries this text.
 static const char* kPyManualSplash = R"py(import Engine
 
 class Splash(Engine.Scripting.Behavior):

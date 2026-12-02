@@ -14,7 +14,7 @@ class ContentManager;
 // the exposed API surface identical across languages by construction.
 //
 // Entity ids are the raw entt handle as uint32 (what scripts see as
-// self.entityId / self.entity_id). Invalid ids are tolerated: getters return
+// the id of self.entity, an Engine.Entity). Invalid ids are tolerated: getters return
 // neutral defaults, setters are no-ops.
 namespace ScriptApi
 {

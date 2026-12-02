@@ -48,7 +48,7 @@ ContentManager* g_content = nullptr;
 // site assembled its own from the three file-statics above, and everything else
 // — audio, the entity host, the HorizonCode runtime — silently stayed null. The
 // HE::impl rows reading those then returned their neutral default, so
-// horizon.audio.* was a no-op in every Python script ever written. One builder
+// every audio row was a no-op in every Python script ever written. One builder
 // means the next row added to HE::impl works from Python on the day it lands.
 //
 // The services are NOT file-statics here: this plugin has no channel through

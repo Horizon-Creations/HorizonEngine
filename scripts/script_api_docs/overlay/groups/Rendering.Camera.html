@@ -1,0 +1,49 @@
+          <p>
+            The camera the picture comes from, and the camera rig that moves it.
+            Only <code>setRigTarget</code> and <code>blendTo</code> take an entity:
+            everything acts on the <strong>main camera</strong>, the one marked
+            <em>Main</em>, or the first camera in the level when none is. The rig
+            functions act on that camera's Camera Rig component; without one
+            (<code>hasRig()</code> is <code>false</code>) they do nothing and read 0.
+          </p>
+          <ul>
+            <li>
+              <strong>Position and rotation are the camera's own transform.</strong>
+              <code>position</code> and <code>rotation</code> read it and the setters
+              write it, relative to the camera's parent. A camera parented under an
+              entity at (10, 0, 0) and sitting 5 m behind it reads
+              <code>(0, 2, 5)</code>, not <code>(10, 2, 5)</code>. For a camera at the
+              top of the hierarchy that is the world position. While a rig drives
+              the camera it rewrites the transform every frame, so
+              <code>setPosition</code>/<code>setRotation</code> last until the next
+              frame; <code>setFov</code> stays.
+            </li>
+            <li>
+              <strong>Rig settings are enums</strong>
+              (<code>Engine.Rendering.Camera.CameraRigMode.ThirdPerson</code>,
+              <code>CameraTargetYawMode</code>, <code>CameraBlendCurve</code>).
+              <code>addYawPitch</code> clamps the pitch to
+              the rig's limits (by default −80° to 75°) but lets the yaw run past 360.
+              <code>setLagSpeeds</code> turns negative speeds into 0.
+              <code>setArmLength</code> takes a negative length as it is, which puts
+              the camera in front of the target.
+            </li>
+            <li>
+              <strong>Shake moves the transform, the FOV kick does not.</strong>
+              <code>playShake</code> takes a <code>ShakePreset</code>
+              (<code>Small</code>, <code>Medium</code>, <code>Large</code>,
+              <code>Explosion</code>), <code>playShakeAsset</code> an authored Camera
+              Shake asset; both answer a <code>CameraShake</code> handle with
+              <code>stop()</code> and <code>isPlaying()</code>, invalid when there is
+              no rig. The rig writes the shaken pose into the camera's transform, so
+              <code>position</code> and <code>rotation</code> jitter while a shake
+              runs. A FOV kick is added on top of the field of view and
+              <code>fov</code> keeps answering the authored value.
+            </li>
+            <li>
+              <strong>Blending.</strong> <code>blendTo(camera, seconds, curve)</code>
+              makes that camera the main one at once, so from the next call on the
+              other functions act on it. The ease itself needs a Camera Rig on the
+              camera blended to; without one, or with 0 seconds, it is a cut.
+            </li>
+          </ul>

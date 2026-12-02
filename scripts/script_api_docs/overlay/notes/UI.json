@@ -1,0 +1,77 @@
+{
+  "_comment": "Hand-written additions per row id of UI, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "UI.Hud.setText": {
+    "note": "Only a UI Text element takes it; on any other element it does nothing.",
+    "examples": {
+      "file": "level_clock",
+      "lua": "local M = {}\nlocal LIMIT = 90   -- seconds for the level\n\n-- This script sits on the HUD's UI Text entity.\nfunction M.onBeginPlay(self)\n    self.left = LIMIT\nend\n\nfunction M.onTick(self, dt)\n    if self.left <= 0 then return end\n    self.left = math.max(0, self.left - dt)\n    local hud = self.entity:hud()\n    hud:setText(string.format(\"%d:%02d\", self.left // 60, math.floor(self.left) % 60))\n    if self.left < 10 then\n        hud:setColor(1, 0.25, 0.2, 1)   -- a colour is four numbers\n    end\n    if self.left == 0 then\n        hud:setVisible(false)\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nLIMIT = 90  # seconds for the level\n\n# This script sits on the HUD's UI Text entity.\nclass LevelClock(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.left = LIMIT\n\n    def onTick(self, dt):\n        if self.left <= 0:\n            return\n        self.left = max(0.0, self.left - dt)\n        hud = self.entity.hud()\n        hud.setText(\"%d:%02d\" % (self.left // 60, int(self.left) % 60))\n        if self.left < 10:\n            hud.setColor(1, 0.25, 0.2, 1)   # a colour is four numbers\n        if self.left == 0:\n            hud.setVisible(False)\n"
+    }
+  },
+  "UI.Hud.setColor": {
+    "note": "From Lua and Python the colour is four numbers: <code>e:hud():setColor(1, 0.5, 0, 1)</code>."
+  },
+  "UI.Hud.setVisible": {
+    "note": "In Lua a missing <code>visible</code> reads as <code>false</code> and hides the element."
+  },
+  "UI.Hud.setSize": {
+    "note": "Not checked: a negative size is stored as it is."
+  },
+  "UI.Hud.setMaterialParam": {
+    "note": "From Lua and Python the value is four numbers."
+  },
+  "UI.Cursor.isPointerOverUI": {
+    "note": "It asks the widget layer, and is <code>true</code> the whole time a widget dialog (<a href=\"#UI-Widget-showModal\">showModal</a>) is open, wherever the pointer is."
+  },
+  "UI.WidgetElement.addChild": {
+    "note": "The child is a live <code>Widget</code> like any other: its <code>element</code> and <code>callFunction</code> work on it, and the parent widget's <code>removeChild</code> takes it out again."
+  },
+  "UI.Widget.setListCount": {
+    "note": "A negative count becomes 0. The script that created the widget hears <code>onRowBind(self, element, item)</code> for each row the list puts up."
+  },
+  "UI.Widget.setListSelected": {
+    "note": "An index at or past the count changes nothing and still answers <code>true</code>."
+  },
+  "UI.WidgetElement.animate": {
+    "note": "<code>ok</code> is <code>false</code> when the element has no such property of that type. From Lua and Python pass every argument, the ease included."
+  },
+  "UI.WidgetElement.animateColor": {
+    "note": "From Lua and Python the colour is four numbers: <code>card:animateColor(Engine.UI.WidgetProperty.Color, 1, 0, 0, 1, 0.5, Engine.UI.UIEase.Linear)</code>."
+  },
+  "UI.WidgetElement.animateVec2": {
+    "note": "From Lua and Python the point is an <code>Engine.Vec2</code> (two numbers work too)."
+  },
+  "UI.Widget.playClip": {
+    "note": "A clip name the widget does not carry answers <code>false</code>."
+  },
+  "UI.Widget.showModal": {
+    "note": "The script that created the widget hears <code>onDismissed(self, widget)</code> when the dialog closes.",
+    "examples": {
+      "file": "pause_dialog",
+      "lua": "local M = {}\nlocal MENU = \"UI/pause_menu.hasset\"   -- a widget with an element called \"Panel\"\n\nfunction M.onBeginPlay(self)\n    -- Made here, so this script is the one that hears the widget's events.\n    self.menu = Engine.UI.Widget.create(MENU)   -- starts hidden; id 0 if the asset is missing\nend\n\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Pause\" or self.paused or self.menu.id == 0 then return end\n    self.paused = true\n    Engine.Core.Time.pause()\n    Engine.UI.Cursor.setVisible(true)\n    -- A dialog: dims the game, takes the input, closes on Escape or Back.\n    self.menu:showModal()\n    local panel = self.menu:element(\"Panel\")\n    local opacity = Engine.UI.WidgetProperty.RenderOpacity\n    panel:animate(opacity, 0, 0, Engine.UI.UIEase.Linear)\n    panel:animate(opacity, 1, 0.2, Engine.UI.UIEase.OutQuad)\nend\n\n-- Escape, Back, Close Top Layer or hide(): the dialog was closed.\nfunction M.onDismissed(self, widget)\n    if widget.id ~= self.menu.id then return end\n    self.paused = false\n    Engine.Core.Time.resume()\n    Engine.UI.Cursor.setVisible(false)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nMENU = \"UI/pause_menu.hasset\"   # a widget with an element called \"Panel\"\n\nclass PauseMenu(Engine.Scripting.Behavior):\n    paused = False\n\n    def onBeginPlay(self):\n        # Made here, so this script is the one that hears the widget's events.\n        self.menu = Engine.UI.Widget.create(MENU)   # starts hidden; 0 if the asset is missing\n\n    def onInputPressed(self, player, action):\n        if action != \"Pause\" or self.paused or not self.menu:\n            return\n        self.paused = True\n        Engine.Core.Time.pause()\n        Engine.UI.Cursor.setVisible(True)\n        # A dialog: dims the game, takes the input, closes on Escape or Back.\n        self.menu.showModal()\n        panel = self.menu.element(\"Panel\")\n        opacity = Engine.UI.WidgetProperty.RenderOpacity\n        panel.animate(opacity, 0, 0, Engine.UI.UIEase.Linear)\n        panel.animate(opacity, 1, 0.2, Engine.UI.UIEase.OutQuad)\n\n    def onDismissed(self, widget):\n        # Escape, Back, Close Top Layer or hide(): the dialog was closed.\n        if widget != self.menu:\n            return\n        self.paused = False\n        Engine.Core.Time.resume()\n        Engine.UI.Cursor.setVisible(False)\n"
+    }
+  },
+  "UI.Theme.setPreference": {
+    "examples": {
+      "file": "theme_toggle",
+      "lua": "local M = {}\n\n-- Store the PREFERENCE, not the mode: System is a rule that follows the desktop.\nlocal function nextPreference(p)\n    local P = Engine.UI.ThemePreference\n    if p == P.System then return P.Light end\n    if p == P.Light then return P.Dark end\n    return P.System\nend\n\nfunction M.onBeginPlay(self)\n    local Prefs, Theme = Engine.Storage.Prefs, Engine.UI.Theme\n    -- Prefs keeps numbers as floats; an enum wants an integer.\n    Theme.setPreference(math.floor(Prefs.number(\"theme\", Engine.UI.ThemePreference.System)))\n    Theme.setFontScale(Prefs.number(\"textScale\", 1))\nend\n\nfunction M.onInputPressed(self, player, action)\n    local Prefs, Theme = Engine.Storage.Prefs, Engine.UI.Theme\n    if action == \"CycleTheme\" then\n        local pref = nextPreference(Theme.preference())\n        Theme.setPreference(pref)\n        Prefs.setNumber(\"theme\", pref)\n        local dark = Theme.mode() == Engine.UI.ThemeMode.Dark\n        Engine.Core.Log.info(\"theme preference \" .. pref .. \", showing \" .. (dark and \"Dark\" or \"Light\"))\n    elseif action == \"BiggerText\" or action == \"SmallerText\" then\n        local step = action == \"BiggerText\" and 0.25 or -0.25\n        Theme.setFontScale(Theme.fontScale() + step)   -- kept in 0.5..3\n        Prefs.setNumber(\"textScale\", Theme.fontScale())\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass ThemeToggle(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        Prefs, Theme = Engine.Storage.Prefs, Engine.UI.Theme\n        # Prefs keeps numbers as floats; an enum wants an int.\n        Theme.setPreference(int(Prefs.number(\"theme\", Engine.UI.ThemePreference.System)))\n        Theme.setFontScale(Prefs.number(\"textScale\", 1))\n\n    def onInputPressed(self, player, action):\n        Prefs, Theme, P = Engine.Storage.Prefs, Engine.UI.Theme, Engine.UI.ThemePreference\n        if action == \"CycleTheme\":\n            # Store the PREFERENCE, not the mode: System is a rule that follows the desktop.\n            pref = {P.System: P.Light, P.Light: P.Dark}.get(Theme.preference(), P.System)\n            Theme.setPreference(pref)\n            Prefs.setNumber(\"theme\", pref)\n            dark = Theme.mode() == Engine.UI.ThemeMode.Dark\n            Engine.Core.Log.info(\"theme preference %d, showing %s\" % (pref, \"Dark\" if dark else \"Light\"))\n        elif action in (\"BiggerText\", \"SmallerText\"):\n            step = 0.25 if action == \"BiggerText\" else -0.25\n            Theme.setFontScale(Theme.fontScale() + step)   # kept in 0.5..3\n            Prefs.setNumber(\"textScale\", Theme.fontScale())\n"
+    }
+  },
+  "UI.Theme.mode": {
+    "note": "Dark where the desktop reports no preference."
+  },
+  "UI.Dialog.showMessage": {
+    "note": "A hidden run writes the text to the log instead."
+  },
+  "UI.Dialog.confirm": {
+    "note": "A hidden run answers <code>false</code>."
+  },
+  "UI.Dialog.openFile": {
+    "note": "The pick opens the path to the <a href=\"#Storage-FileSystem\">Storage.FileSystem</a> functions, not to <a href=\"#Storage-Database-open\">Storage.Database.open</a> or <a href=\"#Platform-Printing-toPdf\">Platform.Printing.toPdf</a>."
+  },
+  "UI.Dialog.pickFolder": {
+    "note": "The pick opens the folder to the <a href=\"#Storage-FileSystem\">Storage.FileSystem</a> functions, not to <a href=\"#Storage-Database-open\">Storage.Database.open</a> or <a href=\"#Platform-Printing-toPdf\">Platform.Printing.toPdf</a>."
+  }
+}

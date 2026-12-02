@@ -228,7 +228,7 @@ TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registr
     // so `& | ~ << >>` are language features and no bit32 bridge is needed —
     // if the vendored Lua ever went back to 5.2, this exec fails to PARSE.
     // Second: the same six operations the HorizonCode nodes use reach Lua as
-    // horizon.math.* through the registry, Int-typed, so a script can share
+    // Engine.Core.Math.* through the registry, Int-typed, so a script can share
     // flag constants with a graph and get bit-identical answers. Values are
     // read back as numbers: Lua's 64-bit integers cross lua_pushinteger /
     // lua_tointeger exactly, nothing rounds through a float on the way.
@@ -1012,7 +1012,7 @@ _G._found = found
 _G._json  = Engine.Core.Json.number('{"a":42}', 'a', 0)
 )lua";
 
-// horizon.datetime against Lua's own clock. The rows carried epoch seconds on
+// Engine.Core.DateTime against Lua's own clock. The rows carried epoch seconds on
 // Float pins, and a float steps in 128 s at today's epoch: now() came back up
 // to a minute off and second(t) was the second of a different instant.
 // 1758800007 is such an instant — (float) of it is 1758800000.

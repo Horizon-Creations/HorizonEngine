@@ -698,8 +698,8 @@ TEST_CASE("Water api (physics): the rows reach a Lua script as Engine.World.Wate
 }
 
 // The manual's Lua water example (Systems, Water Physics) in its event form: every script
-// instance hears every entry as onEnterWater(self, entity, speed, position). The website's text
-// still polls and has to follow (docs step).
+// instance hears every entry as onEnterWater(self, entity, speed, position). The editor's manual
+// (EditorDeps/Docs/he-docs.json) carries this text.
 static const char* kManualSplash = R"lua(local M = {}
 
 -- Rings and a log line where something heavy hits the water, and a wading check.

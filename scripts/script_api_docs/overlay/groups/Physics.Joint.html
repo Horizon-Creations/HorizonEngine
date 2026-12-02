@@ -1,0 +1,18 @@
+          <p>
+            Joints tie two rigid bodies together. The entity passed first owns the
+            joint and every other function is addressed to it, also as a method of its
+            joint view: <code>e:joint():setMotor(2, 50)</code>. Only the owner reports
+            <code>has</code>. The type is an <code>Engine.Physics.JointType</code>
+            (<code>Fixed</code>, <code>Point</code>, <code>Hinge</code>,
+            <code>Slider</code>, <code>Distance</code>); any other value is refused.
+            Joint anchors are local to their own entity. <code>setMotor</code> works
+            on a Hinge or Slider only and answers <code>false</code> otherwise.
+          </p>
+          <p>
+            A joint made at runtime is written to the owner's Joint component, the
+            same component the editor places, so it survives a save;
+            <code>remove</code> or a break removes it again. A break is reported once,
+            as the event <code>onJointBroken(self, a, b)</code> with both entities, to
+            the classes on both of them and to every Lua and Python script (see
+            <a href="#events">Events</a>).
+          </p>

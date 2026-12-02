@@ -6,7 +6,7 @@
 // This one is not. `HE::impl::registry()` already describes every gameplay
 // function the engine has — id, category, typed params, typed results, the
 // exec/pure split and a thunk that calls it — and five places already walk that
-// table to build something (Lua's `horizon.<group>.<fn>`, Python's twin, the
+// table to build something (Lua's `Engine.<Module>.<Submodule>.<fn>`, Python's twin, the
 // graph editor's add menu, the node reference, the palette). This is the sixth
 // reader, and it turns a row into an `McpTool`: name from `id`, description from
 // `NodeDocs::engineCall`, inputSchema from `params`, handler = JSON → Values →

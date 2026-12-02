@@ -1,0 +1,34 @@
+          <p>
+            Which player drives which character. The engine creates one
+            <code>Engine.Player</code> per local player at the start of play: an
+            instance of the project's Player class when it has one, a bare engine
+            Player when not. Project Settings <em>Local players</em> sets how many
+            (couch co-op). A character a player can possess is an
+            <code>Engine.PlayerCharacter</code>, an instance of a
+            <em>PlayerCharacter</em> class. Both are object handles, not entities;
+            an invalid handle means "none".
+          </p>
+          <ul>
+            <li>
+              <code>localPlayer(0)</code> is player 1; <code>localCount</code> says
+              how many there are. <code>localCharacter()</code> is what player 1
+              possesses.
+            </li>
+            <li>
+              A player drives one character and a character has one player:
+              <code>p:possess(character)</code> releases the player's previous
+              character and takes the new one away from any other player.
+              <code>character:controllerOf()</code> answers who drives it. A player
+              class hears <code>onPossessed</code> and
+              <code>onCharacterDestroyed</code>, where it respawns.
+            </li>
+          </ul>
+          <p>
+            A Lua or Python script is not a player, so possession does not decide
+            which script hears input: the input events reach every script, once per
+            local player, with that player as their first argument
+            (<code>onInputPressed(self, player, action)</code>, see
+            <a href="#events">Events</a>). What possession changes is which character
+            class receives the player's input events, and which character the camera
+            rig follows.
+          </p>

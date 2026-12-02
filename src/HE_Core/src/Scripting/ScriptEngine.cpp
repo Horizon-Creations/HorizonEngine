@@ -43,7 +43,7 @@ std::string scriptLogLine(const std::string& message)
 bool parseScriptErrorLocation(const std::string& message, ScriptErrorLocation& out)
 {
 	// Looking for `<script>:<line>:` — the first one. The wrapper text around it
-	// ("Compile error in script 'x': ", "... failed in onUpdate(): ") has colons
+	// ("Compile error in script 'x': ", "... failed in onTick(): ") has colons
 	// of its own, but none of them is followed by digits and another colon, so
 	// the scan can simply walk every ':' and test what follows.
 	const std::size_t n = message.size();

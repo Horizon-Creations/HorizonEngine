@@ -1462,7 +1462,7 @@ TEST_CASE("ui shot: the generated node reference")
 #endif
 	HE::Ed::NodeReference::install(lib);
 
-	DocsPanel::openTopic("horizoncode-nodes#physics.addImpulse");
+	DocsPanel::openTopic("horizoncode-nodes#Physics.Body.addImpulse");
 	const he_ui::Image img = shoot("node-reference", W, H, 4,
 	                               [&](int) { DocsPanel::draw(host); });
 	REQUIRE(img.valid());
@@ -1471,7 +1471,7 @@ TEST_CASE("ui shot: the generated node reference")
 	// A generated sky row: the biggest family on the page, and the one a reader
 	// is most likely to land on first. One input or one output and nothing else,
 	// which is the narrowest a node preview ever gets.
-	DocsPanel::openTopic("horizoncode-nodes#env.getCycleSeconds");
+	DocsPanel::openTopic("horizoncode-nodes#World.Environment.cycleSeconds");
 	const he_ui::Image env = shoot("node-reference-env", W, H, 4,
 	                               [&](int) { DocsPanel::draw(host); });
 	REQUIRE(env.valid());
@@ -1506,7 +1506,7 @@ TEST_CASE("docs reader: the sidebar's groups belong to the user once it has land
 #endif
 	HE::Ed::NodeReference::install(lib);
 
-	DocsPanel::openTopic("horizoncode-nodes#physics.addImpulse");
+	DocsPanel::openTopic("horizoncode-nodes#Physics.Body.addImpulse");
 	CHECK(DocsPanel::navigatingGroups());
 
 	int frames = 0;
@@ -1543,7 +1543,7 @@ TEST_CASE("docs reader: an F1 that was already answered is not toggled back shut
 
 	ImGui::NewFrame();
 	CHECK_FALSE(DocsPanel::openedThisFrame());
-	DocsPanel::openTopic("horizoncode-nodes#physics.addImpulse");
+	DocsPanel::openTopic("horizoncode-nodes#Physics.Body.addImpulse");
 	CHECK(DocsPanel::isOpen());
 	// Within the same frame the editor's F1 block must stand down.
 	CHECK(DocsPanel::openedThisFrame());

@@ -286,7 +286,8 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 10. done — AntiCheat + Storage (save, prefs, fs, db), step 10
 11. done — Platform (hardware, app, window, clipboard, process, print), step 11
 12. done — Scripting (hc, events), step 12. Checkpoint.
-13. done — HE::api, C ABI, horizon.* root, step 13. 14. Step 11: docs + release notes.
+13. done — HE::api, C ABI, horizon.* root, step 13.
+14. done — docs + release notes (website text waits for the owner's go).
 
 ### Done: Settings module, step 4c
 - **Rows (35):** `Settings.{save,reset}`; `Settings.Graphics.*` (11: level/setLevel, value/setValue, renderScale/setRenderScale, isAutoQuality/setAutoQuality, autoQualityLevel, recommendedLevel(+Reason)); `Settings.Audio.{setVolume,volume,buses}`; `Settings.Display.*` (7: window mode, resolution, availableResolutions, VSync); `Settings.Controls.*` (10: stick deadzone/look/invert and the mouse twins, the owner follow-up). Headers `Engine/Settings/*.h`, `Engine/Audio/AudioBus.h`; impl `src/Engine/Settings.cpp`.
@@ -421,3 +422,11 @@ One writer at a time in this worktree (shared EngineApi.cpp/kNames/HcNodeDocs/Sc
 - **Remap:** no load-time old-id remap existed; the "now X" hints (`replacementHint`) stay.
 - **Open:** docs/website/release notes are item 14.
 - **Follow-up (fixed tick, reload):** `GameLoop`'s fixed-rate update is back as the lifecycle hook FixedTick: HC event "Fixed Tick" (on Object), `Scripting::Object::onFixedTick`, Lua/Python `onFixedTick(self, dt)`; `HE::runFixedTicks` (HorizonScene/FixedTick.h) drives every live runtime object and text script at `ProjectGameSettings::fixedTimestep`/`maxFixedSteps` (defaults 1/60 s, 5: the old ApplicationConfig's) in the game and the editor's Play; `kNativeClassAbi` 8. `GameLogicLoader::reload(path, runtime)` releases every instance of the library's classes before the unload (OnShutdown / OnLevelUnloaded / Destruct) and rebuilds it under its id from the new library after (OnInit / OnLevelLoaded / Construct + BeginPlay for Entity classes); a class the new library lacks leaves the instance bare.
+
+### Done: docs and release notes, item 14
+- **Reference generator** `scripts/script_api_docs/` ported: `dump_engine_api.cpp` dumps the public rows (845, with handle form/member, typeNames) and `engineEvents()` (67); `gen_reference.py` writes one section per submodule, an Events section held to the dump, the module tables in the GEN blocks. Overlay rewritten for the new ids: `sections/conventions.html`, `events.json`, `notes/<Module>.json`, `groups/<Module.Submodule>.html` (old `notes.json`, `flat.json`, `callbacks.json`, group intros and `coverage.py` removed). Always pass `--docs` unless writing the real Website checkout is intended.
+- **Editor manual** `EditorDeps/Docs/he-docs.json`: pages regenerated from the edited website copy, merged section by section with the committed bundle (it carries sections the website never published: rendering#hardware, systems#water-physics, materials#water, ...); their old-API text fixed by hand. `test_docs_library`, `test_ui_shot` topics on the new ids.
+- **Docs:** `docs/engine-api-migration-2026-12.md`, `docs/release-notes-0.8.0-engine-api.md`, `docs/examples/trail_walker.lua`; stale comments naming `horizon.*` in src/tests.
+- **Website:** not edited; the edited pages, a patch and per-section notes are handed to the owner (11 pages).
+- **Trap:** do not regenerate the bundle with `scripts/build_docs_bundle.py` alone until the bundle-only sections are on the website: it would drop them. Merge per section instead (the item 14 report has the recipe).
+- **Flags found while writing:** Platform App/Window/Tray/Menu/Notification functions do nothing from Lua/Python (the script Ctx builders bind only quit; reported by a docs agent from source, not re-checked); no hosted session attaches the anti-cheat (`HostOptions::antiCheat` is never set), so it never runs in the exported game or Play as Host; Python `e.net().callClient(player, …)` passes the entity where the player belongs (`_HeView` vs `_he_rpc.callClient`); `Dialog.h` mentions a dialog permission that does not exist.

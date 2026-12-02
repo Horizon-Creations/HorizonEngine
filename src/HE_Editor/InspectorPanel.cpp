@@ -3581,7 +3581,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				trackEdit();
 			}
 			hint("Logical name matching ScriptEngine::loadScript(name, source). The script "
-			     "must export onStart(self) and/or onUpdate(self, dt). Ignored for a "
+			     "must export onBeginPlay(self) and/or onTick(self, dt). Ignored for a "
 			     "HorizonCode class.");
 			EditorWidgets::checkbox("Enabled", &s->enabled); trackEdit();
 
