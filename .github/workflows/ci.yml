@@ -418,6 +418,16 @@ jobs:
       # loopback, which spares a developer's desktop the Windows Firewall dialog
       # but skips the dual-stack and LAN-reachability tests. A hosted runner
       # asks nobody — NN-WS03 is a desktop, there it stays loopback.
+      # A whole run takes ~3 min; a he_tests process still alive after 10 is hung.
+      # Its stacks go into the log (test_scene_serializer hung on macOS only, after
+      # all its cases passed, and never on a desk machine).
+      - name: Sample a hanging test (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          nohup bash -c 'sleep 600; for p in $(pgrep -x he_tests); do
+            echo "=== he_tests $p: $(ps -o command= -p $p)"; sample $p 3 -mayDie 2>&1 | head -250; done' \
+            > "$RUNNER_TEMP/he_hang_sample.txt" 2>&1 &
+
       # --timeout: a test file that hangs (a modal dialog, a deadlock) fails after
       # 15 min with its name in the log, instead of holding the runner for hours.
       - name: Run tests
@@ -425,6 +435,10 @@ jobs:
         env:
           HE_NET_LOOPBACK_ONLY: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
         run: ctest --test-dir build --output-on-failure -j4 --timeout 900
+
+      - name: Stacks of a hanging test (macOS)
+        if: ${{ runner.os == 'macOS' && always() }}
+        run: cat "$RUNNER_TEMP/he_hang_sample.txt" 2>/dev/null || true
 
       # Layer meshes through the foliage instancing path on the two D3D backends
       # (Thema 180 Schritt 5): scripts/he_vk_imagetests.py's layer_meshes case with
