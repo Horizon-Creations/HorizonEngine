@@ -29,6 +29,10 @@ public:
     virtual void onDestruct() {}
     virtual void onBeginPlay() {}
     virtual void onTick(float deltaTime) { (void)deltaTime; }
+    // The project's fixed step (Project Settings > Game: fixed timestep, max
+    // steps per frame), zero or more times a frame, on every object; deltaTime
+    // is always that step.
+    virtual void onFixedTick(float deltaTime) { (void)deltaTime; }
 
     // Input.Actions' events (Input.md), for a class the input reaches: the Player,
     // the character it possesses, a text script's object. `player` is the local

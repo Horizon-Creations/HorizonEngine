@@ -156,7 +156,7 @@ std::string readme(const std::string& projectName)
 "\n"
 "| Base class | For | Typical events |\n"
 "|---|---|---|\n"
-"| `Engine::Scripting::GameInstance` | the app-wide object, across levels | `onInit`, `onShutdown` |\n"
+"| `Engine::Scripting::GameInstance` | the app-wide object, across levels | `onInit`, `onShutdown`, `onFixedTick` |\n"
 "| `Engine::World::LevelScript` | one level | `onLevelLoaded`, `onTick` |\n"
 "| `Engine::World::EntityObject` | an entity | `onBeginPlay`, `onTick`, `onCollisionEnter` |\n"
 "| `Engine::Gameplay::PlayerCharacter` | the body a player drives | the same, plus input |\n"

@@ -2331,6 +2331,58 @@ TEST_CASE("ScriptContext: backlog B forms in Python (tags, MoveSpace, Water, Eng
     CHECK(world.registry().get<TransformComponent>(hero).position.x == doctest::Approx(7.0f));
 }
 
+// The fixed tick (item 13 follow-up): onFixedTick(self, dt) in both languages,
+// driven by the same HE::runFixedTicks the game and the editor's Play call.
+// x counts the steps, y is the last dt.
+static const char* kPyFixedTick = R"py(
+import Engine
+
+class Fixed(Engine.Scripting.Behavior):
+    n = 0
+    def onFixedTick(self, dt):
+        self.n += 1
+        Engine.World.Transform.setPosition(self.entity, self.n, dt, 0.0)
+)py";
+
+static const char* kLuaFixedTick = R"lua(
+local M = {}
+function M.onFixedTick(self, dt)
+    self.n = (self.n or 0) + 1
+    Engine.World.Transform.setPosition(self.entity, self.n, dt, 0)
+end
+return M
+)lua";
+
+#include <HorizonScene/FixedTick.h>
+TEST_CASE("Fixed tick: Lua and Python scripts hear onFixedTick at the project's step, clamped")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyfixed",  kPyFixedTick,  HE::ScriptLanguage::Python));
+    REQUIRE(ctx.loadScript("luafixed", kLuaFixedTick, HE::ScriptLanguage::Lua));
+    const auto ePy  = makeEntity(world, "PyFixed");
+    const auto eLua = makeEntity(world, "LuaFixed");
+    ScriptContext::InstanceMap scripts;
+    scripts[static_cast<uint32_t>(ePy)]  = ctx.createInstance("pyfixed", ePy);
+    scripts[static_cast<uint32_t>(eLua)] = ctx.createInstance("luafixed", eLua);
+    for (const auto& [e, id] : scripts) REQUIRE(id != ScriptEngine::kInvalidInstance);
+
+    constexpr float kStep = 1.0f / 64.0f;
+    float accum = 0.0f;
+    CHECK(HE::runFixedTicks(accum, 0.05f, 1.0f, kStep, 5, nullptr, &ctx, scripts).steps == 3);
+    INFO("script said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    for (const auto e : { ePy, eLua })
+    {
+        CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(3.0f));
+        CHECK(world.registry().get<TransformComponent>(e).position.y == doctest::Approx(kStep));
+    }
+    // A stall: five steps (the cap), the rest dropped.
+    CHECK(HE::runFixedTicks(accum, 2.0f, 1.0f, kStep, 5, nullptr, &ctx, scripts).steps == 5);
+    for (const auto e : { ePy, eLua })
+        CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(8.0f));
+}
+
 #endif // HE_HAVE_PYTHON
 
 // Engine.Platform from a Python about box: the hardware facts with their enums,

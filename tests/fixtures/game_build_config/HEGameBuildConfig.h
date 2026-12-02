@@ -88,7 +88,9 @@ inline constexpr HE::GameBuildConfig kConfig = {
   },
   "game": {
     "cookStaticEntities": true,
+    "fixedTimestep": 0.01666666753590107,
     "localPlayers": 1,
+    "maxFixedSteps": 5,
     "splashEnabled": false,
     "splashImage": "",
     "splashSubtitle": "",

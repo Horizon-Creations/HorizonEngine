@@ -569,6 +569,8 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
         && game.splashSubtitle == o.game.splashSubtitle
         && game.cookStaticEntities == o.game.cookStaticEntities
         && game.localPlayers == o.game.localPlayers
+        && game.fixedTimestep == o.game.fixedTimestep
+        && game.maxFixedSteps == o.game.maxFixedSteps
         && nearlyEqual(shadows.distance, o.shadows.distance)
         && shadows.cascadeCount == o.shadows.cascadeCount
         && shadows.resolution == o.shadows.resolution
@@ -639,6 +641,11 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
 void ProjectSettings::clamp()
 {
     game.localPlayers = std::clamp(game.localPlayers, 1, ProjectGameSettings::kMaxLocalPlayers);
+    // NaN fails both comparisons of std::clamp: the default, not a step that never ticks.
+    if (!std::isfinite(game.fixedTimestep)) game.fixedTimestep = ProjectGameSettings{}.fixedTimestep;
+    game.fixedTimestep = std::clamp(game.fixedTimestep, ProjectGameSettings::kMinFixedTimestep,
+                                    ProjectGameSettings::kMaxFixedTimestep);
+    game.maxFixedSteps = std::clamp(game.maxFixedSteps, 1, ProjectGameSettings::kMaxFixedSteps);
     auto& s = shadows;
     s.distance     = std::clamp(s.distance, 1.0f, ProjectShadowSettings::kMaxDistance);
     s.cascadeCount = std::clamp(s.cascadeCount, 1, ProjectShadowSettings::kMaxCascades);
@@ -771,7 +778,9 @@ void ProjectSettings::toJson(json& out) const
                     { "splashImage",    game.splashImage },
                     { "splashSubtitle", game.splashSubtitle },
                     { "cookStaticEntities", game.cookStaticEntities },
-                    { "localPlayers",   game.localPlayers } };
+                    { "localPlayers",   game.localPlayers },
+                    { "fixedTimestep",  game.fixedTimestep },
+                    { "maxFixedSteps",  game.maxFixedSteps } };
 
     out["shadows"] = {
         { "distance",     shadows.distance },
@@ -889,6 +898,8 @@ void ProjectSettings::fromJson(const json& in)
         readString(g, "splashSubtitle", game.splashSubtitle);
         readBool  (g, "cookStaticEntities", game.cookStaticEntities);
         readNumber(g, "localPlayers",   game.localPlayers);
+        readNumber(g, "fixedTimestep",  game.fixedTimestep);
+        readNumber(g, "maxFixedSteps",  game.maxFixedSteps);
     }
     {
         const json& s = section(in, "shadows");

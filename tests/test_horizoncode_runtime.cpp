@@ -1366,9 +1366,11 @@ TEST_CASE("the engine class chain runs Object → Entity → the two player clas
 TEST_CASE("a class's event catalog is its whole chain, base first")
 {
     const auto object = engineClassEvents("");
-    REQUIRE(object.size() == 2);
+    REQUIRE(object.size() == 3);
     CHECK(std::string(object[0]) == "Construct");
     CHECK(std::string(object[1]) == "Destruct");
+    // The fixed step reaches every object (the Game Instance and a level script too).
+    CHECK(std::string(object[2]) == "FixedTick");
 
     // Entity is where the game lifecycle and the physics contacts start, and a
     // player class inherits both without restating either.

@@ -6199,7 +6199,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 				if (!st.gEvtNameEdit.empty() && used(st.gEvtNameEdit)) st.gEvtNameEdit = n->s; // reject dup
 				else { n->s = st.gEvtNameEdit; committed = true; }
 			}
-			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "Destruct" };
+			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "FixedTick", "Destruct" };
 			for (int k = 0; k < IM_ARRAYSIZE(kLifecycle); ++k)
 			{
 				if (k) ImGui::SameLine();
@@ -6208,7 +6208,7 @@ void drawGraphNodeDetails(State& st, AppContext& ctx)
 				if (ImGui::SmallButton(kLifecycle[k]))
 				{
 					n->s = kLifecycle[k]; st.gEvtNameEdit = n->s;
-					n->hasArg = (n->s == "Tick");
+					n->hasArg = (n->s == "Tick" || n->s == "FixedTick");
 					n->propType = PT::Float;
 					n->elem = 0;
 					committed = true;
@@ -6466,7 +6466,7 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 					if (gn.type == NT::Event && gn.elem == 0 && gn.s == nm) return true;
 				return false; };
 			bool eh = false;
-			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "Destruct" };
+			static const char* kLifecycle[] = { "PreConstruct", "Construct", "Tick", "FixedTick", "Destruct" };
 			for (const char* ev : kLifecycle)
 			{
 				if (!matches(ev, "Events")) continue;
@@ -6477,7 +6477,7 @@ void drawGraphCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 					const int id = addGraphNode(st, NT::Event, st.geState.addMenuGraphPos);
 					HC::Node* nn = st.graph.findNode(id);
 					nn->s = ev; nn->elem = 0;
-					nn->hasArg = std::string(ev) == "Tick";   // Tick carries dt
+					nn->hasArg = std::string(ev) == "Tick" || std::string(ev) == "FixedTick";   // both carry dt
 					nn->propType = PT::Float;
 					created = id; ImGui::CloseCurrentPopup();
 				}

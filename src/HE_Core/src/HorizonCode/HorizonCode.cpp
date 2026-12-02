@@ -138,7 +138,7 @@ void signatureInto(const Node& n, NodeSig& s)
         // name in here.
         if (n.hasArg)
         {
-            const bool perFrame = (n.s == "Tick" || n.s == "Update");
+            const bool perFrame = (n.s == "Tick" || n.s == "FixedTick" || n.s == "Update");
             s.dataOuts = { { perFrame ? "Delta Time" : "Value", n.propType, false, tn } };
         }
         // A widget's element event names its sender (eventElementPin).
@@ -2830,6 +2830,9 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "Construct",            "onConstruct",          P::Exec,   false },
         { "Destruct",             "onDestruct",           P::Exec,   false },
         { "Tick",                 "onTick",               P::Float,  false },
+        // The project's fixed step (Project Settings > Game, fixed timestep and
+        // max steps per frame): zero or more times a frame, on every object.
+        { "FixedTick",            "onFixedTick",          P::Float,  false },
         { "BeginPlay",            "onBeginPlay",          P::Exec,   false },
         { "OnClicked",            "onClicked",            P::Exec,   true  },
         { "OnPressed",            "onPressed",            P::Exec,   true  },
@@ -3063,11 +3066,13 @@ int eventElementPin(const Node& n)
 // Each row lists only what it ADDS to its base; engineClassEvents/Members walk
 // the chain. Entity is where the game lifecycle starts, because BeginPlay and
 // Tick only mean something for a class the world actually runs — a plain Object
-// is created and destroyed on demand by whoever holds its reference.
+// is created and destroyed on demand by whoever holds its reference. FixedTick is
+// the exception on Object: the fixed step reaches every live object (the Game
+// Instance and the level script included), as the old fixed-rate game logic did.
 const std::vector<EngineClassDesc>& engineClasses()
 {
     static const std::vector<EngineClassDesc> k = {
-        { "Object",           "",       { "Construct", "Destruct" }, {} },
+        { "Object",           "",       { "Construct", "Destruct", "FixedTick" }, {} },
         { "Entity",           "Object", { "BeginPlay", "Tick",
                                           "OnBeginOverlap", "OnEndOverlap",
                                           "OnCollisionEnter", "OnCollisionExit",

@@ -1,4 +1,5 @@
 #include <HorizonCode/HcCompiledLoader.h>   // native classes join the compiled-class table
+#include <HorizonCode/HorizonCodeRuntime.h>  // reload: live instances swap their objects
 #include "Application/GameLogicLoader.h"
 #include "Diagnostics/Logger.h"
 #include <cstdio>
@@ -93,10 +94,17 @@ void GameLogicLoader::unload()
 	}
 }
 
-bool GameLogicLoader::reload(const std::filesystem::path& dllPath)
+bool GameLogicLoader::reload(const std::filesystem::path& dllPath, HorizonCode::Runtime* runtime)
 {
+	std::vector<HorizonCode::Runtime::ReleasedCompiled> released;
+	if (runtime)
+		released = runtime->releaseCompiled([this](const std::string& key) {
+			return HorizonCode::compiledClasses().nativeOwnerOf(key) == this;
+		});
 	unload();
-	return load(dllPath);
+	const bool ok = load(dllPath);
+	if (runtime) runtime->restoreCompiled(released);
+	return ok;
 }
 
 bool GameLogicLoader::isLoaded() const { return m_lib.isLoaded(); }

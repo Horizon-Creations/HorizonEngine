@@ -1,4 +1,5 @@
 #include "HorizonCode/HorizonCodeRuntime.h"
+#include "HorizonCode/HcCompiledLoader.h"   // restoreCompiled: a reloaded library's classes
 #include <cstdint>
 #include <Diagnostics/Logger.h>
 #include <Types/TypeRegistry.h>   // Pull on Construct: struct member lookup
@@ -2063,6 +2064,77 @@ void Runtime::fireTick(InstanceId id, float dt)
     else runEventOnLevel(*i, id, "Tick", 0, Value::ofFloat(dt));
     static const EventId ev = eventId("Tick");
     dispatchToListeners(id, ev, "Tick", Value::ofFloat(dt));
+}
+
+void Runtime::fireFixedTick(InstanceId id, float dt)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    if (i->compiled) i->compiled->onFixedTick(dt);
+    else runEventOnLevel(*i, id, "FixedTick", 0, Value::ofFloat(dt));
+    static const EventId ev = eventId("FixedTick");
+    dispatchToListeners(id, ev, "FixedTick", Value::ofFloat(dt));
+}
+
+void Runtime::fireFixedTickAll(float dt)
+{
+    // Over a snapshot in creation order: a handler may create or destroy objects,
+    // and iterating m_insts across that would be undefined behaviour.
+    std::vector<InstanceId> ids;
+    ids.reserve(m_insts.size());
+    for (const auto& [id, inst] : m_insts) ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+    for (const InstanceId id : ids)
+        if (alive(id)) fireFixedTick(id, dt);
+}
+
+std::vector<Runtime::ReleasedCompiled>
+Runtime::releaseCompiled(const std::function<bool(const std::string& key)>& fromLibrary)
+{
+    std::vector<ReleasedCompiled> out;
+    for (const auto& [id, inst] : m_insts)
+        if (inst.compiled && inst.compiled->classKey() && fromLibrary(inst.compiled->classKey()))
+            out.push_back({ id, inst.compiled->classKey() });   // a copy: the literal lives in the library
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+
+    // Every teardown first, while every object is still whole: one may call another.
+    for (const ReleasedCompiled& r : out)
+    {
+        if (r.id == m_gameInstance) fireOnShutdown(r.id);
+        else if (classKeyOf(r.id).rfind("level:", 0) == 0) fireOnLevelUnloaded(r.id);
+        else fireDestruct(r.id);
+    }
+    for (const ReleasedCompiled& r : out)
+        if (Inst* i = find(r.id))
+        {
+            i->compiled.reset();   // the library's own deleter, while it is mapped
+            if (r.id == m_gameInstance) m_gameInstanceCompiled = nullptr;
+        }
+    return out;
+}
+
+void Runtime::restoreCompiled(const std::vector<ReleasedCompiled>& released)
+{
+    std::vector<InstanceId> rebuilt;
+    for (const ReleasedCompiled& r : released)
+    {
+        Inst* i = find(r.id);
+        if (!i) continue;
+        CompiledPtr fresh = compiledClasses().create(r.key);
+        if (!fresh) continue;
+        i->compiled = std::move(fresh);
+        i->compiled->bindContext(makeContext(r.id));
+        if (r.id == m_gameInstance) m_gameInstanceCompiled = i->compiled.get();
+        rebuilt.push_back(r.id);
+    }
+    // The start replays once every object is back, for the reason teardown ran first.
+    for (const InstanceId id : rebuilt)
+    {
+        if (id == m_gameInstance) { fireOnInit(id); continue; }
+        if (classKeyOf(id).rfind("level:", 0) == 0) { fireOnLevelLoaded(id); continue; }
+        fireConstruct(id);
+        if (instanceIsA(id, "Entity")) fireBeginPlay(id);
+    }
 }
 
 void Runtime::fireOnWindowFocusChanged(InstanceId id, bool focused)

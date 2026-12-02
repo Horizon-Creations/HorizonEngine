@@ -56,7 +56,7 @@ Conventions used here: no `get` prefix (HC display names keep it), `Entity` inst
 
 ## Events
 
-`Scripting::Events` keeps only the lifecycle hooks every object has: `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick`, plus the `Behavior` base class. All other events live in the module they come from (owner answer "Where events live"). The rows below keep the old Python/Lua/C ABI hooks for traceability; their New path already names the owning module, and rows that merge into an event point at it. Hooks are optional callbacks the engine invokes on a Lua/Python `Behavior`, a native module (native classes derive from the engine classes and override them) or a HorizonCode graph; Python hooks drop snake_case and match the Lua and HC spelling (`onX`).
+`Scripting::Events` keeps only the lifecycle hooks every object has: `onConstruct`, `onDestruct`, `onBeginPlay`, `onTick`, `onFixedTick` (item 13 follow-up), plus the `Behavior` base class. All other events live in the module they come from (owner answer "Where events live"). The rows below keep the old Python/Lua/C ABI hooks for traceability; their New path already names the owning module, and rows that merge into an event point at it. Hooks are optional callbacks the engine invokes on a Lua/Python `Behavior`, a native module (native classes derive from the engine classes and override them) or a HorizonCode graph; Python hooks drop snake_case and match the Lua and HC spelling (`onX`).
 
 | Event | Module |
 |---|---|
@@ -112,6 +112,7 @@ Conventions used here: no `get` prefix (HC display names keep it), `Entity` inst
 | event:Destruct | `onDestruct() -> exec, elem=false` | Engine::Scripting::Events::onDestruct | `onDestruct() -> void` | Destruct | keep | |
 | event:Tick | `onTick(Float) -> float payload, elem=false` | Engine::Scripting::Events::onTick | `onTick(deltaTime: float) -> void` | Tick | keep | Payload named `deltaTime`. Survivor for Python on_update. |
 | event:BeginPlay | `onBeginPlay() -> exec, elem=false` | Engine::Scripting::Events::onBeginPlay | `onBeginPlay() -> void` | BeginPlay | keep | Survivor for Python on_start. |
+| event:FixedTick | `onFixedTick(Float) -> float payload, elem=false` | Engine::Scripting::Events::onFixedTick | `onFixedTick(deltaTime: float) -> void` | FixedTick | new (done, item 13 follow-up) | Replaces the removed C ABI's fixed-rate `IGameLogic::onUpdate` (GameLoop). On class Object: every live object (Game Instance, level script, entities, players, widgets) and every Lua/Python Behavior, driven by `HE::runFixedTicks` at Project Settings > Game `fixedTimestep` (default 1/60 s) / `maxFixedSteps` (default 5), game time, in the game and the editor's Play. |
 
 ## Moved to other modules
 

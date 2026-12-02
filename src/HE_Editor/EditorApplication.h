@@ -23,6 +23,7 @@
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/RvtLandscape.h>   // RvtLandscape::DebugInfo (the Virtual Texture page's status)
 #include <HorizonScene/FixedStep.h>
+#include <HorizonScene/FixedTick.h>
 #include <HorizonScene/AudioEngine.h>
 #include <HorizonScene/AudioSystem.h>
 #include <HorizonScene/WeatherAudio.h>
@@ -770,6 +771,7 @@ private:
 	// asks for it, reset when it does not; shared_ptr so the type may stay incomplete here.
 	std::shared_ptr<HE::landscape::RvtLandscape> m_rvtLandscape;
 	float m_physicsAccum = 0.0f;
+	float m_fixedTickAccum = 0.0f;   // HE::runFixedTicks, reset with m_physicsAccum
 	// A split scene's cells, streamed around the play camera — the game's
 	// CellRuntime with the editor as its host (PlayCellStreaming.h). Made at the
 	// first Play, ended at every Stop before the edited scene is restored.

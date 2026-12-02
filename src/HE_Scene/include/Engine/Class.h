@@ -89,6 +89,7 @@ public:
     void onDestruct() override           { Scope s(m_ctx); m_obj.onDestruct(); }
     void onBeginPlay() override          { Scope s(m_ctx); m_obj.onBeginPlay(); }
     void onTick(float dt) override       { Scope s(m_ctx); m_obj.onTick(dt); }
+    void onFixedTick(float dt) override  { Scope s(m_ctx); m_obj.onFixedTick(dt); }
     void onInit() override
     {
         if constexpr (kGameInstance) { Scope s(m_ctx); m_obj.onInit(); }

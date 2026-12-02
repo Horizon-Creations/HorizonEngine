@@ -45,6 +45,7 @@ add_library(HorizonScene SHARED
     src/GameInstanceHost.cpp
     src/PlayerHost.cpp
     src/EntityHost.cpp
+    src/FixedTick.cpp
     src/AnimatorHost.cpp
     src/MovementSystem.cpp
     src/SceneSerializer.cpp

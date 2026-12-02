@@ -4464,6 +4464,11 @@ void EditorApplication::OnRender(float dt)
 				                  SequenceSystem::locksPlayerInput(m_editorWorld->registry()));
 				// Entity classes: Tick, plus reaping the ones whose entity is gone.
 				m_entityHost.tick(gameDt);
+				// Every object's Fixed Tick at the project's step, as in the game.
+				const HE::ProjectGameSettings& game = m_projectManager.currentProject().settings.game;
+				HE::runFixedTicks(m_fixedTickAccum, gameDt, HE::impl::time::timeScale(),
+				                  game.fixedTimestep, game.maxFixedSteps, &m_gameInstance.runtime(),
+				                  m_scriptContext.get(), m_scriptInstances);
 			}
 			// Script timers (horizon.timer.after / .every), the same drain the
 			// packaged game runs. Raw dt: a timer is a clock, and a game that
@@ -16721,6 +16726,7 @@ void EditorApplication::setPlayMode(bool play)
 		// differently from the build is not a preview.
 		m_entityHost.setPhysicsWorld(m_physicsWorld.get());
 		m_physicsAccum = 0.0f;
+		m_fixedTickAccum = 0.0f;
 
 		// Start audio for sources marked playOnStart — after the project's
 		// buses are in place (a script may have made more since the project
@@ -17088,6 +17094,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_landscapePhysics = nullptr;
 		m_physicsWorld.reset();
 		m_physicsAccum = 0.0f;
+		m_fixedTickAccum = 0.0f;
 
 		// Tear down scripts. The host services are withdrawn FIRST, and while the
 		// context that published them is still alive — the setter is a member,
@@ -18228,7 +18235,10 @@ bool EditorApplication::reloadGameLogic()
 	const std::filesystem::path lib = builtGameLogicPath();
 	if (lib.empty()) return false;
 
-	if (!logicLoader().reload(lib))
+	// The session's objects of the old library's classes (entity and player
+	// classes, the level script, the Game Instance's native part) all live in
+	// this runtime; they swap to the new code under their ids.
+	if (!logicLoader().reload(lib, &m_gameInstance.runtime()))
 	{
 		HE_LOG_ERROR(Editor, "%s",
 			("EditorApplication: game logic reload failed — nothing is loaded now (" +

@@ -52,6 +52,12 @@ public:
     // key — it IS the class, the generated one would be a stale export.
     void addNative(const CompiledClassEntry* entries, int count, const void* owner);
     void removeNative(const void* owner);
+    // The library a native key came from; null for a generated class or none.
+    const void* nativeOwnerOf(const std::string& key) const
+    {
+        const auto it = m_nativeOwner.find(key);
+        return it == m_nativeOwner.end() ? nullptr : it->second;
+    }
 
 private:
     HE::DynLib m_lib;

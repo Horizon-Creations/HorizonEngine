@@ -141,6 +141,22 @@ public:
     // it runs interpreted, was destroyed or never existed.
     CompiledInstance* compiledOf(InstanceId id) const;
 
+    // ── hot reload of a game library (GameLogicLoader::reload) ──────────────
+    // A native object's code, vtable and deleter live in its library, so none
+    // may outlive the unload. releaseCompiled runs while the old library is
+    // still mapped: every instance whose compiled class key `fromLibrary` claims
+    // hears its teardown (OnShutdown for the Game Instance, OnLevelUnloaded for
+    // a level script, Destruct for the rest) and loses its object. The INSTANCE
+    // stays, under the same id, so hosts, entities, watches, timers and refs to
+    // it are untouched. restoreCompiled, after the new library loaded, gives each
+    // a fresh object of its class and replays the start (OnInit / OnLevelLoaded /
+    // Construct, then BeginPlay for an Entity class), so Play goes on with the
+    // new code from a fresh state. A class the new library lacks leaves the
+    // instance bare: it answers nothing, like an engine-made Player.
+    struct ReleasedCompiled { InstanceId id; std::string key; };
+    std::vector<ReleasedCompiled> releaseCompiled(const std::function<bool(const std::string& key)>& fromLibrary);
+    void restoreCompiled(const std::vector<ReleasedCompiled>& released);
+
     // ── the scene entity an instance owns (Entity classes) ───────────────────
     // Deliberately an opaque uint32: HE_Core knows nothing about entt, and this
     // is the whole of what it needs to know. EntityHost (HE_Scene) sets it when
@@ -487,6 +503,11 @@ public:
     void fireDestruct(InstanceId id);
     void fireBeginPlay(InstanceId id);
     void fireTick(InstanceId id, float dt);
+    // One step of the project's fixed tick (HE::runFixedTicks): the one
+    // instance, or every live one (a snapshot, so a handler may create or
+    // destroy objects; what it creates hears the next step).
+    void fireFixedTick(InstanceId id, float dt);
+    void fireFixedTickAll(float dt);
     void fireOnInit(InstanceId id);
     void fireOnShutdown(InstanceId id);
     void fireOnWindowFocusChanged(InstanceId id, bool focused);

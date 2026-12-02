@@ -3976,6 +3976,12 @@
   ],
   "action": "keep"
  },
+ "event:FixedTick": {
+  "targets": [
+   "Scripting.Events.onFixedTick"
+  ],
+  "action": "new"
+ },
  "event:OnAnimationFinished": {
   "targets": [
    "UI.Widget.onAnimationFinished"

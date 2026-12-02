@@ -28,6 +28,7 @@
 #include <HorizonScene/LandscapeStamps.h>
 #include <HorizonScene/CellScripts.h>
 #include <HorizonScene/FixedStep.h>
+#include <HorizonScene/FixedTick.h>
 #include <HorizonScene/AudioEngine.h>
 #include <future>
 #include <HorizonScene/WeatherAudio.h>
@@ -187,6 +188,7 @@ private:
     // The Runtime Virtual Texture driver of the landscape (Thema 333 step 4). Made while the project setting (or HE_RVT=1) asks for it.
     std::shared_ptr<HE::landscape::RvtLandscape> m_rvtLandscape;
     float m_physicsAccum = 0.0f;
+    float m_fixedTickAccum = 0.0f;   // HE::runFixedTicks, reset with m_physicsAccum
     // App-level UI: the GameInstance's widgets live here (not in any world), so a
     // HUD created in OnInit exists before the first scene and survives scene
     // switches. Each world borrows it via setWidgetManager. Declared after

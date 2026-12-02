@@ -698,6 +698,22 @@ void drawGeneralPage(AppContext& ctx)
 	     "keyboard and mouse.");
 	ImGui::Spacing();
 
+	// ── Fixed tick ───────────────────────────────────────────────────────────
+	ImGui::SeparatorText("Fixed tick");
+	Row::dragFloat("Fixed timestep##fixedtimestep", &p.settings.game.fixedTimestep, 0.0005f,
+	               HE::ProjectGameSettings::kMinFixedTimestep, HE::ProjectGameSettings::kMaxFixedTimestep,
+	               "%.4f s");
+	commit |= ImGui::IsItemDeactivatedAfterEdit();
+	hint("The step of every object's Fixed Tick (onFixedTick), in game seconds. A frame runs as many "
+	     "whole steps as it holds, so the logic in there advances at the same rate whatever the frame "
+	     "rate. 0.0167 s (60 a second) is the default.");
+	commit |= Row::sliderInt("Max fixed steps##maxfixedsteps", &p.settings.game.maxFixedSteps, 1,
+	                         HE::ProjectGameSettings::kMaxFixedSteps);
+	hint("How many Fixed Ticks one frame may run before the rest of its time is dropped, so a long "
+	     "frame cannot pile up ever more catch-up work. Multiplied by the time scale when the game "
+	     "runs faster than real time.");
+	ImGui::Spacing();
+
 	// ── Startup scene ────────────────────────────────────────────────────────
 	// The manifest's, not the settings file's: the .heproj has carried it since
 	// the first project, and an export profile may still override it per build.

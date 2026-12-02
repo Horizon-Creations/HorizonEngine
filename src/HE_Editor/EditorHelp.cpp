@@ -103,7 +103,8 @@ namespace
 	  "", "rendering#cameras" },
 	{ "Component/Script", "Script",
 	  "Runs a Lua or Python script on this entity: onBeginPlay once, onTick every "
-	  "frame. Properties the script exposes appear below it.",
+	  "frame, onFixedTick at the project's fixed timestep (Project Settings). "
+	  "Properties the script exposes appear below it.",
 	  "", "scripting#attach" },
 	{ "Component/Terrain", "Terrain",
 	  "A generated landscape: a heightfield the size of the entity, split into "
@@ -5301,6 +5302,23 @@ namespace
 	  "and up read only their own gamepad, player 1 also the keyboard and mouse. "
 	  "Saved to Config/ProjectSettings.json.",
 	  "", "horizoncode#players" },
+	{ "Project General/Fixed timestep", "Fixed timestep",
+	  "The step of every object's Fixed Tick event (onFixedTick in C++, Lua and "
+	  "Python), in game seconds. Each frame runs as many whole steps as its game "
+	  "time holds and carries the remainder, so logic in Fixed Tick advances at "
+	  "the same rate whatever the frame rate; a pause stops it. The default, "
+	  "0.0167 s (60 a second), is what a project without the setting uses.\n\n"
+	  "Saved to Config/ProjectSettings.json and used in the editor's Play and in "
+	  "the exported game alike.",
+	  "", "horizoncode#hosts" },
+	{ "Project General/Max fixed steps", "Max fixed steps",
+	  "How many Fixed Ticks one frame may run. A frame that holds more (a "
+	  "loading hitch, a breakpoint) runs this many and drops the rest of its "
+	  "time instead of carrying it, so a slow frame cannot snowball into ever "
+	  "more catch-up work. Multiplied by the time scale while the game runs "
+	  "faster than real time. Default 5.\n\n"
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#hosts" },
 	{ "Project General/Cook static entities", "Cook static entities",
 	  "On by default. When on, the export finds the meshes that never change while the game runs "
 	  "(no script, animation, physics body, replication or level of detail, and no "

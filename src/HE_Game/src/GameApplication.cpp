@@ -2295,6 +2295,7 @@ void GameApplication::startPhysics()
 	// previous one would spawn into freed memory.
 	m_entityHost.setPhysicsWorld(m_physicsWorld.get());
 	m_physicsAccum = 0.0f;
+	m_fixedTickAccum = 0.0f;
 }
 
 void GameApplication::startScripts()
@@ -3481,6 +3482,14 @@ void GameApplication::OnRender(float deltaTime)
 	// handing their bodies back as it notices them, rather than leaving them to
 	// step()'s own sweep a frame later.
 	m_entityHost.tick(gameDt);
+
+	// Every object's Fixed Tick, at the project's step, after the frame's Tick.
+	{
+		HE_PROFILE_SCOPE_N("FixedTick");
+		HE::runFixedTicks(m_fixedTickAccum, gameDt, HE::impl::time::timeScale(),
+		                  m_projectSettings.game.fixedTimestep, m_projectSettings.game.maxFixedSteps,
+		                  &m_gameInstance.runtime(), m_scriptContext.get(), m_scriptInstances);
+	}
 
 	// Latent HorizonCode flow (Delay nodes): resume expired continuations on
 	// the app-wide runtime (GameInstance + widgets + level + objects share it).

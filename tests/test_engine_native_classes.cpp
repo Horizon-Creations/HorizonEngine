@@ -91,11 +91,23 @@ public:
     }
 };
 
+// The fixed tick (item 13 follow-up): what the removed fixed-rate onUpdate did,
+// now a lifecycle hook of every object. A Game Instance, to show it reaches the
+// app-wide object and not only entity classes.
+class TestFixedTicker : public Engine::Scripting::GameInstance
+{
+public:
+    int   steps = 0;
+    float lastDt = 0.0f;
+    void onFixedTick(float deltaTime) override { ++steps; lastDt = deltaTime; }
+};
+
 } // namespace
 
 HE_ENGINE_CLASS(TestHero, "Content/Test/TestHero.hasset")
 HE_ENGINE_CLASS(TestWarden, "Content/Test/TestWarden.hasset")
 HE_ENGINE_CLASS(TestListener, "Content/Test/TestListener.hasset")
+HE_ENGINE_CLASS(TestFixedTicker, "Content/Test/TestFixedTicker.hasset")
 HE_IMPLEMENT_NATIVE_CLASSES()
 
 TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its typed events in context")
@@ -296,5 +308,71 @@ TEST_CASE("Native classes: a native subscriber hears onVariableChanged, and an O
     rt.exchangeState();
     CHECK(listener->object().calls == 2);
 
+    HorizonCode::compiledClasses().removeNative(&owner);
+}
+
+#include <HorizonScene/FixedTick.h>
+TEST_CASE("Fixed tick: steps per frame time, the max-steps clamp, a native Game Instance and a graph hear it")
+{
+    int count = 0, abi = 0;
+    const HorizonCode::CompiledClassEntry* rows = HE_NativeClasses(&count, &abi);
+    static int owner = 0;
+    HorizonCode::compiledClasses().addNative(rows, count, &owner);
+
+    using namespace HorizonCode;
+    Runtime rt;
+    CompiledPtr compiled = compiledClasses().create("Content/Test/TestFixedTicker.hasset");
+    REQUIRE(compiled);
+    auto* ticker = static_cast<Engine::detail::NativeInstance<TestFixedTicker>*>(compiled.get());
+    REQUIRE(rt.setGameInstanceCompiled(std::move(compiled)) != 0);
+
+    // A plain Object graph: Fixed Tick -> n = n + 1 (FixedTick is on Object).
+    Graph g;
+    {
+        Variable n; n.name = "n"; n.type = PinType::Int;
+        g.variables = { n };
+        Node ev;  ev.type = NodeType::Event; ev.s = "FixedTick"; ev.hasArg = true; ev.propType = PinType::Float;
+        const int e = g.addNode(std::move(ev));
+        Node get; get.type = NodeType::GetVariable; get.s = "n"; get.propType = PinType::Int;
+        const int gv = g.addNode(std::move(get));
+        Node one; one.type = NodeType::ConstInt; one.f[0] = 1.0f;
+        const int c = g.addNode(std::move(one));
+        Node add; add.type = NodeType::Add;
+        const int a = g.addNode(std::move(add));
+        Node set; set.type = NodeType::SetVariable; set.s = "n"; set.propType = PinType::Int;
+        const int s = g.addNode(std::move(set));
+        REQUIRE(g.connect(gv, 0, a, 0));
+        REQUIRE(g.connect(c, 0, a, 1));
+        REQUIRE(g.connect(a, 2, s, 2));
+        REQUIRE(g.connect(e, 0, s, 0));
+    }
+    const InstanceId obj = rt.add(std::move(g));
+    REQUIRE(obj != 0);
+
+    // A 1/64 s step (exact in binary): 0.05 s of game time holds three whole steps.
+    constexpr float kStep = 1.0f / 64.0f;
+    const ScriptContext::InstanceMap none;
+    float accum = 0.0f;
+    HE::FixedStepResult r = HE::runFixedTicks(accum, 0.05f, 1.0f, kStep, 4, &rt, nullptr, none);
+    CHECK(r.steps == 3);
+    CHECK_FALSE(r.dropped);
+    CHECK(ticker->object().steps == 3);
+    CHECK(ticker->object().lastDt == kStep);
+    CHECK(rt.getVariable(obj, "n").i == 3);
+
+    // A one-second stall: the cap (4 here), and the rest is dropped, not carried.
+    r = HE::runFixedTicks(accum, 1.0f, 1.0f, kStep, 4, &rt, nullptr, none);
+    CHECK(r.steps == 4);
+    CHECK(r.dropped);
+    CHECK(accum == 0.0f);
+    // …so the next ordinary frame is one step again; a paused frame (0 s) none.
+    CHECK(HE::runFixedTicks(accum, kStep, 1.0f, kStep, 4, &rt, nullptr, none).steps == 1);
+    CHECK(HE::runFixedTicks(accum, 0.0f, 1.0f, kStep, 4, &rt, nullptr, none).steps == 0);
+    // Twice real time doubles the cap, as for physics.
+    CHECK(HE::runFixedTicks(accum, 1.0f, 2.0f, kStep, 4, &rt, nullptr, none).steps == 8);
+    CHECK(ticker->object().steps == 16);
+    CHECK(rt.getVariable(obj, "n").i == 16);
+
+    rt.clear();
     HorizonCode::compiledClasses().removeNative(&owner);
 }

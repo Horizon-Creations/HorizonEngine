@@ -3,6 +3,8 @@
 #include "Platform/DynLib.h"
 #include <filesystem>
 
+namespace HorizonCode { class Runtime; }
+
 namespace HE {
 
 // Loads a game's C++ library (GameLogic.dll/.dylib/.so) and puts its native
@@ -30,8 +32,12 @@ public:
 
     // Hot-reload: unload + load in one step. Editor only. False if the new
     // library did not load; the old one is gone either way, which is the honest
-    // outcome: its code is what was just replaced on disk.
-    bool reload(const std::filesystem::path& dllPath);
+    // outcome: its code is what was just replaced on disk. With `runtime`, the
+    // live instances of this library's classes in it (the Game Instance's
+    // native part included) give up their objects before the unload and get
+    // fresh ones from the new library after it (Runtime::releaseCompiled /
+    // restoreCompiled), so a running Play goes on.
+    bool reload(const std::filesystem::path& dllPath, HorizonCode::Runtime* runtime = nullptr);
 
     bool isLoaded() const;
 

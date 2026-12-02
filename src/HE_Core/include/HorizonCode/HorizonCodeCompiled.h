@@ -167,6 +167,8 @@ public:
     virtual void onConstruct() { fireEvent("Construct", 0, Value{}); }
     virtual void onDestruct()  { fireEvent("Destruct", 0, Value{}); }
     virtual void onTick(float dt) { fireEvent("Tick", 0, Value::ofFloat(dt)); }
+    // The project's fixed step (Project Settings > Game), every object.
+    virtual void onFixedTick(float dt) { fireEvent("FixedTick", 0, Value::ofFloat(dt)); }
     virtual void onBeginPlay() { fireEvent("BeginPlay", 0, Value{}); }
     // Widget pointer/focus events.
     virtual void onClicked(int elem)    { fireEvent("OnClicked", elem, Value{}); }
@@ -426,6 +428,7 @@ struct CompiledClassEntry
 // 5: Object::onTrayItem/onMenuItem/onWindowClosed(const Window&)/onWindowFocusChanged (Platform).
 // 6: CompiledInstance::onVariableChanged/nativeObject, Object::onVariableChanged (Scripting).
 // 7: EntityObject::onRep/onRemoteCall, Scope moved to Engine::Scripting::HorizonCode (item 13).
-inline constexpr int kNativeClassAbi = 7;
+// 8: CompiledInstance::onFixedTick, Object::onFixedTick (item 13 follow-up).
+inline constexpr int kNativeClassAbi = 8;
 
 } // namespace HorizonCode

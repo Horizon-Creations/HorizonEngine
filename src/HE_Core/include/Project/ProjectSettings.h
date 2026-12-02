@@ -107,6 +107,19 @@ struct HE_API ProjectGameSettings
     // what every project made before the key existed loads as.
     int         localPlayers = 1;
     static constexpr int kMaxLocalPlayers = 8;
+
+    // ── Fixed tick ───────────────────────────────────────────────────────────
+    // Every object's onFixedTick (HE::runFixedTicks) runs at this step, in game
+    // seconds, in the game and the editor's Play: as many whole steps as a frame
+    // holds, at most maxFixedSteps of them (times the time scale); what is left
+    // over the cap is dropped, not carried. The defaults are what the removed
+    // ApplicationConfig fed the C++ game logic's fixed update, so a project
+    // file without the keys ticks as before.
+    float       fixedTimestep = 1.0f / 60.0f;   // s
+    int         maxFixedSteps = 5;
+    static constexpr float kMinFixedTimestep = 0.001f;
+    static constexpr float kMaxFixedTimestep = 1.0f;
+    static constexpr int   kMaxFixedSteps    = 100;
 };
 
 struct HE_API ProjectPhysicsSettings
