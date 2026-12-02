@@ -17,6 +17,9 @@ struct Row
 {
     const char* id;
     VV (*call)(HE::api::Ctx& ctx, const VV& args);
+    // The same call through the handle's C++ member form (HE::api::handleRoleOf:
+    // e.transform().forward()); null for a row that is no handle's member.
+    VV (*member)(HE::api::Ctx& ctx, const VV& args) = nullptr;
 };
 
 // Registry order, every row whose cppForm is not Thunk.

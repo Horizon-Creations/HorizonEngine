@@ -245,7 +245,33 @@ TEST_CASE("Engine API direct: same answer as invoke on a null Ctx")
         const VV direct = row->call(a, args);
         const VV viaInvoke = fn->invoke(b, args);
         checkSame(fn->id, direct, viaInvoke);
+        if (row->member)
+        {
+            HE::api::Ctx m;
+            checkSame(fn->id, row->member(m, args), viaInvoke);
+        }
     }
+}
+
+TEST_CASE("Engine API direct: every handle row is emitted in its C++ member form too (backlog C)")
+{
+    // hc_codegen --api-direct writes the call through the member as well
+    // (e.transform().forward()), so a hand-written member that is missing or
+    // typed differently stops the he_tests build, and the passes above compare
+    // its answer with invoke's.
+    size_t handleRows = 0, members = 0;
+    for (const he_api_direct::Row& r : he_api_direct::rows())
+    {
+        const HE::api::ApiFn* fn = HE::api::find(r.id);
+        REQUIRE(fn != nullptr);
+        const bool isMember = HE::api::handleRoleOf(*fn).form != HE::api::HandleForm::None;
+        INFO("row: " << r.id);
+        CHECK((r.member != nullptr) == isMember);
+        handleRows += isMember;
+        members += r.member != nullptr;
+    }
+    CHECK(members == handleRows);
+    CHECK(members >= 100);   // Entity, Transform, Body, Sound, Widget… not a token sample
 }
 
 TEST_CASE("Engine API direct: same answer as invoke on two identical worlds in lockstep")
@@ -261,8 +287,13 @@ TEST_CASE("Engine API direct: same answer as invoke on two identical worlds in l
     REQUIRE(static_cast<uint32_t>(probeA) == static_cast<uint32_t>(probeB));
     const int probe = static_cast<int>(static_cast<uint32_t>(probeA));
 
+    // World C takes each row's member form where it has one (the same call
+    // otherwise), so it stays the twin of A and B too.
+    HorizonWorld worldC;
+    REQUIRE(static_cast<uint32_t>(makeProbe(worldC)) == static_cast<uint32_t>(probeA));
     HE::api::Ctx a{ &worldA, nullptr, nullptr };
     HE::api::Ctx b{ &worldB, nullptr, nullptr };
+    HE::api::Ctx cm{ &worldC, nullptr, nullptr };
     // Two rounds: registry order puts most getters before their setter
     // (getPosition, then setPosition), so only the second round's getters read
     // what the first round's setters wrote. The destroying rows run once, at
@@ -280,6 +311,7 @@ TEST_CASE("Engine API direct: same answer as invoke on two identical worlds in l
         const VV direct = row->call(a, args);
         const VV viaInvoke = fn->invoke(b, args);
         checkSame(fn->id, direct, viaInvoke);
+        checkSame(fn->id, (row->member ? row->member : row->call)(cm, args), viaInvoke);
         ++ran;
         // How much of this pass is about the world at all: rows whose answer
         // here is not their null-Ctx answer.

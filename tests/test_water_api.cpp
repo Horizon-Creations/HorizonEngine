@@ -670,8 +670,8 @@ TEST_CASE("Water api (physics): the rows reach a Lua script as Engine.World.Wate
         "_G._lift = Engine.Entity.new(_G._box):water():buoyancy()\n"
         "W.disturb(2, 3, 1, 0.5)\n"
         // A list result is ONE table (the generic dispatcher used to hand back the number 0 for it).
-        "local es, ps = Engine.Physics.Query.raycastAll(0, 100, 0, 0, -1, 0, 1)\n"
-        "_G._jointLists = (type(es) == 'table' and type(ps) == 'table' and #es == 0 and #ps == 0) and 1 or 0\n";
+        "local hits = Engine.Physics.Query.raycastAll(0, 100, 0, 0, -1, 0, 1)\n"
+        "_G._jointLists = (type(hits) == 'table' and #hits == 0) and 1 or 0\n";
     const bool ran = ctx.engine().exec(script.c_str());
     INFO("lua said: " << ctx.engine().lastError());
     REQUIRE(ran);

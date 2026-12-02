@@ -3324,7 +3324,7 @@ struct ApiParam
     // words. Both ask this flag rather than keeping their own list.
     bool        selfDefault = false;
     // Enum pins: the registry key of the enum (HE::TypeRegistry, e.g.
-    // HE::kQualityLevelEnum). Empty for every other pin. A row's C++ signature
+    // "engine:Settings.Graphics.QualityLevel"). Empty for every other pin. A row's C++ signature
     // takes an `int` for it, and the Value carries the entry's number; the key is
     // what lets the graph editor draw the pin in the enum's name, offer its
     // entries on an unwired pin, and connect it to a Switch on Enum.

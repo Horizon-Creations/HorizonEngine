@@ -510,7 +510,7 @@ public:
     void fireOnBeginOverlap(InstanceId id, uint32_t other);
     void fireOnEndOverlap(InstanceId id, uint32_t other);
     // The public API's contact events: the enter with the Physics.Contact struct
-    // (point, normal, relativeVelocity), the exit with the other entity only.
+    // (point, normal, relativeVelocity, impulse), the exit with the other entity only.
     void fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact);
     void fireOnCollisionExit(InstanceId id, uint32_t other);
     // World.Water's events: which entity went in / came out, its speed through the

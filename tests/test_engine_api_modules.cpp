@@ -158,7 +158,7 @@ TEST_CASE("Engine API in generated C++: the enum argument is cast, the call is t
     REQUIRE(setRow != nullptr);
     CHECK(HE::api::cpp::callExpr(*setRow, "api", { "m" }) ==
           "Engine::Rendering::DLSS::Upscaling::setMode(static_cast<::Engine::Rendering::DLSS::DLSSUpscalingMode>(m))");
-    CHECK(HE::api::cpp::engineEnumCppType("engine:QualityLevel").empty());   // pre-360 key: stays int
+    CHECK(HE::api::cpp::engineEnumCppType("engine:HardwareProperty").empty());   // pre-360 key: stays int
 }
 
 // ── The caller's context and the Entity handle (Engine/Context.h) ────────────
@@ -339,6 +339,30 @@ TEST_CASE("Engine::Rendering::Camera: enums for the rig, a CameraShake handle fo
         s.stop();
         CHECK_FALSE(s.isPlaying());
         CHECK_FALSE(Cam::CameraShake::isPlaying(s));
+
+        // The presets form a scale: each one harder, slower and longer than the last.
+        auto instanceOf = [&](Engine::CameraShake h) -> HE::ShakeInstance {
+            for (const auto& i : world.registry().get<CameraRigComponent>(cam).shakes)
+                if (i.id == h.id()) return i;
+            FAIL("shake not on the rig");
+            return {};
+        };
+        HE::ShakeInstance prev{};
+        prev.posAmplitude = glm::vec3(0.0f);
+        prev.rotAmplitude = glm::vec3(0.0f);
+        prev.frequency = 1000.0f;
+        prev.duration = 0.0f;
+        for (auto p : { Cam::ShakePreset::Small, Cam::ShakePreset::Medium,
+                        Cam::ShakePreset::Large, Cam::ShakePreset::Explosion })
+        {
+            const HE::ShakeInstance i = instanceOf(Cam::playShake(p));
+            CHECK(i.posAmplitude.x > prev.posAmplitude.x);
+            CHECK(i.rotAmplitude.x > prev.rotAmplitude.x);
+            CHECK(i.frequency < prev.frequency);
+            CHECK(i.duration > prev.duration);
+            prev = i;
+        }
+        Cam::stopAllShakes();
     }
 
     // The registry: enum pins and results, the handle as an Int pin typed for the editor.
@@ -857,10 +881,10 @@ TEST_CASE("Engine::Physics: a query skips its excluded entities in C++, the regi
     const std::string script =
         "local Q = Engine.Physics.Query\n"
         "local top = Engine.Entity.new(" + std::to_string(top) + ")\n"
-        "local hit, e, p = Q.raycast(Engine.Vec3.new(0, 10, 0), Engine.Vec3.new(0, -1, 0))\n"
-        "_G._first = e.id\n"
-        "hit, e, p = Q.raycast(Engine.Vec3.new(0, 10, 0), Engine.Vec3.new(0, -1, 0), 100, 65535, { top })\n"
-        "_G._past = e.id; _G._py = p.y\n"
+        "local h = Q.raycast(Engine.Vec3.new(0, 10, 0), Engine.Vec3.new(0, -1, 0))\n"
+        "_G._first = h.entity.id\n"
+        "h = Q.raycast(Engine.Vec3.new(0, 10, 0), Engine.Vec3.new(0, -1, 0), 100, 65535, { top })\n"
+        "_G._past = h.entity.id; _G._py = h.point.y\n"
         "_G._has = top:body():hasBody() and 1 or 0\n"
         "_G._hinge = Engine.Physics.JointType.Hinge\n";
     const bool ran = ctx.engine().exec(script.c_str());

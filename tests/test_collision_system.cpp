@@ -8,6 +8,7 @@
 #include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
+#include <Engine/Class.h>   // Engine::detail::contactOf: the Contact as a native class reads it
 #include <cmath>
 
 static constexpr float kDt = 1.0f / 60.0f;
@@ -167,6 +168,11 @@ TEST_CASE("PhysicsWorld: collision exit fires exactly once when bodies separate"
     CHECK(std::abs(enterEvent.normal.y) == doctest::Approx(1.0f).epsilon(0.01));
     CHECK(glm::length(enterEvent.point) > 0.0f);
     CHECK(glm::length(enterEvent.relativeVelocity) > 1.0f);
+    // How hard: a fully elastic 1 kg box reverses its approach speed, so the floor
+    // hands it (1 + e)·m·v along the normal.
+    const float approach = std::abs(glm::dot(enterEvent.relativeVelocity, enterEvent.normal));
+    CHECK(approach > 1.0f);
+    CHECK(enterEvent.impulse == doctest::Approx(2.0f * 1.0f * approach).epsilon(0.1));
     REQUIRE(exitCount == 1);
 
     const uint32_t rawFloor = static_cast<uint32_t>(floor);
@@ -409,7 +415,7 @@ TEST_CASE("CollisionSystem: OnCollisionEnter carries two values, the other entit
     REQUIRE(sctx.engine().loadScript("contact",
         "local M = {}\n"
         "function M.onCollisionEnter(self, other, contact)\n"
-        "  _G._other = other.id; _G._ny = contact.normal[2]\n"
+        "  _G._other = other.id; _G._ny = contact.normal[2]; _G._imp = contact.impulse\n"
         "end\n"
         "return M\n"));
     const auto luaId = sctx.engine().createInstance("contact", static_cast<uint32_t>(floor));
@@ -424,10 +430,15 @@ TEST_CASE("CollisionSystem: OnCollisionEnter carries two values, the other entit
 
     CHECK(rt.getVariable(hc, "other").i == static_cast<int>(box));
     const Value contact = rt.getVariable(hc, "contact");
-    REQUIRE(contact.items.size() == 3);
+    REQUIRE(contact.items.size() == 4);
     CHECK(std::abs(contact.items[1].v3.y) == doctest::Approx(1.0f).epsilon(0.01));   // the flat floor's normal
     CHECK(glm::length(contact.items[2].v3) > 0.1f);   // the box arrived moving (Jolt reports the contact just before impact)
     CHECK(sctx.engine().getGlobalNumber("_ny") == doctest::Approx(contact.items[1].v3.y));   // the same contact
+    // A 1 kg box that stops on the floor (restitution 0): about m·v of impulse.
+    CHECK(contact.items[3].f > 0.5f * glm::length(contact.items[2].v3));
+    CHECK(contact.items[3].f < 2.0f * glm::length(contact.items[2].v3));
+    CHECK(sctx.engine().getGlobalNumber("_imp") == doctest::Approx(contact.items[3].f));
+    CHECK(Engine::detail::contactOf(contact).impulse == doctest::Approx(contact.items[3].f));
 }
 
 TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")

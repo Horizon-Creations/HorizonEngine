@@ -111,33 +111,9 @@ void noteEntryRename(EnumDef& def, size_t index, const std::string& oldName)
 
 namespace {
 
-// The engine's own enums (kQualityLevelEnum / kQualitySettingEnum): there from the
-// first call, back after clear(), and not writable by a project. Their values are
-// part of the contract with HE::QualityLevel / HE::QualitySetting
-// (Project/QualitySettings.h) — a graph that saved "Medium" saved 1.
-EnumDef builtinQualityLevel()
-{
-    EnumDef d;
-    d.name      = "QualityLevel";
-    d.assetPath = kQualityLevelEnum;
-    d.entries   = { { "Low", 0, {} }, { "Medium", 1, {} }, { "High", 2, {} },
-                    { "Ultra", 3, {} }, { "Custom", 4, {} } };
-    return d;
-}
-
-EnumDef builtinQualitySetting()
-{
-    EnumDef d;
-    d.name      = "QualitySetting";
-    d.assetPath = kQualitySettingEnum;
-    d.entries   = { { "Overall", 0, {} },          { "Shadows", 1, {} },
-                    { "AntiAliasing", 2, {} },     { "RenderResolution", 3, {} },
-                    { "AmbientOcclusion", 4, {} }, { "Reflections", 5, {} },
-                    { "GlobalIllumination", 6, {} }, { "RayTracedReflections", 7, {} },
-                    { "Textures", 8, {} },         { "Materials", 9, {} } };
-    return d;
-}
-
+// The engine's own enum HardwareProperty: there from the first call, back after
+// clear(), and not writable by a project. (QualityLevel/QualitySetting used to sit
+// here too; Engine::Settings::Graphics' HE_ENGINE_ENUMs replaced them, backlog C.)
 EnumDef builtinHardwareProperty()
 {
     EnumDef d;
@@ -163,6 +139,12 @@ StructDef builtinPhysicsContact()
         field.defaultValue = HorizonCode::Value::ofVec3(glm::vec3(0.0f));
         d.fields.push_back(std::move(field));
     }
+    // Appended, so the three vectors keep their places in a saved Contact value.
+    StructField impulse;
+    impulse.name = "impulse";
+    impulse.type = HorizonCode::PinType::Float;
+    impulse.defaultValue = HorizonCode::Value::ofFloat(0.0f);
+    d.fields.push_back(std::move(impulse));
     return d;
 }
 
@@ -223,7 +205,7 @@ struct TypeRegistry::Impl
     // Caller holds the lock (or is the constructor).
     void seedBuiltins()
     {
-        for (EnumDef d : { builtinQualityLevel(), builtinQualitySetting(), builtinHardwareProperty() })
+        for (EnumDef d : { builtinHardwareProperty() })
             enums[d.assetPath] = std::move(d);
         for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
         for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution(), builtinStreamingCell() }) structs[d.assetPath] = std::move(d);

@@ -712,6 +712,11 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			hint("Simulate rain/snow on the GPU (transform feedback).");
 	});
 
+	row("particledensity", "Effects", [&]{
+		Row::sliderFloat("Particle Density", &cfg.ParticleDensity, 0.1f, 1.0f, "%.2f");
+		hint("Share of every emitter's and the weather's particles that is drawn (the VFX quality).");
+	});
+
 	row("weathersound", "Effects", [&]{
 		EditorWidgets::checkbox("Weather Sounds in Edit Mode", &cfg.WeatherSoundInEditor);
 		hint("Hear the scene's weather (rain, wind, snow, storm, thunder) in the "
@@ -2640,6 +2645,7 @@ void render(AppContext& ctx, const ImVec2& pos, const ImVec2& size)
 			cfg.SSAOIntensity     = 1.0f;
 			cfg.SSAOMethod        = 0;
 			cfg.GpuParticles      = true;
+			cfg.ParticleDensity   = 1.0f;
 			cfg.WeatherSoundInEditor = true;
 			cfg.CollabLanDiscovery = true;
 			// Restore Defaults is the one path that can move CollabSyncLargeAssets

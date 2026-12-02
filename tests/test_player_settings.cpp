@@ -532,9 +532,14 @@ TEST_CASE("Player quality: the registry rows reach the store")
     call("Settings.Graphics.setRenderScale", { Value::ofFloat(0.5f) });
     CHECK(call("Settings.Graphics.renderScale")[0].f == doctest::Approx(0.5f));
     CHECK(rec.graphics.renderScale == doctest::Approx(0.5f));
-    // VFX has no fields yet: refused, and it reads as Custom.
-    CHECK_FALSE(call("Settings.Graphics.setLevel", { e(G::QualitySetting::VFX), e(G::QualityLevel::Low) })[0].b);
-    CHECK(call("Settings.Graphics.level", { e(G::QualitySetting::VFX) })[0].i == static_cast<int>(G::QualityLevel::Custom));
+    // Backlog C item 25: VFX is an area with a field; its level reaches the
+    // application's graphics like every other area's.
+    CHECK(call("Settings.Graphics.setLevel", { e(G::QualitySetting::VFX), e(G::QualityLevel::Low) })[0].b);
+    CHECK(call("Settings.Graphics.level", { e(G::QualitySetting::VFX) })[0].i == static_cast<int>(G::QualityLevel::Low));
+    CHECK(rec.graphics.particleDensity == doctest::Approx(0.25f));
+    CHECK(call("Settings.Graphics.value", { e(G::QualityField::particleDensity) })[0].f == doctest::Approx(0.25f));
+    CHECK(call("Settings.Graphics.setLevel", { e(G::QualitySetting::VFX), e(G::QualityLevel::High) })[0].b);
+    CHECK(rec.graphics.particleDensity == doctest::Approx(1.0f));
     CHECK(call("Settings.Graphics.recommendedLevel")[0].i != static_cast<int>(G::QualityLevel::Custom));
 
     // QualityField is the engine's field list, entry for entry.

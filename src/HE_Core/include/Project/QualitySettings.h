@@ -79,6 +79,8 @@ struct HE_API ProjectShadowSettings
     X(float, specularAAStrength,         1.0f,  SpecularAAStrength,        0.0,    2.0) \
     X(bool,  occlusionCulling,           false, OcclusionCulling,          0.0,    1.0) \
     X(bool,  gpuParticles,               true,  GpuParticles,              0.0,    1.0) \
+    /* VFX: the share of every emitter's and the weather's particles that is drawn */ \
+    X(float, particleDensity,            1.0f,  ParticleDensity,           0.1,    1.0) \
     /* Post-processing */ \
     X(bool,  bloomEnabled,               true,  BloomEnabled,              0.0,    1.0) \
     X(float, bloomThreshold,             1.0f,  BloomThreshold,            0.0,    10.0) \
@@ -133,7 +135,7 @@ struct HE_API ProjectShadowSettings
 //
 // Only fields that cost frame time or memory are in a preset (anti-aliasing,
 // render scale, SSAO/SSR on-off, SSR and GI quality, GI reflections, shadow
-// resolution/cascades/distance, texture and material quality). What the picture
+// resolution/cascades/distance, texture and material quality, particle density). What the picture
 // LOOKS like at equal cost — bloom, depth of field, motion blur, biases, render
 // path — is left to the project. Backends that lack a level ignore it
 // (docs/engine-quality-settings-2026-11-05.md has the per-backend table).
@@ -230,8 +232,9 @@ struct HE_API ProjectAutoQuality
 // ── One level per area ────────────────────────────────────────────────────────
 // What a HorizonCode graph, a script or a menu works with: not "shadow resolution
 // 2048" but "Shadows: Medium", and a Switch on Enum over the answer. The numbers
-// are the registry's built-in enums (Types/TypeRegistry.h, kQualityLevelEnum and
-// kQualitySettingEnum), entry for entry — QualityLevel equals QualityPreset.
+// are the public enums Engine::Settings::Graphics::QualityLevel/QualitySetting
+// (registry keys engine:Settings.Graphics.*), entry for entry — QualityLevel
+// equals QualityPreset.
 enum class QualityLevel : std::uint8_t { Low, Medium, High, Ultra, Custom };
 enum class QualitySetting : std::uint8_t
 {
@@ -245,8 +248,9 @@ enum class QualitySetting : std::uint8_t
     RayTracedReflections,  // GI reflections: on/off + quality + bounces
     Textures,              // texture quality
     Materials,             // material quality
+    VFX,                   // particles and weather particles: their density
 };
-inline constexpr int kQualitySettingCount = 10;
+inline constexpr int kQualitySettingCount = 11;
 
 HE_API const char* qualitySettingName(QualitySetting s);   // "Shadows", "Textures" …
 // The quality-field names (see above) one area is made of; empty for Overall.

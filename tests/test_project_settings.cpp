@@ -1151,6 +1151,23 @@ TEST_CASE("QualityPreset: a tag whose values have moved reads as Custom after cl
 	CHECK(loaded.graphics.preset == HE::QualityPreset::Custom);
 }
 
+TEST_CASE("QualityPreset: a file from before the VFX area keeps its preset (backlog C)")
+{
+	// Saved as Low before particleDensity existed: the key is missing, and the
+	// preset's own density fills it, so the project still reads Low.
+	HE::ProjectSettings low;
+	HE::applyQualityPreset(HE::QualityPreset::Low, low.graphics, low.shadows);
+	json j;
+	low.toJson(j);
+	CHECK(j["graphics"]["particleDensity"].get<float>() == doctest::Approx(0.25f));
+	j["graphics"].erase("particleDensity");
+	HE::ProjectSettings loaded;
+	loaded.fromJson(j);
+	CHECK(loaded.graphics.particleDensity == doctest::Approx(0.25f));
+	CHECK(loaded.graphics.preset == HE::QualityPreset::Low);
+	CHECK(HE::qualityLevelOf(HE::QualitySetting::VFX, loaded.graphics, loaded.shadows) == HE::QualityLevel::Low);
+}
+
 TEST_CASE("QualityPreset: toJson/fromJson keeps the tag and the new fields; names parse case-insensitively")
 {
 	HE::ProjectSettings a;

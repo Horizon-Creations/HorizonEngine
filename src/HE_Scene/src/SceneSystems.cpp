@@ -58,8 +58,9 @@ namespace {
 constexpr int kDefaultPrecipCap = 20000;
 int getWeatherPrecipCap(const WeatherComponent* wc, bool isSnow)
 {
-    if (!wc) return kDefaultPrecipCap;
-    return isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    const int cap = !wc ? kDefaultPrecipCap : isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    // The VFX quality thins the weather like every emitter (ParticleSystem::density).
+    return static_cast<int>(std::lround(static_cast<float>(std::max(0, cap)) * ParticleSystem::density()));
 }
 
 // Build the GPU precipitation parameters from the EnvironmentComponent (the single

@@ -606,6 +606,31 @@ static int lua_engine_dispatch(lua_State* L)
             args.push_back(luaToStructValue(L, idx++, 0, p.typeName));
             continue;
         }
+        // A Color: a table ({r, g, b, a} or {1, 0.5, 0}), or, as the row's LAST
+        // parameter, 1..4 numbers (Material.setParam(e, "Roughness", 0.7), the
+        // flat setMaterialParam's form). Missing components are 0, as they were.
+        if (engineRow && p.type == HorizonCode::PinType::Color && !p.isArray &&
+            (lua_istable(L, idx) || &p == &fn->params.back()))
+        {
+            float rgba[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            if (lua_istable(L, idx))
+            {
+                const char* names[4] = { "r", "g", "b", "a" };
+                for (int k = 0; k < 4; ++k)
+                {
+                    lua_getfield(L, idx, names[k]);
+                    if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_rawgeti(L, idx, k + 1); }
+                    rgba[k] = static_cast<float>(lua_tonumber(L, -1));
+                    lua_pop(L, 1);
+                }
+                ++idx;
+            }
+            else
+                for (int k = 0; k < 4 && lua_type(L, idx) == LUA_TNUMBER; ++k)
+                    rgba[k] = static_cast<float>(lua_tonumber(L, idx++));
+            args.push_back(HorizonCode::Value::ofColor({ rgba[0], rgba[1], rgba[2], rgba[3] }));
+            continue;
+        }
         args.push_back(luaReadValue(L, idx, p.type));
     }
     const std::vector<HorizonCode::Value> res = fn->invoke(c, args);
@@ -1093,6 +1118,35 @@ static void registerEngineApi(lua_State* L)
         src += "do\n"
                "  local B = Engine.Audio and Engine.Audio.AudioBus\n"
                "  if B then setmetatable(B, { __call = function(_, name) return B.AudioBus(name) end }) end\n"
+               "end\n";
+        // A query's hit is ONE Engine.Physics.Query.RaycastHit table, fields as in
+        // C++ (Physics.md), hit=false on a miss; raycastAll a list of them. The rows
+        // keep their six pins (five lists) for HorizonCode.
+        src += "do\n"
+               "  local Q = Engine.Physics and Engine.Physics.Query\n"
+               "  if Q then\n"
+               "    local function hitOf(hit, e, p, n, d, l)\n"
+               "      return { hit = hit, entity = e, point = p, normal = n, distance = d, layer = l }\n"
+               "    end\n"
+               "    Q.RaycastHit = function(t) t = t or {}\n"
+               "      return hitOf(t.hit or false, t.entity or Engine.Entity.new(0), t.point or Engine.Vec3.new(0, 0, 0),\n"
+               "                   t.normal or Engine.Vec3.new(0, 0, 0), t.distance or 0, t.layer or 0) end\n"
+               "    for _, name in ipairs({ 'raycast', 'sphereCast', 'boxCast', 'capsuleCast' }) do\n"
+               "      local f = Q[name]\n"
+               "      if f then Q[name] = function(...) return hitOf(f(...)) end end\n"
+               "    end\n"
+               "    local all = Q.raycastAll\n"
+               "    if all then Q.raycastAll = function(...)\n"
+               "      local es, ps, ns, ds, ls = all(...)\n"
+               "      local out = {}\n"
+               "      for i = 1, #es do\n"
+               "        local p, n = ps[i], ns[i]\n"
+               "        out[i] = hitOf(true, Engine.Entity.new(es[i]), Engine.Vec3.new(p[1], p[2], p[3]),\n"
+               "                       Engine.Vec3.new(n[1], n[2], n[3]), ds[i], ls[i])\n"
+               "      end\n"
+               "      return out\n"
+               "    end end\n"
+               "  end\n"
                "end\n";
         if (luaL_dostring(L, src.c_str()) != LUA_OK)
         {
@@ -1795,12 +1849,6 @@ bool ScriptContext::callOnUIEvent(ScriptEngine::InstanceId id, UIScriptEvent ev)
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onUIEvent", b->callOnUIEvent(rawId(id), ev));
-}
-
-bool ScriptContext::callOnTimer(ScriptEngine::InstanceId id, int handle)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
-    HE_SCRIPT_CALL("onTimer", b->callOnTimer(rawId(id), handle));
 }
 
 bool ScriptContext::callOnCheatDetected(ScriptEngine::InstanceId id, int reportId)

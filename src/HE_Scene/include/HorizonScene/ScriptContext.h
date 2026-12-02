@@ -118,9 +118,6 @@ public:
     // action, x, y), the same spelling in Lua and Python — come through callRpc
     // (PlayerHost::tick), to every text-script instance of the session.
 
-    // onTimer(self, handle) / on_timer — a horizon.timer.after or .every came
-    // due. Every instance hears every timer; the handle tells them apart.
-    bool callOnTimer(ScriptEngine::InstanceId id, int handle);
     // onCheatDetected(self, reportId) / on_cheat_detected — the anti-cheat made
     // a report, or the host sent this client a notice. Every instance hears
     // every report; horizon.anticheat.report* say whom it concerns.

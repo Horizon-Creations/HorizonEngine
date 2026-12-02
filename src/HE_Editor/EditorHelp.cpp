@@ -4822,6 +4822,10 @@ namespace
 	  "Simulate rain and snow on the GPU. Far more drops for the same frame time; "
 	  "it needs a backend that can do it, and falls back quietly where it cannot.",
 	  "", "rendering#weather" },
+	{ "Preferences/Effects/Particle Density", "",
+	  "How many of the particles every emitter and the weather would spawn are drawn: 1 is "
+	  "all of them, 0.25 a quarter. The VFX quality area's one value; Low and Medium lower it.",
+	  "", "rendering#weather" },
 	{ "Preferences/Effects/Weather Sounds in Edit Mode", "",
 	  "Hear the scene's weather (rain, wind, snow, storm, thunder) in the edit-mode "
 	  "viewport as well as in Play. Turn it off when a rain loop is in the way; the "

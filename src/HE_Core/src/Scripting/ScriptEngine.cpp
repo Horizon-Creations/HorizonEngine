@@ -275,9 +275,6 @@ bool ScriptEngine::callOnAnimationNotifyBegin(InstanceId id, const std::string& 
 bool ScriptEngine::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
 { return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
 
-bool ScriptEngine::callOnTimer(InstanceId id, int handle)
-{ return callIntegerMethod(id, "onTimer", handle); }
-
 bool ScriptEngine::callOnCheatDetected(InstanceId id, int reportId)
 { return callIntegerMethod(id, "onCheatDetected", reportId); }
 

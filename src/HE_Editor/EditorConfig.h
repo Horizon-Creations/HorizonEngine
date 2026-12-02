@@ -212,6 +212,9 @@ struct EditorConfig
 	// instead of the CPU pool. Default on; the backend's supportsGpuParticles gates it
 	// (GL + Metal = yes, so it's the path used unless the user turns it off).
 	bool  GpuParticles  = true;
+	// The VFX quality (Settings::Graphics, area VFX): the share of every emitter's and
+	// the weather's particles that is drawn. 1 = all of them (High, Ultra).
+	float ParticleDensity = 1.0f;
 
 	// Weather sounds (rain, wind, thunder …) in the edit-mode viewport, not just in
 	// Play. On by default — the weather is part of the scene you are editing, and

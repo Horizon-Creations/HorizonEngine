@@ -1937,7 +1937,7 @@ HE_HC_VALUE_EVENT(fireOnWindowClosed, "OnWindowClosed", int,
 HE_HC_VALUE_EVENT(fireOnHttpResponse, "OnHttpResponse", int,
                   onHttpResponse(elem, v), Value::ofInt(v))
 HE_HC_VALUE_EVENT(fireOnTimer, "OnTimer", int,
-                  onTimer(elem, v), Value::ofInt(v))
+                  onTimer(elem, v), eventArgs({ timerValue(v) }))
 HE_HC_VALUE_EVENT(fireOnFileChanged, "OnFileChanged", const std::string&,
                   onFileChanged(elem, v), Value::ofString(v))
 HE_HC_VALUE_EVENT(fireOnLinkClicked, "OnLinkClicked", const std::string&,

@@ -264,7 +264,7 @@ TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: misses when no physics w
 
     CHECK(ctx.engine().exec(R"lua(
         local hit = Engine.Physics.Query.raycast(0, 5, 0,  0, -1, 0,  10)
-        _G._hitIsNil = (hit == false) and 1 or 0
+        _G._hitIsNil = (hit.hit == false and hit.entity.id == 0 and hit.distance == 0) and 1 or 0
     )lua"));
     CHECK(ctx.engine().getGlobalNumber("_hitIsNil") == doctest::Approx(1.0));
 }
@@ -281,16 +281,24 @@ TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: answers the hit when a b
     ctx.setPhysicsWorld(&phys);
 
     CHECK(ctx.engine().exec(R"lua(
-        local hit, e, p, n, d = Engine.Physics.Query.raycast(0, 5, 0,  0, -1, 0,  10)
-        _G._gotHit  = hit and 1 or 0
-        _G._hitY    = p.y
-        _G._hitDist = d
-        _G._normY   = n.y
+        -- Backlog C item 21: ONE RaycastHit, fields as in C++.
+        local h = Engine.Physics.Query.raycast(0, 5, 0,  0, -1, 0,  10)
+        _G._gotHit  = h.hit and 1 or 0
+        _G._hitY    = h.point.y
+        _G._hitDist = h.distance
+        _G._normY   = h.normal.y
+        _G._entity  = h.entity:isValid() and 1 or 0
+        local all = Engine.Physics.Query.raycastAll(Engine.Vec3.new(0, 5, 0), Engine.Vec3.new(0, -1, 0), 10)
+        _G._allN    = #all
+        _G._allSame = (all[1].hit and all[1].entity.id == h.entity.id and all[1].point.y == h.point.y) and 1 or 0
     )lua"));
     CHECK(ctx.engine().getGlobalNumber("_gotHit")  == doctest::Approx(1.0));
     CHECK(ctx.engine().getGlobalNumber("_hitY")    == doctest::Approx(0.5).epsilon(0.1));
     CHECK(ctx.engine().getGlobalNumber("_hitDist") == doctest::Approx(4.5).epsilon(0.1));
     CHECK(ctx.engine().getGlobalNumber("_normY")   >  0.9);
+    CHECK(ctx.engine().getGlobalNumber("_entity")  == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_allN")    >= 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_allSame") == 1.0);
 }
 
 TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: hit is false on a miss")
@@ -306,7 +314,7 @@ TEST_CASE("ScriptContext::Engine.Physics.Query.raycast: hit is false on a miss")
 
     CHECK(ctx.engine().exec(R"lua(
         local hit = Engine.Physics.Query.raycast(100, 0, 0,  1, 0, 0,  100)
-        _G._missIsNil = (hit == false) and 1 or 0
+        _G._missIsNil = (hit.hit == false) and 1 or 0
     )lua"));
     CHECK(ctx.engine().getGlobalNumber("_missIsNil") == doctest::Approx(1.0));
 }

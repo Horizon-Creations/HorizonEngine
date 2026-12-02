@@ -10,8 +10,7 @@ namespace Engine::Settings::Graphics {
 // The values of HE::QualityLevel; Custom is what an area reads as once a single
 // value moved off every level, and a no-op for the setters.
 HE_ENGINE_ENUM(QualityLevel, "Settings.Graphics", Low, Medium, High, Ultra, Custom)
-// The areas of HE::QualitySetting in its order, plus VFX (particles, weather
-// particles, trails), which has no fields yet.
+// The areas of HE::QualitySetting, in its order (VFX: particles and weather particles).
 HE_ENGINE_ENUM(QualitySetting, "Settings.Graphics", Overall, Shadows, AntiAliasing, RenderResolution,
                AmbientOcclusion, Reflections, GlobalIllumination, RayTracedReflections, Textures,
                Materials, VFX)
@@ -19,12 +18,12 @@ HE_ENGINE_ENUM(QualitySetting, "Settings.Graphics", Overall, Shadows, AntiAliasi
 HE_ENGINE_ENUM(QualityField, "Settings.Graphics", antiAliasing, renderScale, ssaoEnabled, ssrEnabled,
                ssrQuality, giEnabled, giShadowQuality, giReflectionsEnabled, giReflQuality, giReflBounces,
                textureQuality, materialQuality, bloomEnabled, dofEnabled, motionBlurEnabled,
-               shadowDistance, shadowCascades, shadowResolution)
+               shadowDistance, shadowCascades, shadowResolution, particleDensity)
 
 // What the area reads as now (Overall: the preset).
 QualityLevel level(QualitySetting area);
 // Writes the area from the level's row (Overall: every area, turns automatic
-// quality off). False for VFX, which has no fields yet.
+// quality off).
 bool setLevel(QualitySetting area, QualityLevel level);
 // One value, clamped into the field's range (bools 0/1). Applies at once and
 // leaves the level and automatic quality alone. False for a non-finite value.

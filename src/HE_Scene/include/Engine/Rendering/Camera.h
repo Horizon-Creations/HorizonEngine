@@ -36,7 +36,7 @@ namespace Rendering::Camera {
 HE_ENGINE_ENUM(CameraRigMode, "Rendering.Camera", FirstPerson, ThirdPerson)
 HE_ENGINE_ENUM(CameraTargetYawMode, "Rendering.Camera", Free, Follow, FollowSmoothed)
 HE_ENGINE_ENUM(CameraBlendCurve, "Rendering.Camera", Linear, SmoothStep, EaseOut)
-// How hard playShake shakes. Provisional values (src/Engine/Rendering.cpp), still to be tuned.
+// How hard playShake shakes; the strengths and why are in src/Engine/Rendering.cpp.
 HE_ENGINE_ENUM(ShakePreset, "Rendering.Camera", Small, Medium, Large, Explosion)
 
 // The camera's LOCAL pose (relative to its parent); rotation in Euler degrees.

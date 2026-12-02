@@ -8,7 +8,7 @@
 #include <Engine/EngineTypes.h>
 #include <string>
 
-namespace Engine { class Entity; class Player; class HttpRequest; }
+namespace Engine { class Entity; class Player; class HttpRequest; class Timer; }
 namespace Engine::Net::Session { enum class DisconnectReason : int; }
 
 namespace Engine::Scripting {
@@ -64,6 +64,9 @@ public:
     // Net::Http's: a request this game started was answered (request.isDone()).
     // Reaches the Game Instance and the level script.
     virtual void onHttpResponse(const ::Engine::HttpRequest& request) { (void)request; }
+    // Core::Timer's: a timer this game started came due (a one-shot is gone by
+    // now). Reaches the Game Instance.
+    virtual void onTimer(const ::Engine::Timer& timer) { (void)timer; }
 };
 
 // The one app-wide object: lives across levels.

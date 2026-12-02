@@ -123,6 +123,7 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "motionBlurIntensity": 0.5,
     "motionBlurMax": 24.0,
     "occlusionCulling": false,
+    "particleDensity": 1.0,
     "qualityPreset": "Custom",
     "renderPath": 1,
     "renderScale": 1.0,

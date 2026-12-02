@@ -477,6 +477,10 @@ std::vector<SettingDesc> buildCatalog()
 	                    "gpuparticles", &EditorConfig::GpuParticles,
 	                    "Simulate rain/snow on the GPU instead of the CPU pool. The "
 	                    "backend gates it."));
+	t.push_back(floatRow("effects.particleDensity", "Particle Density", "Effects",
+	                     "particledensity", &EditorConfig::ParticleDensity, 0.1, 1.0,
+	                     "Share of every emitter's and the weather's particles that is drawn "
+	                     "(the VFX quality level)."));
 	t.push_back(boolRow("effects.weatherSoundInEditor", "Weather Sounds in Edit Mode", "Effects",
 	                    "weathersound", &EditorConfig::WeatherSoundInEditor,
 	                    "Hear the scene's weather (rain, wind, snow, storm, thunder) in the "

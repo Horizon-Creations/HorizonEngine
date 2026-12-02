@@ -27,6 +27,7 @@
 #include <HorizonScene/UICursorSDL.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/SceneSystems.h>
+#include <HorizonScene/ParticleSystem.h>   // the VFX quality's particle density
 #include <HorizonScene/RvtLandscape.h>
 #include <MaterialGraph/RvtSplit.h>   // matSetRvtEnabled
 #include <HorizonScene/RootMotion.h>
@@ -3552,6 +3553,8 @@ void GameApplication::OnRender(float deltaTime)
 		// now the world-systems tick alone — the renderer pushes moved out from
 		// under it when the app-mode branch turned out to be unreachable there.
 		HE_PROFILE_SCOPE_N("SceneSystemsTick");
+		// The VFX quality: the graphics the player's settings land in (host.applyQuality).
+		ParticleSystem::setDensity(m_projectSettings.graphics.particleDensity);
 		SceneSystems::tickWorld(*m_world, contentManager(), r, camPos, gameDt,
 		                        m_physicsWorld.get(), gpuParticles);
 		// The virtual texture of the landscape, after the terrain update of the tick: the exported config.json's switch on a

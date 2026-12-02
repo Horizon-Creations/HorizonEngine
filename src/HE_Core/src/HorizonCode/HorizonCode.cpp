@@ -2912,11 +2912,12 @@ const std::vector<EngineEventDesc>& engineEvents()
         // Which of the three happened is fs.exists/fs.size's answer, not the
         // event's: an event carries one value.
         { "OnFileChanged",        "onFileChanged",        P::String, true  },
-        // A timer came due. Int payload: the handle, because an event carries
-        // one value and "which timer" is the only part a graph cannot work out
-        // for itself. A one-shot has already stopped existing by the time this
-        // arrives; a repeating one is on its way round again.
-        { "OnTimer",              "onTimer",              P::Int,    true  },
+        // A timer came due. It carries the Timer (Core.Timer's handle), because
+        // "which timer" is the only part a graph cannot work out for itself. A
+        // one-shot has already stopped existing by the time this arrives; a
+        // repeating one is on its way round again. Args form, so the pin is typed.
+        { "OnTimer",              "onTimer",              P::Exec,   true,
+          { { "Timer", P::Int, false, "handle:Timer" } } },
         // A link inside a rich-text label was clicked. String payload: the id the
         // markup gave it (`<link=terms>`), because a label may hold several and
         // "which one" is the only question the graph has.

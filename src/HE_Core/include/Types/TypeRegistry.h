@@ -132,17 +132,12 @@ HE_API void noteEntryRename(EnumDef& def, size_t index, const std::string& oldNa
 // it names a type the engine defines (so a graph can switch on it and a script can
 // read it as horizon.enums.<Name>) and that no project can change, overwrite or
 // delete. The registry holds them from its first use and again after clear().
-//   QualityLevel    Low 0, Medium 1, High 2, Ultra 3, Custom 4 — the values of
-//                   HE::QualityPreset; Custom = "matches no level".
-//   QualitySetting  which area a quality row means: Overall, Shadows, AntiAliasing,
-//                   RenderResolution, AmbientOcclusion, Reflections,
-//                   GlobalIllumination, RayTracedReflections, Textures, Materials.
+// The public API's enums (HE_ENGINE_ENUM, e.g. engine:Settings.Graphics.QualityLevel)
+// are registered under the same prefix by HorizonScene.
 inline constexpr const char* kBuiltinTypePrefix   = "engine:";
-inline constexpr const char* kQualityLevelEnum    = "engine:QualityLevel";
-inline constexpr const char* kQualitySettingEnum  = "engine:QualitySetting";
 // HardwareProperty: which value a hardware row means (Diagnostics/HardwareInfo.h: CpuName, CpuCores, ... OnBattery).
 inline constexpr const char* kHardwarePropertyEnum = "engine:HardwareProperty";
-// Physics.Contact {point, normal, relativeVelocity: Vec3}: the payload of the public
+// Physics.Contact {point, normal, relativeVelocity: Vec3; impulse: Float}: the payload of the public
 // API's OnCollisionEnter (Engine::Physics::Contact in C++).
 inline constexpr const char* kPhysicsContactStruct = "engine:Physics.Contact";
 // Settings.Display.DisplayResolution {width, height: Int, refreshRate: Float}: one display

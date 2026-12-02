@@ -35,6 +35,7 @@
 #include <HorizonScene/WaterRipples.h>                  // … and the rings a script raises
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
+#include <HorizonScene/Components/MaterialComponent.h>   // Material.setParam short forms
 #include <filesystem>   // the save-backed container round trip needs a sandbox root
 #include <limits>
 #include <memory>
@@ -665,6 +666,110 @@ TEST_CASE("ScriptContext: a ParticleEmitter handle from an Entity, and Material 
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
     CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+}
+
+// Backlog C item 24: a Color from Python takes the short forms the flat
+// setMaterialParam had: 1..3 numbers (the rest 0) or a sequence.
+static const char* kPyMaterialShort = R"py(
+import horizon
+import Engine
+
+class Painter(horizon.Behavior):
+    def on_start(self):
+        e = Engine.World.Entity.findByName("Painted")
+        M = Engine.Rendering.Material
+        assert M.setParam(e, "K", 0.7) is True
+        assert abs(M.param(e, "K")[0] - 0.7) < 1e-5 and M.param(e, "K")[3] == 0.0
+        assert e.material().setParam("Tint", 0.3, 0.4, 0.5) is True
+        assert tuple(round(c, 3) for c in M.param(e, "Tint")) == (0.3, 0.4, 0.5, 0.0)
+        assert e.material().setParam("Tint", (0.6, 0.0, 0.1, 1.0)) is True
+        assert tuple(round(c, 3) for c in M.param(e, "Tint")) == (0.6, 0.0, 0.1, 1.0)
+        # Backlog C item 25: the VFX area has its field.
+        G = Engine.Settings.Graphics
+        assert G.setLevel(G.QualitySetting.VFX, G.QualityLevel.Low) is True
+        assert G.level(G.QualitySetting.VFX) == G.QualityLevel.Low
+        assert abs(G.value(G.QualityField.particleDensity) - 0.25) < 1e-5
+        Engine.World.Transform.setPosition(self.entity_id, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Material.setParam's Color short forms, and the VFX level (Python)")
+{
+    HE::api::settings::uninstall();
+    HE::api::settings::resetToDefaults();
+    ContentManager cm;
+    MaterialAsset mat;
+    mat.type = HE::AssetType::Material; mat.name = "scripted";
+    mat.graphParamNames = { "K", "Tint" };
+    mat.shaderParamData = { 0,0,0,0,  0,0,0,0 };
+    const HE::UUID matId = cm.registerMaterial(std::move(mat));
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    auto painted = makeEntity(world, "Painted");
+    world.registry().emplace<MaterialComponent>(painted, MaterialComponent{ matId });
+    REQUIRE(ctx.loadScript("pypaint", kPyMaterialShort, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Painter");
+    auto id = ctx.createInstance("pypaint", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    INFO("python said: " << ctx.lastError());
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    HE::api::settings::resetToDefaults();
+}
+
+// Backlog C item 28: the handler argument shapes of steps 7a..backlog C, as the
+// hosts send them (typed Values through callRpc). Lua twin: test_scripting_binding.cpp.
+static const char* kPyShapes = R"py(
+import horizon, Engine
+
+class Shapes(horizon.Behavior):
+    def on_start(self):
+        self.ok = set()
+    def onInputPressed(self, player, action):
+        if isinstance(player, Engine.Player) and action == "Jump": self.ok.add("in")
+    def onInputAxis2D(self, player, action, x, y):
+        if isinstance(player, Engine.Player) and x == 0.5 and y == 0.25: self.ok.add("ax")
+    def onCollisionEnter(self, other, contact):
+        if isinstance(other, Engine.Entity) and other == 7 and contact["impulse"] == 3.0: self.ok.add("col")
+    def onEnterWater(self, entity, speed, position):
+        if isinstance(entity, Engine.Entity) and isinstance(position, Engine.Vec3) and position.y == 2: self.ok.add("wat")
+    def onDragMoved(self, element, at):
+        if isinstance(element, Engine.WidgetElement) and isinstance(at, Engine.Vec2) and at.x == 4: self.ok.add("drag")
+    def onClipFinished(self, widget, clip):
+        if isinstance(widget, Engine.Widget) and clip == "Intro": self.ok.add("clip")
+    def onTimer(self, timer):
+        if isinstance(timer, Engine.Timer) and timer == 9: self.ok.add("tim")
+    def on_update(self, dt):
+        Engine.World.Transform.setPosition(self.entity_id, float(len(self.ok)), 0, 0)
+)py";
+
+TEST_CASE("ScriptContext: the handler argument shapes of steps 7a..backlog C (Python)")
+{
+    using HorizonCode::Value;
+    auto typed = [](Value v, const char* tn) { v.typeName = tn; return v; };
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyshapes", kPyShapes, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Ears");
+    const auto id = ctx.createInstance("pyshapes", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const Value player = typed(Value::ofRef(1), "handle:Player");
+    Value contact = HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
+    REQUIRE(contact.items.size() == 4);
+    contact.items[3] = Value::ofFloat(3.0f);
+    CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.5f), Value::ofFloat(0.25f) }));
+    CHECK(ctx.callRpc(id, "onCollisionEnter", { typed(Value::ofInt(7), "handle:Entity"), contact }));
+    CHECK(ctx.callRpc(id, "onEnterWater", { typed(Value::ofInt(7), "handle:Entity"), Value::ofFloat(1.0f),
+                                            Value::ofVec3({ 1.0f, 2.0f, 3.0f }) }));
+    CHECK(ctx.callRpc(id, "onDragMoved", { typed(Value::ofInt(5), "handle:WidgetElement"), Value::ofVec2({ 4.0f, 0.0f }) }));
+    CHECK(ctx.callRpc(id, "onClipFinished", { typed(Value::ofRef(3), "handle:Widget"), Value::ofString("Intro") }));
+    CHECK(ctx.callRpc(id, "onTimer", { HorizonCode::timerValue(9) }));
+    INFO("python said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    REQUIRE(ctx.callOnUpdate(id, 0.0f));
+    CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(7.0f));
 }
 
 // An asset pin from Python: the path in, an Engine.CameraShake handle out.
@@ -1366,8 +1471,10 @@ class Ears(horizon.Behavior):
     def onInputAxis2D(self, player, action, x, y):
         self.ax = x
         self.ay = y
-    def on_timer(self, handle):
-        self.timer = handle
+    # Backlog C item 22: onTimer (camelCase like every public event) with an Engine.Timer.
+    def onTimer(self, timer):
+        assert isinstance(timer, Engine.Timer), timer
+        self.timer = int(timer)
     def on_update(self, dt):
         # x = how many edges were heard, y = the axis, z = the timer handle
         Engine.World.Transform.setPosition(self.entity_id, float(len(self.log)),
@@ -1395,7 +1502,8 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     CHECK(ctx.callRpc(id, "onInputAxis", { player, Value::ofString("Move"), Value::ofFloat(0.5f) }));
     CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.25f),
                                              Value::ofFloat(0.75f) }));
-    CHECK(ctx.callOnTimer(id, 17));
+    CHECK(ctx.callRpc(id, "onTimer", { HorizonCode::timerValue(17) }));
+    CHECK(ctx.lastError().empty());
     REQUIRE(ctx.callOnUpdate(id, 0.0f));
 
     const auto& t = world.registry().get<TransformComponent>(e);
@@ -1408,7 +1516,7 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     REQUIRE(ctx.loadScript("deaf", kSpeedEcho, HE::ScriptLanguage::Python));
     auto d = ctx.createInstance("deaf", makeEntity(world, "Deaf"));
     CHECK_FALSE(ctx.callRpc(d, "onInputPressed", { player, Value::ofString("Jump") }));
-    CHECK(ctx.callOnTimer(d, 1));
+    CHECK_FALSE(ctx.callRpc(d, "onTimer", { HorizonCode::timerValue(1) }));
     CHECK(ctx.callOnCheatDetected(d, 1));
 }
 
@@ -1898,11 +2006,18 @@ static const char* kPyPhysics = R"py(import horizon, Engine
 class Probe(horizon.Behavior):
     def on_start(self):
         Q = Engine.Physics.Query
-        hit, e, p, n, d, layer = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0))
-        assert hit and e == TOP, (hit, e)
-        hit, e, p, n, d, layer = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 65535, [Engine.Entity(TOP)])
-        assert e == BOTTOM and abs(p.y - 0.5) < 0.05, (e, p)
-        assert not Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 0)[0]
+        # Backlog C item 21: ONE RaycastHit, fields as in C++.
+        h = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0))
+        assert isinstance(h, Q.RaycastHit) and h.hit and h.entity == TOP, h
+        assert isinstance(h.entity, Engine.Entity) and isinstance(h.point, Engine.Vec3), h
+        h = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 65535, [Engine.Entity(TOP)])
+        assert h.entity == BOTTOM and abs(h.point.y - 0.5) < 0.05 and h.normal.y > 0.9, h
+        h = Q.boxCast(Engine.Vec3(0, 10, 0), Engine.Vec3(0.2, 0.2, 0.2), Engine.Vec3(), Engine.Vec3(0, -1, 0), 100)
+        assert h.hit and h.entity == TOP and h.distance > 0, h
+        miss = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 0)
+        assert miss.hit is False and miss.entity == 0, miss
+        hits = Q.raycastAll(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100)
+        assert [x.entity for x in hits] == [TOP, BOTTOM] and all(x.hit for x in hits), hits
         assert Engine.Entity(TOP).body().hasBody()
         assert Engine.Physics.JointType.Distance == 4
         self.heard = None
@@ -1910,6 +2025,8 @@ class Probe(horizon.Behavior):
     def onCollisionEnter(self, other, contact):
         # Backlog B item 18: the other entity is an Engine.Entity (still an int).
         assert isinstance(other, Engine.Entity) and other.hasTag("Falling"), other
+        # Backlog C item 20: how hard it landed (a 1 kg box after a 3 m fall: ~7.7 N·s).
+        assert contact["impulse"] > 3.0, contact
         self.heard = (other, contact["normal"])
         Engine.World.Transform.setPosition(OUT, 1, abs(contact["normal"][1]), other)
 )py";

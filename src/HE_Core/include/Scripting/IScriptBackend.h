@@ -70,19 +70,15 @@ public:
     // UI pointer event on the instance's own entity (click / hover enter/exit).
     virtual bool callOnUIEvent(InstanceId id, UIScriptEvent ev) = 0;
     // Input actions (onInputPressed(self, player, action) and friends) arrive
-    // through callRpc (PlayerHost::tick).
-    // A timer started with horizon.timer.after / .every came due. Every
-    // instance hears every timer — the handle is how a script tells its own
-    // from the rest, exactly as a HorizonCode graph does with OnTimer.
-    virtual bool callOnTimer(InstanceId id, int handle)
-    { (void)id; (void)handle; return true; }
+    // through callRpc (PlayerHost::tick), and so does onTimer(self, timer)
+    // with its Engine.Timer (TimerSystem).
     // The host's anti-cheat made a report, or — on a client — the host sent a
     // notice about this player (docs/anti-cheat-plan.md §5.4). `reportId` is
     // the ticket the horizon.anticheat.report* readers take. Every instance
     // hears every report, like a timer; the readers say whom it concerns.
     //
-    // Defaulted like callOnTimer, for the same reason: a backend from before
-    // this existed keeps compiling and simply never delivers one.
+    // Defaulted: a backend from before this existed keeps compiling and simply
+    // never delivers one.
     virtual bool callOnCheatDetected(InstanceId id, int reportId)
     { (void)id; (void)reportId; return true; }
 

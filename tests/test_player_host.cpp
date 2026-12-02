@@ -324,7 +324,7 @@ function M.onStart(self) _heIn = "" _heAxis = 0 end
 function M.onInputPressed(self, player, action)  _heIn = _heIn .. "+" .. action _hePlayer = player.id _hePlayerObj = (getmetatable(player) == Engine.Player) and 1 or 0 end
 function M.onInputReleased(self, player, action) _heIn = _heIn .. "-" .. action end
 function M.onInputAxis(self, player, action, v)  _heAxis = v end
-function M.onTimer(self, handle)         _heTimer = handle end
+function M.onTimer(self, timer)          _heTimer = timer.id _heTimerObj = (getmetatable(timer) == Engine.Timer) and 1 or 0 _heTimerLive = timer:isActive() and 1 or 0 end
 return M
 )lua";
 }
@@ -1006,7 +1006,9 @@ TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua insta
 	scripts.engine().callOnStart(lua);
 	ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(e), lua } };
 
-	// A GameInstance graph that stores the handle OnTimer carries.
+	// A GameInstance graph that stores the Timer OnTimer carries. The node is
+	// built as one saved before backlog C (a one-value Int event): it still loads,
+	// and its pin is the typed Timer now (EngineEventDesc::args), at the same index.
 	Graph g;
 	Variable v; v.name = "got"; v.type = PinType::Int;
 	g.variables.push_back(v);
@@ -1017,6 +1019,12 @@ TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua insta
 	const int sn = g.addNode(std::move(set));
 	REQUIRE(g.connect(en, 0, sn, 0));
 	REQUIRE(g.connect(en, 1, sn, 2));
+	{
+		const auto sig = signatureOf(*g.findNode(en));
+		REQUIRE(sig.dataOuts.size() == 1);
+		CHECK(sig.dataOuts[0].name == std::string("Timer"));
+		CHECK(std::string(sig.dataOuts[0].typeName ? sig.dataOuts[0].typeName : "") == "handle:Timer");
+	}
 	Runtime rt;
 	const InstanceId gi = rt.setGameInstance(g);
 	REQUIRE(gi != 0);
@@ -1032,6 +1040,8 @@ TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua insta
 	CHECK(TimerSystem::dispatch(0.1, &rt, &scripts, &instances) == 1);
 	CHECK(rt.getVariable(gi, "got").i == h);
 	CHECK(static_cast<int>(scripts.engine().getGlobalNumber("_heTimer")) == h);
+	CHECK(scripts.engine().getGlobalNumber("_heTimerObj") == 1.0);    // an Engine.Timer, not a number
+	CHECK(scripts.engine().getGlobalNumber("_heTimerLive") == 0.0);   // a one-shot is over when it fires
 
 	// A one-shot is gone afterwards.
 	CHECK_FALSE(HE::api::timer::active(h));

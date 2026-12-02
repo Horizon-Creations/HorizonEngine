@@ -196,17 +196,18 @@ struct PresetRow
     float shadowDistance;
     int   shadowCascades;
     int   shadowResolution;
+    float particleDensity;   // VFX: High and Ultra draw every particle (the default, today)
 };
 
 constexpr PresetRow kPresetRows[4] = {
     // Low
-    { 1, 0.75f, false, false, 0, false, 0, false, 0, 1, 0, 0, 100.0f, 2, 1024 },
+    { 1, 0.75f, false, false, 0, false, 0, false, 0, 1, 0, 0, 100.0f, 2, 1024, 0.25f },
     // Medium
-    { 2, 1.00f, true,  false, 1, false, 1, false, 1, 1, 1, 1, 200.0f, 3, 2048 },
+    { 2, 1.00f, true,  false, 1, false, 1, false, 1, 1, 1, 1, 200.0f, 3, 2048, 0.5f },
     // High
-    { 2, 1.00f, true,  true,  1, true,  1, false, 1, 1, 2, 2, 250.0f, 3, 2048 },
+    { 2, 1.00f, true,  true,  1, true,  1, false, 1, 1, 2, 2, 250.0f, 3, 2048, 1.0f },
     // Ultra
-    { 3, 1.00f, true,  true,  2, true,  2, true,  2, 2, 2, 2, 500.0f, 3, 4096 },
+    { 3, 1.00f, true,  true,  2, true,  2, true,  2, 2, 2, 2, 500.0f, 3, 4096, 1.0f },
 };
 } // namespace
 
@@ -278,6 +279,7 @@ void applyQualityPreset(QualityPreset p, ProjectGraphics& g, ProjectShadowSettin
     shadows.distance       = r.shadowDistance;
     shadows.cascadeCount   = r.shadowCascades;
     shadows.resolution     = r.shadowResolution;
+    g.particleDensity      = r.particleDensity;
     g.enabled = true;
     g.preset  = p;
 }
@@ -343,7 +345,8 @@ QualityPreset detectQualityPreset(const ProjectGraphics& g, const ProjectShadowS
             && g.materialQuality == r.materialQuality
             && nearlyEqual(shadows.distance, r.shadowDistance)
             && shadows.cascadeCount == r.shadowCascades
-            && shadows.resolution == r.shadowResolution)
+            && shadows.resolution == r.shadowResolution
+            && nearlyEqual(g.particleDensity, r.particleDensity))
             return static_cast<QualityPreset>(i);
     }
     return QualityPreset::Custom;
@@ -404,6 +407,8 @@ const QualityField kQualityFields[] = {
           if (p > ProjectShadowSettings::kMinResolution && (p - v) > (v - p / 2)) p >>= 1;
           s.resolution = p;
       } },
+    // Appended, so the public QualityField enum keeps its earlier numbers.
+    HE_QF_GFX(particleDensity,       0.1, 1.0),
 };
 #undef HE_QF_GFX
 
@@ -455,6 +460,7 @@ const char* qualitySettingName(QualitySetting s)
         case QualitySetting::RayTracedReflections: return "RayTracedReflections";
         case QualitySetting::Textures:             return "Textures";
         case QualitySetting::Materials:            return "Materials";
+        case QualitySetting::VFX:                  return "VFX";
     }
     return "Overall";
 }
@@ -473,6 +479,7 @@ std::vector<std::string> qualityAreaFields(QualitySetting s)
         case QualitySetting::RayTracedReflections: return { "giReflectionsEnabled", "giReflQuality", "giReflBounces" };
         case QualitySetting::Textures:             return { "textureQuality" };
         case QualitySetting::Materials:            return { "materialQuality" };
+        case QualitySetting::VFX:                  return { "particleDensity" };
     }
     return {};
 }
@@ -500,6 +507,7 @@ bool areaMatches(const PresetRow& r, QualitySetting a, const ProjectGraphics& g,
                                                        && g.giReflBounces == r.giReflBounces;
         case QualitySetting::Textures:             return g.textureQuality == r.textureQuality;
         case QualitySetting::Materials:            return g.materialQuality == r.materialQuality;
+        case QualitySetting::VFX:                  return nearlyEqual(g.particleDensity, r.particleDensity);
         case QualitySetting::Overall:              break;
     }
     return false;
@@ -547,6 +555,7 @@ bool setQualityLevelOf(QualitySetting s, QualityLevel level, ProjectGraphics& g,
             g.giReflBounces = r.giReflBounces; break;
         case QualitySetting::Textures:             g.textureQuality = r.textureQuality; break;
         case QualitySetting::Materials:            g.materialQuality = r.materialQuality; break;
+        case QualitySetting::VFX:                  g.particleDensity = r.particleDensity; break;
         case QualitySetting::Overall:              break;
     }
     return true;
@@ -930,6 +939,10 @@ void ProjectSettings::fromJson(const json& in)
         std::string presetName;
         readString(g, "qualityPreset", presetName);
         qualityPresetFromName(presetName, graphics.preset);
+        // A file from before the VFX area: its preset's particle density, so a
+        // project saved as Low still reads Low rather than Custom.
+        if (!g.contains("particleDensity") && graphics.preset != QualityPreset::Custom)
+            graphics.particleDensity = kPresetRows[static_cast<int>(graphics.preset)].particleDensity;
         const json& aq = section(in, "autoQuality");
         readBool  (aq, "enabled",   autoQuality.enabled);
         readNumber(aq, "targetFps", autoQuality.targetFps);

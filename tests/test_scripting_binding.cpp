@@ -193,6 +193,8 @@ TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (L
         "_G._tex = G.value(G.QualityField.textureQuality)\n"
         "_G._is_custom = (G.level(G.QualitySetting.Overall) == G.QualityLevel.Custom) and 1 or 0\n"
         "_G._texLow = (G.level(G.QualitySetting.Textures) == G.QualityLevel.Low) and 1 or 0\n"
+        "_G._vfx = G.setLevel(G.QualitySetting.VFX, G.QualityLevel.Medium) and 1 or 0\n"
+        "_G._density = G.value(G.QualityField.particleDensity)\n"
         "C.setStickDeadzone(0.3)\n"
         "_G._dz = C.stickDeadzone()\n"
         "D.setWindowMode(D.WindowMode.Fullscreen)\n"
@@ -209,6 +211,9 @@ TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (L
     CHECK(engine.getGlobalNumber("_n") == doctest::Approx(1.0));
     CHECK(seen.textureQuality == 0);
     CHECK(seen.ssrEnabled);   // the rest is High's
+    CHECK(engine.getGlobalNumber("_vfx") == doctest::Approx(1.0));       // backlog C item 25
+    CHECK(engine.getGlobalNumber("_density") == doctest::Approx(0.5));
+    CHECK(seen.particleDensity == doctest::Approx(0.5f));
     HE::api::settings::uninstall();
     HE::api::settings::resetToDefaults();
 }
@@ -477,6 +482,59 @@ TEST_CASE("ScriptContext: invalid entity operations are safe (no crash)")
     CHECK(engine.getGlobalString("_n") == ""); // safe default
 }
 
+// ─── Handler argument shapes (backlog C item 28) ───────────────────────────────
+// What steps 7a..backlog C changed silently for Lua handlers, in one place: each
+// event's arguments as the hosts build them (typed Values through callRpc), and
+// the shape the handler sees. The module docs list them ("Lua/Python handler
+// arguments" in Input/UI/World/Physics/Core.md).
+static const char* kShapes = R"lua(
+local M = {}
+local function is(o, cls) return type(o) == 'table' and getmetatable(o) == cls end
+function M.onInputPressed(self, player, action)  _G._in = (is(player, Engine.Player) and action == 'Jump') and 1 or 0 end
+function M.onInputAxis2D(self, player, action, x, y) _G._ax = (is(player, Engine.Player) and x == 0.5 and y == 0.25) and 1 or 0 end
+function M.onCollisionEnter(self, other, contact)
+  _G._col = (is(other, Engine.Entity) and other.id == 7 and type(contact) == 'table' and contact.impulse == 3) and 1 or 0
+end
+function M.onEnterWater(self, entity, speed, position)
+  _G._wat = (is(entity, Engine.Entity) and is(position, Engine.Vec3) and position.y == 2 and position[2] == 2) and 1 or 0
+end
+function M.onDragMoved(self, element, at) _G._drag = (is(element, Engine.WidgetElement) and is(at, Engine.Vec2) and at.x == 4) and 1 or 0 end
+function M.onClipFinished(self, widget, clip) _G._clip = (is(widget, Engine.Widget) and clip == 'Intro') and 1 or 0 end
+function M.onTimer(self, timer) _G._tim = (is(timer, Engine.Timer) and timer == Engine.Timer.new(9)) and 1 or 0 end
+return M
+)lua";
+
+TEST_CASE("ScriptContext: the handler argument shapes of steps 7a..backlog C (Lua)")
+{
+    using HorizonCode::Value;
+    auto typed = [](Value v, const char* tn) { v.typeName = tn; return v; };
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("shapes", kShapes));
+    const auto id = ctx.createInstance("shapes", world.createEntity("Ears"));
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const Value player = typed(Value::ofRef(1), "handle:Player");
+    Value contact = HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
+    REQUIRE(contact.items.size() == 4);
+    contact.items[3] = Value::ofFloat(3.0f);
+    CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.5f), Value::ofFloat(0.25f) }));
+    CHECK(ctx.callRpc(id, "onCollisionEnter", { typed(Value::ofInt(7), "handle:Entity"), contact }));
+    CHECK(ctx.callRpc(id, "onEnterWater", { typed(Value::ofInt(7), "handle:Entity"), Value::ofFloat(1.0f),
+                                            Value::ofVec3({ 1.0f, 2.0f, 3.0f }) }));
+    CHECK(ctx.callRpc(id, "onDragMoved", { typed(Value::ofInt(5), "handle:WidgetElement"), Value::ofVec2({ 4.0f, 0.0f }) }));
+    CHECK(ctx.callRpc(id, "onClipFinished", { typed(Value::ofRef(3), "handle:Widget"), Value::ofString("Intro") }));
+    CHECK(ctx.callRpc(id, "onTimer", { HorizonCode::timerValue(9) }));
+    INFO("lua said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    auto& e = ctx.engine();
+    for (const char* g : { "_in", "_ax", "_col", "_wat", "_drag", "_clip", "_tim" })
+    {
+        INFO("handler " << g);
+        CHECK(e.getGlobalNumber(g) == 1.0);
+    }
+}
+
 // ─── Material parameters from scripts ──────────────────────────────────────────
 
 TEST_CASE("ScriptContext: Engine.Rendering.Material.setParam drives the entity's material")
@@ -500,7 +558,7 @@ TEST_CASE("ScriptContext: Engine.Rendering.Material.setParam drives the entity's
     // style, matching the other binding tests — self.entityId is injected).
     const char* kPainter = R"lua(
 local M = {}
-function M.onStart(self) Engine.Rendering.Material.setParam(self.entityId, 'K', 0.7, 0, 0, 0) end
+function M.onStart(self) Engine.Rendering.Material.setParam(self.entityId, 'K', 0.7) end
 function M.onUpdate(self, dt) Engine.Entity.new(self.entityId):material():setParam('Tint', 0.1, 0.9, 0.2, 1.0) end
 return M
 )lua";
@@ -522,6 +580,18 @@ return M
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
     engine.exec("_k = ({Engine.Rendering.Material.param(" + std::to_string(eId) + ", 'K')})[1]");
     CHECK(engine.getGlobalNumber("_k") == doctest::Approx(0.7));
+
+    // Backlog C item 24: the short forms. Three numbers (the rest 0) and a table.
+    REQUIRE(engine.exec("Engine.Rendering.Material.setParam(" + std::to_string(eId) + ", 'Tint', 0.3, 0.4, 0.5)"));
+    REQUIRE(cm.getMaterialParam(matId, "Tint", tint));
+    CHECK(tint[0] == doctest::Approx(0.3f));
+    CHECK(tint[2] == doctest::Approx(0.5f));
+    CHECK(tint[3] == doctest::Approx(0.0f));
+    REQUIRE(engine.exec("Engine.Entity.new(" + std::to_string(eId) + "):material():setParam('Tint', { r = 0.6, a = 1 })"));
+    REQUIRE(cm.getMaterialParam(matId, "Tint", tint));
+    CHECK(tint[0] == doctest::Approx(0.6f));
+    CHECK(tint[1] == doctest::Approx(0.0f));
+    CHECK(tint[3] == doctest::Approx(1.0f));
 }
 
 TEST_CASE("ScriptContext: Material.setParam is safe without a ContentManager")

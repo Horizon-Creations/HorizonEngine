@@ -336,6 +336,17 @@ The free functions above stay. Methods are the second door in: same function, re
   - Animation (clips only; the property tweens live on `WidgetElement`): `playClip(clip, restoreAfterCompleted, direction)`, `playClipLooped(clip, loop, direction)`, `stopClip(clip)`, `isClipPlaying(clip)`, `stopAllAnimations()`, `restoreOriginalState()`.
   - `widget.isValid()` is the handle's own method (invalid handle = failure, old id 0).
 
+## Lua/Python handler arguments (step 8, backlogs A and B; tested)
+
+Widget events go through `callRpc` to the script instance that created the widget only (backlog B), camelCase in both languages:
+
+- Element events carry the sender first as an `Engine.WidgetElement`: `onClicked(self, element)`, `onHoverEnter(self, element)`, `onTextChanged(self, element, text)`, `onValueChanged(self, element, value)` …
+- `onClipFinished(self, widget, clip)` and `onDismissed(self, widget)`: the `Engine.Widget` first (backlog B; before that the widget was not passed).
+- Entity UI keeps `onHoverEnter(self)` without an element; the two never cross (see the OnHoverEnter row).
+- Vec2 payloads (`onDragMoved`) are one `Engine.Vec2`.
+
+Tests: `test_python_scripting.cpp` (widget events, backlog A), `test_scripting_binding.cpp` "handler argument shapes".
+
 ## Open questions for the owner
 
 Closed: questions 1-4, 8-11 of the first pass follow the module recommendations (Cursor keeps `isPointerOverUI`, `Hud::setMaterialParam` stays in Hud, layers stay in Widget, file pickers stay in Dialog, `Cursor::isVisible` added, HC name "Animate Vec2", `Theme::set`, alpha defaults to 1). Questions 5 and 6 are answered by owner answers 104 and 55.

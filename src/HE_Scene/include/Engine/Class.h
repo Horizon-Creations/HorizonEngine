@@ -23,6 +23,7 @@
 #include <Engine/UI/Widget.h>
 #include <Engine/Net/Session.h>
 #include <Engine/Net/Http.h>
+#include <Engine/Core/Timer.h>
 #include <Engine/Scripting/Object.h>
 #include <Engine/World/EntityObject.h>
 #include <HorizonEngine/HorizonEngineApi.h>   // HE::api::Scope: opens the caller's context
@@ -44,6 +45,7 @@ inline Physics::Contact contactOf(const HorizonCode::Value& v)
         c.normal           = v.items[1].v3;
         c.relativeVelocity = v.items[2].v3;
     }
+    if (v.items.size() >= 4) c.impulse = v.items[3].f;
     return c;
 }
 
@@ -130,6 +132,12 @@ public:
         (void)elem;
         HE::api::Scope s(m_ctx);
         m_obj.onHttpResponse(::Engine::HttpRequest(static_cast<uint32_t>(ticket)));
+    }
+    void onTimer(int elem, int timer) override
+    {
+        (void)elem;
+        HE::api::Scope s(m_ctx);
+        m_obj.onTimer(::Engine::Timer(static_cast<uint32_t>(timer)));
     }
 
     // Gameplay.Player's events, on a Player class.

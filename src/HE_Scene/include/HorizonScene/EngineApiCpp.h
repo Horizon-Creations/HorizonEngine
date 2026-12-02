@@ -36,6 +36,10 @@ std::string engineEnumCppType(const char* typeName);
 std::string callExpr(const ApiFn& fn, const std::string& ctx,
                      const std::vector<std::string>& args,
                      const std::vector<bool>* wired = nullptr);
+// The same call through the handle's C++ member form (handleRoleOf): a Method is
+// `::Engine::Entity(e).isValid()`, a View `::Engine::Entity(e).transform().forward()`.
+// Empty for a row that is no handle's member and for a Thunk row.
+std::string memberCallExpr(const ApiFn& fn, const std::string& ctx, const std::vector<std::string>& args);
 
 // The HE::api::pin helper ("asInt", "asRef", "asColor", "asVec4", "asFloat")
 // that turns result k of `fn` into its pin's C++ type, or nullptr where the

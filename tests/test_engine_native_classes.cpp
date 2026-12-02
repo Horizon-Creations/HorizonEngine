@@ -21,6 +21,9 @@ public:
     float    normalY    = 0.0f;
     bool     selfIsMine = false;
     float    forwardZ   = 0.0f;
+    float    impulse    = 0.0f;
+    uint32_t timer      = 0;
+    bool     timerTyped = false;
 
     void onConstruct() override { ++constructs; }
     void onCollisionEnter(Engine::Entity other, const Engine::Physics::Contact& contact) override
@@ -28,9 +31,16 @@ public:
         ++hits;
         lastOther = other.id();
         normalY   = contact.normal.y;
+        impulse   = contact.impulse;
         // Engine:: functions inside an event act for this object.
         selfIsMine = self().isValid();
         forwardZ   = transform().forward().z;
+    }
+    // Backlog C item 22: the timer arrives as its handle.
+    void onTimer(const Engine::Timer& t) override
+    {
+        timer = t.id();
+        timerTyped = !t.isActive();   // a one-shot is over by now; the handle still asks
     }
 };
 
@@ -100,6 +110,12 @@ TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its ty
     CHECK(h.normalY < -0.9f);            // seen from the box: the floor is below
     CHECK(h.selfIsMine);                 // self() resolved through the caller's context
     CHECK(h.forwardZ == doctest::Approx(-1.0f));
+    CHECK(h.impulse > 0.5f);             // backlog C item 20: how hard it landed
+
+    // OnTimer reaches the native class as a Timer.
+    rt.fireOnTimer(inst, 0, 23);
+    CHECK(hero->object().timer == 23u);
+    CHECK(hero->object().timerTyped);
 
     HorizonCode::compiledClasses().removeNative(&owner);
     CHECK_FALSE(HorizonCode::compiledClasses().create("Content/Test/TestHero.hasset"));

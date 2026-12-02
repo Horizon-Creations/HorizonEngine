@@ -90,11 +90,12 @@ struct CollisionSystem
                 {
                     const float sign = self == ev.entityA ? 1.0f : -1.0f;
                     contact = HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
-                    if (contact.items.size() == 3)
+                    if (contact.items.size() == 4)
                     {
                         contact.items[0] = HorizonCode::Value::ofVec3(ev.point);
                         contact.items[1] = HorizonCode::Value::ofVec3(ev.normal * sign);
                         contact.items[2] = HorizonCode::Value::ofVec3(ev.relativeVelocity * sign);
+                        contact.items[3] = HorizonCode::Value::ofFloat(ev.impulse);   // a magnitude: no side
                     }
                 }
                 if (scripts)

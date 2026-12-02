@@ -99,7 +99,7 @@ Joints are addressed by the owning Entity (entity A). Handle methods: see "Handl
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| new:Engine::Physics::Contact | - | Engine::Physics::Contact | struct Contact { point: Vec3; normal: Vec3; impulse: float; relativeVelocity: Vec3; } | Break Contact | new (owner) (done, step 3; impulse open) | Payload of `onCollisionEnter` (point and normal in world space, normal points from `other` toward the receiver; impulse is the normal impulse of the first manifold point). NEEDS ENGINE WORK: `PhysicsWorld::CollisionEvent` (PhysicsWorld.h:37) holds only the two entity ids. The data exists in Jolt's `OnContactAdded` (PhysicsWorld.cpp:244, `ContactManifold`), but the impulse is only known after the solve (use `OnContactPersisted`/post-step) and must be copied into the event queue; `fireOnHit` (HorizonCodeRuntime.h:503) and the `OnHit` pin set then need the new fields. Exit and overlap events carry no contact. |
+| new:Engine::Physics::Contact | - | Engine::Physics::Contact | struct Contact { point: Vec3; normal: Vec3; relativeVelocity: Vec3; impulse: float; } | Break Contact | new (owner) (done, step 3; impulse done, backlog C) | Payload of `onCollisionEnter` (point and normal in world space, normal points from `other` toward the receiver; impulse is the normal impulse in N·s summed over the manifold points, appended after relativeVelocity so saved Contact values keep their places). Backlog C: Jolt keeps the solver's impulses private, so it is Jolt's `EstimateCollisionResponse` for the pair in `OnContactAdded` (a velocity delta after the step reads 0 for speculative contacts). Exit and overlap events carry no contact. |
 
 ## Moved to other modules
 
@@ -131,6 +131,14 @@ The free functions above stay; these methods are the second door in.
 - `Entity` (body): `entity.body().addForce(force)` <= `Body::addForce(entity, force)`; same shape for `addImpulse`, `addTorque`, `addForceAtPosition(force, worldPoint)`, `addImpulseAtPosition(impulse, worldPoint)`, `setVelocity(v)`, `velocity()`, `setAngularVelocity(w)`, `angularVelocity()`, `teleport(localPosition, resetVelocity = false)`, `hasBody()`.
 - `Entity` (joint): `entity.joint().add(other, type, anchorA, anchorB, axis, minLimit, maxLimit)` <= `Joint::add(entityA, entityB, ...)`; `entity.joint().setMotor(targetSpeed, maxForce)`, `.setBreakForce(f)`, `.setCollideConnected(b)`, `.has()`, `.remove()` <= the matching `Joint::*(entity, ...)`.
 - Query and Simulation take no handle as first parameter (raycast, overlap*, gravity), so they get no methods. `excluded` is a normal trailing parameter, not a handle.
+
+## Lua/Python handler arguments and query results (step 6a, backlogs B and C; tested)
+
+- `onCollisionEnter(self, other, contact)`: `other` an `Engine.Entity` (a number before backlog B), `contact` a table / dict `{point, normal, relativeVelocity, impulse}` (vectors inside it stay `{x, y, z}` / `[x, y, z]`; `impulse` new in backlog C, N·s, Jolt's `EstimateCollisionResponse` for the pair at first contact).
+- `onCollisionExit(self, other)`, `onBeginOverlap(self, other)`, `onEndOverlap(self, other)`, `onJointBroken(self, a, b)`: `Engine.Entity` arguments.
+- `raycast`, `sphereCast`, `boxCast`, `capsuleCast` answer ONE `Engine.Physics.Query.RaycastHit` (`hit`, `entity` as Engine.Entity, `point`, `normal` as Engine.Vec3, `distance`, `layer`), `hit=false` on a miss; `raycastAll` a list of them (backlog C; before, six values / five parallel lists). HorizonCode keeps the pins.
+
+Tests: `test_collision_system.cpp`, `test_raycast.cpp`, `test_engine_api_modules.cpp`, `test_python_scripting.cpp`.
 
 ## Open questions for the owner
 

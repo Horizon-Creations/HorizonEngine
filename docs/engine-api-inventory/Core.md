@@ -204,7 +204,7 @@ Host plumbing of the player-settings store. It stays in `HE::PlayerSettings`; th
 
 | Old id | Target | Notes |
 |---|---|---|
-| event:OnTimer | Engine::Core::Timer::onTimer | `onTimer(element: int, timer: Timer::Handle) -> void`, HC "On Timer". Payload int becomes `Engine::Core::Timer::Handle`. Event hook names stay lowerCamelCase. |
+| event:OnTimer | Engine::Core::Timer::onTimer | `onTimer(element: int, timer: Timer::Handle) -> void`, HC "On Timer". Payload int becomes `Engine::Core::Timer::Handle`. Event hook names stay lowerCamelCase. (done, backlog C: the handle is `::Engine::Timer`; native `Scripting::Object::onTimer(const Timer&)`, HC pin `handle:Timer`, Lua/Python `Engine.Timer`.) |
 
 ## New enums
 
@@ -218,6 +218,13 @@ New handle type: `::Engine::Timer` (cancel(), isActive()); its own path is `Core
 
 - **Timer::Handle**: `handle.cancel()` ⇐ `Timer::cancel(handle)`; `handle.isActive()` ⇐ `Timer::active(handle)`. `after`/`every` stay free functions that return the handle (`auto t = Timer::after(2.0)`). `cancelAll()` stays free.
 - **Json document** (a JSON text value, `Json` type wrapping the text; free functions keep taking `text: String`): `doc.string(path, fallback)` ⇐ `Json::string(text, path, fallback)`; likewise `number`, `boolean`, `has(path)`, `count(path)`; `doc.withString(path, value)` ⇐ `Json::withString(text, path, value)`, likewise `withNumber`, `withBoolean`. The `with*` methods return a new `Json`, the receiver is unchanged. Chaining: `doc.withNumber("a.b", 1).withString("c", "x")`.
+
+## Lua/Python handler arguments (backlog C; tested)
+
+- `onTimer(self, timer)`: `timer` an `Engine.Timer` (`timer:isActive()`, `timer == mine` compares by id). It was the bare number before backlog C, and Python's hook was `on_timer`; it is `onTimer` now, like every public event, delivered through `callRpc` (the `IScriptBackend::callOnTimer` chain is gone).
+- HorizonCode's On Timer has a `Timer` pin (`handle:Timer`) at the old Value pin's index; native classes override `Object::onTimer(const Engine::Timer&)`.
+
+Tests: `test_player_host.cpp` (Lua + HorizonCode through TimerSystem), `test_python_scripting.cpp`, `test_engine_native_classes.cpp`.
 
 ## Open questions for the owner
 

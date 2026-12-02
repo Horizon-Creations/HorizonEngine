@@ -231,7 +231,6 @@ TEST_CASE("ScriptEngine: every handler on an unknown instance fails with the sam
     expectInvalid(engine.callOnStart(bad));
     expectInvalid(engine.callOnUpdate(bad, 0.016f));
     expectInvalid(engine.callOnAnimationNotify(bad, "n"));
-    expectInvalid(engine.callOnTimer(bad, 3));
     expectInvalid(engine.callOnCheatDetected(bad, 3));
     expectInvalid(engine.callOnNetEvent(bad, NetScriptEvent::Connected, 0));
     expectInvalid(engine.callOnUIEvent(bad, UIScriptEvent::Click));
@@ -247,24 +246,19 @@ TEST_CASE("ScriptEngine: the one-integer handlers push their argument as an inte
     REQUIRE(engine.loadScript("ints",
         "local M = {}\n"
         "local function rec(name) return function(self, v) _G[name] = v; _G[name .. 'T'] = math.type(v) end end\n"
-        "M.onTimer          = rec('tm')\n"
         "M.onCheatDetected  = rec('ch')\n"
         "return M\n"));
     const auto id = engine.createInstance("ints");
     REQUIRE(id != ScriptEngine::kInvalidInstance);
 
-    // An int handle keeps its sign.
-    CHECK(engine.callOnTimer(id, -5));
+    // An integer arrives as a Lua integer.
     CHECK(engine.callOnCheatDetected(id, 7));
-    CHECK(engine.getGlobalNumber("tm") == -5.0);
     CHECK(engine.getGlobalNumber("ch") == 7.0);
-    for (const char* t : { "tmT", "chT" })
-        CHECK(engine.getGlobalString(t) == "integer");
+    CHECK(engine.getGlobalString("chT") == "integer");
 
     // A script that defines none of them is a silent no-op for each.
     REQUIRE(engine.loadScript("none", "return {}"));
     const auto bare = engine.createInstance("none");
-    CHECK(engine.callOnTimer(bare, 1));
     CHECK(engine.callOnCheatDetected(bare, 1));
 }
 
@@ -630,33 +624,5 @@ TEST_CASE("ScriptEngine: injectProperties on invalid instance is a no-op")
 }
 
 // ─── Timers ──────────────────────────────────────────────────────────────────
-// The handler TimerSystem reaches. (Input actions arrive through callRpc with
-// the player first: test_player_host.cpp, test_python_scripting.cpp.)
-static const char* kEarsScript = R"lua(
-local M = {}
-function M.onStart(self) self.timer = 0 end
-function M.onTimer(self, handle) self.timer = handle end
-function M.onUpdate(self, dt) _timer = self.timer end
-return M
-)lua";
-
-TEST_CASE("ScriptEngine: the timer handler receives its argument")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("ears", kEarsScript));
-    const auto id = engine.createInstance("ears", 1);
-    REQUIRE(engine.callOnStart(id));
-
-    CHECK(engine.callOnTimer(id, 42));
-    REQUIRE(engine.callOnUpdate(id, 0.0f));
-    CHECK(engine.getGlobalNumber("_timer") == doctest::Approx(42.0));
-
-    // A missing handler is a no-op success: the pump fires at every instance.
-    REQUIRE(engine.loadScript("counter", kCounterScript));
-    const auto deaf = engine.createInstance("counter", 2);
-    CHECK(engine.callOnTimer(deaf, 1));
-    CHECK(engine.lastError().empty());
-
-    // An unknown instance is the usual error, not a crash.
-    CHECK_FALSE(engine.callOnTimer(9999, 1));
-}
+// onTimer(self, timer) arrives through ScriptContext::callRpc with an
+// Engine.Timer (TimerSystem): test_player_host.cpp, test_python_scripting.cpp.

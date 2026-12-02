@@ -19,10 +19,11 @@
 // theirs to call. This is the one place all of that happens now.
 //
 // Two receivers, in this order:
-//   1. the HorizonCode GameInstance (OnTimer, carrying the handle),
-//   2. every Lua/Python script instance of the session (onTimer / on_timer).
-// Every receiver hears every timer: the handle is how a script tells its own
-// from the rest, exactly the arrangement fs.watch and the HTTP ticket have.
+//   1. the HorizonCode GameInstance (OnTimer, carrying the Timer),
+//   2. every Lua/Python script instance of the session: onTimer(self, timer)
+//      with an Engine.Timer, through callRpc like every public event.
+// Every receiver hears every timer: the Timer is how a script tells its own
+// from the rest (timer == mine), the arrangement the HTTP request has too.
 struct TimerSystem
 {
     // entity id → the Lua/Python script instance on it.
@@ -46,7 +47,7 @@ struct TimerSystem
                     runtime->fireOnTimer(gi, 0, handle);
             if (scripts && instances)
                 for (const auto& [entityId, inst] : *instances)
-                    scripts->callOnTimer(inst, handle);
+                    scripts->callRpc(inst, "onTimer", { HorizonCode::timerValue(handle) });
         }
         return fired;
     }

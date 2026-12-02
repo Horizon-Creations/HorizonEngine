@@ -1028,6 +1028,14 @@ inline Value eventArgs(std::vector<Value> values)
     v.items = std::move(values);
     return v;
 }
+// OnTimer's one argument: the timer id, typed as Core.Timer's handle, so Lua and
+// Python receive an Engine.Timer and a graph's pin only wires to Timer pins.
+inline Value timerValue(int timer)
+{
+    Value v = Value::ofInt(timer);
+    v.typeName = "handle:Timer";
+    return v;
+}
 HE_API const std::vector<EngineEventDesc>& engineEvents();
 HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 // A widget's element event (UI.md: OnClicked … OnDrop): its Event node has an

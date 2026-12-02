@@ -232,9 +232,9 @@ public:
     // the watch was.
     virtual void onFileChanged(int elem, const std::string& path)
     { fireEvent("OnFileChanged", elem, Value::ofString(path)); }
-    // A timer came due; the argument is the handle timer.after/every handed back.
-    virtual void onTimer(int elem, int handle)
-    { fireEvent("OnTimer", elem, Value::ofInt(handle)); }
+    // A timer came due; the argument is the Timer Core.Timer.after/every handed back.
+    virtual void onTimer(int elem, int timer)
+    { fireEvent("OnTimer", elem, eventArgs({ timerValue(timer) })); }
     // A link in a rich-text label. The argument is the link's id.
     virtual void onLinkClicked(int elem, const std::string& id)
     { fireEvent("OnLinkClicked", elem, Value::ofString(id)); }
@@ -411,6 +411,7 @@ struct CompiledClassEntry
 // Engine:: class adapters it was built against. Bump it whenever either changes:
 // a library built against another layout would call through the wrong vtable.
 // 2: onAnimationFinished(int elem, int property), Context::elementHandle (backlog A).
-inline constexpr int kNativeClassAbi = 2;
+// 3: Object::onTimer(const Timer&), Physics::Contact::impulse (backlog C).
+inline constexpr int kNativeClassAbi = 3;
 
 } // namespace HorizonCode

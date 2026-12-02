@@ -539,6 +539,30 @@ PyObject* py_engineCall(PyObject*, PyObject* args)
 			in.push_back(std::move(list));
 			continue;
 		}
+		// A Color: a sequence ((r, g, b[, a])), or, as the row's LAST parameter,
+		// 1..4 numbers (Material.setParam(e, "Roughness", 0.7), the flat
+		// setMaterialParam's form). Missing components are 0, as they were.
+		if (engineRow && p.type == HorizonCode::PinType::Color && !p.isArray)
+		{
+			PyObject* o = PyTuple_GetItem(args, idx);                   // borrowed
+			const bool seq = o && PySequence_Check(o) && !PyUnicode_Check(o);
+			if (seq || &p == &fn->params.back())
+			{
+				float rgba[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+				if (seq)
+				{
+					const Py_ssize_t m = PySequence_Size(o);
+					for (Py_ssize_t k = 0; k < 4 && k < m; ++k)
+						if (PyObject* x = PySequence_GetItem(o, k)) { rgba[k] = (float)PyFloat_AsDouble(x); Py_DECREF(x); }
+					++idx;
+				}
+				else
+					for (int k = 0; k < 4 && idx < n && PyNumber_Check(PyTuple_GetItem(args, idx)); ++k)
+						rgba[k] = (float)PyFloat_AsDouble(PyTuple_GetItem(args, idx++));
+				in.push_back(HorizonCode::Value::ofColor({ rgba[0], rgba[1], rgba[2], rgba[3] }));
+				continue;
+			}
+		}
 		if (p.type == HorizonCode::PinType::Struct && !p.isArray && p.typeName && *p.typeName)
 			in.push_back(pyObjToStructValue(PyTuple_GetItem(args, idx++), 0, p.typeName));
 		else
@@ -1021,7 +1045,26 @@ void bootstrapEngineApiGroups()
 	       "    def volume(self): return horizon._engineCall('Audio.Mixer.volume', self)\n"
 	       "AudioBus.AudioBus = staticmethod(lambda name: AudioBus(name))\n"
 	       "_he_path('Audio').AudioBus = AudioBus\n"
-	       "sys.modules['Engine.Audio.AudioBus'] = AudioBus\n";
+	       "sys.modules['Engine.Audio.AudioBus'] = AudioBus\n"
+	       // A query's hit is ONE Engine.Physics.Query.RaycastHit, fields as in C++
+	       // (Physics.md), hit=False on a miss; raycastAll a list of them. The rows
+	       // keep their six pins (five lists) for HorizonCode.
+	       "class RaycastHit:\n"
+	       "    __slots__ = ('hit', 'entity', 'point', 'normal', 'distance', 'layer')\n"
+	       "    def __init__(self, hit=False, entity=0, point=None, normal=None, distance=0.0, layer=0):\n"
+	       "        self.hit, self.entity = bool(hit), _he_engine.Entity(int(entity))\n"
+	       "        self.point = Vec3(*point) if point is not None else Vec3()\n"
+	       "        self.normal = Vec3(*normal) if normal is not None else Vec3()\n"
+	       "        self.distance, self.layer = float(distance), int(layer)\n"
+	       "    def __repr__(self):\n"
+	       "        return 'RaycastHit(hit=%s, entity=%d, point=%r, distance=%g)' % (self.hit, self.entity, self.point, self.distance)\n"
+	       "_he_q = _he_path('Physics.Query')\n"
+	       "_he_q.RaycastHit = RaycastHit\n"
+	       "def _he_hit(f): return lambda *a: RaycastHit(*f(*a))\n"
+	       "for _n in ('raycast', 'sphereCast', 'boxCast', 'capsuleCast'):\n"
+	       "    if hasattr(_he_q, _n): setattr(_he_q, _n, _he_hit(getattr(_he_q, _n)))\n"
+	       "if hasattr(_he_q, 'raycastAll'):\n"
+	       "    _he_q.raycastAll = (lambda f: lambda *a: [RaycastHit(True, *h) for h in zip(*f(*a))])(_he_q.raycastAll)\n";
 	PyRun_SimpleString(src.c_str());
 	PyErr_Clear();
 }
@@ -1480,15 +1523,6 @@ bool PyScriptBackend::callOnAnimationNotifyBegin(InstanceId id, const std::strin
 
 bool PyScriptBackend::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
 { return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
-
-bool PyScriptBackend::callOnTimer(InstanceId id, int handle)
-{
-	PyObject* obj = m_impl->findInstance(id);
-	if (!obj || !PyObject_HasAttrString(obj, "on_timer")) return true;
-	PyObject* r = PyObject_CallMethod(obj, "on_timer", "i", handle);
-	if (!r) { m_lastError = takePyError(); return false; }
-	Py_DECREF(r); return true;
-}
 
 bool PyScriptBackend::callOnCheatDetected(InstanceId id, int reportId)
 {

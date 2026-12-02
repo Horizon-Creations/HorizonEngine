@@ -158,6 +158,17 @@ No `poll*`/drain-once function exists in Input. The `wasPressed`/`wasReleased`/`
 
 No function in this file takes a handle (Entity, Widget, Sound, Joint, Zone, ...) as its first parameter: the per-player Actions functions take a `Player` last (default local player 0); `player.input().isDown(action)`-style member forms are not added, `Player` carries only the plain `Player::localPlayer(index)` lookup (see Gameplay).
 
+## Lua/Python handler arguments (step 7a, backlog A; tested)
+
+Input events reach every Lua/Python instance through `callRpc`, camelCase in both languages, the receiving player FIRST as an `Engine.Player` object (it was a number before backlog A, and the old `IScriptBackend::callOnInput*` hooks took no player):
+
+- `onInputPressed(self, player, action)`, `onInputReleased(self, player, action)`: `action` a string.
+- `onInputAxis(self, player, action, value)`: `value` a number.
+- `onInputAxis2D(self, player, action, x, y)`: two numbers (an event's top-level vector arguments are `Engine.Vec2`/`Engine.Vec3`, but this event carries two separate floats).
+- `Input.Mouse.position()/delta()/scrollDelta()` and every other Vec2 result are ONE `Engine.Vec2` (backlog B), no longer two numbers.
+
+Tests: `test_player_host.cpp` (Lua), `test_python_scripting.cpp` "input actions and timers reach a Python instance", `test_scripting_binding.cpp` "handler argument shapes".
+
 ## Open questions for the owner
 
 Questions 1-4 and 8 of the first pass are closed: the module recommendations stand (Input::Routing, bindings stay in Actions, `String` action parameters with a typed asset dropdown only in HorizonCode, `wasPressed`/`wasReleased`, enum lists generated from the SDL3 tables at build time and checked against them). Question 6 (mouse feed) is answered by owner answer 48.

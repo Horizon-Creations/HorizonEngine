@@ -30,6 +30,7 @@ JPH_SUPPRESS_WARNINGS
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/EstimateCollisionResponse.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
@@ -242,7 +243,7 @@ public:
     }
 
     void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
-                        const JPH::ContactManifold& manifold, JPH::ContactSettings&) override
+                        const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
     {
         PhysicsWorld::CollisionEvent ev;
         ev.entityA = static_cast<uint32_t>(b1.GetUserData());
@@ -264,6 +265,19 @@ public:
         // the bodies — and doing it here means a graph never has to ask which
         // kind of contact it was handed.
         const bool overlap = b1.IsSensor() || b2.IsSensor();
+
+        // How hard: the normal impulse over the manifold's points. Jolt keeps the
+        // solver's own impulses private (ContactConstraintManager), so this is its
+        // documented stand-in, solved for this pair alone in this callback. Reading
+        // the velocity change after Update instead gives 0 for a speculative contact
+        // (added a step before the bodies touch), which is most first contacts.
+        if (!overlap && (b1.IsDynamic() || b2.IsDynamic()))
+        {
+            JPH::CollisionEstimationResult est;
+            JPH::EstimateCollisionResponse(b1, b2, manifold, est, settings.mCombinedFriction,
+                                           settings.mCombinedRestitution);
+            for (const auto& i : est.mImpulses) ev.impulse += i.mContactImpulse;
+        }
 
         std::lock_guard<std::mutex> lock(m_mutex);
         // Jolt reports contacts per *sub shape* pair, so one body pair can produce

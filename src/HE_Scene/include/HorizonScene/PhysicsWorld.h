@@ -46,6 +46,9 @@ public:
         glm::vec3 point            = glm::vec3(0.0f);
         glm::vec3 normal           = glm::vec3(0.0f);
         glm::vec3 relativeVelocity = glm::vec3(0.0f);
+        // The normal impulse (N·s) the pair exchanges at that first contact, summed
+        // over the manifold's points: how hard the hit was. Same for both sides.
+        float     impulse          = 0.0f;
     };
 
     // Result of a single raycast. `hit` is false when no body was intersected.

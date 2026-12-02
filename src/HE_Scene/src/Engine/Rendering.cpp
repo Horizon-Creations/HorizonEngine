@@ -44,15 +44,20 @@ void  snapRig()                        { cam::snapRig(detail::ctx()); }
 
 ::Engine::CameraShake playShake(ShakePreset preset)
 {
-    // shortcut: provisional strengths (position m, rotation deg, Hz, s), picked
-    // around ShakeInstance's own defaults; tune them. A designer who wants a
-    // different shake authors a CameraShake asset instead (playShake(asset)).
+    // Position m, rotation deg, Hz, s. Each step roughly doubles the amplitude
+    // (a shake reads by ratio, not by absolute size), lowers the frequency
+    // (heavier events rumble, light ones buzz) and lasts longer. A designer who
+    // wants a different shake authors a CameraShake asset (playShake(asset)).
     struct Raw { float pos, rot, hz, seconds; };
     static constexpr Raw kPresets[] = {
-        { 0.02f, 0.3f, 15.0f, 0.25f },   // Small: a footstep, a light hit
-        { 0.05f, 0.8f, 12.0f, 0.4f  },   // Medium: a landing, a punch
-        { 0.10f, 1.5f, 10.0f, 0.6f  },   // Large: a heavy impact
-        { 0.25f, 3.0f,  8.0f, 1.0f  },   // Explosion
+        // Small: under ShakeInstance's defaults, felt but never blurring aim (footstep, light hit).
+        { 0.02f, 0.3f, 15.0f, 0.25f },
+        // Medium: ShakeInstance's own default strength, the "something hit me" read (landing, punch).
+        { 0.05f, 0.8f, 12.0f, 0.4f  },
+        // Large: twice Medium, still short enough not to steal control (heavy impact, fall damage).
+        { 0.10f, 1.5f, 10.0f, 0.6f  },
+        // Explosion: the top of the scale, 3 deg roll stays below motion-sickness territory; one second of tail.
+        { 0.25f, 3.0f,  8.0f, 1.0f  },
     };
     const auto i = static_cast<size_t>(preset);
     const Raw& r = kPresets[i < std::size(kPresets) ? i : 1];

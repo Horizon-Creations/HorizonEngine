@@ -67,6 +67,31 @@ std::string engineEnumCppType(const char* typeName)
     return s;
 }
 
+namespace {
+
+// Argument i of a direct call, as the callee takes it.
+std::string argExpr(const ApiFn& fn, size_t i, const std::string& ctx,
+                    const std::vector<std::string>& args, const std::vector<bool>* wired)
+{
+    const ApiParam& p = fn.params[i];
+    // The registry's thunk substitutes the caller for a 0 here (EngineApi.cpp,
+    // the selfDefault post-passes); a direct call asks the same function.
+    if (p.selfDefault && p.type == P::Ref)
+        return std::string(wired && i < wired->size() && (*wired)[i] ? "HE::api::widgetOrNone("
+                                                                     : "HE::api::widgetOrSelf(") +
+               ctx + ", " + args[i] + ", \"" + fn.id + "\")";
+    if (p.selfDefault)
+        return "HE::api::entityOrSelf(" + ctx + ", " + args[i] + ", \"" + fn.id + "\")";
+    if (const std::string e = p.type == P::Enum && !p.isArray ? engineEnumCppType(p.typeName)
+                                                                : std::string();
+        !e.empty())
+        // An Engine:: enum is an enum class; the pin carries its number.
+        return "static_cast<" + e + ">(" + args[i] + ")";
+    return args[i];
+}
+
+} // namespace
+
 std::string callExpr(const ApiFn& fn, const std::string& ctx,
                      const std::vector<std::string>& args, const std::vector<bool>* wired)
 {
@@ -78,23 +103,30 @@ std::string callExpr(const ApiFn& fn, const std::string& ctx,
     {
         if (!first) s += ", ";
         first = false;
-        const ApiParam& p = fn.params[i];
-        // The registry's thunk substitutes the caller for a 0 here (EngineApi.cpp,
-        // the selfDefault post-passes); a direct call asks the same function.
-        if (p.selfDefault && p.type == P::Ref)
-            s += std::string(wired && i < wired->size() && (*wired)[i] ? "HE::api::widgetOrNone("
-                                                                       : "HE::api::widgetOrSelf(") +
-                 ctx + ", " + args[i] + ", \"" + fn.id + "\")";
-        else if (p.selfDefault)
-            s += "HE::api::entityOrSelf(" + ctx + ", " + args[i] + ", \"" + fn.id + "\")";
-        else if (const std::string e = p.type == P::Enum && !p.isArray ? engineEnumCppType(p.typeName)
-                                                                         : std::string();
-                 !e.empty())
-            // An Engine:: enum is an enum class; the pin carries its number.
-            s += "static_cast<" + e + ">(" + args[i] + ")";
-        else
-            s += args[i];
+        s += argExpr(fn, i, ctx, args, wired);
     }
+    return s + ")";
+}
+
+std::string memberCallExpr(const ApiFn& fn, const std::string& ctx, const std::vector<std::string>& args)
+{
+    const HandleRole role = handleRoleOf(fn);
+    if (role.form == HandleForm::None || fn.cppForm == CppForm::Thunk || args.size() != fn.params.size() ||
+        args.empty())
+        return {};
+    // The handle object the first argument names: e.transform().forward(), player.name().
+    const ApiParam& h = fn.params[0];
+    const std::string self = argExpr(fn, 0, ctx, args, nullptr);
+    std::string s = std::string("::Engine::") + h.handle + "(" +
+                    (h.type == P::String ? self : "static_cast<uint32_t>(" + self + ")") + ")";
+    if (role.form == HandleForm::Method) s += "." + role.name + "(";
+    else
+    {
+        const std::string id = fn.id;
+        s += "." + role.name + "()." + id.substr(id.rfind('.') + 1) + "(";
+    }
+    for (size_t i = 1; i < args.size(); ++i)
+        s += (i > 1 ? ", " : "") + argExpr(fn, i, ctx, args, nullptr);
     return s + ")";
 }
 
@@ -240,6 +272,7 @@ std::string directCallsSource()
     };
 
     std::vector<std::string> names;
+    std::vector<bool> hasMember;
     for (const ApiFn& fn : registry())
     {
         if (fn.cppForm == CppForm::Thunk) continue;
@@ -253,46 +286,60 @@ std::string directCallsSource()
             a.push_back(std::string(p.isArray ? "args<P::" : "arg<P::") + pinTypeName(p.type) +
                         ">(a, " + std::to_string(i) + ")");
         }
-        const std::string call = callExpr(fn, "ctx", a);
+        const std::string freeCall = callExpr(fn, "ctx", a);
+        // The handles' members are written by hand (Engine/<Module>/*.h); the call
+        // through the member is emitted here too, so a missing or differently typed
+        // one stops this build and a wrongly forwarding one fails the parity test.
+        const std::string memberCall = memberCallExpr(fn, "ctx", a);
+        hasMember.push_back(!memberCall.empty());
 
-        s += "// " + std::string(fn.id) + " (" + (fn.displayName ? fn.displayName : fn.id) + ")\n";
-        s += "VV " + name + "(HE::api::Ctx& ctx, const VV& a)\n{\n";
-        if (fn.params.empty()) s += "    (void)a;\n";
-        // Generated code opens HE::api::Scope, which is what the public API reads
-        // its caller from; the parity call does the same.
-        if (isEngineApiId(fn.id)) s += "    ::Engine::detail::CallerScope caller(ctx);\n";
-        // The HorizonCode emitter uses these answers as returned (no pin::as*
-        // around them), so they have to BE the pin's C++ type already.
-        for (size_t i = 0; i < fn.results.size(); ++i)
+        for (const bool viaMember : { false, true })
         {
-            const ApiParam& r = fn.results[i];
-            if (asPinHelper(fn, i) || r.type == P::Struct) continue;
-            const std::string of = fn.results.size() == 1 ? call
-                                                          : "(" + call + ")." + resultMember(fn, i);
-            s += "    static_assert(std::is_same_v<std::decay_t<decltype(" + of + ")>, " +
-                 valueType(r.type, r.isArray) + ">, \"" + fn.id + ": result '" +
-                 (r.name ? r.name : "") + "' is used as returned\");\n";
-        }
-        if (fn.results.empty())
-        {
-            s += "    " + call + ";\n    return {};\n";
-        }
-        else if (fn.results.size() == 1)
-        {
-            s += "    return { " + boxed(fn.results[0], call) + " };\n";
-        }
-        else
-        {
-            // A struct whose members ARE the result pins, by name: generated
-            // code reads `raycast(…).point`, so a member named differently
-            // from its pin stops this build at the row's line.
-            std::string ret;
+            if (viaMember && memberCall.empty()) break;
+            const std::string& call = viaMember ? memberCall : freeCall;
+            s += "// " + std::string(fn.id) + " (" + (fn.displayName ? fn.displayName : fn.id) + ")" +
+                 (viaMember ? ", the handle's member form" : "") + "\n";
+            s += "VV " + std::string(viaMember ? "m_" : "") + name + "(HE::api::Ctx& ctx, const VV& a)\n{\n";
+            if (viaMember)
+                s += "    static_assert(std::is_same_v<std::decay_t<decltype(" + freeCall + ")>, std::decay_t<decltype(" +
+                     memberCall + ")>>, \"" + fn.id + ": the member form answers another type\");\n";
+            if (fn.params.empty()) s += "    (void)a;\n";
+            // Generated code opens HE::api::Scope, which is what the public API reads
+            // its caller from; the parity call does the same.
+            if (isEngineApiId(fn.id)) s += "    ::Engine::detail::CallerScope caller(ctx);\n";
+            // The HorizonCode emitter uses these answers as returned (no pin::as*
+            // around them), so they have to BE the pin's C++ type already.
             for (size_t i = 0; i < fn.results.size(); ++i)
-                ret += (i ? ", " : "") + boxed(fn.results[i], "r." + resultMember(fn, i));
-            s += "    const auto r = " + call + ";\n";
-            s += "    return { " + ret + " };\n";
+            {
+                const ApiParam& r = fn.results[i];
+                if (asPinHelper(fn, i) || r.type == P::Struct) continue;
+                const std::string of = fn.results.size() == 1 ? call
+                                                              : "(" + call + ")." + resultMember(fn, i);
+                s += "    static_assert(std::is_same_v<std::decay_t<decltype(" + of + ")>, " +
+                     valueType(r.type, r.isArray) + ">, \"" + fn.id + ": result '" +
+                     (r.name ? r.name : "") + "' is used as returned\");\n";
+            }
+            if (fn.results.empty())
+            {
+                s += "    " + call + ";\n    return {};\n";
+            }
+            else if (fn.results.size() == 1)
+            {
+                s += "    return { " + boxed(fn.results[0], call) + " };\n";
+            }
+            else
+            {
+                // A struct whose members ARE the result pins, by name: generated
+                // code reads `raycast(…).point`, so a member named differently
+                // from its pin stops this build at the row's line.
+                std::string ret;
+                for (size_t i = 0; i < fn.results.size(); ++i)
+                    ret += (i ? ", " : "") + boxed(fn.results[i], "r." + resultMember(fn, i));
+                s += "    const auto r = " + call + ";\n";
+                s += "    return { " + ret + " };\n";
+            }
+            s += "}\n\n";
         }
-        s += "}\n\n";
     }
 
     // Every engine event, overridden with the parameter list the HorizonCode
@@ -359,7 +406,9 @@ std::string directCallsSource()
     for (const ApiFn& fn : registry())
     {
         if (fn.cppForm == CppForm::Thunk) continue;
-        s += "        { \"" + std::string(fn.id) + "\", &" + names[k++] + " },\n";
+        s += "        { \"" + std::string(fn.id) + "\", &" + names[k] + ", " +
+             (hasMember[k] ? "&m_" + names[k] : std::string("nullptr")) + " },\n";
+        ++k;
     }
     s += "    };\n    return t;\n}\n\n"
          "size_t engineEventHookCount() { return " +

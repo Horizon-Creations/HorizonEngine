@@ -256,6 +256,14 @@ The free functions above stay; methods are the second door in.
 - `WaterBody`: `body.wetCellCount(terrain)` ⇐ `Water::wetCellCount(terrain, body)`, `body.spline(terrain)` ⇐ `Water::lakeSpline(terrain, body)`, `body.isValid()`.
 - Terrain/landscape entity: `terrain.water().paint(position, radius, falloff)` ⇐ `Water::paint(terrain, position, radius, falloff)` (likewise `erase`, `bodyAt`, `levelAt`, `createLake`, `convertToLake`, `setFlow`); lake spline entity: `spline.lake().setLevel(level)` ⇐ `Water::setLakeLevel(spline, level)` (likewise `reshape`, `dig`, `remove`, `body`).
 
+## Lua/Python handler arguments (steps 5c, backlog B; tested)
+
+- `onEnterWater(self, entity, speed, position)` / `onLeaveWater(…)`: `entity` an `Engine.Entity`, `position` an `Engine.Vec3` (it was a `{x, y, z}` table / `[x, y, z]` list before backlog B; Lua still reads `position[1]`).
+- Every other entity argument of an event (`onChanged`'s source …) is an `Engine.Entity`, not a number; Python's is an `int` subclass, so `==` with an id still holds.
+- Vec2 results (`World.Water` positions, flow) are ONE `Engine.Vec2`; Vec2 parameters take an `Engine.Vec2` or two numbers.
+
+Tests: `test_water_api.cpp`, `test_python_scripting.cpp` (backlog B), `test_scripting_binding.cpp` "handler argument shapes".
+
 ## Open questions for the owner
 
 1. Env field counts (45 float / 6 bool / 7 int / 10 color) come from the proposals and were not re-counted against the macros. **Recommendation:** have the implementer count against the X-macros when generating the module; no decision needed from the owner beyond that. (deferred, recommendation accepted)

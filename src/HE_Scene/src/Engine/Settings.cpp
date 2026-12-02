@@ -20,30 +20,16 @@ namespace Graphics {
 
 static_assert(static_cast<int>(QualityLevel::Custom) == static_cast<int>(HE::QualityLevel::Custom));
 static_assert(static_cast<int>(QualitySetting::Materials) == static_cast<int>(HE::QualitySetting::Materials));
-// VFX is the one area past the engine's list: everything before it is HE::QualitySetting's number.
-static_assert(static_cast<int>(QualitySetting::VFX) == HE::kQualitySettingCount);
-
-namespace {
-// shortcut: VFX has no quality fields yet (owner decision 7: which particle /
-// weather / trail values it scales is the renderer's to decide); add them to
-// HE::QualitySetting and its preset rows when they exist.
-bool isVFX(QualitySetting area, const char* row)
-{
-    if (area != QualitySetting::VFX) return false;
-    HE_LOG_WARN(Script, "%s: the VFX area has no quality values yet — ignored", row);
-    return true;
-}
-} // namespace
+static_assert(static_cast<int>(QualitySetting::VFX) == static_cast<int>(HE::QualitySetting::VFX));
+static_assert(static_cast<int>(QualitySetting::VFX) + 1 == HE::kQualitySettingCount);
 
 QualityLevel level(QualitySetting area)
 {
-    if (isVFX(area, "Settings.Graphics.level")) return QualityLevel::Custom;
     return static_cast<QualityLevel>(store::qualityLevel(static_cast<int>(area)));
 }
 
 bool setLevel(QualitySetting area, QualityLevel level)
 {
-    if (isVFX(area, "Settings.Graphics.setLevel")) return false;
     return store::setQualityLevel(static_cast<int>(area), static_cast<int>(level));
 }
 
