@@ -158,12 +158,12 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		                          "one also the keyboard and mouse").c_str());
 	HE::api::input::setBindingService({
 		[this](const std::string& a, const std::string& d, size_t p) { return rebindBegin(a, d, p); },
-		[this]()                                            { rebindCancel(); },
-		[this]()                                            { return isRebinding(); },
+		[this](size_t p)                                    { rebindCancel(p); },
+		[this](size_t p)                                    { return isRebinding(p); },
 		[this](size_t p)                                    { return rebindConflict(p); },
 		[this](const std::string& a, const std::string& d, size_t p) { return bindingName(a, d, p); },
 		[this](size_t p)                                    { resetBindings(p); },
-		[this]()                                            { return saveBindings(); } });
+		[this](size_t p)                                    { return saveBindings(p); } });
 	m_bindingServiceInstalled = true;
 
 	// Every controller is registered BEFORE any of them runs. A controller's
@@ -405,8 +405,8 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 		for (const auto& [entityId, inst] : *m_scriptInstances) fn(inst);
 	};
 	// Every input event carries the Player whose slot it came from (Input.md):
-	// Lua and Python get it first (onInputPressed(self, player, action)), native
-	// classes through the event's elem.
+	// Lua and Python get it first, as an Engine.Player (onInputPressed(self,
+	// player, action)), native classes through the event's elem.
 	auto toScripts = [&](const char* fn, std::vector<HorizonCode::Value> args)
 	{
 		eachScript([&](uint64_t inst){ m_scripts->callRpc(inst, fn, args); });
@@ -419,7 +419,9 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 	for (size_t i = 0; i < m_players.size(); ++i)
 	{
 		const InputMapping& m = m_players[i].mapping;
-		const HorizonCode::Value player = HorizonCode::Value::ofRef(playerRef(i));
+		// Typed, so Lua and Python get it as their Engine.Player object.
+		HorizonCode::Value player = HorizonCode::Value::ofRef(playerRef(i));
+		player.typeName = "handle:Player";
 		std::vector<HE::api::input::ActionState> states;
 		states.reserve(m_actions.size());
 		for (const ActionInfo& a : m_actions)
@@ -536,8 +538,9 @@ const std::string& PlayerHost::rebindConflict(size_t player) const
 	return player < m_players.size() ? m_players[player].rebindConflict : kNone;
 }
 
-bool PlayerHost::isRebinding() const
+bool PlayerHost::isRebinding(size_t player) const
 {
+	if (player != kAllPlayers) return player < m_players.size() && m_players[player].capture.busy();
 	return std::any_of(m_players.begin(), m_players.end(),
 	                   [](const LocalPlayer& p) { return p.capture.busy(); });
 }
@@ -582,10 +585,12 @@ bool PlayerHost::rebindBegin(const std::string& action, const std::string& devic
 	return true;
 }
 
-void PlayerHost::rebindCancel()
+void PlayerHost::rebindCancel(size_t player)
 {
-	for (LocalPlayer& p : m_players)
+	for (size_t i = 0; i < m_players.size(); ++i)
 	{
+		if (player != kAllPlayers && i != player) continue;
+		LocalPlayer& p = m_players[i];
 		if (p.capture.busy())
 			HE_LOG_INFO(Input, "%s", ("Rebinding " + p.rebindAction + " cancelled").c_str());
 		p.capture.cancel();
@@ -618,11 +623,13 @@ void PlayerHost::resetBindings(size_t player)
 	p.mappingDirty = true;
 }
 
-bool PlayerHost::saveBindings()
+bool PlayerHost::saveBindings(size_t player)
 {
+	if (player != kAllPlayers && player >= m_players.size()) return false;
 	HE::api::Ctx ctx;
 	for (size_t i = 0; i < m_players.size(); ++i)
 	{
+		if (player != kAllPlayers && i != player) continue;
 		const HE::BindingOverrides& o = m_players[i].overrides;
 		if (o.empty())
 			HE::api::prefs::remove(ctx, bindingsPrefsKey(i));

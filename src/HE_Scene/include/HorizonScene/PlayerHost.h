@@ -209,10 +209,12 @@ public:
 	// A second call for the same player while one listens replaces it.
 	bool        rebindBegin(const std::string& action, const std::string& device,
 	                        size_t player = 0);
-	// Every player's capture.
-	void        rebindCancel();
-	// True while any player's capture listens (or drains its button).
-	bool        isRebinding() const;
+	// `player`'s capture, or every player's (kAllPlayers: Escape, a session's end).
+	static constexpr size_t kAllPlayers = static_cast<size_t>(-1);   // == HE::api::input::kAllPlayers
+	void        rebindCancel(size_t player = kAllPlayers);
+	// True while that player's capture listens (or drains its button); for
+	// kAllPlayers, while any player's does.
+	bool        isRebinding(size_t player = kAllPlayers) const;
 	// The other actions/axes the last captured input also triggers, ", "-joined.
 	const std::string& rebindConflict(size_t player = 0) const;
 	std::string bindingName(const std::string& action, const std::string& device,
@@ -220,8 +222,9 @@ public:
 	// Drop a player's layer. Applied on the next tick (the mapping is rebuilt
 	// against that frame's input, so a held key does not read as a fresh press).
 	void        resetBindings(size_t player = 0);
-	// Write every player's layer to prefs (an empty layer removes its key).
-	bool        saveBindings();
+	// Write `player`'s layer (kAllPlayers: every player's) to prefs; an empty
+	// layer removes its key. False for an unknown player.
+	bool        saveBindings(size_t player = kAllPlayers);
 	const HE::BindingOverrides& bindingOverrides(size_t player = 0) const;
 
 	PlayerHost() = default;

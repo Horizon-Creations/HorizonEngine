@@ -410,13 +410,13 @@ TEST_CASE("GameLogic services: input reaches a loaded C++ module through the C A
         HE::api::input::setBindingService({
             [&](const std::string& a, const std::string& d, size_t)
             { begunAction = a; begunDevice = d; listening = true; return true; },
-            [&]() { ++cancels; listening = false; },
-            [&]() { return listening; },
+            [&](size_t) { ++cancels; listening = false; },
+            [&](size_t) { return listening; },
             [&](size_t) { return longConflict; },
             [&](const std::string& a, const std::string& d, size_t)
             { namedAction = a; namedDevice = d; return std::string("Space / C"); },
             [&](size_t) { ++resets; },
-            [&]() { ++saves; return true; } });
+            [&](size_t) { ++saves; return true; } });
 
         CHECK(probe->doRebindBegin("Jump", "gamepad"));
         CHECK(begunAction == "Jump");

@@ -128,6 +128,7 @@ public:
     bool animateVec2(UI::WidgetProperty property, Vec2 to, float seconds,
                      UI::UIEase ease = UI::UIEase::Linear) const;
     int  stopAnimation(UI::WidgetProperty property) const;
+    int  stopAllAnimations() const;
 
 private:
     // An interned (widget, element) pair (UI.cpp), so it fits the Int pin a
@@ -183,6 +184,9 @@ bool animateVec2(::Engine::WidgetElement element, WidgetProperty property, Vec2 
                  UIEase ease = UIEase::Linear);
 // Stops the tween on `property` where it is; no onAnimationFinished. Answers how many stopped.
 int  stopAnimation(::Engine::WidgetElement element, WidgetProperty property);
+// Every tween of the element, the same way (no property: the whole element).
+int  stopAllAnimations(::Engine::WidgetElement element);
+inline int stopAnimation(::Engine::WidgetElement element) { return stopAllAnimations(element); }
 } // namespace WidgetElement
 
 class Widget : public Scripting::Object
@@ -221,6 +225,11 @@ public:
     static ::Engine::Widget child(::Engine::Widget widget, const std::string& element);
     // The element called `name`; invalid when there is none.
     static ::Engine::WidgetElement element(::Engine::Widget widget, const std::string& name);
+    // The widget a HorizonCode object is the logic of (an embedded component's
+    // self is the page it sits in); invalid for any other object.
+    // shortcut: `script` is the object's reference id; typed as the Object
+    // handle with queue item 12 (Scripting).
+    static ::Engine::Widget ofScript(uint32_t script);
 
     // Lists (a ListView named `list`): it holds a count, onRowBind fills a row.
     static bool setListCount(::Engine::Widget widget, const std::string& list, int count);
@@ -351,5 +360,6 @@ inline bool WidgetElement::animateColor(UI::WidgetProperty p, Color to, float s,
 inline bool WidgetElement::animateVec2(UI::WidgetProperty p, Vec2 to, float s, UI::UIEase e) const
 { return UI::WidgetElement::animateVec2(*this, p, to, s, e); }
 inline int  WidgetElement::stopAnimation(UI::WidgetProperty p) const { return UI::WidgetElement::stopAnimation(*this, p); }
+inline int  WidgetElement::stopAllAnimations() const { return UI::WidgetElement::stopAllAnimations(*this); }
 
 } // namespace Engine

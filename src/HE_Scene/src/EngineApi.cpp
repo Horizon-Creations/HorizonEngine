@@ -6356,14 +6356,14 @@ bool rebindBegin(const std::string& action, const std::string& device, size_t pl
     const BindingService& s = bindingService();
     return s.rebindBegin && s.rebindBegin(action, device, player);
 }
-void rebindCancel()
+void rebindCancel(size_t player)
 {
-    if (const BindingService& s = bindingService(); s.rebindCancel) s.rebindCancel();
+    if (const BindingService& s = bindingService(); s.rebindCancel) s.rebindCancel(player);
 }
-bool isRebinding()
+bool isRebinding(size_t player)
 {
     const BindingService& s = bindingService();
-    return s.isRebinding && s.isRebinding();
+    return s.isRebinding && s.isRebinding(player);
 }
 std::string rebindConflict(size_t player)
 {
@@ -6379,10 +6379,10 @@ void resetBindings(size_t player)
 {
     if (const BindingService& s = bindingService(); s.resetBindings) s.resetBindings(player);
 }
-bool saveBindings()
+bool saveBindings(size_t player)
 {
     const BindingService& s = bindingService();
-    return s.saveBindings && s.saveBindings();
+    return s.saveBindings && s.saveBindings(player);
 }
 
 // The action states live beside the Snapshot rather than in it for the same
@@ -8137,6 +8137,22 @@ const std::vector<ApiFn>& registry()
                 [](Ctx&, const VV& a){ Mx::setVolume(aS(a, 0), aF(a, 1)); return VV{}; });
             row("Audio.Mixer.volume", "Mixer", false, { busIn }, {{"volume", P::Float}},
                 [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(aS(a, 0))) }; });
+            // The handle itself (Audio.md "Additions"): built from a name (an
+            // unknown one warns and stays invalid), and its name and validity.
+            namespace Au = ::Engine::Audio;
+            ApiParam busOut{ "bus", P::String };
+            busOut.typeName = kAudioBusTypeName;
+            row("Audio.AudioBus.AudioBus", "AudioBus", false, { {"name", P::String} }, { busOut },
+                [](Ctx&, const VV& a){
+                    const Au::AudioBus bus(aS(a, 0));
+                    if (!bus.isValid())
+                        HE_LOG_WARN(Script, "Audio.AudioBus: \"%s\" is not one of the project's audio buses",
+                                    bus.name().c_str());
+                    return VV{ Value::ofString(bus.name()) }; });
+            row("Audio.AudioBus.name", "AudioBus", false, { busIn }, {{"name", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Au::AudioBus(aS(a, 0)).name()) }; });
+            row("Audio.AudioBus.isValid", "AudioBus", false, { busIn }, {{"valid", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Au::AudioBus(aS(a, 0)).isValid()) }; });
         }
 
         // Engine::UI: live widgets and their elements (UI.md). A Widget is the
@@ -8205,6 +8221,9 @@ const std::vector<ApiFn>& registry()
                 [wg, wOut](Ctx&, const VV& a){ return wOut(W::child(wg(a, 0), aS(a, 1))); });
             row("UI.Widget.element", "Widget", false, { widgetIn, {"name", P::String} }, { elementIn },
                 [wg, eOut](Ctx&, const VV& a){ return eOut(W::element(wg(a, 0), aS(a, 1))); });
+            // A HorizonCode object (an embedded component's Get Self) → the widget it is the logic of.
+            row("UI.Widget.ofScript", "Widget", false, { {"script", P::Ref} }, { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::ofScript(aR(a, 0))); });
 
             // Lists, addressed by the ListView's element name.
             row("UI.Widget.setListCount", "Widget", true, { widgetIn, {"list", P::String}, {"count", P::Int} }, {{"ok", P::Bool}},
@@ -8295,8 +8314,13 @@ const std::vector<ApiFn>& registry()
             row("UI.WidgetElement.animateVec2", "WidgetElement", true,
                 { elementIn, propIn, {"to", P::Vec2}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
                 [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animateVec2(el(a, 0), prop(a), aV2(a, 2), aF(a, 3), ease(a, 4))); });
+            // Lua/Python may leave the property off: every tween of the element
+            // (as stopAllAnimations), not property 0 (RenderOpacity).
             row("UI.WidgetElement.stopAnimation", "WidgetElement", true, { elementIn, propIn }, {{"stopped", P::Int}},
-                [el, prop, I](Ctx&, const VV& a){ return I(El::stopAnimation(el(a, 0), prop(a))); });
+                [el, prop, I](Ctx&, const VV& a){
+                    return I(a.size() < 2 ? El::stopAllAnimations(el(a, 0)) : El::stopAnimation(el(a, 0), prop(a))); });
+            row("UI.WidgetElement.stopAllAnimations", "WidgetElement", true, { elementIn }, {{"stopped", P::Int}},
+                [el, I](Ctx&, const VV& a){ return I(El::stopAllAnimations(el(a, 0))); });
 
             // Hud: an entity's UI element (entity:hud():setText(t) in Lua and Python).
             namespace Hd = ::Engine::UI::Hud;
@@ -9050,6 +9074,7 @@ const std::vector<ApiFn>& registry()
             { "UI.Widget.clearChildren", "Clear Widget Children" },
             { "UI.Widget.child", "Get Child Widget" },
             { "UI.Widget.element", "Get Widget Element" },
+            { "UI.Widget.ofScript", "Get Widget Of Script" },
             { "UI.Widget.setListCount", "Set List Count" },
             { "UI.Widget.listCount", "Get List Count" },
             { "UI.Widget.listRow", "Get List Row" },
@@ -9084,6 +9109,7 @@ const std::vector<ApiFn>& registry()
             { "UI.WidgetElement.animateColor", "Animate Color" },
             { "UI.WidgetElement.animateVec2", "Animate Vec2" },
             { "UI.WidgetElement.stopAnimation", "Stop Animating Property" },
+            { "UI.WidgetElement.stopAllAnimations", "Stop All Element Animations" },
             { "app.quit", "Quit Game" },
             { "app.setTitle", "Set Window Title" }, { "app.setSize", "Set Window Size" },
             { "app.size", "Get Window Size" },      { "app.requestRedraw", "Request Redraw" },
@@ -9274,6 +9300,9 @@ const std::vector<ApiFn>& registry()
             { "Audio.Playback.Sound.length", "Get Sound Length" },
             { "Audio.Mixer.setVolume", "Set Bus Volume (Runtime)" },
             { "Audio.Mixer.volume", "Get Bus Volume (Runtime)" },
+            { "Audio.AudioBus.AudioBus", "Make Audio Bus" },
+            { "Audio.AudioBus.name", "Get Bus Name" },
+            { "Audio.AudioBus.isValid", "Is Audio Bus Valid" },
             { "Core.Debug.drawLine", "Draw Debug Line" },   { "Core.Debug.drawSphere", "Draw Debug Sphere" },
             { "Core.Debug.drawBox", "Draw Debug Box" },     { "Core.Debug.clearDrawings", "Clear Debug Draw" },
             { "fs.writeText", "Write Text File" }, { "fs.readText", "Read Text File" },
@@ -9504,32 +9533,17 @@ const std::vector<ApiFn>& registry()
             };
         }
 
-        // ── Third post-pass: the Widget pin of the ANIMATION rows ───────────
-        // The same courtesy for the same reason, on the rows where it is the
-        // overwhelming case: a widget's own graph playing its own animation.
-        // "Play Animation" with nothing wired but the name it picked from the
-        // dropdown is the whole point of that dropdown.
-        //
-        // Deliberately NOT every widget.* row. Show, Destroy and Add Child are
-        // mostly about a widget somebody else made — a silent "self" there would
-        // be a guess, and the loud kind of wrong: destroying the caller because
-        // a pin was empty is the mistake with no way back (the same argument
-        // that keeps entity.destroy off the list above).
-        static constexpr const char* kWidgetSelfRows[] = {
-            "UI.Widget.playClip", "UI.Widget.playClipLooped",
-            "UI.Widget.stopClip", "UI.Widget.isClipPlaying",
-            "UI.Widget.stopAllAnimations", "UI.Widget.restoreOriginalState",
-            // Not an animation, same argument: "which component sits in my slot"
-            // and "my element called Title" are questions about oneself far more
-            // often than about a stranger.
-            "UI.Widget.child", "UI.Widget.element",
-        };
+        // ── Third post-pass: the Widget pin of every UI.Widget row ───────────
+        // The same courtesy for the same reason: unwired, the Widget pin means
+        // the widget whose graph runs ("Play Animation" with nothing wired but
+        // the clip it picked). Every row whose first pin is a Widget, Destroy and
+        // Hide included (owner, backlog 2026-12-02): a widget closing itself is
+        // the common case, and a graph outside any widget still gets nothing.
         for (auto& fn : t)
         {
-            bool wanted = false;
-            for (const char* id : kWidgetSelfRows)
-                if (std::strcmp(fn.id, id) == 0) { wanted = true; break; }
-            if (!wanted || fn.params.empty()) continue;
+            const bool wanted = std::strncmp(fn.id, "UI.Widget.", 10) == 0 && !fn.params.empty() &&
+                                fn.params[0].handle && std::strcmp(fn.params[0].handle, "Widget") == 0;
+            if (!wanted) continue;
 
             fn.params[0].selfDefault = true;
             // Wrapped at the scripting edge, like the entity pass: the free C++
@@ -9572,6 +9586,8 @@ const std::vector<ApiFn>& registry()
             "Settings.Display.availableResolutions",
             // C++ answers List<AudioBus>; the pin is the names.
             "Settings.Audio.buses",
+            // The AudioBus handle is a class: its constructor and members.
+            "Audio.AudioBus.AudioBus", "Audio.AudioBus.name", "Audio.AudioBus.isValid",
             // Lists of handles and asset references, and the built-in struct
             // World.Streaming.StreamingCell: C++ answers typed values, the pins carry
             // ids, paths and a Value.

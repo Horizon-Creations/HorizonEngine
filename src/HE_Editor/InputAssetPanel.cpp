@@ -299,7 +299,7 @@ bool mouseButtonComboCell(const char* id, std::string& value, const char* noneLa
 		{
 			if (!value.empty()) { value.clear(); changed = true; }
 		}
-		for (int b = 0; b < kMouseButtonCount; ++b)
+		for (int b = 0; b < kMouseBindableCount; ++b)   // the buttons, then the wheel notches
 		{
 			const std::string stored = HE::mouseButtonName(b);
 			const std::string label  = HE::mouseButtonDisplayName(b);
@@ -1175,7 +1175,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 					{ e.gamepadButtons.emplace_back(stored); st.dirty = true; chose = true; }
 				}
 				ImGui::SeparatorText("Mouse");
-				for (int b = 0; b < kMouseButtonCount; ++b)
+				for (int b = 0; b < kMouseBindableCount; ++b)
 				{
 					const std::string label = HE::mouseButtonDisplayName(b);
 					if (!matchesFilter(label, loweredFilter)) continue;

@@ -251,12 +251,17 @@ public:
     virtual void onDragLeave(int elem) { fireEvent("OnDragLeave", elem, Value{}); }
     virtual void onDrop(int elem, const std::string& payload)
     { fireEvent("OnDrop", elem, Value::ofString(payload)); }
-    // An animation reached its target. The argument is the PROPERTY's name, not
-    // the element's: two animations on one element (fade it and slide it) end
-    // separately, and an event that could not say which one ended would be a
-    // "when it is done" that fires twice for two different things.
-    virtual void onAnimationFinished(int elem, const std::string& prop)
-    { fireEvent("OnAnimationFinished", elem, Value::ofString(prop)); }
+    // An animation reached its target. The argument is the PROPERTY (the engine
+    // enum UI.WidgetProperty), not the element: two animations on one element
+    // (fade it and slide it) end separately, and an event that could not say
+    // which one ended would be a "when it is done" that fires twice.
+    virtual void onAnimationFinished(int elem, int property)
+    {
+        Value p = Value::ofInt(property);
+        p.type = PinType::Enum;
+        p.typeName = "engine:UI.WidgetProperty";
+        fireEvent("OnAnimationFinished", elem, eventArgs({ p }));
+    }
     // A named clip from the widget's timeline ended. On the WIDGET (elem 0):
     // a clip belongs to the widget, not to any one element it moves.
     virtual void onClipFinished(const std::string& clip)
@@ -405,6 +410,7 @@ struct CompiledClassEntry
 // `abi` must equal kNativeClassAbi, the layout of CompiledInstance and the
 // Engine:: class adapters it was built against. Bump it whenever either changes:
 // a library built against another layout would call through the wrong vtable.
-inline constexpr int kNativeClassAbi = 1;
+// 2: onAnimationFinished(int elem, int property), Context::elementHandle (backlog A).
+inline constexpr int kNativeClassAbi = 2;
 
 } // namespace HorizonCode

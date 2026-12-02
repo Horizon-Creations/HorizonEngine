@@ -1019,6 +1019,13 @@ inline Value eventArgs(std::vector<Value> values)
 }
 HE_API const std::vector<EngineEventDesc>& engineEvents();
 HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
+// A widget's element event (UI.md: OnClicked … OnDrop): its Event node has an
+// "Element" output, the sender as a WidgetElement handle, after its value pins.
+// Not every `elem` event is one: OnTimer, OnHttpResponse, the tray/menu/window
+// events carry no element.
+HE_API bool engineEventHasElement(const std::string& name);
+// The data-out index of that Element pin on an Event node; -1 for other events.
+HE_API int  eventElementPin(const Node& n);
 
 // ── the engine's own class taxonomy ─────────────────────────────────────────
 // What a HorizonCode class asset's `baseClass` may name, and what each name
@@ -1310,6 +1317,10 @@ struct Context
     // Get Element: a Ref to element `elem` of this instance (0 when the host
     // has no elements). get/setExternal on that Ref reach its properties.
     std::function<Value(int elem)> getElementRef;
+    // A widget event's Element pin: the WidgetElement handle of element `elem`
+    // of this instance (the one UI.Widget.element answers for its name), 0 when
+    // the host has no elements. Bound from HostBindings::elementHandle.
+    std::function<int(int elem)> elementHandle;
     std::function<Value()> getGameInstance; // the app-wide GameInstance (Ref 0 if none)
 
     // Generic engine-API dispatch: the EngineCall node passes its registry id +
@@ -1458,6 +1469,7 @@ struct SuspendedRun
     std::string classKey;
     size_t      level    = 0;
     Value eventArg;
+    int   eventElem = 0;   // the elem the run was fired with (Element / Player pin)
     std::unordered_map<int, std::vector<Value>> execOutputs;
     std::vector<CallFrame>                      callStack;
     struct Frame
@@ -1576,6 +1588,9 @@ private:
     std::shared_ptr<const Context> m_ctxHold;
     const Context& m_ctx;
     Value        m_eventArg;
+    // The elem the run was fired with: a widget event's element (its Element
+    // pin) or the Player an Input Action came from (its Player pin).
+    int          m_eventElem = 0;
     int          m_steps = 0;
     // The step or depth limit has been reported for this run. Once: the outer
     // chains keep unwinding through the limit after the first hit, and each of

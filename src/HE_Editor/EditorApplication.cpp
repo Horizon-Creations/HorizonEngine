@@ -153,6 +153,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/TimerSystem.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
+#include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
 #include <HorizonScene/ScriptApi.h>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/EnvironmentPush.h>      // makeEnvironmentSettings (shared with the game runtime)
@@ -1992,6 +1993,11 @@ void EditorApplication::OnInit()
 	// level script and the GameInstance share one interpreter (and the
 	// GameInstance survives scene switches).
 	m_editorWorld->setScriptRuntime(&m_gameInstance.runtime());
+	// Lua and Python hear the widgets' events too (UI.md), the Play session's
+	// script instances, resolved at call time.
+	m_editorWorld->widgets().setScriptEventSink(
+		[this](int, uint32_t element, const char* event, const HorizonCode::Value& arg)
+		{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, element, event, arg); });
 	// …and that one runtime reports every node it executes to the editor, which
 	// is what lights nodes up on the canvas while a level plays or a widget is
 	// previewed (HcExecTrace.h). Installed once, here, for the same reason the

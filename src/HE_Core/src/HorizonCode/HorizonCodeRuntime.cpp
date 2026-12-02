@@ -1498,6 +1498,12 @@ Context Runtime::makeContext(InstanceId id, size_t level)
     };
     ctx.getSelf = [id] { return Value::ofRef(id); };
     ctx.getElementRef = [this, id](int elem) { return Value::ofRef(elementRef(id, elem)); };
+    // Looked up at call time: a compiled instance binds its Context once.
+    ctx.elementHandle = [this, id](int elem) -> int
+    {
+        const Inst* i = find(id);
+        return i && i->host.elementHandle ? i->host.elementHandle(id, elem) : 0;
+    };
     ctx.getGameInstance = [this] { return Value::ofRef(m_gameInstance); };
     // No lookup for the one reference whose class is fixed at generation time.
     ctx.gameInstanceCompiled = [this] { return m_gameInstanceCompiled; };
@@ -1758,6 +1764,13 @@ void Runtime::update(float dt, float unscaledDt)
     }
 }
 
+// The host hears the event after the graph ran (HostBindings::onEvent: a
+// widget's events for Lua and Python). Found again and its function copied: a
+// handler may have created or destroyed instances, moving the one it ran on.
+#define HE_HC_NOTIFY_HOST(id, name, elem, arg)                                  \
+    if (Inst* h_ = find(id); h_ && h_->host.onEvent)                            \
+    { const auto onEvent_ = h_->host.onEvent; onEvent_(id, name, elem, arg); }
+
 // ── the engine's own events ─────────────────────────────────────────────────
 // One shape, twenty-odd entry points. `hook` is the CompiledInstance method for
 // events whose only payload is the element; the ones that carry a value spell
@@ -1778,6 +1791,7 @@ void Runtime::update(float dt, float unscaledDt)
         else runEventOnLevel(*i, id, name, elem, {}); \
         static const EventId ev = eventId(name);                                \
         dispatchToListeners(id, ev, name, {});                                  \
+        HE_HC_NOTIFY_HOST(id, name, elem, Value{})                              \
     }
 HE_HC_POINTER_EVENT(fireOnClicked,    "OnClicked",    onClicked)
 HE_HC_POINTER_EVENT(fireOnPressed,    "OnPressed",    onPressed)
@@ -1808,6 +1822,7 @@ HE_HC_POINTER_EVENT(fireOnDragLeave,    "OnDragLeave",    onDragLeave)
         if (!i) return;                                                         \
         if (i->compiled) i->compiled->hookFn();                                 \
         else runEventOnLevel(*i, id, name, 0, {});                              \
+        HE_HC_NOTIFY_HOST(id, name, 0, Value{})                                 \
     }
 HE_HC_LIFECYCLE_EVENT(firePreConstruct,    "PreConstruct",    onPreConstruct)
 HE_HC_LIFECYCLE_EVENT(fireConstruct,       "Construct",       onConstruct)
@@ -1830,6 +1845,7 @@ HE_HC_LIFECYCLE_EVENT(fireOnLevelUnloaded, "OnLevelUnloaded", onLevelUnloaded)
         else runEventOnLevel(*i, id, name, 0, {}); \
         static const EventId ev = eventId(name);                                \
         dispatchToListeners(id, ev, name, {});                                  \
+        HE_HC_NOTIFY_HOST(id, name, 0, Value{})                                 \
     }
 HE_HC_PLAIN_EVENT(fireOnDismissed,     "OnDismissed",     onDismissed)
 #undef HE_HC_PLAIN_EVENT
@@ -1844,6 +1860,7 @@ HE_HC_PLAIN_EVENT(fireOnDismissed,     "OnDismissed",     onDismissed)
         else runEventOnLevel(*i, id, name, elem, boxed); \
         static const EventId ev = eventId(name);                                \
         dispatchToListeners(id, ev, name, boxed);                               \
+        HE_HC_NOTIFY_HOST(id, name, elem, boxed)                                \
     }
 HE_HC_VALUE_EVENT(fireOnTextChanged,   "OnTextChanged",   const std::string&,
                   onTextChanged(elem, v),   Value::ofString(v))
@@ -1857,8 +1874,38 @@ HE_HC_VALUE_EVENT(fireOnSelectionChanged, "OnSelectionChanged", int,
                   onSelectionChanged(elem, v), Value::ofInt(v))
 HE_HC_VALUE_EVENT(fireOnRowBind, "OnRowBind", int,
                   onRowBind(elem, v), Value::ofInt(v))
-HE_HC_VALUE_EVENT(fireOnAnimationFinished, "OnAnimationFinished", const std::string&,
-                  onAnimationFinished(elem, v), Value::ofString(v))
+
+// The tween names its property as the designer does ("Text Color"); the event
+// carries the engine enum UI.WidgetProperty (its entries are those names
+// without the spaces), registered with the TypeRegistry by the engine API.
+void Runtime::fireOnAnimationFinished(InstanceId id, int elem, const std::string& prop)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    static constexpr const char* kKey = "engine:UI.WidgetProperty";
+    std::string bare;
+    for (char ch : prop) if (ch != ' ') bare += ch;
+    int property = -1;
+    HE::EnumDef def;
+    if (HE::TypeRegistry::instance().getEnum(kKey, def))
+        for (const auto& e : def.entries) if (e.name == bare) { property = e.value; break; }
+    // Not a WidgetProperty (or the enum unregistered): nothing to name, and 0
+    // would say RenderOpacity.
+    if (property < 0)
+    {
+        hcWarn("OnAnimationFinished: \"" + prop + "\" is no UI.WidgetProperty - not fired");
+        return;
+    }
+    Value p = Value::ofInt(property);
+    p.type = PinType::Enum;
+    p.typeName = kKey;
+    const Value args = eventArgs({ p });
+    if (i->compiled) i->compiled->onAnimationFinished(elem, property);
+    else runEventOnLevel(*i, id, "OnAnimationFinished", elem, args);
+    static const EventId ev = eventId("OnAnimationFinished");
+    dispatchToListeners(id, ev, "OnAnimationFinished", args);
+    HE_HC_NOTIFY_HOST(id, "OnAnimationFinished", elem, args)
+}
 
 // The clip event has no element: a clip belongs to the widget. It therefore
 // cannot use the elem-carrying macro above, and spelling it out is shorter than
@@ -1871,6 +1918,7 @@ void Runtime::fireOnClipFinished(InstanceId id, const std::string& clip)
     else runEventOnLevel(*i, id, "OnClipFinished", 0, Value::ofString(clip));
     static const EventId ev = eventId("OnClipFinished");
     dispatchToListeners(id, ev, "OnClipFinished", Value::ofString(clip));
+    HE_HC_NOTIFY_HOST(id, "OnClipFinished", 0, Value::ofString(clip))
 }
 HE_HC_VALUE_EVENT(fireOnRowActivated, "OnRowActivated", int,
                   onRowActivated(elem, v), Value::ofInt(v))

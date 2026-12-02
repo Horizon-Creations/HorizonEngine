@@ -11,8 +11,6 @@
 #include "HorizonScene/HorizonWorld.h"
 #include "UIWidget/WidgetManager.h"
 #include <cctype>
-#include <mutex>
-#include <unordered_map>
 
 namespace Engine {
 
@@ -20,29 +18,18 @@ namespace wi = HE::api::widget;
 
 namespace {
 
-// WidgetElement handles: one number per (widget, element) pair, so a handle fits
-// the Int pin it travels on and equal elements are equal handles.
-// shortcut: entries are never freed (a few bytes per element a script touched),
-// upgrade to per-widget release in WidgetManager::destroyWidget if that ever shows.
+// WidgetElement handles: WidgetManager's table (one number per (widget, element)
+// pair), so the handle an Event node's Element pin carries is this one.
 struct ElementKey { uint32_t widget = 0; int elem = 0; };
-std::mutex                              s_elemMutex;
-std::vector<ElementKey>                 s_elems{ ElementKey{} };   // [0] = none
-std::unordered_map<uint64_t, uint32_t>  s_elemIds;
 
 ::Engine::WidgetElement intern(uint32_t widget, int elem)
-{
-    if (widget == 0 || elem == 0) return {};
-    const uint64_t k = (uint64_t(widget) << 32) | uint32_t(elem);
-    std::lock_guard<std::mutex> lock(s_elemMutex);
-    auto [it, added] = s_elemIds.emplace(k, static_cast<uint32_t>(s_elems.size()));
-    if (added) s_elems.push_back({ widget, elem });
-    return ::Engine::WidgetElement(it->second);
-}
+{ return ::Engine::WidgetElement(WidgetManager::elementHandle(static_cast<int>(widget), elem)); }
 
 ElementKey keyOf(::Engine::WidgetElement e)
 {
-    std::lock_guard<std::mutex> lock(s_elemMutex);
-    return e.id() < s_elems.size() ? s_elems[e.id()] : ElementKey{};
+    int widget = 0, elem = 0;
+    WidgetManager::elementOfHandle(e.id(), widget, elem);
+    return { static_cast<uint32_t>(widget), elem };
 }
 
 WidgetManager* manager() { return detail::ctx().world ? &detail::ctx().world->widgets() : nullptr; }
@@ -153,6 +140,12 @@ int  Widget::clearChildren(::Engine::Widget x, const std::string& p) { return wi
     for (const auto& el : t->elements)
         if (el && el->name == name) return intern(x.id(), el->id);
     return {};
+}
+
+::Engine::Widget Widget::ofScript(uint32_t script)
+{
+    WidgetManager* m = manager();
+    return ::Engine::Widget(m ? static_cast<uint32_t>(m->widgetIdForScript(script)) : 0u);
 }
 
 bool Widget::setListCount(::Engine::Widget x, const std::string& l, int n) { return wi::setListCount(c(), w(x), l, n); }
@@ -292,6 +285,11 @@ int stopAnimation(::Engine::WidgetElement e, WidgetProperty p)
     const HE::UIElement* el = live(e, k);
     const std::string prop = el ? designerName(*el, p) : std::string();
     return prop.empty() ? 0 : manager()->stopAnimations(static_cast<int>(k.widget), k.elem, prop);
+}
+int stopAllAnimations(::Engine::WidgetElement e)
+{
+    ElementKey k;
+    return live(e, k) ? manager()->stopAnimations(static_cast<int>(k.widget), k.elem) : 0;
 }
 
 } // namespace WidgetElement

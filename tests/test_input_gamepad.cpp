@@ -624,9 +624,41 @@ TEST_CASE("Assets: mouseButtons array parses, unknown names skipped")
     CHECK(m.isPressed("Fire"));
 }
 
+TEST_CASE("InputMapping: a wheel notch is a button binding, one press per scroll")
+{
+    InputMapping m;
+    const char* json = R"({"entries":[
+        {"action":"Input/Next.hasset","mouseButtons":["wheelUp"]},
+        {"action":"Input/Prev.hasset","mouseButtons":["wheelDown"]},
+        {"action":"Input/Right.hasset","mouseButtons":["wheelRight"]}
+    ]})";
+    CHECK(HE::applyInputMappingContext(m, json) == 3);
+    Input input;
+    MouseFrame f;
+    f.wheel = 1.0f;
+    m.tick(input, f);
+    CHECK(m.justPressed("Next"));
+    CHECK_FALSE(m.isPressed("Prev"));
+    // Still turning the next frame: held, not a second press.
+    f.wheel = 0.25f;                       // a trackpad's fraction counts
+    m.tick(input, f);
+    CHECK(m.isPressed("Next"));
+    CHECK_FALSE(m.justPressed("Next"));
+    // The wheel rests: released.
+    m.tick(input, MouseFrame{});
+    CHECK(m.justReleased("Next"));
+    f = {};
+    f.wheel = -2.0f;
+    f.wheelX = 1.0f;
+    m.tick(input, f);
+    CHECK(m.justPressed("Prev"));
+    CHECK(m.justPressed("Right"));
+    CHECK_FALSE(m.isPressed("Next"));
+}
+
 TEST_CASE("Assets: mouse button name table round-trips, display names exist")
 {
-    for (int b = 0; b < kMouseButtonCount; ++b)
+    for (int b = 0; b < kMouseBindableCount; ++b)   // the buttons and the wheel notches
     {
         CHECK(HE::mouseButtonFromName(HE::mouseButtonName(b)) == b);
         CHECK(HE::mouseButtonDisplayName(b) != "?");

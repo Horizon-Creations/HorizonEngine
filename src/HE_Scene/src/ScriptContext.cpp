@@ -199,13 +199,32 @@ static void luaPushFieldValue(lua_State* L, const HorizonCode::Value& v, int dep
         }
         return;
     }
+    // A handle the engine hands a script (typeName "handle:<Name>", e.g. an
+    // event's Player or WidgetElement) arrives as its object, Engine.<Name>.new(id),
+    // the same one the public API's functions answer.
+    if ((v.type == P::Int || v.type == P::Ref) && v.typeName.rfind("handle:", 0) == 0)
+    {
+        const lua_Integer id = v.type == P::Ref ? static_cast<lua_Integer>(v.ref) : v.i;
+        const int top = lua_gettop(L);
+        lua_getglobal(L, "Engine");
+        if (lua_istable(L, -1) && lua_getfield(L, -1, v.typeName.c_str() + 7) == LUA_TTABLE &&
+            lua_getfield(L, -1, "new") == LUA_TFUNCTION)
+        {
+            lua_pushinteger(L, id);
+            lua_call(L, 1, 1);                         // [Engine, H, object]
+            lua_replace(L, top + 1);
+            lua_settop(L, top + 1);
+            return;
+        }
+        lua_settop(L, top);                            // no such handle: the number, below
+    }
     switch (v.type)
     {
     case P::Bool:   lua_pushboolean(L, v.b); break;
     case P::Double: lua_pushnumber(L, v.d); break;
     case P::Int:    lua_pushinteger(L, v.i); break;
     case P::Enum:   lua_pushinteger(L, v.i); break;
-    case P::Ref:    lua_pushinteger(L, static_cast<lua_Integer>(v.ref)); break;   // an object reference (a Player)
+    case P::Ref:    lua_pushinteger(L, static_cast<lua_Integer>(v.ref)); break;   // an object reference
     case P::String: lua_pushstring(L, v.s.c_str()); break;
     case P::Vec2:
         lua_createtable(L, 2, 0);
@@ -988,6 +1007,11 @@ static void registerEngineApi(lua_State* L)
                "    end\n"
                "  end\n"
                "end\n";
+        // Engine.Audio.AudioBus("Music"): the constructor (Audio.md); the bus is its name.
+        src += "do\n"
+               "  local B = Engine.Audio and Engine.Audio.AudioBus\n"
+               "  if B then setmetatable(B, { __call = function(_, name) return B.AudioBus(name) end }) end\n"
+               "end\n";
         if (luaL_dostring(L, src.c_str()) != LUA_OK)
         {
             HE_LOG_WARN(Script, "ScriptContext: Engine handle bootstrap failed: %s",
@@ -1614,6 +1638,13 @@ int ScriptContext::startScriptsFor(const std::vector<entt::entity>& entities,
 // delayed but never reported at all — its error looked exactly like a script
 // that does nothing. A first report always goes out; only the repeats of the
 // SAME instance in the SAME callback wait.
+const char* ScriptContext::internCallbackName(const std::string& fn)
+{
+    // A handler name an event or a remote call names (onInputPressed, an RPC's
+    // own): kept for the life of the context, one entry per distinct name.
+    return m_callbackNames.insert(fn).first->c_str();
+}
+
 void ScriptContext::reportCallbackError(InstanceId id, const char* cbName, IScriptBackend* b)
 {
 	constexpr int64_t kCooldownMs = 2000;
@@ -1728,21 +1759,33 @@ bool ScriptContext::callRpc(ScriptEngine::InstanceId id, const std::string& fn,
 {
     IScriptBackend* b = backendForId(id); m_lastBackend = b;
     if (!b) return false;
-    if (langOf(id) == HE::ScriptLanguage::Python) return b->callRpc(rawId(id), fn, args);
-
-    // Lua: the ARGUMENTS are pushed here, with luaPushFieldValue — the same
-    // shape a struct, a map (with its `__keys` sidecar) or an enum takes
-    // anywhere else across this boundary, exactly as callOnRep does it. The
-    // engine only supplies the call.
-    if (!m_engine.hasInstanceMethod(rawId(id), fn.c_str())) return false;
-    m_engine.callInstanceMethod(rawId(id), fn.c_str(), [&args](lua_State* L) {
-        int pushed = 0;
-        for (const HorizonCode::Value& v : args) { luaPushFieldValue(L, v, 0); ++pushed; }
-        return pushed;
-    });
+    // Every event that reaches a script this way (input, contacts, water, a
+    // widget's, an RPC) fails loudly here, in one place: a raise inside the
+    // handler is logged like one in onUpdate, never swallowed.
+    bool raised = false;
+    if (langOf(id) == HE::ScriptLanguage::Python)
+    {
+        if (!b->callRpc(rawId(id), fn, args)) return false;
+        raised = !b->lastError().empty();
+    }
+    else
+    {
+        // Lua: the ARGUMENTS are pushed here, with luaPushFieldValue — the same
+        // shape a struct, a map (with its `__keys` sidecar) or an enum takes
+        // anywhere else across this boundary, exactly as callOnRep does it. The
+        // engine only supplies the call.
+        if (!m_engine.hasInstanceMethod(rawId(id), fn.c_str())) return false;
+        raised = !m_engine.callInstanceMethod(rawId(id), fn.c_str(), [&args](lua_State* L) {
+            int pushed = 0;
+            for (const HorizonCode::Value& v : args) { luaPushFieldValue(L, v, 0); ++pushed; }
+            return pushed;
+        });
+    }
+    // The handler's name as a stable pointer (the cooldown keys on it).
+    if (raised) reportCallbackError(id, internCallbackName(fn), b);
     // TRUE even when the call itself raised: the instance HAD the method, so
-    // the call was claimed. Handing it on to the next frontend after a Lua
-    // error would run the same intent twice.
+    // the call was claimed. Handing it on to the next frontend after an error
+    // would run the same intent twice.
     return true;
 }
 

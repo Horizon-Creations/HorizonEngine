@@ -50,7 +50,11 @@ const char* hookArgType(PinType arg);
 // A CompiledInstance hook's parameter list for an engine event, exactly as the
 // hook declares it ("int elem, const std::string& arg"). `argUsed` = false
 // leaves the argument unnamed.
-std::string hookParams(const HorizonCode::EngineEventDesc& e, bool argUsed);
+// `withElem` false leaves an element event's leading `int elem` to the caller
+// (HcCodegen names it only where a handler filters on it).
+std::string hookParams(const HorizonCode::EngineEventDesc& e, bool argUsed, bool withElem = true);
+// The name hookParams gives argument `i` of a several-argument event.
+std::string hookArgName(const HorizonCode::EngineEventDesc& e, size_t i);
 
 // The whole parity source: one direct-call thunk per non-Thunk row (args unboxed
 // by pin type, the call, the answer boxed back by pin type), the table of them

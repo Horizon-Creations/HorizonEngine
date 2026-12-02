@@ -1004,8 +1004,8 @@ const EngineEvent* engineEventFor(const std::string& name)
 // with the very parameter list written here, and a hook that disagrees with
 // engineEvents() fails that build instead of a user's export.
 const char* hookArgType(PT arg) { return HE::api::cpp::hookArgType(arg); }
-std::string hookParams(const EngineEvent& e, bool argUsed)
-{ return HE::api::cpp::hookParams(e, argUsed); }
+std::string hookParams(const EngineEvent& e, bool argUsed, bool withElem = true)
+{ return HE::api::cpp::hookParams(e, argUsed, withElem); }
 
 // ── engine calls: the row an Engine Call node calls directly ─────────────────
 // A row whose cppForm is Ctx or Free comes out as the C++ function it names
@@ -1196,9 +1196,10 @@ private:
     // RunState, no step guard, no `rs` parameter — just the statements.
     bool m_guard        = false;   // step/depth guards can be reached at all
     bool m_usesEventArg = false;   // some Event data-out is read
+    bool m_usesEventElem = false;  // an Element / Player pin is read (the fire's elem)
     bool m_rsTouched    = false;   // the body being emitted right now mentions `rs`
     int  m_stmtCount    = 0;       // statements emitted in this translation pass
-    bool useRunState() const { return m_guard || m_usesEventArg || !m_slots.empty(); }
+    bool useRunState() const { return m_guard || m_usesEventArg || m_usesEventElem || !m_slots.empty(); }
     std::string rsParam(bool used = true) const
     { return useRunState() ? (used ? "RunState& rs" : "RunState&") : std::string(); }
     std::string rsArg() const { return useRunState() ? "rs" : std::string(); }
@@ -1676,7 +1677,7 @@ private:
     {
         // The fields are named after their node and pin ("raycast_hit",
         // "forEach_index"), in graph order, unique within the RunState.
-        std::unordered_set<std::string> fields = { "steps", "depth", "aborted", "eventArg" };
+        std::unordered_set<std::string> fields = { "steps", "depth", "aborted", "eventArg", "eventElem" };
         auto resultName = [](const std::vector<HorizonCode::FuncParam>& rs, size_t k)
         { return rs[k].name.empty() ? "result" + std::to_string(k) : camelIdent(rs[k].name, false); };
         for (const Node& n : m_g.nodes)
@@ -1906,6 +1907,13 @@ private:
         switch (n.type)
         {
         case NT::Event:
+            // A widget event's Element pin: the sender's handle, from the elem
+            // the run was fired with (HorizonCode::eventElementPin).
+            if (outIdx == HorizonCode::eventElementPin(n))
+            {
+                m_usesEventElem = m_rsTouched = true;
+                return "(m_ctx.elementHandle ? m_ctx.elementHandle(rs.eventElem) : 0)";
+            }
             // §3.3: Event data-out ← this run's arg coerced to propType.
             m_usesEventArg = m_rsTouched = true;
             // A several-argument event: output k is item k (HorizonCode::eventArgs).
@@ -1923,6 +1931,12 @@ private:
             // sends it with the axis event); a digital one has no data-out.
             // Vec2 for a two-dimensional axis — coercing that to a Float would
             // silently hand the graph one component or a zero.
+            // The last output is the Player the host fired it for (its elem).
+            if (outIdx == (n.hasArg ? 1 : 0))
+            {
+                m_usesEventElem = m_rsTouched = true;
+                return coerceCall("hc::Value::ofRef(static_cast<uint32_t>(rs.eventElem))", out);
+            }
             m_usesEventArg = m_rsTouched = true;
             return coerceCall("rs.eventArg",
                               trOf(n.propType == PT::Vec2 ? PT::Vec2 : PT::Float, false, {}));
@@ -3553,6 +3567,7 @@ private:
                 h += "        bool aborted = false;\n";
             }
             if (m_usesEventArg) h += "        hc::Value eventArg;\n";
+            if (m_usesEventElem) h += "        int eventElem = 0;\n";
             std::vector<int> slotIds;
             for (const auto& [id, _] : m_slots) slotIds.push_back(id);
             std::sort(slotIds.begin(), slotIds.end());
@@ -3784,10 +3799,11 @@ private:
             // this class does not handle is passed on, so `elem` and `arg` are
             // used even when none of its own handlers reads them.
             r += "void " + m_cls + "::fireEvent(const std::string& name, " +
-                 p("int", "elem", anyElemFilter || par != nullptr) + ", " +
+                 p("int", "elem", anyElemFilter || m_usesEventElem || par != nullptr) + ", " +
                  p("const hc::Value&", "arg", m_usesEventArg || par != nullptr) + ")\n{\n";
             if (rsOn) r += "    RunState rs;\n";
             if (m_usesEventArg) r += "    rs.eventArg = arg;\n";
+            if (m_usesEventElem) r += "    rs.eventElem = elem;\n";
             bool first = true;
             for (const auto& [name, nodes] : groups)
             {
@@ -3839,15 +3855,16 @@ private:
             if (reachable.empty()) continue;
             const bool multi = !e->args.empty();
             const bool usesArg = m_usesEventArg && (e->arg != PT::Exec || multi);
-            const bool usesElem = e->elem &&
+            const bool readsElem = m_usesEventElem && HorizonCode::engineEventHasElement(name);
+            const bool usesElem = e->elem && (readsElem ||
                 std::any_of(reachable.begin(), reachable.end(),
-                            [](const Node* n) { return n->elem != 0; });
+                            [](const Node* n) { return n->elem != 0; }));
             std::string params;
             if (e->elem) params = usesElem ? "int elem" : "int";
             if (multi)
             {
                 if (!params.empty()) params += ", ";
-                params += hookParams(*e, usesArg);
+                params += hookParams(*e, usesArg, /*withElem=*/false);
             }
             else if (e->arg != PT::Exec)
             {
@@ -3863,13 +3880,14 @@ private:
                 std::string items;
                 for (size_t i = 0; i < e->args.size(); ++i)
                 {
-                    const std::string a = "a" + std::to_string(i);
+                    const std::string a = HE::api::cpp::hookArgName(*e, i);
                     items += (i ? ", " : "") +
                              (e->args[i].type == PT::Struct ? a : "hc::toValue(" + a + ")");
                 }
                 c += "    rs.eventArg = HorizonCode::eventArgs({ " + items + " });\n";
             }
             else if (usesArg) c += "    rs.eventArg = hc::toValue(arg);\n";
+            if (readsElem) c += "    rs.eventElem = elem;\n";
             for (const Node* n : reachable)
             {
                 const std::string call = m_evName.at(n->id) + "(" + rsArg() + ");";

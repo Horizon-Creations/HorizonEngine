@@ -10,6 +10,7 @@
 //     controller silently receives no input at all.
 #include "doctest.h"
 #include "TestFsUtil.h"
+#include <Engine/Engine.h>   // Engine::Input::Actions, per player
 #include <HorizonScene/PlayerHost.h>
 #include <HorizonScene/EntityHost.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -320,7 +321,7 @@ namespace
 	const char* kListener = R"lua(
 local M = {}
 function M.onStart(self) _heIn = "" _heAxis = 0 end
-function M.onInputPressed(self, player, action)  _heIn = _heIn .. "+" .. action _hePlayer = player end
+function M.onInputPressed(self, player, action)  _heIn = _heIn .. "+" .. action _hePlayer = player.id _hePlayerObj = (getmetatable(player) == Engine.Player) and 1 or 0 end
 function M.onInputReleased(self, player, action) _heIn = _heIn .. "-" .. action end
 function M.onInputAxis(self, player, action, v)  _heAxis = v end
 function M.onTimer(self, handle)         _heTimer = handle end
@@ -366,6 +367,7 @@ TEST_CASE("PlayerHost: Lua instances receive the action events and the poll agre
 	REQUIRE(host.controllers().size() == 1);
 	CHECK(host.controllers()[0] != 0u);
 	CHECK(scripts.engine().getGlobalNumber("_hePlayer") == doctest::Approx((double)host.controllers()[0]));
+	CHECK(scripts.engine().getGlobalNumber("_hePlayerObj") == 1.0);   // an Engine.Player, not a number
 	CHECK(HE::api::input::actionDown("Jump"));
 	CHECK(HE::api::input::actionPressed("Jump"));
 	CHECK_FALSE(HE::api::input::actionReleased("Jump"));
@@ -797,6 +799,15 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 	CHECK_FALSE(host.rebindBegin("Jump", "gamepad", 2));   // no player 3
 	REQUIRE(host.rebindBegin("Jump", "gamepad", 1));
 	host.tick(input, 1.0f / 60.0f);                        // arms
+	// Per player (Input.md): player 2 listens, player 1 does not, and cancelling
+	// player 1's capture leaves player 2's alone.
+	CHECK(input::isRebinding(1));
+	CHECK_FALSE(input::isRebinding(0));
+	CHECK(input::isRebinding());                           // any player
+	CHECK(Engine::Input::Actions::isRebinding(Engine::Player(p2)));
+	CHECK_FALSE(Engine::Input::Actions::isRebinding(Engine::Player(p1)));
+	Engine::Input::Actions::cancelRebind(Engine::Player(p1));
+	CHECK(host.isRebinding(1));
 	tap(host, input, 0, SDL_GAMEPAD_BUTTON_WEST);          // player 1's West: not it
 	CHECK(host.isRebinding());
 	tap(host, input, 1, SDL_GAMEPAD_BUTTON_WEST);
@@ -809,11 +820,21 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 	tap(host, input, 1, SDL_GAMEPAD_BUTTON_SOUTH);
 	CHECK(jumpsOf(rt, p2) == 2);                           // South is not player 2's any more
 
+	// Saved per player: player 1's save writes nothing of player 2's.
+	CHECK(Engine::Input::Actions::saveBindings(Engine::Player(p1)));
+	CHECK_FALSE(prefs::has(ctx, PlayerHost::bindingsPrefsKey(1)));
+	CHECK_FALSE(host.saveBindings(5));                     // no such player
 	// Saved under player 2's key only, and the next session gives it back to
 	// player 2.
-	CHECK(host.saveBindings());
+	CHECK(Engine::Input::Actions::saveBindings(Engine::Player(p2)));
 	CHECK(prefs::has(ctx, PlayerHost::bindingsPrefsKey(1)));
 	CHECK_FALSE(prefs::has(ctx, PlayerHost::kBindingsPrefsKey));
+	// A second capture for player 2, cancelled by player 2's own cancel.
+	REQUIRE(host.rebindBegin("Jump", "gamepad", 1));
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(input::isRebinding(1));
+	Engine::Input::Actions::cancelRebind(Engine::Player(p2));
+	CHECK_FALSE(input::isRebinding(1));
 	host.end();
 	CHECK(player::localPlayerCount() == 0);
 	host.begin(rt, cm);

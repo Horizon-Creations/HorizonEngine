@@ -50,8 +50,8 @@ Bus volumes come in three layers, multiplied together: the project's bus volume 
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| new:Engine::Audio::AudioBus::name | - | Engine::Audio::AudioBus::name | AudioBus.name() -> String | Get Bus Name | new (owner) | Wraps `AudioBusConfig::buses` (AudioBusConfig.h:66; each `AudioBusDef` has a name, unique). `Master` is "Master" (EngineApi.h:2434 `kMaster`). |
-| new:Engine::Audio::AudioBus::AudioBus | - | Engine::Audio::AudioBus::AudioBus | AudioBus(name: String)  (constructor; Python/Lua `Engine.Audio.AudioBus(name)`) | Make Audio Bus | new (owner) | Builds the handle from a bus name; an unknown name gives an invalid handle (`isValid()` false) and logs a warning, as for Lua/Python string pins (README decision 2). Wraps the string-keyed lookup the registry does today for `settings.setVolume`. HorizonCode uses the project-bus dropdown instead. |
+| new:Engine::Audio::AudioBus::name | - | Engine::Audio::AudioBus::name | AudioBus.name() -> String | Get Bus Name | new (owner) (done, backlog A) | Wraps `AudioBusConfig::buses` (AudioBusConfig.h:66; each `AudioBusDef` has a name, unique). `Master` is "Master" (EngineApi.h:2434 `kMaster`). |
+| new:Engine::Audio::AudioBus::AudioBus | - | Engine::Audio::AudioBus::AudioBus | AudioBus(name: String)  (constructor; Python/Lua `Engine.Audio.AudioBus(name)`) | Make Audio Bus | new (owner) (done, backlog A) | Builds the handle from a bus name; an unknown name gives an invalid handle (`isValid()` false) and logs a warning, as for Lua/Python string pins (README decision 2). Wraps the string-keyed lookup the registry does today for `settings.setVolume`. HorizonCode uses the project-bus dropdown instead. |
 
 `Asset<AudioClip>` is the sound asset type (engine `AssetType::Audio`, Types/Enums.h:94); there is no separate `SoundAsset` type. `Sound` is the playing instance (handle), `AudioClip` the asset.
 

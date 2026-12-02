@@ -108,8 +108,7 @@ void InputMapping::tick(const Input& input, const MouseFrame& deskMouse, InputDe
         {
             cur = cur || keyDown(b.key);
             cur = cur || padDown(b.gamepadButton);
-            cur = cur || (b.mouseButton >= 0 && b.mouseButton < kMouseButtonCount &&
-                          (mouse.buttons & (1u << b.mouseButton)) != 0);
+            cur = cur || mouseBindingDown(mouse, b.mouseButton);
         }
 
         entry.state.isPressed    = cur;

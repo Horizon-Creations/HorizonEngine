@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class HorizonWorld;
@@ -345,4 +346,7 @@ private:
         { return std::hash<InstanceId>()(k.id) ^ (std::hash<const void*>()(k.cb) << 1); }
     };
     std::unordered_map<CallbackKey, int64_t, CallbackKeyHash> m_callbackReportNext;
+    // callRpc's handler names, interned for CallbackKey (it keys on the pointer).
+    std::unordered_set<std::string> m_callbackNames;
+    const char* internCallbackName(const std::string& fn);
 };

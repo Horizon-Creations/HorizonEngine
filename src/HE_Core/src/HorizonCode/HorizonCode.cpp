@@ -127,6 +127,8 @@ void signatureInto(const Node& n, NodeSig& s)
         if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
         {
             for (const FuncParam& a : d->args) s.dataOuts.push_back(paramPin(a));
+            if (engineEventHasElement(n.s))
+                s.dataOuts.push_back({ "Element", P::Int, false, "handle:WidgetElement" });
             break;
         }
         // "Value" is right for an event whose payload is whatever it carries,
@@ -139,6 +141,9 @@ void signatureInto(const Node& n, NodeSig& s)
             const bool perFrame = (n.s == "Tick" || n.s == "Update");
             s.dataOuts = { { perFrame ? "Delta Time" : "Value", n.propType, false, tn } };
         }
+        // A widget's element event names its sender (eventElementPin).
+        if (engineEventHasElement(n.s))
+            s.dataOuts.push_back({ "Element", P::Int, false, "handle:WidgetElement" });
         break;
     case T::InputAction:
         // Three shapes, from two fields that both already persist: hasArg says
@@ -154,6 +159,9 @@ void signatureInto(const Node& n, NodeSig& s)
         {
             s.execOuts = { { "Pressed", P::Exec }, { "Released", P::Exec } };
         }
+        // Whose input it was (the host fires it with the Player as its elem):
+        // after Value, so saved links keep their index.
+        s.dataOuts.push_back({ "Player", P::Ref, false, "handle:Player" });
         break;
     case T::FunctionEntry:
         s.execOuts = { { "", P::Exec } };
@@ -2844,9 +2852,11 @@ const std::vector<EngineEventDesc>& engineEvents()
         // A colour was picked. Colour payload, because one exists and squeezing
         // four numbers through a float would make every graph unpack them again.
         { "OnColorChanged",       "onColorChanged",       P::Color,  true  },
-        // An animation reached its target. String payload: WHICH property, so
-        // "fade it, then hide it" can tell the fade from the slide beside it.
-        { "OnAnimationFinished",  "onAnimationFinished",  P::String, true  },
+        // An animation reached its target. Its payload says WHICH property (the
+        // engine enum UI.WidgetProperty), so "fade it, then hide it" can tell
+        // the fade from the slide beside it.
+        { "OnAnimationFinished",  "onAnimationFinished",  P::Exec,   true,
+          { { "Property", P::Enum, false, "engine:UI.WidgetProperty" } } },
         // A named clip from the widget's timeline ended. String payload: which.
         // No element: a clip belongs to the widget, and both the hook
         // (onClipFinished(clip)) and Runtime::fireOnClipFinished say so. This
@@ -3019,6 +3029,29 @@ const EngineEventDesc* findEngineEvent(const std::string& name)
     for (const EngineEventDesc& e : engineEvents())
         if (name == e.name) return &e;
     return nullptr;
+}
+bool engineEventHasElement(const std::string& name)
+{
+    static const char* const kElementEvents[] = {
+        "OnClicked", "OnPressed", "OnReleased", "OnHoverEnter", "OnHoverExit",
+        "OnFocused", "OnUnfocused", "OnTextChanged", "OnTextCommitted",
+        "OnValueChanged", "OnCheckChanged", "OnSelectionChanged", "OnDateChanged",
+        "OnColorChanged", "OnAnimationFinished", "OnRowBind", "OnRowActivated",
+        "OnHeaderClicked", "OnNodeToggled", "OnRightClicked", "OnFileDropped",
+        "OnLinkClicked", "OnDragStarted", "OnDragMoved", "OnDragEnded",
+        "OnDragEnter", "OnDragLeave", "OnDrop",
+    };
+    for (const char* e : kElementEvents) if (name == e) return true;
+    return false;
+}
+int eventElementPin(const Node& n)
+{
+    if (n.type != NodeType::Event || !engineEventHasElement(n.s)) return -1;
+    // After the value pins, so a graph saved before the pin existed keeps its
+    // links on the same indices.
+    if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
+        return static_cast<int>(d->args.size());
+    return n.hasArg ? 1 : 0;
 }
 
 // ── the engine's own class taxonomy ─────────────────────────────────────────
@@ -3918,6 +3951,7 @@ void Runner::fireEvent(const std::string& eventName, int elem, const Value& arg)
     m_steps = 0;
     m_limitReported = false;
     m_eventArg = arg;
+    m_eventElem = elem;
     m_execOutputs.clear();
     m_callStack.clear();
     for (const auto& n : m_graph.nodes)
@@ -3956,6 +3990,7 @@ void Runner::resumeFrom(int nodeId)
     m_steps = 0;
     m_limitReported = false;
     m_eventArg = Value{};
+    m_eventElem = 0;
     m_execOutputs.clear();
     m_callStack.clear();
     runExecChain(*n, pinRanges(*n).execOut0, 0);
@@ -4067,6 +4102,7 @@ bool Runner::breakHere(const Node& n, int resumePin)
     m_suspension.classKey    = m_ctx.traceKey;
     m_suspension.level       = m_ctx.traceLevel;
     m_suspension.eventArg    = m_eventArg;
+    m_suspension.eventElem   = m_eventElem;
     m_suspension.execOutputs = m_execOutputs;
     m_suspension.callStack   = m_callStack;
     return true;
@@ -4154,6 +4190,7 @@ void Runner::resumeSuspended(SuspendedRun run)
     if (!n) return;   // the stopped node was edited away: the run is over
     m_steps       = 0;
     m_eventArg    = std::move(run.eventArg);
+    m_eventElem   = run.eventElem;
     m_execOutputs = std::move(run.execOutputs);
     m_callStack   = std::move(run.callStack);
     m_suspended   = false;
@@ -4574,6 +4611,8 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
     switch (n.type)
     {
     case T::Event:
+        if (dataOutPin == eventElementPin(n))
+            return Value::ofInt(m_ctx.elementHandle ? m_ctx.elementHandle(m_eventElem) : 0);
         // A several-argument event: output k is the k-th item (eventArgs()).
         if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
         {
@@ -4584,7 +4623,10 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
         return coerce(m_eventArg, n.propType);
     // The axis value rides in on the same event argument the host sends; a
     // digital action has no data-out to reach this at all.
-    case T::InputAction: return coerce(m_eventArg, n.propType == P::Vec2 ? P::Vec2 : P::Float);
+    case T::InputAction:
+        // The last output is the Player (pinSpec); an axis has Value before it.
+        if (dataOutPin == (n.hasArg ? 1 : 0)) return Value::ofRef(static_cast<uint32_t>(m_eventElem));
+        return coerce(m_eventArg, n.propType == P::Vec2 ? P::Vec2 : P::Float);
     case T::ConstFloat:  return Value::ofFloat(n.f[0]);
     case T::ConstBool:   return Value::ofBool(n.f[0] != 0.0f);
     case T::ConstInt:    return Value::ofInt((int)n.f[0]);

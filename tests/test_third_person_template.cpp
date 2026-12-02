@@ -754,13 +754,13 @@ TEST_CASE("third person: the settings menu drives the player settings and the bi
 	api::input::setBindingService({
 		[&](const std::string& a, const std::string& d, size_t)
 		{ bindCalls.push_back("begin " + a + " " + d); listening = true; return true; },
-		[&]() { listening = false; },
-		[&]() { return listening; },
+		[&](size_t) { listening = false; },
+		[&](size_t) { return listening; },
 		[&](size_t) { return std::string(); },
 		[&](const std::string& a, const std::string& d, size_t)
 		{ return a == "Jump" ? (d == "keyboard" ? kbName : std::string("A (South)")) : std::string(); },
 		[&](size_t) { bindCalls.push_back("reset"); },
-		[&]() { bindCalls.push_back("save"); return true; } });
+		[&](size_t) { bindCalls.push_back("save"); return true; } });
 
 	WidgetManager& wm = world.widgets();
 	const int menu = wm.createWidget(cm, "UI/SettingsMenu.hasset");

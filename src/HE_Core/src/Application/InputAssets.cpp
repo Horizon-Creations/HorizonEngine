@@ -96,6 +96,10 @@ std::string mouseButtonName(int button)
 		case kMouseButtonMiddle: return "middle";
 		case kMouseButtonX1:     return "x1";
 		case kMouseButtonX2:     return "x2";
+		case kMouseWheelUp:      return "wheelUp";
+		case kMouseWheelDown:    return "wheelDown";
+		case kMouseWheelLeft:    return "wheelLeft";
+		case kMouseWheelRight:   return "wheelRight";
 		default:                 return "";
 	}
 }
@@ -107,6 +111,10 @@ int mouseButtonFromName(const std::string& name)
 	if (name == "middle") return kMouseButtonMiddle;
 	if (name == "x1")     return kMouseButtonX1;
 	if (name == "x2")     return kMouseButtonX2;
+	if (name == "wheelUp")    return kMouseWheelUp;
+	if (name == "wheelDown")  return kMouseWheelDown;
+	if (name == "wheelLeft")  return kMouseWheelLeft;
+	if (name == "wheelRight") return kMouseWheelRight;
 	return -1;
 }
 
@@ -155,6 +163,10 @@ std::string mouseButtonDisplayName(int button)
 		case kMouseButtonMiddle: return "Middle Mouse Button";
 		case kMouseButtonX1:     return "Mouse 4 (Back)";
 		case kMouseButtonX2:     return "Mouse 5 (Forward)";
+		case kMouseWheelUp:      return "Mouse Wheel Up";
+		case kMouseWheelDown:    return "Mouse Wheel Down";
+		case kMouseWheelLeft:    return "Mouse Wheel Left";
+		case kMouseWheelRight:   return "Mouse Wheel Right";
 		default:                 return "?";
 	}
 }

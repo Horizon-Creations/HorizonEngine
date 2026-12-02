@@ -118,8 +118,8 @@ Vec2 axis2D(const std::string& a, ::Engine::Player p)
 
 bool beginRebind(const std::string& a, InputDevice d, ::Engine::Player p)
 { const int s = slotOf(p); return s >= 0 && in::rebindBegin(a, deviceName(d), static_cast<size_t>(s)); }
-void cancelRebind(::Engine::Player p) { if (slotOf(p) >= 0) in::rebindCancel(); }
-bool isRebinding(::Engine::Player p)  { return slotOf(p) >= 0 && in::isRebinding(); }
+void cancelRebind(::Engine::Player p) { if (const int s = slotOf(p); s >= 0) in::rebindCancel(static_cast<size_t>(s)); }
+bool isRebinding(::Engine::Player p)  { const int s = slotOf(p); return s >= 0 && in::isRebinding(static_cast<size_t>(s)); }
 std::vector<std::string> rebindConflicts(::Engine::Player p)
 {
     std::vector<std::string> out;
@@ -141,7 +141,7 @@ std::vector<std::string> rebindConflicts(::Engine::Player p)
 std::string bindingName(const std::string& a, InputDevice d, ::Engine::Player p)
 { const int s = slotOf(p); return s >= 0 ? in::bindingName(a, deviceName(d), static_cast<size_t>(s)) : std::string(); }
 void resetBindings(::Engine::Player p) { if (const int s = slotOf(p); s >= 0) in::resetBindings(static_cast<size_t>(s)); }
-bool saveBindings(::Engine::Player p)  { return slotOf(p) >= 0 && in::saveBindings(); }
+bool saveBindings(::Engine::Player p)  { const int s = slotOf(p); return s >= 0 && in::saveBindings(static_cast<size_t>(s)); }
 } // namespace Actions
 
 namespace Routing {

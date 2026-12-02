@@ -515,6 +515,23 @@ public:
     // An element id as `scriptId`'s own events name it, in the tree of the widget
     // widgetIdForScript answers (an embed's ids are shifted there). 0 stays 0.
     int  hostElementId(HorizonCode::InstanceId scriptId, int elem) const;
+    // The public API's WidgetElement handle (Engine::WidgetElement): one number
+    // per (widget, element-in-its-tree) pair, so it fits an Int pin and equal
+    // elements are equal handles. Process-wide, 0 = none.
+    // shortcut: entries are never freed (a few bytes per element touched),
+    // upgrade to per-widget release in destroyWidget if that ever shows.
+    static uint32_t elementHandle(int widgetId, int elem);
+    // The pair behind a handle; false (both 0) for 0 or an unknown one.
+    static bool elementOfHandle(uint32_t handle, int& widgetId, int& elem);
+
+    // Lua and Python hear a widget's events too (UI.md, Widget events): every
+    // engine event fired at a widget's own script instance comes here first,
+    // with the widget, the sender as a WidgetElement handle (0 for the widget's
+    // own events: PreConstruct, OnClipFinished, OnDismissed) and the value its
+    // graph gets. The app routes it to its script instances.
+    using ScriptEventSink = std::function<void(int widgetId, uint32_t element, const char* event,
+                                               const HorizonCode::Value& arg)>;
+    void setScriptEventSink(ScriptEventSink sink) { m_scriptEventSink = std::move(sink); }
     // Stop one clip, or (empty name) every clip of the widget. Values stay where
     // they got to, and nothing is reported — cancelled is not finished.
     int  stopAnimationClip(int widgetId, const std::string& clip = {});
@@ -1324,6 +1341,7 @@ private:
     ContentManager*       m_content = nullptr;
     HorizonCode::Runtime  m_ownRuntime;        // fallback when none is injected
     HorizonCode::Runtime* m_runtime = nullptr; // injected shared runtime (null → own)
+    ScriptEventSink       m_scriptEventSink;   // Lua/Python's door (setScriptEventSink)
     // True while runDesignTimePreConstruct builds its instance: compiled
     // classes are skipped for the widget and every embed.
     bool m_designTime = false;

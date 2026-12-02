@@ -165,13 +165,26 @@ PyObject* pyFieldValueToObj(const HorizonCode::Value& v, int depth)
 		}
 		return l;
 	}
+	// A handle the engine hands a script (typeName "handle:<Name>", e.g. an
+	// event's Player or WidgetElement) arrives as its object, Engine.<Name>(id),
+	// the same one the public API's functions answer.
+	if ((v.type == P::Int || v.type == P::Ref) && v.typeName.rfind("handle:", 0) == 0)
+	{
+		const long id = v.type == P::Ref ? static_cast<long>(v.ref) : static_cast<long>(v.i);
+		PyObject* mod = PyImport_ImportModule("Engine");
+		PyObject* cls = mod ? PyObject_GetAttrString(mod, v.typeName.c_str() + 7) : nullptr;
+		PyObject* obj = cls ? PyObject_CallFunction(cls, "l", id) : nullptr;
+		Py_XDECREF(cls); Py_XDECREF(mod);
+		if (obj) return obj;
+		PyErr_Clear();   // no such handle class: the number, below
+	}
 	switch (v.type)
 	{
 	case P::Bool:   return PyBool_FromLong(v.b);
 	case P::Double: return PyFloat_FromDouble(v.d);
 	case P::Int:
 	case P::Enum:   return PyLong_FromLong(v.i);
-	case P::Ref:    return PyLong_FromUnsignedLong(v.ref);   // an object reference (a Player)
+	case P::Ref:    return PyLong_FromUnsignedLong(v.ref);   // an object reference
 	case P::String: return PyUnicode_FromString(v.s.c_str());
 	case P::Vec2:
 	{
@@ -919,7 +932,19 @@ void bootstrapEngineApiGroups()
 	       "class _HeNetView(_HeView):\n"
 	       "    def callClient(self, player, n, *a): return _he_rpc.callClient(player, self._owner, n, *a)\n"
 	       "if hasattr(_he_engine.Entity, 'net'):\n"
-	       "    _he_engine.Entity.net = lambda self: _HeNetView(self, _he_rep, _he_rpc)\n";
+	       "    _he_engine.Entity.net = lambda self: _HeNetView(self, _he_rep, _he_rpc)\n"
+	       // Engine.Audio.AudioBus("Music") (Audio.md): the bus is its name, so it is
+	       // a str wherever one is taken, with the handle's members.
+	       "class AudioBus(str):\n"
+	       "    def __new__(cls, name='Master'):\n"
+	       "        return str.__new__(cls, horizon._engineCall('Audio.AudioBus.AudioBus', name))\n"
+	       "    def name(self): return str(self)\n"
+	       "    def isValid(self): return horizon._engineCall('Audio.AudioBus.isValid', self)\n"
+	       "    def setVolume(self, v): return horizon._engineCall('Audio.Mixer.setVolume', self, v)\n"
+	       "    def volume(self): return horizon._engineCall('Audio.Mixer.volume', self)\n"
+	       "AudioBus.AudioBus = staticmethod(lambda name: AudioBus(name))\n"
+	       "_he_path('Audio').AudioBus = AudioBus\n"
+	       "sys.modules['Engine.Audio.AudioBus'] = AudioBus\n";
 	PyRun_SimpleString(src.c_str());
 	PyErr_Clear();
 }
@@ -1491,6 +1516,9 @@ bool PyScriptBackend::callRpc(InstanceId id, const std::string& fn,
 	// twin here, unlike on_rep_<name>: that prefix is the engine's own and this
 	// name is the caller's, and translating it would mean a Lua script calling
 	// `takeDamage` could not reach a Python `takeDamage`.
+	// Cleared first: the call answers true either way (claimed), so lastError()
+	// is how ScriptContext::callRpc tells a raise from a success.
+	m_lastError.clear();
 	PyObject* obj = m_impl->findInstance(id);
 	if (!obj || !PyObject_HasAttrString(obj, fn.c_str())) return false;
 
@@ -1513,6 +1541,9 @@ bool PyScriptBackend::callRpc(InstanceId id, const std::string& fn,
 	// the same intent twice.
 	if (!r) { m_lastError = takePyError(); return true; }
 	Py_DECREF(r);
+	// A handler that ran fine says so, even when one it triggered (a widget
+	// event fired by what it did) raised in between.
+	m_lastError.clear();
 	return true;
 }
 

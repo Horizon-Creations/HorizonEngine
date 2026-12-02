@@ -37,6 +37,7 @@
 #include <HorizonScene/TimerSystem.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
+#include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
 #include <DebugDraw/DebugDraw.h>     // DebugLine (HE::api::debug drain)
 #include <Hpak/ProjectExporter.h>    // sceneUuidForPath (packed scene lookup)
 #include <Integrity/IntegrityProbe.h> // exe/dylib/pak hashes for the join check (anti-cheat plan §3.5)
@@ -1037,6 +1038,10 @@ void GameApplication::OnInit()
 	// runtime directly (not m_world), which is what lets OnInit fire FIRST — before
 	// any world exists.
 	m_widgets.setRuntime(&m_gameInstance.runtime());
+	// Lua and Python hear the widgets' events too (UI.md); resolved at call
+	// time, so a script context made later is the one that hears them.
+	m_widgets.setScriptEventSink([this](int, uint32_t element, const char* event, const HorizonCode::Value& arg)
+	{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, element, event, arg); });
 	// Script and native subscriptions to HorizonCode variables (horizon.hc.watch,
 	// he::hc::watch) are reported through this one hook at the frame-end
 	// compare; HcWatchEvents routes them, the same code the editor's play mode

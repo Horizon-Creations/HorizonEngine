@@ -149,16 +149,27 @@ std::string identOf(const char* id)
 
 } // namespace
 
-std::string hookParams(const HorizonCode::EngineEventDesc& e, bool argUsed)
+std::string hookArgName(const HorizonCode::EngineEventDesc& e, size_t i)
+{
+    // The argument's own name, lower camel ("Other" → other), as a reader of the
+    // generated hook would write it.
+    std::string n = i < e.args.size() ? e.args[i].name : std::string();
+    if (n.empty()) return "arg" + std::to_string(i);
+    n[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(n[0])));
+    return n;
+}
+
+std::string hookParams(const HorizonCode::EngineEventDesc& e, bool argUsed, bool withElem)
 {
     // A several-argument event (EngineEventDesc::args): one typed parameter each,
-    // named a0, a1, … where used.
+    // named after it where used (hookArgName), after the element of an element event
+    // (OnAnimationFinished).
     if (!e.args.empty())
     {
-        std::string p;
+        std::string p = withElem && e.elem ? "int elem, " : "";
         for (size_t i = 0; i < e.args.size(); ++i)
             p += (i ? ", " : "") + std::string(hookArgType(e.args[i].type)) +
-                 (argUsed ? " a" + std::to_string(i) : std::string());
+                 (argUsed ? " " + hookArgName(e, i) : std::string());
         return p;
     }
     std::string p;

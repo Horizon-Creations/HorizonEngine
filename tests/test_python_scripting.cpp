@@ -19,6 +19,8 @@
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/CollisionSystem.h>               // delivers onEnterWater
+#include <HorizonScene/WidgetScriptEvents.h>            // a widget's events, for Python
+#include <Diagnostics/Log.h>                            // a raising handler is logged
 #include <HorizonScene/AudioEngine.h>  // a host service the plugin can only read across the module boundary
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/ParticleSystemComponent.h>   // the emitter handle
@@ -1352,9 +1354,9 @@ class Ears(horizon.Behavior):
         self.ax = 0.0
         self.ay = 0.0
         self.timer = 0
-    # Input events carry the player first (the Ref of its Player object).
+    # Input events carry the player first, as its Engine.Player object.
     def onInputPressed(self, player, action):
-        self.log += "+" + action + str(player)
+        self.log += "+" + action + str(int(player)) + ("P" if isinstance(player, Engine.Player) else "?")
     def onInputReleased(self, player, action):
         self.log += "-" + action
     def onInputAxis(self, player, action, value):
@@ -1383,7 +1385,9 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     REQUIRE(ctx.callOnStart(id));
 
     using HorizonCode::Value;
-    const Value player = Value::ofRef(7);
+    // As PlayerHost sends it: a Ref typed as the Player handle.
+    Value player = Value::ofRef(7);
+    player.typeName = "handle:Player";
     CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
     CHECK(ctx.callRpc(id, "onInputReleased", { player, Value::ofString("Jump") }));
     CHECK(ctx.callRpc(id, "onInputAxis", { player, Value::ofString("Move"), Value::ofFloat(0.5f) }));
@@ -1393,7 +1397,7 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     REQUIRE(ctx.callOnUpdate(id, 0.0f));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(11.0f));     // "+Jump7-Jump"
+    CHECK(t.position.x == doctest::Approx(12.0f));     // "+Jump7P-Jump"
     CHECK(t.position.y == doctest::Approx(0.5f + 2.5f + 75.0f));
     CHECK(t.position.z == doctest::Approx(17.0f));
 
@@ -1404,6 +1408,66 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     CHECK_FALSE(ctx.callRpc(d, "onInputPressed", { player, Value::ofString("Jump") }));
     CHECK(ctx.callOnTimer(d, 1));
     CHECK(ctx.callOnCheatDetected(d, 1));
+}
+
+// ─── Widget events, AudioBus, and a raising handler (backlog A) ─────────────
+// A widget's events reach a Python instance as Lua's do (WidgetScriptEvents):
+// the sender an Engine.WidgetElement, the payload after it. A handler that
+// raises is logged by ScriptContext::callRpc, not swallowed.
+static const char* kPyWidgetEars = R"py(
+import horizon, Engine
+
+class Menu(horizon.Behavior):
+    def on_start(self):
+        self.score = 0.0
+        bus = Engine.Audio.AudioBus("Master")
+        if bus.name() == "Master" and bus.isValid() and not Engine.Audio.AudioBus("Nope").isValid():
+            self.score += 1000.0
+    def onTextChanged(self, element, text):
+        if isinstance(element, Engine.WidgetElement) and text == "hi":
+            self.score += int(element)
+    def onAnimationFinished(self, element, prop):
+        self.score += 100.0 * prop
+    def onDismissed(self):
+        self.score += 0.5
+    def onDrop(self, element, payload):
+        raise RuntimeError("drop handler broke")
+    def on_update(self, dt):
+        Engine.World.Transform.setPosition(self.entity_id, self.score, 0.0, 0.0)
+)py";
+
+TEST_CASE("ScriptContext: widget events, AudioBus and a raising handler in Python")
+{
+    (void)HE::api::registry();
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("menu", kPyWidgetEars, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "Menu");
+    auto id = ctx.createInstance("menu", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+
+    using HorizonCode::Value;
+    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnTextChanged", Value::ofString("hi"));
+    Value prop = Value::ofInt(3);
+    prop.type = HorizonCode::PinType::Enum;
+    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnAnimationFinished", HorizonCode::eventArgs({ prop }));
+    WidgetScriptEvents::deliver(&ctx, instances, 0u, "OnDismissed", Value{});
+    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnTimer", Value::ofInt(1));   // not a widget event: ignored
+
+    static std::vector<std::string> logged;
+    logged.clear();
+    const int sink = HE::Log::addSink([](const HE::Log::Record& r, void*)
+    { if (r.message && std::string(r.message).find("onDrop") != std::string::npos) logged.push_back(r.message); }, nullptr);
+    WidgetScriptEvents::deliver(&ctx, instances, 7u, "OnDrop", Value::ofString("card"));
+    HE::Log::removeSink(sink);
+    REQUIRE_FALSE(logged.empty());
+    CHECK(logged[0].find("drop handler broke") != std::string::npos);
+
+    REQUIRE(ctx.callOnUpdate(id, 0.0f));
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.x == doctest::Approx(1000.0f + 7.0f + 300.0f + 0.5f));
 }
 
 // ─── Anti-cheat: the event and the group reach Python ───────────────────────

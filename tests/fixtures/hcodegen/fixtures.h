@@ -1944,6 +1944,8 @@ inline HE::hccg::ClassSource fxEngineEvents()
     f.var("built", PT::Float);
     f.var("pre", PT::Float);
     f.var("notify", PT::String);
+    f.var("prop", PT::Int);
+    f.var("animElem", PT::Int, 7.0f);   // the Element pin writes 0 without a widget host
 
     auto append = [&f](int ev, const char* what) {
         const int s = f.setVar("trace", PT::String);
@@ -1988,6 +1990,16 @@ inline HE::hccg::ClassSource fxEngineEvents()
     const int sN  = f.setVar("notify", PT::String);
     f.data(evN, 0, sN, 0);
     f.exec(evN, sN);
+
+    // An element event with several values (UI.WidgetProperty) and the Element
+    // pin after them: the hook is onAnimationFinished(int elem, int property).
+    const int evA = f.event("OnAnimationFinished");
+    const int sProp = f.setVar("prop", PT::Int);
+    const int sEl = f.setVar("animElem", PT::Int);
+    f.data(evA, 0, sProp, 0);   // Property
+    f.data(evA, 1, sEl, 0);     // Element
+    f.exec(evA, sProp);
+    f.exec(sProp, sEl);
     return f.done("engine_events");
 }
 
@@ -2246,6 +2258,7 @@ inline HE::hccg::ClassSource fxInputActions()
     f.var("ups", PT::Float);
     f.var("axis", PT::Float);
     f.var("look", PT::Vec2);
+    f.var("who", PT::Ref);
 
     // Digital: two exec-outs off ONE node, counting separately so a chain that
     // ran the wrong body shows up as the wrong number rather than not at all.
@@ -2260,9 +2273,14 @@ inline HE::hccg::ClassSource fxInputActions()
             f.data(f.constF(1.0f), 0, add, 1);
             f.data(add, 0, s, 0);
             f.exec(a, s, outPin);
+            return s;
         };
-        bump(0, "downs");
+        const int down = bump(0, "downs");
         bump(1, "ups");
+        // …then whose press it was: the node's Player pin (the host's elem).
+        const int w = f.setVar("who", PT::Ref);
+        f.data(a, 0, w, 0);
+        f.exec(down, w);
     }
     // Axis: one chain, and the value arrives on the event argument.
     {

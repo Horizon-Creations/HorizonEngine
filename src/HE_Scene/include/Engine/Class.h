@@ -184,17 +184,14 @@ public:
     HE_NATIVE_WIDGET_HOOK1(onDrop, const std::string&, arg)
 #undef HE_NATIVE_WIDGET_HOOK1
 #undef HE_NATIVE_WIDGET_HOOK
-    // The tween names its property as the designer does ("Text Color"); a name
-    // that is no WidgetProperty (none today) is not forwarded.
-    void onAnimationFinished(int elem, const std::string& p) override
+    void onAnimationFinished(int elem, int property) override
     {
         if constexpr (kWidget)
         {
             HE::api::Scope s(m_ctx);
-            UI::WidgetProperty prop{};
-            if (::Engine::detail::widgetPropertyOf(p, prop)) m_obj.onAnimationFinished(HE_NATIVE_WIDGET_ELEM, prop);
+            m_obj.onAnimationFinished(HE_NATIVE_WIDGET_ELEM, static_cast<UI::WidgetProperty>(property));
         }
-        else { (void)elem; (void)p; }
+        else { (void)elem; (void)property; }
     }
 #undef HE_NATIVE_WIDGET_ELEM
     void onPreConstruct() override

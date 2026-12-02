@@ -4967,25 +4967,17 @@ TEST_CASE("EngineApi: the Entity self-default is off where it would lie")
 // remembered per row — so it is asserted over the whole table, not over a list.
 TEST_CASE("EngineApi: every row that acts on an entity carries the self-default")
 {
-    // The second family that has it: a widget's ANIMATION rows, where the empty
-    // pin means the widget whose graph is calling. Listed here rather than
-    // derived, because "leading widget param" is emphatically NOT the rule —
-    // Show, Destroy and Add Child lead with one too, and there an empty pin
-    // must stay empty rather than quietly mean the caller.
-    const std::set<std::string> widgetSelf = {
-        "UI.Widget.playClip", "UI.Widget.playClipLooped",
-        "UI.Widget.stopClip", "UI.Widget.isClipPlaying",
-        "UI.Widget.stopAllAnimations", "UI.Widget.restoreOriginalState",
-        "UI.Widget.child", "UI.Widget.element",
-    };
-
+    // The second family that has it: every UI.Widget row that leads with the
+    // Widget (owner, backlog A item 4), where the empty pin means the widget
+    // whose graph is calling — Show, Hide and Destroy included.
     size_t flagged = 0, widgets = 0;
     for (const HE::api::ApiFn& fn : HE::api::registry())
     {
         const bool leads = !fn.params.empty() && std::strcmp(fn.params[0].name, "entity") == 0;
         const bool excluded = std::strcmp(fn.id, "World.Entity.isValid")  == 0 ||
                               std::strcmp(fn.id, "World.Entity.destroy") == 0;
-        const bool widgetRow = widgetSelf.count(fn.id) != 0;
+        const bool widgetRow = std::strncmp(fn.id, "UI.Widget.", 10) == 0 && !fn.params.empty() &&
+                               fn.params[0].handle && std::strcmp(fn.params[0].handle, "Widget") == 0;
         if (leads && !excluded)
         {
             CHECK_MESSAGE(fn.params[0].selfDefault,
@@ -4996,9 +4988,9 @@ TEST_CASE("EngineApi: every row that acts on an entity carries the self-default"
         {
             REQUIRE(!fn.params.empty());
             CHECK_MESSAGE(std::strcmp(fn.params[0].name, "widget") == 0,
-                          std::string("animation row not leading with widget: ").append(fn.id).c_str());
+                          std::string("widget row not leading with widget: ").append(fn.id).c_str());
             CHECK_MESSAGE(fn.params[0].selfDefault,
-                          std::string("animation row without the self-default: ").append(fn.id).c_str());
+                          std::string("widget row without the self-default: ").append(fn.id).c_str());
             ++widgets;
         }
         // Never on anything else — not on a later parameter, not on a row whose
@@ -5011,7 +5003,9 @@ TEST_CASE("EngineApi: every row that acts on an entity carries the self-default"
                               std::string("unexpected self-default on ").append(fn.id).c_str());
     }
     CHECK(flagged > 40);   // it is a convention, not a handful of exceptions
-    CHECK(widgets == widgetSelf.size());   // every listed row still exists
+    CHECK(widgets > 25);   // every Widget row, not a handful
+    CHECK(HE::api::find("UI.Widget.destroy")->params[0].selfDefault);
+    CHECK_FALSE(HE::api::find("UI.Widget.ofScript")->params[0].selfDefault);   // an object, not a Widget
 }
 
 // Would have been green before the change only in the sense that the rows did

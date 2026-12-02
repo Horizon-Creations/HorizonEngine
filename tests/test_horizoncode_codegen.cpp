@@ -1362,12 +1362,12 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 	std::vector<std::string> calls;
 	HE::api::input::setBindingService({
 		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("begin " + a + " " + d); return true; },
-		[&]() { calls.push_back("cancel"); },
-		[&]() { calls.push_back("busy?"); return true; },
+		[&](size_t) { calls.push_back("cancel"); },
+		[&](size_t) { calls.push_back("busy?"); return true; },
 		[&](size_t) { calls.push_back("conflict?"); return std::string("Crouch, Use"); },
 		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("name " + a + " " + d); return std::string("Left Mouse Button"); },
 		[&](size_t) { calls.push_back("reset"); },
-		[&]() { calls.push_back("save"); return true; } });
+		[&](size_t) { calls.push_back("save"); return true; } });
 
 	ParityPair p("fix/input_rebind");
 	p.fire("Rebind");   // traces + variables compared across backends
@@ -1711,9 +1711,10 @@ TEST_CASE("codegen parity: Input Action nodes route their own chains")
 	// generated dispatch would run the wrong one rather than nothing.
 	ParityPair p("fix/input_actions");
 
-	p.fire("Input.Jump.Pressed");
+	p.fire("Input.Jump.Pressed", 42);
 	CHECK(p.var("downs").f == doctest::Approx(1.0f));
 	CHECK(p.var("ups").f   == doctest::Approx(0.0f));
+	CHECK(p.var("who").ref == 42u);   // the Player pin: the elem the host fired it with
 	p.fire("Input.Jump.Pressed");
 	p.fire("Input.Jump.Released");
 	CHECK(p.var("downs").f == doctest::Approx(2.0f));
@@ -2435,6 +2436,19 @@ TEST_CASE("codegen: the engine-event hooks do exactly what the named path does")
 	// the engine's call sites over.
 	ParityPair p("fix/engine_events");
 	REQUIRE(p.compInst != nullptr);
+
+	// An element event with a value AND the Element pin: the hook is
+	// onAnimationFinished(int elem, int property); no widget host, so Element is 0.
+	{
+		Value prop = Value::ofInt(5);
+		prop.type = PinType::Enum;
+		prop.typeName = "engine:UI.WidgetProperty";
+		p.interp.rt.fireEvent(p.interp.id, "OnAnimationFinished", 3, HorizonCode::eventArgs({ prop }));
+		p.compInst->onAnimationFinished(3, 5);
+		p.checkParity();
+		CHECK(p.var("prop").i == 5);
+		CHECK(p.var("animElem").i == 0);
+	}
 
 	// Element 0 handler answers for every element; the element-2 one only for 2.
 	p.interp.rt.fireEvent(p.interp.id, "OnClicked", 1, {});

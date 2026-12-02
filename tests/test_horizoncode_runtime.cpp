@@ -1938,6 +1938,46 @@ TEST_CASE("an axis Input Action has one chain and carries its value")
 	CHECK(rt.getVariable(id, "amount").f == doctest::Approx(0.75f));
 }
 
+TEST_CASE("an Input Action node names the Player the input came from")
+{
+	// The host fires an input event with the Player as its elem (PlayerHost::
+	// fireInputEvent); the node's last output is that Player, after Value.
+	Graph g;
+	Variable who; who.name = "who"; who.type = PinType::Ref; g.variables.push_back(who);
+	Variable amt; amt.name = "amt"; amt.type = PinType::Float; g.variables.push_back(amt);
+	Node ia; ia.type = NodeType::InputAction; ia.s = "Jump";
+	const int a = g.addNode(std::move(ia));
+	const NodeSig sig = signatureOf(*g.findNode(a));
+	REQUIRE(sig.dataOuts.size() == 1);
+	CHECK(std::string(sig.dataOuts[0].name) == "Player");
+	CHECK(sig.dataOuts[0].type == PinType::Ref);
+	CHECK(std::string(sig.dataOuts[0].typeName) == "handle:Player");
+	Node sv; sv.type = NodeType::SetVariable; sv.s = "who"; sv.propType = PinType::Ref;
+	const int s = g.addNode(std::move(sv));
+	REQUIRE(g.connect(a, 0, s, 0));          // Pressed
+	REQUIRE(g.connect(a, 2, s, 2));          // Player (after the two exec-outs)
+	// An axis keeps Value on data-out 0; Player is data-out 1.
+	Node ax; ax.type = NodeType::InputAction; ax.s = "Move"; ax.hasArg = true;
+	const int x = g.addNode(std::move(ax));
+	REQUIRE(signatureOf(*g.findNode(x)).dataOuts.size() == 2);
+	Node sa; sa.type = NodeType::SetVariable; sa.s = "amt"; sa.propType = PinType::Float;
+	const int sAmt = g.addNode(std::move(sa));
+	Node sw; sw.type = NodeType::SetVariable; sw.s = "who"; sw.propType = PinType::Ref;
+	const int sWho = g.addNode(std::move(sw));
+	REQUIRE(g.connect(x, 0, sAmt, 0));
+	REQUIRE(g.connect(x, 1, sAmt, 2));       // Value
+	REQUIRE(g.connect(sAmt, 1, sWho, 0));
+	REQUIRE(g.connect(x, 2, sWho, 2));       // Player
+
+	Runtime rt;
+	const InstanceId id = rt.add(std::move(g));
+	rt.fireEvent(id, "Input.Jump.Pressed", 42, {});
+	CHECK(rt.getVariable(id, "who").ref == 42u);
+	rt.fireEvent(id, "Input.Move.Axis", 9, Value::ofFloat(0.5f));
+	CHECK(rt.getVariable(id, "who").ref == 9u);
+	CHECK(rt.getVariable(id, "amt").f == doctest::Approx(0.5f));
+}
+
 TEST_CASE("an Input Action node is reported as handling its events")
 {
 	// eventBindingsOf is what says an instance cares about an event at all — a

@@ -203,6 +203,7 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     // (EngineApi.cpp, kThunkRows), so it has to show up here.
     std::sort(thunks.begin(), thunks.end());
     CHECK(thunks == std::vector<std::string>{
+        "Audio.AudioBus.AudioBus", "Audio.AudioBus.isValid", "Audio.AudioBus.name",
         "Content.Assets.load", "Net.Rpc.callAllClients", "Net.Rpc.callClient", "Net.Rpc.callServer",
         "Net.Session.lanSessions", "Physics.Query.raycastAll",
         "Settings.Audio.buses", "Settings.Display.availableResolutions",

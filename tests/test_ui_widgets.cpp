@@ -17,6 +17,7 @@
 #include <Backends/Software/SoftwareRaster.h>
 #include <Hpak/ProjectExporter.h>
 #include <Hpak/ProjectConfig.h>
+#include <Types/TypeRegistry.h>   // UI.WidgetProperty's entries, by value
 #include <Diagnostics/Log.h>   // the circle guard is checked by what it does NOT say
 #include "../src/HE_Editor/UITimelineMath.h"   // header-only: the timeline's seconds ⇄ pixels
 #include <cmath>
@@ -6858,31 +6859,44 @@ TEST_CASE("Animation: the end fires an event, and a cancelled one does not")
     const int txt = t.add(HE::UIWidgetType::Text);
     t.find(txt)->setProp("Text", HE::UIPropValue::ofString(""));
 
-    // OnAnimationFinished on the panel writes the property's name into the Text,
-    // so the test can read BOTH that it fired and what it said.
+    // OnAnimationFinished on the panel writes the property (the engine enum
+    // UI.WidgetProperty) into a variable, so the test can read BOTH that it
+    // fired and what it said.
+    (void)HE::api::registry();   // registers UI.WidgetProperty with the TypeRegistry
     HorizonCode::Graph g;
+    HorizonCode::Variable said_; said_.name = "said"; said_.type = PinType::Enum;
+    said_.typeName = "engine:UI.WidgetProperty";
+    g.variables.push_back(said_);
     HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnAnimationFinished"; ev.elem = panel;
-    // The event carries the property's name, and a node only grows the pin
-    // for it when it says so — the editor sets these from the event table.
-    ev.hasArg = true; ev.propType = PinType::String;
     const int evId = g.addNode(ev);
-    HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = txt;
-    set.s = "Text"; set.propType = PinType::String;
+    HorizonCode::Node set; set.type = NodeType::SetVariable; set.s = "said";
+    set.propType = PinType::Enum; set.typeName = "engine:UI.WidgetProperty";
     const int setId = g.addNode(set);
     REQUIRE(g.connect(evId, 0, setId, 0));   // exec → exec
-    REQUIRE(g.connect(evId, 1, setId, 2));   // the event's String arg → the value
+    REQUIRE(g.connect(evId, 1, setId, 2));   // the event's Property → the value
     registerWidget(cm, t, &g);
+    (void)txt;
 
+    HorizonCode::Runtime rt;
     WidgetManager wm;
+    wm.setRuntime(&rt);
     const int id = createShown(wm, cm, "mem://w.hasset");
     REQUIRE(id != 0);
-    auto said = [&]{ return wm.tree(id)->find(txt)->getPropAny("Text").s; };
+    // The entry's name, as the designer's row without the spaces.
+    auto said = [&]() -> std::string {
+        const HorizonCode::Value v = rt.getVariable(static_cast<HorizonCode::InstanceId>(id), "said");
+        HE::EnumDef def;
+        if (v.type != PinType::Enum || !HE::TypeRegistry::instance().getEnum("engine:UI.WidgetProperty", def)) return {};
+        for (const auto& e : def.entries) if (e.value == v.i) return e.name;
+        return {};
+    };
 
     REQUIRE(wm.animate(id, panel, "Render Opacity", HE::UIPropValue::ofFloat(1.0f), 1.0f));
+    REQUIRE(wm.animate(id, panel, "Corner Radius", HE::UIPropValue::ofFloat(4.0f), 0.3f));
     wm.tick(0.5f);
-    CHECK(said().empty());               // not there yet
+    CHECK(said() == "CornerRadius");     // the short one ended first
     wm.tick(0.6f);
-    CHECK(said() == "Render Opacity");   // …and it names which one ended
+    CHECK(said() == "RenderOpacity");    // …and it names which one ended
 
     // A cancelled one reports nothing. Cancelled is not finished, and a graph
     // that hides the dialog "when the fade ends" must not hide it because
@@ -6893,21 +6907,21 @@ TEST_CASE("Animation: the end fires an event, and a cancelled one does not")
     wm.tick(0.5f);
     CHECK(wm.stopAnimations(id, panel, "Color") == 1);
     wm.tick(1.0f);
-    CHECK(said() == "Render Opacity");   // still the FIRST one's name
+    CHECK(said() == "RenderOpacity");    // still the FIRST one's name
 
     // Replacing one mid-flight is a cancel too, and only the REPLACEMENT's end
     // is announced — once, not twice.
     REQUIRE(wm.animate(id, panel, "Color", HE::UIPropValue::ofColor({0,1,0,1}), 1.0f));
     wm.tick(0.5f);
     REQUIRE(wm.animate(id, panel, "Color", HE::UIPropValue::ofColor({0,0,1,1}), 1.0f));
-    CHECK(said() == "Render Opacity");   // the replaced one said nothing
+    CHECK(said() == "RenderOpacity");    // the replaced one said nothing
     wm.tick(1.5f);
     CHECK(said() == "Color");            // the replacement did
 
     // Zero seconds still announces: a duration turned down to nothing is still
     // an animation that ended, and a graph waiting on it must not hang.
     REQUIRE(wm.animate(id, panel, "Corner Radius", HE::UIPropValue::ofFloat(8.0f), 0.0f));
-    CHECK(said() == "Corner Radius");
+    CHECK(said() == "CornerRadius");
 }
 
 TEST_CASE("Animation: retargeting is smooth, stopping is not a rewind, zero is instant")
@@ -18914,6 +18928,7 @@ TEST_CASE("Tick: two clips ending in one frame both announce, though the first h
 
 TEST_CASE("Tick: two tweens ending in one frame both announce, though the first handler creates a widget")
 {
+    (void)HE::api::registry();   // the event names its UI.WidgetProperty
     HandlerRig rig;
     HE::UIWidgetTree t = handlerRigTree(rig.panel);
     rig.build(t, "OnAnimationFinished", PinType::String, rig.panel);

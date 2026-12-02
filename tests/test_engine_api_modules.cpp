@@ -7,6 +7,8 @@
 #include <HorizonScene/EngineApiCpp.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/WidgetScriptEvents.h>
+#include <Diagnostics/Log.h>
 #include <Types/TypeRegistry.h>
 
 namespace settings = HE::api::settings;
@@ -1327,6 +1329,215 @@ TEST_CASE("Engine::UI: the two hover pairs are one, and old graphs load as it")
 #include <HorizonScene/Components/UIElementComponent.h>
 #include <HorizonScene/Components/UITextComponent.h>
 #include <HorizonScene/ScriptApi.h>
+
+// Backlog A (items 1-5, 10): a widget event names its sender. HorizonCode's Event
+// node has an Element pin (after its value pins), OnAnimationFinished carries the
+// WidgetProperty, Lua hears the same events with an Engine.WidgetElement, and a
+// handler that raises is logged.
+TEST_CASE("Engine::UI: widget events name their element to HorizonCode and Lua")
+{
+    using namespace HorizonCode;
+    (void)HE::api::registry();   // registers UI.WidgetProperty
+    HE::UIWidgetTree tree;
+    const int play = tree.add(HE::UIWidgetType::Button);
+    tree.find(play)->name = "Play";
+    const int back = tree.add(HE::UIWidgetType::Panel);
+    tree.find(back)->name = "Back";
+
+    // OnClicked on any element: clicked := Element. OnAnimationFinished:
+    // prop := Property, animElem := Element.
+    Graph g;
+    auto var = [&](const char* n, PinType t, const char* tn) {
+        Variable v; v.name = n; v.type = t; if (tn) v.typeName = tn; g.variables.push_back(v); };
+    var("clicked", PinType::Int, nullptr);
+    var("prop", PinType::Enum, "engine:UI.WidgetProperty");
+    var("animElem", PinType::Int, nullptr);
+    auto event = [&](const char* name) { Node e; e.type = NodeType::Event; e.s = name; return g.addNode(std::move(e)); };
+    auto set = [&](const char* v, PinType t, const char* tn) {
+        Node n; n.type = NodeType::SetVariable; n.s = v; n.propType = t; if (tn) n.typeName = tn;
+        return g.addNode(std::move(n)); };
+    const int click = event("OnClicked");
+    CHECK(eventElementPin(*g.findNode(click)) == 0);
+    REQUIRE(signatureOf(*g.findNode(click)).dataOuts.size() == 1);
+    CHECK(std::string(signatureOf(*g.findNode(click)).dataOuts[0].typeName) == "handle:WidgetElement");
+    const int s1 = set("clicked", PinType::Int, nullptr);
+    REQUIRE(g.connect(click, 0, s1, 0));
+    REQUIRE(g.connect(click, 1, s1, 2));                        // Element
+    const int fin = event("OnAnimationFinished");
+    const NodeSig sig = signatureOf(*g.findNode(fin));
+    REQUIRE(sig.dataOuts.size() == 2);                          // Property, then Element
+    CHECK(sig.dataOuts[0].type == PinType::Enum);
+    CHECK(std::string(sig.dataOuts[0].typeName) == "engine:UI.WidgetProperty");
+    CHECK(eventElementPin(*g.findNode(fin)) == 1);
+    // A value event keeps Value on pin 0, so saved links stay where they were.
+    Node tc; tc.type = NodeType::Event; tc.s = "OnTextChanged"; tc.hasArg = true; tc.propType = PinType::String;
+    CHECK(eventElementPin(tc) == 1);
+    CHECK(eventElementPin([] { Node t; t.type = NodeType::Event; t.s = "OnTimer"; return t; }()) == -1);
+    const int s2 = set("prop", PinType::Enum, "engine:UI.WidgetProperty");
+    const int s3 = set("animElem", PinType::Int, nullptr);
+    REQUIRE(g.connect(fin, 0, s2, 0));
+    REQUIRE(g.connect(fin, 1, s2, 2));
+    REQUIRE(g.connect(s2, 1, s3, 0));
+    REQUIRE(g.connect(fin, 2, s3, 2));
+
+    ContentManager cm;
+    {
+        UIWidgetAsset a;
+        a.treeJson = HE::uiWidgetTreeToJson(tree);
+        a.graphJson = toJson(g);
+        a.path = "mem://ui_events.hasset";
+        cm.registerWidget(std::move(a));
+    }
+    HorizonWorld world;
+    HE::api::Ctx c{ &world, nullptr, &cm };
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    REQUIRE(ctx.loadScript("menu",
+        "local M = {}\n"
+        "function M.onClicked(self, e) _G._clicked = e.id; _G._name = e:name() end\n"
+        "function M.onAnimationFinished(self, e, p) _G._anim = e.id; _G._prop = p end\n"
+        "function M.onTextChanged(self, e, t) _G._text = t end\n"
+        "function M.onDismissed(self) _G._dismissed = 1 end\n"
+        "function M.onDragMoved(self, e, pos) error('drag handler broke') end\n"
+        "return M\n"));
+    const auto ent = world.createEntity("Menu");
+    const auto lua = ctx.createInstance("menu", ent);
+    REQUIRE(lua != ScriptEngine::kInvalidInstance);
+    const ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(ent), lua } };
+    world.widgets().setScriptEventSink([&](int, uint32_t el, const char* ev, const Value& arg)
+    { WidgetScriptEvents::deliver(&ctx, instances, el, ev, arg); });
+
+    Engine::Widget w;
+    Engine::WidgetElement playEl, backEl;
+    {
+        Engine::detail::CallerScope scope(c);
+        w = Engine::UI::Widget::create("mem://ui_events.hasset");
+        REQUIRE(w.isValid());
+        playEl = w.element("Play");
+        backEl = w.element("Back");
+        // Item 3: the widget a HorizonCode object is the logic of.
+        CHECK(Engine::UI::Widget::ofScript(w.id()) == w);
+        CHECK_FALSE(Engine::UI::Widget::ofScript(987654).isValid());
+    }
+    const auto of = HE::api::find("UI.Widget.ofScript")->invoke(c, { Value::ofRef(w.id()) });
+    REQUIRE(of.size() == 1);
+    CHECK(of[0].ref == w.id());
+
+    Runtime& rt = world.scripts();
+    rt.fireOnClicked(w.id(), play);
+    CHECK(rt.getVariable(w.id(), "clicked").i == static_cast<int>(playEl.id()));
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_clicked")) == playEl.id());
+    CHECK(ctx.engine().getGlobalString("_name") == "Play");
+    // A widget with no graph at all (what a Lua-driven widget is) is heard too.
+    {
+        UIWidgetAsset a;
+        a.treeJson = HE::uiWidgetTreeToJson(tree);
+        a.path = "mem://ui_plain.hasset";
+        cm.registerWidget(std::move(a));
+    }
+    REQUIRE(ctx.engine().exec(
+        "local p = Engine.UI.Widget.create('mem://ui_plain.hasset')\n"
+        "_G._plain = p.id\n"
+        "_G._plainPlay = p:element('Play').id\n"));
+    const auto plain = static_cast<HorizonCode::InstanceId>(ctx.engine().getGlobalNumber("_plain"));
+    REQUIRE(plain != 0);
+    rt.fireOnClicked(plain, play);
+    CHECK(ctx.engine().getGlobalNumber("_clicked") == ctx.engine().getGlobalNumber("_plainPlay"));
+    CHECK(ctx.engine().getGlobalNumber("_clicked") != static_cast<double>(playEl.id()));   // another widget's Play
+
+    rt.fireOnTextChanged(w.id(), play, "typed");
+    CHECK(ctx.engine().getGlobalString("_text") == "typed");
+    rt.fireOnDismissed(w.id());
+    CHECK(ctx.engine().getGlobalNumber("_dismissed") == 1.0);
+
+    using Engine::UI::WidgetProperty;
+    {
+        Engine::detail::CallerScope scope(c);
+        REQUIRE(backEl.animateColor(WidgetProperty::Color, Engine::Color(1, 0, 0, 1), 0.25f));
+    }
+    world.widgets().tick(0.5f);
+    CHECK(rt.getVariable(w.id(), "prop").i == static_cast<int>(WidgetProperty::Color));
+    CHECK(rt.getVariable(w.id(), "animElem").i == static_cast<int>(backEl.id()));
+    CHECK(ctx.engine().getGlobalNumber("_prop") == static_cast<double>(WidgetProperty::Color));
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_anim")) == backEl.id());
+
+    // Item 10: the raise inside a handler is logged, with the handler's name.
+    static std::vector<std::string> logged;
+    logged.clear();
+    const int sink = HE::Log::addSink([](const HE::Log::Record& r, void*)
+    { if (r.message && std::string(r.message).find("onDragMoved") != std::string::npos) logged.push_back(r.message); }, nullptr);
+    rt.fireOnDragMoved(w.id(), play, { 1.0f, 2.0f });
+    HE::Log::removeSink(sink);
+    REQUIRE_FALSE(logged.empty());
+    CHECK(logged[0].find("drag handler broke") != std::string::npos);
+
+    // Item 5: stop every tween of one element; Lua leaves the property off.
+    {
+        Engine::detail::CallerScope scope(c);
+        REQUIRE(backEl.animate(WidgetProperty::CornerRadius, 8.0f, 2.0f));
+        REQUIRE(backEl.animateColor(WidgetProperty::Color, Engine::Color(0, 1, 0, 1), 2.0f));
+        CHECK(Engine::UI::WidgetElement::stopAnimation(backEl) == 2);   // no property: the whole element
+        REQUIRE(backEl.animate(WidgetProperty::CornerRadius, 2.0f, 2.0f));
+        CHECK(Engine::UI::WidgetElement::stopAllAnimations(backEl) == 1);
+        REQUIRE(backEl.animate(WidgetProperty::CornerRadius, 3.0f, 2.0f));
+    }
+    const auto stopped = HE::api::find("UI.WidgetElement.stopAllAnimations")->invoke(
+        c, { Value::ofInt(static_cast<int>(backEl.id())) });
+    REQUIRE(stopped.size() == 1);
+    CHECK(stopped[0].i == 1);
+    {
+        Engine::detail::CallerScope scope(c);
+        REQUIRE(backEl.animate(WidgetProperty::CornerRadius, 4.0f, 2.0f));
+        REQUIRE(backEl.animate(WidgetProperty::RenderOpacity, 0.5f, 2.0f));
+    }
+    REQUIRE(ctx.engine().exec(
+        "local w = Engine.UI.Widget.ofScript(" + std::to_string(w.id()) + ")\n"
+        "_G._stopped = w:element('Back'):stopAnimation()\n"));
+    CHECK(ctx.engine().getGlobalNumber("_stopped") == 2.0);
+
+    // Item 4: an unwired Widget pin is the calling widget, on every Widget row.
+    HE::api::Ctx self = c;
+    self.self = w.id();
+    {
+        Engine::detail::CallerScope scope(c);
+        w.show();
+        CHECK(w.isVisible());
+    }
+    HE::api::find("UI.Widget.hide")->invoke(self, { Value::ofRef(0) });
+    {
+        Engine::detail::CallerScope scope(c);
+        CHECK_FALSE(w.isVisible());
+    }
+}
+
+// Backlog A item 6: the AudioBus handle from its name, in C++, the registry and Lua.
+TEST_CASE("Engine::Audio: AudioBus(name), name() and isValid()")
+{
+    const Engine::Audio::AudioBus master("Master");
+    CHECK(master.name() == "Master");
+    CHECK(master.isValid());
+    CHECK_FALSE(Engine::Audio::AudioBus("Nope").isValid());
+    const auto made = call("Audio.AudioBus.AudioBus", { Value::ofString("Master") });
+    REQUIRE(made.size() == 1);
+    CHECK(made[0].s == "Master");
+    CHECK(std::string(HE::api::find("Audio.AudioBus.AudioBus")->results[0].typeName) == HE::api::kAudioBusTypeName);
+    CHECK(call("Audio.AudioBus.name", { Value::ofString("Music") })[0].s == "Music");
+    CHECK(call("Audio.AudioBus.isValid", { Value::ofString("Master") })[0].b);
+    CHECK_FALSE(call("Audio.AudioBus.isValid", { Value::ofString("Nope") })[0].b);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    const bool ran = ctx.engine().exec(
+        "local b = Engine.Audio.AudioBus('Master')\n"
+        "_G._name = Engine.Audio.AudioBus.name(b)\n"
+        "_G._valid = Engine.Audio.AudioBus.isValid(b) and 1 or 0\n"
+        "_G._nope = Engine.Audio.AudioBus.isValid(Engine.Audio.AudioBus('Nope')) and 1 or 0\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalString("_name") == "Master");
+    CHECK(ctx.engine().getGlobalNumber("_valid") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_nope") == 0.0);
+}
 
 TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, MessageKind")
 {

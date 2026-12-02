@@ -612,6 +612,9 @@ namespace
 	  "element nodes (Set Element Text, Animate Number…) take, and the one every "
 	  "widget event names as its sender. Empty when there is no such element. "
 	  "Leave Widget unwired for this widget's own elements." },
+	{ "UI.Widget.ofScript",
+	  "The widget a HorizonCode object is the logic of: Get Self in an embedded "
+	  "component answers the page it sits in. Invalid for any other object." },
 	{ "UI.Widget.selectionMode",
 	  "How the list lets the player pick: None, Single or Multiple (its Selection "
 	  "in the designer)." },
@@ -799,6 +802,10 @@ namespace
 	  "Stops what is running on that property of the element. The value stays where it got to — a stop is not a "
 	  "rewind — and a stopped animation reports nothing, because cancelled is not "
 	  "finished." },
+	{ "UI.WidgetElement.stopAllAnimations",
+	  "Stops every animation running on the element, whatever property it moves. "
+	  "Values stay where they got to and nothing reports finished. Answers how "
+	  "many stopped." },
 
 	// ── Theme ────────────────────────────────────────────────────────────────
 	{ "UI.Theme.set",
@@ -1943,6 +1950,13 @@ namespace
 	{ "Audio.Mixer.volume",
 	  "The game's own volume for a bus, as Set Bus Volume (Runtime) left it — 1 "
 	  "when never set. Not the player's setting: that is Get Bus Volume." },
+	{ "Audio.AudioBus.AudioBus",
+	  "An audio bus by its name, for scripts that build one from text. A name "
+	  "that is not one of the project's buses warns and gives an invalid bus." },
+	{ "Audio.AudioBus.name",
+	  "The bus's name as the project's audio settings spell it (Master, Music…)." },
+	{ "Audio.AudioBus.isValid",
+	  "True for Master and for every bus the project's audio settings define." },
 
 	// ── File ─────────────────────────────────────────────────────────────────
 	{ "fs.writeText",

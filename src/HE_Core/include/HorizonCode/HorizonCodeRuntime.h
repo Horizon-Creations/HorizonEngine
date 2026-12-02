@@ -52,6 +52,13 @@ struct HostBindings
                         const Value&)> setPropertyOn;
     std::function<void (InstanceId id)> showSelf;
     std::function<void (InstanceId id)> hideSelf;
+    // A widget's: the WidgetElement handle of element `elem` of instance `id`
+    // (its Event nodes' Element pin, Context::elementHandle).
+    std::function<int  (InstanceId id, int elem)> elementHandle;
+    // Told of every engine event fired at the instance, before its own graph
+    // runs: the widget host hands its element events on to Lua and Python
+    // (WidgetManager::setScriptEventSink). `arg` is the value the graph gets.
+    std::function<void (InstanceId id, const char* event, int elem, const Value& arg)> onEvent;
 };
 
 // Which class an instance IS — the thing a Ref alone never said. Without it the
@@ -460,7 +467,9 @@ public:
     void fireOnDragEnter(InstanceId id, int elem, const std::string& payload);
     void fireOnDragLeave(InstanceId id, int elem);
     void fireOnDrop(InstanceId id, int elem, const std::string& payload);
-    // An animation reached its target — the payload is the property's name.
+    // An animation reached its target. `prop` is the designer's name ("Text
+    // Color"); the event carries it as the engine enum UI.WidgetProperty. A
+    // name that is no WidgetProperty is not fired (0 would be RenderOpacity).
     void fireOnAnimationFinished(InstanceId id, int elem, const std::string& prop);
     // An authored CLIP reached its end — the payload is the clip's name. Its
     // own event, because a clip belongs to the widget and a tween to one

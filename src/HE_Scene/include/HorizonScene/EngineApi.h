@@ -3173,13 +3173,15 @@ namespace input {
     {
         // `player` is the local player's index (0 = player 1).
         std::function<bool(const std::string& action, const std::string& device, size_t player)> rebindBegin;
-        std::function<void()>                                                     rebindCancel;
-        std::function<bool()>                                                     isRebinding;
+        std::function<void(size_t player)>                                        rebindCancel;
+        std::function<bool(size_t player)>                                        isRebinding;
         std::function<std::string(size_t player)>                                 rebindConflict;
         std::function<std::string(const std::string& action, const std::string& device, size_t player)> bindingName;
         std::function<void(size_t player)>                                        resetBindings;
-        std::function<bool()>                                                     saveBindings;
+        std::function<bool(size_t player)>                                        saveBindings;
     };
+    // The `player` of cancel, isRebinding and save that means every local player.
+    inline constexpr size_t kAllPlayers = static_cast<size_t>(-1);
     void setBindingService(BindingService service);   // host hook; {} uninstalls
     // Script side. `device` is "keyboard" (keys AND mouse buttons — one class)
     // or "gamepad"; a rebind replaces that half of the action's bindings and
@@ -3203,14 +3205,15 @@ namespace input {
     //   until saveBindings.
     // saveBindings: persist every player's bindings in prefs (key
     //   "input.overrides.<player>"). Loaded again at the start of every session.
-    // Cancel, isRebinding and save act on every player at once.
+    // Cancel, isRebinding and save take one player, or kAllPlayers (the
+    // default: Escape, the end of a session, the C ABI) for every one at once.
     bool        rebindBegin(const std::string& action, const std::string& device, size_t player = 0);
-    void        rebindCancel();
-    bool        isRebinding();
+    void        rebindCancel(size_t player = kAllPlayers);
+    bool        isRebinding(size_t player = kAllPlayers);
     std::string rebindConflict(size_t player = 0);
     std::string bindingName(const std::string& action, const std::string& device, size_t player = 0);
     void        resetBindings(size_t player = 0);
-    bool        saveBindings();
+    bool        saveBindings(size_t player = kAllPlayers);
 
     // ── The player's stick deadzone (settings, see namespace settings) ───────
     // The radius around the rest position a stick has to leave before it
