@@ -548,7 +548,11 @@ TEST_CASE("Team sync UI: a conflict is a notification with Resolve; the window m
 	anna.sync.syncNow();
 	REQUIRE(pump(server, { &anna, &bob }, [&] { return anna.settled(2) && bob.settled(2); }));
 	bob.sync.syncNow();
-	REQUIRE(pump(server, { &anna, &bob }, [&] { return !anna.sync.service().lost().empty() && anna.settled(3); }));
+	// The bell too: the service's worker can record the loss after this round's update(), and the
+	// controller posts the note on its next one.
+	REQUIRE(pump(server, { &anna, &bob }, [&] {
+		return !anna.sync.service().lost().empty() && anna.settled(3) && !bell.snapshot().empty();
+	}));
 
 	// The bell has it, with Resolve.
 	const auto notes = bell.snapshot();
