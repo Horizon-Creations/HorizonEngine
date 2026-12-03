@@ -804,3 +804,37 @@ Plan in Phasen (jede baut und testet): 1. Sortier-Priorität als Material-Einste
 - **Nächste Schritte:** 1. Falls der menschliche Screenshot weiter aktuell ist, den Unterseiten-Pfad für STILLES Wasser ohne `flowAuto`
   erneut prüfen (Schritt 13 nannte das offen: „Terraces WITHOUT Flow From Slope still show teal from below"). 2. Die gruppierte-Nachbar-Lücke
   oben nur beheben, falls sie je sichtbar wird (5 cm Toleranzband, unwahrscheinlich sichtbar).
+
+### Schritt 29 (Hive-Schritt 21 / 1827: `streamPoolOf`-Cache; Merge von `release/0.8.0`), 3.12.
+
+- **Merge (`6c08f0c3d`, 683 Commits):** beide Seiten hatten Material-Knotentypen ans Ende von `MatNodeType` gehängt, und Knoten werden als
+  ZAHL gespeichert. Die des Release bleiben, wo sie sind (`RvtSample`, `RvtWrite`, `RvtRead`, `QualityLevel`); `Ddx`, `Ddy`,
+  `WaterSurfaceData`, `ParticleData`, `FoamBandData` kommen dahinter. Deshalb sind `Water`, `WaterFoam`, `WaterSpray` und
+  `DisplacementDemo` neu aus `mat_gen` geschrieben (die drei Partikel-Graphen aus `fx_gen` kommen byte-gleich heraus). Ein Material,
+  das mit dem alten Stand dieses Zweigs gespeichert wurde und einen der fünf Knoten enthält, liest jetzt einen anderen Knoten: außerhalb
+  dieses Zweigs gibt es keins. `LandscapeWorldProxies.cpp` lud das Wassermaterial über `WaterSurface::kMaterialPath`, das dieser Zweig
+  entfernt hat: jetzt per Referenz (`ensureResident`). `RenderExtractor.cpp`: der Block des Release mit `m_particleSpritesCapable`.
+- **Cache (`849033f8c`):** der Schlüssel war `&tc` + `Field::revision` + Zeiger/Länge von `sculptHeights`. Eine Landschaft, die an die
+  Stelle einer anderen tritt (`tc = other`, die Regions-Landschaft einer Kachel-Sitzung bei jedem `focus()`, der `tc` eines SUBCASE),
+  behält alle vier. Jetzt `Field::identity` (`WaterField.h`: neu bei jedem Anlegen, Kopieren, Zuweisen) statt der Adresse.
+  Test `test_water_stream` "a landscape put in another one's place…": mit dem alten Schlüssel rot (3 Prüfungen), jetzt grün.
+- **Was der Cache verdeckt hat:** der Subcase "production brush's own default width (30 m)" aus Schritt 26 bestand nur, weil er den
+  Pool des SCHMALEN Flusses aus dem Subcase davor las. Richtig gerechnet lief ein 30 m breiter Fluss stur den Hang hinab (Übereinstimmung
+  mit der gemalten Linie 0,456 bei 10-m-Bögen, 0,62 bei 40-m-Bögen auf 256 m = jeweils genau die Hangrichtung): im festen
+  6-m-Fenster ist ein so breiter Fluss ein Fleck. Der Satz "das feste Fenster findet die Linie" in Schritt 26 ist damit falsch.
+  **Behoben:** `fillLineSlope` nimmt als Fenster `max(kStreamLineReach, kStreamLineWidths (2,5) x halbe Breite des Wassers)`; die halbe
+  Breite ist der größte Abstand einer nassen Zelle zur nächsten trockenen (zwei Chamfer-Durchläufe). Neuer Test "a 30 m river round
+  bends wider than itself": 0,62 -> 0,994. Der alte Subcase sagt jetzt, was dort gilt: 30 m Wasser über 10-m-Bögen ist EINE Fläche und
+  läuft den Hang hinab (geprüft: nie bergauf, nie still, > 0,95 mit der Hangrichtung).
+- **Verifiziert:** ctest 419/419 (Mac, Release); `he_tests --source-file=*test_water*` 302 Fälle grün; Hilfe-Audit; Editor-Zeugen auf
+  Metal mit den neu geschriebenen Materialien angesehen: `river` (`img-water-stream/river_angle_metal_merged.png`, gleiche Form wie
+  das D3D12-Bild), `hill` mit Dig, `join`: Wasser, Strömungsstreifen und Rinne da.
+- **Nicht verifiziert:** D3D11 / D3D12 / Vulkan / OpenGL nach dem Merge (CI entscheidet Bau und Tests, kein Bild); stilles Wasser
+  pixelgleich zum Stand vor dem Merge (nicht verglichen); das Fenster ist EINE Breite je Körper: ein Körper aus breitem Becken und
+  schmalem Zulauf liest auch den Zulauf mit dem breiten Fenster (nicht gemessen); Kosten des breiteren Fensters (Summentabellen, also
+  unabhängig von der Fenstergröße; nicht gemessen); `cascade`, `fall`, `crest` nicht neu gerendert.
+- **Offen, nicht in diesem Schritt:** die Screenshots des Menschen 169 (Wasserblock mit senkrechter Seitenwand) und 240
+  (überlappende Körper) sind in seiner Szene nicht nachgestellt; Schritt 19 hielt 240 eher für den Unterseiten-Effekt. Die
+  Windows-Messung zu Schritt 20 ist dreimal ohne Ausgabe gescheitert, das Thema wartet darauf; nur der Mensch kann sie erlassen.
+- **Nächste Schritte:** 1. PR nach `release/0.8.0`, CI lesen. 2. Bild-Abnahme auf NN-WS03. 3. Danach `claude/landscape-one-system`
+  (Thema 355) erneut mit dem Release mergen: gleiche Knoten-Nummern-Falle.
