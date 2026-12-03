@@ -6910,6 +6910,7 @@ struct UnlitUniforms
 // Was a local struct of EncodeScene; hoisted so EncodeGBuffer can hand its
 // collected lists over via MetalDeferredFrame.
 struct TPDraw { UnlitUniforms u; void* vbuf; void* ibuf; NSUInteger indexCount; void* tex; float distSq;
+                int8_t prio = 0;   // the material's sort priority (RenderSorter::blendedBefore)
                 void* pipeline = nullptr; std::vector<float> params; bool wpo = false;
                 void* gtex[HE::kMatMaxGraphTextures] = { nullptr }; int gtexCount = 0;
                 // Section draw: byte offset into the index buffer (0 = from the
@@ -7173,6 +7174,7 @@ void MetalRenderer::Initialize(HE::Window* window)
 #if defined(HE_HAVE_SHADERC)
 	m_extractor.setVolumetricFogCapable(true); // RenderWorld::fogVolume.enabled may now be true
 #endif
+	m_extractor.setParticleSpritesCapable(true); // the particleBatches pass (heParticleGraphVertex)
 
 	id<MTLCommandQueue> queue = [device newCommandQueue];
 	if (!queue)
@@ -7887,6 +7889,7 @@ void MetalRenderer::CollectRibbonDraws(std::vector<TPDraw>& out, const glm::mat4
 			// WORLD ORIGIN instead, and they would all sort the same.
 			const glm::vec3 c = rb.worldBounds.isValid() ? rb.worldBounds.center() : cameraPos;
 			t.distSq  = glm::dot(c - cameraPos, c - cameraPos);
+			t.prio    = RenderSorter::materialSortPriority(m_contentManager, rb.materialAssetId);
 			t.behindClouds = rb.worldBounds.isValid()
 				&& HE::transparentBehindClouds(GetEnvironment(), cameraPos.y, rb.worldBounds.min.y, rb.worldBounds.max.y);
 
@@ -17883,6 +17886,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 				{
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
+					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
@@ -18108,7 +18112,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// Farthest first (distSq = RenderSorter::backToFrontKey). Not stable — draws
 	// at exactly equal distance may come out in either order, as in every backend.
 	std::sort(transparent.begin(), transparent.end(),
-	          [](const TPDraw& a, const TPDraw& b) { return a.distSq > b.distSq; });
+	          [](const TPDraw& a, const TPDraw& b) { return RenderSorter::blendedBefore(a.prio, a.distSq, b.prio, b.distSq); });
 	// The 3D clouds are composited over the opaque scene at the seam below and cannot see the
 	// transparent draws (no depth). The ones wholly behind the cloud deck (HE::transparentBehindClouds)
 	// are drawn before the seam, so the composite covers them; the rest after it, as before. Each
@@ -19830,6 +19834,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				{
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
+					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)

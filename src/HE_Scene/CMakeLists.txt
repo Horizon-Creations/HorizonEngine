@@ -73,6 +73,8 @@ add_library(HorizonScene SHARED
     src/WaterMesh.cpp
     src/WaterTriangulate.cpp
     src/WaterSurface.cpp
+    src/WaterSpray.cpp
+    src/WaterObstacle.cpp
     src/WaterQuery.cpp
     src/WaterRipples.cpp
     src/TerrainHeightmap.cpp

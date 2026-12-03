@@ -49,8 +49,7 @@ namespace
 
 	void ensureWaterMaterial(ContentManager& cm)
 	{
-		if (cm.ensureResident(kEngineWaterMaterialId)) return;
-		cm.loadAsset(WaterSurface::kMaterialPath);
+		cm.ensureResident(kEngineWaterMaterialId);   // by reference, as WaterSurface loads a field's material (Thema 232)
 	}
 }
 
