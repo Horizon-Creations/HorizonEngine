@@ -343,8 +343,15 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
 - **Verified:** ctest 420/420 after the merge; `test_landscape_world_ui` 11/11 with the new case (same seed = same
   mountain bit for bit, another seed differs, a Rectangle drag along one axis grows nothing and a diagonal one does, target
   0.5 leaves the mask at about half and 0 empties it, a typed water level is the body's level, the Erase switch takes cells
-  away and labels the step "Erase Water"); help audit green; `landscape_gpu_check --only metal` exit 0; Catania view 5 at
-  (70 000, 300, 70 000), deferred, owner's settings: 0 solid-dark px (`dark_px.py`), picture looked at.
+  away and labels the step "Erase Water"); help audit green; `landscape_gpu_check --only metal` and `--only gl` exit 0; Catania view 5 at
+  (70 000, 300, 70 000), owner's settings (the log says "scene pass mode → deferred", GI and RVT on, the deployed
+  materials are the regenerated ones): 0 solid-dark px (`dark_px.py`), picture looked at.
+- **`landscape_gpu_check --only vulkan` exits 1 on this Mac (MoltenVK), 3 runs of 3:** "forward, the ground drawn with a
+  material": "the ground looks the same with the level by relief: 12001 px" (twice also the known "layer 1's square").
+  The relief picture itself is right (0 px from the deferred one, which passes); what is off is the by-distance shot taken
+  right after the painted scene. My reading, not proven: that first forward shot is the frame before (the far-image doc
+  has the same pitfall for "layer 1's square"). Not known whether it predates the merge: the Mac never ran this check on
+  Vulkan after the skirts came to it (`0a963692b`); Windows reported it green on a real GPU. Not fixed.
 - **Not verified:** the new rows in the running editor (headless brush only; the outline and the panel rows were not
   looked at as pictures); bed slope / roughness / Close Bed through the viewport (passed through to `WB::Params`, not
   asserted); any backend but Metal after the merge (CI decides Linux / Windows); **step 11's table was NOT measured
