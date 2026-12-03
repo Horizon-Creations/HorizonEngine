@@ -984,8 +984,9 @@ float cloudFieldDensity(vec3 pos, float baseY, float thick, float nscale, float 
 // 1e30 = nothing in the way (a sky pixel): the march runs the whole slab and the horizon
 // backdrop (overcast band / deck) applies. The clouds-over-geometry pass (uCloudGeoPass) sets
 // it per pixel, so the march stops AT the surface: a mountain stands in front of the clouds
-// behind it, and the clouds in front of it cover it. Cloud-only backdrop fills are skipped
-// then, because they model a deck that continues to infinity. Plain global (not a
+// behind it, and the clouds in front of it cover it. The backdrop fills model a deck that
+// continues to infinity: in front of a surface they are skipped where the ray misses the slab
+// and scaled by the stretch of slab crossed where it does not. Plain global (not a
 // parameter) so applyClouds3D/Real keep one signature across GL, Vulkan, D3D and the bakes.
 float gCloudSurfaceT = 1.0e30;
 
@@ -1189,7 +1190,10 @@ vec3 applyClouds3D(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float time,
 	// clouds run on to the horizon rather than ending in a clear band.
 	// At full coverage the deck is also what fills any thin spot the noise left, so "100 %"
 	// really covers the whole background (and what is behind it - stars, moon - cannot show).
-	float gap = surfaceHit ? 0.0 : max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, deck3DXZ(camPos, dir, cloudH, wind, time));
@@ -1483,7 +1487,10 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 	// clouds run on to the horizon rather than ending in a clear band.
 	// At full coverage the deck is also what fills any thin spot the noise left, so "100 %"
 	// really covers the whole background (and what is behind it - stars, moon - cannot show).
-	float gap = surfaceHit ? 0.0 : max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, deck3DXZ(camPos, dir, cloudH, wind, time));

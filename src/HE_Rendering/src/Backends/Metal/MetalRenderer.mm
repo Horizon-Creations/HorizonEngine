@@ -5180,7 +5180,7 @@ float3 applyClouds3D(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, f
 	float tNear, tFar;
 	// surfaceT: distance to the opaque surface behind this pixel (cloudGeoFragment), 1e30 on a sky
 	// pixel. The surface ends the march, and the deck's backdrop fills (a deck that runs on to
-	// infinity) do not apply in front of it. Mirrors gCloudSurfaceT in SkyShaderSource.h.
+	// infinity) count in front of it only by the slab crossed. Mirrors gCloudSurfaceT in SkyShaderSource.h.
 	const bool surfaceHit = surfaceT < 1.0e20;
 	if (!cloudSlabRange(camPos, dir, baseY, baseY + thick, maxDist, tNear, tFar))
 	{
@@ -5295,7 +5295,10 @@ float3 applyClouds3D(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, f
 	L *= horizon;
 	// Overcast: the deck stands in where the horizon fade cleared it, and at full coverage
 	// fills any thin spot, so the clouds cover the whole background.
-	float gap = surfaceHit ? 0.0 : max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, cloudTint, deck3DXZ(camPos, dir, cloudH, wind, drift, time));
@@ -5365,7 +5368,7 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 	float tNear, tFar;
 	// surfaceT: distance to the opaque surface behind this pixel (cloudGeoFragment), 1e30 on a sky
 	// pixel. The surface ends the march, and the deck's backdrop fills (a deck that runs on to
-	// infinity) do not apply in front of it. Mirrors gCloudSurfaceT in SkyShaderSource.h.
+	// infinity) count in front of it only by the slab crossed. Mirrors gCloudSurfaceT in SkyShaderSource.h.
 	const bool surfaceHit = surfaceT < 1.0e20;
 	if (!cloudSlabRange(camPos, dir, baseY - 0.12 * thick, baseY + thick, maxDist, tNear, tFar))
 	{
@@ -5598,7 +5601,10 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 	L *= horizon;
 	// Overcast: the deck stands in where the horizon fade cleared it, and at full coverage
 	// fills any thin spot, so the clouds cover the whole background.
-	float gap = surfaceHit ? 0.0 : max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, cloudTint, deck3DXZ(camPos, dir, cloudH, wind, drift, time));
@@ -6910,8 +6916,8 @@ struct TPDraw { UnlitUniforms u; void* vbuf; void* ibuf; NSUInteger indexCount; 
                 // start, which is every whole-mesh draw). Trailing + defaulted so
                 // the positional initialisers stay as they are.
                 NSUInteger indexOffset = 0;
-                // World-space vertical extent (HE::transparentBehindClouds). Empty by default: not behind the deck.
-                float minY = 1.0f, maxY = -1.0f; };
+                // Wholly behind the 3D cloud deck (HE::transparentBehindClouds): drawn before the clouds over the geometry.
+                bool behindClouds = false; };
 
 // The index range a DrawCall covers on the mesh it ends up drawing. A whole-mesh
 // draw (indexCount 0 — every one-section mesh, every draw before sections
@@ -7881,7 +7887,8 @@ void MetalRenderer::CollectRibbonDraws(std::vector<TPDraw>& out, const glm::mat4
 			// WORLD ORIGIN instead, and they would all sort the same.
 			const glm::vec3 c = rb.worldBounds.isValid() ? rb.worldBounds.center() : cameraPos;
 			t.distSq  = glm::dot(c - cameraPos, c - cameraPos);
-			if (rb.worldBounds.isValid()) { t.minY = rb.worldBounds.min.y; t.maxY = rb.worldBounds.max.y; }
+			t.behindClouds = rb.worldBounds.isValid()
+				&& HE::transparentBehindClouds(GetEnvironment(), cameraPos.y, rb.worldBounds.min.y, rb.worldBounds.max.y);
 
 #if defined(HE_HAVE_SHADERC)
 			// Custom material: the BLENDED pipeline variant, same as a translucent
@@ -17877,11 +17884,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.indexOffset = indexOffset;
-					if (drawMesh->localBounds.isValid())
-					{
-						const HE::AABB wb = drawMesh->localBounds.transformed(xform);
-						t.minY = wb.min.y; t.maxY = wb.max.y;
-					}
+					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
 					if (cMaterialPipelineBlend)
 					{
@@ -18114,7 +18117,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	auto behindEnd = transparent.begin();
 	if (cloudsGeo)
 		behindEnd = std::stable_partition(transparent.begin(), transparent.end(), [&](const TPDraw& t) {
-			return t.maxY >= t.minY && HE::transparentBehindClouds(env, camPos.y, t.minY, t.maxY);
+			return t.behindClouds;
 		});
 	auto drawTransparent = [&](std::vector<TPDraw>::const_iterator first, std::vector<TPDraw>::const_iterator last)
 	{
@@ -19828,11 +19831,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.indexOffset = indexOffset;
-					if (drawMesh->localBounds.isValid())
-					{
-						const HE::AABB wb = drawMesh->localBounds.transformed(xform);
-						t.minY = wb.min.y; t.maxY = wb.max.y;
-					}
+					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)
 					{
 						t.pipeline = cMaterialPipelineBlend;
@@ -19853,11 +19852,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, 0.0f };
 					t.indexOffset = indexOffset;
-					if (drawMesh->localBounds.isValid())
-					{
-						const HE::AABB wb = drawMesh->localBounds.transformed(xform);
-						t.minY = wb.min.y; t.maxY = wb.max.y;
-					}
+					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					t.pipeline = cMaterialPipeline; // may be null → built-in forward PBR
 					t.wpo      = cMaterialWpo;
 					if (cMaterialParams) t.params = *cMaterialParams;
