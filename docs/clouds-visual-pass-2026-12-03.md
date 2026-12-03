@@ -10,10 +10,20 @@ ground). "Before" is the release shader.
 |---|---|---|
 | The mist skirt is gone | `cloudBodyReal` | The 0.17 veil in the zone the carve cut away filled the gaps between the lobes with grey fog: the clouds read as one smeared mass. It also drew thin dark arcs on cloud tops (a shadowed veil in front of the lit cloud behind). Without it the lobes stand apart and there is sky between the formations. |
 | Aerial perspective reaches 2.25x further | `hazeFar`, `maxDist * 0.45` | With `maxDist * 0.20` (2400 units) the nearest cloud seen from the ground was already a fifth sky colour and one at 1500 units almost half. |
+| The body is one narrow threshold over envelope + body noise | `cloudBodyReal`, `env` | Second run: the clouds were smooth balloons. The dome clouds (`noon-dome-reference.jpg`) get their ragged, lumpy look from one narrow threshold over coverage + noise; the 3D field multiplied a smooth envelope by a wide body term and only scored the skin with the carve. Now the noise moves the surface itself (lumps of 60 to 125 units on a 300 unit cloud). |
+| The density rises over a short stretch | end of `cloudBodyReal`, `smoothstep(0.0, 0.55, x)` | A cloud has a surface instead of a fuzzy halo, so the lumps are lit as lumps. |
 | More light contrast | `lit` floor 0.50 -> 0.42, height ramp 0.40..1.22 -> 0.34..1.26 | Darker hollows and undersides against brighter crowns. |
 
 The ground cloud shadows use the same field, so they lose the faint fringe of the skirt too.
 Classic clouds, the dome and the overcast deck are untouched.
+
+Why the "billow" could not do it: the Worley channel of the noise volume has 48 cells across 256 units, so
+at the frequencies the field uses its lobes are 250 to 550 world units, the size of a whole cloud. Tried and
+dropped in the second run: a stronger carve, a lower billow frequency, and the billow displacing the outline
+and the crown height (all left balloons).
+
+Price of the sharper surface: more dither grain on cloud edges and on the far band, most at quality Low
+(a dump is one frame without temporal filtering; the low-res reprojection path was not looked at).
 
 Tried and dropped: stretching the per-pixel surface relief to `maxDist * 0.22`. At a distance its lumps
 smear into a marbled pattern on the undersides of a dense deck.
@@ -78,10 +88,10 @@ camera" plumbing and give the largest cut), then 4.
 - **Files touched:** `src/HE_Rendering/include/HorizonRendering/SkyShaderSource.h` (`cloudBodyReal` end,
   `applyClouds3DReal`: sun march, `lit`, height ramp, `hazeFar`) and the mirror in
   `src/HE_Rendering/src/Backends/Metal/MetalRenderer.mm` (~5118, ~5510 to 5570).
-- **Verified:** Metal frames at noon, sparse, dusk (`TOD=0.742`), dense; the geometry pass of PR 221 with
+- **Verified:** Metal frames at noon, sparse, dusk (`TOD=0.742`), dense, overcast, quality Medium and Low; the geometry pass of PR 221 with
   the new look; `validate_embedded_shaders.py` (67 compile); full `ctest` 416/416.
 - **Not verified:** GL, Vulkan, D3D11, D3D12 at run time (same GLSL source, compiled only). GPU time of
-  the early-out. Cloud quality Low and Medium and the low-res path by eye. The look in the user's own scenes.
+  the early-out. The low-res path by eye. The ground cloud shadows with the new shape (the witness had no cloud over the plate). The look in the user's own scenes.
 - **Decisions taken:** mist skirt removed rather than thinned (at 0.05 the dark arcs were still there).
 - **Decisions suggested, not taken:** section 4.
 - **Traps:** `HE_DUMP_CLOUDQUALITY=2` changes nothing in a dump, the dump's sky is already High; use 0 to
