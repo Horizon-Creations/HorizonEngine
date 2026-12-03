@@ -3048,6 +3048,14 @@ namespace
 	  "shows for a scene without cells. The numbers are in the profiler's "
 	  "Streaming tab.",
 	  "", "editor#viewport" },
+	{ "Viewport Show/Landscape Tiles", "",
+	  "For a world-scale tile landscape: one square per tile around the camera, "
+	  "lying on the ground. Green tiles are in memory, yellow ones are loading, "
+	  "blue ones lie within the keep radius but are not loaded, red ones were "
+	  "just dropped, grey ones lie beyond the keep radius. The two rings are the "
+	  "load and keep radius. Off by default. The numbers, the memory budget and "
+	  "the HLOD are in the profiler's Streaming tab.",
+	  "", "editor#viewport" },
 	{ "Viewport Show/Stats", "",
 	  "The frame's counters in the corner of the viewport: frame rate and frame "
 	  "time, draw calls, triangles, visible objects out of all of them, and GPU "
@@ -3056,7 +3064,8 @@ namespace
 	  "", "editor#viewport" },
 	{ "Viewport Show/Show All Overlays", "",
 	  "Switches every overlay back to its default — on for all of them except "
-	  "Stats, which is a diagnostic rather than part of the scene.",
+	  "Stats and Landscape Tiles, which are diagnostics rather than part of the "
+	  "scene.",
 	  "", "editor#viewport" },
 	{ "Viewport Show/Hide All Overlays", "",
 	  "Switches every overlay off — the scene and nothing else, for a moment.",
@@ -9496,6 +9505,12 @@ namespace
 	  "The same switch as Show > Streaming Cells in the Scene window: the cell "
 	  "squares on the ground, coloured by what the game would load, keep or drop "
 	  "from the editor camera, and the load and unload radius around it.",
+	  "", "editor#profiler" },
+	{ "Profiler/Show the tiles in the Scene window", "",
+	  "The same switch as Show > Landscape Tiles in the Scene window: the tile "
+	  "landscape's tiles on the ground, coloured like the map below (resident, "
+	  "loading, kept, just dropped), and the load and keep radius around the "
+	  "editor camera.",
 	  "", "editor#profiler" },
 	{ "Profiler/Split into Streaming Cells", "",
 	  "Moves the scene's placed things (meshes, point and spot lights, static "
