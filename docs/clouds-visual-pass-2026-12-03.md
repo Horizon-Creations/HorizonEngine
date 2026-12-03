@@ -44,6 +44,22 @@ at the same rate. Now (`evolution-t030s.jpg` .. `t210s.jpg`, no wind, same camer
 
 All rates scale with `cloudEvolution`. The cloud shadows follow.
 
+## 1c. Soft outlines (fourth run)
+
+The outline was a hard, grainy line (`edge-crop-before.jpg` / `edge-crop-after.jpg`, `noon-soft-edges.jpg`,
+`dusk-soft-edges.jpg`). Now a thin veil (density up to 0.09) lies just below the shape threshold
+(`cloudBodyReal`, `veil`: shape 0.23 .. 0.30), and the threshold moved from 0.28 to 0.30 so the clouds keep
+about their size. It follows the shape itself, so it feathers the outline without the grey fog between the
+formations that the old skirt (0.17, in the whole carved zone) made. The surface is a little smoother for it.
+
+What did not soften the edge, and why the veil is the lever: the density goes from nothing to opaque within
+a few units, so the view march resolves the outline by dither only. A quarter of the extinction, an opacity
+toe for thin density, wider ramps (`smoothstep(0.0, 0.70, x)`, window 0.20 .. 0.62) and a veil inside the
+carved zone all left the outline as it was. A symmetric wider window (0.14 .. 0.68) and a veil wider than
+0.10 of the shape fill the whole envelope: haze between the formations, clouds twice the size. A veil of
+0.05 with a squared falloff stands around the cloud as a grey bubble with its own edge (the dust cut
+`smoothstep(0.0, 0.05, dens)` in the march clips its tail).
+
 ## 2. Where the cost is (texture fetches, counted from the shader)
 
 One evaluation of the Realistic field is 17 fetches of the 3D noise: 9 for the weather map
@@ -113,4 +129,7 @@ camera" plumbing and give the largest cut), then 4.
 - **Traps:** `HE_DUMP_CLOUDQUALITY=2` changes nothing in a dump, the dump's sky is already High; use 0 to
   see a difference. Dusk is a narrow window: `TOD=0.72` is day, `0.755` night. A Metal-only shader edit
   rebuilds in 20 s, so tune there and mirror into `kSkyFS` afterwards.
+- **Fourth run (soft outlines, section 1c):** `cloudBodyReal` in both files (`shape`, `veil`, threshold 0.30).
+  Verified: Metal noon, sparse, dense, overcast, dusk; 67 shaders compile; full `ctest` passed. Not verified:
+  the other four backends at run time, the low-res path, cloud shadows (the veil casts a faint fringe again).
 - **Next steps:** 1. The user looks at the before/after pairs and their own scenes.  2. Section 4, item 3.

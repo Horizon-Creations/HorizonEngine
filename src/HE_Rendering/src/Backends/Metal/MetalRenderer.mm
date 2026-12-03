@@ -5110,8 +5110,13 @@ float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo
 		float body  = cloudCoverFbm(np - float3(0.0, time * 0.008 * evo, 0.0), 1.0, noiseTex, noiseSamp);
 		float envS  = pres * rise * crown;                     // smooth column envelope 0..1
 		// (the noise fades out with the envelope: no lumps under the base or beside the formation)
-		float env   = smoothstep(0.28, 0.54, envS * 0.6 + (body - 0.47) * mix(0.65, 1.30, kind) * min(envS * 6.0, 1.0));
-		if (env <= 0.0) return 0.0;
+		float shape = envS * 0.6 + (body - 0.47) * mix(0.65, 1.30, kind) * min(envS * 6.0, 1.0);
+		float env   = smoothstep(0.30, 0.56, shape);
+		// A thin veil just outside the surface: vapour thins out, it does not end at an edge. It follows the
+		// shape itself (the same field, below its threshold), so it feathers the outline and the creases without
+		// filling the sky between the formations as the old skirt did.
+		float veil  = 0.09 * smoothstep(0.23, 0.30, shape);
+		if (env <= 0.0) return veil;
 		// HZD-style REMAP erosion: the Worley billow carves the envelope from
 		// the OUTSIDE — a thin shell (env < carve) breaks into rounded lobes,
 		// the deep core survives. This is what sculpts the cauliflower
@@ -5129,7 +5134,7 @@ float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo
 		// No veil in the zone the carve cut away: it filled the gaps between the lobes with grey fog (the
 		// clouds read as one smeared mass) and drew a dark shell over the cloud behind it. The density
 		// rises over a short stretch instead, so a cloud has a surface and not a fuzzy halo.
-		return smoothstep(0.0, 0.55, x);
+		return max(smoothstep(0.0, 0.55, x), veil);
 }
 float cloudFieldDensity(float3 pos, float baseY, float thick, float nscale, float lo,
                         float time, float3 wind, float4 drift, float fluff, float style, float evo,
