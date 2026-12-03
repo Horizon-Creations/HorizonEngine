@@ -9,7 +9,7 @@ the tiles. Part 1 is done; the table says what is left.
 | Tool (old mode, TerrainTools.cpp) | On tiles | Missing |
 |---|---|---|
 | Sculpt Raise / Lower / Smooth / Flatten / Roughen / Ramp (inline loops, 1176-1370) | yes, through `TerrainSculpt::apply` / `ramp` | rates may differ from the old inline code (not compared) |
-| Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | the ground-following outline preview while dragging (Rectangle, Seed and New Seed: done 3.12.) |
+| Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | nothing (Rectangle, Seed, New Seed and the area's outline while dragging: done 3.12.; a Rectangle fills the ellipse inside it, as the generator does) |
 | Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`) | turning the mix ON for an existing tile world (every tile's shares have to be written: a pack job), turning it off, Fill With Layer, gap filling between frames, the share bars |
 | Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution (target density: done 3.12.) |
 | Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig | grid resolution, tessellation (level from ground or a number, offset, bed slope and roughness, close bed, Erase: done 3.12.) |
@@ -325,3 +325,39 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   exactly the calls part 1 already had, just moved from "fire on press" to "fire on release" and driven by the real drag
   distance instead of `e.radius + e.falloff`.
 - **Next steps:** unchanged from the list above, minus Mountain. Water/lakes still wait on topic 232.
+
+## Handoff (release merge, step 8's brush rows, 3.12.)
+
+- **Topic / step:** 355. The topic stays **open**: steps 8 (1874), 10 (1876), 11 (1877) and 16 (1882) are open.
+- **Branch / commits:** `claude/landscape-one-system`: `f9c7aabe8` (merge of `release/0.8.0`, 204 commits), `73ab9f80c`
+  (brush rows) + the commit with this section. No PR yet (base would be `release/0.8.0`).
+- **Merge:** conflicts in `EditorApplication.cpp` `OnInit` (both kept), `VulkanRenderer.cpp` (release's `worldSampler()`,
+  this branch's 11 landscape rows), `tests/CMakeLists.txt` (both kept) and the five `M_AutoLandscape*.hasset`: those are
+  regenerated from the merged graph (`landscape_tex_gen <dir> --material [--group G]`, and `--mix` into a scratch folder,
+  only its material copied: `--mix` rewrites the fat arrays otherwise). No `--displacement`, as shipped before.
+- **Done (step 8):** `LandscapeWorldTools::Brush` (the tabs' settings, public so a test sets them): Mountain Seed / New
+  Mountain Seed / Mountain Shape (Rectangle = corner to corner) and the area's outline while dragging; Foliage Target
+  Density; Water: Erase Water, Water Level from Ground / Water Level / Water Level Offset, Water Bed Slope, Water Bed
+  Roughness, Close Water Bed on Erase. `LandscapeWorldTools.cpp` (`drawModeTab`, `growMountain`, `brushInViewport`),
+  `EditorHelp.cpp` (11 entries, "Tile Landscape/…").
+- **Verified:** ctest 420/420 after the merge; `test_landscape_world_ui` 11/11 with the new case (same seed = same
+  mountain bit for bit, another seed differs, a Rectangle drag along one axis grows nothing and a diagonal one does, target
+  0.5 leaves the mask at about half and 0 empties it, a typed water level is the body's level, the Erase switch takes cells
+  away and labels the step "Erase Water"); help audit green; `landscape_gpu_check --only metal` exit 0; Catania view 5 at
+  (70 000, 300, 70 000), deferred, owner's settings: 0 solid-dark px (`dark_px.py`), picture looked at.
+- **Not verified:** the new rows in the running editor (headless brush only; the outline and the panel rows were not
+  looked at as pictures); bed slope / roughness / Close Bed through the viewport (passed through to `WB::Params`, not
+  asserted); any backend but Metal after the merge (CI decides Linux / Windows); **step 11's table was NOT measured
+  again**: the Mac was on battery and `/tmp/he_base_catania` is gone. The owner's Catania is a tile world already
+  (`Content/Landscape/StartupScene.hlp`, old scene beside it), so the copy needs no `migrate` tool any more.
+- **Step 16, what is left:** only the RVT page-table upload cost on OpenGL and Vulkan, on NN-WS03 (far image from the
+  material: done there, `cea4c2691`). Not runnable on the Mac.
+- **Step 8, what is left** (table at the top): lakes and bodies (bodies list, To Lake / Detach, per-body settings, Clear
+  All Water; `WaterLake` takes a terrain Entity; topic 232 touches the same code and has not moved since 20.11.); Paint:
+  Fill With Layer and the mix switched on / off for an existing world (pack jobs); Foliage: Add Layer in the tab, Apply
+  Foliage, Reset Mask, mask resolution; heightmap import onto existing tiles; the Setup tab's rows; water grid resolution
+  and tessellation; undo steps for water-table and setup edits.
+- **Next steps:** 1. owner: lakes on tiles now, or after topic 232? 2. step 8's pack jobs (Fill, Reset Mask, mix on / off:
+  one job shape, `LandscapeBuildJob`). 3. step 10 with the Create flip. 4. step 11's table on mains
+  (`he_perf_capture.py`, views 1 / 4 / 5, far image baked), then the owner's call on the removal. 5. NN-WS03: step 16's
+  measurement, the camera-relative ground (`92eed7b20`) on the four other backends.

@@ -1118,6 +1118,23 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		// stroke-end block above): "drag from the centre out to the rim", not a click. Holding the button just follows the
 		// drag's far point; nothing on the ground moves until it is let go.
 		e.mountainEndWS = p;
+		// The area so far, on the ground: what growMountain will fill when the button comes up.
+		const bool rect = e.mountainShape == 1;
+		const glm::dvec3 d = p - e.rampFrom, mid = rect ? 0.5 * (p + e.rampFrom) : e.rampFrom;
+		const double circle = std::sqrt(d.x * d.x + d.z * d.z);
+		const double rx = rect ? std::abs(d.x) * 0.5 : circle, rz = rect ? std::abs(d.z) * 0.5 : circle;
+		ImVec2 prev{};
+		bool prevOk = false;
+		for (int i = 0; i <= 64; ++i)
+		{
+			const double ang = 6.283185307179586 * i / 64.0;
+			const double x = mid.x + rx * std::cos(ang), z = mid.z + rz * std::sin(ang);
+			ImVec2 cur{};
+			const bool ok = project({ x, groundH(x, z), z }, cur);
+			if (ok && prevOk) dl->AddLine(prev, cur, IM_COL32(255, 220, 120, 230), 2.0f);
+			prev = cur;
+			prevOk = ok;
+		}
 		return;
 	}
 	const bool invert = io.KeyCtrl;   // Ctrl turns Raise and Lower around, as it does in the Landscape mode
