@@ -966,7 +966,8 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 		// No veil in the zone the carve cut away: it filled the gaps between the lobes with grey fog (the
 		// clouds read as one smeared mass) and drew a dark shell over the cloud behind it. The density
 		// rises over a short stretch instead, so a cloud has a surface and not a fuzzy halo.
-		return max(smoothstep(0.0, 0.55, x), veil);
+		// The body rises out of the veil (env, before the carve) instead of standing in it as a second, harder cloud.
+		return max(smoothstep(0.0, 0.55, x), veil + 0.30 * env * env);
 }
 float cloudFieldDensity(vec3 pos, float baseY, float thick, float nscale, float lo,
                         float time, vec3 wind, float fluff, float style, float evo)
@@ -1446,7 +1447,8 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		// Powder FLOOR: a thin fringe must read as luminous sunlit haze,
 		// not as grey soot — darkness should come from the sun march (od), not
 		// from low local density.
-		float lit    = pow(sun, 1.15) * mix(0.42, 1.0, powder);   // sharper: the shadowed side falls off faster
+		// The floor is higher for the thinnest density, so the veil around a cloud is as bright as the cloud.
+		float lit    = pow(sun, 1.15) * mix(mix(0.85, 0.42, smoothstep(0.0, 0.25, dens)), 1.0, powder);   // sharper: the shadowed side falls off faster
 		// Blue-grey skylit belly → near-white sunlit top; night/dusk logic kept
 		// from classic so the clouds enter and leave sunset with the sky.
 		vec3 dayCol   = mix(skyAmb, sunColor * 1.45, lit);

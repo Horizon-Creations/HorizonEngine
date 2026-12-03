@@ -52,6 +52,11 @@ The outline was a hard, grainy line (`edge-crop-before.jpg` / `edge-crop-after.j
 about their size. It follows the shape itself, so it feathers the outline without the grey fog between the
 formations that the old skirt (0.17, in the whole carved zone) made. The surface is a little smoother for it.
 
+Fifth run: the veil read as a second, greyer cloud around the white one. Two changes close the step:
+the body rises out of the veil (`veil + 0.30 * env * env`, the envelope before the carve, as a floor under
+the carved density), and the powder floor of `lit` is 0.85 instead of 0.42 for the thinnest density
+(`applyClouds3DReal`), so the veil is as bright as the cloud it surrounds. The creases are shallower for it.
+
 What did not soften the edge, and why the veil is the lever: the density goes from nothing to opaque within
 a few units, so the view march resolves the outline by dither only. A quarter of the extinction, an opacity
 toe for thin density, wider ramps (`smoothstep(0.0, 0.70, x)`, window 0.20 .. 0.62) and a veil inside the
