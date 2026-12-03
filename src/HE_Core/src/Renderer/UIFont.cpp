@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <string>      // std::stof — the markup's size value
 #include <mutex>
+#include <atomic>
 #include <unordered_map>
 
 namespace HE {
@@ -242,16 +243,43 @@ bool uiSetFontScripts(std::uint32_t scripts)
 
 std::uint32_t uiFontScripts() { return g_scripts; }
 
+namespace
+{
+    BakedUIFont& sharedSlot()
+    {
+        static BakedUIFont s_font;
+        return s_font;
+    }
+    std::mutex       g_sharedMutex;
+    std::atomic<bool> g_sharedReady{ false };
+}
+
 const BakedUIFont& sharedUIFont()
 {
-    static BakedUIFont s_font = []
+    // Double-checked rather than a function static: uiResetSharedFontForTests
+    // has to be able to make the next call bake again.
+    if (!g_sharedReady.load(std::memory_order_acquire))
     {
-        BakedUIFont f; // atlasW/atlasH/bakePx default to the shared-atlas constants
-        bakeInto(g_weightBold ? Roboto_data : RobotoRegular_data, f, g_scripts);
-        g_sharedBaked = true;
-        return f;
-    }();
-    return s_font;
+        std::lock_guard<std::mutex> lock(g_sharedMutex);
+        if (!g_sharedReady.load(std::memory_order_relaxed))
+        {
+            BakedUIFont f; // atlasW/atlasH/bakePx default to the shared-atlas constants
+            bakeInto(g_weightBold ? Roboto_data : RobotoRegular_data, f, g_scripts);
+            sharedSlot() = std::move(f);
+            g_sharedBaked = true;
+            g_sharedReady.store(true, std::memory_order_release);
+        }
+    }
+    return sharedSlot();
+}
+
+void uiResetSharedFontForTests()
+{
+    std::lock_guard<std::mutex> lock(g_sharedMutex);
+    g_weightBold  = true;
+    g_scripts     = 0;
+    g_sharedBaked = false;
+    g_sharedReady.store(false, std::memory_order_release);
 }
 
 BakedUIFont bakeDefaultUIFont(float bakePx, int atlasW, int atlasH)

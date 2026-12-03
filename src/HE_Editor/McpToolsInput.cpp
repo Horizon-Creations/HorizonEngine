@@ -466,7 +466,7 @@ void registerInputTools(McpToolRegistry& registry, ContentManager& content,
 			}
 
 			json mice = json::array();
-			for (int b = 0; b < kMouseButtonCount; ++b)
+			for (int b = 0; b < kMouseBindableCount; ++b)
 				mice.push_back(json{ { "name",  HE::mouseButtonName(b) },
 				                     { "label", HE::mouseButtonDisplayName(b) } });
 
@@ -757,8 +757,9 @@ void registerInputTools(McpToolRegistry& registry, ContentManager& content,
 			{ "action", actionPathProp() },
 			{ "key",           stringProp("Keyboard key, SDL's own name: 'Space', 'W', "
 			                              "'Left Shift', 'Escape'. Button actions only.") },
-			{ "mouseButton",   stringProp("'left', 'right', 'middle', 'x1' or 'x2'. "
-			                              "Button actions only.") },
+			{ "mouseButton",   stringProp("'left', 'right', 'middle', 'x1', 'x2', or a wheel "
+			                              "notch 'wheelUp', 'wheelDown', 'wheelLeft', "
+			                              "'wheelRight'. Button actions only.") },
 			{ "gamepadButton", stringProp("Gamepad button, SDL's mapping name in "
 			                              "Xbox-layout terms: 'a' (South), 'b', 'x', "
 			                              "'y', 'dpup', 'leftshoulder', 'start'. Button "
@@ -776,7 +777,7 @@ void registerInputTools(McpToolRegistry& registry, ContentManager& content,
 				  "DOWNWARD)." },
 				{ "properties", json{
 					{ "source",         stringProp("'Key' (default), 'MouseX', 'MouseY', "
-					                               "'MouseWheel', 'GamepadLeftX', "
+					                               "'MouseWheel', 'MouseWheelX', 'GamepadLeftX', "
 					                               "'GamepadLeftY', 'GamepadRightX', "
 					                               "'GamepadRightY', 'GamepadLeftTrigger' "
 					                               "or 'GamepadRightTrigger'.") },

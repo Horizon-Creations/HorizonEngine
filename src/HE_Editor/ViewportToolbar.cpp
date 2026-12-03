@@ -10,7 +10,7 @@
 #include "EditorWidgets.h"        // helpForKey — the bar's controls explain themselves
 #include "EditorHelp.h"          // the options popup's scope
 
-#include <HorizonScene/EngineApi.h>   // HE::api::time — the GAME's clock, next to the editor's transport
+#include <HorizonScene/EngineApi.h>   // HE::impl::time — the GAME's clock, next to the editor's transport
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/CameraComponent.h>      // Look Through: is the selection a camera
 #include <HorizonScene/Components/TransformComponent.h>
@@ -337,19 +337,19 @@ ClockState gameClockState(bool playing)
 	// held says nothing about anything. Show the resting state, dimmed.
 	if (!playing) return s;
 
-	if (HE::api::time::isFrozen())
+	if (HE::impl::time::isFrozen())
 	{
 		std::snprintf(s.text, sizeof(s.text), "Freeze");
 		s.fg = kWarn;
 	}
-	else if (HE::api::time::isPaused())
+	else if (HE::impl::time::isPaused())
 	{
 		std::snprintf(s.text, sizeof(s.text), "Paused");
 		s.fg = kWarn;
 	}
 	else
 	{
-		const float scale = HE::api::time::timeScale();
+		const float scale = HE::impl::time::timeScale();
 		std::snprintf(s.text, sizeof(s.text), "%g\xc3\x97", scale);
 		// Not an exact compare against 1: the scale is a float somebody typed or
 		// a script computed, and 0.9999 is not worth shouting about.

@@ -17,6 +17,7 @@
 #include "TypeAssetPanel.h"
 #include "ThemeAssetPanel.h"
 #include "BoneMaskPanel.h"
+#include "CameraShakePanel.h"
 #include "BlendSpacePanel.h"
 #include "SequencerPanel.h"
 #include "CinematicPanel.h"
@@ -1073,6 +1074,12 @@ constexpr AssetPanelOps kAssetPanels[] = {
 	  BoneMaskPanel::save, BoneMaskPanel::appendSnapshots,
 	  nullptr, BoneMaskPanel::forget,
 	  BoneMaskPanel::reloadFromDisk },
+	{ "Camera Shake",
+	  CameraShakePanel::isCameraShakeAsset, CameraShakePanel::render,
+	  CameraShakePanel::isDirty, CameraShakePanel::appendDirtyPaths,
+	  CameraShakePanel::save, CameraShakePanel::appendSnapshots,
+	  nullptr, CameraShakePanel::forget,
+	  CameraShakePanel::reloadFromDisk },
 	{ "Blend Space",
 	  BlendSpacePanel::isBlendSpaceAsset, BlendSpacePanel::render,
 	  BlendSpacePanel::isDirty, BlendSpacePanel::appendDirtyPaths,
@@ -1547,6 +1554,25 @@ static void drawAboutPopup(AppContext& ctx, bool openAboutPopup)
         ImGui::TextDisabled("Version %s", HE_VERSION_FULL);
         ImGui::Spacing();
         ImGui::TextUnformatted("Editor and runtime, built by Horizon Creations.");
+        ImGui::Spacing();
+        // The upscalers' licences ask for this (NVIDIA's DLSS SDK: attribution in the about box; AMD's and Intel's notices),
+        // and only for what this build carries (src/HE_Editor/CMakeLists.txt). FSR 1 (he_fsr1) is in every build.
+        ImGui::TextDisabled("Uses:");
+#ifdef HE_HAVE_STREAMLINE
+        ImGui::TextDisabled("  NVIDIA DLSS (NVIDIA RTX) through NVIDIA Streamline");
+#endif
+#ifdef HE_HAVE_FSR
+        ImGui::TextDisabled("  AMD FidelityFX Super Resolution (FSR 3 and FSR 1)");
+#else
+        ImGui::TextDisabled("  AMD FidelityFX Super Resolution 1 (FSR 1)");
+#endif
+#ifdef HE_HAVE_ANTILAG2
+        ImGui::TextDisabled("  AMD Anti-Lag 2");
+#endif
+#ifdef HE_HAVE_XESS
+        ImGui::TextDisabled("  Intel XeSS");
+#endif
+        ImGui::TextDisabled("Their licences ship beside the editor.");
         ImGui::Spacing();
         if (EditorWidgets::smallButton("Documentation")) { DocsPanel::open(); ImGui::CloseCurrentPopup(); }
         ImGui::SameLine();

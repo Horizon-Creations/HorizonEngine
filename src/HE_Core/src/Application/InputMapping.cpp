@@ -108,8 +108,7 @@ void InputMapping::tick(const Input& input, const MouseFrame& deskMouse, InputDe
         {
             cur = cur || keyDown(b.key);
             cur = cur || padDown(b.gamepadButton);
-            cur = cur || (b.mouseButton >= 0 && b.mouseButton < kMouseButtonCount &&
-                          (mouse.buttons & (1u << b.mouseButton)) != 0);
+            cur = cur || mouseBindingDown(mouse, b.mouseButton);
         }
 
         entry.state.isPressed    = cur;
@@ -141,6 +140,7 @@ void InputMapping::tick(const Input& input, const MouseFrame& deskMouse, InputDe
             case AxisSource::MouseX:     delta += mouse.dx    * b.scale; break;
             case AxisSource::MouseY:     delta += mouse.dy    * b.scale; break;
             case AxisSource::MouseWheel: delta += mouse.wheel * b.scale; break;
+            case AxisSource::MouseWheelX: delta += mouse.wheelX * b.scale; break;
             // Held states like the keys: they join the clamped sum, so a stick
             // plus a key bound to the same axis cannot exceed full deflection.
             case AxisSource::GamepadLeftX:

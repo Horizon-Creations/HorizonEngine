@@ -34,7 +34,7 @@ struct CellScriptHosts
 	EntityHost*           entities = nullptr;   // HorizonCode classes on entities
 	ScriptContext*        text     = nullptr;   // Lua / Python
 	std::unordered_map<uint32_t, ScriptEngine::InstanceId>* textInstances = nullptr;   // the app's entity → instance
-	HorizonCode::Runtime* runtime  = nullptr;   // where a text script's horizon.hc.watch subscriptions live
+	HorizonCode::Runtime* runtime  = nullptr;   // where a text script's watchVariable subscriptions live
 	ContentManager*       content  = nullptr;   // a text script's source
 };
 

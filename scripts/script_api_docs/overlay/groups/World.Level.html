@@ -1,0 +1,35 @@
+          <p>
+            Every call that changes levels is a <strong>request</strong>: it is
+            queued and carried out at the frame boundary, in the order it was made.
+            So the code after <code>load</code> still runs in the old level, and a
+            zone you just loaded is not there yet: its <code>position</code> reads
+            <code>(0, 0, 0)</code> and its <code>level</code> is empty until it has
+            arrived. Show, hide and move requests made right after
+            <code>loadAdditive</code> still apply to the new zone, because they queue
+            behind it. Level paths are relative to the project folder, for example
+            <code>Levels/Level2.hescene</code>.
+          </p>
+          <ul>
+            <li>
+              <strong>Switching</strong> (<code>load</code>) replaces the whole
+              level. With <code>hidden</code> = <code>true</code> it only
+              <em>preloads</em> the level and its assets;
+              <code>hasPendingLevel</code> turns <code>true</code>, and
+              <code>activatePending</code> swaps it in without a loading hitch. A
+              second hidden load replaces the pending one.
+            </li>
+            <li>
+              <strong>Zones</strong> (<code>loadAdditive</code>) add a level next to
+              the current one, at a world position, and answer a
+              <a href="#World-Level-Zone">Zone</a> handle at once.
+            </li>
+          </ul>
+          <div class="callout note">
+            <span class="callout-icon">◆</span>
+            <p>
+              <strong>In the editor's play mode</strong> zones work, but
+              <code>load</code> and <code>activatePending</code> only log <em>“runs
+              in the packaged game”</em> and keep the current level. Leaving play
+              mode removes every zone again.
+            </p>
+          </div>

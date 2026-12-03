@@ -1,0 +1,25 @@
+          <p>
+            One designer element inside a live widget (a button, a slider, a list…), as
+            <code>widget:element("Name")</code> answers it and as every widget event
+            names its sender. Equal elements are equal handles, so the sender of
+            <code>onClicked</code> compared with <code>widget:element("Play")</code>
+            tells the buttons apart (compare their <code>id</code> in Lua; Python
+            handles compare directly).
+          </p>
+          <ul>
+            <li>
+              <strong>Animating.</strong> The property is an
+              <code>Engine.UI.WidgetProperty</code>, the designer's row name without the
+              spaces (<code>TextColor</code> for “Text Color”), the curve an
+              <code>Engine.UI.UIEase</code>. <code>ok</code> is <code>false</code> when
+              the element has no such property of that type. A colour is four numbers, a
+              point an <code>Engine.Vec2</code>:
+              <code>card:animateColor(Engine.UI.WidgetProperty.Color, 1, 0, 0, 1, 0.5,
+              Engine.UI.UIEase.Linear)</code>. From Lua and Python pass every argument,
+              the ease included.
+            </li>
+            <li>
+              <code>setValue</code> does not fire <code>onValueChanged</code>: that
+              event is the user's input only.
+            </li>
+          </ul>

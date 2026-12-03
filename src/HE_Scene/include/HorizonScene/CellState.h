@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace HE::api { struct Ctx; }
+namespace HE::impl { struct Ctx; }
 
 namespace HE
 {
@@ -58,14 +58,14 @@ public:
 	// A slice of a cell was built. For a cell with stable ids: the world half of the
 	// stored states applied, and what the slice created remembered as this load's.
 	// Without: nothing.
-	void sliceBuilt(api::Ctx& ctx, entt::entity root, const std::vector<entt::entity>& created, bool stableIds);
+	void sliceBuilt(impl::Ctx& ctx, entt::entity root, const std::vector<entt::entity>& created, bool stableIds);
 	// The whole cell is built and the host has had it: the script half.
-	void cellBuilt(api::Ctx& ctx, entt::entity root);
+	void cellBuilt(impl::Ctx& ctx, entt::entity root);
 	// The cell is about to be destroyed, built in full or in part: what this load
 	// brought in and is still under the root writes its state; what is not, becomes
 	// a tombstone. What the load never got to (the slices of a cell abandoned half
 	// built) keeps what an earlier unload left.
-	void cellUnloading(api::Ctx& ctx, entt::entity root);
+	void cellUnloading(impl::Ctx& ctx, entt::entity root);
 	// Forgets what this load brought in without writing anything: for a cell that
 	// goes with the whole session (Play stops, the runtime is cleared).
 	void forgetCell(entt::entity root);

@@ -102,8 +102,9 @@ namespace
 	  "boom behind it (third person). First person is simply an arm length of 0.",
 	  "", "rendering#cameras" },
 	{ "Component/Script", "Script",
-	  "Runs a Lua or Python script on this entity: onStart once, onUpdate every "
-	  "frame. Properties the script exposes appear below it.",
+	  "Runs a Lua or Python script on this entity: onBeginPlay once, onTick every "
+	  "frame, onFixedTick at the project's fixed timestep (Project Settings). "
+	  "Properties the script exposes appear below it.",
 	  "", "scripting#attach" },
 	{ "Component/Terrain", "Terrain",
 	  "A generated landscape: a heightfield the size of the entity, split into "
@@ -240,6 +241,10 @@ namespace
 	  "about it objects; Movable keeps it a full entity. With no Mobility "
 	  "component the engine decides on its own from what the entity carries.",
 	  "", "rendering#performance" },
+	{ "Component/Tags", "Tags",
+	  "Labels a script asks about (Has Tag, entity:hasTag(\"Coin\")): exact, "
+	  "case-sensitive names. Scripts add and remove them at run time too.",
+	  "", "scenes#scene-files" },
 	{ "Component/LOD", "LOD",
 	  "Swaps this entity's mesh for cheaper versions as the camera gets further "
 	  "away.",
@@ -1799,7 +1804,7 @@ namespace
 	  "Where this layer's playhead stands: SECONDS on a clip source, but a "
 	  "normalised phase between 0 and 1 on a blend space, whose samples share "
 	  "one cycle rather than one clock. Scrubbable, and the field a one-shot "
-	  "layer is set back to 0 in — or animator.playLayer from a script, which "
+	  "layer is set back to 0 in — or Animation.Animator.playLayer from a script, which "
 	  "also re-arms the clip's frame-0 notify.",
 	  "", "systems#animation" },
 	{ "Animation Layers/Looping", "",
@@ -2198,8 +2203,8 @@ namespace
 	  "to \"why do I see nothing\": the entity has not moved.",
 	  "", "systems#particles" },
 	{ "Script/Enabled", "",
-	  "Off leaves the script attached but never calls it — neither onStart nor "
-	  "onUpdate. The way to take one out of the picture without losing its "
+	  "Off leaves the script attached but never calls it — neither onBeginPlay nor "
+	  "onTick. The way to take one out of the picture without losing its "
 	  "property values.",
 	  "", "scripting#attach" },
 	{ "Streaming/Mode", "",
@@ -2209,6 +2214,16 @@ namespace
 	  "waypoint a script looks up by name. Auto leaves the choice to the split. Takes "
 	  "effect the next time the scene is split.",
 	  "", "scenes#streaming" },
+	{ "Tags/New Tag", "",
+	  "The name of a tag to add: exact and case-sensitive, so \"Coin\" and "
+	  "\"coin\" are two tags.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Add", "",
+	  "Adds the tag typed above. A tag the entity already has is not added twice.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Remove", "",
+	  "Takes this tag off the entity.",
+	  "", "scenes#scene-files" },
 	{ "Mobility/Static", "",
 	  "This entity never moves, scripts or reparents, so it may be cooked into "
 	  "flat render/physics data at export and at startup. Click to make it "
@@ -2956,7 +2971,7 @@ namespace
 	  "", "editor#viewport" },
 	{ "Viewport Show/Script Debug", "",
 	  "The lines, boxes and spheres a script or HorizonCode graph draws through "
-	  "debug.line / debug.box / debug.sphere. They keep ageing while hidden, so "
+	  "Core.Debug.drawLine / drawBox / drawSphere. They keep ageing while hidden, so "
 	  "switching them back on shows only what is still alive.",
 	  "", "editor#viewport" },
 	{ "Viewport Show/Collaborators", "",
@@ -3204,6 +3219,12 @@ namespace
 	  "", "editor#outliner" },
 
 	// ── Content Browser ──────────────────────────────────────────────────────
+	{ "Content Browser/Base class", "",
+	  "The engine class the new C++ class derives from: Object (plain), Entity (on "
+	  "an entity, with collisions), Player Character, Player (a local "
+	  "player: input and possession), or Game Instance (the app-wide object). It also writes the class asset the class is used by; the engine "
+	  "registers the class from that asset when it builds the game module.",
+	  "", "scripting#cpp" },
 	{ "Content Browser/Create Asset", "",
 	  "Makes a new asset in this folder. What kinds there are is the list below "
 	  "it — everything the editor can author itself, as opposed to import.",
@@ -3355,7 +3376,7 @@ namespace
 	  "A HorizonCode class that lives on an entity in the world — the usual "
 	  "shape for a pickup, a door, an enemy.",
 	  "", "horizoncode#hosts" },
-	{ "New Asset/Player Controller", "",
+	{ "New Asset/Player", "",
 	  "The class that receives the player's input and decides what to possess. "
 	  "It outlives the character it drives.",
 	  "", "horizoncode#players" },
@@ -3402,9 +3423,10 @@ namespace
 	  "this is how it changes hands.",
 	  "", "collaboration#locks" },
 	{ "Source Root/C++ Class", "",
-	  "Scaffolds a native class into this project's Source folder — header, "
-	  "source and its registration — and it is compiled into the game module on "
-	  "the next build.",
+	  "Scaffolds a native class into this project's Source folder — header and "
+	  "source — plus its class asset in Content. The engine generates its "
+	  "registration from the asset and compiles it into the game module on the "
+	  "next build.",
 	  "", "scripting#cpp" },
 	{ "New Asset/Gameplay", "",
 	  "The classes that run logic: HorizonCode classes, the player controller "
@@ -4636,7 +4658,15 @@ namespace
 	{ "Preferences/Post-Processing/Anti-Aliasing", "",
 	  "How jagged edges are smoothed. SMAA is one cheap pass; TAA is steadier in "
 	  "motion but needs a velocity buffer, which falls back to SMAA on a backend "
-	  "that is not ready to write one yet.",
+	  "that is not ready to write one yet. FSR is AMD's temporal upscaler "
+	  "(DirectX 12 and Vulkan, any GPU vendor); DLSS is NVIDIA's (NVIDIA RTX GPUs, "
+	  "through NVIDIA Streamline; DLSS at Render Scale 1 is DLAA); XeSS is Intel's "
+	  "(DirectX 12 and Vulkan; Intel Arc runs it on its XMX units, other GPUs with Shader "
+	  "Model 6.4 through DP4a). An entry this machine cannot run is greyed out with the "
+	  "reason; a config that names one falls back (DLSS/XeSS to FSR, FSR to TAA). "
+	  "A game that ships with DLSS must name NVIDIA DLSS in its credits (NVIDIA's licence). "
+	  "Frame generation in the packaged game follows the upscaler: AMD's with FSR, NVIDIA "
+	  "DLSS Frame Generation (with Reflex) with DLSS.",
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/AA Sharpness", "",
 	  "How much detail is pulled back after the anti-aliasing pass softened it. "
@@ -4644,8 +4674,34 @@ namespace
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/Render Scale", "",
 	  "Renders the 3D view at a fraction of the window size and upscales it. The "
-	  "single most effective performance dial there is; 0.75 is often invisible.",
-	  "", "rendering#performance" },
+	  "single most effective performance dial there is; 0.75 is often invisible. "
+	  "With FSR, DLSS, XeSS or MetalFX as the anti-aliasing that upscaler does it; with any "
+	  "other AA (or none) the frame is anti-aliased at the smaller size and AMD FSR 1 "
+	  "scales and sharpens it (AA Sharpness). On the Windows backends values above 1 count "
+	  "as 1. DLSS picks its mode from it: 1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 "
+	  "Performance, 0.33 Ultra Performance.",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Upscaler Quality", "",
+	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "
+	  "Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Custom means the slider sits "
+	  "between them. Players can pick their own in a settings menu (Rendering.<Tech>.Upscaling.setMode).",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Frame Generation", "",
+	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
+	  "NVIDIA DLSS Frame Generation (with Reflex) with DLSS, Intel's with XeSS, Apple's with MetalFX "
+	  "(VSync on: the game then renders at half the display's rate). It raises the frames shown, "
+	  "not the frames rendered, and adds a little latency, so it pays off only below the "
+	  "display's refresh rate. This is the game's default; players "
+	  "change it in a settings menu (Rendering.<Tech>.FrameGen.setMode). The editor viewport never "
+	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Dynamic Frame Generation", "",
+	  "NVIDIA dynamic multi frame generation (DLSS, GeForce RTX 50): instead of a fixed multiplier, "
+	  "DLSS generates as many frames each moment as the display's refresh rate needs, the Frame "
+	  "Generation multiplier being the most it may use. This is the game's default; players "
+	  "change it in a settings menu (Rendering.DLSS.FrameGen.setDynamic). Greyed out without "
+	  "DLSS as the anti-aliasing or on a GPU that does not offer it.",
+	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Specular AA", "",
 	  "Tames the sparkle that fine, shiny detail produces in motion, by widening "
 	  "the highlight where the surface curves too fast for the pixel.",
@@ -4699,7 +4755,7 @@ namespace
 	{ "Preferences/Post-Processing/Motion Blur", "",
 	  "Streaks the picture along the camera's movement between two frames, the "
 	  "way a real shutter does. Only the camera counts: an object crossing a "
-	  "still camera stays sharp. OpenGL and Metal.",
+	  "still camera stays sharp. Every backend but the software renderer.",
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/Shutter", "",
 	  "How much of one frame's motion goes into the streak. 0.5 is the classic "
@@ -4766,6 +4822,10 @@ namespace
 	{ "Preferences/Effects/GPU Weather Particles", "",
 	  "Simulate rain and snow on the GPU. Far more drops for the same frame time; "
 	  "it needs a backend that can do it, and falls back quietly where it cannot.",
+	  "", "rendering#weather" },
+	{ "Preferences/Effects/Particle Density", "",
+	  "How many of the particles every emitter and the weather would spawn are drawn: 1 is "
+	  "all of them, 0.25 a quarter. The VFX quality area's one value; Low and Medium lower it.",
 	  "", "rendering#weather" },
 	{ "Preferences/Effects/Weather Sounds in Edit Mode", "",
 	  "Hear the scene's weather (rain, wind, snow, storm, thunder) in the edit-mode "
@@ -5234,6 +5294,31 @@ namespace
 	  "the engine's own wordmark, and the engine does not advertise itself "
 	  "inside your game. Saved to Config/ProjectSettings.json.",
 	  "", "export#overview" },
+	{ "Project General/Local players", "Local players",
+	  "How many people play on this machine (couch co-op). When play starts the "
+	  "engine makes one Player per local player: that many instances of the "
+	  "project's Player class, or at least one per class when there are several "
+	  "(sorted by asset path; the last class fills the remaining seats). Player 2 "
+	  "and up read only their own gamepad, player 1 also the keyboard and mouse. "
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#players" },
+	{ "Project General/Fixed timestep", "Fixed timestep",
+	  "The step of every object's Fixed Tick event (onFixedTick in C++, Lua and "
+	  "Python), in game seconds. Each frame runs as many whole steps as its game "
+	  "time holds and carries the remainder, so logic in Fixed Tick advances at "
+	  "the same rate whatever the frame rate; a pause stops it. The default, "
+	  "0.0167 s (60 a second), is what a project without the setting uses.\n\n"
+	  "Saved to Config/ProjectSettings.json and used in the editor's Play and in "
+	  "the exported game alike.",
+	  "", "horizoncode#hosts" },
+	{ "Project General/Max fixed steps", "Max fixed steps",
+	  "How many Fixed Ticks one frame may run. A frame that holds more (a "
+	  "loading hitch, a breakpoint) runs this many and drops the rest of its "
+	  "time instead of carrying it, so a slow frame cannot snowball into ever "
+	  "more catch-up work. Multiplied by the time scale while the game runs "
+	  "faster than real time. Default 5.\n\n"
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#hosts" },
 	{ "Project General/Cook static entities", "Cook static entities",
 	  "On by default. When on, the export finds the meshes that never change while the game runs "
 	  "(no script, animation, physics body, replication or level of detail, and no "
@@ -5367,11 +5452,10 @@ namespace
 	  "Permissions page — the two are kept apart on purpose.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Name", "Rule name",
-	  "What the game's check names: anticheat.check(\"Damage\", value, player) "
-	  "finds the row called Damage. The engine cannot know what damage or loot "
-	  "means, so the game declares the value here once and asks about each "
-	  "claim with one call; a false answer means \"do not apply it\", and the "
-	  "score, report and log are already taken care of.",
+	  "The row's name. The engine cannot know what damage or loot means, so the "
+	  "game declares the value here once. The per-claim check that looked a row "
+	  "up by this name is not part of the 0.8 Engine API (it always allowed the "
+	  "claim); the table is kept for it.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Min", "Min",
 	  "The smallest value a single claim may carry. Anything below fails the "
@@ -5406,7 +5490,7 @@ namespace
 	// already running.
 	{ "Multiplayer/Default port", "Default port",
 	  "The port a host opens when nothing else names one — the editor's Play as "
-	  "Host, a packaged game started with --host, a script calling net.host "
+	  "Host, a packaged game started with --host, a script calling Engine.Net.Session.host "
 	  "without a number. 47824 is deliberately one above the port sessions "
 	  "announce themselves on, so a single firewall rule can name the pair.\n\n"
 	  "0 means \"let the system pick a free one\", which is what two instances on "
@@ -5612,6 +5696,68 @@ namespace
 	  "floor under the slope bias — the number that matters on flat ground under "
 	  "a high sun.",
 	  "", "rendering#shadows" },
+	// ── World ▸ Quality ──────────────────────────────────────────────────────
+	{ "Quality/Quality preset", "Quality preset",
+	  "One word for the whole quality bundle. Low and Medium save frame time on slower machines, High is the everyday setting, Ultra turns every effect up. A preset writes shadows, anti-aliasing, render scale, ambient occlusion, reflections, global illumination and texture and material detail together, and makes this project's graphics its own.\n\n"
+	  "Change any single value afterwards and the preset reads Custom. Picking Custom keeps the values as they are. Scripts change the player's choice at run time with Set Quality Level (Overall).",
+	  "", "rendering#quality" },
+	{ "Quality/Anti-aliasing", "Anti-aliasing",
+	  "How edges are smoothed: Off, FXAA (cheap blur of edges), SMAA (sharper, a bit dearer), TAA (uses earlier frames, softest and best on thin detail, Metal and OpenGL) or MetalFX (Metal only). A method the backend cannot do falls back to the next simpler one.",
+	  "", "rendering#quality" },
+	{ "Quality/Render scale", "Render scale",
+	  "How large the picture is drawn before it is put on screen, as a fraction of the window. Below 1 draws fewer pixels and upscales, which is the cheapest way to gain frames; above 1 draws more and shrinks, a costly supersample.",
+	  "", "rendering#quality" },
+	{ "Quality/Shadow resolution", "Shadow resolution",
+	  "Texels along one edge of each cascade's shadow map: the same value as Shadows ▸ Resolution. 2048 is the engine's default; 4096 sharpens the far cascades at four times the memory and fill.",
+	  "", "rendering#quality" },
+	{ "Quality/Shadow distance", "Shadow distance",
+	  "How far from the camera the sun's shadows reach, in metres: the same value as Shadows ▸ Shadow distance. Beyond it nothing casts a shadow.",
+	  "", "rendering#quality" },
+	{ "Quality/Shadow cascades", "Shadow cascades",
+	  "How many shadow maps the distance is cut into: the same value as Shadows ▸ Cascades. More is sharper close to the camera and costs one more depth pass each; three is the ceiling.",
+	  "", "rendering#quality" },
+	{ "Quality/Ambient occlusion", "Ambient occlusion",
+	  "Darkens creases and contact points where ambient light cannot reach. Costs a screen-space pass per frame. The radius, strength and method are on Post-Processing.",
+	  "", "rendering#quality" },
+	{ "Quality/Screen-space reflections", "Screen-space reflections",
+	  "Reflections of what is already on screen, on glossy surfaces. Cheap next to ray-traced ones, but cannot show what is off screen. Used where the backend supports it (Metal deferred in the first version).",
+	  "", "rendering#quality" },
+	{ "Quality/Reflection quality", "Reflection quality",
+	  "How many steps the reflection ray takes: Low 16, Medium 32 with a blur, High 64 with glossy blur. More steps find thinner detail and cost more.",
+	  "", "rendering#quality" },
+	{ "Quality/Global illumination", "Global illumination",
+	  "Light that bounces between surfaces, so a sunlit floor tints the wall beside it and shadows are not pure black. The most expensive effect in this list; used where the backend can ray trace.",
+	  "", "rendering#quality" },
+	{ "Quality/GI shadow quality", "GI shadow quality",
+	  "How many sun rays are traced per pixel for the shadow mask of global illumination: Low 1, Medium 2, High more. More rays reduce flicker in soft shadow edges and cost a full trace each.",
+	  "", "rendering#quality" },
+	{ "Quality/GI reflections", "GI reflections",
+	  "Ray-traced reflections that include global illumination, so a mirror shows bounced light too. Needs ray tracing hardware support; where there is none the setting does nothing.",
+	  "", "rendering#quality" },
+	{ "Quality/GI reflection quality", "GI reflection quality",
+	  "The resolution and ray count of the ray-traced reflections: Low raw, Medium blurred, High glossy with temporal smoothing. Each step costs noticeably more.",
+	  "", "rendering#quality" },
+	{ "Quality/GI reflection bounces", "GI reflection bounces",
+	  "How many times a reflection ray may bounce between mirrors, 1 to 4. Metal only; OpenGL traces one segment. Each extra bounce adds a full trace.",
+	  "", "rendering#quality" },
+	{ "Quality/Texture quality", "Texture quality",
+	  "How much texture detail the game uses. Low and Medium keep material textures off their finest two or one mip levels, so they read blurrier and take less memory bandwidth. High uses every level, as the engine always did. Acts on Metal today; a texture without a mip chain does not change.",
+	  "", "rendering#quality" },
+	{ "Quality/Material quality", "Material quality",
+	  "Switches expensive material features off on weaker machines. Materials with procedural noise (the water and landscape graphs) use fewer noise octaves at Low and Medium and all four at High, and a Quality Level node lets a material graph branch on the level itself. Acts on every render backend through the shared material parameters.",
+	  "", "rendering#quality" },
+	{ "Quality/Automatic quality", "Automatic quality",
+	  "Lets the game lower and raise its own quality level to hold a frame rate. A frame rate that stays below the target for about two seconds steps the level down; a long steady stretch (about fifteen seconds) tries one level up, and a level that just failed is left alone for a minute. Saved with the project, but not part of the preset. The player can turn it off by picking a preset, and the editor viewport never uses it.",
+	  "", "rendering#quality" },
+	{ "Quality/Target frame rate", "Target frame rate",
+	  "The frame rate automatic quality tries to hold. A game that meets it for a long time may try a higher level; one that misses it steps down.",
+	  "", "rendering#quality" },
+	{ "Quality/Lowest level", "Lowest level",
+	  "The level automatic quality never goes below, however slow the machine is.",
+	  "", "rendering#quality" },
+	{ "Quality/Highest level", "Highest level",
+	  "The level automatic quality never goes above, however fast the machine is.",
+	  "", "rendering#quality" },
 	// ── World ▸ Virtual Texture ──────────────────────────────────────────────
 	{ "Virtual Texture/Native near view on tile landscapes", "Native near view on tile landscapes",
 	  "The native near view for a Tile Landscape: its ground close to the camera is drawn with the material itself instead of "
@@ -5889,6 +6035,23 @@ namespace
 	  "handshake — so press it after switching Remote Control on or moving the "
 	  "editor, which are the two things that change its answer.",
 	  "", "editor#preferences" },
+
+	// ── Preferences » Preview » Hardware ─────────────────────────────────────
+	// A table of what this machine is, as text; only the copy button is a control.
+	{ "Hardware/Graphics card to use", "Graphics card to use",
+	  "Which graphics card the program starts on when the machine has more than one (a laptop with an "
+	  "integrated and a dedicated card, a PC with two). \"Default (system)\" lets the system decide, as "
+	  "before. A chosen card is looked up by its id when the program starts; one that is gone (removed, or "
+	  "the settings moved to another PC) falls back to the default card with a warning in the log. The "
+	  "change takes effect at the next start. OpenGL cannot pick a card (the drop-down is greyed and says "
+	  "so): use Direct3D 11, Direct3D 12 or Vulkan. A game sets the same choice with Set Preferred GPU.",
+	  "", "rendering#hardware" },
+	{ "Hardware/Copy summary", "Copy summary",
+	  "Puts the main facts on the clipboard as text: processor, memory, graphics card with "
+	  "driver and video memory, display, and operating system. Paste it into a bug report or a "
+	  "forum post. A line says \"unknown\" when the machine could not tell. Nothing is sent "
+	  "anywhere; the same values are what a game reads through the hardware rows.",
+	  "", "rendering#hardware" },
 
 	// ── The tool setup dialog (ToolSetupDialog) ──────────────────────────────
 	// cmake, the C++ compiler, git, Git LFS and the git identity in one list. It
@@ -6313,6 +6476,12 @@ namespace
 	  "A list of joint names an animation layer is allowed to touch. Made here "
 	  "and edited in its own tab; a layer without one covers the whole skeleton.",
 	  "", "systems#animation" },
+	{ "New Asset/Camera Shake", "",
+	  "A camera shake authored once and played from anywhere: how far it "
+	  "moves and turns the camera, how fast, and how it fades in and out. "
+	  "Made here and edited in its own tab; a script or a graph plays it with "
+	  "Play Camera Shake Asset.",
+	  "", "rendering#cameras" },
 	{ "New Asset/Blend Space", "",
 	  "Several animation clips placed in a 1D or 2D parameter space and mixed by "
 	  "where the parameters stand — speed into walk/jog/run, direction and speed "
@@ -6334,7 +6503,7 @@ namespace
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter X", "",
 	  "The name of the animator parameter this axis reads — the same name a "
-	  "script writes with animator.setFloat. A name nothing writes reads 0, "
+	  "script writes with Animation.Animator.setParam. A name nothing writes reads 0, "
 	  "which the clamp turns into the leftmost sample rather than into nothing.",
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter Y", "",
@@ -6527,7 +6696,7 @@ namespace
 	  "A cutscene: several actors moving on one clock, camera cuts and blends, "
 	  "skeletal clips, events and sound. Made here as an empty sequence and "
 	  "edited in its own Cinematic tab; a Sequence Player component in the "
-	  "scene plays it, on start or from a script (sequence.play).",
+	  "scene plays it, on start or from a script (Animation.Sequence.play).",
 	  "", "cutscenes#overview" },
 	{ "cinematic.play", "Play / Pause",
 	  "Runs the playhead along the sequence and shows it in the preview above "
@@ -6729,7 +6898,7 @@ namespace
 	  "", "cutscenes#cinematic-tab" },
 	{ "cinematic.binding-name", "Actor name",
 	  "The label this actor wears in the strip and the name a script uses "
-	  "with sequence.bindSlot to cast a different entity at run time, the "
+	  "with Animation.Sequence.bindSlot to cast a different entity at run time, the "
 	  "spawned player character for instance.",
 	  "", "cutscenes#cinematic-tab" },
 	{ "Cinematic/Through Camera", "",
@@ -6737,6 +6906,36 @@ namespace
 	  "included, the way the game will show it. Off, or before the first "
 	  "cut, it looks through the Scene window's editor camera.",
 	  "", "cutscenes#cinematic-tab" },
+	{ "Camera Shake Editor/Position", "",
+	  "How far the shake moves the camera at its peak, in metres, along the "
+	  "camera's own right, up and forward axes. A few centimetres already reads "
+	  "as a hit; whole metres read as the camera falling off its rig.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Rotation", "",
+	  "How far the shake turns the camera at its peak, in degrees, as pitch, "
+	  "yaw and roll. Roll is what makes a hit feel like a hit: the rig never "
+	  "rolls otherwise, so a little of it is noticed at once.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Frequency", "",
+	  "How many times a second the shake changes direction. Low is a heavy "
+	  "rumble, high is a buzz.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Duration", "",
+	  "How long the shake lasts, in seconds, fades included. 0 runs until the "
+	  "script stops the shake it got back: an engine idling, a quake.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend In", "",
+	  "Seconds the shake takes to reach full strength. A few hundredths for an "
+	  "impact, longer for something that builds up.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend Out", "",
+	  "Seconds the shake takes to die down at its end. Ignored when Duration is "
+	  "0, since an endless shake stops when it is told to.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Seed", "",
+	  "Picks which noise the shake follows. 0 gives every play its own; any "
+	  "other number makes every play of this asset move exactly the same way.",
+	  "", "rendering#cameras" },
 	{ "Bone Mask Editor/Reference Skeleton", "",
 	  "A skeleton to pick joints from. It is this editor's own reference and is "
 	  "NOT saved into the mask: a mask holds joint names, so it works on every "
@@ -6974,6 +7173,12 @@ namespace
 	  "", "ui#elements" },
 
 	// ── Lining elements up while dragging ────────────────────────────────────
+	{ "ui.cpp-class", "C++ Class",
+	  "In a C++ project: writes this widget's logic as a C++ class, Source/<Widget>Logic.h "
+	  "and .cpp deriving from Engine::UI::Widget, plus a class asset naming this "
+	  "widget. The engine registers it before the next build and runs it for every "
+	  "instance of the widget. Lit once the class exists.",
+	  "", "scripting#cpp" },
 	{ "ui.snap", "Snap",
 	  "While you drag or resize an element, its edges and its middle catch on "
 	  "the edges and middles of its neighbours and of the frame around it — the "
@@ -7839,7 +8044,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Variable/Access", "",
 	  "Public can be read and written from a script through "
-	  "horizon.callWidgetFunction and friends. Private is the widget's own "
+	  "widget:callFunction (UI.Widget.callFunction). Private is the widget's own "
 	  "business.",
 	  "", "ui#graph" },
 	{ "UI Variable/Expose on Spawn", "",
@@ -7906,7 +8111,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Graph Node/Access", "",
 	  "Public makes the function callable from a script through "
-	  "horizon.callWidgetFunction(). Private keeps it inside the widget.",
+	  "widget:callFunction() (UI.Widget.callFunction). Private keeps it inside the widget.",
 	  "", "ui#graph" },
 	{ "UI Graph Node/Event", "",
 	  "Which event this handler answers. Picked from the bound widget's own "
@@ -9900,8 +10105,8 @@ namespace
 	  "", "horizoncode#functions" },
 	{ "Script Variable/Save Game", "",
 	  "Part of the savegame. When an entity running this class has a Save State "
-	  "component, entity.saveState writes this variable's value into the active "
-	  "save and entity.applySavedState sets it back, by name. Unticked variables "
+	  "component, Storage.SaveGame.saveEntityState writes this variable's value into "
+	  "the active save and applyEntityState sets it back, by name. Unticked variables "
 	  "are never saved. An Object variable cannot be ticked: a reference points "
 	  "at something that exists only in this run — save a name or an id "
 	  "instead.",
@@ -10198,34 +10403,21 @@ namespace
 	  "a renamed or moved scene cannot leave a path behind that no longer points "
 	  "anywhere.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Animation", "Animation",
+	{ "Node Parameter/Clip", "Clip",
 	  "Which of the widget's animations this call plays or asks about, picked "
 	  "from the ones it actually has — its own and the ones its embedded "
 	  "components brought with them. A typed name that does not match plays "
 	  "nothing and says nothing, which is the whole reason this is a list.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Direction", "Direction",
-	  "Which way the animation runs: forwards, backwards, or out and back. "
-	  "Backwards reads the same animation from its end, so \"the way it came in, "
-	  "in reverse\" is a setting rather than a second animation to maintain. "
-	  "Ping Pong takes twice as long, and with Loop it is the shape every "
-	  "breathing animation has.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Easing", "Easing",
-	  "The curve the value travels along. Out curves land softly, In curves "
-	  "leave softly, In Out does both, and Out Back overshoots and settles, "
-	  "which is what makes a dialog land instead of arrive.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/Element", "Element",
 	  "Which element of this widget the call acts on, by the name it carries in "
 	  "the Designer. Only named elements are offered: a name is what a graph can "
 	  "hold on to, and an element without one is the asset's private business.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Property", "Property",
-	  "Which property of the element named beside it. The list follows that "
-	  "element, so picking another one changes what is on offer — and on an "
-	  "Animate call it holds only what can be moved: a number, a colour, a "
-	  "point.",
+	{ "Node Parameter/Name", "Name",
+	  "Which element of this widget, by the name it carries in the Designer, or "
+	  "on Call Widget Function which of its public functions. Only named elements "
+	  "are offered: a name is what a graph can hold on to.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/List", "List",
 	  "Which list this call drives. Only ListView elements are offered, because "
@@ -11118,6 +11310,7 @@ namespace
 		{ "settings.",       "editor-settings", "Settings Reference", "Preferences" },
 		{ "Source Control/", "editor-settings", "Settings Reference", "Source control setup" },
 		{ "Tool Status/",    "editor-settings", "Settings Reference", "Tool status" },
+		{ "Hardware/",       "editor-settings", "Settings Reference", "Hardware" },
 		// The palette's element types get their own section of the UI chapter:
 		// "what can I put on a page" is the first question somebody has, and it
 		// deserves a list rather than being scattered through the designer's
@@ -11133,6 +11326,7 @@ namespace
 		{ "Anti-Cheat/",      "editor-settings", "Settings Reference", "Project: anti-cheat" },
 		{ "Multiplayer/",      "editor-settings", "Settings Reference", "Project: multiplayer" },
 		{ "Render Defaults/",  "editor-settings", "Settings Reference", "Project: render defaults" },
+		{ "Quality/",          "editor-settings", "Settings Reference", "Project: quality" },
 		{ "Shadows/",          "editor-settings", "Settings Reference", "Project: shadows" },
 		{ "Virtual Texture/",  "editor-settings", "Settings Reference", "Project: virtual texture" },
 		{ "Physics/",         "editor-settings", "Settings Reference", "Project: physics" },
@@ -11202,6 +11396,7 @@ namespace
 		{ "Mesh Viewer/",               "editor-animation", "Animation Editors", "Mesh viewer" },
 		{ "Notify Timeline/",           "editor-animation", "Animation Editors", "Notify timeline" },
 		{ "Bone Mask Editor/",          "editor-animation", "Animation Editors", "Bone mask editor" },
+		{ "Camera Shake Editor/",       "editor-animation", "Animation Editors", "Camera shake editor" },
 		{ "Blend Space Editor/",        "editor-animation", "Animation Editors", "Blend space editor" },
 		{ "Sequencer/",                 "editor-animation", "Animation Editors", "Sequencer" },
 		{ "sequencer.",                 "editor-animation", "Animation Editors", "Sequencer" },
@@ -11244,7 +11439,7 @@ namespace
 		"Animator State Machine", "Root Motion", "Animation Layers",
 		"Inverse Kinematics",
 		"Property Animator", "Sequence Player", "Particle System",
-		"Save State", "Streaming", "Mobility", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
+		"Save State", "Streaming", "Mobility", "Tags", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
 		"UI Text", "UI Image", "UI Button",
 	};
 

@@ -1,0 +1,49 @@
+          <p>
+            The host's anti-cheat scores what clients send and decides what to do about
+            it. It runs on the host of a multiplayer session whose project has
+            anti-cheat switched on (Project Settings, Game, Anti-Cheat). Each report
+            reaches every script as <code>onCheatDetected(self, report)</code>, an
+            <code>Engine.AntiCheatReport</code> whose
+            <a href="#Net-AntiCheat-AntiCheatReport">methods</a> read it;
+            <code>report:respond(responses)</code> overrules the host's reaction. A
+            client gets the same event once, when the host tells it that it is being
+            removed. The player functions are also methods of the session's
+            <code>Engine.Player</code>: <code>player:report(rule, weight,
+            detail)</code>, <code>player:setLabel(label)</code>,
+            <code>player:score()</code>; <code>expectDisplacement</code> is the
+            entity's <code>net():expectDisplacement(maxDistance)</code>.
+          </p>
+          <ul>
+            <li>
+              <strong>Score and level.</strong> <code>report</code> adds
+              <code>weight</code> to that player's score, which halves every 30 seconds
+              (the defaults on the Anti-Cheat page). Reaching 5 files a
+              <em>Suspect</em> report, 20 a <em>Confirmed</em> one. <em>Hard</em> is a
+              single observation no honest build sends, for example a
+              <a href="#Net-Rpc">remote call</a> to an entity the client may not call.
+              <code>detail</code> lists the observations behind the score.
+            </li>
+            <li>
+              <strong>Reactions.</strong> Unless a handler says otherwise the host logs
+              Suspect and Confirmed reports and kicks on Hard. <code>respond</code>
+              replaces that, but only inside <code>onCheatDetected</code>, in the frame
+              the report fired. <code>Engine.Net.AntiCheat.AntiCheatResponse</code> is
+              bit flags: <code>Log | Flag</code> logs and flags, <code>Log | Kick</code>
+              logs and kicks. A later call is ignored. Log is always kept.
+            </li>
+            <li>
+              <strong>What the kicked client learns.</strong> Its scripts get
+              <code>onCheatDetected</code> with a report whose <code>player</code> is not
+              valid (“you”), then <code>onDisconnected</code> with Kicked and “Removed
+              from the session.”. After
+              <a href="#Net-Session-kick"><code>kick(reasonCode)</code></a> it reads
+              <code>reason</code> = that code and an empty rule; after a kick by the
+              host's policy or a <code>respond</code>, the rule's name and reason 0.
+              Score and detail are never sent to a client. In the editor's Play mode
+              nobody is kicked.
+            </li>
+            <li>
+              <strong>Labels.</strong> A client's join name is its label from the start;
+              <code>setPlayerLabel</code> replaces it in the log and in later reports.
+            </li>
+          </ul>

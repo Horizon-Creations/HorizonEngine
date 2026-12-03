@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 // ── Camera shake and FOV kick ────────────────────────────────────────────────
 // The maths, and only the maths. The STATE lives in CameraRigComponent, but
@@ -70,6 +71,15 @@ inline ShakeOffset evaluateShakes(std::array<ShakeInstance, kMaxCameraShakes>& s
 {
     return evaluateShakes(shakes.data(), shakes.size(), dt);
 }
+
+// ── The CameraShake asset ────────────────────────────────────────────────────
+// A CameraShake asset (CameraShakeAsset, CHUNK_CSHK) is the authored half of one
+// ShakeInstance as JSON: amplitudes, frequency, duration, blends and seed. `id`
+// and `elapsed` are the rig's and never written. A missing key keeps the
+// struct's default, so an empty document is the default shake.
+std::string shakeToJson(const ShakeInstance& s);
+// False (and `out` untouched) when `json` is not a JSON object.
+bool shakeFromJson(const std::string& json, ShakeInstance& out);
 
 // ── FOV kick ─────────────────────────────────────────────────────────────────
 // The same envelope as a shake without the noise: one attack, one hold, one

@@ -1,0 +1,13 @@
+          <p>
+            A level loaded beside the current one by <code>Level.loadAdditive</code>,
+            steered through its handle: <code>zone:setVisible(true)</code>,
+            <code>zone:unload()</code> in Lua, <code>zone.setVisible(True)</code> in
+            Python. Zone ids are never reused, so a stale handle stays invalid. A
+            hidden zone is loaded and simulated but not drawn until
+            <code>setVisible(true)</code>. A zone gets collision, and in the packaged
+            game its scripts start when it arrives. Like every level change, each call
+            here is a request carried out at the frame boundary; until the zone has
+            arrived, <code>position</code> reads <code>(0, 0, 0)</code> and
+            <code>level</code> is empty. <code>setPosition</code> moves the whole zone
+            and rebuilds its collision, which stops moving bodies in it.
+          </p>

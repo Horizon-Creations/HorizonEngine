@@ -1,27 +1,28 @@
 #include "doctest.h"
 #include <Renderer/UIFont.h>
 
-// Its own file, so its own ctest PROCESS: the cases below need a process in which
-// nobody has baked the shared font yet, because uiSetFontScripts is refused after
-// that. (test_ui_font_weight.cpp is the same arrangement for the weight.)
+// uiSetFontScripts is refused once the shared font is baked, so the case starts
+// from an unbaked default font and leaves one behind: the whole suite shares this
+// process, and later text tests (test_ui_text_layout_digest) expect the defaults.
+namespace
+{
+    struct DefaultFontAround
+    {
+        DefaultFontAround()  { HE::uiResetSharedFontForTests(); }
+        ~DefaultFontAround() { HE::uiResetSharedFontForTests(); }
+    };
+}
 
 TEST_CASE("The bold face follows the scripts set after its first lookup")
 {
+    DefaultFontAround fontState;
     // Regular base, or `<b>` is a no-op and has no key at all.
-    if (!HE::uiSetFontWeightBold(false))
-    {
-        MESSAGE("shared font already baked in this process — this file needs one of its own");
-        return;
-    }
+    REQUIRE(HE::uiSetFontWeightBold(false));
     const std::uint32_t latinOnly = HE::uiEngineFaceKey(HE::UIFontFace::Bold);
     REQUIRE(latinOnly != 0);
 
     // Still allowed: nothing has baked the shared font yet.
-    if (!HE::uiSetFontScripts(HE::UIFontScriptCyrillic))
-    {
-        MESSAGE("shared font already baked in this process — this file needs one of its own");
-        return;
-    }
+    REQUIRE(HE::uiSetFontScripts(HE::UIFontScriptCyrillic));
     const HE::BakedUIFont& base = HE::sharedUIFont();
     REQUIRE(base.ok);
     CHECK(base.glyph(0x0416) != nullptr);          // Cyrillic 'Ж'

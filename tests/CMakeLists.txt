@@ -76,6 +76,10 @@ add_executable(he_tests
     test_temporal_aa.cpp
     # The deferred resolve's world position with the camera tens of km from the origin (topic 355, step 3).
     test_resolve_reconstruct.cpp
+    # Camera motion blur on D3D11/D3D12/Vulkan: the reprojection far from the origin, the HLSL on FXC.
+    test_motion_blur.cpp
+    test_upscaler_fallback.cpp
+    test_fsr1.cpp
     test_gi_bvh.cpp
     test_gi_blas_store.cpp
     # Rays / resolution / blur per GI-reflection tier, one table for all backends.
@@ -198,7 +202,7 @@ add_executable(he_tests
     # share kept on top (the merge rule), converted from painted water, the per-frame
     # sync, and the whole of it through undo and the scene file.
     test_water_lake.cpp
-    # The water group of HE::api: the same lakes and brush from HorizonCode, Lua,
+    # The water group of HE::impl: the same lakes and brush from HorizonCode, Lua,
     # Python and MCP, in world coordinates.
     test_water_lake_api.cpp
     # The water physics (Thema 179): the height query on a landscape in the world, and
@@ -283,6 +287,10 @@ add_executable(he_tests
     test_input_gamepad.cpp
     test_input_rebind.cpp
     test_player_settings.cpp
+    test_engine_api_modules.cpp
+    test_engine_native_classes.cpp
+    test_quality_enums.cpp
+    test_quality_governor.cpp
     test_eventbus.cpp
     test_scripting.cpp
     test_scripting_binding.cpp
@@ -436,6 +444,7 @@ add_executable(he_tests
     test_async_streaming.cpp
     test_crash_handler.cpp
     test_logging.cpp
+    test_hardware_info.cpp
     test_project_exporter.cpp
     test_export_profiles.cpp
     test_export_sdk_build.cpp
@@ -504,7 +513,6 @@ add_executable(he_tests
     # that a shipped game's weather plays them.
     test_engine_weather_sounds.cpp
     test_gamelogic_loader.cpp
-    test_gamelogic_services.cpp
     test_gamelogic_build.cpp
     # The same probe through a bundled (quoted) cmake — what a packaged editor
     # runs, and what cmd.exe /c used to cut apart (Thema 96).
@@ -699,7 +707,7 @@ add_executable(he_tests
     # against a HorizonCode::Graph on the stack, with no panel and no window.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsHc.cpp
     # The engine API as tools. In here because the file is generated FROM a
-    # table: "does every row of HE::api::registry() turn into a tool with a
+    # table: "does every row of HE::impl::registry() turn into a tool with a
     # legal name and a schema that matches its signature" is a question about
     # two data structures, and the answer must not depend on a window.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsApi.cpp
@@ -1022,6 +1030,7 @@ add_executable(he_tests
     # HE_IMGUI_ENABLED (ImGuiKeyChord is its currency).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorShortcuts.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ShortcutsPage.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/HardwarePage.cpp
     # The World Outliner, for test_outliner_ui.cpp: it needs a real AppContext
     # (built there) and ImGui, and nothing else in this binary. Same per-file
     # HE_IMGUI_ENABLED as the gizmo — AppContext's layout depends on it, so the
@@ -1169,6 +1178,7 @@ set_source_files_properties(
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorShortcuts.cpp
     test_editor_shortcuts.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ShortcutsPage.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/HardwarePage.cpp
     test_shortcuts_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/OutlinerPanel.cpp
     test_outliner_ui.cpp
@@ -1360,7 +1370,7 @@ set(HCGEN_CLASSES
     LatentFlow Enums Structs GameInstance GiCaller EngineEvents
     CastTarget Casts InheritBase InheritDerived
     InheritNovarsBase InheritNovars InputActions Containers Reroutes
-    CheatEvent DatetimeDouble SequenceTransport InputRumble InputRebind PlayerSettings PlayerSlots
+    CheatEvent DatetimeDouble SequenceTransport InputRumble InputRebind PlayerSettings HardwareRows QualitySettings QualityLevels PlayerSlots
     PullConstruct PullSpawner BindTo
     ExtractDestruct ExtractDerived ExtractListener
     EngineWorld
@@ -1403,7 +1413,7 @@ target_compile_definitions(test_hcgen PRIVATE HCGEN_BUILD_DYLIB)
 set_target_properties(test_hcgen PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 # HorizonScene, like generateCMakeLists' project: an Engine Call node is a direct
-# HE::api call (HorizonEngine/HorizonEngineApi.h), and HE::api lives there.
+# HE::impl call (HorizonEngine/HorizonEngineApi.h), and HE::impl lives there.
 target_link_libraries(test_hcgen PRIVATE HorizonScene)
 target_include_directories(test_hcgen PRIVATE ${HCGEN_DIR})
 add_dependencies(he_tests test_hcgen)
@@ -1412,7 +1422,7 @@ target_compile_definitions(he_tests PRIVATE
     HE_TEST_HCGEN_LIB="$<TARGET_FILE:test_hcgen>")
 
 # ─── Engine API for generated code (Thema 211 step 6) ─────────────────────────
-# hc_codegen spells every HE::api registry row as a direct C++ call through
+# hc_codegen spells every HE::impl registry row as a direct C++ call through
 # HorizonEngine/HorizonEngineApi.h; the file is compiled INTO he_tests, so a row
 # whose cppCall/cppForm/params do not match its function fails this build, and
 # test_engine_api_direct.cpp compares each call with the row's invoke. Depends on
@@ -1499,22 +1509,16 @@ target_compile_definitions(he_tests PRIVATE
     HE_TEST_CRASH_CHILD="$<TARGET_FILE:he_crash_child>")
 
 # ─── Native game-logic fixture ─────────────────────────────────────────────────
-# A real shared library implementing IGameLogic, loaded at runtime by
-# test_gamelogic_loader.cpp to exercise GameLogicLoader end to end.
+# A real game library of native classes, linked against the engine like a
+# game's, loaded at runtime by test_gamelogic_loader.cpp to exercise
+# GameLogicLoader end to end.
 add_library(test_gamelogic SHARED fixtures/test_gamelogic.cpp)
 target_link_libraries(test_gamelogic PRIVATE HorizonCore HorizonScene)
+target_compile_features(test_gamelogic PRIVATE cxx_std_20)
 add_dependencies(he_tests test_gamelogic)
 target_compile_definitions(he_tests PRIVATE
     HE_TEST_GAMELOGIC_LIB="$<TARGET_FILE:test_gamelogic>")
 
-# ─── Engine-services fixture: a game module on the REAL scaffold diet ─────────
-# One include directory, NO link libraries and C++17, exactly what
-# CppScaffold::cmakeLists gives a generated C++ game project. The constraint is
-# the test: a <HorizonGameServices.h> that ever reached for glm, HE_Scene or an
-# engine library — or for a language feature the scaffold's standard does not
-# have, which a defaulted operator== already nearly was — would fail to compile
-# here instead of failing in a user's project. test_gamelogic_services.cpp loads
-# it and drives the injected physics, input and content tables through it.
 # The engine checkout, for test_gamelogic_build.cpp: it runs the editor's own
 # game-logic build against a scaffold CMakeLists, and that file wants exactly
 # one thing — HORIZON_ENGINE_DIR. In a deployed editor the same value comes out
@@ -1526,16 +1530,11 @@ target_compile_definitions(he_tests PRIVATE
 # test writes the he_sdk_config.json a development editor writes beside itself
 # (src/HE_Editor/CMakeLists.txt), so it needs the same three values.
 target_sources(he_tests PRIVATE test_hc_codegen_export_build.cpp)
+# …and the native-class build of test_gamelogic_build.cpp needs the same three.
+set_source_files_properties(test_gamelogic_build.cpp PROPERTIES
+    COMPILE_DEFINITIONS "HE_TEST_GLM_DIR=\"${glm_SOURCE_DIR}\";HE_TEST_CORE_LIB_DIR=\"$<TARGET_FILE_DIR:HorizonCore>\";HE_TEST_SCENE_LIB_DIR=\"$<TARGET_LINKER_FILE_DIR:HorizonScene>\"")
 set_source_files_properties(test_hc_codegen_export_build.cpp PROPERTIES
     COMPILE_DEFINITIONS "HE_TEST_GLM_DIR=\"${glm_SOURCE_DIR}\";HE_TEST_CORE_LIB_DIR=\"$<TARGET_FILE_DIR:HorizonCore>\";HE_TEST_SCENE_LIB_DIR=\"$<TARGET_LINKER_FILE_DIR:HorizonScene>\"")
-
-add_library(test_gamelogic_services SHARED fixtures/test_gamelogic_services.cpp)
-target_include_directories(test_gamelogic_services PRIVATE
-    "${CMAKE_SOURCE_DIR}/src/HE_Core/include")
-target_compile_features(test_gamelogic_services PRIVATE cxx_std_17)
-add_dependencies(he_tests test_gamelogic_services)
-target_compile_definitions(he_tests PRIVATE
-    HE_TEST_GAMELOGIC_SERVICES_LIB="$<TARGET_FILE:test_gamelogic_services>")
 
 # Real HorizonGame executable path, so the macOS .app-bundle test can exercise
 # codesign against a genuine Mach-O (fake bytes cannot be signed).
@@ -1625,6 +1624,10 @@ endif()
 # the material-graph tests validate that GENERATED GLSL cross-compiles through the REAL
 # path (standard vertex + lighting preamble + fragment) for the Metal + GL targets.
 target_link_libraries(he_tests PRIVATE he_materialshader)
+# test_upscaler_fallback.cpp: Intel XeSS's jitter sequence (XessSr::jitter, pure; a stub without the SDK elsewhere).
+target_link_libraries(he_tests PRIVATE he_xess)
+# test_fsr1.cpp: AMD FSR 1's constant setup and the embedded header text (HE::Fsr1).
+target_link_libraries(he_tests PRIVATE he_fsr1)
 # test_sky_shader.cpp calls he::shaderc directly, as the Vulkan/D3D sky passes do
 # (he_materialshader links it PRIVATE, so its header does not come along).
 target_link_libraries(he_tests PRIVATE he_shadercompiler)

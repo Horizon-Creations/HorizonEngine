@@ -10,7 +10,7 @@
 // TWO SOURCES, ONE MODEL (plan §6.1). A HorizonCode class declares its
 // variables in its graph and ticks a checkbox; the engine reads them through
 // the Runtime. Lua, Python and a C++ GameLogic have no variables the engine can
-// see, so they declare explicitly (net.declareVar) into a
+// see, so they declare explicitly (Net.Replication.declareVariable) into a
 // ReplicatedVarsComponent. Both end up as an ordered list of (name, Value) per
 // entity, and everything below this line treats them identically.
 //
@@ -122,7 +122,7 @@ public:
 	void clear();
 
 	// ── Both sides: reading and writing a declared variable ──────────────────
-	// The one door net.setVar*/getVar* go through, so the two storage kinds
+	// The one door Net.Replication's set/read go through, so the two storage kinds
 	// (HorizonCode instance, ReplicatedVarsComponent) are resolved in exactly
 	// one place. `declare` creates the component entry; on an entity whose
 	// HorizonCode class already declares the name, it is a no-op that logs once

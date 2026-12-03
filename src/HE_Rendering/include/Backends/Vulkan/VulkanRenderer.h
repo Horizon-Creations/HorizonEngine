@@ -1,8 +1,13 @@
 #pragma once
 #include <cstdint>
+#include <cstdlib>
 #include <Renderer/IRenderer.h>
 #include <MaterialGraph/MaterialParamLimits.h> // kMatParamFloats / kMatParamBytes
 #include "VulkanShaderManager.h"
+#include "VulkanFsr.h"
+#include "Backends/Streamline/StreamlineDlss.h"
+#include "Backends/Xess/XessSr.h"
+#include "Backends/AntiLag/AntiLag2.h"
 #include "VulkanUploadAlloc.h"
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
@@ -64,7 +69,9 @@ public:
 	void SetDebugLines(const std::vector<DebugLine>& lines) override;
 	void SetMoonTexture(const void* rgba8Pixels, int width, int height) override;
 	void SetSSAOSettings(const SSAOSettings& s) override;
+	void SetQualitySettings(const QualitySettings& s) override;
 	void SetBloomSettings(const BloomSettings& s) override;
+	void SetMotionBlurSettings(const MotionBlurSettings& s) override;
 	void SetAntiAliasingSettings(const AntiAliasingSettings& s) override;
 	void SetGISettings(const GISettings& s) override;
 	void SetGIReflectionSettings(const GIReflectionSettings& s) override;
@@ -155,6 +162,8 @@ public:
 	// size and draws its result into the swapchain image (docs/spielpfad-
 	// postfx-parity-analyse-2026-10-03.md, Weg a).
 	void  SetSwapchainPostProcessing(bool enabled) override;
+	void  SetFrameGeneration(int multiplier) override;   // acted on in Render(): the game's swapchain frames, with FSR / DLSS
+	void  SetLowLatencyMode(int mode) override;          // NVIDIA Reflex through Streamline (supportsReflex)
 	bool  HasViewportResourceChanged() const;
 	void  ClearViewportResourceChanged();
 	// The Vulkan stand-in for a D3D12 fence value. Every frame handed to the
@@ -191,7 +200,9 @@ private:
 	// Rebuild the swapchain + depth + framebuffers + command buffers for the
 	// window's current size. Called on resize (vkAcquire/Present reports
 	// OUT_OF_DATE/SUBOPTIMAL) and on VSync changes.
-	void recreateSwapchain();
+	// dlssgLoad 1 / 0: DLSS Frame Generation loaded / unloaded between the old swapchain and the new; -1 (a resize,
+	// vsync): the new one without it, the next frame that wants it makes the swapchain again with it.
+	void recreateSwapchain(int dlssgLoad = -1);
 
 	// ── Scene draw path ─────────────────────────────────────────────────────
 	void           createDepthResources();
@@ -540,7 +551,7 @@ private:
 	bool        m_matLandscapeWeights = false;
 	bool        m_matLandscapeWarned  = false; // one-time notice for the fallback above
 	// heFogVolume (binding 34, Thema 225 step 5) is in m_matSetLayout. False only on a device
-	// whose per-stage sampler limit cannot hold the 18th fragment sampler (fogVolumeFit); the
+	// whose per-stage image limit cannot hold the 18th fragment image (fogVolumeFit); the
 	// materials then compile without HE_FOG_VOLUME (m_matShaderLib.setSpirvFogVolume(false))
 	// and the volumetric fog stays off (supportsVolumetricFog false).
 	bool        m_matFogVolume        = true;
@@ -625,9 +636,10 @@ private:
 		VkImage        liveImage = VK_NULL_HANDLE;      VkDeviceMemory liveMemory = VK_NULL_HANDLE;    VkImageView liveView = VK_NULL_HANDLE;
 		VkImage        liveDepthImage = VK_NULL_HANDLE; VkDeviceMemory liveDepthMemory = VK_NULL_HANDLE; VkImageView liveDepthView = VK_NULL_HANDLE;
 		VkRenderPass   liveRenderPass = VK_NULL_HANDLE; VkFramebuffer liveFramebuffer = VK_NULL_HANDLE; VkSampler liveSampler = VK_NULL_HANDLE;
-		uint32_t liveW = 0, liveH = 0, liveReqW = 0, liveReqH = 0;
+		uint32_t liveW = 0, liveH = 0, liveReqW = 0, liveReqH = 0, liveSceneW = 0, liveSceneH = 0;
 		VkImageLayout liveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		bool liveResChanged = false;
+		bool liveFsr1Tail = false;   // m_fsr1Tail: the live tail was built for FSR 1 (stillLeave rebuilds it)
 		EditorCameraOverride liveCam;
 		uint32_t liveDraws = 0, liveTris = 0, liveVisible = 0, liveTotal = 0;
 		bool liveRaw = false, liveSrgb = false, liveBloom = false, liveSsao = false, liveSsr = false, liveGi = false, liveGiRefl = false;
@@ -816,6 +828,14 @@ private:
 	VkDescriptorSetLayout m_albedoSetLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout m_emptySetLayout  = VK_NULL_HANDLE;
 	VkSampler             m_albedoSampler   = VK_NULL_HANDLE; // linear + repeat
+	// The same sampler with a texture-quality mip floor (IRenderer::TextureMinLodForQuality):
+	// the mesh / skinned / decal base colour and the graph-material texture slots use it.
+	// m_albedoSampler stays unclamped for everything else that falls back to it (GI, sky,
+	// AO, post), which must not soften. Rebuilt by applyTextureQuality().
+	VkSampler             m_worldSampler    = VK_NULL_HANDLE;
+	float                 m_textureMinLod   = 0.0f;
+	VkSampler worldSampler() const { return m_worldSampler ? m_worldSampler : m_albedoSampler; }
+	void applyTextureQuality();
 	VkDescriptorPool      m_albedoPool      = VK_NULL_HANDLE; // per-mesh albedo sets
 	VkImage         m_whiteAlbedoImage = VK_NULL_HANDLE;
 	VkDeviceMemory  m_whiteAlbedoMem   = VK_NULL_HANDLE;
@@ -1180,6 +1200,22 @@ private:
 	VkDescriptorSet       m_underwaterFogDS        = VK_NULL_HANDLE;
 	bool                  m_underwaterFogReady     = false;
 
+	// ── Camera motion blur (IRenderer::MotionBlurSettings; motionblur_velocity/_blur.frag) ──
+	// Velocity (RG16F, px) from the depth (the fog's set layout, its own set) and the two cameras, the smear into m_mbImage
+	// (the postFx set layout: hdr, velocity), copied back over m_hdrImage so the bloom and the tonemap read the blurred image.
+	// m_mbPrevViewProj moves with every REAL frame (Render()), on or off; a still or an RVT page neither runs it nor moves it.
+	VkRenderPass          m_mbVelRP = VK_NULL_HANDLE, m_mbRP = VK_NULL_HANDLE;
+	VkPipelineLayout      m_mbVelPipeLayout = VK_NULL_HANDLE, m_mbPipeLayout = VK_NULL_HANDLE;
+	VkPipeline            m_mbVelPipe = VK_NULL_HANDLE, m_mbPipe = VK_NULL_HANDLE;
+	VkDescriptorSet       m_mbVelDS = VK_NULL_HANDLE, m_mbDS = VK_NULL_HANDLE;   // from m_postFxDSPool
+	VkImage               m_mbVelImage = VK_NULL_HANDLE, m_mbImage = VK_NULL_HANDLE;
+	VkDeviceMemory        m_mbVelMemory = VK_NULL_HANDLE, m_mbMemory = VK_NULL_HANDLE;
+	VkImageView           m_mbVelView = VK_NULL_HANDLE, m_mbView = VK_NULL_HANDLE;
+	VkFramebuffer         m_mbVelFB = VK_NULL_HANDLE, m_mbFB = VK_NULL_HANDLE;
+	bool                  m_mbReady = false, m_mbEnabled = false, m_mbHasPrev = false, m_mbRealFrame = false;
+	float                 m_mbIntensity = 0.5f, m_mbMaxBlur = 24.0f;
+	glm::mat4             m_mbPrevViewProj{ 1.0f };
+
 	// ── Underwater caustics (Thema 185 Schritt 3) ───────────────────────────
 	// The refracted-light net (postfx_underwatercaustics.frag, GLSL twin of
 	// kUnderwaterCausticsHLSL). A second fullscreen draw INSIDE the fog's render
@@ -1221,7 +1257,146 @@ private:
 		return m_postFxReady && m_taaVelocityRP && m_taaVelocityPipe && m_taaResolvePipe
 		    && m_taaSharpenPipe && m_taaDSPool;
 	}
-	bool taaWanted() const { return m_aaMethod == HE::AAMethod::TAA && taaReady(); }
+	bool taaWanted() const
+	{
+		return (m_aaMethod == HE::AAMethod::TAA || m_aaMethod == HE::AAMethod::FSR || m_aaMethod == HE::AAMethod::DLSS
+		        || m_aaMethod == HE::AAMethod::XeSS) && taaReady();
+	}
+
+	// ── AMD FSR (AAMethod::FSR; VulkanFsr.h), the D3D12 backend's design ────
+	// Dispatched on the HDR image right after the underwater fog, before motion blur, bloom and the tonemap. Native AA
+	// (scene size = viewport size): its output is copied back over m_hdrImage, real frames only (m_mbRealFrame).
+	// Upscaling (renderScale < 1): the scene targets — depth, HDR, TAA's and velocity, SSAO, decal depth, every
+	// DrawScene pass — are m_sceneW x m_sceneH, m_fsrOutImage is the viewport size and the tail (motion blur, bloom,
+	// tonemap; m_postFxDS[0]/[3], m_mbDS) reads it instead of m_hdrImage, so FSR runs in every such frame.
+	HE::VulkanFsr  m_fsr;
+	// AMD Anti-Lag 2 through VK_AMD_anti_lag (createDevice enables it where the device has it); SetLowLatencyMode >= 1.
+	HE::AntiLag2   m_antiLag;
+	VkImage        m_fsrOutImage  = VK_NULL_HANDLE;   // RGBA16F, STORAGE | SAMPLED | TRANSFER, viewport size
+	VkDeviceMemory m_fsrOutMemory = VK_NULL_HANDLE;
+	VkImageView    m_fsrOutView   = VK_NULL_HANDLE;
+	VkImageLayout  m_fsrOutLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	glm::vec2      m_fsrJitter{ 0.0f };     // this frame's, as FSR gave it (m_taaJitter holds the engine's sign)
+	bool           m_fsrReset = true;       // the next dispatch discards the history
+	uint64_t       m_fsrLastNs = 0;
+	float          m_renderScale = 1.0f;    // AntiAliasingSettings::renderScale, as asked
+	uint32_t       m_sceneW = 0, m_sceneH = 0;   // the scene targets' size (createViewportResources)
+	bool fsrFrame() const { return m_aaMethod == HE::AAMethod::FSR && m_fsr.available(); }
+	// NVIDIA DLSS through Streamline (StreamlineDlss.h): FSR's place in the chain, its targets, jitter and mip bias.
+	// Streamline sees every present: the plain swapchain calls go through its proxies (bindStreamlineSwapchainHooks).
+	bool dlssFrame() const { return m_aaMethod == HE::AAMethod::DLSS && HE::StreamlineDlss::instance().available(); }
+	// Intel XeSS (XessSr.h): the same slot and inputs; createInstance / createDevice gave it what it asks of Vulkan.
+	bool xessFrame() const { return m_aaMethod == HE::AAMethod::XeSS && HE::XessSr::instance().available(); }
+	bool m_xessInstanceOk = false;   // the instance carries XeSS's extensions (createInstance)
+	bool upscalerFrame() const { return fsrFrame() || dlssFrame() || xessFrame(); }
+	uint32_t             m_dlssFrameIndex = 0;
+	PFN_vkDeviceWaitIdle m_slDeviceWaitIdle = nullptr;   // Streamline's proxy (sl_hooks.h), nullptr without it
+	void bindStreamlineSwapchainHooks();
+	// The scene size a viewport axis of v wants now: smaller through a temporal upscaler or FSR 1, on the post chain,
+	// outside a still.
+	uint32_t sceneSizeFor(uint32_t v) const
+	{
+		const bool up = (upscalerFrame() || fsr1Ready()) && m_postFxReady && !m_still.active && m_renderScale < 1.0f;
+		return up ? IRenderer::UpscaleRenderSize(v, m_renderScale) : v;
+	}
+	bool sceneScaled() const { return m_sceneW != m_viewportW || m_sceneH != m_viewportH; }
+	// AMD's mip bias on texture reads while FSR renders this pass at the scene size (the scene shader's albedo,
+	// Frame.giParams.w; graph materials' HE_TEX_BIAS, Lighting.giParams.w); 0 otherwise. HE_FSR_MIPBIAS=0: the control.
+	// FSR 1 frames take log2(render / display) without AMD's temporal -1 (the contract of 30.11., like XeSS).
+	float frameMipBias(uint32_t width, bool hdr) const
+	{
+		static const bool s_off = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
+		const bool fsr1 = m_fsr1Tail && sceneScaled();
+		return (!s_off && hdr && (fsr1 || (upscalerFrame() && (m_taaFrame || sceneScaled()))) && width == m_sceneW && m_viewportW)
+		     ? IRenderer::UpscaleMipBias(m_sceneW, m_viewportW) + ((xessFrame() || fsr1) ? 1.0f : 0.0f) : 0.0f;   // XeSS: Intel's, no -1
+	}
+	// ── AMD FSR 1 (topic 356; contract in docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md) ──
+	// renderScale < 1 without a temporal upscaler in force (Off / FXAA / SMAA / TAA, or FSR 3.1 / DLSS / XeSS that fell
+	// back): the scene AND the whole tail — motion blur, bloom, tonemap, the AA pass — run at m_sceneW x m_sceneH
+	// (m_tailW/H); the AA pass writes m_fsr1In instead of the viewport image, EASU scales it into m_fsr1Easu (viewport
+	// size), RCAS sharpens that into m_viewportImage, then the UI. Decided with the viewport resources (m_fsr1Tail), so a
+	// switch between a temporal upscaler and FSR 1 at the same scale rebuilds them (fsr1For, Render()).
+	VkPipelineLayout m_fsr1PipeLayout = VK_NULL_HANDLE;   // the chain's set + 64 bytes (EASU's 4 uint4, RCAS's first)
+	VkPipeline       m_fsr1EasuPipe = VK_NULL_HANDLE, m_fsr1RcasPipe = VK_NULL_HANDLE;
+	VkDescriptorSet  m_fsr1EasuDS = VK_NULL_HANDLE, m_fsr1RcasDS = VK_NULL_HANDLE;   // from m_postFxDSPool
+	VkImage          m_fsr1In = VK_NULL_HANDLE, m_fsr1Easu = VK_NULL_HANDLE;          // RGBA8: tail size / viewport size
+	VkDeviceMemory   m_fsr1InMem = VK_NULL_HANDLE, m_fsr1EasuMem = VK_NULL_HANDLE;
+	VkImageView      m_fsr1InView = VK_NULL_HANDLE, m_fsr1EasuView = VK_NULL_HANDLE;
+	VkFramebuffer    m_fsr1EasuFB = VK_NULL_HANDLE, m_fsr1OutFB = VK_NULL_HANDLE;    // EASU's target; RCAS's = the viewport image
+	bool             m_fsr1Tail = false;                  // the viewport resources were built for FSR 1
+	uint32_t         m_tailW = 0, m_tailH = 0;            // the tail's size: the scene's with FSR 1, else the viewport's
+	bool fsr1Ready() const { return m_fsr1EasuPipe && m_fsr1RcasPipe && m_fsr1EasuDS && m_fsr1RcasDS; }
+	bool fsr1For(uint32_t w, uint32_t h) const { return !upscalerFrame() && (sceneSizeFor(w) != w || sceneSizeFor(h) != h); }
+	// The image the tail after FSR reads: m_fsrOutImage while upscaling, else m_hdrImage.
+	// Frame generation (SetFrameGeneration; D3D12's design): the packaged game's swapchain frames only, with FSR. The
+	// first FG frame makes the window's swapchain FSR's proxy (m_fgProxyWanted, through recreateSwapchain; a resize
+	// makes the proxy again), kept for the run; FG then switches per frame. m_fgHudless = the frame before its UI.
+	HE::VulkanFsr::Queues m_fgQueues;            // the proxy's own queues (createDevice); present empty = no FG here
+	int            m_fgWanted = 1;
+	bool           m_fgProxyWanted = false;      // createSwapchain makes the proxy
+	bool           m_fgTried = false;            // the proxy was asked for (once per run)
+	bool           m_fgFrame = false;            // this Render(): FG prepared (game frame, FSR, hudless ready)
+	bool           m_fgWasOn = false;            // last frame configured FG on: switching off is one configure
+	bool           m_fgJitteredFrame = false;    // DrawViewportFrame's m_taaFrame (it clears that on the way out)
+	uint64_t       m_fgFrameId = 0, m_fgLastNs = 0, m_fgPresents = 0, m_fgStatsBase = 0, m_fgPresentBase = 0;
+	VkImage        m_fgHudless = VK_NULL_HANDLE;   // RGBA8 (the viewport image's format), swapchain size
+	VkDeviceMemory m_fgHudlessMem = VK_NULL_HANDLE;
+	uint32_t       m_fgHudlessW = 0, m_fgHudlessH = 0;
+	VkImageLayout  m_fgHudlessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VkImageView    m_fgHudlessView = VK_NULL_HANDLE;   // DLSS-G's tag names a view
+	void destroyFgHudless();
+	// DLSS Frame Generation (Streamline, DLSS as the upscaler; D3D12's design): loaded while the game wants it, the
+	// swapchain made again on each switch (recreateSwapchain(1/0)); tags depth / velocity / hudless per frame token.
+	bool           m_dlssgFrame = false, m_dlssgWasOn = false;   // this Render() / last frame
+	uint32_t       m_slFrameIndex = 0;                          // Streamline's frame token index
+	uint64_t       m_dlssgRendered = 0, m_dlssgShown = 0;       // HE_DLSS_FG_STATS
+	uint32_t       m_dlssgPerFrame[4] = {};
+	// DLSS-G's UI buffer: the UI canvas drawn a second time on transparent black (the UI pipeline's "over" blend leaves
+	// RGB premultiplied, alpha the coverage: NVIDIA's Final = UI.rgb + (1 - UI.a) * hudless). RGBA8, swapchain size;
+	// m_fgUiRP is m_uiViewportRP with a clear (compatible: the UI viewport pipeline draws into it).
+	VkImage        m_fgUi = VK_NULL_HANDLE;
+	VkDeviceMemory m_fgUiMem = VK_NULL_HANDLE;
+	VkImageView    m_fgUiView = VK_NULL_HANDLE;
+	VkFramebuffer  m_fgUiFB = VK_NULL_HANDLE;
+	VkRenderPass   m_fgUiRP = VK_NULL_HANDLE;
+	uint32_t       m_fgUiW = 0, m_fgUiH = 0;
+	bool           m_fgUiValid = false;                          // drawn this frame (DrawViewportFrame)
+	void ensureFgUi(uint32_t w, uint32_t h);
+	void destroyFgUi();
+	// FSR 1 frames have no temporal upscaler output: their tail reads m_hdrImage at the scene size.
+	VkImage        tailHdrImage()  const { return sceneScaled() && !m_fsr1Tail ? m_fsrOutImage : m_hdrImage; }
+	VkImageLayout& tailHdrLayout()       { return sceneScaled() && !m_fsr1Tail ? m_fsrOutLayout : m_hdrLayout; }
+	void createFsrOut(uint32_t w, uint32_t h);
+	void destroyFsrOut();
+	// FSR's reactive mask (particles and the rest of the blended tail have no velocity): the HDR image copied right
+	// before the tail (the scene pass ends there and reopens as m_hdrLoadRP), the mask generated right after the scene
+	// pass (DrawViewportFrame), handed to the upscale dispatch. Scene size; made lazily, dropped with the post targets.
+	VkImage        m_fsrOpaqueImage = VK_NULL_HANDLE, m_fsrReactiveImage = VK_NULL_HANDLE;
+	VkDeviceMemory m_fsrOpaqueMemory = VK_NULL_HANDLE, m_fsrReactiveMemory = VK_NULL_HANDLE;
+	VkImageView    m_fsrOpaqueView = VK_NULL_HANDLE, m_fsrReactiveView = VK_NULL_HANDLE;
+	VkImageLayout  m_fsrReactiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	// fsr_reactive.comp: made once on the first FSR frame with a blended tail, its set per frame in flight rewritten
+	// each use (the targets follow the scene size).
+	VkDescriptorSetLayout m_fsrRxDSL = VK_NULL_HANDLE;
+	VkPipelineLayout      m_fsrRxPL = VK_NULL_HANDLE;
+	VkPipeline            m_fsrRxPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_fsrRxPool = VK_NULL_HANDLE;
+	VkDescriptorSet       m_fsrRxSet[2] = {};   // k_maxFramesInFlight
+	bool ensureFsrReactivePipe();
+	bool           m_fsrOpaqueTaken = false, m_fsrReactiveValid = false;
+	bool ensureFsrReactiveTargets();
+	void destroyFsrReactiveTargets();
+	void encodeFsrOpaqueSnapshotAndReopen(VkCommandBuffer cmd, uint32_t w, uint32_t h);
+	// HE_FSR_REACTIVE_STATS=1 (HE_FSR_REACTIVE_PGM=<file>): the mask read back and its marked pixels logged at the next
+	// frame's start, as D3D12 does. Witness runs only (a device wait).
+	VkBuffer       m_fsrRxReadback = VK_NULL_HANDLE;
+	VkDeviceMemory m_fsrRxReadbackMem = VK_NULL_HANDLE;
+	bool           m_fsrRxPending = false;
+	void logFsrReactiveStats();
+	void encodeFsrReactive(VkCommandBuffer cmd);   // after the scene pass; m_hdrImage COLOR_ATTACHMENT in and out
+	static bool fsrReactiveWanted() { static const bool s_off = [] { const char* e = std::getenv("HE_FSR_REACTIVE"); return e && e[0] == '0'; }(); return !s_off; }
+	// The FSR dispatch of DrawViewportFrame (after the fog, before motion blur); false = it did not run.
+	bool encodeFsr(VkCommandBuffer cmd);
 
 	VkRenderPass          m_taaVelocityRP        = VK_NULL_HANDLE; // RG16F clear + scene depth LOAD
 	VkPipeline            m_taaVelocityPipe      = VK_NULL_HANDLE; // m_scenePipelineLayout (128 B push)
@@ -1257,6 +1432,24 @@ private:
 	glm::dvec3 m_taaPrevOrigin{ 0.0 };     // the floating origin it was built for (HE::taaPrevViewProjAt)
 	bool       m_taaPrevOriginKnown = false;
 	std::unordered_map<uint32_t, glm::mat4> m_taaPrevTransforms, m_taaCurTransforms;
+	// Static velocity (Hive 356 step 6, D3D12's twin): before the objects' pass a fullscreen pass gives every pixel the
+	// depth holds the camera's own motion, measured from that depth; the object loop then leaves out the foliage
+	// clusters and whatever stands still — an alpha-cut plant card no longer paints its motion over the ground behind
+	// its leaves. Own render pass (the depth is SAMPLED there, an attachment in the objects' pass), which then opens as
+	// m_taaVelocityLoadRP (colour LOADed; render-pass compatible, so every velocity pipeline draws in it).
+	// HE_TAA_STATICVEL=0: the old draws (A/B). Optional: without the shader the plants draw as before.
+	VkRenderPass     m_taaStaticVelRP         = VK_NULL_HANDLE;   // RG16F cleared to zero, no depth attachment
+	VkRenderPass     m_taaVelocityLoadRP      = VK_NULL_HANDLE;   // m_taaVelocityRP with the colour LOADed
+	VkPipelineLayout m_taaStaticVelPipeLayout = VK_NULL_HANDLE;   // the fog's depth set + 128 B (two mat4)
+	VkPipeline       m_taaStaticVelPipe       = VK_NULL_HANDLE;
+	VkFramebuffer    m_taaStaticVelFB         = VK_NULL_HANDLE;   // the velocity image alone
+	// HE_TAA_VELOCITY_STATS=1: the velocity read back and its moving pixels logged at the next frame's start (a device
+	// wait, witness runs only); HE_TAA_VELOCITY_RAW=<file> also writes the signed motion in pixels (float x/y, rows top-down).
+	VkBuffer       m_taaVelReadback = VK_NULL_HANDLE;
+	VkDeviceMemory m_taaVelReadbackMem = VK_NULL_HANDLE;
+	uint32_t       m_taaVelReadW = 0, m_taaVelReadH = 0;
+	bool           m_taaVelPending = false;
+	void logTaaVelocityStats();
 
 	bool   m_postFxReady     = false;
 	float  m_exposure        = 1.0f;
@@ -2061,6 +2254,20 @@ private:
 	void                    createSkinnedPipeline();
 	const GpuSkeletalMesh*  resolveSkeletalMesh(const HE::UUID& id);
 	void                    destroySkeletalMeshCache();
+
+	// Skinned meshes' velocity (encodeTaaVelocity): taa_velocity_skinned.vert with this frame's palette (the skinned
+	// pass's bones-ring slot, set 0) and last frame's (m_prevBoneUBO, set 1), per entity (m_taaPrevSkins). The skinned
+	// pass records what it drew (m_skinVelDraws). HE_TAA_SKINVEL=0 leaves them at zero (the witness's control).
+	VkPipelineLayout m_skinVelPipeLayout = VK_NULL_HANDLE;
+	VkPipeline       m_skinVelPipe       = VK_NULL_HANDLE;   // renderPass = m_taaVelocityRP
+	VkBuffer         m_prevBoneUBO[2]    = {};
+	VkDeviceMemory   m_prevBoneUBOMem[2] = {};
+	void*            m_prevBoneUBOPtr[2] = {};
+	VkDescriptorSet  m_prevBoneDescSet[2] = {};
+	struct SkinVelDraw { const SkinnedDrawCall* dc; const GpuSkeletalMesh* mesh; uint32_t bonesOffset; };
+	std::vector<SkinVelDraw> m_skinVelDraws;
+	struct PrevSkin { glm::mat4 transform{ 1.0f }; std::vector<glm::mat4> bones; };
+	std::unordered_map<uint32_t, PrevSkin> m_taaPrevSkins, m_taaCurSkins;
 
 	// ── 2D UI canvas rendering ──────────────────────────────────────────────────
 	// Draws solid-color quads (UIRenderObject) over the final image.

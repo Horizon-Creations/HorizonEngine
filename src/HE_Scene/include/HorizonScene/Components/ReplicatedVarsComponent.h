@@ -7,7 +7,7 @@
 // §6.1). A Lua or Python script's locals live inside its interpreter, and a C++
 // GameLogic's members live in a hot-loaded dylib — the engine cannot see either,
 // which is the same gap Memory `savegames-v2` calls "Script-Var-Capture". So
-// those three declare EXPLICITLY, with net.declareVar, and the value lives
+// those three declare EXPLICITLY, with Net.Replication.declareVariable, and the value lives
 // here rather than in their own storage.
 //
 // ORDER IS INSERTION ORDER, and that is load-bearing rather than tidy: the

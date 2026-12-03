@@ -36,4 +36,12 @@ void update(HorizonWorld& world, InputState& state,
             bool primaryDown, bool pointerValid,
             std::vector<PointerEvent>& outEvents);
 
+// Whether the last update() found the pointer over an interactive element (the
+// one it hovers). Kept on the world rather than in InputState because the
+// reader is UI.Cursor.isPointerOverUI, which has the world and not the app's
+// state. Interactive only — a full-canvas layout panel would otherwise make
+// every click "on the UI". False before the first update and for a world
+// nobody feeds pointer input.
+bool pointerOverUI(HorizonWorld& world);
+
 } // namespace UIInputSystem

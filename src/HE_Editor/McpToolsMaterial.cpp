@@ -691,6 +691,7 @@ const char* nodeTypeName(HE::MatNodeType t)
 	case T::RvtSample:           return "RvtSample";
 	case T::RvtWrite:            return "RvtWrite";
 	case T::RvtRead:             return "RvtRead";
+	case T::QualityLevel:        return "QualityLevel";
 	case T::ElementSize:         return "ElementSize";
 	case T::ElementUV:           return "ElementUV";
 	case T::RoundedRectSDF:      return "RoundedRectSDF";

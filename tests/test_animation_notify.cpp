@@ -593,7 +593,7 @@ TEST_CASE("notifies: one dispatch serves the script, the entity class and the sy
     ScriptContext sctx(world);
     static const char* kScript = R"lua(
 local M = {}
-function M.onStart(self) _heHeard = "" end
+function M.onBeginPlay(self) _heHeard = "" end
 function M.onAnimationNotify(self, name)      _heHeard = _heHeard .. name end
 function M.onAnimationNotifyBegin(self, name) _heHeard = _heHeard .. "+" .. name end
 function M.onAnimationNotifyEnd(self, name)   _heHeard = _heHeard .. "-" .. name end
@@ -692,20 +692,20 @@ TEST_CASE("notifies: animator.notifiesOf answers what a clip carries")
     }
 
     ContentManager cm(dir.path.string());
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     c.content = &cm;
 
-    const std::vector<std::string> names = HE::api::animator::notifiesOf(c, "attack.hasset");
+    const std::vector<std::string> names = HE::impl::animator::notifiesOf(c, "attack.hasset");
     REQUIRE(names.size() == 2);
     CHECK(names[0] == "Swing");
     CHECK(names[1] == "HitWindow");
 
     // An unknown path is a question with an empty answer, not an error: a graph
     // asking about a clip that is not there gets a list it can iterate over.
-    CHECK(HE::api::animator::notifiesOf(c, "nope.hasset").empty());
-    CHECK(HE::api::animator::notifiesOf(c, "").empty());
+    CHECK(HE::impl::animator::notifiesOf(c, "nope.hasset").empty());
+    CHECK(HE::impl::animator::notifiesOf(c, "").empty());
 
     // And with no content manager at all, like every other null-Ctx row.
-    HE::api::Ctx empty;
-    CHECK(HE::api::animator::notifiesOf(empty, "attack.hasset").empty());
+    HE::impl::Ctx empty;
+    CHECK(HE::impl::animator::notifiesOf(empty, "attack.hasset").empty());
 }

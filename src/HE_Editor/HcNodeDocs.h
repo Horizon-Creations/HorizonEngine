@@ -4,7 +4,7 @@
 
 // ── What every HorizonCode node does ─────────────────────────────────────────
 // One sentence or two for every callable thing a graph can hold: each of the
-// engine-API calls in HE::api::registry(), and the built-in node types (those
+// engine-API calls in HE::impl::registry(), and the built-in node types (those
 // come from HorizonCode::nodeTooltip, which already had them).
 //
 // Until now twenty of the API calls had a description and the rest showed their

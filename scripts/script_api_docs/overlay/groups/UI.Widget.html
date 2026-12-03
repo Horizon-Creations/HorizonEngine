@@ -1,0 +1,48 @@
+          <p>
+            Live instances of Widget Designer assets. <code>create(asset)</code>
+            answers a <code>Widget</code> handle (not valid when the asset does not
+            load: in Lua its <code>id</code> is 0, in Python it is falsy), and the
+            rest are its methods: <code>menu:showModal()</code> in Lua,
+            <code>menu.showModal()</code> in Python. A new widget starts
+            <em>hidden</em> until <code>show</code> (or <code>showModal</code>,
+            <code>openPopup</code>,
+            <a href="#Platform-Window-Window-show"><code>Window.show</code></a>) puts it
+            on screen. Widgets live outside the entity world, so a Widget is not an
+            Entity. The elements inside one are
+            <a href="#UI-WidgetElement">WidgetElement</a> handles, from
+            <code>widget:element("Name")</code>.
+          </p>
+          <ul>
+            <li>
+              <strong>Events reach the script that created the widget.</strong> Call
+              <code>create</code> inside one of the script's own handlers
+              (<code>onBeginPlay</code> is the usual place); that script instance then
+              hears the widget's events, spelled as in C++:
+              <code>onClicked(self, element)</code>,
+              <code>onTextChanged(self, element, text)</code>,
+              <code>onSelectionChanged(self, element, index)</code>,
+              <code>onRowBind(self, element, item)</code> and the rest, the sender an
+              <code>Engine.WidgetElement</code>. <code>onClipFinished(self, widget,
+              clip)</code> and <code>onDismissed(self, widget)</code> carry the widget, so
+              a script with several widgets tells them apart. No other script hears
+              them.
+            </li>
+            <li>
+              <strong>“Leave Widget unwired”</strong> in a description means the calling
+              widget's own, which is a HorizonCode graph living in the widget. A script
+              has no widget of its own: call the method on a handle.
+            </li>
+            <li>
+              <strong>Lists</strong> are named by the ListView element's name in the
+              designer. A negative count becomes 0; an index at or past the count
+              leaves the selection as it was and still answers <code>true</code>.
+              <code>listRow</code> is not valid for an item that is scrolled out of
+              view.
+            </li>
+            <li>
+              <strong>Closing is hiding.</strong> After <code>closeTopLayer</code>,
+              Escape or Back, a dialog or popup widget answers <code>isVisible</code>
+              <code>false</code> and hears <code>onDismissed</code>; show it again to
+              reopen it.
+            </li>
+          </ul>

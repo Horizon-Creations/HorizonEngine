@@ -81,9 +81,12 @@ public:
     // [blind] added D3D11 sky+IBL+debuglines parity
     void SetDebugLines(const std::vector<DebugLine>& lines) override;
     void SetMoonTexture(const void* rgba8Pixels, int width, int height) override;
+    void SetQualitySettings(const QualitySettings& s) override;
     void SetSSAOSettings(const SSAOSettings& settings) override;
     void SetBloomSettings(const BloomSettings& settings) override;
+    void SetMotionBlurSettings(const MotionBlurSettings& settings) override;
     void SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
+    void SetLowLatencyMode(int mode) override;   // AMD Anti-Lag 2 on / off (D3D11 has no Reflex)
     // Software ray-traced DDGI (CPU BVH + CS 5.0) — mirrors the GL 4.3/Vulkan port.
     void SetGISettings(const GISettings& settings) override;
     // Forward screen-space reflections (docs/ssr-cross-backend-plan.md checkpoint C).

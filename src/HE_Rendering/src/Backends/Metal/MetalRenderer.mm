@@ -32,12 +32,15 @@
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <material/PreviewMesh.h> // shared preview primitives (sphere/cube/plane)
+#include <HorizonRendering/Fsr1.h>       // FSR 1's constant blocks and AMD's header text (render scale < 1)
+#include "ShaderCompiler.h"              // he::shaderc: FSR 1's GLSL → MSL at first use
 #include <Diagnostics/Logger.h>
 #include <cstdlib> // std::getenv / atoi / atof (HE_* debug + capture knobs)
 #include <Diagnostics/EngineProfiler.h>
 #include <Diagnostics/Profiler.h>   // HE_PROFILE_SCOPE_N — CPU split of Render()
 #include <SDL3/SDL.h>
 #include <stdexcept>
+#include <map>
 #include <vector>
 #include <algorithm>
 #include <fstream> // HE_DUMP_* headless capture writes PNG/PPM dumps straight to disk
@@ -766,7 +769,7 @@ fragment float4 fragmentMain(VSOut in [[stage_in]],
                              const device uint*   clIdx    [[buffer(6)]])
 {
 	float3 albedo = (in.hasTexture > 0.5)
-		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y)).rgb * in.color
+		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y), bias(scene.aaParams.y)).rgb * in.color
 		: in.color;
 	// Unlit view mode: the material's base colour and nothing else — before
 	// the weather, which is lighting's business too. Twin of GL's uUnlit.
@@ -1011,7 +1014,7 @@ fragment GBufOut gbufferMain(VSOut in [[stage_in]],
                              constant SceneUniforms& scene [[buffer(0)]])
 {
 	float3 albedo = (in.hasTexture > 0.5)
-		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y)).rgb * in.color
+		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y), bias(scene.aaParams.y)).rgb * in.color
 		: in.color;
 	float3 N = normalize(in.normal);
 	GBufOut o;
@@ -6943,6 +6946,7 @@ struct SceneUniforms
 	glm::vec4 cloudShadowB = glm::vec4(0.0f);
 	// Specular AA (docs/anti-aliasing-plan.md A6): x = strength (0 = off). Every
 	// fill site that leaves this zero keeps its image byte-identical.
+	// y = the albedo read's mip bias while MetalFX upscales (m_texMipBias), 0 otherwise.
 	glm::vec4 aaParams = glm::vec4(0.0f);
 	// CSM receiver depth bias (x = slope factor, y = minimum), from the
 	// project's ShadowSettings. Defaulted to the old shader literals so a fill
@@ -7070,6 +7074,46 @@ void MetalRenderer::Initialize(HE::Window* window)
 	m_primarySdlWindow = window->GetNativeWindow();
 
 	id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+	{
+		// The GPU choice (Thema 337): the Metal device whose id the settings named. The ids are the same ones the
+		// device list below builds (vendor stand-in : 0 : number among that vendor's devices), so what the settings
+		// page showed is what is found here. No match: the system's default device, as before.
+		const std::string want = HE::preferredGpuId();
+		HE::GpuSelection sel;
+		sel.requested = want;
+		sel.note = "the system's default graphics card";
+		if (!want.empty())
+		{
+			auto vendorIdOf = [](const std::string& v) -> uint32_t {
+				return v == "Apple" ? 0x106bu : v == "AMD" ? 0x1002u : v == "Intel" ? 0x8086u : v == "NVIDIA" ? 0x10deu : 0u; };
+			std::map<uint32_t, int> seen;
+			std::vector<HE::GpuInfo> ids;
+			NSArray<id<MTLDevice>>* all = MTLCopyAllDevices();
+			for (id<MTLDevice> dev in all)
+			{
+				std::string v = HE::gpuVendorFromText([[dev name] UTF8String]);
+				if (v.empty()) v = "Apple";
+				HE::GpuInfo g;
+				const uint32_t vid = vendorIdOf(v);
+				g.id = HE::makeGpuId(vid, 0, seen[vid]++);
+				ids.push_back(std::move(g));
+			}
+			const int idx = HE::findGpuIndex(ids, want);
+			if (idx >= 0)
+			{
+				device = all[static_cast<NSUInteger>(idx)];
+				sel.note = "the chosen graphics card (" + want + ")";
+				HE_LOG_INFO(RHI, "MetalRenderer: running on the chosen device %s", want.c_str());
+			}
+			else
+			{
+				sel.honored = false;
+				sel.note = "the chosen graphics card (" + want + ") was not found; the system's default graphics card runs instead";
+				HE_LOG_WARN(RHI, "MetalRenderer: %s", sel.note.c_str());
+			}
+		}
+		HE::setGpuSelection(sel);
+	}
 	if (!device)
 		throw std::runtime_error("MetalRenderer: MTLCreateSystemDefaultDevice failed");
 	m_device = (void*)CFBridgingRetain(device);
@@ -7150,6 +7194,38 @@ void MetalRenderer::Initialize(HE::Window* window)
 
 	HE_LOG_INFO(RHI, "%s",
 		(std::string("MetalRenderer: initialized on ") + [[device name] UTF8String]).c_str());
+
+	// The same facts for HE::GpuInfo (Thema 337). Apple GPUs share the system memory: the working-set
+	// limit macOS recommends for this device is the closest thing to a video memory size.
+	m_adapterInfo = HE::GpuInfo{};
+	m_adapterInfo.name   = [[device name] UTF8String];
+	m_adapterInfo.vendor = HE::gpuVendorFromText(m_adapterInfo.name);
+	if (m_adapterInfo.vendor.empty()) m_adapterInfo.vendor = "Apple";
+	m_adapterInfo.api    = "Metal";
+	m_adapterInfo.vramMB = static_cast<uint64_t>([device recommendedMaxWorkingSetSize]) / (1024ull * 1024ull);
+	{
+		// Every Metal device of this Mac (a MacBook Pro with two GPUs, an eGPU): the list a GPU choice is made from.
+		// Metal exposes no PCI ids, so the vendor's id stands in and the ordinal counts devices of that vendor.
+		auto vendorIdOf = [](const std::string& v) -> uint32_t {
+			return v == "Apple" ? 0x106bu : v == "AMD" ? 0x1002u : v == "Intel" ? 0x8086u : v == "NVIDIA" ? 0x10deu : 0u; };
+		m_adapterInfo.vendorId = vendorIdOf(m_adapterInfo.vendor);
+		std::vector<HE::GpuInfo> all;
+		std::map<uint32_t, int> seen;
+		NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
+		for (id<MTLDevice> dev in devices)
+		{
+			HE::GpuInfo g;
+			g.name   = [[dev name] UTF8String];
+			g.vendor = HE::gpuVendorFromText(g.name);
+			if (g.vendor.empty()) g.vendor = "Apple";
+			g.api      = "Metal";
+			g.vendorId = vendorIdOf(g.vendor);
+			g.id       = HE::makeGpuId(g.vendorId, 0, seen[g.vendorId]++);
+			g.vramMB   = static_cast<uint64_t>([dev recommendedMaxWorkingSetSize]) / (1024ull * 1024ull);
+			all.push_back(std::move(g));
+		}
+		HE::setGpuList(all);
+	}
 }
 
 void MetalRenderer::Shutdown()
@@ -7333,6 +7409,10 @@ void MetalRenderer::Shutdown()
 	if (m_fxaaPipeline)         { CFBridgingRelease(m_fxaaPipeline);         m_fxaaPipeline = nullptr; }
 	if (m_aaBlitPipeline)       { CFBridgingRelease(m_aaBlitPipeline);       m_aaBlitPipeline = nullptr; }
 	if (m_smaaPipeline)         { CFBridgingRelease(m_smaaPipeline);         m_smaaPipeline = nullptr; }
+	for (void** p : { &m_fsr1EasuPipeline, &m_fsr1RcasPipeline, &m_fsr1Sampler })
+		if (*p) { CFBridgingRelease(*p); *p = nullptr; }
+	m_fsr1Tried = false;   // a later init may build them again
+	DestroyFsr1Targets();
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
 	if (m_taaSharpenPipeline)   { CFBridgingRelease(m_taaSharpenPipeline);   m_taaSharpenPipeline = nullptr; }
@@ -7391,6 +7471,7 @@ void MetalRenderer::Shutdown()
 	if (m_whiteArrayTexture) { CFBridgingRelease(m_whiteArrayTexture); m_whiteArrayTexture = nullptr; }
 	if (m_linearSampler)   { CFBridgingRelease(m_linearSampler);   m_linearSampler = nullptr; }
 	if (m_materialSampler) { CFBridgingRelease(m_materialSampler); m_materialSampler = nullptr; }
+	if (m_worldSampler)    { CFBridgingRelease(m_worldSampler);    m_worldSampler = nullptr; }
 	if (m_noiseTexture)    { CFBridgingRelease(m_noiseTexture);    m_noiseTexture = nullptr; }
 	if (m_noiseSampler)    { CFBridgingRelease(m_noiseSampler);    m_noiseSampler = nullptr; }
 	if (m_skyEnvCube)      { CFBridgingRelease(m_skyEnvCube);      m_skyEnvCube = nullptr; }
@@ -8218,11 +8299,16 @@ void MetalRenderer::CreateScenePipeline()
 		sampDesc.magFilter = MTLSamplerMinMagFilterLinear;
 		sampDesc.mipFilter = MTLSamplerMipFilterLinear; // use baked mip chains (else level 0 only)
 		m_linearSampler = (void*)CFBridgingRetain([device newSamplerStateWithDescriptor:sampDesc]);
+		// The same sampler for the world's own textures (base colour of a mesh): the one
+		// texture quality may narrow without touching the shadow, sky or post samplers.
+		m_worldSampler = (void*)CFBridgingRetain([device newSamplerStateWithDescriptor:sampDesc]);
 		// The graph-material slots tile, as on every other backend (see the header).
 		sampDesc.sAddressMode = MTLSamplerAddressModeRepeat;
 		sampDesc.tAddressMode = MTLSamplerAddressModeRepeat;
 		sampDesc.rAddressMode = MTLSamplerAddressModeRepeat;
 		m_materialSampler = (void*)CFBridgingRetain([device newSamplerStateWithDescriptor:sampDesc]);
+		m_textureMinLod = 0.0f;   // both built with every level …
+		ApplyTextureQuality();    // … and narrowed at once if a quality was pushed before this ran
 
 		// 3D noise volume the sky's starFbm3/worleyFbm sample (clouds + nebula), built
 		// once on the CPU. RG16Unorm (R=value noise, G=Worley billows) + linear +
@@ -8870,26 +8956,25 @@ void MetalRenderer::EnsureRaytracingSupport()
 	// MetalFX (A5): asked ONCE, here — the answer cannot change while the app
 	// runs, and asking per frame would put a framework call in the hot path.
 	//
-	// OPT-IN (HE_METALFX=1) on purpose. The path is fully wired and the device
-	// reports support, but on this machine the scaler writes its result 1:1 into
-	// the corner of the output instead of upscaling — with the sizes verified
-	// correct in the log below (858x482 -> 1280x720). Until that is understood,
-	// reporting "supported" would hand users a visibly broken mode; reporting
-	// false makes the AA combo fall back to our own TAA, which works. The two
-	// open suspects are the descriptor's input-content properties
-	// (inputContentPropertiesEnabled + min/max scale) and this being a 27-beta
-	// behaviour — the same kind of beta trap MTLBinaryArchive turned out to be.
-	bool mfxDevice = false;
+	// It was opt-in while the scaler looked broken (its result sat in the corner of the output). The scaler was
+	// fine: the tonemap pass over the upscaled image had a scene-sized depth attachment under an output-sized colour
+	// one and drew into the corner only (m_mfxDepth). HE_METALFX=0 switches it off.
+	bool mfxDevice = false, mfxFrameGen = false;
 #if HE_HAS_METALFX
 	if (@available(macOS 13.0, *))
 		mfxDevice = [MTLFXTemporalScalerDescriptor supportsDevice:device];
+	if (@available(macOS 26.0, *))
+		mfxFrameGen = [MTLFXFrameInterpolatorDescriptor supportsDevice:device];
 #endif
-	const char* mfxOptIn = std::getenv("HE_METALFX");
-	m_mfxSupported = mfxDevice && mfxOptIn && *mfxOptIn && *mfxOptIn != '0';
+	const char* mfxOff = std::getenv("HE_METALFX");
+	const bool mfxWanted = !(mfxOff && *mfxOff == '0');
+	m_mfxSupported = mfxDevice && mfxWanted;
+	m_mfxFrameGen  = m_mfxSupported && mfxFrameGen;
 	HE_LOG_INFO(RHI, "%s", mfxDevice
 		? (m_mfxSupported
-			? "MetalRenderer: MetalFX temporal scaling ENABLED (HE_METALFX)"
-			: "MetalRenderer: MetalFX present but off — set HE_METALFX=1 to try it (see A5)")
+			? (m_mfxFrameGen ? "MetalRenderer: MetalFX temporal scaling and frame interpolation available"
+			                 : "MetalRenderer: MetalFX temporal scaling available (no frame interpolation: needs macOS 26)")
+			: "MetalRenderer: MetalFX present but off (HE_METALFX=0)")
 		: "MetalRenderer: MetalFX temporal scaling unavailable — the TAA mode covers it");
 }
 
@@ -14086,6 +14171,58 @@ void MetalRenderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 	m_specularAAStrength = s.specularAAStrength;
 }
 
+// Texture quality: Low / Medium keep the world's texture samplers off the finest one
+// or two mip levels, so a cooked chain reads blurrier and costs less bandwidth.
+// A sampler, not a re-upload, so a change at run time lands on the next frame and
+// nothing is invalidated. Two samplers carry it: the graph-material one
+// (m_materialSampler: landscape layers, material texture slots) and the world one
+// (m_worldSampler: the base colour of a mesh, skinned mesh, decal and blended
+// draw). The shared m_linearSampler stays as it is — the shadow map, sky
+// environment, AO, UI and post passes bind it and must not soften. A texture with a
+// single level is unaffected (the clamp lands on its only level). materialQuality is
+// kept (base class) and not acted on yet.
+void MetalRenderer::SetQualitySettings(const QualitySettings& s)
+{
+	IRenderer::SetQualitySettings(s);
+	ApplyTextureQuality();
+}
+
+void MetalRenderer::ApplyTextureQuality()
+{
+	const float minLod = TextureMinLodForQuality(m_quality.textureQuality);
+	// Before CreateScenePipeline there is nothing to narrow; it calls this once the
+	// samplers exist, so a quality pushed first is not lost.
+	if (!m_device || !m_materialSampler || !m_worldSampler || minLod == m_textureMinLod)
+		return;
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	auto build = [&](bool repeat) -> id<MTLSamplerState>
+	{
+		MTLSamplerDescriptor* d = [[MTLSamplerDescriptor alloc] init];
+		d.minFilter = MTLSamplerMinMagFilterLinear;
+		d.magFilter = MTLSamplerMinMagFilterLinear;
+		d.mipFilter = MTLSamplerMipFilterLinear;
+		if (repeat)
+		{
+			d.sAddressMode = MTLSamplerAddressModeRepeat;
+			d.tAddressMode = MTLSamplerAddressModeRepeat;
+			d.rAddressMode = MTLSamplerAddressModeRepeat;
+		}
+		d.lodMinClamp = minLod;
+		return [device newSamplerStateWithDescriptor:d];
+	};
+	id<MTLSamplerState> material = build(true);
+	id<MTLSamplerState> world    = build(false);
+	if (!material || !world) return;   // keep the old ones; the next push tries again
+	// In-flight encoders hold their own reference to the old states.
+	CFBridgingRelease(m_materialSampler);
+	CFBridgingRelease(m_worldSampler);
+	m_materialSampler = (void*)CFBridgingRetain(material);
+	m_worldSampler    = (void*)CFBridgingRetain(world);
+	m_textureMinLod   = minLod;
+	HE_LOG_INFO(RHI, "MetalRenderer: texture quality %d — material and world samplers start at mip level %.0f",
+	            m_quality.textureQuality, minLod);
+}
+
 // Bright-pass the HDR color then ping-pong blur (even pass count ends in
 // m_bloomColor[0]). Each fullscreen pass is its own encoder. Returns the result
 // texture, or nullptr if bloom is unavailable.
@@ -15906,10 +16043,11 @@ bool MetalRenderer::MetalFxActive() const
 void MetalRenderer::EnsureMetalFX(int inW, int inH, int outW, int outH)
 {
 #if HE_HAS_METALFX
-	if (m_mfxScaler && inW == m_mfxInW && inH == m_mfxInH &&
-	    outW == m_mfxOutW && outH == m_mfxOutH)
+	// A size one try was made for and failed (neither scaler could be made) is not retried every frame.
+	if (inW == m_mfxInW && inH == m_mfxInH && outW == m_mfxOutW && outH == m_mfxOutH)
 		return;
 	DestroyMetalFX();
+	m_mfxInW = inW; m_mfxInH = inH; m_mfxOutW = outW; m_mfxOutH = outH;
 	if (@available(macOS 13.0, *))
 	{
 		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
@@ -15920,9 +16058,21 @@ void MetalRenderer::EnsureMetalFX(int inW, int inH, int outW, int outH)
 		d.outputTextureFormat = kSceneColorFormat;
 		d.inputWidth   = inW;  d.inputHeight  = inH;
 		d.outputWidth  = outW; d.outputHeight = outH;
-		id<MTLFXTemporalScaler> scaler = [d newTemporalScalerWithDevice:device];
-		if (!scaler) return;
-		m_mfxScaler = (void*)CFBridgingRetain(scaler);
+		id<MTLFXTemporalScaler> temporal = [d newTemporalScalerWithDevice:device];
+		id<MTLFXSpatialScaler> spatial = nil;
+		if (!temporal && outW > inW)
+		{
+			MTLFXSpatialScalerDescriptor* sd = [[MTLFXSpatialScalerDescriptor alloc] init];
+			sd.colorTextureFormat  = kSceneColorFormat;
+			sd.outputTextureFormat = kSceneColorFormat;
+			sd.inputWidth   = inW;  sd.inputHeight  = inH;
+			sd.outputWidth  = outW; sd.outputHeight = outH;
+			sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModeHDR;   // linear, above 1 — the pre-tonemap image
+			spatial = [sd newSpatialScalerWithDevice:device];
+		}
+		if (!temporal && !spatial) return;
+		m_mfxScaler  = (void*)CFBridgingRetain(temporal ? (id)temporal : (id)spatial);
+		m_mfxSpatial = temporal == nil;
 
 		MTLTextureDescriptor* td = [MTLTextureDescriptor
 			texture2DDescriptorWithPixelFormat:kSceneColorFormat
@@ -15931,8 +16081,12 @@ void MetalRenderer::EnsureMetalFX(int inW, int inH, int outW, int outH)
 		                 MTLTextureUsageShaderWrite;   // the scaler writes it
 		td.storageMode = MTLStorageModePrivate;
 		m_mfxOutput = (void*)CFBridgingRetain([device newTextureWithDescriptor:td]);
-		m_mfxInW = inW; m_mfxInH = inH; m_mfxOutW = outW; m_mfxOutH = outH;
-		HE_LOG_INFO(RHI, "%s", ("MetalRenderer: MetalFX scaler " + std::to_string(inW) + "x"
+		td.pixelFormat = kDepthFormat;
+		td.usage       = MTLTextureUsageRenderTarget;
+		td.storageMode = [device supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeMemoryless : MTLStorageModePrivate;
+		m_mfxDepth  = (void*)CFBridgingRetain([device newTextureWithDescriptor:td]);
+		HE_LOG_INFO(RHI, "%s", ((m_mfxSpatial ? "MetalRenderer: MetalFX spatial scaler " : "MetalRenderer: MetalFX temporal scaler ")
+			+ std::to_string(inW) + "x"
 			+ std::to_string(inH) + " -> " + std::to_string(outW) + "x" + std::to_string(outH)
 			+ " (color " + std::to_string((int)((__bridge id<MTLTexture>)m_hdrColor).width) + "x"
 			+ std::to_string((int)((__bridge id<MTLTexture>)m_hdrColor).height) + ")").c_str());
@@ -15946,9 +16100,12 @@ void MetalRenderer::EnsureMetalFX(int inW, int inH, int outW, int outH)
 
 void MetalRenderer::DestroyMetalFX()
 {
+	DestroyMetalFxInterp();   // made for this scaler
 	if (m_mfxScaler) { CFBridgingRelease(m_mfxScaler); m_mfxScaler = nullptr; }
 	if (m_mfxOutput) { CFBridgingRelease(m_mfxOutput); m_mfxOutput = nullptr; }
+	if (m_mfxDepth)  { CFBridgingRelease(m_mfxDepth);  m_mfxDepth  = nullptr; }
 	m_mfxInW = m_mfxInH = m_mfxOutW = m_mfxOutH = 0;
+	m_mfxSpatial = false;
 	m_mfxReset = true;
 }
 
@@ -15960,17 +16117,26 @@ void* MetalRenderer::EncodeMetalFX(void* cmdBufPtr, void* sourceHdr, int inW, in
 	if (!m_mfxScaler || !m_mfxOutput) return nullptr;
 	if (@available(macOS 13.0, *))
 	{
+		if (m_mfxSpatial)
+		{
+			id<MTLFXSpatialScaler> spatial = (__bridge id<MTLFXSpatialScaler>)m_mfxScaler;
+			spatial.colorTexture  = (__bridge id<MTLTexture>)sourceHdr;
+			spatial.outputTexture = (__bridge id<MTLTexture>)m_mfxOutput;
+			spatial.inputContentWidth  = inW;
+			spatial.inputContentHeight = inH;
+			[spatial encodeToCommandBuffer:(__bridge id<MTLCommandBuffer>)cmdBufPtr];
+			return m_mfxOutput;
+		}
 		id<MTLFXTemporalScaler> scaler = (__bridge id<MTLFXTemporalScaler>)m_mfxScaler;
 		scaler.colorTexture  = (__bridge id<MTLTexture>)sourceHdr;
 		scaler.depthTexture  = (__bridge id<MTLTexture>)m_hdrDepth;
 		scaler.motionTexture = (__bridge id<MTLTexture>)m_velocityTex;
 		scaler.outputTexture = (__bridge id<MTLTexture>)m_mfxOutput;
-		// Which part of the input textures actually holds this frame. NOT
-		// optional: left unset the scaler copies the input 1:1 into the corner of
-		// the output instead of upscaling, which looks exactly like "the scene
-		// renders small in the top-left of a black frame".
+		// Which part of the input textures holds this frame: all of them.
 		scaler.inputContentWidth  = inW;
 		scaler.inputContentHeight = inH;
+		// Our depth is GL's ndc z: 0 at the near plane, not reversed.
+		scaler.depthReversed = NO;
 		// Our velocity texture holds "where this pixel moved TO", in UV units.
 		// MetalFX wants "where it came FROM", in input pixels — so the scale
 		// carries both the unit conversion AND the sign flip. Two constants, one
@@ -15992,6 +16158,94 @@ void* MetalRenderer::EncodeMetalFX(void* cmdBufPtr, void* sourceHdr, int inW, in
 	(void)cmdBufPtr; (void)sourceHdr; (void)inW; (void)inH; (void)outW; (void)outH;
 	return nullptr;
 #endif
+}
+
+// ─── MetalFX frame interpolation ────────────────────────────────────────────
+// The game window only (the editor's viewport is a texture, not a swapchain), with the display's sync on: the generated
+// frame and the real one then take two consecutive refreshes. 2x only — the interpolator makes one frame in between.
+bool MetalRenderer::FrameGenWanted() const
+{
+	return m_mfxFrameGen && m_frameGenWanted > 1 && m_vsync;
+}
+
+void MetalRenderer::DestroyMetalFxInterp()
+{
+	for (void** t : { &m_mfxInterp, &m_mfxPrev, &m_mfxGen, &m_fgLdr })
+		if (*t) { CFBridgingRelease(*t); *t = nullptr; }
+	m_mfxFgReset = true;
+	m_fgLastTime = 0.0;
+	m_fgRendered = m_fgGenerated = 0;   // the counters measure one stretch of frame generation
+	m_fgPresented->store(0, std::memory_order_relaxed);
+}
+
+void* MetalRenderer::EncodeMetalFxInterpolate(void* cmdBufPtr, int inW, int inH, int outW, int outH)
+{
+#if HE_HAS_METALFX
+	if (@available(macOS 26.0, *))
+	{
+		HE_PROFILE_SCOPE_N("Metal::MetalFXInterpolate");
+		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+		if (!m_mfxInterp)
+		{
+			MTLFXFrameInterpolatorDescriptor* d = [[MTLFXFrameInterpolatorDescriptor alloc] init];
+			d.scaler = (__bridge id<MTLFXTemporalScaler>)m_mfxScaler;   // it feeds the interpolator its history
+			d.colorTextureFormat = d.outputTextureFormat = kSceneColorFormat;
+			d.depthTextureFormat  = kDepthFormat;
+			d.motionTextureFormat = MTLPixelFormatRG16Float;
+			d.uiTextureFormat     = kSwapchainFormat;   // no UI texture: the UI is drawn onto both images afterwards
+			d.inputWidth  = inW;  d.inputHeight  = inH;
+			d.outputWidth = outW; d.outputHeight = outH;
+			id<MTLFXFrameInterpolator> fi = [d newFrameInterpolatorWithDevice:device];
+			if (!fi)
+			{
+				m_mfxFrameGen = false;   // the answer to "can it" was wrong: Capabilities stops offering it
+				HE_LOG_WARN(RHI, "%s", "MetalRenderer: MetalFX frame interpolator could not be created — frame generation off");
+				return nullptr;
+			}
+			auto make = [&](MTLPixelFormat fmt, MTLTextureUsage usage) {
+				MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:outW height:outH mipmapped:NO];
+				td.usage = usage; td.storageMode = MTLStorageModePrivate;
+				return (void*)CFBridgingRetain([device newTextureWithDescriptor:td]);
+			};
+			m_mfxInterp = (void*)CFBridgingRetain(fi);
+			m_mfxPrev   = make(kSceneColorFormat, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+			m_mfxGen    = make(kSceneColorFormat, fi.outputTextureUsage | MTLTextureUsageShaderRead);
+			m_fgLdr     = make(kSwapchainFormat, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+			m_mfxFgReset = true;
+			HE_LOG_INFO(RHI, "%s", "MetalRenderer: MetalFX frame interpolation on (2x)");
+		}
+		id<MTLFXFrameInterpolator> fi = (__bridge id<MTLFXFrameInterpolator>)m_mfxInterp;
+		fi.colorTexture     = (__bridge id<MTLTexture>)m_mfxOutput;
+		fi.prevColorTexture = (__bridge id<MTLTexture>)m_mfxPrev;
+		fi.depthTexture     = (__bridge id<MTLTexture>)m_hdrDepth;
+		fi.motionTexture    = (__bridge id<MTLTexture>)m_velocityTex;
+		fi.outputTexture    = (__bridge id<MTLTexture>)m_mfxGen;
+		fi.motionVectorScaleX = -static_cast<float>(inW);   // the scaler's convention (EncodeMetalFX)
+		fi.motionVectorScaleY = -static_cast<float>(inH);
+		fi.jitterOffsetX = -m_taaJitter.x;
+		fi.jitterOffsetY = -m_taaJitter.y;
+		fi.depthReversed = NO;
+		// The depth is GL's ndc z, whose kept half starts at 2fn/(f+n): that is its near plane (the upscalers' too).
+		const glm::mat4& P = m_renderWorld.camera.projection;
+		const float n = P[3][2] / (P[2][2] - 1.0f), f = P[3][2] / (P[2][2] + 1.0f);
+		const bool perspective = n > 0.0f && f > n;   // an orthographic camera has no such planes: the interpolator's defaults
+		fi.nearPlane    = perspective ? 2.0f * f * n / (f + n) : 0.1f;
+		fi.farPlane     = perspective ? f : 1000.0f;
+		fi.fieldOfView  = perspective ? glm::degrees(2.0f * std::atan(1.0f / P[1][1])) : 60.0f;
+		fi.aspectRatio  = static_cast<float>(outW) / static_cast<float>(std::max(outH, 1));
+		const double now = CACurrentMediaTime();
+		fi.deltaTime = m_fgLastTime > 0.0 ? static_cast<float>(std::clamp(now - m_fgLastTime, 0.001, 0.25)) : 1.0f / 60.0f;
+		m_fgLastTime = now;
+		fi.shouldResetHistory = m_mfxFgReset;
+		m_mfxFgReset = false;
+		[fi encodeToCommandBuffer:(__bridge id<MTLCommandBuffer>)cmdBufPtr];
+		std::swap(m_mfxOutput, m_mfxPrev);
+		return m_mfxGen;
+	}
+#else
+	(void)cmdBufPtr; (void)inW; (void)inH; (void)outW; (void)outH;
+#endif
+	return nullptr;
 }
 
 // Everything temporal needs the same two things — a jittered raster and a
@@ -16065,7 +16319,7 @@ void MetalRenderer::DestroyTaaTargets()
 // Fullscreen AA resolve of the tonemapped LDR image into the bound encoder's
 // target. This is the pass that FILLS that target, so it always draws — the AA
 // method only picks the pipeline (FXAA filter vs. straight blit).
-void MetalRenderer::EncodeFxaa(void* renderEncoderPtr, int width, int height)
+void MetalRenderer::EncodeFxaa(void* renderEncoderPtr, int width, int height, void* ldrOverride)
 {
 	const HE::AAMethod method = ActiveAAMethod();
 	// TAA already produced the finished image in its own pass; this slot only
@@ -16076,8 +16330,8 @@ void MetalRenderer::EncodeFxaa(void* renderEncoderPtr, int width, int height)
 	               : (method == HE::AAMethod::SMAA)                 ? m_smaaPipeline
 	                                                                : m_fxaaPipeline;
 	if (!pipeline || !m_ldrColor) return;
-	// The TAA slot reads its own output, everything else the tonemapped LDR.
-	void* source = (pipeline == m_taaSharpenPipeline) ? m_taaResolved : m_ldrColor;
+	// The TAA slot reads its own output, everything else the tonemapped LDR (or the generated frame's, ldrOverride).
+	void* source = (pipeline == m_taaSharpenPipeline) ? m_taaResolved : ldrOverride ? ldrOverride : m_ldrColor;
 	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)renderEncoderPtr;
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline];
 	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
@@ -16089,6 +16343,136 @@ void MetalRenderer::EncodeFxaa(void* renderEncoderPtr, int width, int height)
 	                                (pipeline == m_taaSharpenPipeline) ? m_aaSharpness : 0.0f,
 	                                0.0f };
 	[enc setFragmentBytes:&rcpFrame length:sizeof(rcpFrame) atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
+// ── FSR 1 (EASU + RCAS) for render scale < 1 without MetalFX ─────────────
+// HE::Fsr1::glsl (Vulkan's shaders with AMD's headers spliced in), translated to MSL once, at the first scaled frame.
+// gl_FragCoord shares Metal's top-left origin with the texture, so nothing is flipped.
+bool MetalRenderer::EnsureFsr1Pipelines()
+{
+	if (m_fsr1EasuPipeline && m_fsr1RcasPipeline) return true;
+	if (m_fsr1Tried) return false;
+	m_fsr1Tried = true;
+	const auto t0 = std::chrono::steady_clock::now();   // translated on the render thread: the first scaled frame pays it
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	NSError* err = nil;
+	// The fullscreen triangle of the AA slot; the FSR fragments read only [[position]], so it pairs with any of them.
+	id<MTLLibrary> vsLib = [device newLibraryWithSource:[NSString stringWithUTF8String:kFxaaMSL] options:nil error:&err];
+	id<MTLFunction> vs = vsLib ? [vsLib newFunctionWithName:@"fxaaVertex"] : nil;
+	auto build = [&](bool easu) -> id<MTLRenderPipelineState> {
+		const he::shaderc::Result r = he::shaderc::compile(HE::Fsr1::glsl(easu), he::shaderc::Stage::Fragment, he::shaderc::Target::Msl);
+		if (!r.ok)
+		{
+			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s not translated, render scale stays a bilinear stretch: %s",
+			            easu ? "EASU" : "RCAS", r.log.c_str());
+			return nil;
+		}
+		NSError* e = nil;
+		id<MTLLibrary> lib = [device newLibraryWithSource:[NSString stringWithUTF8String:r.source.c_str()] options:nil error:&e];
+		id<MTLFunction> fs = lib ? [lib newFunctionWithName:@"main0"] : nil;
+		if (!fs || !vs)
+		{
+			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s MSL compile failed: %s", easu ? "EASU" : "RCAS",
+			            e ? [[e localizedDescription] UTF8String] : "no entry point");
+			return nil;
+		}
+		MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+		d.vertexFunction   = vs;
+		d.fragmentFunction = fs;
+		d.colorAttachments[0].pixelFormat = kSwapchainFormat;
+		// RCAS runs in the AA slot (viewport / drawable pass, both carry depth); EASU in a pass of its own.
+		if (!easu) d.depthAttachmentPixelFormat = kDepthFormat;
+		id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:d error:&e];
+		if (!pso)
+			HE_LOG_WARN(RHI, "MetalRenderer: FSR 1 %s pipeline failed: %s", easu ? "EASU" : "RCAS",
+			            e ? [[e localizedDescription] UTF8String] : "unknown");
+		return pso;
+	};
+	id<MTLRenderPipelineState> easu = build(true);
+	id<MTLRenderPipelineState> rcas = easu ? build(false) : nil;
+	if (!easu || !rcas) return false;
+	MTLSamplerDescriptor* sd = [[MTLSamplerDescriptor alloc] init];
+	sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+	sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+	m_fsr1Sampler      = (void*)CFBridgingRetain([device newSamplerStateWithDescriptor:sd]);
+	m_fsr1EasuPipeline = (void*)CFBridgingRetain(easu);
+	m_fsr1RcasPipeline = (void*)CFBridgingRetain(rcas);
+	HE_LOG_INFO(RHI, "MetalRenderer: FSR 1 pipelines ready (GLSL -> MSL + compile, %.0f ms)",
+	            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+	return true;
+}
+
+void MetalRenderer::EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH)
+{
+	if (m_fsr1In && m_fsr1InW == renderW && m_fsr1InH == renderH && m_fsr1OutW == displayW && m_fsr1OutH == displayH)
+		return;
+	DestroyFsr1Targets();
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	auto make = [&](int w, int h) {
+		MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
+		                                                                              width:w height:h mipmapped:NO];
+		td.usage       = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+		td.storageMode = MTLStorageModePrivate;
+		return (void*)CFBridgingRetain([device newTextureWithDescriptor:td]);
+	};
+	m_fsr1In   = make(renderW, renderH);
+	m_fsr1Easu = make(displayW, displayH);
+	m_fsr1InW = renderW; m_fsr1InH = renderH; m_fsr1OutW = displayW; m_fsr1OutH = displayH;
+	HE_LOG_INFO(RHI, "MetalRenderer: FSR 1 (EASU + RCAS) %dx%d -> %dx%d", renderW, renderH, displayW, displayH);
+}
+
+void MetalRenderer::DestroyFsr1Targets()
+{
+	if (m_fsr1In)   { CFBridgingRelease(m_fsr1In);   m_fsr1In   = nullptr; }
+	if (m_fsr1Easu) { CFBridgingRelease(m_fsr1Easu); m_fsr1Easu = nullptr; }
+	m_fsr1InW = m_fsr1InH = m_fsr1OutW = m_fsr1OutH = 0;
+}
+
+void MetalRenderer::EncodeFsr1(void* cmdBufPtr, int renderW, int renderH, int displayW, int displayH)
+{
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	EnsureFsr1Targets(renderW, renderH, displayW, displayH);
+	// AMD's order: the AA resolve (FXAA / SMAA / TAA's sharpen / blit) at the render size first...
+	{
+		MTLRenderPassDescriptor* p = [MTLRenderPassDescriptor renderPassDescriptor];
+		p.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_fsr1In;
+		p.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+		p.colorAttachments[0].storeAction = MTLStoreActionStore;
+		p.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;   // render-sized, the AA pipelines carry depth
+		p.depthAttachment.loadAction  = MTLLoadActionDontCare;
+		p.depthAttachment.storeAction = MTLStoreActionDontCare;
+		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:p];
+		enc.label = @"FSR 1 input (AA)";
+		EncodeFxaa((__bridge void*)enc, renderW, renderH);
+		[enc endEncoding];
+	}
+	// ...then EASU to the display size.
+	MTLRenderPassDescriptor* p = [MTLRenderPassDescriptor renderPassDescriptor];
+	p.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_fsr1Easu;
+	p.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+	p.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:p];
+	enc.label = @"FSR 1 EASU";
+	const HE::Fsr1::EasuConstants con = HE::Fsr1::easu(float(renderW), float(renderH), float(renderW), float(renderH),
+	                                                   float(displayW), float(displayH));
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_fsr1EasuPipeline];
+	[enc setFragmentTexture:(__bridge id<MTLTexture>)m_fsr1In atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_fsr1Sampler atIndex:0];
+	[enc setFragmentBytes:&con length:sizeof(con) atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[enc endEncoding];
+}
+
+void MetalRenderer::EncodeFsr1Rcas(void* renderEncoderPtr)
+{
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)renderEncoderPtr;
+	const HE::Fsr1::RcasConstants con = HE::Fsr1::rcas(HE::Fsr1::rcasStops(m_aaSharpness));
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_fsr1RcasPipeline];
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
+	[enc setFragmentTexture:(__bridge id<MTLTexture>)m_fsr1Easu atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_fsr1Sampler atIndex:0];
+	[enc setFragmentBytes:&con length:sizeof(con) atIndex:0];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
 
@@ -16775,7 +17159,7 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 	                                        m_giGridCounts, m_giProbesPerRow, m_giIndirectIntensity);
 	[encoder setFragmentBytes:&giUniforms length:sizeof(giUniforms) atIndex:3];
 	BindMaterialPreambleSlots(renderEncoder, /*frameState=*/true);
-	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:0];
+	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 
 	constexpr int kMaxBones = 128;
 	std::vector<glm::mat4> boneScratch(kMaxBones, glm::mat4(1.0f));
@@ -17191,7 +17575,7 @@ void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewPr
 	}
 }
 
-void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
+void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int uiWidth, int uiHeight,
                                 MetalDeferredFrame* deferred,
                                 void* fogCmdBuf, void* fogScenePass)
 {
@@ -17210,7 +17594,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
 	                    static_cast<float>(width) / static_cast<float>(height),
 	                    &m_editorCamera);
 	ApplyRvtSwaps();
-	m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
+	m_extractor.extractUI(*m_world, static_cast<float>(uiWidth), static_cast<float>(uiHeight),
 	                      m_renderWorld);
 
 	// Jittered for TAA (no-op otherwise): the forward tail — sky, transparency,
@@ -17296,7 +17680,8 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
 	void* const defaultPipeline = m_scenePipeline;
 	[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)defaultPipeline];
 	[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
-	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:0];
+	// Slot 0 is the draw's base colour: the world sampler, which texture quality narrows.
+	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 
 	// CSM shadow-map array on slot 1 (filled by EncodeShadowMap). Always bound (the
 	// shader expects a texture2d_array); sampling is gated by scene.shadowEnabled.
@@ -17412,7 +17797,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
 	scene.cloudShadowB = m_cloudShadowTex ? m_cloudShadowParamsB : glm::vec4(0.0f);
 	// Specular AA (A6): valid in this forward pass — it shades from the
 	// fragment's own interpolated normal. 0 = off, image identical to before.
-	scene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, 0.0f, 0.0f, 0.0f);
+	scene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, TexMipBias(width), 0.0f, 0.0f);
 	// Clustered point/spot lights (Thema 117): ONE build serves the built-in
 	// fragmentMain (gate in scene.clusterParams), the forward graph materials
 	// (fragmentClustered, gate in matLight.clusterParams below) and the
@@ -18022,7 +18407,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height,
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_sceneBlendPipeline];
 		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
 		[encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:0];
-		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:0];
+		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 		[encoder setFragmentTexture:(__bridge id<MTLTexture>)m_shadowDepthTex atIndex:1]; // CSM array; sampling gated by shadowEnabled
 		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:1];
 		[encoder setFragmentTexture:(__bridge id<MTLTexture>)m_skyEnvCube atIndex:2];
@@ -18118,6 +18503,7 @@ void MetalRenderer::FillMaterialLighting(HE::MaterialShaderLibrary::Lighting& ma
 	matLight.giRefl[2] = m_fwdReflGiTex ? 1.0f : 0.0f;
 	matLight.giRefl[3] = m_giReflBlurFloor; // resolution blur floor (deferred composite)
 	matLight.giParams[2] = giActive ? 1.0f : 0.0f;
+	matLight.giParams[3] = TexMipBias(width);   // graph materials' texture reads (HE_TEX_BIAS)
 	// Full light window for heLitP() — same first-8 order as the built-in
 	// PBR shaders. Shared fill (HE::FillMaterialLightWindow); it also writes
 	// the per-light atlas layer into lightParams[i].y when the local shadow
@@ -18503,7 +18889,7 @@ void MetalRenderer::EncodeDecals(void* renderEncoder, int width, int height)
 		[encoder setVertexBytes:&du length:sizeof(du) atIndex:0];
 		[encoder setFragmentBytes:&du length:sizeof(du) atIndex:0];
 		[encoder setFragmentTexture:(__bridge id<MTLTexture>)(tex ? tex : m_dummyTexture) atIndex:0];
-		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:0];
+		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 		[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:36];
 		++m_counters.draws;
 	}
@@ -19467,7 +19853,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	void* const defaultPipeline = m_gbufferPipeline;
 	[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)defaultPipeline];
 	[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
-	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:0];
+	// Slot 0 is the draw's base colour: the world sampler, which texture quality narrows.
+	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 
 #if defined(HE_HAVE_SHADERC)
 	// Minimal lighting ABI for the G-buffer stage: graph bodies may read the
@@ -19490,6 +19877,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		matLight.ambient[0]  = am.r;          matLight.ambient[1]  = am.g;          matLight.ambient[2]  = am.b;
 		matLight.giParams[0] = static_cast<float>(width);
 		matLight.giParams[1] = static_cast<float>(height);
+		matLight.giParams[3] = TexMipBias(width);   // graph materials' texture reads (HE_TEX_BIAS)
 		// The floating origin: a graph's World Position is evaluated HERE on the deferred path (FillMaterialLightWindow, which
 		// sets it for the lit passes, is not called for this reduced block).
 		matLight.worldOrigin[0] = static_cast<float>(m_renderWorld.worldOrigin.x);
@@ -19519,7 +19907,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// matters here — the G-buffer writes attributes, it does not shade.
 	{
 		SceneUniforms gbScene{};
-		gbScene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, 0.0f, 0.0f, 0.0f);
+		gbScene.aaParams = glm::vec4(m_specularAA ? m_specularAAStrength : 0.0f, TexMipBias(width), 0.0f, 0.0f);
 		[encoder setFragmentBytes:&gbScene length:sizeof(gbScene) atIndex:0];
 	}
 
@@ -20224,6 +20612,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		flushPass("SSAO");   // detailed: commit the GIProbes command buffer (empty if GI off)
 
 		const bool offscreen = isPrimary && m_viewportReqW > 0 && m_viewportReqH > 0;
+		void* fgLdr = nullptr;   // this frame's interpolated image, tonemapped: the first of the two presents (null = one present)
+		bool  fsr1Frame = false; // FSR 1 scaled this frame: the AA slot draws RCAS over m_fsr1Easu instead of FXAA
 		if (sceneWork)
 		{
 			// Output size (what the user sees) vs. RENDER size (what the scene is
@@ -20271,16 +20661,22 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// pixel evenly in few frames, where a random offset clumps and a
 			// regular grid re-aliases. Chosen BEFORE anything builds a matrix,
 			// because every rasterising pass this frame must share one offset.
+			bool mfxFrame = false;
 			if (TemporalActive())
 			{
 				EnsureTaaTargets(sceneW, sceneH);
+				// Which MetalFX scaler this size gets is settled before the frame is rasterised: the spatial one
+				// (the temporal one stops at 3x per axis) wants no jitter, a jittered frame upscaled without history shimmers.
+				mfxFrame = MetalFxActive();
+				if (mfxFrame) EnsureMetalFX(sceneW, sceneH, outW, outH);
 				auto halton = [](uint32_t i, uint32_t base) {
 					float f = 1.0f, r = 0.0f;
 					while (i > 0) { f /= static_cast<float>(base); r += f * (i % base); i /= base; }
 					return r;
 				};
 				const uint32_t n = (m_taaFrameIndex % 8u) + 1u;
-				m_taaJitter = glm::vec2(halton(n, 2) - 0.5f, halton(n, 3) - 0.5f);
+				m_taaJitter = (mfxFrame && m_mfxSpatial) ? glm::vec2(0.0f)
+				                                         : glm::vec2(halton(n, 2) - 0.5f, halton(n, 3) - 0.5f);
 				++m_taaFrameIndex;
 			}
 			else if (m_taaHistory && !m_rawCapture)
@@ -20293,6 +20689,23 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				DestroyTaaTargets();
 				DestroyMetalFX();
 				m_taaJitter = glm::vec2(0.0f);
+			}
+			// Below the display size the image is scaled up by MetalFX (when it is the AA method and a scaler exists) or
+			// else by FSR 1 (the 30.11. contract); without either it is the old bilinear stretch of the AA slot.
+			// HE_FSR1=0: the old bilinear stretch, the witness's control.
+			static const bool s_noFsr1 = [] { const char* e = std::getenv("HE_FSR1"); return e && *e == '0'; }();
+			const bool mfxScaled  = mfxFrame && m_mfxScaler;
+			const bool fsr1Scaled = !mfxScaled && !s_noFsr1 && (sceneW < outW || sceneH < outH) && EnsureFsr1Pipelines();
+			if (!fsr1Scaled && m_fsr1In) DestroyFsr1Targets();
+			// Either way texture reads pick the mip for the display pixel, not the render one: log2(render / display),
+			// without AMD's extra -1 for its temporal upscaler (FSR 1 contract; XeSS does the same). 0 at native size.
+			// HE_MFX_MIPBIAS=0 is the control.
+			m_texMipBias = 0.0f; m_texMipBiasW = 0;
+			static const bool s_noMipBias = [] { const char* e = std::getenv("HE_MFX_MIPBIAS"); return e && *e == '0'; }();
+			if ((mfxScaled || fsr1Scaled) && sceneW < outW && !s_noMipBias)
+			{
+				m_texMipBias  = IRenderer::UpscaleMipBias(uint32_t(sceneW), uint32_t(outW)) + 1.0f;
+				m_texMipBiasW = sceneW;
 			}
 			const bool deferredTile = deferredActive && m_deferredTileMode;
 			// SSR: deferred TILE mode traces the stored G-buffer + this frame's
@@ -20597,7 +21010,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				[cmdBuf renderCommandEncoderWithDescriptor:hdrPass];
 			{
 				HE_PROFILE_SCOPE_N("Metal::EncodeScene");
-				EncodeScene((__bridge void*)sceneEncoder, sceneW, sceneH,
+				EncodeScene((__bridge void*)sceneEncoder, sceneW, sceneH, outW, outH,
 				            deferredActive ? &deferredFrame : nullptr,
 				            m_fogFrameActive ? (__bridge void*)cmdBuf : nullptr,
 				            m_fogFrameActive ? (__bridge void*)hdrPass : nullptr);
@@ -20760,31 +21173,53 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			const int postW = mfxHdr ? outW : sceneW;
 			const int postH = mfxHdr ? outH : sceneH;
 
+			// MetalFX frame generation (the game's window; docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md): the frame
+			// between the previous real one and this one, tonemapped below like the real one.
+			void* const fgHdr = (mfxHdr && !m_mfxSpatial && isPrimary && !offscreen && !m_captureOnly && FrameGenWanted())
+			                        ? EncodeMetalFxInterpolate((__bridge void*)cmdBuf, sceneW, sceneH, outW, outH) : nullptr;
+			if (!fgHdr && m_mfxInterp)
+			{
+				DestroyMetalFxInterp();   // switched off (or no longer possible): its textures go
+				HE_LOG_INFO(RHI, "%s", "MetalRenderer: MetalFX frame interpolation off");
+			}
+
 			// Tonemap HDR → LDR intermediate; FXAA reads it next (for both the editor
 			// viewport and the direct-to-drawable path). m_hdrDepth is a DontCare
-			// depth so the (depth-carrying) tonemap pipeline stays valid.
+			// depth so the (depth-carrying) tonemap pipeline stays valid — unless the
+			// image is output-sized: then it is m_mfxDepth (a pass draws into the
+			// intersection of its attachments, m_hdrDepth is scene-sized).
 			EnsureLdrTarget(postW, postH);
+			auto tonemapTo = [&](void* ldr, void* hdr, const char* passName)
 			{
 				MTLRenderPassDescriptor* tmPass = [MTLRenderPassDescriptor renderPassDescriptor];
-				tmPass.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_ldrColor;
+				tmPass.colorAttachments[0].texture     = (__bridge id<MTLTexture>)ldr;
 				tmPass.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
 				tmPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-				tmPass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;
+				tmPass.depthAttachment.texture     = (__bridge id<MTLTexture>)(mfxHdr ? m_mfxDepth : m_hdrDepth);
 				tmPass.depthAttachment.loadAction  = MTLLoadActionDontCare;
 				tmPass.depthAttachment.storeAction = MTLStoreActionDontCare;
-				ftAttachPass((__bridge void*)tmPass, "Tonemap");
+				ftAttachPass((__bridge void*)tmPass, passName);
 				id<MTLRenderCommandEncoder> tmEncoder =
 					[cmdBuf renderCommandEncoderWithDescriptor:tmPass];
-				// The upscaled image when MetalFX ran, else the DoF result or the
-				// plain scene HDR — never the raw m_hdrColor once DoF rewrote it.
-				EncodeTonemap((__bridge void*)tmEncoder, mfxHdr ? mfxHdr : sceneHdr);
+				EncodeTonemap((__bridge void*)tmEncoder, hdr);
 				[tmEncoder endEncoding];
+			};
+			// The upscaled image when MetalFX ran, else the DoF result or the
+			// plain scene HDR — never the raw m_hdrColor once DoF rewrote it.
+			tonemapTo(m_ldrColor, mfxHdr ? mfxHdr : sceneHdr, "Tonemap");
+			if (fgHdr)
+			{
+				tonemapTo(m_fgLdr, fgHdr, "Tonemap (generated)");
+				fgLdr = m_fgLdr;
 			}
 
 			// Temporal accumulation on the tonemapped image (A3). No-op unless
 			// TAA is the active mode; the AA-resolve slot below then reads
 			// m_taaResolved instead of m_ldrColor.
 			EncodeTaa((__bridge void*)cmdBuf, postW, postH);
+			// FSR 1: the AA resolve at the render size, then EASU to the output size; RCAS takes the AA slot below.
+			fsr1Frame = fsr1Scaled && !mfxHdr;
+			if (fsr1Frame) EncodeFsr1((__bridge void*)cmdBuf, postW, postH, outW, outH);
 
 			// FXAA LDR → offscreen viewport texture (shown by the editor).
 			if (offscreen)
@@ -20801,7 +21236,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					[cmdBuf renderCommandEncoderWithDescriptor:fxPass];
 				// Source resolution, not output: the spatial filters step in
 				// TEXELS of the image they read.
-				EncodeFxaa((__bridge void*)fxEncoder, postW, postH);
+				if (fsr1Frame) EncodeFsr1Rcas((__bridge void*)fxEncoder);
+				else           EncodeFxaa((__bridge void*)fxEncoder, postW, postH);
 				// UI is laid out in OUTPUT pixels — it is drawn onto the viewport
 				// texture after the rescale, so a render scale must not reach it
 				// (or every widget would be placed as if the screen were smaller).
@@ -20845,8 +21281,30 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				drawable = [layer nextDrawable];
 			}
 		}
-		if (drawable)
+		// With frame generation two images go out per rendered frame: the interpolated one first (fgLdr), then the real one.
+		// Each is the same pass over its own tonemapped image — AA, then the in-game UI, which is laid out for the screen and
+		// so is drawn onto both images and never interpolated — and the real one also gets the overlay.
+		static const bool s_fgStats = [] { const char* e = std::getenv("HE_MFX_FG_STATS"); return e && *e == '1'; }();
+		id<MTLCommandBuffer> fgFirstBuf = nil;   // the frame's first buffer when frame generation split it (GPU frame time)
+		for (int shown = fgLdr ? 0 : 1; drawable && shown < 2; ++shown)
 		{
+			const bool generated = shown == 0;
+			if (shown == 1 && fgLdr)
+			{
+				// The held drawable went out with the generated image. The scene and that image are committed BEFORE the
+				// wait for the next drawable (which frees only when the previous real frame reaches the screen): one buffer
+				// for the whole frame left the GPU idle through that wait, so each rendered frame took three refreshes
+				// instead of two (60 Hz MacBook Air, visible window: 39 shown vs 57 without FG).
+				if (!detailed)
+				{
+					[cmdBuf commit];
+					fgFirstBuf = cmdBuf;
+					cmdBuf     = [queue commandBuffer];
+				}
+				HE_PROFILE_SCOPE_N("Metal::NextDrawable");
+				drawable = [layer nextDrawable];
+				if (!drawable) break;
+			}
 			MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
 			pass.colorAttachments[0].texture     = drawable.texture;
 			pass.colorAttachments[0].loadAction  = MTLLoadActionClear;
@@ -20864,7 +21322,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 
 			// Direct-to-window (game/no editor viewport): FXAA the tonemapped LDR → drawable.
 			if (isPrimary && !offscreen)
-				EncodeFxaa((__bridge void*)encoder, pw, ph);
+			{
+				if (fsr1Frame) EncodeFsr1Rcas((__bridge void*)encoder);   // never with fgLdr: that needs MetalFX
+				else           EncodeFxaa((__bridge void*)encoder, pw, ph, generated ? fgLdr : nullptr);
+			}
 
 			// ── In-Game UI ──────────────────────────────────────────────────
 			if (isPrimary && !offscreen)
@@ -20900,7 +21361,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			}
 
 			// ── Overlay (ImGui) ─────────────────────────────────────────────
-			if (isPrimary && m_overlayCallback)
+			if (isPrimary && m_overlayCallback && !generated)
 			{
 				[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
 				MetalOverlayContext ctx{
@@ -20914,6 +21375,25 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 
 			[encoder endEncoding];
 			[cmdBuf presentDrawable:drawable];
+			if (fgLdr)
+			{
+				// What the display took, counted by it (a presented drawable has a time), against what was drawn.
+				// Only with the stats switch: the handler is a block allocation per drawable that nobody reads otherwise.
+				if (s_fgStats)
+				{
+					std::shared_ptr<std::atomic<uint64_t>> presented = m_fgPresented;
+					[drawable addPresentedHandler:^(id<MTLDrawable> d) { if (d.presentedTime > 0.0) presented->fetch_add(1, std::memory_order_relaxed); }];
+				}
+				++(generated ? m_fgGenerated : m_fgRendered);
+			}
+		}
+		if (fgLdr && m_fgRendered % 240 == 0)
+		{
+			if (s_fgStats)
+				HE_LOG_INFO(RHI, "MetalRenderer: frames (FG on): %llu generated / %llu rendered = %.2f; the display took %llu drawables",
+				            static_cast<unsigned long long>(m_fgGenerated), static_cast<unsigned long long>(m_fgRendered),
+				            double(m_fgGenerated) / double(std::max<uint64_t>(m_fgRendered, 1)),
+				            static_cast<unsigned long long>(m_fgPresented->load(std::memory_order_relaxed)));
 		}
 
 		// Upload ring: this frame's chunks go back once the GPU finished the
@@ -20954,7 +21434,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
 				IRenderer::FrameGpuStats fs;
-				const double s0 = cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
 				if (s1 > s0) fs.gpuFrameMs = (s1 - s0) * 1000.0;
 				const double toMs = shared->gpuTicksToMs.load(std::memory_order_relaxed);
 				if (toMs > 0.0 && count > 0)
@@ -20997,7 +21477,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<MetalGpuTimerShared> shared = m_gpuTimer;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
 				if (s1 > s0)
 				{
 					IRenderer::FrameGpuStats fs;
@@ -21014,7 +21494,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<std::atomic<double>> sink = m_gpuFrameMs;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
 				if (s1 > s0) sink->store((s1 - s0) * 1000.0, std::memory_order_relaxed);
 			}];
 		}
@@ -21089,6 +21569,7 @@ IRenderer::FrameGpuStats MetalRenderer::GetFrameGpuStats() const
 	s.visibleObjects  = m_counters.visible;
 	s.totalObjects    = m_counters.total;
 	s.occlusionCulled = m_counters.occlusionCulled;
+	s.framesShown     = m_mfxInterp ? 2 : 1;   // the interpolator exists while a generated frame goes out with every real one
 	return s;
 }
 
@@ -21477,7 +21958,10 @@ IRenderer::Capabilities MetalRenderer::GetCapabilities() const
 	// MetalFX rides on the same velocity buffer, so it inherits the same gate on
 	// top of the device/OS check made at Initialize.
 	c.supportsMetalFX    = m_mfxSupported && c.supportsTemporalAA;
+	// Frame interpolation (macOS 26) takes the temporal scaler's images: the same gate, and the game window's swapchain.
+	c.maxFrameGeneration = c.supportsMetalFX && m_mfxFrameGen ? 2 : 1;
 #endif
+	c.supportsRenderScale = true;   // the scene targets are sized by AntiAliasingSettings::renderScale
 	return c;
 }
 

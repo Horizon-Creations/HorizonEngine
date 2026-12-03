@@ -1,4 +1,5 @@
 #pragma once
+#include <Types/TypeRegistry.h>   // kPhysicsContactStruct
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/ScriptContext.h>
@@ -23,14 +24,8 @@ struct CollisionSystem
     // entity id → the HorizonCode Entity-class instance on it (EntityHost).
     using HcInstanceMap = std::unordered_map<uint32_t, HorizonCode::InstanceId>;
 
-    // Drain all four queues and deliver each contact to BOTH entities of the
-    // pair, in both frontends.
-    //
-    // Lua/Python keep receiving onCollisionEnter/Exit for BLOCKING and TRIGGER
-    // contacts alike — that is what they always did, and narrowing it now would
-    // silently break existing scripts. onBeginOverlap/onEndOverlap are the new,
-    // trigger-only pair. HorizonCode has the two apart from the start:
-    // OnHit/OnHitEnd for blocking, OnBeginOverlap/OnEndOverlap for triggers.
+    // Drain all four contact queues and deliver each contact to BOTH entities of
+    // the pair, in every frontend; then the broken joints and the water events.
     //
     // `world` is what makes an event's two entity ids checkable, and it is
     // MANDATORY — a reference, second, where it cannot be left out. It was a
@@ -68,25 +63,49 @@ struct CollisionSystem
             return world.registry().valid(static_cast<Entity>(id));
         };
 
-        // Both directions of one pair, for one kind of contact.
+        // Both directions of one pair, for one kind of contact. Every frontend
+        // hears the same four events (Physics.Body): onCollisionEnter(other,
+        // contact) / onCollisionExit(other) for a blocking contact,
+        // onBeginOverlap / onEndOverlap(other) for a trigger. Lua and Python get
+        // them through callRpc, the Contact as a table / dict.
+        // An entity a script is handed is an Engine.Entity (other:hasTag("Coin")),
+        // not a number: the Value says which handle it is.
+        auto entityArg = [](uint32_t e)
+        {
+            HorizonCode::Value v = HorizonCode::Value::ofInt(static_cast<int>(e));
+            v.typeName = "handle:Entity";
+            return v;
+        };
         auto deliver = [&](const PhysicsWorld::CollisionEvent& ev, bool overlap, bool begin)
         {
             if (!alive(ev.entityA) || !alive(ev.entityB)) return;
 
             auto one = [&](uint32_t self, uint32_t other)
             {
+                const HorizonCode::Value otherV = entityArg(other);
+                // The contact is seen from `self`: the event's normal points A → B,
+                // so it flips when self is B.
+                HorizonCode::Value contact;
+                if (!overlap && begin)
+                {
+                    const float sign = self == ev.entityA ? 1.0f : -1.0f;
+                    contact = HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
+                    if (contact.items.size() == 4)
+                    {
+                        contact.items[0] = HorizonCode::Value::ofVec3(ev.point);
+                        contact.items[1] = HorizonCode::Value::ofVec3(ev.normal * sign);
+                        contact.items[2] = HorizonCode::Value::ofVec3(ev.relativeVelocity * sign);
+                        contact.items[3] = HorizonCode::Value::ofFloat(ev.impulse);   // a magnitude: no side
+                    }
+                }
                 if (scripts)
                 {
                     const auto it = instances.find(self);
                     if (it != instances.end())
                     {
-                        if (begin) scripts->callOnCollisionEnter(it->second, other);
-                        else       scripts->callOnCollisionExit(it->second, other);
-                        if (overlap)
-                        {
-                            if (begin) scripts->callOnBeginOverlap(it->second, other);
-                            else       scripts->callOnEndOverlap(it->second, other);
-                        }
+                        if (overlap) scripts->callRpc(it->second, begin ? "onBeginOverlap" : "onEndOverlap", { otherV });
+                        else if (begin) scripts->callRpc(it->second, "onCollisionEnter", { otherV, contact });
+                        else scripts->callRpc(it->second, "onCollisionExit", { otherV });
                     }
                 }
                 if (runtime)
@@ -96,8 +115,8 @@ struct CollisionSystem
                     {
                         if (overlap) begin ? runtime->fireOnBeginOverlap(it->second, other)
                                            : runtime->fireOnEndOverlap(it->second, other);
-                        else         begin ? runtime->fireOnHit(it->second, other)
-                                           : runtime->fireOnHitEnd(it->second, other);
+                        else if (begin) runtime->fireOnCollisionEnter(it->second, other, contact);
+                        else            runtime->fireOnCollisionExit(it->second, other);
                     }
                 }
             };
@@ -109,6 +128,58 @@ struct CollisionSystem
         for (const auto& ev : physics.pollCollisionExit())  deliver(ev, false, false);
         for (const auto& ev : physics.pollOverlapEnter())   deliver(ev, true,  true);
         for (const auto& ev : physics.pollOverlapExit())    deliver(ev, true,  false);
+
+        // Physics.Joint's OnJointBroken, drained here for the same reason, and
+        // delivered like the water events: the Game Instance, the level script,
+        // the classes on both entities, every Lua/Python instance.
+        for (const PhysicsWorld::CollisionEvent& ev : physics.pollJointBroken())
+        {
+            if (!alive(ev.entityA) || !alive(ev.entityB)) continue;
+            if (runtime)
+            {
+                auto fire = [&](HorizonCode::InstanceId inst)
+                { if (inst) runtime->fireOnJointBroken(inst, ev.entityA, ev.entityB); };
+                fire(runtime->gameInstance());
+                fire(world.levelScriptInstance());
+                for (const uint32_t e : { ev.entityA, ev.entityB })
+                    if (const auto it = hcInstances.find(e); it != hcInstances.end()) fire(it->second);
+            }
+            if (scripts)
+            {
+                const std::vector<HorizonCode::Value> args = { entityArg(ev.entityA), entityArg(ev.entityB) };
+                for (const auto& [entityId, inst] : instances) scripts->callRpc(inst, "onJointBroken", args);
+            }
+        }
+
+        // World.Water's OnEnterWater / OnLeaveWater, drained here for the reason the
+        // contacts are. The event names its entity, so it is not only that entity's:
+        // like an anti-cheat report (AntiCheatEvents) it reaches the Game Instance,
+        // the level script and the class on the entity, and every Lua/Python
+        // instance hears every one (onEnterWater(self, entity, speed, position)).
+        for (const PhysicsWorld::WaterEvent& ev : physics.pollWaterEvents())
+        {
+            if (!alive(ev.entity)) continue;
+            const char* hook = ev.entered ? "onEnterWater" : "onLeaveWater";
+            if (runtime)
+            {
+                auto fire = [&](HorizonCode::InstanceId inst)
+                {
+                    if (!inst) return;
+                    ev.entered ? runtime->fireOnEnterWater(inst, ev.entity, ev.speed, ev.position)
+                               : runtime->fireOnLeaveWater(inst, ev.entity, ev.speed, ev.position);
+                };
+                fire(runtime->gameInstance());
+                fire(world.levelScriptInstance());
+                const auto it = hcInstances.find(ev.entity);
+                if (it != hcInstances.end()) fire(it->second);
+            }
+            if (scripts)
+            {
+                const std::vector<HorizonCode::Value> args = {
+                    entityArg(ev.entity), HorizonCode::Value::ofFloat(ev.speed), HorizonCode::Value::ofVec3(ev.position) };
+                for (const auto& [entityId, inst] : instances) scripts->callRpc(inst, hook, args);
+            }
+        }
     }
 
     // The pre-HorizonCode spelling: Lua/Python only, no HorizonCode runtime.

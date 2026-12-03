@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <cstdint>
 
-// Advances the script timers (HE::api::timer) by one frame and delivers every
+// Advances the script timers (HE::impl::timer) by one frame and delivers every
 // timer that came due. Sibling of CollisionSystem and AnimationNotifySystem,
 // built the same way and for the same reason: ONE dispatch entry point that
 // serves every frontend at once, called from both applications.
@@ -15,14 +15,15 @@
 // game polled the timers and fired OnTimer at its GameInstance; the editor's
 // play mode never polled them at all, so a timer.after in a graph worked in the
 // shipped build and did nothing in the preview — and neither application told
-// the Lua/Python scripts anything, although horizon.timer.after was already
+// the Lua/Python scripts anything, although the timer rows were already
 // theirs to call. This is the one place all of that happens now.
 //
 // Two receivers, in this order:
-//   1. the HorizonCode GameInstance (OnTimer, carrying the handle),
-//   2. every Lua/Python script instance of the session (onTimer / on_timer).
-// Every receiver hears every timer: the handle is how a script tells its own
-// from the rest, exactly the arrangement fs.watch and the HTTP ticket have.
+//   1. the HorizonCode GameInstance (OnTimer, carrying the Timer),
+//   2. every Lua/Python script instance of the session: onTimer(self, timer)
+//      with an Engine.Timer, through callRpc like every public event.
+// Every receiver hears every timer: the Timer is how a script tells its own
+// from the rest (timer == mine), the arrangement the HTTP request has too.
 struct TimerSystem
 {
     // entity id → the Lua/Python script instance on it.
@@ -36,9 +37,9 @@ struct TimerSystem
                         HorizonCode::Runtime* runtime,
                         ScriptContext* scripts, const InstanceMap* instances)
     {
-        HE::api::timer::poll(dtSeconds);
+        HE::impl::timer::poll(dtSeconds);
         int fired = 0, handle = 0;
-        while (HE::api::timer::takeFired(handle))
+        while (HE::impl::timer::takeFired(handle))
         {
             ++fired;
             if (runtime)
@@ -46,7 +47,7 @@ struct TimerSystem
                     runtime->fireOnTimer(gi, 0, handle);
             if (scripts && instances)
                 for (const auto& [entityId, inst] : *instances)
-                    scripts->callOnTimer(inst, handle);
+                    scripts->callRpc(inst, "onTimer", { HorizonCode::timerValue(handle) });
         }
         return fired;
     }

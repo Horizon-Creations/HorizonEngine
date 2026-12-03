@@ -1,0 +1,34 @@
+          <p>
+            One playing sound, as <code>play</code> or <code>playAt</code> answers it:
+            <code>s:setVolume(0.5)</code> in Lua, <code>s.setVolume(0.5)</code> in
+            Python. On an invalid Sound (one that never started, or was stopped)
+            every function does nothing and answers <code>false</code>, 0, or 1 for
+            the pitch.
+          </p>
+          <ul>
+            <li>
+              <strong>Stop what you start.</strong> A sound that finishes on its own
+              is no longer playing, but the engine keeps it, with its own copy of the
+              clip, until it is stopped: fifty finished one-shots are fifty held
+              voices. For sounds fired again and again (footsteps, shots) call
+              <code>stop()</code> on the previous Sound before playing the next, or
+              <code>Playback.stopAll</code> at a natural break.
+            </li>
+            <li>
+              <strong>Transport.</strong> <code>isPlaying</code> is
+              <code>false</code> both for a paused and for a finished sound;
+              <code>isPaused</code> tells them apart. <code>seek</code> clamps to
+              the clip (5 s into a 1 s clip lands at 1 s, −2 at 0) and works while
+              paused; <code>time</code> stands still while paused.
+            </li>
+            <li>
+              <strong>Values are not clamped</strong>, with one exception: a
+              volume above 1 amplifies, while a pitch of 0 or below is ignored and
+              the old pitch stays. A Sound's volume is its own gain, not a bus
+              volume (<a href="#Audio-Mixer">Audio.Mixer</a>).
+            </li>
+            <li>
+              <code>setPosition</code> only matters for a sound started with
+              <code>playAt</code>.
+            </li>
+          </ul>

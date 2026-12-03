@@ -209,6 +209,13 @@ struct Model
     std::function<bool(int outNode, int outPin, int inNode, int inPin)> connect;
 
     // ── Optional ──
+    // A node's family mark (HorizonCode Design B, Thema 360): a stripe of this
+    // colour down the left edge of the header (0 = none) and a short tag at its
+    // right end ("RND", "PHY"). Both say where the node comes from without a
+    // second node or a coloured header that would clash with the header colours'
+    // own meaning (events red, functions purple).
+    std::function<ImU32(int id)>       headerStripe;
+    std::function<std::string(int id)> headerTag;
     std::function<void(int node, int pin, bool input)> clearPinLinks; // Alt+click a pin
     std::function<void(int id)>  removeNode;                          // Delete
     // Draw the host's own add-node menu items (called inside a BeginPopup). The

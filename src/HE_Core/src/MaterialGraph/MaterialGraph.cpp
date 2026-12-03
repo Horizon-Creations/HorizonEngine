@@ -310,6 +310,10 @@ const std::vector<MatNodeDesc>& registry()
         { MatNodeType::RvtRead, "RVT Read", "Landscape", {},
           { { "Base Color", F::Vec3, 0 }, { "Normal", F::Vec3, 0 }, { "Roughness", F::Float, 0 }, { "AO", F::Float, 0 },
             { "Valid", F::Float, 0 } }, 0 },
+
+        // ── v23: the engine's material quality, 0 Low .. 2 High (Thema 336) ──
+        { MatNodeType::QualityLevel, "Quality Level", "Input",
+          {}, { { "Level", F::Float, 0 } }, 0 },
     };
     return kReg;
 }
@@ -697,6 +701,19 @@ struct Scope
 // nodes that need one read mip 0 or hand back a neutral value instead of failing
 // to compile (the same courtesy Water Ripple extends to the WPO scope "vs").
 bool dsStage(const Scope& sc) { return sc.key == "ds" || sc.key.rfind("ds/", 0) == 0; }
+// The texture-read bias argument: HE_TEX_BIAS (the upscaler's mip bias, kLightingPreamble; 0 where nothing defines it)
+// in the fragment stage of a surface material only — a vertex (WPO "vs") or domain stage has no implicit LOD to bias,
+// and a UI material is drawn at the window's own size.
+std::string texBias(const EmitCtx& c, const Scope& sc)
+{
+    const bool vertex = sc.key == "vs" || sc.key.rfind("vs/", 0) == 0;
+    return (c.uiDomain || vertex || dsStage(sc)) ? std::string() : std::string(", HE_TEX_BIAS");
+}
+// The same bias for an explicit-gradient read (textureGrad): the gradients scaled by 2^bias.
+std::string texGradScale(const EmitCtx& c, const Scope& sc)
+{
+    return texBias(c, sc).empty() ? std::string() : std::string(" * exp2(HE_TEX_BIAS)");
+}
 
 // ── Real branching for If ────────────────────────────────────────────────────
 // A node may move into an If's branch only when its text is plain arithmetic:
@@ -725,6 +742,7 @@ bool branchPure(MatNodeType t)
         case MatNodeType::FbmGrad: case MatNodeType::Panner: case MatNodeType::ValueNoise: case MatNodeType::Fbm:
         case MatNodeType::Checker: case MatNodeType::StaticSwitch: case MatNodeType::Reroute:
         case MatNodeType::LandscapeGroupPick:   // textureLod only: defined in non-uniform flow
+        case MatNodeType::QualityLevel:         // one uniform read
             return true;
         // The bombed reads sample with textureGrad from gradients taken ahead of the
         // branch (the grid's dx/dy, and dFdx(vWorldPos) for the normal frame), so only
@@ -1097,9 +1115,11 @@ std::string bombGrid(EmitCtx& c, const Scope& sc, const Parts& uvIn, const std::
           + g + "r2, " + g + "w" + (variants ? ", " + g + "s" : std::string()) + ", "
           + (split ? g + "k" : std::string("ivec2(0)")) + "); "
           + (split ? g + "t0 += " + g + "q; " + g + "t1 += " + g + "q; " + g + "t2 += " + g + "q; " : std::string())
-          // Domain stage: no derivatives, and zero gradients make textureGrad read mip 0.
+          // Domain stage: no derivatives, and zero gradients make textureGrad read mip 0. Elsewhere the gradients
+          // carry the upscaler's mip bias as a scale (a bias of b is gradients x 2^b; x 1 exactly at 0).
           + (dsStage(sc) ? "vec2 " + g + "dx = vec2(0.0); vec2 " + g + "dy = vec2(0.0); "
-                         : "vec2 " + g + "dx = dFdx(" + uv + "); vec2 " + g + "dy = dFdy(" + uv + "); ");
+                         : "vec2 " + g + "dx = dFdx(" + uv + ")" + texGradScale(c, sc) + "; vec2 " + g + "dy = dFdy(" + uv
+                           + ")" + texGradScale(c, sc) + "; ");
     c.bombGrids.emplace(key, g);
     uvOut = uv;
     return g;
@@ -1158,6 +1178,10 @@ HE_MG_NOINLINE bool emitLeafNode(EmitCtx& c, const Scope& sc, const MatGraphNode
             break;
         case MatNodeType::Time:
             decl = "float " + v + " = heLight.sunDir.w;"; break;
+        case MatNodeType::QualityLevel:
+            // counts.y = material quality + 1, 0 = nobody filled it (previews, UI, a
+            // backend not taught yet) → High, the full quality every material had before.
+            decl = "float " + v + " = heLight.counts.y > 0.5 ? heLight.counts.y - 1.0 : 2.0;"; break;
         case MatNodeType::Fresnel:
             decl = "float " + v + " = pow(1.0 - max(dot(normalize(vNormal), "
                    "normalize(heLight.camPos.xyz - vWorldPos)), 0.0), "
@@ -1330,7 +1354,7 @@ HE_MG_NOINLINE bool emitTextureNode(EmitCtx& c, const Scope& sc, const MatGraphN
             if (c.uiDomain) uv = "vec2((" + uv + ").x, 1.0 - (" + uv + ").y)";
             decl = dsStage(sc) // no derivatives → mip 0
                 ? "vec4 " + v + " = textureLod(" + sampler + ", " + uv + ", 0.0);"
-                : "vec4 " + v + " = texture(" + sampler + ", " + uv + ");";
+                : "vec4 " + v + " = texture(" + sampler + ", " + uv + texBias(c, sc) + ");";
             pinExpr = { v + ".xyz", v + ".w" };
             break;
         }
@@ -1348,7 +1372,7 @@ HE_MG_NOINLINE bool emitTextureNode(EmitCtx& c, const Scope& sc, const MatGraphN
             c.usesNormalPerturb = true;
             const float strength = n.p[0] > 0.0f ? n.p[0] : 1.0f;
             decl = "vec2 " + v + "_uv = " + preciseUv(c, sc, n, 0) + ";"
-                 + " vec3 " + v + "_t = texture(" + sampler + ", " + v + "_uv).xyz * 2.0 - 1.0;"
+                 + " vec3 " + v + "_t = texture(" + sampler + ", " + v + "_uv" + texBias(c, sc) + ").xyz * 2.0 - 1.0;"
                  + " " + v + "_t.xy *= " + fmtF(strength) + ";"
                  + " vec3 " + v + " = hePerturbNormal(normalize(vNormal), normalize(" + v
                  // vWorldLo, not vWorldPos: the frame is built from the position's screen derivatives, and those
@@ -1390,7 +1414,7 @@ HE_MG_NOINLINE bool emitTextureNode(EmitCtx& c, const Scope& sc, const MatGraphN
             {
                 decl += dsStage(sc)
                     ? " vec4 " + v + " = textureLod(" + sampler + ", " + coord + ", 0.0);"
-                    : " vec4 " + v + " = texture(" + sampler + ", " + coord + ");";
+                    : " vec4 " + v + " = texture(" + sampler + ", " + coord + texBias(c, sc) + ");";
                 pinExpr = { v + ".xyz", v + ".w" };
             }
             else
@@ -1398,7 +1422,7 @@ HE_MG_NOINLINE bool emitTextureNode(EmitCtx& c, const Scope& sc, const MatGraphN
                 // The Normal Map node's frame, fed from one layer of the array.
                 c.usesNormalPerturb = true;
                 const float strength = n.p[0] > 0.0f ? n.p[0] : 1.0f;
-                decl += " vec3 " + v + "_t = texture(" + sampler + ", " + coord + ").xyz * 2.0 - 1.0;"
+                decl += " vec3 " + v + "_t = texture(" + sampler + ", " + coord + texBias(c, sc) + ").xyz * 2.0 - 1.0;"
                       + " " + v + "_t.xy *= " + fmtF(strength) + ";"
                       + " vec3 " + v + " = hePerturbNormal(normalize(vNormal), normalize(" + v
                       + "_t), vWorldLo, " + v + "_uv);";
@@ -2597,6 +2621,15 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "    c += heBd(uv + vec2(-d.x,  d.y), lod) * 0.09;\n"
             "    return c;\n"
             "}\n";
+    // Material quality for the noise helpers below (Thema 336): Low drops two octaves
+    // and Medium one, High — and any pass that never fills the lane, previews and UI
+    // among them — keeps the four every fbm always had. heLight.counts.y is the
+    // material quality + 1 (0 = not filled), written by HE::FillMaterialWind. The
+    // helpers branch on this UNIFORM, and keep their original fixed-4 loop for the
+    // full-quality path so its code and its cost are what they were before.
+    if (c.usesNoise || c.usesNoise3 || c.usesNoiseI || c.usesNoiseIGrad)
+        src += "int heQualityOct() { float q = heLight.counts.y;"
+               " return q < 0.5 ? 4 : 1 + int(q + 0.5); }\n";
     if (c.usesNoise)
         src +=
             "float heHash21(vec2 p) { p = fract(p * vec2(123.34, 456.21));"
@@ -2606,7 +2639,8 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             " float a = heHash21(i); float b = heHash21(i + vec2(1.0, 0.0));"
             " float cc = heHash21(i + vec2(0.0, 1.0)); float d = heHash21(i + vec2(1.0, 1.0));"
             " return mix(mix(a, b, u.x), mix(cc, d, u.x), u.y); }\n"
-            "float heFbm(vec2 p) { float v = 0.0; float a = 0.5;"
+            "float heFbm(vec2 p) { float v = 0.0; float a = 0.5; int n = heQualityOct();"
+            " if (n < 4) { for (int i = 0; i < n; i++) { v += a * heValueNoise(p); p *= 2.0; a *= 0.5; } return v; }"
             " for (int i = 0; i < 4; i++) { v += a * heValueNoise(p); p *= 2.0; a *= 0.5; }"
             " return v; }\n";
     if (c.usesNoise3)
@@ -2622,7 +2656,8 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             " float x00 = mix(n000, n100, u.x); float x10 = mix(n010, n110, u.x);"
             " float x01 = mix(n001, n101, u.x); float x11 = mix(n011, n111, u.x);"
             " return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z); }\n"
-            "float heFbm3(vec3 p) { float v = 0.0; float a = 0.5;"
+            "float heFbm3(vec3 p) { float v = 0.0; float a = 0.5; int n = heQualityOct();"
+            " if (n < 4) { for (int i = 0; i < n; i++) { v += a * heValueNoise3(p); p *= 2.0; a *= 0.5; } return v; }"
             " for (int i = 0; i < 4; i++) { v += a * heValueNoise3(p); p *= 2.0; a *= 0.5; }"
             " return v; }\n";
     if (c.usesNoiseI)
@@ -2647,8 +2682,11 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             " float cc = heHashI2(i + ivec2(0, 1)); float d = heHashI2(i + ivec2(1, 1));"
             " return mix(mix(a, b, u.x), mix(cc, d, u.x), u.y); }\n"
             // fp: the pixel's footprint in cells of the first octave. An octave fades to its mean (0.5) between
-            // a quarter and half a cell per pixel; at fp = 0 every mix() returns the noise itself.
-            "float heFbmI(vec2 p, ivec2 ib, float fp) { float v = 0.0; float a = 0.5;"
+            // a quarter and half a cell per pixel; at fp = 0 every mix() returns the noise itself. Below High
+            // quality only heQualityOct() octaves run (the full-quality loop stays a separate, unchanged one).
+            "float heFbmI(vec2 p, ivec2 ib, float fp) { float v = 0.0; float a = 0.5; int n = heQualityOct();"
+            " if (n < 4) { for (int k = 0; k < n; k++) { v += a * mix(heValueNoiseI(p, ib), 0.5, smoothstep(0.25, 0.5, fp));"
+            " p *= 2.0; ib *= 2; fp *= 2.0; a *= 0.5; } return v; }"
             " for (int k = 0; k < 4; k++) { v += a * mix(heValueNoiseI(p, ib), 0.5, smoothstep(0.25, 0.5, fp));"
             " p *= 2.0; ib *= 2; fp *= 2.0; a *= 0.5; }"
             " return v; }\n";
@@ -2666,7 +2704,9 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             " float cc = heHashI2(i + ivec2(0, 1)); float d = heHashI2(i + ivec2(1, 1));"
             " float val = mix(mix(a, b, u.x), mix(cc, d, u.x), u.y);"
             " return vec3(val, du.x * ((b - a) + (a - b - cc + d) * u.y), du.y * ((cc - a) + (a - b - cc + d) * u.x)); }\n"
-            "vec3 heFbmIGrad(vec2 p, ivec2 ib) { vec3 v = vec3(0.0); float a = 0.5; float s = 1.0;"
+            "vec3 heFbmIGrad(vec2 p, ivec2 ib) { vec3 v = vec3(0.0); float a = 0.5; float s = 1.0; int oct = heQualityOct();"
+            " if (oct < 4) { for (int k = 0; k < oct; k++) { vec3 n = heValueNoiseIGrad(p, ib);"
+            " v += vec3(a * n.x, a * s * n.y, a * s * n.z); p *= 2.0; ib *= 2; a *= 0.5; s *= 2.0; } return v; }"
             " for (int k = 0; k < 4; k++) { vec3 n = heValueNoiseIGrad(p, ib);"
             " v += vec3(a * n.x, a * s * n.y, a * s * n.z); p *= 2.0; ib *= 2; a *= 0.5; s *= 2.0; }"
             " return v; }\n";
@@ -2884,6 +2924,8 @@ MatShaderGen generateFragment(const MaterialGraph& graphIn, const MatFunctionLoa
     const std::string headerCommon =
         "#version 450\n"
         "// GENERATED by the material node graph — do not edit by hand.\n"
+        // The upscaler's mip bias on texture reads (texBias): kLightingPreamble, injected above this, defines it.
+        "#ifndef HE_TEX_BIAS\n#define HE_TEX_BIAS 0.0\n#endif\n"
         "layout(location = 0) in vec3 vNormal;\n"
         "layout(location = 1) in vec3 vColor;\n"
         "layout(location = 2) in vec2 vUV;\n"

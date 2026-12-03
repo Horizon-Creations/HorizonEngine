@@ -1,0 +1,111 @@
+{
+  "_comment": "Hand-written additions per row id of Net, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Net.Http.get": {
+    "perm": "Network access",
+    "examples": {
+      "file": "fetch_news",
+      "lua": "local M = {}\nlocal URL = \"https://example.com/news.json\"   -- answers {\"headline\": \"...\"}\n\n-- This script sits on a UI Text entity; the headline goes there.\nfunction M.onBeginPlay(self)\n    self.request = Engine.Net.Http.get(URL)   -- not valid without the \"Network access\" permission\n    self.entity:hud():setText(self.request:isValid() and \"Loading...\" or \"\")\nend\n\n-- Every script hears every answer: take only our own.\nfunction M.onHttpResponse(self, request)\n    if request.id ~= self.request.id then return end\n    local hud = self.entity:hud()\n    if not request:isOk() then                     -- never reached the server\n        hud:setText(\"Offline\")\n        Engine.Core.Log.warning(\"news: \" .. request:error())\n    elseif request:status() ~= 200 then            -- reached it, and it said no\n        hud:setText(\"\")\n        Engine.Core.Log.warning(\"news: HTTP \" .. request:status())\n    else\n        hud:setText(Engine.Core.Json.string(request:body(), \"headline\", \"\"))\n    end\n    request:forget()\nend\n\nreturn M\n",
+      "python": "import Engine\n\nURL = \"https://example.com/news.json\"   # answers {\"headline\": \"...\"}\n\n# This script sits on a UI Text entity; the headline goes there.\nclass FetchNews(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.request = Engine.Net.Http.get(URL)   # not valid without the \"Network access\" permission\n        self.entity.hud().setText(\"Loading...\" if self.request.isValid() else \"\")\n\n    def onHttpResponse(self, request):\n        # Every script hears every answer: take only our own.\n        if request != self.request:\n            return\n        hud = self.entity.hud()\n        if not request.isOk():                      # never reached the server\n            hud.setText(\"Offline\")\n            Engine.Core.Log.warning(\"news: \" + request.error())\n        elif request.status() != 200:               # reached it, and it said no\n            hud.setText(\"\")\n            Engine.Core.Log.warning(\"news: HTTP %d\" % request.status())\n        else:\n            hud.setText(Engine.Core.Json.string(request.body(), \"headline\", \"\"))\n        request.forget()\n"
+    }
+  },
+  "Net.Http.post": {
+    "perm": "Network access"
+  },
+  "Net.Http.HttpRequest.isDone": {
+    "note": "<code>false</code> again once the answer is forgotten or pushed out by 32 newer ones."
+  },
+  "Net.Rpc.callServer": {
+    "script_sig": "callServer(entity, function, …)",
+    "script_returns": "ok: Bool",
+    "note": "In Lua and Python the arguments after <code>function</code> are passed on as the remote function's arguments, as many as it takes (see <a href=\"#Net-Rpc\">Net.Rpc</a>). On a client <code>true</code> means sent, also for a call the host then refuses."
+  },
+  "Net.Rpc.callClient": {
+    "script_sig": "callClient(player, entity, function, …)",
+    "script_returns": "ok: Bool",
+    "note": "In Lua and Python the arguments after <code>function</code> are passed on as the remote function's arguments, as many as it takes. On a client, and for the host's own player, it runs here, on the entity's class only: a Lua or Python method is not reached and the answer is <code>false</code>."
+  },
+  "Net.Rpc.callAllClients": {
+    "script_sig": "callAllClients(entity, function, …)",
+    "script_returns": "ok: Bool",
+    "note": "In Lua and Python the arguments after <code>function</code> are passed on as the remote function's arguments, as many as it takes. On a client nothing is sent: it runs here, on the entity's class only."
+  },
+  "Net.Session.joinDirect": {
+    "note": "Answers <code>true</code> when the attempt has started (status Connecting), <code>false</code> for port 0 or above 65535. Time the attempt out yourself, as the example does.",
+    "examples": {
+      "file": "lobby",
+      "lua": "local M = {}\nlocal PORT = 47824   -- the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nfunction M.onInputPressed(self, player, action)\n    local S = Engine.Net.Session\n    if action == \"Host\" and S.status() == S.SessionStatus.Idle then\n        if S.host(PORT, \"Host\") then\n            Engine.Core.Log.info(\"Hosting. Join code: \" .. S.joinCode())\n        else\n            Engine.Core.Log.warning(\"Could not host: \" .. S.lastError())\n        end\n    end\nend\n\n-- Called by the join screen with what the player typed in.\nfunction M.join(self, address, code)\n    local S = Engine.Net.Session\n    S.leave()                                 -- a new attempt replaces an old one\n    if S.joinDirect(address, PORT, code, \"Guest\") then\n        self.waited = 0\n    end\nend\n\nfunction M.onTick(self, dt)\n    if self.waited == nil then return end\n    -- A wrong address or join code can keep the attempt at Connecting: give up after 10 s.\n    local S = Engine.Net.Session\n    self.waited = self.waited + dt\n    if S.status() == S.SessionStatus.Connecting and self.waited > 10 then\n        S.leave()\n        self.waited = nil\n        Engine.Core.Log.warning(\"No answer from the host. Check the address and the join code.\")\n    end\nend\n\nfunction M.onConnected(self)\n    self.waited = nil\n    Engine.Core.Log.info(\"Joined as \" .. Engine.Net.Session.localPlayer():name())\nend\n\nfunction M.onDisconnected(self, reason)\n    self.waited = nil\n    local kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n    Engine.Core.Log.warning((kicked and \"Kicked: \" or \"Out of the session: \") .. Engine.Net.Session.lastError())\nend\n\nfunction M.onPlayerJoined(self, player)   -- on the host\n    Engine.Core.Log.info(player:name() .. \" joined\")\nend\n\nreturn M\n",
+      "python": "import Engine\n\nPORT = 47824   # the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nclass Lobby(Engine.Scripting.Behavior):\n    waited = None\n\n    def onInputPressed(self, player, action):\n        S = Engine.Net.Session\n        if action == \"Host\" and S.status() == S.SessionStatus.Idle:\n            if S.host(PORT, \"Host\"):\n                Engine.Core.Log.info(\"Hosting. Join code: \" + S.joinCode())\n            else:\n                Engine.Core.Log.warning(\"Could not host: \" + S.lastError())\n\n    def join(self, address, code):\n        \"\"\"Called by the join screen with what the player typed in.\"\"\"\n        S = Engine.Net.Session\n        S.leave()                             # a new attempt replaces an old one\n        if S.joinDirect(address, PORT, code, \"Guest\"):\n            self.waited = 0.0\n\n    def onTick(self, dt):\n        if self.waited is None:\n            return\n        # A wrong address or join code can keep the attempt at Connecting: give up after 10 s.\n        S = Engine.Net.Session\n        self.waited += dt\n        if S.status() == S.SessionStatus.Connecting and self.waited > 10:\n            S.leave()\n            self.waited = None\n            Engine.Core.Log.warning(\"No answer from the host. Check the address and the join code.\")\n\n    def onConnected(self):\n        self.waited = None\n        Engine.Core.Log.info(\"Joined as \" + Engine.Net.Session.localPlayer().name())\n\n    def onDisconnected(self, reason):\n        self.waited = None\n        kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n        Engine.Core.Log.warning((\"Kicked: \" if kicked else \"Out of the session: \") + Engine.Net.Session.lastError())\n\n    def onPlayerJoined(self, player):   # on the host\n        Engine.Core.Log.info(player.name() + \" joined\")\n"
+    }
+  },
+  "Net.Session.joinLan": {
+    "note": "<code>false</code> when there is no entry at that index, which without the system's Local Network permission is always."
+  },
+  "Net.Session.leave": {
+    "note": "Sends <code>onSessionEnded</code> on this machine. Offline it does nothing."
+  },
+  "Net.Session.status": {
+    "note": "After a kick or a lost host it stays Failed until the next <code>leave</code> or join."
+  },
+  "Net.Session.lastError": {
+    "note": "After a removal: “Removed from the session.” (anti-cheat on) or “Lost the connection to the host.”."
+  },
+  "Net.Session.joinCode": {
+    "note": "26 characters."
+  },
+  "Net.Session.refreshLan": {
+    "note": "Needs the system's Local Network permission, see <a href=\"#Net-Session\">Net.Session</a>."
+  },
+  "Net.Session.playerAt": {
+    "note": "On a client <code>playerAt(0)</code> is its own player."
+  },
+  "Net.Session.playerName": {
+    "note": "Inside <code>onPlayerLeft</code> the name is already gone."
+  },
+  "Net.Session.kick": {
+    "note": "With anti-cheat on, the kicked client's <code>onCheatDetected</code> report has level Confirmed, an empty rule and <code>reasonCode</code> as its <code>reason</code>."
+  },
+  "Net.Replication.declareVariableBool": {
+    "note": "<code>false</code> for an entity that is gone, an empty name, or a name the entity's HorizonCode class declares already. Lua and Python also have the untyped <code>declareVariable</code>, see <a href=\"#Net-Replication\">Net.Replication</a>."
+  },
+  "Net.Replication.declareVariableInt": {
+    "note": "32-bit: 3000000000 is stored as −1294967296.",
+    "examples": {
+      "file": "health",
+      "lua": "local M = {}\n\nfunction M.onBeginPlay(self)\n    -- The same script runs on every machine; each declares the variable.\n    -- The host's value is the one every client ends up with.\n    self.entity:net():declareVariableInt(\"health\", 100, true)\nend\n\n-- Only the host decides what a hit does.\nfunction M.onCollisionEnter(self, other, contact)\n    if not Engine.Net.Session.isAuthority() then return end\n    local net = self.entity:net()\n    net:setVariableInt(\"health\", math.max(net:variableInt(\"health\") - 10, 0))\n    self:showHealth()      -- onRep_health never runs on the host\nend\n\n-- On the clients: a new value arrived. `old` is the one before it.\nfunction M.onRep_health(self, old)\n    self:showHealth()\nend\n\nfunction M.showHealth(self)\n    Engine.Core.Log.info(\"health \" .. self.entity:net():variableInt(\"health\"))\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass Health(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        # The same script runs on every machine; each declares the variable.\n        # The host's value is the one every client ends up with.\n        self.entity.net().declareVariableInt(\"health\", 100, True)\n\n    def onCollisionEnter(self, other, contact):\n        # Only the host decides what a hit does.\n        if not Engine.Net.Session.isAuthority():\n            return\n        net = self.entity.net()\n        net.setVariableInt(\"health\", max(net.variableInt(\"health\") - 10, 0))\n        self.showHealth()      # onRep_health never runs on the host\n\n    def onRep_health(self, old):\n        # On the clients: a new value arrived. `old` is the one before it.\n        self.showHealth()\n\n    def showHealth(self):\n        Engine.Core.Log.info(\"health %d\" % self.entity.net().variableInt(\"health\"))\n"
+    }
+  },
+  "Net.Replication.declareVariableVec3": {
+    "note": "In Lua the <code>old</code> value of <code>onRep_&lt;name&gt;</code> is a list table <code>{x, y, z}</code> (<code>old[1]</code> …), not an <code>Engine.Vec3</code>."
+  },
+  "Net.Replication.setVariableBool": {
+    "note": "Also <code>false</code> for a name declared with another type, which keeps its type and value."
+  },
+  "Net.Replication.variableBool": {
+    "note": "A variable declared with another type reads as <code>false</code>."
+  },
+  "Net.Replication.hasVariable": {
+    "note": "Also <code>true</code> for a variable a client declared on its own copy."
+  },
+  "Net.Rpc.setAllowAnyClient": {
+    "note": "Lasts one session: call it in <code>onSessionStarted</code>. <code>false</code> offline and for an empty name. See <a href=\"#Net-Rpc\">Net.Rpc</a>.",
+    "examples": {
+      "file": "lever",
+      "lua": "local M = {}\n\nfunction M.onBeginPlay(self)\n    self.entity:net():declareVariableBool(\"open\", false, true)\nend\n\n-- Per session: the functions any client may call start empty with every session.\nfunction M.onSessionStarted(self)\n    -- The lever belongs to nobody. Without this only its owner could pull it,\n    -- and a refused call counts against the caller as cheating.\n    self.entity:net():setAllowAnyClient(\"pull\")\nend\n\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Interact\" then return end\n    if Engine.Net.Session.isAuthority() then\n        self:pull()        -- host or offline: callServer would reach only a class here, not this script\n    else\n        self.entity:net():callServer(\"pull\")\n    end\nend\n\n-- Runs on the host, whoever asked.\nfunction M.pull(self)\n    local who = Engine.Net.Rpc.sender()       -- id 0: the host pulled it itself\n    local net = self.entity:net()\n    local open = not net:variableBool(\"open\")\n    net:setVariableBool(\"open\", open)\n    local name = who.id ~= 0 and who:name() or \"The host\"\n    Engine.Core.Log.info(name .. (open and \" opened\" or \" closed\") .. \" the gate\")\nend\n\nfunction M.onRep_open(self, old)\n    Engine.Core.Log.info(self.entity:net():variableBool(\"open\") and \"gate opens\" or \"gate closes\")\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass Lever(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.entity.net().declareVariableBool(\"open\", False, True)\n\n    def onSessionStarted(self):\n        # Per session: the functions any client may call start empty with every session.\n        # The lever belongs to nobody. Without this only its owner could pull it,\n        # and a refused call counts against the caller as cheating.\n        self.entity.net().setAllowAnyClient(\"pull\")\n\n    def onInputPressed(self, player, action):\n        if action != \"Interact\":\n            return\n        if Engine.Net.Session.isAuthority():\n            self.pull()        # host or offline: callServer would reach only a class here, not this script\n        else:\n            self.entity.net().callServer(\"pull\")\n\n    def pull(self):\n        \"\"\"Runs on the host, whoever asked.\"\"\"\n        who = Engine.Net.Rpc.sender()          # 0: the host pulled it itself\n        net = self.entity.net()\n        is_open = not net.variableBool(\"open\")\n        net.setVariableBool(\"open\", is_open)\n        name = who.name() if who else \"The host\"\n        Engine.Core.Log.info(name + (\" opened\" if is_open else \" closed\") + \" the gate\")\n\n    def onRep_open(self, old):\n        Engine.Core.Log.info(\"gate opens\" if self.entity.net().variableBool(\"open\") else \"gate closes\")\n"
+    }
+  },
+  "Net.AntiCheat.AntiCheatReport.respond": {
+    "examples": {
+      "file": "cheat_log",
+      "lua": "local M = {}\n\nfunction M.onCheatDetected(self, report)\n    local AC = Engine.Net.AntiCheat\n    local player = report:player()\n    if player.id == 0 then\n        -- On a client: the host is removing us. Say why before the link drops.\n        Engine.Core.Log.warning(\"Removed from the session: \" .. report:rule() .. \" (code \" .. report:reason() .. \")\")\n        return\n    end\n    -- On the host.\n    Engine.Core.Log.warning(string.format(\"[anti-cheat] %s, %s, score %.1f: %s\",\n        report:rule(), player:name(), report:score(), report:detail()))\n    if report:level() == AC.AntiCheatLevel.Confirmed then\n        -- Log and kick (the default policy only logs a Confirmed report).\n        report:respond(AC.AntiCheatResponse.Log | AC.AntiCheatResponse.Kick)\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass CheatLog(Engine.Scripting.Behavior):\n    def onCheatDetected(self, report):\n        AC = Engine.Net.AntiCheat\n        player = report.player()\n        if not player:\n            # On a client: the host is removing us. Say why before the link drops.\n            Engine.Core.Log.warning(\"Removed from the session: %s (code %d)\" % (report.rule(), report.reason()))\n            return\n        # On the host.\n        Engine.Core.Log.warning(\"[anti-cheat] %s, %s, score %.1f: %s\" % (\n            report.rule(), player.name(), report.score(), report.detail()))\n        if report.level() == AC.AntiCheatLevel.Confirmed:\n            # Log and kick (the default policy only logs a Confirmed report).\n            report.respond(AC.AntiCheatResponse.Log | AC.AntiCheatResponse.Kick)\n"
+    }
+  },
+  "Net.AntiCheat.AntiCheatReport.rule": {
+    "note": "Empty on the client after a <a href=\"#Net-Session-kick\">kick</a>, which sends its reason code instead (<code>reason</code>)."
+  },
+  "Net.AntiCheat.playerScore": {
+    "note": "Halves every 30 seconds with the default settings."
+  }
+}

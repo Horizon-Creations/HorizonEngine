@@ -54,9 +54,14 @@ void MovementSystem::update(HorizonWorld& world, PhysicsWorld* physics, float dt
     for (auto [e, mv, t] : reg.view<MovementComponent, TransformComponent>().each())
     {
         // ── Look ─────────────────────────────────────────────────────────────
-        // Yaw only, and only when something asked. Pitch is carried but not
-        // applied to the body: a character that leans back when the player looks
-        // up is not what anyone means by "look".
+        // Yaw turns the body. Pitch does not: a character that leans back when
+        // the player looks up is not what anyone means by "look". It tilts the
+        // camera rig that follows this character instead (owner answer 36),
+        // within the rig's limits.
+        if (mv.lookPitch != 0.0f)
+            for (auto [cam, rig] : reg.view<CameraRigComponent>().each())
+                if (rig.followedEntity == e)
+                    rig.pitch = std::clamp(rig.pitch + mv.lookPitch, rig.pitchMin, rig.pitchMax);
         if (mv.lookYaw != 0.0f)
         {
             t.rotation.y += mv.lookYaw;

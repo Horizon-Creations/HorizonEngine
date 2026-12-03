@@ -169,6 +169,8 @@ public:
 	void  SetSSAOSettings(const SSAOSettings& settings) override;
 	void  SetShadowSettings(const ShadowSettings& settings) override;
 	void  SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
+	void  SetQualitySettings(const QualitySettings& settings) override;
+	void  SetFrameGeneration(int multiplier) override { m_frameGenWanted = multiplier; }
 	void  SetGISettings(const GISettings& settings) override;
 	void  SetSSRSettings(const SSRSettings& settings) override;
 	void  SetOcclusionCullingSettings(const OcclusionCullingSettings& settings) override;
@@ -256,7 +258,9 @@ private:
 	// ends the encoder after the sky, runs the full-screen Apply pass on fogCmdBuf and opens
 	// a second encoder from fogScenePass (colour + depth Load) for the translucent tail; the
 	// encoder that is live on return is left in m_fogSceneEncoder (retained — the caller takes it).
-	void EncodeScene(void* renderEncoder, int width, int height,
+	// uiWidth/uiHeight: the OUTPUT size the in-game UI is laid out for (the UI pass draws after any upscale), not the
+	// scene's render size.
+	void EncodeScene(void* renderEncoder, int width, int height, int uiWidth, int uiHeight,
 	                 MetalDeferredFrame* deferred = nullptr,
 	                 void* fogCmdBuf = nullptr, void* fogScenePass = nullptr);
 	bool EncodeWaterReflPrepass(void* cmdBuf, int width, int height, const std::vector<TPDraw>& draws);
@@ -788,6 +792,16 @@ private:
 	// these (GL default wrap, D3D WRAP, Vulkan REPEAT); with the clamping sampler
 	// a material uv past 0..1 smeared the edge texel on Metal only (Thema 158 S5).
 	void* m_materialSampler = nullptr; // id<MTLSamplerState>
+	// The same clamp+linear sampler as m_linearSampler, for the base colour of the
+	// world's own draws (mesh, skinned mesh, decal, blended). Texture quality narrows
+	// THIS one and m_materialSampler; m_linearSampler is shared with the shadow map,
+	// the sky environment, AO, UI and post, which must never soften.
+	void* m_worldSampler = nullptr;    // id<MTLSamplerState>
+	// The finest mip level m_materialSampler and m_worldSampler let through (texture
+	// quality, see IRenderer::TextureMinLodForQuality). 0 = all levels, as built.
+	float m_textureMinLod = 0.0f;
+	// Rebuilds both samplers when the pushed texture quality changes their clamp.
+	void  ApplyTextureQuality();
 	void* m_noiseTexture    = nullptr; // id<MTLTexture>, 3D R16 value noise (sky)
 	void* m_noiseSampler    = nullptr; // id<MTLSamplerState>, linear + repeat
 	void* m_skyEnvCube      = nullptr; // id<MTLTexture>, baked skyColor IBL cubemap
@@ -1131,6 +1145,9 @@ private:
 	bool  m_taaHistoryValid = false;  // false after resize / camera jump → first frame takes current only
 	uint32_t  m_taaFrameIndex = 0;    // drives the Halton sequence
 	glm::vec2 m_taaJitter{0.0f};      // this frame's offset, NDC units
+	float     m_texMipBias = 0.0f;    // texture mip bias while MetalFX upscales (scene albedo + HE_TEX_BIAS), 0 otherwise
+	int       m_texMipBiasW = 0;      // the scene width it was set for: any other pass (stills, previews, fog grid) reads 0
+	float     TexMipBias(int width) const { return width == m_texMipBiasW ? m_texMipBias : 0.0f; }
 	glm::mat4 m_taaPrevViewProj{1.0f};// LAST frame's UNJITTERED view-proj (velocity + reprojection)
 	// Per-entity world transform of the LAST frame. Kept HERE and not in the
 	// extractor because the extractor runs more than once per frame — advancing
@@ -1161,10 +1178,16 @@ private:
 	// what Apple's model expects, and it means the tonemap then runs at output
 	// resolution. Falls back to our TAA when the device or OS lacks it.
 	bool  m_mfxSupported = false;  // queried once, at Initialize
-	void* m_mfxScaler    = nullptr; // id<MTLFXTemporalScaler>
+	void* m_mfxScaler    = nullptr; // id<MTLFXTemporalScaler>, or the id<MTLFXSpatialScaler> (m_mfxSpatial)
 	void* m_mfxOutput    = nullptr; // id<MTLTexture>, HDR at OUTPUT size
+	// The tonemap pass that reads the upscaled image is output-sized, but m_hdrDepth is scene-sized and a render pass
+	// is clipped to its smallest attachment: it draws into the corner only. Its (DontCare) depth is this one.
+	void* m_mfxDepth     = nullptr; // id<MTLTexture>, output size, memoryless where the GPU can
 	int   m_mfxInW = 0, m_mfxInH = 0, m_mfxOutW = 0, m_mfxOutH = 0;
 	bool  m_mfxReset = true;        // true = discard history (resize, mode switch)
+	// The spatial scaler stands in where the temporal one cannot be made (it stops at 3x per axis; render scale goes down
+	// to 1/4): FSR 1's rung of the chain. It needs no jitter and no history, so the frame is rendered unjittered.
+	bool  m_mfxSpatial = false;
 	bool  MetalFxActive() const;
 	void  EnsureMetalFX(int inW, int inH, int outW, int outH);
 	void  DestroyMetalFX();
@@ -1173,6 +1196,28 @@ private:
 	// caller then tonemaps the un-upscaled image as before).
 	void* EncodeMetalFX(void* cmdBuf, void* sourceHdr, int inW, int inH, int outW, int outH);
 
+	// ── MetalFX frame interpolation (macOS 26, the game window) ──────────────
+	// The temporal scaler's upscaled HDR of this frame and of the one before give a frame in between; it is shown first
+	// and the real one half a refresh later, so two drawables go out per rendered frame. Only the scene is interpolated:
+	// the in-game UI is drawn onto both images afterwards, at its own place. Needs the display's sync (the second present
+	// waits for the next refresh; without it both would land in one) and the temporal scaler.
+	bool  m_mfxFrameGen   = false;  // queried once: macOS 26 + a device that interpolates
+	int   m_frameGenWanted = 1;     // SetFrameGeneration: frames shown per rendered one, 1 = off
+	void* m_mfxInterp     = nullptr; // id<MTLFXFrameInterpolator>, made for the current scaler
+	void* m_mfxPrev       = nullptr; // id<MTLTexture>, the previous frame's upscaled HDR (swapped with m_mfxOutput)
+	void* m_mfxGen        = nullptr; // id<MTLTexture>, the interpolated HDR
+	void* m_fgLdr         = nullptr; // id<MTLTexture>, the interpolated frame tonemapped (what the first present shows)
+	bool  m_mfxFgReset    = true;   // no previous frame yet: the interpolator starts without history
+	double m_fgLastTime   = 0.0;    // CACurrentMediaTime of the last interpolated frame, for deltaTime
+	uint64_t m_fgRendered = 0, m_fgGenerated = 0;      // real frames drawn / generated frames shown since FG went on
+	std::shared_ptr<std::atomic<uint64_t>> m_fgPresented = std::make_shared<std::atomic<uint64_t>>(0);   // drawables the display took
+	bool  FrameGenWanted() const;
+	void  DestroyMetalFxInterp();
+	// Interpolates between this frame's upscaled HDR (m_mfxOutput, just written by the scaler) and the previous one
+	// (m_mfxPrev); returns the HDR of the frame in between, or null (the frame then shows only the real image). The two
+	// swap afterwards, so the next frame's scaler writes into the older one.
+	void* EncodeMetalFxInterpolate(void* cmdBuf, int inW, int inH, int outW, int outH);
+
 	void* m_smaaPipeline   = nullptr; // id<MTLRenderPipelineState> — AA = SMAA
 	void* m_aaBlitPipeline = nullptr; // id<MTLRenderPipelineState> — AA = Off
 	void* m_ldrColor     = nullptr; // id<MTLTexture> (retained), tonemap out / FXAA in
@@ -1180,7 +1225,22 @@ private:
 	int   m_ldrH         = 0;
 	void  EnsureLdrTarget(int width, int height);
 	void  DestroyLdrTarget();
-	void  EncodeFxaa(void* renderEncoder, int width, int height); // FXAA of m_ldrColor
+	void  EncodeFxaa(void* renderEncoder, int width, int height, void* ldrOverride = nullptr); // FXAA of m_ldrColor (or ldrOverride)
+	// FSR 1 (EASU + RCAS) for render scale < 1 without MetalFX (topic 356, the 30.11. contract): the AA slot writes the
+	// render-size m_fsr1In, EASU scales it into the display-size m_fsr1Easu, RCAS takes the AA slot's place before the UI.
+	// AMD's GLSL, translated to MSL at first use (he::shaderc); without the translator the old bilinear stretch stays.
+	void* m_fsr1EasuPipeline = nullptr; // id<MTLRenderPipelineState>, no depth (its own pass)
+	void* m_fsr1RcasPipeline = nullptr; // id<MTLRenderPipelineState>, the AA slot's attachments (colour + depth)
+	void* m_fsr1Sampler      = nullptr; // id<MTLSamplerState>, linear clamp (EASU gathers, RCAS fetches)
+	bool  m_fsr1Tried        = false;   // one translate/compile attempt per run
+	void* m_fsr1In   = nullptr;         // id<MTLTexture>, render size, the anti-aliased LDR
+	void* m_fsr1Easu = nullptr;         // id<MTLTexture>, display size, EASU's output
+	int   m_fsr1InW = 0, m_fsr1InH = 0, m_fsr1OutW = 0, m_fsr1OutH = 0;
+	bool  EnsureFsr1Pipelines();
+	void  EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH);
+	void  DestroyFsr1Targets();
+	void  EncodeFsr1(void* cmdBuf, int renderW, int renderH, int displayW, int displayH); // AA slot → m_fsr1In → EASU
+	void  EncodeFsr1Rcas(void* renderEncoder);                                          // RCAS of m_fsr1Easu
 
 	// ── In-Game UI (2D canvas elements, drawn after FXAA) ───────────────────
 	void* m_uiPipeline = nullptr; // id<MTLRenderPipelineState>

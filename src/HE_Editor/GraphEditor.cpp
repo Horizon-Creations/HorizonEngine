@@ -104,6 +104,8 @@ constexpr float kPinInset  = 10.0f;  // pin centre, inside the node's edge
 constexpr float kLabelGap  = 8.0f;   // pin centre → its label
 constexpr float kColumnGap = 16.0f;  // between the input and the output column
 constexpr float kLabelPx   = 13.0f;  // pin labels and framed titles
+// The family tag in a node header (Design B) is a notch smaller than the title.
+constexpr float kTagScale = 0.78f;
 constexpr float kCompactPx = 12.0f;  // compact titles
 constexpr float kWidthSnap = 16.0f;  // half the canvas grid (32)
 constexpr float kMinNodeW  = 80.0f;
@@ -228,6 +230,10 @@ NodeMetrics measureNode(const Model& m, int id, const std::vector<Pin>& pins)
 
     float titleW = 0.0f;
     if (r.shape == Shape::Framed)  titleW = textWidth(title, kLabelPx) + 18.0f;
+    // Room for the family tag at the header's right end (Design B).
+    if (r.shape == Shape::Framed && m.headerTag)
+        if (const std::string tag = m.headerTag(id); !tag.empty())
+            titleW += textWidth(tag, kLabelPx * kTagScale) + 12.0f;
     if (r.shape == Shape::Compact) titleW = textWidth(title, kCompactPx) + 20.0f;
 
     float w = std::max({ titleW, cols, r.compact ? kMinCompactW : kMinNodeW });
@@ -911,6 +917,11 @@ bool draw(const char* id, const Model& model, State& st, const ImVec2& size)
                 40 + ((acc >> IM_COL32_G_SHIFT) & 0xFF) / 5,
                 44 + ((acc >> IM_COL32_B_SHIFT) & 0xFF) / 5, 245);
             dl->AddRectFilled(n.pos, br, bodyCol, round);
+            // A compact chip has no header: its family stripe runs down its left edge.
+            if (model.headerStripe)
+                if (const ImU32 stripe = model.headerStripe(n.id))
+                    dl->AddRectFilled(n.pos, ImVec2(n.pos.x + std::max(2.0f, 3.0f * st.zoom), br.y),
+                                      stripe, round, ImDrawFlags_RoundCornersLeft);
             dl->AddRect(n.pos, br, sel ? IM_COL32(255, 170, 40, 255) : IM_COL32(20, 20, 24, 255),
                         round, 0, sel ? 2.0f : 1.0f);
             if (model.nodeOutline)
@@ -951,6 +962,21 @@ bool draw(const char* id, const Model& model, State& st, const ImVec2& size)
             dl->AddRectFilled(n.pos, br, IM_COL32(52, 52, 56, 245), round);
             dl->AddRectFilled(n.pos, ImVec2(br.x, n.pos.y + titleH),
                               model.headerColor(n.id), round, ImDrawFlags_RoundCornersTop);
+            // Design B: the family stripe at the header's left, the tag at its right.
+            if (model.headerStripe)
+                if (const ImU32 stripe = model.headerStripe(n.id))
+                    dl->AddRectFilled(n.pos, ImVec2(n.pos.x + std::max(2.0f, 4.0f * st.zoom), n.pos.y + titleH),
+                                      stripe, round, ImDrawFlags_RoundCornersTopLeft);
+            if (model.headerTag && st.zoom >= kLabelMinZoom)
+                if (const std::string tag = model.headerTag(n.id); !tag.empty())
+                {
+                    const float tfs = kLabelPx * kTagScale * st.zoom;
+                    const float tw  = textWidth(tag, kLabelPx * kTagScale) * st.zoom;
+                    dl->AddText(nullptr, tfs,
+                                ImVec2(std::round(br.x - 7.0f * st.zoom - tw),
+                                       std::round(n.pos.y + (titleH - tfs) * 0.5f)),
+                                IM_COL32(205, 210, 220, 190), tag.c_str());
+                }
             dl->AddRect(n.pos, br, sel ? IM_COL32(255, 170, 40, 255) : IM_COL32(20, 20, 24, 255),
                         round, 0, sel ? 2.0f : 1.0f);
             if (model.nodeOutline)

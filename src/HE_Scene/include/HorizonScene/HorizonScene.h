@@ -4,6 +4,7 @@
 #include "SceneSerializer.h"
 
 #include "Components/NameComponent.h"
+#include "Components/TagComponent.h"
 #include "Components/SaveStateComponent.h"
 #include "Components/StreamingComponent.h"
 #include "Components/EditorLockComponent.h"

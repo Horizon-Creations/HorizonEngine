@@ -429,9 +429,9 @@ static const HE::UUID kB5MapId   {0x7FFFFFFFFFFFFFFFULL, 0x8000000000000001ULL};
 static void writeB5StartupAssets(const std::filesystem::path& contentDir)
 {
     std::filesystem::create_directories(contentDir / "Input");
-    writeBlob(contentDir / "PlayerController.hasset",
+    writeBlob(contentDir / "Player.hasset",
               makeJsonAssetBlob(HE::AssetType::HorizonCodeClass, HAsset::CHUNK_HCGR,
-                                kB5ClassId, "PlayerController", R"({"nodes":[]})"));
+                                kB5ClassId, "Player", R"({"nodes":[]})"));
     writeBlob(contentDir / "Input" / "IA_Jump.hasset",
               makeJsonAssetBlob(HE::AssetType::InputAction, HAsset::CHUNK_IACT,
                                 kB5ActionId, "IA_Jump", R"({"valueType":"bool"})"));
@@ -448,7 +448,7 @@ TEST_CASE("Packaged game discovers its startup assets from the pak's asset type 
     // packaged build both halves of discoverAssets came back empty: the type
     // index knew nothing, and the loose-content walk had no content directory to
     // walk. PlayerHost::begin therefore found no HorizonCodeClass to instantiate
-    // as a PlayerController, no Construct and no BeginPlay ran, and the game
+    // as a Player, no Construct and no BeginPlay ran, and the game
     // booted into a world with the scenery but no player. Everything worked in
     // the editor, where the content walk carries the whole thing.
     auto contentDir = std::filesystem::temp_directory_path() / "he_b5_types_content";
@@ -491,7 +491,7 @@ TEST_CASE("Packaged game discovers its startup assets from the pak's asset type 
     // would still have no class body to instantiate.
     const auto* cls = cm.getHorizonCodeClass(kB5ClassId);
     REQUIRE(cls != nullptr);
-    CHECK(cls->name == "PlayerController");
+    CHECK(cls->name == "Player");
     CHECK(cls->graphJson == R"({"nodes":[]})");
     const auto* act = cm.getInputAction(kB5ActionId);
     REQUIRE(act != nullptr);

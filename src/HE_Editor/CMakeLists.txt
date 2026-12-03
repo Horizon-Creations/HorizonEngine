@@ -86,7 +86,8 @@ if(EXISTS "${IMGUI_DIR}/imgui.cpp")
 
 	if(HE_IMGUI_VULKAN)
 		# Same SDK layout split as src/HE_Rendering/CMakeLists.txt.
-		if(DEFINED ENV{VULKAN_SDK})
+		# macOS: cmake/HEMoltenVK.cmake presets Vulkan_INCLUDE_DIR/Vulkan_LIBRARY (cache).
+		if(NOT APPLE AND DEFINED ENV{VULKAN_SDK})
 			set(Vulkan_INCLUDE_DIR "$ENV{VULKAN_SDK}/Include")
 			if(WIN32)
 				set(Vulkan_LIBRARY "$ENV{VULKAN_SDK}/Lib/vulkan-1.lib")
@@ -141,7 +142,7 @@ add_executable(HorizonEditor WIN32
 	# documents as hooks and apply every item through the CollabDocSync adapter,
 	# so nothing here writes into a graph by hand either.
 	McpToolsHc.cpp
-	# The engine's own API as tools, generated from HE::api::registry() rather
+	# The engine's own API as tools, generated from HE::impl::registry() rather
 	# than written out — the sixth reader of that table after Lua, Python, the
 	# add menu, the node reference and the palette.
 	McpToolsApi.cpp
@@ -251,6 +252,7 @@ add_executable(HorizonEditor WIN32
 	EditorTransformGizmo.cpp
 	EditorShortcuts.cpp
 	ShortcutsPage.cpp
+	HardwarePage.cpp
 	ScriptEditorPanel.cpp
 	CppClassEditorPanel.cpp
 	MaterialEditorPanel.cpp
@@ -261,6 +263,7 @@ add_executable(HorizonEditor WIN32
 	TypeAssetPanel.cpp
 	ThemeAssetPanel.cpp
 	BoneMaskPanel.cpp
+	CameraShakePanel.cpp
 	BlendSpacePanel.cpp
 	SequencerPanel.cpp
 	SequencerTimeline.cpp
@@ -518,6 +521,19 @@ endif()
 # Set PRIVATE on HorizonCore so the flag is baked into the DLL's own translation
 # units but NOT propagated to consumers (HorizonGame must not see HE_EDITOR).
 target_compile_definitions(HorizonEditor PRIVATE HE_EDITOR)
+# The About box credits only the upscaler / latency SDKs this build carries (their licences ask for the attribution).
+if(HE_HAVE_STREAMLINE)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_STREAMLINE)
+endif()
+if(HE_HAVE_FSR)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_FSR)
+endif()
+if(HE_HAVE_XESS)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_XESS)
+endif()
+if(WIN32 OR HE_VULKAN_ENABLED)
+	target_compile_definitions(HorizonEditor PRIVATE HE_HAVE_ANTILAG2)   # D3D11/D3D12 SDK, Vulkan's VK_AMD_anti_lag
+endif()
 target_compile_definitions(HorizonCore   PRIVATE HE_EDITOR)
 
 # EditorApplication.cpp outgrew the 2^16 COFF sections of a Debug MSVC object
@@ -656,7 +672,7 @@ add_custom_command(TARGET HorizonEditor POST_BUILD
 #                            in the checkout's own layout, so <editor>/SDK is also
 #                            the HORIZON_ENGINE_DIR a C++ project's GameLogic
 #                            build asks for (engineRootFromSdk)
-#   SDK/src/HE_Scene/include <HorizonEngine/HorizonEngineApi.h> and HE::api: an
+#   SDK/src/HE_Scene/include <HorizonEngine/HorizonEngineApi.h> and HE::impl: an
 #                            Engine Call node is a direct engine call (Thema 211
 #                            step 7)
 #   SDK/include/glm          HorizonCode.h includes <glm/glm.hpp>

@@ -30,6 +30,7 @@ JPH_SUPPRESS_WARNINGS
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/EstimateCollisionResponse.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
@@ -242,17 +243,41 @@ public:
     }
 
     void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
-                        const JPH::ContactManifold&, JPH::ContactSettings&) override
+                        const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) override
     {
         PhysicsWorld::CollisionEvent ev;
         ev.entityA = static_cast<uint32_t>(b1.GetUserData());
         ev.entityB = static_cast<uint32_t>(b2.GetUserData());
+        // What a hit handler wants besides "who": where, which way, how hard.
+        // The bodies may be read here (they are locked for this callback).
+        if (manifold.mRelativeContactPointsOn1.size() > 0)
+        {
+            const JPH::RVec3 p = manifold.GetWorldSpaceContactPointOn1(0);
+            ev.point = { static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()) };
+        }
+        const JPH::Vec3 n = manifold.mWorldSpaceNormal;
+        ev.normal = { n.GetX(), n.GetY(), n.GetZ() };
+        const JPH::Vec3 rv = b2.GetLinearVelocity() - b1.GetLinearVelocity();
+        ev.relativeVelocity = { rv.GetX(), rv.GetY(), rv.GetZ() };
 
         // A contact involving a SENSOR is an overlap, everything else a blocking
         // hit. The split lives here because it is the only place that can see
         // the bodies — and doing it here means a graph never has to ask which
         // kind of contact it was handed.
         const bool overlap = b1.IsSensor() || b2.IsSensor();
+
+        // How hard: the normal impulse over the manifold's points. Jolt keeps the
+        // solver's own impulses private (ContactConstraintManager), so this is its
+        // documented stand-in, solved for this pair alone in this callback. Reading
+        // the velocity change after Update instead gives 0 for a speculative contact
+        // (added a step before the bodies touch), which is most first contacts.
+        if (!overlap && (b1.IsDynamic() || b2.IsDynamic()))
+        {
+            JPH::CollisionEstimationResult est;
+            JPH::EstimateCollisionResponse(b1, b2, manifold, est, settings.mCombinedFriction,
+                                           settings.mCombinedRestitution);
+            for (const auto& i : est.mImpulses) ev.impulse += i.mContactImpulse;
+        }
 
         std::lock_guard<std::mutex> lock(m_mutex);
         // Jolt reports contacts per *sub shape* pair, so one body pair can produce
@@ -1482,7 +1507,7 @@ constexpr const char* kNoPhysicsReason =
 // Why a jump found nothing to jump with. Same audience as the line above.
 constexpr const char* kNoCharacterReason =
     "it has no character controller — a jump moves a CharacterControllerComponent, "
-    "so add one to the entity, or launch a rigid body with physics.addImpulse instead";
+    "so add one to the entity, or launch a rigid body with Physics.Body.addImpulse instead";
 
 // The authoring component behind a character, or null. In one place because the
 // jump reads it (jumpSpeed), gates on it (isGrounded, airTime) and mirrors back
@@ -3160,7 +3185,7 @@ bool PhysicsWorld::setPosition(uint32_t entityId, const glm::vec3& position, boo
     if (characterIt == m_impl->entityToCharacter.end() && bodyIt == m_impl->entityToBody.end())
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "physics.setPosition on entity %u did nothing: %s",
+                        "Physics.Body.teleport on entity %u did nothing: %s",
                         entityId, kNoPhysicsReason);
         return false;
     }
@@ -4230,19 +4255,23 @@ namespace {
 class HEQueryFilter final : public JPH::BodyFilter
 {
 public:
-    HEQueryFilter(uint32_t ignoreEntityId, bool skipSensors)
-        : m_ignore(ignoreEntityId), m_skipSensors(skipSensors) {}
+    // `excluded` is the public API's list (Physics::Query, owner answer 26): a
+    // handful of entities, so a linear scan beats building a set per query.
+    HEQueryFilter(uint32_t ignoreEntityId, bool skipSensors, std::span<const uint32_t> excluded = {})
+        : m_ignore(ignoreEntityId), m_skipSensors(skipSensors), m_excluded(excluded) {}
 
     bool ShouldCollideLocked(const JPH::Body& inBody) const override
     {
         if (m_skipSensors && inBody.IsSensor())                       return false;
-        if (static_cast<uint32_t>(inBody.GetUserData()) == m_ignore)   return false;
-        return true;
+        const uint32_t id = static_cast<uint32_t>(inBody.GetUserData());
+        if (id == m_ignore)                                            return false;
+        return std::find(m_excluded.begin(), m_excluded.end(), id) == m_excluded.end();
     }
 
 private:
-    uint32_t m_ignore;
-    bool     m_skipSensors;
+    uint32_t                  m_ignore;
+    bool                      m_skipSensors;
+    std::span<const uint32_t> m_excluded;
 };
 
 // Which collision channels a QUERY may see at all.
@@ -4323,7 +4352,8 @@ PhysicsWorld::RaycastHit castShapeImpl(const JPH::PhysicsSystem& system,
                                        const glm::vec3&          direction,
                                        float                     maxDistance,
                                        uint32_t                  ignoreEntityId,
-                                       uint32_t                  layerMask)
+                                       uint32_t                  layerMask,
+                                       std::span<const uint32_t> excluded)
 {
     PhysicsWorld::RaycastHit result;
     if (shape == nullptr || maxDistance <= 0.0f)
@@ -4353,7 +4383,7 @@ PhysicsWorld::RaycastHit castShapeImpl(const JPH::PhysicsSystem& system,
 
     JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
     // A sweep asks "what would block me", and a trigger volume blocks nothing.
-    const HEQueryFilter     bodyFilter(ignoreEntityId, /*skipSensors=*/true);
+    const HEQueryFilter     bodyFilter(ignoreEntityId, /*skipSensors=*/true, excluded);
     const HELayerMaskFilter layerFilter(layerMask);
 
     system.GetNarrowPhaseQuery().CastShape(cast, settings, at, collector,
@@ -4394,7 +4424,8 @@ std::vector<uint32_t> overlapShapeImpl(const JPH::PhysicsSystem& system,
                                        const JPH::Shape*         shape,
                                        const JPH::RMat44&        transform,
                                        uint32_t                  ignoreEntityId,
-                                       uint32_t                  layerMask)
+                                       uint32_t                  layerMask,
+                                       std::span<const uint32_t> excluded)
 {
     if (shape == nullptr)
         return {};
@@ -4403,7 +4434,7 @@ std::vector<uint32_t> overlapShapeImpl(const JPH::PhysicsSystem& system,
     HEOverlapCollector        collector;
     // Sensors ARE reported: an overlap asks "what is here", and a trigger volume
     // is here.
-    const HEQueryFilter       bodyFilter(ignoreEntityId, /*skipSensors=*/false);
+    const HEQueryFilter       bodyFilter(ignoreEntityId, /*skipSensors=*/false, excluded);
     const HELayerMaskFilter   layerFilter(layerMask);
 
     // Results are expressed relative to the shape's own position rather than the
@@ -4473,7 +4504,8 @@ PhysicsWorld::RaycastHit PhysicsWorld::raycast(
     const glm::vec3& direction,
     float            maxDistance,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     RaycastHit result;
@@ -4494,7 +4526,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::raycast(
     };
     // Sensors stay visible to raycast — that is what it has always reported, and
     // a script asking "what is in front of me" may well mean a trigger.
-    const HEQueryFilter      bodyFilter(ignoreEntityId, /*skipSensors=*/false);
+    const HEQueryFilter      bodyFilter(ignoreEntityId, /*skipSensors=*/false, excluded);
     const HELayerMaskFilter  layerFilter(layerMask);
 
     JPH::RayCastResult hit;
@@ -4537,7 +4569,8 @@ PhysicsWorld::RaycastHit PhysicsWorld::sphereCast(
     float            radius,
     float            maxDistance,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     if (!m_impl || !m_impl->initialized || radius <= 0.0f)
@@ -4545,7 +4578,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::sphereCast(
 
     const JPH::Ref<JPH::Shape> sphere = new JPH::SphereShape(radius);
     return castShapeImpl(m_impl->physicsSystem, sphere, origin, JPH::Quat::sIdentity(),
-                         direction, maxDistance, ignoreEntityId, layerMask);
+                         direction, maxDistance, ignoreEntityId, layerMask, excluded);
 }
 
 PhysicsWorld::RaycastHit PhysicsWorld::boxCast(
@@ -4555,7 +4588,8 @@ PhysicsWorld::RaycastHit PhysicsWorld::boxCast(
     const glm::vec3& direction,
     float            maxDistance,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     if (!m_impl || !m_impl->initialized ||
@@ -4569,7 +4603,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::boxCast(
     const JPH::Ref<JPH::Shape> box =
         new JPH::BoxShape(JPH::Vec3(halfExtents.x, halfExtents.y, halfExtents.z));
     return castShapeImpl(m_impl->physicsSystem, box, origin, joltRotationOf(rotationEuler),
-                         direction, maxDistance, ignoreEntityId, layerMask);
+                         direction, maxDistance, ignoreEntityId, layerMask, excluded);
 }
 
 PhysicsWorld::RaycastHit PhysicsWorld::capsuleCast(
@@ -4580,7 +4614,8 @@ PhysicsWorld::RaycastHit PhysicsWorld::capsuleCast(
     const glm::vec3& direction,
     float            maxDistance,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     if (!m_impl || !m_impl->initialized || radius <= 0.0f)
@@ -4593,14 +4628,15 @@ PhysicsWorld::RaycastHit PhysicsWorld::capsuleCast(
     const float halfCylinder = std::max(1e-3f, height * 0.5f - radius);
     const JPH::Ref<JPH::Shape> capsule = new JPH::CapsuleShape(halfCylinder, radius);
     return castShapeImpl(m_impl->physicsSystem, capsule, origin, joltRotationOf(rotationEuler),
-                         direction, maxDistance, ignoreEntityId, layerMask);
+                         direction, maxDistance, ignoreEntityId, layerMask, excluded);
 }
 
 std::vector<uint32_t> PhysicsWorld::overlapSphere(
     const glm::vec3& center,
     float            radius,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     if (!m_impl || !m_impl->initialized || radius <= 0.0f)
@@ -4609,7 +4645,7 @@ std::vector<uint32_t> PhysicsWorld::overlapSphere(
     const JPH::Ref<JPH::Shape> sphere = new JPH::SphereShape(radius);
     return overlapShapeImpl(m_impl->physicsSystem, sphere,
                             JPH::RMat44::sTranslation(JPH::RVec3(center.x, center.y, center.z)),
-                            ignoreEntityId, layerMask);
+                            ignoreEntityId, layerMask, excluded);
 }
 
 std::vector<uint32_t> PhysicsWorld::overlapBox(
@@ -4617,7 +4653,8 @@ std::vector<uint32_t> PhysicsWorld::overlapBox(
     const glm::vec3& halfExtents,
     const glm::vec3& rotationEuler,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     if (!m_impl || !m_impl->initialized ||
@@ -4630,7 +4667,7 @@ std::vector<uint32_t> PhysicsWorld::overlapBox(
                             JPH::RMat44::sRotationTranslation(
                                 joltRotationOf(rotationEuler),
                                 JPH::RVec3(center.x, center.y, center.z)),
-                            ignoreEntityId, layerMask);
+                            ignoreEntityId, layerMask, excluded);
 }
 
 std::vector<uint32_t> PhysicsWorld::overlapCapsule(
@@ -4639,7 +4676,8 @@ std::vector<uint32_t> PhysicsWorld::overlapCapsule(
     float            height,
     const glm::vec3& rotationEuler,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     if (!m_impl || !m_impl->initialized || radius <= 0.0f)
@@ -4651,7 +4689,7 @@ std::vector<uint32_t> PhysicsWorld::overlapCapsule(
                             JPH::RMat44::sRotationTranslation(
                                 joltRotationOf(rotationEuler),
                                 JPH::RVec3(center.x, center.y, center.z)),
-                            ignoreEntityId, layerMask);
+                            ignoreEntityId, layerMask, excluded);
 }
 
 std::vector<PhysicsWorld::RaycastHit> PhysicsWorld::raycastAll(
@@ -4659,7 +4697,8 @@ std::vector<PhysicsWorld::RaycastHit> PhysicsWorld::raycastAll(
     const glm::vec3& direction,
     float            maxDistance,
     uint32_t         ignoreEntityId,
-    uint32_t         layerMask) const
+    uint32_t         layerMask,
+    std::span<const uint32_t> excluded) const
 {
     QueryCharge budgetCharge(m_impl.get());
     std::vector<RaycastHit> hits;
@@ -4683,7 +4722,7 @@ std::vector<PhysicsWorld::RaycastHit> PhysicsWorld::raycastAll(
     // would have returned for the same arguments — a promise the header makes.
     const JPH::RayCastSettings rayCastSettings;
     JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
-    const HEQueryFilter     bodyFilter(ignoreEntityId, /*skipSensors=*/false);
+    const HEQueryFilter     bodyFilter(ignoreEntityId, /*skipSensors=*/false, excluded);
     const HELayerMaskFilter layerFilter(layerMask);
 
     m_impl->physicsSystem.GetNarrowPhaseQuery().CastRay(
@@ -4935,7 +4974,7 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId)
     if (!cc)
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: %s",
+                        "Gameplay.Locomotion.jump on entity %u did nothing: %s",
                         entityId, kNoCharacterReason);
         return false;
     }
@@ -4951,7 +4990,7 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     if (characterIt == m_impl->entityToCharacter.end())
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: %s",
+                        "Gameplay.Locomotion.jump on entity %u did nothing: %s",
                         entityId, kNoCharacterReason);
         return false;
     }
@@ -4962,7 +5001,7 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     if (!cc)
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: %s",
+                        "Gameplay.Locomotion.jump on entity %u did nothing: %s",
                         entityId, kNoCharacterReason);
         return false;
     }
@@ -4972,15 +5011,15 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     if (!(speed > 0.0f))
     {
         HE_LOG_THROTTLE(Physics, Warning, 5.0,
-                        "locomotion.jump on entity %u did nothing: a jump speed of %.2f m/s "
+                        "Gameplay.Locomotion.jump on entity %u did nothing: a jump speed of %.2f m/s "
                         "is not upward — give CharacterControllerComponent::jumpSpeed (or "
-                        "the speed passed to locomotion.jumpWith) a positive value",
+                        "the speed passed to Gameplay.Locomotion.jump) a positive value",
                         entityId, static_cast<double>(speed));
         return false;
     }
 
     // The gate, from the component rather than from Jolt's live ground state, so
-    // that the answer a script gets from movement.isGrounded is literally the one
+    // that the answer a script gets from Gameplay.Movement.isGrounded is literally the one
     // used here. Plus the coyote grace, which is only reachable while airborne.
     //
     // A refusal in mid-air is NOT logged: it is the normal answer to a jump

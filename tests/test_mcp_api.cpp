@@ -41,7 +41,7 @@ struct Fixture
 	{
 		HE::Ed::McpApiHooks hooks;
 		hooks.makeCtx = [this] {
-			HE::api::Ctx c;
+			HE::impl::Ctx c;
 			c.world = &world;
 			return c;
 		};
@@ -68,7 +68,7 @@ struct Fixture
 int callableRows()
 {
 	int n = 0;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		if (HE::Ed::apiRowCallable(fn)) ++n;
 	return n;
 }
@@ -86,7 +86,7 @@ TEST_CASE("Every admitted registry row becomes exactly one legal tool")
 	CHECK(reg.size() == static_cast<std::size_t>(callableRows()) + 1);
 	CHECK(callableRows() > 100);   // the surface is large; a policy that ate it would show
 
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		if (!HE::Ed::apiRowCallable(fn)) continue;
 		const std::string name = HE::Ed::apiToolName(fn.id);
@@ -118,26 +118,26 @@ TEST_CASE("Rows that change the world get no tool")
 	HE::Ed::registerApiTools(reg, HE::Ed::McpApiHooks{});
 
 	// The four that would be the obvious shortcut past the gateway.
-	CHECK(reg.find("api_transform_setPosition") == nullptr);
-	CHECK(reg.find("api_entity_spawn") == nullptr);
-	CHECK(reg.find("api_entity_destroy") == nullptr);
-	CHECK(reg.find("api_scene_load") == nullptr);
+	CHECK(reg.find("api_World_Transform_setPosition") == nullptr);
+	CHECK(reg.find("api_World_Entity_spawn") == nullptr);
+	CHECK(reg.find("api_World_Entity_destroy") == nullptr);
+	CHECK(reg.find("api_World_Level_load") == nullptr);
 	// Reading the same things is fine.
-	CHECK(reg.find("api_transform_getPosition") != nullptr);
-	CHECK(reg.find("api_entity_getName") != nullptr);
+	CHECK(reg.find("api_World_Transform_position") != nullptr);
+	CHECK(reg.find("api_World_Entity_name") != nullptr);
 
 	// The two pure groups that read past the project.
-	CHECK(reg.find("api_clipboard_getText") == nullptr);
-	CHECK(reg.find("api_process_which") == nullptr);
+	CHECK(reg.find("api_Platform_Clipboard_text") == nullptr);
+	CHECK(reg.find("api_Platform_Process_which") == nullptr);
 
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		if (fn.isExec) CHECK(reg.find(HE::Ed::apiToolName(fn.id)) == nullptr);
 }
 
 TEST_CASE("A pure call reaches the engine and comes back typed")
 {
 	Fixture f;
-	const ToolResult r = f.call("api_math_clamp", json{ { "x", 12.0 }, { "lo", 0.0 },
+	const ToolResult r = f.call("api_Core_Math_clamp", json{ { "x", 12.0 }, { "lo", 0.0 },
 	                                                    { "hi", 5.0 } });
 	REQUIRE_FALSE(r.isError);
 	CHECK(r.content["result"].get<float>() == doctest::Approx(5.0f));
@@ -154,7 +154,7 @@ TEST_CASE("An entity is addressable by uuid, and comes back as one")
 
 	SUBCASE("by uuid")
 	{
-		const ToolResult r = f.call("api_transform_getPosition", json{ { "entity", uuid } });
+		const ToolResult r = f.call("api_World_Transform_position", json{ { "entity", uuid } });
 		REQUIRE_FALSE(r.isError);
 		CHECK(r.content["position"][0].get<float>() == doctest::Approx(1.0f));
 		CHECK(r.content["position"][2].get<float>() == doctest::Approx(3.0f));
@@ -162,13 +162,13 @@ TEST_CASE("An entity is addressable by uuid, and comes back as one")
 	SUBCASE("by raw handle, which is what an earlier answer hands back")
 	{
 		const auto handle = static_cast<std::int64_t>(entt::to_integral(crate));
-		const ToolResult r = f.call("api_transform_getPosition", json{ { "entity", handle } });
+		const ToolResult r = f.call("api_World_Transform_position", json{ { "entity", handle } });
 		REQUIRE_FALSE(r.isError);
 		CHECK(r.content["position"][1].get<float>() == doctest::Approx(2.0f));
 	}
 	SUBCASE("a result that IS an entity carries the uuid alongside")
 	{
-		const ToolResult r = f.call("api_entity_findByName", json{ { "name", "Crate" } });
+		const ToolResult r = f.call("api_World_Entity_findByName", json{ { "name", "Crate" } });
 		REQUIRE_FALSE(r.isError);
 		CHECK(r.content["entity"].get<std::int64_t>()
 		      == static_cast<std::int64_t>(entt::to_integral(crate)));
@@ -183,20 +183,20 @@ TEST_CASE("A wrong call is told what is wrong instead of acting on entity 0")
 
 	SUBCASE("a uuid nothing answers to")
 	{
-		const ToolResult r = f.call("api_transform_getPosition",
+		const ToolResult r = f.call("api_World_Transform_position",
 		                            json{ { "entity", "0123456789abcdef0123456789abcdef" } });
 		CHECK(r.isError);
 		CHECK(r.errorCode == "not_found");
 	}
 	SUBCASE("a missing parameter")
 	{
-		const ToolResult r = f.call("api_math_clamp", json{ { "x", 1.0 }, { "lo", 0.0 } });
+		const ToolResult r = f.call("api_Core_Math_clamp", json{ { "x", 1.0 }, { "lo", 0.0 } });
 		CHECK(r.isError);
 		CHECK(r.errorCode == "invalid_argument");
 	}
 	SUBCASE("a parameter of the wrong shape")
 	{
-		const ToolResult r = f.call("api_math_clamp",
+		const ToolResult r = f.call("api_Core_Math_clamp",
 		                            json{ { "x", "twelve" }, { "lo", 0.0 }, { "hi", 5.0 } });
 		CHECK(r.isError);
 		CHECK(r.errorCode == "invalid_argument");
@@ -205,7 +205,7 @@ TEST_CASE("A wrong call is told what is wrong instead of acting on entity 0")
 	{
 		McpToolRegistry reg;
 		HE::Ed::registerApiTools(reg, HE::Ed::McpApiHooks{});   // no makeCtx
-		const McpTool* t = reg.find("api_math_clamp");
+		const McpTool* t = reg.find("api_Core_Math_clamp");
 		REQUIRE(t != nullptr);
 		const ToolResult r = t->handler(json{ { "x", 1.0 }, { "lo", 0.0 }, { "hi", 5.0 } });
 		CHECK(r.isError);
@@ -223,7 +223,7 @@ TEST_CASE("api_list explains the rows it will not run")
 	bool sawSetPosition = false;
 	for (const json& row : r.content["functions"])
 	{
-		if (row["id"] != "transform.setPosition") continue;
+		if (row["id"] != "World.Transform.setPosition") continue;
 		sawSetPosition = true;
 		CHECK(row["callable"] == false);
 		CHECK(row["reason"] == "exec");
@@ -240,11 +240,11 @@ TEST_CASE("api_list explains the rows it will not run")
 	REQUIRE_FALSE(pure.isError);
 	bool sawClamp = false;
 	for (const json& row : pure.content["functions"])
-		if (row["id"] == "math.clamp")
+		if (row["id"] == "Core.Math.clamp")
 		{
 			sawClamp = true;
 			CHECK(row["callable"] == true);
-			CHECK(row["tool"] == "api_math_clamp");
+			CHECK(row["tool"] == "api_Core_Math_clamp");
 		}
 	CHECK(sawClamp);
 }

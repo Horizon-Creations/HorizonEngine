@@ -1,0 +1,37 @@
+          <p>
+            Web requests that do not stop the game. <code>get</code> and
+            <code>post</code> return an <code>HttpRequest</code> at once; the answer
+            arrives later as <code>onHttpResponse(self, request)</code>, carrying that
+            same request, and the request's methods read it. Both need the project
+            permission <em>Network access</em>. A request that is not valid never
+            started: no permission, an empty URL, or a build without an HTTP backend
+            (<code>isAvailable</code>). Plain <code>http://</code> works as well as
+            <code>https://</code>.
+          </p>
+          <ul>
+            <li>
+              <strong>Every script hears every answer.</strong>
+              <code>onHttpResponse</code> reaches every Lua and Python instance, the
+              level script and the Game Instance, so compare the request with the one
+              you started (see the example under
+              <a href="#ex-Net-Http-get"><code>get</code></a>).
+            </li>
+            <li>
+              <strong><code>isOk</code> is about the connection, not the
+              answer.</strong> A 404 is <code>isOk</code> <code>true</code> with status
+              404. When the server was never reached, <code>isOk</code> is
+              <code>false</code>, the status 0 and <code>error</code> says why.
+            </li>
+            <li>
+              <strong>One request at a time.</strong> Requests go out one after another
+              in the order they were made, each with a 5-second timeout, so a slow
+              server delays the ones queued behind it. <code>post</code> with an empty
+              content type sends <code>application/json</code>.
+            </li>
+            <li>
+              <strong>Answers are kept for a while, not forever.</strong> The last 32
+              are kept. An older one, a forgotten one and an unknown request all read
+              the same: <code>isDone</code> <code>false</code>, status 0, empty body.
+              Read an answer when it arrives, then <code>forget</code> it.
+            </li>
+          </ul>

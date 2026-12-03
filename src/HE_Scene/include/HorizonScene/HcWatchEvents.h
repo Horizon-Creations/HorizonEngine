@@ -1,8 +1,7 @@
 #pragma once
-#include "HorizonScene/EngineApi.h"       // HE::api::hc — the token kinds
+#include "HorizonScene/EngineApi.h"       // HE::impl::hc — the token kinds
 #include "HorizonScene/ScriptContext.h"
 #include <HorizonCode/HorizonCodeRuntime.h>
-#include <IGameLogic.h>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,18 +13,18 @@
 // same way so the packaged game and the editor's play mode cannot drift apart
 // on who hears a change.
 //
-// Who hears it is in the tokens (HE::api::hc::scriptToken / nativeToken):
+// Who hears it is in the tokens (HE::impl::hc::scriptToken / instanceToken):
 //   · a SCRIPT token names an entity; the Lua/Python instance on it gets
-//     onChanged_<Var>(self, source, old, new) / on_changed_<Var>,
-//   · the NATIVE token is the module; it gets
-//     IGameLogic::onHcVariableChanged(source, var) and reads the value back.
+//     onChanged_<Var>(self, source, old, new),
+//   · an INSTANCE token names a native class instance; it gets
+//     Scripting::Object::onVariableChanged (CompiledInstance::onVariableChanged).
 // `source` is the entity whose class owns the variable, 0 for the Game
 // Instance. The HorizonCode side (OnChanged_<Var>, <Var>Changed) is the
 // runtime's own business and has already run when this is called.
 //
 // A subscriber that is gone is dropped HERE, at its first missed delivery:
 // a script whose entity has no instance any more (destroyed, its zone
-// unloaded), the native token while no module is loaded. Looked up per
+// unloaded), a native class instance that is gone. Looked up per
 // delivery and never cached — a handler earlier in the same list may have
 // destroyed the next one.
 struct HcWatchEvents
@@ -35,9 +34,9 @@ struct HcWatchEvents
     static void dispatch(HorizonCode::Runtime& runtime, HorizonCode::InstanceId owner,
                          const std::string& var, const HorizonCode::Value& oldValue,
                          const HorizonCode::Value& newValue, const std::vector<uint64_t>& tokens,
-                         ScriptContext* scripts, const InstanceMap* instances, IGameLogic* logic)
+                         ScriptContext* scripts, const InstanceMap* instances)
     {
-        namespace hc = HE::api::hc;
+        namespace hc = HE::impl::hc;
         const uint32_t source = hc::sourceEntity(runtime, owner);
         for (uint64_t token : tokens)
         {
@@ -57,22 +56,16 @@ struct HcWatchEvents
                 }
                 scripts->callOnChanged(it->second, var, source, oldValue, newValue);
             }
-            else if (hc::isNativeToken(token))
+            else if (hc::isInstanceToken(token))
             {
-                if (!logic)
+                HorizonCode::CompiledInstance* ci = runtime.compiledOf(hc::tokenInstance(token));
+                if (!ci)
                 {
                     runtime.unwatch(owner, var, token);
                     continue;
                 }
-                logic->onHcVariableChanged(source, var.c_str());
+                ci->onVariableChanged(static_cast<int>(source), var, oldValue, newValue);
             }
         }
-    }
-
-    // The native module is going away (unload, play stop): its subscriptions
-    // go with it, so the next module does not hear what this one asked for.
-    static void dropNative(HorizonCode::Runtime& runtime)
-    {
-        runtime.unwatchIf(HE::api::hc::isNativeToken);
     }
 };

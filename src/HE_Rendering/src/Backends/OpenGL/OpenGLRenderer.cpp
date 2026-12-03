@@ -27,6 +27,7 @@
 #include <HorizonRendering/UnderwaterSurfaceShared.h>  // the tessellated surface height for the post passes
 #include <HorizonRendering/SkyEnvBake.h>     // shared CPU sky bake for the IBL ambient cubemap
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
+#include <HorizonRendering/Fsr1.h>           // FSR 1's constant blocks and AMD's header text (render scale < 1)
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <glad/glad.h>
 #include <SDL3/SDL.h>
@@ -147,6 +148,7 @@ uniform int       uSSAOEnabled;      // 1 = darken the ambient by SSAO
 uniform float     uWetness;          // 0..1 wet-surface darken + gloss
 uniform float     uSnow;             // 0..1 snow cover on up-facing surfaces
 uniform float     uSpecAA;           // specular-AA strength (0 = off)
+uniform float     uTexBias;          // albedo mip bias while FSR 1 upscales (log2 render / display), 0 otherwise
 // true = this object IGNORES shadows (MeshComponent::receivesShadow == false).
 // Stored inverted on purpose: an un-set uniform reads false, so any draw path
 // that forgets it keeps shadowing rather than silently losing every shadow.
@@ -514,7 +516,7 @@ vec3 clusterLights(vec3 P, vec3 N, vec3 V, vec3 diffuseColor, vec3 specColor,
 
 void main()
 {
-	vec3 albedo = uHasTexture ? texture(uTexture, vUV).rgb * uColor : uColor;
+	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	// Unlit view mode: the material's base colour and nothing else — before
 	// the weather, which is lighting's business too. Twin of Metal's scene.unlit.
 	if (uUnlit != 0)
@@ -717,6 +719,7 @@ uniform sampler2D uTexture;
 uniform float     uMetallic;
 uniform float     uRoughness;
 uniform float     uSpecAA;          // specular-AA strength (0 = off), see A6
+uniform float     uTexBias;         // albedo mip bias while FSR 1 upscales, 0 otherwise
 layout(location = 0) out vec4 oGB0; // rgb BaseColor, a Metallic
 layout(location = 1) out vec4 oGB1; // rg oct Normal, b Roughness, a Specular
 layout(location = 2) out vec4 oGB2; // rgb Emissive, a Material-AO
@@ -745,7 +748,7 @@ float heSpecAARoughness(vec3 N, float perceptualRough)
 }
 void main()
 {
-	vec3 albedo = uHasTexture ? texture(uTexture, vUV).rgb * uColor : uColor;
+	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	vec3 N = normalize(vNormal);
 	oGB0 = vec4(albedo, clamp(uMetallic, 0.0, 1.0));
 	oGB1 = vec4(octEncode(N) * 0.5 + 0.5,
@@ -1336,6 +1339,63 @@ uniform sampler2D uScene;
 out vec4 FragColor;
 void main() { FragColor = vec4(texture(uScene, vUV).rgb, 1.0); }
 )GLSL";
+
+// ─── AMD FSR 1 (topic 356): EASU + RCAS after the AA pass ───────────────────
+// AMD's own shader: fsr1Source() puts kFsr1ShimGLSL + ffx_a.h at //#FSR1_PRE# and ffx_fsr1.h at //#FFX_FSR1#
+// (HE::Fsr1::headerText). GLSL 4.10 has no packHalf2x16 / unpackHalf2x16, which ffx_a.h's GLSL helpers name; the shim
+// spells them out (pack: mantissa truncated, zero below the half range, Inf above it; unpack exact) only so the header
+// compiles — EASU / RCAS in FP32 never call them. gl_FragCoord and the input texels share GL's
+// bottom-left origin, so the image is neither flipped nor offset.
+static const char* kFsr1ShimGLSL = R"GLSL(
+uint heF32ToF16(float f){uint x=floatBitsToUint(f);uint s=(x>>16)&0x8000u;int e=int((x>>23)&0xffu)-112;uint m=x&0x7fffffu;if(e<=0)return s;if(e>=31)return s|0x7c00u;return s|(uint(e)<<10)|(m>>13);}
+float heF16ToF32(uint h){uint s=(h&0x8000u)<<16;uint e=(h>>10)&0x1fu;uint m=h&0x3ffu;if(e==0u)return uintBitsToFloat(s);if(e==31u)return uintBitsToFloat(s|0x7f800000u|(m<<13));return uintBitsToFloat(s|((e+112u)<<23)|(m<<13));}
+uint heWorkaroundPackHalf2x16(vec2 v){return heF32ToF16(v.x)|(heF32ToF16(v.y)<<16);}
+vec2 heWorkaroundUnpackHalf2x16(uint u){return vec2(heF16ToF32(u&0xffffu),heF16ToF32(u>>16));}
+#define packHalf2x16 heWorkaroundPackHalf2x16
+#define unpackHalf2x16 heWorkaroundUnpackHalf2x16
+#define A_GPU 1
+#define A_GLSL 1
+)GLSL";
+
+// EASU: the AA pass's render-size image (texture = viewport here) scaled to the display size.
+static const char* kFsr1EasuFS = R"GLSL(
+#version 410 core
+//#FSR1_PRE#
+uniform sampler2D InputTex;
+uniform uvec4 con0, con1, con2, con3;
+out vec4 FragColor;
+#define FSR_EASU_F 1
+AF4 FsrEasuRF(AF2 p) { return textureGather(InputTex, p, 0); }
+AF4 FsrEasuGF(AF2 p) { return textureGather(InputTex, p, 1); }
+AF4 FsrEasuBF(AF2 p) { return textureGather(InputTex, p, 2); }
+//#FFX_FSR1#
+void main() { AF3 c; FsrEasuF(c, AU2(gl_FragCoord.xy), con0, con1, con2, con3); FragColor = AF4(c, 1.0); }
+)GLSL";
+
+// RCAS: EASU's display-size output sharpened (AA Sharpness) into the frame's target.
+static const char* kFsr1RcasFS = R"GLSL(
+#version 410 core
+//#FSR1_PRE#
+uniform sampler2D InputTex;
+uniform uvec4 con0;
+out vec4 FragColor;
+#define FSR_RCAS_F 1
+AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(InputTex, p, 0); }
+void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
+//#FFX_FSR1#
+void main() { AF3 c; FsrRcasF(c.r, c.g, c.b, AU2(gl_FragCoord.xy), con0); FragColor = AF4(c, 1.0); }
+)GLSL";
+
+static std::string fsr1Source(const char* fs)
+{
+	std::string s = fs;
+	auto splice = [&s](const char* marker, const std::string& text) {
+		if (const size_t at = s.find(marker); at != std::string::npos) s.replace(at, std::strlen(marker), text);
+	};
+	splice("//#FSR1_PRE#", std::string(kFsr1ShimGLSL) + HE::Fsr1::headerText("ffx_a.h"));
+	splice("//#FFX_FSR1#", HE::Fsr1::headerText("ffx_fsr1.h"));
+	return s;
+}
 
 // ─── Temporal AA (docs/anti-aliasing-plan.md A2/A3) ─────────────────────────
 // The GL twin of kTaaMSL in the Metal backend, same rule: the geometry is
@@ -3585,6 +3645,47 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	{   // Name the GPU like the Vulkan backend does (vendor / renderer / driver version).
 		auto str = [](GLenum e) { const GLubyte* p = glGetString(e); return p ? reinterpret_cast<const char*>(p) : "?"; };
 		HE_LOG_INFO(RHI, "OpenGLRenderer: GPU %s %s (OpenGL %s)", str(GL_VENDOR), str(GL_RENDERER), str(GL_VERSION));
+		{
+			// The GPU choice (Thema 337): the OpenGL context lives on whatever card the driver gives the process,
+			// there is no API to name one. Said once so the settings page and the log do not pretend otherwise.
+			HE::GpuSelection sel;
+			sel.requested = HE::preferredGpuId();
+			sel.canChoose = false;
+			sel.honored   = sel.requested.empty();
+			sel.note      = "OpenGL cannot choose the graphics card; the driver's default runs (use D3D11, D3D12 or Vulkan to pick one)";
+			if (!sel.requested.empty())
+				HE_LOG_WARN(RHI, "OpenGLRenderer: GPU choice %s ignored: %s", sel.requested.c_str(), sel.note.c_str());
+			HE::setGpuSelection(sel);
+		}
+		// The same facts for HE::GpuInfo (Thema 337). GL_RENDERER carries driver noise after the name
+		// ("NVIDIA GeForce RTX 4070/PCIe/SSE2"), the part before the first slash is the GPU.
+		std::string name = str(GL_RENDERER);
+		if (const size_t slash = name.find('/'); slash != std::string::npos) name.resize(slash);
+		m_adapterInfo.name   = name;
+		m_adapterInfo.vendor = HE::gpuVendorFromText(std::string(str(GL_VENDOR)) + " " + name);
+		{   // "4.6.0 NVIDIA 621.01": the driver's own version is what follows the vendor name.
+			std::string ver = str(GL_VERSION);
+			const std::string vendorName = m_adapterInfo.vendor;
+			if (!vendorName.empty())
+				if (const size_t at = ver.find(vendorName + " "); at != std::string::npos)
+					ver = ver.substr(at + vendorName.size() + 1);
+			m_adapterInfo.driver = ver;
+		}
+		m_adapterInfo.api    = "OpenGL";
+		m_adapterInfo.vramMB = 0;   // GL has no portable query; NVIDIA answers through GL_NVX_gpu_memory_info
+		GLint extCount = 0;
+		glGetIntegerv(GL_NUM_EXTENSIONS, &extCount);
+		for (GLint i = 0; i < extCount; ++i)
+		{
+			const GLubyte* e = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+			if (e && std::strcmp(reinterpret_cast<const char*>(e), "GL_NVX_gpu_memory_info") == 0)
+			{
+				GLint kb = 0;
+				glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &kb);
+				if (kb > 0) m_adapterInfo.vramMB = static_cast<uint64_t>(kb) / 1024u;
+				break;
+			}
+		}
 	}
 	// Displacement tessellation (Thema 207): core since GL 4.0, so macOS (4.1)
 	// has it too. HE_TESSELLATION=0 turns it off for an A/B against the fallback,
@@ -3630,6 +3731,7 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	CreateShadowResources();
 	CreateSkyPipeline();
 	CreateTonemapPipeline();
+	CreateFsr1Pipeline();
 	CreateTaaPipeline();
 	CreateBloomPipeline();
 	CreateDepthOfFieldPipeline();
@@ -3787,6 +3889,7 @@ void OpenGLRenderer::CreateUnlitPipeline()
 	m_uWetness          = glGetUniformLocation(m_unlitProgram, "uWetness");
 	m_uSnow             = glGetUniformLocation(m_unlitProgram, "uSnow");
 	m_uSpecAA           = glGetUniformLocation(m_unlitProgram, "uSpecAA");
+	m_uTexBias          = glGetUniformLocation(m_unlitProgram, "uTexBias");
 	m_uCloudShadowMap   = glGetUniformLocation(m_unlitProgram, "uCloudShadowMap");
 	m_uCloudShadowA     = glGetUniformLocation(m_unlitProgram, "uCloudShadowA");
 	m_uCloudShadowB     = glGetUniformLocation(m_unlitProgram, "uCloudShadowB");
@@ -4604,6 +4707,7 @@ void OpenGLRenderer::CreateSkinnedPipeline()
 	m_uSkinnedBones        = loc("uBoneMatrices");
 	m_uSkinnedColor        = loc("uColor");
 	m_uSkinnedHasTex       = loc("uHasTexture");
+	m_uSkinnedTexBias      = loc("uTexBias");
 	m_uSkinnedTex          = loc("uTexture");
 	m_uSkinnedMetallic     = loc("uMetallic");
 	m_uSkinnedRoughness    = loc("uRoughness");
@@ -4679,6 +4783,7 @@ void OpenGLRenderer::CreateInstancedPipeline()
 	m_uInstWetness          = loc("uWetness");
 	m_uInstSnow             = loc("uSnow");
 	m_uInstSpecAA           = loc("uSpecAA");
+	m_uInstTexBias          = loc("uTexBias");
 	m_uInstCascadeVP        = loc("uCascadeVP[0]");
 	m_uInstCascadeSplits    = loc("uCascadeSplits");
 	m_uInstCameraFwd        = loc("uCameraFwd");
@@ -5058,6 +5163,90 @@ void OpenGLRenderer::DestroyLdrTarget()
 	m_ldrW = m_ldrH = 0;
 }
 
+// FSR 1's two programs (the fullscreen-triangle VS). Optional: a compile or link failure logs once and leaves them 0,
+// GetCapabilities then reports no render scale and Render() never scales — the frame is what it was before FSR 1.
+void OpenGLRenderer::CreateFsr1Pipeline()
+{
+	auto build = [](const char* fsText, const char* what) -> unsigned int {
+		const std::string fs = fsr1Source(fsText);
+		try
+		{
+			GLuint vs = CompileStage(GL_VERTEX_SHADER,   kTonemapVS);
+			GLuint ps = 0;
+			try { ps = CompileStage(GL_FRAGMENT_SHADER, fs.c_str()); }
+			catch (...) { glDeleteShader(vs); throw; }
+			const GLuint prog = glCreateProgram();
+			glAttachShader(prog, vs);
+			glAttachShader(prog, ps);
+			glLinkProgram(prog);
+			glDeleteShader(vs);
+			glDeleteShader(ps);
+			GLint ok = 0;
+			glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+			if (ok) return prog;
+			GLchar log[512];
+			glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+			glDeleteProgram(prog);
+			HE_LOG_WARN(RHI, "OpenGLRenderer: FSR 1 %s link failed — no render scale: %s", what, log);
+		}
+		catch (const std::exception& e)
+		{
+			HE_LOG_WARN(RHI, "OpenGLRenderer: FSR 1 %s — no render scale: %s", what, e.what());
+		}
+		return 0u;
+	};
+	m_fsr1EasuProgram = build(kFsr1EasuFS, "EASU");
+	m_fsr1RcasProgram = m_fsr1EasuProgram ? build(kFsr1RcasFS, "RCAS") : 0u;
+	if (!m_fsr1RcasProgram && m_fsr1EasuProgram) { glDeleteProgram(m_fsr1EasuProgram); m_fsr1EasuProgram = 0; }
+	if (!m_fsr1EasuProgram) return;
+	static const char* kCon[4] = { "con0", "con1", "con2", "con3" };
+	glUseProgram(m_fsr1EasuProgram);
+	for (int i = 0; i < 4; ++i) m_uFsr1EasuCon[i] = glGetUniformLocation(m_fsr1EasuProgram, kCon[i]);
+	if (GLint l = glGetUniformLocation(m_fsr1EasuProgram, "InputTex"); l >= 0) glUniform1i(l, 0);
+	glUseProgram(m_fsr1RcasProgram);
+	m_uFsr1RcasCon = glGetUniformLocation(m_fsr1RcasProgram, "con0");
+	if (GLint l = glGetUniformLocation(m_fsr1RcasProgram, "InputTex"); l >= 0) glUniform1i(l, 0);
+	glUseProgram(0);
+}
+
+int OpenGLRenderer::Fsr1RenderSize(int display) const
+{
+	if (!m_fsr1EasuProgram || !m_tonemapProgram || display <= 0) return display;
+	return static_cast<int>(IRenderer::UpscaleRenderSize(static_cast<uint32_t>(display), m_renderScale));
+}
+
+// The AA pass's render-size output and EASU's display-size one. RGBA8 like the LDR target, linear + clamped: without
+// mipmaps GL's default minification filter leaves a texture incomplete (gather and fetch would read 0).
+void OpenGLRenderer::EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH)
+{
+	if (m_fsr1InFBO && m_fsr1InW == renderW && m_fsr1InH == renderH && m_fsr1OutW == displayW && m_fsr1OutH == displayH)
+		return;
+	DestroyFsr1Targets();
+	auto make = [](int w, int h, unsigned int& fbo, unsigned int& tex) {
+		glGenFramebuffers(1, &fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glGenTextures(1, &tex);
+		glBindTexture(GL_TEXTURE_2D, tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	};
+	make(renderW,  renderH,  m_fsr1InFBO,   m_fsr1InTex);
+	make(displayW, displayH, m_fsr1EasuFBO, m_fsr1EasuTex);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	m_fsr1InW = renderW; m_fsr1InH = renderH; m_fsr1OutW = displayW; m_fsr1OutH = displayH;
+}
+
+void OpenGLRenderer::DestroyFsr1Targets()
+{
+	for (unsigned int* t : { &m_fsr1InTex, &m_fsr1EasuTex }) if (*t) { glDeleteTextures(1, t); *t = 0; }
+	for (unsigned int* f : { &m_fsr1InFBO, &m_fsr1EasuFBO }) if (*f) { glDeleteFramebuffers(1, f); *f = 0; }
+	m_fsr1InW = m_fsr1InH = m_fsr1OutW = m_fsr1OutH = 0;
+}
+
 // ─── Temporal AA (A2/A3) ─────────────────────────────────────────────────────
 // Three programs, all optional: a link failure logs and leaves the program 0,
 // and GetCapabilities then reports no temporal AA, so ResolveAAMethod falls
@@ -5369,6 +5558,7 @@ void OpenGLRenderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 	// ever sees a method this backend can actually run.
 	m_aaMethod           = IRenderer::ResolveAAMethod(s.method, GetCapabilities());
 	m_aaSharpness        = s.sharpness;
+	m_renderScale        = std::isfinite(s.renderScale) ? s.renderScale : 1.0f;   // Render() sizes the scene (FSR 1)
 	m_specularAA         = s.specularAA;
 	m_specularAAStrength = s.specularAAStrength;
 }
@@ -6422,6 +6612,41 @@ void OpenGLRenderer::CreateSSAOPipeline()
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glBindTexture(GL_TEXTURE_2D, 0);
 	}
+}
+
+// The pushed mip floor for new uploads (see uploadGlTextureReleasing, further down).
+static float g_glTexMinLod = 0.0f;
+
+void OpenGLRenderer::SetQualitySettings(const QualitySettings& s)
+{
+	IRenderer::SetQualitySettings(s);
+	g_glTexMinLod = TextureMinLodForQuality(m_quality.textureQuality);
+	m_textureMinLodDirty = true;   // applied at the top of the next DrawScene, where the GL context is current
+}
+
+// Rewrites GL_TEXTURE_MIN_LOD on every world colour texture already uploaded (mesh, skinned,
+// material-override and graph/landscape textures); later uploads take g_glTexMinLod at upload.
+// A texture with a single mip level is unaffected.
+void OpenGLRenderer::ApplyTextureQuality()
+{
+	m_textureMinLodDirty = false;
+	if (g_glTexMinLod == m_textureMinLodApplied) return;
+	const float lod = g_glTexMinLod;
+	auto set = [lod](unsigned int tex, GLenum target)
+	{
+		if (!tex) return;
+		glBindTexture(target, tex);
+		glTexParameterf(target, GL_TEXTURE_MIN_LOD, lod);
+	};
+	for (auto& kv : m_meshCache)         set(kv.second.texture, GL_TEXTURE_2D);
+	for (auto& kv : m_skeletalMeshCache) set(kv.second.texture, GL_TEXTURE_2D);
+	for (auto& kv : m_materialTexCache)  set(kv.second, GL_TEXTURE_2D);
+	for (auto& kv : m_graphTexCache)
+		set(kv.second, m_glArrayTex.count(kv.second) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+	m_textureMinLodApplied = lod;
+	HE_LOG_INFO(RHI, "OpenGLRenderer: texture quality - world and material textures start at mip level %.0f", lod);
 }
 
 void OpenGLRenderer::SetSSAOSettings(const SSAOSettings& s)
@@ -9417,6 +9642,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBMetallic   = glGetUniformLocation(m_gbufferProgram, "uMetallic");
 			m_uGBRoughness  = glGetUniformLocation(m_gbufferProgram, "uRoughness");
 			m_uGBSpecAA     = glGetUniformLocation(m_gbufferProgram, "uSpecAA");
+			m_uGBTexBias    = glGetUniformLocation(m_gbufferProgram, "uTexBias");
 			m_uGBHasTexture = glGetUniformLocation(m_gbufferProgram, "uHasTexture");
 			m_uGBTexture    = glGetUniformLocation(m_gbufferProgram, "uTexture");
 			glUniform1i(m_uGBTexture, 0);
@@ -9429,6 +9655,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBInstMetallic   = glGetUniformLocation(m_gbufferInstancedProgram, "uMetallic");
 			m_uGBInstRoughness  = glGetUniformLocation(m_gbufferInstancedProgram, "uRoughness");
 			m_uGBInstHasTexture = glGetUniformLocation(m_gbufferInstancedProgram, "uHasTexture");
+			m_uGBInstTexBias    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexBias");
 			m_uGBInstTexture    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexture");
 			glUniform1i(m_uGBInstTexture, 0);
 		}
@@ -9867,12 +10094,24 @@ unsigned int uploadTextureArrayGL(const TextureAsset* tex)
 // game holds each texture once; see ContentManager::releaseCpuPixels). The glTexImage /
 // glCompressedTexImage calls copy the client memory before they return, so the bytes are dead
 // weight the moment an upload succeeded.
+// Texture quality (Thema 324/336): the finest mip level the world's colour textures may use
+// (IRenderer::TextureMinLodForQuality). GL has no per-use sampler state here (the filters are
+// texture parameters), so the clamp is GL_TEXTURE_MIN_LOD on each texture: set at upload below
+// for every world texture (honourSrgb is false only for UI images, which keep full detail) and
+// rewritten on the live ones by OpenGLRenderer::ApplyTextureQuality.
 unsigned int uploadGlTextureReleasing(ContentManager* cm, const TextureAsset* tex,
                                       bool honourSrgb = true, bool arrayPath = false)
 {
 	if (cm && tex && tex->data.empty()) tex = cm->restoreCpuPixels(tex->id);
 	const unsigned int uploaded = arrayPath ? uploadTextureArrayGL(tex) : uploadTextureAssetGL(tex, honourSrgb);
 	if (cm && tex && uploaded) cm->releaseCpuPixels(tex->id);
+	if (uploaded && honourSrgb && g_glTexMinLod > 0.0f)
+	{
+		const GLenum target = arrayPath ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+		glBindTexture(target, uploaded);
+		glTexParameterf(target, GL_TEXTURE_MIN_LOD, g_glTexMinLod);
+		glBindTexture(target, 0);
+	}
 	return uploaded;
 }
 
@@ -11712,6 +11951,7 @@ void OpenGLRenderer::Shutdown()
 	DestroyCloudTarget();
 	DestroyCloudShadowTarget();
 	DestroyLdrTarget();
+	DestroyFsr1Targets();
 	DestroyGpuTimer();
 	DestroySSAOTargets();
 	DestroyGIShadowTargets();
@@ -11792,6 +12032,7 @@ void OpenGLRenderer::Shutdown()
 	if (m_fxaaProgram)    { glDeleteProgram(m_fxaaProgram);    m_fxaaProgram = 0; }
 	if (m_smaaProgram)    { glDeleteProgram(m_smaaProgram);    m_smaaProgram = 0; }
 	if (m_blitProgram)    { glDeleteProgram(m_blitProgram);    m_blitProgram = 0; }
+	for (unsigned int* p : { &m_fsr1EasuProgram, &m_fsr1RcasProgram }) if (*p) { glDeleteProgram(*p); *p = 0; }
 	if (m_taaVelocityProgram) { glDeleteProgram(m_taaVelocityProgram); m_taaVelocityProgram = 0; }
 	if (m_taaProgram)         { glDeleteProgram(m_taaProgram);         m_taaProgram = 0; }
 	if (m_taaSharpenProgram)  { glDeleteProgram(m_taaSharpenProgram);  m_taaSharpenProgram = 0; }
@@ -12989,7 +13230,7 @@ void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::
 	glDepthMask(GL_TRUE);
 }
 
-void OpenGLRenderer::DrawScene(int pw, int ph)
+void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 {
 	// Reset the render counters before the early-return guards so a non-rendered
 	// frame (no world / zero-size) honestly reports zeros, not last frame's values.
@@ -12998,7 +13239,17 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 	m_counters = FrameCounters{};
 	if (!m_world) return;
 	if (pw <= 0 || ph <= 0) return;
+	// FSR 1 (Render(), render scale < 1): pw x ph is the render size of the scene and the whole post chain; the camera's
+	// aspect, the UI layout and the final target are the display's. Otherwise both are pw x ph, as before.
+	const bool fsr1 = dispW > 0 && dispH > 0 && (dispW != pw || dispH != ph) && m_fsr1EasuProgram && m_fsr1RcasProgram;
+	if (!fsr1) { dispW = pw; dispH = ph; }
+	// FSR 1: texture reads take log2(render / display) (the contract, no -1), so the upscaled frame keeps the display's
+	// texture detail: the built-in programs' uTexBias and the graph materials' HE_TEX_BIAS. 0 at scale 1.
+	// HE_FSR_MIPBIAS=0: the control.
+	static const bool s_mipBiasOff = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
+	m_texBias = (fsr1 && !s_mipBiasOff) ? IRenderer::UpscaleMipBias(uint32_t(pw), uint32_t(dispW)) + 1.0f : 0.0f;
 	glViewport(0, 0, pw, ph);
+	if (m_textureMinLodDirty) ApplyTextureQuality();
 
 	// Drop GPU textures for materials edited/re-assigned since last frame so the
 	// loop below re-resolves them (deferred here where the GL context is current).
@@ -13067,14 +13318,16 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 		             0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
 		glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 		m_shadowSizeDirty = false;
+		HE_LOG_INFO(RHI, "OpenGLRenderer: shadow cascades rebuilt at %dx%d (%d cascades, distance %.0f)",
+		            m_shadowSize, m_shadowSize, m_shadowSettings.cascadeCount, m_shadowSettings.distance);
 	}
 	m_extractor.setShadowSettings(m_shadowSettings.distance, m_shadowSettings.cascadeCount,
 	                              m_shadowSettings.splitLambda, m_shadowSize);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld,
-	                    static_cast<float>(pw) / static_cast<float>(ph),
+	                    static_cast<float>(dispW) / static_cast<float>(dispH),
 	                    &m_editorCamera);
-	m_extractor.extractUI(*m_world, static_cast<float>(pw), static_cast<float>(ph),
+	m_extractor.extractUI(*m_world, static_cast<float>(dispW), static_cast<float>(dispH),
 	                      m_renderWorld);
 	// A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
 	// after the walk. Section lists would override it; terrain has none.
@@ -13484,7 +13737,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				const bool aaSmaa = (m_aaMethod == HE::AAMethod::SMAA);
 				GpuPassScope _fxaaTimer(this, aaTaa ? "TAA Sharpen"
 				                            : aaOff ? "AA Resolve" : (aaSmaa ? "SMAA" : "FXAA"));
-				glBindFramebuffer(GL_FRAMEBUFFER, prevFBO);
+				// FSR 1: into its render-size input; EASU + RCAS below fill the target.
+				if (fsr1) EnsureFsr1Targets(pw, ph, dispW, dispH);
+				glBindFramebuffer(GL_FRAMEBUFFER, fsr1 ? m_fsr1InFBO : static_cast<GLuint>(prevFBO));
 				glViewport(0, 0, pw, ph);
 				glUseProgram(aaTaa ? m_taaSharpenProgram
 				           : aaOff ? m_blitProgram : (aaSmaa ? m_smaaProgram : m_fxaaProgram));
@@ -13512,9 +13767,60 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				glDrawArrays(GL_TRIANGLES, 0, 3);
 			}
 
+			// ── AMD FSR 1: EASU (render → display size), then RCAS (AA Sharpness) into the target ──
+			// AMD's order: after the AA pass (EASU wants an anti-aliased, perceptual input), before the UI. Sibling timer
+			// scopes (GL_TIME_ELAPSED cannot nest). HE_FSR1_BILINEAR=1 (witness control): a bilinear stretch of the same
+			// frame in EASU's place.
+			if (fsr1)
+			{
+				static const bool s_bilinear = [] { const char* e = std::getenv("HE_FSR1_BILINEAR"); return e && *e == '1'; }();
+				{
+					GpuPassScope _easuTimer(this, "FSR1 EASU");
+					const HE::Fsr1::EasuConstants easu = HE::Fsr1::easu(float(pw), float(ph), float(pw), float(ph),
+					                                                    float(dispW), float(dispH));
+					glBindFramebuffer(GL_FRAMEBUFFER, m_fsr1EasuFBO);
+					glViewport(0, 0, dispW, dispH);
+					glActiveTexture(GL_TEXTURE0);
+					glBindTexture(GL_TEXTURE_2D, m_fsr1InTex);
+					if (s_bilinear)
+					{
+						glUseProgram(m_blitProgram);
+						glUniform1i(m_uBlitScene, 0);
+					}
+					else
+					{
+						glUseProgram(m_fsr1EasuProgram);
+						glUniform4uiv(m_uFsr1EasuCon[0], 1, easu.con0);
+						glUniform4uiv(m_uFsr1EasuCon[1], 1, easu.con1);
+						glUniform4uiv(m_uFsr1EasuCon[2], 1, easu.con2);
+						glUniform4uiv(m_uFsr1EasuCon[3], 1, easu.con3);
+					}
+					glDrawArrays(GL_TRIANGLES, 0, 3);
+				}
+				{
+					GpuPassScope _rcasTimer(this, "FSR1 RCAS");
+					const HE::Fsr1::RcasConstants rcas = HE::Fsr1::rcas(HE::Fsr1::rcasStops(m_aaSharpness));
+					glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFBO));
+					glViewport(0, 0, dispW, dispH);
+					glUseProgram(m_fsr1RcasProgram);
+					glBindTexture(GL_TEXTURE_2D, m_fsr1EasuTex);
+					glUniform4uiv(m_uFsr1RcasCon, 1, rcas.con0);
+					glDrawArrays(GL_TRIANGLES, 0, 3);
+				}
+				// One line per size change, so a capture log shows FSR 1 ran and at which sizes.
+				static uint64_t s_fsr1Logged = 0;
+				const uint64_t sizes = uint64_t(pw) | uint64_t(ph) << 16 | uint64_t(dispW) << 32 | uint64_t(dispH) << 48;
+				if (sizes != s_fsr1Logged)
+				{
+					s_fsr1Logged = sizes;
+					HE_LOG_INFO(RHI, "OpenGLRenderer: FSR 1 (EASU + RCAS) %dx%d -> %dx%d%s", pw, ph, dispW, dispH,
+					            s_bilinear ? " (HE_FSR1_BILINEAR: bilinear in EASU's place)" : "");
+				}
+			}
+
 			{
 				GpuPassScope _uiTimer(this, "UI");
-				RenderUIPass(pw, ph);
+				RenderUIPass(dispW, dispH);   // the display's size; with FSR 1 the target is bound at it above
 			}
 
 			glEnable(GL_DEPTH_TEST);
@@ -13722,6 +14028,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 		// Specular AA: the forward scene pass owns its own normals, so the
 		// widening is valid here (unlike a deferred resolve — see A6).
 		glUniform1f(m_uSpecAA,           m_specularAA ? m_specularAAStrength : 0.0f);
+		glUniform1f(m_uTexBias,          m_texBias);
 		// SSAO occlusion on unit 4 (white fallback when off → ao = 1, no change).
 		// Mutable (not const): in deferred mode SSAO runs AFTER the G-buffer loop
 		// (P5, reads its depth) and updates aoTex/aoActive there — every consumer
@@ -13821,6 +14128,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 			glUniform1f(m_uInstWetness,          GetEnvironment().wetness);
 			glUniform1f(m_uInstSnow,             GetEnvironment().snowAmount);
 			glUniform1f(m_uInstSpecAA,           m_specularAA ? m_specularAAStrength : 0.0f);
+			glUniform1f(m_uInstTexBias,          m_texBias);
 			glUniform1i(m_uInstAO, 4);
 			glUniform2f(m_uInstViewport, static_cast<float>(pw), static_cast<float>(ph));
 			glUniform1i(m_uInstSSAOEnabled, aoActive ? 1 : 0);
@@ -13905,6 +14213,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 			lit.giParams[0] = static_cast<float>(pw);
 			lit.giParams[1] = static_cast<float>(ph);
 			lit.giParams[2] = giShadingActive ? 1.0f : 0.0f;
+			lit.giParams[3] = m_texBias;   // graph materials' texture reads (HE_TEX_BIAS), DrawScene's FSR 1 bias
 			// Aerial perspective + the "is it bound" gates for the shared
 			// ambient inputs (units 14/15).
 			lit.fog[0] = GetEnvironment().fogDensity;
@@ -14144,6 +14453,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 					glUniform1f(m_uGBInstRoughness,  cRoughness);
 					glBindVertexArray(vao);
 					glUniform1i(m_uGBInstHasTexture, tex != 0);
+					glUniform1f(m_uGBInstTexBias,    m_texBias);
 					glActiveTexture(GL_TEXTURE0);
 					glBindTexture(GL_TEXTURE_2D, tex);
 					glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset,
@@ -14265,6 +14575,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				glUniform1f(m_uGBMetallic,  cMetallic);
 				glUniform1f(m_uGBRoughness, cRoughness);
 				glUniform1f(m_uGBSpecAA,    m_specularAA ? m_specularAAStrength : 0.0f);
+				glUniform1f(m_uGBTexBias,   m_texBias);
 				glBindVertexArray(vao);
 				glUniform1i(m_uGBHasTexture, tex != 0);
 				glActiveTexture(GL_TEXTURE0);
@@ -14967,6 +15278,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				glUniform1f(m_uSkinnedOpacity,      1.0f);
 				glUniform1i(m_uSkinnedNoShadow,     !dc.receivesShadow);
 				glUniform1i(m_uSkinnedHasTex,       tex != 0);
+				glUniform1f(m_uSkinnedTexBias,      m_texBias);
 				glActiveTexture(GL_TEXTURE0);
 				glBindTexture(GL_TEXTURE_2D, tex);
 				glBindVertexArray(smesh->vao);
@@ -15341,7 +15653,8 @@ void OpenGLRenderer::Render()
 		glBindFramebuffer(GL_FRAMEBUFFER, m_viewportFBO);
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		DrawScene(m_viewportW, m_viewportH);
+		// FSR 1: the scene at the render size, brought to the viewport's by EASU + RCAS (scale 1: the same call as before).
+		DrawScene(Fsr1RenderSize(m_viewportW), Fsr1RenderSize(m_viewportH), m_viewportW, m_viewportH);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
 	else if (m_viewportFBO)
@@ -15353,7 +15666,7 @@ void OpenGLRenderer::Render()
 	{
 		int pw = 0, ph = 0;
 		SDL_GetWindowSizeInPixels(m_primarySdlWindow, &pw, &ph);
-		DrawScene(pw, ph);
+		DrawScene(Fsr1RenderSize(pw), Fsr1RenderSize(ph), pw, ph);   // the game's window, like the viewport above
 	}
 	if (m_overlayCallback) m_overlayCallback(nullptr);
 
@@ -15779,6 +16092,8 @@ IRenderer::Capabilities OpenGLRenderer::GetCapabilities() const
 	// this backend creates. False only if one of the three failed to link.
 	c.supportsTemporalAA = m_taaVelocityProgram != 0 && m_taaProgram != 0
 	                    && m_taaSharpenProgram != 0;
+	// Render scale below 1 through FSR 1 (EASU + RCAS after the AA pass; CreateFsr1Pipeline).
+	c.supportsRenderScale = m_fsr1EasuProgram != 0 && m_fsr1RcasProgram != 0;
 	return c;
 }
 

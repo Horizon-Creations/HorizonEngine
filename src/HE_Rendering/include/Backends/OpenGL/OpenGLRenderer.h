@@ -119,6 +119,7 @@ public:
 	void  SetBloomSettings(const BloomSettings& settings) override;
 	void  SetDepthOfFieldSettings(const DepthOfFieldSettings& settings) override;
 	void  SetMotionBlurSettings(const MotionBlurSettings& settings) override;
+	void  SetQualitySettings(const QualitySettings& settings) override;
 	void  SetSSAOSettings(const SSAOSettings& settings) override;
 	void  SetShadowSettings(const ShadowSettings& settings) override;
 	void  SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
@@ -241,7 +242,10 @@ private:
 	void CreateSkinnedPipeline();
 	void CreateInstancedPipeline();
 	void UpdateSkyEnvCube(const glm::vec3& sunDir); // rebuild the IBL cubemap on sun move
-	void DrawScene(int width, int height);
+	// displayW/H > the scene size: FSR 1 (Render(), render scale < 1) — the scene and the post chain run at width x
+	// height, EASU + RCAS bring the AA pass's result to displayW x displayH in the bound target, the UI is laid out and
+	// drawn there. 0 (every other caller): the scene's own size, no extra pass.
+	void DrawScene(int width, int height, int displayW = 0, int displayH = 0);
 	// The procedural sky as a fullscreen pass into the currently bound target.
 	// Shared by the scene frame and the world preview — there is one sky, and a
 	// cheaper stand-in for the preview was tried and looked like one.
@@ -607,6 +611,9 @@ private:
 	int          m_uSnow          = -1;   // weather snow cover
 	int          m_uSpecAA        = -1;   // specular-AA strength (0 = off)
 	int          m_uInstSpecAA    = -1;   // same, instanced program
+	// Built-in albedo mip bias while FSR 1 upscales (uTexBias in the forward, instanced, skinned and G-buffer programs).
+	int          m_uTexBias = -1, m_uInstTexBias = -1, m_uSkinnedTexBias = -1, m_uGBTexBias = -1, m_uGBInstTexBias = -1;
+	float        m_texBias = 0.0f;   // DrawScene's: log2(render / display) in FSR 1 frames, 0 otherwise
 	int          m_uCloudShadowMap = -1;  // cloud-shadow transmittance map sampler unit (19)
 	int          m_uCloudShadowA   = -1;  // vec4: region origin XZ, 1/size, mid-plane Y
 	int          m_uCloudShadowB   = -1;  // vec4: x = strength (0 = off)
@@ -738,6 +745,10 @@ private:
 	// Base-color textures for MaterialComponent overrides, keyed by material
 	// UUID. A present entry of 0 means "resolved, no texture". Drained/cleared
 	// by InvalidateMaterial via m_pendingMaterialInvalidations.
+	// Texture quality (Thema 324/336): the pushed mip floor, applied to the live textures at the top of DrawScene.
+	void  ApplyTextureQuality();
+	bool  m_textureMinLodDirty   = false;
+	float m_textureMinLodApplied = 0.0f;
 	std::unordered_map<HE::UUID, unsigned int> m_materialTexCache;
 	std::unordered_map<std::string, unsigned int> m_graphTexCache;
 	uint64_t m_graphTexMissEpoch = 0; // contentEpoch its 0 misses were taken at (HE::forgetGraphTextureMisses)
@@ -1003,6 +1014,26 @@ private:
 	int          m_ldrH          = 0;
 	void EnsureLdrTarget(int width, int height);
 	void DestroyLdrTarget();
+
+	// ── AMD FSR 1 (topic 356; contract in docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md) ──
+	// AntiAliasingSettings::renderScale < 1 (any AA method — GL has no temporal upscaler): Render() draws the scene at
+	// IRenderer::UpscaleRenderSize; the AA pass writes m_fsr1InTex, EASU scales it into m_fsr1EasuTex (display size),
+	// RCAS (AA Sharpness) sharpens that into the bound target, then the UI. GLSL 4.10 (the macOS ceiling): AMD's
+	// headers are prepended to the two strings with a bit-exact packHalf2x16 shim (kFsr1ShimGLSL). A program that does
+	// not link leaves FSR 1 off, and with it the render scale (GetCapabilities).
+	unsigned int m_fsr1EasuProgram = 0;
+	unsigned int m_fsr1RcasProgram = 0;
+	int          m_uFsr1EasuCon[4] = { -1, -1, -1, -1 };   // con0..con3 (HE::Fsr1::easu)
+	int          m_uFsr1RcasCon    = -1;                   // con0 (HE::Fsr1::rcas)
+	unsigned int m_fsr1InFBO   = 0, m_fsr1InTex   = 0;     // RGBA8, render size: the AA pass's output
+	unsigned int m_fsr1EasuFBO = 0, m_fsr1EasuTex = 0;     // RGBA8, display size: EASU's output, RCAS's input
+	int          m_fsr1InW = 0, m_fsr1InH = 0, m_fsr1OutW = 0, m_fsr1OutH = 0;
+	float        m_renderScale = 1.0f;                     // AntiAliasingSettings::renderScale, as asked
+	void CreateFsr1Pipeline();
+	void EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH);
+	void DestroyFsr1Targets();
+	// The scene size for a display axis: smaller only while FSR 1 can bring it back up.
+	int  Fsr1RenderSize(int display) const;
 
 	// ── Temporal AA (docs/anti-aliasing-plan.md A2/A3), the GL port of the
 	// Metal implementation. The jitter lives ONLY in the rasterisation matrix

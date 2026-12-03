@@ -46,6 +46,7 @@ add_library(HorizonScene SHARED
     src/GameInstanceHost.cpp
     src/PlayerHost.cpp
     src/EntityHost.cpp
+    src/FixedTick.cpp
     src/AnimatorHost.cpp
     src/MovementSystem.cpp
     src/SceneSerializer.cpp
@@ -115,6 +116,22 @@ add_library(HorizonScene SHARED
     src/EngineApi.cpp
     src/EngineApiCpp.cpp
     src/PlayerSettings.cpp
+    src/Engine/RenderingUpscalers.cpp
+    src/Engine/Rendering.cpp
+    src/Engine/Settings.cpp
+    src/Engine/Core.cpp
+    src/Engine/Context.cpp
+    src/Engine/World.cpp
+    src/Engine/Physics.cpp
+    src/Engine/Animation.cpp
+    src/Engine/Gameplay.cpp
+    src/Engine/Audio.cpp
+    src/Engine/Input.cpp
+    src/Engine/UI.cpp
+    src/Engine/Net.cpp
+    src/Engine/Storage.cpp
+    src/Engine/Platform.cpp
+    src/Engine/Scripting.cpp
     src/HcCodegen.cpp
     src/HiddenShell.cpp
     src/AudioEngine.cpp
@@ -188,9 +205,24 @@ endif()
 # every shipped game that does not use Python. Do not add the link back; adding
 # it would silently restore the ~5-9 MB per platform that the split removed.
 
-set_target_properties(HorizonScene PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-)
+if(MSVC)
+    # What WINDOWS_EXPORT_ALL_SYMBOLS does, plus a filter: the whole list went
+    # past the 65535 names a DLL may export (cmake/HeFilterExports.cmake says
+    # what is left out and prints the count into the build log).
+    set(_he_exp "${CMAKE_CURRENT_BINARY_DIR}/he_exports/$<CONFIG>")
+    file(GENERATE OUTPUT "${_he_exp}/objs.txt"
+         CONTENT "$<JOIN:$<TARGET_OBJECTS:HorizonScene>,\n>\n")
+    add_custom_command(TARGET HorizonScene PRE_LINK
+        COMMAND ${CMAKE_COMMAND} -E __create_def "${_he_exp}/all.def" "${_he_exp}/objs.txt"
+        COMMAND ${CMAKE_COMMAND} -DIN=${_he_exp}/all.def -DOUT=${_he_exp}/exports.def
+                -P "${PROJECT_SOURCE_DIR}/cmake/HeFilterExports.cmake"
+        VERBATIM)
+    target_link_options(HorizonScene PRIVATE "/DEF:${_he_exp}/exports.def")
+else()
+    set_target_properties(HorizonScene PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+    )
+endif()
 
 # ── Steam Audio (root CMakeLists.txt, HE_ENABLE_STEAM_AUDIO) ───────────────────
 # PRIVATE on purpose: SteamAudio.h is the same with or without the SDK (the

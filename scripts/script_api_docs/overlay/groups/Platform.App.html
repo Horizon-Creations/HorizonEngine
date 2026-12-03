@@ -1,0 +1,20 @@
+          <p>
+            The application around the game. <code>Platform.App</code> and its
+            neighbours <a href="#Platform-Window">Window</a>,
+            <a href="#Platform-Tray">Tray</a>, <a href="#Platform-Menu">Menu</a> and
+            <a href="#Platform-Notification">Notification</a> exist for desktop
+            applications built with the engine and need a host that provides each
+            piece. The exported application provides all of them; in the editor's Play
+            mode <code>quit</code> stops play mode, a second window is refused, and the
+            tray and notifications are not there. Their events (<code>onMenuItem(self,
+            id)</code>, <code>onTrayItem(self, id)</code>, <code>onWindowClosed(self,
+            window)</code>, <code>onWindowFocusChanged(self, focused)</code>) reach Lua
+            and Python like every other event, and the functions act the same from a
+            graph, C++, Lua and Python.
+          </p>
+          <ul>
+            <li>
+              <code>setAutostart</code> needs the project permission <em>Run other
+              programs</em>; reading <code>isAutostartEnabled</code> needs none.
+            </li>
+          </ul>
