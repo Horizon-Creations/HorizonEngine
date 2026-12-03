@@ -860,7 +860,7 @@ vec4 cloudShapeParams()
 // The weather-map half of the Realistic field: where clouds are (cover) and how tall they tower (macro). Smooth
 // along a view ray, so the view march evaluates it at every Kth step and interpolates; the sun march and the
 // cloud-shadow map call cloudFieldDensity, which evaluates it exactly. Mirror of the Metal cloudColumnReal.
-vec2 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float time, vec3 wind, float evo)
+vec3 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float time, vec3 wind, float evo)
 {
 	float hf = clamp((pos.y - baseY) / thick, 0.0, 1.0);
 		// Wind shear: tops lean downwind. World-space offset before noise
@@ -884,10 +884,11 @@ vec2 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float tim
 		// farW = 0 → only the two broad octaves decide WHERE clouds are;
 		// renormalized by the dropped octaves' amplitude (0.75) so the coverage
 		// threshold keeps the same meaning as the 4-octave classic field.
-		float cover = cloudCoverFbm(npc + vec3(0.0, time * 0.02 * evo, 0.0), 0.0) * (1.0 / 0.75);
+		float cover = cloudCoverFbm(npc + vec3(0.0, time * 0.003 * evo, 0.0), 0.0) * (1.0 / 0.75);
 		// Extra MACRO octave: very-low-frequency variation so formations differ
 		// in size — lone puffs next to long banks, not a uniform sprinkle.
-		float macro = starNoise3(npc * 0.20 + 53.0);
+		// It drifts through its noise slowly, so a formation towers up and sinks back over a few minutes.
+		float macro = starNoise3(npc * 0.20 + vec3(53.0, 53.0 + time * 0.003 * evo, 53.0));
 		cover += (macro - 0.5) * 0.26;
 		// Perlin-Worley base: the low-frequency Worley field CLUSTERS the
 		// coverage around its cell centres (zero-mean, mild — a strong weight
@@ -895,17 +896,20 @@ vec2 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float tim
 		float w = worleyNoise3(npc * 0.75);
 		cover += (w - 0.5) * 0.16;
 		// Slow formation field: local coverage breathes over time (zero-mean).
-		float form = starNoise3(npc * 0.22 + vec3(time * 0.013 * evo, 31.0, -time * 0.009 * evo));
-		cover += (form - 0.5) * 0.14;
+		float form = starNoise3(npc * 0.22 + vec3(time * 0.004 * evo, 31.0, -time * 0.003 * evo));
+		cover += (form - 0.5) * 0.34;   // strong: a cloud grows out of clear sky and dissolves again where it stands
+		// CHARACTER of the formation, slow in space and time: from compact heaps with full, even flanks to
+		// ragged ones that taper to a point and break up. A cloud passes from one into the other as it lives.
+		float kind = starNoise3(npc * 0.31 + vec3(time * 0.003 * evo, 113.0, 7.0));
 		// WIDE presence transition (and early onset to keep the coverage
 		// calibration): a narrow window leaves only a paper-thin shell where
 		// env is intermediate, and the carve erosion below then has no volume
 		// to sculpt — the clouds stay smooth balls with rough skin. The wide
 		// band gives the erosion a thick rind to cut real lobes out of.
-	return vec2(cover, macro);
+	return vec3(cover, macro, kind);
 }
-// The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion, mist skirt).
-float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, float time, vec3 wind, float fluff, float evo, vec2 col)
+// The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion).
+float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, float time, vec3 wind, float fluff, float evo, vec3 col)
 {
 	float hfu = (pos.y - baseY) / thick;               // unclamped: below the nominal base it is negative
 	float hf  = clamp(hfu, 0.0, 1.0);
@@ -916,6 +920,7 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 			pos.xz += wind.xz * ((hf * hf * (0.35 / nscale) * min(wlen * 40.0, 1.0)) / wlen);
 	float cover = col.x;
 	float macro = col.y;
+	float kind  = smoothstep(0.30, 0.70, col.z);
 		float pres = smoothstep(lo - 0.05, lo + 0.30, cover);
 		if (pres <= 0.0) return 0.0;
 		// Tower height varies per formation (macro): some stay flat banks,
@@ -928,14 +933,25 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 		// below the nominal base to let it show (applyClouds3DReal).
 		float baseShift = (macro - 0.5) * 0.20;
 		float rise  = smoothstep(0.0, 0.10, hfu - baseShift);
-		float crown = 1.0 - smoothstep(towerTop * 0.55, towerTop, hf);
+		float crown = 1.0 - smoothstep(towerTop * mix(0.72, 0.38, kind), towerTop, hf);   // full shoulders .. tapering to a point
 		if (crown <= 0.0) return 0.0;
-		// 3D body: rounded interior lumps inside the column envelope.
+		// 3D body, shaped like the dome clouds: ONE narrow threshold over the column envelope plus the
+		// body noise. The noise moves the surface itself in and out (lumps of 60 to 125 units on a 300 unit
+		// cloud), so the outline is ragged and the flanks are sculpted. Multiplying a smooth envelope by a
+		// wide body term, as before, left smooth balloons that the carve below only scored on the skin.
 		vec3 np    = pos * nscale + uWindDrift;
-		float body  = cloudCoverFbm(np + vec3(0.0, time * 0.02 * evo, 0.0), 1.0);
-		float bodyD = smoothstep(0.30, 0.60, body + pres * 0.10);
-		float env   = pres * rise * crown * bodyD;             // smooth envelope 0..1
-		if (env <= 0.0) return 0.0;
+		// (the lumps RISE through the cloud - the sample point sinks - as convection does: they well up from the base and
+		// vanish in the crown, instead of the whole body re-rolling in place)
+		float body  = cloudCoverFbm(np - vec3(0.0, time * 0.008 * evo, 0.0), 1.0);
+		float envS  = pres * rise * crown;                     // smooth column envelope 0..1
+		// (the noise fades out with the envelope: no lumps under the base or beside the formation)
+		float shape = envS * 0.6 + (body - 0.47) * mix(0.65, 1.30, kind) * min(envS * 6.0, 1.0);
+		float env   = smoothstep(0.30, 0.56, shape);
+		// A thin veil just outside the surface: vapour thins out, it does not end at an edge. It follows the
+		// shape itself (the same field, below its threshold), so it feathers the outline and the creases without
+		// filling the sky between the formations as the old skirt did.
+		float veil  = 0.09 * smoothstep(0.23, 0.30, shape);
+		if (env <= 0.0) return veil;
 		// HZD-style REMAP erosion: the Worley billow carves the envelope from
 		// the OUTSIDE — a thin shell breaks into rounded lobes, the deep core
 		// survives (a plain multiply only dims, it never re-shapes).
@@ -947,11 +963,11 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 		             + worleyNoise3(np * 2.4 + vec3(3.0, -time * 0.06 * evo, 0.0)) * 0.38;
 		float carve  = billow * (mix(0.55, 0.85, fluff) + 0.22 * (1.0 - smoothstep(0.0, 0.30, hfu - baseShift)));   // ragged underside
 		float x      = (env - carve) / max(1.0 - carve, 1e-3);
-		// MIST SKIRT: a low-density veil in the zone the carve just cut away —
-		// it hugs every lobe as a soft evaporating fringe, so the crisp cores
-		// keep their shape but the outline stops being knife-sharp.
-		float mist = 0.17 * smoothstep(-0.40, 0.0, min(x, 0.0)) * rise;
-		return clamp(max(x, 0.0) + mist, 0.0, 1.0);
+		// No veil in the zone the carve cut away: it filled the gaps between the lobes with grey fog (the
+		// clouds read as one smeared mass) and drew a dark shell over the cloud behind it. The density
+		// rises over a short stretch instead, so a cloud has a surface and not a fuzzy halo.
+		// The body rises out of the veil (env, before the carve) instead of standing in it as a second, harder cloud.
+		return max(smoothstep(0.0, 0.55, x), veil + 0.30 * env * env);
 }
 float cloudFieldDensity(vec3 pos, float baseY, float thick, float nscale, float lo,
                         float time, vec3 wind, float fluff, float style, float evo)
@@ -1302,8 +1318,8 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 	vec3  L = vec3(0.0);
 	float tAcc = 0.0;   // opacity-weighted mean distance of what the pixel sees: where the visible surface is
 	float wAcc = 0.0;
-	vec2 colA = vec2(0.0);
-	vec2 colB = vec2(0.0);
+	vec3 colA = vec3(0.0);
+	vec3 colB = vec3(0.0);
 	// Explicit march position: the step length changes between coarse and fine samples.
 	int   NM       = int(float(N) * 1.6) + 4;
 	float dsFine   = ds * qFineF;
@@ -1320,7 +1336,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		vec3  pos = camPos + dir * t;
 		float hf  = clamp((pos.y - baseY) / thick, 0.0, 1.0);
 		float detailFade = 1.0 - smoothstep(maxDist * 0.10, maxDist * 0.40, t);
-		vec2 col;
+		vec3 col;
 		// The weather map is smooth along a ray: anchors every qColEvery coarse steps, interpolated by distance; fine
 		// samples (inside a cloud) read it exactly.
 		if (qColEvery <= 1 || fine)
@@ -1383,7 +1399,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 				dens *= mix(1.0, smoothstep(0.15, 0.75, fl), 0.75 * skin * nearW);
 			}
 		}
-		dens *= smoothstep(0.0, 0.05, dens); // kill only true dust — the mist skirt stays
+		dens *= smoothstep(0.0, 0.05, dens); // kill only true dust
 		if (dens <= 0.002) continue;
 
 		// Sun march over the same field; the FIRST step is tight so each
@@ -1393,7 +1409,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		float distFade     = 1.0 - smoothstep(maxDist * 0.5, maxDist, t);
 		float opticalDepth = dens * (dsCur / thick) * 12.0 * distFade * densMul * (1.0 + 2.0 * ov);
 		float a = 1.0 - exp(-opticalDepth);
-		// A thin wisp (a < qSkipA: the skirt and the ragged underside) hardly shows, so it skips the sun march and takes a
+		// A thin wisp (a < qSkipA: the ragged underside) hardly shows, so it skips the sun march and takes a
 		// typical light (High never skips).
 		float sun = 0.8;
 		if (a >= qSkipA)
@@ -1409,6 +1425,9 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 					if (shf > 1.35) break;                 // left the slab upward
 					od += cloudFieldDensity(sp, baseY, thick, nscale, lo, time, wind,
 					                        fluff, 1.0, evo) * (st / thick) * 10.0;
+					// Opaque toward the sun already: the light left is under 1 % (multi-scatter sum below), and
+					// each further step is a full field evaluation.
+					if (od > 4.0) break;
 					st *= stGrow;
 				}
 			}
@@ -1425,10 +1444,11 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 			sun = ms / wsum;
 		}
 		float powder = 1.0 - exp(-dens * mix(3.5, 5.0, fluff));
-		// Powder FLOOR: the thin mist skirt must read as luminous sunlit haze,
+		// Powder FLOOR: a thin fringe must read as luminous sunlit haze,
 		// not as grey soot — darkness should come from the sun march (od), not
 		// from low local density.
-		float lit    = pow(sun, 1.15) * mix(0.50, 1.0, powder);   // sharper: the shadowed side falls off faster
+		// The floor is higher for the thinnest density, so the veil around a cloud is as bright as the cloud.
+		float lit    = pow(sun, 1.15) * mix(mix(0.85, 0.42, smoothstep(0.0, 0.25, dens)), 1.0, powder);   // sharper: the shadowed side falls off faster
 		// Blue-grey skylit belly → near-white sunlit top; night/dusk logic kept
 		// from classic so the clouds enter and leave sunset with the sky.
 		vec3 dayCol   = mix(skyAmb, sunColor * 1.45, lit);
@@ -1441,7 +1461,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		          * (phase * sun * 1.15 * max(day, dusk));
 		// Flat dark base → bright crown. Milder than classic's 0.30..1.32 ramp —
 		// the sun march already carries most of the vertical contrast.
-		cloudCol *= mix(0.40, 1.22, smoothstep(0.0, 0.60, hf));
+		cloudCol *= mix(0.34, 1.26, smoothstep(0.0, 0.60, hf));
 		cloudCol += vec3(0.06, 0.09, 0.15) * ((1.0 - hf) * day * 0.20); // sky bounce under the base
 		cloudCol *= uCloudTint;
 		if (ov > 0.0)   // overcast: lighter and darker masses so a closed deck still reads as clouds
@@ -1449,7 +1469,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 			                cloudCoverFbm(pos * nscale * 0.35 + uWindDrift, 0.0))), ov);
 		// Aerial perspective: extinction along the ray (Beer), not a late linear ramp, so a far cloud recedes into the haze
 		// colour of its own direction instead of standing sharp until it hits the grazing-angle fade.
-		float hazeFar = 1.0 - exp(-t / (maxDist * 0.20));
+		float hazeFar = 1.0 - exp(-t / (maxDist * 0.45));
 		cloudCol = mix(cloudCol, baseSky, hazeFar * 0.9);
 
 		tAcc += T * a * t;
