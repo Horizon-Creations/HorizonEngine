@@ -368,3 +368,12 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   one job shape, `LandscapeBuildJob`). 3. step 10 with the Create flip. 4. step 11's table on mains
   (`he_perf_capture.py`, views 1 / 4 / 5, far image baked), then the owner's call on the removal. 5. NN-WS03: step 16's
   measurement, the camera-relative ground (`92eed7b20`) on the four other backends.
+- **Step 10, sized (3.12.):** done here: the tutorial counts a tile world as a landscape (`TutorialPanel.cpp` `sample`:
+  since Create makes a tile world its landscape step never ticked) and a new lake spline is grouped under the tile landscape
+  (`OutlinerPanel.cpp` ~159). Built, the outliner / tutorial / landscape tests pass (37/37); neither line has a test of
+  its own and neither was clicked in the editor. What is left of step 10 is lakes again: the script API's
+  `World.Water.*` (`EngineApi.cpp` 1483-1700, `landOf` wants a `TerrainComponent`) and the spline tool's lake rows
+  (`SplineTool.cpp` 260, 364) go through `WaterLake`, which takes a terrain entity; and the MCP terrain tools
+  (`McpToolsTerrain.cpp`, 12 places: every tool copies `*r.tc`, edits and writes back; on tiles that is an
+  `LandscapeEditSession` region). Viewport picking and vertex snap name the terrain only to skip its mesh; a tile world
+  has no mesh entity, nothing to do there.
