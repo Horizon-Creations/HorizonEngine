@@ -34,7 +34,7 @@ the editor camera. Three pieces of this topic's goal were missing. This step add
   `Profiler/Show the tiles in the Scene window`. "Show All Overlays" now names the two
   overlays that are off by default.
 - `tests/test_streaming_view.cpp`: the test "the tile landscape's tiles in the Scene window,
-  with the ones just dropped". It uses a procedural world of 48 x 48 tiles. With the camera
+  with the ones just dropped". It uses a procedural world of 32 x 32 tiles. With the camera
   at one corner the squares are green and lie on the ground; after moving to the far corner
   the first corner's tiles are red.
 
