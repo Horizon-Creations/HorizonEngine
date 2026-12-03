@@ -1182,3 +1182,40 @@ TEST_CASE("Water stream underside: a camera wet at the foot of an 8 m fall does 
 }
 #endif // HE_EDITOR_DEPS_DIR
 
+// streamPoolOf keeps the pools it made. The key used to be the landscape's address with the field's revision and the height
+// buffer's pointer: a landscape assigned into the place of another one (what a tile session's region terrain is at every
+// focus, and a scene loaded again) keeps all of those, and read the other landscape's pool.
+TEST_CASE("Water stream: a landscape put in another one's place does not read the other one's pool")
+{
+    TerrainComponent tc = rampLand(1.0f);
+    const uint16_t body = paintStream(tc);
+    const auto steep = water::streamPoolOf(tc, body);
+    REQUIRE(steep);
+    REQUIRE_FALSE(steep->line.empty());
+
+    TerrainComponent other = rampLand(0.2f);
+    REQUIRE(paintStream(other) == body);
+    REQUIRE(other.water.revision == tc.water.revision);   // edited the same way: the counter says nothing
+    const float* buffer = tc.sculptHeights.data();
+    tc = other;                                            // same object, and the vector keeps its buffer
+    REQUIRE(tc.sculptHeights.data() == buffer);
+
+    const auto now = water::streamPoolOf(tc, body);
+    const auto fresh = water::streamPoolOf(other, body);
+    REQUIRE(now);
+    REQUIRE(fresh);
+    CHECK(now != steep);
+    REQUIRE(now->line.size() == fresh->line.size());
+    float steepest = 0.0f;
+    bool same = true;
+    for (size_t i = 0; i < now->line.size(); ++i)
+    {
+        same = same && now->line[i] == fresh->line[i];
+        steepest = std::max(steepest, glm::length(now->line[i]));
+    }
+    CHECK(same);
+    CHECK(steepest < 0.5f);   // the gentle ramp's slope (0.2), not the steep one's (1.0)
+
+    // The same landscape asked again is still answered from the cache.
+    CHECK(water::streamPoolOf(tc, body) == now);
+}

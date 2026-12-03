@@ -1683,23 +1683,59 @@ TEST_CASE("Water brush streams: a river with bends runs down its own line, at ev
         CHECK(worst > 0.9f);
         CHECK(slowest > 0.1f);
     }
-    SUBCASE("the production brush's own default width (30 m): the fix still sees a ribbon, not a flat disc")
+    // 30 m of water over bends that swing 10 m to either side is no ribbon: the strokes of neighbouring bends run into
+    // one sheet, and the cells have no line of their own to read. The current then runs down the ground, straight down
+    // the hillside (-X), up to 63 degrees off the painted line at the bends (cos 0.456). This subcase used to demand the
+    // line (worst > 0.85) and passed only because streamPoolOf handed it the NARROW river's pool of the subcase before
+    // (same address, same buffer, same revision: Hive step 1827). What holds, and is asserted: never uphill, never still.
+    SUBCASE("the production brush's own default width (30 m) over 10 m bends is one sheet: it runs down the hillside")
     {
         TerrainComponent tc = makeLand(10.0f, 0.3f);
         float worst = 0.0f, slowest = 0.0f;
         CHECK(riverAgreement(tc, defaultWidthFollowParams(), riverS, 1.0f, worst, slowest) >= 10);
-        CHECK(worst > 0.85f);
+        CHECK(worst > 0.4f);          // along the line as far as the hillside is (cos 63 deg = 0.45), never against it
+        CHECK(worst < 0.6f);          // and NOT round the bends: this is the hillside's direction, said out loud
         CHECK(slowest > 0.1f);
+        REQUIRE_FALSE(tc.water.bodies.empty());
+        const auto pool = water::streamPoolOf(tc, tc.water.bodies.front().id);
+        float downhill = 1.0f;
+        for (int i = 12; i <= kRiverDabs - 12; i += 3)
+        {
+            const glm::vec2 f = water::slopeToFlow(water::streamLineSlopeAt(tc, pool.get(), riverS(i).x, riverS(i).y));
+            if (glm::length(f) > 0.0f) downhill = std::min(downhill, glm::dot(glm::normalize(f), glm::vec2(-1.0f, 0.0f)));
+        }
+        CHECK(downhill > 0.95f);
     }
 }
 
-// streamPoolOf (WaterMesh.cpp) caches by {&tc, body, field revision, ground version, heights pointer+count}.
-// A TerrainComponent that goes out of scope (a SUBCASE's own `tc`, or one TEST_CASE's) can hand its stack
-// slot and its sculptHeights block's address straight to the next one built the same way - two separately-
-// scoped landscapes tried here ended up reading each other's pool byte for byte, not their own, with no
-// error raised (a real cache-correctness gap, left as a finding, not fixed here - outside this step; see
-// the handoff). So both landscapes below are alive at once (two named locals, never both equal to one
-// freed-and-reused slot), not one torn down before the other is built.
+// A river of the production brush's default width whose bends are WIDER than the river (40 m to either side of a
+// 30 m river, on a 256 m landscape): here the water is a ribbon, and the question of Hive step 17 is asked at the
+// width the tool really paints with.
+TEST_CASE("Water brush streams: a 30 m river round bends wider than itself")
+{
+    TerrainComponent tc;
+    tc.sizeX = tc.sizeZ = 256.0f;
+    tc.resolution = 129;
+    tc.dirty = false;
+    tc.sculptHeights.resize(129u * 129u);
+    for (uint32_t z = 0; z < 129; ++z)
+        for (uint32_t x = 0; x < 129; ++x)
+            tc.sculptHeights[static_cast<size_t>(z) * 129 + x] = 60.0f + 0.3f * (-128.0f + 2.0f * static_cast<float>(x));
+    const auto wide = [](int i) {
+        const float u = static_cast<float>(i) / kRiverDabs;
+        return glm::vec2(100.0f - 200.0f * u, 40.0f * std::sin(u * 6.2831853f));
+    };
+    float worst = 0.0f, slowest = 0.0f;
+    const int checked = riverAgreement(tc, defaultWidthFollowParams(), wide, 1.0f, worst, slowest);
+    MESSAGE("30 m river, 40 m bends: " << checked << " samples, worst agreement with the line " << worst << ", slowest " << slowest << " m/s");
+    CHECK(checked >= 10);
+    CHECK(worst > 0.9f);          // along the line round every bend (0.62 = straight down the hillside, with the fixed 6 m window)
+    CHECK(slowest > 0.1f);
+}
+
+// (The two landscapes below once had to be alive at the same time: streamPoolOf keyed its cache by the landscape's
+// address and a second landscape in the first one's stack slot read the first one's pool. It keys by the field's
+// identity now, Hive step 1827; test_water_stream has the case.)
 TEST_CASE("Water brush streams: a river with bends still runs on a gentle overall slope, near kStreamStillSlope")
 {
     TerrainComponent land08 = makeLand(10.0f, 0.08f);

@@ -358,6 +358,18 @@ namespace HE::water
         bool     fromSpline() const { return sourceSpline != HE::UUID{}; }
     };
 
+    // A number no other Field of the process has: new with every Field that is made, copied or assigned to. What a cache
+    // of things derived from a field keys it by (streamPoolOf). An address does not do: a landscape built where another
+    // one stood gets its address, its height buffer's and the same `revision`.
+    uint64_t nextFieldIdentity();
+    struct FieldIdentity
+    {
+        uint64_t value = nextFieldIdentity();
+        FieldIdentity() = default;
+        FieldIdentity(const FieldIdentity&) {}
+        FieldIdentity& operator=(const FieldIdentity&) { value = nextFieldIdentity(); return *this; }
+    };
+
     struct Field
     {
         uint32_t res = kDefaultRes;
@@ -420,6 +432,8 @@ namespace HE::water
         uint32_t materialWait = 0;
         float    dirtyMinX = 0.0f, dirtyMinZ = 0.0f, dirtyMaxX = 0.0f, dirtyMaxZ = 0.0f;
         uint64_t revision = 0;
+        // Which field this is, for caches: `revision` alone counts the same in two fields edited the same way.
+        FieldIdentity identity;
 
         bool allocated() const
         {

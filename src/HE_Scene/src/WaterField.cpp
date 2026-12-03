@@ -2,10 +2,17 @@
 #include "HorizonScene/Components/TerrainComponent.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace HE::water
 {
+uint64_t nextFieldIdentity()
+{
+    static std::atomic<uint64_t> next{ 1 };
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
 
 namespace
 {

@@ -163,6 +163,8 @@ namespace HE::water
     // reach, its fall from the ground's mean slope there. Several channel widths, so a bend and the bumps of the ground
     // within a stretch do not decide one cell's current.
     inline constexpr float kStreamLineReach = 6.0f;
+    // ... or this many half-widths of the water, whichever is more: a wide river's line is only seen from a window wider than it.
+    inline constexpr float kStreamLineWidths = 2.5f;
     // A pool deeper than this is still water: no current, no lean, no spray from it.
     inline constexpr float kStreamPoolStill = 0.1f;
 

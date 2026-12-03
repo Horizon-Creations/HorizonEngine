@@ -462,15 +462,33 @@ namespace
     // Fills pool.line (streamLineSlopeAt): per wet cell the window's mean ground gradient g and the principal axis t of the
     // wet cells in the window (the line's direction, from their covariance); on a line (coherence near 1) the slope is
     // t (t . g), on a blob g. The window sums come from summed-area tables, so the cost is the cells', not the window's.
-    // Measured against the editor's own default brush (radius 10 m, falloff 5 m — a 30 m-wide river) on a bending
-    // stroke: the fixed kStreamLineReach window already finds the line there (see docs/water-flow-2026-11-09.md
-    // Schritt 26); a window that grows with the channel's own width was tried and dropped, see that doc's "Offen".
+    // The window grows with the water's own width: a strip of half-width a in a window of half-size r has coherence
+    // (r^2 - a^2) / (r^2 + a^2), so the line is only seen from r = 2a on. With the fixed kStreamLineReach a river of the
+    // editor's default brush (30 m wide) was a blob in every window and ran straight down the hillside. (The earlier
+    // "the fixed window finds the line there" was measured through a stale streamPoolOf entry: Hive step 1827.)
     void fillLineSlope(StreamPool& pool, const TerrainComponent& tc)
     {
         const int w = pool.w, h = pool.h;
         const glm::vec2 cell = cellSize(tc);
-        const int rx = std::clamp(static_cast<int>(std::ceil(kStreamLineReach / cell.x)), 1, 64);
-        const int rz = std::clamp(static_cast<int>(std::ceil(kStreamLineReach / cell.y)), 1, 64);
+        // The water's half-width: the farthest any wet cell is from a dry one (two chamfer passes, in cells).
+        std::vector<float> inside(pool.wet.size(), 0.0f);
+        const auto dist = [&](int i, int j) { return i < 0 || j < 0 || i >= w || j >= h ? 0.0f : inside[static_cast<size_t>(j) * w + i]; };
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i)
+                if (pool.wet[static_cast<size_t>(j) * w + i])
+                    inside[static_cast<size_t>(j) * w + i] = std::min({ dist(i - 1, j) + 1.0f, dist(i, j - 1) + 1.0f, dist(i - 1, j - 1) + 1.4142f, dist(i + 1, j - 1) + 1.4142f });
+        float halfWidthCells = 0.0f;
+        for (int j = h - 1; j >= 0; --j)
+            for (int i = w - 1; i >= 0; --i)
+                if (pool.wet[static_cast<size_t>(j) * w + i])
+                {
+                    float& d = inside[static_cast<size_t>(j) * w + i];
+                    d = std::min({ d, dist(i + 1, j) + 1.0f, dist(i, j + 1) + 1.0f, dist(i + 1, j + 1) + 1.4142f, dist(i - 1, j + 1) + 1.4142f });
+                    halfWidthCells = std::max(halfWidthCells, d);
+                }
+        const float reach = std::max(kStreamLineReach, kStreamLineWidths * halfWidthCells * std::min(cell.x, cell.y));
+        const int rx = std::clamp(static_cast<int>(std::ceil(reach / cell.x)), 1, 512);
+        const int rz = std::clamp(static_cast<int>(std::ceil(reach / cell.y)), 1, 512);
         using Sums = std::array<double, 8>;                       // n, gx, gz, x, z, xx, xz, zz
         const size_t stride = static_cast<size_t>(w) + 1;
         std::vector<Sums> table(stride * (static_cast<size_t>(h) + 1), Sums{});
@@ -527,7 +545,9 @@ namespace
 
 std::shared_ptr<const StreamPool> streamPoolOf(const TerrainComponent& tc, uint16_t body)
 {
-    struct Entry { const TerrainComponent* tc; uint16_t body; uint64_t revision, ground; const float* heights; size_t count;
+    // Keyed by the field's identity, not the landscape's address: a landscape built where another one stood (a region
+    // terrain assembled again, a scene loaded again) has that address, often that height buffer and the same revision.
+    struct Entry { uint64_t field; uint16_t body; uint64_t revision, ground; const float* heights; size_t count;
                    std::shared_ptr<const StreamPool> pool; };
     static std::mutex mutex;
     static std::vector<Entry> cache;      // a handful: one per stream being looked at
@@ -535,7 +555,7 @@ std::shared_ptr<const StreamPool> streamPoolOf(const TerrainComponent& tc, uint1
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (const Entry& e : cache)
-            if (e.tc == &tc && e.body == body && e.revision == f.revision && e.ground == tc.builtFieldVersion &&
+            if (e.field == f.identity.value && e.body == body && e.revision == f.revision && e.ground == tc.builtFieldVersion &&
                 e.heights == tc.sculptHeights.data() && e.count == tc.sculptHeights.size())
                 return e.pool;
     }
@@ -599,7 +619,7 @@ std::shared_ptr<const StreamPool> streamPoolOf(const TerrainComponent& tc, uint1
     }
     std::lock_guard<std::mutex> lock(mutex);
     if (cache.size() >= 16) cache.erase(cache.begin());
-    cache.push_back({ &tc, body, f.revision, tc.builtFieldVersion, tc.sculptHeights.data(), tc.sculptHeights.size(), pool });
+    cache.push_back({ f.identity.value, body, f.revision, tc.builtFieldVersion, tc.sculptHeights.data(), tc.sculptHeights.size(), pool });
     return pool;
 }
 
