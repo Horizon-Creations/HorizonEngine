@@ -374,6 +374,7 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   its own and neither was clicked in the editor. What is left of step 10 is lakes again: the script API's
   `World.Water.*` (`EngineApi.cpp` 1483-1700, `landOf` wants a `TerrainComponent`) and the spline tool's lake rows
   (`SplineTool.cpp` 260, 364) go through `WaterLake`, which takes a terrain entity; and the MCP terrain tools
-  (`McpToolsTerrain.cpp`, 12 places: every tool copies `*r.tc`, edits and writes back; on tiles that is an
+  (`terrain_info` now lists a tile world under `tileLandscapes` and a terrain tool on one says what it is, test in
+  `test_mcp_tools_terrain`; the editing is not done: `McpToolsTerrain.cpp`, 12 places: every tool copies `*r.tc`, edits and writes back; on tiles that is an
   `LandscapeEditSession` region). Viewport picking and vertex snap name the terrain only to skip its mesh; a tile world
   has no mesh entity, nothing to do there.

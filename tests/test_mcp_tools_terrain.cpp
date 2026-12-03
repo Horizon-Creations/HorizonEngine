@@ -14,6 +14,7 @@
 #include <HorizonScene/Components/NameComponent.h>
 #include <HorizonScene/Components/SplineComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 
 #include <algorithm>
@@ -149,6 +150,26 @@ TEST_CASE("Every terrain tool arrives with a schema and a name a client can use"
 	CHECK(f.registry.find("terrain_paint")->mutates);
 	CHECK_FALSE(f.registry.find("terrain_info")->mutates);
 	CHECK_FALSE(f.registry.find("terrain_heightmap")->mutates);
+}
+
+TEST_CASE("terrain_info lists a tile landscape apart, and a terrain tool on one says what it is")
+{
+	Fixture f;
+	const Entity land = f.world.createEntity("Tile Ground");
+	auto& lw = f.world.registry().emplace<LandscapeWorldComponent>(land);
+	lw.pack = "Content/Landscape/World.hlp";
+
+	const ToolResult all = f.call("terrain_info");
+	REQUIRE_MESSAGE(!all.isError, codeOf(all));
+	CHECK(all.content["count"] == 0);
+	REQUIRE(all.content["tileLandscapes"].size() == 1);
+	CHECK(all.content["tileLandscapes"][0]["uuid"] == f.uuid(land));
+	CHECK(all.content["tileLandscapes"][0]["pack"] == "Content/Landscape/World.hlp");
+	CHECK(all.content["tileLandscapes"][0]["editable"] == false);
+
+	const ToolResult one = f.call("terrain_info", json{ { "uuid", f.uuid(land) } });
+	CHECK(one.isError);
+	CHECK(one.errorMessage.find("tile landscape") != std::string::npos);
 }
 
 TEST_CASE("terrain_info finds the landscapes and reports the world rectangle they cover")

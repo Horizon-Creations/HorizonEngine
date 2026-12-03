@@ -14,6 +14,8 @@
 #include <HorizonScene/Components/NameComponent.h>
 #include <HorizonScene/Components/SplineComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h>
+#include <HorizonScene/LandscapeRuntime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +132,15 @@ Terrain resolveTerrain(EditorCommands& cmds, const json& args)
 	if (t.entity == entt::null) { t.failure = failFor(CmdError::NotFound, uuid); return t; }
 
 	t.tc = t.world->registry().try_get<TerrainComponent>(t.entity);
+	if (!t.tc && t.world->registry().all_of<LandscapeWorldComponent>(t.entity))
+	{
+		// Not "not a landscape": a client told that would go and create a second one.
+		t.failure = failFor(CmdError::InvalidPayload,
+		                    "Entity '" + uuid + "' is a tile landscape (a streamed pack). The "
+		                    "terrain tools cannot read or edit one yet; it is edited in the "
+		                    "editor's Landscape mode. terrain_info lists it under 'tileLandscapes'.");
+		return t;
+	}
 	if (!t.tc)
 	{
 		t.failure = failFor(CmdError::InvalidPayload,
@@ -244,7 +255,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			"Describe the landscapes in the open scene: world footprint, height grid, "
 			"noise parameters and whether the ground has been sculpted or painted. With "
 			"no argument it lists every one of them, which is how a client learns the "
-			"uuid the other terrain tools take. Every coordinate and height on "
+			"uuid the other terrain tools take. A streamed tile landscape is listed "
+			"under 'tileLandscapes'; the terrain tools cannot edit one yet. Every coordinate and height on "
 			"this interface is WORLD space.";
 		t.inputSchema = objectSchema(json{
 			{ "uuid", stringProp("Uuid of one landscape entity. Omit to describe all "
@@ -336,9 +348,36 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				list.push_back(std::move(j));
 			}
 
+			// The tile landscapes of the scene (a streamed pack, LandscapeWorldComponent): listed so a client sees that the
+			// scene HAS ground, and does not create a second landscape because 'terrains' came back empty.
+			json tiles = json::array();
+			if (!hasArg(args, "uuid"))
+			{
+				std::vector<Entity> worlds;
+				for (auto e : world->registry().view<LandscapeWorldComponent>()) worlds.push_back(e);
+				const HE::LandscapeRuntime* rt = world->landscapeRuntime();
+				for (Entity e : worlds)
+				{
+					const auto& lw = world->registry().get<LandscapeWorldComponent>(e);
+					json j{
+						{ "uuid",        uuidOf(*world, e) },
+						{ "name",        nameOf(*world, e) },
+						{ "pack",        lw.pack },
+						{ "enabled",     lw.enabled },
+						{ "heightRange", json::array({ lw.heightMinM, lw.heightMinM + lw.heightScaleM }) },
+						{ "editable",    false },   // by the terrain tools; the editor's Landscape mode edits it
+					};
+					// The world runs from (0, 0) to its size, in metres.
+					if (rt && rt->active())
+						j["bounds"] = json{ { "minX", 0.0 }, { "maxX", rt->worldSizeM().x }, { "minZ", 0.0 }, { "maxZ", rt->worldSizeM().y } };
+					tiles.push_back(std::move(j));
+				}
+			}
+
 			return ToolResult::ok(json{
 				{ "terrains", std::move(list) },
 				{ "count",    static_cast<int>(subjects.size()) },
+				{ "tileLandscapes", std::move(tiles) },
 			});
 		};
 		registry.add(std::move(t));
