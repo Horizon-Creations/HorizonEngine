@@ -5023,7 +5023,7 @@ float4 cloudShapeParams(float4 drift)
 // The weather-map half of the Realistic field: where clouds are (cover) and how tall they tower (macro). Smooth
 // along a view ray, so the view march evaluates it at every Kth step and interpolates; the sun march and the
 // cloud-shadow map call cloudFieldDensity, which evaluates it exactly. Mirror of the Metal cloudColumnReal.
-float2 cloudColumnReal(float3 pos, float baseY, float thick, float nscale, float time, float3 wind, float4 drift, float evo, texture3d<float> noiseTex, sampler noiseSamp)
+float3 cloudColumnReal(float3 pos, float baseY, float thick, float nscale, float time, float3 wind, float4 drift, float evo, texture3d<float> noiseTex, sampler noiseSamp)
 {
 	float hf = clamp((pos.y - baseY) / thick, 0.0, 1.0);
 		// Wind shear: tops lean downwind. World-space offset before noise
@@ -5047,11 +5047,12 @@ float2 cloudColumnReal(float3 pos, float baseY, float thick, float nscale, float
 		// farW = 0 → only the two broad octaves decide WHERE clouds are;
 		// renormalized by the dropped octaves' amplitude (0.75) so the coverage
 		// threshold keeps the same meaning as the 4-octave classic field.
-		float cover = cloudCoverFbm(npc + float3(0.0, time * 0.02 * evo, 0.0), 0.0, noiseTex, noiseSamp)
+		float cover = cloudCoverFbm(npc + float3(0.0, time * 0.003 * evo, 0.0), 0.0, noiseTex, noiseSamp)
 		            * (1.0 / 0.75);
 		// Extra MACRO octave: very-low-frequency variation so formations differ
 		// in size — lone puffs next to long banks, not a uniform sprinkle.
-		float macro = starNoise3(npc * 0.20 + 53.0, noiseTex, noiseSamp);
+		// It drifts through its noise slowly, so a formation towers up and sinks back over a few minutes.
+		float macro = starNoise3(npc * 0.20 + float3(53.0, 53.0 + time * 0.003 * evo, 53.0), noiseTex, noiseSamp);
 		cover += (macro - 0.5) * 0.26;
 		// Perlin-Worley base: the low-frequency Worley field CLUSTERS the
 		// coverage around its cell centres (zero-mean, mild — a strong weight
@@ -5059,18 +5060,21 @@ float2 cloudColumnReal(float3 pos, float baseY, float thick, float nscale, float
 		float w = worleyNoise3(npc * 0.75, noiseTex, noiseSamp);
 		cover += (w - 0.5) * 0.16;
 		// Slow formation field: local coverage breathes over time (zero-mean).
-		float form = starNoise3(npc * 0.22 + float3(time * 0.013 * evo, 31.0, -time * 0.009 * evo),
+		float form = starNoise3(npc * 0.22 + float3(time * 0.004 * evo, 31.0, -time * 0.003 * evo),
 		                        noiseTex, noiseSamp);
-		cover += (form - 0.5) * 0.14;
+		cover += (form - 0.5) * 0.34;   // strong: a cloud grows out of clear sky and dissolves again where it stands
+		// CHARACTER of the formation, slow in space and time: from compact heaps with full, even flanks to
+		// ragged ones that taper to a point and break up. A cloud passes from one into the other as it lives.
+		float kind = starNoise3(npc * 0.31 + float3(time * 0.003 * evo, 113.0, 7.0), noiseTex, noiseSamp);
 		// WIDE presence transition (and early onset to keep the coverage
 		// calibration): a narrow window leaves only a paper-thin shell where
 		// env is intermediate, and the carve erosion below then has no volume
 		// to sculpt — the clouds stay smooth balls with rough skin. The wide
 		// band gives the erosion a thick rind to cut real lobes out of.
-	return float2(cover, macro);
+	return float3(cover, macro, kind);
 }
 // The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion).
-float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo, float time, float3 wind, float4 drift, float fluff, float evo, float2 col, texture3d<float> noiseTex, sampler noiseSamp)
+float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo, float time, float3 wind, float4 drift, float fluff, float evo, float3 col, texture3d<float> noiseTex, sampler noiseSamp)
 {
 	float hfu = (pos.y - baseY) / thick;               // unclamped: below the nominal base it is negative
 	float hf  = clamp(hfu, 0.0, 1.0);
@@ -5081,6 +5085,7 @@ float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo
 			pos.xz += wind.xz * ((hf * hf * (0.35 / nscale) * min(wlen * 40.0, 1.0)) / wlen);
 	float cover = col.x;
 	float macro = col.y;
+	float kind  = smoothstep(0.30, 0.70, col.z);
 		float pres = smoothstep(lo - 0.05, lo + 0.30, cover);
 		if (pres <= 0.0) return 0.0;
 		// Tower height varies per formation (macro): some stay flat banks,
@@ -5093,17 +5098,19 @@ float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo
 		// below the nominal base to let it show (applyClouds3DReal).
 		float baseShift = (macro - 0.5) * 0.20;
 		float rise  = smoothstep(0.0, 0.10, hfu - baseShift);
-		float crown = 1.0 - smoothstep(towerTop * 0.55, towerTop, hf);
+		float crown = 1.0 - smoothstep(towerTop * mix(0.72, 0.38, kind), towerTop, hf);   // full shoulders .. tapering to a point
 		if (crown <= 0.0) return 0.0;
 		// 3D body, shaped like the dome clouds: ONE narrow threshold over the column envelope plus the
 		// body noise. The noise moves the surface itself in and out (lumps of 60 to 125 units on a 300 unit
 		// cloud), so the outline is ragged and the flanks are sculpted. Multiplying a smooth envelope by a
 		// wide body term, as before, left smooth balloons that the carve below only scored on the skin.
 		float3 np   = pos * nscale + drift.xyz;
-		float body  = cloudCoverFbm(np + float3(0.0, time * 0.02 * evo, 0.0), 1.0, noiseTex, noiseSamp);
+		// (the lumps RISE through the cloud - the sample point sinks - as convection does: they well up from the base and
+		// vanish in the crown, instead of the whole body re-rolling in place)
+		float body  = cloudCoverFbm(np - float3(0.0, time * 0.008 * evo, 0.0), 1.0, noiseTex, noiseSamp);
 		float envS  = pres * rise * crown;                     // smooth column envelope 0..1
 		// (the noise fades out with the envelope: no lumps under the base or beside the formation)
-		float env   = smoothstep(0.28, 0.54, envS * 0.6 + (body - 0.47) * 0.95 * min(envS * 6.0, 1.0));
+		float env   = smoothstep(0.28, 0.54, envS * 0.6 + (body - 0.47) * mix(0.65, 1.30, kind) * min(envS * 6.0, 1.0));
 		if (env <= 0.0) return 0.0;
 		// HZD-style REMAP erosion: the Worley billow carves the envelope from
 		// the OUTSIDE — a thin shell (env < carve) breaks into rounded lobes,
@@ -5417,8 +5424,8 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 	float3 L = float3(0.0);
 	float tAcc = 0.0;   // opacity-weighted mean distance of what the pixel sees: where the visible surface is
 	float wAcc = 0.0;
-	float2 colA = float2(0.0);
-	float2 colB = float2(0.0);
+	float3 colA = float3(0.0);
+	float3 colB = float3(0.0);
 	// Explicit march position: the step length changes between coarse and fine samples.
 	int   NM       = int(float(N) * 1.6) + 4;
 	float dsFine   = ds * qFineF;
@@ -5435,7 +5442,7 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 		float3 pos = camPos + dir * t;
 		float  hf  = clamp((pos.y - baseY) / thick, 0.0, 1.0);
 		float  detailFade = 1.0 - smoothstep(maxDist * 0.10, maxDist * 0.40, t);
-		float2 col;
+		float3 col;
 		// The weather map is smooth along a ray: anchors every qColEvery coarse steps, interpolated by distance; fine
 		// samples (inside a cloud) read it exactly.
 		if (qColEvery <= 1 || fine)

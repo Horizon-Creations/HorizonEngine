@@ -28,6 +28,22 @@ Price of the sharper surface: more dither grain on cloud edges and on the far ba
 Tried and dropped: stretching the per-pixel surface relief to `maxDist * 0.22`. At a distance its lumps
 smear into a marbled pattern on the undersides of a dense deck.
 
+## 1b. Variation and movement (third run)
+
+Before, the weather map and the body scrolled through their noise at 0.02 units/s, as fast as the default
+wind moves the clouds (0.025): without wind the whole sky re-rolled within a minute, every cloud boiling
+at the same rate. Now (`evolution-t030s.jpg` .. `t210s.jpg`, no wind, same camera):
+
+| Change | Where | Effect |
+|---|---|---|
+| Weather map scrolls at 0.003 | `cloudColumnReal`, `cover` | A formation stays the same formation for minutes. |
+| Formation field 0.14 -> 0.34, slower | `form` | The life cycle: a cloud grows out of clear sky and dissolves where it stands. |
+| Tower height drifts | `macro` gets a time term | A formation towers up and sinks back. |
+| Character per formation, slow in space and time | new `kind` (third component of the column value) | From compact heaps with full shoulders and even flanks to ragged ones that taper to a point; it drives the crown taper (0.72 .. 0.38 of the tower) and the lump strength (0.65 .. 1.30). A cloud passes from one into the other. One more fetch per weather-map evaluation (9 -> 10). |
+| Lumps rise | `body` noise, sign of the scroll, 0.008 | Lumps well up from the base and vanish in the crown, as convection does, instead of sinking. |
+
+All rates scale with `cloudEvolution`. The cloud shadows follow.
+
 ## 2. Where the cost is (texture fetches, counted from the shader)
 
 One evaluation of the Realistic field is 17 fetches of the 3D noise: 9 for the weather map
@@ -88,7 +104,7 @@ camera" plumbing and give the largest cut), then 4.
 - **Files touched:** `src/HE_Rendering/include/HorizonRendering/SkyShaderSource.h` (`cloudBodyReal` end,
   `applyClouds3DReal`: sun march, `lit`, height ramp, `hazeFar`) and the mirror in
   `src/HE_Rendering/src/Backends/Metal/MetalRenderer.mm` (~5118, ~5510 to 5570).
-- **Verified:** Metal frames at noon, sparse, dusk (`TOD=0.742`), dense, overcast, quality Medium and Low; the geometry pass of PR 221 with
+- **Verified:** a time series at 30/50/90/210 s without wind and two frames with the default wind; Metal frames at noon, sparse, dusk (`TOD=0.742`), dense, overcast, quality Medium and Low; the geometry pass of PR 221 with
   the new look; `validate_embedded_shaders.py` (67 compile); full `ctest` 416/416.
 - **Not verified:** GL, Vulkan, D3D11, D3D12 at run time (same GLSL source, compiled only). GPU time of
   the early-out. The low-res path by eye. The ground cloud shadows with the new shape (the witness had no cloud over the plate). The look in the user's own scenes.
