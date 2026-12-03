@@ -5069,7 +5069,7 @@ float2 cloudColumnReal(float3 pos, float baseY, float thick, float nscale, float
 		// band gives the erosion a thick rind to cut real lobes out of.
 	return float2(cover, macro);
 }
-// The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion, mist skirt).
+// The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion).
 float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo, float time, float3 wind, float4 drift, float fluff, float evo, float2 col, texture3d<float> noiseTex, sampler noiseSamp)
 {
 	float hfu = (pos.y - baseY) / thick;               // unclamped: below the nominal base it is negative
@@ -5116,11 +5116,9 @@ float cloudBodyReal(float3 pos, float baseY, float thick, float nscale, float lo
 		                            noiseTex, noiseSamp) * 0.38;
 		float carve  = billow * (mix(0.55, 0.85, fluff) + 0.22 * (1.0 - smoothstep(0.0, 0.30, hfu - baseShift)));   // ragged underside
 		float x      = (env - carve) / max(1.0 - carve, 1e-3);
-		// MIST SKIRT: a low-density veil in the zone the carve just cut away —
-		// it hugs every lobe as a soft evaporating fringe, so the crisp cores
-		// keep their shape but the outline stops being knife-sharp.
-		float mist = 0.17 * smoothstep(-0.40, 0.0, min(x, 0.0)) * rise;
-		return clamp(max(x, 0.0) + mist, 0.0, 1.0);
+		// No veil in the zone the carve cut away: it filled the gaps between the lobes with grey fog (the
+		// clouds read as one smeared mass) and drew a dark shell over the cloud behind it.
+		return clamp(x, 0.0, 1.0);
 }
 float cloudFieldDensity(float3 pos, float baseY, float thick, float nscale, float lo,
                         float time, float3 wind, float4 drift, float fluff, float style, float evo,
@@ -5497,7 +5495,7 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 				dens *= mix(1.0, smoothstep(0.15, 0.75, fl), 0.75 * skin * nearW);
 			}
 		}
-		dens *= smoothstep(0.0, 0.05, dens); // kill only true dust — the mist skirt stays
+		dens *= smoothstep(0.0, 0.05, dens); // kill only true dust
 		if (dens <= 0.002) continue;
 
 		// Sun march over the same field; the FIRST step is tight so each
@@ -5507,7 +5505,7 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 		float distFade     = 1.0 - smoothstep(maxDist * 0.5, maxDist, t);
 		float opticalDepth = dens * (dsCur / thick) * 12.0 * distFade * densMul * (1.0 + 2.0 * ov);
 		float a = 1.0 - exp(-opticalDepth);
-		// A thin wisp (a < qSkipA: the skirt and the ragged underside) hardly shows, so it skips the sun march and takes a
+		// A thin wisp (a < qSkipA: the ragged underside) hardly shows, so it skips the sun march and takes a
 		// typical light (High never skips).
 		float sun = 0.8;
 		if (a >= qSkipA)
@@ -5523,6 +5521,9 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 					if (shf > 1.35) break;                 // left the slab upward
 					od += cloudFieldDensity(sp, baseY, thick, nscale, lo, time, wind, drift,
 					                        fluff, 1.0, evo, noiseTex, noiseSamp) * (st / thick) * 10.0;
+					// Opaque toward the sun already: the light left is under 1 % (multi-scatter sum below), and
+					// each further step is a full field evaluation.
+					if (od > 4.0) break;
 					st *= stGrow;
 				}
 			}
@@ -5539,10 +5540,10 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 			sun = ms / wsum;
 		}
 		float powder = 1.0 - exp(-dens * mix(3.5, 5.0, fluff));
-		// Powder FLOOR: the thin mist skirt must read as luminous sunlit haze,
+		// Powder FLOOR: a thin fringe must read as luminous sunlit haze,
 		// not as grey soot — darkness should come from the sun march (od), not
 		// from low local density.
-		float lit    = pow(sun, 1.15) * mix(0.50, 1.0, powder);   // sharper: the shadowed side falls off faster
+		float lit    = pow(sun, 1.15) * mix(0.42, 1.0, powder);   // sharper: the shadowed side falls off faster
 		// Blue-grey skylit belly → near-white sunlit top; night/dusk logic kept
 		// from classic so the clouds enter and leave sunset with the sky.
 		float3 dayCol   = mix(skyAmb, sunColor * 1.45, lit);
@@ -5555,7 +5556,7 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 		          * (phase * sun * 1.15 * max(day, dusk));
 		// Flat dark base → bright crown. Milder than classic's 0.30..1.32 ramp —
 		// the sun march already carries most of the vertical contrast.
-		cloudCol *= mix(0.40, 1.22, smoothstep(0.0, 0.60, hf));
+		cloudCol *= mix(0.34, 1.26, smoothstep(0.0, 0.60, hf));
 		cloudCol += float3(0.06, 0.09, 0.15) * ((1.0 - hf) * day * 0.20); // sky bounce under the base
 		cloudCol *= cloudTint;
 		if (ov > 0.0)   // overcast: lighter and darker masses so a closed deck still reads as clouds
@@ -5563,7 +5564,7 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 			                cloudCoverFbm(pos * nscale * 0.35 + drift.xyz, 0.0, noiseTex, noiseSamp))), ov);
 		// Aerial perspective: extinction along the ray (Beer), not a late linear ramp, so a far cloud recedes into the haze
 		// colour of its own direction instead of standing sharp until it hits the grazing-angle fade.
-		float hazeFar = 1.0 - exp(-t / (maxDist * 0.20));
+		float hazeFar = 1.0 - exp(-t / (maxDist * 0.45));
 		cloudCol = mix(cloudCol, baseSky, hazeFar * 0.9);
 
 		tAcc += T * a * t;
