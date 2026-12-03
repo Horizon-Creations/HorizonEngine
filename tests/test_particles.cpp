@@ -153,6 +153,38 @@ TEST_CASE("ParticleSystem::update respects maxParticles")
     CHECK(static_cast<int>(psc.particles.size()) <= 20);
 }
 
+// Backlog C item 25: the VFX quality (Settings.Graphics.setLevel(VFX, ...) →
+// ProjectGraphics::particleDensity → ParticleSystem::setDensity) thins every emitter.
+TEST_CASE("ParticleSystem::update: the VFX density thins the emitter's pool")
+{
+    ContentManager cm;
+    HorizonWorld world;
+    auto& reg = world.registry();
+    auto spawn = [&](const char* name) {
+        auto e = world.createEntity(name);
+        TransformComponent t;
+        t.worldMatrix = glm::mat4(1.0f);
+        reg.emplace<TransformComponent>(e, t);
+        ParticleSystemComponent ps;
+        ps.particleAssetId = makeConfiguredParticleAsset(cm, 10000.0f, 100.0f, 100.0f, /*maxP*/40);
+        reg.emplace<ParticleSystemComponent>(e, ps);
+        return e;
+    };
+    const auto full = spawn("full");
+    ParticleSystem::setDensity(1.0f);
+    ParticleSystem::update(world, cm, 1.0f);
+    CHECK(reg.get<ParticleSystemComponent>(full).particles.size() == 40u);
+
+    const auto low = spawn("low");
+    ParticleSystem::setDensity(0.25f);                      // the Low row
+    ParticleSystem::update(world, cm, 1.0f);
+    CHECK(reg.get<ParticleSystemComponent>(low).particles.size() == 10u);
+    CHECK(ParticleSystem::density() == doctest::Approx(0.25f));
+    ParticleSystem::setDensity(0.0f);                       // clamped to the field's floor
+    CHECK(ParticleSystem::density() == doctest::Approx(0.1f));
+    ParticleSystem::setDensity(1.0f);                       // leave the process as found
+}
+
 TEST_CASE("ParticleSystem::update removes dead particles")
 {
     ContentManager cm;

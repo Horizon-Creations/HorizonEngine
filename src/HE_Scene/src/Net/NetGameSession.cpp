@@ -104,6 +104,8 @@ NetGameSession::HostOptions NetGameSession::defaultHostOptions() const
 	o.timeoutSec  = mp.timeoutSec;
 	o.replication = defaultReplicationConfig(mp);
 	o.relayAddress = mp.relayAddress;
+	// The project's switch; hostOn reads `enabled`, so off stays off.
+	o.antiCheat   = &m_projectAntiCheat;
 	return o;
 }
 
@@ -416,6 +418,14 @@ bool NetGameSession::refreshLan()
 
 void NetGameSession::stopLanBrowse() { m_browser.stop(); }
 
+std::string NetGameSession::lanListSignature(const std::vector<LanBeacon::Browser::Session>& sessions)
+{
+	std::string sig;
+	for (const auto& s : sessions)
+		sig += s.sessionId + '\n' + s.hostName + '\n' + std::to_string(s.participants) + '\n';
+	return sig;
+}
+
 bool NetGameSession::joinLan(std::size_t index, const JoinOptions& options)
 {
 	const auto& found = m_browser.sessions();
@@ -488,7 +498,14 @@ bool NetGameSession::startCommon(std::unique_ptr<ITransport> transport, NetRole 
 
 	// The host is always present, even before anything else is: a session with
 	// nobody in it is a listening socket, not a session.
-	m_acHost = std::make_unique<HE::AntiCheat::AntiCheatHost>();
+	// The application's when it handed one over (setAntiCheatHost), so the rows,
+	// the event sink and the frame calls all reach the host the service is on.
+	if (m_externalAcHost) m_acHost = m_externalAcHost;
+	else
+	{
+		m_ownedAcHost = std::make_unique<HE::AntiCheat::AntiCheatHost>();
+		m_acHost      = m_ownedAcHost.get();
+	}
 
 	installHandlers();
 	return true;
@@ -526,7 +543,10 @@ bool NetGameSession::hostOn(std::unique_ptr<ITransport> transport, const HostOpt
 		// rather than two that each stay under the threshold.
 		if (m_rpc) m_rpc->setAntiCheat(m_acService.get());
 	}
-	m_acHost->setPreview(options.preview);
+	// Never cleared here: the editor marks its adopted host preview for the
+	// whole run, and a script's Host Session must not make the author's own
+	// window a place where players are kicked.
+	if (options.preview) m_acHost->setPreview(true);
 	m_acHost->attach(m_acService.get(), m_replication.get());
 
 	// The host is player 1, always, and has no connection of its own.
@@ -621,7 +641,8 @@ void NetGameSession::leave()
 	m_properties.reset();
 	m_spawns.reset();
 	m_replication.reset();
-	m_acHost.reset();
+	m_acHost = nullptr;
+	m_ownedAcHost.reset();
 	m_acService.reset();
 	m_net.reset();
 	m_transport.reset();
@@ -911,7 +932,7 @@ void NetGameSession::reapSeveredLinks()
 	                m_pending.end());
 }
 
-bool NetGameSession::kick(PlayerId player)
+bool NetGameSession::kick(PlayerId player, int reasonCode)
 {
 	if (!isAuthority() || !m_net) return false;
 	const PlayerInfo* info = m_roster.find(player);
@@ -922,7 +943,7 @@ bool NetGameSession::kick(PlayerId player)
 	// frame later — the rule that gives the notice time to leave the socket.
 	if (m_acHost && m_acHost->isEnabled())
 	{
-		m_acHost->kick(info->conn, HE::AntiCheat::kReasonPolicy);
+		m_acHost->kick(info->conn, reasonCode);
 		return true;
 	}
 
@@ -1020,9 +1041,15 @@ void NetGameSession::update(float dt)
 	// there is no session at all, and behind the guard it would only ever run
 	// once somebody had already joined one.
 	if (m_browser.running())
+	{
+		const std::string before = lanListSignature(m_browser.sessions());
 		m_browser.update(static_cast<std::uint64_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(
 				std::chrono::steady_clock::now().time_since_epoch()).count()));
+		// The lobby hears about a change instead of re-reading the list each frame.
+		if (lanListSignature(m_browser.sessions()) != before)
+			push(Event::Kind::LanSessionsChanged, kNoPlayer);
+	}
 
 	if (!m_net || !m_transport) return;
 
@@ -1096,10 +1123,13 @@ void NetGameSession::update(float dt)
 	// while a handler can still overrule the policy, flush executes what is
 	// left — the kick among it, which is why it is here and not where the
 	// observation was made.
-	if (m_acHost)
+	// An adopted host is the application's to drive (pump at its frame start,
+	// flush at its frame end); flushing it here as well would send a kick's
+	// disconnect in the same frame as its notice.
+	if (m_ownedAcHost)
 	{
-		m_acHost->pump();
-		m_acHost->flush();
+		m_ownedAcHost->pump();
+		m_ownedAcHost->flush();
 	}
 
 	// After the flush: a kick just severed a link, and nothing fires

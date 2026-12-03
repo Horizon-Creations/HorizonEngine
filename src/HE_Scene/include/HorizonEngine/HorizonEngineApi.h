@@ -1,28 +1,29 @@
 #pragma once
-#include <HorizonScene/EngineApi.h>             // HE::api: every engine function a node calls
+#include <HorizonScene/EngineApi.h>             // the registry and Ctx (HE::impl, internal)
+#include <Engine/Engine.h>                      // Engine::…: the public API (Thema 360)
 #include <HorizonCode/HorizonCodeCompiled.h>    // the engine events: CompiledInstance's hooks
 #include <HorizonCode/HorizonCodeGenSupport.h>  // hc::Transform / hc::Vec4, the pin shapes
 #include <HorizonCode/HorizonCodeRuntime.h>     // Runtime::pushCreator
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
 
 // ── The engine API for generated HorizonCode C++ ─────────────────────────────
 // One include for a class the HorizonCode → C++ codegen emits (and for any
-// hand-written game code that wants the same surface). It adds no second list
-// of functions: everything a node calls is a free function in HE::api, named by
-// its registry row (ApiFn::cppCall, e.g. HE::api::animator::setParam for the
-// "Set Param" node), and the row's `cppForm` says whether it takes the Ctx.
-// What this header adds is the glue a direct call needs and the registry's
-// thunk used to supply:
+// hand-written game code that wants the same surface). Every node calls a public
+// Engine:: function (its registry row's cppCall). What this header adds is the
+// glue a direct call needs and the registry's thunk used to supply:
 //
-//   • Scope — the Ctx the call runs against, for one compiled instance;
-//   • entityOrSelf / widgetOrSelf (EngineApi.h) — "left at 0 means me";
-//   • pin:: — a pin type's C++ shape, and the conversion of a function's
-//     answer into it (an Entity is an Int pin, an RGB colour a Color with
-//     alpha 1), which is what `invoke` did for the interpreter.
+//   • Engine::Scripting::HorizonCode::Scope — the caller one compiled instance's
+//     calls run as;
+//   • Engine::detail::entityOrSelf / widgetOrSelf / widgetOrNone — "left at 0
+//     means me";
+//   • Engine::detail::pin — a pin type's C++ shape, and the conversion of a
+//     function's answer into it (an Entity is an Int pin, an RGB colour a Color
+//     with alpha 1), which is what `invoke` did for the interpreter.
 //
 // Events need nothing here: the engine's own events are CompiledInstance's
 // virtual hooks (onTick(float), onClicked(int elem), …), one per entry of
@@ -31,50 +32,32 @@
 // The same answer as the interpreter is the contract, and a test holds it to
 // it: test_engine_api_direct.cpp calls every row directly, through these
 // helpers, and compares with ApiFn::invoke.
-//
-// NB for generated code: do not `using namespace HE::api;`. It has a namespace
-// `hc` of its own (HE::api::hc, the HorizonCode rows), and the directive makes
-// every unqualified `hc::` in the generated body ambiguous with ::hc.
-namespace HE::api {
+namespace Engine::Scripting::HorizonCode {
 
-// ── Scope: the Ctx of one compiled instance ──────────────────────────────────
-// Open one where a generated body starts calling the engine and pass it where a
-// function takes `Ctx&`:
+// ── Scope: the caller of one compiled instance ──────────────────────────────
+// Open one where a generated body (or a native class's event) starts calling
+// the engine:
 //
-//     HE::api::Scope api(m_ctx);
-//     HE::api::animator::setParam(api, HE::api::entity::self(api), "speed", 1.5f);
+//     Engine::Scripting::HorizonCode::Scope api(m_ctx);
+//     Engine::Animation::Animator::setParam(Engine::World::Entity::self(), "speed", 1.5f);
 //
-// It asks the instance's Context for the Ctx the host would have built for an
-// EngineCall node of this instance (Context::apiCtx — the same builder, so the
-// same world, physics, content, caller and app services), and for as long as it
-// lives, names the instance as the creator of whatever it spawns (the
-// interpreter does that around each callApi). Without a host binding the Ctx
-// stays empty and every call is the null-Ctx no-op an unbound callApi is.
-//
-// The Ctx is taken when the Scope opens. The interpreter takes it per call; the
-// two differ only when the host's world changes between two calls of one body,
-// which scene loads do not do (they switch at a frame boundary).
+// It asks the instance's Context for the context the host would have built for
+// an EngineCall node of this instance (Context::apiCtx — the same builder, so
+// the same world, physics, content, caller and app services), makes it the
+// caller every Engine:: function reads, and for as long as it lives names the
+// instance as the creator of whatever it spawns (the interpreter does that
+// around each callApi). Without a host binding every call is the neutral no-op
+// an unbound callApi is.
 class Scope
 {
 public:
-    explicit Scope(const HorizonCode::Context& hc)
+    explicit Scope(const ::HorizonCode::Context& hc)
     {
         if (hc.apiCtx) hc.apiCtx(m_ctx);
-        if (m_ctx.runtime && m_ctx.self)
-        {
-            m_ctx.runtime->pushCreator(m_ctx.self);
-            m_pushed = true;
-        }
+        open();
     }
     // A Ctx built by the caller (a tool, a test, hand-written game code).
-    explicit Scope(const Ctx& c) : m_ctx(c)
-    {
-        if (m_ctx.runtime && m_ctx.self)
-        {
-            m_ctx.runtime->pushCreator(m_ctx.self);
-            m_pushed = true;
-        }
-    }
+    explicit Scope(const ::HE::impl::Ctx& c) : m_ctx(c) { open(); }
     ~Scope()
     {
         if (m_pushed) m_ctx.runtime->popCreator();
@@ -82,18 +65,42 @@ public:
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 
-    Ctx& ctx() { return m_ctx; }
-    operator Ctx&() { return m_ctx; }
+    ::HE::impl::Ctx& ctx() { return m_ctx; }
+    operator ::HE::impl::Ctx&() { return m_ctx; }
 
 private:
-    Ctx  m_ctx;
+    void open()
+    {
+        // The public API (Engine::…) reads its caller from here (Engine/Context.h).
+        m_caller.emplace(m_ctx);
+        if (m_ctx.runtime && m_ctx.self)
+        {
+            m_ctx.runtime->pushCreator(m_ctx.self);
+            m_pushed = true;
+        }
+    }
+
+    ::HE::impl::Ctx m_ctx;
     bool m_pushed = false;
+    std::optional<::Engine::detail::CallerScope> m_caller;
 };
+
+} // namespace Engine::Scripting::HorizonCode
+
+namespace Engine::detail {
+
+// "Left at 0, this parameter means the caller itself" (EngineApi.h).
+using ::HE::impl::entityOrSelf;
+using ::HE::impl::widgetOrSelf;
+using ::HE::impl::widgetOrNone;
 
 // ── pin: the C++ shape of a pin type ─────────────────────────────────────────
 // The types generated code keeps its values in (the same as hc::toValue/raw
 // take), so a direct call's arguments are just the variables it already has.
 namespace pin {
+
+using PinType = ::HorizonCode::PinType;
+using Value   = ::HorizonCode::Value;
 
 template <PinType P> struct Of;
 template <> struct Of<PinType::Float>     { using type = float; };
@@ -158,4 +165,4 @@ template <typename X> std::vector<::hc::Vec4> asVec4(const std::vector<X>& xs)
 { return toPinArray<PinType::Vec4>(xs); }
 
 } // namespace pin
-} // namespace HE::api
+} // namespace Engine::detail

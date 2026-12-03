@@ -4,180 +4,247 @@
           <div class="docs-divider"></div>
           <p class="docs-lead">
             Every function on this page comes from one table inside the engine,
-            the API registry. A HorizonCode graph, a Lua script, a Python script
+            the API registry: {FUNCTIONS} functions in {SUBMODULES} submodules of
+            {MODULES} modules. A HorizonCode graph, a Lua script, a Python script
             and C++ game code all call the same row, so a function behaves the
             same in all four. What differs is how you spell the call and how
-            arguments travel. These rules apply to every row below.
+            values cross into the script language. These rules apply to every
+            row below.
           </p>
 
-          <h3>One function, four names</h3>
+          <h3 id="spellings">One function, four spellings</h3>
+          <p>
+            A function has one path, <code>&lt;Module&gt;.&lt;Submodule&gt;.&lt;function&gt;</code>,
+            spelled the same everywhere: <code>Engine::Physics::Body::addImpulse</code>
+            in C++, <code>Engine.Physics.Body.addImpulse</code> in Lua and Python.
+            Function names are <strong>camelCase in every language</strong>, Python
+            included. In HorizonCode the row is a node named by its display name.
+          </p>
           <div class="docs-table-wrap">
             <table class="docs-table">
               <thead>
-                <tr><th>Frontend</th><th>How <code>physics.addImpulse</code> is called</th></tr>
+                <tr><th>Frontend</th><th>How <code>Physics.Body.addImpulse</code> is called</th></tr>
               </thead>
               <tbody>
-                <tr><td>HorizonCode</td><td>the node <em>Add Impulse</em> (search the node menu by that name)</td></tr>
-                <tr><td>Lua</td><td><code>horizon.physics.addImpulse(self.entityId, 0, 5, 0)</code></td></tr>
-                <tr><td>Python</td><td><code>horizon.physics.addImpulse(self.entity_id, 0, 5, 0)</code></td></tr>
-                <tr><td>C++ inside the engine</td><td><code>HE::api::physics::addImpulse(ctx, entity, {0, 5, 0})</code></td></tr>
-                <tr><td>C++ game module</td><td><code>he::physics::addImpulse(entity, {0, 5, 0})</code>, where a service helper exists</td></tr>
+                <tr><td>C++</td><td><code>Engine::Physics::Body::addImpulse(entity, Engine::Vec3(0, 5, 0))</code>, or the member form <code>entity.body().addImpulse(Engine::Vec3(0, 5, 0))</code>; header <code>&lt;Engine/Physics/Body.h&gt;</code> or <code>&lt;Engine/Engine.h&gt;</code></td></tr>
+                <tr><td>HorizonCode</td><td>the node <em>Add Impulse</em> (search the node menu by that name); its Entity pin left unconnected is the calling object</td></tr>
+                <tr><td>Lua</td><td><code>Engine.Physics.Body.addImpulse(self.entity, Engine.Vec3(0, 5, 0))</code>, or <code>self.entity:body():addImpulse(Engine.Vec3(0, 5, 0))</code></td></tr>
+                <tr><td>Python</td><td><code>Engine.Physics.Body.addImpulse(self.entity, Engine.Vec3(0, 5, 0))</code>, or <code>self.entity.body().addImpulse(Engine.Vec3(0, 5, 0))</code></td></tr>
               </tbody>
             </table>
           </div>
           <p>
-            The <em>C++</em> name listed with every row is the engine's own
-            function behind it. A native <code>GameLogic</code> module does not
-            link against the engine and cannot call it; it reaches a smaller set
-            (save, entity lookup, physics, input, content, networking and
-            anti-cheat) through the <code>he::</code> service helpers, see
-            <a href="scripting.html#cpp">Native C++</a>.
-          </p>
-          <p>
-            Function names are <strong>camelCase in Python too</strong>:
-            <code>horizon.physics.addImpulse</code>, not <code>add_impulse</code>.
-            Four groups are <strong>not</strong> reachable as
-            <code>horizon.&lt;group&gt;.*</code> from Lua and Python:
-            <code>transform</code>, <code>material</code>, <code>cursor</code> and
-            <code>log</code>. Scripts use the <a href="#flat">flat functions</a>
-            for them instead (<code>horizon.setPosition</code>,
-            <code>horizon.setMaterialParam</code>, <code>horizon.showCursor</code>,
-            <code>horizon.log</code>). Rows without a flat twin, such as
-            <code>transform.getWorldPosition</code>, are HorizonCode and C++ only.
-            Each group below says which case it is.
+            Lua reaches the API through the global table <code>Engine</code>, Python
+            through <code>import Engine</code>. A script is a Lua module table
+            (<code>local M = {} … return M</code>) or a Python class deriving from
+            <code>Engine.Scripting.Behavior</code>; in both, <code>self.entity</code> is
+            the <code>Engine.Entity</code> the script sits on. The old root
+            <code>horizon</code> is gone: Lua's <code>horizon</code> raises an error
+            naming <code>Engine</code>, and <code>import horizon</code> raises
+            <code>ImportError</code>.
           </p>
 
-          <h3>Arguments and results</h3>
+          <h3 id="handles">Handles, methods and views</h3>
           <p>
-            Arguments are passed <strong>flat</strong>, in the order the
-            signature lists them. A vector is spread into its numbers, it is
-            not a table or a tuple:
+            An engine object a function hands out is a <strong>handle</strong>: an
+            entity, a <code>Sound</code>, a <code>Timer</code>, a <code>Widget</code>
+            and its <code>WidgetElement</code>, a <code>Player</code>, an
+            <code>HttpRequest</code>, a <code>Save</code>, a <code>Window</code> … In
+            C++ it is a small class (<code>Engine::Entity</code>,
+            <code>Engine::Sound</code>), in Lua and Python an object
+            (<code>Engine.Entity</code>, <code>Engine.Sound</code>). Handles have
+            methods, and each row below says whether it is one: a
+            <strong>method</strong> is called on the handle
+            (<code>sound:stop()</code> in Lua, <code>sound.stop()</code> in Python),
+            a <strong>view</strong> groups an entity's rows of one submodule behind
+            an accessor (<code>e:transform():forward()</code>,
+            <code>e.transform().forward()</code>, C++
+            <code>Engine::Entity(e).transform().forward()</code>). The method and the
+            free function are the same row; the receiver is the row's first
+            argument.
           </p>
+          <p>
+            Most handles that can go stale have <code>isValid()</code> (Entity,
+            HttpRequest, Save, Connection, FileWatch, Window, Zone …; the rows
+            below list each handle's members). In Lua a handle's number is
+            <code>e.id</code> and <code>Engine.Entity.new(id)</code> makes one from a
+            number; in Python <code>Engine.Entity(id)</code> does, and an
+            <code>Engine.Entity</code> is an <code>int</code>, so it compares equal to
+            its id. Compare handles with <code>==</code> (<code>timer == mine</code>).
+            Where a pin takes an entity, a plain id works too.
+          </p>
+          <p>
+            <code>Engine.Object</code> is the handle of any HorizonCode or C++ object:
+            the class on an entity, a Player, a Widget, the Game Instance
+            (<code>Engine.Scripting.gameInstance()</code>). An
+            <code>Engine.Entity</code> passed where an Object is asked for is that
+            entity's object. Python spells the method <code>as</code> as
+            <code>as_</code>, because <code>as</code> is a keyword.
+          </p>
+
+          <h3 id="self">“Self” and what scripts pass instead</h3>
+          <p>
+            Rows marked <em>is Self in HorizonCode</em> lead with an entity or a
+            widget. In a HorizonCode graph that pin may be left unconnected: an
+            entity pin then means the entity of the class that made the call, a
+            Widget pin the widget whose graph runs. For a Widget only an
+            <em>unconnected</em> pin counts: a connected pin holding an empty
+            variable is no widget, and the row warns and does nothing, so Destroy
+            or Hide of an unset variable never hits the caller.
+          </p>
+          <p>
+            C++ passes the handle itself: inside an
+            <code>Engine::World::EntityObject</code>, <code>self()</code> is its
+            entity (<code>self().body().addImpulse(…)</code>).
+          </p>
+          <div class="callout warning">
+            <span class="callout-icon">▲</span>
+            <p>
+              <strong>Lua and Python always pass the handle.</strong> A script is
+              not a calling object, so Self does not apply to it: pass
+              <code>self.entity</code>, or use the member form
+              <code>self.entity:body():addImpulse(…)</code>. An entity of
+              <code>0</code> is passed on unchanged, the log says
+              <em>“Entity is empty and there is no calling object to stand in for
+              it”</em>, and the call acts on entity 0, the level root. A widget of
+              <code>0</code> is no widget: the row warns and does nothing.
+            </p>
+          </div>
+
+          <h3 id="values">How values cross into Lua and Python</h3>
           <div class="docs-table-wrap">
             <table class="docs-table">
               <thead>
                 <tr><th>Type in the signature</th><th>Lua</th><th>Python</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>float</code></td><td>one number</td><td>one <code>float</code> (an <code>int</code> is accepted)</td></tr>
-                <tr><td><code>int</code>, <code>entity</code>, <code>ref</code>, <code>enum</code></td><td>one integer</td><td>one <code>int</code></td></tr>
-                <tr><td><code>bool</code></td><td><code>true</code> / <code>false</code></td><td><code>True</code> / <code>False</code></td></tr>
-                <tr><td><code>string</code></td><td>one string</td><td>one <code>str</code></td></tr>
-                <tr><td><code>vec2</code></td><td>2 numbers: <code>x, y</code></td><td>2 numbers</td></tr>
-                <tr><td><code>vec3</code></td><td>3 numbers: <code>x, y, z</code></td><td>3 numbers</td></tr>
-                <tr><td><code>color</code>, <code>vec4</code></td><td>4 numbers: <code>r, g, b, a</code></td><td>4 numbers</td></tr>
-                <tr><td><code>struct</code></td><td>one table with <code>__type</code></td><td>one <code>dict</code> with <code>"__type"</code></td></tr>
+                <tr><td><code>Float</code>, <code>Double</code>, <code>Int</code></td><td>a number</td><td><code>float</code> / <code>int</code> (an <code>int</code> is accepted for a float)</td></tr>
+                <tr><td><code>Bool</code></td><td><code>true</code> / <code>false</code></td><td><code>True</code> / <code>False</code></td></tr>
+                <tr><td><code>String</code></td><td>a string</td><td>a <code>str</code></td></tr>
+                <tr><td><code>Vec3</code></td><td><code>Engine.Vec3(x, y, z)</code>; a parameter also takes any <code>{x, y, z}</code> table or three numbers</td><td><code>Engine.Vec3(x, y, z)</code>; a parameter also takes three numbers</td></tr>
+                <tr><td><code>Vec2</code></td><td><code>Engine.Vec2(x, y)</code>, or two numbers as a parameter</td><td><code>Engine.Vec2(x, y)</code>, or two numbers</td></tr>
+                <tr><td><code>Color</code></td><td>a table <code>{r, g, b, a}</code>; as the row's last parameter also 1 to 4 numbers (missing ones are 0). A result is four numbers.</td><td>a sequence; the same last-parameter rule. A result is four numbers.</td></tr>
+                <tr><td>a handle (<code>Entity</code>, <code>Sound</code> …)</td><td>its object; a parameter also takes the id</td><td>its object; a parameter also takes the id</td></tr>
+                <tr><td>an enum</td><td>a number: <code>Engine.Physics.JointType.Hinge</code></td><td>an <code>int</code>: <code>Engine.Physics.JointType.Hinge</code></td></tr>
+                <tr><td>an asset (<code>asset:Audio</code> …)</td><td>the asset's path as a string</td><td>the asset's path as a <code>str</code></td></tr>
+                <tr><td>a list</td><td>one table (1-based)</td><td>one <code>list</code> (any sequence as a parameter)</td></tr>
+                <tr><td>a struct</td><td>a table with one key per field</td><td>a <code>dict</code> with one key per field</td></tr>
               </tbody>
             </table>
           </div>
           <p>
-            Results spread the same way. One value comes back as that value,
-            several as Lua multiple return values or a Python tuple, none as
-            <code>nil</code> / <code>None</code>.
-            <code>physics.raycast</code> takes two <code>vec3</code> and a
-            <code>float</code> (seven numbers) and returns a
-            <code>bool</code>, an <code>entity</code>, two <code>vec3</code>, a
-            <code>float</code> and an <code>int</code> (ten values):
+            Enums are C++ <code>enum class</code>es, named
+            <code>Engine::&lt;path&gt;::&lt;Enum&gt;</code>, and in a script the
+            same path under <code>Engine</code> holds the values:
+            <code>Engine.Net.Session.DisconnectReason.Kicked</code>. In HorizonCode an
+            enum pin is a dropdown, and an asset pin a dropdown of the project's
+            assets of that type. A few enums are bit flags
+            (<code>Net.AntiCheat.AntiCheatResponse</code>): pass the sum of the
+            values.
+          </p>
+          <p>
+            Two built-in structs have their own shape.
+            <code>Physics.Contact</code>, which <code>onCollisionEnter</code>
+            receives, is a table / dict <code>{point, normal, relativeVelocity,
+            impulse}</code>, and vectors <em>inside</em> it keep the plain
+            <code>{x, y, z}</code> / <code>[x, y, z]</code> form, as they do inside
+            every list and struct. A raycast's hit is one
+            <code>Engine.Physics.Query.RaycastHit</code> with the fields of the C++
+            struct: <code>hit</code>, <code>entity</code> (an
+            <code>Engine.Entity</code>), <code>point</code> and <code>normal</code>
+            (<code>Engine.Vec3</code>), <code>distance</code>, <code>layer</code>.
+            <code>hit</code> is <code>false</code> on a miss, and
+            <code>Physics.Query.raycastAll</code> answers a list of them.
+            HorizonCode keeps one pin per field.
+          </p>
+
+          <h3 id="results">Results with several values</h3>
+          <p>
+            A row with one result answers that value, a row with none
+            <code>nil</code> / <code>None</code>. Several results come back as Lua
+            multiple return values or a Python tuple, in the order the Returns
+            column lists them; in C++ they are usually one struct with members of
+            the same names (<code>Audio::Playback::PlayResult{sound, success}</code>).
+            A few rows answer one object in a script instead: the four casts of <code>Physics.Query</code> a
+            <code>RaycastHit</code>, <code>Physics.Query.raycastAll</code> a list of
+            them, <code>Platform.Process.run</code> one result with
+            <code>ok</code>, <code>exitCode</code>, <code>out</code> and
+            <code>err</code>. <code>Audio.Playback.play</code> answers the
+            <code>Sound</code> and whether it started:
           </p>
           <div class="docs-langs" data-lang="lua">
             <div class="docs-langs-bar" role="tablist" aria-label="Scripting language">
               <button type="button" class="docs-lang-btn active" role="tab"
-                      data-lang="lua" id="tab-abi-lua"
-                      aria-selected="true" aria-controls="panel-abi-lua">Lua</button>
+                      data-lang="lua" id="tab-conv-lua"
+                      aria-selected="true" aria-controls="panel-conv-lua">Lua</button>
               <button type="button" class="docs-lang-btn" role="tab"
-                      data-lang="python" id="tab-abi-python" tabindex="-1"
-                      aria-selected="false" aria-controls="panel-abi-python">Python</button>
+                      data-lang="python" id="tab-conv-python" tabindex="-1"
+                      aria-selected="false" aria-controls="panel-conv-python">Python</button>
             </div>
             <div class="docs-code docs-lang-panel" data-lang="lua" role="tabpanel"
-                 id="panel-abi-lua" aria-labelledby="tab-abi-lua">
+                 id="panel-conv-lua" aria-labelledby="tab-conv-lua">
               <div class="docs-code-bar">
                 <span class="dot red"></span><span class="dot yellow"></span
                 ><span class="dot green"></span>
                 <span class="docs-code-title">ground.lua</span>
               </div>
-              <pre><code><span class="tok-k">local</span> x, y, z = horizon.<span class="tok-f">getPosition</span>(self.entityId)
-<span class="tok-k">local</span> hit, other, px, py, pz, nx, ny, nz, dist, layer =
-    horizon.physics.<span class="tok-f">raycast</span>(x, y, z,  <span class="tok-n">0</span>, <span class="tok-n">-1</span>, <span class="tok-n">0</span>,  <span class="tok-n">50</span>)
-<span class="tok-k">if</span> hit <span class="tok-k">then</span>
-    horizon.<span class="tok-f">log</span>(<span class="tok-s">"ground is "</span> .. dist .. <span class="tok-s">" below"</span>)
-<span class="tok-k">end</span></code></pre>
+              <pre><code><span class="tok-k">local</span> M = {}
+
+<span class="tok-k">function</span> M.<span class="tok-f">onBeginPlay</span>(self)
+    <span class="tok-k">local</span> sound, ok = Engine.Audio.Playback.<span class="tok-f">play</span>(<span class="tok-s">"Sounds/Wind.hasset"</span>, <span class="tok-n">0.5</span>, <span class="tok-n">1</span>, <span class="tok-k">true</span>)
+    <span class="tok-k">local</span> from = self.entity:<span class="tok-f">transform</span>():<span class="tok-f">position</span>()
+    <span class="tok-k">local</span> hit = Engine.Physics.Query.<span class="tok-f">raycast</span>(from, Engine.<span class="tok-f">Vec3</span>(<span class="tok-n">0</span>, <span class="tok-n">-1</span>, <span class="tok-n">0</span>), <span class="tok-n">50</span>)
+    <span class="tok-k">if</span> hit.hit <span class="tok-k">then</span>
+        Engine.Core.Log.<span class="tok-f">info</span>(<span class="tok-s">"ground is "</span> .. hit.distance .. <span class="tok-s">" below"</span>)
+    <span class="tok-k">end</span>
+<span class="tok-k">end</span>
+
+<span class="tok-k">return</span> M</code></pre>
             </div>
             <div class="docs-code docs-lang-panel" data-lang="python" role="tabpanel"
-                 id="panel-abi-python" aria-labelledby="tab-abi-python">
+                 id="panel-conv-python" aria-labelledby="tab-conv-python">
               <div class="docs-code-bar">
                 <span class="dot red"></span><span class="dot yellow"></span
                 ><span class="dot green"></span>
                 <span class="docs-code-title">ground.py</span>
               </div>
-              <pre><code>x, y, z = horizon.<span class="tok-f">getPosition</span>(self.entity_id)
-hit, other, px, py, pz, nx, ny, nz, dist, layer = \
-    horizon.physics.<span class="tok-f">raycast</span>(x, y, z,  <span class="tok-n">0</span>, <span class="tok-n">-1</span>, <span class="tok-n">0</span>,  <span class="tok-n">50</span>)
-<span class="tok-k">if</span> hit:
-    horizon.<span class="tok-f">log</span>(<span class="tok-s">f"ground is </span>{dist}<span class="tok-s"> below"</span>)</code></pre>
+              <pre><code><span class="tok-k">import</span> Engine
+
+<span class="tok-k">class</span> Ground(Engine.Scripting.Behavior):
+    <span class="tok-k">def</span> <span class="tok-f">onBeginPlay</span>(self):
+        sound, ok = Engine.Audio.Playback.<span class="tok-f">play</span>(<span class="tok-s">"Sounds/Wind.hasset"</span>, <span class="tok-n">0.5</span>, <span class="tok-n">1</span>, <span class="tok-k">True</span>)
+        start = self.entity.<span class="tok-f">transform</span>().<span class="tok-f">position</span>()
+        hit = Engine.Physics.Query.<span class="tok-f">raycast</span>(start, Engine.<span class="tok-f">Vec3</span>(<span class="tok-n">0</span>, <span class="tok-n">-1</span>, <span class="tok-n">0</span>), <span class="tok-n">50</span>)
+        <span class="tok-k">if</span> hit.hit:
+            Engine.Core.Log.<span class="tok-f">info</span>(<span class="tok-s">f"ground is </span>{hit.distance}<span class="tok-s"> below"</span>)</code></pre>
             </div>
           </div>
+
+          <h3 id="defaults">Trailing arguments may be left off</h3>
           <p>
-            <strong>Too few arguments is an error</strong>: Lua raises
-            <code>bad argument #n … (number expected, got no value)</code>, Python
-            raises <code>IndexError</code>. The one exception is a missing
-            <code>bool</code> in Lua, which silently reads as
-            <code>false</code>. Extra arguments are ignored in both languages.
-            Optional arguments exist only where a signature shows them in
-            brackets, which is only on the flat functions.
+            Lua and Python may stop before the end of a signature: every argument
+            left off reads as the row's default: 0, <code>false</code>, an empty
+            string or an empty list, except where 0 would be useless and the row
+            uses something else: a sound's volume and pitch are 1, a physics
+            query's <code>layerMask</code> sees every layer, a raycast reaches 1000
+            units. A HorizonCode node starts its pins at the same values.
+            The raycast above passes neither <code>layerMask</code> nor
+            <code>excluded</code>. Arguments after the signature's last are
+            ignored. An argument of the wrong type is an error: Lua raises
+            <code>bad argument #n</code>, Python a <code>TypeError</code>.
           </p>
 
-          <h3 id="entity-ids">Entity ids and “Self”</h3>
+          <h3 id="errors">Errors and the neutral answer</h3>
           <p>
-            An entity is passed as its integer id: <code>self.entityId</code> in
-            Lua, <code>self.entity_id</code> in Python, or whatever a lookup like
-            <code>horizon.entity.findByName</code> returned. Invalid ids are
-            tolerated: getters return a neutral default, setters do nothing.
-          </p>
-          <div class="callout warning">
-            <span class="callout-icon">▲</span>
-            <p>
-              <strong>Always pass your own id.</strong> Parameters marked
-              <em>self in HorizonCode</em> mean “the calling object” when a graph
-              leaves the pin unconnected. A Lua or Python script is not such an
-              object, so there it does not apply: <code>0</code> is passed on
-              unchanged, the engine logs <em>“Entity is empty and there is no
-              calling object”</em>, and the call acts on entity 0, the scene root.
-              Write <code>horizon.entity.getName(self.entityId)</code>, never
-              <code>horizon.entity.getName(0)</code>.
-            </p>
-          </div>
-
-          <h3 id="arrays">List results (not yet usable from scripts)</h3>
-          <div class="callout warning">
-            <span class="callout-icon">▲</span>
-            <p>
-              A few rows return a <strong>list</strong>, such as
-              <code>physics.overlapSphere</code>, <code>physics.raycastAll</code>,
-              <code>fs.list</code>, <code>save.list</code> or
-              <code>scene.available</code>, and <code>process.run</code> takes one.
-              HorizonCode and C++ handle these fine. The Lua and Python bridge does
-              not yet translate lists: such a call currently returns a single
-              <code>0</code> or <code>""</code> instead of the list, and the list
-              argument of <code>process.run</code> only accepts a string, which it
-              then drops. These rows are
-              marked <strong>list: HorizonCode/C++ only</strong> below. Until the bridge
-              is fixed, use them from a HorizonCode graph.
-            </p>
-          </div>
-
-          <h3 id="events">Events in the descriptions</h3>
-          <p>
-            The descriptions come from the editor and name HorizonCode events
-            such as <em>On Timer</em> or <em>On Http Response</em>. A script
-            receives only the events listed under <a href="#callbacks">Callbacks</a>;
-            those are linked where they appear. The others (<em>On Http
-            Response</em>, <em>On File Changed</em>, <em>On Menu Item</em>,
-            <em>On Tray Item</em>, <em>On Row Bind</em>, <em>On Window Closed</em>,
-            <em>On Dismissed</em>, <em>On Selection Changed</em>, <em>On Right
-            Clicked</em>) have no Lua or Python callback today. Where a query
-            exists, poll it instead, for example <code>horizon.http.done(ticket)</code>
-            each frame after <code>horizon.http.get</code>. Otherwise handle that
-            part in a HorizonCode graph.
+            A function does not throw at a handle that is empty, stale or of an
+            object that is gone. A query answers its neutral value (0,
+            <code>false</code>, an empty string or list, an invalid handle), an
+            action does nothing and answers <code>false</code> where it has an
+            <code>ok</code> result, and the log usually says why, throttled so a
+            call in <code>onTick</code> does not flood it.
+            Check <code>isValid()</code> or the <code>ok</code> result where it
+            matters. A raise inside one of your own handlers is logged with the
+            handler's name and does not stop the game.
           </p>
 
           <h3 id="exec-pure">Actions and queries</h3>
@@ -197,42 +264,65 @@ hit, other, px, py, pz, nx, ny, nz, dist, layer = \
             permission the call does nothing and returns its “failed” value
             (<code>false</code>, <code>0</code>, an empty result), and the log says
             which permission is missing. The settings travel into the exported
-            app, and they bind play mode in the editor the same way.
+            game, and they bind Play in the editor the same way. A game can ask
+            before it offers such a feature:
+            <code>Engine.Platform.Permissions.isFilesGranted()</code>,
+            <code>isProcessesGranted()</code> and <code>isNetworkGranted()</code>.
           </p>
           <div class="docs-table-wrap">
             <table class="docs-table">
               <thead>
-                <tr><th>Permission</th><th>Rows</th></tr>
+                <tr><th>Permission</th><th>Read it with</th><th>Rows</th></tr>
               </thead>
               <tbody>
-                <tr><td>Files outside the project</td><td><code>fs.*</code> with an absolute path that the user did not pick in a file dialog, <code>print.toPdf</code>, <code>db.open</code></td></tr>
-                <tr><td>Run other programs</td><td><code>process.run</code>, <code>process.openUrl</code>, <code>print.file</code>, <code>app.setAutostart</code></td></tr>
-                <tr><td>Network access</td><td><code>http.get</code>, <code>http.post</code></td></tr>
+                <tr><td>Files outside the project</td><td><code>Platform.Permissions.isFilesGranted</code></td><td><code>Storage.FileSystem.*</code> with an absolute path the user did not pick in a file dialog, <code>Platform.Printing.toPdf</code>, <code>Storage.Database.open</code></td></tr>
+                <tr><td>Run other programs</td><td><code>Platform.Permissions.isProcessesGranted</code></td><td><code>Platform.Process.run</code>, <code>Platform.Process.openUrl</code>, <code>Platform.Printing.printFile</code>, <code>Platform.App.setAutostart</code></td></tr>
+                <tr><td>Network access</td><td><code>Platform.Permissions.isNetworkGranted</code></td><td><code>Net.Http.get</code>, <code>Net.Http.post</code></td></tr>
               </tbody>
             </table>
           </div>
           <p>
             Dialogs and the clipboard need no permission. A path the user picked
-            in a file dialog stands in for <em>Files outside the project</em>, but
-            only for the <code>fs.*</code> rows: <code>print.toPdf</code> and
-            <code>db.open</code> need the permission for every path, a relative one
-            inside the project included (build 7d49d44f). The log line about a
-            missing permission is written for the first refused call only; further
-            refusals of any row within the next ten seconds are not logged.
+            in a file dialog (or a folder above it) stands in for <em>Files outside
+            the project</em>, but only for the <code>Storage.FileSystem</code> rows:
+            <code>Platform.Printing.toPdf</code> and <code>Storage.Database.open</code>
+            need the permission for every path, a relative one inside the project
+            included. The warning about a missing permission is written at most
+            once every ten seconds: further refusals of any row within that time
+            are not logged.
           </p>
 
           <h3 id="remote-calls">Remote calls take any arguments</h3>
           <p>
-            <code>horizon.net.callServer(entity, name, …)</code>,
-            <code>horizon.net.callClient(player, entity, name, …)</code> and
-            <code>horizon.net.callAllClients(entity, name, …)</code> accept any
-            number of extra arguments after the function name and pass them on.
+            <code>Engine.Net.Rpc.callServer(entity, name, …)</code>,
+            <code>callClient(player, entity, name, …)</code> and
+            <code>callAllClients(entity, name, …)</code> accept any number of extra
+            arguments after the function name and pass them on, in C++ as well.
             Their types are taken from the values themselves: a boolean, an
-            integer, any other number, a string, or a list/table of those. This
-            is the one place where the registry signature (which has no slot for
-            them) does not describe the script call. The receiving side is a
-            method of that name on the target entity's script, see
-            <a href="#callbacks">Callbacks</a>.
+            integer, any other number, a string, an <code>Engine.Vec3</code>, a
+            handle, or a list/table of those. This is the one place where the
+            registry signature (which has no slot for them) does not describe the
+            call. The receiving side is a function of that name on the target
+            entity, see <a href="#events">Events</a> (Scripting).
+          </p>
+
+          <h3 id="cpp-classes">Native C++ classes</h3>
+          <p>
+            A game library links the engine, includes
+            <code>&lt;Engine/Engine.h&gt;</code> and calls <code>Engine::</code>
+            directly, as above. Its classes derive from the engine's own
+            (<code>Engine::Scripting::GameInstance</code>,
+            <code>Engine::World::EntityObject</code>,
+            <code>Engine::Gameplay::PlayerCharacter</code>,
+            <code>Engine::Gameplay::Player</code>, <code>Engine::UI::Widget</code>,
+            <code>Engine::World::LevelScript</code>), override the
+            <a href="#events">events</a> they handle (<code>onBeginPlay()</code>,
+            <code>onTick(float)</code>, <code>onCollisionEnter(other, contact)</code>
+            …) and are registered with <code>HE_ENGINE_CLASS</code>. Inside an
+            event every <code>Engine::</code> call acts for that object. The
+            registration is generated and tied to the engine version, so a game
+            library is rebuilt with each engine update. See
+            <a href="scripting.html#cpp">Native C++</a>.
           </p>
         </section>
 
@@ -242,8 +332,10 @@ hit, other, px, py, pz, nx, ny, nz, dist, layer = \
           <div class="docs-divider"></div>
           <p>
             Enums and structs you create as assets in the Content Browser are
-            available to scripts under <code>horizon.enums</code> and
-            <code>horizon.structs</code>, built when the script runtime starts.
+            available to scripts under
+            <code>Engine.Scripting.HorizonCode.enums</code> and
+            <code>Engine.Scripting.HorizonCode.structs</code>, built when the
+            script runtime starts.
           </p>
           <div class="docs-table-wrap">
             <table class="docs-table">
@@ -251,8 +343,8 @@ hit, other, px, py, pz, nx, ny, nz, dist, layer = \
                 <tr><th>What</th><th>Lua</th><th>Python</th></tr>
               </thead>
               <tbody>
-                <tr><td>Enum entry (an integer)</td><td><code>horizon.enums.Weapon.Sword</code></td><td><code>horizon.enums.Weapon.Sword</code></td></tr>
-                <tr><td>New struct with its default values</td><td><code>horizon.structs.Loadout()</code> → table</td><td><code>horizon.structs.Loadout()</code> → <code>dict</code></td></tr>
+                <tr><td>Enum entry (an integer)</td><td><code>Engine.Scripting.HorizonCode.enums.Weapon.Sword</code></td><td><code>Engine.Scripting.HorizonCode.enums.Weapon.Sword</code></td></tr>
+                <tr><td>New struct with its default values</td><td><code>Engine.Scripting.HorizonCode.structs.Loadout()</code> → table</td><td><code>Engine.Scripting.HorizonCode.structs.Loadout()</code> → <code>dict</code></td></tr>
               </tbody>
             </table>
           </div>
@@ -261,13 +353,14 @@ hit, other, px, py, pz, nx, ny, nz, dist, layer = \
             <code>__type</code>, the path of the struct asset. Keep
             <code>__type</code> when you hand the value back, it is how the engine
             knows which struct it is. Missing fields keep their defaults, unknown
-            keys are ignored. Inside a struct, fields are single values rather than
-            spread: a <code>vec2</code> is <code>{x, y}</code> / <code>[x, y]</code>,
-            a colour <code>{r, g, b, a}</code>, a transform
+            keys are ignored. Inside a struct, fields are single values: a
+            <code>vec2</code> is <code>{x, y}</code> / <code>[x, y]</code>, a colour
+            <code>{r, g, b, a}</code>, a transform
             <code>{pos = {…}, rot = {…}, scl = {…}}</code>, a list a sequence, and a
             nested struct a nested table. A map field is a Python <code>dict</code>
             (it keeps its order); in Lua it is a table plus a <code>__keys</code>
             list that holds the order. Structs go in and out of
-            <code>save.setStruct</code> / <code>save.getStruct</code> this way.
+            <code>Storage.SaveGame.setStruct</code> /
+            <code>Storage.SaveGame.structValue</code> this way.
           </p>
         </section>

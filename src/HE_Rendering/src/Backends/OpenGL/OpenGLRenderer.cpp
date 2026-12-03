@@ -5,9 +5,13 @@
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
 #include <ContentManager/TextureBlockDecode.h> // CPU BC1/BC3/BC4/BC5 expand when the context cannot sample them
 #include <MaterialGraph/MaterialGraph.h>         // matGlslTextureArrayMask
+#include <MaterialGraph/RvtLookup.h>           // kRvtTableBinding (the RVT units)
 #include <HorizonRendering/ParticleShaderTemplates.h>
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
+#include <HorizonRendering/RvtTilePatches.h>
+#include "Backends/Vulkan/VulkanLandscapeLayout.h"   // HE::vkls::velocityClip, shared by every backend's ground
+#include <HorizonRendering/TemporalAA.h>              // HE::taaPrevViewProjAt
 #include <HorizonRendering/SsaoKernel.h>     // shared SSAO kernel + rotation noise
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: rays / resolution / blur per tier (all backends)
@@ -22,6 +26,7 @@
 #include <HorizonRendering/UnderwaterSurfaceShared.h>  // the tessellated surface height for the post passes
 #include <HorizonRendering/SkyEnvBake.h>     // shared CPU sky bake for the IBL ambient cubemap
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
+#include <HorizonRendering/Fsr1.h>           // FSR 1's constant blocks and AMD's header text (render scale < 1)
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <glad/glad.h>
 #include <SDL3/SDL.h>
@@ -142,6 +147,7 @@ uniform int       uSSAOEnabled;      // 1 = darken the ambient by SSAO
 uniform float     uWetness;          // 0..1 wet-surface darken + gloss
 uniform float     uSnow;             // 0..1 snow cover on up-facing surfaces
 uniform float     uSpecAA;           // specular-AA strength (0 = off)
+uniform float     uTexBias;          // albedo mip bias while FSR 1 upscales (log2 render / display), 0 otherwise
 // true = this object IGNORES shadows (MeshComponent::receivesShadow == false).
 // Stored inverted on purpose: an un-set uniform reads false, so any draw path
 // that forgets it keeps shadowing rather than silently losing every shadow.
@@ -509,7 +515,7 @@ vec3 clusterLights(vec3 P, vec3 N, vec3 V, vec3 diffuseColor, vec3 specColor,
 
 void main()
 {
-	vec3 albedo = uHasTexture ? texture(uTexture, vUV).rgb * uColor : uColor;
+	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	// Unlit view mode: the material's base colour and nothing else — before
 	// the weather, which is lighting's business too. Twin of Metal's scene.unlit.
 	if (uUnlit != 0)
@@ -712,6 +718,7 @@ uniform sampler2D uTexture;
 uniform float     uMetallic;
 uniform float     uRoughness;
 uniform float     uSpecAA;          // specular-AA strength (0 = off), see A6
+uniform float     uTexBias;         // albedo mip bias while FSR 1 upscales, 0 otherwise
 layout(location = 0) out vec4 oGB0; // rgb BaseColor, a Metallic
 layout(location = 1) out vec4 oGB1; // rg oct Normal, b Roughness, a Specular
 layout(location = 2) out vec4 oGB2; // rgb Emissive, a Material-AO
@@ -740,7 +747,7 @@ float heSpecAARoughness(vec3 N, float perceptualRough)
 }
 void main()
 {
-	vec3 albedo = uHasTexture ? texture(uTexture, vUV).rgb * uColor : uColor;
+	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	vec3 N = normalize(vNormal);
 	oGB0 = vec4(albedo, clamp(uMetallic, 0.0, 1.0));
 	oGB1 = vec4(octEncode(N) * 0.5 + 0.5,
@@ -1331,6 +1338,63 @@ uniform sampler2D uScene;
 out vec4 FragColor;
 void main() { FragColor = vec4(texture(uScene, vUV).rgb, 1.0); }
 )GLSL";
+
+// ─── AMD FSR 1 (topic 356): EASU + RCAS after the AA pass ───────────────────
+// AMD's own shader: fsr1Source() puts kFsr1ShimGLSL + ffx_a.h at //#FSR1_PRE# and ffx_fsr1.h at //#FFX_FSR1#
+// (HE::Fsr1::headerText). GLSL 4.10 has no packHalf2x16 / unpackHalf2x16, which ffx_a.h's GLSL helpers name; the shim
+// spells them out (pack: mantissa truncated, zero below the half range, Inf above it; unpack exact) only so the header
+// compiles — EASU / RCAS in FP32 never call them. gl_FragCoord and the input texels share GL's
+// bottom-left origin, so the image is neither flipped nor offset.
+static const char* kFsr1ShimGLSL = R"GLSL(
+uint heF32ToF16(float f){uint x=floatBitsToUint(f);uint s=(x>>16)&0x8000u;int e=int((x>>23)&0xffu)-112;uint m=x&0x7fffffu;if(e<=0)return s;if(e>=31)return s|0x7c00u;return s|(uint(e)<<10)|(m>>13);}
+float heF16ToF32(uint h){uint s=(h&0x8000u)<<16;uint e=(h>>10)&0x1fu;uint m=h&0x3ffu;if(e==0u)return uintBitsToFloat(s);if(e==31u)return uintBitsToFloat(s|0x7f800000u|(m<<13));return uintBitsToFloat(s|((e+112u)<<23)|(m<<13));}
+uint heWorkaroundPackHalf2x16(vec2 v){return heF32ToF16(v.x)|(heF32ToF16(v.y)<<16);}
+vec2 heWorkaroundUnpackHalf2x16(uint u){return vec2(heF16ToF32(u&0xffffu),heF16ToF32(u>>16));}
+#define packHalf2x16 heWorkaroundPackHalf2x16
+#define unpackHalf2x16 heWorkaroundUnpackHalf2x16
+#define A_GPU 1
+#define A_GLSL 1
+)GLSL";
+
+// EASU: the AA pass's render-size image (texture = viewport here) scaled to the display size.
+static const char* kFsr1EasuFS = R"GLSL(
+#version 410 core
+//#FSR1_PRE#
+uniform sampler2D InputTex;
+uniform uvec4 con0, con1, con2, con3;
+out vec4 FragColor;
+#define FSR_EASU_F 1
+AF4 FsrEasuRF(AF2 p) { return textureGather(InputTex, p, 0); }
+AF4 FsrEasuGF(AF2 p) { return textureGather(InputTex, p, 1); }
+AF4 FsrEasuBF(AF2 p) { return textureGather(InputTex, p, 2); }
+//#FFX_FSR1#
+void main() { AF3 c; FsrEasuF(c, AU2(gl_FragCoord.xy), con0, con1, con2, con3); FragColor = AF4(c, 1.0); }
+)GLSL";
+
+// RCAS: EASU's display-size output sharpened (AA Sharpness) into the frame's target.
+static const char* kFsr1RcasFS = R"GLSL(
+#version 410 core
+//#FSR1_PRE#
+uniform sampler2D InputTex;
+uniform uvec4 con0;
+out vec4 FragColor;
+#define FSR_RCAS_F 1
+AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(InputTex, p, 0); }
+void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
+//#FFX_FSR1#
+void main() { AF3 c; FsrRcasF(c.r, c.g, c.b, AU2(gl_FragCoord.xy), con0); FragColor = AF4(c, 1.0); }
+)GLSL";
+
+static std::string fsr1Source(const char* fs)
+{
+	std::string s = fs;
+	auto splice = [&s](const char* marker, const std::string& text) {
+		if (const size_t at = s.find(marker); at != std::string::npos) s.replace(at, std::strlen(marker), text);
+	};
+	splice("//#FSR1_PRE#", std::string(kFsr1ShimGLSL) + HE::Fsr1::headerText("ffx_a.h"));
+	splice("//#FFX_FSR1#", HE::Fsr1::headerText("ffx_fsr1.h"));
+	return s;
+}
 
 // ─── Temporal AA (docs/anti-aliasing-plan.md A2/A3) ─────────────────────────
 // The GL twin of kTaaMSL in the Metal backend, same rule: the geometry is
@@ -2037,11 +2101,12 @@ float hfBilinear(vec2 tp)
 	return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
 }
 
-bool hfAnyHit(vec3 o, vec3 d, float tMin, float tMax)
+// Shared march: advances along the ray through the mip pyramid and stops at the FIRST (closest)
+// texel where it crosses the surface. hfAnyHit only needs the bool; hfClosestHit (the reflection
+// kernel's landscape branch, Thema 326 step 16) also wants where, which this march already knows
+// the moment it finds a crossing — it just used to throw the position away.
+bool hfMarch(vec3 oL, vec3 dL, float tMin, float tMax, out float outT, out vec2 outTp)
 {
-	if (uHfParams.w < 0.5) return false;
-	vec3 oL = (uHfWorldToLocal * vec4(o, 1.0)).xyz;
-	vec3 dL = mat3(uHfWorldToLocal) * d;
 	vec2 texPerLocal = vec2(uHfParams.x, uHfParams.y) * uHfParams.z;      // local XZ -> texels
 	vec2 tp0 = (oL.xz * vec2(uHfParams.x, uHfParams.y) + 0.5) * uHfParams.z;
 	vec2 tpd = dL.xz * texPerLocal;                                          // texels per unit t
@@ -2064,11 +2129,13 @@ bool hfAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 	if (t0 >= t1) return false;
 
 	// The receiver sits on a (possibly coarser) LOD mesh that can lie a little under the exact field:
-	// lift the start so a point on the ground is not its own occluder.
+	// lift the start so a point on the ground is not its own occluder. Only as far as a LOD mesh can be
+	// off, though: a start that is metres under the field is not ON the ground but below it, and the
+	// ground is its occluder.
 	vec2  tpS  = tp0 + tpd * t0;
 	float hS   = hfBilinear(tpS);
 	float yS   = oL.y + dL.y * t0;
-	float lift = max(0.0, hS + 0.15 - yS);
+	float lift = (hS - yS) < 8.0 ? max(0.0, hS + 0.15 - yS) : 0.0;
 
 	int   topLvl = int(uHfParams2.x);
 	int   lvl    = min(2, topLvl);
@@ -2096,11 +2163,43 @@ bool hfAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 		}
 		else
 		{
-			if (y < hfBilinear(tp) - 0.02) return true;
+			if (y < hfBilinear(tp) - 0.02) { outT = t; outTp = tp; return true; }
 			t += 0.5 / texLen;
 		}
 	}
 	return false;
+}
+
+bool hfAnyHit(vec3 o, vec3 d, float tMin, float tMax)
+{
+	if (uHfParams.w < 0.5) return false;
+	vec3 oL = (uHfWorldToLocal * vec4(o, 1.0)).xyz;
+	vec3 dL = mat3(uHfWorldToLocal) * d;
+	float outT; vec2 outTp;
+	return hfMarch(oL, dL, tMin, tMax, outT, outTp);
+}
+
+// Closest-hit variant for the reflection kernel (Thema 326 step 16): the same march (the first
+// crossing it finds already IS the closest one — a height field has no overhangs), plus a normal
+// from central differences of the field around the hit texel. uHfWorldToLocal here is a pure
+// translation (LandscapeGi's clipmap window — RenderExtractor::extractLandscapeGiHeightfield), so
+// the LOCAL normal already equals the WORLD normal; a rotated/scaled field would need
+// transpose(inverse(mat3(uHfWorldToLocal))) instead, and the caller would need to transform the hit
+// position back rather than using `origin + dir * outT` directly.
+bool hfClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float outT, out vec3 outNormal)
+{
+	if (uHfParams.w < 0.5) return false;
+	vec3 oL = (uHfWorldToLocal * vec4(o, 1.0)).xyz;
+	vec3 dL = mat3(uHfWorldToLocal) * d;
+	vec2 tp;
+	if (!hfMarch(oL, dL, tMin, tMax, outT, tp)) return false;
+	vec2 texPerLocal = vec2(uHfParams.x, uHfParams.y) * uHfParams.z;
+	float hx1 = hfBilinear(tp + vec2(1.0, 0.0)), hx0 = hfBilinear(tp - vec2(1.0, 0.0));
+	float hz1 = hfBilinear(tp + vec2(0.0, 1.0)), hz0 = hfBilinear(tp - vec2(0.0, 1.0));
+	float dHdx = (hx1 - hx0) * 0.5 * texPerLocal.x;
+	float dHdz = (hz1 - hz0) * 0.5 * texPerLocal.y;
+	outNormal = normalize(vec3(-dHdx, 1.0, -dHdz));
+	return true;
 }
 #undef GI_OCCLUDED
 #define GI_OCCLUDED(o, d, tmin, tmax) (giSceneAnyHit(o, d, tmin, tmax) || hfAnyHit(o, d, tmin, tmax))
@@ -2722,7 +2821,19 @@ void main()
 
 	float dist; int tri;
 	int hitInst = giSceneClosestHitTri(origin, Rs, 0.02, max(uReflParams.x, 1.0), dist, tri);
-	if (hitInst < 0)
+
+	// Tile landscape (Thema 326 step 16): ray-marched against the GI height clipmap instead of a
+	// BVH/BLAS instance — LandscapeRuntime draws tile patches through SetLandscapeProvider, not
+	// RenderWorld.objects, so none exists. uHfParams.w is only set for THIS march when the active
+	// heightfield is the tile clipmap (OpenGLRenderer::RenderGIReflection gates it on
+	// m_giHfKey == kLandscapeGiHeightfieldKey), never for a single TerrainComponent's shadow-only
+	// field, so a scene with the old single terrain traces exactly as before. Capped to the BVH
+	// hit's distance (or the max ray distance on a BVH miss) so whichever candidate is nearer wins
+	// — a mesh standing in front of the landscape still occludes it correctly.
+	float hfT; vec3 hfN;
+	bool hfHit = hfClosestHit(origin, Rs, 0.02, (hitInst >= 0) ? dist : max(uReflParams.x, 1.0), hfT, hfN);
+
+	if (hitInst < 0 && !hfHit)
 	{
 		// Miss → the sky. With the bake it is a full sample (the receiver's
 		// confidence, like a hit at close range) carrying the real sky, so the
@@ -2736,45 +2847,61 @@ void main()
 		continue;
 	}
 
-	vec3 hitPos = origin + Rs * dist;
-	vec3 hitN   = giHitNormal(hitInst, tri, Rs);
-	vec3 albedo = giInsts[hitInst].baseColor.rgb;
-	// Landscape hit: the paint at THIS point instead of one flat colour for the
-	// whole terrain. A landscape is a heightfield over an axis-aligned local
-	// rect whose mesh UVs are linear in it, so the hit POSITION recovers the UV
-	// — no per-vertex UV in the BVH. Mirrors the Metal kernels (GiLandscape.h).
-	int li = giInsts[hitInst].offsets.z;
-	// Auto landscape (cfg.w < 0): no paint, its colour follows the hit's slope
-	// and height (hitN faces the ray).
-	if (li >= 0 && li < uGiLandCount && li < 4 && giLands[li].cfg.w < -0.5)
-		albedo = giAutoLandAlbedo(li, hitPos, hitN);
-	else if (li >= 0 && li < uGiLandCount && li < 4 && int(giLands[li].cfg.w) > 0)
+	vec3 hitPos, hitN, albedo, emissive;
+	if (hfHit)
 	{
-		vec3 lp = (giLands[li].worldToLocal * vec4(hitPos, 1.0)).xyz;
-		vec2 luv = (vec2(lp.x, lp.z) * giLands[li].cfg.xy + 0.5) * giLands[li].cfg.z;
-		// Dynamic indexing of a sampler array is not allowed below GL 4.0 rules
-		// for non-uniform indices, so branch on the (uniform-per-instance) index.
-		vec4 lw = (li == 0) ? texture(uLandWeights[0], luv)
-		        : (li == 1) ? texture(uLandWeights[1], luv)
-		        : (li == 2) ? texture(uLandWeights[2], luv)
-		                    : texture(uLandWeights[3], luv);
-		vec3 lsum = vec3(0.0);
-		float wsum = 0.0;
-		int layers = int(giLands[li].cfg.w);
-		for (int k = 0; k < layers && k < 4; ++k)
+		dist   = hfT;
+		hitPos = origin + Rs * hfT;
+		hitN   = hfN; // uHfWorldToLocal is translation-only here, so the local normal IS the world one
+		// shortcut: flat placeholder colour, no painted weights or auto-material slices yet (needs a
+		// weight clipmap in LandscapeGi, or resolving LandscapeWorldComponent::textureGroup's
+		// AutoLandscapeGroup array) — see docs/landscape-reflections-design-2026-11-19.md §5.
+		albedo   = vec3(0.3, 0.32, 0.26);
+		emissive = vec3(0.0);
+	}
+	else
+	{
+		hitPos = origin + Rs * dist;
+		hitN   = giHitNormal(hitInst, tri, Rs);
+		albedo = giInsts[hitInst].baseColor.rgb;
+		// Landscape hit: the paint at THIS point instead of one flat colour for the
+		// whole terrain. A landscape is a heightfield over an axis-aligned local
+		// rect whose mesh UVs are linear in it, so the hit POSITION recovers the UV
+		// — no per-vertex UV in the BVH. Mirrors the Metal kernels (GiLandscape.h).
+		int li = giInsts[hitInst].offsets.z;
+		// Auto landscape (cfg.w < 0): no paint, its colour follows the hit's slope
+		// and height (hitN faces the ray).
+		if (li >= 0 && li < uGiLandCount && li < 4 && giLands[li].cfg.w < -0.5)
+			albedo = giAutoLandAlbedo(li, hitPos, hitN);
+		else if (li >= 0 && li < uGiLandCount && li < 4 && int(giLands[li].cfg.w) > 0)
 		{
-			if (lw[k] <= 0.0) continue;
-			lsum += giLands[li].layer[k].rgb * lw[k];
-			wsum += lw[k];
+			vec3 lp = (giLands[li].worldToLocal * vec4(hitPos, 1.0)).xyz;
+			vec2 luv = (vec2(lp.x, lp.z) * giLands[li].cfg.xy + 0.5) * giLands[li].cfg.z;
+			// Dynamic indexing of a sampler array is not allowed below GL 4.0 rules
+			// for non-uniform indices, so branch on the (uniform-per-instance) index.
+			vec4 lw = (li == 0) ? texture(uLandWeights[0], luv)
+			        : (li == 1) ? texture(uLandWeights[1], luv)
+			        : (li == 2) ? texture(uLandWeights[2], luv)
+			                    : texture(uLandWeights[3], luv);
+			vec3 lsum = vec3(0.0);
+			float wsum = 0.0;
+			int layers = int(giLands[li].cfg.w);
+			for (int k = 0; k < layers && k < 4; ++k)
+			{
+				if (lw[k] <= 0.0) continue;
+				lsum += giLands[li].layer[k].rgb * lw[k];
+				wsum += lw[k];
+			}
+			albedo = (wsum > 1e-4) ? lsum / wsum : giLands[li].layer[0].rgb;
 		}
-		albedo = (wsum > 1e-4) ? lsum / wsum : giLands[li].layer[0].rgb;
+		emissive = giInsts[hitInst].emissive.rgb;
 	}
 
 	// ── Hit shading: one bounce, then the probe field ────────────────────────
 	// Emissive first (a glowing object is visible in a mirror even unlit); the
 	// probe field deliberately does NOT carry emissive, so this is the only
 	// place it enters.
-	vec3 radiance = giInsts[hitInst].emissive.rgb;
+	vec3 radiance = emissive;
 	float ndl = max(dot(hitN, uSunDir.xyz), 0.0);
 	// Skip the occlusion ray when the sun term is black anyway (night) — the
 	// visibility result would be multiplied by zero.
@@ -3289,19 +3416,30 @@ float heMaxRadius(vec4 radii)
     return max(max(radii.x, radii.y), max(radii.z, radii.w));
 }
 // uMode: 0 = solid colour, 1 = font-atlas glyph (alpha from .r), 2 = textured
-// quad (RGBA, tinted by uColor). Modes 1 and 2 share the sampler: a glyph run
-// binds the atlas on unit 0, an image its own texture.
+// quad (RGBA, tinted by uColor), 3 = the same with no filtering ("Pixelated":
+// the base-level texel the point falls in). Modes 1-3 share the sampler: a
+// glyph run binds the atlas on unit 0, an image its own texture.
 void main()
 {
     if (uMode > 0.5 && uMode < 1.5)
     {
-        float a = texture(uFontAtlas, vUV).r;
+        // The atlas's mips, biased by HE::kUIFontLodBias (-1): small text reads
+        // a level its size and keeps even strokes, as in the other backends.
+        float a = texture(uFontAtlas, vUV, -1.0).r;
         FragColor = vec4(uColor.rgb, uColor.a * a);
         return;
     }
     if (uMode > 1.5)
     {
-        vec4 t = texture(uFontAtlas, vUV);
+        vec4 t;
+        if (uMode > 2.5)
+        {
+            ivec2 sz = textureSize(uFontAtlas, 0);
+            ivec2 tc = clamp(ivec2(clamp(vUV, 0.0, 1.0) * vec2(sz)), ivec2(0), sz - 1);
+            t = texelFetch(uFontAtlas, tc, 0);
+        }
+        else
+            t = texture(uFontAtlas, vUV);
         vec4 c = vec4(uColor.rgb * t.rgb, uColor.a * t.a);
         if (heMaxRadius(uCornerRadius) <= 0.0) { FragColor = c; return; }
         // A rounded image is the solid path's SDF applied to the sampled alpha.
@@ -3488,6 +3626,16 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	m_forwardClustered = GLAD_GL_VERSION_4_3 != 0;
 	if (const char* cl = std::getenv("HE_FORWARD_CLUSTER"); cl && *cl && std::atoi(cl) == 0)
 		m_forwardClustered = false;
+	{
+		// The Runtime Virtual Texture's table and pool take units 22..25 (Thema 333; unit 21 is heFogVolume's,
+		// MaterialShaderLibrary::kGlFogVolumeTextureUnit).
+		GLint units = 0;
+		glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+		m_maxFragmentSamplers = units;   // also decides Capabilities::landscapeMaterial
+		m_rvtSupported = units >= 26;
+		if (!m_rvtSupported)
+			HE_LOG_INFO(RHI, "OpenGLRenderer: Runtime Virtual Textures off: %d fragment texture units, the lookup needs 26", static_cast<int>(units));
+	}
 	if (m_forwardClustered)
 		CreateClusterSSBOs();
 	HE_LOG_INFO(RHI, "%s", m_forwardClustered
@@ -3496,6 +3644,47 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	{   // Name the GPU like the Vulkan backend does (vendor / renderer / driver version).
 		auto str = [](GLenum e) { const GLubyte* p = glGetString(e); return p ? reinterpret_cast<const char*>(p) : "?"; };
 		HE_LOG_INFO(RHI, "OpenGLRenderer: GPU %s %s (OpenGL %s)", str(GL_VENDOR), str(GL_RENDERER), str(GL_VERSION));
+		{
+			// The GPU choice (Thema 337): the OpenGL context lives on whatever card the driver gives the process,
+			// there is no API to name one. Said once so the settings page and the log do not pretend otherwise.
+			HE::GpuSelection sel;
+			sel.requested = HE::preferredGpuId();
+			sel.canChoose = false;
+			sel.honored   = sel.requested.empty();
+			sel.note      = "OpenGL cannot choose the graphics card; the driver's default runs (use D3D11, D3D12 or Vulkan to pick one)";
+			if (!sel.requested.empty())
+				HE_LOG_WARN(RHI, "OpenGLRenderer: GPU choice %s ignored: %s", sel.requested.c_str(), sel.note.c_str());
+			HE::setGpuSelection(sel);
+		}
+		// The same facts for HE::GpuInfo (Thema 337). GL_RENDERER carries driver noise after the name
+		// ("NVIDIA GeForce RTX 4070/PCIe/SSE2"), the part before the first slash is the GPU.
+		std::string name = str(GL_RENDERER);
+		if (const size_t slash = name.find('/'); slash != std::string::npos) name.resize(slash);
+		m_adapterInfo.name   = name;
+		m_adapterInfo.vendor = HE::gpuVendorFromText(std::string(str(GL_VENDOR)) + " " + name);
+		{   // "4.6.0 NVIDIA 621.01": the driver's own version is what follows the vendor name.
+			std::string ver = str(GL_VERSION);
+			const std::string vendorName = m_adapterInfo.vendor;
+			if (!vendorName.empty())
+				if (const size_t at = ver.find(vendorName + " "); at != std::string::npos)
+					ver = ver.substr(at + vendorName.size() + 1);
+			m_adapterInfo.driver = ver;
+		}
+		m_adapterInfo.api    = "OpenGL";
+		m_adapterInfo.vramMB = 0;   // GL has no portable query; NVIDIA answers through GL_NVX_gpu_memory_info
+		GLint extCount = 0;
+		glGetIntegerv(GL_NUM_EXTENSIONS, &extCount);
+		for (GLint i = 0; i < extCount; ++i)
+		{
+			const GLubyte* e = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+			if (e && std::strcmp(reinterpret_cast<const char*>(e), "GL_NVX_gpu_memory_info") == 0)
+			{
+				GLint kb = 0;
+				glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &kb);
+				if (kb > 0) m_adapterInfo.vramMB = static_cast<uint64_t>(kb) / 1024u;
+				break;
+			}
+		}
 	}
 	// Displacement tessellation (Thema 207): core since GL 4.0, so macOS (4.1)
 	// has it too. HE_TESSELLATION=0 turns it off for an A/B against the fallback,
@@ -3541,6 +3730,7 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	CreateShadowResources();
 	CreateSkyPipeline();
 	CreateTonemapPipeline();
+	CreateFsr1Pipeline();
 	CreateTaaPipeline();
 	CreateBloomPipeline();
 	CreateDepthOfFieldPipeline();
@@ -3699,6 +3889,7 @@ void OpenGLRenderer::CreateUnlitPipeline()
 	m_uWetness          = glGetUniformLocation(m_unlitProgram, "uWetness");
 	m_uSnow             = glGetUniformLocation(m_unlitProgram, "uSnow");
 	m_uSpecAA           = glGetUniformLocation(m_unlitProgram, "uSpecAA");
+	m_uTexBias          = glGetUniformLocation(m_unlitProgram, "uTexBias");
 	m_uCloudShadowMap   = glGetUniformLocation(m_unlitProgram, "uCloudShadowMap");
 	m_uCloudShadowA     = glGetUniformLocation(m_unlitProgram, "uCloudShadowA");
 	m_uCloudShadowB     = glGetUniformLocation(m_unlitProgram, "uCloudShadowB");
@@ -3860,7 +4051,7 @@ void OpenGLRenderer::EnsureMaterialUBOs()
 		static_cast<GLsizeiptr>(sizeof(HE::MaterialShaderLibrary::Lighting)), nullptr, GL_DYNAMIC_DRAW);
 	glGenBuffers(1, &m_matParamUBO);
 	glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
-	glBufferData(GL_UNIFORM_BUFFER, 256, nullptr, GL_DYNAMIC_DRAW); // vec4 v[16]
+	glBufferData(GL_UNIFORM_BUFFER, HE::kMatParamBytes, nullptr, GL_DYNAMIC_DRAW); // vec4 v[kMatMaxParams]
 	// HeUI (D5 Schicht 1): rect, corner radii, interaction state — per QUAD, so
 	// unlike HeParams it is re-uploaded inside the UI loop rather than per draw
 	// call's material.
@@ -3917,6 +4108,65 @@ void OpenGLRenderer::UploadClusterLists(const HE::ClusterLightBuild& build)
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, lists[i].binding, m_clusterSSBO[i]);
 	}
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+// A material program's uniform-block bindings and sampler units (the lambda inside GetOrBuildMaterialProgram, which is where the
+// list lives): set there, so the landscape's material program below is set up by the very same code.
+static void (*s_setupMaterialProgram)(GLuint) = nullptr;
+
+// The program that draws the tile landscape's patches with a material: the landscape's vertex stage and the material's lit fragment
+// with its layer weights from the tile atlas (MaterialShaderLibrary), GLSL 4.10. 0, remembered: no shader, or it does not build or
+// link here (a macOS fragment stage takes sixteen samplers) - the landscape then keeps its fixed blend.
+// `gbuffer`: the material's G-buffer tail (attributes, lit by the deferred resolve) instead of its lit fragment.
+unsigned int OpenGLRenderer::GetOrBuildLandscapeMaterialProgram(const HE::UUID& materialId, bool gbuffer)
+{
+#if defined(HE_HAVE_SHADERC)
+	uint64_t key = 0; std::string frag, vertBody;
+	if (!m_contentManager || !(gbuffer ? resolveMaterialShaderGB(materialId, key, frag, vertBody) : resolveMaterialShader(materialId, key, frag, vertBody)))
+		return 0;
+	const uint64_t progKey = key ^ (gbuffer ? 0x7A11E56B0FFE2000ULL : 0x7A11E51A2D5C0610ULL);
+	if (auto it = m_materialPrograms.find(progKey); it != m_materialPrograms.end()) return it->second;
+	// The material's own program first: it is what sets s_setupMaterialProgram, and a material the mesh path cannot build is not
+	// one the landscape can.
+	if (!GetOrBuildMaterialProgram(key, frag, vertBody, nullptr, gbuffer) || !s_setupMaterialProgram) { m_materialPrograms[progKey] = 0; return 0; }
+	using Backend = HE::MaterialShaderLibrary::Backend;
+	const auto& v = m_matShaderLib.landscapeVertex(Backend::GLSL410);
+	const auto& f = m_matShaderLib.landscapeFragment(progKey, frag, Backend::GLSL410, /*clustered=*/false);
+	GLuint prog = 0;
+	std::string why = v.log + f.log;
+	if (v.ok && f.ok)
+	{
+		try
+		{
+			const GLuint vs = CompileStage(GL_VERTEX_SHADER, v.source.c_str());
+			const GLuint fs = CompileStage(GL_FRAGMENT_SHADER, f.source.c_str());
+			prog = glCreateProgram();
+			glAttachShader(prog, vs);
+			glAttachShader(prog, fs);
+			glLinkProgram(prog);
+			glDeleteShader(vs);
+			glDeleteShader(fs);
+			GLint linked = 0;
+			glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+			if (!linked)
+			{
+				char log[1024] = {};
+				glGetProgramInfoLog(prog, sizeof(log) - 1, nullptr, log);
+				why = log;
+				glDeleteProgram(prog);
+				prog = 0;
+			}
+		}
+		catch (const std::exception& e) { why = e.what(); prog = 0; }
+	}
+	if (prog) s_setupMaterialProgram(prog);
+	else HE_LOG_WARN(RHI, "OpenGLRenderer: the landscape keeps its fixed blend, its material's variant did not build: %s", why.c_str());
+	m_materialPrograms[progKey] = prog;
+	return prog;
+#else
+	(void)materialId;
+	return 0;
+#endif
 }
 
 unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::string& fragGlsl,
@@ -4085,8 +4335,16 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 		// only heApplyFogT (Translucent materials) ever samples it.
 		if (GLint l = glGetUniformLocation(prog, "heFogVolume"); l >= 0)
 			glUniform1i(l, HE::MaterialShaderLibrary::kGlFogVolumeTextureUnit);
+		// The Runtime Virtual Texture's page table and pool (Thema 333, RvtLookup.h): units 22..25, bound per draw.
+		// One higher than it used to be: unit 21 is heFogVolume's now (above).
+		static_assert(HE::kRvtTableBinding == 40 && HE::kRvtSurfaceBinding == 43, "four RVT samplers, units 22..25");
+		if (GLint l = glGetUniformLocation(prog, "heRvtTable");   l >= 0) glUniform1i(l, 22);
+		if (GLint l = glGetUniformLocation(prog, "heRvtAlbedo");  l >= 0) glUniform1i(l, 23);
+		if (GLint l = glGetUniformLocation(prog, "heRvtNormal");  l >= 0) glUniform1i(l, 24);
+		if (GLint l = glGetUniformLocation(prog, "heRvtSurface"); l >= 0) glUniform1i(l, 25);
 		glUseProgram(0);
 	};
+	s_setupMaterialProgram = setupProgram;   // the landscape's material program takes the same blocks and units (GetOrBuildLandscapeMaterialProgram)
 
 	// vertSrc/fragSrc → linked program, 0 on failure (logged).
 	auto linkSources = [&]() -> unsigned int {
@@ -4449,6 +4707,7 @@ void OpenGLRenderer::CreateSkinnedPipeline()
 	m_uSkinnedBones        = loc("uBoneMatrices");
 	m_uSkinnedColor        = loc("uColor");
 	m_uSkinnedHasTex       = loc("uHasTexture");
+	m_uSkinnedTexBias      = loc("uTexBias");
 	m_uSkinnedTex          = loc("uTexture");
 	m_uSkinnedMetallic     = loc("uMetallic");
 	m_uSkinnedRoughness    = loc("uRoughness");
@@ -4524,6 +4783,7 @@ void OpenGLRenderer::CreateInstancedPipeline()
 	m_uInstWetness          = loc("uWetness");
 	m_uInstSnow             = loc("uSnow");
 	m_uInstSpecAA           = loc("uSpecAA");
+	m_uInstTexBias          = loc("uTexBias");
 	m_uInstCascadeVP        = loc("uCascadeVP[0]");
 	m_uInstCascadeSplits    = loc("uCascadeSplits");
 	m_uInstCameraFwd        = loc("uCameraFwd");
@@ -4903,6 +5163,90 @@ void OpenGLRenderer::DestroyLdrTarget()
 	m_ldrW = m_ldrH = 0;
 }
 
+// FSR 1's two programs (the fullscreen-triangle VS). Optional: a compile or link failure logs once and leaves them 0,
+// GetCapabilities then reports no render scale and Render() never scales — the frame is what it was before FSR 1.
+void OpenGLRenderer::CreateFsr1Pipeline()
+{
+	auto build = [](const char* fsText, const char* what) -> unsigned int {
+		const std::string fs = fsr1Source(fsText);
+		try
+		{
+			GLuint vs = CompileStage(GL_VERTEX_SHADER,   kTonemapVS);
+			GLuint ps = 0;
+			try { ps = CompileStage(GL_FRAGMENT_SHADER, fs.c_str()); }
+			catch (...) { glDeleteShader(vs); throw; }
+			const GLuint prog = glCreateProgram();
+			glAttachShader(prog, vs);
+			glAttachShader(prog, ps);
+			glLinkProgram(prog);
+			glDeleteShader(vs);
+			glDeleteShader(ps);
+			GLint ok = 0;
+			glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+			if (ok) return prog;
+			GLchar log[512];
+			glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+			glDeleteProgram(prog);
+			HE_LOG_WARN(RHI, "OpenGLRenderer: FSR 1 %s link failed — no render scale: %s", what, log);
+		}
+		catch (const std::exception& e)
+		{
+			HE_LOG_WARN(RHI, "OpenGLRenderer: FSR 1 %s — no render scale: %s", what, e.what());
+		}
+		return 0u;
+	};
+	m_fsr1EasuProgram = build(kFsr1EasuFS, "EASU");
+	m_fsr1RcasProgram = m_fsr1EasuProgram ? build(kFsr1RcasFS, "RCAS") : 0u;
+	if (!m_fsr1RcasProgram && m_fsr1EasuProgram) { glDeleteProgram(m_fsr1EasuProgram); m_fsr1EasuProgram = 0; }
+	if (!m_fsr1EasuProgram) return;
+	static const char* kCon[4] = { "con0", "con1", "con2", "con3" };
+	glUseProgram(m_fsr1EasuProgram);
+	for (int i = 0; i < 4; ++i) m_uFsr1EasuCon[i] = glGetUniformLocation(m_fsr1EasuProgram, kCon[i]);
+	if (GLint l = glGetUniformLocation(m_fsr1EasuProgram, "InputTex"); l >= 0) glUniform1i(l, 0);
+	glUseProgram(m_fsr1RcasProgram);
+	m_uFsr1RcasCon = glGetUniformLocation(m_fsr1RcasProgram, "con0");
+	if (GLint l = glGetUniformLocation(m_fsr1RcasProgram, "InputTex"); l >= 0) glUniform1i(l, 0);
+	glUseProgram(0);
+}
+
+int OpenGLRenderer::Fsr1RenderSize(int display) const
+{
+	if (!m_fsr1EasuProgram || !m_tonemapProgram || display <= 0) return display;
+	return static_cast<int>(IRenderer::UpscaleRenderSize(static_cast<uint32_t>(display), m_renderScale));
+}
+
+// The AA pass's render-size output and EASU's display-size one. RGBA8 like the LDR target, linear + clamped: without
+// mipmaps GL's default minification filter leaves a texture incomplete (gather and fetch would read 0).
+void OpenGLRenderer::EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH)
+{
+	if (m_fsr1InFBO && m_fsr1InW == renderW && m_fsr1InH == renderH && m_fsr1OutW == displayW && m_fsr1OutH == displayH)
+		return;
+	DestroyFsr1Targets();
+	auto make = [](int w, int h, unsigned int& fbo, unsigned int& tex) {
+		glGenFramebuffers(1, &fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glGenTextures(1, &tex);
+		glBindTexture(GL_TEXTURE_2D, tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	};
+	make(renderW,  renderH,  m_fsr1InFBO,   m_fsr1InTex);
+	make(displayW, displayH, m_fsr1EasuFBO, m_fsr1EasuTex);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	m_fsr1InW = renderW; m_fsr1InH = renderH; m_fsr1OutW = displayW; m_fsr1OutH = displayH;
+}
+
+void OpenGLRenderer::DestroyFsr1Targets()
+{
+	for (unsigned int* t : { &m_fsr1InTex, &m_fsr1EasuTex }) if (*t) { glDeleteTextures(1, t); *t = 0; }
+	for (unsigned int* f : { &m_fsr1InFBO, &m_fsr1EasuFBO }) if (*f) { glDeleteFramebuffers(1, f); *f = 0; }
+	m_fsr1InW = m_fsr1InH = m_fsr1OutW = m_fsr1OutH = 0;
+}
+
 // ─── Temporal AA (A2/A3) ─────────────────────────────────────────────────────
 // Three programs, all optional: a link failure logs and leaves the program 0,
 // and GetCapabilities then reports no temporal AA, so ResolveAAMethod falls
@@ -5062,6 +5406,12 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 	glDepthFunc(GL_LEQUAL);
 	glDepthMask(GL_FALSE);
 	glDisable(GL_BLEND);
+	// Last frame's matrix for what this frame places (the ground, a cluster's plants, a first-seen object): across a
+	// floating-origin hop it takes the origin's step (HE::taaPrevViewProjAt). A remembered model keeps m_taaPrevViewProj.
+	const glm::dvec3 originNow = m_renderWorld.worldOrigin;
+	const glm::mat4 prevHere = m_taaPrevOriginKnown ? HE::taaPrevViewProjAt(m_taaPrevViewProj, originNow, m_taaPrevOrigin) : m_taaPrevViewProj;
+	// The tile landscape's ground first: the pass writes no depth, so what stands on the ground overwrites it.
+	DrawLandscapeVelocity(viewProjJit, viewProjClean, prevHere);
 	glUseProgram(m_taaVelocityProgram);
 
 	m_taaCurTransforms.clear();
@@ -5082,7 +5432,7 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 			{
 				glUniformMatrix4fv(m_uTaaVelMvpJitter, 1, GL_FALSE, glm::value_ptr(viewProjJit * model));
 				glUniformMatrix4fv(m_uTaaVelMvpNow,    1, GL_FALSE, glm::value_ptr(viewProjClean * model));
-				glUniformMatrix4fv(m_uTaaVelMvpPrev,   1, GL_FALSE, glm::value_ptr(m_taaPrevViewProj * model));
+				glUniformMatrix4fv(m_uTaaVelMvpPrev,   1, GL_FALSE, glm::value_ptr(prevHere * model));
 				glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, nullptr);
 			});
 			continue;
@@ -5092,12 +5442,13 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 		// position is where it is now. Anything else invents a streak out of
 		// nowhere on the frame something spawns.
 		const auto it = m_taaPrevTransforms.find(obj.entityId);
-		const glm::mat4 prevModel = (it != m_taaPrevTransforms.end()) ? it->second : obj.transform;
+		const bool known = it != m_taaPrevTransforms.end();
 		m_taaCurTransforms[obj.entityId] = obj.transform;
 
 		glUniformMatrix4fv(m_uTaaVelMvpJitter, 1, GL_FALSE, glm::value_ptr(viewProjJit * obj.transform));
 		glUniformMatrix4fv(m_uTaaVelMvpNow,    1, GL_FALSE, glm::value_ptr(viewProjClean * obj.transform));
-		glUniformMatrix4fv(m_uTaaVelMvpPrev,   1, GL_FALSE, glm::value_ptr(m_taaPrevViewProj * prevModel));
+		glUniformMatrix4fv(m_uTaaVelMvpPrev,   1, GL_FALSE,
+		                   glm::value_ptr(known ? m_taaPrevViewProj * it->second : prevHere * obj.transform));
 		glBindVertexArray(mesh->vao);
 		glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, nullptr);
 	}
@@ -5106,6 +5457,8 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 	// not at some "frame end" further out, so a frame is never compared
 	// against itself.
 	m_taaPrevViewProj = viewProjClean;
+	m_taaPrevOrigin = originNow;
+	m_taaPrevOriginKnown = true;
 	m_taaPrevTransforms.swap(m_taaCurTransforms);
 
 	// Back to what the opaque pass had set, for the sky + transparent tail.
@@ -5205,6 +5558,7 @@ void OpenGLRenderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 	// ever sees a method this backend can actually run.
 	m_aaMethod           = IRenderer::ResolveAAMethod(s.method, GetCapabilities());
 	m_aaSharpness        = s.sharpness;
+	m_renderScale        = std::isfinite(s.renderScale) ? s.renderScale : 1.0f;   // Render() sizes the scene (FSR 1)
 	m_specularAA         = s.specularAA;
 	m_specularAAStrength = s.specularAAStrength;
 }
@@ -6260,6 +6614,41 @@ void OpenGLRenderer::CreateSSAOPipeline()
 	}
 }
 
+// The pushed mip floor for new uploads (see uploadGlTextureReleasing, further down).
+static float g_glTexMinLod = 0.0f;
+
+void OpenGLRenderer::SetQualitySettings(const QualitySettings& s)
+{
+	IRenderer::SetQualitySettings(s);
+	g_glTexMinLod = TextureMinLodForQuality(m_quality.textureQuality);
+	m_textureMinLodDirty = true;   // applied at the top of the next DrawScene, where the GL context is current
+}
+
+// Rewrites GL_TEXTURE_MIN_LOD on every world colour texture already uploaded (mesh, skinned,
+// material-override and graph/landscape textures); later uploads take g_glTexMinLod at upload.
+// A texture with a single mip level is unaffected.
+void OpenGLRenderer::ApplyTextureQuality()
+{
+	m_textureMinLodDirty = false;
+	if (g_glTexMinLod == m_textureMinLodApplied) return;
+	const float lod = g_glTexMinLod;
+	auto set = [lod](unsigned int tex, GLenum target)
+	{
+		if (!tex) return;
+		glBindTexture(target, tex);
+		glTexParameterf(target, GL_TEXTURE_MIN_LOD, lod);
+	};
+	for (auto& kv : m_meshCache)         set(kv.second.texture, GL_TEXTURE_2D);
+	for (auto& kv : m_skeletalMeshCache) set(kv.second.texture, GL_TEXTURE_2D);
+	for (auto& kv : m_materialTexCache)  set(kv.second, GL_TEXTURE_2D);
+	for (auto& kv : m_graphTexCache)
+		set(kv.second, m_glArrayTex.count(kv.second) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+	m_textureMinLodApplied = lod;
+	HE_LOG_INFO(RHI, "OpenGLRenderer: texture quality - world and material textures start at mip level %.0f", lod);
+}
+
 void OpenGLRenderer::SetSSAOSettings(const SSAOSettings& s)
 {
 	m_ssaoEnabled   = s.enabled;
@@ -6658,7 +7047,7 @@ void OpenGLRenderer::CreateGIPipelines()
 		const std::string header = "#version 430 core\n";
 		m_giShadowCSProgram = linkCompute(header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiShadowCS);
 		m_giProbeCSProgram  = linkCompute(header + kGiTraversalGLSL + kGiProbeCS);
-		m_giReflCSProgram   = linkCompute(header + kGiTraversalGLSL + kGiReflCS);
+		m_giReflCSProgram   = linkCompute(header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiReflCS);
 		HE_LOG_INFO(RHI, "%s", "OpenGLRenderer: GI pipelines built (compute ray tracing active)");
 	}
 	catch (const std::exception& e)
@@ -7034,6 +7423,11 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 				drawOne(dc.transform);
 		}
 	}
+	// The tile landscape's ground (Thema 326): its pixels get a position and a normal, so the shadow rays start from them
+	// and the ground takes the ray-traced sun shadow like a mesh.
+	DrawLandscapeGiGBuf(viewProj);
+	glBindVertexArray(0);
+	glUseProgram(0);
 	return true;
 }
 
@@ -7055,7 +7449,10 @@ unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::ma
 	const bool sepOn = m_giShadowSep && m_giShadowInstanceSSBO;
 	// Test hook (scripts/he_gi_hf_check.py negative control): chunks stay out of the list but the field is not marched.
 	static const bool s_hfMute = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD_MUTE"); return v && v[0] == '1'; }();
-	const bool hfOn  = sepOn && m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty();
+	// The tile landscape's clipmap has no chunk meshes to leave out, so its two lists are the same one and `sepOn` is false:
+	// with `sepOn` alone in this condition the clipmap never occluded anything.
+	const bool hfTile = !m_renderWorld.heightfields.empty() && m_renderWorld.heightfields[0].key == kLandscapeGiHeightfieldKey;
+	const bool hfOn  = (sepOn || hfTile) && m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty();
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, sepOn ? m_giShadowInstanceSSBO : m_giInstanceSSBO);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, m_giGBufPosTex);
@@ -7168,7 +7565,7 @@ unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::ma
 // EncodeSkyReflCube, which this mirrors: six faces of the real sky pass around
 // the camera, low-res clouds off (that buffer is screen-space, a face is not).
 // Leaves the caller's framebuffer, viewport and depth-test state as it found them.
-static constexpr int kSkyReflCubeSize = 512;
+static constexpr int kSkyReflCubeSize = 256;   // as Metal's kSkyReflCubeSize (cost note there)
 void OpenGLRenderer::RenderSkyReflCube()
 {
 	m_skyReflValid = false;
@@ -7315,6 +7712,24 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 	glBindTexture(GL_TEXTURE_CUBE_MAP, m_skyReflValid ? m_skyReflCube : m_skyEnvCube);
 	glUniform1i(loc("uSkyRefl"), 9);
 	glUniform1f(loc("uSkyReflValid"), m_skyReflValid ? 1.0f : 0.0f);
+	// Tile landscape's GI height clipmap (Thema 326 step 16), unit 10 — free in this program (0-4
+	// g-buffer/DDGI, 5-8 land weightmaps, 9 sky cube). Gated on key, not just m_giHfActive: a single
+	// TerrainComponent's shadow-only field must never feed this branch (it already has a real BVH
+	// instance and the paint-table path above).
+	{
+		const bool hfOn = m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty()
+		                  && m_giHfKey == kLandscapeGiHeightfieldKey;
+		const GiHeightfield* h0 = m_renderWorld.heightfields.empty() ? nullptr : &m_renderWorld.heightfields[0];
+		glActiveTexture(GL_TEXTURE10);
+		glBindTexture(GL_TEXTURE_2D, hfOn ? m_giHfTex : 0);
+		glUniform1i(loc("uHf"), 10);
+		glUniformMatrix4fv(loc("uHfWorldToLocal"), 1, GL_FALSE,
+		                   glm::value_ptr(h0 ? h0->worldToLocal : glm::mat4(1.0f)));
+		glUniform4f(loc("uHfParams"),
+		            h0 ? 1.0f / std::max(h0->size.x, 1e-4f) : 1.0f, h0 ? 1.0f / std::max(h0->size.y, 1e-4f) : 1.0f,
+		            h0 ? float(h0->res - 1) : 1.0f, hfOn ? 1.0f : 0.0f);
+		glUniform4f(loc("uHfParams2"), float(m_giHfTopLevel), m_giHfMaxH, 0.0f, 512.0f);
+	}
 	glActiveTexture(GL_TEXTURE0);
 	glDispatchCompute(static_cast<GLuint>((width + 7) / 8), static_cast<GLuint>((height + 7) / 8), 1);
 	glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
@@ -7895,6 +8310,12 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 			glDrawElements(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset);
 		}
 	}
+	// The tile landscape's ground (Thema 326), into the position-only target or the three-target reflection pre-pass (its
+	// fragment writes all three; one draw buffer drops two). The mesh loop's program and vertex array are bound again by
+	// whatever draws next.
+	DrawLandscapeViewPos(viewProj, view);
+	glBindVertexArray(0);
+	glUseProgram(0);
 	// Back to a single draw buffer so nothing downstream inherits the MRT state.
 	if (reflMrt) glDrawBuffers(1, mrt);
 	}
@@ -8278,6 +8699,26 @@ unsigned int OpenGLRenderer::RenderForwardSSR(int pw, int ph, const glm::mat4& v
 	return result;
 }
 
+namespace
+{
+// A font atlas into the BOUND texture: the bake and its mip chain (HE::uiFontMips,
+// the same levels every backend uploads and the software rasterizer samples), so
+// text drawn smaller than the 64 px bake reads a level its size instead of four
+// texels out of fifty. Filtering is trilinear from here on; MAG stays linear.
+void uploadUIFontAtlas(const HE::BakedUIFont& f)
+{
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, f.atlasW, f.atlasH, 0, GL_RED, GL_UNSIGNED_BYTE, f.pixels.data());
+	const std::vector<HE::UIFontMipLevel>& mips = HE::uiFontMips(f);
+	for (size_t i = 0; i < mips.size(); ++i)
+		glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(i + 1), GL_R8, mips[i].w, mips[i].h, 0,
+		             GL_RED, GL_UNSIGNED_BYTE, mips[i].px.data());
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(mips.size()));
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips.empty() ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
+}
+}
+
 // The R8 atlas texture for a font key (0 = the shared default), uploaded lazily
 // from UIFontCache the first time a glyph quad references it.
 unsigned int OpenGLRenderer::UIFontAtlasTexture(uint32_t key)
@@ -8289,10 +8730,7 @@ unsigned int OpenGLRenderer::UIFontAtlasTexture(uint32_t key)
 	unsigned int tex = 0;
 	glGenTextures(1, &tex);
 	glBindTexture(GL_TEXTURE_2D, tex);
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, f->atlasW, f->atlasH, 0, GL_RED, GL_UNSIGNED_BYTE, f->pixels.data());
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	uploadUIFontAtlas(*f);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8313,11 +8751,7 @@ void OpenGLRenderer::RenderUIPass(int pw, int ph)
 		{
 			glGenTextures(1, &m_uiFontTexture);
 			glBindTexture(GL_TEXTURE_2D, m_uiFontTexture);
-			glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-			glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, HE::BakedUIFont::kWidth, HE::BakedUIFont::kHeight,
-			             0, GL_RED, GL_UNSIGNED_BYTE, uiFont.pixels.data());
-			glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			uploadUIFontAtlas(uiFont);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8462,8 +8896,8 @@ void OpenGLRenderer::RenderUIPass(int pw, int ph)
 			if (const MaterialAsset* ma = m_contentManager
 				? m_contentManager->getMaterial(obj.materialAssetId) : nullptr)
 			{
-				float padded[64] = { 0 };
-				if (const size_t n = std::min(ma->shaderParamData.size(), size_t(64)))
+				float padded[HE::kMatParamFloats] = { 0 };
+				if (const size_t n = std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)))
 					std::memcpy(padded, ma->shaderParamData.data(), n * sizeof(float));
 				glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
 				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
@@ -8527,7 +8961,7 @@ void OpenGLRenderer::RenderUIPass(int pw, int ph)
 		glUniform4f(m_uUIColor, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
 		glUniform4f(m_uUIUVRect, obj.uvMin.x, obj.uvMin.y, obj.uvMax.x, obj.uvMax.y);
 		glUniform4f(m_uUIRotation, obj.rotation, obj.rotationPivot.x, obj.rotationPivot.y, 0.0f);
-		glUniform1f(m_uUIMode, obj.type == 2 ? 1.0f : (textured ? 2.0f : 0.0f));
+		glUniform1f(m_uUIMode, obj.type == 2 ? 1.0f : (textured ? (obj.pixelated ? 3.0f : 2.0f) : 0.0f));
 		glUniform4f(m_uUICornerRadius, obj.cornerRadius.x, obj.cornerRadius.y,
 		            obj.cornerRadius.z, obj.cornerRadius.w);
 		glUniform1f(m_uUIBorderWidth, obj.borderWidth);
@@ -9208,6 +9642,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBMetallic   = glGetUniformLocation(m_gbufferProgram, "uMetallic");
 			m_uGBRoughness  = glGetUniformLocation(m_gbufferProgram, "uRoughness");
 			m_uGBSpecAA     = glGetUniformLocation(m_gbufferProgram, "uSpecAA");
+			m_uGBTexBias    = glGetUniformLocation(m_gbufferProgram, "uTexBias");
 			m_uGBHasTexture = glGetUniformLocation(m_gbufferProgram, "uHasTexture");
 			m_uGBTexture    = glGetUniformLocation(m_gbufferProgram, "uTexture");
 			glUniform1i(m_uGBTexture, 0);
@@ -9220,6 +9655,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBInstMetallic   = glGetUniformLocation(m_gbufferInstancedProgram, "uMetallic");
 			m_uGBInstRoughness  = glGetUniformLocation(m_gbufferInstancedProgram, "uRoughness");
 			m_uGBInstHasTexture = glGetUniformLocation(m_gbufferInstancedProgram, "uHasTexture");
+			m_uGBInstTexBias    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexBias");
 			m_uGBInstTexture    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexture");
 			glUniform1i(m_uGBInstTexture, 0);
 		}
@@ -9292,7 +9728,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 		glBufferData(GL_UNIFORM_BUFFER,
 			static_cast<GLsizeiptr>(sizeof(HE::MaterialShaderLibrary::ResolveUniforms)),
 			nullptr, GL_DYNAMIC_DRAW);
-		glGenBuffers(1, &m_resolveLightUBO);
+		if (!m_resolveLightUBO) glGenBuffers(1, &m_resolveLightUBO);   // the landscape's forward draw may have made it already
 		glBindBuffer(GL_UNIFORM_BUFFER, m_resolveLightUBO);
 		glBufferData(GL_UNIFORM_BUFFER,
 			static_cast<GLsizeiptr>(sizeof(HE::MaterialShaderLibrary::Lighting)),
@@ -9658,12 +10094,24 @@ unsigned int uploadTextureArrayGL(const TextureAsset* tex)
 // game holds each texture once; see ContentManager::releaseCpuPixels). The glTexImage /
 // glCompressedTexImage calls copy the client memory before they return, so the bytes are dead
 // weight the moment an upload succeeded.
+// Texture quality (Thema 324/336): the finest mip level the world's colour textures may use
+// (IRenderer::TextureMinLodForQuality). GL has no per-use sampler state here (the filters are
+// texture parameters), so the clamp is GL_TEXTURE_MIN_LOD on each texture: set at upload below
+// for every world texture (honourSrgb is false only for UI images, which keep full detail) and
+// rewritten on the live ones by OpenGLRenderer::ApplyTextureQuality.
 unsigned int uploadGlTextureReleasing(ContentManager* cm, const TextureAsset* tex,
                                       bool honourSrgb = true, bool arrayPath = false)
 {
 	if (cm && tex && tex->data.empty()) tex = cm->restoreCpuPixels(tex->id);
 	const unsigned int uploaded = arrayPath ? uploadTextureArrayGL(tex) : uploadTextureAssetGL(tex, honourSrgb);
 	if (cm && tex && uploaded) cm->releaseCpuPixels(tex->id);
+	if (uploaded && honourSrgb && g_glTexMinLod > 0.0f)
+	{
+		const GLenum target = arrayPath ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+		glBindTexture(target, uploaded);
+		glTexParameterf(target, GL_TEXTURE_MIN_LOD, g_glTexMinLod);
+		glBindTexture(target, 0);
+	}
 	return uploaded;
 }
 
@@ -10204,9 +10652,9 @@ bool OpenGLRenderer::DrawMaterialPreviewGeometry(const HE::UUID& materialId, flo
 
 	if (ma && !ma->shaderParamData.empty())
 	{
-		float padded[64] = { 0 };
+		float padded[HE::kMatParamFloats] = { 0 };
 		std::memcpy(padded, ma->shaderParamData.data(),
-		            std::min(ma->shaderParamData.size(), size_t(64)) * sizeof(float));
+		            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
 		glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
 		glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
 		m_haveMatParams = false; // invalidate the main loop's content-skip
@@ -11179,6 +11627,69 @@ bool OpenGLRenderer::RenderWidgetThumbnail(const std::vector<UIRenderObject>& ui
 	return true;
 }
 
+void* OpenGLRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObjects,
+                                      uint32_t width, uint32_t height,
+                                      const glm::vec4& clear, uint32_t slot)
+{
+	const int W = std::clamp(static_cast<int>(width),  1, 8192);
+	const int H = std::clamp(static_cast<int>(height), 1, 8192);
+	UIPreviewTarget& t = m_uiPreview[std::min<uint32_t>(slot, IRenderer::kUIPreviewSlots - 1)];
+	if (!t.fbo || t.w != W || t.h != H)
+	{
+		if (t.color) glDeleteTextures(1, &t.color);
+		if (t.depth) glDeleteRenderbuffers(1, &t.depth);
+		if (!t.fbo) glGenFramebuffers(1, &t.fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+		glGenTextures(1, &t.color);
+		glBindTexture(GL_TEXTURE_2D, t.color);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color, 0);
+		glGenRenderbuffers(1, &t.depth);
+		glBindRenderbuffer(GL_RENDERBUFFER, t.depth);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t.depth);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		t.w = W; t.h = H;
+	}
+	if (!t.fbo) return nullptr;
+
+	GLint prevFBO = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFBO);
+	GLint prevVP[4]; glGetIntegerv(GL_VIEWPORT, prevVP);
+	glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+	glViewport(0, 0, W, H);
+	glClearColor(clear.r, clear.g, clear.b, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	// The game frame's own UI pass, on a borrowed list (see RenderWidgetThumbnail).
+	std::vector<UIRenderObject> saved;
+	saved.swap(m_renderWorld.uiObjects);
+	m_renderWorld.uiObjects = uiObjects;
+	RenderUIPass(W, H);
+	m_renderWorld.uiObjects.swap(saved);
+	// HE_UIPREVIEW_DUMP=<file.ppm>: the target read back (headless proof; the
+	// editor's UITEST hook calls this with the witness sheet). GL is bottom-up.
+	if (const char* dump = std::getenv("HE_UIPREVIEW_DUMP"); dump && *dump)
+	{
+		std::vector<uint8_t> px((size_t)W * H * 3);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+		if (std::ofstream f(dump, std::ios::binary); f)
+		{
+			f << "P6\n" << W << " " << H << "\n255\n";
+			for (int y = H - 1; y >= 0; --y)
+				f.write(reinterpret_cast<const char*>(px.data() + (size_t)y * W * 3), (std::streamsize)W * 3);
+		}
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFBO);
+	glViewport(prevVP[0], prevVP[1], prevVP[2], prevVP[3]);
+	glUseProgram(0);
+	return reinterpret_cast<void*>(static_cast<uintptr_t>(t.color));
+}
+
 void* OpenGLRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /*meshId*/,
                                            const HE::UUID& materialId,
                                            const std::vector<ParticlePreviewInstance>& particles,
@@ -11373,6 +11884,10 @@ void OpenGLRenderer::Shutdown()
 
 	if (m_primarySdlWindow && m_glContext)
 		SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	DestroyRvtPool();
+	if (m_rvtPackProgram) { glDeleteProgram(m_rvtPackProgram); m_rvtPackProgram = 0; }
+
+	m_landscape.shutdown();   // its images and program, with the context current
 
 	for (auto& [id, mesh] : m_meshCache)
 	{
@@ -11436,6 +11951,7 @@ void OpenGLRenderer::Shutdown()
 	DestroyCloudTarget();
 	DestroyCloudShadowTarget();
 	DestroyLdrTarget();
+	DestroyFsr1Targets();
 	DestroyGpuTimer();
 	DestroySSAOTargets();
 	DestroyGIShadowTargets();
@@ -11482,6 +11998,13 @@ void OpenGLRenderer::Shutdown()
 	if (m_thumbColor)         { glDeleteTextures(1, &m_thumbColor);       m_thumbColor = 0; }
 	if (m_thumbDepth)         { glDeleteRenderbuffers(1, &m_thumbDepth);  m_thumbDepth = 0; }
 	if (m_thumbFBO)           { glDeleteFramebuffers(1, &m_thumbFBO);     m_thumbFBO = 0; }
+	for (UIPreviewTarget& t : m_uiPreview)
+	{
+		if (t.color) glDeleteTextures(1, &t.color);
+		if (t.depth) glDeleteRenderbuffers(1, &t.depth);
+		if (t.fbo)   glDeleteFramebuffers(1, &t.fbo);
+		t = UIPreviewTarget{};
+	}
 	if (m_meshPreviewProgram) { glDeleteProgram(m_meshPreviewProgram);    m_meshPreviewProgram = 0; }
 	// World-preview targets (RenderWorldPreview), every slot; their programs
 	// are the skeletal preview's, freed with those.
@@ -11509,6 +12032,7 @@ void OpenGLRenderer::Shutdown()
 	if (m_fxaaProgram)    { glDeleteProgram(m_fxaaProgram);    m_fxaaProgram = 0; }
 	if (m_smaaProgram)    { glDeleteProgram(m_smaaProgram);    m_smaaProgram = 0; }
 	if (m_blitProgram)    { glDeleteProgram(m_blitProgram);    m_blitProgram = 0; }
+	for (unsigned int* p : { &m_fsr1EasuProgram, &m_fsr1RcasProgram }) if (*p) { glDeleteProgram(*p); *p = 0; }
 	if (m_taaVelocityProgram) { glDeleteProgram(m_taaVelocityProgram); m_taaVelocityProgram = 0; }
 	if (m_taaProgram)         { glDeleteProgram(m_taaProgram);         m_taaProgram = 0; }
 	if (m_taaSharpenProgram)  { glDeleteProgram(m_taaSharpenProgram);  m_taaSharpenProgram = 0; }
@@ -11535,6 +12059,12 @@ void OpenGLRenderer::Shutdown()
 	if (m_blackTex)       { glDeleteTextures(1, &m_blackTex);        m_blackTex = 0; }
 	if (m_ssaoPosProgram)  { glDeleteProgram(m_ssaoPosProgram);  m_ssaoPosProgram = 0; }
 	if (m_ssaoPosInstancedProgram) { glDeleteProgram(m_ssaoPosInstancedProgram); m_ssaoPosInstancedProgram = 0; }
+	if (m_landscapePosProgram) { glDeleteProgram(m_landscapePosProgram); m_landscapePosProgram = 0; }
+	m_landscapePosTried = false;
+	if (m_landscapeGiProgram) { glDeleteProgram(m_landscapeGiProgram); m_landscapeGiProgram = 0; }
+	m_landscapeGiTried = false;
+	if (m_landscapeVelProgram) { glDeleteProgram(m_landscapeVelProgram); m_landscapeVelProgram = 0; }
+	m_landscapeVelTried = false;
 	if (m_ssaoProgram)     { glDeleteProgram(m_ssaoProgram);     m_ssaoProgram = 0; }
 	if (m_ssaoBlurProgram) { glDeleteProgram(m_ssaoBlurProgram); m_ssaoBlurProgram = 0; }
 	if (m_debugLineProgram) { glDeleteProgram(m_debugLineProgram); m_debugLineProgram = 0; }
@@ -11592,6 +12122,323 @@ bool OpenGLRenderer::CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& width
 	width  = static_cast<uint32_t>(w);
 	height = static_cast<uint32_t>(h);
 	return true;
+}
+
+// ─── Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md) ───────────────────────────────────────
+// The contract is in IRenderer.h; D3D11's is the reference (D3D11Renderer.cpp). The pool slices are TOP-row-first (what the
+// shader's texelFetch(y = 0) and every other backend see): GL renders bottom-row-first, so RenderSceneImage flips on the blit.
+
+// mode 1 = normal (x, z = R, B of the page), mode 2 = surface (AO, roughness = R, G of the page) — same convention as
+// D3D11's kRvtPackHLSL / Vulkan's kRvtPackFragGLSL. The same vertical flip the (unpacked) blit does (dst Y0=height,
+// Y1=0): the page is bottom-row-first like every GL framebuffer, the pool array is read top-row-first everywhere
+// else, so the fragment reads the SOURCE at the mirrored row instead of flipping the destination geometry.
+static const char* kRvtPackVS = R"GLSL(
+#version 410 core
+void main()
+{
+	vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0,
+	              float((gl_VertexID & 2) << 1) - 1.0);
+	gl_Position = vec4(p, 0.0, 1.0);
+}
+)GLSL";
+static const char* kRvtPackFS = R"GLSL(
+#version 410 core
+uniform sampler2D uRvtPackSrc;
+uniform int       uRvtPackMode;
+uniform int       uRvtPackSize;
+out vec2 outColor;
+void main()
+{
+	ivec2 p = ivec2(int(gl_FragCoord.x), (uRvtPackSize - 1) - int(gl_FragCoord.y));
+	vec4 c = texelFetch(uRvtPackSrc, p, 0);
+	outColor = uRvtPackMode == 1 ? c.rb : c.rg;
+}
+)GLSL";
+
+// Built lazily, once (a failure sticks — RenderSceneImage's page copy falls back to "page not packed, not written"
+// rather than retrying every page). CompileStage throws on a compile failure (this file's convention), so this is
+// wrapped rather than left to propagate into RenderSceneImage.
+bool OpenGLRenderer::ensureRvtPackPipeline()
+{
+	if (m_rvtPackProgram) return true;
+	if (m_rvtPackTried) return false;
+	m_rvtPackTried = true;
+	try
+	{
+		GLuint vs = CompileStage(GL_VERTEX_SHADER, kRvtPackVS);
+		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, kRvtPackFS);
+		GLuint prog = glCreateProgram();
+		glAttachShader(prog, vs);
+		glAttachShader(prog, fs);
+		glLinkProgram(prog);
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		GLint ok = 0;
+		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+		if (!ok)
+		{
+			GLchar log[512];
+			glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+			glDeleteProgram(prog);
+			HE_LOG_ERROR(RHI, "%s", (std::string("OpenGLRenderer: RVT page pack link failed: ") + log).c_str());
+			return false;
+		}
+		m_rvtPackProgram = prog;
+		m_uRvtPackTex  = glGetUniformLocation(prog, "uRvtPackSrc");
+		m_uRvtPackMode = glGetUniformLocation(prog, "uRvtPackMode");
+		m_uRvtPackSize = glGetUniformLocation(prog, "uRvtPackSize");
+		return true;
+	}
+	catch (const std::exception& e)
+	{
+		HE_LOG_ERROR(RHI, "%s", (std::string("OpenGLRenderer: RVT page pack compile failed: ") + e.what()).c_str());
+		return false;
+	}
+}
+
+bool OpenGLRenderer::CreateRvtPool(uint32_t slots, uint32_t pagePx)
+{
+	DestroyRvtPool();
+	if (!m_rvtSupported || !m_primarySdlWindow || !m_glContext || slots == 0 || slots > 2048 || pagePx < 8 || pagePx > 1024) return false;
+	SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	// The arrays start small and grow with the pages in use (rvtGrowPool, needs glCopyImageSubData = GL 4.3); HE_RVT_GROW=0 allocates
+	// the whole pool at once, as does a driver without 4.3.
+	static const bool s_grow = [] { const char* e = std::getenv("HE_RVT_GROW"); return !(e && *e == '0'); }();
+	const uint32_t first = (s_grow && GLAD_GL_VERSION_4_3) ? std::min(slots, 64u) : slots;
+	static const bool packWanted = [] { const char* e = std::getenv("HE_RVT_PACK"); return !(e && *e == '0'); }();
+	m_rvtPack = packWanted;
+	glGenTextures(3, m_rvtPool);
+	for (int layer = 0; layer < 3; ++layer)
+	{
+		const bool rg = m_rvtPack && layer > 0;
+		glBindTexture(GL_TEXTURE_2D_ARRAY, m_rvtPool[layer]);
+		// A complete texture for texelFetch: no mips, nearest (the default min filter would need a chain).
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, rg ? GL_RG8 : (layer == 0 ? GL_SRGB8_ALPHA8 : GL_RGBA8), int(pagePx), int(pagePx), int(first), 0,
+		             rg ? GL_RG : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	}
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+	if (glGetError() != GL_NO_ERROR) { DestroyRvtPool(); return false; }
+	m_rvtSlots  = slots;
+	m_rvtAlloc  = first;
+	m_rvtPagePx = pagePx;
+	return true;
+}
+
+// A page for a slot beyond the slices the arrays hold grows them: new arrays, the old slices copied across on the GPU
+// (glCopyImageSubData copies the raw bytes, so the sRGB albedo is not decoded), the old ones deleted (GL keeps a texture alive
+// while a queued command uses it). The manager hands out slots from 0 upwards and reuses freed ones (the highest slot in use never exceeds the peak page count), so a scene that needs 70 pages holds ~100
+// instead of the configured 512.
+bool OpenGLRenderer::rvtGrowPool(uint32_t slot)
+{
+	if (slot < m_rvtAlloc) return true;
+	if (slot >= m_rvtSlots || !m_rvtPool[0] || !GLAD_GL_VERSION_4_3) return false;
+	const uint32_t grown = std::min(m_rvtSlots, std::max((slot + 32u) & ~31u, m_rvtAlloc + m_rvtAlloc / 2));
+	GLuint fresh[3] = {};
+	glGenTextures(3, fresh);
+	for (int layer = 0; layer < 3; ++layer)
+	{
+		const bool rg = m_rvtPack && layer > 0;
+		glBindTexture(GL_TEXTURE_2D_ARRAY, fresh[layer]);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, rg ? GL_RG8 : (layer == 0 ? GL_SRGB8_ALPHA8 : GL_RGBA8), int(m_rvtPagePx), int(m_rvtPagePx), int(grown), 0,
+		             rg ? GL_RG : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glCopyImageSubData(m_rvtPool[layer], GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, fresh[layer], GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0,
+		                   int(m_rvtPagePx), int(m_rvtPagePx), int(m_rvtAlloc));
+	}
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+	if (glGetError() != GL_NO_ERROR)
+	{
+		glDeleteTextures(3, fresh);
+		return false;
+	}
+	for (int layer = 0; layer < 3; ++layer)
+	{
+		glDeleteTextures(1, &m_rvtPool[layer]);
+		m_rvtPool[layer] = fresh[layer];
+	}
+	HE_LOG_INFO(RHI, "OpenGLRenderer: RVT pool grew %u -> %u of %u pages (%.0f MB, %s)", m_rvtAlloc, grown, m_rvtSlots,
+	            double(grown) * m_rvtPagePx * m_rvtPagePx * (m_rvtPack ? 8.0 : 12.0) / (1024.0 * 1024.0),
+	            m_rvtPack ? "RGBA8 + RG8 + RG8" : "RGBA8 x 3");
+	m_rvtAlloc = grown;
+	return true;
+}
+
+void OpenGLRenderer::DestroyRvtPool()
+{
+	if (m_primarySdlWindow && m_glContext)
+		SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	else if (m_rvtPool[0] || !m_rvtTables.empty()) return;
+	m_rvtSwaps.clear();   // the pool the consumers read is gone: draw the landscapes themselves again
+	for (auto& kv : m_rvtTables) if (kv.second.tex) glDeleteTextures(1, &kv.second.tex);
+	m_rvtTables.clear();
+	for (unsigned int& t : m_rvtPool) { if (t) glDeleteTextures(1, &t); t = 0; }
+	m_rvtSlots = m_rvtAlloc = m_rvtPagePx = 0;
+	m_rvtPack = false;   // the pack program itself is renderer-lifetime, not pool-lifetime
+}
+
+void OpenGLRenderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
+{
+	if (consumerMaterial == HE::UUID{}) m_rvtSwaps.erase(terrainEntity);
+	else                               m_rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
+}
+
+void OpenGLRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
+{
+	for (auto it = m_rvtSwaps.begin(); it != m_rvtSwaps.end();)
+		it = it->second.consumerMat == consumerMaterial ? m_rvtSwaps.erase(it) : std::next(it);
+	const auto t = m_rvtTables.find(consumerMaterial);
+	if (t == m_rvtTables.end()) return;
+	if (m_primarySdlWindow && m_glContext) SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	if (t->second.tex) glDeleteTextures(1, &t->second.tex);
+	m_rvtTables.erase(t);
+}
+
+bool OpenGLRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
+{
+	if (!m_rvtSlots || !m_primarySdlWindow || !m_glContext || mips.empty() || mips.size() > 12) return false;
+	uint32_t side = 1;
+	while (uint64_t(side) * side < mips[0].size()) ++side;
+	if (uint64_t(side) * side != mips[0].size() || (side & (side - 1)) != 0 || side > 4096) return false;   // a power of two
+	for (size_t m = 0; m < mips.size(); ++m)
+	{
+		const uint32_t ms = side >> m;
+		if (ms == 0 || mips[m].size() != size_t(ms) * ms) return false;
+	}
+	SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	RvtTable& t = m_rvtTables[consumerMaterial];
+	const bool fresh = !t.tex || t.side != side || t.mips != mips.size();
+	if (fresh)
+	{
+		if (t.tex) glDeleteTextures(1, &t.tex);
+		glGenTextures(1, &t.tex);
+		glBindTexture(GL_TEXTURE_2D, t.tex);
+		// An integer texture is complete only with a nearest filter; the mip chain ends where the table's does.
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, int(mips.size()) - 1);
+		t.side = side;
+		t.mips = static_cast<uint32_t>(mips.size());
+	}
+	else
+		glBindTexture(GL_TEXTURE_2D, t.tex);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	for (size_t m = 0; m < mips.size(); ++m)
+	{
+		const int ms = int(side >> m);
+		if (fresh) glTexImage2D(GL_TEXTURE_2D, int(m), GL_R32UI, ms, ms, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, mips[m].data());
+		else       glTexSubImage2D(GL_TEXTURE_2D, int(m), 0, 0, ms, ms, GL_RED_INTEGER, GL_UNSIGNED_INT, mips[m].data());
+	}
+	glBindTexture(GL_TEXTURE_2D, 0);
+	if (glGetError() != GL_NO_ERROR)
+	{
+		glDeleteTextures(1, &t.tex);
+		m_rvtTables.erase(consumerMaterial);
+		return false;
+	}
+	return true;
+}
+
+bool OpenGLRenderer::ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips)
+{
+	const auto found = m_rvtTables.find(consumerMaterial);
+	if (found == m_rvtTables.end() || !found->second.tex || !m_primarySdlWindow || !m_glContext) return false;
+	SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	const RvtTable& t = found->second;
+	mips.assign(t.mips, {});
+	glBindTexture(GL_TEXTURE_2D, t.tex);
+	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	for (uint32_t m = 0; m < t.mips; ++m)
+	{
+		const uint32_t ms = t.side >> m;
+		mips[m].resize(size_t(ms) * ms);
+		glGetTexImage(GL_TEXTURE_2D, int(m), GL_RED_INTEGER, GL_UNSIGNED_INT, mips[m].data());
+	}
+	glBindTexture(GL_TEXTURE_2D, 0);
+	return glGetError() == GL_NO_ERROR;
+}
+
+bool OpenGLRenderer::ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_t>& rgba)
+{
+	if (layer < 0 || layer >= 3 || !m_rvtPool[layer] || slot >= m_rvtAlloc || !m_primarySdlWindow || !m_glContext) return false;
+	SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	GLuint fbo = 0;
+	glGenFramebuffers(1, &fbo);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+	glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, m_rvtPool[layer], 0, int(slot));
+	bool ok = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	const bool rg = m_rvtPack && layer > 0;
+	if (ok)
+	{
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadBuffer(GL_COLOR_ATTACHMENT0);
+		const GLboolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+		glDisable(GL_FRAMEBUFFER_SRGB);       // the stored bytes, whatever the attachment's format
+		if (rg)
+		{
+			// Two channels in the pool: read GL_RG explicitly (a GL_RGBA read would auto-fill B=0, A=1 at the WRONG
+			// indices for this convention) and expand by hand — normal (x, z) to R and B, surface to R and G, the
+			// rest zero (RvtLayerChannels: layer 1 = 0x5, layer 2 = 0x3), same as every other backend.
+			std::vector<uint8_t> two(size_t(m_rvtPagePx) * m_rvtPagePx * 2);
+			glReadPixels(0, 0, int(m_rvtPagePx), int(m_rvtPagePx), GL_RG, GL_UNSIGNED_BYTE, two.data());
+			ok = glGetError() == GL_NO_ERROR;
+			if (ok)
+			{
+				rgba.assign(size_t(m_rvtPagePx) * m_rvtPagePx * 4, 0);
+				const int gDst = layer == 1 ? 2 : 1;
+				for (size_t i = 0; i < size_t(m_rvtPagePx) * m_rvtPagePx; ++i)
+				{
+					rgba[i * 4 + 0] = two[i * 2 + 0];
+					rgba[i * 4 + gDst] = two[i * 2 + 1];
+					rgba[i * 4 + 3] = 255;
+				}
+			}
+		}
+		else
+		{
+			rgba.resize(size_t(m_rvtPagePx) * m_rvtPagePx * 4);
+			glReadPixels(0, 0, int(m_rvtPagePx), int(m_rvtPagePx), GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+			ok = glGetError() == GL_NO_ERROR;
+		}
+		if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glDeleteFramebuffers(1, &fbo);
+	return ok;
+}
+
+uint32_t OpenGLRenderer::RvtLayerChannels(int layer) const
+{
+	if (!m_rvtPack) return 0xFu;
+	return layer == 1 ? 0x5u : layer == 2 ? 0x3u : 0xFu;   // normal: R and B (x, z); surface: R and G; albedo: all
+}
+
+// The consumer's page table and the pool on units 22..25, for a draw whose material owns a table; every other material's
+// program has no such sampler and never looks. Unit 21 is heFogVolume's (kGlFogVolumeTextureUnit, bound once per frame
+// for every material); RVT starts one higher so a page draw does not clobber it for the draws after it.
+void OpenGLRenderer::BindRvtForDraw(const HE::UUID& material)
+{
+	if (m_rvtTables.empty() || !m_rvtPool[0]) return;
+	const auto t = m_rvtTables.find(material);
+	if (t == m_rvtTables.end() || !t->second.tex) return;
+	glActiveTexture(GL_TEXTURE22); glBindTexture(GL_TEXTURE_2D,       t->second.tex);
+	glActiveTexture(GL_TEXTURE23); glBindTexture(GL_TEXTURE_2D_ARRAY, m_rvtPool[0]);
+	glActiveTexture(GL_TEXTURE24); glBindTexture(GL_TEXTURE_2D_ARRAY, m_rvtPool[1]);
+	glActiveTexture(GL_TEXTURE25); glBindTexture(GL_TEXTURE_2D_ARRAY, m_rvtPool[2]);
+	glActiveTexture(GL_TEXTURE0);
 }
 
 // ─── One still from somebody else's camera ────────────────────────────────────
@@ -11683,7 +12530,62 @@ bool OpenGLRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32
 	// glReadPixels waits for the GPU; no world → the cleared target, honestly
 	// black, which is what the viewport would show too.
 	uint32_t   gotW = 0, gotH = 0;
-	const bool ok   = CaptureViewport(rgba, gotW, gotH) && gotW == width && gotH == height;
+	bool       ok   = false;
+	if (camera.rvtSlot >= 0)
+	{
+		// A virtual texture page (Thema 333): the picture goes into its pool slice, flipped to top-row-first, nothing read back.
+		rgba.clear();
+		ok = camera.rvtLayer >= 0 && camera.rvtLayer < 3 && m_rvtPool[camera.rvtLayer]
+		  && width == m_rvtPagePx && height == m_rvtPagePx && rvtGrowPool(uint32_t(camera.rvtSlot))
+		  && m_viewportFBO && m_viewportW == int(width) && m_viewportH == int(height);
+		if (ok)
+		{
+			const bool packed = m_rvtPack && camera.rvtLayer > 0;
+			GLuint dst = 0;
+			glGenFramebuffers(1, &dst);
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, m_viewportFBO);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst);
+			glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, m_rvtPool[camera.rvtLayer], 0, camera.rvtSlot);
+			ok = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+			if (ok && !packed)
+			{
+				// Raw bytes in, raw bytes out: the albedo slice is SRGB8_ALPHA8 and must not be encoded a second time.
+				const GLboolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+				glDisable(GL_FRAMEBUFFER_SRGB);
+				glBlitFramebuffer(0, 0, int(width), int(height), 0, int(height), int(width), 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+				if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
+			}
+			else if (ok && packed && ensureRvtPackPipeline())
+			{
+				// A packed layer (Thema 333 step 10, HE_RVT_PACK) cannot take glBlitFramebuffer — RGBA8 -> RG8 is a
+				// different component count, not a legal blit conversion — so a tiny fullscreen draw takes its place.
+				glViewport(0, 0, int(width), int(height));
+				glDisable(GL_DEPTH_TEST);
+				glDisable(GL_BLEND);
+				glUseProgram(m_rvtPackProgram);
+				glBindVertexArray(m_fsVAO);
+				glActiveTexture(GL_TEXTURE0);
+				glBindTexture(GL_TEXTURE_2D, m_viewportColor);
+				glUniform1i(m_uRvtPackTex, 0);
+				glUniform1i(m_uRvtPackMode, camera.rvtLayer == 1 ? 1 : 2);
+				glUniform1i(m_uRvtPackSize, int(width));
+				glDrawArrays(GL_TRIANGLES, 0, 3);
+				glBindTexture(GL_TEXTURE_2D, 0);
+				glUseProgram(0);
+				ok = glGetError() == GL_NO_ERROR;
+			}
+			else if (packed)
+			{
+				HE_LOG_WARN(RHI, "OpenGLRenderer: RVT page pack unavailable, slot %d layer %d not written this paint",
+				            camera.rvtSlot, camera.rvtLayer);
+				ok = false;
+			}
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glDeleteFramebuffers(1, &dst);
+		}
+	}
+	else
+		ok = CaptureViewport(rgba, gotW, gotH) && gotW == width && gotH == height;
 
 	// The screenshot pair goes the way every viewport target goes (the colour
 	// texture is retired, not deleted — one release path, not two). The live
@@ -11848,6 +12750,349 @@ void OpenGLRenderer::BindSceneLighting(const SceneLightingLocs& L, const SceneSh
 // `allowLowResClouds` is false for previews: the quarter-res pre-pass rebinds
 // its own FBO and viewport, which a small offscreen render has no business
 // doing mid-pass.
+// The ground's depth into the depth-only target that is bound (a shadow layer): the provider's patches for THAT matrix, drawn with the
+// landscape's own program. The target has no colour attachment, so only the depth is kept (the fixed blend's fragment stage runs for
+// nothing; a vertex-only program would save it). HE_LANDSCAPE_PASSES=0 leaves the ground out (the witnesses' A/B switch), the tiles
+// the provider hands over are still taken.
+void OpenGLRenderer::DrawLandscapeDepth(const glm::mat4& viewProj)
+{
+	if (!m_landscapeProvider || m_landscapeFailed) return;
+	HE::LandscapeRenderFrame frame;
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	if (!frame.active) return;
+	if (!m_landscape.ready())
+	{
+		std::string err;
+		if (!m_landscape.init(&err))
+		{
+			HE_LOG_WARN(RHI, "OpenGLRenderer: the world-scale landscape is off: %s", err.c_str());
+			m_landscapeFailed = true;
+			return;
+		}
+	}
+	if (const char* v = std::getenv("HE_LANDSCAPE_PASSES"); v && *v == '0') frame.patches.clear();
+	m_landscape.draw(frame, viewProj, OpenGLLandscape::Shading{});
+}
+
+// The ground into the SSAO position pre-pass (forward frames; a deferred one reads the G-buffer's depth): view-space position,
+// a = 1 marks geometry, what the mesh pre-pass writes. The program is the material library's landscape vertex stage (it hands the
+// origin-relative position on as vWorldPos) with a fragment of three lines, drawn through OpenGLLandscape's material path, which
+// finds the landscape's blocks and images by name.
+void OpenGLRenderer::DrawLandscapeViewPos(const glm::mat4& viewProj, const glm::mat4& view)
+{
+#if defined(HE_HAVE_SHADERC)
+	if (!m_landscapeProvider || m_landscapeFailed || !m_landscape.ready()) return;
+	if (!m_landscapePosTried)
+	{
+		m_landscapePosTried = true;
+		const auto& v = m_matShaderLib.landscapeVertex(HE::MaterialShaderLibrary::Backend::GLSL410);
+		static const char* const kFS =
+			"#version 410 core\n"
+			"layout(location = 3) in vec3 vWorldPos;\n"
+			"uniform mat4 uView;\n"
+			"layout(location = 0) out vec4 oViewPos;\n"
+			// Targets 1 and 2 exist in the three-target reflection pre-pass only (screen-space reflections on) and take what
+			// MaterialShaderLibrary's kReflPrepassFS writes for a mesh: the octahedral world normal and the depth. The
+			// position-only pass has one draw buffer and drops them.
+			"layout(location = 1) out vec4 oAttr;\n"
+			"layout(location = 2) out float oNdc;\n"
+			"void main() { vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos))); if (n.y < 0.0) n = -n;\n"
+			"              vec2 p = n.xy * (1.0 / (abs(n.x) + abs(n.y) + abs(n.z)));\n"
+			"              vec2 s = vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);\n"
+			"              vec2 o = (n.z <= 0.0) ? ((1.0 - abs(p.yx)) * s) : p;\n"
+			"              oViewPos = vec4((uView * vec4(vWorldPos, 1.0)).xyz, 1.0);\n"
+			"              oAttr = vec4(o * 0.5 + 0.5, 0.0, 0.0); oNdc = gl_FragCoord.z; }\n";
+		if (v.ok)
+		{
+			try
+			{
+				const GLuint vs = CompileStage(GL_VERTEX_SHADER, v.source.c_str());
+				const GLuint fs = CompileStage(GL_FRAGMENT_SHADER, kFS);
+				const GLuint prog = glCreateProgram();
+				glAttachShader(prog, vs);
+				glAttachShader(prog, fs);
+				glLinkProgram(prog);
+				glDeleteShader(vs);
+				glDeleteShader(fs);
+				GLint linked = 0;
+				glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+				if (linked) m_landscapePosProgram = prog;
+				else glDeleteProgram(prog);
+			}
+			catch (const std::exception&) {}
+		}
+		if (!m_landscapePosProgram)
+			HE_LOG_WARN(RHI, "%s", "OpenGLRenderer: the landscape's view-position program did not build, the ground takes no ambient occlusion on a forward frame");
+	}
+	if (!m_landscapePosProgram) return;
+	HE::LandscapeRenderFrame frame;
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	if (!frame.active) return;
+	if (!HE::landscapePassesOn()) frame.patches.clear();   // the uploads are executed either way
+	glUseProgram(m_landscapePosProgram);
+	glUniformMatrix4fv(glGetUniformLocation(m_landscapePosProgram, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+	OpenGLLandscape::Shading sh;
+	sh.materialProgram = m_landscapePosProgram;
+	m_landscape.draw(frame, viewProj, sh);
+#else
+	(void)viewProj; (void)view;
+#endif
+}
+
+// The ground into the GI pre-pass's three targets that are bound: what kGiGBufFS writes for a mesh, the position the shadow
+// rays start from (a = 1), the surface normal (from the position's derivatives, turned up) and a rough, non-metallic surface
+// for the reflection kernel. Built and drawn like DrawLandscapeViewPos.
+void OpenGLRenderer::DrawLandscapeGiGBuf(const glm::mat4& viewProj)
+{
+#if defined(HE_HAVE_SHADERC)
+	if (!m_landscapeProvider || m_landscapeFailed || !m_landscape.ready()) return;
+	if (!m_landscapeGiTried)
+	{
+		m_landscapeGiTried = true;
+		const auto& v = m_matShaderLib.landscapeVertex(HE::MaterialShaderLibrary::Backend::GLSL410);
+		static const char* const kFS =
+			"#version 410 core\n"
+			"layout(location = 3) in vec3 vWorldPos;\n"
+			"layout(location = 0) out vec4 oPos;\n"
+			"layout(location = 1) out vec4 oNorm;\n"
+			"layout(location = 2) out vec4 oMat;\n"
+			"void main() { vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos))); if (n.y < 0.0) n = -n;\n"
+			"              oPos = vec4(vWorldPos, 1.0); oNorm = vec4(n, 0.0); oMat = vec4(1.0, 0.0, 0.0, 1.0); }\n";
+		if (v.ok)
+		{
+			try
+			{
+				const GLuint vs = CompileStage(GL_VERTEX_SHADER, v.source.c_str());
+				const GLuint fs = CompileStage(GL_FRAGMENT_SHADER, kFS);
+				const GLuint prog = glCreateProgram();
+				glAttachShader(prog, vs);
+				glAttachShader(prog, fs);
+				glLinkProgram(prog);
+				glDeleteShader(vs);
+				glDeleteShader(fs);
+				GLint linked = 0;
+				glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+				if (linked) m_landscapeGiProgram = prog;
+				else glDeleteProgram(prog);
+			}
+			catch (const std::exception&) {}
+		}
+		if (!m_landscapeGiProgram)
+			HE_LOG_WARN(RHI, "%s", "OpenGLRenderer: the landscape's GI pre-pass program did not build, the ground takes no ray-traced shadow");
+	}
+	if (!m_landscapeGiProgram) return;
+	HE::LandscapeRenderFrame frame;
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	if (!frame.active) return;
+	if (!HE::landscapePassesOn()) frame.patches.clear();   // the uploads are executed either way
+	OpenGLLandscape::Shading sh;
+	sh.materialProgram = m_landscapeGiProgram;
+	m_landscape.draw(frame, viewProj, sh);
+#else
+	(void)viewProj;
+#endif
+}
+
+// The ground into the TAA velocity target that is bound (RenderVelocity): what kTaaVelocityFS writes for a mesh, uvNow - uvPrev
+// from the two unjittered view-projections. The ground stands still, so this is the camera's own motion. Rasterised with the
+// jittered matrix pulled towards the camera (vkls::velocityClip), tested against the scene's depth, which is not written.
+// Built and drawn like DrawLandscapeViewPos.
+void OpenGLRenderer::DrawLandscapeVelocity(const glm::mat4& viewProjJit, const glm::mat4& viewProjNow, const glm::mat4& viewProjPrev)
+{
+#if defined(HE_HAVE_SHADERC)
+	if (!m_landscapeProvider || m_landscapeFailed || !m_landscape.ready() || !HE::landscapePassesOn()) return;
+	if (!m_landscapeVelTried)
+	{
+		m_landscapeVelTried = true;
+		const auto& v = m_matShaderLib.landscapeVertex(HE::MaterialShaderLibrary::Backend::GLSL410);
+		static const char* const kFS =
+			"#version 410 core\n"
+			"layout(location = 3) in vec3 vWorldPos;\n"
+			"uniform mat4 uNow;\n"
+			"uniform mat4 uPrev;\n"
+			"layout(location = 0) out vec2 oVelocity;\n"
+			"void main() { vec4 p = vec4(vWorldPos, 1.0); vec4 a = uNow * p; vec4 b = uPrev * p;\n"
+			"              oVelocity = (a.xy / max(a.w, 1e-6) - b.xy / max(b.w, 1e-6)) * 0.5; }\n";
+		if (v.ok)
+		{
+			try
+			{
+				const GLuint vs = CompileStage(GL_VERTEX_SHADER, v.source.c_str());
+				const GLuint fs = CompileStage(GL_FRAGMENT_SHADER, kFS);
+				const GLuint prog = glCreateProgram();
+				glAttachShader(prog, vs);
+				glAttachShader(prog, fs);
+				glLinkProgram(prog);
+				glDeleteShader(vs);
+				glDeleteShader(fs);
+				GLint linked = 0;
+				glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+				if (linked) m_landscapeVelProgram = prog;
+				else glDeleteProgram(prog);
+			}
+			catch (const std::exception&) {}
+		}
+		if (!m_landscapeVelProgram)
+			HE_LOG_WARN(RHI, "%s", "OpenGLRenderer: the landscape's velocity program did not build, TAA smears the ground under a moving camera");
+	}
+	if (!m_landscapeVelProgram) return;
+	HE::LandscapeRenderFrame frame;
+	m_landscapeProvider(glm::dmat4(viewProjJit), /*zeroToOne=*/false, frame);
+	if (!frame.active) return;
+	const GLboolean cull = glIsEnabled(GL_CULL_FACE);
+	glUseProgram(m_landscapeVelProgram);
+	glUniformMatrix4fv(glGetUniformLocation(m_landscapeVelProgram, "uNow"), 1, GL_FALSE, glm::value_ptr(viewProjNow));
+	glUniformMatrix4fv(glGetUniformLocation(m_landscapeVelProgram, "uPrev"), 1, GL_FALSE, glm::value_ptr(viewProjPrev));
+	OpenGLLandscape::Shading sh;
+	sh.materialProgram = m_landscapeVelProgram;
+	sh.depthReadOnly = true;
+	m_landscape.draw(frame, HE::vkls::velocityClip(viewProjJit), sh);
+	if (cull) glEnable(GL_CULL_FACE);
+#else
+	(void)viewProjJit; (void)viewProjNow; (void)viewProjPrev;
+#endif
+}
+
+// `gbuffer`: into the G-buffer that is bound, with the material's G-buffer tail, and only then (no fixed blend into a G-buffer).
+// Returns whether the ground was drawn by its material.
+bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLightUbo, bool gbuffer)
+{
+	bool csmBound = false;
+	if (!m_landscapeProvider || m_landscapeFailed) return false;
+	HE::LandscapeRenderFrame frame;
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);   // viewProj is origin-relative, in GL clip space (-1..1)
+	if (!frame.active) return false;                                          // no landscape in this scene: nothing is compiled, nothing drawn
+	if (!m_landscape.ready())
+	{
+		std::string err;
+		if (!m_landscape.init(&err))
+		{
+			HE_LOG_WARN(RHI, "OpenGLRenderer: the world-scale landscape is off: %s", err.c_str());
+			m_landscapeFailed = true;
+			return false;
+		}
+	}
+
+	// The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
+	OpenGLLandscape::Shading sh;
+	sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
+	sh.ambient = m_renderWorld.ambient;
+	for (const LightData& l : m_renderWorld.lights)
+		if (l.type == static_cast<uint8_t>(HE::LightType::Directional)) { sh.sunColor = l.color * l.intensity; break; }
+	if (frame.world && !frame.world->albedoArrayPath.empty())
+	{
+		// The texture group's albedo array (World-UV ground). A missing one resolves to the white array: flat colours then.
+		const unsigned int tex = ResolveGraphTexture(HE::UUID{}, frame.world->albedoArrayPath, /*array=*/true);
+		sh.albedoArray = (tex != 0 && tex != m_whiteArrayTex) ? tex : 0;
+		const auto optional = [&](const std::string& path) -> unsigned int {
+			if (path.empty()) return 0u;
+			const unsigned int t = ResolveGraphTexture(HE::UUID{}, path, /*array=*/true);
+			return (t != 0 && t != m_whiteArrayTex) ? t : 0u;
+		};
+		sh.normalArray = optional(frame.world->normalArrayPath);
+		sh.maskArray = optional(frame.world->maskArrayPath);
+	}
+	// The ground's material, when it has a shader and its landscape program links: bound like a forward draw of that material (its
+	// parameters, the graph's textures, the virtual texture; the frame's lighting block and shadow, sky and occlusion units are
+	// the pass's already), the landscape adds its own blocks and images. Else the fixed blend.
+	// A virtual texture page of meshes: the ground stays out of it (the frame's uploads are still executed).
+	const bool page = m_editorCamera.rvtSlot >= 0;
+	if (page && !m_editorCamera.rvtTileGround)
+	{
+		frame.patches.clear();
+		m_landscape.draw(frame, viewProj, sh);
+		return true;
+	}
+	bool any = false;
+#if defined(HE_HAVE_SHADERC)
+	if (frame.materialId != HE::UUID{} && m_contentManager && m_maxFragmentSamplers >= 24)   // see GetCapabilities: fewer samplers, no link
+	{
+		if (!frame.materialPath.empty() && frame.materialId != m_landscapeMaterialLoadTried && !m_contentManager->getMaterial(frame.materialId))
+		{
+			m_landscapeMaterialLoadTried = frame.materialId;   // the texture group's material is named by no entity: from its path, once
+			if (!m_contentManager->resolveMaterialRef(frame.materialId, frame.materialPath)) m_contentManager->loadAsset(frame.materialPath);
+		}
+		// Binds `matId`'s landscape program and its material state; false when no variant builds.
+		const auto bindMaterial = [&](const HE::UUID& matId) -> bool {
+		const unsigned int prog = GetOrBuildLandscapeMaterialProgram(matId, gbuffer);
+		if (prog)
+		{
+			float padded[HE::kMatParamFloats] = { 0 };
+			unsigned int gtex[4] = { 0, 0, 0, 0 };
+			size_t nTex = 0;
+			if (const MaterialAsset* ma = m_contentManager->getMaterial(matId))
+			{
+				std::memcpy(padded, ma->shaderParamData.data(), std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+				// copied out before the resolves: a load invalidates the asset pointer
+				const uint32_t arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+				const std::vector<HE::UUID> ids = ma->graphTextureIds;
+				const std::vector<std::string> paths = ma->graphTexturePaths;
+				nTex = std::min<size_t>(4, std::max(paths.size(), ids.size()));
+				for (size_t i = 0; i < nTex; ++i)
+					gtex[i] = ResolveGraphTexture(i < ids.size() ? ids[i] : HE::UUID{}, i < paths.size() ? paths[i] : std::string{}, (arrMask >> i) & 1u);
+			}
+			glUseProgram(prog);
+			glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+			glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
+			glBindBuffer(GL_UNIFORM_BUFFER, 0);
+			m_haveMatParams = false;
+			glBindBufferBase(GL_UNIFORM_BUFFER, 0, csmLightUbo ? csmLightUbo : m_matLightUBO);
+			if (csmLightUbo)
+			{
+				glActiveTexture(GL_TEXTURE11);   // heCsm: the real cascades instead of the stand-in, for this draw
+				glBindTexture(GL_TEXTURE_2D_ARRAY, m_shadowDepthTex);
+				csmBound = true;
+			}
+			glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
+			for (size_t i = 0; i < nTex; ++i)
+			{
+				glActiveTexture(GL_TEXTURE1 + static_cast<GLenum>(i));
+				BindGraphTexture(gtex[i]);
+			}
+			BindRvtForDraw(matId);
+			glActiveTexture(GL_TEXTURE0);
+		}
+		sh.materialProgram = prog;
+		return prog != 0;
+		};
+		// Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which reads
+		// the pages; when the consumer's variant does not build they go back to the ground's own material.
+		if (!page && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0] && m_rvtTables.count(m_tileRvtConsumer))
+		{
+			std::vector<HE::LandscapeRenderPatch> inside;
+			HE::splitRvtTilePatches(frame, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, inside);
+			if (!inside.empty() && bindMaterial(m_tileRvtConsumer))
+			{
+				frame.patches.swap(inside);
+				m_landscape.draw(frame, viewProj, sh);
+				frame.patches.swap(inside);
+				frame.uploads.clear();        // executed by that draw
+				frame.tableUpdates.clear();
+				any = true;
+			}
+			else
+				frame.patches.insert(frame.patches.end(), inside.begin(), inside.end());
+		}
+		// What the rest is drawn with: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived
+		// material where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
+		bindMaterial(page ? m_editorCamera.rvtMaterial
+		             : m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? m_renderWorld.tileLandscapeMaterial : frame.materialId);
+	}
+#endif
+	// The frame's uploads are executed either way (the runtime counts them as done); a G-buffer without a variant gets no ground.
+	if (gbuffer && !sh.materialProgram) frame.patches.clear();
+	m_landscape.draw(frame, viewProj, sh);
+	any = any || sh.materialProgram != 0;
+	if (csmBound)   // what the material programs drawn after this expect (as after the deferred resolve)
+	{
+		glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);
+		glActiveTexture(GL_TEXTURE11);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, m_localShadowDepthTex ? m_localShadowDepthTex : m_shadowDepthTex);
+		glActiveTexture(GL_TEXTURE0);
+	}
+	return any;
+}
+
 void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::vec3& sunDir,
                                        const glm::vec3& camPos,
                                        const IRenderer::EnvironmentSettings& env,
@@ -11964,7 +13209,7 @@ void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::
 	glDepthMask(GL_TRUE);
 }
 
-void OpenGLRenderer::DrawScene(int pw, int ph)
+void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 {
 	// Reset the render counters before the early-return guards so a non-rendered
 	// frame (no world / zero-size) honestly reports zeros, not last frame's values.
@@ -11973,7 +13218,17 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 	m_counters = FrameCounters{};
 	if (!m_world) return;
 	if (pw <= 0 || ph <= 0) return;
+	// FSR 1 (Render(), render scale < 1): pw x ph is the render size of the scene and the whole post chain; the camera's
+	// aspect, the UI layout and the final target are the display's. Otherwise both are pw x ph, as before.
+	const bool fsr1 = dispW > 0 && dispH > 0 && (dispW != pw || dispH != ph) && m_fsr1EasuProgram && m_fsr1RcasProgram;
+	if (!fsr1) { dispW = pw; dispH = ph; }
+	// FSR 1: texture reads take log2(render / display) (the contract, no -1), so the upscaled frame keeps the display's
+	// texture detail: the built-in programs' uTexBias and the graph materials' HE_TEX_BIAS. 0 at scale 1.
+	// HE_FSR_MIPBIAS=0: the control.
+	static const bool s_mipBiasOff = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
+	m_texBias = (fsr1 && !s_mipBiasOff) ? IRenderer::UpscaleMipBias(uint32_t(pw), uint32_t(dispW)) + 1.0f : 0.0f;
 	glViewport(0, 0, pw, ph);
+	if (m_textureMinLodDirty) ApplyTextureQuality();
 
 	// Drop GPU textures for materials edited/re-assigned since last frame so the
 	// loop below re-resolves them (deferred here where the GL context is current).
@@ -12042,15 +13297,38 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 		             0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
 		glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 		m_shadowSizeDirty = false;
+		HE_LOG_INFO(RHI, "OpenGLRenderer: shadow cascades rebuilt at %dx%d (%d cascades, distance %.0f)",
+		            m_shadowSize, m_shadowSize, m_shadowSettings.cascadeCount, m_shadowSettings.distance);
 	}
 	m_extractor.setShadowSettings(m_shadowSettings.distance, m_shadowSettings.cascadeCount,
 	                              m_shadowSettings.splitLambda, m_shadowSize);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld,
-	                    static_cast<float>(pw) / static_cast<float>(ph),
+	                    static_cast<float>(dispW) / static_cast<float>(dispH),
 	                    &m_editorCamera);
-	m_extractor.extractUI(*m_world, static_cast<float>(pw), static_cast<float>(ph),
+	m_extractor.extractUI(*m_world, static_cast<float>(dispW), static_cast<float>(dispH),
 	                      m_renderWorld);
+	// A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
+	// after the walk. Section lists would override it; terrain has none.
+	if (m_editorCamera.rvtMaterial != HE::UUID{})
+		for (RenderObject& o : m_renderWorld.objects)
+		{
+			o.materialAssetId = m_editorCamera.rvtMaterial;
+			o.sections.clear();
+		}
+	// The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material, and not
+	// the object's own parameter block (laid out for the old material; it would overwrite RvtVolumeA/B).
+	else if (!m_rvtSwaps.empty() && m_rvtPool[0])
+		for (RenderObject& o : m_renderWorld.objects)
+			if (o.terrainChunk)
+				if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
+				// the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
+				if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
+				{
+					o.materialAssetId = to;
+					o.paramOverride.clear();
+					o.sections.clear();
+				}
 
 	// GI acceleration structures (GL 4.3 compute port, Checkpoint GL-A): CPU
 	// BLAS build + SSBO upload from THIS extraction — no-op unless GI is on and
@@ -12292,6 +13570,8 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.
 				if (boundProgram != m_depthProgram) glUseProgram(m_depthProgram);
+				// The tile landscape's ground casts into the same layer, with the polygon offset that is on.
+				DrawLandscapeDepth(vp);
 			};
 
 			if (shadows)
@@ -12431,7 +13711,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				const bool aaSmaa = (m_aaMethod == HE::AAMethod::SMAA);
 				GpuPassScope _fxaaTimer(this, aaTaa ? "TAA Sharpen"
 				                            : aaOff ? "AA Resolve" : (aaSmaa ? "SMAA" : "FXAA"));
-				glBindFramebuffer(GL_FRAMEBUFFER, prevFBO);
+				// FSR 1: into its render-size input; EASU + RCAS below fill the target.
+				if (fsr1) EnsureFsr1Targets(pw, ph, dispW, dispH);
+				glBindFramebuffer(GL_FRAMEBUFFER, fsr1 ? m_fsr1InFBO : static_cast<GLuint>(prevFBO));
 				glViewport(0, 0, pw, ph);
 				glUseProgram(aaTaa ? m_taaSharpenProgram
 				           : aaOff ? m_blitProgram : (aaSmaa ? m_smaaProgram : m_fxaaProgram));
@@ -12459,9 +13741,60 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				glDrawArrays(GL_TRIANGLES, 0, 3);
 			}
 
+			// ── AMD FSR 1: EASU (render → display size), then RCAS (AA Sharpness) into the target ──
+			// AMD's order: after the AA pass (EASU wants an anti-aliased, perceptual input), before the UI. Sibling timer
+			// scopes (GL_TIME_ELAPSED cannot nest). HE_FSR1_BILINEAR=1 (witness control): a bilinear stretch of the same
+			// frame in EASU's place.
+			if (fsr1)
+			{
+				static const bool s_bilinear = [] { const char* e = std::getenv("HE_FSR1_BILINEAR"); return e && *e == '1'; }();
+				{
+					GpuPassScope _easuTimer(this, "FSR1 EASU");
+					const HE::Fsr1::EasuConstants easu = HE::Fsr1::easu(float(pw), float(ph), float(pw), float(ph),
+					                                                    float(dispW), float(dispH));
+					glBindFramebuffer(GL_FRAMEBUFFER, m_fsr1EasuFBO);
+					glViewport(0, 0, dispW, dispH);
+					glActiveTexture(GL_TEXTURE0);
+					glBindTexture(GL_TEXTURE_2D, m_fsr1InTex);
+					if (s_bilinear)
+					{
+						glUseProgram(m_blitProgram);
+						glUniform1i(m_uBlitScene, 0);
+					}
+					else
+					{
+						glUseProgram(m_fsr1EasuProgram);
+						glUniform4uiv(m_uFsr1EasuCon[0], 1, easu.con0);
+						glUniform4uiv(m_uFsr1EasuCon[1], 1, easu.con1);
+						glUniform4uiv(m_uFsr1EasuCon[2], 1, easu.con2);
+						glUniform4uiv(m_uFsr1EasuCon[3], 1, easu.con3);
+					}
+					glDrawArrays(GL_TRIANGLES, 0, 3);
+				}
+				{
+					GpuPassScope _rcasTimer(this, "FSR1 RCAS");
+					const HE::Fsr1::RcasConstants rcas = HE::Fsr1::rcas(HE::Fsr1::rcasStops(m_aaSharpness));
+					glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFBO));
+					glViewport(0, 0, dispW, dispH);
+					glUseProgram(m_fsr1RcasProgram);
+					glBindTexture(GL_TEXTURE_2D, m_fsr1EasuTex);
+					glUniform4uiv(m_uFsr1RcasCon, 1, rcas.con0);
+					glDrawArrays(GL_TRIANGLES, 0, 3);
+				}
+				// One line per size change, so a capture log shows FSR 1 ran and at which sizes.
+				static uint64_t s_fsr1Logged = 0;
+				const uint64_t sizes = uint64_t(pw) | uint64_t(ph) << 16 | uint64_t(dispW) << 32 | uint64_t(dispH) << 48;
+				if (sizes != s_fsr1Logged)
+				{
+					s_fsr1Logged = sizes;
+					HE_LOG_INFO(RHI, "OpenGLRenderer: FSR 1 (EASU + RCAS) %dx%d -> %dx%d%s", pw, ph, dispW, dispH,
+					            s_bilinear ? " (HE_FSR1_BILINEAR: bilinear in EASU's place)" : "");
+				}
+			}
+
 			{
 				GpuPassScope _uiTimer(this, "UI");
-				RenderUIPass(pw, ph);
+				RenderUIPass(dispW, dispH);   // the display's size; with FSR 1 the target is bound at it above
 			}
 
 			glEnable(GL_DEPTH_TEST);
@@ -12669,6 +14002,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 		// Specular AA: the forward scene pass owns its own normals, so the
 		// widening is valid here (unlike a deferred resolve — see A6).
 		glUniform1f(m_uSpecAA,           m_specularAA ? m_specularAAStrength : 0.0f);
+		glUniform1f(m_uTexBias,          m_texBias);
 		// SSAO occlusion on unit 4 (white fallback when off → ao = 1, no change).
 		// Mutable (not const): in deferred mode SSAO runs AFTER the G-buffer loop
 		// (P5, reads its depth) and updates aoTex/aoActive there — every consumer
@@ -12768,6 +14102,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 			glUniform1f(m_uInstWetness,          GetEnvironment().wetness);
 			glUniform1f(m_uInstSnow,             GetEnvironment().snowAmount);
 			glUniform1f(m_uInstSpecAA,           m_specularAA ? m_specularAAStrength : 0.0f);
+			glUniform1f(m_uInstTexBias,          m_texBias);
 			glUniform1i(m_uInstAO, 4);
 			glUniform2f(m_uInstViewport, static_cast<float>(pw), static_cast<float>(ph));
 			glUniform1i(m_uInstSSAOEnabled, aoActive ? 1 : 0);
@@ -12854,6 +14189,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 			lit.giParams[0] = static_cast<float>(pw);
 			lit.giParams[1] = static_cast<float>(ph);
 			lit.giParams[2] = giShadingActive ? 1.0f : 0.0f;
+			lit.giParams[3] = m_texBias;   // graph materials' texture reads (HE_TEX_BIAS), DrawScene's FSR 1 bias
 			// Aerial perspective + the "is it bound" gates for the shared
 			// ambient inputs (units 14/15).
 			lit.fog[0] = GetEnvironment().fogDensity;
@@ -12924,6 +14260,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 			// colour back untouched — graph materials and the deferred resolve
 			// both read this. Scene-pass fill only; previews keep the zero.
 			lit.viewMode[0] = UnlitViewActive() ? 1.0f : 0.0f;
+			lit.viewMode[1] = RvtDebugViewActive() ? 1.0f : 0.0f;   // RVT debug view (RvtLookup.h)
 			// Volumetric fog (v3.6, Thema 225): fogVol.x gates the opaque
 			// heApplyFog (Apply owns it instead) and heApplyFogT (translucent
 			// graph materials, binding 34/texture unit 21). Called AFTER
@@ -13093,6 +14430,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 					glUniform1f(m_uGBInstRoughness,  cRoughness);
 					glBindVertexArray(vao);
 					glUniform1i(m_uGBInstHasTexture, tex != 0);
+					glUniform1f(m_uGBInstTexBias,    m_texBias);
 					glActiveTexture(GL_TEXTURE0);
 					glBindTexture(GL_TEXTURE_2D, tex);
 					glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset,
@@ -13142,9 +14480,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 					glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO); // block "HeLighting" (Time)
 					if (!mParams.empty())
 					{
-						float padded[64] = { 0 };
+						float padded[HE::kMatParamFloats] = { 0 };
 						std::memcpy(padded, mParams.data(),
-						            std::min(mParams.size(), size_t(64)) * sizeof(float));
+						            std::min(mParams.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
 						if (!m_haveMatParams || std::memcmp(padded, m_lastMatParams, sizeof(padded)) != 0)
 						{
 							std::memcpy(m_lastMatParams, padded, sizeof(padded));
@@ -13170,6 +14508,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 						glActiveTexture(GL_TEXTURE13);
 						glBindTexture(GL_TEXTURE_2D, ResolveGraphTexture(wid, {}));
 					}
+					BindRvtForDraw(dc.materialAssetId);
 					glActiveTexture(GL_TEXTURE0);
 					if (gbInstProg)
 					{
@@ -13213,6 +14552,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				glUniform1f(m_uGBMetallic,  cMetallic);
 				glUniform1f(m_uGBRoughness, cRoughness);
 				glUniform1f(m_uGBSpecAA,    m_specularAA ? m_specularAAStrength : 0.0f);
+				glUniform1f(m_uGBTexBias,   m_texBias);
 				glBindVertexArray(vao);
 				glUniform1i(m_uGBHasTexture, tex != 0);
 				glActiveTexture(GL_TEXTURE0);
@@ -13416,9 +14756,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 						: (ma && !ma->shaderParamData.empty() ? &ma->shaderParamData : nullptr);
 					if (params)
 					{
-						float padded[64] = { 0 };
+						float padded[HE::kMatParamFloats] = { 0 };
 						std::memcpy(padded, params->data(),
-						            std::min(params->size(), size_t(64)) * sizeof(float));
+						            std::min(params->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
 						// Skip the upload when the UBO already holds these exact params
 						// (the common case: many draws of the same material). Still correct
 						// for per-entity overrides — their block differs, so it re-uploads.
@@ -13478,6 +14818,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 						glBindTexture(GL_TEXTURE_2D, ResolveGraphTexture(wid, {}));
 						glActiveTexture(GL_TEXTURE0);
 					}
+					BindRvtForDraw(dc.materialAssetId);
 					if (matInstProg)
 					{
 						// The whole batch in one draw (the binds above are context
@@ -13615,6 +14956,21 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 			glBindFramebuffer(GL_FRAMEBUFFER, m_gbFBO);
 		}
 #endif
+
+		// The tile landscape's ground into the G-buffer with its material's G-buffer tail (Thema 326), so the resolve lights it
+		// with everything else and the G-buffer's depth (SSAO, on this path) has it. Without a variant it is drawn forward
+		// after the resolve, as before.
+		m_landscapeInGBuffer = false;
+		if (deferredActive && HE::landscapePassesOn())
+		{
+			glBindFramebuffer(GL_FRAMEBUFFER, m_gbFBO);
+			glEnable(GL_DEPTH_TEST);
+			glDepthFunc(GL_LESS);
+			glDepthMask(GL_TRUE);
+			glDisable(GL_BLEND);
+			m_landscapeInGBuffer = DrawLandscape(viewProj, 0, /*gbuffer=*/true);
+			glUseProgram(0);
+		}
 
 		// ── Deferred: fullscreen lighting resolve + forward-routed replay ────
 		if (deferredActive)
@@ -13773,9 +15129,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 					obj.pbr   = glm::vec4(t.metallic, t.roughness, t.opacity, 0.0f);
 					glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
 					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
-					float padded[64] = { 0 };
+					float padded[HE::kMatParamFloats] = { 0 };
 					std::memcpy(padded, t.params.data(),
-					            std::min(t.params.size(), size_t(64)) * sizeof(float));
+					            std::min(t.params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
 					glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
 					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
 					glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -13900,6 +15256,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 				glUniform1f(m_uSkinnedOpacity,      1.0f);
 				glUniform1i(m_uSkinnedNoShadow,     !dc.receivesShadow);
 				glUniform1i(m_uSkinnedHasTex,       tex != 0);
+				glUniform1f(m_uSkinnedTexBias,      m_texBias);
 				glActiveTexture(GL_TEXTURE0);
 				glBindTexture(GL_TEXTURE_2D, tex);
 				glBindVertexArray(smesh->vao);
@@ -13914,6 +15271,65 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 
 			glUseProgram(m_unlitProgram); // restore for the sky + transparent passes
 		}
+		// ── World-scale landscape (Thema 326): after the opaque geometry, before the sky, depth-tested into the same target ──
+		unsigned int landscapeLightUbo = 0;
+#if defined(HE_HAVE_SHADERC)
+		{
+			// The ground's material program reads the frame's lighting block, which only a graph-material mesh uploads: a
+			// frame without one left the ground black (first run on a 24-sampler driver, NN-WS03). And the ground takes the
+			// sun's cascades, which the mesh materials' fill leaves out (csmSplits.w = 0): the resolve's buffer, filled as
+			// the resolve fills it, with the cascade array on unit 11 for the draw (DrawLandscape).
+			HE::MaterialShaderLibrary::Lighting lit{};
+			fillMatLight(lit);
+			if (m_matLightUBO && !m_matLightUploadedThisFrame)
+			{
+				glBindBuffer(GL_UNIFORM_BUFFER, m_matLightUBO);
+				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
+				m_matLightUploadedThisFrame = true;
+			}
+			if (!giShadingActive && shadowFrame.shadows && m_shadowDepthTex)
+			{
+				if (!m_resolveLightUBO)   // a forward renderer has no resolve, so nobody made its buffer
+				{
+					glGenBuffers(1, &m_resolveLightUBO);
+					glBindBuffer(GL_UNIFORM_BUFFER, m_resolveLightUBO);
+					glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(sizeof(lit)), nullptr, GL_DYNAMIC_DRAW);
+				}
+				glm::mat4 zRemap(1.0f);
+				zRemap[2][2] = 0.5f; zRemap[3][2] = 0.5f;
+				const int nc = std::min(nCascades, 3);
+				for (int c = 0; c < nc; ++c)
+				{
+					const glm::mat4 m = zRemap * m_renderWorld.shadow.cascadeViewProj[c];
+					std::memcpy(lit.csmVP[c], &m[0][0], 16 * sizeof(float));
+				}
+				lit.csmSplits[0] = cascadeSplits.x;
+				lit.csmSplits[1] = cascadeSplits.y;
+				lit.csmSplits[2] = cascadeSplits.z;
+				lit.csmSplits[3] = static_cast<float>(nc);
+				lit.camFwd[0] = camFwd.x; lit.camFwd[1] = camFwd.y; lit.camFwd[2] = camFwd.z;
+				lit.shadowBias[0] = m_shadowSettings.slopeBias;
+				lit.shadowBias[1] = m_shadowSettings.minBias;
+				glBindBuffer(GL_UNIFORM_BUFFER, m_resolveLightUBO);
+				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
+				landscapeLightUbo = m_resolveLightUBO;
+			}
+			glBindBuffer(GL_UNIFORM_BUFFER, 0);
+			// The shared material inputs, which only a graph-material MESH draw binds (units 14-17: sky cube, ambient
+			// occlusion, the two probe atlases). Without them the ground read whatever was left there: no occlusion on a
+			// forward frame, and with GI on white "probes" that lit the box's ray-traced shadow away.
+			glActiveTexture(GL_TEXTURE14);
+			glBindTexture(GL_TEXTURE_CUBE_MAP, MaterialSkyCube());
+			glActiveTexture(GL_TEXTURE15);
+			glBindTexture(GL_TEXTURE_2D, aoActive ? aoTex : m_whiteTex);
+			glActiveTexture(GL_TEXTURE16);
+			glBindTexture(GL_TEXTURE_2D, giShadingActive ? m_giIrrAtlas : m_whiteTex);
+			glActiveTexture(GL_TEXTURE17);
+			glBindTexture(GL_TEXTURE_2D, giShadingActive ? m_giVisAtlas : m_whiteTex);
+			glActiveTexture(GL_TEXTURE0);
+		}
+#endif
+		if (!m_landscapeInGBuffer) DrawLandscape(viewProj, landscapeLightUbo);   // else the G-buffer pass drew it and the resolve lit it
 		GpuTimerEndPass();                 // end "Opaque"
 
 		// ── TAA velocity (A2): screen-space motion of the opaque geometry, right
@@ -13935,8 +15351,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 		// background), so the heavy sky shader is never paid for behind solid
 		// objects. With no geometry the whole frame is background → full sky.
 		// skyEnabled == false (no Sky entity) skips the pass → the cleared background shows.
-		DrawSkyFullscreen(invViewProj, sunDir, m_renderWorld.camera.position,
-		                  GetEnvironment(), /*allowLowResClouds=*/true, pw, ph);
+		// The sky's rays from the camera's rotation alone (HE::SkyViewProj), on the scene's jitter grid.
+		DrawSkyFullscreen(glm::inverse(JitteredViewProj(HE::SkyViewProj(m_renderWorld.camera.projection, m_renderWorld.camera.view), pw, ph)),
+		                  sunDir, m_renderWorld.camera.position, GetEnvironment(), /*allowLowResClouds=*/true, pw, ph);
 		// Volumetric fog Apply (Thema 225 step 4): full-screen blit of the
 		// integrated volume onto the now-finished opaque scene + sky, between
 		// it and the translucent tail — the same seam Metal's EncodeScene
@@ -14048,9 +15465,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph)
 					obj.pbr   = glm::vec4(t.metallic, t.roughness, t.opacity, 0.0f);
 					glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
 					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
-					float padded[64] = { 0 };
+					float padded[HE::kMatParamFloats] = { 0 };
 					std::memcpy(padded, t.params.data(),
-					            std::min(t.params.size(), size_t(64)) * sizeof(float));
+					            std::min(t.params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
 					glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
 					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
 					glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -14215,7 +15632,8 @@ void OpenGLRenderer::Render()
 		glBindFramebuffer(GL_FRAMEBUFFER, m_viewportFBO);
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		DrawScene(m_viewportW, m_viewportH);
+		// FSR 1: the scene at the render size, brought to the viewport's by EASU + RCAS (scale 1: the same call as before).
+		DrawScene(Fsr1RenderSize(m_viewportW), Fsr1RenderSize(m_viewportH), m_viewportW, m_viewportH);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
 	else if (m_viewportFBO)
@@ -14227,7 +15645,7 @@ void OpenGLRenderer::Render()
 	{
 		int pw = 0, ph = 0;
 		SDL_GetWindowSizeInPixels(m_primarySdlWindow, &pw, &ph);
-		DrawScene(pw, ph);
+		DrawScene(Fsr1RenderSize(pw), Fsr1RenderSize(ph), pw, ph);   // the game's window, like the viewport above
 	}
 	if (m_overlayCallback) m_overlayCallback(nullptr);
 
@@ -14620,6 +16038,19 @@ IRenderer::Capabilities OpenGLRenderer::GetCapabilities() const
 	// enough, but the shader cross-compiler must be built in.
 	c.supportsDeferredRendering  = true;
 	c.supportsRawCapture         = true;   // RenderSceneImage's rawOutput (kTonemapFS)
+	c.landscapeCoarseRevision    = true;   // OpenGLLandscape.cpp: new coarse and far images, the atlas stays
+#if defined(HE_HAVE_SHADERC)
+	// DrawLandscape: the ground's material draws the patches (the scene pass only). Where a fragment stage holds the samplers: the
+	// landscape adds seven to a material's, and the Auto Landscape material then uses 22. macOS OpenGL 4.1 holds 16, so there
+	// the link fails and the ground keeps its fixed blend (said here, so nothing claims otherwise).
+	c.landscapeMaterial          = m_maxFragmentSamplers >= 24;
+	// DrawLandscapeDepth in every shadow layer; with the material also the G-buffer (DrawLandscape gbuffer) and the SSAO
+	// position pre-pass (DrawLandscapeViewPos).
+	c.landscapePassMask          = kLandscapePassShadow
+	                             | (c.landscapeMaterial ? (kLandscapePassGBuffer | kLandscapePassSsao | kLandscapePassGi | kLandscapePassVelocity) : 0u);
+#endif
+	c.supportsRvt                = m_rvtSupported;   // a page is that raw capture blitted into the pool (the programs come from the cross-compiler)
+	c.landscapeRvt               = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (DrawLandscape)
 	// SSR: the FORWARD variant only (docs/ssr-cross-backend-plan.md checkpoint
 	// A) — the reflection MRT pre-pass plus last frame's HDR copy, exactly
 	// Metal's Option-A path. The deferred composite (A6) is not built, so in
@@ -14637,6 +16068,8 @@ IRenderer::Capabilities OpenGLRenderer::GetCapabilities() const
 	// this backend creates. False only if one of the three failed to link.
 	c.supportsTemporalAA = m_taaVelocityProgram != 0 && m_taaProgram != 0
 	                    && m_taaSharpenProgram != 0;
+	// Render scale below 1 through FSR 1 (EASU + RCAS after the AA pass; CreateFsr1Pipeline).
+	c.supportsRenderScale = m_fsr1EasuProgram != 0 && m_fsr1RcasProgram != 0;
 	return c;
 }
 

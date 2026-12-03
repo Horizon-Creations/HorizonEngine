@@ -1,9 +1,12 @@
 #pragma once
 #include <vector>
 #include <cstdint>
+#include <memory>
+#include <unordered_set>
 #include <Renderer/IRenderer.h>
 #include <Renderer/GpuPassAccumulator.h>
 #include "MetalShaderManager.h"
+#include "MetalLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrustumCuller.h>
@@ -12,6 +15,7 @@
 #include <HorizonRendering/RenderGraph.h>
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/FrameUploadRing.h>
+#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/FogVolume.h>
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/GiBvh.h>
@@ -101,6 +105,23 @@ public:
 	bool  CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
 	bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
 	                       std::vector<uint8_t>& rgba) override;
+	// Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md). The contract is IRenderer.h's, D3D11's the reference.
+	// The pool is three BGRA8 texture2d_array (the format of the viewport target a page is drawn into, so the page goes in with
+	// a plain blit; BaseColor is read through an sRGB view), the tables one R32Uint mipmapped texture per consumer material.
+	bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;
+	void  DestroyRvtPool() override;
+	bool  ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_t>& rgba) override;
+	bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
+	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
+	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
+	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
+	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override;
+	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
+	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
+	{ m_tileRvtConsumer = consumerMaterial; m_tileRvtMin = minXZ; m_tileRvtMax = maxXZ; m_tileRvtNearM = nativeNearM; }
+	void  SetSceneVisible(bool visible) override { m_sceneHidden = !visible; }
+	bool  m_sceneHidden = false;   // SetSceneVisible: the offscreen viewport is not shown this frame, its scene passes are skipped
+	bool  ReadRvtFeedback(std::vector<uint32_t>& keys) override;
 	void  InvalidateMaterial(const HE::UUID& materialId) override;
 	void  WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
 	ShaderBuildStatus PumpShaderBuilds() override;
@@ -131,6 +152,9 @@ public:
 	                              uint32_t size, std::vector<uint8_t>& outRgba8) override;
 	bool  RenderWidgetThumbnail(const std::vector<UIRenderObject>& uiObjects,
 	                            uint32_t size, std::vector<uint8_t>& outRgba8) override;
+	void* RenderUIPreview(const std::vector<UIRenderObject>& uiObjects,
+	                      uint32_t width, uint32_t height,
+	                      const glm::vec4& clear, uint32_t slot) override;
 	void  InvalidateMesh    (const HE::UUID& meshId)     override;
 	void  InvalidateTexture (const HE::UUID& textureId)  override;
 	void  SetBloomSettings(const BloomSettings& settings) override;
@@ -139,6 +163,8 @@ public:
 	void  SetSSAOSettings(const SSAOSettings& settings) override;
 	void  SetShadowSettings(const ShadowSettings& settings) override;
 	void  SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
+	void  SetQualitySettings(const QualitySettings& settings) override;
+	void  SetFrameGeneration(int multiplier) override { m_frameGenWanted = multiplier; }
 	void  SetGISettings(const GISettings& settings) override;
 	void  SetSSRSettings(const SSRSettings& settings) override;
 	void  SetOcclusionCullingSettings(const OcclusionCullingSettings& settings) override;
@@ -152,8 +178,11 @@ public:
 	// and the flat one reads far better against the sky.
 	bool  UnlitViewActive() const
 	{
-		return m_viewMode == HE::ViewMode::Unlit || m_viewMode == HE::ViewMode::Wireframe;
+		// The RVT debug view is drawn unlit too: its page colours must reach the screen as they are.
+		return m_viewMode == HE::ViewMode::Unlit || m_viewMode == HE::ViewMode::Wireframe
+		    || m_viewMode == HE::ViewMode::RvtDebug;
 	}
+	bool  RvtDebugViewActive() const { return m_viewMode == HE::ViewMode::RvtDebug; }
 	bool  WireframeViewActive() const { return m_viewMode == HE::ViewMode::Wireframe; }
 
 	// Multi-window support
@@ -223,7 +252,9 @@ private:
 	// ends the encoder after the sky, runs the full-screen Apply pass on fogCmdBuf and opens
 	// a second encoder from fogScenePass (colour + depth Load) for the translucent tail; the
 	// encoder that is live on return is left in m_fogSceneEncoder (retained — the caller takes it).
-	void EncodeScene(void* renderEncoder, int width, int height,
+	// uiWidth/uiHeight: the OUTPUT size the in-game UI is laid out for (the UI pass draws after any upscale), not the
+	// scene's render size.
+	void EncodeScene(void* renderEncoder, int width, int height, int uiWidth, int uiHeight,
 	                 MetalDeferredFrame* deferred = nullptr,
 	                 void* fogCmdBuf = nullptr, void* fogScenePass = nullptr);
 	bool EncodeWaterReflPrepass(void* cmdBuf, int width, int height, const std::vector<TPDraw>& draws);
@@ -479,10 +510,12 @@ private:
 	void* m_skyReflPipeline = nullptr; // id<MTLRenderPipelineState> skyFragment, RGBA16F, no depth
 	void* m_skyReflCube     = nullptr; // id<MTLTexture> cube RGBA16F, kSkyReflCubeSize²
 	bool  m_skyReflValid    = false;   // the cube holds THIS frame's sky
-	// Two of the six faces per frame after the first full bake (see OpenGLRenderer.h); an undrawn face keeps its picture.
-	static constexpr int kSkyReflFacesPerFrame = 2;
+	// One of the six faces per frame after the first full bake (the whole cube every 6 frames); an undrawn face keeps its
+	// picture. Was two, at 512² (see the cost note at kSkyReflCubeSize, MetalRenderer.mm).
+	static constexpr int kSkyReflFacesPerFrame = 1;
 	bool  m_skyReflBaked    = false;
 	int   m_skyReflPhase    = 0;
+	bool  m_skyReflThisFrame = false;   // baked in this EncodeFrame already: the water pass's second trace reuses it
 	void  EncodeSkyReflCube(void* cmdBuf);
 	// The cube graph materials bind as heSkyEnv (slot 14). Transparent surfaces (water) never reach the
 	// GI-reflection trace, so their specular lookup is the only place the real sky (aurora, stars,
@@ -656,12 +689,88 @@ private:
 	void* m_skyDepthState   = nullptr; // id<MTLDepthStencilState> (sky: LessEqual, no write)
 	void* m_dummyTexture    = nullptr; // id<MTLTexture>, 1×1 white — bound when shadow/AO/moon texture is absent
 	void* m_whiteArrayTexture = nullptr; // id<MTLTexture>, 1×1×1 white texture2d_array (empty array slot)
+	// Runtime Virtual Texture (Thema 333): the page pool (BGRA8 arrays; [0] is read through the sRGB view below), the page
+	// tables per consumer material, the per-landscape material swap, and the inert defaults bound while a draw has no table.
+	void*    m_rvtPool[3]        = { nullptr, nullptr, nullptr };   // id<MTLTexture> 2D array, BGRA8Unorm, PixelFormatView
+	void*    m_rvtPoolAlbedoSrgb = nullptr;                         // id<MTLTexture> view of m_rvtPool[0] as BGRA8Unorm_sRGB
+	uint32_t m_rvtSlots = 0, m_rvtPagePx = 0;   // the manager's slot count (the most pages that can be resident) and the page size
+	uint32_t m_rvtAllocSlots = 0;               // HOT slices the three BGRA arrays hold: they start small and grow with the pages in use
+	bool     m_rvtPack = false;              // layers 1 and 2 are RG8 (normal x and z, surface R and G): a compute copy writes the page, 8 bytes per texel instead of 12
+	void*    m_rvtPackPso = nullptr;         // id<MTLComputePipelineState> of that copy, built on first use
+	uint32_t RvtLayerChannels(int layer) const override;
+	bool     GrowRvtPool(uint32_t needHot);
+	// A page's slot (what the manager hands out) is NOT its slice any more (step 6j): a page that has not been painted for a
+	// while is block-compressed (ASTC 4x4) into the COLD arrays, slice = slot, and its hot slice goes back to a small free list;
+	// the table the shader reads is the manager's table with every entry rewritten to say which array and which slice.
+	// tex: id<MTLTexture> R32Uint with mips, the ring entry written last; src: the manager's table as given; dirty: src changed since
+	// tex was made (uploaded by the next real frame, UpdateRvtCold step 4, so a table set several times a frame is written once).
+	// ring: kRvtTableRing private textures written in turn; staging: the shared buffer the entries are copied from, reused once the GPU
+	// has done its last copy (stagingDone), else replaced (UploadRvtTable).
+	static constexpr int kRvtTableRing = 4;
+	struct RvtTable
+	{
+		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src; uint64_t stateVer = 0; bool dirty = false;
+		void* ring[kRvtTableRing] = {}; int ringNext = 0;
+		void* staging = nullptr; std::shared_ptr<std::atomic<bool>> stagingDone;
+	};
+	void RetireRvtTable(RvtTable& t);   // its textures and buffers, released once no frame in flight can use them
+	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;
+	bool     m_rvtColdOn = false;                  // ASTC cold pool in use (Apple GPU, encoder present, HE_RVT_COLD != 0)
+	void*    m_rvtCold[3] = { nullptr, nullptr, nullptr };   // id<MTLTexture> ASTC_4x4 arrays (albedo sRGB), Shared storage, slice = slot
+	uint32_t m_rvtColdAlloc = 0;
+	std::vector<int32_t>  m_rvtSlotHot;            // per slot: its hot slice, or -1
+	std::vector<uint8_t>  m_rvtSlotCold;           // per slot: the cold arrays hold its page
+	std::vector<uint8_t>  m_rvtSlotBusy;           // per slot: a readback or an encode of it is in flight
+	std::vector<uint32_t> m_rvtSlotVer;            // per slot: bumped by every paint (an encode of an older picture is dropped)
+	std::vector<uint64_t> m_rvtSlotPainted;        // per slot: m_rvtRealFrames at its last paint
+	std::vector<uint32_t> m_rvtHotFree;            // hot slices not in use
+	uint64_t m_rvtStateVer = 1;                    // bumped when a slot changes between hot and cold, tables are re-uploaded
+	uint64_t m_rvtRealFrames = 0;
+	double   m_rvtNextShrinkAt = 0.0, m_rvtNextColdLogAt = 0.0;
+	struct RvtColdWork;                            // the encoder thread and the readbacks in flight (MetalRenderer.mm)
+	RvtColdWork* m_rvtWork = nullptr;
+	uint32_t RvtHotFor(uint32_t slot);             // the hot slice of a slot, taking one when it has none
+	bool     GrowRvtCold(uint32_t needSlices);
+	void     UploadRvtTable(RvtTable& t);
+	void     UpdateRvtCold(bool realFrame);        // once per frame: refresh tables, harvest cold pages, apply encodes, shrink the hot arrays
+	void     StopRvtColdWork();
+	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
+	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;                   // per landscape entity
+	HE::RvtNearChunks m_rvtNear;                                         // SetRvtNearChunks: chunks that keep their material
+	// The lookup's feedback (HE_RVT_FEEDBACK, RvtLookup.h): a ring of Shared buffers of kRvtFeedbackSlots uints, one bound per
+	// frame at fragment buffer kRvtFeedbackBufferIndex; the frame's completion handler harvests it (the keys go to a shared list
+	// ReadRvtFeedback drains) and clears it for reuse. A frame that finds no free buffer binds the sink (written, never read).
+	static constexpr int kRvtFeedbackBufferIndex = 7;
+	struct RvtFeedbackShared;
+	std::shared_ptr<RvtFeedbackShared> m_rvtFb;
+	void*    m_rvtFbCurrent = nullptr;         // id<MTLBuffer> bound this frame (a ring buffer or the sink)
+	int      m_rvtFbCurrentIdx = -1;           // its ring index, -1 = the sink
+	uint32_t m_rvtFbPhase = 0;                 // frame & 63: which pixel of each 8x8 cell reports (heLight.viewMode.z)
+	void*    RvtFeedbackBindTarget();          // what a material encoder binds at kRvtFeedbackBufferIndex (made on first use)
+	void     BeginRvtFeedbackFrame();          // picks this frame's buffer (start of the frame)
+	void     EndRvtFeedbackFrame(void* cmdBuf); // hands it to the frame's completion
+	void*    m_rvtDummyTable     = nullptr;                         // id<MTLTexture> 1x1 R32Uint (0xFFFFFFFF = no page)
+	// Binds the consumer's table and the pool at fragment textures 18..21 (the pins of MaterialShaderLibrary) for a draw whose
+	// material owns a table; the defaults otherwise. Called at the opaque material draw sites.
+	void     BindRvtForDraw(void* renderEncoder, const HE::UUID& material);
+	// After a walk (ExtractFrame and the passes that extract on their own): the swapped landscapes' chunks take the consumer.
+	void     ApplyRvtSwaps();
 	void* m_linearSampler   = nullptr; // id<MTLSamplerState>
 	// Graph-material project textures (heTexP0..3, MSL texture/sampler 1..4):
 	// linear + mips like m_linearSampler, but REPEAT. Every other backend tiles
 	// these (GL default wrap, D3D WRAP, Vulkan REPEAT); with the clamping sampler
 	// a material uv past 0..1 smeared the edge texel on Metal only (Thema 158 S5).
 	void* m_materialSampler = nullptr; // id<MTLSamplerState>
+	// The same clamp+linear sampler as m_linearSampler, for the base colour of the
+	// world's own draws (mesh, skinned mesh, decal, blended). Texture quality narrows
+	// THIS one and m_materialSampler; m_linearSampler is shared with the shadow map,
+	// the sky environment, AO, UI and post, which must never soften.
+	void* m_worldSampler = nullptr;    // id<MTLSamplerState>
+	// The finest mip level m_materialSampler and m_worldSampler let through (texture
+	// quality, see IRenderer::TextureMinLodForQuality). 0 = all levels, as built.
+	float m_textureMinLod = 0.0f;
+	// Rebuilds both samplers when the pushed texture quality changes their clamp.
+	void  ApplyTextureQuality();
 	void* m_noiseTexture    = nullptr; // id<MTLTexture>, 3D R16 value noise (sky)
 	void* m_noiseSampler    = nullptr; // id<MTLSamplerState>, linear + repeat
 	void* m_skyEnvCube      = nullptr; // id<MTLTexture>, baked skyColor IBL cubemap
@@ -861,6 +970,11 @@ private:
 	void* m_thumbUIColorTex = nullptr; // id<MTLTexture> (retained), BGRA8
 	void* m_thumbUIDepthTex = nullptr; // id<MTLTexture> (retained)
 	int   m_thumbUISize     = 0;
+	// RenderUIPreview's targets, one per slot (IRenderer::kUIPreviewSlots): the
+	// swapchain format for the same reason as the thumbnail target above, plus
+	// the depth attachment the UI pipelines declare.
+	struct UIPreviewTarget { void* color = nullptr; void* depth = nullptr; int w = 0, h = 0; };
+	UIPreviewTarget m_uiPreview[IRenderer::kUIPreviewSlots];
 	// Unskinned mesh pipeline shared by the mesh thumbnails and by materials that
 	// have no node graph (built-in PBR): the counterpart of m_skelPreviewPipeline
 	// with the bone buffers removed and a metallic/roughness-driven highlight.
@@ -1000,6 +1114,9 @@ private:
 	bool  m_taaHistoryValid = false;  // false after resize / camera jump → first frame takes current only
 	uint32_t  m_taaFrameIndex = 0;    // drives the Halton sequence
 	glm::vec2 m_taaJitter{0.0f};      // this frame's offset, NDC units
+	float     m_texMipBias = 0.0f;    // texture mip bias while MetalFX upscales (scene albedo + HE_TEX_BIAS), 0 otherwise
+	int       m_texMipBiasW = 0;      // the scene width it was set for: any other pass (stills, previews, fog grid) reads 0
+	float     TexMipBias(int width) const { return width == m_texMipBiasW ? m_texMipBias : 0.0f; }
 	glm::mat4 m_taaPrevViewProj{1.0f};// LAST frame's UNJITTERED view-proj (velocity + reprojection)
 	// Per-entity world transform of the LAST frame. Kept HERE and not in the
 	// extractor because the extractor runs more than once per frame — advancing
@@ -1030,10 +1147,16 @@ private:
 	// what Apple's model expects, and it means the tonemap then runs at output
 	// resolution. Falls back to our TAA when the device or OS lacks it.
 	bool  m_mfxSupported = false;  // queried once, at Initialize
-	void* m_mfxScaler    = nullptr; // id<MTLFXTemporalScaler>
+	void* m_mfxScaler    = nullptr; // id<MTLFXTemporalScaler>, or the id<MTLFXSpatialScaler> (m_mfxSpatial)
 	void* m_mfxOutput    = nullptr; // id<MTLTexture>, HDR at OUTPUT size
+	// The tonemap pass that reads the upscaled image is output-sized, but m_hdrDepth is scene-sized and a render pass
+	// is clipped to its smallest attachment: it draws into the corner only. Its (DontCare) depth is this one.
+	void* m_mfxDepth     = nullptr; // id<MTLTexture>, output size, memoryless where the GPU can
 	int   m_mfxInW = 0, m_mfxInH = 0, m_mfxOutW = 0, m_mfxOutH = 0;
 	bool  m_mfxReset = true;        // true = discard history (resize, mode switch)
+	// The spatial scaler stands in where the temporal one cannot be made (it stops at 3x per axis; render scale goes down
+	// to 1/4): FSR 1's rung of the chain. It needs no jitter and no history, so the frame is rendered unjittered.
+	bool  m_mfxSpatial = false;
 	bool  MetalFxActive() const;
 	void  EnsureMetalFX(int inW, int inH, int outW, int outH);
 	void  DestroyMetalFX();
@@ -1042,6 +1165,28 @@ private:
 	// caller then tonemaps the un-upscaled image as before).
 	void* EncodeMetalFX(void* cmdBuf, void* sourceHdr, int inW, int inH, int outW, int outH);
 
+	// ── MetalFX frame interpolation (macOS 26, the game window) ──────────────
+	// The temporal scaler's upscaled HDR of this frame and of the one before give a frame in between; it is shown first
+	// and the real one half a refresh later, so two drawables go out per rendered frame. Only the scene is interpolated:
+	// the in-game UI is drawn onto both images afterwards, at its own place. Needs the display's sync (the second present
+	// waits for the next refresh; without it both would land in one) and the temporal scaler.
+	bool  m_mfxFrameGen   = false;  // queried once: macOS 26 + a device that interpolates
+	int   m_frameGenWanted = 1;     // SetFrameGeneration: frames shown per rendered one, 1 = off
+	void* m_mfxInterp     = nullptr; // id<MTLFXFrameInterpolator>, made for the current scaler
+	void* m_mfxPrev       = nullptr; // id<MTLTexture>, the previous frame's upscaled HDR (swapped with m_mfxOutput)
+	void* m_mfxGen        = nullptr; // id<MTLTexture>, the interpolated HDR
+	void* m_fgLdr         = nullptr; // id<MTLTexture>, the interpolated frame tonemapped (what the first present shows)
+	bool  m_mfxFgReset    = true;   // no previous frame yet: the interpolator starts without history
+	double m_fgLastTime   = 0.0;    // CACurrentMediaTime of the last interpolated frame, for deltaTime
+	uint64_t m_fgRendered = 0, m_fgGenerated = 0;      // real frames drawn / generated frames shown since FG went on
+	std::shared_ptr<std::atomic<uint64_t>> m_fgPresented = std::make_shared<std::atomic<uint64_t>>(0);   // drawables the display took
+	bool  FrameGenWanted() const;
+	void  DestroyMetalFxInterp();
+	// Interpolates between this frame's upscaled HDR (m_mfxOutput, just written by the scaler) and the previous one
+	// (m_mfxPrev); returns the HDR of the frame in between, or null (the frame then shows only the real image). The two
+	// swap afterwards, so the next frame's scaler writes into the older one.
+	void* EncodeMetalFxInterpolate(void* cmdBuf, int inW, int inH, int outW, int outH);
+
 	void* m_smaaPipeline   = nullptr; // id<MTLRenderPipelineState> — AA = SMAA
 	void* m_aaBlitPipeline = nullptr; // id<MTLRenderPipelineState> — AA = Off
 	void* m_ldrColor     = nullptr; // id<MTLTexture> (retained), tonemap out / FXAA in
@@ -1049,7 +1194,22 @@ private:
 	int   m_ldrH         = 0;
 	void  EnsureLdrTarget(int width, int height);
 	void  DestroyLdrTarget();
-	void  EncodeFxaa(void* renderEncoder, int width, int height); // FXAA of m_ldrColor
+	void  EncodeFxaa(void* renderEncoder, int width, int height, void* ldrOverride = nullptr); // FXAA of m_ldrColor (or ldrOverride)
+	// FSR 1 (EASU + RCAS) for render scale < 1 without MetalFX (topic 356, the 30.11. contract): the AA slot writes the
+	// render-size m_fsr1In, EASU scales it into the display-size m_fsr1Easu, RCAS takes the AA slot's place before the UI.
+	// AMD's GLSL, translated to MSL at first use (he::shaderc); without the translator the old bilinear stretch stays.
+	void* m_fsr1EasuPipeline = nullptr; // id<MTLRenderPipelineState>, no depth (its own pass)
+	void* m_fsr1RcasPipeline = nullptr; // id<MTLRenderPipelineState>, the AA slot's attachments (colour + depth)
+	void* m_fsr1Sampler      = nullptr; // id<MTLSamplerState>, linear clamp (EASU gathers, RCAS fetches)
+	bool  m_fsr1Tried        = false;   // one translate/compile attempt per run
+	void* m_fsr1In   = nullptr;         // id<MTLTexture>, render size, the anti-aliased LDR
+	void* m_fsr1Easu = nullptr;         // id<MTLTexture>, display size, EASU's output
+	int   m_fsr1InW = 0, m_fsr1InH = 0, m_fsr1OutW = 0, m_fsr1OutH = 0;
+	bool  EnsureFsr1Pipelines();
+	void  EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH);
+	void  DestroyFsr1Targets();
+	void  EncodeFsr1(void* cmdBuf, int renderW, int renderH, int displayW, int displayH); // AA slot → m_fsr1In → EASU
+	void  EncodeFsr1Rcas(void* renderEncoder);                                          // RCAS of m_fsr1Easu
 
 	// ── In-Game UI (2D canvas elements, drawn after FXAA) ───────────────────
 	void* m_uiPipeline = nullptr; // id<MTLRenderPipelineState>
@@ -1343,14 +1503,18 @@ private:
 		glm::vec4 autoWet{0.0f};   // auto only — HE::GiLandscape::autoWet / autoSlope / autoSnow
 		glm::vec4 autoSlope{0.0f};
 		glm::vec4 autoSnow{0.0f};
+		// Drawn from the RVT: the consumer's RvtVolumeA/B (RvtLookup.h; rvtB.w = mip count, 0 = not from pages). The table
+		// is bound per entry at the kernels' rvtTables slot, the pools beside it.
+		glm::vec4 rvtA{0.0f};
+		glm::vec4 rvtB{0.0f};
 	};
-	static_assert(sizeof(GILandGpu) == 64 + 8 * 16, "must match the MSL GILand layout");
+	static_assert(sizeof(GILandGpu) == 64 + 10 * 16, "must match the MSL GILand layout");
 	void* m_giLandBuf         = nullptr; // id<MTLBuffer> (retained), rebuilt per frame
 	void* m_giInstanceLandBuf = nullptr; // id<MTLBuffer> (retained), HW per-instance index
 	// Packs RenderWorld::landscapes into m_giLandBuf and returns how many made it
 	// (capped at HE::kGiMaxLandscapes); `outWeightTex` receives each one's
 	// weightmap texture in the same order, for the kernel's texture array.
-	int BuildGILandscapeTable(std::vector<void*>& outWeightTex);
+	int BuildGILandscapeTable(std::vector<void*>& outWeightTex, std::vector<void*>* outRvtTables = nullptr);
 	std::unordered_map<HE::UUID, GISwBlasRange> m_giSwBlasCache;
 	std::vector<HE::GiBvhNode>     m_giSwNodesCpu;
 	std::vector<HE::GiBvhTriangle> m_giSwTrisCpu;
@@ -1476,6 +1640,15 @@ private:
 	// InvalidateMaterial retires the texture and drops the entry.
 	std::unordered_map<HE::UUID, void*>    m_materialTexCache;
 	std::unordered_map<std::string, void*> m_graphTexCache; // node-graph textures by UUID/path key
+	// Runtime Virtual Texture (Thema 333): the big texture arrays of a landscape material are read by the page pass only once its
+	// landscape is drawn from the pool, so they sit idle in VRAM (~770 MB for the Mix material). When no normal frame and no
+	// page frame has touched an array of >= 64 MB for HE_RVT_ARRAY_IDLE_S seconds (default 20, 0 = never) it is released
+	// and reloaded on its next use (the first page after a long pause pays the reload). Keyed like m_graphTexCache.
+	struct GraphTexUse { double normal = 0.0, page = 0.0; };
+	std::unordered_map<std::string, GraphTexUse> m_graphTexUse;
+	double m_graphTexEvictAt = 0.0;
+	bool   m_logAfterArrayRelease = false;   // log the device's size once the retired arrays are really gone
+	void   EvictIdleGraphArrays();
 	uint64_t m_graphTexMissEpoch = 0; // contentEpoch its nullptr misses were taken at (HE::forgetGraphTextureMisses)
 	std::unordered_map<std::string, void*> m_uiTexCache;    // UI quad images, same keys, never sRGB
 
@@ -1568,6 +1741,32 @@ private:
 	void  SimulateGpuParticles(void* cmdBuf);                            // compute dispatch
 	void  DrawGpuParticles(void* renderEncoder, const glm::mat4& viewProj,
 	                       const glm::vec3& camPos);                     // billboard draw
+
+	// ── World-scale landscape (Thema 326, step 2 part B) ─────────────────────
+	// EncodeScene asks the application's provider (IRenderer::SetLandscapeProvider) once for the frame of the camera the scene pass rasterises
+	// with, and EncodeLandscape encodes it into that pass, after the skinned meshes and before the sky. Forward geometry: no shadows, SSAO or GI, not in the G-buffer.
+	void EncodeLandscape(void* renderEncoder, const glm::mat4& viewProj, HE::LandscapeRenderFrame& frame);
+	// SetRvtTileGround: the consumer and the absolute XZ rectangle its pages cover. TakeRvtTilePatches moves the frame's patches that
+	// lie wholly inside into `inside` (drawn with the consumer); false: none, or the consumer cannot be drawn now.
+	HE::UUID   m_tileRvtConsumer{};
+	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
+	float      m_tileRvtNearM = 0.0f;   // patches nearer than this keep the ground's own material (native near view)
+	bool TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside);
+	GpuMesh  m_giLandMesh;                       // the tile landscape's GI height clipmap as a mesh with its BLAS (EncodeGIAccelBuild)
+	uint64_t m_giLandMeshVersion = 0;            // GiHeightfield::version it was made from
+	HE::UUID m_landscapeMaterialLoadTried{};     // the group material this renderer tried to load from its path
+	bool EnsureLandscape();
+	static constexpr int kLandscapePassKinds = 5;   // shadow, GI pre-pass, SSAO position, SSAO position + normal + depth, velocity
+	void EncodeLandscapePass(void* renderEncoder, const glm::mat4& clip, int kind, const glm::mat4& aux0 = glm::mat4(1.0f), const glm::mat4& aux1 = glm::mat4(1.0f));
+	void* m_landscapePassPipeline[kLandscapePassKinds] = {};   // the ground's vertex stage for each of those targets
+	bool  m_landscapePassTried[kLandscapePassKinds] = {};
+	void* GetOrBuildLandscapeMaterialPipeline(const HE::UUID& materialId, bool gbuffer = false);
+	void* BindLandscapeMaterial(void* renderEncoder, const HE::LandscapeRenderFrame& frame, bool gbuffer, const HE::UUID* use = nullptr);
+	bool  EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4& viewProj);
+	bool  m_landscapeInGBuffer = false;          // this frame's G-buffer pass drew the ground: the scene pass does not draw it again
+	std::unordered_map<uint64_t, void*> m_landscapeMaterialPipelines;   // key = the material's shader key, salted; null = does not build
+	MetalLandscape m_landscape;
+	bool           m_landscapeFailed = false;   // init failed once: not tried again
 
 	MetalShaderManager m_shaderManager;
 };

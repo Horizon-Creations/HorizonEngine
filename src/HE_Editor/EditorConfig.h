@@ -28,6 +28,16 @@ struct EditorConfig
 	bool KeepCPUAssetsInfoAcknowledged = false;
 	int  ContentBrowserRefreshRate = 60;
 
+	// Importing a static mesh also writes its Auto-LOD chain (inside the mesh's file;
+	// Importer::setAutoLodOnImport, AutoLod.h). Off: it makes every import slower.
+	bool AutoLodOnImport = false;
+
+	// The baked far landscape (the pictures a landscape's distant chunks draw with,
+	// LandscapeFarBake.h) in the editor: 0 Off (only the export bakes), 1 Manual (the
+	// Bake button in Landscape ▸ Setup), 2 Automatic (after a landscape was left
+	// alone for a few seconds).
+	int LandscapeFarBake = 1;
+
 	// Content browser tree-panel width (-1 = auto on first frame)
 	float CbTreeWidth = -1.0f;
 
@@ -190,6 +200,11 @@ struct EditorConfig
 	int   AntiAliasing        = 1;
 	float AASharpness         = 0.35f; // temporal modes only
 	float RenderScale         = 1.0f;  // < 1 upscales, > 1 supersamples
+	// The packaged game's frame generation until the player chooses (Rendering.<Tech>.FrameGen.setMode): frames shown per
+	// rendered one, 1 = off. Needs FSR or DLSS as the AA; the editor viewport never generates frames.
+	int   FrameGeneration     = 1;
+	// NVIDIA dynamic multi frame generation (DLSS): the multiplier follows the display's rate, FrameGeneration the most.
+	bool  FrameGenerationDynamic = false;
 	bool  SpecularAA          = true;  // roughness regularization (shading aliasing)
 	float SpecularAAStrength  = 1.0f;
 
@@ -197,6 +212,9 @@ struct EditorConfig
 	// instead of the CPU pool. Default on; the backend's supportsGpuParticles gates it
 	// (GL + Metal = yes, so it's the path used unless the user turns it off).
 	bool  GpuParticles  = true;
+	// The VFX quality (Settings::Graphics, area VFX): the share of every emitter's and
+	// the weather's particles that is drawn. 1 = all of them (High, Ultra).
+	float ParticleDensity = 1.0f;
 
 	// Weather sounds (rain, wind, thunder …) in the edit-mode viewport, not just in
 	// Play. On by default — the weather is part of the scene you are editing, and
@@ -223,6 +241,12 @@ struct EditorConfig
 	// default until it has run on real scenes for a while (a culler bug makes
 	// things vanish, and that is the worse failure).
 	bool  OcclusionCulling = false;
+
+	// Runtime Virtual Textures (RVT 2.0, Thema 335): the ONE global switch. On: an RVT Write node paints its inputs into
+	// pages and the RVT Read node reads them. Off (or a backend that cannot hold a virtual texture): the Write node is
+	// skipped and the Read node is replaced by the expressions that feed the Write node, the graph computes directly. The
+	// export follows it. HE_RVT=1/0 in the environment overrides it (RvtLandscape::wanted).
+	bool  RuntimeVirtualTextures = false;
 
 	// Screen-space reflections (pushed each frame via SetSSRSettings). v1 only
 	// effective on Metal in the deferred render path; supportsScreenSpaceReflections
@@ -255,6 +279,13 @@ struct EditorConfig
 	// actually made of is to look with it gone. Flip the checkbox in Preferences
 	// (or this default) to bring it back.
 	bool  GIReflBlur           = false;
+
+	// Asset detail, 0 Low / 1 Medium / 2 High (High = full detail = the engine's
+	// behaviour before these existed). Part of the quality presets
+	// (HE::QualityPreset, ProjectSettings.h); a backend or system that does not
+	// act on a level yet ignores it, see docs/engine-quality-settings-*.md.
+	int   TextureQuality       = 2;
+	int   MaterialQuality      = 2;
 
 	// NOTE: environment / sky settings (day-night, sun, moon, clouds, fog, night
 	// sky, wind) are scene data now — they live on the World root entity as an

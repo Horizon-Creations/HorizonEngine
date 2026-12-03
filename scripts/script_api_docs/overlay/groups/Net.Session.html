@@ -1,0 +1,69 @@
+          <p>
+            Multiplayer: one machine <strong>hosts</strong> and is the authority, the
+            others <strong>join</strong> as clients and play in the host's world. The
+            session is here; who owns an entity and the replicated variables are
+            <a href="#Net-Replication">Net.Replication</a>, remote calls
+            <a href="#Net-Rpc">Net.Rpc</a>. Players are <code>Engine.Player</code>
+            handles, the same object the Gameplay functions and the input events hand
+            out: <code>player:name()</code>, <code>player:ping()</code>,
+            <code>player:kick(reasonCode)</code>. The session's events reach every
+            script: <code>onSessionStarted(self)</code>,
+            <code>onSessionEnded(self)</code>, <code>onConnected(self)</code>,
+            <code>onDisconnected(self, reason)</code> (an
+            <code>Engine.Net.Session.DisconnectReason</code>),
+            <code>onPlayerJoined(self, player)</code>,
+            <code>onPlayerLeft(self, player)</code> and
+            <code>onLanSessionsChanged(self)</code>.
+          </p>
+          <ul>
+            <li>
+              <strong>Hosting.</strong> <code>host(port, name)</code> answers
+              <code>true</code> once the socket is open; the status is Hosting at once
+              and the host's scripts get <code>onSessionStarted</code>. Port 0 takes
+              the project's Default port (Project Settings, Game, Multiplayer, 47824 in
+              a new project). If that is 0 as well the system picks one, and nothing
+              reads it back, so a game that tells joiners its port hosts on a fixed one.
+              Hosting again while a session runs ends it first.
+            </li>
+            <li>
+              <strong>Joining.</strong> <code>joinDirect(address, port, code,
+              name)</code> answers <code>true</code> when the attempt has started
+              (status Connecting); <code>false</code> for port 0 or above 65535, and
+              <code>joinLan</code> for an index with no LAN entry. The client's scripts
+              get <code>onConnected</code> once the whole world has arrived (status
+              Joined), the host's get <code>onPlayerJoined(player)</code>. Time an
+              attempt out yourself, as
+              <a href="#ex-Net-Session-joinDirect">the lobby example</a> does.
+            </li>
+            <li>
+              <strong>LAN browsing</strong> needs the system's permission to use the
+              local network. Without it (macOS asks per application) every list stays
+              empty; <code>joinDirect</code> keeps working.
+            </li>
+            <li>
+              <strong>Leaving and being removed.</strong> <code>leave()</code> ends the
+              session on this machine, sends <code>onSessionEnded</code> and puts the
+              status back to Idle. A client that is removed or loses the host gets
+              <code>onDisconnected(reason)</code> and status Failed, and no
+              <code>onSessionEnded</code>. A kick with anti-cheat off only closes the
+              connection, so the client sees a lost connection; with anti-cheat on it is
+              told first and sees Kicked and “Removed from the session.”. The host's
+              scripts get <code>onPlayerLeft(player)</code>, by which time the player's
+              name is already empty.
+            </li>
+          </ul>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr><th>Function</th><th>Offline</th><th>Host</th><th>Client</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>status</code></td><td>Idle</td><td>Hosting</td><td>Connecting, then Joined; Failed after losing the host</td></tr>
+                <tr><td><code>isAuthority</code> / <code>isClient</code></td><td><code>true</code> / <code>false</code></td><td><code>true</code> / <code>false</code></td><td><code>false</code> / <code>true</code></td></tr>
+                <tr><td><code>playerCount</code> / <code>playerAt</code></td><td>1 / this machine's player</td><td>everybody, in join order</td><td>1: a client knows only itself</td></tr>
+                <tr><td><code>playerName</code></td><td><code>""</code></td><td>every player's</td><td>only its own</td></tr>
+                <tr><td><code>ping</code></td><td>0</td><td>round trip to each client, ms</td><td>always 0</td></tr>
+                <tr><td><code>sessionId</code> / <code>joinCode</code></td><td><code>""</code></td><td>8 / 26 characters</td><td><code>""</code> / <code>""</code></td></tr>
+              </tbody>
+            </table>
+          </div>

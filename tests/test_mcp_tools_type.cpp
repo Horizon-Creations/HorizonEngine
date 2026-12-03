@@ -737,7 +737,7 @@ TEST_CASE("Two definitions with one display name are reported, not refused")
 	REQUIRE_MESSAGE(!a.isError, codeOf(a));
 	CHECK_FALSE(a.content.contains("nameCollision"));
 
-	// The second one generates the same `horizon.enums.Loadout` / C++ symbol.
+	// The second one generates the same `Engine.Scripting.HorizonCode.enums.Loadout` / C++ symbol.
 	// The panel warns and saves anyway — a file has to be nameable before it can
 	// be renamed — so this reports rather than refuses.
 	const ToolResult b = f.call("type_field_set", json{

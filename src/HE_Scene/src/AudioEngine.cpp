@@ -577,6 +577,13 @@ struct BusData
     // so the fader's value has to live here or a mute would forget it.
     float          volume  = 1.0f;
     bool           muted   = false;
+    // The player's setting (Engine::Settings::Audio), a second factor on the
+    // fader: a script's fade and the menu slider no longer overwrite each other.
+    float          playerGain = 1.0f;
+    // The game's runtime value (Engine::Audio::Mixer): ducking and fades, never
+    // saved, a third factor so it overwrites neither the project nor the player.
+    float          runtimeGain = 1.0f;
+    float          effective() const { return muted ? 0.0f : volume * playerGain * runtimeGain; }
     // The bus's EQ as last set (setBusEq compares against it, so the mixer
     // re-applying the project every frame costs a compare), whether it is
     // filtering, and the node that runs it once there has been one.
@@ -603,6 +610,10 @@ struct AudioEngine::Impl
     // carries 0 while muted.
     float masterVolume = 1.0f;
     bool  masterMuted  = false;
+    float masterPlayerGain = 1.0f;   // the player's master setting, as BusData::playerGain
+    float masterRuntimeGain = 1.0f;  // the game's runtime master, as BusData::runtimeGain
+    float masterEffective() const
+    { return masterMuted ? 0.0f : masterVolume * masterPlayerGain * masterRuntimeGain; }
 
     // The optional Steam Audio spatialiser (SteamAudio.h). `spatialRequested` is
     // what the project/UI asked for, `spatialActive` what is really running: they
@@ -706,7 +717,67 @@ void AudioEngine::setBusVolume(const std::string& name, float volume)
     BusData& bus = *it->second;
     bus.volume = volume < 0.0f ? 0.0f : volume;
     // A muted bus stays silent; the new value is what unmute restores.
-    if (!bus.muted) ma_sound_group_set_volume(&bus.group, bus.volume);
+    ma_sound_group_set_volume(&bus.group, bus.effective());
+}
+
+void AudioEngine::setBusPlayerGain(const std::string& name, float gain)
+{
+    if (!m_initialized) return;
+    auto it = m_impl->buses.find(name);
+    if (it == m_impl->buses.end() || !it->second->groupOk) return;
+    it->second->playerGain = gain < 0.0f ? 0.0f : gain;
+    ma_sound_group_set_volume(&it->second->group, it->second->effective());
+}
+
+void AudioEngine::setMasterPlayerGain(float gain)
+{
+    if (!m_initialized) return;
+    m_impl->masterPlayerGain = gain < 0.0f ? 0.0f : gain;
+    ma_engine_set_volume(&m_impl->engine, m_impl->masterEffective());
+}
+
+void AudioEngine::resetPlayerGains()
+{
+    if (!m_initialized) return;
+    for (auto& [name, bus] : m_impl->buses)
+        if (bus->groupOk) { bus->playerGain = 1.0f; ma_sound_group_set_volume(&bus->group, bus->effective()); }
+    setMasterPlayerGain(1.0f);
+}
+
+void AudioEngine::setBusRuntimeGain(const std::string& name, float gain)
+{
+    if (!m_initialized) return;
+    auto it = m_impl->buses.find(name);
+    if (it == m_impl->buses.end() || !it->second->groupOk) return;
+    it->second->runtimeGain = gain < 0.0f ? 0.0f : gain;
+    ma_sound_group_set_volume(&it->second->group, it->second->effective());
+}
+
+float AudioEngine::getBusRuntimeGain(const std::string& name) const
+{
+    if (!m_initialized) return 1.0f;
+    auto it = m_impl->buses.find(name);
+    return it == m_impl->buses.end() || !it->second->groupOk ? 1.0f : it->second->runtimeGain;
+}
+
+void AudioEngine::setMasterRuntimeGain(float gain)
+{
+    if (!m_initialized) return;
+    m_impl->masterRuntimeGain = gain < 0.0f ? 0.0f : gain;
+    ma_engine_set_volume(&m_impl->engine, m_impl->masterEffective());
+}
+
+float AudioEngine::getMasterRuntimeGain() const
+{
+    return m_initialized ? m_impl->masterRuntimeGain : 1.0f;
+}
+
+void AudioEngine::resetRuntimeGains()
+{
+    if (!m_initialized) return;
+    for (auto& [name, bus] : m_impl->buses)
+        if (bus->groupOk) { bus->runtimeGain = 1.0f; ma_sound_group_set_volume(&bus->group, bus->effective()); }
+    setMasterRuntimeGain(1.0f);
 }
 
 float AudioEngine::getBusVolume(const std::string& name) const
@@ -764,7 +835,7 @@ void AudioEngine::setBusMuted(const std::string& name, bool muted)
     BusData& bus = *it->second;
     if (bus.muted == muted) return;
     bus.muted = muted;
-    ma_sound_group_set_volume(&bus.group, muted ? 0.0f : bus.volume);
+    ma_sound_group_set_volume(&bus.group, bus.effective());
 }
 
 bool AudioEngine::isBusMuted(const std::string& name) const
@@ -777,7 +848,7 @@ void AudioEngine::setMasterVolume(float volume)
 {
     if (!m_initialized) return;
     m_impl->masterVolume = volume < 0.0f ? 0.0f : volume;
-    if (!m_impl->masterMuted) ma_engine_set_volume(&m_impl->engine, m_impl->masterVolume);
+    ma_engine_set_volume(&m_impl->engine, m_impl->masterEffective());
 }
 
 float AudioEngine::getMasterVolume() const
@@ -790,7 +861,7 @@ void AudioEngine::setMasterMuted(bool muted)
 {
     if (!m_initialized || m_impl->masterMuted == muted) return;
     m_impl->masterMuted = muted;
-    ma_engine_set_volume(&m_impl->engine, muted ? 0.0f : m_impl->masterVolume);
+    ma_engine_set_volume(&m_impl->engine, m_impl->masterEffective());
 }
 
 bool AudioEngine::isMasterMuted() const
@@ -1506,6 +1577,23 @@ void AudioEngine::setSoundLooping(uint64_t handle, bool loop)
     auto it = m_impl->sounds.find(handle);
     if (it == m_impl->sounds.end() || !it->second->soundOk) return;
     ma_sound_set_looping(&it->second->sound, loop ? MA_TRUE : MA_FALSE);
+}
+
+bool AudioEngine::isSoundLooping(uint64_t handle) const
+{
+    auto it = m_impl->sounds.find(handle);
+    return it != m_impl->sounds.end() && it->second->soundOk && ma_sound_is_looping(&it->second->sound);
+}
+
+bool AudioEngine::getSoundPosition(uint64_t handle, float& x, float& y, float& z) const
+{
+    auto it = m_impl->sounds.find(handle);
+    if (it == m_impl->sounds.end() || !it->second->soundOk || !it->second->spatial) return false;
+    // setSoundPosition writes the miniaudio sound in both paths (the binaural
+    // node only mirrors it), so the sound is the one place to read it back.
+    const ma_vec3f p = ma_sound_get_position(&it->second->sound);
+    x = p.x; y = p.y; z = p.z;
+    return true;
 }
 
 void AudioEngine::setSoundVolume(uint64_t handle, float volume)

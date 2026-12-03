@@ -1,0 +1,46 @@
+mean |horizontal neighbour difference|, lower third of the picture (camera 0.4 m up, pitch -2.3 deg)
+backend   state    0 km   8.7 km   45 km
+OpenGL    before    3.40    2.85   19.33
+OpenGL    after     3.49    2.64    4.64
+Vulkan    before    3.48    3.77   19.39
+Vulkan    after     3.47    3.46    4.63
+D3D11     before    3.53    3.71   15.23
+D3D11     after     3.51    3.55    4.82
+D3D12     before    3.48    3.64   15.55
+D3D12     after     3.41    3.50    4.76
+
+origin snap (D3D12, 45 km, two frames 0.1 m apart; mean abs difference): across the 256 m boundary 4.11 / 8.53 (far / near ground), beside it 4.21 / 8.46
+
+Metal (Apple M5, macOS 27.2.1, 2026-11-28), editor frame dump 1280x720, HE_DUMP_AUTOLAND=1 (shipped M_AutoLandscape, 512 m witness
+landscape moved out along X with HE_DUMP_AUTOLANDX), HE_RVT=0, camera 0.4 m up, pitch -2.3 deg, looking along -Z, a puddle in the
+lower third. Same measure: mean |horizontal neighbour difference| of the lower third, 8 bit, mean of R, G, B.
+A different scene from the rows above (the owner's project): compare before with after, not Metal with the other backends.
+backend   state                 0 km   8.7 km   45 km
+Metal     before (c5e7fe800)    3.28    6.17   11.35
+Metal     after  (f826141ea)    3.23    3.77    3.71
+
+origin snap (Metal, 45 km, two frames 0.1 m apart along X; mean abs difference, middle sixth / lower third of the picture):
+across the heOrgS boundary at x = 44928: 6.74 / 16.45, beside it (x = 44921): 6.35 / 17.00; the same pose twice: 0.22 / 0.22
+repeat (Metal): HE_RVT=0 HE_HIDDEN_WINDOW=1 HE_DUMP_PATH=x.bmp HE_DUMP_QUIT=1 HE_DUMP_SKYTEST=1 HE_DUMP_RHI=Metal HE_DUMP_AUTOLAND=1
+  HE_DUMP_AUTOLANDSIZE=512 HE_DUMP_AUTOLANDX=<0|8700|45000> HE_DUMP_CAMX=<X-150> HE_DUMP_CAMY=300.4 HE_DUMP_CAMZ=<170|-10|140>
+  HE_DUMP_PITCH=-2.3 HE_DUMP_YAW=0 HE_DUMP_TOD=0.5 HE_DUMP_FRAMES=12 HE_DUMP_SETTLEMS=300 HorizonEditor
+
+Metal, second pass (same machine, same scene and measure; the tree of this commit):
+wet ground (HE_DUMP_WETNESS=1, RVT off):        0 km 3.31   45 km 3.40   (wetness 0 vs 1 at 45 km differ by 24.98 / 14.88)
+RVT on (HE_RVT=1, FRAMES=40, SETTLEMS=100):     0 km 3.40   8.7 km 3.92   45 km 3.80   (RVT off, same run: 3.26 / 3.77 / 3.69)
+RVT on, before the near-ground fix:             0 km 0.03   45 km 0.02   (white ground, not a pass)
+pages only (HE_RVT_NATIVE_NEAR=0, CAMY=330, PITCH=-35): 0 km 0.99   45 km 1.03   (RVT off, same pose: 3.28 / 3.52)
+existing witness HE_DUMP_RVTDRIVER=1 (128 m, from above): pages vs own material mean 1.95 / 255 (c5e7fe800: 1.98)
+engine water, old bake vs regenerated Water.hasset (HE_DUMP_WATERTEST=1): mean difference 0.14 / 0.07
+a dump with RVT on logs "frame dump with the Runtime Virtual Texture: active after N tick(s), M page(s) painted"
+RVT on vs RVT off, 45 km, same settle settings (FRAMES=40, SETTLEMS=100): both 3.80, mean difference 0.01 / 0.01
+  (the same pose twice: 0.02 / 0.02): the near chunks draw exactly what RVT off draws
+origin snap with RVT on (45 km, 0.1 m apart along X): across x = 44928 6.94 / 16.96, beside it (x = 44921) 6.44 / 17.33
+
+Windows, RVT near ground (NN-WS03, RTX 4070, 2026-11-28; the Metal command above with HE_RVT=1, FRAMES=40, SETTLEMS=100):
+same measure, lower third; RVT on / mean difference to RVT off (same binary, same pose), identical on all four backends to 0.01:
+OpenGL, Vulkan, D3D11, D3D12:   0 km 2.31 / 0.00   8.7 km 2.76 / 0.00   45 km 3.03 / 0.00
+negative control (D3D12, 0 km, the swap loop without SetRvtNearMaterial): grain 0.03, mean value 207 against 120, difference to
+  RVT off 86.73 (the white ground); the log says "active after 7 tick(s), 55 page(s) painted" in every RVT run
+pages only (D3D12, HE_RVT_NATIVE_NEAR=0, 0 km): grain 0.06, difference to RVT off 7.91
+engine water, regenerated Water.hasset (HE_DUMP_WATERTEST=1): draws on all four, 0 errors (windows-water-4-backends.jpg)

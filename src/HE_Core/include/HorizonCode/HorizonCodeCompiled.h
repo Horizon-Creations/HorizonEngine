@@ -115,7 +115,7 @@ public:
     // on one platform and nowhere else. Default null = "not any generated class".
     virtual const void* classTag() const { return nullptr; }
     // The engine base class this one derives from (HorizonCode.h engineClasses):
-    // "Entity", "PlayerCharacter", "PlayerController", … The Runtime needs it to
+    // "Entity", "PlayerCharacter", "Player", … The Runtime needs it to
     // answer a Cast to a BASE class, which classTag cannot — that one is an
     // exact per-class address and knows nothing about a chain.
     //
@@ -167,15 +167,15 @@ public:
     virtual void onConstruct() { fireEvent("Construct", 0, Value{}); }
     virtual void onDestruct()  { fireEvent("Destruct", 0, Value{}); }
     virtual void onTick(float dt) { fireEvent("Tick", 0, Value::ofFloat(dt)); }
+    // The project's fixed step (Project Settings > Game), every object.
+    virtual void onFixedTick(float dt) { fireEvent("FixedTick", 0, Value::ofFloat(dt)); }
     virtual void onBeginPlay() { fireEvent("BeginPlay", 0, Value{}); }
     // Widget pointer/focus events.
     virtual void onClicked(int elem)    { fireEvent("OnClicked", elem, Value{}); }
     virtual void onPressed(int elem)    { fireEvent("OnPressed", elem, Value{}); }
     virtual void onReleased(int elem)   { fireEvent("OnReleased", elem, Value{}); }
-    virtual void onHovered(int elem)    { fireEvent("OnHovered", elem, Value{}); }
-    virtual void onUnhovered(int elem)  { fireEvent("OnUnhovered", elem, Value{}); }
-    virtual void onMouseEnter(int elem) { fireEvent("OnMouseEnter", elem, Value{}); }
-    virtual void onMouseLeave(int elem) { fireEvent("OnMouseLeave", elem, Value{}); }
+    virtual void onHoverEnter(int elem) { fireEvent("OnHoverEnter", elem, Value{}); }
+    virtual void onHoverExit(int elem)  { fireEvent("OnHoverExit", elem, Value{}); }
     virtual void onFocused(int elem)    { fireEvent("OnFocused", elem, Value{}); }
     virtual void onUnfocused(int elem)  { fireEvent("OnUnfocused", elem, Value{}); }
     // Widget value events — the argument is the new value.
@@ -223,9 +223,9 @@ public:
     // An entry in the menu bar was chosen; the argument is its id.
     virtual void onMenuItem(int elem, const std::string& id)
     { fireEvent("OnMenuItem", elem, Value::ofString(id)); }
-    // A second window closed; the argument is the id window.open handed back.
+    // A second window closed; the argument is its Window (the id Platform.Window.open handed back).
     virtual void onWindowClosed(int elem, int windowId)
-    { fireEvent("OnWindowClosed", elem, Value::ofInt(windowId)); }
+    { fireEvent("OnWindowClosed", elem, eventArgs({ windowValue(windowId) })); }
     // An HTTP request came back; the argument is its ticket, and the readers
     // say what the answer was.
     virtual void onHttpResponse(int elem, int ticket)
@@ -234,9 +234,9 @@ public:
     // the watch was.
     virtual void onFileChanged(int elem, const std::string& path)
     { fireEvent("OnFileChanged", elem, Value::ofString(path)); }
-    // A timer came due; the argument is the handle timer.after/every handed back.
-    virtual void onTimer(int elem, int handle)
-    { fireEvent("OnTimer", elem, Value::ofInt(handle)); }
+    // A timer came due; the argument is the Timer Core.Timer.after/every handed back.
+    virtual void onTimer(int elem, int timer)
+    { fireEvent("OnTimer", elem, eventArgs({ timerValue(timer) })); }
     // A link in a rich-text label. The argument is the link's id.
     virtual void onLinkClicked(int elem, const std::string& id)
     { fireEvent("OnLinkClicked", elem, Value::ofString(id)); }
@@ -253,12 +253,17 @@ public:
     virtual void onDragLeave(int elem) { fireEvent("OnDragLeave", elem, Value{}); }
     virtual void onDrop(int elem, const std::string& payload)
     { fireEvent("OnDrop", elem, Value::ofString(payload)); }
-    // An animation reached its target. The argument is the PROPERTY's name, not
-    // the element's: two animations on one element (fade it and slide it) end
-    // separately, and an event that could not say which one ended would be a
-    // "when it is done" that fires twice for two different things.
-    virtual void onAnimationFinished(int elem, const std::string& prop)
-    { fireEvent("OnAnimationFinished", elem, Value::ofString(prop)); }
+    // An animation reached its target. The argument is the PROPERTY (the engine
+    // enum UI.WidgetProperty), not the element: two animations on one element
+    // (fade it and slide it) end separately, and an event that could not say
+    // which one ended would be a "when it is done" that fires twice.
+    virtual void onAnimationFinished(int elem, int property)
+    {
+        Value p = Value::ofInt(property);
+        p.type = PinType::Enum;
+        p.typeName = "engine:UI.WidgetProperty";
+        fireEvent("OnAnimationFinished", elem, eventArgs({ p }));
+    }
     // A named clip from the widget's timeline ended. On the WIDGET (elem 0):
     // a clip belongs to the widget, not to any one element it moves.
     virtual void onClipFinished(const std::string& clip)
@@ -271,29 +276,51 @@ public:
     virtual void onWindowFocusChanged(bool focused)
     { fireEvent("OnWindowFocusChanged", 0, Value::ofBool(focused)); }
     // The anti-cheat made a report (or, on a client, the host sent a notice).
-    // The argument is the report TICKET; the anticheat.report* readers say
+    // The argument is the AntiCheatReport; Net.AntiCheat.AntiCheatReport.* say
     // what it holds. No element: it goes to the Game Instance, the level
     // script and the Entity the report names.
     virtual void onCheatDetected(int reportId)
-    { fireEvent("OnCheatDetected", 0, Value::ofInt(reportId)); }
-    // The multiplayer session's lifecycle (docs/gameplay-replication-plan.md
-    // §7.4). Int on the player events is the PlayerId, on OnDisconnected the
-    // reason code; no element on any of them — they belong to the Game Instance
-    // and the level script.
-    virtual void onPlayerJoined(int player)  { fireEvent("OnPlayerJoined", 0, Value::ofInt(player)); }
-    virtual void onPlayerLeft(int player)    { fireEvent("OnPlayerLeft",   0, Value::ofInt(player)); }
+    { fireEvent("OnCheatDetected", 0, eventArgs({ antiCheatReportValue(reportId) })); }
+    // The multiplayer session's lifecycle (Net.Session). The player events carry
+    // the Player handle (an object reference), OnDisconnected the enum
+    // Net.Session.DisconnectReason; no element on any of them — they belong to
+    // the Game Instance and the level script.
+    virtual void onPlayerJoined(int player)  { fireEvent("OnPlayerJoined", 0, Value::ofRef(static_cast<uint32_t>(player))); }
+    virtual void onPlayerLeft(int player)    { fireEvent("OnPlayerLeft",   0, Value::ofRef(static_cast<uint32_t>(player))); }
     virtual void onConnected()               { fireEvent("OnConnected",    0, Value{}); }
-    virtual void onDisconnected(int reason)  { fireEvent("OnDisconnected", 0, Value::ofInt(reason)); }
+    virtual void onDisconnected(int reason)
+    {
+        Value why = Value::ofInt(reason);
+        why.type = PinType::Enum;
+        fireEvent("OnDisconnected", 0, eventArgs({ why }));
+    }
     virtual void onSessionStarted()          { fireEvent("OnSessionStarted", 0, Value{}); }
     virtual void onSessionEnded()            { fireEvent("OnSessionEnded",   0, Value{}); }
+    virtual void onLanSessionsChanged()      { fireEvent("OnLanSessionsChanged", 0, Value{}); }
     // Level script lifecycle.
     virtual void onLevelLoaded()   { fireEvent("OnLevelLoaded", 0, Value{}); }
     virtual void onLevelUnloaded() { fireEvent("OnLevelUnloaded", 0, Value{}); }
     // Physics contacts on an Entity class; `other` is the other entity's id.
     virtual void onBeginOverlap(int other) { fireEvent("OnBeginOverlap", 0, Value::ofInt(other)); }
     virtual void onEndOverlap(int other)   { fireEvent("OnEndOverlap",   0, Value::ofInt(other)); }
-    virtual void onHit(int other)          { fireEvent("OnHit",          0, Value::ofInt(other)); }
-    virtual void onHitEnd(int other)       { fireEvent("OnHitEnd",       0, Value::ofInt(other)); }
+    // The public API's contact events (Physics.Body, Thema 360). The enter carries
+    // two values — the other entity and the Physics.Contact struct — and travels
+    // as eventArgs(); the exit carries the other entity.
+    virtual void onCollisionEnter(int other, const Value& contact)
+    { fireEvent("OnCollisionEnter", 0, eventArgs({ Value::ofInt(other), contact })); }
+    virtual void onCollisionExit(int other)
+    { fireEvent("OnCollisionExit", 0, Value::ofInt(other)); }
+    // World.Water's events: the entity, its speed through the surface, its centre.
+    virtual void onEnterWater(int entity, float speed, const glm::vec3& position)
+    { fireEvent("OnEnterWater", 0, eventArgs({ Value::ofInt(entity), Value::ofFloat(speed), Value::ofVec3(position) })); }
+    virtual void onLeaveWater(int entity, float speed, const glm::vec3& position)
+    { fireEvent("OnLeaveWater", 0, eventArgs({ Value::ofInt(entity), Value::ofFloat(speed), Value::ofVec3(position) })); }
+    // Physics.Joint's: the joint `a` owned (tied to `b`) broke.
+    virtual void onJointBroken(int a, int b)
+    { fireEvent("OnJointBroken", 0, eventArgs({ Value::ofInt(a), Value::ofInt(b) })); }
+    // Gameplay.Player's: the character (an object reference) it took over / lost.
+    virtual void onPossessed(int character)          { fireEvent("OnPossessed", 0, Value::ofRef(static_cast<uint32_t>(character))); }
+    virtual void onCharacterDestroyed(int character) { fireEvent("OnCharacterDestroyed", 0, Value::ofRef(static_cast<uint32_t>(character))); }
     // Animation notifies on an Entity class; the argument is the notify's name,
     // which is the whole of what one carries. No element: a notify belongs to the
     // entity being animated, not to any part of a widget.
@@ -303,6 +330,17 @@ public:
     { fireEvent("OnAnimationNotifyBegin", 0, Value::ofString(name)); }
     virtual void onAnimationNotifyEnd(const std::string& name)
     { fireEvent("OnAnimationNotifyEnd", 0, Value::ofString(name)); }
+    // Scripting.HorizonCode.watchVariable with this instance as the subscriber
+    // (a native class's, HcWatchEvents): `source` owns the variable (0 for the
+    // Game Instance). A graph hears its own changes through Notify on Change.
+    virtual void onVariableChanged(int source, const std::string& variable,
+                                   const Value& oldValue, const Value& newValue)
+    { (void)source; (void)variable; (void)oldValue; (void)newValue; }
+    // The native C++ object behind a native class (an Engine::Scripting::Object*),
+    // null for a generated class. Object::as<T>() and the watch's subscriber
+    // rule read it.
+    virtual void* nativeObject() { return nullptr; }
+    const void* nativeObject() const { return const_cast<CompiledInstance*>(this)->nativeObject(); }
 
     // ── Extract on Destruct (docs/state-driven-data-exchange-design.md §3.7) ─
     // Fill `out` with this class's extract struct and say true, or say false
@@ -364,8 +402,7 @@ CompiledPtr makeCompiled(Args&&... args)
                        CompiledDeleter{ [](CompiledInstance* p) { delete p; } });
 }
 
-// One row of the manifest the generated dylib exports (same pattern as
-// IGameLogic's C factory exports):
+// One row of the manifest the generated dylib exports:
 //
 //   extern "C" HE_GAME_API const HorizonCode::CompiledClassEntry*
 //       HE_HorizonCodeGenClasses(int* count, const char** engineVersion);
@@ -375,5 +412,23 @@ struct CompiledClassEntry
     CompiledInstance* (*create)();
     void              (*destroy)(CompiledInstance*);
 };
+
+// Native classes (Thema 360): a game library's C++ classes deriving from the
+// engine's classes (Engine::Gameplay::PlayerCharacter …) export the same rows:
+//
+//   extern "C" HE_GAME_API const HorizonCode::CompiledClassEntry*
+//       HE_NativeClasses(int* count, int* abi);
+//
+// `abi` must equal kNativeClassAbi, the layout of CompiledInstance and the
+// Engine:: class adapters it was built against. Bump it whenever either changes:
+// a library built against another layout would call through the wrong vtable.
+// 2: onAnimationFinished(int elem, int property), Context::elementHandle (backlog A).
+// 3: Object::onTimer(const Timer&), Physics::Contact::impulse (backlog C).
+// 4: Object::onCheatDetected(const AntiCheatReport&), Object::onFileChanged (step 10).
+// 5: Object::onTrayItem/onMenuItem/onWindowClosed(const Window&)/onWindowFocusChanged (Platform).
+// 6: CompiledInstance::onVariableChanged/nativeObject, Object::onVariableChanged (Scripting).
+// 7: EntityObject::onRep/onRemoteCall, Scope moved to Engine::Scripting::HorizonCode (item 13).
+// 8: CompiledInstance::onFixedTick, Object::onFixedTick (item 13 follow-up).
+inline constexpr int kNativeClassAbi = 8;
 
 } // namespace HorizonCode

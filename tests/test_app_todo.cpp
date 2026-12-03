@@ -2,8 +2,6 @@
 
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
-#include <Application/GameLoop.h>
-#include <IGameLogic.h>
 #include <Hpak/ProjectExporter.h>
 #include <nlohmann/json.hpp>
 
@@ -174,9 +172,9 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
                           const std::vector<HorizonCode::Value>& args)
             -> std::vector<HorizonCode::Value>
         {
-            const HE::api::ApiFn* fn = HE::api::find(id);
+            const HE::impl::ApiFn* fn = HE::impl::find(id);
             if (!fn) return {};
-            HE::api::Ctx c{ &world, nullptr, &cm };
+            HE::impl::Ctx c{ &world, nullptr, &cm };
             return fn->invoke(c, args);
         };
         runtime.setServices(std::move(svc));
@@ -226,7 +224,7 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         const int ownerId = rowGraph.addNode(owner);
         Node self; self.type = NT::GetSelf;
         const int selfId = rowGraph.addNode(self);
-        Node call; call.type = NT::EngineCall; call.s = "widget.removeChild"; call.hasArg = true;
+        Node call; call.type = NT::EngineCall; call.s = "UI.Widget.removeChild"; call.hasArg = true;
         call.params  = { { "widget", P::Ref }, { "child", P::Ref } };
         call.results = { { "ok", P::Bool } };
         const int callId = rowGraph.addNode(call);
@@ -272,22 +270,27 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         const int parentId = pageGraph.addNode(parent);
         Node asset; asset.type = NT::ConstString; asset.s = "mem://TodoRow.hasset";
         const int assetId = pageGraph.addNode(asset);
-        Node add; add.type = NT::EngineCall; add.s = "widget.addChild"; add.hasArg = true;
-        add.params  = { { "widget", P::Ref }, { "parent", P::String },
-                        { "widgetAsset", P::String } };
+        // The list element (Get Widget Element), then Add Widget Child on it.
+        Node elem; elem.type = NT::EngineCall; elem.s = "UI.Widget.element";
+        elem.params  = { { "widget", P::Ref }, { "name", P::String } };
+        elem.results = { { "element", P::Int } };
+        const int elemId = pageGraph.addNode(elem);
+        REQUIRE(pageGraph.connect(selfId, 0, elemId, 0));
+        REQUIRE(pageGraph.connect(parentId, 0, elemId, 1));
+        Node add; add.type = NT::EngineCall; add.s = "UI.WidgetElement.addChild"; add.hasArg = true;
+        add.params  = { { "element", P::Int }, { "widgetTemplate", P::String } };
         add.results = { { "child", P::Ref } };
         const int addId = pageGraph.addNode(add);
         REQUIRE(pageGraph.connect(evId, 0, addId, 0));
-        REQUIRE(pageGraph.connect(selfId, 0, addId, 2));
-        REQUIRE(pageGraph.connect(parentId, 0, addId, 3));
-        REQUIRE(pageGraph.connect(assetId, 0, addId, 4));
+        REQUIRE(pageGraph.connect(elemId, 2, addId, 2));
+        REQUIRE(pageGraph.connect(assetId, 0, addId, 3));
 
         // Owner ← this page, so the row's delete button has something to call.
         Node setOwner; setOwner.type = NT::SetExternal; setOwner.s = "Owner";
         setOwner.propType = P::Ref;
         const int setOwnerId = pageGraph.addNode(setOwner);
         REQUIRE(pageGraph.connect(addId, 1, setOwnerId, 0));      // exec
-        REQUIRE(pageGraph.connect(addId, 5, setOwnerId, 2));      // child → Target
+        REQUIRE(pageGraph.connect(addId, 4, setOwnerId, 2));      // child → Target
         REQUIRE(pageGraph.connect(selfId, 0, setOwnerId, 3));     // this page → Value
 
         // …and the text, straight out of the field.
@@ -298,7 +301,7 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         callRow.params = { { "Text", P::String } };
         const int callRowId = pageGraph.addNode(callRow);
         REQUIRE(pageGraph.connect(setOwnerId, 1, callRowId, 0));
-        REQUIRE(pageGraph.connect(addId, 5, callRowId, 2));       // child → Target
+        REQUIRE(pageGraph.connect(addId, 4, callRowId, 2));       // child → Target
         REQUIRE(pageGraph.connect(textId, 0, callRowId, 3));      // field text → param
 
         // …and empty the field, the way every add-something form does. Not
@@ -657,50 +660,6 @@ TEST_CASE("Todo app: the other flavour ships the platform's own renderer")
     }
     CHECK(foundConfig);
     MESSAGE("advanced build left at " << out.string());
-}
-
-// ── What the acceptance found ────────────────────────────────────────────────
-// An event-driven application draws when something changes, so a frame at idle
-// is a tenth of a second long — six fixed steps for a cap of five, every frame,
-// forever. Carrying that backlog is the spiral of death; the exported todo app
-// warned about it once every two seconds with a number that only grew.
-TEST_CASE("A long frame does not leave a backlog that grows forever")
-{
-    HE::GameLoopConfig cfg;
-    cfg.fixedTimestep = 1.0f / 60.0f;
-    cfg.maxFixedSteps = 5;
-    HE::GameLoop loop(cfg);
-    HorizonWorld world;
-
-    int ran = 0;
-    struct CountingLogic final : IGameLogic
-    {
-        int* n = nullptr;
-        void onStart(HorizonWorld&) override {}
-        void onUpdate(HorizonWorld&, float) override { ++*n; }
-        void onStop(HorizonWorld&) override {}
-    } logic;
-    logic.n = &ran;
-
-    // Ten frames of an idle application's heartbeat: 100 ms each, which is more
-    // simulation time than the cap of five steps can run.
-    for (int i = 0; i < 10; ++i) CHECK(loop.tick(world, &logic, 0.1f));
-    CHECK(ran == 50);            // five per frame, the cap, and not one more
-
-    // A frame that fits again runs the steps IT is worth, not a hundred catching
-    // up — which is what "the backlog is gone" means from the outside.
-    ran = 0;
-    loop.tick(world, &logic, 1.0f / 60.0f);
-    CHECK(ran == 1);
-
-    // And an application, which ships no game-logic module at all, is never told
-    // that a simulation it does not have is running late.
-    HE::GameLoop quiet(cfg);
-    for (int i = 0; i < 10; ++i) CHECK(quiet.tick(world, nullptr, 0.1f));
-    int after = 0;
-    logic.n = &after;
-    quiet.tick(world, &logic, 1.0f / 60.0f);
-    CHECK(after == 1);           // no backlog was silently kept for later
 }
 
 // ── The start test the risk list has been asking for ─────────────────────────

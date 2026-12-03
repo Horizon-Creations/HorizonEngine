@@ -80,7 +80,17 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "tolerance": 0.15000000596046448,
     "windowSec": 3.0
   },
+  "autoQuality": {
+    "enabled": false,
+    "maxLevel": 3,
+    "minLevel": 0,
+    "targetFps": 60.0
+  },
   "game": {
+    "cookStaticEntities": true,
+    "fixedTimestep": 0.01666666753590107,
+    "localPlayers": 1,
+    "maxFixedSteps": 5,
     "splashEnabled": false,
     "splashImage": "",
     "splashSubtitle": "",
@@ -97,6 +107,8 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "dofFocusDistance": 10.0,
     "dofFocusRange": 4.0,
     "enabled": false,
+    "frameGeneration": 1,
+    "frameGenerationDynamic": false,
     "giEnabled": false,
     "giIndirectIntensity": 1.0,
     "giLightRadius": 0.5,
@@ -108,10 +120,13 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "giReflectionsEnabled": false,
     "giShadowQuality": 1,
     "gpuParticles": true,
+    "materialQuality": 2,
     "motionBlurEnabled": false,
     "motionBlurIntensity": 0.5,
     "motionBlurMax": 24.0,
     "occlusionCulling": false,
+    "particleDensity": 1.0,
+    "qualityPreset": "Custom",
     "renderPath": 1,
     "renderScale": 1.0,
     "specularAA": true,
@@ -123,7 +138,8 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "ssrEnabled": false,
     "ssrIntensity": 1.0,
     "ssrMaxRoughness": 0.6000000238418579,
-    "ssrQuality": 1
+    "ssrQuality": 1,
+    "textureQuality": 2
   },
   "input": {
     "enabled": true,
@@ -169,6 +185,15 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "windowHeight": 720,
     "windowMode": "Fullscreen",
     "windowWidth": 1280
+  },
+  "rvt": {
+    "activationRadiusM": 600.0,
+    "maxPagesPerFrame": 8,
+    "metersPerTexel": 0.25,
+    "nativeNear": true,
+    "nearRadiusM": 64.0,
+    "poolPages": 512,
+    "tileNativeNear": false
   },
   "shadows": {
     "cascadeCount": 3,

@@ -19,7 +19,8 @@
 struct MouseFrame
 {
     float dx = 0.0f, dy = 0.0f;
-    float wheel = 0.0f;
+    float wheel = 0.0f;    // vertical, positive away from the user
+    float wheelX = 0.0f;   // horizontal (a tilting wheel, a trackpad)
     uint32_t buttons = 0;
 };
 
@@ -33,7 +34,30 @@ enum MouseButton : int
     kMouseButtonX1     = 3,
     kMouseButtonX2     = 4,
     kMouseButtonCount  = 5,
+    // Wheel notches, bindable like a button (ActionBinding::mouseButton; Input.md
+    // "button actions capture buttons and wheel notches"). Not bits of
+    // MouseFrame::buttons: a notch is "the wheel moved that way this frame".
+    kMouseWheelUp      = 5,
+    kMouseWheelDown    = 6,
+    kMouseWheelLeft    = 7,
+    kMouseWheelRight   = 8,
+    kMouseBindableCount = 9,   // buttons + notches, what a binding may name
 };
+
+// A mouse binding's state this frame: a button held, or the wheel turned that
+// way (any amount, a trackpad's fraction too). Scrolling on consecutive frames
+// reads as held, so it is one press; the frame the wheel rests releases it.
+inline bool mouseBindingDown(const MouseFrame& m, int binding)
+{
+    switch (binding)
+    {
+        case kMouseWheelUp:    return m.wheel > 0.0f;
+        case kMouseWheelDown:  return m.wheel < 0.0f;
+        case kMouseWheelLeft:  return m.wheelX < 0.0f;
+        case kMouseWheelRight: return m.wheelX > 0.0f;
+        default: return binding >= 0 && binding < kMouseButtonCount && ((m.buttons >> binding) & 1u) != 0;
+    }
+}
 
 // What every connected gamepad amounts to this frame, merged into one virtual
 // pad: sticks in [-1,1], triggers in [0,1], both RAW — no deadzone applied, so

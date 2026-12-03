@@ -1256,11 +1256,11 @@ namespace
 	void fillEveryEnvironmentField(EnvironmentComponent& e)
 	{
 		int n = 0;
-#define HE_TEST_ENV_FLOAT(m, Name, disp) e.m = 1.0f + 0.125f * static_cast<float>(++n);
-#define HE_TEST_ENV_BOOL(m, Name, disp)  e.m = !e.m;
+#define HE_TEST_ENV_FLOAT(m, Name, disp, ...) e.m = 1.0f + 0.125f * static_cast<float>(++n);
+#define HE_TEST_ENV_BOOL(m, Name, disp, ...)  e.m = !e.m;
 		// Every int knob accepts 0/1 (cloudMode has only those two), so flipping
 		// inside that range gives a non-default value that is still legal.
-#define HE_TEST_ENV_INT(m, Name, disp)   e.m = (e.m > 0) ? 0 : 1;
+#define HE_TEST_ENV_INT(m, Name, disp, ...)   e.m = (e.m > 0) ? 0 : 1;
 #define HE_TEST_ENV_COLOR(m, Name, disp) ++n; e.m = glm::vec3(0.01f * static_cast<float>(n), \
                                                               0.02f * static_cast<float>(n), \
                                                               0.03f * static_cast<float>(n));
@@ -1278,9 +1278,9 @@ namespace
 	void checkSameEnvironmentComponent(const EnvironmentComponent& a,
 	                                   const EnvironmentComponent& b)
 	{
-#define HE_TEST_ENV_CMP_FLOAT(m, Name, disp) if (std::string_view(#m) != "flash") \
+#define HE_TEST_ENV_CMP_FLOAT(m, Name, disp, ...) if (std::string_view(#m) != "flash") \
 		CHECK(a.m == doctest::Approx(b.m));
-#define HE_TEST_ENV_CMP_EQ(m, Name, disp)    CHECK(a.m == b.m);
+#define HE_TEST_ENV_CMP_EQ(m, Name, disp, ...)    CHECK(a.m == b.m);
 #define HE_TEST_ENV_CMP_COLOR(m, Name, disp) CHECK(a.m.x == doctest::Approx(b.m.x)); \
 		CHECK(a.m.y == doctest::Approx(b.m.y)); CHECK(a.m.z == doctest::Approx(b.m.z));
 		HE_ENV_FIELDS_FLOAT(HE_TEST_ENV_CMP_FLOAT)
@@ -1358,7 +1358,7 @@ TEST_CASE("The Environment component's on-disk keys are exactly the persisted fi
 	REQUIRE(envJson != nullptr);
 
 	std::vector<std::string> expected;
-#define HE_TEST_ENV_KEY(m, Name, disp) if (std::string_view(#m) != "flash") expected.push_back(#m);
+#define HE_TEST_ENV_KEY(m, Name, disp, ...) if (std::string_view(#m) != "flash") expected.push_back(#m);
 	HE_ENV_FIELDS_FLOAT(HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_BOOL (HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_INT  (HE_TEST_ENV_KEY)
@@ -2065,6 +2065,9 @@ namespace
 		a.uiText.text     = "Press Start";
 		a.uiText.fontSize = 28.0f;
 		a.uiText.color    = { 0.1f, 0.2f, 0.3f, 0.4f };
+		a.uiText.font     = "Fonts/Orbitron-Bold.hasset";
+		// Transient: set to prove it is NOT written (must read back 0).
+		a.uiText.fontAtlasKey = 0xABCDu;
 		reg.emplace<UITextComponent>(panel, a.uiText);
 
 		a.uiImage.materialAssetId = HE::UUID::generate();
@@ -2470,6 +2473,8 @@ namespace
 			CHECK(t->text     == a.uiText.text);
 			CHECK(t->fontSize == doctest::Approx(a.uiText.fontSize));
 			checkVec4(t->color, a.uiText.color);
+			CHECK(t->font == a.uiText.font);
+			CHECK(t->fontAtlasKey == 0u);   // baked key is per-session, re-resolved at extract
 		}
 		{
 			const auto* img = reg.try_get<UIImageComponent>(panel);
@@ -3063,6 +3068,66 @@ TEST_CASE("A joint saved before the motor existed loads with no motor and no bre
 	CHECK_FALSE(out->collideConnected);
 }
 
+TEST_CASE("A UI text saved before it had a Font asset loads with the default font and keeps its text")
+{
+	// The "font" key was added to "uitext" after scenes already existed. Absent
+	// means the shared default UI font, which is what those scenes always showed.
+	// Written by hand-stripping the key, because the save path now writes it.
+	HorizonWorld world;
+	const Entity label = world.createEntity("Label");
+	world.addComponent(label, TransformComponent{});
+	{
+		UITextComponent t;
+		t.text     = "Score";
+		t.fontSize = 22.0f;
+		t.color    = { 0.9f, 0.8f, 0.7f, 1.0f };
+		t.font     = "Fonts/Orbitron-Bold.hasset";
+		world.registry().emplace<UITextComponent>(label, t);
+	}
+
+	const fs::path file = fs::temp_directory_path() / "he_test_uitext_pre_font.hescene";
+	SceneSerializer ser;
+	REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+
+	nlohmann::json scene;
+	{
+		std::ifstream in(file);
+		REQUIRE(in.good());
+		in >> scene;
+	}
+	bool sawFont  = false;
+	bool stripped = false;
+	for (auto& e : scene["entities"])
+	{
+		auto comps = e.find("components");
+		if (comps == e.end() || !comps->contains("uitext")) continue;
+		sawFont  = (*comps)["uitext"].contains("font");
+		(*comps)["uitext"].erase("font");
+		stripped = true;
+	}
+	REQUIRE(stripped);
+	CHECK(sawFont);   // the new form does write it
+	{
+		std::ofstream out(file);
+		REQUIRE(out.good());
+		out << scene.dump(2);
+	}
+
+	HorizonWorld loaded;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	he_test::removeQuiet(file);
+	const Entity loadedLabel = findEntityByName(loaded, "Label");
+	REQUIRE(loadedLabel != Entity{ entt::null });
+
+	const auto* t = loaded.registry().try_get<UITextComponent>(loadedLabel);
+	REQUIRE(t != nullptr);
+	CHECK(t->font.empty());
+	CHECK(t->fontAtlasKey == 0u);
+	CHECK(t->text == "Score");
+	CHECK(t->fontSize == doctest::Approx(22.0f));
+	checkVec4(t->color, { 0.9f, 0.8f, 0.7f, 1.0f });
+}
+
 // ─── Parallel scene parse (Thema 153, Schritt 3) ─────────────────────────────
 // parseSceneText cuts the entities array at its element boundaries with its own
 // scanner. Whatever the scanner gets wrong must either still give exactly
@@ -3323,4 +3388,46 @@ TEST_CASE("Scene CBOR bench: sequential against split decode, 200k entities" * d
         MESSAGE("CBOR " << bytes.size() / (1024 * 1024) << " MiB: sequential " << ms(t1 - t0)
                 << " ms, split " << ms(t2 - t1) << " ms in " << pieces << " pieces");
     }
+}
+
+// Backlog B item 15: an entity's tags (TagComponent) are the scene key "tags", a
+// sorted list. A scene saved before tags existed (no key) loads with none, and
+// a hand-written list is sorted and de-duplicated on the way in.
+#include <HorizonScene/Components/TagComponent.h>
+TEST_CASE("SceneSerializer: tags round-trip, and a scene without them loads with none")
+{
+	SceneSerializer ser;
+	HorizonWorld world;
+	const Entity coin = world.createEntity("Coin");
+	world.registry().emplace<TagComponent>(coin, TagComponent{ { "Coin", "Pickup" } });
+	const Entity plain = world.createEntity("Plain");
+	std::vector<uint8_t> blob;
+	REQUIRE(ser.saveToMemory(world, blob));
+
+	HorizonWorld loaded;
+	REQUIRE(ser.loadFromMemory(loaded, blob));
+	bool sawCoin = false;
+	for (auto [e, n] : loaded.registry().view<NameComponent>().each())
+	{
+		if (n.name == "Coin")
+		{
+			sawCoin = true;
+			REQUIRE(loaded.registry().all_of<TagComponent>(e));
+			CHECK(loaded.registry().get<TagComponent>(e).tags == std::vector<std::string>{ "Coin", "Pickup" });
+		}
+		if (n.name == "Plain") CHECK_FALSE(loaded.registry().all_of<TagComponent>(e));
+	}
+	CHECK(sawCoin);
+	CHECK(SceneSerializer::isKnownComponentKey("tags"));
+
+	// The old form: the entity's components with no "tags" key at all.
+	nlohmann::json old = nlohmann::json::from_cbor(ser.serializeEntityComponents(world, plain));
+	CHECK_FALSE(old.contains("tags"));
+	REQUIRE(ser.applyEntityComponents(world, plain, nlohmann::json::to_cbor(old)));
+	CHECK_FALSE(world.registry().all_of<TagComponent>(plain));
+	// A hand-written list: sorted, unique, empty names dropped.
+	old["tags"] = { "b", "a", "b", "" };
+	REQUIRE(ser.applyEntityComponents(world, plain, nlohmann::json::to_cbor(old)));
+	REQUIRE(world.registry().all_of<TagComponent>(plain));
+	CHECK(world.registry().get<TagComponent>(plain).tags == std::vector<std::string>{ "a", "b" });
 }

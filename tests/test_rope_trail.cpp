@@ -393,6 +393,20 @@ TEST_CASE("maxPoints caps the ring buffer and keeps the newest")
     CHECK(t.points.front().worldPos.x == doctest::Approx(25.0f));
 }
 
+TEST_CASE("The VFX density thins a trail: points further apart, fewer kept (backlog C)")
+{
+    TrailComponent t;
+    t.minVertexDistance = 1.0f;
+    t.lifetime          = 1000.0f;
+    t.maxPoints         = 40;
+    for (int i = 0; i <= 20; ++i)   // 20 m in 1 m steps
+        RopeTrailSystem::stepTrail(t, glm::vec3(static_cast<float>(i), 0.0f, 0.0f), 0.001f, 0.5f);
+    CHECK(t.points.size() == 11u);  // a point every 2 m
+    t.maxPoints = 8;
+    RopeTrailSystem::stepTrail(t, glm::vec3(22.0f, 0.0f, 0.0f), 0.001f, 0.5f);
+    CHECK(t.points.size() == 4u);   // half the cap
+}
+
 TEST_CASE("emitting=false adds nothing but lets the band run out")
 {
     TrailComponent t;

@@ -1,0 +1,31 @@
+          <p>
+            The project's input actions, looked up by the InputAction asset's name,
+            case-sensitive; an unknown name reads <code>false</code> / 0. Every
+            function belongs to one local player, its last argument: left off, it is
+            player 1 (<code>Gameplay.Player.localPlayer(0)</code>). The events
+            <code>onInputPressed(self, player, action)</code>,
+            <code>onInputReleased</code>, <code>onInputAxis(self, player, action,
+            value)</code> and <code>onInputAxis2D(self, player, action, x, y)</code>
+            are the pushing twins of these polls (see <a href="#events">Events</a>);
+            in couch co-op, compare <code>player</code> before reacting.
+          </p>
+          <ul>
+            <li>
+              <code>wasPressed</code> and <code>wasReleased</code> are true for
+              exactly one frame per press. <code>axis</code> is −1…1 for keys and
+              sticks and a displacement for the mouse; <code>axis2D</code> answers
+              one <code>Engine.Vec2</code>.
+            </li>
+            <li>
+              While the game is paused or the input mode is <code>UIOnly</code>, an
+              action reads as released unless its asset has <em>Fires while the game
+              is paused</em> ticked.
+            </li>
+            <li>
+              Rebinding (<code>beginRebind</code>, <code>cancelRebind</code>,
+              <code>saveBindings</code> …) changes that player's own bindings; a
+              device is an <code>Engine.Input.InputDevice</code>
+              (<code>Keyboard</code> covers the keys and every mouse button,
+              <code>Gamepad</code>).
+            </li>
+          </ul>

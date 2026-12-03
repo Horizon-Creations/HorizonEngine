@@ -1,0 +1,14 @@
+          <p>
+            <strong>Input modes</strong> decide who receives input, as an
+            <code>Engine.Input.InputMode</code>:
+            <code>Engine.Input.Routing.setMode(Engine.Input.InputMode.UIOnly)</code>.
+            The default is <code>GameAndUI</code>: a pointer over the UI belongs to
+            it, everything else reaches the game. <code>GameOnly</code> leaves the UI
+            drawn but deaf, with the cursor captured and hidden. <code>UIOnly</code>
+            gives the UI everything, a pause menu: the game then reads no keys, no
+            mouse buttons and no gamepad, only <code>Input.Mouse.position</code>
+            stays true, and only actions marked <em>Fires while the game is
+            paused</em> still fire. Showing the cursor is a separate call,
+            <a href="#UI-Cursor"><code>UI.Cursor.setVisible</code></a>. Play mode
+            starts in <code>GameAndUI</code>.
+          </p>

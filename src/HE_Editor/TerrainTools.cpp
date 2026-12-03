@@ -6,11 +6,13 @@
 #include "EditorHelp.h"                  // "New Landscape/" and "Landscape/" scopes
 #include "EditorWidgets.h"               // asset drop slot + WrapText (text wraps, never runs off)
 #include "NotificationStore.h"           // failures go to the footer bell, not to red text
+#include "LandscapeFarBake.h"            // Setup ▸ Far Landscape
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/TerrainPaint.h>   // landscape layer brush
 #include <HorizonScene/FoliagePaint.h>   // foliage density-mask brush
 #include <HorizonScene/TerrainHeightmap.h> // greyscale heightmap → heights
 #include <HorizonScene/TerrainGenerate.h>  // Mountain: a formation grown in a dragged area
+#include "SplineEdit.h"                    // Mountain: its paths as spline entities
 #include <HorizonScene/WaterBrush.h>       // Water: a stroke into the landscape's water field
 #include <HorizonScene/WaterLake.h>        // Water: "To Lake" on a painted pond
 #include <HorizonRendering/RenderWorld.h>
@@ -112,7 +114,10 @@ static bool        s_rampValid       = false;   // Ramp: a start point was captu
 // work. Radius/Falloff/Strength above do not apply to it; it has its own form.
 enum class MountainShape { Rectangle, Circle };
 static MountainShape           s_mountainShape = MountainShape::Rectangle;
-static TerrainGenerate::Params s_mountain;      // Max Height, Falloff, Roughness, Octaves, Frequency, Seed
+// Max Height, Falloff, Roughness, Octaves, Frequency, Seed, and the Shape and Paths rows. The tool starts with ridges and
+// some erosion on (a mountain, not a noise bump); TerrainGenerate's own defaults stay the plain shape for scripts and old calls.
+static TerrainGenerate::Params s_mountain = [] { TerrainGenerate::Params p; p.ridges = 0.6f; p.erosion = 0.4f; return p; }();
+static bool        s_mountainSplines = true;    // Mountain: every path it cuts also becomes a spline entity
 static glm::vec3   s_areaStartWS{};             // Mountain: world-space point where the drag began
 static glm::vec3   s_areaEndWS{};               // Mountain: last ground point the drag reached
 static bool        s_areaValid       = false;   // Mountain: the drag began on the ground
@@ -126,6 +131,7 @@ static HE::UUID          s_newHeightmapTex;             // a texture asset, or .
 static std::string       s_newHeightmapFile;            // ... a file off the disk (16-bit PNG, .r16)
 static bool              s_newHmFlipZ    = false;
 static bool              s_newHmAdoptRes = false;
+static bool              s_createFormFramed = false;    // the camera was put on the create grid this visit
 // The file dialog's result slot for the form (separate from the Heightmap block's, which
 // belongs to an existing landscape). SDL calls back from the dialog, this frame or later.
 static std::string       s_newPickPath;
@@ -478,10 +484,28 @@ namespace
 	float labelColumn() { return ImGui::GetFontSize() * 6.4f; }
 	void  rowLabel(const char* label)
 	{
+		// The shared label column when the panel is wide enough for one, so a
+		// row of ours and an asset slot (which lays itself out by Row's column)
+		// start their values on the same vertical line.
+		{
+			EditorWidgets::Row::InlineLabels column;
+			if (EditorWidgets::Row::labelCell(label))
+			{
+				ImGui::SetNextItemWidth(-FLT_MIN);
+				return;
+			}
+		}
 		ImGui::AlignTextToFramePadding();
 		ImGui::TextUnformatted(label);
 		ImGui::SameLine(labelColumn());
 		ImGui::SetNextItemWidth(-FLT_MIN);
+	}
+	// A switch in the same column: its name on the left like rowLabel's rows,
+	// not to the right of the box where ImGui puts it.
+	bool rowCheckbox(const char* label, bool* v)
+	{
+		EditorWidgets::Row::InlineLabels column;
+		return EditorWidgets::checkbox(label, v);
 	}
 
 	// A line of dim text that wraps at the panel's edge.
@@ -556,7 +580,8 @@ namespace
 		dl->AddConvexPolyFilled(pts, 4, (col & 0x00FFFFFFu) | 0x44000000u);
 		dl->AddPolyline(pts, 4, col, 0, 2.0f);
 		char cap[96];
-		std::snprintf(cap, sizeof(cap), "Radius %.0f m + Falloff %.0f m = %.0f m across", R, F, R + F);
+		// R + F is the outer RADIUS; "across" is the diameter.
+		std::snprintf(cap, sizeof(cap), "Radius %.0f m + Falloff %.0f m: %.0f m across", R, F, 2.0f * (R + F));
 		dl->AddText(ImVec2(p.x + 8.0f, p.y + 2.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), cap);
 	}
 #endif
@@ -691,7 +716,13 @@ void sculptInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot,
 							p = rayOrigin + t * rayDir;
 							if (converged) break;
 						}
-						if (t > 0.0f)
+						// Only over the landscape (and a brush radius around it, so an
+						// edge can still be worked from outside): the base plane goes on
+						// for ever, and the cursor used to draw on it wherever the mouse
+						// was, a "ground" far larger than the landscape.
+						const float lx = p.x - terrainWorldPos.x, lz = p.z - terrainWorldPos.z;
+						if (t > 0.0f && std::abs(lx) <= tcHalfX + s_brushRadius &&
+						                std::abs(lz) <= tcHalfZ + s_brushRadius)
 						{
 							hitWS  = p;
 							hasHit = true;
@@ -1130,8 +1161,19 @@ void sculptInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot,
 							if (ctx.contentManager)
 								TerrainSystem::updateTerrains(*ctx.world, *ctx.contentManager,
 								                              ctx.renderer);
-							HE_LOG_INFO(Editor, "Mountain generated: %u vertices, peak %+.1f m",
-							            res.changed, res.peakAdded);
+							// Its paths as splines, inside the same undo step: a
+							// fence, a road or a script can follow the trail.
+							if (s_mountainSplines && ctx.world)
+								for (const std::vector<TerrainGenerate::PathPoint>& line : res.paths)
+								{
+									std::vector<glm::vec3> pts;
+									pts.reserve(line.size());
+									for (const TerrainGenerate::PathPoint& pt : line)
+										pts.push_back(glm::vec3(terrainWorldPos) + glm::vec3(pt.x, pt.y, pt.z));
+									SplineEdit::createFromPoints(*ctx.world, pts, "Mountain Path");
+								}
+							HE_LOG_INFO(Editor, "Mountain generated: %u vertices, peak %+.1f m, %zu path(s)",
+							            res.changed, res.peakAdded, res.paths.size());
 						}
 					}
 				}
@@ -1417,7 +1459,7 @@ void renderPanel(AppContext& ctx)
         if (!s_newHeightmapFile.empty())
         {
             ImGui::TextWrapped("File: %s", s_newHeightmapFile.c_str());
-            if (EditorWidgets::smallButton("Remove File")) s_newHeightmapFile.clear();
+            if (EditorWidgets::dangerSmallButton("Remove File")) s_newHeightmapFile.clear();
         }
         else if (EditorWidgets::button("Choose File..."))
         {
@@ -1549,11 +1591,28 @@ void renderPanel(AppContext& ctx)
 
             ctx.world->markHierarchyDirty();
             ctx.selection.set(e);
+            // The new landscape in view, wherever the camera was: it sits at the
+            // origin, and a camera left kilometres away showed nothing at all.
+            if (ctx.editorCamera)
+                ctx.editorCamera->frameArea(glm::vec3(0.0f, tc.heightScale * 0.25f, 0.0f),
+                                            tc.sizeX * 0.5f, tc.sizeZ * 0.5f);
             HE_LOG_INFO(Editor, "%s", "Editor: created Terrain entity");
+        }
+
+        // The create grid in view once per visit of the form, if the camera is far
+        // from it (more than four times the grid's size): the green preview at the
+        // origin is the whole point of this form.
+        if (!s_createFormFramed && ctx.editorCamera)
+        {
+            const float extent = std::max(np.sizeX, np.sizeZ);
+            if (glm::length(ctx.editorCamera->position()) > 4.0f * extent + 50.0f)
+                ctx.editorCamera->frameArea(glm::vec3(0.0f), np.sizeX * 0.5f, np.sizeZ * 0.5f);
+            s_createFormFramed = true;
         }
     }
     else
     {
+        s_createFormFramed = false;   // the next empty world frames its grid again
         // Everything below is drawn once a landscape exists. Layout, top to bottom:
         //   a card with the landscape's size and material
         //   Sculpt | Paint | Foliage | Setup, one segmented control
@@ -1675,7 +1734,7 @@ void renderPanel(AppContext& ctx)
                 }
                 if (!builtIn && lmat)
                 {
-                    if (EditorWidgets::smallButton("Reset to Engine Default##lsmat"))
+                    if (EditorWidgets::button("Reset to Engine Default##lsmat"))
                     {
                         if (ctx.undoSys) ctx.undoSys->snapshotNow();
                         tmat->materialAssetId = HE::kDefaultTerrainMaterialId;
@@ -1732,7 +1791,7 @@ void renderPanel(AppContext& ctx)
                     {
                         bool mix = tc.groupMix;
                         ImGui::BeginDisabled(cur < 0);
-                        if (EditorWidgets::checkbox("Mix Texture Groups", &mix))
+                        if (rowCheckbox("Mix Texture Groups", &mix))
                         {
                             if (ctx.undoSys) ctx.undoSys->snapshotNow("Mix Groups");
                             if (mix) TerrainPaint::enableGroupMix(tc, cur);
@@ -1791,14 +1850,14 @@ void renderPanel(AppContext& ctx)
 
                 // ── Resolution ───────────────────────────────────────────
                 // Changing either would throw the painted data away, so they are locked once
-                // anything is painted. Typed fields: 32..2048 on a few hundred pixels of
-                // slider cannot hit 1024 exactly.
+                // anything is painted. Drags (one step per pixel, so 1024 is reachable;
+                // double-click types it), with the number centred like the other values.
                 sectionLabel("Resolution");
                 {
                     int wres = static_cast<int>(tc.weightRes);
                     rowLabel("Weightmap");
                     ImGui::BeginDisabled(!tc.layerWeights.empty());
-                    if (ImGui::InputInt("##weightmap", &wres, 0, 0, ImGuiInputTextFlags_AutoSelectAll))
+                    if (ImGui::DragInt("##weightmap", &wres, 1.0f, 32, 2048))
                         tc.weightRes = static_cast<uint32_t>(std::clamp(wres, 32, 2048));
                     EditorWidgets::helpForLabel("Weightmap##paint");
                     ImGui::EndDisabled();
@@ -1808,12 +1867,13 @@ void renderPanel(AppContext& ctx)
                     int mres = static_cast<int>(fol->maskRes);
                     rowLabel("Foliage mask");
                     ImGui::BeginDisabled(!fol->densityMask.empty());
-                    if (ImGui::InputInt("##foliagemask", &mres, 0, 0, ImGuiInputTextFlags_AutoSelectAll))
+                    if (ImGui::DragInt("##foliagemask", &mres, 1.0f, 32, 2048))
                         fol->maskRes = static_cast<uint32_t>(std::clamp(mres, 32, 2048));
                     EditorWidgets::helpForLabel("Mask##foliage");
                     ImGui::EndDisabled();
                 }
-                dimText("Each locks once something is painted into it.");
+                dimText(fol ? "Each locks once something is painted into it."
+                            : "It locks once something is painted into it.");
 
                 // ── Reset ────────────────────────────────────────────────
                 sectionLabel("Reset");
@@ -1823,7 +1883,7 @@ void renderPanel(AppContext& ctx)
                     if (!firstReset && ImGui::GetContentRegionAvail().x > bw + style.ItemSpacing.x)
                         ImGui::SameLine();
                     firstReset = false;
-                    const bool pressed = EditorWidgets::dangerButton(label);
+                    const bool pressed = EditorWidgets::removeButton(label);
                     EditorWidgets::helpForLabel(label);
                     return pressed;
                 };
@@ -1858,14 +1918,39 @@ void renderPanel(AppContext& ctx)
                         FoliagePaint::clearMask(*fol);   // back to a uniform scatter
                     }
                 }
+
+                // ── Far landscape ────────────────────────────────────────
+                // The pictures the distant chunks draw with, baked here instead of
+                // only on export (LandscapeFarBake.h). When it runs on its own is
+                // the Preferences setting.
+                sectionLabel("Far Landscape");
+                {
+                    using FB = LandscapeFarBake::State;
+                    const FB fb = LandscapeFarBake::state(ctx);
+                    dimText("%s", fb == FB::UpToDate ? "Baked; the far chunks draw the baked tiles."
+                                : fb == FB::Stale    ? "Changed since the last bake; the far chunks draw the live material."
+                                                     : "Not baked yet; the far chunks draw the live material.");
+                    const int mode = ctx.editorConfig.LandscapeFarBake;
+                    ImGui::BeginDisabled(mode == 0);
+                    if (EditorWidgets::button("Bake Far Landscape"))
+                    {
+                        std::string summary;
+                        const bool ok = LandscapeFarBake::bakeNow(ctx, &summary);
+                        HE::Ed::notify(ok ? HE::Ed::NoteLevel::Info : HE::Ed::NoteLevel::Important,
+                                       ok ? "Far landscape baked" : "The far landscape was not baked", summary);
+                    }
+                    EditorWidgets::helpForLabel("Bake Far Landscape");
+                    ImGui::EndDisabled();
+                    dimText("%s", mode == 0 ? "Off in Preferences: only the export bakes it."
+                                : mode == 2 ? "Automatic: it bakes again a few seconds after the last change."
+                                            : "Manual: bake again after changes (Automatic is in Preferences).");
+                    if (!LandscapeFarBake::lastSummary().empty())
+                        dimText("%s", LandscapeFarBake::lastSummary().c_str());
+                }
             }
             // ═════════════════════════ PAINT ═════════════════════════════
             else if (s_landscapePaint)
             {
-                sectionLabel("Layer");
-                if (const int grp = HE::autoLandscapeGroupOfMaterial(tmat->materialAssetId); grp >= 0)
-                    dimText("%s group: Auto picks by slope and height, the others paint over it.",
-                            HE::kAutoLandscapeGroups[grp].name);
                 // The list is the material's, so a group switch (or a material with fewer
                 // layers) changes its length: the index is clamped every frame, never kept.
                 s_paintLayer = std::clamp(s_paintLayer, 0, static_cast<int>(layers.size()) - 1);
@@ -1903,6 +1988,12 @@ void renderPanel(AppContext& ctx)
                     }
                 }
                 s_activeGroup = std::clamp(s_activeGroup, 0, HE::kAutoLandscapeGroupCount - 1);
+
+                // Under the group picker, so each heading sits above its own control.
+                sectionLabel("Layer");
+                if (const int grp = HE::autoLandscapeGroupOfMaterial(tmat->materialAssetId); grp >= 0)
+                    dimText("%s group: Auto picks by slope and height, the others paint over it.",
+                            HE::kAutoLandscapeGroups[grp].name);
 
                 // The group's own names for the four role layers (Forest Floor, Roots, ...); Auto
                 // and Puddles are the same in every group.
@@ -1963,7 +2054,7 @@ void renderPanel(AppContext& ctx)
                 }
                 EditorWidgets::helpForLabel("Fill With Layer");
                 ImGui::SameLine();
-                if (EditorWidgets::dangerButton("Clear Paint") && !tc.layerWeights.empty())
+                if (EditorWidgets::removeButton("Clear Paint") && !tc.layerWeights.empty())
                 {
                     if (ctx.undoSys) ctx.undoSys->snapshotNow();
                     tc.layerWeights.clear();   // back to "everything is layer 0"
@@ -1974,8 +2065,8 @@ void renderPanel(AppContext& ctx)
                     tc.weightsDirty = true;
                 }
                 EditorWidgets::helpForLabel("Clear Paint");
-                dimText("Strength 1 takes a spot over at once; lower builds up the longer you hold. "
-                        "Ctrl+drag paints the base layer back.");
+                // What Ctrl does is the pinned brush block's footer, once for every tab.
+                dimText("Strength 1 takes a spot over at once; lower builds up the longer you hold.");
             }
             // ═════════════════════════ FOLIAGE ═══════════════════════════
             else if (s_landscapeFoliage)
@@ -2048,6 +2139,8 @@ void renderPanel(AppContext& ctx)
                     // What grows: the mesh and material live on the layer, and without a
                     // mesh the brush paints a mask nobody can see.
                     sectionLabel("Layer");
+                    // In the label column, like the Density row under them.
+                    EditorWidgets::Row::InlineLabels slotColumn;
                     if (EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
                             HE::AssetType::StaticMesh, "folmesh",
                             "(none \xe2\x80\x94 drop a mesh here)", "static mesh",
@@ -2092,7 +2185,6 @@ void renderPanel(AppContext& ctx)
                     else
                         dimText("Instances: %zu (%.0f %% of the landscape)",
                                 fol->cachedInstances.size(), FoliagePaint::coverage(*fol) * 100.0f);
-                    dimText("Ctrl+drag swaps Grow and Erase.");
                 }
             }
             // ═════════════════════════ WATER ═════════════════════════════
@@ -2119,7 +2211,7 @@ void renderPanel(AppContext& ctx)
                 // water that is already there ignores both and goes on at that
                 // water's level.
                 sectionLabel("Level");
-                EditorWidgets::checkbox("From Ground##water", &s_waterFromGround);
+                rowCheckbox("From Ground##water", &s_waterFromGround);
                 EditorWidgets::helpForLabel("From Ground##water");
                 if (s_waterFromGround)
                 {
@@ -2138,7 +2230,7 @@ void renderPanel(AppContext& ctx)
                 // The bed: the ground under the brush goes down to a floor below
                 // the level while you paint, so the pond has a depth.
                 sectionLabel("Ground");
-                EditorWidgets::checkbox("Dig Bed##water", &s_waterDig);
+                rowCheckbox("Dig Bed##water", &s_waterDig);
                 EditorWidgets::helpForLabel("Dig Bed##water");
                 ImGui::BeginDisabled(!s_waterDig);
                 rowLabel("Max Depth");
@@ -2155,7 +2247,7 @@ void renderPanel(AppContext& ctx)
                 s_waterBedRough = std::clamp(s_waterBedRough, 0.0f, 1.0f);
                 dimText("Full depth %.1f m from the shore", s_waterDigDepth / s_waterBedSlope);
                 ImGui::EndDisabled();
-                EditorWidgets::checkbox("Close Bed on Erase##water", &s_waterCloseBed);
+                rowCheckbox("Close Bed on Erase##water", &s_waterCloseBed);
                 EditorWidgets::helpForLabel("Close Bed on Erase##water");
                 EditorWidgets::checkbox("Flow From Slope##water", &s_waterAutoFlow);
                 EditorWidgets::helpForLabel("Flow From Slope##water");
@@ -2163,15 +2255,14 @@ void renderPanel(AppContext& ctx)
                 EditorWidgets::helpForLabel("Follow Slope##water");
 
                 // The grid the water lives on: cells per side over the whole
-                // landscape. A typed field, like the weightmap's (32..2048 on a few
-                // hundred pixels of slider cannot hit 1024), applied when the field
-                // is left rather than per keystroke - a resample per digit would
-                // blur the shape - as one undo step.
+                // landscape. A drag like the weightmap's, applied when the field is
+                // let go rather than per step - a resample per step would blur the
+                // shape - as one undo step.
                 sectionLabel("Water Grid");
                 {
                     int wres = s_waterResEditing ? s_waterResEdit : static_cast<int>(tc.water.res);
                     rowLabel("Resolution");
-                    if (ImGui::InputInt("##water_res", &wres, 0, 0, ImGuiInputTextFlags_AutoSelectAll))
+                    if (ImGui::DragInt("##water_res", &wres, 1.0f, 32, 2048))
                     {
                         s_waterResEdit    = wres;
                         s_waterResEditing = true;
@@ -2194,18 +2285,18 @@ void renderPanel(AppContext& ctx)
                 // Static Switch "Tessellation"): a landscape-wide switch, like the shore clipping.
                 {
                     bool tess = tc.water.tessellation;
-                    if (EditorWidgets::checkbox("Tessellation##water", &tess))
+                    if (rowCheckbox("Tessellation##water", &tess))
                     {
                         if (ctx.undoSys) ctx.undoSys->snapshotNow("Water Tessellation");
                         tc.water.tessellation = tess;
                     }
                     EditorWidgets::helpForLabel("Tessellation##water");
-                    ImGui::SameLine();
-                    dimText("(per-body height and coast fade: Tessellated Waves, below)");
+                    // Its own line: beside the box it would follow the box's hidden label.
+                    dimText("Per-body height and coast fade: Tessellated Waves, below.");
                 }
 
                 ImGui::Spacing();
-                dimText("LMB drag in the viewport to paint water. Ctrl+drag does the opposite.");
+                dimText("Drag in the viewport to paint water.");
                 if (tc.water.bodies.empty())
                     dimText("No water on this landscape yet.");
                 else
@@ -2530,7 +2621,7 @@ void renderPanel(AppContext& ctx)
                 }
 
                 ImGui::Spacing();
-                if (EditorWidgets::dangerButton("Clear All Water") &&
+                if (EditorWidgets::removeButton("Clear All Water") &&
                     (!tc.water.bodies.empty() || !tc.water.coverage.empty()))
                 {
                     if (ctx.undoSys) ctx.undoSys->snapshotNow("Clear Water");
@@ -2621,6 +2712,50 @@ void renderPanel(AppContext& ctx)
                         EditorWidgets::helpForLabel("New Seed##mountain");
                         ImGui::TreePop();
                     }
+                    // The realistic half of the generator: all at "off" until moved.
+                    if (ImGui::TreeNodeEx("Shape (Ridges, Erosion, Terraces)##mountainshape", ImGuiTreeNodeFlags_DefaultOpen))
+                    {
+                        rowLabel("Ridges");
+                        ImGui::SliderFloat("##mountain_ridges", &s_mountain.ridges, 0.0f, 1.0f, "%.2f");
+                        EditorWidgets::helpForLabel("Ridges##mountain");
+                        rowLabel("Erosion");
+                        ImGui::SliderFloat("##mountain_erosion", &s_mountain.erosion, 0.0f, 1.0f, "%.2f");
+                        EditorWidgets::helpForLabel("Erosion##mountain");
+                        rowLabel("Terraces");
+                        ImGui::SliderInt("##mountain_terraces", &s_mountain.terraces, 0, 32);
+                        EditorWidgets::helpForLabel("Terraces##mountain");
+                        if (s_mountain.terraces > 0)
+                        {
+                            rowLabel("Terrace Sharpness");
+                            ImGui::SliderFloat("##mountain_tsharp", &s_mountain.terraceSharpness, 0.0f, 1.0f, "%.2f");
+                            EditorWidgets::helpForLabel("Terrace Sharpness##mountain");
+                        }
+                        ImGui::TreePop();
+                    }
+                    if (ImGui::TreeNodeEx("Paths##mountainpaths", ImGuiTreeNodeFlags_DefaultOpen))
+                    {
+                        rowLabel("Paths");
+                        ImGui::SliderInt("##mountain_paths", &s_mountain.paths, 0, 8);
+                        EditorWidgets::helpForLabel("Paths##mountain");
+                        if (s_mountain.paths > 0)
+                        {
+                            rowLabel("Path Width");
+                            ImGui::DragFloat("##mountain_pwidth", &s_mountain.pathWidth, 0.1f, 0.5f, 100.0f, "%.1f m");
+                            EditorWidgets::helpForLabel("Path Width##mountain");
+                            rowLabel("Path Max Grade");
+                            ImGui::SliderFloat("##mountain_pgrade", &s_mountain.pathMaxGrade, 0.05f, 1.0f, "%.2f");
+                            EditorWidgets::helpForLabel("Path Max Grade##mountain");
+                            EditorWidgets::checkbox("Create Path Splines##mountain", &s_mountainSplines);
+                        }
+                        ImGui::TreePop();
+                    }
+                    s_mountain.ridges           = std::clamp(s_mountain.ridges, 0.0f, 1.0f);
+                    s_mountain.erosion          = std::clamp(s_mountain.erosion, 0.0f, 1.0f);
+                    s_mountain.terraces         = std::clamp(s_mountain.terraces, 0, 256);
+                    s_mountain.terraceSharpness = std::clamp(s_mountain.terraceSharpness, 0.0f, 1.0f);
+                    s_mountain.paths            = std::clamp(s_mountain.paths, 0, 8);
+                    s_mountain.pathWidth        = std::max(0.5f, s_mountain.pathWidth);
+                    s_mountain.pathMaxGrade     = std::clamp(s_mountain.pathMaxGrade, 0.02f, 2.0f);
                     s_mountain.falloff   = std::max(0.0f, s_mountain.falloff);
                     s_mountain.roughness = std::clamp(s_mountain.roughness, 0.0f, 1.0f);
                     s_mountain.octaves   = std::clamp(s_mountain.octaves, 1, 12);
@@ -2647,7 +2782,7 @@ void renderPanel(AppContext& ctx)
                     dimText("Adds fixed-noise bumps under the brush.");
                     break;
                 default:
-                    dimText("LMB drag in the viewport to sculpt. Ctrl+drag does the opposite.");
+                    dimText("Drag in the viewport to sculpt.");
                     break;
                 }
             }
@@ -2709,7 +2844,7 @@ void renderPanel(AppContext& ctx)
                 }
                 s_brushRadius   = std::max(0.5f, s_brushRadius);
                 s_falloffRadius = std::max(0.0f, s_falloffRadius);
-                dimText("[ ] radius \xc2\xb7 Shift+[ ] falloff \xc2\xb7 Ctrl+drag inverts");
+                dimText("[ ] radius \xc2\xb7 Shift+[ ] falloff \xc2\xb7 Ctrl+drag does the opposite");
                 wrap.reset();
             }
             ImGui::EndChild();
@@ -2827,7 +2962,9 @@ void drawHeightmapBlock(AppContext& ctx, Entity terrain)
 			s_hmStatus = importHeightmapFile(ctx, terrain, s_hmPickPath, s_hmStatusError);
 	}
 
-	ImGui::SeparatorText("Heightmap");
+	// The tab's own caption style, and not "Heightmap": that is the slot's name
+	// on the very next line.
+	sectionLabel("Shape from Image");
 	ImGui::PushID("hmblock");
 	// One scope for both callers: the Details panel draws this under
 	// "Terrain", and the buttons look their help up by label, so without this
@@ -2865,9 +3002,8 @@ void drawHeightmapBlock(AppContext& ctx, Entity terrain)
 			kFilters, 2, nullptr, false);
 	}
 
-	EditorWidgets::checkbox("Flip Z", &s_hmFlipZ);
-	ImGui::SameLine();
-	EditorWidgets::checkbox("Use Image Resolution", &s_hmAdoptRes);
+	rowCheckbox("Flip Z", &s_hmFlipZ);
+	rowCheckbox("Use Image Resolution", &s_hmAdoptRes);
 
 	ImGui::TextDisabled("Black = 0 m, white = Height Scale (%.1f m).", tc->heightScale);
 	ImGui::TextDisabled("Replaces the sculpt; paint and foliage stay.");

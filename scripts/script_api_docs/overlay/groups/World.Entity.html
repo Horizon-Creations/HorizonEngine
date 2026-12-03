@@ -1,0 +1,41 @@
+          <p>
+            Creating, finding and removing entities. An entity is an
+            <code>Engine.Entity</code> handle (<code>::Engine::Entity</code> in C++), and
+            the functions here are its methods: <code>e:isValid()</code> in Lua,
+            <code>e.isValid()</code> in Python. When a destroyed entity's slot is
+            reused, the newcomer gets a different id, so a kept handle never points at
+            a stranger; it just stops being valid. Guard it with <code>isValid</code>.
+            <code>findByName</code> answers an invalid Entity when it finds nothing.
+          </p>
+          <ul>
+            <li>
+              <code>destroy</code> takes the entity's children with it.
+            </li>
+            <li>
+              <code>spawn</code> makes a bare entity with a name and a transform;
+              <code>spawnClass</code> and <code>spawnClassRotated</code> make an
+              instance of a class asset at a world position and answer an invalid
+              Entity for an unknown class.
+            </li>
+            <li>
+              <code>self</code>, <code>selfObject</code>, <code>object</code>,
+              <code>owner</code> and <code>destroyObject</code> belong to HorizonCode
+              and C++ objects. A Lua or Python script is not one, so
+              <code>self()</code> and <code>selfObject()</code> answer an invalid
+              handle there; a script's own entity is <code>self.entity</code>.
+            </li>
+            <li>
+              Visibility only affects drawing. An entity with nothing to draw
+              always reports <code>isVisible</code> = <code>true</code>, also
+              right after <code>setVisible(false)</code>.
+            </li>
+            <li>
+              Tags are exact, case-sensitive names. Adding a tag the entity has or
+              removing one it lacks does nothing; <code>tags</code> is sorted.
+            </li>
+          </ul>
+          <p>
+            An entity's saved state (<code>e:saveState()</code>,
+            <code>e:hasSavedState()</code>, <code>e:applySavedState()</code>) is in
+            <a href="#Storage-SaveGame">Storage.SaveGame</a>.
+          </p>

@@ -4,7 +4,6 @@ add_library(HorizonCore SHARED
 	src/Application/DocumentTypes.cpp
 	src/Application/Autostart.cpp
 	src/Application/SplashScreen.cpp
-	src/Application/GameLoop.cpp
 	src/Application/GameLogicLoader.cpp
 	src/Application/Input.cpp
 	src/Application/InputMapping.cpp
@@ -12,6 +11,7 @@ add_library(HorizonCore SHARED
 	src/Application/InputRebind.cpp
 	src/Diagnostics/GlobalState.cpp
 	src/Diagnostics/Log.cpp
+	src/Diagnostics/HardwareInfo.cpp
 	src/Diagnostics/Logger.cpp
 	src/Diagnostics/EngineProfiler.cpp
 	src/Diagnostics/DevStatsTile.cpp
@@ -42,6 +42,8 @@ add_library(HorizonCore SHARED
 	src/Hpak/ReachFilter.cpp
 	src/Events/EventBus.cpp
 	src/MaterialGraph/MaterialGraph.cpp
+	src/MaterialGraph/MatCpuEval.cpp
+	src/MaterialGraph/RvtSplit.cpp
 	src/MaterialGraph/AutoLandscapeMaterial.cpp
 	src/MaterialGraph/WeatherMaterialFunctions.cpp
 	src/MaterialGraph/ProceduralSurfaceFunctions.cpp
@@ -72,12 +74,15 @@ add_library(HorizonCore SHARED
 	src/Audio/AudioBusConfig.cpp
 	src/Audio/AudioEdit.cpp
 	src/Project/ProjectSettings.cpp
+	src/Project/QualityGovernor.cpp
 	src/Types/TypeRegistry.cpp
 	src/ContentManager/AssetRefRetarget.cpp
 	src/ContentManager/AssetRefScan.cpp
 	src/ContentManager/EngineDependencies.cpp
 	src/ContentManager/TextureArrayBuild.cpp
 	src/ContentManager/TextureBlockDecode.cpp
+	src/ContentManager/GpuArrayCook.cpp
+	src/ContentManager/BlockEncode.cpp
  "include/ContentManager/ContentManager.h" "src/ContentManager/ContentManager.cpp" "include/ContentManager/Assets.h")
 
 target_include_directories(HorizonCore

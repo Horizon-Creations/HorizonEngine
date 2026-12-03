@@ -1,4 +1,5 @@
 #include "HorizonRendering/LightPacking.h"
+#include <Renderer/IRenderer.h>   // IRenderer::MaterialQualityLevel for the quality lane
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -42,6 +43,10 @@ void FillMaterialLightWindow(const RenderWorld&               rw,
                              MaterialShaderLibrary::Lighting& out,
                              bool                             localShadowsActive)
 {
+	// The floating origin, for the materials' absolute World Position. Here because every backend's every fill calls this.
+	out.worldOrigin[0] = static_cast<float>(rw.worldOrigin.x);
+	out.worldOrigin[1] = static_cast<float>(rw.worldOrigin.y);
+	out.worldOrigin[2] = static_cast<float>(rw.worldOrigin.z);
 	const int lc = std::min(static_cast<int>(rw.lights.size()), kMaxLightWindow);
 	for (int li = 0; li < lc; ++li)
 	{
@@ -67,6 +72,13 @@ void FillMaterialWind(const ::EnvironmentSettings& env, MaterialShaderLibrary::L
 	out.sunColor[3] = std::sin(rad);
 	out.ambient[3]  = -std::cos(rad);
 	out.camPos[3]   = std::max(env.windSpeed, 0.0f);
+	// The material quality (0 Low .. 2 High) as counts.y, plus one: 0 stays "nobody
+	// filled this" (previews, UI, a pass that skips this helper) and reads as High in the
+	// shader, so a lane that is not written is full quality. Here and not in a helper of
+	// its own because this is the one that every backend already calls at every pass that
+	// animates a graph material, which are exactly the passes the Quality Level node and
+	// the noise helpers' octave count are for.
+	out.counts[1]   = static_cast<float>(IRenderer::MaterialQualityLevel()) + 1.0f;
 }
 
 void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary::Lighting& out)

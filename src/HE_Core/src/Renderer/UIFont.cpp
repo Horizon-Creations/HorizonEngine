@@ -17,6 +17,8 @@
 #include <Renderer/UIFont.h>
 #include <algorithm>
 #include <string>      // std::stof — the markup's size value
+#include <mutex>
+#include <atomic>
 #include <unordered_map>
 
 namespace HE {
@@ -241,16 +243,43 @@ bool uiSetFontScripts(std::uint32_t scripts)
 
 std::uint32_t uiFontScripts() { return g_scripts; }
 
+namespace
+{
+    BakedUIFont& sharedSlot()
+    {
+        static BakedUIFont s_font;
+        return s_font;
+    }
+    std::mutex       g_sharedMutex;
+    std::atomic<bool> g_sharedReady{ false };
+}
+
 const BakedUIFont& sharedUIFont()
 {
-    static BakedUIFont s_font = []
+    // Double-checked rather than a function static: uiResetSharedFontForTests
+    // has to be able to make the next call bake again.
+    if (!g_sharedReady.load(std::memory_order_acquire))
     {
-        BakedUIFont f; // atlasW/atlasH/bakePx default to the shared-atlas constants
-        bakeInto(g_weightBold ? Roboto_data : RobotoRegular_data, f, g_scripts);
-        g_sharedBaked = true;
-        return f;
-    }();
-    return s_font;
+        std::lock_guard<std::mutex> lock(g_sharedMutex);
+        if (!g_sharedReady.load(std::memory_order_relaxed))
+        {
+            BakedUIFont f; // atlasW/atlasH/bakePx default to the shared-atlas constants
+            bakeInto(g_weightBold ? Roboto_data : RobotoRegular_data, f, g_scripts);
+            sharedSlot() = std::move(f);
+            g_sharedBaked = true;
+            g_sharedReady.store(true, std::memory_order_release);
+        }
+    }
+    return sharedSlot();
+}
+
+void uiResetSharedFontForTests()
+{
+    std::lock_guard<std::mutex> lock(g_sharedMutex);
+    g_weightBold  = true;
+    g_scripts     = 0;
+    g_sharedBaked = false;
+    g_sharedReady.store(false, std::memory_order_release);
 }
 
 BakedUIFont bakeDefaultUIFont(float bakePx, int atlasW, int atlasH)
@@ -1257,6 +1286,41 @@ void emitUITextGlyphs(const std::string& text, const glm::vec2& rectPos,
                       std::vector<UIRenderObject>& out)
 {
     emitUITextGlyphs(sharedUIFont(), 0, text, rectPos, rectSize, sizePx, color, layer, centerH, out);
+}
+
+const std::vector<UIFontMipLevel>& uiFontMips(const BakedUIFont& f)
+{
+    struct Entry { const void* src = nullptr; int w = 0, h = 0; std::vector<UIFontMipLevel> levels; };
+    static std::mutex m;
+    static std::unordered_map<const BakedUIFont*, Entry> cache;
+    std::lock_guard<std::mutex> lock(m);
+    Entry& e = cache[&f];
+    if (e.src == f.pixels.data() && e.w == f.atlasW && e.h == f.atlasH) return e.levels;
+    e.src = f.pixels.data(); e.w = f.atlasW; e.h = f.atlasH;
+    e.levels.clear();
+    if (!f.ok || f.pixels.empty()) return e.levels;
+    const std::uint8_t* src = f.pixels.data();
+    int w = f.atlasW, h = f.atlasH;
+    while (w > 1 || h > 1)
+    {
+        UIFontMipLevel l;
+        l.w = std::max(1, w / 2); l.h = std::max(1, h / 2);
+        l.px.resize(static_cast<std::size_t>(l.w) * l.h);
+        for (int y = 0; y < l.h; ++y)
+            for (int x = 0; x < l.w; ++x)
+            {
+                // 2x2 box; an odd edge repeats its last texel.
+                const int x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1);
+                const int y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
+                auto at = [&](int xi, int yi) { return static_cast<int>(src[static_cast<std::size_t>(yi) * w + xi]); };
+                l.px[static_cast<std::size_t>(y) * l.w + x] =
+                    static_cast<std::uint8_t>((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4);
+            }
+        e.levels.push_back(std::move(l));
+        src = e.levels.back().px.data();
+        w = e.levels.back().w; h = e.levels.back().h;
+    }
+    return e.levels;
 }
 
 } // namespace HE

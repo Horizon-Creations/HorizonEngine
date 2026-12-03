@@ -1,6 +1,7 @@
 #include "HorizonScene/WeatherSystem.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/PhysicsWorld.h"
+#include "HorizonScene/ParticleSystem.h"
 #include "HorizonScene/Components/WeatherComponent.h"
 #include "HorizonScene/Components/EnvironmentComponent.h"
 
@@ -253,8 +254,10 @@ void WeatherSystem::update(HorizonWorld& world, float dt, const glm::vec3& camer
     const bool  isSnow = (wx.curPrecipType == PrecipType::Snow);
     constexpr float kBoxHalf = 16.0f;  // horizontal half-extent around the camera
     constexpr float kBoxTop  = 24.0f;  // spawn height above the camera
-    const int   maxParticles = isSnow ? std::max(0, wx.maxSnowParticles)
-                                      : std::max(0, wx.maxRainParticles);
+    // The VFX quality thins the weather like every emitter (ParticleSystem::density).
+    const int   maxParticles = static_cast<int>(std::lround(
+        static_cast<float>(isSnow ? std::max(0, wx.maxSnowParticles) : std::max(0, wx.maxRainParticles)) *
+        ParticleSystem::density()));
     const float fallSpeed = isSnow ? 2.0f : 18.0f;
 
     // Reserve the pool once (capacity = cap) so drops are reused, never reallocated mid-

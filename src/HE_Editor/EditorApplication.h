@@ -9,6 +9,7 @@
 #include "EditorSelection.h"
 #include "EditorCamera.h"
 #include "CollabController.h"
+#include "TaskBoardTeamLink.h"
 #include "TeamController.h"
 #include "CollabDocSync.h"   // DocMirror for the two documents the editor owns
 #include "CollabUndo.h"
@@ -20,7 +21,9 @@
 #include <HorizonScene/HorizonScene.h>
 #include <Scripting/ScriptEngine.h>
 #include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/RvtLandscape.h>   // RvtLandscape::DebugInfo (the Virtual Texture page's status)
 #include <HorizonScene/FixedStep.h>
+#include <HorizonScene/FixedTick.h>
 #include <HorizonScene/AudioEngine.h>
 #include <HorizonScene/AudioSystem.h>
 #include <HorizonScene/WeatherAudio.h>
@@ -33,10 +36,9 @@
 #include <HorizonScene/EntityHost.h>
 #include <HorizonScene/AnimatorHost.h>
 #include <HorizonScene/HcCodegen.h>
-#include <HorizonScene/EngineApi.h>   // GameServicesBinding + the fill* functions
+#include <HorizonScene/EngineApi.h>
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected in the preview (no kick)
 #include <HorizonScene/Net/NetGameSession.h>        // the multiplayer session (plan Â§5.6)
-#include <HorizonGameServices.h>      // the C-ABI tables a GameLogic module receives
 #include <SourceControl/GitInstall.h>
 #include <SourceControl/GitProbe.h>
 #ifdef HE_HAVE_LIBSSH2
@@ -50,6 +52,9 @@
 #include "DeferredHandleRetireList.h" // Vulkan viewport descriptor sets, freed behind the GPU
 #include "EditorCommands.h"
 #include "PlayCellStreaming.h"   // a split scene's cells streamed while playing
+#include <HorizonScene/LandscapeRuntime.h>   // the world-scale tile landscape (Thema 326)
+#include <HorizonScene/LandscapeWorldProxies.h>
+#include <HorizonScene/LandscapeStamps.h>
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -70,6 +75,7 @@
 // do not parse McpBridge.h and the tool registry behind it (EDT-1209). Who
 // calls into the bridge includes McpBridge.h itself.
 namespace HE::Ed { class McpBridge; }
+namespace HE::landscape { class RvtLandscape; }
 
 // Stable userdata struct for SDL async dialog callbacks.
 // Lives as a member of EditorApplication — never on the stack.
@@ -104,6 +110,11 @@ struct AppContext
 
 	// Quit callback — called when the user requests exit from the UI
 	std::function<void()> quit;
+
+	// Saves the viewport as the open project's Project Hub picture
+	// (ProjectThumbnail.h). EditorUI::endProjectSession calls it, so closing
+	// and switching projects both leave one; quitting takes it in OnShutdown.
+	std::function<void()> captureProjectThumbnail;
 
 	// Toggle a profiler benchmark capture (same path as the F9 hotkey: disables
 	// vsync on start so frame times reflect true cost, dumps + restores on stop).
@@ -166,6 +177,12 @@ struct AppContext
 	// is read per step, so it needs no push): the Simulation page calls it after
 	// saving, and a crate resting in the preview falls the new way at once.
 	std::function<void()> applyPhysicsSettings;
+	// The Runtime Virtual Texture driver's state for the Project Settings ▸ Virtual Texture page (Thema 333): a SNAPSHOT
+	// made when the page asks, empty (running == false) while the driver is off. A callback rather than a pointer to the
+	// driver, which the editor resets whenever the setting is switched off.
+	std::function<HE::landscape::RvtLandscape::DebugInfo()> rvtDebugInfo;
+	// A stamp's heightmap file was rewritten (the Stamp Heightmap window): the stamps' pictures are read again and their tiles with them.
+	std::function<void()> reloadLandscapeStamps;
 	ScriptEngine*      propScriptEngine = nullptr; // read-only, for inspector property reading
 
 	// Editor scene-view camera (orbit/fly/focus). Owned by EditorApplication;
@@ -275,6 +292,7 @@ struct AppContext
 	std::function<void(const std::string&)> openScene;          // load .hescene, replacing the world
 	std::function<void(const std::string&)> openSceneAdditive; // merge .hescene into the existing world
 	std::function<void()>                    newScene;        // clear to an empty scene
+	std::function<void()>                    endProjectRuntime; // EditorApplication::endProjectRuntime
 
 	// ── Crash recovery ─────────────────────────────────────────────────────
 	// A recovery snapshot an earlier session of this project left behind
@@ -617,10 +635,6 @@ protected:
 	void OnRender(float dt)                          override;
 	void OnShutdown()                                override;
 	bool OnEvent(const SDL_Event& event)             override;
-	// Zero outside play mode: a C++ game-logic module has no business ticking
-	// while somebody is building the level. Inside it, the game clock — which
-	// the editor's own pause already holds at zero.
-	float GameLogicDeltaTime(float rawDt)            override;
 
 	std::unique_ptr<IRenderer> CreateRenderer()      override;
 
@@ -640,6 +654,14 @@ private:
 	// "my own values".
 	EditorConfig m_userGraphics;
 	bool         m_graphicsFromProject = false;
+	// The graphics a script's quality rows chose while the preview plays
+	// (HE::impl::settings). Kept apart from the open project's settings so that a
+	// script never edits, or dirties, the project: the settings host writes here,
+	// syncGraphicsSource and projectShadowSettings read it while active, and
+	// stopping play drops it.
+	HE::ProjectGraphics       m_playGraphics;
+	HE::ProjectShadowSettings m_playShadows;
+	bool                      m_playQualityActive = false;
 
 	// App-wide HorizonCode host: owns the runtime the editor world runs on and
 	// the GameInstance script. m_gameInstanceGraph is the authored source (edited
@@ -688,6 +710,9 @@ private:
 	// The team server wrote (or removed) `projectRelPath`: what is loaded or
 	// open re-reads it. The open scene is SceneDiskWatch's (it asks).
 	void        applyTeamSyncFile(const std::string& projectRelPath);
+	// A Planner or Task Board file was written: the team-server sync hears of it, and a
+	// running collaboration session gets the file at once (CollabController::kConfigKeyPrefix).
+	void        plannerFileSaved(const std::filesystem::path& file);
 	void        saveOpenTabs();
 	void        restoreOpenTabs();
 	std::string m_lastTabSig; // change detection for the auto-save
@@ -699,27 +724,6 @@ private:
 	// Never creates instances; only loadScript + getScriptProperties.
 	std::unique_ptr<ScriptEngine> m_propScriptEngine;
 
-	// ── Native C++ game logic (PIE only) ─────────────────────────────────────
-	// The module a C++ project builds from its Source/ folder. Loaded when play
-	// mode starts and unloaded when it ends, so outside a session
-	// logicLoader().logic() is null: the base loop ticks whatever is loaded as
-	// soon as a world exists (Application.cpp), and a module started against the
-	// EDIT world would have had its onStart fired on the scene somebody is
-	// building.
-	//
-	// The tables and their binding must outlive the loaded library, so they live
-	// here — same argument, same layout as GameApplication's block. World and
-	// physics resolve per call (both are replaced on a scene switch and on every
-	// play session), the ContentManager is bound once because it outlives both.
-	HE::api::GameServicesBinding m_gameServicesBinding;
-	HeSaveServices               m_saveServices{};
-	HePhysicsServices            m_physicsServices{};
-	HeInputServices              m_inputServices{};
-	HeContentServices            m_contentServices{};
-	HeAntiCheatServices          m_antiCheatServices{};
-	HeNetServices                m_netServices{};
-	HeHcServices                 m_hcServices{};
-	HeEngineServices             m_engineServices{};
 	// The anti-cheat's event/response side for the preview (docs/anti-cheat-
 	// plan.md §6.2.6): in PREVIEW mode from construction, so a report fires
 	// OnCheatDetected and goes to the log, but nobody is kicked from a session
@@ -749,11 +753,6 @@ private:
 	void dispatchNetEvents();
 	// Open whatever the toolbar asked for, once the play world exists.
 	void startPlayNetSession();
-	// Fill the block above from the editor's own world/physics/content. Called
-	// before every injection — never once at startup: the binding's resolvers
-	// are what make a scene switch transparent, and the umbrella has to point at
-	// tables that were filled for THIS session.
-	void  bindGameServices();
 	// Where the current project's built GameLogic module is, or empty when the
 	// project is not a C++ one or nothing has been built yet.
 	std::filesystem::path builtGameLogicPath();
@@ -768,11 +767,25 @@ private:
 
 	// Physics simulation — active only while in play mode.
 	std::unique_ptr<PhysicsWorld> m_physicsWorld;
+	// The Runtime Virtual Texture driver of the open landscape (Thema 333 step 4). Made while the project setting (or HE_RVT=1)
+	// asks for it, reset when it does not; shared_ptr so the type may stay incomplete here.
+	std::shared_ptr<HE::landscape::RvtLandscape> m_rvtLandscape;
 	float m_physicsAccum = 0.0f;
+	float m_fixedTickAccum = 0.0f;   // HE::runFixedTicks, reset with m_physicsAccum
 	// A split scene's cells, streamed around the play camera — the game's
 	// CellRuntime with the editor as its host (PlayCellStreaming.h). Made at the
 	// first Play, ended at every Stop before the edited scene is restored.
 	std::unique_ptr<PlayCellStreaming> m_playCells;
+	// The scene's tile landscape (LandscapeWorldComponent): streamed around the play camera, or around the editor's own while editing, and
+	// drawn by the renderer through IRenderer::SetLandscapeProvider (bound at the first update).
+	HE::LandscapeRuntime m_landscape;
+	PhysicsWorld* m_landscapePhysics = nullptr;   // the physics world the landscape gives its ground to (detached BEFORE that world is destroyed)
+	bool m_landscapeNavigation = false;
+	std::string m_landscapeContentRoot;   // ContentManager::contentRoot() last given to m_landscape.setProjectRoot(), to skip repeating it
+	bool        m_landscapeToolsBound = false;   // LandscapeWorldTools::setRuntime(&m_landscape) was called
+	HE::LandscapeStampSync    m_landscapeStamps;    // LandscapeStampComponent entities -> the runtime's overlay
+	HE::LandscapeWorldProxies m_landscapeProxies;   // its foliage and water as entities the renderers draw already
+	bool m_landscapeBound = false;
 	// The headless dump's rings (HE_DUMP_WATERRIPPLE): no physics runs there, so the witness
 	// builds the block itself and pushEnvironment hands it to the renderer instead of the
 	// physics world's. Off outside the dump.
@@ -848,6 +861,10 @@ private:
 	// Saves through the team server when the project says so (topic 199).
 	// Over the three above, so declared after them; pumped after m_team.
 	TeamSyncController m_teamSync{ m_team, m_git, m_collab };
+	// The Planner's Tasks on the team: assignees picked from the roster, "Mine".
+	// TaskBoardPanel holds a pointer to the bridge from start-up to shutdown.
+	TeamControllerTaskLink m_taskTeamLink{ m_team };
+	HE::TaskBoardTeam      m_taskTeam;
 	// The local MCP listener. Pumped once per frame from OnRender, next to the
 	// collaboration pump and for the same reason: both apply things that came
 	// off a socket, and both have to do it on the main thread between the world
@@ -1152,6 +1169,21 @@ private:
 	// application project. keepState carries what the widgets were holding across
 	// the rebuild (docs/he-apps-plan.md E4, Stufe 3).
 	void restartAppPreview(bool keepState);
+	// The down half of the above: OnShutdown, widgets, timers, and the sounds the
+	// preview started. Shared with endProjectRuntime.
+	void stopAppPreview();
+	// Everything the closed project left running beyond its world: the app preview,
+	// its sounds and timers, the source-control worker on its repository. Reached
+	// through AppContext::endProjectRuntime from EditorUI::endProjectSession, the
+	// one funnel for Close Project and every project switch, and again (a no-op
+	// then) at the top of onProjectLoaded for a project created over an open one.
+	void endProjectRuntime();
+	// The editor camera per project (<project>/Saved/EditorView.json). It was one
+	// global view: a new project opened where the last one was left, 8 km from
+	// its origin, and its first landscape was nowhere to be seen.
+	void saveProjectCameraView();
+	void loadProjectCameraView(const std::string& projectPath);
+	std::string m_cameraViewProject;    // the project whose view the camera holds
 	// Transport pause + single step. The pause GATES THE WORLD TICK; it must never
 	// write time::setTimeScale, because that knob belongs to the game — a title
 	// with its own pause menu sets it itself, and two owners of one variable fight
@@ -1164,7 +1196,7 @@ private:
 	std::mutex                m_playLogMutex;
 	bool                      m_playReportOpen = false;
 	void setPlayMode(bool play);
-	// app.quit() from a script asks to leave PLAY mode, not to close the editor —
+	// Platform.App.quit() from a script asks to leave PLAY mode, not to close the editor —
 	// a game testing its own main menu must not take the editor down with it. The
 	// request is parked rather than acted on where it arrives: it comes out of a
 	// running graph, and setPlayMode tears the runtime that graph is executing in
@@ -1191,6 +1223,7 @@ private:
 	// is the undo revision at that point; the scene is dirty when it differs.
 	std::string m_currentScenePath;
 	uint64_t    m_savedRevision = 0;
+	bool        sceneHasUnsavedChanges() const;   // the undo history moved, or a tile landscape has unsaved edits
 	// Both answer whether the file was actually written / read. The UI callers
 	// ignore it (the editor log and the title bar already say so); the MCP scene
 	// tools are the caller that HAS to know, because the client on the other end
@@ -1207,6 +1240,7 @@ private:
 	// tile. A scene has nothing to render a preview FROM, so its picture is
 	// taken at save time instead of generated on demand.
 	void captureSceneThumbnail(const std::string& scenePath);
+	void captureProjectThumbnail();
 	bool openScene(const std::string& path);
 	void openSceneAdditive(const std::string& path);
 	void newScene();

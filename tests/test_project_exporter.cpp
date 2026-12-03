@@ -429,9 +429,9 @@ static const HE::UUID kB5MapId   {0x7FFFFFFFFFFFFFFFULL, 0x8000000000000001ULL};
 static void writeB5StartupAssets(const std::filesystem::path& contentDir)
 {
     std::filesystem::create_directories(contentDir / "Input");
-    writeBlob(contentDir / "PlayerController.hasset",
+    writeBlob(contentDir / "Player.hasset",
               makeJsonAssetBlob(HE::AssetType::HorizonCodeClass, HAsset::CHUNK_HCGR,
-                                kB5ClassId, "PlayerController", R"({"nodes":[]})"));
+                                kB5ClassId, "Player", R"({"nodes":[]})"));
     writeBlob(contentDir / "Input" / "IA_Jump.hasset",
               makeJsonAssetBlob(HE::AssetType::InputAction, HAsset::CHUNK_IACT,
                                 kB5ActionId, "IA_Jump", R"({"valueType":"bool"})"));
@@ -448,7 +448,7 @@ TEST_CASE("Packaged game discovers its startup assets from the pak's asset type 
     // packaged build both halves of discoverAssets came back empty: the type
     // index knew nothing, and the loose-content walk had no content directory to
     // walk. PlayerHost::begin therefore found no HorizonCodeClass to instantiate
-    // as a PlayerController, no Construct and no BeginPlay ran, and the game
+    // as a Player, no Construct and no BeginPlay ran, and the game
     // booted into a world with the scenery but no player. Everything worked in
     // the editor, where the content walk carries the whole thing.
     auto contentDir = std::filesystem::temp_directory_path() / "he_b5_types_content";
@@ -491,7 +491,7 @@ TEST_CASE("Packaged game discovers its startup assets from the pak's asset type 
     // would still have no class body to instantiate.
     const auto* cls = cm.getHorizonCodeClass(kB5ClassId);
     REQUIRE(cls != nullptr);
-    CHECK(cls->name == "PlayerController");
+    CHECK(cls->name == "Player");
     CHECK(cls->graphJson == R"({"nodes":[]})");
     const auto* act = cm.getInputAction(kB5ActionId);
     REQUIRE(act != nullptr);
@@ -1148,6 +1148,60 @@ TEST_CASE("ProjectExporter ships Config/ProjectSettings.json verbatim and remove
     result = ProjectExporter::exportProject(contentDir, "Cfg", "", outputDir, mute);
     REQUIRE_MESSAGE(result.success, result.errorMessage);
     CHECK(std::filesystem::exists(shipped));
+
+    he_test::removeAllQuiet(root);
+    he_test::removeAllQuiet(outputDir);
+}
+
+// A landscape pack is too big for the pak: it ships as a loose file beside it, and the caller may finish the copy (the landscape appends its
+// proxies) without ever touching the source. A destination that would leave the data folder is refused.
+TEST_CASE("ProjectExporter ships dataFiles as copies, runs afterCopy on the copy only, and refuses a destination outside the data folder")
+{
+    auto root       = std::filesystem::temp_directory_path() / "he_test_export_datafiles_root";
+    auto contentDir = root / "Content";
+    auto outputDir  = std::filesystem::temp_directory_path() / "he_test_export_datafiles_out";
+    he_test::removeAllQuiet(root);
+    he_test::removeAllQuiet(outputDir);
+    std::filesystem::create_directories(contentDir);
+    const auto source = root / "world.pack";
+    { std::ofstream f(source, std::ios::binary); f << "PACKBYTES"; }
+
+    ExportSettings settings;
+    settings.compress = false;
+    ExportSettings::DataFile df;
+    df.source = source;
+    df.dest = "Landscape/world.pack";
+    df.afterCopy = [&](const std::filesystem::path& copied, std::string&)
+    {
+        CHECK(copied != source);
+        std::ofstream f(copied, std::ios::binary | std::ios::app);
+        f << "+HLOD";
+        return true;
+    };
+    settings.dataFiles.push_back(df);
+    auto result = ProjectExporter::exportProject(contentDir, "Dat", "", outputDir, settings);
+    REQUIRE_MESSAGE(result.success, result.errorMessage);
+    const auto shipped = outputDir / "Landscape" / "world.pack";
+    REQUIRE(std::filesystem::exists(shipped));
+    {
+        std::ifstream in(shipped, std::ios::binary);
+        std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(got == "PACKBYTES+HLOD");
+    }
+    {
+        std::ifstream in(source, std::ios::binary);
+        std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(got == "PACKBYTES");   // the project's file is the author's
+    }
+
+    // A failing afterCopy fails the export; a destination that escapes the data folder is never written.
+    ExportSettings failing = settings;
+    failing.dataFiles[0].afterCopy = [](const std::filesystem::path&, std::string& why) { why = "no"; return false; };
+    CHECK_FALSE(ProjectExporter::exportProject(contentDir, "Dat", "", outputDir, failing).success);
+    ExportSettings escaping = settings;
+    escaping.dataFiles[0].dest = "../escaped.pack";
+    CHECK_FALSE(ProjectExporter::exportProject(contentDir, "Dat", "", outputDir, escaping).success);
+    CHECK_FALSE(std::filesystem::exists(outputDir.parent_path() / "escaped.pack"));
 
     he_test::removeAllQuiet(root);
     he_test::removeAllQuiet(outputDir);

@@ -1,0 +1,21 @@
+          <p>
+            The game's own volume per audio bus, for ducking, fades and
+            script-driven mixing. What a bus finally plays at is three layers
+            multiplied: the project's bus volume (Project Settings) × the player's
+            setting (<a href="#Settings-Audio">Settings.Audio</a>, the options menu,
+            saved) × this one. <code>Mixer.setVolume</code> is never saved, overwrites
+            neither of the other two, and goes back to 1 when play mode stops.
+          </p>
+          <ul>
+            <li>
+              A bus is an <code>Engine.Audio.AudioBus</code>; Lua and Python may pass
+              its name (<code>"Music"</code>). The buses are the project's own;
+              <code>Master</code> is always there. A name the project does not have
+              logs a warning and changes nothing; no bus is created.
+            </li>
+            <li>
+              The value is a linear gain from 0 to 2, clamped; 1 is no change.
+              <code>volume</code> answers this layer alone, so a fade can start where
+              the last one ended.
+            </li>
+          </ul>

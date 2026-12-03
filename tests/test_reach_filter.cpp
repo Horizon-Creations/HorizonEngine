@@ -17,6 +17,7 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <HorizonScene/LandscapeHlod.h>
+#include <HorizonScene/RvtBaseBake.h>
 
 #include <algorithm>
 #include <cstring>
@@ -147,6 +148,22 @@ TEST_CASE("Reach: every spelling of a reference is found")
 	CHECK(keptWith(bytesOf("{\"mesh\":\"Content/meshB.hasset\"}")).count("meshB.hasset"));
 	// and a path that names nothing here keeps nothing
 	CHECK(keptWith(bytesOf("{\"mesh\":\"Content/other.hasset\"}")).empty());
+}
+
+TEST_CASE("Reach: a file name with $ and other legal punctuation is found by path")
+{
+	// An imported song kept its download name; the GameInstance graph named it in a pin.
+	Project p("dollar");
+	const std::string name = "ES_MOON & STARS (Live) - Baha=Bank$%;{1}^`";
+	{
+		ContentManager cm(p.dir.string());
+		TextureAsset t; t.type = HE::AssetType::Texture; t.name = name; t.path = name + ".hasset";
+		t.width = 2; t.height = 2; t.channels = 4; t.data = std::vector<uint8_t>(16, 0x55);
+		REQUIRE(cm.saveAsset(t));
+	}
+	Hpak::PackSettings s; s.onlyReferenced = true;
+	s.referenceRoots.push_back(bytesOf("{\"i\":0,\"v\":\"" + name + ".hasset\"}"));
+	CHECK(pack(p, s).count(name + ".hasset"));
 }
 
 TEST_CASE("Reach: scenes are nodes: one nothing loads is left out, one a reached scene loads stays")
@@ -296,6 +313,53 @@ TEST_CASE("Reach: assets the editor made for the export are packed and their fol
 	he_test::removeAllQuiet(out);
 }
 
+TEST_CASE("Reach: the RVT base pictures of a landscape are packed, kept by the reach root, and resolve by id in a mounted pak")
+{
+	Project p("rvtbase");
+	const auto out = std::filesystem::temp_directory_path() / "he_reach_rvtbase_out";
+	he_test::removeAllQuiet(out);
+
+	const HE::UUID terrain{ 0xABCDEF0123456789ull, 0x1122334455667788ull };
+	const uint64_t key = 0x1234567890ABCDEFull;
+	HE::landscape::HlodChunkImages img;
+	img.side = 16;
+	img.albedo.assign(16 * 16 * 4, 120); img.normal.assign(16 * 16 * 4, 128); img.surface.assign(16 * 16 * 4, 60);
+	std::vector<HE::landscape::HlodAssetBlob> blobs;
+	REQUIRE(HE::landscape::buildRvtBaseAssets(img, terrain, key, blobs));
+	REQUIRE(blobs.size() == 3);
+
+	const std::vector<uint8_t> startup = bytesOf("{\"entities\":[{\"mesh\":" + jsonPair(p.meshA) + "}]}");
+	std::vector<std::pair<std::string, std::vector<uint8_t>>> scenes = { { "Content/Startup.hescene", startup } };
+	ExportSettings settings;
+	settings.compress = false;
+	settings.onlyReferenced = true;
+	for (const auto& b : blobs)
+	{
+		Hpak::PackSettings::ExtraAsset ea;
+		ea.id = b.id; ea.relPath = b.relPath; ea.type = b.type; ea.bytes = b.bytes;
+		settings.extraAssets.push_back(std::move(ea));
+	}
+	REQUIRE(ProjectExporter::exportProject(p.dir, "RvtBase", "", out, settings, startup, scenes).success);
+
+	HpakReader reader;
+	REQUIRE(reader.open((out / "RvtBase.hpak").string()));
+	for (const auto& b : blobs) CHECK(reader.hasEntry(b.id));
+
+	// What the game does: mount the pak, ask for the pictures by the ids the key derives. Found for the key, not for another.
+	ContentManager game(".");
+	REQUIRE(game.mountPak((out / "RvtBase.hpak").string()));
+	for (HE::landscape::RvtBaseAsset w : { HE::landscape::RvtBaseAsset::Albedo, HE::landscape::RvtBaseAsset::Normal, HE::landscape::RvtBaseAsset::Surface })
+	{
+		const HE::UUID id = HE::landscape::rvtBaseAssetId(terrain, key, w);
+		CHECK(game.ensureResident(id));
+		const TextureAsset* t = game.getTexture(id);
+		REQUIRE(t != nullptr);
+		CHECK(t->width == 16);
+		CHECK_FALSE(game.ensureResident(HE::landscape::rvtBaseAssetId(terrain, key + 1, w)));
+	}
+	he_test::removeAllQuiet(out);
+}
+
 TEST_CASE("Reach: an engine asset with a small id is found in a CBOR scene")
 {
 	// {0x412, 1} (the Mountains landscape material) is 82 19 04 12 01 in a CBOR scene, which
@@ -324,4 +388,45 @@ TEST_CASE("Reach: an engine asset with a small id is found in a CBOR scene")
 	CHECK(w.packedPaths().count("m42.hasset"));
 	CHECK(w.packedPaths().count("m1193046.hasset"));
 	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("Reach: a CameraShake named only by a graph's asset pin is packed, and loads by path from the pak")
+{
+	// The Play Camera Shake Asset node stores its pin as the content-relative path in
+	// the class graph (asset:CameraShake is a String pin). Nothing else names the shake:
+	// the path scan over the class asset — a root by type — is what has to keep it.
+	Project p("camerashake");
+	const auto out = std::filesystem::temp_directory_path() / "he_reach_camerashake_out";
+	he_test::removeAllQuiet(out);
+	std::filesystem::create_directories(p.dir / "Shakes");
+	{
+		ContentManager cm(p.dir.string());
+		for (const char* name : { "Boom", "Unused" })
+		{
+			CameraShakeAsset a; a.type = HE::AssetType::CameraShake; a.name = name;
+			a.path = std::string("Shakes/") + name + ".hasset";
+			a.json = "{\"frequency\":7.0}";
+			REQUIRE(cm.saveAsset(a));
+		}
+		HorizonCodeClassAsset hc; hc.type = HE::AssetType::HorizonCodeClass; hc.name = "Player";
+		hc.path = "Player.hasset";
+		hc.graphJson = "{\"nodes\":[{\"type\":\"EngineCall\",\"s\":\"Rendering.Camera.playShakeAsset\","
+		               "\"pins\":{\"shake\":\"Shakes/Boom.hasset\"}}]}";
+		REQUIRE(cm.saveAsset(hc));
+	}
+
+	const std::vector<uint8_t> startup = bytesOf("{\"entities\":[]}");
+	std::vector<std::pair<std::string, std::vector<uint8_t>>> scenes = { { "Content/Startup.hescene", startup } };
+	ExportSettings settings;
+	settings.compress = false;
+	settings.onlyReferenced = true;
+	REQUIRE(ProjectExporter::exportProject(p.dir, "Shakes", "", out, settings, startup, scenes).success);
+
+	ContentManager game(".");
+	REQUIRE(game.mountPak((out / "Shakes.hpak").string()));
+	const CameraShakeAsset* boom = game.getCameraShake(game.loadAsset("Shakes/Boom.hasset"));
+	REQUIRE(boom != nullptr);
+	CHECK(boom->json == "{\"frequency\":7.0}");
+	CHECK(game.loadAsset("Shakes/Unused.hasset") == HE::UUID{});   // named by nothing: left out
+	he_test::removeAllQuiet(out);
 }

@@ -195,6 +195,21 @@ struct StaticMeshAsset : public RuntimeAsset
 	uint32_t               vertexCount = 0;
 	float                  boundsMin[3] = { 0.0f, 0.0f, 0.0f };
 	float                  boundsMax[3] = { 0.0f, 0.0f, 0.0f };
+
+	// Detail levels kept inside this file (chunks MLDI/MLOD, HAsset.h), LOD1 first.
+	// `lods` is the index. `lodBlobs` holds the level files verbatim, parallel to `lods`,
+	// so every writer that copies the asset round-trips them without decoding them.
+	// The ContentManager registers each level as a StaticMeshAsset of its own UUID
+	// when this mesh loads. A pak carries the index only: there the levels are
+	// entries of their own, and `lodBlobs` is empty.
+	struct Lod
+	{
+		HE::UUID id;
+		float    worldError = 0.0f;   // object-space metres against LOD0
+		uint32_t triangles  = 0;
+	};
+	std::vector<Lod>                  lods;
+	std::vector<std::vector<uint8_t>> lodBlobs;
 };
 
 // One joint in the skeleton hierarchy.
@@ -259,6 +274,13 @@ namespace HE
 	// that is meshSectionsCover's job, once the index count is known.
 	HE_API std::vector<uint8_t> encodeMeshSections(const std::vector<MeshSection>& sections);
 	HE_API bool decodeMeshSections(const std::vector<uint8_t>& bytes, std::vector<MeshSection>& out);
+
+	// MLDI / MLOD chunk (de)serialization (layout at HAsset::CHUNK_MLDI). decode is
+	// bounds-checked and answers false for a truncated chunk.
+	HE_API std::vector<uint8_t> encodeMeshLodIndex(const std::vector<StaticMeshAsset::Lod>& lods);
+	HE_API bool decodeMeshLodIndex(const std::vector<uint8_t>& bytes, std::vector<StaticMeshAsset::Lod>& out);
+	HE_API std::vector<uint8_t> encodeMeshLodBlobs(const std::vector<std::vector<uint8_t>>& blobs);
+	HE_API bool decodeMeshLodBlobs(const std::vector<uint8_t>& bytes, std::vector<std::vector<uint8_t>>& out);
 
 	// LOD slot mapping: which slot of the LOD0 mesh each section of a LOD-k
 	// mesh stands in for. The ENTITY's material slots are LOD0's — that is the
@@ -507,14 +529,18 @@ struct HorizonCodeClassAsset : public RuntimeAsset
 	// Engine base class this graph derives from. Decides the event catalog the
 	// editor offers and how the runtime hosts the instance. Empty = plain Object
 	// (pre-existing assets carry no CHUNK_HCBC and keep loading as before).
-	// Known values: "Entity", "PlayerCharacter", "PlayerController" — see
+	// Known values: "Entity", "PlayerCharacter", "Player" — see
 	// HorizonCode::engineClasses() for the chain they form.
 	std::string baseClass;
 	// The components an instance of this class brings with it (CHUNK_HCCP), in
 	// the prefab payload format: EntityHost::spawn instantiates this subtree and
 	// binds its root to the new instance. Empty = the class has no body of its
-	// own, which is what a plain Object and a PlayerController normally are.
+	// own, which is what a plain Object and a Player normally are.
 	std::vector<uint8_t> componentBlob;
+	// A native C++ class (CHUNK_HCNC): its class name and its header, relative to
+	// the project's Source/. Both empty = a HorizonCode graph class.
+	std::string nativeClass;
+	std::string nativeHeader;
 };
 
 // A named logical input (e.g. "Jump", "MoveForward"). JSON payload:
@@ -551,7 +577,7 @@ struct EnumTypeAsset : public RuntimeAsset
 
 // Savegame field schema: which typed fields (incl. struct/enum refs) a save of
 // this template carries, with defaults. Same JSON shape as CHUNK_STDF
-// (TypeRegistry::structFromJson round-trips it); consumed by HE::api::save.
+// (TypeRegistry::structFromJson round-trips it); consumed by HE::impl::save.
 struct SaveGameTemplateAsset : public RuntimeAsset
 {
 	std::string json;
@@ -571,6 +597,15 @@ struct ThemeAsset : public RuntimeAsset
 // layer because one "UpperBody" is shared by every layer of every humanoid in a
 // project — see BoneMask/BoneMask.h for the whole argument.
 struct BoneMaskAsset : public RuntimeAsset
+{
+	std::string json;
+};
+
+// An authored camera shake: one HE::ShakeInstance's description (amplitudes,
+// frequency, duration, blends, seed) as JSON. The struct lives in HorizonScene
+// with the shake maths, so it is parsed there (HE::shakeFromJson) — the asset
+// layer only carries the text, as it does for a bone mask.
+struct CameraShakeAsset : public RuntimeAsset
 {
 	std::string json;
 };

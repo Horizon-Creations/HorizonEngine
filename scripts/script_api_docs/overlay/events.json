@@ -1,0 +1,226 @@
+{
+  "_comment": "Every event a HorizonCode, C++, Lua or Python object can handle, grouped by the module it comes from. 'event' is the engine event's name exactly as in registry.json events[].name (the HorizonCode Event node); items without one are script-only handlers. gen_reference.py refuses to run unless the set of 'event' values equals the registry's events. 'handler', 'to', 'when' and 'note' are inserted as HTML: escape < and > yourself. Lua/Python delivery: src/HE_Scene/include/HorizonScene/{CollisionSystem,TimerSystem,StorageEvents,PlatformEvents,WidgetScriptEvents}.h, Net/NetEvents.h, AntiCheat/AntiCheatEvents.h, src/HE_Scene/src/{PlayerHost,FixedTick,ScriptContext}.cpp; C++ overrides: src/HE_Scene/include/Engine/{Scripting/Object,World/EntityObject,World/LevelScript,Gameplay/Player,UI/Widget}.h.",
+  "groups": [
+    {
+      "title": "Lifecycle",
+      "note": "The handler column is the Lua/Python form; a C++ override takes the same arguments without <code>self</code> (<code>void onTick(float deltaTime) override</code>). A Lua or Python script has three lifecycle hooks, <code>onBeginPlay</code>, <code>onTick</code> and <code>onFixedTick</code>; the construction hooks belong to HorizonCode and C++ classes.",
+      "items": [
+        { "event": "Construct", "handler": "onConstruct()", "to": "self (HorizonCode, C++)",
+          "when": "The object was created, before <code>onBeginPlay</code>. Every class has it (<code>Engine::Scripting::Object</code>). Not delivered to Lua or Python." },
+        { "event": "PreConstruct", "handler": "onPreConstruct()", "to": "self (widget classes)",
+          "when": "Widgets only: a phase of its own before <em>any</em> Construct of the widget and every widget embedded in it, so a Construct may talk to an embed that has already set its own values. C++ <code>Engine::UI::Widget::onPreConstruct</code>. A Lua or Python script that creates the widget does not hear it: it becomes the widget's owner only after the widget is built." },
+        { "event": "BeginPlay", "handler": "onBeginPlay(self)", "to": "self",
+          "when": "Once, when the object starts playing: at the start of Play in the editor, in a packaged game when its level loads, and for objects on entities that arrive later (an additive zone). A script's exposed properties are already set." },
+        { "event": "Tick", "handler": "onTick(self, dt)", "to": "self",
+          "when": "Every frame. <code>dt</code> is the game's frame time in seconds, so <code>Engine.Core.Time.setTimeScale</code> and a paused game change it." },
+        { "event": "FixedTick", "handler": "onFixedTick(self, dt)", "to": "self",
+          "when": "At the project's fixed rate (Project Settings ▸ Game: fixed timestep, default 1/60 s, and at most 5 steps a frame), zero or more times a frame, on every object and script. <code>dt</code> is always that step. When a frame needs more steps than the cap, the rest of its time is dropped and the log says so." },
+        { "event": "Destruct", "handler": "onDestruct()", "to": "self (HorizonCode, C++)",
+          "when": "The object is about to go: its entity or widget was destroyed, the level unloaded, Play stopped. Also when a game library is reloaded, before the instance is rebuilt from the new library. Not delivered to Lua or Python." }
+      ]
+    },
+    {
+      "title": "Physics",
+      "note": "Contacts go to the entity concerned: its class and the script on it, each with the <em>other</em> entity as an <code>Engine.Entity</code>. Both entities of a contact hear it. A contact where either side no longer exists is dropped. A blocking contact is a collision, a contact where one side is a trigger collider is an overlap; one contact is never both.",
+      "items": [
+        { "event": "OnCollisionEnter", "handler": "onCollisionEnter(self, other, contact)", "to": "self",
+          "when": "Another physics body started touching this entity. <code>contact</code> is a <code>Physics.Contact</code>, seen from this entity: <code>point</code> (world space), <code>normal</code> (towards the other body), <code>relativeVelocity</code> (the other body's, relative to this one) and <code>impulse</code> (N·s along the normal at first contact). Lua gets a table, Python a dict, with the vectors inside as <code>{x, y, z}</code> / <code>[x, y, z]</code>; C++ <code>World::EntityObject::onCollisionEnter(Entity other, const Physics::Contact&amp;)</code>." },
+        { "event": "OnCollisionExit", "handler": "onCollisionExit(self, other)", "to": "self",
+          "when": "The blocking contact ended." },
+        { "event": "OnBeginOverlap", "handler": "onBeginOverlap(self, other)", "to": "self",
+          "when": "Something entered a trigger collider on this entity, or this entity entered one." },
+        { "event": "OnEndOverlap", "handler": "onEndOverlap(self, other)", "to": "self",
+          "when": "The overlap ended." },
+        { "event": "OnJointBroken", "handler": "onJointBroken(self, a, b)", "to": "the Game Instance, the level script, the classes on both entities, every script",
+          "when": "A joint broke: <code>a</code> owned it, <code>b</code> was tied to it, both <code>Engine.Entity</code>. The joint is already gone." }
+      ]
+    },
+    {
+      "title": "World",
+      "items": [
+        { "event": "OnEnterWater", "handler": "onEnterWater(self, entity, speed, position)", "to": "the Game Instance, the level script, the class on that entity, every script",
+          "when": "A body went into the water. <code>entity</code> is the body (an <code>Engine.Entity</code>), <code>speed</code> how fast it crossed the surface in m/s, <code>position</code> its centre of mass (an <code>Engine.Vec3</code>; Lua still reads <code>position[1]</code>). Every script hears every body, so compare <code>entity</code> with <code>self.entity</code>." },
+        { "event": "OnLeaveWater", "handler": "onLeaveWater(self, entity, speed, position)", "to": "the Game Instance, the level script, the class on that entity, every script",
+          "when": "It came out again. <code>speed</code> is 0 for an exit over the shore." },
+        { "event": "OnLevelLoaded", "handler": "onLevelLoaded()", "to": "the level script (HorizonCode, C++)",
+          "when": "The level this script belongs to has loaded. C++ <code>Engine::World::LevelScript</code>. Not delivered to Lua or Python: a script's <code>onBeginPlay</code> runs when its level loads." },
+        { "event": "OnLevelUnloaded", "handler": "onLevelUnloaded()", "to": "the level script (HorizonCode, C++)",
+          "when": "The level is being unloaded. Not delivered to Lua or Python." }
+      ]
+    },
+    {
+      "title": "Animation",
+      "note": "What the artist wrote on the clip's timeline, arriving as the playhead sweeps over it. The name is the notify's whole content. C++ overrides live on <code>World::EntityObject</code>.",
+      "items": [
+        { "event": "OnAnimationNotify", "handler": "onAnimationNotify(self, name)", "to": "self",
+          "when": "The entity's animation passed a single-frame notify called <code>name</code>." },
+        { "event": "OnAnimationNotifyBegin", "handler": "onAnimationNotifyBegin(self, name)", "to": "self",
+          "when": "A notify state (a notify with a duration) started." },
+        { "event": "OnAnimationNotifyEnd", "handler": "onAnimationNotifyEnd(self, name)", "to": "self",
+          "when": "The notify state ended." }
+      ]
+    },
+    {
+      "title": "Input",
+      "note": "The actions are the ones defined in the project's input mapping. A script hears every local player's actions, with the <code>Engine.Player</code> the input came from first; pick the action by name and the player when there are several. A HorizonCode class handles one action with its <em>Input Action</em> event (on the Player and the character it possesses); a C++ class overrides <code>Scripting::Object::onInputPressed(const Player&amp;, const std::string&amp;)</code> and its siblings. To poll instead, use <code>Engine.Input.Actions.isDown</code> and its siblings.",
+      "items": [
+        { "handler": "onInputPressed(self, player, action)", "to": "every script",
+          "when": "A button action went down this frame. <code>action</code> is its name." },
+        { "handler": "onInputReleased(self, player, action)", "to": "every script",
+          "when": "A button action went up this frame." },
+        { "handler": "onInputAxis(self, player, action, value)", "to": "every script",
+          "when": "Every frame, for each 1D axis action, with its current value (not multiplied by <code>dt</code>)." },
+        { "handler": "onInputAxis2D(self, player, action, x, y)", "to": "every script",
+          "when": "Every frame, for each 2D axis action: two numbers in Lua and Python, one <code>Vec2</code> in C++ (<code>onInputAxis2D(const Player&amp;, const std::string&amp;, Vec2)</code>)." }
+      ]
+    },
+    {
+      "title": "UI widgets",
+      "note": "A widget's own HorizonCode graph or C++ class (<code>Engine::UI::Widget</code>) handles these. A Lua or Python script hears the events of the widgets <em>it</em> created with <code>Engine.UI.Widget.create</code>, nobody else's. Element events carry the element first, an <code>Engine.WidgetElement</code> you can compare with <code>widget:element(\"Play\")</code>; in HorizonCode it is the Event node's <em>Element</em> output, in C++ the first argument (<code>onClicked(WidgetElement element)</code>).",
+      "items": [
+        { "event": "OnClicked", "handler": "onClicked(self, element)", "to": "the widget, the script that created it",
+          "when": "The element was clicked: pressed and released over it." },
+        { "event": "OnPressed", "handler": "onPressed(self, element)", "to": "the widget, the script that created it",
+          "when": "A mouse button went down over the element." },
+        { "event": "OnReleased", "handler": "onReleased(self, element)", "to": "the widget, the script that created it",
+          "when": "It went up again." },
+        { "event": "OnRightClicked", "handler": "onRightClicked(self, element)", "to": "the widget, the script that created it",
+          "when": "The element was clicked with the other mouse button. Its own event, because a right-click opens a menu and never presses." },
+        { "event": "OnHoverEnter", "handler": "onHoverEnter(self, element)", "to": "the widget, the script that created it",
+          "when": "The pointer moved onto the element." },
+        { "event": "OnHoverExit", "handler": "onHoverExit(self, element)", "to": "the widget, the script that created it",
+          "when": "The pointer left it." },
+        { "event": "OnFocused", "handler": "onFocused(self, element)", "to": "the widget, the script that created it",
+          "when": "The element took keyboard focus." },
+        { "event": "OnUnfocused", "handler": "onUnfocused(self, element)", "to": "the widget, the script that created it",
+          "when": "It lost it." },
+        { "event": "OnTextChanged", "handler": "onTextChanged(self, element, text)", "to": "the widget, the script that created it",
+          "when": "The text of an input field changed, on every edit." },
+        { "event": "OnTextCommitted", "handler": "onTextCommitted(self, element, text)", "to": "the widget, the script that created it",
+          "when": "The input was committed rather than merely edited, with its final text." },
+        { "event": "OnValueChanged", "handler": "onValueChanged(self, element, value)", "to": "the widget, the script that created it",
+          "when": "A slider or another value element changed. <code>value</code> is a number." },
+        { "event": "OnCheckChanged", "handler": "onCheckChanged(self, element, checked)", "to": "the widget, the script that created it",
+          "when": "A checkbox or toggle was switched." },
+        { "event": "OnSelectionChanged", "handler": "onSelectionChanged(self, element, index)", "to": "the widget, the script that created it",
+          "when": "The selected entry of a list, dropdown or tab bar changed." },
+        { "event": "OnDateChanged", "handler": "onDateChanged(self, element, date)", "to": "the widget, the script that created it",
+          "when": "A day was picked in a calendar. <code>date</code> is <code>\"YYYY-MM-DD\"</code>." },
+        { "event": "OnColorChanged", "handler": "onColorChanged(self, element, color)", "to": "the widget, the script that created it",
+          "when": "A colour was picked." },
+        { "event": "OnAnimationFinished", "handler": "onAnimationFinished(self, element, property)", "to": "the widget, the script that created it",
+          "when": "An element animation reached its target. <code>property</code> is the <code>Engine.UI.WidgetProperty</code> that was animated, so a fade can be told from the slide beside it." },
+        { "event": "OnClipFinished", "handler": "onClipFinished(self, widget, clip)", "to": "the widget, the script that created it",
+          "when": "A named clip from the widget's timeline ended. A clip belongs to the whole widget, so there is no element: a script gets the <code>Engine.Widget</code> first, the widget's own class only the clip name (C++ <code>onClipFinished(const std::string&amp; clip)</code>)." },
+        { "event": "OnRowBind", "handler": "onRowBind(self, element, item)", "to": "the widget, the script that created it",
+          "when": "A list view asks for one row to be filled in. <code>item</code> is the item index: the list holds no data, the owner does." },
+        { "event": "OnRowActivated", "handler": "onRowActivated(self, element, item)", "to": "the widget, the script that created it",
+          "when": "A row was opened rather than merely picked (double-click, Enter)." },
+        { "event": "OnHeaderClicked", "handler": "onHeaderClicked(self, element, column)", "to": "the widget, the script that created it",
+          "when": "A table's column title was clicked. The owner sorts its own data and refreshes the list." },
+        { "event": "OnNodeToggled", "handler": "onNodeToggled(self, element, node)", "to": "the widget, the script that created it",
+          "when": "A tree node was folded open or shut. Whether it is open now is the tree's Collapsed property." },
+        { "event": "OnFileDropped", "handler": "onFileDropped(self, element, path)", "to": "the widget, the script that created it",
+          "when": "A file dragged in from the desktop was let go over an element that accepts drops. One event per file, with its absolute path." },
+        { "event": "OnLinkClicked", "handler": "onLinkClicked(self, element, linkId)", "to": "the widget, the script that created it",
+          "when": "A link inside a rich-text label was clicked. <code>linkId</code> is the id the markup gave it (<code>&lt;link=terms&gt;</code>)." },
+        { "event": "OnDragStarted", "handler": "onDragStarted(self, element)", "to": "the widget, the script that created it",
+          "when": "Source side: this element was picked up." },
+        { "event": "OnDragMoved", "handler": "onDragMoved(self, element, position)", "to": "the widget, the script that created it",
+          "when": "It is being carried. <code>position</code> is the pointer in the source widget's canvas units, one <code>Engine.Vec2</code>." },
+        { "event": "OnDragEnded", "handler": "onDragEnded(self, element, accepted)", "to": "the widget, the script that created it",
+          "when": "The carry is over. <code>accepted</code> says whether anything took it, so the source knows to put itself back." },
+        { "event": "OnDragEnter", "handler": "onDragEnter(self, element, payload)", "to": "the widget, the script that created it",
+          "when": "Target side: a payload arrived over this element. <code>payload</code> is the source's drag payload (or its name), so a slot can decide to light up before the release." },
+        { "event": "OnDragLeave", "handler": "onDragLeave(self, element)", "to": "the widget, the script that created it",
+          "when": "The payload left again." },
+        { "event": "OnDrop", "handler": "onDrop(self, element, payload)", "to": "the widget, the script that created it",
+          "when": "The payload was let go over this element." },
+        { "event": "OnDismissed", "handler": "onDismissed(self, widget)", "to": "the widget, the script that created it",
+          "when": "A dialog, popup or menu closed. Not addressed to an element: a script gets the <code>Engine.Widget</code>, the widget's own class nothing (C++ <code>onDismissed()</code>)." },
+        { "handler": "onClick(self)", "to": "the script on the entity",
+          "when": "Entity UI, not a widget: an interactive UI element on this script's entity (a button, or any element carrying a script) was clicked. Script-only, no HorizonCode event." },
+        { "handler": "onHoverEnter(self)", "to": "the script on the entity",
+          "when": "Entity UI: the pointer moved onto that element. Without an element argument, which is how it differs from the widget event of the same name; the two never reach the same call." },
+        { "handler": "onHoverExit(self)", "to": "the script on the entity",
+          "when": "Entity UI: the pointer left it." }
+      ]
+    },
+    {
+      "title": "Net, Session, Http and AntiCheat",
+      "note": "Session-wide: each event reaches the Game Instance, the level script and every script on the machine concerned. Each one happens on one side only: the host hears players come and go, a client hears its own connection.",
+      "items": [
+        { "event": "OnSessionStarted", "handler": "onSessionStarted(self)", "to": "the Game Instance, the level script, every script",
+          "when": "Host only: <code>Engine.Net.Session.host</code> opened a session. A client gets no <code>onSessionStarted</code>." },
+        { "event": "OnSessionEnded", "handler": "onSessionEnded(self)", "to": "the Game Instance, the level script, every script",
+          "when": "The session ended on this machine: <code>Engine.Net.Session.leave()</code>, or on the host also hosting again." },
+        { "event": "OnPlayerJoined", "handler": "onPlayerJoined(self, player)", "to": "the Game Instance, the level script, every script",
+          "when": "Host only: a player joined and has the world. <code>player</code> is an <code>Engine.Player</code> (<code>player:name()</code>, <code>player:ping()</code>, <code>player:kick()</code>)." },
+        { "event": "OnPlayerLeft", "handler": "onPlayerLeft(self, player)", "to": "the Game Instance, the level script, every script",
+          "when": "Host only: a player left, was kicked or timed out." },
+        { "event": "OnConnected", "handler": "onConnected(self)", "to": "the Game Instance, the level script, every script",
+          "when": "Client only: the connection is up and the host's world has arrived (<code>Engine.Net.Session.status()</code> is Joined)." },
+        { "event": "OnDisconnected", "handler": "onDisconnected(self, reason)", "to": "the Game Instance, the level script, every script",
+          "when": "Client only: the host is gone or removed us. <code>reason</code> is an <code>Engine.Net.Session.DisconnectReason</code>: Leave, Timeout, Kicked, Rejected, VersionMismatch or WrongProject (Lua and Python get its number, 0 to 5; compare with <code>Engine.Net.Session.DisconnectReason.Kicked</code>). A kick arrives as <code>onCheatDetected</code> first and <code>onDisconnected</code> after, so a handler that wants to say why has the report by then." },
+        { "event": "OnLanSessionsChanged", "handler": "onLanSessionsChanged(self)", "to": "the Game Instance, the level script, every script",
+          "when": "After <code>Engine.Net.Session.refreshLan</code>, the LAN list gained, lost or updated a session: read it again with <code>Engine.Net.Session.lanSessions</code>." },
+        { "event": "OnHttpResponse", "handler": "onHttpResponse(self, request)", "to": "the Game Instance, the level script, every script",
+          "when": "A request started with <code>Engine.Net.Http.get</code> or <code>post</code> was answered. <code>request</code> is that <code>Engine.HttpRequest</code>: compare it with the one you kept, then read <code>request:isOk()</code>, <code>status()</code>, <code>body()</code>, <code>error()</code>. Every script hears every answer." },
+        { "event": "OnCheatDetected", "handler": "onCheatDetected(self, report)", "to": "the Game Instance, the level script, the class on the entity the report names, every script",
+          "when": "The host's anti-cheat made a report. <code>report</code> is an <code>Engine.AntiCheatReport</code>: read <code>report:level()</code>, <code>rule()</code>, <code>player()</code>, <code>reason()</code> … and override the host's reaction with <code>report:respond(responses)</code> in the same frame (the host acts at the end of it). On a client it fires when the host sends a notice about this player; <code>report:player()</code> is then empty." }
+      ]
+    },
+    {
+      "title": "Storage",
+      "items": [
+        { "event": "OnFileChanged", "handler": "onFileChanged(self, path)", "to": "the Game Instance, the level script, every script",
+          "when": "A path watched with <code>Engine.Storage.FileSystem.watch</code> appeared, vanished or changed (for a folder: its immediate contents). <code>path</code> is spelled the way <code>watch</code> was called; which of the three happened is for <code>Engine.Storage.FileSystem.exists</code> to say. Checked about once a second." }
+      ]
+    },
+    {
+      "title": "Platform",
+      "items": [
+        { "event": "OnInit", "handler": "onInit()", "to": "the Game Instance (HorizonCode, C++)",
+          "when": "Once, when the application starts, before the first level. C++ <code>Engine::Scripting::GameInstance::onInit</code>; also after a game library is reloaded. Not delivered to Lua or Python." },
+        { "event": "OnShutdown", "handler": "onShutdown()", "to": "the Game Instance (HorizonCode, C++)",
+          "when": "The application is quitting; also before a game library is reloaded. Not delivered to Lua or Python." },
+        { "event": "OnTrayItem", "handler": "onTrayItem(self, id)", "to": "the Game Instance, every script",
+          "when": "An entry of the tray menu (<code>Engine.Platform.Tray.addItem</code>) was chosen. <code>id</code> is the entry's id, never its label, so translating the menu cannot rewire it." },
+        { "event": "OnMenuItem", "handler": "onMenuItem(self, id)", "to": "the Game Instance, every script",
+          "when": "An entry of the application's menu bar (<code>Engine.Platform.Menu.addItem</code>) was chosen, by click or by its shortcut. The entry's id again." },
+        { "event": "OnWindowClosed", "handler": "onWindowClosed(self, window)", "to": "the Game Instance, every script",
+          "when": "A second window this application opened was closed, by its close button or <code>window:close()</code>. <code>window</code> is the <code>Engine.Window</code> that <code>Engine.Platform.Window.open</code> returned. It fires while the window still exists; its widgets are already gone." },
+        { "event": "OnWindowFocusChanged", "handler": "onWindowFocusChanged(self, focused)", "to": "the Game Instance, every script",
+          "when": "The main window gained (<code>true</code>) or lost the system's focus." }
+      ]
+    },
+    {
+      "title": "Gameplay",
+      "note": "These belong to a Player class (HorizonCode, or C++ <code>Engine::Gameplay::Player</code>). A Lua or Python script is not a Player class and does not receive them; it can ask <code>player:possessed()</code> instead.",
+      "items": [
+        { "event": "OnPossessed", "handler": "onPossessed(character)", "to": "the Player (HorizonCode, C++)",
+          "when": "The player took a character over (<code>possess</code>, from anywhere). <code>character</code> is the <code>PlayerCharacter</code>. Noticed one frame late." },
+        { "event": "OnCharacterDestroyed", "handler": "onCharacterDestroyed(character)", "to": "the Player (HorizonCode, C++)",
+          "when": "The character the player drove was destroyed; the player no longer possesses it. The place to respawn." }
+      ]
+    },
+    {
+      "title": "Core",
+      "items": [
+        { "event": "OnTimer", "handler": "onTimer(self, timer)", "to": "the Game Instance, every script",
+          "when": "A timer started with <code>Engine.Core.Timer.after</code> or <code>every</code> came due. <code>timer</code> is the <code>Engine.Timer</code> those calls returned; compare it with yours (<code>timer == mine</code>), because every script hears every timer. A one-shot is already gone by now, a repeating one is on its way round again. C++ <code>Scripting::Object::onTimer(const Timer&amp;)</code>." }
+      ]
+    },
+    {
+      "title": "Scripting",
+      "items": [
+        { "handler": "onChanged_&lt;var&gt;(self, source, old, new)", "to": "the subscriber",
+          "when": "A public variable of a HorizonCode object that this script watches (<code>Engine.Scripting.HorizonCode.watchVariable(self.entity, target, \"var\")</code>) changed. Reported once at the end of the frame, however often it was written; a value written and put back in the same frame reports nothing, and subscribing reports nothing until the first real change. <code>&lt;var&gt;</code> is the variable's name verbatim; <code>source</code> is the <code>Engine.Entity</code> whose class owns it (0 for the Game Instance); <code>old</code> and <code>new</code> are plain values. Python requires exactly these four parameters. Stop with <code>unwatchVariable</code>; a destroyed script stops hearing it on its own. C++: one override for every watched variable, <code>Scripting::Object::onVariableChanged(const Entity&amp; source, const std::string&amp; variable, const Core::Value&amp; old, const Core::Value&amp; new)</code>." },
+        { "handler": "onRep_&lt;var&gt;(self, old)", "to": "self",
+          "when": "A replicated variable (declared with <code>notify</code> through <code>Engine.Net.Replication.declareVariableInt</code> and its siblings) arrived with a new value on this client. Never on the host, which set the value itself. <code>&lt;var&gt;</code> is the name verbatim (<code>health</code> gives <code>onRep_health</code>); <code>old</code> is the value it replaced, in the shape a struct field takes. Read the new one with <code>variableInt</code> and its siblings. Only on the entity whose variable changed. HorizonCode: the class's <em>OnRep_&lt;Var&gt;</em> function; C++ <code>World::EntityObject::onRep(variable, old)</code>." },
+        { "handler": "&lt;name&gt;(self, …)", "to": "self",
+          "when": "A remote call from <code>Engine.Net.Rpc.callServer</code>, <code>callClient</code> or <code>callAllClients</code> runs the function of exactly that name on the target entity, with the caller's extra arguments. The first frontend on the entity that has it takes the call: its HorizonCode or C++ class (<code>World::EntityObject::onRemoteCall(function, args)</code>, which answers whether it had it), then the Lua/Python method. No renaming between languages: a Lua <code>takeDamage</code> is reached by a Python caller as <code>takeDamage</code>. A call that runs on the calling machine (offline, <code>callServer</code> on the host, the host's own copy of <code>callAllClients</code>) reaches the class only, never a script method; a script calls its own method directly." }
+      ]
+    }
+  ]
+}

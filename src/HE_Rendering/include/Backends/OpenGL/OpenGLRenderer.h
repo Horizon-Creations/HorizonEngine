@@ -2,9 +2,12 @@
 #include <chrono>
 #include <cstdint>
 #include <Renderer/IRenderer.h>
+#include <MaterialGraph/MaterialParamLimits.h> // kMatParamFloats / kMatParamBytes
 #include "OpenGLShaderManager.h"
+#include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/RenderExtractor.h>
+#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/OcclusionCuller.h>
@@ -49,6 +52,28 @@ public:
 	void  SetViewportSize(uint32_t width, uint32_t height) override;
 	void* GetViewportTexture() override;
 	bool  CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
+	// Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md): the page pool, one page table per consumer
+	// material, the per-landscape material swap. A page is RenderSceneImage's raw frame blitted (flipped: GL stores the
+	// picture bottom-row-first, the pool top-row-first) into a pool slice.
+	bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;
+	void  DestroyRvtPool() override;
+	bool  ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_t>& rgba) override;
+	// HE_RVT_PACK (Thema 333 step 10): the hot pool's normal/surface layers hold two channels, not four. 0xFu once
+	// CreateRvtPool never set it (A/B switch HE_RVT_PACK=0, or before the pool exists).
+	uint32_t RvtLayerChannels(int layer) const override;
+	bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
+	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
+	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
+	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override { m_rvtNear.set(terrainEntity, chunkEntities); }
+	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
+	// The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
+	// (DrawLandscape splits the frame's patches with HE::splitRvtTilePatches).
+	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
+	{ m_tileRvtConsumer = consumerMaterial; m_tileRvtMin = minXZ; m_tileRvtMax = maxXZ; m_tileRvtNearM = nativeNearM; }
+	HE::UUID   m_tileRvtConsumer{};
+	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
+	float      m_tileRvtNearM = 0.0f;
+	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
 	bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
 	                       std::vector<uint8_t>& rgba) override;
 	void  InvalidateMaterial(const HE::UUID& materialId) override;
@@ -81,11 +106,15 @@ public:
 	                              uint32_t size, std::vector<uint8_t>& outRgba8) override;
 	bool  RenderWidgetThumbnail(const std::vector<UIRenderObject>& uiObjects,
 	                            uint32_t size, std::vector<uint8_t>& outRgba8) override;
+	void* RenderUIPreview(const std::vector<UIRenderObject>& uiObjects,
+	                      uint32_t width, uint32_t height,
+	                      const glm::vec4& clear, uint32_t slot) override;
 	void  InvalidateMesh    (const HE::UUID& meshId)     override;
 	void  InvalidateTexture (const HE::UUID& textureId)  override;
 	void  SetBloomSettings(const BloomSettings& settings) override;
 	void  SetDepthOfFieldSettings(const DepthOfFieldSettings& settings) override;
 	void  SetMotionBlurSettings(const MotionBlurSettings& settings) override;
+	void  SetQualitySettings(const QualitySettings& settings) override;
 	void  SetSSAOSettings(const SSAOSettings& settings) override;
 	void  SetShadowSettings(const ShadowSettings& settings) override;
 	void  SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
@@ -102,8 +131,11 @@ public:
 	// and the flat one reads far better against the sky. Mirrors Metal.
 	bool  UnlitViewActive() const
 	{
-		return m_viewMode == HE::ViewMode::Unlit || m_viewMode == HE::ViewMode::Wireframe;
+		// The RVT debug view is drawn unlit too: its page colours must reach the screen as they are.
+		return m_viewMode == HE::ViewMode::Unlit || m_viewMode == HE::ViewMode::Wireframe
+		    || m_viewMode == HE::ViewMode::RvtDebug;
 	}
+	bool  RvtDebugViewActive() const { return m_viewMode == HE::ViewMode::RvtDebug; }
 	bool  WireframeViewActive() const { return m_viewMode == HE::ViewMode::Wireframe; }
 
 	// Multi-window support
@@ -205,7 +237,10 @@ private:
 	void CreateSkinnedPipeline();
 	void CreateInstancedPipeline();
 	void UpdateSkyEnvCube(const glm::vec3& sunDir); // rebuild the IBL cubemap on sun move
-	void DrawScene(int width, int height);
+	// displayW/H > the scene size: FSR 1 (Render(), render scale < 1) — the scene and the post chain run at width x
+	// height, EASU + RCAS bring the AA pass's result to displayW x displayH in the bound target, the UI is laid out and
+	// drawn there. 0 (every other caller): the scene's own size, no extra pass.
+	void DrawScene(int width, int height, int displayW = 0, int displayH = 0);
 	// The procedural sky as a fullscreen pass into the currently bound target.
 	// Shared by the scene frame and the world preview — there is one sky, and a
 	// cheaper stand-in for the preview was tried and looked like one.
@@ -325,7 +360,7 @@ private:
 	// frame), and HeParams rarely changes (upload only when its 64 floats differ from
 	// what the UBO already holds — still correct for per-entity param overrides).
 	bool         m_matLightUploadedThisFrame = false;
-	float        m_lastMatParams[64] = { 0 };
+	float        m_lastMatParams[HE::kMatParamFloats] = { 0 };
 	bool         m_haveMatParams = false;
 
 	// Skeletal-mesh-preview target (RenderSkeletalPreview) — own dedicated FBO,
@@ -393,6 +428,9 @@ private:
 	// editor, so this target only ever holds one thumbnail at a time.
 	unsigned int m_thumbFBO = 0, m_thumbColor = 0, m_thumbDepth = 0;
 	int          m_thumbSize = 0;
+	// RenderUIPreview's targets, one per slot (IRenderer::kUIPreviewSlots).
+	struct UIPreviewTarget { unsigned int fbo = 0, color = 0, depth = 0; int w = 0, h = 0; };
+	UIPreviewTarget m_uiPreview[IRenderer::kUIPreviewSlots];
 	// Unlit-ish mesh program shared by the mesh thumbnails and by materials that
 	// have no node graph (built-in PBR): pos/normal/uv in, fixed sun + ambient
 	// plus a roughness/metallic-driven highlight, so a flat material still reads
@@ -463,6 +501,30 @@ private:
 	// before WarmupMaterials can build a program — and then forward graph-material
 	// programs are GLSL 4.30 from fragmentClustered. macOS (GL 4.1) never gets here.
 	bool         m_forwardClustered = false;
+	// Runtime Virtual Texture (Thema 333): units 22..25 are the table and the three pool arrays (the material programs'
+	// heRvtTable/Albedo/Normal/Surface; unit 21 is heFogVolume's), so a context needs 26 fragment texture units; macOS GL (16) does not have them.
+	// By design OpenGL has no RVT cold/hot tier (no rvtSlotCold logic): the BC7 cold tier exists only on D3D11/D3D12/Vulkan,
+	// Metal has ASTC. Later RVT work (Thema 335) must not assume parity here.
+	bool         m_rvtSupported = false;
+	unsigned int m_rvtPool[3] = { 0, 0, 0 };   // GL_TEXTURE_2D_ARRAY: BaseColor SRGB8_ALPHA8, Normal / Surface RGBA8
+	uint32_t     m_rvtSlots = 0, m_rvtPagePx = 0;   // m_rvtSlots: the manager's ceiling
+	uint32_t     m_rvtAlloc = 0;                    // slices the arrays hold now: they start small and grow with the pages in use
+	bool         rvtGrowPool(uint32_t slot);
+	// HE_RVT_PACK (Thema 333 step 10, counterpart of Metal 6k / D3D11/D3D12/Vulkan's step 10): layers 1/2 hold two
+	// channels (GL_RG8) instead of four. A page can't get there with glBlitFramebuffer (RGBA8 -> RG8 is a different
+	// component count, not a legal blit conversion), so a tiny fullscreen draw takes its place — the same transient
+	// FBO RenderSceneImage already builds for the (unpacked) blit, just drawn into instead of blitted into.
+	bool         m_rvtPack = false;
+	bool         m_rvtPackTried = false;
+	unsigned int m_rvtPackProgram = 0;
+	int          m_uRvtPackTex = -1, m_uRvtPackMode = -1, m_uRvtPackSize = -1;
+	bool         ensureRvtPackPipeline();
+	struct RvtTable { unsigned int tex = 0; uint32_t side = 0, mips = 0; };
+	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;   // per consumer material
+	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
+	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;    // per landscape entity
+	HE::RvtNearChunks                      m_rvtNear;     // SetRvtNearChunks: chunks that keep their material
+	void         BindRvtForDraw(const HE::UUID& material);
 	unsigned int m_clusterSSBO[3]   = { 0, 0, 0 }; // lights, grid, index list
 	void         CreateClusterSSBOs();
 	void         UploadClusterLists(const HE::ClusterLightBuild& build);
@@ -544,6 +606,9 @@ private:
 	int          m_uSnow          = -1;   // weather snow cover
 	int          m_uSpecAA        = -1;   // specular-AA strength (0 = off)
 	int          m_uInstSpecAA    = -1;   // same, instanced program
+	// Built-in albedo mip bias while FSR 1 upscales (uTexBias in the forward, instanced, skinned and G-buffer programs).
+	int          m_uTexBias = -1, m_uInstTexBias = -1, m_uSkinnedTexBias = -1, m_uGBTexBias = -1, m_uGBInstTexBias = -1;
+	float        m_texBias = 0.0f;   // DrawScene's: log2(render / display) in FSR 1 frames, 0 otherwise
 	int          m_uCloudShadowMap = -1;  // cloud-shadow transmittance map sampler unit (19)
 	int          m_uCloudShadowA   = -1;  // vec4: region origin XZ, 1/size, mid-plane Y
 	int          m_uCloudShadowB   = -1;  // vec4: x = strength (0 = off)
@@ -675,6 +740,10 @@ private:
 	// Base-color textures for MaterialComponent overrides, keyed by material
 	// UUID. A present entry of 0 means "resolved, no texture". Drained/cleared
 	// by InvalidateMaterial via m_pendingMaterialInvalidations.
+	// Texture quality (Thema 324/336): the pushed mip floor, applied to the live textures at the top of DrawScene.
+	void  ApplyTextureQuality();
+	bool  m_textureMinLodDirty   = false;
+	float m_textureMinLodApplied = 0.0f;
 	std::unordered_map<HE::UUID, unsigned int> m_materialTexCache;
 	std::unordered_map<std::string, unsigned int> m_graphTexCache;
 	uint64_t m_graphTexMissEpoch = 0; // contentEpoch its 0 misses were taken at (HE::forgetGraphTextureMisses)
@@ -941,6 +1010,26 @@ private:
 	void EnsureLdrTarget(int width, int height);
 	void DestroyLdrTarget();
 
+	// ── AMD FSR 1 (topic 356; contract in docs/upscalers-fsr-dlss-xess-plan-2026-11-27.md) ──
+	// AntiAliasingSettings::renderScale < 1 (any AA method — GL has no temporal upscaler): Render() draws the scene at
+	// IRenderer::UpscaleRenderSize; the AA pass writes m_fsr1InTex, EASU scales it into m_fsr1EasuTex (display size),
+	// RCAS (AA Sharpness) sharpens that into the bound target, then the UI. GLSL 4.10 (the macOS ceiling): AMD's
+	// headers are prepended to the two strings with a bit-exact packHalf2x16 shim (kFsr1ShimGLSL). A program that does
+	// not link leaves FSR 1 off, and with it the render scale (GetCapabilities).
+	unsigned int m_fsr1EasuProgram = 0;
+	unsigned int m_fsr1RcasProgram = 0;
+	int          m_uFsr1EasuCon[4] = { -1, -1, -1, -1 };   // con0..con3 (HE::Fsr1::easu)
+	int          m_uFsr1RcasCon    = -1;                   // con0 (HE::Fsr1::rcas)
+	unsigned int m_fsr1InFBO   = 0, m_fsr1InTex   = 0;     // RGBA8, render size: the AA pass's output
+	unsigned int m_fsr1EasuFBO = 0, m_fsr1EasuTex = 0;     // RGBA8, display size: EASU's output, RCAS's input
+	int          m_fsr1InW = 0, m_fsr1InH = 0, m_fsr1OutW = 0, m_fsr1OutH = 0;
+	float        m_renderScale = 1.0f;                     // AntiAliasingSettings::renderScale, as asked
+	void CreateFsr1Pipeline();
+	void EnsureFsr1Targets(int renderW, int renderH, int displayW, int displayH);
+	void DestroyFsr1Targets();
+	// The scene size for a display axis: smaller only while FSR 1 can bring it back up.
+	int  Fsr1RenderSize(int display) const;
+
 	// ── Temporal AA (docs/anti-aliasing-plan.md A2/A3), the GL port of the
 	// Metal implementation. The jitter lives ONLY in the rasterisation matrix
 	// (JitteredViewProj); velocity and reprojection use the clean ones.
@@ -974,6 +1063,8 @@ private:
 	uint32_t     m_taaFrameIndex      = 0;      // drives the Halton sequence
 	glm::vec2    m_taaJitter{0.0f};             // this frame's offset, pixel units (-0.5 … 0.5)
 	glm::mat4    m_taaPrevViewProj{1.0f};       // LAST frame's UNJITTERED view-proj (velocity)
+	glm::dvec3   m_taaPrevOrigin{0.0};          // the floating origin it was built for (HE::taaPrevViewProjAt)
+	bool         m_taaPrevOriginKnown = false;
 	// Per-entity model matrices of the previous frame, so a moving OBJECT under
 	// a still camera reports motion too. Keyed by entity id; swapped per frame.
 	std::unordered_map<uint32_t, glm::mat4> m_taaPrevTransforms;
@@ -1345,7 +1436,8 @@ private:
 	bool         m_skyReflValid = false; // the cube holds THIS frame's sky
 	// Only kSkyReflFacesPerFrame of the six faces are redrawn per frame (the clouds drift slowly; all six at
 	// 512² cost ~2.5 ms on a 4070 at 1080p), the first frame draws all of them. A face not drawn keeps its picture.
-	static constexpr int kSkyReflFacesPerFrame = 2;
+	// One face of 256² per frame, as on Metal (measured there: 512² x 2 faces was most of the reflection pass).
+	static constexpr int kSkyReflFacesPerFrame = 1;
 	bool         m_skyReflBaked = false; // every face holds a picture
 	int          m_skyReflPhase = 0;     // which pair of faces is next
 	// The cube graph materials bind as heSkyEnv (unit 14). Transparent surfaces (water)
@@ -1519,4 +1611,26 @@ private:
 	struct RetiredTexture { unsigned int texture; int framesLeft; };
 	std::vector<RetiredTexture> m_retiredTextures;
 	void AgeRetiredTextures();
+
+	// ── World-scale landscape (Thema 326, step 2 part B) ────────────────────
+	// DrawLandscape asks the application's provider (IRenderer::SetLandscapeProvider) for the frame of the camera it is about to render
+	// with and draws it into the bound HDR target, in the opaque pass before the sky; with `gbuffer` into the G-buffer that is bound
+	// (the material's G-buffer tail; nothing when it has none). Returns whether the ground was drawn by its material.
+	bool DrawLandscape(const glm::mat4& viewProj, unsigned int csmLightUbo = 0, bool gbuffer = false);   // csmLightUbo: a lighting block with the sun's cascades, or 0
+	void DrawLandscapeDepth(const glm::mat4& viewProj);   // into the bound depth-only target (a shadow layer)
+	void DrawLandscapeViewPos(const glm::mat4& viewProj, const glm::mat4& view);   // into the SSAO position pre-pass that is bound
+	OpenGLLandscape m_landscape;
+	bool            m_landscapeFailed = false;   // init failed once: not tried again
+	bool            m_landscapeInGBuffer = false; // this frame's G-buffer pass drew the ground: no forward draw after the resolve
+	unsigned int    m_landscapePosProgram = 0;    // DrawLandscapeViewPos: the landscape's vertex stage with a view-position fragment
+	bool            m_landscapePosTried = false;
+	void            DrawLandscapeGiGBuf(const glm::mat4& viewProj);   // into the GI pre-pass's targets that are bound
+	unsigned int    m_landscapeGiProgram = 0;     // DrawLandscapeGiGBuf: the same vertex stage with the GI pre-pass's fragment
+	bool            m_landscapeGiTried = false;
+	void            DrawLandscapeVelocity(const glm::mat4& viewProjJit, const glm::mat4& viewProjNow, const glm::mat4& viewProjPrev);   // into the TAA velocity target that is bound
+	unsigned int    m_landscapeVelProgram = 0;    // DrawLandscapeVelocity: the same vertex stage with the velocity fragment
+	bool            m_landscapeVelTried = false;
+	unsigned int    GetOrBuildLandscapeMaterialProgram(const HE::UUID& materialId, bool gbuffer = false);
+	int             m_maxFragmentSamplers = 0;   // GL_MAX_TEXTURE_IMAGE_UNITS, read at Initialize
+	HE::UUID        m_landscapeMaterialLoadTried{};   // the texture group's material this renderer tried to load from its path
 };

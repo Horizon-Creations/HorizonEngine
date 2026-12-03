@@ -1,0 +1,46 @@
+          <p>
+            Tells a character what to do this frame, through the entity's locomotion
+            view: <code>e:locomotion():move(dir)</code>. Every function writes the
+            entity's <strong>Movement</strong> component and does nothing, silently, on
+            an entity without one; <code>jump</code> also needs a Character Controller.
+            A Player Character gets both components automatically. The Movement system
+            turns the request into velocity once per frame before physics steps.
+          </p>
+          <ul>
+            <li>
+              <strong><code>move</code> is an intent for one frame</strong>: call it
+              every frame the character should walk. Two calls in the same frame add
+              up, and the sum is cut back to length 1, so
+              <code>move(Engine.Vec3(1, 0, 0))</code> twice still walks at the top
+              speed, not twice it. Length 0.5 walks at half speed. Y is ignored; pass
+              0.
+            </li>
+            <li>
+              The direction is read in the component's move space
+              (<code>setMoveSpace</code>, <em>Move Direction Is</em> in the Details
+              panel): <code>World</code> (the default) takes it as it is,
+              <code>Camera</code> (the default for a Player Character) turns it by the
+              main camera rig's heading, so <code>(0, 0, -1)</code> is "away from the
+              camera". With an input action from the WASD preset, forward is
+              <code>move(Engine.Vec3(v.x, 0, -v.y))</code> for
+              <code>v = Input.Actions.axis2D("Move")</code>.
+            </li>
+            <li>
+              <code>look</code> adds its yaw to the character's rotation and tilts
+              the camera rig that follows the character by its pitch, within the
+              rig's limits; several calls in a frame add up.
+            </li>
+            <li>
+              <code>setOrientToMovement(true)</code> turns the character towards its
+              travel direction at the component's turn rate (720°/s by default).
+              Leave it off while <code>look</code> or a camera rig owns the facing,
+              or the two fight each other.
+            </li>
+            <li>
+              <code>jump(speed)</code> leaves the ground at <code>speed</code> m/s;
+              left off or 0, at the Character Controller's own Jump Speed. It answers
+              <code>true</code> only when the character left the ground, so a call
+              in mid-air answers <code>false</code>. A jump just after walking off a
+              ledge is still granted.
+            </li>
+          </ul>
