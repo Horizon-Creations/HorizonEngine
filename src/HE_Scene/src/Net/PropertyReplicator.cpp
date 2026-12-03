@@ -246,8 +246,9 @@ bool PropertyReplicator::setVar(Entity entity, const std::string& name, const Va
 			for (const auto& rv : m_runtime->replicatedVariablesOf(inst))
 				if (rv.name == name) { m_runtime->setVariable(inst, name, v); return true; }
 
+	// A script's variable keeps its declared type; the peers check arrivals against it.
 	if (auto* rvc = m_world->registry().try_get<ReplicatedVarsComponent>(entity))
-		if (Value* slot = rvc->find(name)) { *slot = v; return true; }
+		if (Value* slot = rvc->find(name)) { if (slot->type != v.type) return false; *slot = v; return true; }
 
 	return false;   // never declared
 }
@@ -262,7 +263,7 @@ void PropertyReplicator::applyLocally(Entity entity, const std::string& name, co
 	if (!m_world || entity == entt::null || !m_world->registry().valid(entity)) return;
 	// The component is CREATED when a value arrives for a name this side has not
 	// declared. That is the normal case for a Lua script whose OnInit has not
-	// run yet, and it is what makes net.getVar answer correctly the moment the
+	// run yet, and it is what makes Net.Replication's readers answer correctly the moment the
 	// script does declare: the declaration keeps the value that is already there
 	// (ReplicatedVarsComponent::declare).
 	auto& rvc = m_world->registry().get_or_emplace<ReplicatedVarsComponent>(entity);

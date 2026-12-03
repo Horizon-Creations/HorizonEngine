@@ -25,14 +25,14 @@ const char* scriptStarterTemplate(HE::ScriptLanguage lang)
 {
 	static const char* kLua =
 		"local M = {}\n\n"
-		"function M.onStart(self)\nend\n\n"
-		"function M.onUpdate(self, dt)\nend\n\n"
+		"function M.onBeginPlay(self)\nend\n\n"
+		"function M.onTick(self, dt)\nend\n\n"
 		"return M\n";
 	static const char* kPy =
-		"import horizon\n\n"
-		"class NewScript(horizon.Behavior):\n"
-		"    def on_start(self):\n        pass\n\n"
-		"    def on_update(self, dt):\n        pass\n";
+		"import Engine\n\n"
+		"class NewScript(Engine.Scripting.Behavior):\n"
+		"    def onBeginPlay(self):\n        pass\n\n"
+		"    def onTick(self, dt):\n        pass\n";
 	return (lang == HE::ScriptLanguage::Python) ? kPy : kLua;
 }
 
@@ -89,6 +89,11 @@ bool writeAssetStub(const std::string& absolutePath,
 		if (!spec.horizonCodeBaseClass.empty())
 			w.addChunk(HAsset::CHUNK_HCBC, spec.horizonCodeBaseClass.data(),
 			           spec.horizonCodeBaseClass.size());
+		if (!spec.nativeClass.empty())
+		{
+			const std::string v = spec.nativeClass + "\n" + spec.nativeHeader;
+			w.addChunk(HAsset::CHUNK_HCNC, v.data(), v.size());
+		}
 	}
 	// Input assets are born with valid minimal JSON so their editors and the
 	// runtime parser never see an empty payload.
@@ -167,6 +172,8 @@ bool isCreatableAssetType(HE::AssetType type)
 	case HE::AssetType::Sequence:
 	// A foliage rule set: META alone reads as an empty set (no entries, scale 1).
 	case HE::AssetType::LandscapeFoliageLayer:
+	// A camera shake: META alone reads as ShakeInstance's default shake.
+	case HE::AssetType::CameraShake:
 		return true;
 
 	// Imported, not authored: a stub carries no geometry, no pixels and no
@@ -198,7 +205,7 @@ HE::AssetType assetTypeFromName(const std::string& name)
 	// `assetTypeName` — one spelling, defined once, in Types/Enums.h.
 	// Up to the LAST enumerator — a bound that names a middle one silently
 	// leaves every type added after it unresolvable by name.
-	for (std::uint32_t i = 1; i <= static_cast<std::uint32_t>(HE::AssetType::LandscapeFoliageLayer); ++i)
+	for (std::uint32_t i = 1; i <= static_cast<std::uint32_t>(HE::AssetType::CameraShake); ++i)
 	{
 		const auto t = static_cast<HE::AssetType>(i);
 		if (name == HE::assetTypeName(t)) return t;

@@ -98,6 +98,22 @@ TEST_CASE("BindingCapture: a mouse button on the desk, and the device filter")
 	CHECK(cap.update(input, m) == R::Captured);
 }
 
+TEST_CASE("BindingCapture: a wheel notch is the desk's answer too")
+{
+	Input input;
+	HE::BindingCapture cap;
+	cap.arm(HE::BindingDevice::KeyboardMouse);
+	MouseFrame m;
+	cap.update(input, m);
+	m.wheel = -1.0f;
+	cap.update(input, m);
+	CHECK(cap.phase() == P::Draining);
+	CHECK(cap.captured().mouseButton == kMouseWheelDown);
+	CHECK(HE::bindingDisplayName(cap.captured()) == "Mouse Wheel Down");
+	// Released the frame the wheel rests.
+	CHECK(cap.update(input, MouseFrame{}) == R::Captured);
+}
+
 TEST_CASE("BindingCapture: a pad button for the pad; keys are ignored")
 {
 	Input input;

@@ -222,7 +222,7 @@ namespace
             field, res, tc.sizeX, tc.sizeZ,
             static_cast<float>(cx) / cps, static_cast<float>(cz) / cps,
             static_cast<float>(cx + 1) / cps, static_cast<float>(cz + 1) / cps,
-            g.lod0Cells * tessFactorOf(tc) + 1u, tc.uvTiling, disp, extra);
+            g.lod0Cells * tessFactorOf(tc) + 1u, tc.effectiveUvTiling(), disp, extra);
     }
 
     // ── Trails in the refined ground (Thema 328) ─────────────────────────────
@@ -285,7 +285,7 @@ namespace
             field, res, tc.sizeX, tc.sizeZ,
             static_cast<float>(cx) / cps, static_cast<float>(cz) / cps,
             static_cast<float>(cx + 1) / cps, static_cast<float>(cz + 1) / cps,
-            g.lod0Cells * tessFactorOf(tc) + 1u, tc.uvTiling, disp, extra, cache);
+            g.lod0Cells * tessFactorOf(tc) + 1u, tc.effectiveUvTiling(), disp, extra, cache);
     }
 
     // The offset of `win` as the mesh generator wants it (world rectangle of the terrain at `pos`).
@@ -534,7 +534,7 @@ namespace TerrainSystem
         {
             const uint32_t verts = (g.lod0Cells >> k) + 1u;   // 65, 33, 17, 9, …
             StaticMeshAsset m = generateTerrainChunkMeshLOD(field, res, tc.sizeX, tc.sizeZ,
-                                                            u0, v0, u1, v1, verts, tc.uvTiling,
+                                                            u0, v0, u1, v1, verts, tc.effectiveUvTiling(),
                                                             gridCache);
             meshStreamCounters().chunkBuilds.fetch_add(1, std::memory_order_relaxed);
             countMeshReplace(m);
@@ -625,8 +625,9 @@ namespace TerrainSystem
             if (tc.layerWeights.empty())
             {
                 tc.weightmapTextureId = HE::UUID{};   // unpainted → shader uses layer 0
-                if (tc.weightsDirty) markWeightGatedFoliage(reg, te);   // painted -> cleared (undo, reset)
+                if (tc.weightsDirty) { markWeightGatedFoliage(reg, te); tc.rvtJournal.noteAll(TerrainComponent::RvtJournal::kWeights); }   // painted -> cleared (undo, reset)
                 tc.weightsDirty = false;
+                tc.weightsDirtyFromStroke = false;
                 setUnpaintedLayerAverage(tc);
                 continue;
             }
@@ -636,12 +637,19 @@ namespace TerrainSystem
                 tc.layerWeights.clear();              // defensive: never upload a short blob
                 tc.weightmapTextureId = HE::UUID{};
                 tc.weightsDirty = false;
+                tc.weightsDirtyFromStroke = false;
+                tc.rvtJournal.noteAll(TerrainComponent::RvtJournal::kWeights);
                 setUnpaintedLayerAverage(tc);
                 continue;
             }
             const bool have = tc.weightmapTextureId != HE::UUID{}
                            && cm.getTexture(tc.weightmapTextureId) != nullptr;
             if (have && !tc.weightsDirty) continue;
+            // A stroke (paint()/paintGroup()) notes its own rect and sets weightsDirtyFromStroke,
+            // so it must not be widened here even with another stroke's rect already pending from
+            // the same tick. Everything else that sets weightsDirty (a fill, a load, an undo) said
+            // nothing about where, independent of whatever is already in the journal.
+            if (!tc.weightsDirtyFromStroke) tc.rvtJournal.noteAll(TerrainComponent::RvtJournal::kWeights);
             computeAverageLayerWeights(tc);           // paint changed → refresh the mean
             markWeightGatedFoliage(reg, te);
 
@@ -662,6 +670,7 @@ namespace TerrainSystem
             else
                 tc.weightmapTextureId = cm.registerTexture(std::move(tex));
             tc.weightsDirty = false;
+            tc.weightsDirtyFromStroke = false;
         }
 
         // ── Chunk material follows the Landscape entity's material ───────────
@@ -746,6 +755,26 @@ namespace TerrainSystem
         for (entt::entity te : terrains)
         {
             auto& tc = reg.get<TerrainComponent>(te);
+
+            // The UVs the chunks carry. A Landscape Layer Blend material reads the painted
+            // weights at the RAW UV and means it to run 0..1 over the whole landscape, but the
+            // generator makes it run 0..uvTiling: at 500 the weightmap repeated 500 times and
+            // no stroke of paint showed anywhere. Such a material gets 1 (its layers tile in
+            // world space or on their own UV nodes); every other material keeps uvTiling. A
+            // change (the material swapped, or arriving after the first tick) rebuilds the
+            // chunks, which is the only way their UVs follow.
+            {
+                float uvT = tc.uvTiling > 0.0f ? tc.uvTiling : 1.0f;
+                if (const auto* tm = reg.try_get<MaterialComponent>(te); tm && tm->materialAssetId != HE::UUID{})
+                    if (const MaterialAsset* ma = cm.getMaterial(tm->materialAssetId); ma && !ma->graphLayerNames.empty())
+                        uvT = 1.0f;
+                if (tc.uvTilingBuilt != uvT)
+                {
+                    if (tc.uvTilingBuilt > 0.0f) tc.dirty = true;   // meshes exist with the old UVs
+                    tc.uvTilingBuilt = uvT;
+                }
+            }
+
             if (!tc.dirty && !tc.regionDirty) continue;
 
             // Snap to a 2ⁿ+1 resolution ONCE so chunk LOD0 vertices land EXACTLY on
@@ -889,6 +918,9 @@ namespace TerrainSystem
 
             tc.builtRes           = res;
             tc.builtChunksPerSide = g.chunksPerSide;
+            // The ground picture changed under the Runtime Virtual Texture: all of it for a full rebuild, the brush rect for a region.
+            if (rebuildAll) tc.rvtJournal.noteAll();
+            else if (tc.regionDirty) tc.rvtJournal.noteRect(tc.dirtyMinX, tc.dirtyMinZ, tc.dirtyMaxX, tc.dirtyMaxZ, TerrainComponent::RvtJournal::kHeight);
             tc.dirty              = false;
             tc.regionDirty        = false;
 
@@ -1380,5 +1412,34 @@ namespace TerrainSystem
                     }
                 }
         }
+    }
+
+    void releaseWorld(HorizonWorld& world, ContentManager& cm, IRenderer* renderer)
+    {
+        auto& reg = world.registry();
+        std::vector<HE::UUID> ids;
+        const auto take = [&](const HE::UUID& id) { if (id != HE::UUID{}) ids.push_back(id); };
+        for (auto [e, cc] : reg.view<TerrainChunkComponent>().each())
+        {
+            take(cc.tessMeshId);
+            take(cc.stitchMeshId);
+            if (const auto* lod = reg.try_get<LODComponent>(e))
+            {
+                for (const LODLevel& lv : lod->levels) take(lv.meshId);
+                take(lod->refinedMeshId);
+                take(lod->stitchedMeshId);
+            }
+        }
+        std::sort(ids.begin(), ids.end(), [](const HE::UUID& a, const HE::UUID& b) { return a.hi != b.hi ? a.hi < b.hi : a.lo < b.lo; });
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        for (const HE::UUID& id : ids)
+        {
+            if (renderer) renderer->InvalidateMesh(id);
+            cm.unloadAsset(id);
+        }
+        g_pendingTerrainColliders.erase(&world);
+        g_tessMeshes.erase(&world);
+        g_stitchMeshes.erase(&world);
+        g_tessCaches.erase(&reg);
     }
 }

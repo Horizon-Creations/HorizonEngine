@@ -124,7 +124,7 @@ public:
     // Built here rather than checked in as a blob literal so it follows the
     // components themselves: a field added to CharacterControllerComponent
     // shows up in the next class created, with no fixture to regenerate. Empty
-    // for a base class with no body of its own (Object, PlayerController).
+    // for a base class with no body of its own (Object, Player).
     static std::vector<uint8_t> defaultComponents(const std::string& baseClass);
 
     // What a class actually spawns with: its OWN component list if it has one,

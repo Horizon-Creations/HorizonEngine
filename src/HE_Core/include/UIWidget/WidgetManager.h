@@ -58,7 +58,7 @@ public:
     //
     // The SANDBOX is the runtime this manager runs on, so call it on a
     // throwaway manager whose runtime the caller filled with design-time
-    // Services (HE::api::designTimeCallApi). This class does not know which
+    // Services (HE::impl::designTimeCallApi). This class does not know which
     // engine calls are safe; it only builds, fires and reports.
     struct DesignTimeRun
     {
@@ -81,6 +81,11 @@ public:
     // the run above reports differences with, and the one the designer uses
     // to tell whether somebody edited a value it had put on the canvas.
     static bool samePropValue(const HE::UIPropValue& a, const HE::UIPropValue& b);
+    // One element's asset paths resolved the way a live widget resolves them:
+    // texture id and source size and font atlas key written onto the element,
+    // the material's id returned (UUID{} = none). What the designer uses to
+    // draw a tree no manager owns through the same renderer path.
+    static HE::UUID resolveElementAssets(ContentManager& content, HE::UIElement& e);
 
     void destroyWidget(int id);
     void showWidget(int id);
@@ -228,7 +233,7 @@ public:
     // A strip along the top of the render target, drawn by the MANAGER and not
     // by any widget: it belongs to the application, and no page should have to
     // contain it in order for the application to have one. Setting it replaces
-    // it whole — the API that fills it (app.addMenu…) rebuilds rather than
+    // it whole — the API that fills it (Platform.Menu.add…) rebuilds rather than
     // patches, because a menu usually changes as a set.
     //
     // It OVERLAYS the canvas rather than shrinking it, and eats the pointer in
@@ -507,6 +512,36 @@ public:
     // call from a widget's own graph mean "this widget" when nobody wired the
     // pin — the same courtesy the entity rows do for their Target.
     int  widgetIdForScript(HorizonCode::InstanceId scriptId) const;
+    // An element id as `scriptId`'s own events name it, in the tree of the widget
+    // widgetIdForScript answers (an embed's ids are shifted there). 0 stays 0.
+    int  hostElementId(HorizonCode::InstanceId scriptId, int elem) const;
+    // The public API's WidgetElement handle (Engine::WidgetElement): one number
+    // per (widget, element-in-its-tree) pair, so it fits an Int pin and equal
+    // elements are equal handles. Process-wide, 0 = none.
+    // shortcut: entries are never freed (a few bytes per element touched),
+    // upgrade to per-widget release in destroyWidget if that ever shows.
+    static uint32_t elementHandle(int widgetId, int elem);
+    // The pair behind a handle; false (both 0) for 0 or an unknown one.
+    static bool elementOfHandle(uint32_t handle, int& widgetId, int& elem);
+
+    // Lua and Python hear a widget's events too (UI.md, Widget events): every
+    // engine event fired at a widget's own script instance comes here first,
+    // with the widget, the sender as a WidgetElement handle (0 for the widget's
+    // own events: PreConstruct, OnClipFinished, OnDismissed) and the value its
+    // graph gets. The app routes it to its script instances.
+    using ScriptEventSink = std::function<void(int widgetId, uint32_t element, const char* event,
+                                               const HorizonCode::Value& arg)>;
+    void setScriptEventSink(ScriptEventSink sink) { m_scriptEventSink = std::move(sink); }
+    // A drawn menu-bar entry was chosen (a click or its shortcut): the app's door
+    // to OnMenuItem at the Game Instance AND its Lua/Python scripts
+    // (PlatformEvents::menuItem). Unset: the Game Instance alone.
+    using MenuItemSink = std::function<void(const std::string& id)>;
+    void setMenuItemSink(MenuItemSink sink) { m_menuItemSink = std::move(sink); }
+    // The text-script instance that made the widget (its ScriptContext id), the
+    // only one whose script hears its events (UI.md); 0 = none (a widget made by
+    // HorizonCode). An embedded component's events count as its page's.
+    void     setScriptOwner(int widgetId, uint64_t owner);
+    uint64_t scriptOwner(int widgetId) const;
     // Stop one clip, or (empty name) every clip of the widget. Values stay where
     // they got to, and nothing is reported — cancelled is not finished.
     int  stopAnimationClip(int widgetId, const std::string& clip = {});
@@ -578,7 +613,7 @@ public:
 
     // What the last processPointer answered. Both apps drop that return value,
     // so this is how anyone else — gameplay code and scripts, through
-    // HE::api::ui::pointerOverUI — finds out that this frame's click belongs to
+    // HE::impl::ui::pointerOverUI — finds out that this frame's click belongs to
     // the UI: pressing "Start" in a menu must not also fire into the world.
     bool pointerOverUI() const { return m_pointerOverUI; }
 
@@ -939,6 +974,8 @@ private:
         // This widget's script instance in the runtime (owns the graph + the
         // private variable store); 0 = no logic graph.
         HorizonCode::InstanceId scriptId = 0;
+        // The text-script instance that created it (setScriptOwner); 0 = none.
+        uint64_t scriptOwner = 0;
         // Created HIDDEN. Create Widget makes an instance of the widget class —
         // it does not put it on screen; Show Widget does that, the way every UI
         // framework separates the two. Flipped by showWidget/hideWidget and by
@@ -1316,6 +1353,8 @@ private:
     ContentManager*       m_content = nullptr;
     HorizonCode::Runtime  m_ownRuntime;        // fallback when none is injected
     HorizonCode::Runtime* m_runtime = nullptr; // injected shared runtime (null → own)
+    ScriptEventSink       m_scriptEventSink;   // Lua/Python's door (setScriptEventSink)
+    MenuItemSink          m_menuItemSink;      // setMenuItemSink
     // True while runDesignTimePreConstruct builds its instance: compiled
     // classes are skipped for the widget and every embed.
     bool m_designTime = false;

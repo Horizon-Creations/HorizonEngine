@@ -1,0 +1,60 @@
+          <p>
+            SQLite databases, as files. <code>open</code> returns a
+            <code>Connection</code> whose members do the rest
+            (<code>db:query(…)</code> in Lua, <code>db.query(…)</code> in Python);
+            its <code>isValid()</code> is false when the database did not open. At
+            most 16 are open at once, and all close when the application ends. The
+            path follows the <a href="#Storage-FileSystem">Storage.FileSystem</a>
+            rules: relative lands in the game's data folder, <code>..</code> is
+            refused, an absolute path needs the permission. There is no in-memory
+            database: <code>":memory:"</code> is an ordinary file name.
+          </p>
+          <div class="callout warning">
+            <span class="callout-icon">▲</span>
+            <p>
+              <strong><code>open</code> always needs the permission <em>Files outside
+              the project</em></strong>, even for a relative path inside the
+              sandbox. A file or folder the user picked in a dialog does not stand
+              in for it, although it does for the Storage.FileSystem functions.
+              Without the permission the Connection is not valid.
+            </p>
+          </div>
+          <ul>
+            <li>
+              <strong>Values go behind <code>?</code></strong>, in
+              <code>params</code>: a table in Lua (<code>{ "Ada", 36.5 }</code>), a
+              list in Python (<code>["Ada", 36.5]</code>), a JSON array as text in
+              C++ and HorizonCode (<code>'["Ada", 36.5]'</code>). Strings,
+              numbers, booleans (stored as 1/0) and nothing (<code>nil</code>,
+              <code>None</code>, <code>null</code>); a nested list or object is
+              stored as its JSON text. Placeholders the list does not reach are
+              <code>NULL</code>. <code>params</code> can be left off when the
+              statement has no <code>?</code>.
+            </li>
+            <li>
+              <strong><code>execute</code> runs one statement.</strong> Of
+              <code>"INSERT …; INSERT …"</code> only the first runs, and the answer
+              is still <code>true</code>. <code>execute</code> on a SELECT runs it
+              and throws the rows away. <code>changes</code> says how many rows the
+              last <code>execute</code> changed.
+            </li>
+            <li>
+              <strong><code>query</code> answers the rows</strong>, one per row,
+              keyed by column name: a list of tables in Lua, a list of dicts in
+              Python, a JSON array as text in C++ and HorizonCode. Integers come
+              back as integers, REAL as floats, NULL and BLOB as nothing. An empty
+              result and a failed query both give an empty list;
+              <code>lastError</code> tells them apart. More than 10 000 rows are
+              cut off, with a note in <code>lastError</code>.
+            </li>
+            <li>
+              <code>lastError</code> is SQLite's own message and empty after a call
+              that worked. <code>lastInsertId</code> is a double, exact for row
+              ids up to 2<sup>53</sup>.
+            </li>
+            <li>
+              SQL cannot reach other files: <code>ATTACH</code>,
+              <code>VACUUM INTO</code> and the pragmas that move SQLite's own files
+              fail with “not authorized”.
+            </li>
+          </ul>

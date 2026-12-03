@@ -48,7 +48,17 @@ namespace ParticleSystem {
         int&                   emitted;    // this run's total, the one-shot's stop condition
         std::mt19937&          rng;
         bool                   stopping = false;  // emit no more, let the live ones finish
+        // The share of the authored particles that is emitted (density(), the VFX
+        // quality): the cap, the rate and a burst scale with it. 1 = as authored.
+        float                  density  = 1.0f;
     };
+
+    // The VFX quality (Settings::Graphics, area VFX): the share, 0.1..1, of every
+    // emitter's and the weather's particles that is drawn. The applications set it
+    // each frame from their graphics (ProjectGraphics::particleDensity); update()
+    // and the weather read it, a standalone preview passes its own PoolState.
+    void  setDensity(float share);
+    float density();
 
     // The actual per-pool emit/integrate/cull step, extracted so both the ECS loop
     // (update(), above) and standalone previews (e.g. the Particle Graph Editor's

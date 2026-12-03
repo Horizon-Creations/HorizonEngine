@@ -108,13 +108,100 @@ void noteEntryRename(EnumDef& def, size_t index, const std::string& oldName)
 
 // ─── Registry storage ────────────────────────────────────────────────────────
 
+namespace {
+
+// Physics.Contact: what a collision enter hands a hit handler (Thema 360,
+// Engine::Physics::Contact mirrors it in C++). A struct pin, so a graph breaks it.
+StructDef builtinPhysicsContact()
+{
+    StructDef d;
+    d.name      = "Contact";
+    d.assetPath = kPhysicsContactStruct;
+    for (const char* f : { "point", "normal", "relativeVelocity" })
+    {
+        StructField field;
+        field.name = f;
+        field.type = HorizonCode::PinType::Vec3;
+        field.defaultValue = HorizonCode::Value::ofVec3(glm::vec3(0.0f));
+        d.fields.push_back(std::move(field));
+    }
+    // Appended, so the three vectors keep their places in a saved Contact value.
+    StructField impulse;
+    impulse.name = "impulse";
+    impulse.type = HorizonCode::PinType::Float;
+    impulse.defaultValue = HorizonCode::Value::ofFloat(0.0f);
+    d.fields.push_back(std::move(impulse));
+    return d;
+}
+
+// Settings.Display.DisplayResolution: one display mode, what availableResolutions
+// lists and setResolution takes.
+StructDef builtinDisplayResolution()
+{
+    StructDef d;
+    d.name      = "DisplayResolution";
+    d.assetPath = kDisplayResolutionStruct;
+    for (const auto& [name, type] : { std::pair{ "width", HorizonCode::PinType::Int },
+                                      std::pair{ "height", HorizonCode::PinType::Int },
+                                      std::pair{ "refreshRate", HorizonCode::PinType::Float } })
+    {
+        StructField field;
+        field.name = name;
+        field.type = type;
+        field.defaultValue = type == HorizonCode::PinType::Int ? HorizonCode::Value::ofInt(0)
+                                                               : HorizonCode::Value::ofFloat(0.0f);
+        d.fields.push_back(std::move(field));
+    }
+    return d;
+}
+
+// World.Streaming.StreamingCell: what cellAt answers and isLoaded takes.
+StructDef builtinStreamingCell()
+{
+    StructDef d;
+    d.name      = "StreamingCell";
+    d.assetPath = kStreamingCellStruct;
+    for (const auto& [name, type] : { std::pair{ "x", HorizonCode::PinType::Int },
+                                      std::pair{ "z", HorizonCode::PinType::Int },
+                                      std::pair{ "exists", HorizonCode::PinType::Bool } })
+    {
+        StructField field;
+        field.name = name;
+        field.type = type;
+        field.defaultValue = type == HorizonCode::PinType::Int ? HorizonCode::Value::ofInt(0)
+                                                               : HorizonCode::Value::ofBool(false);
+        d.fields.push_back(std::move(field));
+    }
+    return d;
+}
+
+} // namespace
+
 struct TypeRegistry::Impl
 {
     mutable std::mutex mutex;
     std::unordered_map<std::string, EnumDef>   enums;    // key = assetPath
     std::unordered_map<std::string, StructDef> structs;  // key = assetPath
     uint64_t generation = 0;                             // bumped by every write
+    // The public API's enums (Engine::…, HE_ENGINE_ENUM), added by HorizonScene
+    // when it builds its registry: HorizonCore cannot see their headers.
+    std::vector<EnumDef> engineEnums;
+
+    Impl() { seedBuiltins(); }
+    // Caller holds the lock (or is the constructor).
+    void seedBuiltins()
+    {
+        // (HardwareProperty, QualityLevel and QualitySetting used to be built in
+        // here; the public API's HE_ENGINE_ENUMs replaced them.)
+        for (const EnumDef& d : engineEnums) enums[d.assetPath] = d;
+        for (StructDef d : { builtinPhysicsContact(), builtinDisplayResolution(), builtinStreamingCell() }) structs[d.assetPath] = std::move(d);
+    }
 };
+
+bool TypeRegistry::isBuiltin(const std::string& assetPath)
+{
+    return assetPath.rfind(kBuiltinTypePrefix, 0) == 0;
+}
 
 TypeRegistry& TypeRegistry::instance()
 {
@@ -130,14 +217,29 @@ TypeRegistry::Impl& TypeRegistry::impl() const
 
 void TypeRegistry::registerEnum(EnumDef def)
 {
+    if (isBuiltin(def.assetPath)) return;   // the engine's own, never replaced by a project's
     Impl& im = impl();
     std::lock_guard<std::mutex> lk(im.mutex);
     im.enums[def.assetPath] = std::move(def);
     ++im.generation;
 }
 
+void TypeRegistry::registerEngineEnum(EnumDef def)
+{
+    if (!isBuiltin(def.assetPath)) return;  // only the engine's own keys come through here
+    Impl& im = impl();
+    std::lock_guard<std::mutex> lk(im.mutex);
+    bool known = false;
+    for (EnumDef& d : im.engineEnums)
+        if (d.assetPath == def.assetPath) { d = def; known = true; }
+    if (!known) im.engineEnums.push_back(def);
+    im.enums[def.assetPath] = std::move(def);
+    ++im.generation;
+}
+
 void TypeRegistry::registerStruct(StructDef def)
 {
+    if (isBuiltin(def.assetPath)) return;
     Impl& im = impl();
     std::lock_guard<std::mutex> lk(im.mutex);
     im.structs[def.assetPath] = std::move(def);
@@ -146,6 +248,7 @@ void TypeRegistry::registerStruct(StructDef def)
 
 void TypeRegistry::removeType(const std::string& assetPath)
 {
+    if (isBuiltin(assetPath)) return;       // not an asset: there is nothing to delete
     Impl& im = impl();
     std::lock_guard<std::mutex> lk(im.mutex);
     im.enums.erase(assetPath);
@@ -159,6 +262,7 @@ void TypeRegistry::clear()
     std::lock_guard<std::mutex> lk(im.mutex);
     im.enums.clear();
     im.structs.clear();
+    im.seedBuiltins();   // a project switch drops the project's types, not the engine's
     ++im.generation;
 }
 

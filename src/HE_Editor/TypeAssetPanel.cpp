@@ -440,7 +440,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 	{
 		ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(214, 122, 30, 255));
 		ImGui::TextWrapped("Another type in this project is also named \"%s\" — the "
-			"generated horizon.enums/horizon.structs entries and C++ symbols will "
+			"generated Engine.Scripting.HorizonCode.enums/structs entries and C++ symbols will "
 			"collide. Rename one of them.", st.name.c_str());
 		ImGui::PopStyleColor();
 	}
@@ -459,7 +459,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 		{
 			EditorWidgets::WrapText wrap;
 			ImGui::TextDisabled("Named constants backed by an Int. Scripts read them as");
-			ImGui::TextDisabled("horizon.enums.%s.<Entry>; graphs get a dropdown.", st.name.c_str());
+			ImGui::TextDisabled("Engine.Scripting.HorizonCode.enums.%s.<Entry>; graphs get a dropdown.", st.name.c_str());
 		}
 		ImGui::Spacing();
 
@@ -497,7 +497,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 				if (ImGui::DragInt("##value", &e.value, 0.25f)) st.dirty = true;
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("Value");
 				ImGui::TableNextColumn();
-				if (EditorWidgets::dangerButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removeAt = i;
+				if (EditorWidgets::removeButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removeAt = i;
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this entry");
 				ImGui::PopID();
 			}
@@ -533,7 +533,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 		// note further down, and the only widget between them is a button with an
 		// explicit size, which a wrap column cannot disturb.
 		EditorWidgets::WrapText wrap;
-		ImGui::TextDisabled("The fields a save of this template carries. save.create()");
+		ImGui::TextDisabled("The fields a save of this template carries. SaveGame.create()");
 		ImGui::TextDisabled("seeds them from the defaults; get/set validate against them.");
 		if (ctx.projectManager)
 		{
@@ -542,7 +542,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 			if (isDefault)
 			{
 				ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(120, 210, 140, 255));
-				ImGui::TextUnformatted("Project default â save.create() uses this template.");
+				ImGui::TextUnformatted("Project default â SaveGame.create() uses this template.");
 				ImGui::PopStyleColor();
 			}
 			else if (EditorWidgets::button("Set as Project Default", ImVec2(220.0f, 0.0f)))
@@ -556,7 +556,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 	{
 		EditorWidgets::WrapText wrap;
 		ImGui::TextDisabled("Named, typed fields with defaults. Scripts build one with");
-		ImGui::TextDisabled("horizon.structs.%s(); graphs get Make/Break nodes.", st.name.c_str());
+		ImGui::TextDisabled("Engine.Scripting.HorizonCode.structs.%s(); graphs get Make/Break nodes.", st.name.c_str());
 	}
 	ImGui::Spacing();
 
@@ -587,7 +587,7 @@ void TypeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Duplicate field name.");
 		}
 		ImGui::SameLine();
-		if (EditorWidgets::dangerButton("Remove", ImVec2(100.0f, 0.0f))) removeAt = i;
+		if (EditorWidgets::removeButton("Remove", ImVec2(100.0f, 0.0f))) removeAt = i;
 		if (!f.formerNames.empty())
 		{
 			ImGui::TextDisabled("%s", formerNamesLabel(f.formerNames).c_str());

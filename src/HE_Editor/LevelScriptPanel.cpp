@@ -272,7 +272,7 @@ void runCompileCheck(const HC::Graph& graph, const char* title,
 		HE::Ed::Rewards::post(HE::Ed::Rewards::Moment::CompiledClean);
 		// The line count covers the whole ancestry when there is one — which is
 		// honest: that is what an export builds to make THIS class native.
-		g.compileMsg = "compiles clean — " + std::to_string(lines) + " lines of C++";
+		g.compileMsg = "Compiles clean — " + std::to_string(lines) + " lines of C++";
 		if (!res.warnings.empty())
 			g.compileMsg += " (" + std::to_string(res.warnings.size()) + " warning(s), see log)";
 		for (const auto& w : res.warnings)
@@ -299,12 +299,12 @@ const HGH::MenuOpts kMenus = {
 	/*addExcluded*/   { NT::Event, NT::FunctionEntry, NT::FunctionCall,
 	                    NT::GetVariable, NT::SetVariable,
 	                    NT::GetProperty, NT::SetProperty,
-	                    NT::ShowSelf, NT::HideSelf },
+	                    NT::ShowSelf, NT::HideSelf, NT::GetElement },
 	/*dragExcluded*/  { NT::Event, NT::FunctionEntry, NT::FunctionCall,
 	                    NT::FunctionReturn, NT::GetVariable, NT::SetVariable,
 	                    NT::GetProperty, NT::SetProperty, NT::EngineCall,
 	                    NT::CallExternal, NT::GetExternal, NT::SetExternal,
-	                    NT::BindEvent, NT::ShowSelf, NT::HideSelf },
+	                    NT::BindEvent, NT::ShowSelf, NT::HideSelf, NT::GetElement },
 };
 
 // ── Left sidebar: variables + functions + details ─────────────────────────────
@@ -628,7 +628,7 @@ void drawEventDetails(HC::Graph& graph, ContentManager* content, bool& edited)
 	                    "runs its own Event node of this name.");
 
 	ImGui::Spacing();
-	if (EditorWidgets::dangerButton("Delete Event"))
+	if (EditorWidgets::removeButton("Delete Event"))
 	{
 		const std::string gone = e->name;
 		graph.events.erase(std::remove_if(graph.events.begin(), graph.events.end(),
@@ -747,7 +747,7 @@ void drawVariableDetails(HC::Graph& graph, const std::vector<HC::InheritedVariab
 		// THIS CHECKBOX IS THE WHOLE DECLARATION. Nothing else has to be
 		// written: the session reads the variable out of the interpreter and
 		// sends it (Runtime::replicatedVariablesOf). A Lua or Python script has
-		// to say horizon.net.declareVar because its variables are invisible to
+		// to say Engine.Net.Replication.declareVariable because its variables are invisible to
 		// the engine; a graph does not.
 		//
 		// A Ref can never travel — an object handle names nothing on the other
@@ -925,7 +925,7 @@ void drawVariableDetails(HC::Graph& graph, const std::vector<HC::InheritedVariab
 		edited = true;
 
 	ImGui::Spacing();
-	if (EditorWidgets::dangerButton("Delete Variable"))
+	if (EditorWidgets::removeButton("Delete Variable"))
 	{
 		const std::string gone = v->name;
 		graph.variables.erase(std::remove_if(graph.variables.begin(), graph.variables.end(),
@@ -1662,9 +1662,11 @@ void LevelScriptPanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2& 
 		// handles it here.
 		static const std::vector<std::string> kEvents = { "OnLevelLoaded", "OnLevelUnloaded",
 		                                                  "OnCheatDetected",
+		                                                  "OnEnterWater", "OnLeaveWater", "OnJointBroken",
 		                                                  "OnPlayerJoined", "OnPlayerLeft",
 		                                                  "OnConnected", "OnDisconnected",
-		                                                  "OnSessionStarted", "OnSessionEnded" };
+		                                                  "OnSessionStarted", "OnSessionEnded",
+		                                                  "OnLanSessionsChanged", "OnHttpResponse" };
 		bool edited = false;
 		drawGraphBody(ctx.world->levelScript(), kEvents, /*allowCustomEvents=*/false, "Level Script",
 		              "Reacts to world events.", ctx.contentManager, ctx.gameInstanceGraph, edited);
@@ -1719,7 +1721,12 @@ void GameInstancePanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2&
 			// here and not in any level.
 			"OnPlayerJoined", "OnPlayerLeft",
 			"OnConnected", "OnDisconnected",
-			"OnSessionStarted", "OnSessionEnded" };
+			"OnSessionStarted", "OnSessionEnded", "OnLanSessionsChanged",
+			// A body went into the water or came out of it (World.Water); any
+			// entity, so a splash or a drowning timer can live in one place.
+			"OnEnterWater", "OnLeaveWater",
+			// A joint broke (Physics.Joint): the snap, wherever it happens.
+			"OnJointBroken" };
 		bool edited = false;
 		drawGraphBody(*ctx.gameInstanceGraph, kEvents, /*allowCustomEvents=*/false, "Game Instance",
 		              "App-wide. Runs before anything loads.", ctx.contentManager, ctx.gameInstanceGraph, edited);
@@ -2782,7 +2789,7 @@ void drawComponentsBody(AppContext& ctx, ClassState& st)
 	ImGui::EndChild();
 }
 
-// "PlayerController" → "Player Controller". The taxonomy stores the C++-ish
+// "PlayerCharacter" → "Player Character". The taxonomy stores the C++-ish
 // spelling because it is a format (CHUNK_HCBC, and the Cast node's target key);
 // this is purely how it reads in the UI, so it stays a formatting rule rather
 // than a second column that could drift out of sync with the first.
@@ -2979,7 +2986,7 @@ void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath
 			st.graph.inheritedFns.push_back(f.proto);
 		st.contentForSeed = ctx.contentManager;
 	}
-	const bool isPlayer = HorizonCode::engineClassIsA(st.engineBase, "PlayerController") ||
+	const bool isPlayer = HorizonCode::engineClassIsA(st.engineBase, "Player") ||
 	                      HorizonCode::engineClassIsA(st.engineBase, "PlayerCharacter");
 	// The header names what this class DERIVES FROM — the class asset when it
 	// derives from one, else the engine row.

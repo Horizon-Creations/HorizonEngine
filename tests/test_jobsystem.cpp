@@ -1114,3 +1114,34 @@ TEST_CASE("Io jobs follow the same priority and order rules as the rest")
     // first, so the unkeyed Cpu job (0) goes before both keyed ones.
     CHECK(log.v == std::vector<int>{ 1, 2, 20, 21, 3 });
 }
+
+// The pool's destructor while a capped lane still holds work: W1 runs the one Low
+// job the cap allows, a second Low job waits, W2 and W3 sleep (nothing they may
+// take). The last task done woke only ONE sleeper (notify_one), the queue went
+// empty, and the other sleeper never re-checked "stop and drained": join() hung
+// forever (test_scene_serializer on the macOS runner, at exit, after SUCCESS).
+TEST_CASE("ThreadPool: destroying it while a capped lane holds work does not hang")
+{
+    for (int round = 0; round < 20; ++round)
+    {
+        auto pool = std::make_unique<ThreadPool>(3);   // Low cap: 1 of 3 workers
+        std::promise<void> started, gate;
+        std::shared_future<void> open = gate.get_future().share();
+        auto a = pool->submit([&started, open] { started.set_value(); open.wait(); },
+                              "TestCapA", HE::JobPriority::Low);
+        started.get_future().wait();
+        auto b = pool->submit([] {}, "TestCapB", HE::JobPriority::Low);   // waits for the cap
+
+        // The destructor sets stop with A running and B queued, then joins.
+        std::packaged_task<void()> destroy([&pool] { pool.reset(); });
+        std::future<void> destroyed = destroy.get_future();
+        std::thread t(std::move(destroy));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        gate.set_value();
+        const bool done = destroyed.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        INFO("round " << round);
+        if (!done) { t.detach(); FAIL("ThreadPool destructor hung in join()"); }
+        t.join();
+        CHECK(b.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    }
+}

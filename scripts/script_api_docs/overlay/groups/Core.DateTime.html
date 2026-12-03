@@ -1,0 +1,21 @@
+          <p>
+            The wall clock: calendar date and time of day. Unlike
+            <a href="#Core-Time">Core.Time</a> it keeps going through pauses and
+            has nothing to do with frames. A point in time is a number of seconds
+            since 1 January 1970 (the Unix epoch), with the fraction of a second:
+            what <code>now</code> returns and every other function takes. It is a
+            double, so it is exact to well below a millisecond.
+          </p>
+          <p>
+            The plain functions take the result apart in the time zone of the
+            computer the game runs on; the <code>utc</code> twins
+            (<code>utcFormat</code>, <code>utcHour</code> …) in UTC. The instant
+            itself is the same in both. <code>format</code> uses
+            <code>strftime</code> patterns: <code>%Y-%m-%d</code>,
+            <code>%H:%M:%S</code>, <code>%A</code> for the weekday name. An empty
+            pattern, or a result longer than 511 bytes, gives an empty string.
+            <code>weekday</code> answers a <code>Weekday</code>
+            (<code>Engine.Core.DateTime.Weekday.Sunday</code> …
+            <code>Saturday</code>, Sunday being 0); <code>month</code> counts from
+            1 and <code>second</code> can be 60 in a leap second.
+          </p>

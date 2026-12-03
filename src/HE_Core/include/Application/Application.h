@@ -2,7 +2,6 @@
 #include <cstdint>
 #include "Types/Defines.h"
 #include "Platform/BuildProfile.h"
-#include "Application/GameLoop.h"
 #include "Application/GameLogicLoader.h"
 #include "Application/Input.h"
 #include "Application/SplashScreen.h"
@@ -35,11 +34,6 @@ namespace HE
 		// supplied by the application, not discovered here — HorizonCore has no
 		// business knowing where an editor keeps its artwork.
 		HE::SplashConfig splash;
-
-		// GameLoop tuning
-		float    fixedTimestep = 1.0f / 60.0f;
-		uint32_t maxFixedSteps = 5;
-
 
 	};
 
@@ -88,18 +82,6 @@ namespace HE
 		// tick that costs no GPU at all.
 		virtual bool WantsPresent() { return true; }
 
-		// How much GAME time the frame just rendered was worth, for the
-		// fixed-step tick that drives the C++ game-logic module (IGameLogic).
-		//
-		// It is a hook rather than a straight read of the engine clock because
-		// that clock lives in HorizonScene, which sits ABOVE this layer — and
-		// because the two applications answer differently: the packaged game
-		// hands back the scaled delta, the editor hands back zero unless play
-		// mode is running, so C++ game logic no longer ticks in edit mode. The
-		// raw dt stays the loop's own pacing; only what the accumulator is fed
-		// with moves. Called after OnRender(), so the clock is already advanced.
-		virtual float GameLogicDeltaTime(float rawDeltaTime) { return rawDeltaTime; }
-
 		// Called once after the loop exits, before the window is destroyed.
 		virtual void OnShutdown() {}
 
@@ -131,7 +113,6 @@ namespace HE
 
 		// ── Engine systems exposed to subclasses ───────────────────────────
 		Window*          window()       const { return m_window.get(); }
-		GameLoop&        gameLoop()           { return m_loop; }
 		GameLogicLoader& logicLoader()        { return m_logicLoader; }
 		IRenderer*       renderer()     const { return m_renderer.get(); }
 		Input&           input()              { return m_input; }
@@ -282,7 +263,6 @@ namespace HE
 		// closed splash swallows setStatus, so splashStatus() stays callable.
 		SplashScreen               m_splash;
 		Input                      m_input;
-		GameLoop                   m_loop;
 		GameLogicLoader            m_logicLoader;
 		HorizonWorld*              m_world    = nullptr;
 		// Secondary windows keyed by their SDL window ID

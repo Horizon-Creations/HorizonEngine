@@ -872,11 +872,13 @@ TEST_CASE("D3D11: clouds over geometry — the march stops at the opaque surface
 	D3D11SkyRig rig;
 	rig.init(skyBytecode());
 
-	const glm::vec3 eye(0.0f, 700.0f, 0.0f);                       // deck: base 200, ~300 thick, so 200..500
-	const glm::mat4 view = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
+	// Far from the world origin: the renderers hand the sky the camera's rotation alone (HE::SkyViewProj),
+	// so the surface distance must not depend on where the camera stands.
+	const glm::vec3 eye(38000.0f, 700.0f, -21000.0f);              // deck: base 200, ~300 thick, so 200..500
+	const glm::mat4 view = glm::lookAt(eye, glm::vec3(eye.x, 0.0f, eye.z), glm::vec3(0.0f, 0.0f, -1.0f));
 	const glm::mat4 proj = glm::perspectiveZO(glm::radians(60.0f), 1.0f, 1.0f, 5000.0f);   // 0..1 depth, as D3D/Vulkan
 	auto depthOfPlane = [&](float y) {
-		const glm::vec4 c = proj * view * glm::vec4(0.0f, y, 0.0f, 1.0f);
+		const glm::vec4 c = proj * view * glm::vec4(eye.x, y, eye.z, 1.0f);
 		return c.z / c.w;
 	};
 
@@ -889,7 +891,7 @@ TEST_CASE("D3D11: clouds over geometry — the march stops at the opaque surface
 		env.cloudHeight   = 200.0f;
 		env.timeOfDay     = 0.5f;
 		HE::SkyFrameInputs in;
-		in.invViewProj = glm::inverse(proj * view);
+		in.invViewProj = glm::inverse(HE::SkyViewProj(proj, view));
 		in.sunDir      = glm::normalize(glm::vec3(0.3f, 0.8f, 0.2f));
 		in.cameraPos   = eye;
 		in.time        = 10.0f;

@@ -18,6 +18,8 @@ add_executable(he_tests
     test_particle_graph.cpp
     test_animator_state_machine_graph.cpp
     test_scene_serializer.cpp
+    test_cook_analysis.cpp
+    test_cooked_static.cpp
     test_collab_docsync.cpp
     test_scene_entity_ids.cpp
     test_level_script.cpp
@@ -28,6 +30,7 @@ add_executable(he_tests
     test_hc_rename_scope.cpp
     test_hc_pull_editor.cpp
     test_hc_extract_editor.cpp
+    test_hc_drag_menu.cpp
     test_graph_editor_keys.cpp
     test_preview_pick.cpp
     test_gizmo_pick.cpp
@@ -71,6 +74,10 @@ add_executable(he_tests
     # TAA on D3D11/D3D12/Vulkan (Thema 78, Schritt 6): host jitter + the HLSL
     # velocity/resolve/sharpen drawn on WARP (Windows only for the latter).
     test_temporal_aa.cpp
+    # Camera motion blur on D3D11/D3D12/Vulkan: the reprojection far from the origin, the HLSL on FXC.
+    test_motion_blur.cpp
+    test_upscaler_fallback.cpp
+    test_fsr1.cpp
     test_gi_bvh.cpp
     test_gi_blas_store.cpp
     # Rays / resolution / blur per GI-reflection tier, one table for all backends.
@@ -143,6 +150,9 @@ add_executable(he_tests
     # Its sibling for asset tabs: per-row answers carry the row's key, and it
     # waits for the scene's offer.
     test_asset_recovery_ui.cpp
+    # Generate LODs: the dialog opens and closes, the runner fills a foliage layer / a
+    # LOD component / only the sidecars, and Undo takes the scene edit back (Thema 331 S3).
+    test_auto_lod_ui.cpp
     # The "git is missing" remedy: Install Git exactly when the route can run,
     # the manual way otherwise. Nothing is installed (the callback is a counter).
     test_git_install_ui.cpp
@@ -150,6 +160,9 @@ add_executable(he_tests
     # row shows what, which installer each button starts, the queue. Nothing is
     # installed (every callback is a counter).
     test_tool_setup_ui.cpp
+    # The Project Hub, driven the same way: picture cards open their project,
+    # tiles pick a template, a closed project's thumbnail round-trips.
+    test_project_hub_ui.cpp
     # The texture colour-space dialog, driven the same way: Apply rewrites the
     # rows that change, a tick changed in the dialog is the flag the import writes.
     test_texture_colour_space_ui.cpp
@@ -186,7 +199,7 @@ add_executable(he_tests
     # share kept on top (the merge rule), converted from painted water, the per-frame
     # sync, and the whole of it through undo and the scene file.
     test_water_lake.cpp
-    # The water group of HE::api: the same lakes and brush from HorizonCode, Lua,
+    # The water group of HE::impl: the same lakes and brush from HorizonCode, Lua,
     # Python and MCP, in world coordinates.
     test_water_lake_api.cpp
     # The water physics (Thema 179): the height query on a landscape in the world, and
@@ -204,6 +217,11 @@ add_executable(he_tests
     # the same WaterIndex the physics immersion detection uses, wired onto
     # RenderWorld by RenderExtractor::extract() for the post-processing stage.
     test_underwater_camera.cpp
+    # Thema 225 step 2: volumetric fog's host side — FogVolume.h's slice math,
+    # the analytic height-fog integral it has to seam with, FogVolumeData/
+    # MakeFogVolumeData/ExtractFogVolumeData gating, and (under HE_TESTS_HAVE_SHADERC)
+    # the §10 feasibility probe: the real shadow preamble through SPIRV-Cross as Compute.
+    test_fog_volume.cpp
     # The ground under a lake: a polygon dug to a floor with a soft bank, the
     # chunks it rebuilds, and the editor's one undo step giving it back exactly.
     test_terrain_excavate.cpp
@@ -231,6 +249,16 @@ add_executable(he_tests
     test_foliage_lod.cpp
     # Straddler buckets on the pool give the single-threaded result (Thema 238 S2).
     test_foliage_parallel.cpp
+    # meshoptimizer-backed LOD simplifier, tool-only, not wired into the importer or
+    # editor yet (Thema 331 S2): triangle/attribute floors, UV-seam and border locks,
+    # the foliage alpha-coverage retry loop.
+    test_mesh_simplifier.cpp
+    # Auto-LOD chains: generator, sidecars, screen-error distances, foliage/LOD fill (Thema 331 S3).
+    test_auto_lod.cpp
+    # Impostor bake: CPU albedo+alpha picture of a plant, the sized card, the cut-out material (Thema 331 S4).
+    test_impostor.cpp
+    # Meshlet culling prototype: build/frustum/cone vs brute force, opt-in foliage probe (Thema 331 S6).
+    test_meshlet_cull.cpp
     # Graph materials (wind) drawn instanced on GL and Metal (Thema 182, 2e).
     test_graph_instancing.cpp
     test_debug_draw.cpp
@@ -256,6 +284,10 @@ add_executable(he_tests
     test_input_gamepad.cpp
     test_input_rebind.cpp
     test_player_settings.cpp
+    test_engine_api_modules.cpp
+    test_engine_native_classes.cpp
+    test_quality_enums.cpp
+    test_quality_governor.cpp
     test_eventbus.cpp
     test_scripting.cpp
     test_scripting_binding.cpp
@@ -277,6 +309,26 @@ add_executable(he_tests
     test_cell_scripts.cpp
     test_cell_state.cpp
     test_cell_village.cpp
+    test_landscape_hlod.cpp
+    test_landscape_cell_hlod_bake.cpp
+    test_landscape_export.cpp
+    test_landscape_far.cpp
+    test_landscape_edit.cpp
+    test_landscape_window.cpp
+    test_landscape_cell_regions.cpp
+    test_landscape_pack_build.cpp
+    test_landscape_region_streaming.cpp
+    test_landscape_store.cpp
+    test_landscape_quadtree.cpp
+    test_landscape_render.cpp
+    test_landscape_runtime.cpp
+    test_landscape_shader.cpp
+    test_landscape_physics.cpp
+    test_landscape_foliage.cpp
+    test_landscape_navigation.cpp
+    test_landscape_water.cpp
+    test_landscape_gi.cpp
+    test_landscape_world_proxies.cpp
     test_collision_system.cpp
     test_entity_host.cpp
     test_player_host.cpp
@@ -330,6 +382,7 @@ add_executable(he_tests
     test_document_types.cpp
     test_autostart.cpp
     test_software_raster.cpp
+    test_mat_cpu_eval.cpp
     test_app_todo.cpp
     test_dev_stats_tile.cpp
     test_app_preview_outliner.cpp
@@ -356,10 +409,27 @@ add_executable(he_tests
     test_sky_noise_prewarm.cpp
     # The planner for the baked far-landscape material: needed resolution and the downscaling to a byte budget (Thema 228 request, for 326)
     test_landscape_hlod_plan.cpp
+    # Runtime Virtual Textures, CPU side: layout, page requests, dirty rects, pool/LRU, page table (Thema 333, step 1)
+    test_rvt_core.cpp
+    # The RVT read as a graph node: shared lookup, t40..t43 pins, no live sampler, FXC (Thema 333 step 3)
+    test_rvt_shader.cpp
+    # RVT 2.0 step 1: RVT Write / RVT Read nodes and the page/live graph cut (Thema 335)
+    test_rvt_material_split.cpp
+    # Block encoder for RVT cold pages: ASTC (Metal, step 6j) and BC7 (Windows, step 9)
+    test_block_encode.cpp
+    # The RVT change journal on TerrainComponent: strokes leave a rect, rebuilds leave all (Thema 333 step 4)
+    test_rvt_journal.cpp
+    # RVT 2.0 step 3: what makes a page stale, derived from the page subgraphs (Thema 335)
+    test_rvt_page_invalidation.cpp
+    # RVT 2.0 step 4: the auto landscape material cut at Write/Read: base before the Write, snow/sand/puddles/trails after the Read (Thema 335)
+    test_rvt_auto_landscape.cpp
+    test_rvt_base_bake.cpp
     # two real exports of a project, filtered and not; a no-op without HE_REACH_PROJECT
     test_bench_export_reach.cpp
     # BC1/BC4/BC5 next to BC7/BC3: enum + block math, encoders (2D and arrays), CPU decoders (Thema 180, Schritt 10)
     test_texture_bcn.cpp
+    # editor: big RGBA8 texture arrays are read cooked for the GPU, cached by source path/size/mtime (GpuArrayCook.h)
+    test_gpu_array_cook.cpp
     # size / encode time / load time of the Auto Landscape arrays per format; a no-op without HE_BENCH_ARRAYS_IN (Thema 180, Schritt 6)
     test_bench_landscape_arrays.cpp
     # size / encode time / zstd of ONE baked landscape tile map per side and format; a no-op without HE_BENCH_TILE_PNG (Thema 228, for 326)
@@ -369,6 +439,7 @@ add_executable(he_tests
     test_async_streaming.cpp
     test_crash_handler.cpp
     test_logging.cpp
+    test_hardware_info.cpp
     test_project_exporter.cpp
     test_export_profiles.cpp
     test_export_sdk_build.cpp
@@ -387,6 +458,7 @@ add_executable(he_tests
     test_planner_workspace.cpp
     # The Planner as tools: the Markdown a page speaks, and planner_* over a real workspace.
     test_planner_markdown.cpp
+    test_planner_export.cpp
     test_planner_board.cpp
     test_mcp_tools_planner.cpp
     # Assigning, posting updates and notices between two editors over a fake
@@ -407,6 +479,7 @@ add_executable(he_tests
     test_widget_designer_ui.cpp
     test_texture_viewer.cpp
     test_streaming_view.cpp
+    test_landscape_world_ui.cpp
     ImGuiSoftwareRaster.cpp
     test_lod.cpp
     test_rope_trail.cpp
@@ -435,7 +508,6 @@ add_executable(he_tests
     # that a shipped game's weather plays them.
     test_engine_weather_sounds.cpp
     test_gamelogic_loader.cpp
-    test_gamelogic_services.cpp
     test_gamelogic_build.cpp
     # The same probe through a bundled (quoted) cmake — what a packaged editor
     # runs, and what cmd.exe /c used to cut apart (Thema 96).
@@ -465,6 +537,8 @@ add_executable(he_tests
     # and the Source Control window's team-sync view (TeamSyncView), headless;
     # HE_UI_DUMP_DIR writes the screenshots.
     test_team_sync_ui.cpp
+    # The conflict window's line diff and merge (SourceControl/TextMerge.h).
+    test_text_merge.cpp
     # The gameplay transport over real localhost UDP sockets, with an injected
     # clock and the transport's own drop hook for loss under the reliability.
     test_net_udp.cpp
@@ -556,6 +630,8 @@ add_executable(he_tests
     # the UI style vocabulary ACTUALLY draws is answerable headless — the one
     # thing about "Schicht 0" that used to need a GPU and a pair of eyes.
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/Backends/Software/SoftwareRaster.cpp
+    # …and its shell, for the texture lookup (a cooked ASTC/BCn image on a quad).
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/Backends/Software/SoftwareRenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorUndo.cpp
     # The editor's selection set: handles in, handles out, no ImGui — so what
     # a Ctrl-click, a Shift-range and a peer's delete do to it is answerable here.
@@ -626,7 +702,7 @@ add_executable(he_tests
     # against a HorizonCode::Graph on the stack, with no panel and no window.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsHc.cpp
     # The engine API as tools. In here because the file is generated FROM a
-    # table: "does every row of HE::api::registry() turn into a tool with a
+    # table: "does every row of HE::impl::registry() turn into a tool with a
     # legal name and a schema that matches its signature" is a question about
     # two data structures, and the answer must not depend on a window.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsApi.cpp
@@ -724,6 +800,7 @@ add_executable(he_tests
     # test_planner_markdown.cpp).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsPlanner.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/PlannerMarkdown.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/PlannerExport.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorSettingsCatalog.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolCommon.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/AssetStubWriter.cpp
@@ -811,6 +888,8 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TeamView.cpp
     # The Source Control window's team-sync view, for test_team_sync_ui.cpp.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TeamSyncView.cpp
+    # Opening a team project: the team server's newest version first (ProjectTeamGate).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectTeamGate.cpp
     # The console's buffer, sink and drawing — everything except the window and
     # the lookups that need the editor (ConsolePanel.cpp). ImGui plus
     # EditorWidgets, so the ui shots can draw the real panel.
@@ -946,6 +1025,7 @@ add_executable(he_tests
     # HE_IMGUI_ENABLED (ImGuiKeyChord is its currency).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorShortcuts.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ShortcutsPage.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/HardwarePage.cpp
     # The World Outliner, for test_outliner_ui.cpp: it needs a real AppContext
     # (built there) and ImGui, and nothing else in this binary. Same per-file
     # HE_IMGUI_ENABLED as the gizmo — AppContext's layout depends on it, so the
@@ -960,6 +1040,9 @@ add_executable(he_tests
     # per-file HE_IMGUI_ENABLED. Everything they call (TerrainPaint/FoliagePaint
     # in HorizonScene, RenderWorld, the toolbar, the widgets) is already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
+    # Its Setup tab's Far Landscape section (the bake itself is HorizonScene's).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeFarBake.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
     # The Spline mode's tool, for test_spline_tool_ui.cpp: same AppContext, same
     # per-file HE_IMGUI_ENABLED; SplineEdit and the point gizmo are already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SplineTool.cpp
@@ -973,6 +1056,9 @@ add_executable(he_tests
     # The Watch window, for test_hc_watch_ui.cpp: same AppContext, same per-file
     # HE_IMGUI_ENABLED. It reads HcExecTrace and HcWatch (both already here).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/HcWatchPanel.cpp
+    # The Stamp Heightmap window's strokes and file (no ImGui), for test_stamp_heightmap.cpp.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/StampHeightmap.cpp
+    test_stamp_heightmap.cpp
     # The Task Board's data core and link chips (the window is the Planner's now):
     # same AppContext, same per-file HE_IMGUI_ENABLED. It reads TaskBoard,
     # EditorCommands and the thumbnail cache, all already here.
@@ -989,6 +1075,9 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SceneRecoveryDialog.cpp
     # And the asset tabs' recovery dialog, for test_asset_recovery_ui.cpp.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/AssetRecoveryDialog.cpp
+    # The Generate LODs dialog and runner, for test_auto_lod_ui.cpp (Thema 331 S3):
+    # same AppContext, same per-file HE_IMGUI_ENABLED. HorizonImporters is linked.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/AutoLodDialog.cpp
     # The git-missing dialog and its remedy, for test_git_install_ui.cpp: same
     # AppContext, same per-file HE_IMGUI_ENABLED. It reads the probe and the
     # git-install callbacks; HorizonSourceControl is linked below.
@@ -1000,6 +1089,14 @@ add_executable(he_tests
     # The export dialog's game-compile line (topic 222), for test_tool_setup_ui.cpp:
     # same AppContext, same per-file HE_IMGUI_ENABLED; ExportSdkBuild.cpp is above.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ExportSdkGateUi.cpp
+    # The Project Hub, for test_project_hub_ui.cpp: same AppContext, same per-file
+    # HE_IMGUI_ENABLED. The open pipeline, the clone dialog, the tutorial and the
+    # macOS menu it calls are link stubs in the test (see there).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectHubPanel.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectThumbnail.cpp
+    # The Clone from GitHub dialog's drawing half (GitCloneDialog keeps git and
+    # the sign-in), for the same file's shot. Guarded by __has_include(<imgui.h>).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/GitCloneView.cpp
     # The texture colour-space dialog, for test_texture_colour_space_ui.cpp: same
     # AppContext, same per-file HE_IMGUI_ENABLED. It calls the importers
     # (HorizonImporters, linked below) and CollabController (already here).
@@ -1061,6 +1158,9 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/imgui_widgets.cpp
     # InputText over a std::string — the editor panels compiled in here use it.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/misc/cpp/imgui_stdlib.cpp
+    # The Planner's code blocks are the script editor's syntax-colouring editor.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/ImGuiColorTextEdit/TextEditor.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/ImGuiColorTextEdit/LanguageDefinitions.cpp
 )
 
 set_source_files_properties(
@@ -1069,12 +1169,15 @@ set_source_files_properties(
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorShortcuts.cpp
     test_editor_shortcuts.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ShortcutsPage.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/HardwarePage.cpp
     test_shortcuts_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/OutlinerPanel.cpp
     test_outliner_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/InspectorPanel.cpp
     test_inspector_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
+    test_landscape_world_ui.cpp
     test_terrain_tools_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SplineTool.cpp
     test_spline_tool_ui.cpp
@@ -1098,11 +1201,15 @@ set_source_files_properties(
     test_scene_recovery_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/AssetRecoveryDialog.cpp
     test_asset_recovery_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/AutoLodDialog.cpp
+    test_auto_lod_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/GitMissingDialog.cpp
     test_git_install_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ToolSetupDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/ExportSdkGateUi.cpp
     test_tool_setup_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/ProjectHubPanel.cpp
+    test_project_hub_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TextureColourSpaceDialog.cpp
     test_texture_colour_space_ui.cpp
     test_static_mesh_editor_ui.cpp
@@ -1147,6 +1254,7 @@ target_include_directories(he_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/HE_Editor
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imguizmo
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/ImGuiColorTextEdit
 )
 # The HorizonRendering sources above are compiled straight into the test exe
 # instead of linking the DLL. Define HE_RENDERING_BUILD_DLL so HE_RENDERING_API
@@ -1253,7 +1361,7 @@ set(HCGEN_CLASSES
     LatentFlow Enums Structs GameInstance GiCaller EngineEvents
     CastTarget Casts InheritBase InheritDerived
     InheritNovarsBase InheritNovars InputActions Containers Reroutes
-    CheatEvent DatetimeDouble SequenceTransport InputRumble InputRebind PlayerSettings PlayerSlots
+    CheatEvent DatetimeDouble SequenceTransport InputRumble InputRebind PlayerSettings HardwareRows QualitySettings QualityLevels PlayerSlots
     PullConstruct PullSpawner BindTo
     ExtractDestruct ExtractDerived ExtractListener
     EngineWorld
@@ -1296,7 +1404,7 @@ target_compile_definitions(test_hcgen PRIVATE HCGEN_BUILD_DYLIB)
 set_target_properties(test_hcgen PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 # HorizonScene, like generateCMakeLists' project: an Engine Call node is a direct
-# HE::api call (HorizonEngine/HorizonEngineApi.h), and HE::api lives there.
+# HE::impl call (HorizonEngine/HorizonEngineApi.h), and HE::impl lives there.
 target_link_libraries(test_hcgen PRIVATE HorizonScene)
 target_include_directories(test_hcgen PRIVATE ${HCGEN_DIR})
 add_dependencies(he_tests test_hcgen)
@@ -1305,7 +1413,7 @@ target_compile_definitions(he_tests PRIVATE
     HE_TEST_HCGEN_LIB="$<TARGET_FILE:test_hcgen>")
 
 # ─── Engine API for generated code (Thema 211 step 6) ─────────────────────────
-# hc_codegen spells every HE::api registry row as a direct C++ call through
+# hc_codegen spells every HE::impl registry row as a direct C++ call through
 # HorizonEngine/HorizonEngineApi.h; the file is compiled INTO he_tests, so a row
 # whose cppCall/cppForm/params do not match its function fails this build, and
 # test_engine_api_direct.cpp compares each call with the row's invoke. Depends on
@@ -1392,22 +1500,16 @@ target_compile_definitions(he_tests PRIVATE
     HE_TEST_CRASH_CHILD="$<TARGET_FILE:he_crash_child>")
 
 # ─── Native game-logic fixture ─────────────────────────────────────────────────
-# A real shared library implementing IGameLogic, loaded at runtime by
-# test_gamelogic_loader.cpp to exercise GameLogicLoader end to end.
+# A real game library of native classes, linked against the engine like a
+# game's, loaded at runtime by test_gamelogic_loader.cpp to exercise
+# GameLogicLoader end to end.
 add_library(test_gamelogic SHARED fixtures/test_gamelogic.cpp)
 target_link_libraries(test_gamelogic PRIVATE HorizonCore HorizonScene)
+target_compile_features(test_gamelogic PRIVATE cxx_std_20)
 add_dependencies(he_tests test_gamelogic)
 target_compile_definitions(he_tests PRIVATE
     HE_TEST_GAMELOGIC_LIB="$<TARGET_FILE:test_gamelogic>")
 
-# ─── Engine-services fixture: a game module on the REAL scaffold diet ─────────
-# One include directory, NO link libraries and C++17, exactly what
-# CppScaffold::cmakeLists gives a generated C++ game project. The constraint is
-# the test: a <HorizonGameServices.h> that ever reached for glm, HE_Scene or an
-# engine library — or for a language feature the scaffold's standard does not
-# have, which a defaulted operator== already nearly was — would fail to compile
-# here instead of failing in a user's project. test_gamelogic_services.cpp loads
-# it and drives the injected physics, input and content tables through it.
 # The engine checkout, for test_gamelogic_build.cpp: it runs the editor's own
 # game-logic build against a scaffold CMakeLists, and that file wants exactly
 # one thing — HORIZON_ENGINE_DIR. In a deployed editor the same value comes out
@@ -1419,16 +1521,11 @@ target_compile_definitions(he_tests PRIVATE
 # test writes the he_sdk_config.json a development editor writes beside itself
 # (src/HE_Editor/CMakeLists.txt), so it needs the same three values.
 target_sources(he_tests PRIVATE test_hc_codegen_export_build.cpp)
+# …and the native-class build of test_gamelogic_build.cpp needs the same three.
+set_source_files_properties(test_gamelogic_build.cpp PROPERTIES
+    COMPILE_DEFINITIONS "HE_TEST_GLM_DIR=\"${glm_SOURCE_DIR}\";HE_TEST_CORE_LIB_DIR=\"$<TARGET_FILE_DIR:HorizonCore>\";HE_TEST_SCENE_LIB_DIR=\"$<TARGET_LINKER_FILE_DIR:HorizonScene>\"")
 set_source_files_properties(test_hc_codegen_export_build.cpp PROPERTIES
     COMPILE_DEFINITIONS "HE_TEST_GLM_DIR=\"${glm_SOURCE_DIR}\";HE_TEST_CORE_LIB_DIR=\"$<TARGET_FILE_DIR:HorizonCore>\";HE_TEST_SCENE_LIB_DIR=\"$<TARGET_LINKER_FILE_DIR:HorizonScene>\"")
-
-add_library(test_gamelogic_services SHARED fixtures/test_gamelogic_services.cpp)
-target_include_directories(test_gamelogic_services PRIVATE
-    "${CMAKE_SOURCE_DIR}/src/HE_Core/include")
-target_compile_features(test_gamelogic_services PRIVATE cxx_std_17)
-add_dependencies(he_tests test_gamelogic_services)
-target_compile_definitions(he_tests PRIVATE
-    HE_TEST_GAMELOGIC_SERVICES_LIB="$<TARGET_FILE:test_gamelogic_services>")
 
 # Real HorizonGame executable path, so the macOS .app-bundle test can exercise
 # codesign against a genuine Mach-O (fake bytes cannot be signed).
@@ -1498,6 +1595,11 @@ if(TARGET HorizonContentSync)
     target_sources(he_tests PRIVATE test_engine_content_manifest_refresh.cpp test_sftp_connection.cpp)
     # LandscapeFoliageLayer through publish scan / manifest / passive pull, no server (Thema 327)
     target_sources(he_tests PRIVATE test_landscape_foliage_sync.cpp)
+    # a cached EngineContent file the server replaced is dropped (CacheFreshness.h)
+    target_sources(he_tests PRIVATE test_content_cache_freshness.cpp)
+    # Thema 194 step 3: the new HTTP content-server client (manifest + file fetch), against a
+    # real loopback server — no SFTP, no EngineContentSync singleton, see the file's own comment.
+    target_sources(he_tests PRIVATE test_content_server_client.cpp)
     target_link_libraries(he_tests PRIVATE HorizonContentSync)
     target_include_directories(he_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/HE_ContentSync/src)
     if(WIN32)
@@ -1513,6 +1615,10 @@ endif()
 # the material-graph tests validate that GENERATED GLSL cross-compiles through the REAL
 # path (standard vertex + lighting preamble + fragment) for the Metal + GL targets.
 target_link_libraries(he_tests PRIVATE he_materialshader)
+# test_upscaler_fallback.cpp: Intel XeSS's jitter sequence (XessSr::jitter, pure; a stub without the SDK elsewhere).
+target_link_libraries(he_tests PRIVATE he_xess)
+# test_fsr1.cpp: AMD FSR 1's constant setup and the embedded header text (HE::Fsr1).
+target_link_libraries(he_tests PRIVATE he_fsr1)
 # test_sky_shader.cpp calls he::shaderc directly, as the Vulkan/D3D sky passes do
 # (he_materialshader links it PRIVATE, so its header does not come along).
 target_link_libraries(he_tests PRIVATE he_shadercompiler)

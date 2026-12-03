@@ -34,7 +34,7 @@ struct PlayerInfo
 	// possesses one for them (step 5); kept here so step 5 has nothing to add
 	// to the wire format, only something to fill in.
 	std::uint32_t characterNetId = 0;
-	// The HorizonCode instance of their PlayerController, likewise filled in by
+	// The HorizonCode instance of their Player, likewise filled in by
 	// step 5's PlayerHost rework.
 	std::uint32_t controllerInstance = 0;
 	bool          local = false;              // this process's own player

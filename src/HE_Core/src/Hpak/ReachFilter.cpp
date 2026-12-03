@@ -27,6 +27,7 @@ inline bool isPathChar(uint8_t c)
     {
     case '_': case '-': case '.': case '/': case '\\': case ' ': case '(': case ')': case '+':
     case '&': case '\'': case ',': case '[': case ']': case '@': case '#': case '~': case '!':
+    case '$': case '%': case '=': case ';': case '{': case '}': case '^': case '`':
         return true;
     default: return false;
     }
@@ -64,7 +65,8 @@ bool pointsAtNothing(uint16_t type)
 {
     return type == static_cast<uint16_t>(HE::AssetType::Texture)
         || type == static_cast<uint16_t>(HE::AssetType::Audio)
-        || type == static_cast<uint16_t>(HE::AssetType::Font);
+        || type == static_cast<uint16_t>(HE::AssetType::Font)
+        || type == static_cast<uint16_t>(HE::AssetType::CameraShake);   // ten numbers
 }
 
 struct Index
@@ -349,7 +351,7 @@ Roots engineImplicitRoots()
 {
     Roots r;
     // Found by type, not by reference (PlayerHost.cpp, TypeRegistry::refreshFromContent): a
-    // PlayerController class and an input action are used because they EXIST.
+    // Player class and an input action are used because they EXIST.
     for (HE::AssetType t : { HE::AssetType::InputAction, HE::AssetType::InputMappingContext,
                              HE::AssetType::HorizonCodeClass, HE::AssetType::StructType,
                              HE::AssetType::EnumType, HE::AssetType::SaveGameTemplate,

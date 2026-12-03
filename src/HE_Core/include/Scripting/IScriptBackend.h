@@ -43,7 +43,7 @@ public:
     virtual size_t instanceCount() const = 0;
 
     // Create an instance of a named script bound to an entity (the script sees
-    // the id, e.g. self.entityId in Lua / self.entity_id in Python).
+    // it as self.entity, an Engine.Entity, in Lua and Python).
     virtual InstanceId createInstance(const std::string& scriptName, uint32_t entityId) = 0;
     virtual void       destroyInstance(InstanceId id) = 0;
 
@@ -51,19 +51,8 @@ public:
     // define the handler; false + lastError() on script runtime errors.
     virtual bool callOnStart(InstanceId id) = 0;
     virtual bool callOnUpdate(InstanceId id, float dt) = 0;
-    virtual bool callOnCollisionEnter(InstanceId id, uint32_t otherEntityId) = 0;
-    virtual bool callOnCollisionExit(InstanceId id, uint32_t otherEntityId) = 0;
-    // Trigger contacts (ColliderComponent::isTrigger on either side), the pair
-    // HorizonCode surfaces as OnBeginOverlap / OnEndOverlap. NOT pure: a backend
-    // that predates them keeps compiling and simply never delivers one, which is
-    // the same "script does not define the handler" answer as above.
-    //
-    // The blocking pair above still fires for BOTH kinds of contact, so no
-    // existing script loses an event by this being added.
-    virtual bool callOnBeginOverlap(InstanceId id, uint32_t otherEntityId)
-    { (void)id; (void)otherEntityId; return true; }
-    virtual bool callOnEndOverlap(InstanceId id, uint32_t otherEntityId)
-    { (void)id; (void)otherEntityId; return true; }
+    // The contact events (onCollisionEnter(self, other, contact), onBeginOverlap…)
+    // and onJointBroken arrive through callRpc (CollisionSystem::dispatch).
     // Animation notifies: an event the artist put on a clip's timeline, arriving
     // as the playhead sweeps over it. The name is the whole payload. Begin/End
     // are the two edges of a notify STATE (a hit window, an invulnerability);
@@ -80,36 +69,11 @@ public:
     { (void)id; (void)name; return true; }
     // UI pointer event on the instance's own entity (click / hover enter/exit).
     virtual bool callOnUIEvent(InstanceId id, UIScriptEvent ev) = 0;
-    // Input actions: the events a PlayerController graph receives as
-    // Input.<Action>.Pressed / .Released / .Axis / .Axis2D, delivered to every
-    // text-script instance as well (PlayerHost pumps both). `action` is the
-    // logical action name (the InputAction asset's stem). The two axis forms
-    // fire once per frame while the session runs, the button pair on the edge.
-    //
-    // Defaulted like the pairs above, for the same reason: a backend built
-    // before these existed keeps compiling and simply delivers none of them.
-    virtual bool callOnInputPressed(InstanceId id, const std::string& action)
-    { (void)id; (void)action; return true; }
-    virtual bool callOnInputReleased(InstanceId id, const std::string& action)
-    { (void)id; (void)action; return true; }
-    virtual bool callOnInputAxis(InstanceId id, const std::string& action, float value)
-    { (void)id; (void)action; (void)value; return true; }
-    virtual bool callOnInputAxis2D(InstanceId id, const std::string& action, float x, float y)
-    { (void)id; (void)action; (void)x; (void)y; return true; }
-    // A timer started with horizon.timer.after / .every came due. Every
-    // instance hears every timer — the handle is how a script tells its own
-    // from the rest, exactly as a HorizonCode graph does with OnTimer.
-    virtual bool callOnTimer(InstanceId id, int handle)
-    { (void)id; (void)handle; return true; }
-    // The host's anti-cheat made a report, or — on a client — the host sent a
-    // notice about this player (docs/anti-cheat-plan.md §5.4). `reportId` is
-    // the ticket the horizon.anticheat.report* readers take. Every instance
-    // hears every report, like a timer; the readers say whom it concerns.
-    //
-    // Defaulted like callOnTimer, for the same reason: a backend from before
-    // this existed keeps compiling and simply never delivers one.
-    virtual bool callOnCheatDetected(InstanceId id, int reportId)
-    { (void)id; (void)reportId; return true; }
+    // Input actions (onInputPressed(self, player, action) and friends) arrive
+    // through callRpc (PlayerHost::tick), and so does onTimer(self, timer)
+    // with its Engine.Timer (TimerSystem), onCheatDetected(self, report) with its
+    // Engine.AntiCheatReport (AntiCheatEvents) and onFileChanged(self, path)
+    // (StorageEvents).
 
     // The multiplayer session's lifecycle (docs/gameplay-replication-plan.md
     // §7.4): onPlayerJoined / onPlayerLeft / onConnected / onDisconnected /
@@ -117,16 +81,16 @@ public:
     // Every instance of the session hears every one, like a timer; `arg` is the
     // PlayerId, the disconnect reason, or 0 (see NetScriptEvent).
     //
-    // Defaulted like callOnCheatDetected, for the same reason: a backend from
-    // before this existed keeps compiling and simply never delivers one.
+    // Defaulted: a backend from before this existed keeps compiling and simply
+    // never delivers one.
     virtual bool callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
     { (void)id; (void)ev; (void)arg; return true; }
 
     // A replicated variable this entity owns arrived from the authority
     // (docs/gameplay-replication-plan.md §6.4): onRep_<name>(self, old) in Lua,
-    // on_rep_<name>(self, old) in Python. `old` is the value this machine held
+    // onRep_<name>(self, old) in Python too. `old` is the value this machine held
     // before; the NEW one is already in the variable and is read with
-    // horizon.net.getVar*.
+    // Engine.Net.Replication.variable*.
     //
     // Unlike the six lifecycle events above, this goes to the ONE instance on
     // the entity whose property changed, not to every instance of the session:
@@ -145,10 +109,10 @@ public:
                            const HorizonCode::Value& oldValue)
     { (void)id; (void)varName; (void)oldValue; return true; }
 
-    // A HorizonCode variable this instance subscribed to (horizon.hc.watch)
-    // changed (docs/bind-to-variable-binding-plan.md §4.5):
-    // onChanged_<name>(self, source, old, new) in Lua,
-    // on_changed_<name>(self, source, old, new) in Python. `source` is the
+    // A HorizonCode variable this instance subscribed to
+    // (Engine.Scripting.HorizonCode.watchVariable) changed
+    // (docs/bind-to-variable-binding-plan.md §4.5):
+    // onChanged_<name>(self, source, old, new) in Lua and Python. `source` is the
     // entity whose class owns the variable, 0 for the Game Instance. Unlike
     // onRep both values come along: the variable is somebody else's, and the
     // script has no field of its own to read the new one from.

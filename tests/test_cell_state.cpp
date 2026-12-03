@@ -410,27 +410,27 @@ TEST_CASE("entity::stateOf / applyState: the save's state without the save")
 	const Entity e = world.createEntity("Crate");
 	tf(world, e).position = { 1.0f, 2.0f, 3.0f };
 	world.registry().emplace<MeshComponent>(e);
-	HE::api::Ctx c;
+	HE::impl::Ctx c;
 	c.world = &world;
-	CHECK(HE::api::entity::stateOf(c, static_cast<uint32_t>(e)).empty());
-	CHECK_FALSE(HE::api::entity::applyState(c, static_cast<uint32_t>(e), "{}"));
+	CHECK(HE::impl::entity::stateOf(c, static_cast<uint32_t>(e)).empty());
+	CHECK_FALSE(HE::impl::entity::applyState(c, static_cast<uint32_t>(e), "{}"));
 
 	world.registry().emplace<SaveStateComponent>(e);
-	const std::string text = HE::api::entity::stateOf(c, static_cast<uint32_t>(e));
+	const std::string text = HE::impl::entity::stateOf(c, static_cast<uint32_t>(e));
 	REQUIRE_FALSE(text.empty());
 	tf(world, e).position = { 9.0f, 9.0f, 9.0f };
 	HE::setEntityVisible(world.registry(), e, false);
 	// The script half alone leaves the world half as it is...
-	CHECK(HE::api::entity::applyState(c, static_cast<uint32_t>(e), text, HE::api::entity::kStateScript));
+	CHECK(HE::impl::entity::applyState(c, static_cast<uint32_t>(e), text, HE::impl::entity::kStateScript));
 	CHECK(tf(world, e).position.x == doctest::Approx(9.0f));
 	// ...the world half puts transform and visibility back.
-	CHECK(HE::api::entity::applyState(c, static_cast<uint32_t>(e), text, HE::api::entity::kStateWorld));
+	CHECK(HE::impl::entity::applyState(c, static_cast<uint32_t>(e), text, HE::impl::entity::kStateWorld));
 	CHECK(tf(world, e).position.x == doctest::Approx(1.0f));
 	CHECK(tf(world, e).position.z == doctest::Approx(3.0f));
 	CHECK(HE::entityVisibility(world.registry(), e) != HE::Visibility::Hidden);
 	// A component turned off is the same as none.
 	world.registry().get<SaveStateComponent>(e).enabled = false;
-	CHECK(HE::api::entity::stateOf(c, static_cast<uint32_t>(e)).empty());
+	CHECK(HE::impl::entity::stateOf(c, static_cast<uint32_t>(e)).empty());
 }
 
 TEST_CASE("CellState: an entity the session has not seen go takes its state from the active save")
@@ -439,10 +439,10 @@ TEST_CASE("CellState: an entity the session has not seen go takes its state from
 	// split) is in a cell now, not loaded when the game loads its save — no script
 	// can reach it to apply the state. The cell applies it when it arrives; once the
 	// session kept a state of its own, that one wins.
-	namespace save = HE::api::save;
+	namespace save = HE::impl::save;
 	const auto sandbox = std::filesystem::temp_directory_path() / "he_cell_state_save_sandbox";
 	he_test::removeAllQuiet(sandbox);
-	HE::api::fs::setSandboxRoot(sandbox.string());
+	HE::impl::fs::setSandboxRoot(sandbox.string());
 	save::close();
 	ContentManager cm;
 	{

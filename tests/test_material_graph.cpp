@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include "RvtOffScope.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include <material/MaterialShaderBake.h>
 #include <Renderer/IRenderer.h>
 #include <HorizonRendering/LightPacking.h>   // FillMaterialWind
+#include <Renderer/IRenderer.h>              // IRenderer::SetQualitySettings publishes the quality lane
 #include <HorizonRendering/SkyFrameParams.h> // CloudWindVector (the compass it must share)
 #include <cmath>
 
@@ -408,10 +410,10 @@ TEST_CASE("Every node type has a registry entry and its emit matches its pins")
 {
 	// The registry (pins) drives both the editor UI and codegen; a type missing from
 	// it, or an emit case reading a pin the registry doesn't declare, is a bug.
-	// LandscapeFoliage is the LAST enum value today; a node added after it
+	// QualityLevel is the LAST enum value today; a node added after it
 	// must move this bound, or it silently drops out of the loop (which is how
 	// v10/v11 — and the v13 array nodes — went unchecked for a while).
-	for (int t = 0; t <= (int)MatNodeType::LandscapeFoliage; ++t)
+	for (int t = 0; t <= (int)MatNodeType::QualityLevel; ++t)
 	{
 		const auto type = static_cast<MatNodeType>(t);
 		const HE::MatNodeDesc& d = HE::matNodeDesc(type);
@@ -457,7 +459,8 @@ TEST_CASE("Noise Texture node emits 3D world-space fbm as a vec3 (mesh-independe
 	const std::string glsl = HE::generateFragment(g).glsl;
 	// World-space 3D noise so it varies on ANY mesh (a UV-less cube has vUV=0 everywhere,
 	// which would collapse UV noise to a single value → flat/black).
-	CHECK(glsl.find("heFbm3(vWorldPos") != std::string::npos);
+	// ... of the ABSOLUTE position (plus the floating origin), so the mottling stays on the mesh when the origin is rebased.
+	CHECK(glsl.find("heFbm3((vWorldPos + heLight.worldOrigin.xyz)") != std::string::npos);
 	CHECK(glsl.find("float heValueNoise3(vec3") != std::string::npos); // 3D helper injected
 	CHECK(glsl.find("vec3(") != std::string::npos);           // grayscale RGB for a clean multiply
 	CHECK(glsl.find("6.0") != std::string::npos);             // default Scale baked in
@@ -1992,6 +1995,135 @@ TEST_CASE("PSHD encode/decode roundtrip preserves variants")
 }
 
 #if defined(HE_TESTS_HAVE_SHADERC)
+TEST_CASE("tile landscape variant on D3D: the HLSL of the patch vertex and of the Auto Landscape fragment keeps every register inside "
+          "Shader Model 5.0 and puts the landscape's data where the header says")
+{
+	using B = HE::MaterialShaderLibrary::Backend;
+	using L = HE::MaterialShaderLibrary;
+	HE::MaterialShaderLibrary lib;
+	// Every `register(xN)` of a shader: SM 5.0 has b0..b13 and s0..s15 (t goes to 127); FXC refuses anything beyond (X4509).
+	const auto registers = [](const std::string& s) {
+		std::map<std::string, std::string> byName;   // resource name -> register
+		size_t at = 0;
+		while ((at = s.find("register(", at)) != std::string::npos)
+		{
+			const size_t close = s.find(')', at), lineStart = s.rfind('\n', at) + 1;
+			const std::string reg = s.substr(at + 9, close - at - 9);
+			std::string decl = s.substr(lineStart, at - lineStart);            // "cbuffer LsGlobals : " or "Texture2D<uint4> uSlotTable : "
+			decl.erase(decl.find_last_not_of(" :") + 1);
+			byName[decl.substr(decl.find_last_of(' ') + 1)] = reg;
+			const int n = std::atoi(reg.c_str() + 1);
+			if (reg[0] == 'b') CHECK_MESSAGE(n <= 13, decl, " ", reg);
+			if (reg[0] == 's') CHECK_MESSAGE(n <= 15, decl, " ", reg);
+			if (reg[0] == 't') CHECK_MESSAGE(n <= 127, decl, " ", reg);
+			at = close;
+		}
+		return byName;
+	};
+	const auto t = [](uint32_t n) { return "t" + std::to_string(n); };
+
+	const auto& v = lib.landscapeVertex(B::HLSL);
+	REQUIRE_MESSAGE(v.ok, "landscapeVertex (HLSL) failed: ", v.log);
+	const auto vr = registers(v.source);
+	CHECK(vr.at("LsGlobals") == "b" + std::to_string(L::kHlslLandscapeGlobalsReg));
+	CHECK(vr.at("LsPatch") == "b" + std::to_string(L::kHlslLandscapeGlobalsReg + 1));
+	CHECK(vr.at("uTileHeights") == t(L::kHlslLandscapeFirstSrv));
+	CHECK(vr.at("uSlotTable") == t(L::kHlslLandscapeFirstSrv + 1));
+	CHECK(vr.at("uCoarseHeights") == t(L::kHlslLandscapeFirstSrv + 2));
+
+	HE_TEST::RvtOffScope rvtOff;
+	const HE::MatShaderGen gen = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
+	for (const bool clustered : { false, true })
+	{
+		const auto& f = lib.landscapeFragment(0x327, gen.glsl, B::HLSL, clustered);
+		REQUIRE_MESSAGE(f.ok, "landscapeFragment (HLSL) failed: ", f.log);
+		const auto fr = registers(f.source);
+		CHECK(fr.at("LsGlobals") == "b" + std::to_string(L::kHlslLandscapeGlobalsReg));
+		CHECK(fr.at("heLsSlotTable") == t(L::kHlslLandscapeFirstSrv + 1));
+		for (int p = 0; p < 3; ++p)
+		{
+			CHECK(fr.at("heLsTileWeights" + std::to_string(p)) == t(L::kHlslLandscapeFirstSrv + 3 + static_cast<uint32_t>(p)));
+			CHECK(fr.at("heLsCoarseWeights" + std::to_string(p)) == t(L::kHlslLandscapeFirstSrv + 6 + static_cast<uint32_t>(p)));
+		}
+		// the landscape's images are read without a filter: no live sampler of theirs, the dead ones on s0
+		CHECK(fr.at("_heLsSlotTable_sampler") == "s0");
+		CHECK(fr.at("_heLsTileWeights0_sampler") == "s0");
+		// nothing of the landscape's lands on a register a material binds (its own rows end at t46)
+		for (const auto& [name, reg] : fr)
+			if (name.rfind("heLs", 0) == 0) CHECK_MESSAGE(std::atoi(reg.c_str() + 1) >= static_cast<int>(L::kHlslLandscapeFirstSrv), name, " ", reg);
+		if (const char* dir = std::getenv("HE_DUMP_LS_HLSL"); dir && *dir && !clustered)
+		{
+			std::ofstream(std::string(dir) + "/landscape_vs.hlsl") << v.source;
+			std::ofstream(std::string(dir) + "/landscape_ps.hlsl") << f.source;
+		}
+	}
+}
+
+TEST_CASE("tile landscape variant: the patch vertex and the Auto Landscape fragment with its weights from the tile atlas cross-compile, on Metal inside the slots that are free")
+{
+	using B = HE::MaterialShaderLibrary::Backend;
+	HE::MaterialShaderLibrary lib;
+
+	for (const B b : { B::Metal, B::SpirV })
+	{
+		const auto& v = lib.landscapeVertex(b);
+		CHECK_MESSAGE(v.ok, "landscapeVertex failed: ", v.log);
+	}
+	// the four varyings of every material fragment, written by the landscape's own position code
+	const std::string vs = HE::MaterialShaderLibrary::landscapeVertexSource();
+	for (const char* s : { "location = 0) out vec3 vNormal", "location = 1) out vec3 vColor", "location = 2) out vec2 vUV", "location = 3) out vec3 vWorldPos",
+	                       "float heightOfTile(", "uCameraRel.w * uCameraRel.w" })
+		CHECK_MESSAGE(vs.find(s) != std::string::npos, s);
+	const std::string& vmsl = lib.landscapeVertex(B::Metal).source;
+	CHECK(vmsl.find("[[buffer(20)]]") != std::string::npos);
+	CHECK(vmsl.find("[[buffer(21)]]") != std::string::npos);
+	CHECK(vmsl.find("[[texture(22)]]") != std::string::npos);
+	CHECK(vmsl.find("[[sampler(") == std::string::npos);
+
+	HE_TEST::RvtOffScope rvtOff;
+	const HE::MatShaderGen gen = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
+	REQUIRE(gen.glsl.find("heLandscapeWeights") != std::string::npos);
+	const std::string before = gen.glsl;
+	const std::string ls = HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl);
+	REQUIRE(!ls.empty());
+	CHECK(gen.glsl == before);                                   // the material's own text is what it was (it is what an asset bakes)
+	CHECK(ls.find("heLandscapeWeights") == std::string::npos);   // every read goes through the atlas
+	CHECK(ls.find("heLsWeightLod(") != std::string::npos);
+	// the single-page read (its value is never used with three pages) reads nothing: it was the costliest read of the fragment
+	CHECK(ls.find("heLsWeightOnePage(") != std::string::npos);
+	CHECK(ls.find("vec4 heLsWeightOnePage(vec2 uv) { return vec4(0.0); }") != std::string::npos);
+	// no discard at the world's edge (a material fragment that can discard loses hidden-surface removal): the vertex stage clamps
+	CHECK(ls.find("discard;") == gen.glsl.find("discard;"));
+	CHECK(vs.find("clamp(xz + uOrigin.xz, vec2(0.0), uWorld.xy)") != std::string::npos);
+	// the SPIR-V form: images without a sampler, the patch as a push constant; the Metal form reads the pages filtered
+	const std::string spvFs = HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, /*separateImages=*/true);
+	CHECK(spvFs.find("uniform utexture2D") != std::string::npos);
+	CHECK(spvFs.find("uniform usampler2D     heLsSlotTable") == std::string::npos);
+	CHECK(spvFs.find("GL_EXT_samplerless_texture_functions") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeVertexSource(true).find("layout(push_constant) uniform LsPatch") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, false, /*filtered=*/true).find("#define HE_LS_FILTERED 1") != std::string::npos);
+	// a read in a form the rewrite does not know is refused, not passed on half rewritten
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl + "\n// texelFetch(heLandscapeWeights, ivec2(0), 0)\n").empty());
+
+	for (const bool clustered : { false, true })
+	{
+		const auto& f = lib.landscapeFragment(0x326, gen.glsl, B::Metal, clustered);
+		REQUIRE_MESSAGE(f.ok, "landscapeFragment (Metal) failed: ", f.log);
+		CHECK(f.source.find("[[buffer(20)]]") != std::string::npos);
+		for (const int t : { 13, 25, 26, 27, 28, 29, 30 })
+			CHECK_MESSAGE(f.source.find("[[texture(" + std::to_string(t) + ")]]") != std::string::npos, t);
+		for (int s = 16; s < 31; ++s)   // Metal has sixteen samplers a stage
+			CHECK_MESSAGE(f.source.find("[[sampler(" + std::to_string(s) + ")]]") == std::string::npos, s);
+		// the plain variant of the same text is another shader with the weightmap where it was
+		const auto& plain = clustered ? lib.fragmentClustered(0x326, gen.glsl, B::Metal) : lib.fragment(0x326, gen.glsl, B::Metal);
+		REQUIRE(plain.ok);
+		CHECK(plain.source != f.source);
+		CHECK(plain.source.find("heLsWeight") == std::string::npos);
+	}
+	const auto& spv = lib.landscapeFragment(0x326, gen.glsl, B::SpirV, false);
+	CHECK_MESSAGE(spv.ok, "landscapeFragment (SPIR-V) failed: ", spv.log);
+}
+
 TEST_CASE("UI quad vertex cross-compiles for Metal and GL")
 {
 	// The screen-space vertex that pairs material fragments with in-game UI
@@ -2619,12 +2751,19 @@ TEST_CASE("The auto landscape material cross-compiles for all five backends, in 
 	HE::MaterialShaderLibrary lib;
 	const std::map<std::string, bool> noBomb{ { HE::kAutoLandscapeSwitchBombing, false } };
 	struct Variant { const char* name; HE::MatShaderGen gen; };
-	const Variant variants[] = {
-		{ "lit",    HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader()) },
-		{ "nobomb", HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader(), &noBomb) },
-		{ "masks",  HE::generateFragment(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::MasksRockSnowWater).graph, HE::weatherFunctionLoader()) },
-		{ "ground", HE::generateFragment(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::MasksDirtWet).graph, HE::weatherFunctionLoader()) },
-	};
+	// "lit" and "nobomb" are the whole material in one shader (RVT off: the Write/Read pair is inlined, RVT 2.0); with RVT on
+	// the Lit view is a pages-then-live pair, and "rvt" (the material, RVT on) and "live" (the consumer the page driver draws)
+	// must cross-compile too.
+	std::vector<Variant> variants;
+	{
+		HE_TEST::RvtOffScope rvtOff;
+		variants.push_back({ "lit",    HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader()) });
+		variants.push_back({ "nobomb", HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader(), &noBomb) });
+	}
+	variants.push_back({ "masks",  HE::generateFragment(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::MasksRockSnowWater).graph, HE::weatherFunctionLoader()) });
+	variants.push_back({ "ground", HE::generateFragment(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::MasksDirtWet).graph, HE::weatherFunctionLoader()) });
+	variants.push_back({ "rvt",    HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader()) });
+	variants.push_back({ "live",   HE::generateFragment(HE::matSplitRvt(HE::buildAutoLandscapeGraph().graph).live, HE::weatherFunctionLoader()) });
 	for (const Variant& v : variants)
 	{
 		INFO("variant ", v.name);
@@ -2721,6 +2860,7 @@ TEST_CASE("Metal: every sampler a material fragment declares is on kMetalPreambl
 
 TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex grid per bombed layer")
 {
+	HE_TEST::RvtOffScope rvtOff;   // the whole material in one shader (RVT on: pages + live part, see test_rvt_auto_landscape.cpp)
 	const HE::AutoLandscapeGraph a = HE::buildAutoLandscapeGraph();
 	const HE::MatShaderGen gen = HE::generateFragment(a.graph, HE::weatherFunctionLoader());
 	REQUIRE_FALSE(gen.glsl.empty());
@@ -2745,7 +2885,7 @@ TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex g
 	CHECK(gen.glsl.find("texture(heTex0") == std::string::npos);
 
 	// Every parameter is a real HeParams slot (none baked for being over budget).
-	REQUIRE(gen.params.size() == static_cast<size_t>(HE::kAutoLandscapeParamCount));
+	REQUIRE(gen.params.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))));
 	CHECK(gen.params.size() <= static_cast<size_t>(HE::kMatMaxParams));
 	for (const char* name : { HE::kAutoLandscapeParamGroundTile, HE::kAutoLandscapeParamRockTile,
 	                          HE::kAutoLandscapeParamBombCell, HE::kAutoLandscapeParamRockSlope,
@@ -2811,7 +2951,7 @@ TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex g
 				sawRock = sawRock || static_cast<int>(s->p[0]) == static_cast<int>(HE::AutoLandscapeLayer::Rock);
 			}
 		}
-		CHECK(reads == 18); // 3 bombed layers (Grass, Dirt, Rock) x 3 maps x (plain + bombed)
+		CHECK(reads == 30); // 5 bombed read sets (Grass, Dirt, Rock x3 sizes) x 3 maps x (plain + bombed)
 		CHECK(sawRock);
 	}
 
@@ -2821,7 +2961,7 @@ TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex g
 	// Thema 180 Schritt 3: the layers read through the variant grid (Groups wired), which
 	// is heBombGrid plus the variant numbers; the plain heBombGrid is not emitted at all.
 	CHECK(countOf(gen.glsl, "void heBombGridV(") == 1u);
-	CHECK(countOf(gen.glsl, "heBombGridV(") - countOf(gen.glsl, "void heBombGridV(") == 3u);
+	CHECK(countOf(gen.glsl, "heBombGridV(") - countOf(gen.glsl, "void heBombGridV(") == 5u);
 	CHECK(gen.glsl.find("heBombGrid(") == std::string::npos);
 	REQUIRE(gen.switches.size() == 1u);
 	CHECK(gen.switches[0].first == HE::kAutoLandscapeSwitchBombing);
@@ -2847,13 +2987,57 @@ TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex g
 			CHECK(m.graph.findNode(id) != nullptr);
 		const HE::MatShaderGen mg = HE::generateFragment(m.graph, HE::weatherFunctionLoader());
 		CHECK_FALSE(mg.glsl.empty());
-		CHECK(mg.params.size() == static_cast<size_t>(HE::kAutoLandscapeParamCount));
+		CHECK(mg.params.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))));
 	}
 
 	// The graph survives its JSON (what the .hasset stores) byte for byte.
 	MaterialGraph back;
 	REQUIRE(HE::materialGraphFromJson(HE::materialGraphToJson(a.graph), back));
 	CHECK(HE::generateFragment(back, HE::weatherFunctionLoader()).glsl == gen.glsl);
+}
+
+TEST_CASE("World Position reaches a texture and a noise in two parts, and anything else as their sum (Thema 357)")
+{
+	// 8 km from the world origin a float position is rounded to a millimetre, which a tiled texture next to the
+	// camera shows as grain. So the position travels as (relative to a point near the camera, that point) through
+	// split / combine / divide, and only the texture and the lattice noise put the two together.
+	MaterialGraph g;
+	const int out   = g.addNode(MatNodeType::Output);
+	const int wp    = g.addNode(MatNodeType::WorldPos);
+	const int split = g.addNode(MatNodeType::SplitRGBA);
+	const int xz    = g.addNode(MatNodeType::CombineRGBA);
+	const int tile  = g.addNode(MatNodeType::ConstFloat);
+	g.findNode(tile)->p[0] = 2.0f;
+	const int uv    = g.addNode(MatNodeType::Divide);
+	const int tex   = g.addNode(MatNodeType::TextureSample);
+	const int fbm   = g.addNode(MatNodeType::Fbm);
+	g.findNode(fbm)->p[0] = 1.0f;
+	CHECK(g.connect(wp, 0, split, 0));
+	CHECK(g.connect(split, 0, xz, 0));
+	CHECK(g.connect(split, 2, xz, 1));
+	CHECK(g.connect(xz, 0, uv, 0));
+	CHECK(g.connect(tile, 0, uv, 1));
+	CHECK(g.connect(uv, 0, tex, 0));
+	CHECK(g.connect(uv, 0, fbm, 0));
+	CHECK(g.connect(tex, 0, out, 0));   // BaseColor
+	CHECK(g.connect(fbm, 0, out, 3));   // Roughness
+	CHECK(g.connect(wp, 0, out, 4));    // Emissive: a consumer that wants the position itself
+	const std::string glsl = HE::generateFragmentGlsl(g);
+	CHECK(glsl.find("vec3 heRel = vWorldLo + (vWorldHi - heOrgS);") != std::string::npos);
+	CHECK(glsl.find("vec3 heOrg = heOrgS + heLight.worldOrigin.xyz;") != std::string::npos);
+	CHECK(glsl.find(" + fract(") != std::string::npos);            // the texture: the origin's fraction of a tile
+	CHECK(glsl.find("_k = floor(") != std::string::npos);          // the noise: the origin's whole cells to the hash
+	CHECK(glsl.find(" + heOrg)") != std::string::npos);            // the plain consumer: the sum, as before
+	CHECK(glsl.find("vWorldPos + heLight.worldOrigin") == std::string::npos);
+
+	// A graph without the node pays nothing in main(); the two varyings are in every header (D3D links by register).
+	MaterialGraph plain;
+	const int pout = plain.addNode(MatNodeType::Output);
+	const int ptex = plain.addNode(MatNodeType::TextureSample);
+	CHECK(plain.connect(ptex, 0, pout, 0));
+	const std::string pg = HE::generateFragmentGlsl(plain);
+	CHECK(pg.find("heOrgS") == std::string::npos);
+	CHECK(pg.find("layout(location = 5) flat in vec3 vWorldHi;") != std::string::npos);
 }
 
 TEST_CASE("Fbm p[0] = 1 hashes on integers; the default keeps the float hash")
@@ -2882,6 +3066,9 @@ TEST_CASE("Fbm p[0] = 1 hashes on integers; the default keeps the float hash")
 	CHECK(robust.find("float heHashI2(ivec2 i)") != std::string::npos);
 	CHECK(robust.find("heHash21") == std::string::npos);
 	CHECK(robust.find("heFbm(") == std::string::npos);
+	// It is filtered by the pixel's footprint (puddles seen from far away drew as grain), the float one is not.
+	CHECK(robust.find("_p, ivec2(0), min(length(dFdx(") != std::string::npos);
+	CHECK(plain.find("dFdx") == std::string::npos);
 
 	// The flag lives in p[], which the JSON keeps although Fbm shows no widget.
 	MaterialGraph back;
@@ -2915,7 +3102,7 @@ TEST_CASE("FBM Noise Gradient: the integer fbm and its exact slope in one call")
 	CHECK(g.connect(comb, 0, out, 0));
 	const std::string glsl = HE::generateFragmentGlsl(g);
 	CHECK(glsl.find("heFbmIGrad(") != std::string::npos);
-	CHECK(glsl.find("vec3 heValueNoiseIGrad(vec2 p)") != std::string::npos);
+	CHECK(glsl.find("vec3 heValueNoiseIGrad(vec2 p, ivec2 ib)") != std::string::npos);
 	CHECK(glsl.find("float heHashI2(ivec2 i)") != std::string::npos);
 	CHECK(glsl.find(".x, ") != std::string::npos);   // the three pins read .x .y .z of one call
 	MaterialGraph back;
@@ -3023,16 +3210,16 @@ TEST_CASE("MaterialGraph never reuses a node id after removeNode")
 TEST_CASE("More than kMatMaxParams parameters never index past the HeParams array")
 {
 	// REGRESSION: the layout used to be clamped only AFTER the shader text was
-	// built, so an over-budget graph emitted heParams.v[16] (and up) against a
-	// `vec4 v[16]` declaration — an out-of-bounds read in the generated shader.
+	// built, so an over-budget graph emitted heParams.v[kMatMaxParams] (and up) against a
+	// `vec4 v[kMatMaxParams]` declaration — an out-of-bounds read in the generated shader.
 	// The budget is now enforced before emission: surplus params bake their
 	// authored default as a literal instead.
-	// 20 distinct named float params, chained through Adds so every one of them
+	// kMatMaxParams + 4 distinct named float params, chained through Adds so every one of them
 	// is actually reached (and therefore slotted) during emission.
 	MaterialGraph g;
 	const int out = g.addNode(MatNodeType::Output);
 	int acc = -1;
-	for (int i = 0; i < 20; ++i)
+	for (int i = 0; i < HE::kMatMaxParams + 4; ++i)
 	{
 		const int p = g.addNode(MatNodeType::ParamFloat);
 		g.findNode(p)->s    = "P" + std::to_string(i);
@@ -3049,7 +3236,7 @@ TEST_CASE("More than kMatMaxParams parameters never index past the HeParams arra
 	CHECK((int)gen.params.size() == HE::kMatMaxParams);
 
 	// No slot index at or beyond the array length appears in the emitted GLSL.
-	for (int i = HE::kMatMaxParams; i < 32; ++i)
+	for (int i = HE::kMatMaxParams; i < HE::kMatMaxParams + 8; ++i)
 	{
 		const std::string oob = "heParams.v[" + std::to_string(i) + "]";
 		CHECK(gen.glsl.find(oob) == std::string::npos);
@@ -3061,7 +3248,7 @@ TEST_CASE("More than kMatMaxParams parameters never index past the HeParams arra
 	CHECK(gen.glsl.find("vec4 v[" + std::to_string(HE::kMatMaxParams) + "]")
 	      != std::string::npos);
 	// Surplus params are baked: their node comment survives without a UBO read.
-	CHECK(gen.glsl.find("// param: P19") != std::string::npos);
+	CHECK(gen.glsl.find("// param: P" + std::to_string(HE::kMatMaxParams + 3)) != std::string::npos);
 }
 
 TEST_CASE("Exactly kMatMaxParams parameters still all get real UBO slots")
@@ -3688,7 +3875,8 @@ TEST_CASE("The shipped M_AutoLandscape.hasset is exactly what the builder makes"
 	CHECK_MESSAGE(m->nodeGraphJson == HE::materialGraphToJson(HE::buildAutoLandscapeGraph().graph),
 	              "re-run: landscape_tex_gen EditorDeps/EngineContent/Materials --material");
 	CHECK(m->graphTexturePaths.size() == 4u);   // three arrays + the trail clipmap
-	CHECK(m->graphParamNames.size() == static_cast<size_t>(HE::kAutoLandscapeParamCount));
+	// + the RVT Read node's two volume vectors (RVT on: the shipped asset keeps every page-side parameter too)
+	CHECK(m->graphParamNames.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))) + 2);
 	// The Landscape tool lists these as the paintable layers — Auto first, so an
 	// unpainted terrain reads the automatic distribution.
 	CHECK(m->graphLayerNames == HE::matLandscapeLayerNames(HE::kAutoLandscapePaintLayerNames));
@@ -4033,6 +4221,7 @@ TEST_CASE("Procedural surface functions: an unwired call emits real code, reads 
 
 TEST_CASE("Auto landscape: puddles and ground snow come from the weather functions, the masks stay weather-free")
 {
+	HE_TEST::RvtOffScope rvtOff;   // the whole material in one shader
 	const HE::AutoLandscapeGraph a = HE::buildAutoLandscapeGraph();
 	auto callsOf = [](const HE::AutoLandscapeGraph& g, const char* path) {
 		int n = 0;
@@ -4057,7 +4246,7 @@ TEST_CASE("Auto landscape: puddles and ground snow come from the weather functio
 	for (const HE::MatParamSlot& s : HE::generateFragment(a.graph, HE::weatherFunctionLoader()).params)
 		CHECK(s.name != "Puddle Size");
 	const HE::MatShaderGen gen = HE::generateFragment(a.graph, HE::weatherFunctionLoader());
-	CHECK(gen.params.size() == static_cast<size_t>(HE::kAutoLandscapeParamCount));
+	CHECK(gen.params.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))));
 	CHECK(gen.glsl.find("heLight.weather") != std::string::npos);
 	CHECK(gen.glsl.find("missing function") == std::string::npos);
 
@@ -4631,6 +4820,30 @@ MaterialGraph backdropGraph()
 }
 } // namespace
 
+TEST_CASE("Texture reads carry the upscaler's mip bias into HLSL: SampleBias on giParams.w, scaled gradients when bombed")
+{
+	// HE_TEX_BIAS (MaterialGraph texBias / texGradScale): kLightingPreamble defines it as heLight.giParams.w, which a
+	// backend sets while FSR renders below the display size and leaves 0 otherwise. A surface material's reads take it,
+	// a UI material's do not.
+	using B = HE::MaterialShaderLibrary::Backend;
+	HE::MaterialShaderLibrary lib;
+	auto hlslOf = [&](MatNodeType t, HE::MatDomain dom) {
+		const std::string glsl = HE::generateFragment(graphForNode(t, dom)).glsl;
+		const auto& r = lib.fragment(std::hash<std::string>{}(glsl), glsl, B::HLSL);
+		REQUIRE_MESSAGE(r.ok, r.log);
+		return r.source;
+	};
+	const std::string plain = hlslOf(MatNodeType::TextureSample, HE::MatDomain::Surface);
+	CHECK(plain.find("SampleBias") != std::string::npos);
+	CHECK(plain.find("giParams.w") != std::string::npos);
+	const std::string bombed = hlslOf(MatNodeType::TextureArrayBombSample, HE::MatDomain::Surface);
+	CHECK(bombed.find("SampleGrad") != std::string::npos);
+	CHECK(bombed.find("exp2(heLight_giParams.w)") != std::string::npos);
+	// The UI domain reads at the window's own size: no bias argument.
+	const std::string ui = HE::generateFragment(graphForNode(MatNodeType::TextureSample, HE::MatDomain::UserInterface)).glsl;
+	CHECK(ui.find(", HE_TEX_BIAS") == std::string::npos);
+}
+
 TEST_CASE("Every node emits HLSL and SPIR-V (what D3D11/D3D12 and Vulkan are handed)")
 {
 	using B = HE::MaterialShaderLibrary::Backend;
@@ -4903,8 +5116,8 @@ std::vector<VkUse> activeVkDescriptors(const std::vector<uint32_t>& spirv, std::
 		add(r.uniform_buffers, static_cast<int>(K::UniformBuffer));
 		add(r.sampled_images,  static_cast<int>(K::CombinedImageSampler));
 		add(r.storage_buffers, static_cast<int>(K::StorageBuffer));
-		add(r.separate_images,   -1);
-		add(r.separate_samplers, -1);
+		add(r.separate_images,   static_cast<int>(K::SampledImage));
+		add(r.separate_samplers, static_cast<int>(K::Sampler));
 		add(r.storage_images,    -1);
 	}
 	catch (const std::exception& e)
@@ -5071,17 +5284,55 @@ TEST_CASE("Vulkan: heLandscapeWeights (binding 14) is in the material layout, an
 		              && (HE::vkmat::kBindings[i].stages & ~HE::vkmat::kStageTess) == HE::vkmat::kStageFragment);
 	CHECK(row);
 
-	// The device limit: 17 fragment samplers with the row, 16 (the spec
-	// minimum, which every device meets) without it — the renderer's fallback.
-	CHECK(HE::vkmat::fragmentSamplerCount(true) == 17);
-	CHECK(HE::vkmat::fragmentSamplerCount(false) == 16);
-	CHECK_FALSE(HE::vkmat::landscapeWeightsFit(16, 16));
-	CHECK_FALSE(HE::vkmat::landscapeWeightsFit(16, 1u << 20));
-	CHECK_FALSE(HE::vkmat::landscapeWeightsFit(1u << 20, 16));
-	CHECK(HE::vkmat::landscapeWeightsFit(17, 17));
-	CHECK(HE::vkmat::landscapeWeightsFit(1u << 20, 1u << 20)); // NVIDIA / lavapipe class
+	// The device limits. The fixed textures are plain sampled images read through TWO shared
+	// samplers (Unreal's "Shared: Clamp"), so the fragment stage holds 8 SAMPLERS (heTex0,
+	// heTexP0..3, heLandscapeWeights, the two shared ones) whatever the optional rows do, and
+	// 18 images with both of them (the weightmap and, Thema 225 step 5, the fog volume at 34,
+	// a texelFetch-only SampledImage), 17 without the fog row, 16 (the spec minimum, which every
+	// device meets) without either - the renderer's fallbacks. As combined descriptors it was 17
+	// samplers: over MoltenVK's hard limit of 16, where a Mac lost the row and every layer-blend
+	// terrain drew white.
+	CHECK(HE::vkmat::fragmentSamplerCount(true, true) == 8);
+	CHECK(HE::vkmat::fragmentSamplerCount(false, false) == 7);
+	CHECK(HE::vkmat::fragmentImageCount(true, true) == 18);
+	CHECK(HE::vkmat::fragmentImageCount(true, false) == 17);
+	CHECK(HE::vkmat::fragmentImageCount(false, false) == 16);
+	CHECK(HE::vkmat::landscapeWeightsFit(16, 256));          // MoltenVK
+	CHECK_FALSE(HE::vkmat::landscapeWeightsFit(16, 16, false)); // a device at the image minimum: fallback
+	CHECK(HE::vkmat::landscapeWeightsFit(8, 17, false));
+	CHECK_FALSE(HE::vkmat::landscapeWeightsFit(7, 256));
+	CHECK_FALSE(HE::vkmat::landscapeWeightsFit(1u << 20, 16, false));
+	CHECK_FALSE(HE::vkmat::fogVolumeFit(16, 17));
+	CHECK(HE::vkmat::fogVolumeFit(16, 18));
+	CHECK_FALSE(HE::vkmat::fogVolumeFit(7, 256));
+	CHECK(HE::vkmat::fogVolumeFit(1u << 20, 1u << 20)); // NVIDIA / lavapipe class
+	CHECK(HE::vkmat::landscapeWeightsFit(1u << 20, 1u << 20));
+	// The SPIR-V flavour reads the fixed textures through the shared samplers and no combined
+	// sampler stands in for them: the reflection loop below fails on a shader that declares one.
+	for (uint32_t i = 0; i < HE::vkmat::kBindingCount; ++i)
+	{
+		const auto& r = HE::vkmat::kBindings[i];
+		if (r.binding == 10 || r.binding == 11 || r.binding == 12 || r.binding == 13 || r.binding == 15
+		    || r.binding == 16 || r.binding == 17 || r.binding == 18 || (r.binding >= 31 && r.binding <= 34))
+			CHECK(r.kind == DescKind::SampledImage);
+	}
+	// The RVT rows (Thema 333) are combined samplers on top of whatever heLandscapeWeights/heFogVolume decided: 12 samplers
+	// and 22 images with both, 11 and 20 with neither (the shared samplers keep RVT under MoltenVK's 16); a device that
+	// fits neither keeps the layout it had (no RVT).
+	CHECK(HE::vkmat::fragmentSamplerCount(true, true, true) == 12);
+	CHECK(HE::vkmat::fragmentImageCount(true, true, true) == 22);
+	CHECK(HE::vkmat::fragmentSamplerCount(false, false, true) == 11);
+	CHECK(HE::vkmat::fragmentImageCount(false, false, true) == 20);
+	CHECK(HE::vkmat::rvtFit(12, 22, true, true));
+	CHECK_FALSE(HE::vkmat::rvtFit(11, 22, true, true));
+	CHECK_FALSE(HE::vkmat::rvtFit(12, 21, true, true));
+	CHECK(HE::vkmat::rvtFit(11, 20, false, false));
+	CHECK_FALSE(HE::vkmat::rvtFit(10, 20, false, false));
+	CHECK(HE::vkmat::rvtFit(16, 128, true, true));   // MoltenVK
+	CHECK(HE::vkmat::rvtFit(1u << 20, 1u << 20, true, true));
 
 	int landscapeCases = 0;
+	std::set<VkUse> rvtUses;           // the RVT node's (Thema 333) own bindings, 40..43: layout rows since the Vulkan port
 	std::set<VkUse> fragGap;           // stage-aware: what no fragment row serves
 	std::set<std::string> fragGapCases;
 	for (const NodeShaderCase& c : allNodeShaderCases())
@@ -5094,6 +5345,17 @@ TEST_CASE("Vulkan: heLandscapeWeights (binding 14) is in the material layout, an
 			std::string err;
 			const std::vector<VkUse> uses = activeVkDescriptors(sv.spirv, err);
 			REQUIRE_MESSAGE(err.empty(), c.name, ": ", err);
+			// The Runtime Virtual Texture read (Thema 333) binds 40..43: the last four rows of the layout, which the renderer
+			// leaves out on a device that cannot hold them (rvtFit) and then reports no RVT. Everything the node uses is
+			// served, and the layout WITHOUT row 40 is its negative control.
+			if (c.name.find("RVT Sample") == 0)
+			{
+				CHECK_MESSAGE(uncoveredVkFragment(uses).empty(), c.name, ": uses beyond the layout:", uncoveredVkFragment(uses));
+				CHECK_MESSAGE(!uncoveredVkFragment(uses, HE::vkmat::kRvtFirstBinding).empty(), c.name, ": row 40 is what serves the table");
+				for (const VkUse& u : uses)
+					if (HE::vkmat::isRvtBinding(u.binding)) rvtUses.insert(u);
+				continue;
+			}
 			const bool usesWeights = std::find(uses.begin(), uses.end(), weights) != uses.end();
 			const bool declares    = c.glsl.find("heLandscapeWeights") != std::string::npos;
 			// Only a layer-blend graph reaches binding 14 — what lets the renderer
@@ -5118,6 +5380,10 @@ TEST_CASE("Vulkan: heLandscapeWeights (binding 14) is in the material layout, an
 	}
 	// The sweep did reach the Landscape Layer Blend node (plain + clustered).
 	CHECK(landscapeCases >= 2);
+	// The RVT node was swept, and its own bindings are the table and pool rows (set 0, 40..43).
+	CHECK_FALSE(rvtUses.empty());
+	for (const VkUse& u : rvtUses)
+		CHECK_MESSAGE((u.binding >= 40 && u.binding <= 43), "the RVT node uses binding ", u.binding, " beyond 40..43");
 
 	// What is left is the UI domain alone, and it is two uses no layout row can
 	// fix: HeUI (binding 8) is a FRAGMENT uniform block where the layout has the
@@ -5184,8 +5450,9 @@ TEST_CASE("Vulkan: the deferred resolve's set layout covers both resolve variant
 		if (vm::kResolveBindings[i].kind == DescKind::CombinedImageSampler
 		    && (vm::kResolveBindings[i].stages & vm::kStageFragment))
 			++fragSamplers;
-	CHECK(fragSamplers == 15);
-	CHECK(fragSamplers <= 16);
+	CHECK(fragSamplers == 4);   // the G-buffer; the fixed textures are images behind two shared samplers
+	CHECK(vm::resolveCountOf(DescKind::Sampler) + fragSamplers <= 16);
+	CHECK(fragSamplers + vm::resolveCountOf(DescKind::SampledImage) <= 16); // images: inside the spec minimum too
 
 	// Both variants, reflected.
 	const auto& plain = lib.deferredResolve(B::SpirV);
@@ -5785,6 +6052,18 @@ HRESULT makeMaterialPso(ID3D12Device* dev, ID3D12RootSignature* rs, ID3DBlob* vs
 	return dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out));
 }
 
+// The RVT node's table/pool (t40..t43) and cold (BC7) pages (t44..t46, step 9) are the last two ranges of the D3D12
+// material root signature, cold being the very last one. The signature WITHOUT that last range is the negative control:
+// it must leave only RVT registers uncovered — which ones depends on whether the test graph's own output wiring left a
+// dead-code-eliminated reference to a given cold texture (HE_RVT_COLD defaults on), so this accepts any subset of them.
+bool onlyRvtBindings(std::string miss)
+{
+	for (const char* n : { "heRvtTable(2:40)", "heRvtAlbedo(2:41)", "heRvtNormal(2:42)", "heRvtSurface(2:43)",
+	                        "heRvtAlbedoC(2:44)", "heRvtNormalC(2:45)", "heRvtSurfaceC(2:46)" })
+		for (size_t at; (at = miss.find(n)) != std::string::npos;) miss.erase(at, std::strlen(n));
+	return miss.find_first_not_of(", ") == std::string::npos;
+}
+
 Microsoft::WRL::ComPtr<ID3DBlob> fxcBlob(const std::string& src, const char* profile, std::string& err)
 {
 	Microsoft::WRL::ComPtr<ID3DBlob> blob, cerr;
@@ -6094,6 +6373,82 @@ TEST_CASE("D3D12: a lit graph material's PSO needs the FULL material root signat
 	}
 }
 
+TEST_CASE("D3D12: a material's tile landscape variant builds against the landscape root signature, and not against the material's (WARP, Thema 326)")
+{
+	using Microsoft::WRL::ComPtr;
+	using B = HE::MaterialShaderLibrary::Backend;
+	WarpDevice w;
+	const bool haveWarp = createWarpDevice(w);
+	REQUIRE_MESSAGE(haveWarp, w.log);
+
+	HE_TEST::RvtOffScope rvtOff;
+	HE::MaterialShaderLibrary lib;
+	std::string err;
+	const HE::MatShaderGen gen = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
+	const auto& v = lib.landscapeVertex(B::HLSL);
+	REQUIRE_MESSAGE(v.ok, v.log);
+	ComPtr<ID3DBlob> vs = fxcBlob(v.source, "vs_5_0", err);
+	REQUIRE_MESSAGE(vs.Get() != nullptr, "landscape vertex: ", err);
+
+	// What D3D12RendererImpl::GetOrBuildLandscapeMaterialPSO describes: no input layout (the grid is SV_VertexID).
+	const auto makePso = [&](ID3D12RootSignature* rs, ID3DBlob* ps, ComPtr<ID3D12PipelineState>& out)
+	{
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+		pd.pRootSignature        = rs;
+		pd.VS                    = { vs->GetBufferPointer(), vs->GetBufferSize() };
+		pd.PS                    = { ps->GetBufferPointer(), ps->GetBufferSize() };
+		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+		pd.NumRenderTargets      = 1;
+		pd.RTVFormats[0]         = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		pd.DSVFormat             = DXGI_FORMAT_D32_FLOAT;
+		pd.SampleDesc.Count      = 1;
+		pd.SampleMask            = UINT_MAX;
+		pd.RasterizerState.FillMode        = D3D12_FILL_MODE_SOLID;
+		pd.RasterizerState.CullMode        = D3D12_CULL_MODE_NONE;
+		pd.RasterizerState.DepthClipEnable = TRUE;
+		pd.DepthStencilState.DepthEnable    = TRUE;
+		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+		pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+		pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		return w.device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out));
+	};
+
+	HE::d3d12mat::LandscapeRootSignature ls;
+	HE::d3d12mat::DescribeLandscapeRootSignature(ls);
+	ComPtr<ID3D12RootSignature> lsRs;
+	{
+		const HRESULT hr = makeRootSignature(w.device.Get(), ls.desc, lsRs, err);
+		const std::string why = drainInfoQueue(w);
+		REQUIRE_MESSAGE(SUCCEEDED(hr), "landscape root signature: ", err, why);
+	}
+	// The negative control: the plain material signature has neither b12 / b13 nor t47..t55.
+	HE::d3d12mat::MaterialRootSignature mat;
+	HE::d3d12mat::DescribeMaterialRootSignature(mat);
+	ComPtr<ID3D12RootSignature> matRs;
+	REQUIRE(SUCCEEDED(makeRootSignature(w.device.Get(), mat.desc, matRs, err)));
+	drainInfoQueue(w);
+
+	for (const bool clustered : { false, true })
+	{
+		const auto& f = lib.landscapeFragment(0x32612, gen.glsl, B::HLSL, clustered);
+		REQUIRE_MESSAGE(f.ok, f.log);
+		ComPtr<ID3DBlob> ps = fxcBlob(f.source, "ps_5_0", err);
+		REQUIRE_MESSAGE(ps.Get() != nullptr, "landscape fragment (clustered ", clustered, "): ", err);
+		{
+			ComPtr<ID3D12PipelineState> pso;
+			const HRESULT hr = makePso(lsRs.Get(), ps.Get(), pso);
+			const std::string why = drainInfoQueue(w);
+			CHECK_MESSAGE(SUCCEEDED(hr), "PSO against the landscape signature failed (clustered ", clustered, "), hr=", hr, ": ", why);
+		}
+		{
+			ComPtr<ID3D12PipelineState> pso;
+			const HRESULT hr = makePso(matRs.Get(), ps.Get(), pso);
+			drainInfoQueue(w);
+			CHECK_MESSAGE(FAILED(hr), "the material signature took the landscape variant: the negative control does not hold");
+		}
+	}
+}
+
 TEST_CASE("D3D12: the deferred resolve and G-buffer PSOs build against their signatures (WARP, Thema 150)")
 {
 	// docs/deferred-renderer-plan.md §10.8 Schritt 3. The resolve is heLitP in a
@@ -6297,7 +6652,13 @@ TEST_CASE("D3D12: every node's bytecode binds only registers the material root s
 		// (like D3D11/Vulkan) has no UI-domain material path yet, only Metal and
 		// GL bind heBackdrop — so its t9 is outside the signature by design. It
 		// must stay the ONLY thing uncovered there, though.
-		if (c.name.find("(UI domain)") != std::string::npos)
+		if (c.name.find("RVT Sample") == 0)
+		{
+			CHECK_MESSAGE(miss.empty(), "'", c.name, "' binds registers the material root signature does not cover (t40..t46 are its last two ranges): ", miss);
+			const std::string without = uncovered(b, HE::d3d12mat::kRangeCount - 1, HE::d3d12mat::kSamplerCount);
+			CHECK_MESSAGE((!without.empty() && onlyRvtBindings(without)), "'", c.name, "' without the RVT range: ", without);
+		}
+		else if (c.name.find("(UI domain)") != std::string::npos)
 		{
 			const bool onlyBackdrop = miss.empty() || miss == "heBackdrop(2:9)";
 			CHECK_MESSAGE(onlyBackdrop, "'", c.name,
@@ -6316,7 +6677,9 @@ TEST_CASE("D3D12: every node's bytecode binds only registers the material root s
 			REQUIRE_MESSAGE(cps.Get() != nullptr, "'", c.name, "' (clustered): ", err);
 			const std::vector<Binding> cb = reflectBindings(cps.Get());
 			const std::string cmiss = uncovered(cb, HE::d3d12mat::kRangeCount, HE::d3d12mat::kSamplerCount);
-			if (c.name.find("(UI domain)") != std::string::npos)
+			if (c.name.find("RVT Sample") == 0)
+				CHECK_MESSAGE(cmiss.empty(), "'", c.name, "' (clustered) binds registers the material root signature does not cover: ", cmiss);
+			else if (c.name.find("(UI domain)") != std::string::npos)
 				CHECK_MESSAGE((cmiss.empty() || cmiss == "heBackdrop(2:9)"), "'", c.name,
 				              "' (clustered) binds registers beyond heBackdrop the signature does not cover: ", cmiss);
 			else
@@ -9102,4 +9465,109 @@ TEST_CASE("Material codegen fits a small thread stack: auto landscape views and 
 	for (size_t p = 0; (p = glsl.find(" + vec3(0.000000);\n", p)) != std::string::npos; ++p) ++adds;
 	CHECK(adds == 256);
 	CHECK(glsl.find("vec3(1.0, 0.0, 1.0)") == std::string::npos); // no cycle magenta
+}
+
+// ── Material quality (Thema 336) ─────────────────────────────────────────────
+
+TEST_CASE("Quality Level node: one uniform read, 0 Low .. 2 High, High when nobody filled the lane")
+{
+	REQUIRE(HE::matNodeDesc(MatNodeType::QualityLevel).outputs.size() == 1u);
+	CHECK(HE::matNodeDesc(MatNodeType::QualityLevel).inputs.empty());
+	REQUIRE(HE::matNodeDescByName("Quality Level") != nullptr);
+
+	MaterialGraph g;
+	const int out = g.addNode(MatNodeType::Output);
+	const int q   = g.addNode(MatNodeType::QualityLevel);
+	const int mul = g.addNode(MatNodeType::Multiply);
+	CHECK(g.connect(q, 0, mul, 0));
+	CHECK(g.connect(mul, 0, out, HE::kMatOutputBaseColorPin));
+	const std::string glsl = HE::generateFragmentGlsl(g);
+	// counts.y = material quality + 1; 0 (a pass that never filled it) reads as High.
+	CHECK(glsl.find("heLight.counts.y > 0.5 ? heLight.counts.y - 1.0 : 2.0") != std::string::npos);
+
+	MaterialGraph back;
+	REQUIRE(HE::materialGraphFromJson(HE::materialGraphToJson(g), back));
+	CHECK(HE::generateFragmentGlsl(back) == glsl);
+}
+
+TEST_CASE("Noise helpers: octaves follow the quality lane, and the full-quality path is the fixed loop it always was")
+{
+	// A graph with no noise does not carry the quality function at all.
+	{
+		MaterialGraph g;
+		const int out = g.addNode(MatNodeType::Output);
+		const int t   = g.addNode(MatNodeType::Time);
+		const int mul = g.addNode(MatNodeType::Multiply);
+		CHECK(g.connect(t, 0, mul, 0));
+		CHECK(g.connect(mul, 0, out, HE::kMatOutputBaseColorPin));
+		CHECK(HE::generateFragmentGlsl(g).find("heQualityOct") == std::string::npos);
+	}
+	// Each fbm flavour: the count comes from the lane (2 / 3 / 4 octaves for Low / Medium
+	// / High, 4 when the lane is 0), the short loop runs only below 4, and the original
+	// `< 4` loop is still there verbatim for the full-quality path.
+	struct Flavour { MatNodeType type; float p0; const char* fixedLoop; const char* shortLoop; };
+	for (const Flavour& f : { Flavour{ MatNodeType::Fbm, 0.0f,
+	                                   "for (int i = 0; i < 4; i++) { v += a * heValueNoise(p);",
+	                                   "for (int i = 0; i < n; i++) { v += a * heValueNoise(p);" },
+	                          Flavour{ MatNodeType::Fbm, 1.0f,
+	                                   "for (int k = 0; k < 4; k++) { v += a * mix(heValueNoiseI(p, ib),",
+	                                   "for (int k = 0; k < n; k++) { v += a * mix(heValueNoiseI(p, ib)," },
+	                          Flavour{ MatNodeType::FbmGrad, 0.0f,
+	                                   "for (int k = 0; k < 4; k++) { vec3 n = heValueNoiseIGrad(p, ib);",
+	                                   "for (int k = 0; k < oct; k++) { vec3 n = heValueNoiseIGrad(p, ib);" } })
+	{
+		MaterialGraph g;
+		const int out = g.addNode(MatNodeType::Output);
+		const int uv  = g.addNode(MatNodeType::UV);
+		const int fb  = g.addNode(f.type);
+		g.findNode(fb)->p[0] = f.p0;
+		const int mul = g.addNode(MatNodeType::Multiply);
+		CHECK(g.connect(uv, 0, fb, 0));
+		CHECK(g.connect(fb, 0, mul, 0));
+		CHECK(g.connect(mul, 0, out, HE::kMatOutputBaseColorPin));
+		const std::string glsl = HE::generateFragmentGlsl(g);
+		INFO("node ", (int)f.type, " p0 ", f.p0);
+		CHECK(glsl.find("int heQualityOct() { float q = heLight.counts.y; return q < 0.5 ? 4 : 1 + int(q + 0.5); }")
+		      != std::string::npos);
+		CHECK(glsl.find(f.fixedLoop) != std::string::npos);
+		CHECK(glsl.find(f.shortLoop) != std::string::npos);
+	}
+}
+
+TEST_CASE("FillMaterialWind: the quality lane is the material quality + 1, and 0 stays 'not filled'")
+{
+	HE::MaterialShaderLibrary::Lighting lit;
+	lit.counts[0] = 5.0f;                  // the light count: the lane must not touch it
+	EnvironmentSettings env;
+	// The smallest concrete IRenderer: the quality push is the base class's, and nothing
+	// else of a renderer is needed to see what it publishes.
+	struct StubRenderer final : IRenderer
+	{
+		void Initialize(HE::Window*) override {}
+		void Shutdown() override {}
+		void Render() override {}
+		Capabilities GetCapabilities() const override { return {}; }
+	} r;
+
+	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 0 });
+	HE::FillMaterialWind(env, lit);
+	CHECK(lit.counts[1] == doctest::Approx(1.0f));   // Low
+	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 1 });
+	HE::FillMaterialWind(env, lit);
+	CHECK(lit.counts[1] == doctest::Approx(2.0f));   // Medium
+	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 2 });
+	HE::FillMaterialWind(env, lit);
+	CHECK(lit.counts[1] == doctest::Approx(3.0f));   // High: the shader reads level 2, 4 octaves
+	CHECK(lit.counts[0] == doctest::Approx(5.0f));
+
+	// Out of range is clamped, never 0 (which the shader reads as "nobody filled it").
+	r.SetQualitySettings(IRenderer::QualitySettings{ 2, -7 });
+	HE::FillMaterialWind(env, lit);
+	CHECK(lit.counts[1] == doctest::Approx(1.0f));
+	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 9 });
+	HE::FillMaterialWind(env, lit);
+	CHECK(lit.counts[1] == doctest::Approx(3.0f));
+	CHECK(IRenderer::MaterialQualityLevel() == 2);
+
+	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 2 });   // leave the process at full quality
 }

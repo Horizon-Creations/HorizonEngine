@@ -160,6 +160,10 @@ public:
 	// its selection and undo history here — both refer to entity handles that no
 	// longer exist, and acting on them would touch freed storage.
 	void onWorldReplaced(std::function<void()> fn) { m_onWorldReplaced = std::move(fn); }
+	// Fires right BEFORE a received snapshot clears the world (and also when the load
+	// then fails, which onWorldReplaced does not cover). clear() recycles entt ids, so
+	// whatever keys state on entity handles (RvtLandscape's segments) must let go here.
+	void onWorldReplacing(std::function<void()> fn) { m_onWorldReplacing = std::move(fn); }
 
 	// ── Lifecycle ──
 	// Opens a session on `port` (0 = OS-assigned), generates a session id and a
@@ -644,6 +648,16 @@ public:
 	// type rule on its own.
 	static bool isSyncableAsset(const std::string& relativePath);
 	static bool isSyncableAssetType(HE::AssetType type);
+
+	// The Planner's files travel under their own key prefix, relative to the
+	// project's Config folder: "::Config::Planner/Pages/<id>.json",
+	// "::Config::TaskBoard.json". Only those two places, and only JSON — the key
+	// comes off the wire and Config also holds the project's settings, which a
+	// peer must not overwrite. The bytes go out on every save and the lock is
+	// given back right after: a planner file has no tab that holds it, so a kept
+	// lock would only turn the next person's edit away.
+	static constexpr const char* kConfigKeyPrefix = "::Config::";
+	static bool isConfigSyncKey(const std::string& key);
 
 	// Publish a saved asset. Claims the lock first when nobody holds it, so
 	// saving does not silently do nothing just because the user never selected
@@ -1751,4 +1765,5 @@ private:
 	bool m_applyingRemoteAsset = false;
 
 	std::function<void()> m_onWorldReplaced;
+	std::function<void()> m_onWorldReplacing;
 };

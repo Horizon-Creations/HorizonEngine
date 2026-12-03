@@ -5,10 +5,10 @@
 
 static const char* kCounterScript = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.count = 0
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.count = (self.count or 0) + 1
 end
 return M
@@ -16,10 +16,10 @@ return M
 
 static const char* kAccumScript = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.total = 0.0
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.total = self.total + dt
 end
 return M
@@ -75,10 +75,10 @@ TEST_CASE("ScriptEngine: a runtime error in a handler names the script and its l
     ScriptEngine engine;
     REQUIRE(engine.loadScript("faulty",
         "local M = {}\n"
-        "function M.onStart(self)\n"
+        "function M.onBeginPlay(self)\n"
         "    self.count = 0\n"
         "end\n"
-        "function M.onUpdate(self, dt)\n"
+        "function M.onTick(self, dt)\n"
         "    local t = nil\n"
         "    return t.field\n"          // line 7: index a nil value
         "end\n"
@@ -98,7 +98,7 @@ TEST_CASE("ScriptEngine: a hot-reloaded chunk keeps the script's name")
 {
     ScriptEngine engine;
     REQUIRE(engine.loadScript("live", kCounterScript));
-    CHECK_FALSE(engine.hotReloadScript("live", "local M = {}\nfunction M.onUpdate(self, dt)\n  error('boom')\nend\nreturn M\n"
+    CHECK_FALSE(engine.hotReloadScript("live", "local M = {}\nfunction M.onTick(self, dt)\n  error('boom')\nend\nreturn M\n"
                                                "syntax error here"));
     CHECK(engine.lastError().rfind("live:", 0) == 0);
 }
@@ -161,7 +161,7 @@ TEST_CASE("ScriptEngine: an error() value that is not a string gets a fixed text
     ScriptEngine engine;
     REQUIRE(engine.loadScript("thrower",
         "local M = {}\n"
-        "function M.onUpdate(self, dt)\n"
+        "function M.onTick(self, dt)\n"
         "  if self.mode == 1 then error({}) end\n"
         "  error()\n"
         "end\n"
@@ -230,63 +230,13 @@ TEST_CASE("ScriptEngine: every handler on an unknown instance fails with the sam
     };
     expectInvalid(engine.callOnStart(bad));
     expectInvalid(engine.callOnUpdate(bad, 0.016f));
-    expectInvalid(engine.callOnCollisionEnter(bad, 1));
-    expectInvalid(engine.callOnCollisionExit(bad, 1));
-    expectInvalid(engine.callOnBeginOverlap(bad, 1));
-    expectInvalid(engine.callOnEndOverlap(bad, 1));
     expectInvalid(engine.callOnAnimationNotify(bad, "n"));
-    expectInvalid(engine.callOnInputPressed(bad, "a"));
-    expectInvalid(engine.callOnInputAxis(bad, "a", 1.0f));
-    expectInvalid(engine.callOnInputAxis2D(bad, "a", 1.0f, 2.0f));
-    expectInvalid(engine.callOnTimer(bad, 3));
-    expectInvalid(engine.callOnCheatDetected(bad, 3));
     expectInvalid(engine.callOnNetEvent(bad, NetScriptEvent::Connected, 0));
     expectInvalid(engine.callOnUIEvent(bad, UIScriptEvent::Click));
     expectInvalid(engine.callInstanceMethod(bad, "f", nullptr));
     // hasInstanceMethod is a question: false, error untouched.
     CHECK_FALSE(engine.hasInstanceMethod(bad, "f"));
     CHECK(engine.lastError().empty());
-}
-
-TEST_CASE("ScriptEngine: the one-integer handlers push their argument as an integer")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("ints",
-        "local M = {}\n"
-        "local function rec(name) return function(self, v) _G[name] = v; _G[name .. 'T'] = math.type(v) end end\n"
-        "M.onCollisionEnter = rec('ce')\n"
-        "M.onCollisionExit  = rec('cx')\n"
-        "M.onBeginOverlap   = rec('bo')\n"
-        "M.onEndOverlap     = rec('eo')\n"
-        "M.onTimer          = rec('tm')\n"
-        "M.onCheatDetected  = rec('ch')\n"
-        "return M\n"));
-    const auto id = engine.createInstance("ints");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-
-    // A uint32 above INT_MAX must not turn negative on its way in.
-    CHECK(engine.callOnCollisionEnter(id, 4000000000u));
-    CHECK(engine.callOnCollisionExit(id, 11u));
-    CHECK(engine.callOnBeginOverlap(id, 12u));
-    CHECK(engine.callOnEndOverlap(id, 13u));
-    // An int handle keeps its sign.
-    CHECK(engine.callOnTimer(id, -5));
-    CHECK(engine.callOnCheatDetected(id, 7));
-    CHECK(engine.getGlobalNumber("ce") == 4000000000.0);
-    CHECK(engine.getGlobalNumber("cx") == 11.0);
-    CHECK(engine.getGlobalNumber("bo") == 12.0);
-    CHECK(engine.getGlobalNumber("eo") == 13.0);
-    CHECK(engine.getGlobalNumber("tm") == -5.0);
-    CHECK(engine.getGlobalNumber("ch") == 7.0);
-    for (const char* t : { "ceT", "cxT", "boT", "eoT", "tmT", "chT" })
-        CHECK(engine.getGlobalString(t) == "integer");
-
-    // A script that defines none of them is a silent no-op for each.
-    REQUIRE(engine.loadScript("none", "return {}"));
-    const auto bare = engine.createInstance("none");
-    CHECK(engine.callOnCollisionEnter(bare, 1));
-    CHECK(engine.callOnTimer(bare, 1));
-    CHECK(engine.callOnCheatDetected(bare, 1));
 }
 
 TEST_CASE("ScriptEngine: unload removes script")
@@ -358,8 +308,8 @@ TEST_CASE("ScriptEngine: onUpdate increments count each call")
     // Use exec() to run a self-contained script that stores results globally
     CHECK(engine.exec(R"lua(
         local M = {}
-        function M.onStart(self)  self.n = 0 end
-        function M.onUpdate(self, dt)  self.n = self.n + 1 end
+        function M.onBeginPlay(self)  self.n = 0 end
+        function M.onTick(self, dt)  self.n = self.n + 1 end
         _G._M = M
     )lua"));
 
@@ -400,7 +350,7 @@ TEST_CASE("ScriptEngine: runtime error in onStart returns false with message")
     ScriptEngine engine;
     engine.loadScript("err", R"lua(
         local M = {}
-        function M.onStart(self) error("boom") end
+        function M.onBeginPlay(self) error("boom") end
         return M
     )lua");
     auto id = engine.createInstance("err");
@@ -448,10 +398,10 @@ TEST_CASE("ScriptEngine: multiple scripts coexist in same state")
 // v1: onStart sets self.value = 10
 static const char* kHotV1 = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.value = 10
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.result = self.value * 1
 end
 return M
@@ -460,10 +410,10 @@ return M
 // v2: onUpdate multiplies by 2 instead of 1
 static const char* kHotV2 = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.value = 10
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.result = self.value * 2
 end
 return M
@@ -563,7 +513,7 @@ M.properties = {
     visible = true,
     tag     = "hero",
 }
-function M.onUpdate(self, dt) end
+function M.onTick(self, dt) end
 return M
 )lua";
 
@@ -612,7 +562,7 @@ TEST_CASE("ScriptEngine: getScriptProperties reads float/int/bool/string default
 static const char* kInjectScript = R"lua(
 local M = {}
 M.properties = { hp = 100, name = "enemy" }
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     _G._hp   = self.hp
     _G._name = self.name
 end
@@ -650,125 +600,6 @@ TEST_CASE("ScriptEngine: injectProperties on invalid instance is a no-op")
     CHECK(engine.lastError().empty());
 }
 
-// ─── Collision callbacks ───────────────────────────────────────────────────────
-
-static const char* kCollisionScript = R"lua(
-local M = {}
-function M.onStart(self)
-    self.enterCount = 0
-    self.exitCount  = 0
-    self.lastOther  = -1
-end
-function M.onCollisionEnter(self, otherId)
-    self.enterCount = (self.enterCount or 0) + 1
-    self.lastOther  = otherId
-end
-function M.onCollisionExit(self, otherId)
-    self.exitCount = (self.exitCount or 0) + 1
-end
-return M
-)lua";
-
-TEST_CASE("ScriptEngine: callOnCollisionEnter invokes Lua callback")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("collider", kCollisionScript));
-    auto id = engine.createInstance("collider");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(engine.callOnStart(id));
-
-    REQUIRE(engine.callOnCollisionEnter(id, 42));
-    REQUIRE(engine.exec("_result = 0"));  // reset
-    // verify via global — write count into a global
-    REQUIRE(engine.exec("-- no-op"));
-    // Use setInstanceField trick: read via exec
-    CHECK(engine.callOnCollisionEnter(id, 99));  // second call also succeeds
-}
-
-TEST_CASE("ScriptEngine: callOnCollisionEnter on invalid id returns false")
-{
-    ScriptEngine engine;
-    CHECK(!engine.callOnCollisionEnter(ScriptEngine::kInvalidInstance, 0));
-}
-
-TEST_CASE("ScriptEngine: callOnCollisionExit invokes Lua callback")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("collider_exit", kCollisionScript));
-    auto id = engine.createInstance("collider_exit");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(engine.callOnStart(id));
-    CHECK(engine.callOnCollisionExit(id, 7));
-}
-
-TEST_CASE("ScriptEngine: callOnCollisionEnter is silent no-op when callback not defined")
-{
-    ScriptEngine engine;
-    static const char* noCollSrc = R"lua(
-    local M = {}
-    function M.onStart(self) end
-    return M
-    )lua";
-    REQUIRE(engine.loadScript("no_coll", noCollSrc));
-    auto id = engine.createInstance("no_coll");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    CHECK(engine.callOnCollisionEnter(id, 1));  // should return true (silent no-op)
-}
-
-TEST_CASE("ScriptEngine: collision callbacks receive correct otherEntityId")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("store_other", kCollisionScript));
-    auto id = engine.createInstance("store_other");
-    REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(engine.callOnStart(id));
-    REQUIRE(engine.callOnCollisionEnter(id, 1234u));
-    // Read lastOther back via exec + global
-    // We can't read from instance directly, but we can verify no error
-    CHECK(engine.lastError().empty());
-}
-
-// ─── Input actions and timers ────────────────────────────────────────────────
-// The handlers the PlayerHost pump and TimerSystem reach; the two-dimensional
-// axis is the one shape the host-level test does not exercise.
-static const char* kEarsScript = R"lua(
-local M = {}
-function M.onStart(self) self.log = "" self.x = 0 self.y = 0 self.timer = 0 end
-function M.onInputPressed(self, action)  self.log = self.log .. "+" .. action end
-function M.onInputReleased(self, action) self.log = self.log .. "-" .. action end
-function M.onInputAxis2D(self, action, x, y) self.x = x self.y = y end
-function M.onTimer(self, handle) self.timer = handle end
-function M.onUpdate(self, dt)
-    _log = self.log; _x = self.x; _y = self.y; _timer = self.timer
-end
-return M
-)lua";
-
-TEST_CASE("ScriptEngine: input action and timer handlers receive their arguments")
-{
-    ScriptEngine engine;
-    REQUIRE(engine.loadScript("ears", kEarsScript));
-    const auto id = engine.createInstance("ears", 1);
-    REQUIRE(engine.callOnStart(id));
-
-    CHECK(engine.callOnInputPressed(id, "Jump"));
-    CHECK(engine.callOnInputReleased(id, "Jump"));
-    CHECK(engine.callOnInputAxis2D(id, "Look", 0.25f, -1.0f));
-    CHECK(engine.callOnTimer(id, 42));
-    REQUIRE(engine.callOnUpdate(id, 0.0f));
-
-    CHECK(engine.getGlobalString("_log") == "+Jump-Jump");
-    CHECK(engine.getGlobalNumber("_x") == doctest::Approx(0.25));
-    CHECK(engine.getGlobalNumber("_y") == doctest::Approx(-1.0));
-    CHECK(engine.getGlobalNumber("_timer") == doctest::Approx(42.0));
-
-    // Missing handlers are a no-op success: the pump fires at every instance.
-    REQUIRE(engine.loadScript("counter", kCounterScript));
-    const auto deaf = engine.createInstance("counter", 2);
-    CHECK(engine.callOnInputAxis(deaf, "Move", 1.0f));
-    CHECK(engine.callOnTimer(deaf, 1));
-    CHECK(engine.lastError().empty());
-
-    // An unknown instance is the usual error, not a crash.
-    CHECK_FALSE(engine.callOnInputPressed(9999, "Jump"));
-}
+// ─── Timers ──────────────────────────────────────────────────────────────────
+// onTimer(self, timer) arrives through ScriptContext::callRpc with an
+// Engine.Timer (TimerSystem): test_player_host.cpp, test_python_scripting.cpp.

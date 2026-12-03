@@ -583,7 +583,17 @@ ThreadPool::ThreadPool(size_t threadCount)
                     core->cv.wait(lock, [&] {
                         return core->pick(prio, kind) || (core->stop && core->empty());
                     });
-                    if (!core->pick(prio, kind)) return;   // stopping and drained
+                    if (!core->pick(prio, kind))   // stopping and drained
+                    {
+                        // A sleeper that last woke while a capped lane still held
+                        // work went back to sleep; the notify_one that emptied the
+                        // lane may have woken someone else. Wake everyone, so each
+                        // sees "stopped and drained" too (else ~ThreadPool's join
+                        // hangs).
+                        lock.unlock();
+                        core->cv.notify_all();
+                        return;
+                    }
                     task = core->queues[kind][prio].pop();
                     isIo = kind == static_cast<size_t>(HE::JobKind::Io);
                     if (isIo) ++core->ioRunning;

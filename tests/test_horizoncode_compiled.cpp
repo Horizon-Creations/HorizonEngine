@@ -469,6 +469,6 @@ TEST_CASE("interpreted and compiled instances of one class answer isA identicall
 		CHECK(rt.instanceIsA(id, "PlayerCharacter"));
 		CHECK(rt.instanceIsA(id, "Entity"));
 		CHECK(rt.instanceIsA(id, "Object"));
-		CHECK_FALSE(rt.instanceIsA(id, "PlayerController"));
+		CHECK_FALSE(rt.instanceIsA(id, "Player"));
 	}
 }

@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include <Types/TypeRegistry.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/ScriptContext.h>
@@ -7,6 +8,7 @@
 #include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
+#include <Engine/Class.h>   // Engine::detail::contactOf: the Contact as a native class reads it
 #include <cmath>
 
 static constexpr float kDt = 1.0f / 60.0f;
@@ -14,7 +16,7 @@ static constexpr float kDt = 1.0f / 60.0f;
 // Lua script that counts collision enter/exit events
 static const char* kCountCollisions = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.enterCount = 0
     self.exitCount  = 0
 end
@@ -31,7 +33,7 @@ return M
 // ScriptEngine::getGlobalNumber (instance fields have no C++ getter).
 static const char* kCountCollisionsGlobal = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _heEnterCount = 0
     _heExitCount  = 0
     _heExitOther  = -1
@@ -41,7 +43,7 @@ function M.onCollisionEnter(self, other)
 end
 function M.onCollisionExit(self, other)
     _heExitCount = (_heExitCount or 0) + 1
-    _heExitOther = other
+    _heExitOther = other.id   -- an Engine.Entity
 end
 return M
 )lua";
@@ -140,14 +142,18 @@ TEST_CASE("PhysicsWorld: collision exit fires exactly once when bodies separate"
 
     int enterCount = 0;
     int exitCount  = 0;
-    PhysicsWorld::CollisionEvent exitEvent{};
+    PhysicsWorld::CollisionEvent exitEvent{}, enterEvent{};
 
     // ~5 s at 60 Hz: the fall, the impact and the rebound all fit comfortably.
     // Stop at the first separation so a later bounce cannot inflate the counts.
     for (int i = 0; i < 300 && exitCount == 0; ++i)
     {
         phys.step(world, kDt);
-        enterCount += static_cast<int>(phys.pollCollisionEnter().size());
+        for (const auto& ev : phys.pollCollisionEnter())
+        {
+            ++enterCount;
+            enterEvent = ev;
+        }
         for (const auto& ev : phys.pollCollisionExit())
         {
             ++exitCount;
@@ -157,6 +163,16 @@ TEST_CASE("PhysicsWorld: collision exit fires exactly once when bodies separate"
 
     // One enter (the landing) and exactly one exit (the rebound) for the pair.
     CHECK(enterCount == 1);
+    // The enter carries where and how: a vertical normal (the floor is flat), a
+    // contact point near the floor's top, and the box arriving from above.
+    CHECK(std::abs(enterEvent.normal.y) == doctest::Approx(1.0f).epsilon(0.01));
+    CHECK(glm::length(enterEvent.point) > 0.0f);
+    CHECK(glm::length(enterEvent.relativeVelocity) > 1.0f);
+    // How hard: a fully elastic 1 kg box reverses its approach speed, so the floor
+    // hands it (1 + e)·m·v along the normal.
+    const float approach = std::abs(glm::dot(enterEvent.relativeVelocity, enterEvent.normal));
+    CHECK(approach > 1.0f);
+    CHECK(enterEvent.impulse == doctest::Approx(2.0f * 1.0f * approach).epsilon(0.1));
     REQUIRE(exitCount == 1);
 
     const uint32_t rawFloor = static_cast<uint32_t>(floor);
@@ -330,10 +346,10 @@ TEST_CASE("CollisionSystem: one poll serves Lua AND HorizonCode")
     sctx.engine().callOnStart(luaId);
     CollisionSystem::InstanceMap lua{ { static_cast<uint32_t>(box), luaId } };
 
-    // A blocking contact surfaces as OnHit in HorizonCode (OnBeginOverlap is the
-    // trigger pair), so that is what the graph handles.
+    // A blocking contact surfaces as OnCollisionEnter in HorizonCode
+    // (OnBeginOverlap is the trigger pair), so that is what the graph handles.
     Runtime rt;
-    const InstanceId hc = rt.add(countingGraph("OnHit", "hits", "other"), {},
+    const InstanceId hc = rt.add(countingGraph("OnCollisionEnter", "hits", "other"), {},
                                  { "Content/Box.hasset", "Entity" });
     CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(floor), hc } };
 
@@ -347,6 +363,82 @@ TEST_CASE("CollisionSystem: one poll serves Lua AND HorizonCode")
     CHECK(rt.getVariable(hc, "hits").i >= 1);                       // and so did HC
     // …and the argument really is the OTHER entity, not the receiver.
     CHECK(rt.getVariable(hc, "other").i == static_cast<int>(box));
+}
+
+TEST_CASE("CollisionSystem: OnCollisionEnter carries two values, the other entity and the Contact")
+{
+    // The first event with several arguments (Thema 360): the Event node has one
+    // output per argument, and the graph reads both.
+    using namespace HorizonCode;
+    HorizonWorld world;
+    Entity floor = world.createEntity("Floor");
+    {
+        TransformComponent t; t.position = {0, 0, 0}; t.scale = {20, 0.5f, 20};
+        world.addComponent(floor, t);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Static;
+        world.addComponent(floor, rb);
+    }
+    Entity box = world.createEntity("Box");
+    {
+        TransformComponent t; t.position = {0, 2, 0}; t.scale = {1, 1, 1};
+        world.addComponent(box, t);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Dynamic; rb.mass = 1.0f;
+        world.addComponent(box, rb);
+    }
+    PhysicsWorld phys;
+    phys.initialize(world);
+
+    Graph g;
+    Variable o; o.name = "other"; o.type = PinType::Int; g.variables.push_back(o);
+    Variable cv; cv.name = "contact"; cv.type = PinType::Struct; cv.typeName = HE::kPhysicsContactStruct;
+    g.variables.push_back(cv);
+    Node ev; ev.type = NodeType::Event; ev.s = "OnCollisionEnter";
+    const int e = g.addNode(std::move(ev));
+    REQUIRE(signatureOf(*g.findNode(e)).dataOuts.size() == 2);
+    Node so; so.type = NodeType::SetVariable; so.s = "other"; so.propType = PinType::Int;
+    const int s1 = g.addNode(std::move(so));
+    Node sc; sc.type = NodeType::SetVariable; sc.s = "contact"; sc.propType = PinType::Struct;
+    sc.typeName = HE::kPhysicsContactStruct;
+    const int s2 = g.addNode(std::move(sc));
+    REQUIRE(g.connect(e,  0, s1, 0));    // exec
+    REQUIRE(g.connect(e,  1, s1, 2));    // Other
+    REQUIRE(g.connect(s1, 1, s2, 0));    // exec
+    REQUIRE(g.connect(e,  2, s2, 2));    // Contact
+
+    Runtime rt;
+    const InstanceId hc = rt.add(std::move(g), {}, { "Content/Floor.hasset", "Entity" });
+    CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(floor), hc } };
+
+    // Lua on the same floor hears the same event with the Contact as a table
+    // (Physics.md: the struct reaches every frontend), seen from the floor.
+    ScriptContext sctx(world);
+    REQUIRE(sctx.engine().loadScript("contact",
+        "local M = {}\n"
+        "function M.onCollisionEnter(self, other, contact)\n"
+        "  _G._other = other.id; _G._ny = contact.normal[2]; _G._imp = contact.impulse\n"
+        "end\n"
+        "return M\n"));
+    const auto luaId = sctx.engine().createInstance("contact", static_cast<uint32_t>(floor));
+    CollisionSystem::InstanceMap lua{ { static_cast<uint32_t>(floor), luaId } };
+    for (int i = 0; i < 90; ++i)
+    {
+        phys.step(world, kDt);
+        CollisionSystem::dispatch(phys, world, &sctx, lua, &rt, hcMap);
+    }
+    CHECK(sctx.lastError().empty());
+    CHECK(static_cast<int>(sctx.engine().getGlobalNumber("_other")) == static_cast<int>(box));
+
+    CHECK(rt.getVariable(hc, "other").i == static_cast<int>(box));
+    const Value contact = rt.getVariable(hc, "contact");
+    REQUIRE(contact.items.size() == 4);
+    CHECK(std::abs(contact.items[1].v3.y) == doctest::Approx(1.0f).epsilon(0.01));   // the flat floor's normal
+    CHECK(glm::length(contact.items[2].v3) > 0.1f);   // the box arrived moving (Jolt reports the contact just before impact)
+    CHECK(sctx.engine().getGlobalNumber("_ny") == doctest::Approx(contact.items[1].v3.y));   // the same contact
+    // A 1 kg box that stops on the floor (restitution 0): about m·v of impulse.
+    CHECK(contact.items[3].f > 0.5f * glm::length(contact.items[2].v3));
+    CHECK(contact.items[3].f < 2.0f * glm::length(contact.items[2].v3));
+    CHECK(sctx.engine().getGlobalNumber("_imp") == doctest::Approx(contact.items[3].f));
+    CHECK(Engine::detail::contactOf(contact).impulse == doctest::Approx(contact.items[3].f));
 }
 
 TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")
@@ -382,7 +474,7 @@ TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")
     Runtime rt;
     const InstanceId hc = rt.add(countingGraph("OnBeginOverlap", "overlaps", "other"), {},
                                  { "Content/Zone.hasset", "Entity" });
-    const InstanceId hit = rt.add(countingGraph("OnHit", "hits", "other"), {},
+    const InstanceId hit = rt.add(countingGraph("OnCollisionEnter", "hits", "other"), {},
                                   { "Content/Zone2.hasset", "Entity" });
     CollisionSystem::HcInstanceMap hcMap{ { static_cast<uint32_t>(zone), hc } };
     CollisionSystem::HcInstanceMap hitMap{ { static_cast<uint32_t>(zone), hit } };
@@ -411,7 +503,7 @@ TEST_CASE("PhysicsWorld: a trigger collider overlaps instead of blocking")
 // "no event" apart from "an event about somebody else".
 static const char* kRememberEnter = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _heLiveEnters = 0
     _heLiveOther  = -1
 end

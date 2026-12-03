@@ -1,0 +1,42 @@
+          <p>
+            Pushes on an entity's rigid body or character controller, as methods of
+            its body view: <code>e:body():addImpulse(i)</code> in Lua,
+            <code>e.body().addImpulse(i)</code> in Python. Every setter answers
+            <code>false</code> when the entity has no body or its body cannot take the
+            push. Units are metres, seconds, newtons and kilograms; the one exception
+            is spin, which is in <strong>radians</strong> per second. Contacts arrive
+            as events: <code>onCollisionEnter(self, other, contact)</code>,
+            <code>onCollisionExit</code>, <code>onBeginOverlap</code> and
+            <code>onEndOverlap</code> (see <a href="#events">Events</a>).
+          </p>
+          <ul>
+            <li>
+              <strong>Forces</strong> (<code>addForce</code>, <code>addImpulse</code>,
+              <code>addTorque</code>, the two <code>…AtPosition</code>) need a
+              <em>Dynamic</em> rigid body and answer <code>false</code> on a static or
+              kinematic one, so also on a character. A character moves through
+              <a href="#Gameplay-Locomotion">Gameplay.Locomotion</a>. The positions
+              of <code>addForceAtPosition</code> / <code>addImpulseAtPosition</code>
+              are in world space.
+            </li>
+            <li>
+              <code>teleport(position, resetVelocity)</code> puts body and transform
+              at a <em>local</em> position in one step, like
+              <code>World.Transform.setPosition</code>: for a child entity the value
+              is relative to its parent. With <code>resetVelocity</code> it also stops
+              the body, which is what a respawn wants.
+            </li>
+            <li>
+              <code>setVelocity</code> addresses the character controller when
+              there is one, otherwise the rigid body. On a character with a
+              Movement component the next frame overwrites the horizontal part with
+              whatever <code>Locomotion.move</code> asked for (nothing = standing
+              still), so use <code>setVelocity</code> on characters only without one.
+            </li>
+            <li>
+              Gravity for rigid bodies in the whole world is
+              <a href="#Physics-Simulation">Physics.Simulation</a>'s
+              <code>setGravity</code>. A character falls by its own Character
+              Controller gravity and does not follow it.
+            </li>
+          </ul>

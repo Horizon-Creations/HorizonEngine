@@ -8,6 +8,7 @@
 //     can never be read outside itself;
 //   * the arrays assemble in that order (HE::buildTextureArray + autoLandscapeSliceSource).
 #include "doctest.h"
+#include "RvtOffScope.h"
 
 #include <ContentManager/Assets.h>
 #include <ContentManager/TextureArrayBuild.h>
@@ -107,12 +108,26 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 	// FNV-1a of glsl + "\n//GB\n" + glslGBuffer of makeArrayGraph() through generateFragment, taken
 	// from a build of e6d4920d, the commit before the Groups pin existed. Any change here changes
 	// every existing graph's text and with it their pipeline caches.
+	// Retaken for Thema 357, which did change every graph's text on purpose: two more varyings in the
+	// header (vWorldLo / vWorldHi), one more argument (the origin's hex) on the bombing helpers, and the
+	// normal frame's position derivatives from vWorldLo.
 	for (const bool plain : { false, true })
 	{
 		CAPTURE(plain);
 		const HE::MatShaderGen gen = HE::generateFragment(makeArrayGraph(plain));
-		const uint64_t h = fnv1a(gen.glsl + "\n//GB\n" + gen.glslGBuffer);
-		CHECK(h == (plain ? 0x38da6e5dc31502aaULL : 0xcebe9db1000ebfb8ULL));
+		// The upscaler's mip bias (HE_TEX_BIAS: its default block, the extra argument on the texture reads, the scale on
+		// the bombed reads' gradients) came after the pin: with it taken out, the text is the old one byte for byte.
+		std::string text = gen.glsl + "\n//GB\n" + gen.glslGBuffer;
+		for (const std::string cut : { std::string("#ifndef HE_TEX_BIAS\n#define HE_TEX_BIAS 0.0\n#endif\n"),
+		                               std::string(", HE_TEX_BIAS"), std::string(" * exp2(HE_TEX_BIAS)") })
+			for (size_t at; (at = text.find(cut)) != std::string::npos;) text.erase(at, cut.size());
+		const uint64_t h = fnv1a(text);
+		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));
+		// Every implicit-LOD read carries it: no "texture(" call is left without the bias argument.
+		size_t reads = 0, biased = 0;
+		for (size_t at = 0; (at = gen.glsl.find("texture(", at)) != std::string::npos; ++at) ++reads;
+		for (size_t at = 0; (at = gen.glsl.find(", HE_TEX_BIAS)", at)) != std::string::npos; ++at) ++biased;
+		CHECK(biased == reads);
 		CHECK(gen.glsl.find("heBombGridV") == std::string::npos);
 		CHECK(gen.glsl.find("heBombTapV") == std::string::npos);
 	}
@@ -163,29 +178,30 @@ TEST_CASE("Groups wired: a variant per hex, no extra texture read")
 
 TEST_CASE("The auto landscape graph reads variants: 27 hex reads, one variant grid per layer")
 {
+	HE_TEST::RvtOffScope rvtOff;   // the whole material in one shader (RVT on splits it into pages and a live part)
 	const MaterialGraph g = HE::buildAutoLandscapeGraph().graph;
 	const HE::MatShaderGen lit = HE::generateFragment(g, HE::weatherFunctionLoader());
 	REQUIRE(lit.textures.size() == 4);   // three arrays + the trail clipmap (Thema 328 step 5b)
 	// 3 layers (Grass, Dirt, Rock) x (Albedo + Normal + Mask) x 3 hexes = 27 reads per pixel (36 while Snow was
 	// a bombed texture layer too; since Thema 329 step 2 it is MF_ProceduralSnow and reads nothing); the text holds
 	// them once for V = 1 and once for V > 1 (see the grouped test above).
-	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 54u);
-	CHECK(countOf(lit.glsl, "_V == 1) {") == 9u);
-	CHECK(countOf(lit.glsl, "_s0))") == 9u);
-	CHECK(countOf(lit.glsl, "heBombGridV(") == 4u);    // the definition and one call per layer (three seeds)
+	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 90u);
+	CHECK(countOf(lit.glsl, "_V == 1) {") == 15u);
+	CHECK(countOf(lit.glsl, "_s0))") == 15u);
+	CHECK(countOf(lit.glsl, "heBombGridV(") == 6u);    // the definition and one call per read set: grass, dirt and the three rock sizes (five seeds)
 	CHECK(lit.glsl.find("heBombGrid(n") == std::string::npos);
 	for (const char* seed : { ", 11u, n", ", 23u, n", ", 37u, n" })
 		CHECK_MESSAGE(lit.glsl.find(seed) != std::string::npos, seed);
 	CHECK(lit.glsl.find(", 53u, n") == std::string::npos);   // the snow's old seed: no bombed snow read left
 	// No new parameter, no new texture slot.
-	CHECK(lit.params.size() == static_cast<size_t>(HE::kAutoLandscapeParamCount));
+	CHECK(lit.params.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))));   // the Mountains' 15 plus the three rock sizes
 
 	// The negative control: bombing off reads variant 0 of every layer with plain reads.
 	const std::map<std::string, bool> noBomb{ { HE::kAutoLandscapeSwitchBombing, false } };
 	const HE::MatShaderGen off = HE::generateFragment(g, HE::weatherFunctionLoader(), &noBomb);
 	CHECK(off.glsl.find("heBombGridV") == std::string::npos);
 	CHECK(off.glsl.find("textureGrad(heTexP") == std::string::npos);
-	CHECK(off.params.size() == static_cast<size_t>(HE::kAutoLandscapeParamCount) - 1);
+	CHECK(off.params.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))) - 1);
 }
 
 TEST_CASE("The variant helpers cross-compile for all five backends")
@@ -397,4 +413,71 @@ TEST_CASE("The arrays assemble in that order: variants of a layer next to each o
 	}
 	TextureAsset out;
 	CHECK_FALSE(HE::buildTextureArray(ptrs, out, true));
+}
+
+TEST_CASE("Auto landscape: the Displacement pin is optional, off it is the graph it always was")
+{
+	using namespace HE;
+	const auto displacementLinks = [](const AutoLandscapeGraph& g) {
+		int n = 0;
+		for (const auto& l : g.graph.links)
+			if (l.dstNode == g.output && l.dstPin == kMatOutputDisplacementPin) ++n;
+		return n; };
+
+	const AutoLandscapeGraph plain = buildAutoLandscapeGraph();
+	CHECK(displacementLinks(plain) == 0);
+	CHECK(plain.graph.findNode(plain.output)->tess == MatTessSettings{});
+	// The default argument builds the very same graph as an explicit "no displacement".
+	CHECK(materialGraphToJson(plain.graph) ==
+	      materialGraphToJson(buildAutoLandscapeGraph(AutoLandscapeView::Lit, AutoLandscapeGroupId::Mountains, false, false).graph));
+
+	for (const AutoLandscapeGroupId id : { AutoLandscapeGroupId::Mountains, AutoLandscapeGroupId::Desert })
+	{
+		const AutoLandscapeGraph on = buildAutoLandscapeGraph(AutoLandscapeView::Lit, id, false, true);
+		CHECK(displacementLinks(on) == 1);
+		const MatTessSettings t = on.graph.findNode(on.output)->tess;
+		CHECK(t.maxDisplacement == doctest::Approx(kAutoLandscapeDisplacementMetres * 0.5f));
+		CHECK(t.maxFactor > 1.0f);
+		// Same parameters, so a project's overrides carry over; only the Displacement chain is added.
+		// (RVT 2.0: the plain Lit view is cut at a Write/Read pair, the displacement one is not: the domain stage cannot read a
+		// pool, and a Read gives back no relief height. So the two are no longer the same graph plus a chain.)
+		const AutoLandscapeGraph off = buildAutoLandscapeGraph(AutoLandscapeView::Lit, id, false, false);
+		CHECK(off.rvtWrite != 0);
+		CHECK(off.rvtRead != 0);
+		CHECK(on.rvtWrite == 0);
+		CHECK(on.rvtRead == 0);
+		CHECK(on.graph.findNode(on.output)->tess.maxFactor > 1.0f);
+	}
+	// Only the lit view carries it: the debug views stay untouched.
+	CHECK(displacementLinks(buildAutoLandscapeGraph(AutoLandscapeView::Surface, AutoLandscapeGroupId::Mountains, false, true)) == 0);
+}
+
+TEST_CASE("Auto landscape: every group reads its Rock role by slope (small / medium / large), three sizes, three parameters")
+{
+	HE_TEST::RvtOffScope rvtOff;   // the whole material in one shader (RVT on splits it into pages and a live part)
+	using namespace HE;
+	for (const AutoLandscapeGroup& g : kAutoLandscapeGroups)
+	{
+		CAPTURE(std::string(g.name));
+		CHECK(g.rockBySize);
+		CHECK(g.boulderSlope > g.rockSlope);          // the large rock must start above where rock starts
+		const AutoLandscapeGraph built = buildAutoLandscapeGraph(AutoLandscapeView::Lit, g.id);
+		const MatShaderGen gen = generateFragment(built.graph, weatherFunctionLoader());
+		CHECK(gen.params.size() == static_cast<size_t>(autoLandscapeParamCount(g)));
+		CHECK(gen.params.size() <= static_cast<size_t>(kMatMaxParams));
+		std::map<std::string, float> def;
+		for (const MatParamSlot& s : gen.params) def[s.name] = s.value[0];
+		REQUIRE(def.count(kAutoLandscapeParamBoulderSlope) == 1);
+		CHECK(def[kAutoLandscapeParamBoulderSlope] == doctest::Approx(g.boulderSlope));
+		CHECK(def.count(kAutoLandscapeParamBoulderTile) == 1);
+		CHECK(def.count(kAutoLandscapeParamPebbleTile) == 1);
+		// Five bombed read sets (grass or sand aside): dirt + rock x3, grass; each rock size has its own grid seed.
+		for (const char* seed : { ", 37u, n", ", 41u, n", ", 43u, n" })
+			CHECK_MESSAGE(gen.glsl.find(seed) != std::string::npos, seed);
+	}
+	// The mix material reads the same three sizes from the fat arrays (V variants per role).
+	const AutoLandscapeGraph mix = buildAutoLandscapeGraph(AutoLandscapeView::Lit, AutoLandscapeGroupId::Mountains, true);
+	const MatShaderGen gm = generateFragment(mix.graph, weatherFunctionLoader());
+	for (const char* seed : { ", 37u, n", ", 41u, n", ", 43u, n" })
+		CHECK_MESSAGE(gm.glsl.find(seed) != std::string::npos, seed);
 }

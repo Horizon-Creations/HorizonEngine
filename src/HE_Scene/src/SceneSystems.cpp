@@ -58,8 +58,9 @@ namespace {
 constexpr int kDefaultPrecipCap = 20000;
 int getWeatherPrecipCap(const WeatherComponent* wc, bool isSnow)
 {
-    if (!wc) return kDefaultPrecipCap;
-    return isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    const int cap = !wc ? kDefaultPrecipCap : isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    // The VFX quality thins the weather like every emitter (ParticleSystem::density).
+    return static_cast<int>(std::lround(static_cast<float>(std::max(0, cap)) * ParticleSystem::density()));
 }
 
 // Build the GPU precipitation parameters from the EnvironmentComponent (the single
@@ -162,6 +163,7 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     // The refined terrain level near the camera: it becomes levels[0] of the
     // chunk's LOD chain, so it too has to land before LOD picks.
     { HE_PROFILE_SCOPE_N("TerrainTess");    TerrainSystem::updateTessellation(world, cm, renderer, cameraPos); }
+    { HE_PROFILE_SCOPE_N("LODBind");        LODSystem::bindAssetLevels(world, cm); }
     { HE_PROFILE_SCOPE_N("LOD");            LODSystem::update(world, cameraPos); }
     // Needs the levels LOD just chose (a seam is only mixed once both sides
     // have picked theirs), so it is the one thing that runs after it.

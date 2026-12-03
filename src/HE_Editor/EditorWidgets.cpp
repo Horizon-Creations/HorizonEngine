@@ -48,6 +48,7 @@ namespace
 			case HE::AssetType::BlendSpace:           return take(cm.getBlendSpace(id));
 			case HE::AssetType::Sequence:             return take(cm.getSequence(id));
 			case HE::AssetType::LandscapeFoliageLayer: return take(cm.getLandscapeFoliageLayer(id));
+			case HE::AssetType::CameraShake:          return take(cm.getCameraShake(id));
 			default:                                  return cm.assetType(id) == want;
 		}
 	}
