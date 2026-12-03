@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <random>                        // Mountain's New Seed
 #include <thread>
 
 #ifdef HE_IMGUI_ENABLED
@@ -641,30 +642,18 @@ void drawSection(AppContext&, Entity, const std::function<void()>&) {}
 // HE::LandscapeEditSession hands out for the tiles under the cursor, and every dab is written back at once (LandscapeEdit.h).
 namespace
 {
-struct EditState
+struct EditState : Brush
 {
 	HE::LandscapeRuntime* runtime = nullptr;
 	HE::LandscapeEditSource* editsOf = nullptr;                // what `session` was made for: a reopened pack is another overlay
 	std::unique_ptr<HE::LandscapeEditSession> session;
 	uint32_t sessionEpoch = 0;                                 // counts the sessions made: a reopened or rebuilt pack is another
 	int   tool = 0;                                            // kToolNames; -1 = no brush (the Setup tab, no pack)
-	float radius = 40.0f, falloff = 20.0f, strength = 0.5f;
-	int   layer = 0;
-	int   group = 0;                                           // Paint on a world with mixed texture groups: the group painted
-	int   foliageLayer = -1;                                   // Foliage: the layer whose own mask is painted; -1 = the mask of all layers
 	bool  stroke = false;
 	float flattenTo = 0.0f;
 	glm::dvec3 rampFrom{ 0.0 };
-	float mountainHeight = 120.0f;
-	int   mountainSeed = 1;
-	float mountainRidges = 0.6f, mountainErosion = 0.4f;       // TerrainGenerate::Params: the realistic relief, on here by default
-	int   mountainTerraces = 0, mountainPaths = 0;
-	float mountainPathWidth = 4.0f;
-	bool  mountainSplines = true;                              // a spline entity per path
 	glm::dvec3 mountainEndWS{ 0.0 };                           // the drag's far point so far (absolute): growMountain reads it against rampFrom
 	HE::water::brush::Stroke waterStroke;                      // Water: the stroke in progress (one body)
-	bool  waterDig = false;
-	float waterDepth = 2.0f;
 	HE::UUID stampTexture;                                   // Stamp: the heightmap the next placed stamp gets
 	float stampHeight = 100.0f;
 	int   stampChannel = 0;                                    // 0 red .. 3 alpha, 4 luminance (LandscapeStampComponent::channel)
@@ -701,6 +690,7 @@ void setRuntime(HE::LandscapeRuntime* runtime)
 }
 
 void setTool(int tool) { es().tool = tool; }
+Brush& brush() { return es(); }
 
 bool paintLake(double absX, double absZ, float radius)
 {
@@ -797,7 +787,8 @@ void drawModeTab(AppContext& ctx, int tab)
 		int pick = std::clamp(e.foliageLayer + 1, 0, static_cast<int>(items.size()) - 1);
 		Row::combo("Foliage Layer##tlwe", &pick, items.data(), static_cast<int>(items.size()));
 		e.foliageLayer = pick - 1;
-		ImGui::TextDisabled("The brush thins the foliage out; hold Ctrl to let it grow back.");
+		Row::sliderFloat("Foliage Target Density##tlwe", &e.foliageTarget, 0.0f, 1.0f);
+		ImGui::TextDisabled("The brush pulls the foliage toward the target density (0 thins it out); hold Ctrl to let it grow back fully.");
 	}
 	if (tab == 3) ImGui::TextDisabled("The brush paints water at the level of the ground where the stroke begins; hold Ctrl to erase.");
 	if (tab == 4)
@@ -806,8 +797,18 @@ void drawModeTab(AppContext& ctx, int tab)
 	}
 	if (e.tool == 10)
 	{
+		EditorWidgets::checkbox("Erase Water##tlwe", &e.waterErase);
+		EditorWidgets::checkbox("Water Level from Ground##tlwe", &e.waterLevelFromGround);
+		if (e.waterLevelFromGround) Row::dragFloat("Water Level Offset##tlwe", &e.waterLevelOffset, 0.05f, -50.0f, 50.0f, "%.2f m");
+		else Row::dragFloat("Water Level##tlwe", &e.waterLevel, 0.1f, -20000.0f, 20000.0f, "%.1f m");
 		EditorWidgets::checkbox("Dig Water Bed##tlwe", &e.waterDig);
-		if (e.waterDig) Row::dragFloat("Water Depth##tlwe", &e.waterDepth, 0.1f, 0.1f, 200.0f, "%.1f m");
+		if (e.waterDig)
+		{
+			Row::dragFloat("Water Depth##tlwe", &e.waterDepth, 0.1f, 0.1f, 200.0f, "%.1f m");
+			Row::dragFloat("Water Bed Slope##tlwe", &e.waterBedSlope, 0.01f, 0.01f, 5.0f, "%.2f");
+			Row::sliderFloat("Water Bed Roughness##tlwe", &e.waterBedRoughness, 0.0f, 1.0f);
+		}
+		EditorWidgets::checkbox("Close Water Bed on Erase##tlwe", &e.waterCloseBed);
 	}
 	if (e.tool >= 0)
 	{
@@ -841,7 +842,11 @@ void drawModeTab(AppContext& ctx, int tab)
 	}
 	if (e.tool == 7)
 	{
+		static const char* const kShapes[] = { "Circle", "Rectangle" };
+		Row::combo("Mountain Shape##tlwe", &e.mountainShape, kShapes, 2);
 		Row::dragFloat("Mountain Height##tlwe", &e.mountainHeight, 1.0f, -2000.0f, 2000.0f, "%.0f m");
+		Row::inputInt("Mountain Seed##tlwe", &e.mountainSeed);
+		if (EditorWidgets::button("New Mountain Seed##tlwe")) e.mountainSeed = static_cast<int>(std::random_device{}() & 0x7FFFFFFF);
 		Row::sliderFloat("Mountain Ridges##tlwe", &e.mountainRidges, 0.0f, 1.0f);
 		Row::sliderFloat("Mountain Erosion##tlwe", &e.mountainErosion, 0.0f, 1.0f);
 		Row::sliderInt("Mountain Terraces##tlwe", &e.mountainTerraces, 0, 32);
@@ -905,23 +910,29 @@ void moveEditTo(uint64_t position)
 static void growMountain(AppContext& ctx, EditState& e)
 {
 	HE::LandscapeEditSession* session = e.session.get();
+	// Circle: the press is the centre, the release the rim. Rectangle: the two are opposite corners.
 	const glm::dvec3 delta = e.mountainEndWS - e.rampFrom;
-	const double radius = std::sqrt(delta.x * delta.x + delta.z * delta.z);
-	if (radius < 1.0) return;   // a click, not a drag: grows nothing, as on the single landscape
-	if (!session->focus(e.rampFrom.x, e.rampFrom.z, radius))
+	const bool rect = e.mountainShape == 1;
+	const glm::dvec3 mid = rect ? 0.5 * (e.rampFrom + e.mountainEndWS) : e.rampFrom;
+	const double circle = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+	const double rx = rect ? std::abs(delta.x) * 0.5 : circle, rz = rect ? std::abs(delta.z) * 0.5 : circle;
+	if (std::min(rx, rz) < 1.0) return;   // a click, not a drag: grows nothing, as on the single landscape
+	if (!session->focus(mid.x, mid.z, std::max(rx, rz)))
 	{
 		e.status = "That area is too large for one Mountain (try a smaller drag).";
 		e.statusError = true;
 		return;
 	}
 	TerrainGenerate::Area area;
-	area.centerX = static_cast<float>(e.rampFrom.x - session->centre().x);
-	area.centerZ = static_cast<float>(e.rampFrom.z - session->centre().z);
-	area.radiusX = area.radiusZ = static_cast<float>(radius);
+	area.centerX = static_cast<float>(mid.x - session->centre().x);
+	area.centerZ = static_cast<float>(mid.z - session->centre().z);
+	area.radiusX = static_cast<float>(rx);
+	area.radiusZ = static_cast<float>(rz);
 	TerrainGenerate::Params mp;
 	mp.maxHeight = e.mountainHeight;
 	mp.falloff = e.falloff;
-	mp.seed = e.mountainSeed++;
+	mp.seed = static_cast<uint32_t>(e.mountainSeed);   // the shown seed: the same drag with the same seed is the same mountain
+	e.mountainSeed = (e.mountainSeed + 1) & 0x7FFFFFFF; // and the next one differs unless the seed is typed back
 	mp.ridges = e.mountainRidges;
 	mp.erosion = e.mountainErosion;
 	mp.terraces = e.mountainTerraces;
@@ -1092,7 +1103,7 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		static const char* const kStrokeLabels[] = { "Sculpt Landscape", "Sculpt Landscape", "Sculpt Landscape", "Sculpt Landscape", "Paint Landscape",
 		                                              "Sculpt Landscape", "Sculpt Landscape", "Generate Mountain", "Place Landscape Stamp", "Paint Foliage",
 		                                              "Paint Water" };
-		if (ctx.undoSys) ctx.undoSys->snapshotNow(e.tool == 10 && io.KeyCtrl ? "Erase Water" : kStrokeLabels[std::clamp(e.tool, 0, 10)]);
+		if (ctx.undoSys) ctx.undoSys->snapshotNow(e.tool == 10 && e.waterErase != io.KeyCtrl ? "Erase Water" : kStrokeLabels[std::clamp(e.tool, 0, 10)]);
 		session->beginStroke();
 		e.stroke = true;
 		e.flattenTo = static_cast<float>(groundH(p.x, p.z));
@@ -1133,9 +1144,15 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		wp.radius = e.radius;
 		wp.falloff = e.falloff;
 		wp.amount = std::clamp(e.strength * dt * 6.0f, 0.0f, 1.0f);
-		wp.erase = invert;
+		wp.erase = e.waterErase != invert;
+		wp.levelFromGround = e.waterLevelFromGround;
+		wp.level = e.waterLevel;   // the region terrain's heights are absolute metres
+		wp.levelOffset = e.waterLevelOffset;
 		wp.dig = e.waterDig;
 		wp.digDepth = e.waterDepth;
+		wp.bedSlope = e.waterBedSlope;
+		wp.bedRoughness = e.waterBedRoughness;
+		wp.closeBed = e.waterCloseBed;
 		if (!e.waterStroke.active) WB::begin(e.waterStroke, tc, lx, lz, wp);
 		if (e.waterStroke.active) WB::dab(e.waterStroke, tc, lx, lz, wp);
 		break;
@@ -1144,7 +1161,7 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	{
 		// Foliage: the single landscape's density brush. On one layer's own mask in the tiles (the landscape entity's
 		// FoliageComponent, the layer picked in the tab; its mask id is given out at its first stroke), or with "All Layers" on the
-		// one mask every layer shares. Erases; Ctrl grows back.
+		// one mask every layer shares. Pulls toward the target density (0 by default: thins out); Ctrl grows back.
 		const float amount = std::clamp(e.strength * dt * 6.0f, 0.0f, 1.0f);
 		HE::LandscapeFoliageMask* own = nullptr;
 		if (e.foliageLayer >= 0)
@@ -1159,13 +1176,13 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		{
 			mask.maskRes = own->side;
 			mask.densityMask = std::move(own->density);
-			FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, amount, invert ? 1.0f : 0.0f);
+			FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, amount, invert ? 1.0f : e.foliageTarget);
 			own->density = std::move(mask.densityMask);
 			break;
 		}
 		mask.maskRes = session->foliageRes();
 		mask.densityMask = std::move(session->foliageDensity());
-		FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, amount, invert ? 1.0f : 0.0f);
+		FoliagePaint::paint(mask, tc, lx, lz, e.radius, e.falloff, amount, invert ? 1.0f : e.foliageTarget);
 		session->foliageDensity() = std::move(mask.densityMask);
 		break;
 	}

@@ -816,3 +816,159 @@ TEST_CASE("landscape mode on tiles: the Mountain tool grows a formation in the d
 	world.setLandscapeRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
 }
+
+TEST_CASE("landscape mode on tiles: Mountain's seed and Rectangle shape, the Foliage target density, the Water brush's level and Erase switch")
+{
+	Harness h;
+	const fs::path dir = tempDir("brushrows");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "rows.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	const LWT::Brush defaults;
+	LWT::Brush& b = LWT::brush();
+	b = defaults;
+
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto frame = [&](float mx, float my, bool down) {
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(mx, my);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+		ImGui::NewFrame();
+		LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+		ImGui::EndFrame();
+	};
+	const float cx = float(W) * 0.5f, cy = float(H) * 0.5f;
+	const auto drag = [&](float dx, float dy) {
+		frame(cx, cy, false);
+		frame(cx, cy, true);
+		frame(cx + dx, cy + dy, true);
+		frame(cx + dx, cy + dy, false);
+	};
+	const auto hold = [&](int frames) {
+		frame(cx, cy, false);
+		for (int i = 0; i < frames; ++i) frame(cx, cy, true);
+		frame(cx, cy, false);
+	};
+	const auto groundNear1000 = [&] {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		float out = 0.0f;
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		REQUIRE(probe.heightAt(1000.0, 1000.0, out));
+		return out;
+	};
+	const auto edited = [&] { return rt.edits()->editedKeys().size(); };
+
+	// ── Mountain: the shown seed makes the mountain, and counts on by one ──
+	LWT::setTool(7);
+	b.mountainSeed = 7;
+	drag(20.0f, 0.0f);
+	const float first = groundNear1000();
+	CHECK(b.mountainSeed == 8);
+	REQUIRE(undo.undo());
+	const float flat = groundNear1000();
+	CHECK(first > flat + 10.0f);
+	b.mountainSeed = 7;
+	drag(20.0f, 0.0f);
+	CHECK(groundNear1000() == first);            // the same seed, the same drag: the same mountain
+	REQUIRE(undo.undo());
+	b.mountainSeed = 12345;
+	drag(20.0f, 0.0f);
+	CHECK(groundNear1000() != first);            // another seed is another mountain
+	REQUIRE(undo.undo());
+
+	// Rectangle: corner to corner. A drag along one axis has no area and grows nothing (as a Circle it is a radius, above).
+	b.mountainShape = 1;
+	drag(20.0f, 0.0f);
+	CHECK(edited() == 0);
+	REQUIRE(undo.undo());
+	drag(20.0f, 20.0f);
+	CHECK(edited() >= 1);
+	REQUIRE(undo.undo());
+	CHECK(edited() == 0);
+	b.mountainShape = 0;
+
+	// ── Foliage: the brush pulls the mask toward the target density, not always to nothing ──
+	const auto foliageMin = [&] {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		int low = 255;
+		for (uint8_t v : probe.foliageDensity()) low = std::min(low, static_cast<int>(v));
+		return low;
+	};
+	LWT::setTool(9);
+	b.strength = 5.0f;
+	b.foliageTarget = 0.5f;
+	hold(40);
+	const int half = foliageMin();
+	CHECK(half > 100);
+	CHECK(half < 150);
+	REQUIRE(undo.undo());
+	b.foliageTarget = 0.0f;
+	hold(40);
+	CHECK(foliageMin() < 20);
+	REQUIRE(undo.undo());
+
+	// ── Water: a typed level, and the Erase switch ──
+	const auto wetCells = [&](float* level) {
+		size_t wet = 0;
+		for (const HE::LandscapeTileKey& key : rt.edits()->editedKeys())
+		{
+			const HE::LandscapeTilePtr tile = rt.edits()->edited(key);
+			if (!tile || !tile->hasWater()) continue;
+			for (size_t i = 0; i < tile->waterCoverage.size(); ++i)
+			{
+				if (tile->waterCoverage[i] == 0) continue;
+				++wet;
+				if (level)
+					if (const HE::LandscapeWaterBody* body = rt.edits()->water()->find(tile->waterOwner[i])) *level = body->level;
+			}
+		}
+		return wet;
+	};
+	LWT::setTool(10);
+	b.waterLevelFromGround = false;
+	b.waterLevel = flat + 3.0f;
+	hold(20);
+	CHECK(undo.undoLabel() == "Paint Water");
+	float level = -1.0e9f;
+	const size_t painted = wetCells(&level);
+	CHECK(painted > 0);
+	CHECK(level == doctest::Approx(flat + 3.0f).epsilon(0.001));
+	b.waterErase = true;                         // the switch, without Ctrl
+	hold(40);
+	CHECK(undo.undoLabel() == "Erase Water");
+	CHECK(wetCells(nullptr) < painted);
+
+	b = defaults;
+	LWT::setRuntime(nullptr);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}

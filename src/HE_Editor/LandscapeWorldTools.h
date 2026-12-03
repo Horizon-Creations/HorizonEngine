@@ -1,6 +1,7 @@
 #pragma once
 #include <HorizonScene/HorizonWorld.h>   // Entity
 #include <HorizonScene/LandscapeTile.h>  // LandscapeGeometry
+#include <HorizonScene/WaterBrush.h>     // kDefaultBedSlope
 #include <functional>
 #include <string>
 
@@ -107,6 +108,33 @@ namespace LandscapeWorldTools
 	// The mode's current brush (drawModeTab's own numbering, Mountain is 7): drawModeTab sets it from its tab's picker; a
 	// headless witness or a test that drives brushInViewport directly without the picker sets it here instead.
 	void        setTool(int tool);
+	// The brush's settings as the mode's tabs show them. drawModeTab edits them; a test or a headless witness that drives
+	// brushInViewport without the panel sets them here.
+	struct Brush
+	{
+		float radius = 40.0f, falloff = 20.0f, strength = 0.5f;
+		int   layer = 0;
+		int   group = 0;                                           // Paint on a world with mixed texture groups: the group painted
+		int   foliageLayer = -1;                                   // Foliage: the layer whose own mask is painted; -1 = the mask of all layers
+		float foliageTarget = 0.0f;                                // Foliage: the density the brush pulls toward (0 thins out); Ctrl grows back to 1
+		float mountainHeight = 120.0f;
+		int   mountainSeed = 1;
+		int   mountainShape = 0;                                   // 0 Circle (centre out to the rim), 1 Rectangle (corner to corner)
+		float mountainRidges = 0.6f, mountainErosion = 0.4f;       // TerrainGenerate::Params: the realistic relief, on here by default
+		int   mountainTerraces = 0, mountainPaths = 0;
+		float mountainPathWidth = 4.0f;
+		bool  mountainSplines = true;                              // a spline entity per path
+		bool  waterErase = false;                                  // Water: the stroke erases (Ctrl turns it around)
+		bool  waterLevelFromGround = true;                         // the level is the ground under the stroke's first point plus the offset
+		float waterLevel = 0.0f;                                   // else this height, absolute metres
+		float waterLevelOffset = 0.3f;
+		bool  waterDig = false;
+		float waterDepth = 2.0f;
+		float waterBedSlope = HE::water::kDefaultBedSlope;
+		float waterBedRoughness = 0.0f;
+		bool  waterCloseBed = false;                               // erasing gives the dug ground back
+	};
+	Brush&      brush();
 	// The edit session's place in its strokes, kept with every entry of the editor's undo history (EditorUndo::setExternalState), so a
 	// stroke is one step of that history.
 	uint64_t    editPosition();

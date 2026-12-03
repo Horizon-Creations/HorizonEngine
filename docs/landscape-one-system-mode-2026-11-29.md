@@ -9,10 +9,10 @@ the tiles. Part 1 is done; the table says what is left.
 | Tool (old mode, TerrainTools.cpp) | On tiles | Missing |
 |---|---|---|
 | Sculpt Raise / Lower / Smooth / Flatten / Roughen / Ramp (inline loops, 1176-1370) | yes, through `TerrainSculpt::apply` / `ramp` | rates may differ from the old inline code (not compared) |
-| Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | Rectangle shape (Circle only), the ground-following outline preview while dragging, manual Seed / New Seed |
+| Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | the ground-following outline preview while dragging (Rectangle, Seed and New Seed: done 3.12.) |
 | Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`) | turning the mix ON for an existing tile world (every tile's shares have to be written: a pack job), turning it off, Fill With Layer, gap filling between frames, the share bars |
-| Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | target density, Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution |
-| Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig | level from ground or a number, offset, bed slope and roughness, close bed, an Erase toggle, grid resolution, tessellation |
+| Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution (target density: done 3.12.) |
+| Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig | grid resolution, tessellation (level from ground or a number, offset, bed slope and roughness, close bed, Erase: done 3.12.) |
 | Lakes and bodies (2317-2630) | none in the UI (`LandscapeEditSource::water()` holds the table) | bodies list, To Lake / Detach / Select Spline (`WaterLake` takes a terrain Entity), per-body Physics / Fog / Waves / Caustics, Clear All Water |
 | Heightmap import that replaces the ground (2892-3003) | only the Stamp entity | Apply / Import file onto existing tiles |
 | Setup: material, texture group, Apply Group Meshes / Foliage, resets, resolutions (1713-1916) | the Details section has pack, streaming, far image | everything else |
