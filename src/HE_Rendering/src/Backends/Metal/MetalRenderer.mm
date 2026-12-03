@@ -21,6 +21,7 @@
 #include <HorizonRendering/WorldPreviewGrid.h>    // shared world-preview ground + grid
 #include <HorizonRendering/SkyEnvBake.h>      // shared CPU sky bake for the IBL ambient cubemap
 #include <JobSystem/JobSystem.h>              // parallel_for — the bake is per-row parallel
+#include <HorizonRendering/CloudDeck.h>       // which transparent draws lie behind the 3D cloud deck
 #include <HorizonRendering/SkyFrameParams.h>  // HE::SkyFrameParams / BuildSkyFrameParams (folds in CloudWindVector)
 #include <chrono>
 #include <HorizonRendering/SkyNoise3D.h>      // HE::BuildSkyNoise3D
@@ -5156,7 +5157,7 @@ float cloudFieldDensity(float3 pos, float baseY, float thick, float nscale, floa
 float3 applyClouds3D(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, float time,
                      float coverage, float3 sunColor, float3 wind, float4 drift, float cloudH,
                      float cloudFluffiness, float cloudDensity, float quality, bool lowRes,
-                     float3 cloudTint, float2 fragCoord,
+                     float3 cloudTint, float2 fragCoord, float surfaceT,
                      texture3d<float> noiseTex, sampler noiseSamp, thread float& outT)
 {
 	outT = 1.0;
@@ -5177,9 +5178,18 @@ float3 applyClouds3D(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, f
 	float baseY = cloudH;                         // ABSOLUTE world altitude of the deck
 	float maxDist = cloudH * 60.0;                // fade clouds beyond this (∝ altitude)
 	float tNear, tFar;
+	// surfaceT: distance to the opaque surface behind this pixel (cloudGeoFragment), 1e30 on a sky
+	// pixel. The surface ends the march, and the deck's backdrop fills (a deck that runs on to
+	// infinity) count in front of it only by the slab crossed. Mirrors gCloudSurfaceT in SkyShaderSource.h.
+	const bool surfaceHit = surfaceT < 1.0e20;
 	if (!cloudSlabRange(camPos, dir, baseY, baseY + thick, maxDist, tNear, tFar))
+	{
+		if (surfaceHit) return baseSky;
 		return overcastBand(baseSky, ov * smoothstep(-0.01, 0.01, dir.y), dir, sunDir, sunColor,
 		                    cloudTint, deck3DXZ(camPos, dir, cloudH, wind, drift, time), outT);   // a missed ray is still under the deck
+	}
+	tFar = min(tFar, surfaceT);                   // the surface ends the ray
+	if (tFar <= tNear) return baseSky;            // the surface lies in front of the whole slab
 
 	int   N  = int(clamp((tFar - tNear) / (thick * qStepF), qMinN, qMaxN));
 	float ds = (tFar - tNear) / float(N);
@@ -5286,6 +5296,9 @@ float3 applyClouds3D(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, f
 	// Overcast: the deck stands in where the horizon fade cleared it, and at full coverage
 	// fills any thin spot, so the clouds cover the whole background.
 	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, cloudTint, deck3DXZ(camPos, dir, cloudH, wind, drift, time));
@@ -5311,7 +5324,7 @@ float3 applyClouds3D(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, f
 float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDir, float time,
                          float coverage, float3 sunColor, float3 wind, float4 drift, float cloudH,
                          float cloudFluffiness, float cloudDensity, float quality, bool lowRes,
-                         float3 cloudTint, float interSh, float evo, float2 fragCoord,
+                         float3 cloudTint, float interSh, float evo, float2 fragCoord, float surfaceT,
                          texture3d<float> noiseTex, sampler noiseSamp, thread float& outT)
 {
 	outT = 1.0;
@@ -5353,9 +5366,18 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 	float baseY = cloudH;                         // ABSOLUTE world altitude of the deck
 	float maxDist = cloudH * 60.0;
 	float tNear, tFar;
+	// surfaceT: distance to the opaque surface behind this pixel (cloudGeoFragment), 1e30 on a sky
+	// pixel. The surface ends the march, and the deck's backdrop fills (a deck that runs on to
+	// infinity) count in front of it only by the slab crossed. Mirrors gCloudSurfaceT in SkyShaderSource.h.
+	const bool surfaceHit = surfaceT < 1.0e20;
 	if (!cloudSlabRange(camPos, dir, baseY - 0.12 * thick, baseY + thick, maxDist, tNear, tFar))
+	{
+		if (surfaceHit) return baseSky;
 		return overcastBand(baseSky, ov * smoothstep(-0.01, 0.01, dir.y), dir, sunDir, sunColor,
 		                    cloudTint, deck3DXZ(camPos, dir, cloudH, wind, drift, time), outT);   // a missed ray is still under the deck
+	}
+	tFar = min(tFar, surfaceT);                   // the surface ends the ray
+	if (tFar <= tNear) return baseSky;            // the surface lies in front of the whole slab
 
 	int   N  = int(clamp((tFar - tNear) / (thick * qStepF), qMinN, qMaxN));
 	float ds = (tFar - tNear) / float(N);
@@ -5580,6 +5602,9 @@ float3 applyClouds3DReal(float3 baseSky, float3 dir, float3 camPos, float3 sunDi
 	// Overcast: the deck stands in where the horizon fade cleared it, and at full coverage
 	// fills any thin spot, so the clouds cover the whole background.
 	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, cloudTint, deck3DXZ(camPos, dir, cloudH, wind, drift, time));
@@ -6328,18 +6353,18 @@ float4 cloudsDomeLT(float3 dir, float3 sunDir, float time, float coverage, float
 float4 clouds3DLT(float3 dir, float3 camPos, float3 sunDir, float time, float coverage,
                   float3 sunColor, float3 wind, float4 drift, float cloudH, float cloudFluffiness,
                   float cloudDensity, float quality, float3 cloudTint, float2 fragCoord,
-                  float style, float interSh, float evo,
+                  float style, float interSh, float evo, bool lowRes, float surfaceT,
                   texture3d<float> noiseTex, sampler noiseSamp)
 {
 	float3 hazeSky = skyColor(dir, sunDir);   // aerial-perspective reference (quarter-res ok)
 	float  T = 1.0;
 	float3 comp = (style > 0.5)
 		? applyClouds3DReal(hazeSky, dir, camPos, sunDir, time, coverage, sunColor, wind, drift,
-		                    cloudH, cloudFluffiness, cloudDensity, quality, /*lowRes=*/true, cloudTint,
-		                    interSh, evo, fragCoord, noiseTex, noiseSamp, T)
+		                    cloudH, cloudFluffiness, cloudDensity, quality, lowRes, cloudTint,
+		                    interSh, evo, fragCoord, surfaceT, noiseTex, noiseSamp, T)
 		: applyClouds3D(hazeSky, dir, camPos, sunDir, time, coverage, sunColor, wind, drift,
-		                cloudH, cloudFluffiness, cloudDensity, quality, /*lowRes=*/true, cloudTint,
-		                fragCoord, noiseTex, noiseSamp, T);
+		                cloudH, cloudFluffiness, cloudDensity, quality, lowRes, cloudTint,
+		                fragCoord, surfaceT, noiseTex, noiseSamp, T);
 	return float4(comp - hazeSky * T, T);     // recover L
 }
 
@@ -6357,9 +6382,35 @@ fragment float4 cloudFragment(SkyOut in [[stage_in]],
 		return clouds3DLT(dir, p.cameraPos.xyz, p.sunDir.xyz, p.params.z, p.params.y,
 		                  p.sunColor.xyz, p.wind.xyz, float4(p.drift.xyz, p.shape.x), p.cloud.x, p.cloud.z, p.cloud.y,
 		                  p.star2.y, p.cloudTint.xyz, in.position.xy,
-		                  p.neb2.y, p.neb2.z, p.neb2.w, noiseTex, noiseSamp);
+		                  p.neb2.y, p.neb2.z, p.neb2.w, /*lowRes=*/true, /*surfaceT=*/1.0e30, noiseTex, noiseSamp);
 	return cloudsDomeLT(dir, p.sunDir.xyz, p.params.z, p.params.y, p.sunColor.xyz, p.wind.xyz, p.drift,
 	                    p.cloudTint.xyz, p.cloud.y, p.star2.y, noiseTex, noiseSamp);
+}
+
+// Clouds in front of the opaque geometry (MetalRenderer::EncodeFogApplyAndReopen, cloudMode 1).
+// The sky pass only fills the pixels the geometry left at depth 1, so its clouds are a backdrop.
+// This draw covers the frame, discards those sky pixels, marches the slab up to each opaque
+// surface at full resolution and outputs (L, T); the blend (ONE, SRC_ALPHA) lays it over the lit
+// scene. Mirrors the uCloudGeoPass branch of kSkyFS's main().
+fragment float4 cloudGeoFragment(SkyOut in [[stage_in]],
+                                 constant SkyParams& p [[buffer(0)]],
+                                 texture3d<float> noiseTex [[texture(1)]],
+                                 sampler noiseSamp [[sampler(1)]],
+                                 depth2d<float> sceneDepth [[texture(2)]])
+{
+	const float sd = sceneDepth.read(uint2(in.position.xy));
+	if (sd >= 1.0) discard_fragment();
+	float4 wp1 = p.invViewProj * float4(in.ndc,  1.0, 1.0);
+	float4 wp0 = p.invViewProj * float4(in.ndc, -1.0, 1.0);
+	float3 dir = normalize(wp1.xyz / wp1.w - wp0.xyz / wp0.w);
+	// invViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj), GL clip z (the depth
+	// buffer's 0..1 is kMetalClipFix of it), so the unprojected point is relative to the camera.
+	float4 ws = p.invViewProj * float4(in.ndc, sd * 2.0 - 1.0, 1.0);
+	const float surfaceT = max(length(ws.xyz / ws.w), 1.0e-3);
+	return clouds3DLT(dir, p.cameraPos.xyz, p.sunDir.xyz, p.params.z, p.params.y,
+	                  p.sunColor.xyz, p.wind.xyz, float4(p.drift.xyz, p.shape.x), p.cloud.x, p.cloud.z, p.cloud.y,
+	                  p.star2.y, p.cloudTint.xyz, in.position.xy,
+	                  p.neb2.y, p.neb2.z, p.neb2.w, /*lowRes=*/false, surfaceT, noiseTex, noiseSamp);
 }
 
 // Crepuscular rays (god-rays). Cheap dome-cloud occlusion proxy: how much sunlight
@@ -6594,13 +6645,13 @@ fragment float4 skyFragment(SkyOut in [[stage_in]],
 		float3 comp = applyClouds3DReal(atmoBase, dir, p.cameraPos.xyz, p.sunDir.xyz, p.params.z,
 		                                p.params.y, p.sunColor.xyz, p.wind.xyz, float4(p.drift.xyz, p.shape.x), p.cloud.x, p.cloud.z,
 		                                p.cloud.y, p.star2.y, /*lowRes=*/false, p.cloudTint.xyz, p.neb2.z, p.neb2.w,
-		                                in.position.xy, noiseTex, noiseSamp, cloudT);
+		                                in.position.xy, /*surfaceT=*/1.0e30, noiseTex, noiseSamp, cloudT);
 		col = col * cloudT + (comp - atmoBase * cloudT);
 	}
 	else if (p.cameraPos.w > 0.5)
 		col = applyClouds3D(col, dir, p.cameraPos.xyz, p.sunDir.xyz, p.params.z, p.params.y,
 		                    p.sunColor.xyz, p.wind.xyz, p.drift, p.cloud.x, p.cloud.z, p.cloud.y, p.star2.y,
-		                    /*lowRes=*/false, p.cloudTint.xyz, in.position.xy, noiseTex, noiseSamp, cloudT);
+		                    /*lowRes=*/false, p.cloudTint.xyz, in.position.xy, /*surfaceT=*/1.0e30, noiseTex, noiseSamp, cloudT);
 	else
 		col = applyClouds(col, dir, p.sunDir.xyz, p.params.z, p.params.y, p.sunColor.xyz, p.wind.xyz, p.drift,
 		                  p.cloudTint.xyz, p.cloud.y, p.star2.y, /*lowRes=*/false, noiseTex, noiseSamp, cloudT);
@@ -6865,7 +6916,9 @@ struct TPDraw { UnlitUniforms u; void* vbuf; void* ibuf; NSUInteger indexCount; 
                 // Section draw: byte offset into the index buffer (0 = from the
                 // start, which is every whole-mesh draw). Trailing + defaulted so
                 // the positional initialisers stay as they are.
-                NSUInteger indexOffset = 0; };
+                NSUInteger indexOffset = 0;
+                // Wholly behind the 3D cloud deck (HE::transparentBehindClouds): drawn before the clouds over the geometry.
+                bool behindClouds = false; };
 
 // The index range a DrawCall covers on the mesh it ends up drawing. A whole-mesh
 // draw (indexCount 0 — every one-section mesh, every draw before sections
@@ -7450,6 +7503,7 @@ void MetalRenderer::Shutdown()
 	if (m_skyReflCube)          { CFBridgingRelease(m_skyReflCube);          m_skyReflCube = nullptr; }
 	m_skyReflValid = false;
 	if (m_cloudPipeline)        { CFBridgingRelease(m_cloudPipeline);        m_cloudPipeline = nullptr; }
+	if (m_cloudGeoPipeline)     { CFBridgingRelease(m_cloudGeoPipeline);     m_cloudGeoPipeline = nullptr; }
 	if (m_cloudShadowPipeline)  { CFBridgingRelease(m_cloudShadowPipeline);  m_cloudShadowPipeline = nullptr; }
 	DestroyCloudShadowTarget();
 	DestroyFogTargets();
@@ -7836,6 +7890,8 @@ void MetalRenderer::CollectRibbonDraws(std::vector<TPDraw>& out, const glm::mat4
 			const glm::vec3 c = rb.worldBounds.isValid() ? rb.worldBounds.center() : cameraPos;
 			t.distSq  = glm::dot(c - cameraPos, c - cameraPos);
 			t.prio    = RenderSorter::materialSortPriority(m_contentManager, rb.materialAssetId);
+			t.behindClouds = rb.worldBounds.isValid()
+				&& HE::transparentBehindClouds(GetEnvironment(), cameraPos.y, rb.worldBounds.min.y, rb.worldBounds.max.y);
 
 #if defined(HE_HAVE_SHADERC)
 			// Custom material: the BLENDED pipeline variant, same as a translucent
@@ -8205,6 +8261,19 @@ void MetalRenderer::CreateScenePipeline()
 			throw std::runtime_error(std::string("MetalRenderer: cloud pipeline creation failed: ")
 				+ (skyError ? [[skyError localizedDescription] UTF8String] : "unknown"));
 		m_cloudPipeline = (void*)CFBridgingRetain(cloudPso);
+
+		// ── Clouds over the opaque geometry (full-res (L, T) blended over the HDR colour, no depth) ──
+		cloudDesc.fragmentFunction = [skyLib newFunctionWithName:@"cloudGeoFragment"];
+		cloudDesc.colorAttachments[0].blendingEnabled             = YES;
+		cloudDesc.colorAttachments[0].sourceRGBBlendFactor        = MTLBlendFactorOne;
+		cloudDesc.colorAttachments[0].destinationRGBBlendFactor   = MTLBlendFactorSourceAlpha;   // rgb = L + dst * T
+		cloudDesc.colorAttachments[0].sourceAlphaBlendFactor      = MTLBlendFactorZero;
+		cloudDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;           // alpha untouched
+		id<MTLRenderPipelineState> cloudGeoPso = [device newRenderPipelineStateWithDescriptor:cloudDesc error:&skyError];
+		if (!cloudGeoPso)
+			throw std::runtime_error(std::string("MetalRenderer: cloud-geometry pipeline creation failed: ")
+				+ (skyError ? [[skyError localizedDescription] UTF8String] : "unknown"));
+		m_cloudGeoPipeline = (void*)CFBridgingRetain(cloudGeoPso);
 
 		// ── Cloud-shadow pipeline (world-region cloud transmittance → R8, no depth) ──
 		MTLRenderPipelineDescriptor* csDesc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -14621,16 +14690,27 @@ void MetalRenderer::EncodeFogVolume(void* cmdBufPtr, float aspect)
 // Ends the scene encoder, runs the Apply pass over the HDR target and opens the encoder
 // the translucent tail continues in. Returns the new encoder (also kept, retained, in
 // m_fogSceneEncoder for EncodeFrame) or null when nothing was split.
+// The 3D clouds are composited over the opaque geometry on the main HDR frame only (EncodeScene with a
+// command buffer to split in): not in a raw capture, a preview, the sky cube bake or the cloud pre-pass.
+bool MetalRenderer::CloudsOverGeometryWanted() const
+{
+	return HE::cloudDeckActive(GetEnvironment()) && m_cloudGeoPipeline && m_noiseTexture
+	    && m_hdrColor && m_hdrDepth && !m_rawCapture;
+}
+
 void* MetalRenderer::EncodeFogApplyAndReopen(void* sceneEncoder, void* cmdBufPtr, void* scenePass,
-                                             int width, int height)
+                                             int width, int height, const void* cloudSkyParams, bool fogApply)
 {
 	(void)width; (void)height;
-	if (!m_fogApplyPipe || !m_fogIntegrated || !m_hdrColor || !m_hdrDepth || !m_skyEnvCube) return nullptr;
+	const bool fog    = fogApply && m_fogFrameActive && m_fogApplyPipe && m_fogIntegrated && m_skyEnvCube;
+	const bool clouds = cloudSkyParams && m_cloudGeoPipeline && m_noiseTexture;
+	if ((!fog && !clouds) || !m_hdrColor || !m_hdrDepth) return nullptr;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 	[(__bridge id<MTLRenderCommandEncoder>)sceneEncoder endEncoding];
 
 	// Apply: full-screen, colour only (the depth is a texture here, never an attachment —
 	// the scene encoder that rendered into it is over).
+	if (fog)
 	{
 		MTLRenderPassDescriptor* p = [MTLRenderPassDescriptor renderPassDescriptor];
 		p.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_hdrColor;
@@ -14644,6 +14724,27 @@ void* MetalRenderer::EncodeFogApplyAndReopen(void* sceneEncoder, void* cmdBufPtr
 		[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:0];
 		[enc setFragmentTexture:(__bridge id<MTLTexture>)m_skyEnvCube atIndex:1];
 		[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:1];
+		[enc setFragmentTexture:(__bridge id<MTLTexture>)m_hdrDepth atIndex:2];
+		[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[enc endEncoding];
+		++m_counters.draws;
+	}
+
+	// Clouds over the opaque geometry (cloudGeoFragment), after the fog: the Apply leaves the sky's
+	// clouds unfogged, so these are laid over the fogged surface, not fogged with it. Colour only,
+	// the depth as a texture, as for the Apply pass above.
+	if (clouds)
+	{
+		MTLRenderPassDescriptor* p = [MTLRenderPassDescriptor renderPassDescriptor];
+		p.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_hdrColor;
+		p.colorAttachments[0].loadAction  = MTLLoadActionLoad;
+		p.colorAttachments[0].storeAction = MTLStoreActionStore;
+		ftAttachPass((__bridge void*)p, "CloudsGeo");
+		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:p];
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_cloudGeoPipeline];
+		[enc setFragmentBytes:cloudSkyParams length:sizeof(HE::SkyFrameParams) atIndex:0];
+		[enc setFragmentTexture:(__bridge id<MTLTexture>)m_noiseTexture atIndex:1];
+		[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_noiseSampler atIndex:1];
 		[enc setFragmentTexture:(__bridge id<MTLTexture>)m_hdrDepth atIndex:2];
 		[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 		[enc endEncoding];
@@ -17787,6 +17888,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
+					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
 					if (cMaterialPipelineBlend)
 					{
@@ -17997,20 +18099,6 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	drawSky();
 	SamplePoint(renderEncoder, "Sky+Clouds");
 
-	// Volumetric fog: the seam between "opaque + sky" and "translucent". Metal cannot read
-	// the depth attachment inside the encoder that renders into it, so the scene encoder is
-	// ended here, the full-screen Apply pass runs on the HDR target (depth as a texture),
-	// and a second encoder (colour + depth Load) carries the translucent draws and the
-	// particles. The tail below already rebinds everything it needs per encoder.
-	if (m_fogFrameActive && fogCmdBuf && fogScenePass)
-	{
-		if (void* reopened = EncodeFogApplyAndReopen(renderEncoder, fogCmdBuf, fogScenePass, width, height))
-		{
-			renderEncoder = reopened;
-			encoder = (__bridge id<MTLRenderCommandEncoder>)reopened; // the drawSky / wire lambdas see this too
-		}
-	}
-
 	// Motion trails join the blended list here rather than getting a pass of
 	// their own: same vertex layout, same sort, same state. Collected AFTER the
 	// opaque loop so they cannot influence the shadow fit or the sort of anything
@@ -18021,12 +18109,23 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// sky. Back-to-front; depth-tested against the opaque geometry but no depth
 	// write (reuses the sky's LessEqual/no-write state). The sky pass clobbered the
 	// fragment bindings, so re-bind the scene's shadow/ambient/AO state + uniforms.
-	if (!transparent.empty())
+	// Farthest first (distSq = RenderSorter::backToFrontKey). Not stable — draws
+	// at exactly equal distance may come out in either order, as in every backend.
+	std::sort(transparent.begin(), transparent.end(),
+	          [](const TPDraw& a, const TPDraw& b) { return RenderSorter::blendedBefore(a.prio, a.distSq, b.prio, b.distSq); });
+	// The 3D clouds are composited over the opaque scene at the seam below and cannot see the
+	// transparent draws (no depth). The ones wholly behind the cloud deck (HE::transparentBehindClouds)
+	// are drawn before the seam, so the composite covers them; the rest after it, as before. Each
+	// group keeps its back-to-front order. Without the composite there is one group.
+	const bool cloudsGeo = fogCmdBuf && fogScenePass && CloudsOverGeometryWanted();
+	auto behindEnd = transparent.begin();
+	if (cloudsGeo)
+		behindEnd = std::stable_partition(transparent.begin(), transparent.end(), [&](const TPDraw& t) {
+			return t.behindClouds;
+		});
+	auto drawTransparent = [&](std::vector<TPDraw>::const_iterator first, std::vector<TPDraw>::const_iterator last)
 	{
-		// Farthest first (distSq = RenderSorter::backToFrontKey). Not stable — draws
-		// at exactly equal distance may come out in either order, as in every backend.
-		std::sort(transparent.begin(), transparent.end(),
-		          [](const TPDraw& a, const TPDraw& b) { return RenderSorter::blendedBefore(a.prio, a.distSq, b.prio, b.distSq); });
+		if (first == last) return;
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_sceneBlendPipeline];
 		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
 		[encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:0];
@@ -18041,8 +18140,9 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		BindMaterialPreambleSlots(renderEncoder, /*frameState=*/true);
 		void* tpBound = (__bridge void*)(__bridge id<MTLRenderPipelineState>)m_sceneBlendPipeline;
 		wire(true);
-		for (const TPDraw& t : transparent)
+		for (auto it = first; it != last; ++it)
 		{
+			const TPDraw& t = *it;
 			// Custom translucent materials bind their own blended pipeline + state; the
 			// engine's default blend PSO covers everything else. matLight@1 is still bound.
 			void* want = t.pipeline ? t.pipeline : (__bridge void*)(__bridge id<MTLRenderPipelineState>)m_sceneBlendPipeline;
@@ -18083,7 +18183,41 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 			m_counters.tris += static_cast<uint32_t>(t.indexCount / 3);
 		}
 		wire(false);
+	};
+	// The seam between "opaque + sky" and "translucent": the volumetric fog's Apply, then the clouds over
+	// the opaque geometry. Both read the scene depth, and Metal cannot read the depth attachment inside the
+	// encoder that renders into it, so the scene encoder is ended, the full-screen passes run on the HDR
+	// target (depth as a texture), and a new encoder (colour + depth Load) carries the translucent draws and
+	// the particles. One split; two only when draws behind the deck sit between the Apply and the clouds
+	// (they fog themselves, and the clouds have to cover them). The tail rebinds what it needs per encoder.
+	auto splitScene = [&](bool fogApply, bool clouds)
+	{
+		if (!(fogApply || clouds) || !fogCmdBuf || !fogScenePass) return;
+		// The sky draw's own constants (EncodeSky): same matrix, clock and camera.
+		HE::SkyFrameInputs cloudIn;
+		cloudIn.invViewProj    = skyInvViewProj;
+		cloudIn.sunDir         = sunDir;
+		cloudIn.cameraPos      = m_renderWorld.camera.position;
+		cloudIn.time           = skyClock;
+		cloudIn.hasMoonTexture = m_moonTexture != nullptr;
+		const HE::SkyFrameParams cloudParams = HE::BuildSkyFrameParams(env, cloudIn);
+		if (void* reopened = EncodeFogApplyAndReopen(renderEncoder, fogCmdBuf, fogScenePass, width, height,
+		                                             clouds ? &cloudParams : nullptr, fogApply))
+		{
+			renderEncoder = reopened;
+			encoder = (__bridge id<MTLRenderCommandEncoder>)reopened; // the drawSky / wire / drawTransparent lambdas see this too
+		}
+	};
+	const bool behindDeck = behindEnd != transparent.begin();
+	if (behindDeck)
+	{
+		splitScene(m_fogFrameActive, false);
+		drawTransparent(transparent.cbegin(), behindEnd);
+		splitScene(false, cloudsGeo);
 	}
+	else
+		splitScene(m_fogFrameActive, cloudsGeo);
+	drawTransparent(behindEnd, transparent.cend());
 	SamplePoint(renderEncoder, "Transparent");
 
 	// GPU weather particles: simulated by the compute pass (EncodeFrame), drawn here
@@ -19702,6 +19836,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
+					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)
 					{
 						t.pipeline = cMaterialPipelineBlend;
@@ -19722,6 +19857,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, 0.0f };
 					t.indexOffset = indexOffset;
+					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					t.pipeline = cMaterialPipeline; // may be null → built-in forward PBR
 					t.wpo      = cMaterialWpo;
 					if (cMaterialParams) t.params = *cMaterialParams;
@@ -20548,6 +20684,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			hdrPass.colorAttachments[0].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
 			hdrPass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;
 			hdrPass.depthAttachment.loadAction  = deferredActive ? MTLLoadActionLoad : MTLLoadActionClear;
+			// The clouds-over-geometry composite splits the scene encoder like the fog does (EncodeScene's seam).
+			const bool cloudsGeo = CloudsOverGeometryWanted();
 			// The depth-of-field and motion-blur passes SAMPLE this depth after
 			// the scene pass, so it has to reach memory when either is on. On a
 			// tile GPU DontCare means it never does (the first DoF frame read a
@@ -20562,7 +20700,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// the encoder that holds it ends there: it has to reach memory when the fog runs.
 			hdrPass.depthAttachment.storeAction = (m_dofEnabled || m_mbEnabled || TemporalActive()
 			                                       || underwaterPostWanted(m_renderWorld.underwaterCamera)
-			                                       || m_fogFrameActive)
+			                                       || m_fogFrameActive || cloudsGeo)
 			                                          ? MTLStoreActionStore
 			                                          : MTLStoreActionDontCare;
 			hdrPass.depthAttachment.clearDepth  = 1.0;
@@ -20581,7 +20719,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// With the fog on, the scene pass is TWO encoders (split after the sky): the pair
 			// spans both — start on this one, end on the reopened one — so "Scene" stays
 			// comparable to a fog-off capture; the Apply pass is its own "FogApply" row.
-			if (m_fogFrameActive)
+			if (m_fogFrameActive || cloudsGeo)
 			{
 				m_fogSceneTimerBase = ftBeginMulti("Scene");
 				ftAttachStart((__bridge void*)hdrPass, m_fogSceneTimerBase);
@@ -20633,8 +20771,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				HE_PROFILE_SCOPE_N("Metal::EncodeScene");
 				EncodeScene((__bridge void*)sceneEncoder, sceneW, sceneH, outW, outH,
 				            deferredActive ? &deferredFrame : nullptr,
-				            m_fogFrameActive ? (__bridge void*)cmdBuf : nullptr,
-				            m_fogFrameActive ? (__bridge void*)hdrPass : nullptr);
+				            (m_fogFrameActive || cloudsGeo) ? (__bridge void*)cmdBuf : nullptr,
+				            (m_fogFrameActive || cloudsGeo) ? (__bridge void*)hdrPass : nullptr);
 				// The fog split ended the first encoder: the translucent tail and everything
 				// after it (debug lines, endEncoding) belong to the one it reopened.
 				if (m_fogSceneEncoder)
