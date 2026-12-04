@@ -277,9 +277,12 @@ const std::vector<MatNodeDesc>& registry()
           { { "UV", F::Vec2, 0 }, { "Slice", F::Float, 0 }, { "Cell", F::Float, kMatBombDefaultCell },
             { "Groups", F::Float, 0 }, { "Variant", F::Float, 0 } },
           { { "RGB", F::Vec3, 0 }, { "A", F::Float, 0 } }, 3 },
+        // "Level" (appended, normal node only): wired, each hex's normal loses the map's own mean (its
+        // smallest mip level). A map that leans is otherwise lit differently in every turned hex. Needs a
+        // texture with a full mip chain: on a single level the mean is the texel and the normal comes out flat.
         { MatNodeType::NormalMapArrayBombSample, "Normal Map Array Bombing", "Texture",
           { { "UV", F::Vec2, 0 }, { "Slice", F::Float, 0 }, { "Cell", F::Float, kMatBombDefaultCell },
-            { "Groups", F::Float, 0 }, { "Variant", F::Float, 0 } },
+            { "Groups", F::Float, 0 }, { "Variant", F::Float, 0 }, { "Level", F::Float, 0 } },
           { { "N", F::Vec3, 0 } }, 4 },
 
         // ── v15: the hex grid as data, no texture — p[0] = Seed ──
@@ -1553,12 +1556,17 @@ HE_MG_NOINLINE bool emitBombNode(EmitCtx& c, const Scope& sc, const MatGraphNode
                 // the left in every hex; then the Normal Map node's frame.
                 c.usesNormalPerturb = true;
                 const float strength = n.p[3] > 0.0f ? n.p[3] : 1.0f;
+                const bool level = isArr && hasInput(sc, n, 5);
                 auto reads = [&](bool variant) {
                     std::string r;
                     for (int k = 0; k < 3; ++k)
                     {
-                        const std::string t = v + "_" + std::to_string(k);
-                        r += (variants ? "" : "vec3 ") + t + " = " + tap(k, variant) + ".xyz * 2.0 - 1.0; " + t
+                        const std::string t = v + "_" + std::to_string(k), i = std::to_string(k);
+                        r += (variants ? "" : "vec3 ") + t + " = " + tap(k, variant) + ".xyz * 2.0 - 1.0; ";
+                        if (level)   // the slice's mean: an lod past the last level reads the last one
+                            r += t + ".xy -= textureLod(" + sampler + ", vec3(" + g + "t" + i + ", "
+                               + (variant ? "float(" + v + "_s" + i + ")" : v + "_l") + "), 32.0).xy * 2.0 - 1.0; ";
+                        r += t
                            + ".xy = transpose(" + g + "r" + std::to_string(k) + ") * " + t + ".xy; ";
                     }
                     return r;
