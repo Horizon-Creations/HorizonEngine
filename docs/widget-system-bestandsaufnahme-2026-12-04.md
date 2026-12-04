@@ -90,8 +90,10 @@ Nicht-Panel-Quad korrekt zeichnet (nur der Bind in `WidgetManager.cpp:295` geles
 Projekt-Theme gewählt wird (in `ProjectSettingsPanel.cpp` kein Treffer, vermutlich `ThemeAssetPanel`).
 Wie viele bestehende Spiele-Widgets tatsächlich `themeRoles` tragen.
 
-**Entschieden:** nichts am Plan geändert. **Nur vorgeschlagen:** Schritte 6 bis 10 ersetzen durch
-(a) Slider `step` + vertikal, (b) Separator, (c) evtl. Kontextmenü; Schritte 11 bis 13 zu einem zusammenziehen.
+**Entschieden (Owner, 4.12.2026, Hive-Post 3121):** Schritte 6 bis 10 ersetzt durch 6 Slider `step` + vertikal,
+7 ProgressBar radial, 8 UI-Sounds am Element (Hover/Klick/Fokus), 9 Eingabe-Symbol-Element zur Input Action,
+10 Spiel-Bausteine in der Palette. Schritte 5 und 11 bis 14 inhaltlich gleich, im Hive mit Dateien und Abnahme.
+**Nur vorgeschlagen, nicht im Plan:** Separator, Kontextmenü als Element, Bindung ohne Graph, Safe-Area-Container.
 
 **Nachtrag Schritte 3+4 (gleicher Tag):** `projectSupportsThemes()` in `ProjectManager.h` (nach `ProjectData`)
 und `Hpak/ProjectConfig.h` (nach `ProjectConfig`). In Spiele-Projekten nicht mehr angeboten: „Theme" im
@@ -103,6 +105,6 @@ Screenshots). Bewusst offen gelassen: bestehende Theme-Assets bleiben in Spielen
 öffnbar, das Rollen-Menü je Property (`UIEditorPanel.cpp:1293`) bleibt, MCP `asset.create type=Theme` bleibt.
 
 **Nächste Schritte:**
-1. Owner entscheidet über den Ersatz für Schritte 6 bis 10 (steht im Hive, Post 3118).
+1. Die Schritte im Hive der Reihe nach (hive_steps 342), als nächstes Schritt 5:
 2. Schritt 5: `ScriptApi.cpp:390,410` und `GameApplication.cpp:953-962` nur bei `appMode`; Default-Theme bleibt.
    Test in `tests/test_ui_theme.cpp`: Spiele-Widget mit `themeRoles` sieht vorher wie nachher aus.
