@@ -1013,6 +1013,8 @@ void drawModeTab(AppContext& ctx, int tab)
 			Row::sliderFloat("Water Bed Roughness##tlwe", &e.waterBedRoughness, 0.0f, 1.0f);
 		}
 		EditorWidgets::checkbox("Close Water Bed on Erase##tlwe", &e.waterCloseBed);
+		EditorWidgets::checkbox("Water Flow From Slope##tlwe", &e.waterFlowFromSlope);
+		EditorWidgets::checkbox("Water Follows Slope##tlwe", &e.waterFollowSlope);
 		drawTileWaterBodies(ctx);
 	}
 	if (e.tool >= 0)
@@ -1381,6 +1383,8 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		wp.bedSlope = e.waterBedSlope;
 		wp.bedRoughness = e.waterBedRoughness;
 		wp.closeBed = e.waterCloseBed;
+		wp.autoFlow = e.waterFlowFromSlope;
+		wp.followSlope = e.waterFollowSlope;
 		if (!e.waterStroke.active) WB::begin(e.waterStroke, tc, lx, lz, wp);
 		if (e.waterStroke.active) WB::dab(e.waterStroke, tc, lx, lz, wp);
 		break;

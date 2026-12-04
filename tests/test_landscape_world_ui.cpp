@@ -967,6 +967,19 @@ TEST_CASE("landscape mode on tiles: Mountain's seed and Rectangle shape, the Fol
 	CHECK(undo.undoLabel() == "Erase Water");
 	CHECK(wetCells(nullptr) < painted);
 
+	// The stream switches reach the brush, and what they make of the body is in the water table (version 2 carries it).
+	REQUIRE(undo.undo());
+	REQUIRE(undo.undo());
+	b.waterErase = false;
+	b.waterLevelFromGround = true;
+	b.waterFollowSlope = true;
+	b.waterFlowFromSlope = true;
+	hold(20);
+	bool stream = false, flowAuto = false;
+	for (const HE::LandscapeWaterBody& body : rt.edits()->water()->bodies) { stream = stream || body.stream; flowAuto = flowAuto || body.flowAuto; }
+	CHECK(stream);
+	CHECK(flowAuto);
+
 	b = defaults;
 	LWT::setRuntime(nullptr);
 	world.setLandscapeRuntime(nullptr);
