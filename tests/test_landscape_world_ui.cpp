@@ -660,6 +660,28 @@ TEST_CASE("landscape mode on tiles: the mode's panel shows its five tabs and the
 	world.setLandscapeRuntime(&rt);
 	const he_ui::Image sculpt = modeShot();
 	dump(sculpt, "landscape_mode_tiles_sculpt.bmp");
+	// The other four tabs, each clicked on the strip and shot, then back to Sculpt for the stroke below.
+	{
+		ImGuiIO& io = ImGui::GetIO();
+		const auto clickTab = [&](int tab) {
+			io.AddMousePosEvent((float(tab) + 0.5f) * float(W) / 5.0f, 47.0f);
+			io.AddMouseButtonEvent(0, true);
+			modeShot();
+			io.AddMouseButtonEvent(0, false);
+			modeShot();
+			io.AddMousePosEvent(-100.0f, -100.0f);
+			return modeShot();
+		};
+		const char* names[] = { "landscape_mode_tiles_paint.bmp", "landscape_mode_tiles_foliage.bmp", "landscape_mode_tiles_water.bmp",
+		                        "landscape_mode_tiles_setup.bmp" };
+		for (int t = 1; t <= 4; ++t)
+		{
+			const he_ui::Image tab = clickTab(t);
+			dump(tab, names[t - 1]);
+			CHECK(tab.rgba != sculpt.rgba);
+		}
+		CHECK(clickTab(0).rgba == sculpt.rgba);
+	}
 	// the brush rows are there: the picture below the tab strip is another one
 	int changed = 0;
 	for (int y = 60; y < 400; ++y)
