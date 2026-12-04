@@ -111,13 +111,12 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 	// Retaken for Thema 357, which did change every graph's text on purpose: two more varyings in the
 	// header (vWorldLo / vWorldHi), one more argument (the origin's hex) on the bombing helpers, and the
 	// normal frame's position derivatives from vWorldLo.
-	// Retaken again for the bent hex cells (heBombWarp in the bombing helpers): the bombed text only.
 	for (const bool plain : { false, true })
 	{
 		CAPTURE(plain);
 		const HE::MatShaderGen gen = HE::generateFragment(makeArrayGraph(plain));
 		const uint64_t h = fnv1a(gen.glsl + "\n//GB\n" + gen.glslGBuffer);
-		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x200617833b7a0a10ULL));
+		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));
 		CHECK(gen.glsl.find("heBombGridV") == std::string::npos);
 		CHECK(gen.glsl.find("heBombTapV") == std::string::npos);
 	}
@@ -179,7 +178,22 @@ TEST_CASE("The auto landscape graph reads variants: 27 hex reads, one variant gr
 	// pixel still runs one of them outside a patch edge): 9 read sets in the text instead of 5.
 	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 162u);
 	CHECK(countOf(lit.glsl, "_V == 1) {") == 27u);
-	CHECK(countOf(lit.glsl, "_s0))") == 27u);
+	CHECK(countOf(lit.glsl, "_s0))") == 36u);   // 27 taps + the 9 normal reads' mean (Level)
+	// Level: every bombed normal read takes its slice's mean off each hex (9 reads x 3 hexes, V = 1 and V > 1 text).
+	CHECK(countOf(lit.glsl, ", 32.0).xy * 2.0 - 1.0;") == 54u);
+	// Every bombed read is pinned to a variant (no draw per hex: that was the hexagons on the ground), turned
+	// per hex, and the normal ones levelled (a leaning map lit every turned hex differently).
+	for (const HE::MatGraphNode& n : g.nodes)
+	{
+		const bool normal = n.type == HE::MatNodeType::NormalMapArrayBombSample;
+		if (!normal && n.type != HE::MatNodeType::TextureArrayBombSample) continue;
+		bool variant = false, level = false;
+		for (const HE::MatGraphLink& l : g.links)
+			if (l.dstNode == n.id) { variant = variant || l.dstPin == 4; level = level || l.dstPin == 5; }
+		CHECK(variant);
+		CHECK(level == normal);
+		CHECK(n.p[0] == 1.0f);
+	}
 	CHECK(countOf(lit.glsl, "heBombGridV(") == 6u);    // the definition and one call per read set: grass, dirt and the three rock sizes (five seeds)
 	CHECK(lit.glsl.find("heBombGrid(n") == std::string::npos);
 	for (const char* seed : { ", 11u, n", ", 23u, n", ", 37u, n" })

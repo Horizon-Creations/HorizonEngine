@@ -224,15 +224,15 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
             const int b = w.node(bombed, 2);
             MatGraphNode* bn = r.graph.findNode(b);
             bn->s = path;
-            // No turn per hex, only the offset: these normal maps do not average to straight up, and a turned
-            // hex turns that lean with it, so every hex is lit differently (light and dark patches on a slope).
-            bn->p[0] = 0.0f;
             bn->p[2] = static_cast<float>(seed);
             r.graph.connect(uv, 0, b, 0);
             r.graph.connect(slice, 0, b, 1);
             r.graph.connect(pCell, 0, b, 2);
             r.graph.connect(groups, 0, b, 3);
             if (variantC >= 0) r.graph.connect(variantC, 0, b, 4);
+            // Level: these normal maps do not average to straight up (the rock slices lean by up to 0.15), and a
+            // turned hex turns that lean with it, so every hex was lit differently: light and dark hexagons on a slope.
+            if (bombed == T::NormalMapArrayBombSample) r.graph.connect(groups, 0, b, 5);   // any wire switches it on
             // Compile-time choice: the untaken read is never emitted.
             const int sw = w.op(T::StaticSwitch, 2, { { b }, { p } });
             r.graph.findNode(sw)->s = kAutoLandscapeSwitchBombing;
@@ -585,33 +585,43 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     {
         // Small stones on gentle rock slopes, medium rock between, large rock on steep faces: two slope
         // ramps, small -> medium halfway between Rock Slope and Boulder Slope, medium -> large at Boulder
-        // Slope, both over Rock Blend. The weights come from the slope alone (no height bias), so each
-        // size's read can sit behind an If on an upper bound of its own weight: its ramp's range widened
-        // by 0.01 (a float rounding margin; a read that is not needed costs nothing but time), and only
-        // where rock can show at all (rockCan, which includes paint). The size is a property of the
-        // slope, so painted rock gets it the same way.
+        // Slope, both over Rock Blend. Each size's read sits behind an If on an upper bound of its own
+        // weight: its ramp's range widened by the largest height bias plus 0.01 (a float rounding margin;
+        // a read that is not needed costs nothing but time), and only where rock can show at all (rockCan,
+        // which includes paint). The size is a property of the slope, so painted rock gets it the same way.
         const int half2    = w.constF(0.5f, 4);
-        const int eps      = w.constF(0.01f, 4);
+        const int eps0     = w.constF(0.01f, 4);
         const int midSum   = w.op(T::Add, 4, { { pRockSlope }, { pBoulderSlope } });
         const int midSlope = w.op(T::Multiply, 4, { { midSum }, { half2 } });
-        const int tMid     = w.ramp(midSlope, pRockBlend, { rockSlopeIn }, 4);
-        const int tBig     = w.ramp(pBoulderSlope, pRockBlend, { rockSlopeIn }, 4);
+        // Which size shows is not the slope line either: a second, finer noise moves it (inside the rock an
+        // offset is fine, there is no flat ground to keep clean), and the two rocks' height maps bend the
+        // edge like every other transition (heightBias), so the larger rock's blocks stand out of the smaller.
+        const int sizeWob  = w.op(T::Multiply, 4, { { w.op(T::Subtract, 4, { { worldFbm(7.0f) }, { halfC } }) },
+                                                    { w.op(T::Multiply, 4, { { pBreakup }, { w.constF(0.3f, 4) } }) } });
+        const int sizeIn   = w.op(T::Add, 4, { { rockSlopeIn }, { sizeWob } });
+        const int biasMax  = w.op(T::Multiply, 4, { { pHeight }, { pRockBlend } });
+        const int eps      = w.op(T::Add, 4, { { eps0 }, { biasMax } });   // the gates' margin: rounding + the largest bias
         // Small stones: until the medium ramp has closed.
         const int midEnd   = w.op(T::Add, 4, { { w.op(T::Add, 4, { { midSlope }, { pRockBlend } }) }, { eps } });
-        const int smallCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Less, 4, { { rockSlopeIn }, { midEnd } }) } });
+        const int smallCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Less, 4, { { sizeIn }, { midEnd } }) } });
         // Medium: from where the medium ramp opens until the large one has closed.
         const int midBeg   = w.op(T::Subtract, 4, { { midSlope }, { eps } });
         const int bigEnd   = w.op(T::Add, 4, { { w.op(T::Add, 4, { { pBoulderSlope }, { pRockBlend } }) }, { eps } });
         const int mediumCan = w.op(T::And, 4, { { rockCan },
-            { w.op(T::And, 4, { { w.op(T::Greater, 4, { { rockSlopeIn }, { midBeg } }) },
-                                { w.op(T::Less, 4, { { rockSlopeIn }, { bigEnd } }) } }) } });
+            { w.op(T::And, 4, { { w.op(T::Greater, 4, { { sizeIn }, { midBeg } }) },
+                                { w.op(T::Less, 4, { { sizeIn }, { bigEnd } }) } }) } });
         // Large: from where the large ramp opens.
         const int bigBeg   = w.op(T::Subtract, 4, { { pBoulderSlope }, { eps } });
-        const int largeCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Greater, 4, { { rockSlopeIn }, { bigBeg } }) } });
+        const int largeCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Greater, 4, { { sizeIn }, { bigBeg } }) } });
         gate(rockSmall,  smallCan,  4);
         gate(rockMedium, mediumCan, 4);
         gate(rockLarge,  largeCan,  4);
+        const int tMid = w.ramp(midSlope, pRockBlend, { w.op(T::Add, 4, { { sizeIn },
+                             { heightBias(rockMedium.height, 2, rockSmall.height, 2, pRockBlend, 4) } }) }, 4);
         const Surface sm = blend({ rockSmall.albedo, rockSmall.normal, rockSmall.mask }, rockMedium, tMid, 4);
+        const int smSplit = w.op(T::SplitRGBA, 4, { { sm.mask } });
+        const int tBig = w.ramp(pBoulderSlope, pRockBlend, { w.op(T::Add, 4, { { sizeIn },
+                             { heightBias(rockLarge.height, 2, smSplit, 2, pRockBlend, 4) } }) }, 4);
         const Surface sl = blend(sm, rockLarge, tBig, 4);
         rock.albedo = sl.albedo;
         rock.normal = sl.normal;

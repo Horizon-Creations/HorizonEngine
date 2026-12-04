@@ -264,9 +264,12 @@ const std::vector<MatNodeDesc>& registry()
           { { "UV", F::Vec2, 0 }, { "Slice", F::Float, 0 }, { "Cell", F::Float, kMatBombDefaultCell },
             { "Groups", F::Float, 0 }, { "Variant", F::Float, 0 } },
           { { "RGB", F::Vec3, 0 }, { "A", F::Float, 0 } }, 3 },
+        // "Level" (appended, normal node only): wired, each hex's normal loses the map's own mean (its
+        // smallest mip level). A map that leans is otherwise lit differently in every turned hex. Needs a
+        // texture with a full mip chain: on a single level the mean is the texel and the normal comes out flat.
         { MatNodeType::NormalMapArrayBombSample, "Normal Map Array Bombing", "Texture",
           { { "UV", F::Vec2, 0 }, { "Slice", F::Float, 0 }, { "Cell", F::Float, kMatBombDefaultCell },
-            { "Groups", F::Float, 0 }, { "Variant", F::Float, 0 } },
+            { "Groups", F::Float, 0 }, { "Variant", F::Float, 0 }, { "Level", F::Float, 0 } },
           { { "N", F::Vec3, 0 } }, 4 },
 
         // ── v15: the hex grid as data, no texture — p[0] = Seed ──
@@ -1515,12 +1518,17 @@ HE_MG_NOINLINE bool emitBombNode(EmitCtx& c, const Scope& sc, const MatGraphNode
                 // the left in every hex; then the Normal Map node's frame.
                 c.usesNormalPerturb = true;
                 const float strength = n.p[3] > 0.0f ? n.p[3] : 1.0f;
+                const bool level = isArr && hasInput(sc, n, 5);
                 auto reads = [&](bool variant) {
                     std::string r;
                     for (int k = 0; k < 3; ++k)
                     {
-                        const std::string t = v + "_" + std::to_string(k);
-                        r += (variants ? "" : "vec3 ") + t + " = " + tap(k, variant) + ".xyz * 2.0 - 1.0; " + t
+                        const std::string t = v + "_" + std::to_string(k), i = std::to_string(k);
+                        r += (variants ? "" : "vec3 ") + t + " = " + tap(k, variant) + ".xyz * 2.0 - 1.0; ";
+                        if (level)   // the slice's mean: an lod past the last level reads the last one
+                            r += t + ".xy -= textureLod(" + sampler + ", vec3(" + g + "t" + i + ", "
+                               + (variant ? "float(" + v + "_s" + i + ")" : v + "_l") + "), 32.0).xy * 2.0 - 1.0; ";
+                        r += t
                            + ".xy = transpose(" + g + "r" + std::to_string(k) + ") * " + t + ".xy; ";
                     }
                     return r;
@@ -2701,7 +2709,8 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "    invmax *= dot(cross(dp1, dp2), N) < 0.0 ? -1.0 : 1.0;\n"
             "    return normalize(mat3(T * invmax, B * invmax, N) * mapN); }\n";
     if (c.usesBombGrid || c.usesBombGridV || c.usesBombCells)
-        // The hash both bombing helpers draw their numbers from.
+        // The hash both bombing helpers draw their numbers from. A graph that uses
+        // only the texture nodes gets exactly the text it always had.
         src +=
             "uvec3 heBombHash(ivec2 cell, uint seed) {\n"
             "    uvec3 v = uvec3(uvec2(cell), seed) * 1664525u + 1013904223u;\n"
@@ -2719,20 +2728,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "    vec2 kf = floor(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y));\n"
             "    vec2 cen = vec2(kf.x + 0.5 * kf.y, 0.8660254 * kf.y) * size;\n"
             "    k = ivec2(kf); q = fract(cen);\n"
-            "    return o - cen; }\n"
-            // The skewed grid coordinate, pushed around by a smooth noise (two lattice points per hex, numbers from
-            // the same integer hash, `ko` keeps it continuous across a two-part uv): the cells the grids below cut
-            // are bent out of shape, so a texture whose light and dark areas make one hex differ from the next
-            // shows as irregular patches, not as hexagons. Only which hex a pixel belongs to moves; the taps
-            // keep the true uv, so the texture itself is not distorted.
-            "vec2 heBombWarp(vec2 sk, ivec2 ko, uint seed) {\n"
-            "    vec2 p = sk * 2.0; vec2 pf = floor(p); vec2 u = p - pf; u = u * u * (3.0 - 2.0 * u);\n"
-            "    ivec2 pi = ivec2(pf) + 2 * ko; uint sd = seed ^ 2654435769u;\n"
-            "    vec2 a = vec2(heBombHash(pi, sd).xy >> 8u);\n"
-            "    vec2 b = vec2(heBombHash(pi + ivec2(1, 0), sd).xy >> 8u);\n"
-            "    vec2 c = vec2(heBombHash(pi + ivec2(0, 1), sd).xy >> 8u);\n"
-            "    vec2 d = vec2(heBombHash(pi + ivec2(1, 1), sd).xy >> 8u);\n"
-            "    return sk + (mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * (1.0 / 16777216.0) - 0.5) * 0.8; }\n";
+            "    return o - cen; }\n";
     if (c.usesBombCells)
         // Bombing Cells: the hex grid of heBombGrid below without the texture. The
         // three hexes under the pixel come out in the SAME order as heBombGrid's
@@ -2744,7 +2740,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "                 out vec3 rb, out vec3 rc, ivec2 ko) {\n"
             "    float size = max(cell, 0.001);\n"
             "    vec2 st = uv / size;\n"
-            "    vec2 sk = heBombWarp(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y), ko, seed);\n"
+            "    vec2 sk = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);\n"
             "    vec2 bf = floor(sk); vec2 f = sk - bf; float fz = 1.0 - f.x - f.y;\n"
             "    float s = step(0.0, -fz); float s2 = 2.0 * s - 1.0;\n"
             "    ivec2 b = ivec2(bf) + ko; int si = int(s);\n"
@@ -2780,7 +2776,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "                out vec2 t1, out vec2 t2, out mat2 r0, out mat2 r1, out mat2 r2, out vec3 w, ivec2 ko) {\n"
             "    float size = max(cell, 0.001);\n"
             "    vec2 st = uv / size;\n"
-            "    vec2 sk = heBombWarp(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y), ko, seed);\n"
+            "    vec2 sk = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);\n"
             "    vec2 bf = floor(sk); vec2 f = sk - bf; float fz = 1.0 - f.x - f.y;\n"
             "    float s = step(0.0, -fz); float s2 = 2.0 * s - 1.0;\n"
             "    ivec2 b = ivec2(bf); int si = int(s);\n"
@@ -2811,7 +2807,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "                 out uvec3 sel, ivec2 ko) {\n"
             "    float size = max(cell, 0.001);\n"
             "    vec2 st = uv / size;\n"
-            "    vec2 sk = heBombWarp(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y), ko, seed);\n"
+            "    vec2 sk = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);\n"
             "    vec2 bf = floor(sk); vec2 f = sk - bf; float fz = 1.0 - f.x - f.y;\n"
             "    float s = step(0.0, -fz); float s2 = 2.0 * s - 1.0;\n"
             "    ivec2 b = ivec2(bf); int si = int(s);\n"
