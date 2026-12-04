@@ -10,14 +10,14 @@ the tiles. Part 1 is done; the table says what is left.
 |---|---|---|
 | Sculpt Raise / Lower / Smooth / Flatten / Roughen / Ramp (inline loops, 1176-1370) | yes, through `TerrainSculpt::apply` / `ramp` | rates may differ from the old inline code (not compared) |
 | Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | nothing (Rectangle, Seed, New Seed and the area's outline while dragging: done 3.12.; a Rectangle fills the ellipse inside it, as the generator does) |
-| Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`) | turning the mix ON for an existing tile world (every tile's shares have to be written: a pack job), turning it off, Fill With Layer, gap filling between frames, the share bars |
-| Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution (target density: done 3.12.) |
-| Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig, level, offset, bed slope and roughness, close bed, Erase; Tessellation (4.12., in the bodies panel) | the Follow Slope / Flow From Slope rows of topic 232 (the table carries `stream` and `flowAuto`, the tile brush has no rows for them); the grid resolution is the pack's (no row on purpose) |
+| Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`); Fill World With Layer and Mix Texture Groups on / off are jobs over every tile (4.12.) | Clear Paint has no row of its own: it is Fill World With Layer on the first layer |
+| Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers; the layer rows (list, Add Foliage Layer, mesh, material, density), Erase Foliage Everywhere and Reset Foliage Mask (jobs) (4.12.) | mask resolution: a tile mask is made at the paint raster, no row |
+| Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig, level, offset, bed slope and roughness, close bed, Erase, Water Follows Slope, Water Flow From Slope, Tessellation (4.12.) | the grid resolution is the pack's (no row on purpose) |
 | Lakes and bodies (2317-2630) | yes (4.12.): the bodies list, To Lake / Detach / Select Spline, per-body Physics / Fog / Waves / Caustics, Clear All Water, and the Spline tool's lake rows, through `WaterLake`'s `TileGround` hook and the water table (version 2) | see "Lakes on tiles: known limits" in the 4.12. handoff |
-| Heightmap import that replaces the ground (2892-3003) | only the Stamp entity | Apply / Import file onto existing tiles |
-| Setup: material, texture group, Apply Group Meshes / Foliage, resets, resolutions (1713-1916) | the Details section has pack, streaming, far image | everything else |
+| Heightmap import that replaces the ground (2892-3003) | Import in the Details section (a pack made from the picture or the tile set) and the Stamp entity for a part of the ground | laying a picture over the WHOLE of an existing pack while keeping its paint and water: not built, nobody asked for it yet |
+| Setup: material, texture group, Apply Group Meshes / Foliage, resets, resolutions (1713-1916) | material and texture group in Details; Apply Group Meshes, the material's foliage set (Apply Foliage) and Mix Texture Groups in the Setup tab (4.12.) | Reset Sculpting (a tile world has no procedural ground under the strokes to go back to), the two resolutions (they are the pack's geometry) |
 | Create form + grid preview + framing (1403-1612, EditorApplication.cpp:4946) | Generate / Import / Migrate in the Details section | the form still creates a `TerrainComponent`; flip it last, with step 10 (tests that click Create, the tutorial, a project path for the pack, grid and framing at (0, 0)) |
-| Undo | yes: one editor step a stroke; a water-table edit is a step of the session too (4.12., `LandscapeEditSession::setWaterTable`) | setup edits (pack jobs) |
+| Undo | yes: one editor step a stroke; a water-table edit is a step of the session too (4.12.) | a job over every tile is not undoable (the session ends with the pack it replaces); the help of each says so |
 
 ## Group mix and the foliage layers' own masks stay (owner, 29.11.)
 
@@ -421,3 +421,33 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   terrain tools through a session region (`McpToolsTerrain.cpp`, 12 places), `World.Water.*` (`EngineApi.cpp`
   1483-1700), the Create flip. 3. step 11's table on mains at the next quiet moment (it does not depend on 8 / 10),
   then the owner's call. 4. step 16 on NN-WS03.
+
+## Handoff (step 8 closed: jobs over every tile, Setup and Foliage rows, 4.12.)
+
+- **Topic / step:** 355. Step 8 (1874) is **done** with this; 10 (1876), 11 (1877), 16 (1882) open.
+- **Commits:** `1cc6d4278` (jobs), `8961272e6` (stream switches), `92b0af3f8` (Setup), `eff467301` (Foliage rows) + this one.
+- **Done:**
+  - `LandscapeEdit.h/.cpp`: `landscapePackBakeEdits(pack, edits, error, change, progress)` is also a job over every tile;
+    the changes `landscapeFillLayerChange`, `landscapeFoliageMaskChange`, `landscapeGroupMixChange`,
+    `landscapeDryOwnerlessWaterChange`.
+  - `LandscapeWorldTools.cpp` `startPackJob(world, label, change, table, done)`: saves the edits, rewrites the pack beside
+    itself on the build thread from an overlay of its own, removes the edits file, `pump` runs `done` and opens the pack
+    again. While it runs `drawModeTab` shows a progress line and `brushInViewport` takes no stroke.
+  - Rows: Fill World With Layer (Paint), Erase Foliage Everywhere / Reset Foliage Mask and the layer rows (Foliage),
+    Water Follows Slope / Water Flow From Slope (Water), Apply Group Meshes / Apply Foliage / Mix Texture Groups (Setup);
+    Clear All Water starts the job that dries the tiles. `TerrainTools.cpp`: `applyGroupMeshesRow`, `foliageSetRows`,
+    `foliageLayerRows` are the old mode's rows as functions, used by both.
+- **Verified:** ctest 423/423, help audit green. `test_landscape_edit.cpp` "…a job over every tile" (fill with and
+  without mix, the mix on and off, the masks, drying, cancel leaves the pack); `test_landscape_world_ui.cpp` (the job end
+  to end on a generated pack: edits baked, file gone, runtime reopened, `done` only after the write; stream switches
+  reach the table; Setup and Foliage tabs draw). CI 47301208917 on `cb2ed7756`: Linux and lavapipe green, macOS and
+  Windows were still running.
+- **Not verified:** no row was clicked in the running editor; a job on a big world (one thread: about a tile decode and
+  encode each, see the `shortcut:` in `LandscapeEdit.h`); the mix switch with the real mix material on screen; that a far
+  image baked before a job is rebaked after it (the tiles' hashes change, not looked at); Windows replacing an open pack
+  from this path (the pack source opens with FILE_SHARE_DELETE, as for Generate).
+- **Left out on purpose** (table at the top): Reset Sculpting, the two resolution rows, a heightmap over an existing
+  pack, a Clear Paint row. Sculpt rates against the old inline loops were never compared.
+- **Next steps:** 1. step 10: `McpToolsTerrain.cpp` through a session region, `World.Water.*` in `EngineApi.cpp`
+  (`landOf` wants a `TerrainComponent`), the Create flip. 2. step 11's table on mains. 3. step 16 on NN-WS03 (offline
+  on 4.12.).
