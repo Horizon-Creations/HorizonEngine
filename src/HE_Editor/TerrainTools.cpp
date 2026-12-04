@@ -1838,6 +1838,106 @@ void foliageSetRows(AppContext& ctx, Entity terrainEnt, const MaterialAsset* lma
     }
 }
 
+// The Foliage tab's layer rows: the landscape entity's foliage layers (pick one, add one) and the picked layer's mesh, material
+// and density; without a Foliage component, the button that adds it. Returns the picked layer (null without a component).
+// Shared with the tile world's Foliage tab: the layers are the entity's, whatever its ground is.
+FoliageLayer* foliageLayerRows(AppContext& ctx, Entity terrainEnt)
+{
+    HE::Ed::Help::Scope helpScope("Landscape");
+    entt::registry& reg = ctx.world->registry();
+    FoliageComponent* folc = reg.try_get<FoliageComponent>(terrainEnt);
+    if (!folc)
+    {
+        // The layers are the terrain entity's own FoliageComponent - the same one
+        // "Add Component" in Details would put there.
+        dimText("This landscape has no foliage layer yet.");
+        if (EditorWidgets::primaryButton("Add Foliage Layer", ImVec2(-FLT_MIN, 0.0f)))
+        {
+            if (ctx.undoSys) ctx.undoSys->snapshotNow();
+            reg.emplace<FoliageComponent>(terrainEnt, FoliageComponent{});
+            ctx.world->markHierarchyDirty();
+        }
+        EditorWidgets::helpForLabel("Add Foliage Layer");
+        return nullptr;
+    }
+    // Which layer the brush paints: one row per kind of plant, the same
+    // list as the Foliage component's in Details, sharing its choice
+    // (FoliageComponent::activeLayer). The number is what it scattered.
+    sectionLabel("Layers");
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float rowH = ImGui::GetFrameHeight() * 1.2f;
+        const int   on   = static_cast<int>(folc->activeIndex());
+        for (int i = 0; i < static_cast<int>(folc->layers.size()); ++i)
+        {
+            const FoliageLayer& l = folc->layers[static_cast<size_t>(i)];
+            ImGui::PushID(i);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float  w = ImGui::GetContentRegionAvail().x;
+            if (ImGui::InvisibleButton("##follayer", ImVec2(w, rowH))) folc->activeLayer = i;
+            const bool hov = ImGui::IsItemHovered();
+            // The label is the layer's own name, so it is looked up by key.
+            EditorWidgets::helpForKey("Landscape/Foliage Layer");
+            if (i == on)
+            {
+                dl->AddRectFilled(p, ImVec2(p.x + w, p.y + rowH),
+                                  (ImGui::GetColorU32(ImGuiCol_ButtonActive) & 0x00FFFFFFu) | 0x30000000u, 5.0f);
+                dl->AddRect(p, ImVec2(p.x + w, p.y + rowH), ImGui::GetColorU32(ImGuiCol_ButtonActive), 5.0f);
+            }
+            else if (hov)
+                dl->AddRectFilled(p, ImVec2(p.x + w, p.y + rowH), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), 5.0f);
+            const float ty = p.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+            const std::string name = foliageLayerLabel(l, static_cast<size_t>(i));
+            // A hidden layer reads dimmed, as it is in the viewport.
+            dl->AddText(ImVec2(p.x + 8.0f, ty),
+                        ImGui::GetColorU32(l.visible ? ImGuiCol_Text : ImGuiCol_TextDisabled), name.c_str());
+            char count[24];
+            std::snprintf(count, sizeof(count), "%zu", l.cachedInstances.size());
+            const float countW = ImGui::CalcTextSize(count).x;
+            dl->AddText(ImVec2(p.x + w - countW - 8.0f, ty), ImGui::GetColorU32(ImGuiCol_TextDisabled), count);
+            ImGui::PopID();
+        }
+    }
+    if (folc->layers.size() < FoliageComponent::kMaxLayers)
+    {
+        if (EditorWidgets::button("Add Foliage Layer##more"))
+        {
+            if (ctx.undoSys) ctx.undoSys->snapshotNow("Add Foliage Layer");
+            folc->addLayer();
+        }
+        EditorWidgets::helpForLabel("Add Foliage Layer##more");
+    }
+    // The choice may have changed and the list may have grown (moving it).
+    FoliageLayer* fol = folc->active();
+
+    // What grows: the mesh and material live on the layer, and without a
+    // mesh the brush paints a mask nobody can see.
+    sectionLabel("Layer");
+    // In the label column, like the Density row under them.
+    EditorWidgets::Row::InlineLabels slotColumn;
+    if (EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
+            HE::AssetType::StaticMesh, "folmesh",
+            "(none \xe2\x80\x94 drop a mesh here)", "static mesh",
+            /*showClear=*/true) != EditorWidgets::SlotAction::None)
+        fol->dirty = true;
+    EditorWidgets::helpForKey("Foliage/Mesh");
+    if (EditorWidgets::assetDropSlot(ctx, "Material", fol->materialAssetId,
+            HE::AssetType::Material, "folmat",
+            "(none \xe2\x80\x94 the mesh's own)", "material",
+            /*showClear=*/true) != EditorWidgets::SlotAction::None)
+    {
+        fol->dirty = true;
+        if (ctx.renderer && fol->materialAssetId != HE::UUID{})
+            ctx.renderer->InvalidateMaterial(fol->materialAssetId);
+    }
+    EditorWidgets::helpForKey("Foliage/Material");
+    rowLabel("Density");
+    ImGui::DragFloat("##foliage_density", &fol->density, 0.01f, 0.001f, 10.0f, "%.3f /m\xc2\xb2");
+    EditorWidgets::helpForLabel("Density##foliage");
+    if (ImGui::IsItemDeactivatedAfterEdit()) fol->dirty = true;
+    return fol;
+}
+
 // ── Landscape tool panel (body of the "Landscape###Quick Settings" window) ───
 void renderPanel(AppContext& ctx)
 {
@@ -2529,97 +2629,11 @@ void renderPanel(AppContext& ctx)
             // ═════════════════════════ FOLIAGE ═══════════════════════════
             else if (s_landscapeFoliage)
             {
-                if (!folc)
+                fol  = foliageLayerRows(ctx, terrainEnt);
+                folc = reg.try_get<FoliageComponent>(terrainEnt);
+                if (fol)
                 {
-                    // The layers are the terrain entity's own FoliageComponent - the same one
-                    // "Add Component" in Details would put there.
-                    dimText("This landscape has no foliage layer yet.");
-                    if (EditorWidgets::primaryButton("Add Foliage Layer", ImVec2(-FLT_MIN, 0.0f)))
-                    {
-                        if (ctx.undoSys) ctx.undoSys->snapshotNow();
-                        reg.emplace<FoliageComponent>(terrainEnt, FoliageComponent{});
-                        ctx.world->markHierarchyDirty();
-                    }
-                    EditorWidgets::helpForLabel("Add Foliage Layer");
-                }
-                else
-                {
-                    // Which layer the brush paints: one row per kind of plant, the same
-                    // list as the Foliage component's in Details, sharing its choice
-                    // (FoliageComponent::activeLayer). The number is what it scattered.
-                    sectionLabel("Layers");
-                    {
-                        ImDrawList* dl = ImGui::GetWindowDrawList();
-                        const float rowH = ImGui::GetFrameHeight() * 1.2f;
-                        const int   on   = static_cast<int>(folc->activeIndex());
-                        for (int i = 0; i < static_cast<int>(folc->layers.size()); ++i)
-                        {
-                            const FoliageLayer& l = folc->layers[static_cast<size_t>(i)];
-                            ImGui::PushID(i);
-                            const ImVec2 p = ImGui::GetCursorScreenPos();
-                            const float  w = ImGui::GetContentRegionAvail().x;
-                            if (ImGui::InvisibleButton("##follayer", ImVec2(w, rowH))) folc->activeLayer = i;
-                            const bool hov = ImGui::IsItemHovered();
-                            // The label is the layer's own name, so it is looked up by key.
-                            EditorWidgets::helpForKey("Landscape/Foliage Layer");
-                            if (i == on)
-                            {
-                                dl->AddRectFilled(p, ImVec2(p.x + w, p.y + rowH),
-                                                  (ImGui::GetColorU32(ImGuiCol_ButtonActive) & 0x00FFFFFFu) | 0x30000000u, 5.0f);
-                                dl->AddRect(p, ImVec2(p.x + w, p.y + rowH), ImGui::GetColorU32(ImGuiCol_ButtonActive), 5.0f);
-                            }
-                            else if (hov)
-                                dl->AddRectFilled(p, ImVec2(p.x + w, p.y + rowH), ImGui::GetColorU32(ImGuiCol_FrameBgHovered), 5.0f);
-                            const float ty = p.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
-                            const std::string name = foliageLayerLabel(l, static_cast<size_t>(i));
-                            // A hidden layer reads dimmed, as it is in the viewport.
-                            dl->AddText(ImVec2(p.x + 8.0f, ty),
-                                        ImGui::GetColorU32(l.visible ? ImGuiCol_Text : ImGuiCol_TextDisabled), name.c_str());
-                            char count[24];
-                            std::snprintf(count, sizeof(count), "%zu", l.cachedInstances.size());
-                            const float countW = ImGui::CalcTextSize(count).x;
-                            dl->AddText(ImVec2(p.x + w - countW - 8.0f, ty), ImGui::GetColorU32(ImGuiCol_TextDisabled), count);
-                            ImGui::PopID();
-                        }
-                    }
-                    if (folc->layers.size() < FoliageComponent::kMaxLayers)
-                    {
-                        if (EditorWidgets::button("Add Foliage Layer##more"))
-                        {
-                            if (ctx.undoSys) ctx.undoSys->snapshotNow("Add Foliage Layer");
-                            folc->addLayer();
-                        }
-                        EditorWidgets::helpForLabel("Add Foliage Layer##more");
-                    }
-                    // The choice may have changed and the list may have grown (moving it).
-                    fol = folc->active();
-
-                    // What grows: the mesh and material live on the layer, and without a
-                    // mesh the brush paints a mask nobody can see.
-                    sectionLabel("Layer");
-                    // In the label column, like the Density row under them.
-                    EditorWidgets::Row::InlineLabels slotColumn;
-                    if (EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
-                            HE::AssetType::StaticMesh, "folmesh",
-                            "(none \xe2\x80\x94 drop a mesh here)", "static mesh",
-                            /*showClear=*/true) != EditorWidgets::SlotAction::None)
-                        fol->dirty = true;
-                    EditorWidgets::helpForKey("Foliage/Mesh");
-                    if (EditorWidgets::assetDropSlot(ctx, "Material", fol->materialAssetId,
-                            HE::AssetType::Material, "folmat",
-                            "(none \xe2\x80\x94 the mesh's own)", "material",
-                            /*showClear=*/true) != EditorWidgets::SlotAction::None)
-                    {
-                        fol->dirty = true;
-                        if (ctx.renderer && fol->materialAssetId != HE::UUID{})
-                            ctx.renderer->InvalidateMaterial(fol->materialAssetId);
-                    }
-                    EditorWidgets::helpForKey("Foliage/Material");
-                    rowLabel("Density");
-                    ImGui::DragFloat("##foliage_density", &fol->density, 0.01f, 0.001f, 10.0f, "%.3f /m\xc2\xb2");
-                    EditorWidgets::helpForLabel("Density##foliage");
-                    if (ImGui::IsItemDeactivatedAfterEdit()) fol->dirty = true;
-
+                    EditorWidgets::Row::InlineLabels slotColumn;   // as the layer's rows above have it
                     // Grow | Erase: one choice, one control.
                     sectionLabel("Mode");
                     {

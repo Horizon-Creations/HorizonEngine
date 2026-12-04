@@ -11,6 +11,7 @@
 #include "EditorUndo.h"
 #include <HorizonScene/Components/CameraComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
+#include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -1062,6 +1063,16 @@ TEST_CASE("landscape mode on tiles: the water table stands in as a terrain for t
 		LWT::drawModeTab(ctx, 4);
 		ImGui::End();
 		ImGui::Render();
+		// The Foliage tab: without a Foliage component the single landscape's "Add Foliage Layer" row, with one its layer rows.
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			ImGui::NewFrame();
+			ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+			LWT::drawModeTab(ctx, 2);
+			ImGui::End();
+			ImGui::Render();
+			if (pass == 0) world.registry().emplace<FoliageComponent>(land, FoliageComponent{});
+		}
 		tabShot();
 		const he_ui::Image with = tabShot();
 		dump(with, "landscape_tiles_water_bodies.bmp");

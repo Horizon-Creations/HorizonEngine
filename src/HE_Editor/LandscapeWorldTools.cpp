@@ -978,6 +978,18 @@ void drawModeTab(AppContext& ctx, int tab)
 		Row::combo("Foliage Layer##tlwe", &pick, items.data(), static_cast<int>(items.size()));
 		e.foliageLayer = pick - 1;
 		Row::sliderFloat("Foliage Target Density##tlwe", &e.foliageTarget, 0.0f, 1.0f);
+		// The layers themselves (add one, its mesh, material and density): the single landscape's rows, on this entity. Their
+		// pick and the brush's go together; "All Layers" above stays the brush's alone.
+		for (auto land : ctx.world->registry().view<LandscapeWorldComponent>())
+		{
+			auto* folc = ctx.world->registry().try_get<FoliageComponent>(land);
+			if (folc && e.foliageLayer >= 0) folc->activeLayer = e.foliageLayer;
+			const int before = folc ? static_cast<int>(folc->activeIndex()) : -1;
+			TerrainTools::foliageLayerRows(ctx, land);
+			folc = ctx.world->registry().try_get<FoliageComponent>(land);
+			if (folc && static_cast<int>(folc->activeIndex()) != before) e.foliageLayer = static_cast<int>(folc->activeIndex());
+			break;
+		}
 		ImGui::TextDisabled("The brush pulls the foliage toward the target density (0 thins it out); hold Ctrl to let it grow back fully.");
 		// The picked layer's mask over the whole world (All Layers: the one mask of all of them): jobs over every tile.
 		FoliageComponent* folOf = nullptr;

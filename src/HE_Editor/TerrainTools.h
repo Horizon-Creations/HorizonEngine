@@ -9,6 +9,7 @@ class  RenderWorld;
 namespace HE { struct UUID; }
 struct TerrainComponent;
 struct MaterialAsset;
+struct FoliageLayer;
 
 // ── Landscape (terrain) editing tools ────────────────────────────────────────
 // Everything the Landscape editor mode owns: the sculpt/paint/foliage brush
@@ -56,6 +57,9 @@ namespace TerrainTools
 	// texture group `group` (-1: greyed), and the material's foliage set with Apply Foliage (nothing without one).
 	void applyGroupMeshesRow(AppContext& ctx, Entity terrainEnt, int group);
 	void foliageSetRows(AppContext& ctx, Entity terrainEnt, const MaterialAsset* lmat);
+	// The Foliage tab's layer rows on the landscape entity (list, Add Foliage Layer, the picked layer's Mesh / Material / Density).
+	// Returns the picked layer, null while the entity has no Foliage component.
+	FoliageLayer* foliageLayerRows(AppContext& ctx, Entity terrainEnt);
 
 	// The two imports behind the block, without the widgets: pull the slotted
 	// texture asset into the heights, or read a file. Both take the undo
