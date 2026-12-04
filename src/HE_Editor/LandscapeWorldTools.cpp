@@ -57,7 +57,7 @@ namespace LandscapeWorldTools
 namespace
 {
 
-enum class Kind { Generate, Migrate, Import };
+enum class Kind { Generate, Migrate, Import, PackJob };
 
 struct State
 {
@@ -784,6 +784,56 @@ std::string saveEdits()
 	return e.runtime->edits()->save(HE::landscapeEditsFile(e.runtime->packFile()), &err) ? std::string() : err;
 }
 
+// A job over every tile of the open pack (Fill With Layer, the foliage masks' resets, drying water nobody owns): the pack is
+// written again beside itself with the edits and `change` in it, on the build thread, and opened again like a rebuilt pack.
+// The edits are saved first and the thread reads them from their file (an overlay of its own: the editor's is the main
+// thread's); once they are in the pack the file goes. `table` replaces the water table (null: as it is).
+// Not undoable: the session and its history end with the pack that is replaced.
+std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTileChange change, const HE::LandscapeWaterTable* table)
+{
+	EditState& e = es();
+	if (!e.runtime || !e.runtime->active() || !e.runtime->edits() || e.runtime->packFile().empty()) return "The tile landscape has no pack open.";
+	if (st().job.running()) return "A build is already running.";
+	Entity target = entt::null;
+	for (auto ent : world.registry().view<LandscapeWorldComponent>()) { target = ent; break; }
+	if (const std::string why = saveEdits(); !why.empty()) return "The edits could not be saved first: " + why;
+	const std::string pack = e.runtime->packFile().string();
+	const bool ownTable = table != nullptr || e.runtime->edits()->waterEdited();
+	const HE::LandscapeWaterTable water = table ? *table : e.runtime->edits()->water() ? *e.runtime->edits()->water() : HE::LandscapeWaterTable{};
+	return begin(world, target, world.registry().get<LandscapeWorldComponent>(target).pack, Kind::PackJob, label,
+	             [pack, change = std::move(change), water, ownTable](const HE::LandscapeBuildOptions& o) {
+		HE::LandscapeBuildResult r;
+		const auto t0 = std::chrono::steady_clock::now();
+		const fs::path editsFile = HE::landscapeEditsFile(pack);
+		{
+			auto base = HE::LandscapePackSource::open(pack, &r.error);
+			if (!base) return r;
+			r.tilesX = base->tilesX();
+			r.tilesZ = base->tilesZ();
+			base->heightRange(r.heightMinM, r.heightScaleM);
+			const uint64_t worldId = base->identity();
+			HE::LandscapeEditSource edits(std::move(base));
+			edits.setWorldId(worldId);
+			edits.loadFile(editsFile);
+			if (ownTable) edits.setWaterTable(water);
+			size_t done = 0;
+			const bool ok = HE::landscapePackBakeEdits(pack, edits, &r.error, change, [&](size_t d, size_t total) {
+				done = d;
+				return !o.progress || o.progress(d, total);
+			});
+			r.cancelled = !ok && r.error == "cancelled";
+			if (!ok) return r;
+			r.tilesWritten = done + 1;
+		}
+		std::error_code ec;
+		fs::remove(editsFile, ec);   // they are the pack's tiles now
+		r.packBytes = static_cast<uint64_t>(fs::file_size(pack, ec));
+		r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		r.ok = true;
+		return r;
+	});
+}
+
 #ifdef HE_IMGUI_ENABLED
 namespace
 {
@@ -825,8 +875,8 @@ void waterStandInDone(const TerrainComponent& tc)
 	after.tessellation = tc.water.tessellation;
 	bool changed = after.clipToGround != e.standInWas.clipToGround || after.shoreOvershoot != e.standInWas.shoreOvershoot
 	               || after.tessellation != e.standInWas.tessellation;
-	// shortcut: a row that leaves the table (Clear All Water) leaves its cells in the tiles without an owner, so they draw
-	// no water but stay in the pack; clearing them is a job over every tile (the pack jobs of step 8).
+	// A row that leaves the table leaves its cells in the tiles without an owner: they draw no water and their id is not given
+	// out again (LandscapeWaterTable::nextId). Clear All Water dries them with a job over every tile (drawTileWaterBodies).
 	for (auto it = after.bodies.begin(); it != after.bodies.end();)
 	{
 		const HE::water::Body* b = tc.water.findBody(it->id);
@@ -847,8 +897,25 @@ static void drawTileWaterBodies(AppContext& ctx)
 	const auto worlds = ctx.world->registry().view<LandscapeWorldComponent>();
 	TerrainComponent tc;
 	if (worlds.empty() || !waterStandIn(tc)) return;
+	const bool had = !tc.water.bodies.empty();
 	TerrainTools::drawWaterBodies(ctx, tc, worlds.front(), true);
 	waterStandInDone(tc);
+	// Clear All Water: the table is empty now, the cells are in every tile of the pack. A job dries them.
+	if (had && tc.water.bodies.empty())
+	{
+		const HE::LandscapeWaterTable* now = es().runtime->edits()->water();
+		const std::string why = startPackJob(*ctx.world, "Clearing the water", HE::landscapeDryOwnerlessWaterChange({}), now);
+		es().status = why;
+		es().statusError = !why.empty();
+	}
+}
+
+// What a job's start said ("" = it runs): shown under the tab like a save's result.
+static void packJobSaid(const std::string& why)
+{
+	EditState& e = es();
+	e.status = why;
+	e.statusError = !why.empty();
 }
 
 void drawModeTab(AppContext& ctx, int tab)
@@ -860,6 +927,12 @@ void drawModeTab(AppContext& ctx, int tab)
 	{
 		e.tool = -1;
 		ImGui::TextDisabled("The tile landscape has no pack open yet. Make or choose one in its Details section (select the landscape entity).");
+		return;
+	}
+	if (st().job.running())
+	{
+		// The pack is being written again: the brushes wait (brushInViewport), and so do the rows.
+		ImGui::TextDisabled("%s: %zu of %zu tiles. The brushes are back when it is done.", st().job.label().c_str(), st().job.done(), st().job.total());
 		return;
 	}
 	// Sculpt's own tools, in kToolNames' numbering (4 Paint Layer, 9 Foliage Mask and 10 Water are the other tabs).
@@ -899,6 +972,27 @@ void drawModeTab(AppContext& ctx, int tab)
 		e.foliageLayer = pick - 1;
 		Row::sliderFloat("Foliage Target Density##tlwe", &e.foliageTarget, 0.0f, 1.0f);
 		ImGui::TextDisabled("The brush pulls the foliage toward the target density (0 thins it out); hold Ctrl to let it grow back fully.");
+		// The picked layer's mask over the whole world (All Layers: the one mask of all of them): jobs over every tile.
+		FoliageComponent* folOf = nullptr;
+		FoliageLayer* picked = nullptr;
+		for (auto [ent, lwc, fol] : ctx.world->registry().view<LandscapeWorldComponent, FoliageComponent>().each())
+		{
+			folOf = &fol;
+			if (e.foliageLayer >= 0 && e.foliageLayer < static_cast<int>(fol.layers.size())) picked = &fol.layers[static_cast<size_t>(e.foliageLayer)];
+			break;
+		}
+		if (EditorWidgets::button("Erase Foliage Everywhere##tlwe"))
+		{
+			// A layer that was never painted gets its mask id here, as the brush's first stroke gives it one.
+			const uint8_t id = picked ? folOf->takeMaskId(*picked) : uint8_t{ 0 };
+			if (picked && id == 0) packJobSaid("This scene has used up its 255 foliage masks.");
+			else packJobSaid(startPackJob(*ctx.world, "Erasing the foliage mask", HE::landscapeFoliageMaskChange(id, 0), nullptr));
+		}
+		ImGui::SameLine();
+		ImGui::BeginDisabled(picked && picked->maskId == 0);   // never painted: nothing to reset
+		if (EditorWidgets::button("Reset Foliage Mask##tlwe"))
+			packJobSaid(startPackJob(*ctx.world, "Resetting the foliage mask", HE::landscapeFoliageMaskChange(picked ? picked->maskId : uint8_t{ 0 }, -1), nullptr));
+		ImGui::EndDisabled();
 	}
 	if (tab == 3) ImGui::TextDisabled("The brush paints water at the level of the ground where the stroke begins; hold Ctrl to erase.");
 	if (tab == 4)
@@ -950,6 +1044,11 @@ void drawModeTab(AppContext& ctx, int tab)
 		for (const std::string& n : names) items.push_back(n.c_str());
 		e.layer = std::clamp(e.layer, 0, static_cast<int>(items.size()) - 1);
 		Row::combo("Paint Layer##tlwe", &e.layer, items.data(), static_cast<int>(items.size()));
+		// Every tile of the world: a job, not a stroke (startPackJob).
+		ImGui::BeginDisabled(mixBase >= 0 && e.layer >= 8);   // a mixed world's layers 8-11 are the groups' shares
+		if (EditorWidgets::button("Fill World With Layer##tlwe"))
+			packJobSaid(startPackJob(*ctx.world, "Filling the world with the layer", HE::landscapeFillLayerChange(e.layer, mixBase >= 0), nullptr));
+		ImGui::EndDisabled();
 	}
 	if (e.tool == 7)
 	{
@@ -1078,7 +1177,8 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 	// in this mode: its panel is shown and its brush has the click, so this one stays out (one click, one brush).
 	const bool tilesTurn = e.tool >= 0 && ctx.world && ctx.editorConfig.mode == EditorMode::Landscape
 	                    && ctx.world->registry().view<TerrainComponent>().empty();
-	HE::LandscapeEditSession* session = tilesTurn ? sessionNow() : nullptr;
+	// A build replaces the pack under the session: a stroke painted meanwhile would be lost with it.
+	HE::LandscapeEditSession* session = tilesTurn && !st().job.running() ? sessionNow() : nullptr;
 	ImGuiIO& io = ImGui::GetIO();
 	const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) && !io.KeyAlt;
 	// The button came up, or the brush went away under a stroke: close it, whatever else this frame does. Mountain grows

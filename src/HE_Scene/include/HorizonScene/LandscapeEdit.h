@@ -155,7 +155,25 @@ bool landscapeWriteRegionTerrain(const TerrainComponent& terrain, const Landscap
 // what "bake the edits" and the export's copy do. Written beside and renamed over. `edits` must be an overlay of this pack's world.
 // shortcut: every unchanged tile is decoded once for its share of the coarse world (seconds for 100 km), hand the writer the stored samples
 // when that shows up in an export's time.
-bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSource& edits, std::string* error = nullptr);
+//
+// With `change` it is also a job over EVERY tile of the world (the Landscape mode's Fill With Layer, the foliage masks' resets,
+// drying water nobody owns): each tile is read as the overlay shows it and handed to `change`, which says whether it touched it
+// (level 0 only; the mips are made again here). Any thread; `edits` must then be an overlay nobody else writes. `progress`
+// gets (tiles done, tiles in all) and returns false to cancel, which leaves the pack as it was.
+// shortcut: one tile after the other on the calling thread (a tile is decoded and encoded again: about a minute per 10 000),
+// batch them on threads like buildPack when a world of that size is filled often.
+using LandscapeTileChange = std::function<bool(LandscapeTileKey, LandscapeTile&)>;
+bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSource& edits, std::string* error = nullptr,
+                            const LandscapeTileChange& change = {}, const std::function<bool(size_t, size_t)>& progress = {});
+
+// The changes the Landscape mode's rows ask for.
+//   Fill With Layer: every texel is `layer` alone. On a world with mixed texture groups the group shares (channels 8-11) stay.
+LandscapeTileChange landscapeFillLayerChange(int layer, bool groupMix);
+//   A foliage mask, the one of all layers (`maskId` 0) or a layer's own: `value` 0..255 fills it, < 0 takes it away (the layer
+//   grows everywhere again). A layer's own mask is made at `side` texels a tile when the tile has none (0: the paint raster).
+LandscapeTileChange landscapeFoliageMaskChange(uint8_t maskId, int value, int side = 0);
+//   Water cells whose owner is not one of `liveBodies` dry up (the cells a row left behind when it went from the water table).
+LandscapeTileChange landscapeDryOwnerlessWaterChange(std::vector<uint16_t> liveBodies);
 
 class LandscapeEditSession
 {

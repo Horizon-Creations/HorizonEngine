@@ -513,10 +513,86 @@ bool landscapeWriteRegionTerrain(const TerrainComponent& tc, const LandscapeGeom
 
 // ── bake into the pack ───────────────────────────────────────────────────────
 
-bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSource& edits, std::string* error)
+LandscapeTileChange landscapeFillLayerChange(int layer, bool groupMix)
+{
+	return [layer, groupMix](LandscapeTileKey, LandscapeTile& t) {
+		const int ch = t.geometry.channels;
+		if (layer < 0 || layer >= ch || t.weights.empty() || (groupMix && layer >= 8)) return false;
+		std::vector<uint8_t>& w = t.weights[0];
+		const int paint = groupMix ? std::min(ch, 8) : ch;   // the shares of a mixed world are not paint
+		bool changed = false;
+		for (size_t i = 0; i + static_cast<size_t>(ch) <= w.size(); i += static_cast<size_t>(ch))
+			for (int k = 0; k < paint; ++k)
+			{
+				const uint8_t want = k == layer ? 255 : 0;
+				changed = changed || w[i + static_cast<size_t>(k)] != want;
+				w[i + static_cast<size_t>(k)] = want;
+			}
+		return changed;
+	};
+}
+
+LandscapeTileChange landscapeFoliageMaskChange(uint8_t maskId, int value, int side)
+{
+	return [maskId, value, side](LandscapeTileKey, LandscapeTile& t) {
+		const uint8_t v = static_cast<uint8_t>(std::clamp(value, 0, 255));
+		if (maskId == 0)
+		{
+			// 255 everywhere and no mask are the same ground: keep the tile without the bytes.
+			std::vector<uint8_t> want;
+			if (value >= 0 && v != 255) want.assign(static_cast<size_t>(t.geometry.wTexels) * t.geometry.wTexels, v);
+			if (t.foliageDensity == want) return false;
+			t.foliageDensity = std::move(want);
+			return true;
+		}
+		auto it = std::find_if(t.foliageMasks.begin(), t.foliageMasks.end(), [&](const LandscapeFoliageMask& m) { return m.id == maskId; });
+		if (value < 0 || v == 255)
+		{
+			if (it == t.foliageMasks.end()) return false;
+			t.foliageMasks.erase(it);
+			return true;
+		}
+		if (it == t.foliageMasks.end())
+		{
+			LandscapeFoliageMask m;
+			m.id = maskId;
+			m.side = static_cast<uint16_t>(std::clamp(side > 0 ? side : t.geometry.wTexels, 1, 4096));
+			it = t.foliageMasks.insert(std::find_if(t.foliageMasks.begin(), t.foliageMasks.end(),
+			                                        [&](const LandscapeFoliageMask& o) { return o.id > maskId; }), std::move(m));   // ascending by id
+		}
+		std::vector<uint8_t> want(static_cast<size_t>(it->side) * it->side, v);
+		if (it->density == want) return false;
+		it->density = std::move(want);
+		return true;
+	};
+}
+
+LandscapeTileChange landscapeDryOwnerlessWaterChange(std::vector<uint16_t> liveBodies)
+{
+	std::sort(liveBodies.begin(), liveBodies.end());
+	return [live = std::move(liveBodies)](LandscapeTileKey, LandscapeTile& t) {
+		if (!t.hasWater()) return false;
+		bool changed = false, wet = false;
+		for (size_t i = 0; i < t.waterOwner.size(); ++i)
+		{
+			if (t.waterOwner[i] != 0 && !std::binary_search(live.begin(), live.end(), t.waterOwner[i]))
+			{
+				t.waterOwner[i] = 0;
+				t.waterCoverage[i] = 0;
+				changed = true;
+			}
+			wet = wet || t.waterOwner[i] != 0;
+		}
+		if (changed && !wet) { t.waterCoverage.clear(); t.waterOwner.clear(); }   // a dry tile carries no rasters
+		return changed;
+	};
+}
+
+bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSource& edits, std::string* error,
+                            const LandscapeTileChange& change, const std::function<bool(size_t, size_t)>& progress)
 {
 	const auto fail = [&](const std::string& why) { if (error) *error = why; return false; };
-	if (edits.editedKeys().empty() && edits.stampedKeys().empty()) return true;
+	if (!change && edits.editedKeys().empty() && edits.stampedKeys().empty()) return true;
 	const std::string tmp = packPath + ".bake.tmp";
 	std::error_code ec;
 	{
@@ -540,11 +616,20 @@ bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSour
 			{
 				const LandscapeTileKey key{ x, z };
 				// An edited or stamped tile as the overlay shows it (LandscapeEditSource::load lays the stamps over).
-				if (edits.edited(key) || (edits.stamped(key) && pack->has(key)))
+				const bool overlaid = edits.edited(key) || (edits.stamped(key) && pack->has(key));
+				if (progress && !progress(static_cast<size_t>(z) * pack->tilesX() + x, static_cast<size_t>(pack->tilesX()) * pack->tilesZ()))
+				{
+					std::filesystem::remove(tmp, ec);
+					return fail("cancelled");
+				}
+				if (overlaid || (change && pack->has(key)))
 				{
 					LandscapeTile t;
-					if (!edits.load(key, -1, t)) { std::filesystem::remove(tmp, ec); return fail("an edited tile cannot be read"); }
-					blob = encodeLandscapeTile(t);
+					if (!edits.load(key, -1, t)) { std::filesystem::remove(tmp, ec); return fail("a tile cannot be read"); }
+					const bool changed = change && change(key, t);
+					if (changed) t.buildMips();
+					if (!changed && !overlaid && !pack->readStored(key, blob)) { std::filesystem::remove(tmp, ec); return fail("a tile of the pack cannot be read"); }
+					if (changed || overlaid) blob = encodeLandscapeTile(t);
 				}
 				else if (!pack->has(key)) continue;
 				else if (!pack->readStored(key, blob)) { std::filesystem::remove(tmp, ec); return fail("a tile of the pack cannot be read"); }

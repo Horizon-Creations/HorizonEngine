@@ -1079,3 +1079,69 @@ TEST_CASE("landscape mode on tiles: the water table stands in as a terrain for t
 	LWT::setRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
 }
+
+TEST_CASE("landscape mode on tiles: a job over every tile (Fill World With Layer) bakes the edits into the pack, removes their file, and the runtime opens the pack again")
+{
+	Harness h;
+	const fs::path dir = tempDir("packjob");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 2;
+	const std::string packPath = (dir / "job.hlp").string();
+	REQUIRE(LWT::startGenerate(world, land, packPath, gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	const auto settle = [&] {
+		for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+		{
+			rt.update(world, 0.016f);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	};
+	settle();
+	REQUIRE(rt.active());
+
+	// An edit that is only in memory: a water table with one body. The job saves it first and bakes it in.
+	HE::LandscapeWaterTable table;
+	HE::LandscapeWaterBody lake;
+	lake.id = 2;
+	lake.level = 40.0f;
+	table.bodies.push_back(lake);
+	rt.edits()->setWaterTable(table);
+	REQUIRE(LWT::editsUnsaved());
+
+	REQUIRE(LWT::startPackJob(world, "Filling the world with the layer", HE::landscapeFillLayerChange(3, false), nullptr).empty());
+	CHECK(LWT::buildRunning());
+	CHECK(!LWT::startPackJob(world, "again", HE::landscapeFillLayerChange(1, false), nullptr).empty());   // one at a time
+	waitForBuild(world);
+	CHECK(!LWT::buildRunning());
+	CHECK(!fs::exists(HE::landscapeEditsFile(packPath)));
+	{
+		std::string err;
+		const auto pack = HE::LandscapePackSource::open(packPath, &err);
+		REQUIRE_MESSAGE(pack, err);
+		REQUIRE(pack->water());
+		CHECK(pack->water()->find(2));
+		HE::LandscapeTile t;
+		REQUIRE(pack->load({ 1, 1 }, -1, t));
+		const size_t ch = static_cast<size_t>(t.geometry.channels);
+		bool filled = true;
+		for (size_t i = 0; i + ch <= t.weights[0].size(); i += ch)
+			for (size_t k = 0; k < ch; ++k) filled = filled && t.weights[0][i + k] == (k == 3 ? 255 : 0);
+		CHECK(filled);
+	}
+	// The component was switched off and on (pump): the runtime lets go of the old file and opens the new one.
+	for (int i = 0; i < 10; ++i) { LWT::pump(world); rt.update(world, 0.016f); }
+	settle();
+	REQUIRE(rt.active());
+	CHECK(!LWT::editsUnsaved());
+	REQUIRE(rt.edits()->water());
+	CHECK(rt.edits()->water()->find(2));
+
+	LWT::setRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}

@@ -1505,3 +1505,104 @@ TEST_CASE("landscape edit: a water body's id is given out once; a row that left 
 	edits->setWaterTable(LandscapeWaterTable{});
 	CHECK(edits->water()->nextId == 8);
 }
+
+TEST_CASE("landscapePackBakeEdits with a change is a job over every tile: Fill With Layer, the foliage masks, drying water nobody owns; cancelling leaves the pack")
+{
+	ProceduralLandscapeParams p;
+	p.geometry.hCells = 32;
+	p.geometry.wTexels = 16;
+	p.geometry.channels = 12;
+	p.tilesX = p.tilesZ = 2;
+	const ProceduralLandscapeSource src(p);
+	const std::filesystem::path packFile = tempFile("job.bin");
+	const size_t cells = 16 * 16;
+	{
+		LandscapePackWriter w;
+		REQUIRE(w.begin(packFile.string(), src.geometry(), 2, 2, 3, 0.0f, 3000.0f));
+		for (int z = 0; z < 2; ++z)
+			for (int x = 0; x < 2; ++x)
+			{
+				LandscapeTile t = src.generate({ x, z });
+				// Shares on channels 8-11 (a mixed world), and water of two bodies in tile (1, 0).
+				for (size_t i = 0; i < cells; ++i) { t.weights[0][i * 12 + 9] = 200; t.weights[0][i * 12 + 0] = 255; }
+				if (x == 1 && z == 0)
+				{
+					t.waterCoverage.assign(cells, 0);
+					t.waterOwner.assign(cells, 0);
+					for (size_t i = 0; i < 10; ++i) { t.waterCoverage[i] = 255; t.waterOwner[i] = i < 5 ? 4 : 9; }
+				}
+				t.buildMips();
+				REQUIRE(w.add({ x, z }, encodeLandscapeTile(t)));
+			}
+		REQUIRE(w.finish());
+	}
+	std::string err;
+	const auto run = [&](const LandscapeTileChange& change, const std::function<bool(size_t, size_t)>& progress = {}) {
+		auto pack = LandscapePackSource::open(packFile.string(), &err);
+		REQUIRE_MESSAGE(pack, err);
+		const LandscapeEditSource edits(pack);
+		return landscapePackBakeEdits(packFile.string(), edits, &err, change, progress);
+	};
+	const auto tileOf = [&](LandscapeTileKey key) {
+		auto pack = LandscapePackSource::open(packFile.string(), &err);
+		REQUIRE_MESSAGE(pack, err);
+		LandscapeTile t;
+		REQUIRE(pack->load(key, -1, t));
+		return t;
+	};
+	const LandscapeTile before = tileOf({ 0, 1 });
+
+	// Cancelled at the first tile: the pack is what it was.
+	CHECK(!run(landscapeFillLayerChange(2, false), [](size_t, size_t) { return false; }));
+	CHECK(tileOf({ 0, 1 }) == before);
+
+	// Fill on a mixed world: layer 2 alone on the paint channels, the shares stay, the heights stay, the mips follow.
+	std::vector<LandscapeTile> was;
+	for (int i = 0; i < 4; ++i) was.push_back(tileOf({ i % 2, i / 2 }));
+	REQUIRE_MESSAGE(run(landscapeFillLayerChange(2, true)), err);
+	for (int z = 0; z < 2; ++z)
+		for (int x = 0; x < 2; ++x)
+		{
+			const LandscapeTile t = tileOf({ x, z });
+			const std::vector<uint8_t>& old = was[static_cast<size_t>(z * 2 + x)].weights[0];
+			bool right = true;
+			for (size_t i = 0; i < cells; ++i)
+				for (size_t k = 0; k < 12; ++k)
+					right = right && t.weights[0][i * 12 + k] == (k == 2 ? 255 : k >= 8 ? old[i * 12 + k] : 0);
+			CHECK(t.weights[0][9] == 200);
+			CHECK(right);
+			CHECK(t.weights[1][2] == 255);
+			CHECK(t.weights[1][0] == 0);
+		}
+	CHECK(tileOf({ 0, 1 }).heights == before.heights);
+	// Without a mix every channel is paint.
+	REQUIRE_MESSAGE(run(landscapeFillLayerChange(9, false)), err);
+	CHECK(tileOf({ 1, 1 }).weights[0][9] == 255);
+	CHECK(tileOf({ 1, 1 }).weights[0][2] == 0);
+
+	// Foliage: the one mask to zero and back to none; a layer's own mask made, then taken away.
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(0, 0)), err);
+	CHECK(tileOf({ 0, 0 }).foliageDensity == std::vector<uint8_t>(cells, 0));
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(0, -1)), err);
+	CHECK(tileOf({ 0, 0 }).foliageDensity.empty());
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(7, 0, 8)), err);
+	REQUIRE(tileOf({ 1, 1 }).foliageMask(7));
+	CHECK(tileOf({ 1, 1 }).foliageMask(7)->side == 8);
+	CHECK(tileOf({ 1, 1 }).foliageMask(7)->density == std::vector<uint8_t>(64, 0));
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(7, -1)), err);
+	CHECK(!tileOf({ 1, 1 }).foliageMask(7));
+
+	// Water: body 4 is gone from the table, 9 lives. Then nobody: the tile carries no rasters.
+	REQUIRE_MESSAGE(run(landscapeDryOwnerlessWaterChange({ 9 })), err);
+	{
+		const LandscapeTile t = tileOf({ 1, 0 });
+		REQUIRE(t.hasWater());
+		CHECK(t.waterOwner[0] == 0);
+		CHECK(t.waterCoverage[0] == 0);
+		CHECK(t.waterOwner[7] == 9);
+		CHECK(t.waterCoverage[7] == 255);
+	}
+	REQUIRE_MESSAGE(run(landscapeDryOwnerlessWaterChange({})), err);
+	CHECK(!tileOf({ 1, 0 }).hasWater());
+	std::filesystem::remove(packFile);
+}

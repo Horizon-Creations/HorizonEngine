@@ -8817,6 +8817,15 @@ namespace
 	{ "Tile Landscape/Paint Layer", "",
 	  "The ground layer the Paint brush paints, by the name the landscape's material gives it (Auto is the automatic ground of a texture group; the next four are the group's own surfaces). A material without a Landscape Layer Blend node shows the twelve layers as numbers.",
 	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Fill World With Layer", "",
+	  "Covers the whole world with the picked layer: every tile of the pack is written again, with the edits so far in it. This is a job with a progress line, not a brush stroke, and Undo does not take it back. On a world with mixed texture groups the groups' shares stay.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Erase Foliage Everywhere", "",
+	  "Sets the picked foliage layer's mask to zero over the whole world (All Layers: the mask every layer shares), so nothing grows until it is painted back in. A job over every tile of the pack; Undo does not take it back.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Reset Foliage Mask", "",
+	  "Throws the picked foliage layer's painted mask away over the whole world, so the layer grows everywhere its rules allow again. A job over every tile of the pack; Undo does not take it back.",
+	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Save Tile Edits", "",
 	  "Writes the edited tiles to the file beside the pack. Saving the scene does the same.",
 	  "", "editor#landscape-mode" },
@@ -9038,7 +9047,8 @@ namespace
 	{ "Landscape/Clear All Water", "",
 	  "Removes every body of water from the landscape — painted ponds and "
 	  "spline lakes alike. The ground is not touched, and the grid resolution "
-	  "stays. One undo step.",
+	  "stays. One undo step. On a tile world it is a job over every tile of "
+	  "the pack (the water's cells are in the tiles) and Undo does not take it back.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Physics##wphys", "Water Physics",
 	  "What this body of water does to a body in it: it lifts the light ones, "

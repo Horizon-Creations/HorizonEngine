@@ -1,5 +1,6 @@
 #pragma once
 #include <HorizonScene/HorizonWorld.h>   // Entity
+#include <HorizonScene/LandscapeEdit.h>  // LandscapeTileChange, LandscapeWaterTable
 #include <HorizonScene/LandscapeTile.h>  // LandscapeGeometry
 #include <HorizonScene/WaterBrush.h>     // kDefaultBedSlope
 #include <functional>
@@ -107,6 +108,9 @@ namespace LandscapeWorldTools
 	void        drawModeTab(AppContext& ctx, int tab);
 	// The tile world's water table as a stand-in terrain (bodies and field settings, no cells) for the single landscape's water
 	// panels, and what they changed back into the table as one step. False without an open pack.
+	// A job over every tile of the open pack: the pack is written again with the edits and `change` in it and opened again.
+	// "" or why it did not start. While it runs (buildRunning) the brushes wait.
+	std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTileChange change, const HE::LandscapeWaterTable* table);
 	bool        waterStandIn(TerrainComponent& tc);
 	void        waterStandInDone(const TerrainComponent& tc);
 	// The mode's current brush (drawModeTab's own numbering, Mountain is 7): drawModeTab sets it from its tab's picker; a
