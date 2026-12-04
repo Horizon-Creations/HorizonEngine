@@ -19053,3 +19053,46 @@ TEST_CASE("Click: an OnClicked that creates a widget leaves the clicked one rele
     wm.processPointer(400.0f, 400.0f, 200.0f, 200.0f, false, true);
     CHECK(created == 2);
 }
+
+// Thema 342: the material slot beyond Panel/Image/Button. Each of these draws
+// several quads, so the material goes on exactly ONE of them — the part that
+// carries the picture — and an element without a material draws what it drew.
+TEST_CASE("Material slot: ProgressBar, Slider and CheckBox put it on one quad")
+{
+    const HE::UUID mat{ 3, 5 };
+    const auto withMaterial = [&](HE::UIElement& e, const HE::UUID& m) {
+        std::vector<UIRenderObject> out;
+        e.render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, m, 1.0f, out);
+        int n = 0;
+        for (const UIRenderObject& o : out) if (o.materialAssetId == mat) ++n;
+        return std::pair<int, std::size_t>{ n, out.size() };
+    };
+    for (HE::UIWidgetType t : { HE::UIWidgetType::ProgressBar, HE::UIWidgetType::Slider,
+                                HE::UIWidgetType::CheckBox })
+    {
+        CAPTURE(std::string(HE::uiWidgetTypeName(t)));
+        auto e = HE::makeUIElement(t);
+        REQUIRE(e);
+        CHECK(e->hasMaterialSlot());
+        const auto [with, quadsWith] = withMaterial(*e, mat);
+        const auto [without, quadsWithout] = withMaterial(*e, HE::UUID{});
+        CHECK(with == 1);
+        CHECK(without == 0);
+        CHECK(quadsWith == quadsWithout);   // a material adds no quad
+    }
+    // The fill is the one that gets it: on a bar, the second quad (the first is the track).
+    HE::UIProgressBar bar;
+    std::vector<UIRenderObject> out;
+    bar.render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, mat, 1.0f, out);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].materialAssetId == HE::UUID{});
+    CHECK(out[1].materialAssetId == mat);
+    // The switch form of a checkbox puts it on the track, not the knob.
+    HE::UICheckBox sw;
+    sw.switchStyle = true;
+    out.clear();
+    sw.render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, mat, 1.0f, out);
+    REQUIRE(out.size() >= 2);
+    CHECK(out[0].materialAssetId == mat);
+    CHECK(out[1].materialAssetId == HE::UUID{});
+}

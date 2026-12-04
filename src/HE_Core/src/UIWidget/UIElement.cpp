@@ -1828,7 +1828,7 @@ void UICheckBox::applyAutoSize(float resolvedWidth, float fontScale)
 }
 
 void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                        const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                        const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     // The tick box is sized by the LABEL, not by the element: it used to be a
     // square as tall as the element, so a checkbox stretched over a whole side
@@ -1855,7 +1855,7 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         // this radius is a SHAPE, and a square switch is a checkbox that has
         // been stretched.
         const glm::vec4 track = checked ? checkColor : bc;
-        quad(out, px.x, by, ctrl, box, track, {}, box * 0.5f);
+        quad(out, px.x, by, ctrl, box, track, mat, box * 0.5f);
         const float inset = box * 0.14f;
         const float knob  = box - 2.0f * inset;
         const float kx = px.x + inset + (checked ? ctrl - box : 0.0f);
@@ -1867,7 +1867,7 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
     }
     else
     {
-        quad(out, px.x, by, box, box, bc, {}, roundedR(box, box, 4.0f));
+        quad(out, px.x, by, box, box, bc, mat, roundedR(box, box, 4.0f));
         if (checked)
         {
             const float inset = box * 0.22f;
@@ -1884,13 +1884,13 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
 // ── Slider ───────────────────────────────────────────────────────────────────
 
 void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                      const HE::UUID&, float, std::vector<UIRenderObject>& out) const
+                      const HE::UUID& mat, float, std::vector<UIRenderObject>& out) const
 {
     const float t = normalized();
     const float trackH = std::max(4.0f, px.h * 0.35f);
     const float trackY = px.y + (px.h - trackH) * 0.5f;
     quad(out, px.x, trackY, px.w,     trackH, trackColor, {}, trackH * 0.5f); // pill track
-    quad(out, px.x, trackY, px.w * t, trackH, fillColor,  {}, roundedR(px.w * t, trackH, trackH * 0.5f));
+    quad(out, px.x, trackY, px.w * t, trackH, fillColor,  mat, roundedR(px.w * t, trackH, trackH * 0.5f));
     // Handle: a circle centered on the fill position (radius = half its size).
     const float hw = px.h * 0.9f;
     const float hx = px.x + px.w * t - hw * 0.5f;
@@ -1903,7 +1903,7 @@ void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
 // ── ProgressBar ──────────────────────────────────────────────────────────────
 
 void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                           const HE::UUID&, float, std::vector<UIRenderObject>& out) const
+                           const HE::UUID& mat, float, std::vector<UIRenderObject>& out) const
 {
     // The track's radius is stamped (authored property); the FILL keeps its own,
     // because it is a part drawn on the surface rather than the surface itself.
@@ -1911,7 +1911,7 @@ void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& s
     if (!indeterminate)
     {
         const float t = std::clamp(value, 0.0f, 1.0f);
-        quad(out, px.x, px.y, px.w * t, px.h, fillColor, {}, roundedR(px.w * t, px.h, 4.0f));
+        quad(out, px.x, px.y, px.w * t, px.h, fillColor, mat, roundedR(px.w * t, px.h, 4.0f));
         return;
     }
     // A segment of a third of the track, sliding across it and starting again.
@@ -1930,7 +1930,7 @@ void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& s
     const float x0 = std::max(x, px.x);
     const float x1 = std::min(x + seg, px.x + px.w);
     if (x1 > x0)
-        quad(out, x0, px.y, x1 - x0, px.h, fillColor, {}, roundedR(x1 - x0, px.h, 4.0f));
+        quad(out, x0, px.y, x1 - x0, px.h, fillColor, mat, roundedR(x1 - x0, px.h, 4.0f));
 }
 
 // ── TextInput: the number field's two arrows ─────────────────────────────────

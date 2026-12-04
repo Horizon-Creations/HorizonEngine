@@ -393,6 +393,8 @@ public:
     UICheckBox() { sizeX = 200.0f; sizeY = 28.0f; }
     UIWidgetType type() const override { return UIWidgetType::CheckBox; }
     const char*  typeName() const override { return "CheckBox"; }
+    // The material goes on the box (or the switch's track), not on the mark.
+    bool hasMaterialSlot() const override { return true; }
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UICheckBox>(*this); }
@@ -424,6 +426,8 @@ public:
     UISlider() { sizeX = 220.0f; sizeY = 24.0f; }
     UIWidgetType type() const override { return UIWidgetType::Slider; }
     const char*  typeName() const override { return "Slider"; }
+    // The material goes on the FILL: the part that says how far along it is.
+    bool hasMaterialSlot() const override { return true; }
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UISlider>(*this); }
@@ -468,6 +472,8 @@ public:
     UIProgressBar() { sizeX = 240.0f; sizeY = 20.0f; cornerRadius = glm::vec4(4.0f); }
     // The TRACK is the surface; the fill drawn on top of it keeps its own colour.
     bool hasSurfaceStyle() const override { return true; }
+    // …and the material: a health bar's picture is its fill, not its trough.
+    bool hasMaterialSlot() const override { return true; }
     UIWidgetType type() const override { return UIWidgetType::ProgressBar; }
     bool movesWithTime() const override { return indeterminate; }
     const char*  typeName() const override { return "ProgressBar"; }
