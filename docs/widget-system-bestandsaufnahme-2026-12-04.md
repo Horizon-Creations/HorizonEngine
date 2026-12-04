@@ -93,11 +93,16 @@ Wie viele bestehende Spiele-Widgets tatsächlich `themeRoles` tragen.
 **Entschieden:** nichts am Plan geändert. **Nur vorgeschlagen:** Schritte 6 bis 10 ersetzen durch
 (a) Slider `step` + vertikal, (b) Separator, (c) evtl. Kontextmenü; Schritte 11 bis 13 zu einem zusammenziehen.
 
+**Nachtrag Schritte 3+4 (gleicher Tag):** `projectSupportsThemes()` in `ProjectManager.h` (nach `ProjectData`)
+und `Hpak/ProjectConfig.h` (nach `ProjectConfig`). In Spiele-Projekten nicht mehr angeboten: „Theme" im
+Neu-Menü (`ContentBrowserPanel.cpp`, Data-Untermenü), Theme-Sektion der Designer-Details und Theme-Knopf der
+Designer-Leiste (`UIEditorPanel.cpp`, Zustands-Vorschau daneben bleibt). Verifiziert: Release-Build
+`F:\hw342b` (HorizonEditor, he_tests), `he_tests` 6875/6875 grün (21 übersprungen), Help-Audit 1347/1347.
+Nicht verifiziert: kein Blick in den laufenden Editor, kein neuer Test für die Sichtbarkeit (Schritt 14 macht
+Screenshots). Bewusst offen gelassen: bestehende Theme-Assets bleiben in Spielen sichtbar und im Theme-Panel
+öffnbar, das Rollen-Menü je Property (`UIEditorPanel.cpp:1293`) bleibt, MCP `asset.create type=Theme` bleibt.
+
 **Nächste Schritte:**
-1. Owner entscheidet über den Ersatz für Schritte 6 bis 10 (Frage steht im Hive).
-2. Schritt 3: `projectSupportsThemes()` neben `ProjectData` anlegen, die vier Direktabfragen NICHT umbiegen
-   (die fragen „App?", nicht „Themes?").
-3. Schritt 4: `ContentBrowserPanel.cpp:4087` (Spiel-Menü „Theme"), `UIEditorPanel.cpp:2208` (Theme-Slot),
-   `:1293-1357` (Rollen-Menü), `EditorUI.cpp:1066` (Panel öffnen) hinter den Helper; Help-Audit laufen lassen.
-4. Schritt 5: `ScriptApi.cpp:390,410` und `GameApplication.cpp:953-962` nur bei `appMode`; Default-Theme bleibt.
+1. Owner entscheidet über den Ersatz für Schritte 6 bis 10 (steht im Hive, Post 3118).
+2. Schritt 5: `ScriptApi.cpp:390,410` und `GameApplication.cpp:953-962` nur bei `appMode`; Default-Theme bleibt.
    Test in `tests/test_ui_theme.cpp`: Spiele-Widget mit `themeRoles` sieht vorher wie nachher aus.

@@ -2205,6 +2205,9 @@ void drawDetails(State& st, AppContext& ctx)
 		// The project names one theme and everything resolves against it; a
 		// single widget may say otherwise. Empty is the normal answer, and the
 		// slot says so rather than making the project's theme look optional.
+		// Application projects only. A game's widget that already names a theme
+		// keeps it (the tree is saved as it was read); it is just not offered.
+		if (ctx.projectManager && projectSupportsThemes(ctx.projectManager->currentProject()))
 		if (DetailSection themeSection("Theme", true); themeSection.open)
 		{
 		{
@@ -6912,20 +6915,24 @@ void render(AppContext& ctx, const std::string& assetPath,
 		// because it is a way of LOOKING at the widget, and because it has to be
 		// one click away: the whole use of it is flicking between two themes and
 		// watching what moves. (Pre Construct is a Preferences setting now:
-		// Editor ▸ Panels ▸ Widgets.)
+		// Editor ▸ Panels ▸ Widgets.) Application projects only, like the
+		// Theme section in Details.
 		if (st.viewMode == 0)
 		{
-			bar.group();
-			if (bar.item("##uitheme", T::iconBrush, previewThemeLabel(st).c_str(),
-			             st.themeSource != 0 || st.themeModeOverride != 0, true,
-			             "Draw the canvas with another theme", "ui.theme-preview"))
+			if (ctx.projectManager && projectSupportsThemes(ctx.projectManager->currentProject()))
 			{
-				// Re-read on every open: a theme asset saved in its own editor a
-				// second ago is exactly the one somebody comes here to look at.
-				resolvePreviewTheme(st, ctx);
-				openThemePopup = true;
+				bar.group();
+				if (bar.item("##uitheme", T::iconBrush, previewThemeLabel(st).c_str(),
+				             st.themeSource != 0 || st.themeModeOverride != 0, true,
+				             "Draw the canvas with another theme", "ui.theme-preview"))
+				{
+					// Re-read on every open: a theme asset saved in its own editor a
+					// second ago is exactly the one somebody comes here to look at.
+					resolvePreviewTheme(st, ctx);
+					openThemePopup = true;
+				}
+				bar.endGroup();
 			}
-			bar.endGroup();
 
 			// …and the state the selection is shown in: what a button looks like
 			// under the pointer, pressed, focused or switched off, without pressing

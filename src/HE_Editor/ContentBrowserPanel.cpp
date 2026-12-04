@@ -4084,7 +4084,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				if (EditorWidgets::menuItem("Struct")) tryCreate("NewStruct", ".hasset", HE::AssetType::StructType);
 				if (EditorWidgets::menuItem("Enum"))   tryCreate("NewEnum",   ".hasset", HE::AssetType::EnumType);
 				if (EditorWidgets::menuItem("SaveGame Template")) tryCreate("NewSaveTemplate", ".hasset", HE::AssetType::SaveGameTemplate);
-				if (EditorWidgets::menuItem("Theme")) tryCreate("NewTheme", ".hasset", HE::AssetType::Theme);
+				// No "Theme" here: themes are for application projects
+				// (projectSupportsThemes), and those take the flat list above.
 				ImGui::EndMenu();
 			}
 
