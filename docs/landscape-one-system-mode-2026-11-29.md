@@ -741,6 +741,9 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   RAWTEST, GIHFTEST, TEXARRAY, TEXBOMB, FOLIAGETEST, GIREFLLANDSCAPE, GIREFIT, MOUNTAINTEST, WATERDROP, the look half of
   WATERLAKE. Gone for good (subject): LANDSCAPELAYERS, LAYEREDIT / LAYERREPAINT, TERRAINTICK, HLOD*, RVTTEST, RVTBASE,
   RVTDRIVER, RVTTILES, AUTOLANDSAVE, WATERBRUSH, LAKEEDIT. Originals: `git show fa654129d:src/HE_Editor/EditorApplication.cpp`.
+- **Out of CI until step 22:** `scripts/he_vk_imagetests.py` lost the cases `landscape`, `layer_meshes`, `gi_stripes`,
+  `underwater` (they drove the deleted witnesses; lavapipe went red on them) and `ci.yml` the Windows layer-mesh step.
+  About 35 manual scripts under `scripts/` still call deleted witnesses (`git grep -ln "LANDSCAPELAYERS\|AUTOLAND\|WATERLAKE" -- scripts`).
 - **Left in the code (step 21, none of it runs for a tile world):** the implicit height-field body of a
   `TerrainComponent` entity and `ColliderShape::HeightField` (`PhysicsWorld.cpp:1278`, `1459`, `~1960`: an unconverted
   scene still COLLIDES with ground nobody draws); `RenderObject::terrainChunk` / `terrainEntity` and their branches in
