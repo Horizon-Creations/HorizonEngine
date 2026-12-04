@@ -162,8 +162,52 @@ nicht tun); Glow-Breite 12 px und Sheen-Tempo fest; Änderung zur Laufzeit wirkt
 Nicht verifiziert: kein Bild auf GPU oder im Editor, kein Export; geprüft sind CPU-Auswertung,
 Cross-Compile und die Registrierung.
 
+**Nachtrag Mac (05.12., Worktree `.claude/worktrees/widget-342`, Release-Build `out/build/release`):**
+erster Lauf der Schritte 5 bis 12 auf Metal, OpenGL und dem Software-Renderer. Zeuge:
+`python3 scripts/he_shot.py out.png UITEST=effects RHI=Metal|OpenGL|Software TOD=0.5 COVERAGE=0 CLOUDMODE=0`,
+Negativkontrolle `UITEST=effects-off` (Block in `EditorApplication.cpp`, `HE_DUMP_UITEST=effects`: 13 Kacheln,
+Material auf ProgressBar/Slider/CheckBox, die vier Vorlagen, Hover per Zeiger, drei Disabled-Effekte, rundes
+Panel mit Rand, Bild mit Textur). Bild: ![Metal, oben an, unten aus](widget-system-342-bilder/metal-effects-an-aus.jpg)
+Drei Funde, alle behoben:
+1. **Schritt 12 ersetzte die Fläche.** Das erzeugte Material lag AUF dem Flächen-Quad, die Material-Pipeline
+   kennt aber weder Rand noch Verlauf, Innenschatten, Textur, Rundung oder Alpha: ein rundes Panel mit Rand
+   wurde mit einem Hover-Glow eckig und randlos (alle drei Backends,
+   ![vorher](widget-system-342-bilder/vorher-kachel11-erzeugtes-material.jpg)). Jetzt: das erzeugte Material
+   ist NUR das Licht (Translucent, Alpha = Stärke × eigene Kontur × Vertex-Alpha), `uiEmitElement` hängt dafür
+   ein eigenes Quad ÜBER die Quads des Elements (`UIWidgetTree.cpp`, `fxOverlay`: Material-UUID ohne Pfad am
+   Element). Desaturate rechnet auf den Quad-Farben neben dem Tint (Füllung, Rand, Verlauf, Text), braucht
+   keinen Shader, ist deshalb auf JEDEM Typ angeboten und kein Teil des Material-Schlüssels mehr.
+   Von mir entschieden, kippbar: eine TEXTUR bleibt bei Desaturate farbig (steht in der Hilfe); ein Rand liegt
+   unter einem Glow voller Stärke.
+2. **Die vier Vorlagen waren compilerabhängig.** `b.op(T::Add, b.k(1), b.k(2))` legt die Nodes in der
+   Reihenfolge an, in der der Compiler Argumente auswertet (MSVC rechts zuerst, clang links zuerst); der Test
+   „Datei == Bauer" war auf dem Mac rot. `canonical()` in `UIEffectMaterials.cpp` nummeriert jeden Graphen vom
+   Output aus neu, die vier `.hasset` sind mit `mat_gen` neu erzeugt (zweimal, bytegleich). Auf Windows
+   gegenprüfen: `ctest -R test_material_graph` muss dort ohne neues `mat_gen` grün sein.
+3. `test_editor_help` verlangt für einen neuen Hilfe-Scope eine Zeile in `kAreas` (`EditorHelp.cpp`).
+
+**Nachtrag Schritt 13:** Abschnitt „Effects" in den Designer-Details (`UIEditorPanel.cpp`, vor „Interaction"):
+Zustand wählen (schaltet die Zustands-Vorschau der Leiste mit), „Add Effect" (Tint, Scale, Offset, Desaturate,
+bei Typen mit Material-Slot Glow und Sheen), je Effekt eine Zeile mit „Remove", dazu Transition und Takes
+Pointer; Hinweis, wenn ein eigenes Material Glow/Sheen ersetzt. `emitTreeQuads` faltet die Elternkette in
+`inherited`, Kinder gehen in der Vorschau mit. Kein Software-Hinweis: der Software-Renderer zeichnet die
+Effekte (Bild oben, dritter Lauf). Verifiziert: Test „a hovered parent's state effect moves its children"
+(`test_widget_designer_ui.cpp`, Bild angesehen), Help-Audit 1357/1357, `ctest` Release.
+Nicht verifiziert: D3D11/D3D12/Vulkan (Windows), kein Export, kein Klick durch „Add Effect" im Test (nur
+gezeichnet). Grenze: der Auswahlrahmen bleibt am Ruhe-Rect.
+
+**Nachtrag Schritt 14:** `UISlider` hat „Step" (Raster ab Min, 0 = keins) und „Vertical" (unten → oben).
+`UISlider::snapped()` (`UIElements.h`) ist die eine Stelle fürs Raster: Ziehen (`WidgetManager.cpp`,
+Slider-Drag) und Tasten (`navigate`) gehen beide hindurch; teilt Step die Spanne nicht, endet das Raster am
+letzten Wert unter Max. Vertikal nimmt Hoch/Runter, Links/Rechts wandern weiter. JSON nur wenn gesetzt.
+Designer-Zeilen kommen aus der Property-Tabelle. Verifiziert: Test „Slider: a Step snaps drag and keys…"
+(`test_ui_widgets.cpp`), `ctest` Release, Help-Audit. Nicht verifiziert: kein Bild des vertikalen Sliders
+auf einer GPU (dieselben drei Quads wie waagerecht, nur andere Rechtecke). `setProp("Value")` aus Script
+rastet nicht ein (nur Eingabe tut es).
+
 **Nächste Schritte:**
-1. Schritt 13 im Designer: die Effekt-Zeilen (12 Quad + 12 Shader + „Takes Pointer") als Abschnitt „Effects"
-   gruppieren, `inherited` im Canvas füllen (`UIEditorPanel.cpp:4445`); der Canvas löst das erzeugte Material
-   schon über `resolveElementAssets` auf (`UIEditorPanel.cpp:4398`).
-2. Danach hive_steps 342 der Reihe nach.
+1. hive_steps 342 ab Schritt 15 der Reihe nach.
+2. Schritt 15 (radial): NICHT über gedrehte Segment-Quads (durchscheinende Füllfarbe würde an den
+   Überlappungen doppelt blenden). Stattdessen ein erzeugtes Material auf EINEM Füll-Quad
+   (`mem://ui-radial-fill`): Halbebenen-Maske aus Element UV/Size, Wert und Startwinkel reisen in
+   `uiState` des Füll-Quads (kein neues Quad-Feld, kein Backend-Shader angefasst).

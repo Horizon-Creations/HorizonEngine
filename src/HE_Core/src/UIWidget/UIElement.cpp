@@ -723,6 +723,8 @@ const UIPropTable& UISlider::propTable() const
         uiprop::slot<&UISlider::value>      ({ "Value", UIPropType::Float }),
         uiprop::slot<&UISlider::minValue>   ({ "Min", UIPropType::Float }),
         uiprop::slot<&UISlider::maxValue>   ({ "Max", UIPropType::Float }),
+        uiprop::slot<&UISlider::step>       ({ "Step", UIPropType::Float }),
+        uiprop::slot<&UISlider::vertical>   ({ "Vertical", UIPropType::Bool }),
         uiprop::slot<&UISlider::trackColor> ({ "Track Color", UIPropType::Color }),
         uiprop::slot<&UISlider::fillColor>  ({ "Fill Color", UIPropType::Color }),
         uiprop::slot<&UISlider::handleColor>({ "Handle Color", UIPropType::Color }),
@@ -1089,7 +1091,7 @@ const std::vector<BaseProp>& baseProps()
         { { Name " Sheen", T::Float, 0.0f, 1.0f }, BaseOffer::MaterialSlot,                             \
           [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].sheen); }, \
           [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].sheen = std::clamp(v.f, 0.0f, 1.0f); } }, \
-        { { Name " Desaturate", T::Float, 0.0f, 1.0f }, BaseOffer::MaterialSlot,                        \
+        { { Name " Desaturate", T::Float, 0.0f, 1.0f }, BaseOffer::Always, /* on the quad colours */      \
           [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].desaturate); }, \
           [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].desaturate = std::clamp(v.f, 0.0f, 1.0f); } }
         HE_UI_STATE_SHADER_ROWS("Hovered",  Hovered),
@@ -1195,7 +1197,7 @@ const BaseProp* findBaseProp(const std::string& name)
 bool uiPropChangesAssets(const std::string& name)
 {
     if (name == "Material" || name == "Font") return true;
-    for (const char* suffix : { " Glow", " Sheen", " Desaturate" })
+    for (const char* suffix : { " Glow", " Sheen" })
     {
         const std::string_view s(suffix);
         if (name.size() > s.size() && std::string_view(name).substr(name.size() - s.size()) == s)
@@ -1939,6 +1941,22 @@ void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
                       const HE::UUID& mat, float, std::vector<UIRenderObject>& out) const
 {
     const float t = normalized();
+    if (vertical)
+    {
+        // The same three parts turned a quarter: the fill grows from the bottom.
+        const float trackW = std::max(4.0f, px.w * 0.35f);
+        const float trackX = px.x + (px.w - trackW) * 0.5f;
+        const float fillH  = px.h * t;
+        quad(out, trackX, px.y, trackW, px.h, trackColor, {}, trackW * 0.5f);
+        quad(out, trackX, px.y + px.h - fillH, trackW, fillH, fillColor, mat,
+             roundedR(trackW, fillH, trackW * 0.5f));
+        const float hh = px.w * 0.9f;
+        glm::vec4 hc = handleColor;
+        if (st.pressed) hc = glm::vec4(glm::vec3(handleColor) * 0.85f, handleColor.a);
+        else if (st.hovered) hc = glm::vec4(glm::min(glm::vec3(handleColor) * 1.1f, glm::vec3(1.0f)), handleColor.a);
+        quad(out, px.x + (px.w - hh) * 0.5f, px.y + px.h - fillH - hh * 0.5f, hh, hh, hc, {}, hh * 0.5f);
+        return;
+    }
     const float trackH = std::max(4.0f, px.h * 0.35f);
     const float trackY = px.y + (px.h - trackH) * 0.5f;
     quad(out, px.x, trackY, px.w,     trackH, trackColor, {}, trackH * 0.5f); // pill track
@@ -3049,11 +3067,16 @@ void UISlider::writeJson(nlohmann::json& j) const
     j["value"] = value; j["min"] = minValue; j["max"] = maxValue;
     j["trackColor"] = colJson(trackColor); j["fillColor"] = colJson(fillColor);
     j["handleColor"] = colJson(handleColor);
+    // Only when set, so a slider authored before these saves what it saved.
+    if (step > 0.0f) j["step"] = step;
+    if (vertical)    j["vertical"] = true;
 }
 void UISlider::readJson(const nlohmann::json& j)
 {
     value = j.value("value", value); minValue = j.value("min", minValue);
     maxValue = j.value("max", maxValue);
+    step = std::max(0.0f, j.value("step", 0.0f));
+    vertical = j.value("vertical", false);
     trackColor = colFrom(j.value("trackColor", nlohmann::json()), trackColor);
     fillColor = colFrom(j.value("fillColor", nlohmann::json()), fillColor);
     handleColor = colFrom(j.value("handleColor", nlohmann::json()), handleColor);

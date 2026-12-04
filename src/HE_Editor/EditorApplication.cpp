@@ -10951,7 +10951,7 @@ void EditorApplication::dumpFrameHeadless()
 			if (!on) continue;
 			auto& fx = e.stateEffects[static_cast<int>(FX::Disabled)];
 			if (k == 0) { fx.tint = { 0.1f, 0.9f, 0.2f, 0.8f }; fx.offsetY = 30.0f; fx.scale = 0.7f; }
-			if (k == 1) fx.desaturate = 1.0f;
+			if (k == 1) { fx.desaturate = 1.0f; fx.sheen = 0.8f; }
 			if (k == 2) fx.glow = { 1.0f, 0.3f, 0.9f, 1.0f };
 		}
 		{   // tile 11: a rounded, bordered, half-transparent panel must keep its
@@ -10961,7 +10961,29 @@ void EditorApplication::dumpFrameHeadless()
 			e.cornerRadius = glm::vec4(24.0f);
 			e.borderWidth = 4.0f; e.borderColor = { 1.0f, 1.0f, 1.0f, 1.0f };
 			e.enabled = false;
-			if (on) e.stateEffects[static_cast<int>(FX::Disabled)].desaturate = 0.5f;
+			if (on)
+			{
+				e.stateEffects[static_cast<int>(FX::Disabled)].desaturate = 0.5f;
+				e.stateEffects[static_cast<int>(FX::Disabled)].glow = { 0.2f, 1.0f, 1.0f, 1.0f };
+			}
+		}
+		{   // tile 12: a textured, gradient-less image keeps its picture under a glow
+			TextureAsset ta;
+			ta.name = "__fxWitnessTex"; ta.path = "__fxWitnessTex.hasset";
+			ta.width = 8; ta.height = 4; ta.channels = 4; ta.srgb = true;
+			ta.data.resize(8 * 4 * 4);
+			for (uint32_t y = 0; y < 4; ++y)
+				for (uint32_t x = 0; x < 8; ++x)
+				{
+					uint8_t* p = &ta.data[(y * 8 + x) * 4];
+					p[0] = static_cast<uint8_t>(30 + 28 * x); p[1] = static_cast<uint8_t>(40 + 60 * y);
+					p[2] = (x + y) % 3 == 0 ? 220 : 40; p[3] = 255;
+				}
+			contentManager().registerTexture(std::move(ta));
+			auto& e = tile(HE::UIWidgetType::Image, 240, 110);
+			e.texture = "__fxWitnessTex.hasset";
+			e.enabled = false;
+			if (on) e.stateEffects[static_cast<int>(FX::Disabled)].glow = { 1.0f, 1.0f, 1.0f, 1.0f };
 		}
 
 		UIWidgetAsset wa;

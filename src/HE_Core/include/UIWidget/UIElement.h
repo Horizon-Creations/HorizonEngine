@@ -303,23 +303,29 @@ struct UIStateEffect
     // Canvas units.
     float     offsetX = 0.0f, offsetY = 0.0f;
 
+    // Towards grey; 1 = no colour left. On the quads' own colours (fill, border,
+    // gradient, text) like the tint — a TEXTURE keeps its colours.
+    float     desaturate = 0.0f;
+
     // ── The ones a quad cannot do ────────────────────────────────────────────
     // These need a shader, and nobody has to write one: for an element with a
-    // material slot and no material of its own the engine builds the material
-    // from these values (buildUIStateEffectMaterial) and puts it in the slot.
-    // An element's own Material wins; a type without a slot ignores them.
+    // material slot and no material of its own the engine builds a material
+    // that is only the LIGHT (buildUIStateEffectMaterial) and draws it on a
+    // quad of its own OVER the element. Over, not instead: the element keeps
+    // its texture, border, gradient, corners and alpha (replacing the surface
+    // lost all five). An element's own Material wins; a type without a slot
+    // ignores them.
     //
     // Light along the inside of the element's outline: rgb, a = how strong.
     glm::vec4 glow{ 1.0f, 1.0f, 1.0f, 0.0f };
     // A highlight sweeping across while the state lasts; 0..1 = how bright.
     float     sheen = 0.0f;
-    // Towards grey; 1 = no colour left.
-    float     desaturate = 0.0f;
 
-    bool needsShader() const { return glow.a > 0.0f || sheen > 0.0f || desaturate > 0.0f; }
+    bool needsShader() const { return glow.a > 0.0f || sheen > 0.0f; }
     bool active() const
     {
-        return tint.a > 0.0f || scale != 1.0f || offsetX != 0.0f || offsetY != 0.0f || needsShader();
+        return tint.a > 0.0f || scale != 1.0f || offsetX != 0.0f || offsetY != 0.0f ||
+               desaturate > 0.0f || needsShader();
     }
 };
 // A scale and a shift in screen pixels: p' = p * scale + shift. What the state

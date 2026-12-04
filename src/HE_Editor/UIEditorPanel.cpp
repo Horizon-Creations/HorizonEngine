@@ -2755,13 +2755,13 @@ void drawDetails(State& st, AppContext& ctx)
 		st.fxState = std::clamp(st.fxState, 0, 3);
 		HE::UIStateEffect& fx = n->stateEffects[st.fxState];
 		uint8_t& shown = st.fxShown[st.fxState];
-		const bool slot = n->hasMaterialSlot();   // Glow/Sheen/Desaturate need one
+		const bool slot = n->hasMaterialSlot();   // Glow and Sheen need one (see UIStateEffect)
 
-		enum { Tint, Scale, Offset, Glow, Sheen, Desaturate, kFxRows };
-		static const char* const kNames[kFxRows] = { "Tint", "Scale", "Offset", "Glow", "Sheen", "Desaturate" };
+		enum { Tint, Scale, Offset, Desaturate, Glow, Sheen, kFxRows };
+		static const char* const kNames[kFxRows] = { "Tint", "Scale", "Offset", "Desaturate", "Glow", "Sheen" };
 		const bool active[kFxRows] = { fx.tint.a > 0.0f, fx.scale != 1.0f,
 		                               fx.offsetX != 0.0f || fx.offsetY != 0.0f,
-		                               fx.glow.a > 0.0f, fx.sheen > 0.0f, fx.desaturate > 0.0f };
+		                               fx.desaturate > 0.0f, fx.glow.a > 0.0f, fx.sheen > 0.0f };
 		auto reset = [&](int row, bool on)
 		{
 			const HE::UIStateEffect neutral;
@@ -2810,7 +2810,7 @@ void drawDetails(State& st, AppContext& ctx)
 		}
 		if (slot && fx.needsShader() && !n->material.empty())
 			ImGui::TextColored(ImVec4(0.86f, 0.48f, 0.12f, 1.0f),
-				"The element's Material replaces Glow, Sheen and Desaturate.");
+				"The element's Material replaces Glow and Sheen.");
 		// One time for all four states, and for the built-in hover colours too.
 		edit |= EditorWidgets::Row::sliderFloat("Transition", &n->transition, 0.0f, 2.0f, "%.2f s");
 		committed |= ImGui::IsItemDeactivatedAfterEdit();

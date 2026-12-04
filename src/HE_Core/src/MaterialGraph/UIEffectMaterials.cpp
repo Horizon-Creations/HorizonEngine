@@ -2,7 +2,9 @@
 
 #include <UIWidget/UIElement.h>
 
+#include <algorithm>
 #include <cassert>
+#include <functional>
 #include <cstdio>
 
 namespace HE
@@ -72,6 +74,53 @@ struct B
     }
 };
 
+// The order nodes are CREATED in follows the order a compiler evaluates function
+// arguments in — b.op(T::Add, b.k(1), b.k(2)) makes the left constant first with
+// clang and the right one first with MSVC — and ids and columns follow creation.
+// The same builder therefore wrote a different file on Windows than on the Mac
+// (found by the "file == builder" test, red on the Mac). So every graph leaves
+// through here: parameters first, in the order they were declared (that is the
+// order of the parameter block), then a walk from the Output along its inputs.
+MaterialGraph canonical(MaterialGraph g)
+{
+    std::vector<int> order;   // old ids in their new order
+    const auto has = [&](int id) { return std::find(order.begin(), order.end(), id) != order.end(); };
+    for (const MatGraphNode& n : g.nodes)
+        if (!n.s.empty()) order.push_back(n.id);
+    std::sort(g.links.begin(), g.links.end(), [](const MatGraphLink& a, const MatGraphLink& b)
+              { return a.dstNode != b.dstNode ? a.dstNode < b.dstNode : a.dstPin < b.dstPin; });
+    const std::function<void(int)> visit = [&](int id)
+    {
+        if (has(id)) return;
+        for (const MatGraphLink& l : g.links)   // sorted: this node's inputs come in pin order
+            if (l.dstNode == id) visit(l.srcNode);
+        order.push_back(id);
+    };
+    for (const MatGraphNode& n : g.nodes)
+        if (n.type == T::Output) visit(n.id);
+    for (const MatGraphNode& n : g.nodes) visit(n.id);   // anything not wired to the Output
+
+    const auto newId = [&](int old)
+    { return static_cast<int>(std::find(order.begin(), order.end(), old) - order.begin()) + 1; };
+    MaterialGraph out;
+    for (int old : order)
+    {
+        MatGraphNode n = *g.findNode(old);
+        n.id = newId(old);
+        n.x  = static_cast<float>(n.id - 1) * 230.0f;
+        out.nodes.push_back(std::move(n));
+    }
+    for (MatGraphLink l : g.links)
+    {
+        l.srcNode = newId(l.srcNode); l.dstNode = newId(l.dstNode);
+        out.links.push_back(l);
+    }
+    std::sort(out.links.begin(), out.links.end(), [](const MatGraphLink& a, const MatGraphLink& b)
+              { return a.dstNode != b.dstNode ? a.dstNode < b.dstNode : a.dstPin < b.dstPin; });
+    out.nextId = static_cast<int>(out.nodes.size()) + 1;
+    return out;
+}
+
 constexpr int kOutBaseColor = 0;
 constexpr int kOutOpacity   = 5;
 constexpr float kTau        = 6.2831853f;
@@ -103,7 +152,7 @@ MaterialGraph sheen()
     const int base = b.node(T::VertexColor);
     const int lit  = b.op(T::Add, base, b.op(T::Multiply, band, strength));
     b.link(lit, 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
-    return b.g;
+    return canonical(std::move(b.g));
 }
 
 // The element's colour, breathing between Min and full. Speed is in breaths per
@@ -125,7 +174,7 @@ MaterialGraph pulse()
 
     const int base = b.node(T::VertexColor);
     b.link(b.op(T::Multiply, base, level), 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
-    return b.g;
+    return canonical(std::move(b.g));
 }
 
 // Light along the inside of the element's own outline, faint at rest and full
@@ -158,7 +207,7 @@ MaterialGraph glow()
     const int base   = b.node(T::VertexColor);
     const int lit    = b.op(T::Add, base, b.op(T::Multiply, color, amount));
     b.link(lit, 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
-    return b.g;
+    return canonical(std::move(b.g));
 }
 
 // The element falls apart into cells as Amount goes from 0 to 1. Cells, not
@@ -191,7 +240,7 @@ MaterialGraph dissolve()
     const int out = b.output(MatBlendMode::Translucent);
     b.link(b.node(T::VertexColor), 0, out, kOutBaseColor);
     b.link(keep, 0, out, kOutOpacity);
-    return b.g;
+    return canonical(std::move(b.g));
 }
 } // namespace
 
@@ -206,8 +255,8 @@ std::string uiStateEffectMaterialPath(const UIStateEffect* fx)
         const UIStateEffect& e = fx[s];
         any = any || e.needsShader();
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "/%g,%g,%g,%g,%g,%g",
-                      e.glow.r, e.glow.g, e.glow.b, e.glow.a, e.sheen, e.desaturate);
+        std::snprintf(buf, sizeof(buf), "/%g,%g,%g,%g,%g",
+                      e.glow.r, e.glow.g, e.glow.b, e.glow.a, e.sheen);
         path += buf;
     }
     return any ? path : std::string();
@@ -223,7 +272,11 @@ MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
     constexpr int kStates = static_cast<int>(UIEffectState::COUNT);
     B b;
     const int state = b.node(T::ElementState);
-    int cur = b.node(T::VertexColor);
+    // Only the LIGHT: this is drawn on a quad over the element (see
+    // UIStateEffect), so colour·alpha is what it adds and alpha 0 is "nothing".
+    int light = -1;   // Σ colour · strength
+    int alpha = -1;   // Σ strength
+    const auto add = [&](int& sum, int term) { sum = sum < 0 ? term : b.op(T::Add, sum, term); };
 
     // Σ value(s) · how far state s is in, for one scalar setting.
     const auto weighted = [&](float UIStateEffect::* field) -> int
@@ -238,22 +291,6 @@ MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
         return sum;
     };
 
-    // Towards grey first, so the light added below keeps its colour.
-    if (const int amount = weighted(&UIStateEffect::desaturate); amount >= 0)
-    {
-        const int spl = b.un(T::SplitRGBA, cur);
-        const int lum = b.op(T::Add,
-            b.op(T::Add, b.op(T::Multiply, spl, b.k(0.299f), 0), b.op(T::Multiply, spl, b.k(0.587f), 1)),
-            b.op(T::Multiply, spl, b.k(0.114f), 2));
-        const int white = b.node(T::ConstColor);
-        { MatGraphNode& n = *b.g.findNode(white); n.p[0] = n.p[1] = n.p[2] = 1.0f; }
-        const int mix = b.node(T::Lerp);
-        b.link(cur, 0, mix, 0);
-        b.link(b.op(T::Multiply, white, lum), 0, mix, 1);
-        b.link(b.un(T::Saturate, amount), 0, mix, 2);
-        cur = mix;
-    }
-
     // Light along the inside of the outline (the ready-made Glow's rim), one
     // colour per state.
     int rim = -1;
@@ -267,7 +304,8 @@ MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
         { MatGraphNode& n = *b.g.findNode(color);
           n.p[0] = fx[s].glow.r; n.p[1] = fx[s].glow.g; n.p[2] = fx[s].glow.b; }
         const int amount = b.op(T::Multiply, b.op(T::Multiply, rim, b.k(fx[s].glow.a)), state, 0, s);
-        cur = b.op(T::Add, cur, b.op(T::Multiply, color, amount));
+        add(light, b.op(T::Multiply, color, amount));
+        add(alpha, amount);
     }
 
     // The ready-made Sheen's band, as bright as the states say.
@@ -279,11 +317,24 @@ MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
         const int pos  = b.op(T::Subtract, b.op(T::Multiply, cyc, b.k(1.8f)), b.k(0.2f));
         const int dist = b.un(T::Absolute, b.op(T::Subtract, x, pos));
         const int band = b.un(T::Saturate, b.un(T::OneMinus, b.op(T::Divide, dist, b.k(0.15f))));
-        cur = b.op(T::Add, cur, b.op(T::Multiply, band, amount));
+        const int white = b.node(T::ConstColor);
+        { MatGraphNode& n = *b.g.findNode(white); n.p[0] = n.p[1] = n.p[2] = 1.0f; }
+        const int lit = b.op(T::Multiply, band, amount);
+        add(light, b.op(T::Multiply, white, lit));
+        add(alpha, lit);
     }
 
-    b.link(cur, 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
-    return b.g;
+    const int out = b.output(MatBlendMode::Translucent);
+    if (alpha < 0) return canonical(std::move(b.g));   // nothing set: an Output alone (the caller asks the path first)
+    // Colour = the mix of the lights by their strengths, alpha = how much light
+    // there is, cut to the element's own rounded outline (one pixel of
+    // antialiasing) and faded with the element (Vertex Color alpha).
+    b.link(b.op(T::Divide, light, b.nonZero(alpha)), 0, out, kOutBaseColor);
+    const int outline = b.un(T::Saturate, b.op(T::Add, b.node(T::BorderDistance), b.k(0.5f)));
+    const int fade    = b.un(T::SplitRGBA, b.node(T::VertexColor));
+    b.link(b.op(T::Multiply, b.op(T::Multiply, b.un(T::Saturate, alpha), outline), fade, 0, 3),
+           0, out, kOutOpacity);
+    return canonical(std::move(b.g));
 }
 
 const char* uiEffectMaterialName(UIEffectMaterial m)

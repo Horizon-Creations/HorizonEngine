@@ -410,13 +410,19 @@ TEST_CASE("UI effect materials: every one compiles for the GPU and for the softw
     CHECK(HE::uiEffectMaterialPath(HE::UIEffectMaterial::Glow) == "Engine/Materials/UI_Glow.hasset");
 }
 
-TEST_CASE("UI state effect material: glow, sheen and desaturate each answer to their own state")
+// The generated material is only the LIGHT, drawn on a quad over the element
+// (it used to replace the element's surface, which cost the element its
+// texture, border, gradient, corners and alpha): alpha 0 wherever no state
+// asks for light, the light's own colour where one does.
+TEST_CASE("UI state effect material: light only, glow and sheen each answer to their own state")
 {
     HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];
     CHECK(HE::uiStateEffectMaterialPath(fx).empty());            // nothing set, no material
+    // Desaturate is done on the quad colours and needs no shader.
+    fx[(int)HE::UIEffectState::Disabled].desaturate = 1.0f;
+    CHECK(HE::uiStateEffectMaterialPath(fx).empty());
     fx[(int)HE::UIEffectState::Hovered].glow        = { 0.0f, 0.0f, 1.0f, 1.0f };
     fx[(int)HE::UIEffectState::Focused].sheen       = 0.5f;
-    fx[(int)HE::UIEffectState::Disabled].desaturate = 1.0f;
     const std::string path = HE::uiStateEffectMaterialPath(fx);
     CHECK_FALSE(path.empty());
 
@@ -430,34 +436,31 @@ TEST_CASE("UI state effect material: glow, sheen and desaturate each answer to t
     std::string err;
     REQUIRE_MESSAGE(p.compile(g, {}, nullptr, &err), err);
 
-    const glm::vec3 base(0.2f, 0.3f, 0.4f);
+    const glm::vec3 base(0.2f, 0.3f, 0.4f);                      // the quad's colour: must not show
     HE::MatCpuElement rest; rest.size = { 100.0f, 40.0f };
     const glm::vec2 edge(0.5f, 0.05f), middle(0.5f, 0.5f);       // 2 px and 20 px in
 
-    // At rest it is the element's own colour, everywhere and at any time.
-    CHECK(approx(run(p, edge, rest, base, 1.0f).b, base.b));
-    CHECK(approx(run(p, { 0.7f, 0.0f }, rest, base, 1.0f).r, base.r));
+    // At rest nothing is drawn, anywhere and at any time.
+    CHECK(approx(run(p, edge, rest, base, 1.0f).a, 0.0f));
+    CHECK(approx(run(p, { 0.5f, 0.5f }, rest, base, 1.0f).a, 0.0f));
 
     HE::MatCpuElement hover = rest; hover.state.x = 1.0f;
-    CHECK(run(p, edge, hover, base).b > base.b + 0.1f);          // blue light at the edge
-    CHECK(approx(run(p, edge, hover, base).r, base.r));          // …and only blue
-    CHECK(approx(run(p, middle, hover, base).b, base.b));        // 12 px wide, the middle is past it
+    const glm::vec4 lit = run(p, edge, hover, base);
+    CHECK(lit.a > 0.5f);                                         // light at the edge…
+    CHECK(lit.b > 0.95f);                                        // …blue…
+    CHECK(lit.r < 0.05f);                                        // …and only blue, not the quad's colour
+    CHECK(approx(run(p, middle, hover, base).a, 0.0f));          // 12 px wide, the middle is past it
     // Half hovered is half the light: the Transition blend reaches the shader.
     HE::MatCpuElement half = rest; half.state.x = 0.5f;
-    CHECK(approx(run(p, edge, half, base).b - base.b, (run(p, edge, hover, base).b - base.b) * 0.5f));
+    CHECK(approx(run(p, edge, half, base).a, lit.a * 0.5f));
 
-    // Focused: the bar is at 0.7 at t = 1 s (the ready-made Sheen's timing).
+    // Focused: the bar is at 0.7 at t = 1 s (the ready-made Sheen's timing);
+    // u + 0.4 v = 0.7 in the middle row is u = 0.5.
     HE::MatCpuElement focus = rest; focus.state.z = 1.0f;
-    CHECK(approx(run(p, { 0.7f, 0.0f }, focus, base, 1.0f).r, base.r + 0.5f));
-    CHECK(approx(run(p, { 0.1f, 0.0f }, focus, base, 1.0f).r, base.r));
-
-    // Disabled: no colour left, the brightness kept.
-    HE::MatCpuElement off = rest; off.state.w = 1.0f;
-    const glm::vec4 grey = run(p, middle, off, base);
-    const float lum = base.r * 0.299f + base.g * 0.587f + base.b * 0.114f;
-    CHECK(approx(grey.r, lum));
-    CHECK(approx(grey.g, lum));
-    CHECK(approx(grey.b, lum));
+    const glm::vec4 band = run(p, middle, focus, base, 1.0f);
+    CHECK(approx(band.a, 0.5f));
+    CHECK(band.r > 0.95f);                                       // white
+    CHECK(approx(run(p, { 0.1f, 0.5f }, focus, base, 1.0f).a, 0.0f));
 
     // Other values, another material; the same values, the same one.
     HE::UIStateEffect other[static_cast<int>(HE::UIEffectState::COUNT)];

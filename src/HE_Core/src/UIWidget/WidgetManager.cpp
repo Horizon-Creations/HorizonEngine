@@ -295,9 +295,9 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 	// Material path → UUID, which the caller keeps beside the element.
 	if (!e.material.empty()) return content.loadAsset(e.material);
 
-	// No material of its own: the one its state effects need (glow, sheen,
-	// desaturate), built here the first time anything asks for these values and
-	// found by its path ever after. Never written to disk — the values on the
+	// No material of its own: the one its state effects need (glow, sheen —
+	// light drawn over it, see uiEmitElement), built here the first time
+	// anything asks for these values and found by its path ever after. Never written to disk — the values on the
 	// element are the source, and the graph is a function of them.
 	if (!e.hasMaterialSlot()) return {};
 	const std::string fxPath = HE::uiStateEffectMaterialPath(e.stateEffects);
@@ -4244,10 +4244,13 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			{
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 				const HE::UIWidgetRect r = HE::uiElementRect(w.tree, *s, &canvas);
-				const float mouseCanvasX = mouseX / canvas.scaleX;
-				float t = r.w > 0.0f ? (mouseCanvasX - r.x) / r.w : 0.0f;
+				float t;
+				if (s->vertical)   // Max is at the top
+					t = r.h > 0.0f ? 1.0f - (mouseY / canvas.scaleY - r.y) / r.h : 0.0f;
+				else
+					t = r.w > 0.0f ? (mouseX / canvas.scaleX - r.x) / r.w : 0.0f;
 				t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-				const float nv = s->minValue + t * (s->maxValue - s->minValue);
+				const float nv = s->snapped(s->minValue + t * (s->maxValue - s->minValue));
 				if (nv != s->value)
 				{
 					s->value = nv;
@@ -6035,15 +6038,18 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 
 	// A focused slider takes left/right as a value step instead of handing the
 	// focus on — that is what those keys mean while a slider has the focus.
-	if (w->focusedElem != 0 && (dir == NavDir::Left || dir == NavDir::Right))
-		if (auto* s = dynamic_cast<HE::UISlider*>(w->tree.find(w->focusedElem)))
+	// A vertical one takes up/down the same way, and left/right move on.
+	if (w->focusedElem != 0)
+		if (auto* s = dynamic_cast<HE::UISlider*>(w->tree.find(w->focusedElem));
+		    s && (s->vertical ? (dir == NavDir::Up || dir == NavDir::Down)
+		                      : (dir == NavDir::Left || dir == NavDir::Right)))
 		{
 			const float span = s->maxValue - s->minValue;
 			if (span > 0.0f)
 			{
-				const float step = span * 0.05f;
-				const float nv = std::clamp(s->value + (dir == NavDir::Right ? step : -step),
-				                            s->minValue, s->maxValue);
+				const float step = s->step > 0.0f ? s->step : span * 0.05f;
+				const bool  more = dir == NavDir::Right || dir == NavDir::Up;
+				const float nv = s->snapped(s->value + (more ? step : -step));
 				if (nv != s->value)
 				{
 					s->value = nv;

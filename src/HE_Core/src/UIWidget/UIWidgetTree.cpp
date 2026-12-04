@@ -3480,7 +3480,21 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 		out.push_back(std::move(sh));
 	}
 	const size_t firstQuad = out.size();
-	e.render(px, st, matId, sy * evs, out);
+	// A material with no path on the element is the one its state effects
+	// generated (WidgetManager::resolveElementAssets): light, drawn on a quad
+	// of its own OVER the element's — the surface keeps its texture, border,
+	// gradient and corners, which a material in its place would all replace.
+	const bool fxOverlay = matId != HE::UUID{} && e.material.empty();
+	e.render(px, st, fxOverlay ? HE::UUID{} : matId, sy * evs, out);
+	if (fxOverlay && out.size() > firstQuad)
+	{
+		UIRenderObject light;
+		light.position        = { px.x, px.y };
+		light.size            = { px.w, px.h };
+		light.materialAssetId = matId;
+		light.cornerRadius    = e.cornerRadius * (sy * evs);   // the outline the light is cut to
+		out.push_back(std::move(light));
+	}
 
 	// ── The element's state, handed to its material (D5 Schicht 1) ───
 	// Stamped onto the quads that actually carry the material, not onto
@@ -3567,6 +3581,20 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 	{
 		float w[static_cast<int>(UIEffectState::COUNT)];
 		stateEffectWeights(tree, e, st, w);
+		// Towards grey first, so the tint keeps its colour. Every colour the
+		// quads carry; what a TEXTURE holds is beyond a quad's reach.
+		float grey = 0.0f;
+		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+			grey += e.stateEffects[s].desaturate * w[s];
+		if (grey = std::min(grey, 1.0f); grey > 0.0f)
+			for (size_t i = firstQuad; i < out.size(); ++i)
+				for (glm::vec4* c : { &out[i].color, &out[i].borderColor, &out[i].gradientColor })
+				{
+					const float lum = 0.299f * c->r + 0.587f * c->g + 0.114f * c->b;
+					c->r += (lum - c->r) * grey;
+					c->g += (lum - c->g) * grey;
+					c->b += (lum - c->b) * grey;
+				}
 		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
 		{
 			const glm::vec4& tint = e.stateEffects[s].tint;

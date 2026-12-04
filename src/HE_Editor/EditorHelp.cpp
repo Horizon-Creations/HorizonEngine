@@ -8013,22 +8013,23 @@ namespace
 	  "", "ui#widgets" },
 	{ "UI Widget Effects/Glow", "",
 	  "Light along the inside of the element's outline. Alpha is the strength. "
-	  "Needs the element's Material slot to be empty: the engine puts a "
-	  "generated material there.",
+	  "Drawn over the element, which keeps its texture and border. Needs the "
+	  "element's Material slot to be empty: an own Material replaces it.",
 	  "", "ui#widgets" },
 	{ "UI Widget Effects/Sheen", "",
 	  "A highlight that sweeps across the element while the state lasts. "
 	  "0..1 = how bright.",
 	  "", "ui#widgets" },
 	{ "UI Widget Effects/Desaturate", "",
-	  "Fades the element towards grey; 1 leaves no colour. The usual look of a "
+	  "Fades the element's colours towards grey; 1 leaves none. A texture keeps "
+	  "its own colours (tint it instead). The usual look of a "
 	  "disabled control.",
 	  "", "ui#widgets" },
 	{ "UI Widget Effects/Remove", "",
 	  "Takes this effect out of the state (back to its neutral value).",
 	  "", "ui#widgets" },
 	{ "UI Widget Effects/Add Effect", "",
-	  "Adds an effect to the state chosen above. Glow, Sheen and Desaturate are "
+	  "Adds an effect to the state chosen above. Glow and Sheen are "
 	  "only offered on elements that have a Material slot.",
 	  "", "ui#widgets" },
 	{ "UI Widget Effects/Transition", "",
@@ -11479,6 +11480,7 @@ namespace
 		{ "UI Graph/",       "editor-ui", "UI Designer", "Widget logic" },
 		{ "UI Theme Preview/", "editor-ui", "UI Designer", "Previewing a theme" },
 		{ "UI State Preview/", "editor-ui", "UI Designer", "Previewing a state" },
+		{ "UI Widget Effects/", "editor-ui", "UI Designer", "State effects" },
 		{ "UI Align/",       "editor-ui", "UI Designer", "Lining widgets up" },
 		{ "UI Timeline/",    "editor-ui", "UI Designer", "The timeline" },
 		{ "UI Graph Node/",  "editor-ui", "UI Designer", "Nodes in the graph" },

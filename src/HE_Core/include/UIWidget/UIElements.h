@@ -1,5 +1,6 @@
 #pragma once
 #include <UIWidget/UIElement.h>
+#include <cmath>
 // For UICanvasScaleMode: a WidgetRef's rect is the embedded widget's screen, so
 // it carries that widget's scale mode. (No cycle: UIWidgetTree.h includes
 // UIElement.h only.)
@@ -419,9 +420,27 @@ class HE_API UISlider final : public UIElement
 {
 public:
     float     value = 0.5f, minValue = 0.0f, maxValue = 1.0f;
+    // The grid a drag and the arrow keys land on, counted from Min; 0 = none
+    // (any value, and the keys move a twentieth of the range).
+    float     step = 0.0f;
+    // Bottom to top instead of left to right: Max is at the top.
+    bool      vertical = false;
     glm::vec4 trackColor{ 0.20f, 0.20f, 0.20f, 1.0f };
     glm::vec4 fillColor{ 0.30f, 0.60f, 0.90f, 1.0f };
     glm::vec4 handleColor{ 0.90f, 0.90f, 0.90f, 1.0f };
+
+    // `v` clamped to Min..Max and, with a Step, moved to the nearest grid value.
+    // A Step that does not divide the range ends at its last value below Max,
+    // so the drag and the keys stop at the same place.
+    float snapped(float v) const
+    {
+        v = v < minValue ? minValue : (v > maxValue ? maxValue : v);
+        if (step <= 0.0f) return v;
+        // The hair on top keeps 0.1 × 10 on the grid of a 0..1 slider.
+        const float last = std::floor((maxValue - minValue) / step + 1e-4f);
+        const float i    = std::round((v - minValue) / step);
+        return minValue + (i > last ? last : i) * step;
+    }
 
     UISlider() { sizeX = 220.0f; sizeY = 24.0f; }
     UIWidgetType type() const override { return UIWidgetType::Slider; }

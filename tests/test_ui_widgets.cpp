@@ -184,6 +184,8 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Value", UIPropType::Float },
             { "Min", UIPropType::Float },
             { "Max", UIPropType::Float },
+            { "Step", UIPropType::Float },
+            { "Vertical", UIPropType::Bool },
             { "Track Color", UIPropType::Color },
             { "Fill Color", UIPropType::Color },
             { "Handle Color", UIPropType::Color } } },
@@ -8766,6 +8768,71 @@ TEST_CASE("Navigation: left and right step a focused slider instead of leaving i
     CHECK(wm.focusedElement() == sl);
 }
 
+TEST_CASE("Slider: a Step snaps drag and keys, Vertical runs bottom to top; neither is saved unset")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int sl = t.add(HE::UIWidgetType::Slider);
+    { HE::UIElement& e = *t.find(sl);
+      HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 30.0f; e.sizeY = 200.0f;
+      // As authored before the two existed: nothing of them in the file.
+      nlohmann::json was; e.writeJson(was);
+      CHECK_FALSE(was.contains("step"));
+      CHECK_FALSE(was.contains("vertical"));
+      e.setProp("Max", HE::UIPropValue::ofFloat(10.0f));
+      e.setProp("Value", HE::UIPropValue::ofFloat(0.0f));
+      e.setProp("Step", HE::UIPropValue::ofFloat(2.0f));
+      e.setProp("Vertical", HE::UIPropValue::ofBool(true));
+      nlohmann::json now; e.writeJson(now);
+      HE::UISlider back; back.readJson(now);
+      CHECK(back.step == doctest::Approx(2.0f));
+      CHECK(back.vertical); }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int wid = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(wid != 0);
+    const HE::UIWidgetTree* live = wm.tree(wid);
+    REQUIRE(live != nullptr);
+    auto value = [&] { return live->find(sl)->getProp("Value").f; };
+
+    // 70 px below the top of 200 = 65% up = 6.5, which the grid of 2 makes 6
+    // (and the same x on a horizontal slider would have been 50%).
+    wm.processPointer(400.0f, 400.0f, 15.0f, 190.0f, true, true);
+    wm.processPointer(400.0f, 400.0f, 15.0f, 70.0f, true, true);
+    CHECK(value() == doctest::Approx(6.0f));
+    wm.processPointer(400.0f, 400.0f, 15.0f, 70.0f, false, true);
+
+    // Up is one Step more; at the top the key is no longer the slider's.
+    using Nav = WidgetManager::NavDir;
+    REQUIRE(wm.navigate(Nav::Down, 400.0f, 400.0f));
+    REQUIRE(wm.focusedElement() == sl);
+    CHECK(wm.navigate(Nav::Up, 400.0f, 400.0f));
+    CHECK(value() == doctest::Approx(8.0f));
+    CHECK(wm.navigate(Nav::Down, 400.0f, 400.0f));
+    CHECK(value() == doctest::Approx(6.0f));
+
+    // The fill stands on the bottom edge and is as tall as the value.
+    std::vector<UIRenderObject> quads;
+    live->find(sl)->render({ 0.0f, 0.0f, 30.0f, 200.0f }, {}, {}, 1.0f, quads);
+    REQUIRE(quads.size() == 3);
+    CHECK(quads[1].size.y == doctest::Approx(120.0f));
+    CHECK(quads[1].position.y + quads[1].size.y == doctest::Approx(200.0f));
+
+    // A Step that does not divide the range: the last grid value is the end,
+    // for the drag and for the keys alike (0 3 6 9, never 10).
+    HE::UISlider odd; odd.maxValue = 10.0f; odd.step = 3.0f;
+    CHECK(odd.snapped(10.0f) == doctest::Approx(9.0f));
+    CHECK(odd.snapped(9.0f + 3.0f) == doctest::Approx(9.0f));
+    HE::UISlider fine; fine.step = 0.1f;   // 1.0 is ON this grid, float or not
+    CHECK(fine.snapped(1.0f) == doctest::Approx(1.0f));
+}
+
 TEST_CASE("Navigation: the focused element gets a ring drawn around it")
 {
     TempWidgetDir dir;
@@ -16078,7 +16145,11 @@ TEST_CASE("State effects: focus and disabled blend over the Transition time too,
     CHECK(width(320.0f) == 200.0f);
 }
 
-TEST_CASE("State effects: glow, sheen and desaturate get their material built, shared and replaced by an own one")
+// Glow and sheen are LIGHT on a quad of their own, over the element: the
+// element's surface keeps its border and corners (a generated material IN the
+// surface's place cost it both, and its texture, gradient and alpha — seen on
+// Metal, GL and Software, HE_DUMP_UITEST=effects). Desaturate needs no shader.
+TEST_CASE("State effects: glow gets a material on an overlay quad, the surface stays; desaturate greys the quad")
 {
     TempWidgetDir dir;
     ContentManager cm(dir.path.string());
@@ -16095,31 +16166,60 @@ TEST_CASE("State effects: glow, sheen and desaturate get their material built, s
     };
     const int a = row(HE::UIWidgetType::Panel, 0.0f);
     const int b = row(HE::UIWidgetType::Panel, 100.0f);
-    const int c = row(HE::UIWidgetType::Panel, 200.0f);          // other values
+    const int c = row(HE::UIWidgetType::Panel, 200.0f);          // desaturate only
     const int plain = row(HE::UIWidgetType::Panel, 300.0f);      // none
     for (int id : { a, b })
         t.find(id)->setPropAny("Hovered Glow", HE::UIPropValue::ofColor({ 0.4f, 0.7f, 1.0f, 0.8f }));
-    t.find(c)->setPropAny("Disabled Desaturate", HE::UIPropValue::ofFloat(1.0f));
+    {
+        HE::UIElement& e = *t.find(a);
+        e.cornerRadius = glm::vec4(8.0f);
+        e.borderWidth = 2.0f; e.borderColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+    }
+    {
+        HE::UIElement& e = *t.find(c);
+        e.setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+        e.enabled = false;
+        e.setPropAny("Disabled Desaturate", HE::UIPropValue::ofFloat(1.0f));
+    }
     registerWidget(cm, t);
 
     WidgetManager wm;
     const int id = createShown(wm, cm, "mem://w.hasset");
     REQUIRE(id != 0);
+    wm.tick(1.0f);                               // the disabled blend arrives
 
-    auto materialAt = [&](float y)
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    auto quadsAt = [&](float y)
     {
-        std::vector<UIRenderObject> out;
-        wm.extract(400.0f, 400.0f, out);
+        std::vector<UIRenderObject> q;
         for (const UIRenderObject& o : out)
-            if (o.type == 0 && o.position.y == y) return o.materialAssetId;
-        return HE::UUID{ ~0ull, ~0ull };
+            if (o.type == 0 && o.position.y == y) q.push_back(o);
+        return q;
     };
-    const HE::UUID ma = materialAt(0.0f), mb = materialAt(100.0f), mc = materialAt(200.0f);
+    const auto qa = quadsAt(0.0f), qb = quadsAt(100.0f), qc = quadsAt(200.0f);
+    REQUIRE(qa.size() == 2);
+    // The surface: no material, its border and corners as authored.
+    CHECK(qa[0].materialAssetId == HE::UUID{});
+    CHECK(qa[0].borderWidth == 2.0f);
+    CHECK(qa[0].cornerRadius == glm::vec4(8.0f));
+    // The light: the material, the same rect, the outline to be cut to.
+    const HE::UUID ma = qa[1].materialAssetId;
     CHECK(ma != HE::UUID{});
-    CHECK(ma == mb);                             // same values, one material
-    CHECK(mc != HE::UUID{});
-    CHECK(mc != ma);
-    CHECK(materialAt(300.0f) == HE::UUID{});     // no effect, no material
+    CHECK(qa[1].position == qa[0].position);
+    CHECK(qa[1].size == qa[0].size);
+    CHECK(qa[1].cornerRadius == glm::vec4(8.0f));
+    CHECK(qa[1].borderWidth == 0.0f);
+    REQUIRE(qb.size() == 2);
+    CHECK(qb[1].materialAssetId == ma);          // same values, one material
+    // Desaturate: one quad, no material, grey at the red's brightness (and the
+    // disabled dim on top).
+    REQUIRE(qc.size() == 1);
+    CHECK(qc[0].materialAssetId == HE::UUID{});
+    CHECK(qc[0].color.r == doctest::Approx(0.299f * HE::kUIDisabledDim));
+    CHECK(qc[0].color.g == doctest::Approx(qc[0].color.r));
+    CHECK(qc[0].color.b == doctest::Approx(qc[0].color.r));
+    CHECK(quadsAt(300.0f).size() == 1);          // no effect, no overlay
     (void)plain;
 
     // A real UI material with a shader, and nothing on disk.
@@ -16130,12 +16230,14 @@ TEST_CASE("State effects: glow, sheen and desaturate get their material built, s
     CHECK(m->graphParamNames.empty());
     CHECK(std::filesystem::is_empty(dir.path));
 
-    // A Text has no material slot: the property is not even offered.
+    // A Text has no material slot: no glow offered. Desaturate is on its colour.
     HE::UIWidgetTree other;
     const HE::UIElement& text = *other.find(other.add(HE::UIWidgetType::Text));
-    bool offered = false;
-    for (const HE::UIPropDesc& d : text.allProperties()) offered = offered || d.name == "Hovered Glow";
-    CHECK_FALSE(offered);
+    bool glow = false, grey = false;
+    for (const HE::UIPropDesc& d : text.allProperties())
+    { glow = glow || d.name == "Hovered Glow"; grey = grey || d.name == "Disabled Desaturate"; }
+    CHECK_FALSE(glow);
+    CHECK(grey);
 }
 
 TEST_CASE("State effects: saved losslessly, and not at all when there are none")
