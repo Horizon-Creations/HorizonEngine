@@ -1477,3 +1477,54 @@ TEST_CASE("inspector ui: the Sky's groups are framed bars, not rows, and fold op
 	if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
 		he_ui::writeBmp(img, std::string(dir) + "/inspector-sky.bmp");
 }
+
+TEST_CASE("inspector ui: the Sky's Seasons group draws the season and its four entries")
+{
+	// Seasons is folded by default; a click on its bar opens it so its rows are drawn (and
+	// can be looked at with HE_UI_DUMP_DIR). Drawing must not change a value: Sun Height is
+	// shown in degrees but stored as the arc's lean, and an entry nobody touched has to keep
+	// its exact number, or the summer sky would drift by a rounding step.
+	Harness harness;
+	constexpr int TW = 420, TH = 1000;
+	ImGui::GetIO().DisplaySize = ImVec2(float(TW), float(TH));
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	undo.setWorld(&world);
+	auto& reg = world.registry();
+	const Entity sky = world.createEntity("Sky");
+	reg.emplace<TransformComponent>(sky);
+	auto& env = reg.emplace<EnvironmentComponent>(sky);
+	env.season = 2.5f;
+	const EnvironmentComponent before = env;
+
+	ContextBits bits;
+	AppContext ctx = bits.make(world, undo);
+	he_ui::Image img;
+	ImGuiIO& io = ImGui::GetIO();
+	for (int i = 0; i < 8; ++i)
+	{
+		// The Seasons bar sits under Day Length and its hint (y 259 in a 420 x 1000 frame).
+		if (i == 2) io.AddMousePosEvent(120.0f, 259.0f);
+		if (i == 3) io.AddMouseButtonEvent(0, true);
+		if (i == 4) io.AddMouseButtonEvent(0, false);
+		if (i == 5) io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f));
+		ImGui::SetNextWindowSize(ImVec2(float(TW) - 20.0f, float(TH) - 20.0f));
+		ImGui::Begin("Details");
+		InspectorPanel::renderFor(ctx, world, sky, &undo);
+		ImGui::End();
+		ImGui::Render();
+		if (i == 7) img = he_ui::rasterize(ImGui::GetDrawData(), TW, TH);
+	}
+	REQUIRE(img.valid());
+	CHECK(env.season == before.season);
+	for (int i = 0; i < kSeasonCount; ++i)
+	{
+		CHECK(env.seasonSky[i].sunTilt == before.seasonSky[i].sunTilt);
+		CHECK(env.seasonSky[i].daylight == before.seasonSky[i].daylight);
+	}
+	if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+		he_ui::writeBmp(img, std::string(dir) + "/inspector-sky-seasons.bmp");
+}

@@ -62,4 +62,45 @@ IRenderer::EnvironmentSettings makeEnvironmentSettings(EnvironmentComponent& env
         .starDensity = env.starDensity};
 }
 
+SeasonSky seasonSkyAt(const EnvironmentComponent& env, float season)
+{
+    const float s = wrapSeason(season);
+    const int   a = static_cast<int>(s) % kSeasonCount;
+    const float t = s - std::floor(s);
+    const SeasonSky& A = env.seasonSky[a];
+    if (t == 0.0f) return A;   // exact, so the summer entry is the summer picture bit for bit
+    const SeasonSky& B = env.seasonSky[(a + 1) % kSeasonCount];
+    return { glm::mix(A.sunTilt, B.sunTilt, t), glm::mix(A.daylight, B.daylight, t),
+             glm::mix(A.lightColor, B.lightColor, t), glm::mix(A.skyTint, B.skyTint, t),
+             glm::mix(A.cloudOffset, B.cloudOffset, t) };
+}
+
+void fadeSeason(EnvironmentComponent& env, float target, float seconds)
+{
+    const float from = wrapSeason(env.season);
+    float delta = wrapSeason(target) - from;          // -4..4
+    if (delta > 2.0f)  delta -= 4.0f;                 // the short way round;
+    if (delta < -2.0f) delta += 4.0f;                 // exactly half a year away goes forward
+    env.season         = from;
+    env.seasonTarget   = from + delta;
+    env.seasonFadeLeft = std::isfinite(seconds) ? std::max(seconds, 0.0f) : 0.0f;
+    if (env.seasonFadeLeft <= 0.0f) env.season = wrapSeason(env.seasonTarget);
+    env.seasonLast = env.season;
+}
+
+void tickSeason(EnvironmentComponent& env, float dt)
+{
+    if (env.season != env.seasonLast) env.seasonFadeLeft = 0.0f;   // set from outside
+    if (env.seasonFadeLeft > 0.0f && dt > 0.0f)
+    {
+        const float step = std::min(dt, env.seasonFadeLeft);
+        env.season += (env.seasonTarget - env.season) * (step / env.seasonFadeLeft);
+        env.seasonFadeLeft -= step;
+        if (env.seasonFadeLeft <= 0.0f) env.season = env.seasonTarget;
+    }
+    const float folded = wrapSeason(env.season);
+    env.seasonTarget += folded - env.season;   // the fade's end moves with the fold
+    env.season = env.seasonLast = folded;
+}
+
 } // namespace HE

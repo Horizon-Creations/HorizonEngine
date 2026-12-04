@@ -143,10 +143,10 @@ zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 
 4. **Mountains Rock:** die Auswahl im Auftrag vom 2.11. nennt für Mountains nur Grass/Dirt; Post 2068
    sagt, Rock habe ebenfalls vier Jahreszeiten. Liegt die Rock-Auswahl vor?
 
-## Handoff
+## Schritt 1 (Design), Übergabe vom 4.12.
 
 - **Topic / step:** Thema 330 (Jahreszeiten), Schritt 1 von 9 (Design)
-- **Branch / commit:** release/0.8.0 @ 95719458f, dieses Dokument nicht committet
+- **Branch / commit:** release/0.8.0 @ d30cfcce2
 - **Done:** Design steht: Season-Wert, Sky-Tabelle, Shader-Transport, Array-Layout, RVT-Anschluss, neue Schrittfolge.
 - **Files touched:** nur `docs/seasons-plan-2026-12-04.md`
 - **Verified:** Fundstellen in Abschnitt 2 durch Lesen des Codes (zwei Sichtungen, 4.12.). Hive-Posts 2065/2068 und die sieben Schritte im Volltext gelesen.
@@ -156,3 +156,24 @@ zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 
 - **Pending:** Schritte 2, 3, 4, dann 5-7 nach Thema 355 Schritt 11, dann 8 und 9.
 - **Traps:** `makeEnvironmentSettings` verändert sein Argument (rückt `timeOfDay` vor), Jahreszeit also auf die Rückgabe. Ein fünfter Graph-Texturplatz schlägt nicht fehl, er liest `heTex0`. `test_scene_serializer.cpp:1334` nagelt die Schlüssel auf der Platte fest. Die Kommentare zu `0x41F` „frei“ sind falsch.
 - **Next steps:** 1. Topic-Branch von `release/0.8.0`. 2. `season` in `EnvironmentFields.h:13ff` eintragen, Test „alte Szene = Sommer“. 3. `SeasonSky`-Tabelle mit JSON-Unterobjekt. 4. Fade neben `SceneSystems.cpp:141`, API-Zeile nach `World.Water.disturb`. 5. Inspector + Hilfe, `python3 scripts/editor_help_audit.py --check`.
+
+## Handoff
+
+- **Topic / step:** Thema 330 (Jahreszeiten), Schritt 2 von 9 (Season-Wert und Sky-Tabelle als Daten)
+- **Branch / commit:** `claude/jahreszeiten-330`, Worktree `F:\hw330`, Build-Baum `F:\hw330b` (Release, eigener Deploy-Ordner); Commit und Push siehe `git log`
+- **Done:** Die Sky-Entity hat einen Season-Wert (0 Frühling .. 3 Winter, zyklisch) und eine Tabelle mit vier Jahreszeit-Himmeln. Beides wird gespeichert, ist per Script les- und setzbar, lässt sich über Zeit überblenden und steht im Inspector. **Die Tabelle wirkt noch nicht aufs Bild** (Schritt 4), Materialien lesen den Wert noch nicht (Schritt 3).
+- **Files touched:**
+  - `src/HE_Scene/include/HorizonScene/Components/EnvironmentComponent.h` — `SeasonSky`, `wrapSeason`, `defaultSeasonSky`, Grenzen `kSeason*`, Felder am Ende der Komponente
+  - `src/HE_Scene/include/Engine/World/EnvironmentFields.h:15` — die Zeile `season` (Serialisierung, `World.Environment.season/setSeason`, Anzeigename)
+  - `src/HE_Scene/src/EnvironmentPush.cpp` — `HE::seasonSkyAt`, `HE::fadeSeason`, `HE::tickSeason`
+  - `src/HE_Scene/src/SceneSerializer.cpp` — Schlüssel `seasonSky` (Feld von vier Objekten), Falten und Klemmen beim Laden
+  - `src/HE_Scene/src/SceneSystems.cpp` — Tick direkt nach dem Wetter
+  - `src/HE_Scene/src/EngineApi.cpp`, `Engine/World.cpp`, `Engine/World/Environment.h` — `World.Environment.fadeSeason(season, seconds)`
+  - `src/HE_Editor/InspectorPanel.cpp` (Abschnitt „Seasons“), `EditorHelp.cpp` (sechs Einträge), `HcNodeDocs.cpp`, `EditorApplication.cpp` (`HE_DUMP_SEASON`)
+- **Verified:** `he_tests` komplett, Release, NN-WS03: 6878 Fälle bestanden, 0 fehlgeschlagen, 21 übersprungen (Scratch-APPDATA, frische DLLs neben der exe). Neu: drei Fälle „Seasons: ...“ in `tests/test_scene_serializer.cpp` (Roundtrip JSON und binär, alte Szene ohne die Schlüssel = Sommer und Sommer = Identität, kaputte Tabelle, Kreis-Randfälle -0.5 / 4.2 / NaN, Fade 3.5 -> 0.5 vorwärts und 0.5 -> 3.5 rückwärts, Setzen beendet den Fade), API in `tests/test_engine_api.cpp`, Inspector-Bild in `tests/test_inspector_ui.cpp` (Abschnitt aufgeklappt angesehen, Werte bleiben beim Zeichnen bitgleich). `python scripts/editor_help_audit.py --check`: 1353/1353.
+- **Not verified:** Der Editor wurde nicht gestartet (kein Lauf mit `HE_DUMP_SEASON`, kein Klick im echten Fenster). Lua und Python nicht eigens aufgerufen (beide iterieren die Registry; der Registry-Aufruf selbst ist getestet). Debug-Build und andere Plattformen nicht gebaut, CI nicht gelaufen. Die generierte API-Referenz (`scripts/script_api_docs/registry.json`, Website, `EditorDeps/Docs/he-docs.json`) ist nicht neu erzeugt; kein Test verlangt es.
+- **Decisions taken:** Die Felder stehen am Ende der Komponente (keine verschobene Aggregat-Reihenfolge). Sun Height wird als Neigung gespeichert und nur im Inspector in Grad gezeigt, ein unberührter Eintrag behält so seine exakte Zahl. Der Setter faltet nicht selbst; das macht der Tick im nächsten Frame und der Lader. Ein von außen gesetzter Wert beendet einen laufenden Fade (Muster der `last*`-Wächter des Wetters). Fade-Felder sind Laufzeit und werden nicht gespeichert. Grenzen: Neigung 0.05..2.75 (87..20 Grad), Daylight 0.15..0.85. `fadeSeason` liegt in `World.Environment`, damit die Tests der Sky-Zeilen es mit abdecken.
+- **Decisions suggested, not taken:** die vier Punkte in Abschnitt 5; die Vorschlagswerte für Frühling, Herbst und Winter (`defaultSeasonSky`) sind geschätzt und erst in Schritt 4 im Bild zu beurteilen.
+- **Pending:** Schritte 3 und 4, dann 5-7 nach Thema 355 Schritt 11, dann 8 und 9.
+- **Traps:** Neben `F:\hw330b\tests\he_tests.exe` liegen nach einem Build ältere `HorizonCore.dll` / `HorizonScene.dll`; vor einem Testlauf die aus `src\HE_Core` und `src\HE_Scene` kopieren, NICHT die aus `src\HE_Tools` (die sind noch älter). `trackEdit()` im Inspector gehört nach JEDES Control, nicht nur bei Änderung. `tests/test_engine_api.cpp` zählt die Zeilen von `World.Environment.` fest, `tests/test_hc_node_docs.cpp` verlangt für jede dieser Zeilen einen Text, der mit „Sets“/„Reads“ beginnt und bei Settern die Weather-Komponente nennt. `fillEveryEnvironmentField` schreibt 1.375 in `season`; ein Float-Feld, das weiter hinten in der Liste steht, bekäme einen Wert über 4.
+- **Next steps:** 1. Schritt 3: `weather2.y = env.season` in `FillMaterialWeather` (`src/HE_Rendering/src/LightPacking.cpp:84`), dafür `season` in `EnvironmentSettings` und in `makeEnvironmentSettings` durchreichen. 2. `MatNodeType::Season` nach dem Muster des Weather-Knotens (`MaterialGraph.cpp:1263`). 3. `SeasonMaterialFunctions.h/.cpp` mit `buildSeasonFunction`, Id `0x499` nach Prüfung. 4. Schritt 4 nutzt `HE::seasonSkyAt(env, env.season)` in `makeEnvironmentSettings` auf der Rückgabe.

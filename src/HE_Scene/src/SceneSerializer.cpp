@@ -730,6 +730,14 @@ namespace
 			HE_ENV_FIELDS_COLOR(HE_ENV_SER_COLOR)
 #undef HE_ENV_SER_PLAIN
 #undef HE_ENV_SER_COLOR
+			// The four seasons' skies, spring first. Not in the field lists: those hold
+			// single values, this is a table. The fade fields are runtime only.
+			json seasons = json::array();
+			for (const SeasonSky& s : e->seasonSky)
+				seasons.push_back({ { "sunTilt", s.sunTilt }, { "daylight", s.daylight },
+				                    { "lightColor", vec3ToJson(s.lightColor) }, { "skyTint", vec3ToJson(s.skyTint) },
+				                    { "cloudOffset", s.cloudOffset } });
+			env["seasonSky"] = std::move(seasons);
 			comps["environment"] = std::move(env);
 		}
 		if (auto* w = registry.try_get<WeatherComponent>(entity))
@@ -1824,6 +1832,23 @@ namespace
 			// for scenes saved before the change (true → High=1, false → Performance=0).
 			if (!c.contains("nebulaQuality") && c.contains("nebulaHighFidelity"))
 				e.nebulaQuality = c.value("nebulaHighFidelity", true) ? 1 : 0;
+			// Seasons: a scene saved before them has neither key and loads as summer with
+			// the suggested table; a short or broken table keeps the default of what is missing.
+			e.season = e.seasonTarget = e.seasonLast = wrapSeason(e.season);
+			if (c.contains("seasonSky") && c["seasonSky"].is_array())
+			{
+				const json& table = c["seasonSky"];
+				for (size_t i = 0; i < table.size() && i < static_cast<size_t>(kSeasonCount); ++i)
+				{
+					if (!table[i].is_object()) continue;
+					SeasonSky& s = e.seasonSky[i];
+					s.sunTilt     = std::clamp(table[i].value("sunTilt", s.sunTilt), kSeasonSunTiltMin, kSeasonSunTiltMax);
+					s.daylight    = std::clamp(table[i].value("daylight", s.daylight), kSeasonDaylightMin, kSeasonDaylightMax);
+					s.lightColor  = jsonToVec3(table[i].value("lightColor", json()), s.lightColor);
+					s.skyTint     = jsonToVec3(table[i].value("skyTint", json()), s.skyTint);
+					s.cloudOffset = std::clamp(table[i].value("cloudOffset", s.cloudOffset), -1.0f, 1.0f);
+				}
+			}
 			registry.emplace_or_replace<EnvironmentComponent>(entity, e);
 		}
 		if (comps.contains("weather"))

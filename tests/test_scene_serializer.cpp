@@ -1364,6 +1364,7 @@ TEST_CASE("The Environment component's on-disk keys are exactly the persisted fi
 	HE_ENV_FIELDS_INT  (HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_COLOR(HE_TEST_ENV_KEY)
 #undef HE_TEST_ENV_KEY
+	expected.push_back("seasonSky");   // the four seasons' table, the one key that is not a field row
 	std::sort(expected.begin(), expected.end());
 
 	std::vector<std::string> actual;
@@ -1489,6 +1490,185 @@ TEST_CASE("A scene saved before volumetric fog existed loads as fogMode 0 with i
 	CHECK(le.fogLocalLightScatter == doctest::Approx(fresh.fogLocalLightScatter));
 
 	he_test::removeQuiet(file);
+}
+
+// ── Seasons (Thema 330, docs/seasons-plan-2026-12-04.md) ─────────────────────
+TEST_CASE("Seasons: the season and the four seasons' sky table round-trip (JSON + binary)")
+{
+	HorizonWorld world;
+	const Entity sky = world.addSky();
+	auto& env = world.registry().get<EnvironmentComponent>(sky);
+	env.season = 2.75f;
+	for (int i = 0; i < kSeasonCount; ++i)
+	{
+		const float f = static_cast<float>(i);
+		env.seasonSky[i] = { 0.3f + 0.2f * f, 0.3f + 0.1f * f, glm::vec3(0.5f + 0.1f * f, 0.6f, 0.7f),
+		                     glm::vec3(0.9f, 0.8f - 0.1f * f, 0.7f), -0.2f + 0.1f * f };
+	}
+	env.seasonFadeLeft = 5.0f;   // a fade in flight is runtime state and must not survive
+	env.seasonTarget   = 3.5f;
+
+	const auto check = [&](const EnvironmentComponent& le)
+	{
+		CHECK(le.season == doctest::Approx(2.75f));
+		CHECK(le.seasonFadeLeft == 0.0f);
+		CHECK(le.seasonTarget == doctest::Approx(2.75f));
+		for (int i = 0; i < kSeasonCount; ++i)
+		{
+			CHECK(le.seasonSky[i].sunTilt     == doctest::Approx(env.seasonSky[i].sunTilt));
+			CHECK(le.seasonSky[i].daylight    == doctest::Approx(env.seasonSky[i].daylight));
+			CHECK(le.seasonSky[i].lightColor.x == doctest::Approx(env.seasonSky[i].lightColor.x));
+			CHECK(le.seasonSky[i].skyTint.y    == doctest::Approx(env.seasonSky[i].skyTint.y));
+			CHECK(le.seasonSky[i].cloudOffset == doctest::Approx(env.seasonSky[i].cloudOffset));
+		}
+	};
+
+	SceneSerializer ser;
+	SUBCASE("JSON")
+	{
+		const fs::path file = fs::temp_directory_path() / "he_test_seasons.hescene";
+		REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+		HorizonWorld loaded;
+		REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+		check(loaded.registry().get<EnvironmentComponent>(loaded.environmentEntity()));
+		he_test::removeQuiet(file);
+	}
+	SUBCASE("binary / CBOR")
+	{
+		std::vector<uint8_t> blob;
+		REQUIRE(ser.saveToMemory(world, blob));
+		HorizonWorld loaded;
+		REQUIRE(ser.loadFromMemory(loaded, blob));
+		check(loaded.registry().get<EnvironmentComponent>(loaded.environmentEntity()));
+	}
+}
+
+TEST_CASE("Seasons: a scene saved before seasons loads as summer, and summer changes nothing")
+{
+	const fs::path file = fs::temp_directory_path() / "he_test_seasons_legacy.hescene";
+	{
+		HorizonWorld world;
+		auto& env = world.registry().get<EnvironmentComponent>(world.addSky());
+		env.season = 3.0f;                       // would prove the strip failed if it survived
+		env.seasonSky[kSeasonSummer].daylight = 0.3f;
+		SceneSerializer ser;
+		REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+	}
+	{
+		std::ifstream in(file);
+		nlohmann::json scene; in >> scene; in.close();
+		bool stripped = false;
+		for (auto& e : scene["entities"])
+		{
+			if (!e.contains("components") || !e["components"].contains("environment")) continue;
+			nlohmann::json& c = e["components"]["environment"];
+			for (const char* key : { "season", "seasonSky" })
+			{
+				REQUIRE(c.contains(key));
+				c.erase(key);
+			}
+			stripped = true;
+		}
+		REQUIRE(stripped);
+		std::ofstream out(file);
+		out << scene.dump(2);
+	}
+
+	HorizonWorld loaded;
+	SceneSerializer ser;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	const auto& le = loaded.registry().get<EnvironmentComponent>(loaded.environmentEntity());
+	CHECK(le.season == 1.0f);
+
+	// The summer entry is the identity: the sun arc's old constants, factors of one,
+	// nothing added. That is what keeps an old scene's picture bit for bit.
+	const SeasonSky summer = HE::seasonSkyAt(le, le.season);
+	CHECK(summer.sunTilt == 0.45f);
+	CHECK(summer.daylight == 0.5f);
+	CHECK(summer.lightColor == glm::vec3(1.0f));
+	CHECK(summer.skyTint == glm::vec3(1.0f));
+	CHECK(summer.cloudOffset == 0.0f);
+
+	// A broken table keeps the default of what is missing and holds the rest in range.
+	{
+		std::ifstream in(file);
+		nlohmann::json scene; in >> scene; in.close();
+		for (auto& e : scene["entities"])
+			if (e.contains("components") && e["components"].contains("environment"))
+			{
+				e["components"]["environment"]["season"] = -0.5;
+				e["components"]["environment"]["seasonSky"] = nlohmann::json::array(
+					{ { { "daylight", 7.0 } }, "nonsense" });
+			}
+		std::ofstream out(file);
+		out << scene.dump(2);
+	}
+	HorizonWorld broken;
+	REQUIRE(ser.load(broken, file, SerializeFormat::JSON));
+	const auto& be = broken.registry().get<EnvironmentComponent>(broken.environmentEntity());
+	CHECK(be.season == doctest::Approx(3.5f));
+	CHECK(be.seasonSky[kSeasonSpring].daylight == kSeasonDaylightMax);
+	CHECK(be.seasonSky[kSeasonSpring].sunTilt == defaultSeasonSky(kSeasonSpring).sunTilt);
+	CHECK(be.seasonSky[kSeasonSummer].daylight == 0.5f);
+	CHECK(be.seasonSky[kSeasonWinter].sunTilt == defaultSeasonSky(kSeasonWinter).sunTilt);
+
+	he_test::removeQuiet(file);
+}
+
+TEST_CASE("Seasons: the year is a circle, for the value, the sky table and a fade")
+{
+	CHECK(wrapSeason(4.0f) == 0.0f);
+	CHECK(wrapSeason(4.2f) == doctest::Approx(0.2f));
+	CHECK(wrapSeason(-0.5f) == doctest::Approx(3.5f));
+	CHECK(wrapSeason(-1e-9f) < 4.0f);
+	CHECK(wrapSeason(std::numeric_limits<float>::quiet_NaN()) == 1.0f);
+	CHECK(wrapSeason(std::numeric_limits<float>::infinity()) == 1.0f);
+
+	EnvironmentComponent env;
+	// Winter blends back into spring, not into nothing.
+	const SeasonSky late = HE::seasonSkyAt(env, 3.5f);
+	CHECK(late.sunTilt == doctest::Approx(0.5f * (env.seasonSky[kSeasonWinter].sunTilt + env.seasonSky[kSeasonSpring].sunTilt)));
+	CHECK(HE::seasonSkyAt(env, 7.0f).daylight == env.seasonSky[kSeasonWinter].daylight);
+	CHECK(HE::seasonSkyAt(env, -3.0f).daylight == env.seasonSky[kSeasonSummer].daylight);
+
+	// A fade from late winter to early spring runs FORWARD through 4, one season long.
+	env.season = env.seasonLast = 3.5f;
+	HE::fadeSeason(env, 0.5f, 10.0f);
+	float last = 3.5f;
+	bool wentBack = false, crossed = false;
+	for (int i = 0; i < 100; ++i)
+	{
+		HE::tickSeason(env, 0.1f);
+		CHECK(env.season >= 0.0f);
+		CHECK(env.season < 4.0f);
+		if (env.season < last) { if (last - env.season > 2.0f) crossed = true; else wentBack = true; }
+		last = env.season;
+	}
+	CHECK(crossed);
+	CHECK_FALSE(wentBack);
+	CHECK(env.season == doctest::Approx(0.5f));
+	CHECK(env.seasonFadeLeft == 0.0f);
+	HE::tickSeason(env, 1.0f);
+	CHECK(env.season == doctest::Approx(0.5f));   // done means done
+
+	// The other way round: 0.5 to 3.5 runs backward, not through summer and autumn.
+	HE::fadeSeason(env, 3.5f, 1.0f);
+	HE::tickSeason(env, 0.5f);
+	CHECK((env.season < 0.1f || env.season > 3.9f));
+
+	// A season set while a fade runs ends the fade: the newer wish wins.
+	env.season = 2.0f;
+	HE::tickSeason(env, 0.25f);
+	CHECK(env.season == 2.0f);
+	HE::tickSeason(env, 5.0f);
+	CHECK(env.season == 2.0f);
+
+	// No time is no fade, and a setter's out-of-range value is folded by the next tick.
+	HE::fadeSeason(env, 3.0f, 0.0f);
+	CHECK(env.season == 3.0f);
+	env.season = 9.0f;
+	HE::tickSeason(env, 0.016f);
+	CHECK(env.season == doctest::Approx(1.0f));
 }
 
 TEST_CASE("Play-mode cycle: snapshot, clear, restore")

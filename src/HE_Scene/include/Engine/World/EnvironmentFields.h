@@ -12,6 +12,7 @@
 #define HE_ENV_FIELDS_FLOAT(X) \
     X(timeOfDay,           TimeOfDay,           "Time Of Day",            Environment) \
     X(cycleSeconds,        CycleSeconds,        "Day Cycle Seconds",      Environment) \
+    X(season,              Season,              "Season",                 Environment) \
     X(sunIntensity,        SunIntensity,        "Sun Intensity",          Environment) \
     X(moonIntensity,       MoonIntensity,       "Moon Intensity",         Environment) \
     X(moonPhase,           MoonPhase,           "Moon Phase",             Environment) \

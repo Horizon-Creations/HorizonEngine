@@ -5895,6 +5895,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			// direction, TOD does nothing): the day-night-off side of a shadow A/B.
 			e->dayNightCycle  = envF("HE_DUMP_DAYNIGHT", 1.0f) > 0.5f;
 			e->timeOfDay      = static_cast<float>(envF("HE_DUMP_TOD", 0.0f));        // 0 = midnight
+			e->season         = wrapSeason(static_cast<float>(envF("HE_DUMP_SEASON", e->season)));   // 0 spring .. 3 winter, unset = the scene's
 			e->cloudMode      = static_cast<int>(envF("HE_DUMP_CLOUDMODE", 1.0f));
 			e->cloudCoverage  = static_cast<float>(envF("HE_DUMP_COVERAGE", 0.5f));
 			e->lowResClouds   = envF("HE_DUMP_LOWRESCLOUDS", 0.0f) > 0.5f;  // diag: exercise the quarter-res cloud reprojection path

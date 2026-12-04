@@ -1871,6 +1871,14 @@ TEST_CASE("Camera + Environment: registry knobs reach the world's components")
     // An int field is its enum now: out of range is clamped into it.
     call("World.Environment.setNebulaQuality", { Value::ofInt(7) });
     CHECK(env.nebulaQuality == 2);
+    // The season: a field like the others, plus the one sky call that is not a field.
+    call("World.Environment.setSeason", { Value::ofFloat(3.0f) });
+    CHECK(call("World.Environment.season", {})[0].f == doctest::Approx(3.0f));
+    call("World.Environment.fadeSeason", { Value::ofFloat(0.0f), Value::ofFloat(2.0f) });
+    CHECK(env.seasonTarget == doctest::Approx(4.0f));   // winter to spring: forward
+    CHECK(env.seasonFadeLeft == doctest::Approx(2.0f));
+    call("World.Environment.fadeSeason", { Value::ofFloat(2.0f), Value::ofFloat(0.0f) });
+    CHECK(env.season == doctest::Approx(2.0f));
     // Registry sanity: one getter + one setter row per field, the six weather
     // fields in World.Weather and the rest in World.Environment.
     int envRows = 0, weatherRows = 0;
@@ -1879,7 +1887,7 @@ TEST_CASE("Camera + Environment: registry knobs reach the world's components")
         if (std::string(fn.id).rfind("World.Environment.", 0) == 0) ++envRows;
         if (std::string(fn.id).rfind("World.Weather.", 0) == 0) ++weatherRows;
     }
-    CHECK(envRows == 2 * (42 + 6 + 7 + 10));   // float + bool + int + colour fields
+    CHECK(envRows == 2 * (43 + 6 + 7 + 10) + 1);   // float + bool + int + colour fields, and fadeSeason
     CHECK(weatherRows == 2 * 6);
 }
 

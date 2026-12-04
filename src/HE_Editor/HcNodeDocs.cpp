@@ -561,6 +561,12 @@ namespace
 	  "from 0 to 1. The ring travels with the current. It only draws the water "
 	  "material's ripple and moves no body, it shows while the game plays and on "
 	  "every surface that uses the engine water material." },
+	{ "World.Environment.fadeSeason",
+	  "Sets the season over a number of seconds instead of at once: 0 spring, 1 "
+	  "summer, 2 autumn, 3 winter. It takes the short way round the year, so from "
+	  "winter (3) to spring (0) it runs forward. 0 seconds sets it at once, and "
+	  "Set Season during a fade ends the fade. A Weather component in the scene "
+	  "leaves the season alone: snow on the ground stays the weather's." },
 	{ "World.Water.setFlow",
 	  "Sets the current of one body of water, in world metres per second on X and "
 	  "Z (held to 50 either way); Terrain is the landscape and Body the one from "
@@ -2607,6 +2613,7 @@ namespace
 	constexpr Field kEnvFields[] = {
 		{ "TimeOfDay", "the sky's clock: 0 and 1 are midnight, 0.25 sunrise, 0.5 noon. It only moves the sun while Day Night Cycle is on" },
 		{ "CycleSeconds", "how many real seconds a full day takes while Auto Advance runs the clock" },
+		{ "Season", "the season, one value that runs in a circle: 0 spring, 1 summer, 2 autumn, 3 winter, 4 spring again, and 2.5 half way from autumn to winter. The sky and every material that reads the season follow it" },
 		{ "SunIntensity", "how strong the sun is, and with it the whole daylit scene" },
 		{ "MoonIntensity", "how strong the moonlight is — the difference between a night you can see in and a black screen" },
 		{ "MoonPhase", "the moon's phase: 0 new, 0.5 full" },
