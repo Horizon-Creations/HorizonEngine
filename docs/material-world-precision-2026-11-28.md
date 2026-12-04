@@ -111,7 +111,8 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
      Without a large part their text is byte for byte what it was, so no other bake moved.
   3. `M_AutoLandscape_Desert.hasset` regenerated (`landscape_tex_gen <Materials> --material --group Desert`): it is
      the one shipped material with a Fract on a position. The tool rewrites the other three with one byte more and
-     the same shader; those were put back.
+     the same shader; those were put back. Mix is Mountains' graph and did not move (`test_landscape_groups.cpp`
+     compares it too).
   4. New dump witness `HE_DUMP_MATERIALTEST=worldchecker` / `worldcheckersum` (`EditorApplication.cpp`).
 - **Verified (Apple M5, Metal; numbers and commands in `numbers.txt`, last block):**
   - he_tests, the material / landscape / RVT / weather / shader filter: 6861 cases green. New case in
@@ -126,9 +127,10 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
   The tile landscape beyond 8.2 km (the test pack ends there). UI materials with World Position drawn (no dump
   draws one). DisplacementDemo and tessellated materials on hardware (Metal has no stage). The baked MSL of an
   exported game. Other Apple GPUs / OS versions. Real motion in a running editor (a sequence of stills only).
-  Desert: the picture did not change with the new bake at 45 km, so its Fract is not in that view.
+  Desert: draws without errors; what its Fract changes in the picture was not isolated.
 - **Seen, not looked into:** at 45 km the far plateau wall of the HE_DUMP_AUTOLAND witness has dark vertical
-  stripes (Mountains and Desert, also before this change, `metal-variants-45km.jpg` shows whether it is older).
+  stripes (Mountains and Desert). `metal-variants-45km.jpg` of 28.11. does not have them, and the Mountains shader
+  did not change here (its golden hash holds): they came in between f0a380678 and cd0fd1fc0. Not bisected.
   The first 1/128 m camera step at 45 km changes the picture less than the next six.
 - **Known limits:** Sine reduces the large part by a float 2 pi: up to 0.06 radians off for a 20 rad/m wave 45 km
   out, the same for every pixel (`shortcut:` comment at the node). Checker has latticeCoord's limit. The float-hash
