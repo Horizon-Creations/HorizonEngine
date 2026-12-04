@@ -511,3 +511,38 @@ far image, `he_perf_capture.py --warmup 900 --frames 120`, old and tiles back to
 - Not done: a far image baked for the copy; `mediaanalysisd` had gone quiet (load 1.2-2.0) for this series; one machine.
 - **Nothing is removed.** The old landscape path stays until the owner says so; step 11 (Hive 1877) stays open.
 
+
+## Where the tile world still loses time and memory (survey, 4.12., from the step 11 captures; nothing changed)
+
+Figures are from the captures of build `d2380b8df` (Catania copy: 196 x 196 tiles of 512 m, 256 height cells, 128 weight
+texels, 12 weight channels; read from the pack header). No new timings: the Mac was on battery. Tags: **M** measured,
+**C** computed from code and header, **R** read in code only.
+
+Frame time, tiles minus old (GPU, per pass):
+
+1. **G-buffer +0.85 to +0.9 ms on every view (M).** The known levers, none applied: range factor 6 -> 4 gave about 0.6 ms
+   on view 1 in the 29.11. series (a quality setting, the owner's call); the relief rule for the levels above the tiles
+   (view 4, about 1.2 ms of vertices, 29.11. night handoff); thin 2 m triangles at grazing angles cost quad overdraw (R).
+2. **Shadow +0.11 to +0.13 ms, GIShadow +0.09 ms (M).** The same patches drawn again per cascade; a coarser level for the
+   shadow passes is the candidate (R, not tried).
+3. **Open question, not a win:** Reflections -0.47 ms (view 4) and GIAccel -0.15 ms (view 1) are cheaper on tiles (M).
+   Either the pass is cheaper, or the tile ground is missing from it. Check with a frame of each before trusting the gap in 1.
+4. CPU is not the problem: p50 10.9 / 11.9 ms on tiles against 11.7 / 15.0 ms old (M); the old path pays
+   `OcclusionCuller::refine` and `RvtLandscape`, the tiles do not.
+
+Memory (RSS about 2672 against 1283 MB, device memory ends at 1780 against 1088 MB; M). Whether the device memory counts
+into the RSS on this machine is not established, so the two deltas are not a CPU/GPU split.
+
+5. **Atlas allocated for the whole budget up front (C).** `MetalLandscape.mm:203` makes the height array and three RGBA8
+   weight arrays for `slotCapacity` = the store's 752 tiles: about 198 KB + 295 KB a slot, about 360 MB, on the first
+   frame, whatever the camera sees. The device holds 640 MB more than the old landscape at frame 3 (M); about 280 MB of
+   that is not attributed (second RVT page table 43 MB, far image, coarse world, the rest unknown).
+6. **A tile's mips sit beside level 0 (C).** `LandscapeTileImageLayout` makes a layer 1.5 times level 0 where a chain
+   needs 1.33: about 11 % of the atlas, about 40 MB. A real mip chain per array would also let the sampler filter.
+7. **The store wants more than it holds (M).** "830 tiles wanted within 8000 m but the budget holds 752": the 350 MB
+   budget, not the radius, decides. Either the radius comes down to what the budget holds (less memory, same picture
+   where the far image takes over) or `cpuDataRadiusM` (3000 m) sheds the CPU copy of far tiles harder (R).
+8. **Two RVT page tables (M)** of 2048 x 2048 x 12 mips on tiles against one on the old landscape, 43 MB each. Why the
+   second one exists was not looked at.
+
+Order suggested: 3 (it decides how large the gap is), then 5 and 7 (memory, no picture change), then 1's relief rule.
