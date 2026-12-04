@@ -100,6 +100,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <CppTypesHeaderGen.h>     // Source/Generated/GameTypes.h (C++ projects)
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/UIEffectMaterials.h>   // HE_DUMP_UITEST=effects
 #include <HorizonRendering/GiLandscape.h>   // HE_DUMP_AUTOLANDMIRROR: the GI auto entry
 #include <material/MaterialShaderLibrary.h> // HE_DUMP_MATPRECOMPILE witness
 #include <material/MaterialShaderBake.h>
@@ -10869,6 +10870,114 @@ void EditorApplication::dumpFrameHeadless()
 		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
 			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiMaterialWitness.hasset"))
 				m_editorWorld->widgets().showWidget(inst);
+	}
+	// HE_DUMP_UITEST=effects: Thema 342 on a real backend. Row 0: a material on
+	// a ProgressBar's fill, a Slider's fill and a CheckBox's box, and the shipped
+	// UI_Glow. Row 1: UI_Sheen, UI_Pulse, UI_Dissolve, and a button the pointer
+	// rests on (Hovered: scale, tint, glow). Row 2: three DISABLED panels, each
+	// with one kind of state effect (quad: tint+offset+scale; generated
+	// material: desaturate; generated material: glow).
+	// HE_DUMP_UITEST=effects-off is the same sheet with no material and no
+	// effect set: the negative control every tile has to differ from.
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
+	         ui && (std::string_view(ui) == "effects" || std::string_view(ui) == "effects-off") && m_editorWorld)
+	{
+		const bool on = std::string_view(ui) == "effects";
+		using MT = HE::MatNodeType;
+		using FX = HE::UIEffectState;
+		HE::UIWidgetTree t;
+		t.canvasWidth = 1280.0f; t.canvasHeight = 720.0f;
+		t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+		int idx = 0;
+		auto tile = [&](HE::UIWidgetType type, float w, float h) -> HE::UIElement&
+		{
+			HE::UIElement& e = *t.find(t.add(type));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = 60.0f + static_cast<float>(idx % 4) * 300.0f;
+			e.posY = 80.0f + static_cast<float>(idx / 4) * 170.0f;
+			e.sizeX = w; e.sizeY = h;
+			++idx;
+			return e;
+		};
+		{   // the page
+			HE::UIElement& bg = *t.find(t.add(HE::UIWidgetType::Panel));
+			HE::uiSetAnchorPreset(bg, 0);
+			bg.pivotX = bg.pivotY = 0.0f; bg.sizeX = 1280.0f; bg.sizeY = 720.0f;
+			bg.setProp("Color", HE::UIPropValue::ofColor({ 0.12f, 0.13f, 0.16f, 1.0f }));
+		}
+		std::string checker;
+		if (on)
+		{   // orange/blue checker, UI domain
+			HE::MaterialGraph g;
+			const int o = g.addNode(MT::Output);
+			g.findNode(o)->p[3] = 1.0f;
+			const int a = g.addNode(MT::ConstColor), b = g.addNode(MT::ConstColor);
+			g.findNode(a)->p[0] = 0.9f; g.findNode(a)->p[1] = 0.4f; g.findNode(a)->p[2] = 0.1f;
+			g.findNode(b)->p[0] = 0.1f; g.findNode(b)->p[1] = 0.3f; g.findNode(b)->p[2] = 0.8f;
+			const int ch = g.addNode(MT::Checker), s = g.addNode(MT::ConstFloat), l = g.addNode(MT::Lerp);
+			g.findNode(s)->p[0] = 6.0f;
+			g.connect(s, 0, ch, 1); g.connect(a, 0, l, 0); g.connect(b, 0, l, 1); g.connect(ch, 0, l, 2);
+			g.connect(l, 0, o, HE::kMatOutputBaseColorPin);
+			MaterialAsset ma;
+			ma.name = "__fxWitnessChecker"; ma.path = checker = "__fxWitnessChecker.hasset";
+			ma.nodeGraphJson = HE::materialGraphToJson(g);
+			contentManager().regenerateMaterialFromGraph(contentManager().registerMaterial(std::move(ma)));
+		}
+		const glm::vec4 blue{ 0.25f, 0.45f, 0.85f, 1.0f };
+		{ auto& e = tile(HE::UIWidgetType::ProgressBar, 240, 40); e.setProp("Value", HE::UIPropValue::ofFloat(0.7f)); e.material = checker; }
+		{ auto& e = tile(HE::UIWidgetType::Slider, 240, 40);      e.setProp("Value", HE::UIPropValue::ofFloat(0.6f)); e.material = checker; }
+		{ auto& e = tile(HE::UIWidgetType::CheckBox, 60, 60);     e.setProp("Checked", HE::UIPropValue::ofBool(true)); e.material = checker; }
+		for (HE::UIEffectMaterial m : { HE::UIEffectMaterial::Glow, HE::UIEffectMaterial::Sheen,
+		                                HE::UIEffectMaterial::Pulse, HE::UIEffectMaterial::Dissolve })
+		{
+			auto& e = tile(HE::UIWidgetType::Panel, 240, 110);
+			e.setProp("Color", HE::UIPropValue::ofColor(blue));
+			if (on) e.material = HE::uiEffectMaterialPath(m);
+		}
+		{   // tile 7: under the pointer
+			auto& e = tile(HE::UIWidgetType::Button, 240, 110);
+			if (on)
+			{
+				auto& fx = e.stateEffects[static_cast<int>(FX::Hovered)];
+				fx.scale = 1.15f; fx.tint = { 1.0f, 0.2f, 0.2f, 0.6f }; fx.glow = { 1.0f, 1.0f, 0.3f, 1.0f };
+			}
+		}
+		for (int k = 0; k < 3; ++k)
+		{   // tiles 8-10: disabled
+			auto& e = tile(HE::UIWidgetType::Panel, 240, 110);
+			e.setProp("Color", HE::UIPropValue::ofColor(blue));
+			e.enabled = false;
+			if (!on) continue;
+			auto& fx = e.stateEffects[static_cast<int>(FX::Disabled)];
+			if (k == 0) { fx.tint = { 0.1f, 0.9f, 0.2f, 0.8f }; fx.offsetY = 30.0f; fx.scale = 0.7f; }
+			if (k == 1) fx.desaturate = 1.0f;
+			if (k == 2) fx.glow = { 1.0f, 0.3f, 0.9f, 1.0f };
+		}
+		{   // tile 11: a rounded, bordered, half-transparent panel must keep its
+			// shape under the generated material (disabled: desaturate)
+			auto& e = tile(HE::UIWidgetType::Panel, 240, 110);
+			e.setProp("Color", HE::UIPropValue::ofColor({ 0.9f, 0.5f, 0.1f, 0.5f }));
+			e.cornerRadius = glm::vec4(24.0f);
+			e.borderWidth = 4.0f; e.borderColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+			e.enabled = false;
+			if (on) e.stateEffects[static_cast<int>(FX::Disabled)].desaturate = 0.5f;
+		}
+
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiEffectWitness";
+		wa.path = "__uiEffectWitness.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiEffectWitness.hasset"))
+			{
+				auto& wm = m_editorWorld->widgets();
+				wm.showWidget(inst);
+				// Rest the pointer on tile 7 and let every blend arrive.
+				wm.processPointer(1280.0f, 720.0f, 60.0f + 3 * 300.0f + 120.0f, 80.0f + 170.0f + 55.0f, false, true);
+				wm.tick(5.0f);
+			}
 	}
 	// HE_DUMP_UITEST=text: one line of text at 9, 10, 12, 14, 18 and 24 px, light
 	// on dark and dark on light — what small text looks like on each backend,

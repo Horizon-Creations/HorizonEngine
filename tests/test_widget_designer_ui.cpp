@@ -2791,6 +2791,82 @@ TEST_CASE("ui shot: widget designer — the State switch shows the selection hov
 	std::filesystem::remove_all(root, ec);
 }
 
+// Thema 342 step 13: a state effect on a parent carries its children on the
+// canvas as it does at runtime, and the Effects section is there to set it.
+TEST_CASE("ui shot: widget designer — a hovered parent's state effect moves its children, Effects section")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "fx342";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const glm::vec4 green(0.1f, 0.9f, 0.2f, 1.0f);
+	HE::UIWidgetTree page;
+	page.canvasWidth = 1280.0f; page.canvasHeight = 720.0f;
+	const int card = page.add(HE::UIWidgetType::Panel);
+	{
+		HE::UIElement& e = *page.find(card);
+		e.name = "Card";
+		HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+		e.posX = 300.0f; e.posY = 200.0f; e.sizeX = 400.0f; e.sizeY = 200.0f;
+		e.stateEffects[static_cast<int>(HE::UIEffectState::Hovered)].offsetX = 100.0f;
+		e.stateEffects[static_cast<int>(HE::UIEffectState::Hovered)].glow = { 1.0f, 1.0f, 0.0f, 1.0f };
+	}
+	const int chip = page.add(HE::UIWidgetType::Panel);
+	{
+		HE::UIElement& e = *page.find(chip);
+		e.name = "Chip"; e.parentId = card;
+		HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+		e.posX = 20.0f; e.posY = 20.0f; e.sizeX = 60.0f; e.sizeY = 30.0f;
+		e.setProp("Color", HE::UIPropValue::ofColor(green));
+	}
+	UIWidgetAsset asset;
+	asset.name = "Fx342"; asset.path = "UI/Fx342.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "Fx342.hasset").string() };
+	d.shoot("widget-designer-fx-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Card##hn" + std::to_string(card))));
+	REQUIRE(d.openSection("Effects"));
+
+	auto chipX = [&]() -> float
+	{
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (!isGridQuad(q) && q.color == green) return q.position.x;
+		return -1.0f;
+	};
+	UIEditorPanel::setPreviewState(d.assetPath, 0);
+	d.shoot("widget-designer-fx-normal");
+	const float x0 = chipX();
+	REQUIRE(x0 >= 0.0f);
+
+	UIEditorPanel::setPreviewState(d.assetPath, 1);
+	const he_ui::Image img = d.shoot("widget-designer-fx-hovered");
+	REQUIRE(img.valid());
+	const float x1 = chipX();
+	CHECK(x1 > x0 + 10.0f);   // 100 canvas units at the canvas zoom, whatever that is
+
+	// The document is as authored: looking is not editing.
+	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath("UI/Fx342.hasset"));
+
+	UIEditorPanel::setPreviewState(d.assetPath, 0);
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
 TEST_CASE("ui shot: widget designer — an app on the software renderer gets the CPU picture")
 {
 	Harness harness;

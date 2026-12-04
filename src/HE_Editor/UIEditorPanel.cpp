@@ -160,6 +160,12 @@ struct State
 	// The interaction state the selection is shown in (g_stateKind's values).
 	// View state: not saved, not in undo.
 	int         previewState = 0;
+	// The Effects section: which state's effects it lists (UIEffectState), and
+	// the rows the author added that still stand at their neutral value (bit =
+	// kFxRows index) — a row must not vanish because a slider passed through 0.
+	int         fxState = 0;
+	uint8_t     fxShown[4] = {};
+	int         fxShownFor = 0;
 
 	// Designer drag. mode: 0 = none, 1 = move element, 2 = resize element,
 	// 3 = rubber band over the canvas (nothing under the press).
@@ -2737,10 +2743,87 @@ void drawDetails(State& st, AppContext& ctx)
 					"This is a Surface material: it will not draw correctly here.");
 		}
 
+	// What the element does when hovered, pressed, focused or disabled
+	// (UIElement::stateEffects). Picking a state here also switches the
+	// toolbar's State preview to it, so the canvas shows what is being edited.
+	if (DetailSection fxSection("Effects", false); fxSection.open)
+	{
+		HE::Ed::Help::Scope helpScope("UI Widget Effects");
+		if (st.fxShownFor != n->id) { st.fxShownFor = n->id; std::memset(st.fxShown, 0, sizeof(st.fxShown)); }
+		static const char* const kStates[] = { "Hovered", "Pressed", "Focused", "Disabled" };
+		if (EditorWidgets::Row::combo("State", &st.fxState, kStates, 4)) st.previewState = st.fxState + 1;
+		st.fxState = std::clamp(st.fxState, 0, 3);
+		HE::UIStateEffect& fx = n->stateEffects[st.fxState];
+		uint8_t& shown = st.fxShown[st.fxState];
+		const bool slot = n->hasMaterialSlot();   // Glow/Sheen/Desaturate need one
+
+		enum { Tint, Scale, Offset, Glow, Sheen, Desaturate, kFxRows };
+		static const char* const kNames[kFxRows] = { "Tint", "Scale", "Offset", "Glow", "Sheen", "Desaturate" };
+		const bool active[kFxRows] = { fx.tint.a > 0.0f, fx.scale != 1.0f,
+		                               fx.offsetX != 0.0f || fx.offsetY != 0.0f,
+		                               fx.glow.a > 0.0f, fx.sheen > 0.0f, fx.desaturate > 0.0f };
+		auto reset = [&](int row, bool on)
+		{
+			const HE::UIStateEffect neutral;
+			switch (row)
+			{
+			case Tint:       fx.tint = on ? glm::vec4(1.0f, 1.0f, 1.0f, 0.3f) : neutral.tint; break;
+			case Scale:      fx.scale = on ? 1.05f : 1.0f; break;
+			case Offset:     fx.offsetX = 0.0f; fx.offsetY = on ? -2.0f : 0.0f; break;
+			case Glow:       fx.glow = on ? glm::vec4(1.0f, 1.0f, 1.0f, 0.8f) : neutral.glow; break;
+			case Sheen:      fx.sheen = on ? 0.6f : 0.0f; break;
+			case Desaturate: fx.desaturate = on ? 1.0f : 0.0f; break;
+			}
+			if (on) shown |= 1u << row; else shown &= ~(1u << row);
+			committed = true;
+		};
+		bool any = false;
+		for (int row = 0; row < kFxRows; ++row)
+		{
+			if (!active[row] && !(shown & (1u << row))) continue;
+			if (row >= Glow && !slot) continue;
+			any = true;
+			ImGui::PushID(row);
+			switch (row)
+			{
+			case Tint:       edit |= EditorWidgets::Row::colorEdit4("Tint", &fx.tint.x); break;
+			case Scale:      edit |= EditorWidgets::Row::sliderFloat("Scale", &fx.scale, 0.5f, 1.5f); break;
+			case Offset:     edit |= EditorWidgets::Row::dragFloat2("Offset", &fx.offsetX, 0.5f); break;
+			case Glow:       edit |= EditorWidgets::Row::colorEdit4("Glow", &fx.glow.x); break;
+			case Sheen:      edit |= EditorWidgets::Row::sliderFloat("Sheen", &fx.sheen, 0.0f, 1.0f); break;
+			case Desaturate: edit |= EditorWidgets::Row::sliderFloat("Desaturate", &fx.desaturate, 0.0f, 1.0f); break;
+			}
+			committed |= ImGui::IsItemDeactivatedAfterEdit();
+			if (EditorWidgets::smallButton("Remove")) reset(row, false);
+			ImGui::PopID();
+		}
+		if (!any) ImGui::TextDisabled("No effect in this state.");
+		if (EditorWidgets::button("Add Effect")) ImGui::OpenPopup("##addfx");
+		if (ImGui::BeginPopup("##addfx"))
+		{
+			for (int row = 0; row < kFxRows; ++row)
+			{
+				if (active[row] || (shown & (1u << row)) || (row >= Glow && !slot)) continue;
+				if (EditorWidgets::menuItem(kNames[row])) reset(row, true);
+			}
+			ImGui::EndPopup();
+		}
+		if (slot && fx.needsShader() && !n->material.empty())
+			ImGui::TextColored(ImVec4(0.86f, 0.48f, 0.12f, 1.0f),
+				"The element's Material replaces Glow, Sheen and Desaturate.");
+		// One time for all four states, and for the built-in hover colours too.
+		edit |= EditorWidgets::Row::sliderFloat("Transition", &n->transition, 0.0f, 2.0f, "%.2f s");
+		committed |= ImGui::IsItemDeactivatedAfterEdit();
+		// Hover and press only reach an element that takes the pointer; a
+		// button does already, a panel has to be told.
+		if (EditorWidgets::checkbox("Takes Pointer", &n->takesPointer)) committed = true;
+	}
+
 	// Pointer interaction: hit-testability + the cursor shown on hover. Folded,
 	// like Surface: the defaults are what almost every element wants.
 	if (DetailSection interactionSection("Interaction", false); interactionSection.open)
 	{
+	HE::Ed::Help::Scope helpScope("UI Widget");   // the Effects section above has its own
 	if (EditorWidgets::checkbox("Hit Testable", &n->hitTestable)) committed = true;
 	// Directly under it, and deliberately not phrased as its opposite: this is
 	// the other thing a press here can mean, and the two are independent.
@@ -4433,14 +4516,38 @@ void emitTreeQuads(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCa
 		const std::size_t first = out.size();
 		// The state the toolbar asks to see the selection in (page elements only:
 		// an embedded component's insides are not what is selected).
-		HE::UIElementRenderState rs;
-		const bool stated = depth == 0 && g_stateKind != 0 &&
-			std::find(g_stateIds.begin(), g_stateIds.end(), it.n->id) != g_stateIds.end();
-		if (stated)
+		auto isStated = [&](int id)
 		{
-			rs.hovered = g_stateKind == 1 || g_stateKind == 2;
-			rs.pressed = g_stateKind == 2;
-			rs.focused = g_stateKind == 3;
+			return depth == 0 && g_stateKind != 0 &&
+				std::find(g_stateIds.begin(), g_stateIds.end(), id) != g_stateIds.end();
+		};
+		auto stateOf = [&](int id)
+		{
+			HE::UIElementRenderState s;
+			if (isStated(id))
+			{
+				s.hovered = g_stateKind == 1 || g_stateKind == 2;
+				s.pressed = g_stateKind == 2;
+				s.focused = g_stateKind == 3;
+			}
+			return s;
+		};
+		const bool stated = isStated(it.n->id);
+		HE::UIElementRenderState rs = stateOf(it.n->id);
+		// Children go where their parents' state effects take them, as at
+		// runtime (WidgetManager::extract folds the same chain).
+		if (depth == 0 && g_stateKind != 0)
+		{
+			int guard = 0;
+			const UIElement* cur = it.n;
+			while (cur->parentId != 0 && guard++ < static_cast<int>(tree.elements.size()) + 1)
+			{
+				const UIElement* p = tree.find(cur->parentId);
+				if (!p) break;
+				rs.inherited = rs.inherited.then(HE::uiStateEffectXform(
+					tree, *p, HE::uiElementRect(tree, *p, layout), canvas, stateOf(p->id)));
+				cur = p;
+			}
 		}
 		if (!HE::uiEmitElement(tree, *it.n, it.r, canvas, rs, mat, out))
 			continue;

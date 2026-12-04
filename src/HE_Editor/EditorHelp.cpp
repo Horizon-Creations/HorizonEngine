@@ -7990,6 +7990,55 @@ namespace
 	  "a title bar is usually a container the pointer passes through, and "
 	  "anything clickable sitting on it — a close button — keeps its click.",
 	  "", "ui#runtime" },
+	{ "UI Widget/Effects", "",
+	  "What this element does while it is hovered, pressed, focused or disabled: "
+	  "a tint, a scale, a shift, a glow, a sheen, a fade to grey. No material and "
+	  "no graph needed; the engine builds the shader for the ones that need one.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/State", "",
+	  "Which state's effects are listed below. The canvas shows the selection in "
+	  "that state while you edit (the toolbar's State preview follows).",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Tint", "",
+	  "The colour the element leans towards in this state. Alpha is how far: 0 "
+	  "leaves it alone, 1 replaces its colour.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Scale", "",
+	  "Size in this state, about the element's centre. 1 = as authored. Children "
+	  "grow with it. The clickable area stays where it was.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Offset", "",
+	  "How far the element moves in this state, in canvas units. Children move "
+	  "with it.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Glow", "",
+	  "Light along the inside of the element's outline. Alpha is the strength. "
+	  "Needs the element's Material slot to be empty: the engine puts a "
+	  "generated material there.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Sheen", "",
+	  "A highlight that sweeps across the element while the state lasts. "
+	  "0..1 = how bright.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Desaturate", "",
+	  "Fades the element towards grey; 1 leaves no colour. The usual look of a "
+	  "disabled control.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Remove", "",
+	  "Takes this effect out of the state (back to its neutral value).",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Add Effect", "",
+	  "Adds an effect to the state chosen above. Glow, Sheen and Desaturate are "
+	  "only offered on elements that have a Material slot.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Transition", "",
+	  "Seconds a state change takes to arrive, for all four states and for a "
+	  "button's own hover colours. 0 = at once.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Takes Pointer", "",
+	  "Lets hover and press reach an element that is not a control by itself (a "
+	  "panel, an image). Buttons and the other controls take the pointer anyway.",
+	  "", "ui#widgets" },
 	{ "UI Widget/Clip Children", "",
 	  "Cuts everything inside this widget off at its own edge. Clipped pixels are "
 	  "neither drawn nor clickable — it is what makes a list longer than its box "
