@@ -96,8 +96,12 @@ Materials. 5 Themes Laufzeit; 6 bis 8 Material für weitere Typen; 9 UI-Material
 Bedarf automatisch als UI-Material erzeugt); 14 bis 20 Slider-Raster/vertikal, radialer Fortschritt, Separator,
 Kontextmenü, UI-Sounds, Eingabe-Symbol, Safe Area; 21 Bindung ohne Graph; 22 Fokus-Hilfe; 23 Welt-Widgets
 (projiziert, ohne Tiefentest); 24 Spiel-Bausteine; 25 Abschluss. Dateien und Abnahme je Schritt stehen im Hive.
-Für die Effekte gefunden: nur Button hat `hoveredColor`/`pressedColor` (`UIElements.h:319`); ein
-Zustands-Eingang für UI-Materialien wurde nicht gefunden (nicht abschließend geprüft, Schritt 9 prüft zuerst).
+Für die Effekte gefunden: nur Button hat `hoveredColor`/`pressedColor` (`UIElements.h:319`).
+**Korrektur:** der Zustands-Eingang für UI-Materialien existiert. Node „Element State"
+(`MaterialGraph.h:142`, 0..1-Blend), gestempelt in `UIWidgetTree.cpp:3411-3427` auf jedes Quad, das das
+Material trägt, auch im CPU-Pfad (`MatCpuEval.h:34`). Dazu Element Size/UV, Rounded Rect SDF, Border Distance,
+Backdrop (Unschärfe), `UIElement::transition` (`UIElement.h:451`) und `st.hoverAmount()/pressAmount()`.
+Schritt 9 ist deshalb übersprungen, Schritt 11 braucht nur noch die Effektliste.
 
 **Nachtrag Schritte 3+4 (gleicher Tag):** `projectSupportsThemes()` in `ProjectManager.h` (nach `ProjectData`)
 und `Hpak/ProjectConfig.h` (nach `ProjectConfig`). In Spiele-Projekten nicht mehr angeboten: „Theme" im
@@ -108,7 +112,19 @@ Nicht verifiziert: kein Blick in den laufenden Editor, kein neuer Test für die 
 Screenshots). Bewusst offen gelassen: bestehende Theme-Assets bleiben in Spielen sichtbar und im Theme-Panel
 öffnbar, das Rollen-Menü je Property (`UIEditorPanel.cpp:1293`) bleibt, MCP `asset.create type=Theme` bleibt.
 
+**Nachtrag Schritte 5 bis 8 (gleicher Tag, Zweig @ 9cf498174):** Schritt 5: `WidgetManager::setThemeSwitching()`
+(`WidgetManager.h`), gesetzt in `GameApplication.cpp` (nach `m_appMode`) und `ThemeAssetPanel::applyProjectTheme`;
+`ScriptApi::setTheme/setThemeMode` kehren in Spielen mit Warnung zurück; „Use for this Project"/„Starts in" nur
+in Apps. Von mir entschieden, kippbar: gespeichertes Projekt-Theme und Hell/Dunkel des Desktops wirken in
+Spielen weiter. Schritte 6 bis 8: `hasMaterialSlot()` bei ProgressBar, Slider, CheckBox (`UIElements.h`), `mat`
+an Füllung bzw. Feld (`UIElement.cpp`, render der drei Typen); der Designer-Slot kommt von selbst. Verifiziert:
+`he_tests` 6877/6877, Help-Audit 1347/1347, neue Tests in `test_ui_theme.cpp` und `test_ui_widgets.cpp` (Ende).
+Nicht verifiziert: kein Pixelbild mit echtem Material, kein Blick in den laufenden Editor. Grenze: die
+Material-UV spannt über das Füll-Quad, ein Verlauf staucht sich mit dem Füllstand.
+
 **Nächste Schritte:**
-1. Die Schritte im Hive der Reihe nach (hive_steps 342), als nächstes Schritt 5:
-2. Schritt 5: `ScriptApi.cpp:390,410` und `GameApplication.cpp:953-962` nur bei `appMode`; Default-Theme bleibt.
-   Test in `tests/test_ui_theme.cpp`: Spiele-Widget mit `themeRoles` sieht vorher wie nachher aus.
+1. Schritt 10, Material-Vorlagen: zuerst lesen, wie ein `*_gen`-Tool einen UI-Domain-Graphen schreibt
+   (`src/HE_Tools/src/WidgetGen/main.cpp`, `MatDomain::UserInterface` in `MaterialGraph.h:410`); jede Vorlage
+   mit UV-Node (sonst ein Texel) und Element State.
+2. Schritt 11: Effektliste je Zustand neben `transition` in `UIElement.h:451`; Button-Farben bleiben gültig.
+3. Danach hive_steps 342 der Reihe nach.
