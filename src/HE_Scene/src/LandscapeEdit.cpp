@@ -567,6 +567,29 @@ LandscapeTileChange landscapeFoliageMaskChange(uint8_t maskId, int value, int si
 	};
 }
 
+LandscapeTileChange landscapeGroupMixChange(int baseGroup)
+{
+	return [baseGroup](LandscapeTileKey, LandscapeTile& t) {
+		if (t.geometry.channels != 12 || t.weights.empty() || baseGroup > 3) return false;
+		std::vector<uint8_t>& w = t.weights[0];
+		bool changed = false;
+		for (size_t i = 0; i + 12 <= w.size(); i += 12)
+		{
+			int folded = 0;
+			for (size_t g = 8; g < 12; ++g)
+			{
+				const uint8_t want = static_cast<int>(g) - 8 == baseGroup ? 255 : 0;
+				folded += w[i + g];
+				changed = changed || w[i + g] != want;
+				w[i + g] = want;
+			}
+			// Going on: layers 8-11 were paint, so the texel keeps its sum of 255 over the paint layers.
+			if (baseGroup >= 0 && folded > 0) { w[i] = static_cast<uint8_t>(std::min(255, w[i] + folded)); changed = true; }
+		}
+		return changed;
+	};
+}
+
 LandscapeTileChange landscapeDryOwnerlessWaterChange(std::vector<uint16_t> liveBodies)
 {
 	std::sort(liveBodies.begin(), liveBodies.end());

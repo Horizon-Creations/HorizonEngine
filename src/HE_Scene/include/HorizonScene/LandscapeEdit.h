@@ -172,6 +172,10 @@ LandscapeTileChange landscapeFillLayerChange(int layer, bool groupMix);
 //   A foliage mask, the one of all layers (`maskId` 0) or a layer's own: `value` 0..255 fills it, < 0 takes it away (the layer
 //   grows everywhere again). A layer's own mask is made at `side` texels a tile when the tile has none (0: the paint raster).
 LandscapeTileChange landscapeFoliageMaskChange(uint8_t maskId, int value, int side = 0);
+//   Mixed texture groups switched on (`baseGroup` 0..3: channels 8-11 become the groups' shares, every texel all `baseGroup`;
+//   what was painted on them is folded into layer 0, as TerrainPaint::enableGroupMix does) or off (< 0: the shares go).
+//   Only a tile of twelve channels has the four.
+LandscapeTileChange landscapeGroupMixChange(int baseGroup);
 //   Water cells whose owner is not one of `liveBodies` dry up (the cells a row left behind when it went from the water table).
 LandscapeTileChange landscapeDryOwnerlessWaterChange(std::vector<uint16_t> liveBodies);
 

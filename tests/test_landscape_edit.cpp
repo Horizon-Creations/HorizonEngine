@@ -1580,6 +1580,20 @@ TEST_CASE("landscapePackBakeEdits with a change is a job over every tile: Fill W
 	CHECK(tileOf({ 1, 1 }).weights[0][9] == 255);
 	CHECK(tileOf({ 1, 1 }).weights[0][2] == 0);
 
+	// The group mix going on (base group 1): channels 8-11 are the shares, all group 1, and the paint that was on them is
+	// folded into layer 0; going off drops the shares.
+	REQUIRE_MESSAGE(run(landscapeGroupMixChange(1)), err);
+	{
+		const LandscapeTile t = tileOf({ 1, 1 });
+		CHECK(t.weights[0][8] == 0);
+		CHECK(t.weights[0][9] == 255);
+		CHECK(t.weights[0][0] == 255);   // the fill's layer 9 folded in
+		CHECK(t.weights[0][2] == 0);
+	}
+	REQUIRE_MESSAGE(run(landscapeGroupMixChange(-1)), err);
+	CHECK(tileOf({ 1, 1 }).weights[0][9] == 0);
+	CHECK(tileOf({ 1, 1 }).weights[0][0] == 255);
+
 	// Foliage: the one mask to zero and back to none; a layer's own mask made, then taken away.
 	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(0, 0)), err);
 	CHECK(tileOf({ 0, 0 }).foliageDensity == std::vector<uint8_t>(cells, 0));

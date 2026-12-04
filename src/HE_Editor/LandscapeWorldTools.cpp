@@ -72,6 +72,7 @@ struct State
 	int          reenableFrames = 0;
 	std::string  status;
 	bool         statusError = false;
+	std::function<void(HorizonWorld&)> afterJob;   // a pack job's scene change, made when the pack is written (pump); dropped otherwise
 
 	// The section's remembered inputs.
 	GenerateSettings gen;
@@ -248,6 +249,9 @@ void pump(HorizonWorld& world)
 	}
 	HE::LandscapeBuildResult r;
 	if (!s.job.poll(r)) return;
+	const std::function<void(HorizonWorld&)> afterJob = std::move(s.afterJob);
+	s.afterJob = nullptr;
+	if (r.ok && afterJob) afterJob(world);   // before the component is switched off and on: the runtime begins with what it set
 	s.status = r.summary();
 	s.statusError = !r.ok && !r.cancelled;
 	if (r.ok)
@@ -789,7 +793,8 @@ std::string saveEdits()
 // The edits are saved first and the thread reads them from their file (an overlay of its own: the editor's is the main
 // thread's); once they are in the pack the file goes. `table` replaces the water table (null: as it is).
 // Not undoable: the session and its history end with the pack that is replaced.
-std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTileChange change, const HE::LandscapeWaterTable* table)
+std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTileChange change, const HE::LandscapeWaterTable* table,
+                         std::function<void(HorizonWorld&)> done)
 {
 	EditState& e = es();
 	if (!e.runtime || !e.runtime->active() || !e.runtime->edits() || e.runtime->packFile().empty()) return "The tile landscape has no pack open.";
@@ -800,7 +805,7 @@ std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTi
 	const std::string pack = e.runtime->packFile().string();
 	const bool ownTable = table != nullptr || e.runtime->edits()->waterEdited();
 	const HE::LandscapeWaterTable water = table ? *table : e.runtime->edits()->water() ? *e.runtime->edits()->water() : HE::LandscapeWaterTable{};
-	return begin(world, target, world.registry().get<LandscapeWorldComponent>(target).pack, Kind::PackJob, label,
+	const std::string why = begin(world, target, world.registry().get<LandscapeWorldComponent>(target).pack, Kind::PackJob, label,
 	             [pack, change = std::move(change), water, ownTable](const HE::LandscapeBuildOptions& o) {
 		HE::LandscapeBuildResult r;
 		const auto t0 = std::chrono::steady_clock::now();
@@ -832,6 +837,8 @@ std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTi
 		r.ok = true;
 		return r;
 	});
+	if (why.empty()) st().afterJob = std::move(done);
+	return why;
 }
 
 #ifdef HE_IMGUI_ENABLED
@@ -998,6 +1005,39 @@ void drawModeTab(AppContext& ctx, int tab)
 	if (tab == 4)
 	{
 		ImGui::TextDisabled("The pack, streaming, the far image and making a new pack are in the landscape entity's Details section.");
+		for (auto [land, lw] : ctx.world->registry().view<LandscapeWorldComponent>().each())
+		{
+			// The group the landscape is: the one its mix started from, else its material's, else (no material) the component's.
+			auto* mc = ctx.world->registry().try_get<MaterialComponent>(land);
+			const bool hasMat = mc && mc->materialAssetId != HE::UUID{};
+			const int group = lw.groupMix() ? lw.mixBaseGroup : hasMat ? HE::autoLandscapeGroupOfMaterial(mc->materialAssetId) : lw.textureGroup;
+			TerrainTools::applyGroupMeshesRow(ctx, land, group);
+			TerrainTools::foliageSetRows(ctx, land, hasMat && ctx.contentManager ? ctx.contentManager->getMaterial(mc->materialAssetId) : nullptr);
+
+			// Mixed texture groups: the shares are in every tile, so the switch is a job; the scene (the component's base group
+			// and the mix material) changes when the pack is written.
+			bool mix = lw.groupMix();
+			ImGui::BeginDisabled(group < 0 || group >= HE::kAutoLandscapeGroupCount || e.runtime->edits()->geometry().channels != 12);
+			if (EditorWidgets::checkbox("Mix Texture Groups##tlwe", &mix))
+			{
+				const int base = mix ? group : -1;
+				const int back = std::clamp(lw.mixBaseGroup, 0, HE::kAutoLandscapeGroupCount - 1);
+				ContentManager* content = ctx.contentManager;
+				packJobSaid(startPackJob(*ctx.world, mix ? "Mixing the texture groups" : "Taking the group mix away", HE::landscapeGroupMixChange(base), nullptr,
+				                         [land = land, base, back, content](HorizonWorld& w) {
+					auto& reg = w.registry();
+					if (!reg.valid(land) || !reg.all_of<LandscapeWorldComponent>(land)) return;
+					reg.get<LandscapeWorldComponent>(land).mixBaseGroup = base;
+					const HE::AutoLandscapeGroup& g = HE::kAutoLandscapeGroups[base >= 0 ? base : back];
+					if (content) content->loadAsset(base >= 0 ? HE::kAutoLandscapeMixMaterialPath : g.materialPath);
+					auto& m = reg.get_or_emplace<MaterialComponent>(land);
+					m.materialAssetId = base >= 0 ? HE::kAutoLandscapeMixMaterialId : g.materialId;
+					m.dirty = true;
+				}));
+			}
+			ImGui::EndDisabled();
+			break;
+		}
 	}
 	if (e.tool == 10)
 	{

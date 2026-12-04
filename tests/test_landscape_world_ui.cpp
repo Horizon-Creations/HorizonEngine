@@ -1056,6 +1056,12 @@ TEST_CASE("landscape mode on tiles: the water table stands in as a terrain for t
 			ImGui::Render();
 			return he_ui::rasterize(ImGui::GetDrawData(), W, H);
 		};
+		// The Setup tab's rows (Apply Group Meshes, Mix Texture Groups) draw for a tile world too.
+		ImGui::NewFrame();
+		ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+		LWT::drawModeTab(ctx, 4);
+		ImGui::End();
+		ImGui::Render();
 		tabShot();
 		const he_ui::Image with = tabShot();
 		dump(with, "landscape_tiles_water_bodies.bmp");
@@ -1154,6 +1160,23 @@ TEST_CASE("landscape mode on tiles: a job over every tile (Fill World With Layer
 	CHECK(!LWT::editsUnsaved());
 	REQUIRE(rt.edits()->water());
 	CHECK(rt.edits()->water()->find(2));
+
+	// A job's scene side (the group mix sets the component's base group) happens when the pack is written, not before.
+	bool sceneSide = false;
+	REQUIRE(LWT::startPackJob(world, "Mixing the texture groups", HE::landscapeGroupMixChange(2), nullptr, [&](HorizonWorld&) { sceneSide = true; }).empty());
+	CHECK(!sceneSide);
+	waitForBuild(world);
+	CHECK(sceneSide);
+	{
+		std::string err;
+		const auto pack = HE::LandscapePackSource::open(packPath, &err);
+		REQUIRE_MESSAGE(pack, err);
+		HE::LandscapeTile t;
+		REQUIRE(pack->load({ 0, 0 }, -1, t));
+		if (t.geometry.channels == 12) CHECK(t.weights[0][10] == 255);
+	}
+	for (int i = 0; i < 10; ++i) { LWT::pump(world); rt.update(world, 0.016f); }
+	settle();
 
 	LWT::setRuntime(nullptr);
 	he_test::removeAllQuiet(dir);

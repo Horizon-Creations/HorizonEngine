@@ -1771,6 +1771,73 @@ void drawWaterBodies(AppContext& ctx, TerrainComponent& tc, Entity terrainEnt, b
     EditorWidgets::helpForLabel("Clear All Water");
 }
 
+// Setup's "Apply Group Meshes" row for the landscape entity `terrainEnt` of texture group `cur` (-1: a custom material, the
+// row is greyed). Shared with the tile world's Setup tab: the foliage layers live on the entity, whatever its ground is.
+void applyGroupMeshesRow(AppContext& ctx, Entity terrainEnt, int cur)
+{
+    HE::Ed::Help::Scope helpScope("Landscape");
+    entt::registry& reg = ctx.world->registry();
+    // The group's procedural layer meshes (ferns in the Forest, tall grass in the
+    // Grassland, ...). Switching the group never touches the foliage layers; this
+    // adds the ones the group offers and the landscape lacks.
+    ImGui::BeginDisabled(cur < 0);
+    if (EditorWidgets::button("Apply Group Meshes", ImVec2(-FLT_MIN, 0.0f)) && cur >= 0)
+    {
+        const int added = applyGroupMeshes(ctx, reg, terrainEnt, HE::kAutoLandscapeGroups[cur]);
+        if (added > 0) ctx.world->markHierarchyDirty();
+    }
+    ImGui::EndDisabled();
+    EditorWidgets::helpForLabel("Apply Group Meshes");
+}
+
+// Setup's "Foliage Set" rows: the set the landscape's material `lmat` names, and Apply Foliage. Nothing for a material without one.
+void foliageSetRows(AppContext& ctx, Entity terrainEnt, const MaterialAsset* lmat)
+{
+    HE::Ed::Help::Scope helpScope("Landscape");
+    entt::registry& reg = ctx.world->registry();
+    // ── Foliage set ──────────────────────────────────────────
+    // The material names its LandscapeFoliageLayer by UUID (the Landscape
+    // Foliage node, Thema 327 step 3, MaterialAsset::foliageSetId); this is
+    // the one place that materializes it onto the terrain, same button
+    // precedent as "Apply Group Meshes" above (one undo snapshot, add +
+    // update, never deletes). Only custom materials carry the field today —
+    // the three engine materials still rely on "Apply Group Meshes".
+    if (lmat && lmat->foliageSetId != HE::UUID{})
+    {
+        const HE::UUID setId = lmat->foliageSetId;
+        const LandscapeFoliageLayerAsset* foliageSet =
+            ctx.contentManager ? ctx.contentManager->getLandscapeFoliageLayer(setId) : nullptr;
+        if (!foliageSet && ctx.contentManager)
+        {
+            // Passive pull (design §7): ask once per content epoch, not once
+            // per process — a set that EngineContent has not pulled yet still
+            // bumps contentEpoch() when it arrives (noteContentChanged()), and
+            // that must trigger a retry instead of leaving Apply Foliage
+            // disabled until the editor restarts. Never ensureResident here —
+            // it is synchronous and does not start a download of a set that
+            // still sits on the EngineContent server.
+            static std::unordered_map<HE::UUID, uint64_t> s_askedAt;
+            const uint64_t epoch = ctx.contentManager->contentEpoch();
+            auto it = s_askedAt.find(setId);
+            if (it == s_askedAt.end() || it->second < epoch)
+            {
+                s_askedAt[setId] = epoch;
+                ctx.contentManager->loadAssetAsync(setId);
+            }
+        }
+        sectionLabel("Foliage Set");
+        dimText("%s", foliageSet ? foliageSet->name.c_str() : "(fetching the foliage set\xe2\x80\xa6)");
+        ImGui::BeginDisabled(foliageSet == nullptr);
+        if (EditorWidgets::button("Apply Foliage", ImVec2(-FLT_MIN, 0.0f)) && foliageSet)
+        {
+            const int touched = applyFoliageSet(ctx, reg, terrainEnt, setId, *foliageSet);
+            if (touched > 0) ctx.world->markHierarchyDirty();
+        }
+        ImGui::EndDisabled();
+        EditorWidgets::helpForLabel("Apply Foliage");
+    }
+}
+
 // ── Landscape tool panel (body of the "Landscape###Quick Settings" window) ───
 void renderPanel(AppContext& ctx)
 {
@@ -2194,18 +2261,8 @@ void renderPanel(AppContext& ctx)
                         else assignTextureGroup(ctx, *tmat, HE::kAutoLandscapeGroups[pick]);
                     }
 
-                    // The group's procedural layer meshes (ferns in the Forest, tall grass in the
-                    // Grassland, ...). Switching the group never touches the foliage layers; this
-                    // adds the ones the group offers and the landscape lacks.
                     const int cur = terrainGroup(tc, *tmat);
-                    ImGui::BeginDisabled(cur < 0);
-                    if (EditorWidgets::button("Apply Group Meshes", ImVec2(-FLT_MIN, 0.0f)) && cur >= 0)
-                    {
-                        const int added = applyGroupMeshes(ctx, reg, terrainEnt, HE::kAutoLandscapeGroups[cur]);
-                        if (added > 0) ctx.world->markHierarchyDirty();
-                    }
-                    ImGui::EndDisabled();
-                    EditorWidgets::helpForLabel("Apply Group Meshes");
+                    applyGroupMeshesRow(ctx, terrainEnt, cur);
 
                     // ── Mix groups (Thema 233) ──────────────────────────────
                     // Turns the layers 8..11 into the four groups' shares so the Paint tab can
@@ -2227,47 +2284,7 @@ void renderPanel(AppContext& ctx)
                     }
                 }
 
-                // ── Foliage set ──────────────────────────────────────────
-                // The material names its LandscapeFoliageLayer by UUID (the Landscape
-                // Foliage node, Thema 327 step 3, MaterialAsset::foliageSetId); this is
-                // the one place that materializes it onto the terrain, same button
-                // precedent as "Apply Group Meshes" above (one undo snapshot, add +
-                // update, never deletes). Only custom materials carry the field today —
-                // the three engine materials still rely on "Apply Group Meshes".
-                if (lmat && lmat->foliageSetId != HE::UUID{})
-                {
-                    const HE::UUID setId = lmat->foliageSetId;
-                    const LandscapeFoliageLayerAsset* foliageSet =
-                        ctx.contentManager ? ctx.contentManager->getLandscapeFoliageLayer(setId) : nullptr;
-                    if (!foliageSet && ctx.contentManager)
-                    {
-                        // Passive pull (design §7): ask once per content epoch, not once
-                        // per process — a set that EngineContent has not pulled yet still
-                        // bumps contentEpoch() when it arrives (noteContentChanged()), and
-                        // that must trigger a retry instead of leaving Apply Foliage
-                        // disabled until the editor restarts. Never ensureResident here —
-                        // it is synchronous and does not start a download of a set that
-                        // still sits on the EngineContent server.
-                        static std::unordered_map<HE::UUID, uint64_t> s_askedAt;
-                        const uint64_t epoch = ctx.contentManager->contentEpoch();
-                        auto it = s_askedAt.find(setId);
-                        if (it == s_askedAt.end() || it->second < epoch)
-                        {
-                            s_askedAt[setId] = epoch;
-                            ctx.contentManager->loadAssetAsync(setId);
-                        }
-                    }
-                    sectionLabel("Foliage Set");
-                    dimText("%s", foliageSet ? foliageSet->name.c_str() : "(fetching the foliage set\xe2\x80\xa6)");
-                    ImGui::BeginDisabled(foliageSet == nullptr);
-                    if (EditorWidgets::button("Apply Foliage", ImVec2(-FLT_MIN, 0.0f)) && foliageSet)
-                    {
-                        const int touched = applyFoliageSet(ctx, reg, terrainEnt, setId, *foliageSet);
-                        if (touched > 0) ctx.world->markHierarchyDirty();
-                    }
-                    ImGui::EndDisabled();
-                    EditorWidgets::helpForLabel("Apply Foliage");
-                }
+                foliageSetRows(ctx, terrainEnt, lmat);
 
                 // ── Heightmap ────────────────────────────────────────────
                 drawHeightmapBlock(ctx, terrainEnt);
