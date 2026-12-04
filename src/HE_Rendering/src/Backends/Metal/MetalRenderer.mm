@@ -9538,8 +9538,11 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			// would stand above the real one. Same colour entry, so the hit's colour does not change at the edge. Its cells are
 			// far larger than the drawn ground's, which therefore lies under it in places: the kernels cull its back faces
 			// (see the instance options below), so a ray that starts under it leaves through it.
+			// Not while the camera stands outside the clipmap (a jump: the new clipmap is still being made), for the same reason.
 			const GiHeightfield& far = m_renderWorld.tileLandscapeFar;
-			if (far.data && far.res >= 2 && far.data->size() >= static_cast<size_t>(far.res) * far.res)
+			const glm::vec3 camLocal = glm::vec3(hf.worldToLocal * glm::vec4(m_renderWorld.camera.position, 1.0f));
+			const bool camInside = std::abs(camLocal.x) <= 0.5f * hf.size.x && std::abs(camLocal.z) <= 0.5f * hf.size.y;
+			if (camInside && far.data && far.res >= 2 && far.data->size() >= static_cast<size_t>(far.res) * far.res)
 			{
 				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.vertexBuf)
 				{

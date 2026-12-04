@@ -595,11 +595,17 @@ its texel; not worth it against the 360 MB of the atlas (item 5).
 - **Verified** (deployed Release editor, hidden, `docs/landscape-one-system-gi-far-2026-12-04/shot.sh`, a procedural
   40 x 40 tile world, two runs of one build are bit-identical):
   - `shadow-without.png` / `shadow-with.png`: at a low sun the ridges' shadows ended in a straight line at the clipmap's
-    edge; now they run on into the valleys. No sun-facing slope darkens (`shadow-difference.png`: only shadow shapes).
+    edge; now they run on into the valleys (`shadow-difference.png`).
+  - No false shadow and no tint: the noon top-down pair with GI on is unchanged past the edge. Mean colour with minus
+    without, over the pixels that differ by at most 12 levels: at most +0.65 of 255 (red), so no broad darkening.
+  - The culling leaves other scenes alone: `HE_DUMP_GIREFLLANDSCAPE=1` (a single-sided TerrainComponent in two mirrors, GI
+    on) from the editor before this change and from this one differ in 110 bytes of 3.7 MB; two runs of the old one in 70.
   - `topdown-wet-with.png`: wet ground seen from 2 km up with the clipmap's corner in the picture: no line at the edge;
     with and without differ in 1751 of 921 600 pixels, all puddles at the edge that now mirror ground.
   - `ctest -R "landscape|gi_|render_extract|test_gi"`: 43 of 43; the new case is in `tests/test_landscape_gi.cpp`.
-- **Not verified:** any timing (the Mac was on battery): the mesh and BLAS of 524 000 triangles are built again when
+- **Rules that keep coarse ground away from the camera:** the far instance is left out without a clipmap and while the
+  camera stands outside the clipmap's rectangle (a jump: the far square follows at once, the clipmap's job later).
+- **Not verified:** whether the witness ground took the Auto Landscape colour entry or the flat colour; any timing (the Mac was on battery): the mesh and BLAS of 524 000 triangles are built again when
   either square moves, on the render path, like the clipmap's. A mirror close to the camera cannot show the far ground
   (200 m rays), so the hit COLOUR past the edge was judged only through wet ground, not through a mirror. The normals of a
   32 m grid are smoother than the clipmap's 4 m ones: less rock in a hit's colour past the edge is possible, not seen.
