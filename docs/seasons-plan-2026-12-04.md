@@ -199,7 +199,7 @@ zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 
 - **Traps:** `isFrozenInput` in `RvtSplit.cpp:217` kennt `Season` noch nicht: der Knoten gilt dort als backbar, was für Schritt 6 gewollt ist, aber erst mit dem Season-Schlüssel in `tileGroundKey` stimmt. `registerWeatherFunctions` in `LandscapeTexGen/main.cpp:1032` kennt `MF_Season` noch nicht; nachtragen, sobald der Landscape-Graph sie aufruft. `Fn::e()` setzt Knoten ohne eigene Spalte in Spalte 1, deshalb ist die Funktion im expliziten Stil gebaut.
 - **Next steps:** 1. Schritt 4: `HE::seasonSkyAt(env, env.season)` in `makeEnvironmentSettings` auf die Rückgabe anwenden (Lichtfarbe, Wolken). 2. Sonnenbogen `RenderExtractor.cpp:2598` von der festen 0.45 auf `sunTilt` und `daylight` umstellen. 3. `skyTint` als Uniform am Ende von `skyColor()` in `kSkyFS`, Metal-Spiegel nachziehen. 4. Bilder je Jahreszeit mit `HE_DUMP_SEASON`.
 
-## Handoff
+## Schritt 4 (Himmel), Übergabe vom 4.12.
 
 - **Topic / step:** Thema 330 (Jahreszeiten), Schritt 4 von 9 (Himmel: Sonnenbahn, Daylight, Lichtfarbe, Sky Tint, Cloud Offset)
 - **Branch / commit:** `claude/jahreszeiten-330`, Worktree `F:\hw330`, Build-Baum `F:\hw330b`; Commit und Push siehe `git log`
@@ -219,3 +219,21 @@ zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 
 - **Pending:** 5-7 nach Thema 355 Schritt 11 und den Antworten zu Abschnitt 5, dann 8 und 9.
 - **Traps:** OpenGL zeigt außerhalb des Sommers einen dunkleren Boden als D3D/Vulkan. Das ist der GL-eigene Wolkenschatten bei tieferer Sonne, kein Jahreszeit-Fehler: Sommer bei `HE_DUMP_TOD=0.42` zeigt dasselbe, ohne Wolken verschwindet es. Ein Testlauf, während im selben Worktree `git stash` aktiv ist, schlägt in den Quelltext-Pins fehl (`test_culling.cpp`). `HE_DUMP_SEASON` wirkt nur mit `HE_DUMP_SKYTEST`.
 - **Next steps:** 1. CI-Ergebnis (macOS/Metal) ansehen. 2. Besitzer-Antworten zu Abschnitt 5 holen. 3. Schritt 5 erst, wenn Thema 355 Schritt 11 im Release-Branch ist; dann `registerWeatherFunctions` (`LandscapeTexGen/main.cpp:1032`) um `MF_Season` ergänzen. 4. Schritt 8 (Laub/Gras ruft `MF_Season`) ist unabhängig davon und kann vorgezogen werden.
+
+## Handoff
+
+- **Topic / step:** Thema 330 (Jahreszeiten), Schritt 8 von 9 (Wiederverwendung: ein Nicht-Landscape-Material nutzt `MF_Season` und die Schnee-Funktion)
+- **Branch / commit:** `claude/jahreszeiten-330`, Worktree `F:\hw330`, Build-Baum `F:\hw330b`; Commit und Push siehe `git log`
+- **Done:** Neues Engine-Material `Engine/Materials/SeasonLeaves.hasset` (id `{0x604,1}`). Es färbt Laub nach Jahreszeit, lässt es zum Winter ausfallen und nimmt Schnee an, nur über zwei Function Calls (`MF_Season`, `MF_WeatherSnow`). Kein eigener Season- oder Weather-Node, kein eigener Shadercode.
+- **Files touched:**
+  - `src/HE_Tools/src/MatGen/main.cpp:1475` — `seasonLeavesMaterial()`, `:1532` Parameterliste, `:1824` Eintrag (Index 4); die Prüfung und Pass 2 lösen Engine-Funktionen jetzt auf (`weatherFunctionLoader()`, `:1879` `setEngineContentRoot`)
+  - `EditorDeps/EngineContent/Materials/SeasonLeaves.hasset` — neu, vom Tool geschrieben
+  - `tests/test_engine_materials.cpp:471` — Fall „Engine season leaves: ...“
+  - `src/HE_Editor/EditorApplication.cpp:5943` — `HE_DUMP_SNOWCOVER` für Aufnahmen
+- **Verified:** NN-WS03, RTX 4070, Release, versteckte Fenster. Material auf der Testkugel (`HE_DUMP_MATTESTASSET`), D3D12, angesehen (`F:\hw330b\shots\leaves_sheet.png`): Frühling frisches Grün, Sommer genau `LeafColor`, Herbst gelblich, Season 2.6 Löcher im Laub, Winter kahl, Sommer mit `HE_DUMP_SNOWCOVER=1` weiße Kappe oben. Season 2.6 auf D3D11 (Differenz 0.0 zu D3D12) und Vulkan (0.16) gleich. `he_tests` komplett: 6884 bestanden, 0 fehlgeschlagen, 21 übersprungen. Hilfe-Audit grün. CI von Schritt 4: macOS (Metal) und beide Linux-Jobs grün.
+- **Not verified:** Metal und das ausgelieferte Spiel mit diesem Material. Kein echtes Laub-Mesh, nur die Testkugel. Der `he_tests`-Lauf enthält die `HE_DUMP_SNOWCOVER`-Zeile nicht (nur der Editor wurde danach neu gebaut, die Zeile wirkt allein im Dump-Modus). Ein Handbuch-Eintrag fehlt: es gibt keine Handbuchseite, die die Wetter-Funktionen aufführt.
+- **Decisions taken:** Beispiel ist ein eigenes Engine-Material statt eines Umbaus von Foliage/Gras, damit Thema 363 frei bleibt. Laubfall über Masked + `Leaf Density`, Muster aus Sinus (Engine-Materialien sind texturfrei). Schnee-Slope aus der Welt-Normalen (1 − Y).
+- **Decisions suggested, not taken:** Foliage- und Gras-Material von Thema 363 (Schritte 6/7) an dieselbe Verdrahtung hängen.
+- **Pending:** 5-7 nach Thema 355 Schritt 11 und den Antworten zu Abschnitt 5, dann 9 (Abnahme).
+- **Traps:** `mat_gen` unter Windows schreibt `Water.hasset` anders als eingecheckt (gleiche Größe, andere Bytes; Ursache nicht untersucht, bestand schon vorher): nach dem Lauf `git checkout -- EditorDeps/EngineContent/Materials/Water.hasset`. `matfn_gen` muss vor `mat_gen` laufen, sonst „missing function“. Winter mit `WinterLeaves` 0 macht das Mesh ganz unsichtbar. Der Herbstton auf Grün wirkt oliv, nicht orange (Tint multipliziert). OpenGL zeigt die Kugel dunkler (bekannter GL-Licht-Unterschied), die Löcher sitzen gleich.
+- **Next steps:** 1. CI dieses Commits ansehen. 2. Thema 363 auf `seasonLeavesMaterial()` als Vorlage hinweisen. 3. Besitzer-Antworten zu Abschnitt 5, dann Schritte 5-7. 4. Schritt 9.

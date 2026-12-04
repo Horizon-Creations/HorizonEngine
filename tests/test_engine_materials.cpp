@@ -466,6 +466,44 @@ TEST_CASE("Engine displacement demo: the Displacement pin is wired, sine-only, t
 	CHECK(raw.find(m->customShaderDispGlsl) != std::string::npos);
 }
 
+// ── SeasonLeaves (Thema 330): a material outside the landscape follows the year through
+// the shared functions alone ──
+TEST_CASE("Engine season leaves: tint and leaf fall from MF_Season, snow from MF_WeatherSnow, no node of its own for either")
+{
+	REQUIRE(fs::exists(engineRoot() / "Materials" / "SeasonLeaves.hasset"));
+	Scratch s("leaves");
+	ContentManager cm(s.content());
+	cm.setEngineContentRoot(engineRoot().string());
+
+	const HE::UUID id = cm.loadAsset("Engine/Materials/SeasonLeaves.hasset");
+	CHECK(id == HE::UUID{ 0x0000000000000604ULL, 0x0000000000000001ULL });   // mat_gen entry 4 (0x600 block)
+	const MaterialAsset* m = cm.getMaterial(id);
+	REQUIRE(m);
+	CHECK(m->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Masked));
+	CHECK(m->graphTexturePaths.empty());
+
+	HE::MaterialGraph g;
+	REQUIRE(HE::materialGraphFromJson(m->nodeGraphJson, g));
+	std::set<std::string> calls;
+	for (const HE::MatGraphNode& n : g.nodes)
+	{
+		if (n.type == HE::MatNodeType::FunctionCall) calls.insert(n.s);
+		// The point of the example: the season and the weather arrive through the functions.
+		CHECK(n.type != HE::MatNodeType::Season);
+		CHECK(n.type != HE::MatNodeType::Weather);
+	}
+	CHECK(calls == std::set<std::string>{ HE::kSeasonFunctionPath, HE::kWeatherSnowFunctionPath });
+
+	// Both calls resolved from the shipped function files and reached the shader.
+	CHECK(m->customShaderFragGlsl.find("missing function") == std::string::npos);
+	CHECK(m->customShaderFragGlsl.find("heLight.weather2.y") != std::string::npos);
+	CHECK(m->customShaderFragGlsl.find("heLight.weather,") != std::string::npos);
+
+	const std::set<std::string> names(m->graphParamNames.begin(), m->graphParamNames.end());
+	CHECK(names == std::set<std::string>{ "LeafColor", "SeasonTint", "WinterLeaves" });
+	CHECK(readBaked(engineRoot() / "Materials" / "SeasonLeaves.hasset").frag == m->customShaderFragGlsl);
+}
+
 TEST_CASE("Engine water material: an edited value survives save and reload, the default does not move")
 {
 	Scratch s("save");

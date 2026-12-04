@@ -37,6 +37,8 @@
 #include <ContentManager/Assets.h>
 #include <ContentManager/DefaultAssets.h>
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
+#include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <Physics/WaterWaves.h>
 #include <Types/UUID.h>
 
@@ -1459,6 +1461,76 @@ Mb displacementDemoMaterial()
 
 const std::set<std::string> kDisplacementDemoParams = { "Height", "TopColor", "GrooveColor" };
 
+// ── SeasonLeaves (Thema 330): the example for the season and weather functions ──
+// A leaf colour that follows the year with nothing but two function calls: MF_Season
+// tints it (white in summer, so summer is LeafColor itself) and thins it out toward
+// winter, MF_WeatherSnow lays the Weather panel's Snow Cover on what faces up. No node
+// here knows what a season is. The plant materials of the vegetation generator start
+// from this wiring.
+//
+// The leaf fall is a mask of holes that open as Leaf Density drops. Sines and not a
+// noise, for the reason the displacement demo gives: one field on every GPU compiler.
+constexpr float kLeafCells = 6.0f;
+
+Mb seasonLeavesMaterial()
+{
+    Mb m;
+    const int leaf     = m.param(T::ParamColor, "LeafColor", { 0.20f, 0.42f, 0.12f }, "Surface",
+                                 "The leaves' colour in summer. The other seasons tint it.", 0);
+    const int strength = m.param(T::ParamFloat, "SeasonTint", { 1.0f }, "Seasons",
+                                 "How strongly the season colours the leaves: 0 keeps the summer colour all year.", 1,
+                                 0.0f, 1.0f);
+    const int winter   = m.param(T::ParamFloat, "WinterLeaves", { 0.0f }, "Seasons",
+                                 "How much of the foliage is left in deep winter: 0 is bare, 1 evergreen.", 2,
+                                 0.0f, 1.0f);
+
+    const int season = m.node(T::FunctionCall, 2, 1);
+    m.g.findNode(season)->s = kSeasonFunctionPath;
+    m.link(strength, season, 0);   // Tint Strength
+    m.link(winter,   season, 1);   // Winter Leaves
+    const Pin tint{ season, 8 }, density{ season, 9 };
+    const int tinted = m.op(T::Multiply, leaf, tint, 4, 0);
+
+    // Snow where the surface faces up: MF_WeatherSnow wants the slope, 1 − normal.y.
+    const int normal = m.node(T::NormalWS, 1, 4);
+    const int nSplit = m.un(T::SplitRGBA, normal, 2, 4);
+    const int slope  = m.un(T::OneMinus, Pin{ nSplit, 1 }, 3, 4);
+    const int snowFn = m.node(T::FunctionCall, 4, 4);
+    m.g.findNode(snowFn)->s = kWeatherSnowFunctionPath;
+    m.link(slope, snowFn, 0);      // Slope; Max Slope and Height Bias keep their defaults
+    const int snowCol = m.node(T::ConstColor, 4, 2);
+    for (int i = 0; i < 3; ++i) m.g.findNode(snowCol)->p[i] = 0.90f;
+    const int base   = m.op3(T::Lerp, tinted, snowCol, Pin{ snowFn, 0 }, 6, 1);
+    m.comment("Season tint, then the weather's snow on top", 2, 0, 5, 5);
+
+    // Leaf fall: a hole opens where the cushion value is above the density.
+    const int uv    = m.node(T::UV, 1, 7);
+    const int split = m.un(T::SplitRGBA, uv, 2, 7);
+    const int cells = m.k(kPi * kLeafCells, 2, 8.5f);
+    const int su    = m.un(T::Sine, m.op(T::Multiply, Pin{ split, 0 }, cells, 3, 7), 4, 7);
+    const int sv    = m.un(T::Sine, m.op(T::Multiply, Pin{ split, 1 }, cells, 3, 8), 4, 8);
+    const int quilt = m.un(T::Absolute, m.op(T::Multiply, su, sv, 5, 7.5f), 6, 7.5f);
+    // Squeezed into 0.01..0.99 so density 1 keeps every pixel and density 0 none.
+    const int kScale = m.k(0.98f, 6, 8.5f);
+    const int kBias  = m.k(0.01f, 7, 8.5f);
+    const int edge   = m.op(T::Add, m.op(T::Multiply, quilt, kScale, 7, 7.5f), kBias, 8, 7.5f);
+    const int mask   = m.op(T::Step, edge, density, 9, 7);
+    m.comment("Leaf fall: holes open as Leaf Density drops", 1, 7, 9, 2.5f);
+
+    const int rough = m.k(0.7f, 9, 3);
+    const int out = m.node(T::Output, 11, 3);
+    MatGraphNode& o = *m.g.findNode(out);
+    o.p[0] = 1.0f;                                                  // lit
+    o.p[1] = static_cast<float>(MatBlendMode::Masked);
+    o.p[3] = static_cast<float>(MatDomain::Surface);
+    m.link(base,  out, kMatOutputBaseColorPin);
+    m.link(rough, out, kMatOutputRoughnessPin);
+    m.link(mask,  out, kMatOutputOpacityPin);
+    return m;
+}
+
+const std::set<std::string> kSeasonLeavesParams = { "LeafColor", "SeasonTint", "WinterLeaves" };
+
 // ── Water spray (Thema 232) ──────────────────────────────────────────────────
 // The particles of a waterfall's curtain, the drops thrown at its foot and the mist
 // over it (WaterSurface.cpp's spray emitters). Drawn as a particle BAND (RenderWorld.h,
@@ -1749,6 +1821,12 @@ int main(int argc, char** argv)
     entries.push_back({ "DisplacementDemo", displacementDemoMaterial(), &kDisplacementDemoParams, false });
     entries.push_back({ "WaterSpray", waterSprayMaterial(), &kWaterSprayParams, true });
     entries.push_back({ "WaterFoam", waterFoamMaterial(), &kWaterFoamParams, true });
+    entries.push_back({ "SeasonLeaves", seasonLeavesMaterial(), &kSeasonLeavesParams, true });
+
+    // SeasonLeaves calls engine material functions. The check below compiles them from the
+    // builders; the load in pass 2 reads the files matfn_gen wrote next to the output folder
+    // (<EngineContent>/MaterialFunctions), so matfn_gen runs before mat_gen.
+    const std::string engineRoot = std::filesystem::path(outDir).parent_path().string();
 
     int ok = 0, index = 0;
     for (Entry& e : entries)
@@ -1759,7 +1837,9 @@ int main(int argc, char** argv)
         // Check the graph BEFORE writing anything: the exposed set must be the
         // promised one exactly, inside the slot budget, and texture-free (an
         // engine material must not depend on a file the project may not have).
-        const MatShaderGen gen = generateFragment(e.mb.g);
+        const MatShaderGen gen = generateFragment(e.mb.g, weatherFunctionLoader());
+        if (gen.glsl.find("missing function") != std::string::npos)
+            { std::fprintf(stderr, "  %s: calls a function the loader does not know\n", e.name); good = false; }
         std::set<std::string> got;
         for (const MatParamSlot& s : gen.params) got.insert(s.name);
         for (const std::string& n : *e.params)
@@ -1796,6 +1876,7 @@ int main(int argc, char** argv)
         if (written)
         {
             ContentManager cm(outDir);
+            cm.setEngineContentRoot(engineRoot);
             const HE::UUID id = cm.loadAsset(file);
             MaterialAsset* m = cm.getMaterialMutable(id);
             written = m && id == a.id && m->graphParamNames.size() == gen.params.size()

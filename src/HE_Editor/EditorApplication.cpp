@@ -5940,6 +5940,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			e->rainAmount        = static_cast<float>(envF("HE_DUMP_RAIN",     e->rainAmount));
 			// The dump does not tick the weather, so rain alone never wets the ground: the wetness the materials read, directly.
 			e->wetness           = static_cast<float>(envF("HE_DUMP_WETNESS",  e->wetness));
+			e->snowCover         = static_cast<float>(envF("HE_DUMP_SNOWCOVER", e->snowCover));   // the Weather node's Snow Cover (MF_WeatherSnow)
 			e->godRays           = static_cast<float>(envF("HE_DUMP_GODRAYS", e->godRays));
 			e->shootingStars     = static_cast<float>(envF("HE_DUMP_METEORS", e->shootingStars));
 			e->lensFlare         = static_cast<float>(envF("HE_DUMP_LENSFLARE", e->lensFlare));
