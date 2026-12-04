@@ -571,6 +571,25 @@ volume and the backend reads it (`landscapeRvtFarTier`); `HE_RVT_FAR_TIER=0` swi
 shows 43 MB more on the device per table, the part above 22 MB is not attributed. A far volume of 1024 pages a side would quarter that but halve its reach or double
 its texel; not worth it against the 360 MB of the atlas (item 5).
 
+### Where the ground is drawn each frame (4.12., read in code only; no timing, the Mac was on battery)
+
+On a deferred Metal frame with TAA and GI the whole selected ground (65 x 65 vertices a patch, level by the MAIN camera's
+distance in every pass, `LandscapeRuntime.cpp:669`) is rasterised once per shadow view (`MetalRenderer.mm:9021`), once in the
+GI pre-pass (`:9966`, bucket GIShadow), once in the G-buffer (`EncodeLandscapeGBuffer`, three encodes: material, fine tier,
+far tier) and once more in the velocity pass (`:16159`, `vertexVelocity`), which is committed inside the "GBuffer" bucket
+(`:21053`). SSAO reads the G-buffer's depth and draws nothing.
+- **Velocity (R, unmeasured):** the ground stands still, so its velocity is the camera's and follows from depth; the pass
+  works every vertex again to write it. Candidates: velocity from depth where the target was not written, or as one more
+  G-buffer target. The only A/B so far (TAA off, range factor 2, scale 0.25) is a setup this doc calls no measure.
+- **Shadow views (R):** a cascade draws the main view's levels; a level picked for the cascade's own texel would be coarser.
+  Needs the hilly test world: flat Catania cannot show the self-shadow it risks.
+- **GI pre-pass (R):** position and normal of every pixel, made before the G-buffer exists; reading the G-buffer instead
+  means reordering the passes (all geometry, not only the ground).
+- Not levers, by this doc's own A/Bs: fewer height fetches a vertex (5.27 -> 5.19 ms), draw calls (CPU is lower on tiles).
+- **Today's 3.06 ms has no vertex / pixel split** (the 1.28 / 3.87 split predates relief, early tests and the far reach).
+  The run that gives it: `HE_LANDSCAPE_SCISSOR=7`, scale 1, mains, Shadow bucket as the control; then `HE_LANDSCAPE_PASSES`
+  and TAA off for the velocity share.
+
 ## Handoff (the far ground in the ray structure, 4.12., Metal)
 
 - **Goal of this step:** rays find the tile ground past the 2 km clipmap (item 3 above), without a colour step at the edge
