@@ -123,9 +123,8 @@ add_executable(he_tests
     # is a question only a pointer can answer.
     test_outliner_ui.cpp
     test_inspector_ui.cpp
-    # The Landscape panel's Foliage brush, driven the same way: mode well,
-    # Grow/Erase well, and a drag over a top-down viewport into the mask.
-    test_terrain_tools_ui.cpp
+    # Setup's rows on the landscape entity (Apply Group Meshes, Apply Foliage), driven the same way.
+    test_landscape_setup_rows_ui.cpp
     # The Spline mode's viewport tool and panel, driven headless like the Landscape
     # tools above (the real SplineTool, a real AppContext, a hand-fed mouse).
     test_spline_tool_ui.cpp
@@ -1046,7 +1045,7 @@ add_executable(he_tests
     # help table, the multi-edit diff, the HorizonCode class listing, the
     # Landscape tools) is already in this binary for the other panels.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/InspectorPanel.cpp
-    # The Landscape tools, for test_terrain_tools_ui.cpp: same AppContext, same
+    # The Landscape tools, for test_landscape_setup_rows_ui.cpp and test_landscape_world_ui.cpp: same AppContext, same
     # per-file HE_IMGUI_ENABLED. Everything they call (TerrainPaint/FoliagePaint
     # in HorizonScene, RenderWorld, the toolbar, the widgets) is already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
@@ -1192,7 +1191,7 @@ set_source_files_properties(
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
     test_landscape_world_ui.cpp
-    test_terrain_tools_ui.cpp
+    test_landscape_setup_rows_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SplineTool.cpp
     test_spline_tool_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/AudioMixerPanel.cpp

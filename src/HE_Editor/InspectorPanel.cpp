@@ -3673,119 +3673,13 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<ScriptComponent>(entity); }
 	}
 
-	// ── Terrain ─────────────────────────────────────────────────────────────
-	if (auto* t = registry.try_get<TerrainComponent>(entity))
+	// ── Terrain (the single landscape of an old scene) ──────────────────────
+	// Nothing draws or edits it any more (topic 355, step 11): the scene is converted to a tile world when it is opened
+	// (LandscapeWorldTools::pumpConvert). What is left here is the row that says so, and Remove.
+	if (registry.all_of<TerrainComponent>(entity))
 	{
 		if (componentHeader("Terrain", true, removed))
-		{
-			bool changed = false;
-			changed |= Row::dragFloat("Width (X)##tc",    &t->sizeX,      1.0f,  1.0f, 10000.0f, "%.1f m"); trackEdit();
-			changed |= Row::dragFloat("Depth (Z)##tc",    &t->sizeZ,      1.0f,  1.0f, 10000.0f, "%.1f m"); trackEdit();
-			int res = static_cast<int>(t->resolution);
-			if (Row::sliderInt("Resolution##tc", &res, 2, 512)) { t->resolution = static_cast<uint32_t>(res); changed = true; }
-			trackEdit();
-			changed |= Row::dragFloat("Height Scale##tc", &t->heightScale, 0.5f,  0.0f, 1000.0f,  "%.1f m"); trackEdit();
-
-			// The generated UVs run 0..uvTiling over the WHOLE landscape, so at 1
-			// a texture is stretched across every metre of it. This is the knob
-			// that makes a terrain texture tile instead of smear.
-			changed |= Row::dragFloat("Texture Tiling##tc", &t->uvTiling, 0.25f, 0.01f, 4096.0f, "%.2f x"); trackEdit();
-			hint("How often the material's texture repeats across the whole terrain. "
-			     "For a texture that should cover N metres, use Width / N.");
-			if (ImGui::SmallButton("Set for 4 m tiles##tcuv"))
-				{ t->uvTiling = std::max(0.01f, t->sizeX / 4.0f); changed = true; trackEdit(); }
-			// Authored LOD aggressiveness — now persisted with the scene.
-			changed |= Row::dragFloat("LOD Distance##tc", &t->lodDistanceScale, 0.05f, 0.1f, 20.0f, "%.2f x"); trackEdit();
-			hint("Higher = keep full detail farther from the camera.");
-
-			// Tessellation: a level finer than LOD0 for the chunks near the
-			// camera, smooth between the height samples, plus a detail map's
-			// displacement. Any change rebuilds the chunks (changed → dirty).
-			EditorWidgets::subHeading("Tessellation");
-			{
-				static const char* const kFactors[] = { "Off", "2x", "4x" };
-				int f = t->tessellationFactor >= 4 ? 2 : (t->tessellationFactor >= 2 ? 1 : 0);
-				if (Row::combo("Tessellation##tc", &f, kFactors, 3))
-					{ t->tessellationFactor = f == 2 ? 4 : (f == 1 ? 2 : 1); changed = true; }
-				trackEdit();
-				ImGui::BeginDisabled(t->tessellationFactor <= 1);
-				changed |= Row::dragFloat("Tess Distance##tc", &t->tessellationDistance,
-				                          1.0f, 1.0f, 2000.0f, "%.0f m"); trackEdit();
-				if (EditorWidgets::assetDropSlot(ctx, "Displacement", t->displacementTexture,
-				        HE::AssetType::Texture, "tcdisp",
-				        "(none — smooth only)", "texture",
-				        /*showClear=*/true) != EditorWidgets::SlotAction::None)
-					changed = true;
-				EditorWidgets::helpForKey("Terrain/Displacement");
-				changed |= Row::dragFloat("Disp. Strength##tc", &t->displacementStrength,
-				                          0.01f, 0.0f, 10.0f, "%.2f m"); trackEdit();
-				changed |= Row::dragFloat("Disp. Tiling##tc", &t->displacementTiling,
-				                          0.25f, 0.0f, 4096.0f,
-				                          t->displacementTiling > 0.0f ? "%.2f x" : "= texture tiling");
-				trackEdit();
-				ImGui::EndDisabled();
-			}
-
-			// Water: where the sheets of this landscape's lakes and brushed water
-			// end against the ground. The water's own settings, so they go through
-			// setShoreClip and stay out of `changed` — which would regenerate every
-			// chunk of the landscape for a flag that only the water reads.
-			EditorWidgets::subHeading("Water");
-			{
-				bool clip = t->water.clipToGround;
-				if (EditorWidgets::checkbox("Clip To Ground##tcw", &clip))
-					HE::water::setShoreClip(*t, clip, t->water.shoreOvershoot);
-				trackEdit();
-				ImGui::BeginDisabled(!t->water.clipToGround);
-				float over = t->water.shoreOvershoot;
-				if (Row::dragFloat("Shore Overshoot##tcw", &over, 0.01f, 0.0f,
-				                   HE::water::kMaxShoreOvershoot, "%.2f m"))
-					HE::water::setShoreClip(*t, t->water.clipToGround, over);
-				trackEdit();
-				ImGui::EndDisabled();
-				// The material every sheet of this landscape draws with (its Flow/Stream/Tessellation
-				// variants are made from it); the surface pass picks a change up on its next tick.
-				const HE::UUID before = t->water.material;
-				EditorWidgets::assetDropSlot(ctx, "Water Material##tcw", t->water.material,
-				                             HE::AssetType::Material, "watermat",
-				                             "(none — drop a material here)", "material", true);
-				if (t->water.material != before) t->water.dirty = true;
-				// The particle graphs a fall's spray is made of: the surface pass places and tunes them; a
-				// changed one is taken up when the water next changes (or now, with the revision bumped).
-				const HE::UUID fallBefore[3] = { t->water.fallCurtain, t->water.fallDrops, t->water.fallMist };
-				EditorWidgets::assetDropSlot(ctx, "Fall Curtain##tcw", t->water.fallCurtain,
-				                             HE::AssetType::ParticleSystem, "fallcurtain",
-				                             "(none — no curtain)", "particle system", true);
-				EditorWidgets::assetDropSlot(ctx, "Fall Drops##tcw", t->water.fallDrops,
-				                             HE::AssetType::ParticleSystem, "falldrops",
-				                             "(none — no drops)", "particle system", true);
-				EditorWidgets::assetDropSlot(ctx, "Fall Mist##tcw", t->water.fallMist,
-				                             HE::AssetType::ParticleSystem, "fallmist",
-				                             "(none — no mist)", "particle system", true);
-				if (t->water.fallCurtain != fallBefore[0] || t->water.fallDrops != fallBefore[1] ||
-				    t->water.fallMist != fallBefore[2])
-					++t->water.revision;
-			}
-
-			// Noise is a one-time creation input: it is baked into editable
-			// heights when the landscape is created, so these are read-only here
-			// (shown for reference) and can no longer change the terrain.
-			EditorWidgets::subHeading("Noise (set at creation)");
-			ImGui::BeginDisabled();
-			Row::inputInt("Seed##tc",       &t->seed);
-			int oct = t->octaves;
-			Row::sliderInt("Octaves##tc", &oct, 1, 8);
-			Row::dragFloat("Frequency##tc",  &t->frequency,  0.01f, 0.01f, 16.0f);
-			Row::dragFloat("Lacunarity##tc", &t->lacunarity, 0.01f, 1.0f,  8.0f);
-			Row::dragFloat("Gain##tc",       &t->gain,       0.01f, 0.0f,  1.0f);
-			ImGui::EndDisabled();
-
-			if (changed) t->dirty = true;
-
-			// The other way to a height field: a greyscale picture. Shared with
-			// the Landscape panel, so the two say and do the same thing.
-			TerrainTools::drawHeightmapBlock(ctx, entity);
-		}
+			ImGui::TextDisabled("%s", "A landscape of the old kind. Save the scene and open it again: it becomes a tile world.");
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<TerrainComponent>(entity); }
 	}
 

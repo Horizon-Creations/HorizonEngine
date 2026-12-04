@@ -1852,13 +1852,7 @@ void render(AppContext& ctx, float dt)
 					ImGui::EndPopup();
 				}
 
-				// ── Landscape brush cursor + sculpt ────────────────────────
-				// Brush state and the whole sculpt/paint stroke live in TerrainTools.cpp,
-				// together with the Landscape tool panel that shares that state.
-				TerrainTools::sculptInViewport(ctx, s_sceneSnapshot, rectMin, rectMax,
-					navigating, viewportHovered, dt,
-					[](const HE::UUID& meshId) { s_aabbCache.erase(meshId); });
-				// The tile landscape's brush (the same mode, LandscapeWorldTools::drawModeTab arms it): a world has one kind of landscape or the other.
+				// ── Landscape brush cursor + stroke (LandscapeWorldTools::drawModeTab arms it) ──
 				LandscapeWorldTools::brushInViewport(ctx, s_sceneSnapshot, rectMin, rectMax, navigating, viewportHovered, dt);
 
 				// ── Collaboration name tags ────────────────────────────────
