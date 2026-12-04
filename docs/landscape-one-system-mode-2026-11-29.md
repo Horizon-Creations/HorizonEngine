@@ -648,13 +648,13 @@ Cut list = the plan's line 52, not "every file named Terrain*":
 
 Order (each stage builds, landscape tests green; pushed to the side ref `claude/landscape-one-system-removal`, merged
 into the topic branch at a green CI only: a bee on NN-WS03 builds the topic branch for step 16):
-1. [ ] Old scenes still open: the convert job runs on scene open; game and exporter settled.
-2. [ ] Editor: old Landscape mode, `TerrainSync`, MCP and script branches.
-3. [ ] Runtime: `TerrainSystem`, `TerrainChunkComponent`, height-field body.
-4. [ ] Renderers: GI table's terrain entries, RVT terrain driver, chunk far material.
-5. [ ] Witnesses and tests: the terrain as SUBJECT deleted, as FLOOR ported to one tile ground helper.
+1. [x] Old scenes still open: the convert job runs on scene open; the game logs an unconverted scene once, the export warns.
+2. [x] Editor: old Landscape mode, `TerrainSync`, MCP and script branches.
+3. [ ] Runtime: `TerrainSystem`, `TerrainChunkComponent` done (`ab4f584bc`); the height-field body is step 21.
+4. [ ] Renderers: the extractor's terrain entries, the RVT segments, the chunk far material done; the backends' own leftovers are step 21.
+5. [ ] Witnesses and tests: SUBJECT and FLOOR both deleted; the FLOOR ones wait for a tile ground port, step 22.
 6. [ ] Full ctest, help audit, Metal pictures (Catania, a converted old-form scene), Windows hardware check on NN-WS03.
-7. [ ] Handoff with every lost capability named.
+7. [x] Handoff with every lost capability named (below).
 
 ### Step 11 survey (4.12., two read-only passes; kept so nobody classifies this twice)
 
@@ -694,3 +694,53 @@ ported; about 68 of 498): `test_terrain` (~23), `test_water_surface` (~23, `Rig:
 `test_viewport_actions`, `test_scene_serializer`. 24 data-only files and the 8 tile files stay.
 CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLists.txt:59-60`; `McpToolsTerrain.cpp`,
 `TerrainTools.cpp`, `TerrainSync.cpp` in `src/HE_Editor/CMakeLists.txt` (162, 311, 392) and `tests/CMakeLists.txt` (738, 850, 1052, 1192).
+
+## Handoff (step 11: the old path is removed, 4.12. night)
+
+- **Topic / step:** 355, step 11 (1877) stays OPEN: the Windows hardware check and one picture are missing (below).
+  Step 16 (1882) is blocked: Claude's login on NN-WS03 has expired (runs 3236, 3237 failed at start).
+- **Commits:** `968cfe7bf`..`9feed6b18` (convert on open, the old mode, `TerrainSync`, MCP) and `ab4f584bc` (the runtime).
+- **Done:**
+  - Convert on open: `LandscapeWorldTools::pumpConvert`, called every editor frame (`EditorApplication.cpp`, search
+    `pumpConvert`). An unconverted world logs once (`SceneSystems.cpp:117`), the export warns (`ExportDialogPanel.cpp`,
+    `shipLandscapePack`).
+  - Deleted: `TerrainSystem`, `TerrainChunkComponent`, `LandscapeHlod*` (chunk far material; the cell proxies'
+    `LandscapeHlodProxies` / `LandscapeCellHlod` stay), `LandscapeHlodPlan`, `RvtBaseBake`, `RvtProducer`, the segments of
+    `RvtLandscape.cpp` (1112 -> 317 lines), `WaterSurface.{h,cpp}` + `WaterSurfaceComponent` (nothing drove them any
+    more), the old half of `LandscapeFarBake`, the export's RVT base rows and chunk far bake, `ProjectRvtSettings::
+    activationRadiusM` / `nativeNear` with their rows, the old row of `landscape_gpu_check`, the terrain branch of
+    `ViewportPick`. `Components/LandscapeGenerated.h` holds `isTerrainGenerated` (proxies only).
+  - `EditorApplication.cpp` 19434 -> 15018 lines: every dump witness built on a `TerrainComponent` landscape.
+  - The navmesh skips the tile water sheet (`NavigationSystem.cpp`, was `WaterSurfaceComponent` only).
+- **Verified (Mac, Release):** HorizonEditor, HorizonGame, he_tests, asset_compiler, hpak_packer, landscape_gpu_check
+  build; ctest 417 of 417; `editor_help_audit.py --check` (2377 entries).
+- **Not verified:** Windows and Linux (CI on the PR compiles them; D3D / Vulkan untouched except what the extractor
+  feeds); an old-form scene opened in the running editor (no such scene at hand: the owner's projects are tile worlds);
+  Metal pictures of Catania after the cut; the three test cases whose bodies changed run green but were never red.
+- **Lost with the old path (regressions, named):**
+  - Tessellation / displacement near the camera, trails that plough it; two-person landscape editing (`TerrainSync`).
+  - Water on a tile world is the plain sheet: no Flow / Stream / Tessellation material variant per body, no spray at a
+    fall, no underside for a camera in the body (`waterCameraKnob`), no sheet rebuild on `noteGroundChanged` (no caller).
+  - Foliage re-scatter after a sculpt, resize or repaint was the rebuild gate's job; the tile path scatters per tile
+    (`LandscapeFoliage`), whether it follows a stroke has no test here.
+  - Export: "Bake RVT base" and the chunk far material; the tile far image stays. MCP: `terrain_lake`'s `body`.
+  - A scene with two terrains, or a rotated / scaled one, is not converted and has no ground.
+  - Navmesh: ground per tile only, in the editor only in Play. Details rows of the terrain entity.
+- **Deleted tests that guarded behaviour a landscape still needs** (tile equivalents to check or write, step 22):
+  weightmap layers 4..11 reaching the GPU, the collider following an edit without `addEntity`, 0..1 UVs under a layer
+  blend material, foliage re-scatter (4 cases), water sheet rebuild after a sculpt, the id collision of the water material.
+- **Witnesses that need a tile ground port (step 22):** AUTOLAND (+MESHES, MIRROR, ARRIVE), TRAILTEST / TRAILDRAG,
+  RAWTEST, GIHFTEST, TEXARRAY, TEXBOMB, FOLIAGETEST, GIREFLLANDSCAPE, GIREFIT, MOUNTAINTEST, WATERDROP, the look half of
+  WATERLAKE. Gone for good (subject): LANDSCAPELAYERS, LAYEREDIT / LAYERREPAINT, TERRAINTICK, HLOD*, RVTTEST, RVTBASE,
+  RVTDRIVER, RVTTILES, AUTOLANDSAVE, WATERBRUSH, LAKEEDIT. Originals: `git show fa654129d:src/HE_Editor/EditorApplication.cpp`.
+- **Left in the code (step 21, none of it runs for a tile world):** the implicit height-field body of a
+  `TerrainComponent` entity and `ColliderShape::HeightField` (`PhysicsWorld.cpp:1278`, `1459`, `~1960`: an unconverted
+  scene still COLLIDES with ground nobody draws); `RenderObject::terrainChunk` / `terrainEntity` and their branches in
+  the five backends, `IRenderer::SetRvtLandscape` / `SetRvtNearChunks` / `SetRvtNearMaterial`, `RvtNearChunks.h`;
+  `Hpak::PackSettings::ExtraAsset` (no producer); HE_Net's TerrainPatch message; `FoliageSystem::update`'s entity
+  branch; `TerrainComponent`'s runtime fields (`uvTilingBuilt`, `avgLayerWeights`, `rvtJournal`); in the editor the
+  green preview of a new single landscape (`EditorApplication.cpp` ~4984), the first-run camera on a terrain (~13270),
+  `TerrainSync::serializeWithoutGrids` in collaboration (~11186); about 50 comments that still name `TerrainSystem` or
+  `WaterSurface` (`git grep -n "TerrainSystem\|WaterSurface" -- src`).
+- **Next steps:** 1. Log in on NN-WS03, then the hardware check of step 11 and step 16 there. 2. Open an old-form scene
+  in the editor once and look at the converted ground. 3. Step 21, then step 22.
