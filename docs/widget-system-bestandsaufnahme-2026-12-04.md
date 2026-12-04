@@ -1,0 +1,103 @@
+# Widget-System vollwertig (Thema 342): Bestandsaufnahme Controls und Themes
+
+Stand: `release/0.8.0` @ 95719458f, Zweig `claude/widget-system-vollwertig`. Schritte 1 und 2 des Themas.
+Nur gelesen (grep + gezielte Ausschnitte), nichts gebaut, kein Code geändert.
+
+## 1. Controls (Schritt 1)
+
+`UIWidgetType` (`src/HE_Core/include/UIWidget/UIElement.h:45`) hat 25 Typen, jeder eine Klasse in
+`UIElements.h`, alle in `uiWidgetTypeRegistry()` (`UIElement.cpp:121`) und der Namenstabelle (`UIElement.cpp:144`,
+On-Disk-Format, nur anhängen):
+
+| Gruppe | Typen |
+|---|---|
+| Anzeige | Panel, Image, Text (mit Rich-Text), ProgressBar (mit `indeterminate`) |
+| Eingabe | Button, CheckBox (auch als Switch), RadioButton, Slider, TextInput (`password`, `multiline`, Zahlenfeld über `steppers`/`step`/`min`/`max`), ComboBox, DatePicker, ColorPicker |
+| Layout | VerticalBox, HorizontalBox, WrapBox, Grid, ScrollBox, Spacer, Splitter, TabBox, Accordion |
+| Daten | ListView (Zeilenvorlage, Spalten), TreeView |
+| Komposition | WidgetRef, NamedSlot |
+
+Basis-Eigenschaften jedes Elements enthalten bereits Tooltip, Corner Radius, Cursor, Font (`UIElement.h:194`).
+
+**Der Plan des Themas ist hier überholt.** Slider (`UIElements.h:416`), ProgressBar (`:451`) und ComboBox (`:792`)
+existieren mit Render, Interaktion und Serialisierung, und die Designer-Palette bietet sie an
+(`UIEditorPanel.cpp:7261` Gruppen, `:7271` Schleife über die Registry). Die Schritte 6 bis 10 sind damit im Kern
+erledigt, bevor sie begonnen wurden.
+
+Was tatsächlich fehlt (gegen das, was UMG/Qt/Web ab Werk haben):
+
+1. **Slider**: nur `value/min/max` + drei Farben. Kein `step` (Rasten), keine vertikale Ausrichtung.
+2. **Separator/Divider**: kein Typ; heute ein Panel mit 1 px Höhe.
+3. **Kontextmenü / Popup-Menü** als Element: `AppMenu.h` ist die Menüleiste der App, kein platzierbares Element.
+4. Nicht geprüft, ob vorhanden: Toast/Benachrichtigung, Range-Slider (zwei Griffe), Bild-Karussell.
+
+Punkt 1 ist klein und passt in Schritt 6/7. Ob 2 und 3 gewollt sind, ist eine Entscheidung des Owners
+(siehe Handoff), nicht dieses Schritts.
+
+## 2. Material pro Element (Vorgriff auf Schritte 11 bis 13)
+
+Auch das gibt es zum Teil: `UIElement::material` ist gemeinsamer Speicher in der Basis (`UIElement.h:684`),
+wird lossless geschrieben/gelesen (`UIWidgetTree.cpp:2276`, `:2428`), ist eine Basis-Property
+(`UIElement.cpp:1058`) und wird zur Laufzeit aufgelöst (`WidgetManager.cpp:295`). Der Designer zeigt den
+Drop-Slot samt UI-Domain-Warnung (`UIEditorPanel.cpp:2726`).
+
+Angeboten wird der Slot aber nur, wo `hasMaterialSlot()` true ist: **Panel, Image, Button**
+(`UIElements.h:25`, `:81`, `:327`). Schritt 11 bis 13 schrumpft also auf: `hasMaterialSlot()` für weitere Typen
+öffnen und je Typ entscheiden, welches Quad das Material bekommt (Slider: Track oder Fill? ProgressBar: Fill).
+Serialisierung und Designer-Slot brauchen keinen neuen Code.
+
+## 3. Themes (Schritt 2)
+
+Kern: `UITheme.h` / `UITheme.cpp` (Daten, JSON, CSS), Anwendung in `UIWidgetTree.cpp:1506-1660`
+(`uiThemeStylesFor`, `uiThemeValueFor`, `uiApplyTheme`).
+
+| Ort | Stelle | Was |
+|---|---|---|
+| Element | `UIElement.h:562` `themeRoles`, `:638` `themeStyle`, `themeTag` | pro Element gespeicherte Bindung an Rolle/Stil; `UIWidgetTree.cpp:2499`, `:2641` lesen sie |
+| Laufzeit | `WidgetManager.h:103-121`, `:1369` | `m_theme = uiDefaultTheme()` **immer gesetzt**, auch im Spiel |
+| Laufzeit | `WidgetManager.cpp:586-602` | Widget-Asset nennt eigenes Theme (`tree.themeAsset`) |
+| Laufzeit | `WidgetManager.cpp:729-760`, `:904` | setTheme / Preference / Systemmodus, Anwenden auf gepfropfte Elemente |
+| Spiel | `GameApplication.cpp:944-962`, `:2849` | Projekt-Theme + `themeMode` aus der Config, System hell/dunkel |
+| Config | `ProjectConfig.cpp:10,38,93,164` (v4-Tail), `ProjectExporter.cpp:1285`, `ProjectManager.cpp:2306,2436` | `theme` / `themeMode` in `.heproj` und Export |
+| Script | `ScriptApi.cpp:390,410`, `EngineApi.cpp:1867,8314` (`UI.Theme.set`), `Engine/UI/Theme.h`, `Engine/UI.cpp:344` | Laufzeit-API |
+| Content | `Enums.h:154,229` `AssetType::Theme`, `Assets.h:590`, `ContentManager.cpp:564,2511,3112,3291`, `ReachFilter.cpp:358` | Asset-Typ, Laden, Export-Erreichbarkeit |
+| Editor | `ThemeAssetPanel.*`, `EditorUI.cpp:1066`, `EditorApplication.cpp:2414` (`applyProjectTheme`), `:14853` | Panel, Projekt-Theme im Editor |
+| Editor | `ContentBrowserPanel.cpp:2667,2769,2947`, `:3954` (App-Menü), **`:4087`** (Spiel-Menü, „Theme" unter Data) | Erzeugen, Filter, Icon |
+| Editor | `UIEditorPanel.cpp:2208` (Theme-Slot des Widgets), `:1293-1357` (Rollen-Menü je Property), `:4044`, `:4809`, `:7052` | Designer |
+| Editor | `HcEditorUtil.cpp:2022`, `EditorHelp.cpp:10530`, `TutorialPanel.cpp:173`, `AssetStubWriter.cpp:79,154` | HC-Parameter, Hilfe, Tutorial, Stub |
+| Tools | `src/HE_Tools/src/WidgetGen/main.cpp` | Generator schreibt Theme-Rollen |
+
+Projekttyp: `ProjectData::appProject` (`.heproj` `"appProject"`, `ProjectManager.cpp:2131,2310`), zur Laufzeit
+`ProjectConfig::appMode` (`ProjectConfig.h:51`). Es gibt **keinen** gemeinsamen Helper; vier Stellen fragen
+`ctx.projectManager->currentProject().appProject` direkt ab (`UIEditorPanel.cpp:4996`, `:7411`,
+`ContentBrowserPanel.cpp:3947`, `ProjectSettingsPanel.cpp:721`).
+
+**Falle für Schritt 5:** Spiele-Widgets laufen heute durch `uiApplyTheme` mit dem eingebauten Default-Theme.
+Elemente, deren Farben an Rollen gebunden sind (`themeRoles`), bekämen ohne Theme ihre Literalwerte und sähen
+anders aus. „Themes nur für Apps" darf deshalb nur das **Wählen/Wechseln** abschalten, nicht das Anwenden des
+Default-Themes, und `themeRoles`/`themeStyle`/`themeAsset` müssen weiter gelesen und geschrieben werden.
+
+## Handoff
+
+**Stand:** Schritte 1 und 2 fertig, reine Doku (dieses File). Worktree `F:\hw342`, kein Build-Tree angelegt.
+
+**Verifiziert (grep/gelesen, Zeilen oben):** die 25 Typen und ihre Registry; Slider/ProgressBar/ComboBox
+existieren samt Palette; `material` in Basis, Serialisierung, Designer-Slot; `hasMaterialSlot()` nur bei
+Panel/Image/Button; alle Theme-Stellen der Tabelle; die vier direkten `appProject`-Abfragen.
+
+**Nicht verifiziert:** nichts gebaut, kein Test gelaufen. Ob der Renderpfad ein Material auf einem
+Nicht-Panel-Quad korrekt zeichnet (nur der Bind in `WidgetManager.cpp:295` gelesen). Wo im Editor das
+Projekt-Theme gewählt wird (in `ProjectSettingsPanel.cpp` kein Treffer, vermutlich `ThemeAssetPanel`).
+Wie viele bestehende Spiele-Widgets tatsächlich `themeRoles` tragen.
+
+**Entschieden:** nichts am Plan geändert. **Nur vorgeschlagen:** Schritte 6 bis 10 ersetzen durch
+(a) Slider `step` + vertikal, (b) Separator, (c) evtl. Kontextmenü; Schritte 11 bis 13 zu einem zusammenziehen.
+
+**Nächste Schritte:**
+1. Owner entscheidet über den Ersatz für Schritte 6 bis 10 (Frage steht im Hive).
+2. Schritt 3: `projectSupportsThemes()` neben `ProjectData` anlegen, die vier Direktabfragen NICHT umbiegen
+   (die fragen „App?", nicht „Themes?").
+3. Schritt 4: `ContentBrowserPanel.cpp:4087` (Spiel-Menü „Theme"), `UIEditorPanel.cpp:2208` (Theme-Slot),
+   `:1293-1357` (Rollen-Menü), `EditorUI.cpp:1066` (Panel öffnen) hinter den Helper; Help-Audit laufen lassen.
+4. Schritt 5: `ScriptApi.cpp:390,410` und `GameApplication.cpp:953-962` nur bei `appMode`; Default-Theme bleibt.
+   Test in `tests/test_ui_theme.cpp`: Spiele-Widget mit `themeRoles` sieht vorher wie nachher aus.
