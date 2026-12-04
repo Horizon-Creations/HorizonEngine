@@ -16,7 +16,7 @@ the tiles. Part 1 is done; the table says what is left.
 | Lakes and bodies (2317-2630) | yes (4.12.): the bodies list, To Lake / Detach / Select Spline, per-body Physics / Fog / Waves / Caustics, Clear All Water, and the Spline tool's lake rows, through `WaterLake`'s `TileGround` hook and the water table (version 2) | see "Lakes on tiles: known limits" in the 4.12. handoff |
 | Heightmap import that replaces the ground (2892-3003) | Import in the Details section (a pack made from the picture or the tile set) and the Stamp entity for a part of the ground | laying a picture over the WHOLE of an existing pack while keeping its paint and water: not built, nobody asked for it yet |
 | Setup: material, texture group, Apply Group Meshes / Foliage, resets, resolutions (1713-1916) | material and texture group in Details; Apply Group Meshes, the material's foliage set (Apply Foliage) and Mix Texture Groups in the Setup tab (4.12.) | Reset Sculpting (a tile world has no procedural ground under the strokes to go back to), the two resolutions (they are the pack's geometry) |
-| Create form + grid preview + framing (1403-1612, EditorApplication.cpp:4946) | Generate / Import / Migrate in the Details section | the form still creates a `TerrainComponent`; flip it last, with step 10 (tests that click Create, the tutorial, a project path for the pack, grid and framing at (0, 0)) |
+| Create form + grid preview + framing (1403-1612, EditorApplication.cpp:4946) | Generate / Import / Migrate in the Details section | yes: the form makes a tile world (`TerrainTools.cpp` ~2162, `LandscapeWorldTools::startCreate`; test "Create Landscape makes a tile world") |
 | Undo | yes: one editor step a stroke; a water-table edit is a step of the session too (4.12.) | a job over every tile is not undoable (the session ends with the pack it replaces); the help of each says so |
 
 ## Group mix and the foliage layers' own masks stay (owner, 29.11.)
@@ -451,3 +451,38 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
 - **Next steps:** 1. step 10: `McpToolsTerrain.cpp` through a session region, `World.Water.*` in `EngineApi.cpp`
   (`landOf` wants a `TerrainComponent`), the Create flip. 2. step 11's table on mains. 3. step 16 on NN-WS03 (offline
   on 4.12.).
+
+## Handoff (step 10 closed: MCP terrain tools, script water and the water queries on tiles, 4.12.)
+
+- **State:** `claude/landscape-one-system` @ `a3f5bf1a6` (pushed). ctest 423/423, help audit green, Editor / Game / he_tests
+  build (Release, macOS). Step 10 (Hive 1876) is done; open are step 11 (1877) and step 16 (1882, NN-WS03).
+- **MCP terrain tools on tiles** (`McpToolsTerrain.cpp`, hook `McpTileGround` in `McpToolHooks.h` ~390, filled by
+  `LandscapeWorldTools::mcpTileGround` (`LandscapeWorldTools.cpp` ~1195), wired at `EditorApplication.cpp` ~15118):
+  `resolveTerrain` accepts a tile world, `focusTile` puts the edit session's region under the edit, the handlers run the
+  same brush on a copy, `tileStep` hands the copy back as one undo step (snapshot, beginStroke, commit, endStroke).
+  `terrain_lake` calls the lake entity layer inside such a step (`tileLake`). `terrain_heightmap` reads the region's
+  tiles where the rectangle fits one, else the window's coarse heights (`coarseHeightAt`), and says which (`source`).
+  Refused in words: play mode (`play_mode`), a running pack job, no open pack, an area wider than a region or off the
+  world, a 'set' height outside the tile range. Coordinates are scene space (the floating origin is taken off).
+- **Water queries** (`WaterQuery.cpp` `refresh`): the runtime's water region is one more landscape in the `WaterIndex`
+  under the tile world's entity, so buoyancy, `World.Water.surfaceAt / depthAt / flowAt`, obstacle foam and the
+  underwater camera see tile water. `LandscapeWorldProxies.h`'s "NOT here" note on buoyancy is out of date on that point.
+- **Script API** (`EngineApi.cpp` water section, comment in `EngineApi.h` "TILE WORLD"): `bodyAt / levelAt / lakeSpline /
+  wetCells` read the region (`waterOf`); every writing row is refused on a tile world with a log line (`landOf`, `tileLake`).
+- **Decided:** scripts do not write a tile world's water. A write would land in the editor's edit overlay (in play mode
+  too, where nothing restores it) and has no place in a shipped game (no overlay, no save). Suggested, not done: runtime
+  edits of tiles as their own topic (edits beside the pack + savegame).
+- **Verified (tests):** `test_landscape_world_ui` "mcp terrain tools on tiles" (through the app's own hook: info, heightmap,
+  sculpt + undo / redo, no-op makes no step, refusals, paint, lake create / remove); `test_landscape_water` "a world with
+  a sea" (index, script reads, a refused write); `test_mcp_tools_terrain` unchanged and green.
+- **Not verified:** nothing was driven through a real MCP client against the running editor; no object was dropped into
+  a tile lake in the running game; `terrain_mountain` on tiles has no test of its own (same path as sculpt); the
+  underwater camera on tile water was not looked at; D3D / Vulkan untouched (no renderer change).
+- **Known limits:** `reshape` / `dig` on a tile lake take their undo step before they know whether anything moves
+  (`shortcut:` in `tileLake`); `terrain_lake`'s `body` (adopt a pond) is refused on tiles; the coarse heights exist only
+  inside the render window around the editor camera (points outside come back null, `unloaded`); reads move the editing
+  region; `Terrain::worldPos` is single precision (millimetres at 100 km).
+- **Next steps:** 1. step 11: the table on mains (`he_perf_capture.py`, views 1 / 4 / 5, fresh cfgdir, back to back),
+  then the owner's call on removing the old landscape path (keep the old-scene reader and its test). 2. step 16 on
+  NN-WS03 when it is online. 3. PR `claude/landscape-one-system` -> `release/0.8.0` when CI is green (not merged by the worker).
+
