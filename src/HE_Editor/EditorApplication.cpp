@@ -6060,6 +6060,41 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				g.connect(col, 0, out, 0);
 				g.connect(chk, 0, out, 4); // OpacityMask
 			}
+			else if (std::string(mt) == "worldchecker" || std::string(mt) == "worldcheckersum")
+			{
+				// World-position precision witness for Checker and Sine (Thema 357): 5 cm squares and 2.5 cm stripes
+				// laid over the world. With HE_DUMP_MATTESTPOS far out along X the squares' edges stay clean;
+				// "worldcheckersum" sends the position through a Lerp first, which reads the rounded sum: the
+				// same pattern the way it drew before, as the control in the same binary.
+				const int out   = g.addNode(HE::MatNodeType::Output);
+				const int wp    = g.addNode(HE::MatNodeType::WorldPos);
+				int pos = wp;
+				if (std::string(mt) == "worldcheckersum")
+				{
+					pos = g.addNode(HE::MatNodeType::Lerp);
+					g.connect(wp, 0, pos, 0);
+					g.connect(wp, 0, pos, 1);
+				}
+				const int split = g.addNode(HE::MatNodeType::SplitRGBA);
+				const int xy    = g.addNode(HE::MatNodeType::CombineRGBA);
+				const int scale = g.addNode(HE::MatNodeType::ConstFloat);
+				g.findNode(scale)->p[0] = 20.0f;
+				const int chk   = g.addNode(HE::MatNodeType::Checker);
+				const int freq  = g.addNode(HE::MatNodeType::ConstFloat);
+				g.findNode(freq)->p[0] = 251.3f;   // 40 periods a metre
+				const int phase = g.addNode(HE::MatNodeType::Multiply);
+				const int sn    = g.addNode(HE::MatNodeType::Sine);
+				g.connect(pos, 0, split, 0);
+				g.connect(split, 0, xy, 0);
+				g.connect(split, 1, xy, 1);
+				g.connect(xy, 0, chk, 0);
+				g.connect(scale, 0, chk, 1);
+				g.connect(pos, 0, phase, 0);
+				g.connect(freq, 0, phase, 1);
+				g.connect(phase, 0, sn, 0);
+				g.connect(chk, 0, out, 0);   // BaseColor: the squares
+				g.connect(sn, 0, out, 4);    // Emissive: the stripes along X
+			}
 			else if (std::string(mt) == "wind")
 			{
 				// Foliage-wind witness (Thema 80): Wind Sway on WPO with a large Amount,
