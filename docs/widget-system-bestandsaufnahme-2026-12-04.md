@@ -90,10 +90,14 @@ Nicht-Panel-Quad korrekt zeichnet (nur der Bind in `WidgetManager.cpp:295` geles
 Projekt-Theme gewählt wird (in `ProjectSettingsPanel.cpp` kein Treffer, vermutlich `ThemeAssetPanel`).
 Wie viele bestehende Spiele-Widgets tatsächlich `themeRoles` tragen.
 
-**Entschieden (Owner, 4.12.2026, Hive-Post 3121):** Schritte 6 bis 10 ersetzt durch 6 Slider `step` + vertikal,
-7 ProgressBar radial, 8 UI-Sounds am Element (Hover/Klick/Fokus), 9 Eingabe-Symbol-Element zur Input Action,
-10 Spiel-Bausteine in der Palette. Schritte 5 und 11 bis 14 inhaltlich gleich, im Hive mit Dateien und Abnahme.
-**Nur vorgeschlagen, nicht im Plan:** Separator, Kontextmenü als Element, Bindung ohne Graph, Safe-Area-Container.
+**Entschieden (Owner, 4.12.2026, Hive-Post 3122, ersetzt 3121):** der Plan hat jetzt 25 Schritte, Schwerpunkt
+Materials. 5 Themes Laufzeit; 6 bis 8 Material für weitere Typen; 9 UI-Material kennt den Elementzustand;
+10 Material-Vorlagen; 11 bis 13 Zustands-Effekte ohne Material (Hover-Effekte im Designer, Shader wird bei
+Bedarf automatisch als UI-Material erzeugt); 14 bis 20 Slider-Raster/vertikal, radialer Fortschritt, Separator,
+Kontextmenü, UI-Sounds, Eingabe-Symbol, Safe Area; 21 Bindung ohne Graph; 22 Fokus-Hilfe; 23 Welt-Widgets
+(projiziert, ohne Tiefentest); 24 Spiel-Bausteine; 25 Abschluss. Dateien und Abnahme je Schritt stehen im Hive.
+Für die Effekte gefunden: nur Button hat `hoveredColor`/`pressedColor` (`UIElements.h:319`); ein
+Zustands-Eingang für UI-Materialien wurde nicht gefunden (nicht abschließend geprüft, Schritt 9 prüft zuerst).
 
 **Nachtrag Schritte 3+4 (gleicher Tag):** `projectSupportsThemes()` in `ProjectManager.h` (nach `ProjectData`)
 und `Hpak/ProjectConfig.h` (nach `ProjectConfig`). In Spiele-Projekten nicht mehr angeboten: „Theme" im
