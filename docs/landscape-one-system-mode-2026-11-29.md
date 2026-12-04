@@ -454,7 +454,7 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
 
 ## Handoff (step 10 closed: MCP terrain tools, script water and the water queries on tiles, 4.12.)
 
-- **State:** `claude/landscape-one-system` @ `a3f5bf1a6` (pushed). ctest 423/423, help audit green, Editor / Game / he_tests
+- **State:** `claude/landscape-one-system` @ `24e1834df` (pushed). ctest 423/423, help audit green, Editor / Game / he_tests
   build (Release, macOS). Step 10 (Hive 1876) is done; open are step 11 (1877) and step 16 (1882, NN-WS03).
 - **MCP terrain tools on tiles** (`McpToolsTerrain.cpp`, hook `McpTileGround` in `McpToolHooks.h` ~390, filled by
   `LandscapeWorldTools::mcpTileGround` (`LandscapeWorldTools.cpp` ~1195), wired at `EditorApplication.cpp` ~15118):
@@ -469,6 +469,8 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   underwater camera see tile water.
 - **Script API** (`EngineApi.cpp` water section, comment in `EngineApi.h` "TILE WORLD"): `bodyAt / levelAt / lakeSpline /
   wetCells` read the region (`waterOf`); every writing row is refused on a tile world with a log line (`landOf`, `tileLake`).
+- **Play mode:** `LandscapeWorldTools::setPlaying` (set each frame at `EditorApplication.cpp` ~4389): a tile lake does not
+  follow its spline and `TileGround::acquire` gives no region while the game plays; the MCP tools refuse edits, reads stay.
 - **Decided:** scripts do not write a tile world's water. A write would land in the editor's edit overlay (in play mode
   too, where nothing restores it) and has no place in a shipped game (no overlay, no save). Suggested, not done: runtime
   edits of tiles as their own topic (edits beside the pack + savegame).
@@ -485,4 +487,27 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
 - **Next steps:** 1. step 11: the table on mains (`he_perf_capture.py`, views 1 / 4 / 5, fresh cfgdir, back to back),
   then the owner's call on removing the old landscape path (keep the old-scene reader and its test). 2. step 16 on
   NN-WS03 when it is online. 3. PR `claude/landscape-one-system` -> `release/0.8.0` when CI is green (not merged by the worker).
+
+## Step 11 measured again (4.12., Metal, M5, mains): acceptance still NOT met, the owner decides
+
+Catania as it is today (a tile world with the owner's `StartupScene.hlp.edits` of 4.12.) against its old scene
+(`StartupScene.before-tiles.hescene`), copies in the scratchpad, owner's render settings as `--set`, RVT and GI on, no baked
+far image, `he_perf_capture.py --warmup 900 --frames 120`, old and tiles back to back, build `d2380b8df`.
+`--detailed` twice per cell (both runs given where they differ), Shadow bucket as the control:
+
+| view | G-buffer old | G-buffer tiles | Shadow old / tiles | timed passes old / tiles | RSS old / tiles |
+|---|---|---|---|---|---|
+| 1 (113 m up) | 2.19 / 2.18 ms | 3.06 ms | 0.17-0.21 / 0.30-0.33 | 4.8 / 5.6 ms | 1283 / 2672 MB |
+| 4 (2100 m up) | 4.84 / 4.62 ms | 5.69 ms | 0.22 / 0.34 | 7.9-8.1 / 8.3 ms | 1318 / 2644 MB |
+| 5 (300 m up) | 2.28 ms | 3.18 ms | 0.20 / 0.28 | 4.8 / 5.4 ms | 1281 / 2646 MB |
+
+- The tile ground's G-buffer is 1.4 x the old one on views 1 and 5 and 1.2 x on view 4 (29.11.: 1.4 / 1.4 / 1.5 after the
+  far reach; before that 1.9 to 2.9). Memory is about 1.35 GB more (29.11.: 800 MB more; not looked into).
+- The `--no-counters` runs: 120 fps (the owner's `MaxFps`) and 0 hitches in every cell, so they say nothing here; the
+  whole-frame GPU time read 22.9 ms on tiles view 4 against 9.4 old, a number this doc already calls no measure.
+- Validity: every captured frame shows ground (mean level 142-184, never one colour); both logs build the GI probe grid.
+  A first series was void: the project copies did not open (the team-server preflight waited for a sign-in, black
+  frames, 2.9 ms everywhere). `HE_SKIP_PROJECT_PREFLIGHT=1` is needed for a copy of a team project.
+- Not done: a far image baked for the copy; `mediaanalysisd` had gone quiet (load 1.2-2.0) for this series; one machine.
+- **Nothing is removed.** The old landscape path stays until the owner says so; step 11 (Hive 1877) stays open.
 
