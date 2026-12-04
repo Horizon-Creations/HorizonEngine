@@ -5,6 +5,8 @@
 #include <HorizonScene/SceneSystems.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <HorizonScene/Components/NavMeshComponent.h>
+#include <HorizonScene/Components/LandscapeProxyComponent.h>
+#include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/NavAgentComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/RigidBodyComponent.h>
@@ -457,4 +459,33 @@ TEST_CASE("NavigationSystem: an agent with no body still moves by transform")
         NavigationSystem::update(f.world, kNavDt, &f.phys);
 
     CHECK(f.pos().x > 4.0f);
+}
+
+// Water is something to wade through, not a floor: the sheet a tile landscape lays over a lake
+// (a generated proxy with an ordinary mesh) stays out of the bake's input, its other proxies do not.
+TEST_CASE("NavigationSystem::collectStaticGeometry leaves out a tile landscape's water sheet")
+{
+    HorizonWorld world;
+    ContentManager cm;
+    StaticMeshAsset tri;
+    tri.vertices = { 0, 0, 0,  1, 0, 0,  0, 0, 1 };
+    tri.indices  = { 0, 1, 2 };
+    const HE::UUID meshId = cm.registerStaticMesh(std::move(tri));
+    auto& reg = world.registry();
+    const auto place = [&](LandscapeProxyComponent::Kind kind)
+    {
+        const Entity e = world.createEntity("Proxy");
+        reg.emplace_or_replace<TransformComponent>(e);
+        MeshComponent mc;
+        mc.meshAssetId = meshId;
+        reg.emplace_or_replace<MeshComponent>(e, mc);
+        LandscapeProxyComponent px;
+        px.kind = kind;
+        reg.emplace<LandscapeProxyComponent>(e, px);
+    };
+    place(LandscapeProxyComponent::Kind::Hlod);
+    NavMeshGeometry geo;
+    REQUIRE(NavigationSystem::collectStaticGeometry(world, cm, geo) == 1);
+    place(LandscapeProxyComponent::Kind::Water);
+    CHECK(NavigationSystem::collectStaticGeometry(world, cm, geo) == 1);
 }
