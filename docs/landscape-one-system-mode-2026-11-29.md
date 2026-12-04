@@ -634,3 +634,24 @@ far tier) and once more in the velocity pass (`:16159`, `vertexVelocity`), which
 - **Next steps:** 1. on mains: Reflections / GIShadow / GIAccel on views 1, 4, 5 with `HE_LANDSCAPE_GI_FAR=0` and without,
   and a flight for hitches at the squares' moves. 2. if the move shows: build the far mesh on a job. 3. the other backends
   (their heightfield path takes one field; NN-WS03 for D3D and Vulkan).
+
+## Step 11: the removal (owner's decision 4.12. evening; worklist, kept current)
+
+The owner decided to remove the old path although the acceptance is not met (G-buffer 1.2-1.4 x on Catania).
+Cut list = the plan's line 52, not "every file named Terrain*":
+- **Goes:** `TerrainSystem` (chunk meshes, tessellation, seams), `TerrainChunkComponent`, the single height-field body, the
+  terrain entries of the GI landscape table, the RVT terrain driver, the chunk far material, `TerrainSync`, the old
+  Landscape mode (`TerrainTools`' UI), MCP / script branches that act on a terrain entity.
+- **Stays:** `TerrainComponent` as data (the tile brushes' region terrain, `LandscapeTileTerrain.h`), the brush and water
+  functions on it, the scene reader and its test, `plan/applySceneLandscapeMigration`.
+- Shared files (`RvtLandscape*`, the GI table, `RenderExtractor`, the renderers) are cut by hand, never by script.
+
+Order (each stage builds, landscape tests green; pushed to the side ref `claude/landscape-one-system-removal`, merged
+into the topic branch at a green CI only: a bee on NN-WS03 builds the topic branch for step 16):
+1. [ ] Old scenes still open: the convert job runs on scene open; game and exporter settled.
+2. [ ] Editor: old Landscape mode, `TerrainSync`, MCP and script branches.
+3. [ ] Runtime: `TerrainSystem`, `TerrainChunkComponent`, height-field body.
+4. [ ] Renderers: GI table's terrain entries, RVT terrain driver, chunk far material.
+5. [ ] Witnesses and tests: the terrain as SUBJECT deleted, as FLOOR ported to one tile ground helper.
+6. [ ] Full ctest, help audit, Metal pictures (Catania, a converted old-form scene), Windows hardware check on NN-WS03.
+7. [ ] Handoff with every lost capability named.
