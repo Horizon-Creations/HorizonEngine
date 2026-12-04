@@ -2701,8 +2701,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "    invmax *= dot(cross(dp1, dp2), N) < 0.0 ? -1.0 : 1.0;\n"
             "    return normalize(mat3(T * invmax, B * invmax, N) * mapN); }\n";
     if (c.usesBombGrid || c.usesBombGridV || c.usesBombCells)
-        // The hash both bombing helpers draw their numbers from. A graph that uses
-        // only the texture nodes gets exactly the text it always had.
+        // The hash both bombing helpers draw their numbers from.
         src +=
             "uvec3 heBombHash(ivec2 cell, uint seed) {\n"
             "    uvec3 v = uvec3(uvec2(cell), seed) * 1664525u + 1013904223u;\n"
@@ -2720,7 +2719,20 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "    vec2 kf = floor(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y));\n"
             "    vec2 cen = vec2(kf.x + 0.5 * kf.y, 0.8660254 * kf.y) * size;\n"
             "    k = ivec2(kf); q = fract(cen);\n"
-            "    return o - cen; }\n";
+            "    return o - cen; }\n"
+            // The skewed grid coordinate, pushed around by a smooth noise (two lattice points per hex, numbers from
+            // the same integer hash, `ko` keeps it continuous across a two-part uv): the cells the grids below cut
+            // are bent out of shape, so a texture whose light and dark areas make one hex differ from the next
+            // shows as irregular patches, not as hexagons. Only which hex a pixel belongs to moves; the taps
+            // keep the true uv, so the texture itself is not distorted.
+            "vec2 heBombWarp(vec2 sk, ivec2 ko, uint seed) {\n"
+            "    vec2 p = sk * 2.0; vec2 pf = floor(p); vec2 u = p - pf; u = u * u * (3.0 - 2.0 * u);\n"
+            "    ivec2 pi = ivec2(pf) + 2 * ko; uint sd = seed ^ 2654435769u;\n"
+            "    vec2 a = vec2(heBombHash(pi, sd).xy >> 8u);\n"
+            "    vec2 b = vec2(heBombHash(pi + ivec2(1, 0), sd).xy >> 8u);\n"
+            "    vec2 c = vec2(heBombHash(pi + ivec2(0, 1), sd).xy >> 8u);\n"
+            "    vec2 d = vec2(heBombHash(pi + ivec2(1, 1), sd).xy >> 8u);\n"
+            "    return sk + (mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * (1.0 / 16777216.0) - 0.5) * 0.8; }\n";
     if (c.usesBombCells)
         // Bombing Cells: the hex grid of heBombGrid below without the texture. The
         // three hexes under the pixel come out in the SAME order as heBombGrid's
@@ -2732,7 +2744,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "                 out vec3 rb, out vec3 rc, ivec2 ko) {\n"
             "    float size = max(cell, 0.001);\n"
             "    vec2 st = uv / size;\n"
-            "    vec2 sk = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);\n"
+            "    vec2 sk = heBombWarp(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y), ko, seed);\n"
             "    vec2 bf = floor(sk); vec2 f = sk - bf; float fz = 1.0 - f.x - f.y;\n"
             "    float s = step(0.0, -fz); float s2 = 2.0 * s - 1.0;\n"
             "    ivec2 b = ivec2(bf) + ko; int si = int(s);\n"
@@ -2768,7 +2780,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "                out vec2 t1, out vec2 t2, out mat2 r0, out mat2 r1, out mat2 r2, out vec3 w, ivec2 ko) {\n"
             "    float size = max(cell, 0.001);\n"
             "    vec2 st = uv / size;\n"
-            "    vec2 sk = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);\n"
+            "    vec2 sk = heBombWarp(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y), ko, seed);\n"
             "    vec2 bf = floor(sk); vec2 f = sk - bf; float fz = 1.0 - f.x - f.y;\n"
             "    float s = step(0.0, -fz); float s2 = 2.0 * s - 1.0;\n"
             "    ivec2 b = ivec2(bf); int si = int(s);\n"
@@ -2799,7 +2811,7 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "                 out uvec3 sel, ivec2 ko) {\n"
             "    float size = max(cell, 0.001);\n"
             "    vec2 st = uv / size;\n"
-            "    vec2 sk = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);\n"
+            "    vec2 sk = heBombWarp(vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y), ko, seed);\n"
             "    vec2 bf = floor(sk); vec2 f = sk - bf; float fz = 1.0 - f.x - f.y;\n"
             "    float s = step(0.0, -fz); float s2 = 2.0 * s - 1.0;\n"
             "    ivec2 b = ivec2(bf); int si = int(s);\n"

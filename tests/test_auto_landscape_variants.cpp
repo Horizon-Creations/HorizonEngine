@@ -111,12 +111,13 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 	// Retaken for Thema 357, which did change every graph's text on purpose: two more varyings in the
 	// header (vWorldLo / vWorldHi), one more argument (the origin's hex) on the bombing helpers, and the
 	// normal frame's position derivatives from vWorldLo.
+	// Retaken again for the bent hex cells (heBombWarp in the bombing helpers): the bombed text only.
 	for (const bool plain : { false, true })
 	{
 		CAPTURE(plain);
 		const HE::MatShaderGen gen = HE::generateFragment(makeArrayGraph(plain));
 		const uint64_t h = fnv1a(gen.glsl + "\n//GB\n" + gen.glslGBuffer);
-		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));
+		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x200617833b7a0a10ULL));
 		CHECK(gen.glsl.find("heBombGridV") == std::string::npos);
 		CHECK(gen.glsl.find("heBombTapV") == std::string::npos);
 	}
@@ -174,9 +175,11 @@ TEST_CASE("The auto landscape graph reads variants: 27 hex reads, one variant gr
 	// 3 layers (Grass, Dirt, Rock) x (Albedo + Normal + Mask) x 3 hexes = 27 reads per pixel (36 while Snow was
 	// a bombed texture layer too; since Thema 329 step 2 it is MF_ProceduralSnow and reads nothing); the text holds
 	// them once for V = 1 and once for V > 1 (see the grouped test above).
-	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 90u);
-	CHECK(countOf(lit.glsl, "_V == 1) {") == 15u);
-	CHECK(countOf(lit.glsl, "_s0))") == 15u);
+	// Grass and Dirt are three read sets each now (one per variant, each behind the If of its noise patch, so a
+	// pixel still runs one of them outside a patch edge): 9 read sets in the text instead of 5.
+	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 162u);
+	CHECK(countOf(lit.glsl, "_V == 1) {") == 27u);
+	CHECK(countOf(lit.glsl, "_s0))") == 27u);
 	CHECK(countOf(lit.glsl, "heBombGridV(") == 6u);    // the definition and one call per read set: grass, dirt and the three rock sizes (five seeds)
 	CHECK(lit.glsl.find("heBombGrid(n") == std::string::npos);
 	for (const char* seed : { ", 11u, n", ", 23u, n", ", 37u, n" })
