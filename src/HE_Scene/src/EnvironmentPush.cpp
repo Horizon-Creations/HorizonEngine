@@ -21,7 +21,7 @@ IRenderer::EnvironmentSettings makeEnvironmentSettings(EnvironmentComponent& env
         }
     }
 
-    return IRenderer::EnvironmentSettings{
+    IRenderer::EnvironmentSettings s{
         .dayNightCycle = env.dayNightCycle, .timeOfDay = env.timeOfDay,
         .sunColor = env.sunColor, .sunIntensity = env.sunIntensity,
         .moonColor = env.moonColor, .moonIntensity = env.moonIntensity,
@@ -61,6 +61,28 @@ IRenderer::EnvironmentSettings makeEnvironmentSettings(EnvironmentComponent& env
         .starSize = env.starSize, .starSizeVariation = env.starSizeVariation,
         .starGlow = env.starGlow, .starTwinkle = env.starTwinkle,
         .starDensity = env.starDensity};
+
+    // The season's sky acts on this copy only: the component keeps what was authored, so the
+    // weather (which owns cloudCoverage there) and the saved scene never see it. The summer
+    // entry is the identity, bit for bit.
+    const SeasonSky sky = seasonSkyAt(env, env.season);
+    s.sunTilt     = sky.sunTilt;
+    s.timeOfDay   = seasonDayTime(s.timeOfDay, sky.daylight);
+    s.seasonLight = sky.lightColor;
+    s.sunColor   *= sky.lightColor;
+    s.skyTint     = sky.skyTint;
+    if (sky.cloudOffset != 0.0f) s.cloudCoverage = std::clamp(s.cloudCoverage + sky.cloudOffset, 0.0f, 1.0f);
+    return s;
+}
+
+float seasonDayTime(float timeOfDay, float daylight)
+{
+    if (daylight == 0.5f) return timeOfDay;   // exact: summer must not move the clock by a rounding
+    const float half = 0.5f * std::clamp(daylight, kSeasonDaylightMin, kSeasonDaylightMax);
+    const float u    = std::abs(timeOfDay - 0.5f);   // distance from noon, 0..0.5
+    // Noon and midnight stay; sunrise and sunset (0.25 / 0.75 on the sun's clock) sit `half` from noon.
+    const float v = u <= half ? u * 0.25f / half : 0.25f + (u - half) * 0.25f / (0.5f - half);
+    return timeOfDay < 0.5f ? 0.5f - v : 0.5f + v;
 }
 
 SeasonSky seasonSkyAt(const EnvironmentComponent& env, float season)

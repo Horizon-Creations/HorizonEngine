@@ -333,6 +333,17 @@ public:
         m_moonColor      = moonColor;
         m_moonIntensity  = moonIntensity;
         m_cloudCoverage  = cloudCoverage;
+        m_sunTilt        = 0.45f;
+        m_seasonLight    = glm::vec3(1.0f);
+    }
+    // The scene's own sky: the same, plus what the season does to the sun (the arc's lean and
+    // the hue its light keeps on geometry). Previews use the overload above and stay summer.
+    void setDayNight(const IRenderer::EnvironmentSettings& env)
+    {
+        setDayNight(env.dayNightCycle, env.timeOfDay, env.sunColor, env.sunIntensity,
+                    env.moonColor, env.moonIntensity, env.cloudCoverage);
+        m_sunTilt     = env.sunTilt;
+        m_seasonLight = env.seasonLight;
     }
 
     // Directional-light shadow fit (IRenderer::ShadowSettings, pushed by the
@@ -412,6 +423,8 @@ private:
     glm::vec3 m_moonColor      = glm::vec3(0.55f, 0.65f, 0.95f);
     float     m_moonIntensity  = 0.66f;
     float     m_cloudCoverage  = 0.5f;
+    float     m_sunTilt        = 0.45f;            // EnvironmentSettings::sunTilt
+    glm::vec3 m_seasonLight    = glm::vec3(1.0f);  // EnvironmentSettings::seasonLight
 
     // ── Frame reuse (beginFrame/endFrame) ───────────────────────────────────
     // Everything extract() reads besides the registry, captured when the walk
@@ -437,6 +450,8 @@ private:
         glm::vec3            moonColor{ 0.0f };
         float                moonIntensity  = 0.0f;
         float                cloudCoverage  = 0.0f;
+        float                sunTilt        = 0.0f;
+        glm::vec3            seasonLight{ 0.0f };
         // The Environment's wind, which the water material's wave knobs follow
         // (water::windTrain): a wind change re-walks the frame.
         bool                 windOn         = false;

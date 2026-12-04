@@ -2611,7 +2611,7 @@ namespace
 	enum class Wx { None, Driven, Forced };
 	struct Field { const char* name; const char* what; Wx weather = Wx::None; };
 	constexpr Field kEnvFields[] = {
-		{ "TimeOfDay", "the sky's clock: 0 and 1 are midnight, 0.25 sunrise, 0.5 noon. It only moves the sun while Day Night Cycle is on" },
+		{ "TimeOfDay", "the sky's clock: 0 and 1 are midnight, 0.5 noon, sunrise 0.25 in summer (the season's Daylight moves it). It only moves the sun while Day Night Cycle is on" },
 		{ "CycleSeconds", "how many real seconds a full day takes while Auto Advance runs the clock" },
 		{ "Season", "the season, one value that runs in a circle: 0 spring, 1 summer, 2 autumn, 3 winter, 4 spring again, and 2.5 half way from autumn to winter. The sky and every material that reads the season follow it" },
 		{ "SunIntensity", "how strong the sun is, and with it the whole daylit scene" },

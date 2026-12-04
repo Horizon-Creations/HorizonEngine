@@ -1300,8 +1300,9 @@ namespace
 
 	// ── Environment (Sky) ────────────────────────────────────────────────────
 	{ "Environment/Time of Day", "",
-	  "The clock the whole sky follows: 0 and 1 are midnight, 0.25 sunrise, 0.5 "
-	  "noon. It moves the sun and the moon, and with them every shadow.",
+	  "The clock the whole sky follows: 0 and 1 are midnight, 0.5 is noon, and "
+	  "sunrise is 0.25 in summer (a season with less Daylight moves it later). "
+	  "It moves the sun and the moon, and with them every shadow.",
 	  "", "rendering#sky" },
 	{ "Environment/Day-Night Cycle", "",
 	  "Let time of day advance on its own while the scene runs.",

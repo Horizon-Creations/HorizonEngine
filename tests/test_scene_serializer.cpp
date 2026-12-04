@@ -1615,6 +1615,53 @@ TEST_CASE("Seasons: a scene saved before seasons loads as summer, and summer cha
 	he_test::removeQuiet(file);
 }
 
+TEST_CASE("Seasons: the table acts on the renderer's settings, summer bit for bit not at all, the component never")
+{
+	EnvironmentComponent env;
+	env.timeOfDay     = 0.3f;
+	env.cloudCoverage = 0.4f;
+	const IRenderer::EnvironmentSettings summer = HE::makeEnvironmentSettings(env, 0.0f);
+	CHECK(summer.timeOfDay == env.timeOfDay);
+	CHECK(summer.sunColor == env.sunColor);
+	CHECK(summer.cloudCoverage == env.cloudCoverage);
+	CHECK(summer.sunTilt == 0.45f);
+	CHECK(summer.seasonLight == glm::vec3(1.0f));
+	CHECK(summer.skyTint == glm::vec3(1.0f));
+
+	env.season = 3.0f;
+	const SeasonSky w = env.seasonSky[kSeasonWinter];
+	const IRenderer::EnvironmentSettings winter = HE::makeEnvironmentSettings(env, 0.0f);
+	CHECK(winter.sunTilt == w.sunTilt);
+	CHECK(winter.skyTint == w.skyTint);
+	CHECK(winter.seasonLight == w.lightColor);
+	CHECK(winter.sunColor.r == doctest::Approx(env.sunColor.r * w.lightColor.r));
+	CHECK(winter.cloudCoverage == doctest::Approx(0.4f + w.cloudOffset));
+	CHECK(winter.timeOfDay < 0.3f);          // a short day: 0.3 is still before sunrise
+	CHECK(env.timeOfDay == 0.3f);            // the component keeps what was authored
+	CHECK(env.cloudCoverage == 0.4f);
+	env.cloudCoverage = 0.95f;
+	CHECK(HE::makeEnvironmentSettings(env, 0.0f).cloudCoverage == 1.0f);
+
+	// The sun's clock: noon and midnight stay, sunrise and sunset sit daylight/2 from noon.
+	for (float d : { kSeasonDaylightMin, 0.36f, 0.5f, 0.7f, kSeasonDaylightMax })
+	{
+		CAPTURE(d);
+		CHECK(HE::seasonDayTime(0.0f, d) == doctest::Approx(0.0f));
+		CHECK(HE::seasonDayTime(0.5f, d) == doctest::Approx(0.5f));
+		CHECK(HE::seasonDayTime(1.0f, d) == doctest::Approx(1.0f));
+		CHECK(HE::seasonDayTime(0.5f - 0.5f * d, d) == doctest::Approx(0.25f));
+		CHECK(HE::seasonDayTime(0.5f + 0.5f * d, d) == doctest::Approx(0.75f));
+		float last = -1.0f;
+		for (int i = 0; i <= 100; ++i)       // never runs backwards
+		{
+			const float t = HE::seasonDayTime(static_cast<float>(i) / 100.0f, d);
+			CHECK(t >= last);
+			last = t;
+		}
+	}
+	CHECK(HE::seasonDayTime(0.123f, 0.5f) == 0.123f);
+}
+
 TEST_CASE("Seasons: the year is a circle, for the value, the sky table and a fade")
 {
 	CHECK(wrapSeason(4.0f) == 0.0f);

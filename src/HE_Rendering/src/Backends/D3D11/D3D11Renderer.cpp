@@ -8097,10 +8097,7 @@ void D3D11Renderer::DrawScene(int width, int height)
 
     // Feed time-of-day so the extractor recomputes the sun/moon direction (otherwise the
     // sky never responds to the time slider). Mirrors OpenGL/Metal.
-    p.m_extractor.setDayNight(m_environment.dayNightCycle, m_environment.timeOfDay,
-                              m_environment.sunColor, m_environment.sunIntensity,
-                              m_environment.moonColor, m_environment.moonIntensity,
-                              m_environment.cloudCoverage);
+    p.m_extractor.setDayNight(m_environment);
     // Project shadow settings (SetShadowSettings): a changed resolution
     // re-creates the cascade array here, before any pass of this frame touches
     // it, and the extractor fits its cascades against the size that is

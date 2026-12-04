@@ -27,6 +27,11 @@ IRenderer::EnvironmentSettings makeEnvironmentSettings(EnvironmentComponent& env
 // back into spring. A whole number returns that entry exactly.
 SeasonSky seasonSkyAt(const EnvironmentComponent& env, float season);
 
+// The sun's clock for a season whose share of the day with the sun up is `daylight`
+// (0.5 = summer = unchanged): the authored time of day, bent so that noon and midnight
+// stay where they are and sunrise / sunset lie daylight/2 before and after noon.
+float seasonDayTime(float timeOfDay, float daylight);
+
 // Moves the season to `target` over `seconds`, the short way round the year (3.5
 // to 0.5 runs forward through spring). 0 seconds or less sets it at once.
 void fadeSeason(EnvironmentComponent& env, float target, float seconds);

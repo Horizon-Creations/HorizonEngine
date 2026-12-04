@@ -4001,12 +4001,9 @@ TEST_CASE("Vulkan extracts with this frame's sun: one setDayNight at the frame's
 		REQUIRE(fnEnd != std::string::npos);
 		return src.substr(fn, fnEnd - fn);
 	};
-	// Same environment fields at both, so every pass agrees on the sun.
-	const std::regex dayNight(
-		R"(m_extractor\.setDayNight\(\s*m_environment\.dayNightCycle\s*,\s*m_environment\.timeOfDay\s*,)"
-		R"(\s*m_environment\.sunColor\s*,\s*m_environment\.sunIntensity\s*,)"
-		R"(\s*m_environment\.moonColor\s*,\s*m_environment\.moonIntensity\s*,)"
-		R"(\s*m_environment\.cloudCoverage\s*\))");
+	// The same environment at both (the whole settings struct since the seasons, Thema 330: it
+	// carries the sun arc's tilt too), so every pass agrees on the sun.
+	const std::regex dayNight(R"(m_extractor\.setDayNight\(\s*m_environment\s*\))");
 
 	// Render(): before the viewport frame and before the swapchain branch's
 	// own cascades, decal depth and scene.
