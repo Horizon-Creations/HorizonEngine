@@ -26,6 +26,8 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
    - Bombing (`heBombGrid`, `heBombGridV`, `heBombCells`): `heBombOrg` gives the origin's hex to the hash and the
      fraction of what it took off back to the taps, so the pattern is where it was.
    - Integer-hash noise (`heFbmI`, `heFbmIGrad`): the origin's whole cells go to the lattice index (`ib`).
+   - Fract, Checker and Sine (since 2026-12-04): `fract(lo + fract(org))`; the origin's whole squares counted on
+     their own and its fraction of a square added to the small part; `sin(lo + mod(org, 2 pi))`. One statement each.
    - Every other node reads the sum, as before (a snow line compares a height: that is what it wants).
 3. **The normal frame** (`hePerturbNormal`, the guarded bombing form) takes its position derivatives from `vWorldLo`.
 4. The five shipped `M_AutoLandscape*.hasset` are regenerated (their baked GLSL is what an exported game runs).
@@ -93,7 +95,45 @@ third of the picture): see the table under Verified. Pictures: `material-world-p
   - `org * frequency` and `org / tile` are single float operations: the whole pattern sits up to 2^-24 of that
     product off (0.06 noise cells for a 20-cells-a-metre noise 45 km out), the same for every pixel, and shifts by
     that much when `heOrgS` snaps. Not visible in the snap test.
-  - Sine, Fract, Checker, the float-hash noises and World Noise read the sum and are as coarse as before.
+  - The float-hash noises and World Noise read the sum and are as coarse as before (Sine, Fract and Checker no
+    longer do: follow-up handoff at the end).
   - The RVT read (`heRvtSample`) and the lighting still take `vWorldPos`: their texels and terms are coarse enough.
-- **Next steps:** 1. If a project needs it, give Checker / Sine the two parts. 2. `MetalRenderer::ApplyRvtSwaps` can
-  take `RvtNearChunks::drawn` too (same behaviour, not changed from Windows: no Mac to build it).
+- **Next steps:** both done on 2026-12-04, see the follow-up handoff at the end.
+
+## Handoff, follow-up 2026-12-04 (the next steps and the open checks above)
+
+- **Topic / step:** Thema 357, the two next steps and the "not verified" list. **Branch:**
+  `claude/material-precision-357-rest` (from release/0.8.0 @ cd0fd1fc0), committed, NOT pushed, not merged.
+- **Done:**
+  1. `MetalRenderer::ApplyRvtSwaps` (`MetalRenderer.mm`, the loop under "The landscapes drawn from the virtual
+     texture") asks `RvtNearChunks::drawn` like the other four backends. Same behaviour.
+  2. Fract, Checker and Sine take a position in two parts (`MaterialGraph.cpp`, `emitMathNode` / `emitPatternNode`).
+     Without a large part their text is byte for byte what it was, so no other bake moved.
+  3. `M_AutoLandscape_Desert.hasset` regenerated (`landscape_tex_gen <Materials> --material --group Desert`): it is
+     the one shipped material with a Fract on a position. The tool rewrites the other three with one byte more and
+     the same shader; those were put back.
+  4. New dump witness `HE_DUMP_MATERIALTEST=worldchecker` / `worldcheckersum` (`EditorApplication.cpp`).
+- **Verified (Apple M5, Metal; numbers and commands in `numbers.txt`, last block):**
+  - he_tests, the material / landscape / RVT / weather / shader filter: 6861 cases green. New case in
+    `test_material_graph.cpp` ("Fract, Checker and Sine take a World Position in two parts..."): text of both
+    forms, and the two-part form compiles as MSL, HLSL and GLSL 4.10.
+  - Checker / Sine drawn at 45 km: two-part equals the rounded sum at 0 km (0.17) and differs from it at 45 km
+    (7.78); the sum's stripes are blocky there, the two-part ones are not (`metal-checker-sine-45km.jpg`).
+  - Camera in motion (stills 1/128 m apart): the frame-to-frame change at 45 km is as even as at 0 km.
+  - The tile landscape drawn with its material: grain 5.83 at 300 m, 5.89 at 7.9 km, no errors.
+  - RVT on equals RVT off at 45 km after the Metal change (0.00 in the lower third).
+- **Not verified:** the three nodes drawn on OpenGL / Vulkan / D3D11 / D3D12 (cross-compiled by the tests only).
+  The tile landscape beyond 8.2 km (the test pack ends there). UI materials with World Position drawn (no dump
+  draws one). DisplacementDemo and tessellated materials on hardware (Metal has no stage). The baked MSL of an
+  exported game. Other Apple GPUs / OS versions. Real motion in a running editor (a sequence of stills only).
+  Desert: the picture did not change with the new bake at 45 km, so its Fract is not in that view.
+- **Seen, not looked into:** at 45 km the far plateau wall of the HE_DUMP_AUTOLAND witness has dark vertical
+  stripes (Mountains and Desert, also before this change, `metal-variants-45km.jpg` shows whether it is older).
+  The first 1/128 m camera step at 45 km changes the picture less than the next six.
+- **Known limits:** Sine reduces the large part by a float 2 pi: up to 0.06 radians off for a 20 rad/m wave 45 km
+  out, the same for every pixel (`shortcut:` comment at the node). Checker has latticeCoord's limit. The float-hash
+  noises and World Noise still read the sum: use the integer-hash noise on a world position.
+- **Traps:** the deploy folder does not take a regenerated `.hasset` on a rebuild; copy it to
+  `out/deploy/Editor/EngineContent/Materials` before a dump. `--group` takes the name, not a number.
+- **Next steps:** 1. Merge the branch into release/0.8.0 (the owner's call; `EditorApplication.cpp` is also being
+  edited for Thema 355, expect a conflict in the dump hooks). 2. One run of the worldchecker witness on Windows.

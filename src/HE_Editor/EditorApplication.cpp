@@ -6062,7 +6062,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			}
 			else if (std::string(mt) == "worldchecker" || std::string(mt) == "worldcheckersum")
 			{
-				// World-position precision witness for Checker and Sine (Thema 357): 5 cm squares and 2.5 cm stripes
+				// World-position precision witness for Checker and Sine (Thema 357): 5 cm squares and 6 cm stripes
 				// laid over the world. With HE_DUMP_MATTESTPOS far out along X the squares' edges stay clean;
 				// "worldcheckersum" sends the position through a Lerp first, which reads the rounded sum: the
 				// same pattern the way it drew before, as the control in the same binary.
@@ -6081,7 +6081,10 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				g.findNode(scale)->p[0] = 20.0f;
 				const int chk   = g.addNode(HE::MatNodeType::Checker);
 				const int freq  = g.addNode(HE::MatNodeType::ConstFloat);
-				g.findNode(freq)->p[0] = 251.3f;   // 40 periods a metre
+				g.findNode(freq)->p[0] = 100.0f;   // radians a metre: a stripe every 6.3 cm
+				const int dim   = g.addNode(HE::MatNodeType::ConstFloat);
+				g.findNode(dim)->p[0] = 0.3f;
+				const int glow  = g.addNode(HE::MatNodeType::Multiply);
 				const int phase = g.addNode(HE::MatNodeType::Multiply);
 				const int sn    = g.addNode(HE::MatNodeType::Sine);
 				g.connect(pos, 0, split, 0);
@@ -6093,7 +6096,9 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				g.connect(freq, 0, phase, 1);
 				g.connect(phase, 0, sn, 0);
 				g.connect(chk, 0, out, 0);   // BaseColor: the squares
-				g.connect(sn, 0, out, 4);    // Emissive: the stripes along X
+				g.connect(sn, 0, glow, 0);
+				g.connect(dim, 0, glow, 1);
+				g.connect(glow, 0, out, 4);  // Emissive: the stripes along X, dim enough to leave the squares readable
 			}
 			else if (std::string(mt) == "wind")
 			{
