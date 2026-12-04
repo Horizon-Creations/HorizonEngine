@@ -9,6 +9,10 @@
 #include "EditorSelection.h"
 #include "EditorTheme.h"
 #include "EditorUndo.h"
+#include "EditorCommands.h"
+#include "McpToolHooks.h"
+#include <HorizonScene/Components/SplineComponent.h>
+#include <HorizonScene/WaterLake.h>
 #include <HorizonScene/Components/CameraComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
@@ -1191,4 +1195,131 @@ TEST_CASE("landscape mode on tiles: a job over every tile (Fill World With Layer
 
 	LWT::setRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
+}
+
+// ── The MCP terrain tools on a tile world (topic 355, step 10) ───────────────────────────────────────────────────────────
+// Wired the way EditorApplication wires them: LandscapeWorldTools::mcpTileGround is the hook, so this is the app's path and not a rig's.
+TEST_CASE("mcp terrain tools on tiles: read, sculpt, paint and a lake go through the edit session, each one step of the undo history")
+{
+	using nlohmann::json;
+	using HE::Ed::ToolResult;
+	Harness h;
+	const fs::path dir = tempDir("mcptiles");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 2;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "mcp.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t at) { LWT::moveEditTo(at); });
+	HE::Ed::EditorCommands cmds;
+	cmds.setWorld(&world);
+	bool playing = false;
+	HE::Ed::McpToolRegistry registry;
+	HE::Ed::McpTerrainHooks hooks;
+	hooks.tiles = LWT::mcpTileGround(&undo, [&] { return playing; });
+	HE::Ed::registerTerrainTools(registry, cmds, std::move(hooks));
+	const auto call = [&](const char* name, json args) {
+		const HE::Ed::McpTool* t = registry.find(name);
+		REQUIRE(t != nullptr);
+		return t->handler(args);
+	};
+	const std::string id = HE::Ed::uuidOf(world, land);
+	const auto groundAt = [&](double x, double z) {
+		const ToolResult r = call("terrain_heightmap", json{ { "uuid", id }, { "minX", x - 8 }, { "maxX", x + 8 }, { "minZ", z - 8 }, { "maxZ", z + 8 }, { "samples", 3 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["source"] == "tiles");
+		return r.content["heights"][4].get<float>();
+	};
+
+	// Listed as editable, with the world's bounds.
+	{
+		const ToolResult r = call("terrain_info", json{ { "uuid", id } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		REQUIRE(r.content["tileLandscapes"].size() == 1);
+		CHECK(r.content["tileLandscapes"][0]["editable"] == true);
+		CHECK(r.content["tileLandscapes"][0]["bounds"]["maxX"].get<double>() == doctest::Approx(1024.0));
+	}
+
+	// A raise: the ground follows, one undo step, and undo takes it back.
+	const float h0 = groundAt(300.0, 300.0);
+	{
+		const ToolResult r = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "op", "raise" }, { "amount", 10.0 }, { "radius", 12.0 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["changed"].get<int>() > 0);
+		CHECK(r.content["heightAtCenter"].get<float>() == doctest::Approx(h0 + 10.0f).epsilon(0.01));
+	}
+	CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0 + 10.0f).epsilon(0.01));
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Sculpt Landscape");
+	REQUIRE(undo.undo());
+	CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0).epsilon(0.001));
+	REQUIRE(undo.redo());
+	CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0 + 10.0f).epsilon(0.01));
+
+	// Nothing moved: no step. A height no tile can store, an area off the world and play mode are refused in words.
+	{
+		const ToolResult none = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "amount", 0.0 } });
+		REQUIRE_MESSAGE(!none.isError, none.content.dump());
+		CHECK(none.content["changed"] == 0);
+		CHECK(undo.undoDepth() == 1);
+		CHECK(call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "op", "set" }, { "height", 1.0e6 } }).isError);
+		CHECK(call("terrain_sculpt", json{ { "uuid", id }, { "x", -5000.0 }, { "z", 300.0 } }).isError);
+		playing = true;
+		const ToolResult play = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 } });
+		CHECK(play.isError);
+		CHECK(play.errorCode == "play_mode");
+		playing = false;
+		CHECK(undo.undoDepth() == 1);
+	}
+
+	// Paint: the layer is at the brush centre afterwards.
+	{
+		const ToolResult r = call("terrain_paint", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "layer", 2 }, { "radius", 12.0 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["changed"] == true);
+		CHECK(r.content["mixAtCenter"][2].get<float>() > 0.9f);
+		CHECK(undo.undoLabel() == "Paint Landscape");
+	}
+
+	// A lake from a closed spline: the world's table gets the body, linked to the spline; removing it takes the link away.
+	{
+		const Entity shore = world.createEntity("Shore");
+		world.registry().emplace<TransformComponent>(shore);
+		SplineComponent sc;
+		sc.closed = true;
+		for (int i = 0; i < 16; ++i)
+			sc.controlPoints.emplace_back(700.0f + 30.0f * std::cos(0.3927f * i), 0.0f, 700.0f + 30.0f * std::sin(0.3927f * i));
+		world.registry().emplace<SplineComponent>(shore, std::move(sc));
+		const std::string sp = HE::Ed::uuidOf(world, shore);
+
+		const ToolResult made = call("terrain_lake", json{ { "uuid", id }, { "spline", sp }, { "above", 1.0 }, { "depth", 3.0 } });
+		REQUIRE_MESSAGE(!made.isError, made.content.dump());
+		CHECK(made.content["changed"] == true);
+		CHECK(made.content["body"].get<int>() > 0);
+		CHECK(undo.undoLabel() == "Create Lake");
+		REQUIRE(rt.edits()->water());
+		CHECK(rt.edits()->water()->bodies.size() == 1);
+		CHECK(HE::Ed::uuidOf(world, HE::water::lake::linkOf(world, shore).terrain) == id);   // by uuid: undo made the entity again
+
+		CHECK(call("terrain_lake", json{ { "uuid", id }, { "spline", sp } }).isError);   // already a lake
+		const ToolResult gone = call("terrain_lake", json{ { "uuid", id }, { "spline", sp }, { "action", "remove" } });
+		REQUIRE_MESSAGE(!gone.isError, gone.content.dump());
+		CHECK(gone.content["body"] == made.content["body"]);
+		CHECK((HE::water::lake::linkOf(world, shore).body == HE::water::kNoBody));
+	}
+	LWT::setRuntime(nullptr);
 }

@@ -17,11 +17,15 @@
 #include <Types/Enums.h>
 #include <Types/UUID.h>
 
+#include <glm/glm.hpp>
+
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
+
+struct TerrainComponent;
 
 class ContentManager;
 namespace HorizonCode { struct Graph; }
@@ -384,8 +388,37 @@ void registerSceneTools(McpToolRegistry& registry, ContentManager& content,
 // component, and the dirty rect is set to the brush extent. That is a write to
 // the world outside the gateway and it is deliberately the smallest one possible:
 // it touches nothing a scene file, an undo entry or a peer would ever see.
+// ── A tile landscape (LandscapeWorldComponent) ────────────────────────────────
+// Its ground is not a component the gateway could rewrite: it is the pack's tiles,
+// edited through the editor's edit session (HE::LandscapeEditSession) like the
+// Landscape mode's own brush. So on tiles the tools ask the editor for the region
+// under the edit, run the same brush on a copy of it, and hand the copy back as one
+// step of the editor's undo history. What the gateway refuses is refused here by
+// hand: play mode, and a pack being rewritten. Filled by
+// LandscapeWorldTools::mcpTileGround; without it a tile landscape is refused.
+// Positions are ABSOLUTE metres (the scene's floating origin added), heights too.
+struct McpTileGround
+{
+	std::function<bool()> playing;
+	// Why the tile world cannot be read or edited right now, as a sentence; "" when it can.
+	std::function<std::string()> whyNot;
+	// The world: its size in metres and the lowest and highest height a tile can store.
+	std::function<bool(glm::dvec2& sizeM, float& minM, float& maxM)> extent;
+	// The editing region holding `radius` metres around (x, z), as a terrain around
+	// `centre`. Null: the area is larger than a region (about 1.9 tiles) or off the world.
+	std::function<TerrainComponent*(double x, double z, double radius, glm::dvec3& centre)> region;
+	// One undoable step named `label`. `edit` runs inside it: it writes the region's
+	// terrain, or calls the lake layer (HE::water::lake), and the tiles take the result.
+	std::function<void(const char* label, const std::function<void()>& edit)> step;
+	// The ground at (x, z): from the tiles of the editing region when it lies there
+	// (`exact`), else from the coarse world around the camera. False where neither reaches.
+	std::function<bool(double x, double z, float& outM, bool& exact)> heightAt;
+};
+
 struct McpTerrainHooks
 {
+	McpTileGround tiles;
+
 	// Rebuild what the edit invalidated — in the editor,
 	// TerrainSystem::updateTerrains with the content manager and the renderer,
 	// the same call the Landscape brush makes at the end of a stroke. Absent in

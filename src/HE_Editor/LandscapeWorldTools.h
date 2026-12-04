@@ -7,10 +7,12 @@
 #include <string>
 
 struct AppContext;
+class  EditorUndo;
 struct TerrainComponent;
 struct ImVec2;
 class  RenderWorld;
 namespace HE { class LandscapeRuntime; }
+namespace HE::Ed { struct McpTileGround; }
 
 // ── The Details panel's "Tile Landscape" section (Thema 326, step 6) ───────────────────────────────────────
 // What the editor offers for a world-scale landscape (LandscapeWorldComponent): the component's own settings, and the three ways to make
@@ -106,13 +108,13 @@ namespace LandscapeWorldTools
 	std::string startCreate(AppContext& ctx, Entity target, const TerrainComponent& shape);
 	bool        hasTileWorld(HorizonWorld& world);
 	void        drawModeTab(AppContext& ctx, int tab);
-	// The tile world's water table as a stand-in terrain (bodies and field settings, no cells) for the single landscape's water
-	// panels, and what they changed back into the table as one step. False without an open pack.
 	// A job over every tile of the open pack: the pack is written again with the edits and `change` in it and opened again.
 	// "" or why it did not start. While it runs (buildRunning) the brushes wait.
 	// `done` runs on the main thread once the pack is written (not after a failed or cancelled job): the scene's side of the change.
 	std::string startPackJob(HorizonWorld& world, const char* label, HE::LandscapeTileChange change, const HE::LandscapeWaterTable* table,
 	                         std::function<void(HorizonWorld&)> done = {});
+	// The tile world's water table as a stand-in terrain (bodies and field settings, no cells) for the single landscape's water
+	// panels, and what they changed back into the table as one step. False without an open pack.
 	bool        waterStandIn(TerrainComponent& tc);
 	void        waterStandInDone(const TerrainComponent& tc);
 	// The mode's current brush (drawModeTab's own numbering, Mountain is 7): drawModeTab sets it from its tab's picker; a
@@ -151,4 +153,7 @@ namespace LandscapeWorldTools
 	// stroke is one step of that history.
 	uint64_t    editPosition();
 	void        moveEditTo(uint64_t position);
+	// What the MCP terrain tools need to read and edit the tile world (McpToolHooks.h): the edit session's region, one step of
+	// the editor's undo history around an edit, and the ground's height. `undo` (null: no history) must outlive the tools.
+	HE::Ed::McpTileGround mcpTileGround(EditorUndo* undo, std::function<bool()> isPlaying);
 }

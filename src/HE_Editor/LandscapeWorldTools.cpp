@@ -11,6 +11,7 @@
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/LandscapeStampComponent.h>
 #include "TerrainTools.h"    // the Water tab's bodies panel
+#include "McpToolHooks.h"    // McpTileGround: the MCP terrain tools on tiles
 #include "StampHeightmap.h"   // "Edit Heightmap..." on the Stamp tool opens the Stamp Heightmap tab
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/FoliagePaint.h>
@@ -1154,6 +1155,26 @@ void drawModeTab(AppContext& ctx, int tab)
 	}
 }
 
+// The ground's height from the runtime's window coarse world (always in memory, 32 m), read at the nearest place inside the
+// window; `inside` says whether (x, z) was one. The runtime's render window, not the source's whole coarse world: a world
+// larger than the window has no whole one. False before the runtime has a window.
+static bool coarseHeightAt(const HE::LandscapeRuntime& rt, const HE::LandscapeTileTerrainParams& params, double x, double z, double& out, bool* inside)
+{
+	const HE::LandscapeCoarseWorld* coarse = rt.windowCoarse();
+	if (!coarse || !coarse->valid()) return false;
+	const double cornerX = rt.windowTile().x * static_cast<double>(coarse->tileM), cornerZ = rt.windowTile().z * static_cast<double>(coarse->tileM);
+	const HE::LandscapeGrid16& g = coarse->heights[0];
+	const double cell = coarse->cellM(0);
+	const double ux = (x - cornerX) / cell, uz = (z - cornerZ) / cell;
+	if (inside) *inside = ux >= 0.0 && uz >= 0.0 && ux <= g.w - 1 && uz <= g.h - 1;
+	const double fx = std::clamp(ux, 0.0, static_cast<double>(g.w - 1)), fz = std::clamp(uz, 0.0, static_cast<double>(g.h - 1));
+	const int x0 = std::min(static_cast<int>(fx), g.w - 2), z0 = std::min(static_cast<int>(fz), g.h - 2);
+	const double tx = fx - x0, tz = fz - z0;
+	const double h = (g.at(x0, z0) * (1 - tx) + g.at(x0 + 1, z0) * tx) * (1 - tz) + (g.at(x0, z0 + 1) * (1 - tx) + g.at(x0 + 1, z0 + 1) * tx) * tz;
+	out = params.heightMinM + h / 65535.0 * params.heightScaleM;
+	return true;
+}
+
 // The tile session's place in its strokes, for the editor's undo history (EditorUndo::setExternalState).
 // The session's epoch rides in the upper half: an entry made before the pack was rebuilt or another one opened names a place in a
 // session that is gone, and moving the present session there would redo or undo strokes that have nothing to do with it.
@@ -1166,6 +1187,55 @@ void moveEditTo(uint64_t position)
 {
 	HE::LandscapeEditSession* s = sessionNow();
 	if (s && static_cast<uint32_t>(position >> 32) == es().sessionEpoch) s->moveTo(position & 0xFFFFFFFFull);
+}
+
+HE::Ed::McpTileGround mcpTileGround(EditorUndo* undo, std::function<bool()> isPlaying)
+{
+	HE::Ed::McpTileGround g;
+	g.playing = std::move(isPlaying);
+	g.whyNot = []() -> std::string {
+		if (buildRunning()) return "The tile landscape's pack is being written right now. Retry when the editor's progress bar is gone; this is a wait, not a refusal.";
+		if (!sessionNow()) return "The tile landscape has no open pack (none made yet, or the component is switched off), so there is no ground to read or edit.";
+		return {};
+	};
+	g.extent = [](glm::dvec2& sizeM, float& minM, float& maxM) {
+		HE::LandscapeEditSession* s = sessionNow();
+		if (!s) return false;
+		const HE::LandscapeEditSource& edits = *es().runtime->edits();
+		sizeM = glm::dvec2(edits.tilesX(), edits.tilesZ()) * static_cast<double>(edits.geometry().tileM);
+		minM = s->params().heightMinM;
+		maxM = s->params().heightMinM + s->params().heightScaleM;
+		return true;
+	};
+	g.region = [](double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
+		HE::LandscapeEditSession* s = sessionNow();
+		if (!s || !s->focus(x, z, radius)) return nullptr;
+		centre = s->centre();
+		return &s->terrain();
+	};
+	g.step = [undo](const char* label, const std::function<void()>& edit) {
+		HE::LandscapeEditSession* s = sessionNow();
+		if (!s) return;
+		EditState& e = es();
+		if (e.stroke) { s->endStroke(); e.stroke = false; }   // a human's stroke still open: it is its own step
+		if (undo) undo->snapshotNow(label);
+		s->beginStroke();
+		edit();
+		s->commit();
+		s->endStroke();
+	};
+	g.heightAt = [](double x, double z, float& outM, bool& exact) {
+		HE::LandscapeEditSession* s = sessionNow();
+		if (!s) return false;
+		exact = s->hasRegion() && s->heightAt(x, z, outM);
+		if (exact) return true;
+		double h = 0.0;
+		bool inside = false;
+		if (!coarseHeightAt(*es().runtime, s->params(), x, z, h, &inside) || !inside) return false;
+		outM = static_cast<float>(h);
+		return true;
+	};
+	return g;
 }
 
 // Mountain: grows once, when the drag ends, in the circle from where it started (e.rampFrom) to where it let go
@@ -1270,18 +1340,12 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 
 	// Where it meets the ground: marched on the coarse world (always in memory, 32 m), then refined on the tiles under it.
 	// The runtime's render window, not the source's whole coarse world: a world larger than the window has no whole one.
-	const HE::LandscapeCoarseWorld* coarse = e.runtime->windowCoarse();
-	if (!coarse || !coarse->valid()) return;
-	const double minM = session->params().heightMinM, scaleM = session->params().heightScaleM;
-	const double cornerX = e.runtime->windowTile().x * static_cast<double>(coarse->tileM), cornerZ = e.runtime->windowTile().z * static_cast<double>(coarse->tileM);
+	double unusedH = 0.0;
+	if (!coarseHeightAt(*e.runtime, session->params(), 0.0, 0.0, unusedH, nullptr)) return;
 	const auto coarseH = [&](double x, double z) {
-		const HE::LandscapeGrid16& g = coarse->heights[0];
-		const double cell = coarse->cellM(0);
-		const double fx = std::clamp((x - cornerX) / cell, 0.0, static_cast<double>(g.w - 1)), fz = std::clamp((z - cornerZ) / cell, 0.0, static_cast<double>(g.h - 1));
-		const int x0 = std::min(static_cast<int>(fx), g.w - 2), z0 = std::min(static_cast<int>(fz), g.h - 2);
-		const double tx = fx - x0, tz = fz - z0;
-		const double h = (g.at(x0, z0) * (1 - tx) + g.at(x0 + 1, z0) * tx) * (1 - tz) + (g.at(x0, z0 + 1) * (1 - tx) + g.at(x0 + 1, z0 + 1) * tx) * tz;
-		return minM + h / 65535.0 * scaleM;
+		double h = 0.0;
+		coarseHeightAt(*e.runtime, session->params(), x, z, h, nullptr);
+		return h;
 	};
 	double t = 0.0, tPrev = 0.0;
 	bool hit = false;
