@@ -12448,7 +12448,7 @@ TEST_CASE("Base properties: the enumerable list and the if-chain agree")
     }
     // Not in either list, so it falls through to the TYPE's table and misses
     // there too — which is what the panel reports as "no longer exists".
-    CHECK(HE::uiBaseProperties().size() == 53);
+    CHECK(HE::uiBaseProperties().size() == 65);
 }
 
 // allProperties() and uiBaseProperties() are cut from one table (CORE-603).
@@ -15909,6 +15909,121 @@ TEST_CASE("Transition: a hover travels to its colour instead of jumping there")
     wm.processPointer(400.0f, 400.0f, 100.0f, 30.0f, false, true);
     CHECK(face() == 1.0f);
     CHECK_FALSE(wm.isAnimating());
+}
+
+TEST_CASE("State effects: a hovered panel grows and leans to its tint over the Transition time, and takes its child along")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int panel = t.add(HE::UIWidgetType::Panel);
+    {
+        HE::UIElement& e = *t.find(panel);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 100.0f; e.posY = 100.0f; e.sizeX = 200.0f; e.sizeY = 60.0f;
+        e.setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 0.0f, 1.0f }));
+        e.setPropAny("Hovered Scale", HE::UIPropValue::ofFloat(1.05f));
+        e.setPropAny("Hovered Tint",  HE::UIPropValue::ofColor({ 1.0f, 1.0f, 1.0f, 0.5f }));
+        e.transition = 0.2f;
+    }
+    // A child the pointer passes through, at the panel's top-left corner.
+    int child = 0;
+    {
+        auto c = HE::makeUIElement(HE::UIWidgetType::Panel);
+        c->parentId = panel; c->hitTestable = false;
+        HE::uiSetAnchorPreset(*c, 0); c->pivotX = c->pivotY = 0.0f;
+        c->posX = 0.0f; c->posY = 0.0f; c->sizeX = 20.0f; c->sizeY = 20.0f;
+        child = t.add(std::move(c));
+    }
+    REQUIRE(child != 0);
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    // The panel is the widest solid in the frame, its child the narrowest.
+    auto quads = [&](UIRenderObject& big, UIRenderObject& small)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        REQUIRE(out.size() >= 2);
+        big = small = out[0];
+        for (const UIRenderObject& o : out)
+        {
+            if (o.type != 0) continue;
+            if (o.size.x > big.size.x)   big = o;
+            if (o.size.x < small.size.x) small = o;
+        }
+    };
+    UIRenderObject big, small;
+
+    quads(big, small);
+    CHECK(big.size.x == 200.0f);
+    CHECK(big.color.r == 0.0f);
+    CHECK(small.size.x == 20.0f);
+
+    // Halfway in time: neither end, in size and in colour.
+    wm.processPointer(400.0f, 400.0f, 250.0f, 140.0f, false, true);
+    wm.tick(0.1f);
+    quads(big, small);
+    CHECK(big.size.x > 200.0f);
+    CHECK(big.size.x < 210.0f);
+    CHECK(big.color.r > 0.0f);
+    CHECK(big.color.r < 0.5f);
+
+    // Arrived: 5 % larger about its centre, halfway to white.
+    wm.tick(0.2f);
+    quads(big, small);
+    CHECK(big.size.x == doctest::Approx(210.0f));
+    CHECK(big.size.y == doctest::Approx(63.0f));
+    CHECK(big.position.x == doctest::Approx(95.0f));
+    CHECK(big.position.y == doctest::Approx(98.5f));
+    CHECK(big.color.r == doctest::Approx(0.5f));
+    // The child grew by the same factor about the PANEL's centre, so it still
+    // sits in the panel's corner — and it kept its own colour.
+    CHECK(small.size.x == doctest::Approx(21.0f));
+    CHECK(small.position.x == doctest::Approx(95.0f));
+    CHECK(small.position.y == doctest::Approx(98.5f));
+
+    // Away again: a journey back, and then exactly what it was.
+    wm.processPointer(400.0f, 400.0f, 10.0f, 10.0f, false, true);
+    wm.tick(0.1f);
+    quads(big, small);
+    CHECK(big.size.x > 200.0f);
+    CHECK(big.size.x < 210.0f);
+    wm.tick(0.2f);
+    quads(big, small);
+    CHECK(big.size.x == 200.0f);
+    CHECK(big.position.x == 100.0f);
+    CHECK(big.color.r == 0.0f);
+    CHECK(small.size.x == 20.0f);
+}
+
+TEST_CASE("State effects: saved losslessly, and not at all when there are none")
+{
+    HE::UIWidgetTree t;
+    const int plain = t.add(HE::UIWidgetType::Panel);
+    CHECK(HE::uiWidgetTreeToJson(t).find("stateEffects") == std::string::npos);
+
+    HE::UIElement& e = *t.find(plain);
+    e.stateEffects[(int)HE::UIEffectState::Hovered].scale = 1.05f;
+    e.stateEffects[(int)HE::UIEffectState::Pressed].offsetY = 2.0f;
+    e.stateEffects[(int)HE::UIEffectState::Disabled].tint = { 0.5f, 0.5f, 0.5f, 0.75f };
+    const std::string saved = HE::uiWidgetTreeToJson(t);
+
+    HE::UIWidgetTree r;
+    REQUIRE(HE::uiWidgetTreeFromJson(saved, r));
+    CHECK(HE::uiWidgetTreeToJson(r) == saved);
+    const HE::UIElement& back = *r.find(plain);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Hovered].scale == 1.05f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Pressed].offsetY == 2.0f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Disabled].tint.a == 0.75f);
+    CHECK_FALSE(back.stateEffects[(int)HE::UIEffectState::Focused].active());
+    // …and a copy carries them.
+    CHECK(back.clone()->stateEffects[(int)HE::UIEffectState::Hovered].scale == 1.05f);
 }
 
 // ═══ B10: contrast ═══════════════════════════════════════════════════════════

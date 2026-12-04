@@ -3126,6 +3126,10 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 	// "the pointer does something here" has to be one of the answers to "does
 	// the pointer do something here".
 	if (e.draggable) return true;
+	// …and so does something that says what it looks like under the pointer: a
+	// panel with a hover effect has to be able to BE hovered.
+	if (e.stateEffects[static_cast<int>(HE::UIEffectState::Hovered)].active() ||
+	    e.stateEffects[static_cast<int>(HE::UIEffectState::Pressed)].active()) return true;
 	// Bound by a pointer-event node? (elem 0 = any element.) eventBindingsOf
 	// serves interpreted (Event nodes) and compiled (static tables) scripts alike.
 	// The bindings to ask are the ones of the script that OWNS this element, and
@@ -6326,11 +6330,17 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 		std::stable_sort(items.begin(), items.end(),
 			[](const Item& a, const Item& b){ return a.key < b.key; });
 
+		// Does anything here have a state effect (UIElement::stateEffects)? Asked
+		// once, so a widget without any never walks a parent chain for them.
+		bool anyStateFx = false;
 		for (const Item& it : items)
-		{
-			const HE::UIElement& e = *it.e;
+			for (const HE::UIStateEffect& fx : it.e->stateEffects)
+				anyStateFx = anyStateFx || fx.active();
 
-			// Transient interaction state.
+		// Transient interaction state. A function, because an element with a
+		// hovered ANCESTOR needs that ancestor's state too (see below).
+		const auto stateOf = [&](const HE::UIElement& e)
+		{
 			HE::UIElementRenderState st;
 			st.hovered = (e.id == w.hoveredElem);
 			st.pressed = (e.id == w.pressedElem && m_wasDown);
@@ -6364,6 +6374,30 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 					blendIt != w.blends.end() ? blendIt->second : Instance::Blend{};
 				st.hoverT = HE::uiEaseApply(HE::UIEase::OutQuad, b.hover);
 				st.pressT = HE::uiEaseApply(HE::UIEase::OutQuad, b.press);
+			}
+			return st;
+		};
+
+		for (const Item& it : items)
+		{
+			const HE::UIElement& e = *it.e;
+			HE::UIElementRenderState st = stateOf(e);
+
+			// What the ancestors' state effects come to: a button that grows on
+			// hover takes its label with it. Nearest ancestor first; the guard
+			// bounds a chain a hand-edited file could have made cyclic.
+			if (anyStateFx)
+			{
+				int guard = 0;
+				const HE::UIElement* cur = &e;
+				while (cur->parentId != 0 && guard++ < static_cast<int>(w.tree.elements.size()) + 1)
+				{
+					const HE::UIElement* p = w.tree.find(cur->parentId);
+					if (!p) break;
+					st.inherited = st.inherited.then(HE::uiStateEffectXform(
+						w.tree, *p, HE::uiElementRect(w.tree, *p, &canvas), canvas, stateOf(*p)));
+					cur = p;
+				}
 			}
 
 			const auto matIt = w.materials.find(e.id);

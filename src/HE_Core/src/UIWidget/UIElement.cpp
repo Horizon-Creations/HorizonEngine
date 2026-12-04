@@ -973,6 +973,25 @@ const std::vector<BaseProp>& baseProps()
         { { "Transition", T::Float, 0.0f, 2.0f }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofFloat(e.transition); },
           [](UIElement& e, const V& v) { e.transition = v.f < 0.0f ? 0.0f : v.f; } },
+        // What each state does without a material (UIElement::stateEffects):
+        // three rows per state, on every type for the reason "Transition" is.
+#define HE_UI_STATE_EFFECT_ROWS(Name, State)                                                       \
+        { { Name " Scale", T::Float, 0.5f, 1.5f }, BaseOffer::Always,                                 \
+          [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].scale); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].scale = std::max(0.0f, v.f); } }, \
+        { { Name " Tint", T::Color }, BaseOffer::Always,                                              \
+          [](const UIElement& e) { return V::ofColor(e.stateEffects[(int)UIEffectState::State].tint); },  \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].tint = v.col; } },    \
+        { { Name " Offset", T::Vec2 }, BaseOffer::Always,                                             \
+          [](const UIElement& e) { const UIStateEffect& fx = e.stateEffects[(int)UIEffectState::State]; \
+                                   return V::ofVec2({ fx.offsetX, fx.offsetY }); },                   \
+          [](UIElement& e, const V& v) { UIStateEffect& fx = e.stateEffects[(int)UIEffectState::State]; \
+                                         fx.offsetX = v.v2.x; fx.offsetY = v.v2.y; } }
+        HE_UI_STATE_EFFECT_ROWS("Hovered",  Hovered),
+        HE_UI_STATE_EFFECT_ROWS("Pressed",  Pressed),
+        HE_UI_STATE_EFFECT_ROWS("Focused",  Focused),
+        HE_UI_STATE_EFFECT_ROWS("Disabled", Disabled),
+#undef HE_UI_STATE_EFFECT_ROWS
         // No clamp: all three ranges mean something (see UIElement::tabIndex).
         { { "Tab Index", T::Int }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofInt(e.tabIndex); },

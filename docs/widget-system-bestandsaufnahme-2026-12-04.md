@@ -133,8 +133,21 @@ Negativkontrolle. Die bestehende Bibliothek `Engine/MaterialFunctions` (Sheen, P
 sind Bausteine für eigene Graphen; die Vorlagen rufen sie bewusst nicht auf (flach, ohne ContentManager).
 Nebenbefund, nicht angefasst: `mat_gen` erzeugt `Water.hasset` anders als eingecheckt (die drei anderen gleich).
 
+**Nachtrag Schritt 11:** Zustands-Effekte ohne Material. `UIElement::stateEffects[4]` (Hovered, Pressed,
+Focused, Disabled; `UIStateEffect` = Tint rgba mit a als Stärke, Scale, Offset) in `UIElement.h` neben
+`transition`. Angewandt in `uiEmitElement` auf die fertigen Quads (Tint nur eigene Quads ohne Schatten;
+Scale/Offset um die Rect-Mitte, alle Längen des Quads mit). Kinder erben über `UIElementRenderState::inherited`,
+das `WidgetManager::extract` aus der Elternkette faltet (`uiStateEffectXform`). Zwölf Basis-Properties
+(„Hovered Scale/Tint/Offset" …), JSON `stateEffects.{hovered,…}` nur wenn gesetzt, `WidgetProperty` um zwölf
+Einträge verlängert. Ein Element mit Hover- oder Pressed-Effekt gilt als interaktiv (`isInteractive`).
+Entschieden: Blendzeit ist die bestehende `transition`; Focused/Disabled springen (kein Blendwert vorhanden).
+Grenzen: Hit-Test, Fokusring und Clip bleiben am Ruhe-Rect; der Designer-Canvas (`UIEditorPanel.cpp:4445`)
+füllt `inherited` nicht, die Zustandsvorschau zeigt also nur den eigenen Effekt, Kinder bleiben stehen
+(Schritt 13). Nicht verifiziert: kein Bild im Editor oder Spiel, nur Quad-Werte im Test.
+
 **Nächste Schritte:**
-1. Schritt 11: Effektliste je Zustand neben `transition` in `UIElement.h:451`; Button-Farben bleiben gültig.
+1. Schritt 13 braucht im Designer nur noch: die zwölf Zeilen als Abschnitt „Effects" gruppieren und
+   `inherited` im Canvas füllen.
 2. Schritt 12: Generator Effektliste → Graph neben `buildUIEffectMaterial` (gleiche Datei, gleiche drei Regeln),
    Treiber ist `ElementState`; Material zur Laufzeit registrieren statt als Datei.
 3. Danach hive_steps 342 der Reihe nach.

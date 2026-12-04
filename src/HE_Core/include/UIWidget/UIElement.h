@@ -281,9 +281,45 @@ struct UIEventDesc
     bool        hasArg  = false;
 };
 
+// ── State effects without a material ─────────────────────────────────────────
+// What an element does when it is hovered, pressed, focused or disabled, beyond
+// the colours its type already has: grow a little, lean towards a colour, move
+// by a few units. Applied to the finished quads (uiEmitElement), so every widget
+// type has them and no shader is involved; blended by the same amounts the
+// "Transition" time drives.
+enum class UIEffectState : uint8_t { Hovered = 0, Pressed, Focused, Disabled, COUNT };
+// The key each state is saved under ("stateEffects" in a widget's JSON).
+inline constexpr const char* kUIEffectStateKeys[] = { "hovered", "pressed", "focused", "disabled" };
+struct UIStateEffect
+{
+    // rgb = the colour the element leans towards, a = how far (0 = not at all).
+    glm::vec4 tint{ 1.0f, 1.0f, 1.0f, 0.0f };
+    // About the element's centre; 1 = as authored.
+    float     scale = 1.0f;
+    // Canvas units.
+    float     offsetX = 0.0f, offsetY = 0.0f;
+    bool active() const { return tint.a > 0.0f || scale != 1.0f || offsetX != 0.0f || offsetY != 0.0f; }
+};
+// A scale and a shift in screen pixels: p' = p * scale + shift. What the state
+// effects of an element come to, and what its children inherit so a button's
+// label grows with the button.
+struct UIStateXform
+{
+    float     scale = 1.0f;
+    glm::vec2 shift{ 0.0f, 0.0f };
+    bool identity() const { return scale == 1.0f && shift.x == 0.0f && shift.y == 0.0f; }
+    // `this` first, then `outer`.
+    UIStateXform then(const UIStateXform& outer) const
+    { return { scale * outer.scale, shift * outer.scale + outer.shift }; }
+};
+
 // Transient per-instance interaction state passed to render() (not serialized).
 struct UIElementRenderState
 {
+    // What the ancestors' state effects come to (identity = none). Filled by the
+    // caller, because only it knows which ancestor is hovered.
+    UIStateXform inherited;
+
     bool hovered = false;
     bool pressed = false;
     bool focused = false;
@@ -449,6 +485,10 @@ public:
     // elements; the single number is the one that gets set on a style and holds
     // for a whole application.
     float   transition = 0.0f;
+
+    // Indexed by UIEffectState. All inactive by default, and saved only when one
+    // is set, so a widget authored before these draws and saves as it did.
+    UIStateEffect stateEffects[static_cast<int>(UIEffectState::COUNT)];
 
     // Where this element sits in the TAB order, when the tree order is not what
     // the author means. Tab already walks the hierarchy depth-first (the order
@@ -994,6 +1034,7 @@ protected:
         dst.minSizeX = minSizeX; dst.minSizeY = minSizeY;
         dst.maxSizeX = maxSizeX; dst.maxSizeY = maxSizeY;
         dst.renderOpacity = renderOpacity; dst.transition = transition;
+        for (int i = 0; i < static_cast<int>(UIEffectState::COUNT); ++i) dst.stateEffects[i] = stateEffects[i];
         dst.tabIndex = tabIndex;
         dst.enabled = enabled;
         dst.slotFill = slotFill; dst.rotation = rotation;

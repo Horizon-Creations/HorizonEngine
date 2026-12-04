@@ -2291,6 +2291,16 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
     // 0 is the old behaviour, so a widget that never asked for a transition
     // saves byte-identical.
     if (e.transition > 0.0f) o["transition"] = e.transition;
+    // Same rule again, per state and per value: only what was set is written.
+    for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+    {
+        const UIStateEffect& fx = e.stateEffects[s];
+        if (!fx.active()) continue;
+        nlohmann::json& j = o["stateEffects"][kUIEffectStateKeys[s]];
+        if (fx.scale != 1.0f) j["scale"] = fx.scale;
+        if (fx.tint.a > 0.0f) j["tint"] = { fx.tint.r, fx.tint.g, fx.tint.b, fx.tint.a };
+        if (fx.offsetX != 0.0f || fx.offsetY != 0.0f) j["offset"] = { fx.offsetX, fx.offsetY };
+    }
     // Same rule, and here it matters twice over: 0 means "take my place from the
     // tree", which is what every element authored before Tab Index existed does.
     if (e.tabIndex != 0)     o["tabIndex"] = e.tabIndex;
@@ -2438,6 +2448,19 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->dragPayload   = o.value("dragPayload", std::string{});
     e->renderOpacity = o.value("renderOpacity", 1.0f);
     e->transition    = std::max(0.0f, o.value("transition", 0.0f));
+    if (const auto fxs = o.find("stateEffects"); fxs != o.end() && fxs->is_object())
+        for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+        {
+            const auto j = fxs->find(kUIEffectStateKeys[s]);
+            if (j == fxs->end() || !j->is_object()) continue;
+            UIStateEffect& fx = e->stateEffects[s];
+            fx.scale = std::max(0.0f, j->value("scale", 1.0f));
+            if (const auto t = j->find("tint"); t != j->end() && t->is_array() && t->size() == 4)
+                fx.tint = { (*t)[0].get<float>(), (*t)[1].get<float>(),
+                            (*t)[2].get<float>(), (*t)[3].get<float>() };
+            if (const auto off = j->find("offset"); off != j->end() && off->is_array() && off->size() == 2)
+            { fx.offsetX = (*off)[0].get<float>(); fx.offsetY = (*off)[1].get<float>(); }
+        }
     e->tabIndex      = o.value("tabIndex", 0);
     e->enabled       = o.value("enabled", true);
     e->slotFill      = o.value("slotFill", 0.0f);
@@ -3344,6 +3367,45 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
 }
 
 
+// How far each state is in, indexed by UIEffectState. Hover and press are the
+// blended amounts; focus and disabled have no journey and are 0 or 1.
+static void stateEffectWeights(const UIWidgetTree& tree, const UIElement& e,
+                               const UIElementRenderState& st, float* w)
+{
+	w[static_cast<int>(UIEffectState::Hovered)]  = st.hoverAmount();
+	w[static_cast<int>(UIEffectState::Pressed)]  = st.pressAmount();
+	w[static_cast<int>(UIEffectState::Focused)]  = st.focused ? 1.0f : 0.0f;
+	w[static_cast<int>(UIEffectState::Disabled)] = uiElementEffectiveEnabled(tree, e) ? 0.0f : 1.0f;
+}
+
+UIStateXform uiStateEffectXform(const UIWidgetTree& tree, const UIElement& e,
+                                const UIWidgetRect& rect, const UIWidgetCanvas& canvas,
+                                const UIElementRenderState& st)
+{
+	bool any = false;
+	for (const UIStateEffect& fx : e.stateEffects) any = any || fx.active();
+	if (!any) return {};                        // nearly every element, every frame
+
+	float w[static_cast<int>(UIEffectState::COUNT)];
+	stateEffectWeights(tree, e, st, w);
+	float scale = 1.0f, ox = 0.0f, oy = 0.0f;
+	for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+	{
+		const UIStateEffect& fx = e.stateEffects[s];
+		scale *= 1.0f + (fx.scale - 1.0f) * w[s];
+		ox += fx.offsetX * w[s];
+		oy += fx.offsetY * w[s];
+	}
+	if (scale == 1.0f && ox == 0.0f && oy == 0.0f) return {};
+
+	float eus = 1.0f, evs = 1.0f;
+	uiElementUnitScale(tree, e, eus, evs, &canvas);
+	const glm::vec2 centre((rect.x + rect.w * 0.5f) * canvas.scaleX,
+	                       (rect.y + rect.h * 0.5f) * canvas.scaleY);
+	return { scale, centre * (1.0f - scale)
+	                + glm::vec2(ox * canvas.scaleX * eus, oy * canvas.scaleY * evs) };
+}
+
 bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetRect& rect,
                    const UIWidgetCanvas& canvas, const UIElementRenderState& st,
                    const HE::UUID& matId, std::vector<UIRenderObject>& out, UIEmitted* info)
@@ -3480,6 +3542,43 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 				first.innerShadowColor = e.innerShadowColor;
 			}
 		}
+	}
+
+	// ── State effects without a material ──────────────────────────────
+	// The tint leans the element's OWN quads towards a colour (not the
+	// shadow: a shadow that turns white on hover is a glow nobody asked
+	// for). The scale and shift take everything, shadow included, and the
+	// ancestors' with them, so a label moves with its button.
+	{
+		float w[static_cast<int>(UIEffectState::COUNT)];
+		stateEffectWeights(tree, e, st, w);
+		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+		{
+			const glm::vec4& tint = e.stateEffects[s].tint;
+			const float k = std::clamp(tint.a * w[s], 0.0f, 1.0f);
+			if (k <= 0.0f) continue;
+			for (size_t i = firstQuad; i < out.size(); ++i)
+			{
+				out[i].color.r += (tint.r - out[i].color.r) * k;
+				out[i].color.g += (tint.g - out[i].color.g) * k;
+				out[i].color.b += (tint.b - out[i].color.b) * k;
+			}
+		}
+		const UIStateXform fx =
+			uiStateEffectXform(tree, e, rect, canvas, st).then(st.inherited);
+		if (!fx.identity())
+			for (size_t i = emitStart; i < out.size(); ++i)
+			{
+				UIRenderObject& o = out[i];
+				o.position = o.position * fx.scale + fx.shift;
+				o.size    *= fx.scale;
+				// Every length on the quad, or a grown box keeps a thin
+				// border and a tight corner.
+				o.cornerRadius    *= fx.scale;
+				o.borderWidth     *= fx.scale;
+				o.blur            *= fx.scale;
+				o.innerShadowBlur *= fx.scale;
+			}
 	}
 
 	// Inherited opacity and the disabled dim, applied to whatever the

@@ -395,6 +395,13 @@ inline constexpr float kUIDisabledDim = 0.55f;
 // like it has left, not like it has been switched off.
 inline constexpr float kUIDraggedAlpha = 0.45f;
 
+// What this element's OWN state effects (UIElement::stateEffects) come to for
+// the state in `st`, in pixels of `canvas`; `rect` is uiElementRect. Ancestors
+// are not in it: the caller folds the chain into `st.inherited`.
+HE_API UIStateXform uiStateEffectXform(const UIWidgetTree& tree, const UIElement& e,
+                                       const UIWidgetRect& rect, const UIWidgetCanvas& canvas,
+                                       const UIElementRenderState& st);
+
 // The rect this element is cut off at, in canvas units: the intersection of the
 // rects of every ancestor whose clipChildren is on (an element's own flag clips
 // its CHILDREN, never itself). False = no clipping ancestor, `out` untouched.
