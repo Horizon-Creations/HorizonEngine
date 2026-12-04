@@ -659,8 +659,15 @@ bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSour
 				if (!w.add(key, blob)) { std::filesystem::remove(tmp, ec); return fail("a tile could not be written"); }
 			}
 		if (!w.finish()) { std::filesystem::remove(tmp, ec); return fail("the pack could not be finished"); }
-	}   // both files closed: the pack is renamed over (Windows)
+	}   // both files of ours closed: the pack is renamed over
 	std::filesystem::rename(tmp, packPath, ec);
+	if (ec)
+	{
+		// Windows cannot rename over a file somebody has open, and `edits` (and the runtime) hold the pack: removed first, as
+		// LandscapePackBuild.cpp does (the readers open it with FILE_SHARE_DELETE and keep their old file).
+		std::filesystem::remove(packPath, ec);
+		std::filesystem::rename(tmp, packPath, ec);
+	}
 	if (ec) { std::filesystem::remove(tmp, ec); return fail("cannot replace the pack"); }
 	return true;
 }
