@@ -12,6 +12,11 @@
 #include <HorizonScene/TerrainMeshGenerator.h>
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/WaterField.h>
+#include <HorizonScene/WaterQuery.h>
+#include <HorizonScene/EngineApi.h>
+#include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h>
 
 #include <algorithm>
 #include <cmath>
@@ -798,6 +803,43 @@ TEST_CASE("landscape runtime: a world with a sea gets a water region around the 
 			if (rt.waterSurfaceAt(x, z, q)) { ++wet; REQUIRE(q.level == doctest::Approx(1500.0f)); REQUIRE(q.body == 1); }
 		}
 	CHECK(wet > 0);
+
+	// The same water through what gameplay asks (topic 355, step 10): the water index (buoyancy, World.Water.surfaceAt) takes
+	// the region as one more landscape under the tile world's entity, the script reads answer from it, and a script's write
+	// on a tile world is refused (its water is the pack's).
+	{
+		HorizonWorld world;
+		const entt::entity land = world.createEntity("Landscape");
+		world.registry().emplace<LandscapeWorldComponent>(land);
+		world.setLandscapeRuntime(&rt);
+		double wx = 0.0, wz = 0.0;
+		bool found = false;
+		for (double x = 1100.0; x < 3000.0 && !found; x += 97.0)
+			for (double z = 1100.0; z < 3000.0 && !found; z += 97.0)
+			{
+				LandscapeWaterQuery q;
+				if (rt.waterSurfaceAt(x, z, q) && q.depth > 1.0f) { wx = x; wz = z; found = true; }
+			}
+		REQUIRE(found);
+		const water::WaterIndex index = water::WaterIndex::build(world);
+		CHECK(index.landscapes() == 1);
+		water::Surface s;
+		REQUIRE(index.surfaceAt(static_cast<float>(wx), static_cast<float>(wz), 0.0, s));
+		CHECK(s.terrain == land);
+		CHECK(s.level == doctest::Approx(1500.0f));
+		CHECK(s.depth > 0.5f);
+
+		impl::Ctx c{ &world, nullptr, nullptr };
+		const auto e = static_cast<impl::Entity>(land);
+		CHECK(impl::water::bodyAt(c, e, static_cast<float>(wx), static_cast<float>(wz)) == 1);
+		float level = 0.0f;
+		REQUIRE(impl::water::levelAt(c, e, static_cast<float>(wx), static_cast<float>(wz), level));
+		CHECK(level == doctest::Approx(1500.0f));
+		CHECK(impl::water::wetCells(c, e, 1) > 0);
+		CHECK(impl::water::paint(c, e, static_cast<float>(wx), static_cast<float>(wz), 20.0f, 5.0f) == 0);   // read-only
+		CHECK(impl::water::bodyAt(c, e, static_cast<float>(wx), static_cast<float>(wz)) == 1);
+		world.setLandscapeRuntime(nullptr);
+	}
 	rt.reset();
 	CHECK(rt.waterRegion() == nullptr);
 
