@@ -12,12 +12,12 @@ the tiles. Part 1 is done; the table says what is left.
 | Mountain (drag area, Rect / Circle, preview, 1128-1175, 2667-2750) | a real drag (`growMountain`, 30.11.): centre where the button went down, radius to where it let go, one call on release | nothing (Rectangle, Seed, New Seed and the area's outline while dragging: done 3.12.; a Rectangle fills the ellipse inside it, as the generator does) |
 | Paint layer (993-1045, 1966-2085) | yes, layers by the material's names; on a world with mixed groups the group is picked too (`paintInGroup`) | turning the mix ON for an existing tile world (every tile's shares have to be written: a pack job), turning it off, Fill With Layer, gap filling between frames, the share bars |
 | Foliage paint (1055-1075, 2086-2207) | a mask of its own per layer (picked in the tab), or the one mask of all layers | Add Layer in the tab, Apply Foliage, Reset Mask, mask resolution (target density: done 3.12.) |
-| Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig | grid resolution, tessellation (level from ground or a number, offset, bed slope and roughness, close bed, Erase: done 3.12.) |
-| Lakes and bodies (2317-2630) | none in the UI (`LandscapeEditSource::water()` holds the table) | bodies list, To Lake / Detach / Select Spline (`WaterLake` takes a terrain Entity), per-body Physics / Fog / Waves / Caustics, Clear All Water |
+| Water brush (1086-1118, 2208-2300) | paint / Ctrl erase / dig, level, offset, bed slope and roughness, close bed, Erase; Tessellation (4.12., in the bodies panel) | the Follow Slope / Flow From Slope rows of topic 232 (the table carries `stream` and `flowAuto`, the tile brush has no rows for them); the grid resolution is the pack's (no row on purpose) |
+| Lakes and bodies (2317-2630) | yes (4.12.): the bodies list, To Lake / Detach / Select Spline, per-body Physics / Fog / Waves / Caustics, Clear All Water, and the Spline tool's lake rows, through `WaterLake`'s `TileGround` hook and the water table (version 2) | see "Lakes on tiles: known limits" in the 4.12. handoff |
 | Heightmap import that replaces the ground (2892-3003) | only the Stamp entity | Apply / Import file onto existing tiles |
 | Setup: material, texture group, Apply Group Meshes / Foliage, resets, resolutions (1713-1916) | the Details section has pack, streaming, far image | everything else |
 | Create form + grid preview + framing (1403-1612, EditorApplication.cpp:4946) | Generate / Import / Migrate in the Details section | the form still creates a `TerrainComponent`; flip it last, with step 10 (tests that click Create, the tutorial, a project path for the pack, grid and framing at (0, 0)) |
-| Undo | yes: one editor step a stroke | water-table and setup edits are not strokes: they need their own step |
+| Undo | yes: one editor step a stroke; a water-table edit is a step of the session too (4.12., `LandscapeEditSession::setWaterTable`) | setup edits (pack jobs) |
 
 ## Group mix and the foliage layers' own masks stay (owner, 29.11.)
 
@@ -378,3 +378,46 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   `test_mcp_tools_terrain`; the editing is not done: `McpToolsTerrain.cpp`, 12 places: every tool copies `*r.tc`, edits and writes back; on tiles that is an
   `LandscapeEditSession` region). Viewport picking and vertex snap name the terrain only to skip its mesh; a tile world
   has no mesh entity, nothing to do there.
+
+## Handoff (lakes on tiles, 4.12.)
+
+- **Topic / step:** 355, step 8 (1874) still open (pack jobs, foliage rows, heightmap import, Setup rows); 10, 11, 16 open.
+- **Branch / commits:** `claude/landscape-one-system`: `67983d5d0` (merge of `release/0.8.0`, no conflicts, no asset
+  regeneration needed), `ee9d58506` (lakes), `cb2ed7756` (ids, undo, panel test) + the commit with this section. No PR yet.
+- **Done:**
+  - `LandscapeWaterData.h/.cpp`: water table version 2. A row carries `sourceSpline`, `flowAuto`, `stream`, `streamDepth`,
+    `brushBed`, `digsBed`, `dugDepth`, `dugBank`, `polygon` (absolute metres) and the table a `nextId`. A table without any
+    of it is still written as version 1; 1 and 2 are read. `landscapeBodyFromTable` / `ToTable` / `landscapeWaterBodyEq`.
+  - `WaterLake.h/.cpp`: `TileGround` hook (`acquire`, `commit`, `table`, `locate`) + `setTileGround`; every entity-level
+    lake action (`create`, `reshape`, `dig`, `setLevel`, `remove`, `convertBody`, `linkOf`, `landscapeUnder`, `whyNot`,
+    `plan`, `syncSplines`) runs on a tile world through the edit session's region. The pure functions are unchanged.
+  - `LandscapeEdit.h/.cpp`: the water table is part of a stroke's undo step; `setWaterTable` is a table-only step; a body
+    gone from the region at commit leaves the table. `LandscapeEditSource::setWaterTable` raises `nextId` when rows leave.
+  - `LandscapeWater.cpp`: the running water rebuilds (on its job, not the frame) when the table or a tile under it changed.
+  - Editor: `LandscapeWorldTools.cpp` `installLakeGround`, `waterStandIn` / `waterStandInDone` (the table as a cell-less
+    `TerrainComponent`), `drawTileWaterBodies`; `TerrainTools.cpp` `drawWaterBodies(ctx, tc, terrainEnt, tiles)` is the old
+    mode's Water Grid / Bodies / Clear All Water block, shared; `SplineTool.cpp` lake rows and clipping rows use the stand-in.
+- **Verified:** ctest 423/423; help audit green; `landscape_gpu_check --only metal` exit 0 (6 OK), `--only gl` exit 0
+  (6 OK, 3 NOT CHECKED: no GI below GL 4.3). Tests: `test_landscape_water.cpp` (v1 stays v1, v2 round trip, every
+  truncation refused), `test_landscape_edit.cpp` (lake kept across regions and the edits file; Create Lake / follow / To
+  Lake / Remove on tiles; undo and redo of a moved lake add no step; an id is given out once),
+  `test_landscape_world_ui.cpp` (stand-in: untouched = no step, a change = one step, undo, stale stand-in writes nothing;
+  the Water tab drawn with a lake row, picture looked at).
+- **Not verified:** nothing was clicked in the running editor (no button of the bodies panel or the Spline tool's lake
+  rows is pressed by a test on tiles; the actions behind them are tested at the `WaterLake` level); the water of a tile
+  lake as a rendered picture; streams of topic 232 on tiles (the table carries them, nothing reads `stream` at run time
+  that was checked); Windows / Linux: CI run 47301208917 was started on `cb2ed7756`, result not read here.
+- **Lakes on tiles: known limits** (each has a `shortcut:` comment where it lives):
+  1. A lake wider than one editing region (`kLandscapeRegionMaxResolution`) is refused with a sentence.
+  2. A row that leaves the table leaves its cells in tiles the region did not hold (Clear All Water empties only the
+     table; a removed lake wider than the region). They draw no water and their id is never given out again (`nextId`),
+     but they stay in the pack until a pack job clears them: that job is the first user of step 8's job shape.
+  3. Ground patches (`water::Body::groundPatch`) are not in the table: "Close Bed" and lifting an old bed work only while
+     the same region is held.
+  4. The tile sync's fingerprints are a process-global map (`g_tileSyncKeys`), cleared by `setTileGround`; the first
+     sight of a spline only records.
+- **Next steps:** 1. step 8's pack job shape (`LandscapeBuildJob`): clear ownerless water cells, Fill With Layer, Reset
+  Mask, mix on / off, heightmap import onto tiles; foliage rows; Setup rows; the stream brush rows. 2. step 10: MCP
+  terrain tools through a session region (`McpToolsTerrain.cpp`, 12 places), `World.Water.*` (`EngineApi.cpp`
+  1483-1700), the Create flip. 3. step 11's table on mains at the next quiet moment (it does not depend on 8 / 10),
+  then the owner's call. 4. step 16 on NN-WS03.
