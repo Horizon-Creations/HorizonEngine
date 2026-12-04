@@ -82,6 +82,9 @@ namespace LandscapeWorldTools
 	// ── Sculpt and paint on the tiles (HE::LandscapeEditSession) ──
 	// The runtime the brush edits: the editor's own, handed in once (the world only holds it const). Null takes it away.
 	void        setRuntime(HE::LandscapeRuntime* runtime);
+	// Play-in-editor runs: nothing may write the tiles then (a lake following its spline, a lake action), because the edits
+	// are the pack's and stopping play does not take them back. Set every frame before pump().
+	void        setPlaying(bool playing);
 	// Drawn inside the Scene viewport next to TerrainTools::sculptInViewport: the brush cursor on the tile landscape and the stroke under the
 	// left button, while "Edit Tiles" is on in the section. A stroke is one undo step of the section's own Undo Stroke / Redo Stroke.
 	void        brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const ImVec2& rectMin, const ImVec2& rectMax,

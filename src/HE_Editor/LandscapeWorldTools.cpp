@@ -55,6 +55,8 @@ namespace Row = EditorWidgets::Row;
 
 namespace LandscapeWorldTools
 {
+// Play-in-editor runs (setPlaying): nothing here writes the tiles then.
+static bool s_playing = false;
 namespace
 {
 
@@ -226,7 +228,7 @@ void pump(HorizonWorld& world)
 	State& s = st();
 	auto& reg = world.registry();
 	// A tile lake follows its spline (the single landscape's sync runs in TerrainSystem; a world without one never gets there).
-	if (reg.view<TerrainComponent>().empty()) HE::water::lake::syncSplines(world);
+	if (!s_playing && reg.view<TerrainComponent>().empty()) HE::water::lake::syncSplines(world);
 	// A heightmap file picked for a stamp (browseStampFile): into the entity's component, or into the Stamp tool's next stamp.
 	if (s.stampFileReady.exchange(false, std::memory_order_acquire))
 	{
@@ -697,7 +699,8 @@ static void installLakeGround()
 {
 	HE::water::lake::TileGround g;
 	g.acquire = [](HorizonWorld&, Entity, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
-		HE::LandscapeEditSession* s = sessionNow();
+		// Not while the game plays in the editor: the session writes the pack's edits, which stopping play does not take back.
+		HE::LandscapeEditSession* s = s_playing ? nullptr : sessionNow();
 		if (!s || !s->focus(x, z, radius)) return nullptr;
 		centre = s->centre();
 		return &s->terrain();
@@ -748,6 +751,7 @@ void setRuntime(HE::LandscapeRuntime* runtime)
 	if (runtime) installLakeGround(); else HE::water::lake::setTileGround({});
 }
 
+void setPlaying(bool playing) { s_playing = playing; }
 void setTool(int tool) { es().tool = tool; }
 Brush& brush() { return es(); }
 
@@ -1207,9 +1211,12 @@ HE::Ed::McpTileGround mcpTileGround(EditorUndo* undo, std::function<bool()> isPl
 		maxM = s->params().heightMinM + s->params().heightScaleM;
 		return true;
 	};
-	g.region = [](double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
+	g.region = [](HorizonWorld& world, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
 		HE::LandscapeEditSession* s = sessionNow();
-		if (!s || !s->focus(x, z, radius)) return nullptr;
+		if (!s) return nullptr;
+		// The world's group mix, as the mode's own brush sets it (drawModeTab): a region made without it would paint over the share layers.
+		for (auto ent : world.registry().view<LandscapeWorldComponent>()) { s->setMixBaseGroup(world.registry().get<LandscapeWorldComponent>(ent).mixBaseGroup); break; }
+		if (!s->focus(x, z, radius)) return nullptr;
 		centre = s->centre();
 		return &s->terrain();
 	};

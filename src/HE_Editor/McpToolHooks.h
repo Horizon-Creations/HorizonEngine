@@ -26,6 +26,7 @@
 #include <vector>
 
 struct TerrainComponent;
+class HorizonWorld;
 
 class ContentManager;
 namespace HorizonCode { struct Graph; }
@@ -406,7 +407,8 @@ struct McpTileGround
 	std::function<bool(glm::dvec2& sizeM, float& minM, float& maxM)> extent;
 	// The editing region holding `radius` metres around (x, z), as a terrain around
 	// `centre`. Null: the area is larger than a region (about 1.9 tiles) or off the world.
-	std::function<TerrainComponent*(double x, double z, double radius, glm::dvec3& centre)> region;
+	// `world` is the scene: its landscape entity says how the region is made (mixed texture groups).
+	std::function<TerrainComponent*(HorizonWorld& world, double x, double z, double radius, glm::dvec3& centre)> region;
 	// One undoable step named `label`. `edit` runs inside it: it writes the region's
 	// terrain, or calls the lake layer (HE::water::lake), and the tiles take the result.
 	std::function<void(const char* label, const std::function<void()>& edit)> step;

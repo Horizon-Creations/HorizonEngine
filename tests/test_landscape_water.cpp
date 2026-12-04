@@ -13,6 +13,10 @@
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/WaterField.h>
 #include <HorizonScene/WaterQuery.h>
+#include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/ScriptContext.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -838,6 +842,28 @@ TEST_CASE("landscape runtime: a world with a sea gets a water region around the 
 		CHECK(impl::water::wetCells(c, e, 1) > 0);
 		CHECK(impl::water::paint(c, e, static_cast<float>(wx), static_cast<float>(wz), 20.0f, 5.0f) == 0);   // read-only
 		CHECK(impl::water::bodyAt(c, e, static_cast<float>(wx), static_cast<float>(wz)) == 1);
+
+		// And the physics itself: a light box let go just under the surface is carried by the tile sea.
+		const entt::entity box = world.createEntity("Box");
+		TransformComponent at;
+		at.position = { static_cast<float>(wx), 1499.5f, static_cast<float>(wz) };
+		world.addComponent(box, at);
+		RigidBodyComponent rb;
+		rb.type = RigidBodyType::Dynamic;
+		rb.mass = 100.0f;
+		rb.density = 500.0f;
+		world.addComponent(box, rb);
+		ColliderComponent col;
+		col.shape = ColliderShape::Box;
+		col.halfExtents = glm::vec3(0.5f);
+		world.addComponent(box, col);
+		PhysicsWorld phys;
+		phys.initialize(world);
+		phys.setThreadCount(1);
+		phys.setWaterPhysics(true);
+		for (int i = 0; i < 240; ++i) phys.step(world, 1.0f / 60.0f);
+		CHECK(phys.submergedFraction(static_cast<uint32_t>(box)) > 0.2f);
+		CHECK(world.registry().get<TransformComponent>(box).position.y > 1498.0f);   // it floats; without the water it would be 80 m down
 		world.setLandscapeRuntime(nullptr);
 	}
 	rt.reset();

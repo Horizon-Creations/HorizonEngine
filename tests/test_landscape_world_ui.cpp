@@ -1282,6 +1282,7 @@ TEST_CASE("mcp terrain tools on tiles: read, sculpt, paint and a lake go through
 		const ToolResult play = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 } });
 		CHECK(play.isError);
 		CHECK(play.errorCode == "play_mode");
+		CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0 + 10.0f).epsilon(0.01));   // reading is not refused while the game plays
 		playing = false;
 		CHECK(undo.undoDepth() == 1);
 	}
@@ -1293,6 +1294,16 @@ TEST_CASE("mcp terrain tools on tiles: read, sculpt, paint and a lake go through
 		CHECK(r.content["changed"] == true);
 		CHECK(r.content["mixAtCenter"][2].get<float>() > 0.9f);
 		CHECK(undo.undoLabel() == "Paint Landscape");
+	}
+
+	// A world with mixed texture groups: the region is made with the world's mix, as the mode's own brush makes it.
+	{
+		for (auto e : world.registry().view<LandscapeWorldComponent>()) world.registry().get<LandscapeWorldComponent>(e).mixBaseGroup = 0;
+		const ToolResult r = call("terrain_paint", json{ { "uuid", id }, { "x", 420.0 }, { "z", 300.0 }, { "layer", 1 }, { "radius", 12.0 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["changed"] == true);
+		CHECK(r.content["mixAtCenter"][1].get<float>() > 0.5f);   // the rest is the groups' share layers, which the paint leaves alone
+		for (auto e : world.registry().view<LandscapeWorldComponent>()) world.registry().get<LandscapeWorldComponent>(e).mixBaseGroup = -1;
 	}
 
 	// A lake from a closed spline: the world's table gets the body, linked to the spline; removing it takes the link away.

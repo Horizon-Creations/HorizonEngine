@@ -4386,6 +4386,7 @@ void EditorApplication::OnRender(float dt)
 					});
 				m_landscapeToolsBound = true;
 			}
+			LandscapeWorldTools::setPlaying(m_isPlaying);
 			LandscapeWorldTools::pump(*m_editorWorld);   // before the update: a rebuilt pack is opened again this frame
 			if (contentManager().contentRoot() != m_landscapeContentRoot)
 			{

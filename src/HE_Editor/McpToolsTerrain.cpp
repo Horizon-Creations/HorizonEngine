@@ -120,7 +120,7 @@ struct Terrain
 	ToolResult        failure = ToolResult::ok(json::object());
 };
 
-Terrain resolveTerrain(EditorCommands& cmds, const json& args, const McpTileGround& tiles)
+Terrain resolveTerrain(EditorCommands& cmds, const json& args, const McpTileGround& tiles, bool mutates = true)
 {
 	Terrain t;
 	t.world = cmds.world();
@@ -141,7 +141,7 @@ Terrain resolveTerrain(EditorCommands& cmds, const json& args, const McpTileGrou
 	if (!t.tc && t.world->registry().all_of<LandscapeWorldComponent>(t.entity))
 	{
 		// The gateway never sees a tile edit, so what it would refuse is refused here.
-		if (tiles.playing && tiles.playing()) { t.failure = failFor(CmdError::PlayMode, uuid); return t; }
+		if (mutates && tiles.playing && tiles.playing()) { t.failure = failFor(CmdError::PlayMode, uuid); return t; }
 		// Not "not a landscape": a client told that would go and create a second one.
 		const std::string why = tiles.region && tiles.whyNot
 			? tiles.whyNot()
@@ -178,7 +178,7 @@ bool focusTile(Terrain& t, const McpTileGround& tiles, double wx, double wz, dou
 	const glm::dvec3 o = t.world->origin();
 	glm::dvec3 centre(0.0);
 	glm::dvec2 size(0.0);
-	t.tc = tiles.region(wx + o.x, wz + o.z, reach, centre);
+	t.tc = tiles.region(*t.world, wx + o.x, wz + o.z, reach, centre);
 	if (!t.tc || !tiles.extent(size, t.loY, t.hiY))
 	{
 		t.failure = failFor(CmdError::InvalidPayload,
@@ -307,7 +307,7 @@ ToolResult tileHeightmap(const Terrain& r, const McpTileGround& tiles, const jso
 	const double stepX = (maxX - minX) / (n - 1), stepZ = (maxZ - minZ) / (n - 1);
 
 	glm::dvec3 centre(0.0);
-	tiles.region(0.5 * (minX + maxX) + o.x, 0.5 * (minZ + maxZ) + o.z,
+	tiles.region(*r.world, 0.5 * (minX + maxX) + o.x, 0.5 * (minZ + maxZ) + o.z,
 	             0.5 * std::sqrt((maxX - minX) * (maxX - minX) + (maxZ - minZ) * (maxZ - minZ)), centre);
 
 	json heights = json::array();
@@ -464,7 +464,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			std::vector<Entity> subjects, tileSubjects;
 			if (hasArg(args, "uuid"))
 			{
-				const Terrain r = resolveTerrain(*c, args, h->tiles);
+				const Terrain r = resolveTerrain(*c, args, h->tiles, /*mutates=*/false);
 				if (!r.ok) return r.failure;
 				if (r.tile) tileSubjects.push_back(r.entity);
 				else        subjects.push_back(r.entity);
@@ -616,7 +616,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			                                    "numbers." } } },
 		}, { "uuid" });
 		t.handler = [c, h](const json& args) -> ToolResult {
-			const Terrain r = resolveTerrain(*c, args, h->tiles);
+			const Terrain r = resolveTerrain(*c, args, h->tiles, /*mutates=*/false);
 			if (!r.ok) return r.failure;
 			if (r.tile) return tileHeightmap(r, h->tiles, args);
 			const TerrainComponent& tc = *r.tc;
@@ -692,7 +692,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			"roughen. Full strength inside `radius`, fading linearly across `falloff`. "
 			"Undoable in the editor like any other change. Read the result back with "
 			"terrain_heightmap — a dab that landed outside the landscape reports "
-			"changed 0 rather than failing.";
+			"changed 0 rather than failing (on a tile landscape, a dab off the world or "
+			"wider than one editing region is refused with a sentence).";
 		t.inputSchema = objectSchema(json{
 			{ "uuid",   stringProp("Uuid of the landscape, from terrain_info.") },
 			{ "x",      numberProp("World X of the brush centre.") },
