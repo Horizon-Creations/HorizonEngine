@@ -60,6 +60,10 @@ struct LandscapeWaterTable
 	bool  clipToGround = true;
 	float shoreOvershoot = water::kDefaultShoreOvershoot;
 	bool  tessellation = false;
+	// Version 2: the lowest id a new body may take, 0 for "above every row". A row that left the table can still own cells in tiles
+	// no region held then (Clear All Water, a lake wider than its region), so its id is never given out again
+	// (LandscapeEditSource::setWaterTable raises this; landscapeRegionTerrain starts the next body there).
+	uint16_t nextId = 0;
 
 	const LandscapeWaterBody* find(uint16_t id) const
 	{
@@ -80,6 +84,7 @@ struct LandscapeWaterTable
 // Version 2 has, after the last body, one record per body in the same order:
 //   u64 sourceSpline.hi  u64 sourceSpline.lo  u8 flags (1 flowAuto, 2 stream, 4 brushBed.enabled, 8 digsBed)  f32 streamDepth
 //   f32 brushBed.maxDepth  f32 brushBed.slope  f32 brushBed.roughness  f32 dugDepth  f32 dugBank  u32 points  per point: f64 x  f64 z
+// and after the last record: u16 nextId
 // A reader refuses a wrong magic or version, a byteSize that does not match the blob, a count the blob cannot hold, an id of 0 or twice,
 // and a level that is not a number; the settings are held to their bounds (water::clamp...).
 constexpr uint32_t kLandscapeWaterMagic = 0x31574c48u;

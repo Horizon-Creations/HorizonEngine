@@ -167,7 +167,7 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 		tc.water.res = wr;
 		uint16_t worldMaxId = 0;
 		for (const LandscapeWaterBody& b : waterTable->bodies) worldMaxId = std::max(worldMaxId, b.id);
-		tc.water.nextBodyId = static_cast<uint16_t>(worldMaxId + 1);
+		tc.water.nextBodyId = std::max(static_cast<uint16_t>(worldMaxId + 1), waterTable->nextId);   // never an id a dropped row had
 		tc.water.clipToGround = waterTable->clipToGround;
 		tc.water.shoreOvershoot = waterTable->shoreOvershoot;
 		tc.water.tessellation = waterTable->tessellation;

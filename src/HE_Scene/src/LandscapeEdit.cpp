@@ -132,6 +132,15 @@ std::vector<LandscapeTileKey> LandscapeEditSource::editedKeys() const
 
 void LandscapeEditSource::setWaterTable(LandscapeWaterTable table)
 {
+	// An id is given out once: when rows leave, the next body starts above every id the table before this one knew.
+	// shortcut: after 65535 bodies the ids wrap and a new body could take a dropped row's cells; count in the table then.
+	if (const LandscapeWaterTable* old = water())
+	{
+		uint32_t top = old->nextId, kept = 0;
+		for (const LandscapeWaterBody& b : old->bodies) top = std::max<uint32_t>(top, b.id + 1u);
+		for (const LandscapeWaterBody& b : table.bodies) kept = std::max<uint32_t>(kept, b.id + 1u);
+		if (top > kept) table.nextId = static_cast<uint16_t>(std::min<uint32_t>(std::max<uint32_t>(top, table.nextId), 65535u));
+	}
 	if (m_water) m_waterRetired.push_back(m_water);
 	m_water = std::make_shared<const LandscapeWaterTable>(std::move(table));
 	m_dirty = true;

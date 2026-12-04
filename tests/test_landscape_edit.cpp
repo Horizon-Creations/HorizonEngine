@@ -919,8 +919,20 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 
 	// The spline moves 40 m east: the sync reshapes the lake (water where it is now, none where it was).
 	CHECK(L::syncSplines(scene) == 0);                                // first sight only records
+	const uint64_t beforeMove = session.position();
 	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
 	CHECK(L::syncSplines(scene) == 1);
+	// Undo (the editor puts the spline back and moves the session): the sync finds the lake where its spline is and adds no step,
+	// which would cut the redo off. Redo likewise.
+	const uint64_t afterMove = session.position();
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x -= 40.0f;
+	session.moveTo(beforeMove);
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(session.position() == beforeMove);
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
+	session.moveTo(afterMove);
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(session.position() == afterMove);
 	row = edits->water()->find(made.body);
 	REQUIRE(row);
 	double minX = 1e30, maxX = -1e30;   // the curve bulges past its control points, evenly on both sides
@@ -1460,4 +1472,36 @@ TEST_CASE("LandscapeStampSync: a stamp entity reaches the runtime's overlay, an 
 		std::filesystem::remove(copy);
 	}
 	std::filesystem::remove(packFile);
+}
+
+TEST_CASE("landscape edit: a water body's id is given out once; a row that left the table (Clear All Water) does not hand its cells to the next pond")
+{
+	const auto base = world(4);
+	const auto edits = std::make_shared<LandscapeEditSource>(base);
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	LandscapeEditSession session(rt, *edits);
+
+	LandscapeWaterTable table;
+	for (uint16_t id : { uint16_t(1), uint16_t(2), uint16_t(7) })
+	{
+		LandscapeWaterBody b;
+		b.id = id;
+		table.bodies.push_back(b);
+	}
+	edits->setWaterTable(table);
+	CHECK(edits->water()->nextId == 0);                               // nothing left: still a version 1 table
+	session.setWaterTable(LandscapeWaterTable{});                     // what Clear All Water does
+	CHECK(edits->water()->nextId == 8);
+	REQUIRE(session.focus(1.5 * 512.0, 1.5 * 512.0, 60.0));
+	CHECK(session.terrain().water.nextBodyId == 8);
+
+	// The floor survives the edits file's codec, and a row coming back (undo) does not lower it.
+	std::vector<uint8_t> blob = encodeLandscapeWaterTable(*edits->water());
+	LandscapeWaterTable read;
+	REQUIRE(decodeLandscapeWaterTable(blob.data(), blob.size(), read, nullptr));
+	CHECK(read.nextId == 8);
+	edits->setWaterTable(table);
+	edits->setWaterTable(LandscapeWaterTable{});
+	CHECK(edits->water()->nextId == 8);
 }

@@ -730,7 +730,11 @@ namespace
     }
 }
 
-void setTileGround(TileGround ground) { g_tiles = std::move(ground); }
+void setTileGround(TileGround ground)
+{
+    g_tiles = std::move(ground);
+    g_tileSyncKeys.clear();   // another runtime, another scene: its splines are seen for the first time
+}
 
 bool polygonOf(HorizonWorld& world, Entity spline, Entity terrain, std::vector<glm::vec2>& out)
 {

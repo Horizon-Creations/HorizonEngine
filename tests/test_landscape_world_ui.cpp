@@ -1027,6 +1027,42 @@ TEST_CASE("landscape mode on tiles: the water table stands in as a terrain for t
 	CHECK(rt.edits()->water()->find(3)->physics.enabled);
 	CHECK(rt.edits()->water()->clipToGround);
 
+	// The Water tab draws the lake's row through the single landscape's panel, and drawing alone is no edit (a stand-in that did
+	// not round-trip exactly would add a step a frame).
+	{
+		ContextBits bits;
+		AppContext ctx = bits.make();
+		ctx.world = &world;
+		const auto tabShot = [&] {
+			ImGui::NewFrame();
+			ImGui::SetNextWindowPos(ImVec2(0, 0));
+			ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+			ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+			LWT::drawModeTab(ctx, 3);
+			ImGui::End();
+			ImGui::Render();
+			return he_ui::rasterize(ImGui::GetDrawData(), W, H);
+		};
+		tabShot();
+		const he_ui::Image with = tabShot();
+		dump(with, "landscape_tiles_water_bodies.bmp");
+		CHECK(LWT::editPosition() == start);
+		rt.edits()->setWaterTable(HE::LandscapeWaterTable{});
+		tabShot();
+		const he_ui::Image without = tabShot();
+		int changed = 0;                          // the body's row and its switches
+		for (int y = 0; y < with.height; ++y)
+			for (int x = 0; x < with.width; ++x)
+			{
+				uint8_t r0, g0, b0, a0, r1, g1, b1, a1;
+				with.pixel(x, y, r0, g0, b0, a0);
+				without.pixel(x, y, r1, g1, b1, a1);
+				changed += (r0 != r1 || g0 != g1 || b0 != b1) ? 1 : 0;
+			}
+		CHECK(changed > 1500);
+		rt.edits()->setWaterTable(table);
+	}
+
 	// A stand-in made before someone else wrote the table is stale and writes nothing.
 	REQUIRE(LWT::waterStandIn(tc));
 	tc.water.bodies.clear();

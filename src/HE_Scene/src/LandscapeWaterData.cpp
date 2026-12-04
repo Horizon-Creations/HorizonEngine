@@ -33,7 +33,7 @@ std::vector<uint8_t> encodeLandscapeWaterTable(const LandscapeWaterTable& t)
 {
 	std::vector<uint8_t> o;
 	putU32(o, kLandscapeWaterMagic);
-	bool editorState = false;
+	bool editorState = t.nextId != 0;
 	for (const LandscapeWaterBody& b : t.bodies) editorState = editorState || b.hasEditorState();
 	putU32(o, editorState ? 2u : 1u);   // a table without lakes or streams stays readable by an older build
 	putU32(o, 0);   // byteSize, patched below
@@ -78,6 +78,7 @@ std::vector<uint8_t> encodeLandscapeWaterTable(const LandscapeWaterTable& t)
 			putU32(o, static_cast<uint32_t>(b.polygon.size()));
 			for (const glm::dvec2& v : b.polygon) { putF64(o, v.x); putF64(o, v.y); }
 		}
+	if (editorState) putU16(o, t.nextId);
 	const uint32_t size = static_cast<uint32_t>(o.size());
 	for (int i = 0; i < 4; ++i) o[8 + static_cast<size_t>(i)] = static_cast<uint8_t>(size >> (8 * i));
 	return o;
@@ -162,6 +163,8 @@ bool decodeLandscapeWaterTable(const uint8_t* data, size_t size, LandscapeWaterT
 			b.streamDepth = std::isfinite(b.streamDepth) ? std::min(std::max(b.streamDepth, water::kMinStreamDepth), water::kMaxStreamDepth) : 0.3f;
 			if (!std::isfinite(b.dugDepth) || !std::isfinite(b.dugBank)) { b.dugDepth = b.dugBank = 0.0f; b.digsBed = false; }
 		}
+	if (version >= 2) out.nextId = r.u16();
+	if (!r.ok) return fail(error, "water table is cut off");
 	return true;
 }
 
