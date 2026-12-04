@@ -414,6 +414,54 @@ TEST_CASE("UI effect materials: every one compiles for the GPU and for the softw
 // (it used to replace the element's surface, which cost the element its
 // texture, border, gradient, corners and alpha): alpha 0 wherever no state
 // asks for light, the light's own colour where one does.
+TEST_CASE("UI radial fill material: a pie clockwise from the start, amount and alpha off the quad")
+{
+    const MaterialGraph g = HE::buildUIRadialFillMaterial();
+    const HE::MatShaderGen gen = HE::generateFragment(g);
+    CHECK_FALSE(gen.glsl.empty());
+    CHECK(gen.params.empty());          // nothing shared between two bars
+    HE::MatCpuProgram p;
+    std::string err;
+    REQUIRE_MESSAGE(p.compile(g, {}, nullptr, &err), err);
+
+    const glm::vec3 fill(0.2f, 0.9f, 0.5f);
+    // The four directions, 30 px out from the middle of a 100 px square.
+    const glm::vec2 right(0.8f, 0.5f), left(0.2f, 0.5f);
+    // Slightly off the axes, so no sample sits on a line's antialiased pixel.
+    const glm::vec2 upRight(0.7f, 0.3f), downRight(0.7f, 0.7f), downLeft(0.3f, 0.7f), upLeft(0.3f, 0.3f);
+    const auto at = [&](float amount, float startTurns, glm::vec2 uv, float alpha = 1.0f)
+    {
+        HE::MatCpuElement e; e.size = { 100.0f, 100.0f };
+        e.state = { amount, startTurns, alpha, 0.0f };
+        return run(p, uv, e, fill);
+    };
+
+    // A quarter from the top: only the upper right.
+    CHECK(approx(at(0.25f, 0.0f, upRight).a, 1.0f));
+    CHECK(approx(at(0.25f, 0.0f, downRight).a, 0.0f));
+    CHECK(approx(at(0.25f, 0.0f, downLeft).a, 0.0f));
+    CHECK(approx(at(0.25f, 0.0f, upLeft).a, 0.0f));
+    // Half: the right side.
+    CHECK(approx(at(0.5f, 0.0f, right).a, 1.0f));
+    CHECK(approx(at(0.5f, 0.0f, left).a, 0.0f));
+    // Three quarters: everything but the upper left (the union past half a turn).
+    CHECK(approx(at(0.75f, 0.0f, upRight).a, 1.0f));
+    CHECK(approx(at(0.75f, 0.0f, downRight).a, 1.0f));
+    CHECK(approx(at(0.75f, 0.0f, downLeft).a, 1.0f));
+    CHECK(approx(at(0.75f, 0.0f, upLeft).a, 0.0f));
+    // Started a quarter turn on (from the right): a quarter is the lower right.
+    CHECK(approx(at(0.25f, 0.25f, downRight).a, 1.0f));
+    CHECK(approx(at(0.25f, 0.25f, upRight).a, 0.0f));
+    // The colour is the quad's, the alpha is what the quad says.
+    const glm::vec4 c = at(0.5f, 0.0f, right, 0.4f);
+    CHECK(approx(c.g, 0.9f));
+    CHECK(approx(c.a, 0.4f));
+    // Outside the rounded outline there is nothing: a circle's corner.
+    HE::MatCpuElement round; round.size = { 100.0f, 100.0f }; round.radius = glm::vec4(50.0f);
+    round.state = { 0.75f, 0.0f, 1.0f, 0.0f };
+    CHECK(approx(run(p, { 0.95f, 0.05f }, round, fill).a, 0.0f));
+}
+
 TEST_CASE("UI state effect material: light only, glow and sheen each answer to their own state")
 {
     HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];

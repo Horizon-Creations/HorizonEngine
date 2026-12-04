@@ -10985,6 +10985,24 @@ void EditorApplication::dumpFrameHeadless()
 			e.enabled = false;
 			if (on) e.stateEffects[static_cast<int>(FX::Disabled)].glow = { 1.0f, 1.0f, 1.0f, 1.0f };
 		}
+		// tiles 13-15: the radial fill (off = the same bars filled linearly).
+		// A translucent third on a circle, 70% from the right on a rounded
+		// square, and a 50% bar that is as wide as a bar.
+		const auto radial = [&](float w, float h, float value, float start, float radius, float fillA)
+		{
+			auto& e = tile(HE::UIWidgetType::ProgressBar, w, h);
+			e.setProp("Value", HE::UIPropValue::ofFloat(value));
+			e.setProp("Fill Color", HE::UIPropValue::ofColor({ 0.2f, 0.9f, 0.5f, fillA }));
+			e.cornerRadius = glm::vec4(radius);
+			if (on)
+			{
+				e.setProp("Radial", HE::UIPropValue::ofBool(true));
+				e.setProp("Start Angle", HE::UIPropValue::ofFloat(start));
+			}
+		};
+		radial(110, 110, 0.33f, 0.0f, 55.0f, 0.5f);
+		radial(110, 110, 0.70f, 90.0f, 16.0f, 1.0f);
+		radial(240, 60, 0.50f, 0.0f, 8.0f, 1.0f);
 
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;

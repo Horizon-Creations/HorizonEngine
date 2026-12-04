@@ -55,4 +55,11 @@ HE_API MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx);
 // states needs a shader. Equal settings give equal paths, so they share it.
 HE_API std::string uiStateEffectMaterialPath(const UIStateEffect* fx);
 
+// ── The material behind a ProgressBar's radial fill ──────────────────────────
+// One for every bar: the amount and the start angle ride on the fill quad
+// (UIRenderObject::uiState.x / .y), so a cooldown counting down compiles
+// nothing. Registered like the one above, never a file.
+HE_API MaterialGraph buildUIRadialFillMaterial();
+HE_API std::string uiRadialFillMaterialPath();
+
 } // namespace HE

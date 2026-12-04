@@ -3512,7 +3512,11 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 		// through the ancestors: a button in a disabled form IS disabled.
 		float w[static_cast<int>(UIEffectState::COUNT)];
 		stateEffectWeights(tree, e, st, w);
-		const glm::vec4 state(w[0], w[1], w[2], w[3]);
+		glm::vec4 state(w[0], w[1], w[2], w[3]);
+		// A material never sees its quad's alpha (it gets the colour's rgb), so
+		// the light of a fading element is faded here: all of it is
+		// proportional to the state.
+		if (fxOverlay) state *= HE::uiElementEffectiveOpacity(tree, e);
 		for (size_t qi = firstQuad; qi < out.size(); ++qi)
 			if (out[qi].materialAssetId == matId) out[qi].uiState = state;
 	}
@@ -3646,6 +3650,12 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 			out[i].color.a *= alpha;
 		}
 	}
+	// A part drawn with a material of the TYPE's making (the radial fill of a
+	// ProgressBar) gets its final alpha as state.z: a material is handed the
+	// quad colour's rgb and nothing else.
+	for (size_t i = emitStart; i < out.size(); ++i)
+		if (out[i].materialAssetId != HE::UUID{} && out[i].materialAssetId != matId)
+			out[i].uiState.z = out[i].color.a;
 
 	// Every quad the element just emitted inherits the clip. Stamped
 	// here rather than passed into render(), so no widget type has to

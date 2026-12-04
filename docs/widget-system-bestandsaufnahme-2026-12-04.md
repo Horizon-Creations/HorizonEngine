@@ -205,9 +205,27 @@ Designer-Zeilen kommen aus der Property-Tabelle. Verifiziert: Test „Slider: a 
 auf einer GPU (dieselben drei Quads wie waagerecht, nur andere Rechtecke). `setProp("Value")` aus Script
 rastet nicht ein (nur Eingabe tut es).
 
+**Nachtrag Schritt 15:** `UIProgressBar` hat „Radial" und „Start Angle" (Grad, 0 = oben, im Uhrzeigersinn).
+Nicht über gedrehte Segment-Quads (durchscheinende Füllfarbe würde an Überlappungen doppelt blenden), sondern
+EIN Füll-Quad über das ganze Rechteck mit einem erzeugten Material (`buildUIRadialFillMaterial`,
+`mem://ui-radial-fill`, `UIEffectMaterials.cpp`): zwei Halbebenen durch die Mitte, auf den Umriss des Balkens
+geschnitten (voll gerundet = Kreis, eckig = Cooldown über einem Icon). Menge, Startwinkel und Alpha reisen in
+`uiState` (x, y, z) des Füll-Quads: kein neues Quad-Feld, kein Backend-Shader angefasst, ein Shader für alle
+Balken und Werte. Enden im Erzeuger (`UIProgressBar::render`): 0 = kein Füll-Quad, 1 = schlichtes Quad.
+Indeterminate + Radial = ein umlaufendes Viertel. Das Material des Elements gilt für die radiale Füllung nicht.
+Dabei gefunden: ein UI-Material bekommt von der Quad-Farbe nur rgb, NIE die Alpha. Darum setzt
+`uiEmitElement` die End-Alpha des Füll-Quads in `uiState.z`, und das Zustands-Licht aus Schritt 12 wird jetzt
+mit der Deckkraft des Elements skaliert (vorher leuchtete ein ausgeblendetes Element voll weiter).
+„Start Angle" ist als `WidgetProperty::StartAngle` in der Script-API (angehängt), also auch animierbar.
+
+![Radial an (oben) und aus (unten), Metal](widget-system-342-bilder/metal-radial-an-aus.jpg)
+
+Verifiziert: CPU-Test der Maske bei 0.25/0.5/0.75 + Startwinkel + Alpha (`test_mat_cpu_eval.cpp`), Erzeuger-Test
+(`test_ui_widgets.cpp`, „ProgressBar: a radial fill…"), Kacheln 13-15 im Blatt `HE_DUMP_UITEST=effects` auf
+Metal, OpenGL, Software (Differenz ≤ 1/255), `ctest` 419/419, Help-Audit 1357/1357.
+Nicht verifiziert: D3D11/D3D12/Vulkan (dort zeigt das Blatt auch, ob Element UV oben-unten gleich liegt: die
+70%-Kachel muss rechts beginnen und UNTEN herum laufen); umlaufendes Viertel (Indeterminate) nur gerechnet,
+kein Bild. Kein Ring (Loch in der Mitte), nicht verlangt.
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 15 der Reihe nach.
-2. Schritt 15 (radial): NICHT über gedrehte Segment-Quads (durchscheinende Füllfarbe würde an den
-   Überlappungen doppelt blenden). Stattdessen ein erzeugtes Material auf EINEM Füll-Quad
-   (`mem://ui-radial-fill`): Halbebenen-Maske aus Element UV/Size, Wert und Startwinkel reisen in
-   `uiState` des Füll-Quads (kein neues Quad-Feld, kein Backend-Shader angefasst).
+1. hive_steps 342 ab Schritt 16 (Separator) der Reihe nach.

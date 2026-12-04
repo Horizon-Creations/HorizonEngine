@@ -337,6 +337,55 @@ MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
     return canonical(std::move(b.g));
 }
 
+// ── The radial fill of a ProgressBar ─────────────────────────────────────────
+// A pie cut out of the bar's own rounded shape, as two half planes through the
+// centre: "past the start line" and "before the end line", both needed up to
+// half a turn and either one beyond it. Each line's signed distance is in
+// pixels, so +0.5 and a saturate is one pixel of antialiasing.
+// The graph has no knob for the amount: a parameter is shared by every bar that
+// uses the material. It reads Element State instead, which the bar's fill quad
+// carries as x = amount (0..1), y = start (turns, clockwise from the top) and
+// z = alpha.
+MaterialGraph buildUIRadialFillMaterial()
+{
+    constexpr float kTurn = 6.28318530718f;
+    B b;
+    const int state = b.node(T::ElementState);
+    const int uv    = b.un(T::SplitRGBA, b.node(T::ElementUV));
+    const int size  = b.node(T::ElementSize);
+    const int x = b.op(T::Multiply, b.op(T::Subtract, uv, b.k(0.5f), 0), size, 0, /*Width*/1);
+    const int y = b.op(T::Multiply, b.op(T::Subtract, uv, b.k(0.5f), 1), size, 0, /*Height*/2);
+    const int start = b.op(T::Multiply, state, b.k(kTurn), /*y*/1);
+    const int end   = b.op(T::Add, start, b.op(T::Multiply, state, b.k(kTurn), /*x*/0));
+    // How far the pixel is on the clockwise side of the line at `angle`
+    // (y points down): x·cos + y·sin, with cos as a sine a quarter turn on.
+    const auto side = [&](int angle)
+    {
+        const int c = b.un(T::Sine, b.op(T::Add, angle, b.k(kTurn * 0.25f)));
+        const int s = b.un(T::Sine, angle);
+        return b.op(T::Add, b.op(T::Multiply, x, c), b.op(T::Multiply, y, s));
+    };
+    const int a   = b.un(T::Saturate, b.op(T::Add, side(start), b.k(0.5f)));
+    const int e   = b.un(T::Saturate, b.op(T::Subtract, b.k(0.5f), side(end)));
+    const int both   = b.op(T::Multiply, a, e);
+    const int either = b.un(T::OneMinus, b.op(T::Multiply, b.un(T::OneMinus, a), b.un(T::OneMinus, e)));
+    const int mask   = b.node(T::Lerp);
+    b.link(both, 0, mask, 0);
+    b.link(either, 0, mask, 1);
+    b.link(b.op(T::Greater, state, b.k(0.5f), /*x*/0), 0, mask, 2);
+
+    const int out     = b.output(MatBlendMode::Translucent);
+    const int color   = b.node(T::VertexColor);
+    const int outline = b.un(T::Saturate, b.op(T::Add, b.node(T::BorderDistance), b.k(0.5f)));
+    b.link(color, 0, out, kOutBaseColor);
+    // z = the fill colour's alpha: Vertex Color is rgb only.
+    b.link(b.op(T::Multiply, b.op(T::Multiply, mask, outline), state, 0, /*z*/2),
+           0, out, kOutOpacity);
+    return canonical(std::move(b.g));
+}
+
+std::string uiRadialFillMaterialPath() { return "mem://ui-radial-fill"; }
+
 const char* uiEffectMaterialName(UIEffectMaterial m)
 {
     static constexpr const char* kNames[] = { "UI_Sheen", "UI_Pulse", "UI_Glow", "UI_Dissolve" };

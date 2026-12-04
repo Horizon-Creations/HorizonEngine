@@ -487,6 +487,13 @@ public:
     // what it showed before, and a graph writing progress into a bar it has not
     // taken off indeterminate yet must not lose the writes.
     bool      indeterminate = false;
+    // The fill as a pie over the bar's own shape, growing clockwise from Start
+    // Angle (degrees, 0 = up): a cooldown over an icon, a round timer. Drawn by
+    // a material of its own (buildUIRadialFillMaterial), so the element's
+    // Material does not apply to a radial fill.
+    bool      radial = false;
+    float     startAngle = 0.0f;
+    HE::UUID  radialMaterialId{};   // transient: WidgetManager::resolveElementAssets
 
     UIProgressBar() { sizeX = 240.0f; sizeY = 20.0f; cornerRadius = glm::vec4(4.0f); }
     // The TRACK is the surface; the fill drawn on top of it keeps its own colour.

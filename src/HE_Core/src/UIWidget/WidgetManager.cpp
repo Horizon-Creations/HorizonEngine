@@ -292,6 +292,23 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 			e.fontAtlasKey = HE::UIFontCache::keyFor(fid.hi ^ fid.lo, fa->fontData, bakePx);
 		}
 	}
+	// A radial ProgressBar's fill: one generated material for all of them, kept
+	// on the element because it is drawn beside whatever material it has.
+	if (auto* bar = dynamic_cast<HE::UIProgressBar*>(&e); bar && bar->radial)
+	{
+		const std::string path = HE::uiRadialFillMaterialPath();
+		bar->radialMaterialId = content.idForPath(path);
+		if (bar->radialMaterialId == HE::UUID{})
+		{
+			MaterialAsset a;
+			a.type          = HE::AssetType::Material;
+			a.name          = "UI Radial Fill";
+			a.path          = path;
+			a.nodeGraphJson = HE::materialGraphToJson(HE::buildUIRadialFillMaterial());
+			bar->radialMaterialId = content.registerMaterial(std::move(a));
+			content.regenerateMaterialFromGraph(bar->radialMaterialId);
+		}
+	}
 	// Material path → UUID, which the caller keeps beside the element.
 	if (!e.material.empty()) return content.loadAsset(e.material);
 

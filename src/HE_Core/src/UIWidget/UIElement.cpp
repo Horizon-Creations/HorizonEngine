@@ -737,6 +737,8 @@ const UIPropTable& UIProgressBar::propTable() const
     static const UIPropTable t = {
         uiprop::slot<&UIProgressBar::value>    ({ "Value", UIPropType::Float, 0.0f, 1.0f }),
         uiprop::slot<&UIProgressBar::indeterminate>({ "Indeterminate", UIPropType::Bool }),
+        uiprop::slot<&UIProgressBar::radial>   ({ "Radial", UIPropType::Bool }),
+        uiprop::slot<&UIProgressBar::startAngle>({ "Start Angle", UIPropType::Float }),
         uiprop::slot<&UIProgressBar::backColor>({ "Back Color", UIPropType::Color }),
         uiprop::slot<&UIProgressBar::fillColor>({ "Fill Color", UIPropType::Color }),
     };
@@ -1196,7 +1198,7 @@ const BaseProp* findBaseProp(const std::string& name)
 
 bool uiPropChangesAssets(const std::string& name)
 {
-    if (name == "Material" || name == "Font") return true;
+    if (name == "Material" || name == "Font" || name == "Radial") return true;
     for (const char* suffix : { " Glow", " Sheen" })
     {
         const std::string_view s(suffix);
@@ -1973,11 +1975,29 @@ void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
 // ── ProgressBar ──────────────────────────────────────────────────────────────
 
 void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                           const HE::UUID& mat, float, std::vector<UIRenderObject>& out) const
+                           const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     // The track's radius is stamped (authored property); the FILL keeps its own,
     // because it is a part drawn on the surface rather than the surface itself.
     quad(out, px.x, px.y, px.w, px.h, backColor, {}, 0.0f);
+    if (radial && radialMaterialId != HE::UUID{})
+    {
+        // Unknown length: a quarter going round, one turn per pass of the bar.
+        const float t     = indeterminate ? 0.25f : std::clamp(value, 0.0f, 1.0f);
+        const float turns = startAngle / 360.0f + (indeterminate ? st.time / 1.4f : 0.0f);
+        if (t <= 0.0f) return;
+        // The whole bar is a plain quad: at a full turn the start and the end
+        // line are one, and the mask would leave a seam along it.
+        const bool full = t >= 1.0f;
+        quad(out, px.x, px.y, px.w, px.h, fillColor, full ? HE::UUID{} : radialMaterialId, 0.0f);
+        UIRenderObject& fill = out.back();
+        fill.cornerRadius = cornerRadius * pxScaleY;   // the track's outline, which the pie is cut to
+        // What the material reads as Element State. Nothing else writes it: the
+        // emitter stamps the state onto the element's OWN material's quads.
+        // (z, the alpha, is filled in by the emitter once the fades are in.)
+        if (!full) fill.uiState = { t, turns - std::floor(turns), fillColor.a, 0.0f };
+        return;
+    }
     if (!indeterminate)
     {
         const float t = std::clamp(value, 0.0f, 1.0f);
@@ -3088,11 +3108,15 @@ void UIProgressBar::writeJson(nlohmann::json& j) const
     // Only when it is on, so every bar authored before this saves byte for byte
     // what it saved yesterday — the same rule B8's "Transition" follows.
     if (indeterminate) j["indeterminate"] = true;
+    if (radial) j["radial"] = true;
+    if (startAngle != 0.0f) j["startAngle"] = startAngle;
 }
 void UIProgressBar::readJson(const nlohmann::json& j)
 {
     value = j.value("value", value);
     indeterminate = j.value("indeterminate", indeterminate);
+    radial = j.value("radial", false);
+    startAngle = j.value("startAngle", 0.0f);
     backColor = colFrom(j.value("backColor", nlohmann::json()), backColor);
     fillColor = colFrom(j.value("fillColor", nlohmann::json()), fillColor);
 }

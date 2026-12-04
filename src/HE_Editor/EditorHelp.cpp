@@ -7924,6 +7924,24 @@ namespace
 	  "rotates about. 0,0 is the top left corner, 0.5,0.5 the middle, 1,1 the "
 	  "bottom right.",
 	  "", "ui#designer" },
+	{ "UI Widget/Step", "",
+	  "The grid a slider's value lands on, counted from Min: dragging and the "
+	  "arrow keys both move in steps of this size. 0 means any value. If the "
+	  "step does not divide the range, the last step below Max is the end.",
+	  "", "ui#designer" },
+	{ "UI Widget/Vertical", "",
+	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
+	  "Down change the value then, and Left and Right move the focus on.",
+	  "", "ui#designer" },
+	{ "UI Widget/Radial", "",
+	  "Fills the progress bar as a pie that grows clockwise, cut to the bar's "
+	  "own shape: round it fully for a circular timer, or leave it square for "
+	  "a cooldown over an icon. The element's Material is not used for a "
+	  "radial fill.",
+	  "", "ui#designer" },
+	{ "UI Widget/Start Angle", "",
+	  "Where a radial fill begins, in degrees clockwise from straight up.",
+	  "", "ui#designer" },
 	{ "UI Widget/Min Size", "",
 	  "The width and height this widget never goes below, whoever decides its "
 	  "size: a layout box, an anchor stretched across the parent, or its own "

@@ -4,6 +4,7 @@
 #include <UIWidget/UIWidgetTree.h>
 #include <UIWidget/UIWidgetBinding.h>
 #include <MaterialGraph/MaterialGraph.h>   // MatDomain, for the state effect material
+#include <MaterialGraph/UIEffectMaterials.h>   // the radial fill's path
 #include <HorizonCode/HorizonCode.h>
 #include <Renderer/UIFont.h>
 #include <ContentManager/ContentManager.h>
@@ -192,6 +193,8 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
         { UIWidgetType::ProgressBar, {
             { "Value", UIPropType::Float },
             { "Indeterminate", UIPropType::Bool },
+            { "Radial", UIPropType::Bool },
+            { "Start Angle", UIPropType::Float },
             { "Back Color", UIPropType::Color },
             { "Fill Color", UIPropType::Color } } },
         { UIWidgetType::TextInput, {
@@ -16149,6 +16152,74 @@ TEST_CASE("State effects: focus and disabled blend over the Transition time too,
 // element's surface keeps its border and corners (a generated material IN the
 // surface's place cost it both, and its texture, gradient and alpha — seen on
 // Metal, GL and Software, HE_DUMP_UITEST=effects). Desaturate needs no shader.
+TEST_CASE("ProgressBar: a radial fill is one quad with the pie material, amount/start/alpha in its state")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto bar = [&](float y, float value, bool radial)
+    {
+        const int id = t.add(HE::UIWidgetType::ProgressBar);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 80.0f; e.sizeY = 80.0f;
+        e.cornerRadius = glm::vec4(40.0f);
+        e.setProp("Value", HE::UIPropValue::ofFloat(value));
+        e.setProp("Fill Color", HE::UIPropValue::ofColor({ 0.0f, 1.0f, 0.0f, 0.5f }));
+        if (radial)
+        {
+            e.setProp("Radial", HE::UIPropValue::ofBool(true));
+            e.setProp("Start Angle", HE::UIPropValue::ofFloat(90.0f));
+        }
+        return id;
+    };
+    // Unset, neither is in the file.
+    { nlohmann::json j; t.find(bar(300.0f, 0.3f, false))->writeJson(j);
+      CHECK_FALSE(j.contains("radial")); CHECK_FALSE(j.contains("startAngle")); }
+    const int part = bar(0.0f, 0.3f, true);
+    bar(100.0f, 0.0f, true);
+    bar(200.0f, 1.0f, true);
+    t.find(part)->renderOpacity = 0.5f;
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    REQUIRE(createShown(wm, cm, "mem://w.hasset") != 0);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    auto quadsAt = [&](float y)
+    {
+        std::vector<UIRenderObject> q;
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.position.y == y) q.push_back(o);
+        return q;
+    };
+    const HE::UUID pie = cm.idForPath(HE::uiRadialFillMaterialPath());
+    REQUIRE(pie != HE::UUID{});
+
+    // Track, then the fill over the WHOLE rect with the track's outline.
+    const auto p = quadsAt(0.0f);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].materialAssetId == HE::UUID{});
+    CHECK(p[1].materialAssetId == pie);
+    CHECK(p[1].size.x == doctest::Approx(80.0f));
+    CHECK(p[1].cornerRadius.x == doctest::Approx(40.0f));
+    CHECK(p[1].uiState.x == doctest::Approx(0.3f));
+    CHECK(p[1].uiState.y == doctest::Approx(0.25f));           // 90° = a quarter turn
+    CHECK(p[1].uiState.z == doctest::Approx(0.25f));           // fill alpha × the element's opacity
+    // Empty draws no fill; full is a plain quad (no seam where the lines meet).
+    CHECK(quadsAt(100.0f).size() == 1);
+    const auto f = quadsAt(200.0f);
+    REQUIRE(f.size() == 2);
+    CHECK(f[1].materialAssetId == HE::UUID{});
+    CHECK(f[1].color.g == doctest::Approx(1.0f));
+    // Linear is what it was: a fill 30% wide.
+    const auto l = quadsAt(300.0f);
+    REQUIRE(l.size() == 2);
+    CHECK(l[1].size.x == doctest::Approx(24.0f));
+}
+
 TEST_CASE("State effects: glow gets a material on an overlay quad, the surface stays; desaturate greys the quad")
 {
     TempWidgetDir dir;
