@@ -655,3 +655,42 @@ into the topic branch at a green CI only: a bee on NN-WS03 builds the topic bran
 5. [ ] Witnesses and tests: the terrain as SUBJECT deleted, as FLOOR ported to one tile ground helper.
 6. [ ] Full ctest, help audit, Metal pictures (Catania, a converted old-form scene), Windows hardware check on NN-WS03.
 7. [ ] Handoff with every lost capability named.
+
+### Step 11 survey (4.12., two read-only passes; kept so nobody classifies this twice)
+
+Dependencies that decide the cut:
+- **Nothing converted a scene on open** (only `HE_CONVERT_LANDSCAPE=1` or the Setup button). Stage 1 makes `pumpConvert`
+  (`LandscapeWorldTools.cpp`) start `startConvertScene` once per opened scene. The game ran the old path
+  (`SceneSystems::tickWorld` -> `TerrainSystem`, `GameApplication.cpp:3547-3569`); the export wrote the `TerrainComponent`
+  as it was (`ExportDialogPanel.cpp` `bakeFarLandscapes` :1613, `bakeRvtBase` :1648 are old-only, `shipLandscapePack` :1564 tile).
+- **The migration needs** `computeTerrainHeightField` (`TerrainMeshGenerator.cpp:72`, with `terrainFbm`; `terrainHeightAt`
+  is used by ten data-only tests too): those move to a data file before `TerrainMeshGenerator` goes. `TerrainChunkComponent`
+  only for deleting chunk children (`LandscapePackBuild.cpp:708`); `isTerrainGenerated` also covers water surfaces and proxies.
+- **Water is driven from `TerrainSystem::updateTerrains`** (`WaterLake::syncSplines`, the surface pass, `WaterSurface.h:16,32`):
+  it needs its own driver before the system goes.
+- **The Landscape mode's file stays**: `TerrainTools::renderPanel` draws the tile tabs (`drawModeTab`) and the Create form;
+  `drawWaterBodies`, `foliageLayerRows`, `applyGroupMeshesRow`, `foliageSetRows` are shared with the tile mode. Old-only in it:
+  `sculptInViewport`, the tabs of a `TerrainComponent` entity (from ~2204), `drawHeightmapBlock` and the two imports.
+- **Old-only, no tile path:** `LandscapeHlodBaker.cpp`, `bakeWorldLandscapes` (`LandscapeHlod.cpp:227`), `RvtBaseBake.cpp`,
+  `rvt::paintPages(HlodBaker&)`, `LandscapeFarBake.cpp:37-206`, in `RvtLandscape.cpp` the segments (`syncScratch`,
+  `refreshAnalysis`, `stateHash`, `attach`, `refreshFallback`, `applySwap`, `deactivate`, `remove`, `updateNearChunks`);
+  its pool, settings and `tick` are shared with `RvtLandscapeTiles.cpp`. The tile bake does not use the chunk path.
+- **Tile equivalents:** collision yes (`LandscapePhysics`); navmesh partly (`LandscapeNavigation`: ground only, in the
+  editor only in Play; a baked single navmesh loses its ground); **tessellation near the camera: none**; **two-person
+  editing (`TerrainSync`, `publishTerrainPatch`): none**; foliage shares the scatter code.
+
+Dump witnesses in `EditorApplication.cpp` (lines of 4.12.): terrain as SUBJECT, deleted: LANDSCAPELAYERS 7849, TERRAINTICK
+9984, LAYERREPAINT 10372 + 13985, RVTBASE 12984, RVTDRIVER 13124, RVTTILES 13557, HLODFAR 13864, the default dump's
+`dumpRvtTick` 13959, `EngineCheck.cpp` ~1590 (the old comparison row). As FLOOR, need another ground: WATERDROP 7027,
+GIREFLLANDSCAPE 7420, GIHFTEST 7945, TEXARRAY 8003, TEXBOMB 8135, FOLIAGETEST 8267, AUTOLAND 8487, WATERLAKE 8849,
+WATERBRUSH 9334, LAKEEDIT 9579, MOUNTAINTEST 9920, TRAILTEST 11753, TRAILDRAG 11771 (both tied to tessellation), GIREFIT
+13993. Live: `SceneSystems.cpp:123/166/171`, the MCP `terrain.regenerate` hook 15140, `StampHeightmapPanel.cpp:181/569`.
+
+Tests: old-only (deleted): `test_terrain_sync`, `test_terrain_tessellation`, `test_terrain_tools_ui`,
+`test_mcp_tools_terrain` (its tile case moves), `test_rvt_journal`, `test_rvt_base_bake`. Mixed (the old cases go or are
+ported; about 68 of 498): `test_terrain` (~23), `test_water_surface` (~23, `Rig::update` = `updateTerrains`),
+`test_water_stream` (5), `test_foliage` (4), `test_foliage_rules`, `test_terrain_excavate` (2), `test_water_brush`,
+`test_water_lake` (2), `test_water_obstacle`, `test_water_perf` (2), `test_hlod_assets`, `test_viewport_pick`,
+`test_viewport_actions`, `test_scene_serializer`. 24 data-only files and the 8 tile files stay.
+CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLists.txt:59-60`; `McpToolsTerrain.cpp`,
+`TerrainTools.cpp`, `TerrainSync.cpp` in `src/HE_Editor/CMakeLists.txt` (162, 311, 392) and `tests/CMakeLists.txt` (738, 850, 1052, 1192).

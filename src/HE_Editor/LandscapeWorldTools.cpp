@@ -293,7 +293,6 @@ struct Convert
 	HE::LandscapeSceneMigration  plan;
 	std::string packAbs, packRef, scenePath, backupPath;
 	std::string notedScene;      // the scene the "still the single landscape" note was given for
-	bool        autoTried = false;
 };
 Convert& conv()
 {
@@ -406,21 +405,18 @@ void pumpConvert(AppContext& ctx)
 		return;
 	}
 	if (c.job.running() || !sceneHasSingleLandscape(*ctx.world)) return;
-	// Unattended: HE_CONVERT_LANDSCAPE=1 converts the scene as soon as it is open (once a run).
-	static const bool autoConvert = [] { const char* e = std::getenv("HE_CONVERT_LANDSCAPE"); return e && *e == '1'; }();
-	if (autoConvert && !c.autoTried)
-	{
-		c.autoTried = true;
-		const std::string why = startConvertScene(ctx);
-		if (!why.empty()) HE_LOG_WARN(Editor, "HE_CONVERT_LANDSCAPE: not converted: %s", why.c_str());
-		return;
-	}
+	// A scene of the single landscape is converted as soon as it is open, once a scene: nothing draws that landscape any more
+	// (topic 355 step 11), so there is no state to stay in. A scene that cannot be converted now (never saved, no height data)
+	// says why; saving it and opening it again tries once more.
 	if (c.notedScene != ctx.currentScenePath)
 	{
 		c.notedScene = ctx.currentScenePath;
-		HE::Ed::notify(HE::Ed::NoteLevel::Info, "This scene still uses the single landscape",
-		               "Landscape mode > Setup > Convert to Tile World moves it onto the tile world: streamed tiles, the far image, "
-		               "a virtual texture that stays sharp on a 100 km world. The old scene is kept as a copy.");
+		const std::string why = startConvertScene(ctx);
+		if (!why.empty())
+		{
+			HE_LOG_WARN(Editor, "Landscape conversion: not started: %s", why.c_str());
+			HE::Ed::notify(HE::Ed::NoteLevel::Important, "This scene's landscape is of the old kind and was not converted", why);
+		}
 	}
 }
 void setStampToolFile(const std::string& path) { st().stampToolFile = path; }

@@ -36,8 +36,8 @@ namespace LandscapeWorldTools
 	// the editor camera with it, the entity gets its LandscapeWorldComponent and the scene is saved. "" = started, else why not.
 	std::string startConvertScene(AppContext& ctx);
 	bool        convertRunning();
-	// Once a frame with the editor's context: finishes a conversion, says once per scene that it still uses the single landscape (with
-	// the way to convert it), and with HE_CONVERT_LANDSCAPE=1 converts such a scene unasked as soon as it is open (the unattended way).
+	// Once a frame with the editor's context: finishes a conversion, and converts a scene that still has the single landscape as
+	// soon as it is open (once a scene; one that cannot be converted says why): nothing draws that landscape any more.
 	void pumpConvert(AppContext& ctx);
 
 	// The section's body for an entity that has a LandscapeWorldComponent. Drawn by InspectorPanel.
