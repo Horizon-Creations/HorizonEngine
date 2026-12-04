@@ -4,6 +4,7 @@
 #include <ContentManager/ContentManager.h>
 #include <MaterialGraph/MatCpuEval.h>
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/UIEffectMaterials.h>
 #include <Backends/Software/SoftwareRenderer.h>
 #include <UIWidget/UIElements.h>
 #include <UIWidget/UIWidgetTree.h>
@@ -378,4 +379,95 @@ TEST_CASE("CPU material: a Time material keeps the widget manager animating")
     };
     CHECK(animates(materialPath(true, "Clock.hasset")));
     CHECK_FALSE(animates(materialPath(false, "Still.hasset")));
+}
+
+// ── The ready-made UI materials (Thema 342, UIEffectMaterials.h) ─────────────
+// Their three rules, checked: each compiles for the GPU in the UI domain with
+// exactly the knobs it promises and no texture, and each runs on the CPU.
+TEST_CASE("UI effect materials: every one compiles for the GPU and for the software renderer")
+{
+    for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+    {
+        const auto kind = static_cast<HE::UIEffectMaterial>(i);
+        CAPTURE(std::string(HE::uiEffectMaterialName(kind)));
+        const MaterialGraph g = HE::buildUIEffectMaterial(kind);
+
+        const HE::MatShaderGen gen = HE::generateFragment(g);
+        CHECK_FALSE(gen.glsl.empty());
+        CHECK(gen.domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+        CHECK(gen.textures.empty());
+        std::vector<std::string> got;
+        for (const HE::MatParamSlot& s : gen.params) got.push_back(s.name);
+        std::vector<std::string> want = HE::uiEffectMaterialParams(kind);
+        std::sort(got.begin(), got.end());
+        std::sort(want.begin(), want.end());
+        CHECK(got == want);
+
+        HE::MatCpuProgram p;
+        std::string err;
+        CHECK_MESSAGE(p.compile(g, {}, nullptr, &err), err);
+    }
+    CHECK(HE::uiEffectMaterialPath(HE::UIEffectMaterial::Glow) == "Engine/Materials/UI_Glow.hasset");
+}
+
+TEST_CASE("UI effect materials: each does what its name says, on the element's own colour")
+{
+    const glm::vec3 base(0.2f, 0.3f, 0.4f);
+    const auto compiled = [](HE::UIEffectMaterial kind) {
+        HE::MatCpuProgram p;
+        std::string err;
+        REQUIRE_MESSAGE(p.compile(HE::buildUIEffectMaterial(kind), {}, nullptr, &err), err);
+        return p;
+    };
+
+    SUBCASE("Sheen: a band where the bar is, the plain colour everywhere else")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Sheen);
+        // Speed 0.5, so at t = 1 s the cycle is half way: the bar sits at 0.7.
+        const glm::vec4 on  = run(p, { 0.7f, 0.0f }, {}, base, 1.0f);
+        const glm::vec4 off = run(p, { 0.1f, 0.0f }, {}, base, 1.0f);
+        CHECK(approx(on.r, base.r + 0.4f));          // Strength, in full
+        CHECK(approx(off.r, base.r));
+        CHECK(approx(off.b, base.b));
+        // …and at the start of a cycle the bar is off the element entirely.
+        CHECK(approx(run(p, { 0.0f, 0.0f }, {}, base, 0.0f).r, base.r));
+    }
+    SUBCASE("Pulse: between Min and the full colour, one breath per second")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Pulse);
+        CHECK(run(p, { 0.5f, 0.5f }, {}, base, 0.25f).g == doctest::Approx(base.g).epsilon(0.001));
+        CHECK(run(p, { 0.5f, 0.5f }, {}, base, 0.75f).g == doctest::Approx(base.g * 0.6f).epsilon(0.001));
+        CHECK(run(p, { 0.5f, 0.5f }, {}, base, 0.0f).g  == doctest::Approx(base.g * 0.8f).epsilon(0.001));
+    }
+    SUBCASE("Glow: along the edge, faint at rest and stronger under the pointer")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Glow);
+        HE::MatCpuElement rest;  rest.size = { 100.0f, 40.0f };
+        HE::MatCpuElement hover = rest; hover.state.x = 1.0f;
+        const glm::vec2 edge(0.5f, 0.05f), middle(0.5f, 0.5f);   // 2 px and 20 px in
+        CHECK(run(p, edge, rest, base).b  > base.b + 0.01f);
+        CHECK(run(p, edge, hover, base).b > run(p, edge, rest, base).b + 0.1f);
+        // Width is 12 px: the middle of a 40 px element is past it, hovered or not.
+        CHECK(approx(run(p, middle, hover, base).b, base.b));
+        CHECK(approx(run(p, middle, hover, base).r, base.r));
+    }
+    SUBCASE("Dissolve: Amount 0 keeps everything, 1 keeps nothing, in between a share")
+    {
+        HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Dissolve);
+        const auto kept = [&](float amount) {
+            p.bindParams({ "Amount" }, { amount, 0, 0, 0 });
+            int n = 0;
+            for (int y = 0; y < 20; ++y)
+                for (int x = 0; x < 20; ++x)
+                    if (run(p, { (x + 0.5f) / 20.0f, (y + 0.5f) / 20.0f }, {}, base).a > 0.5f) ++n;
+            return n;
+        };
+        CHECK(kept(0.0f) == 400);
+        CHECK(kept(1.0f) == 0);
+        const int some = kept(0.3f);
+        CHECK(some > 200);
+        CHECK(some < 360);
+        // The colour is the element's, untouched: only the alpha is the effect.
+        CHECK(approx(run(p, { 0.5f, 0.5f }, {}, base).r, base.r));
+    }
 }

@@ -1,0 +1,47 @@
+#pragma once
+
+// The engine's ready-made UI materials (Thema 342): a sheen that sweeps across
+// an element, a pulse, an edge glow that comes up on hover, a dissolve. Finished
+// MATERIALS, where Engine/MaterialFunctions holds the parts one builds a
+// material from — these are what somebody picks in a widget's Material slot
+// without opening the material editor at all.
+//
+// Built here and not inside mat_gen, for the reason WeatherMaterialFunctions.h
+// gives: the generator, the tests and (later) the designer's effect list all
+// have to compile against the SAME graph, and a graph that only exists inside a
+// tool's main.cpp can be tested by nobody.
+//
+// Three rules each of them follows:
+//  1. FLAT. No Function Call, no texture: the graph has to compile with no
+//     ContentManager behind it, and an engine material must not depend on a file
+//     a project may not have.
+//  2. ONLY NODES THE SOFTWARE RENDERER RUNS (matCpuSupports). An application
+//     without Advanced Shader Effects gets the same picture.
+//  3. THE ELEMENT'S OWN COLOUR IS THE BASE (Vertex Color). Putting one of these
+//     on a red button gives a red button with the effect, not a white one.
+
+#include <MaterialGraph/MaterialGraph.h>
+#include <Types/UUID.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace HE
+{
+
+// ORDER IS IDENTITY: mat_gen derives each file's UUID from its position after
+// the four materials it already writes. Append, never reorder.
+enum class UIEffectMaterial : uint8_t { Sheen = 0, Pulse, Glow, Dissolve, COUNT };
+
+// "UI_Sheen" … — the asset's name and its file stem.
+HE_API const char* uiEffectMaterialName(UIEffectMaterial m);
+// "Engine/Materials/UI_Sheen.hasset" — what a widget's Material slot stores.
+HE_API std::string uiEffectMaterialPath(UIEffectMaterial m);
+// The knobs it exposes, by name. mat_gen fails when the generated shader's
+// parameter block is not exactly this list.
+HE_API std::vector<std::string> uiEffectMaterialParams(UIEffectMaterial m);
+
+HE_API MaterialGraph buildUIEffectMaterial(UIEffectMaterial m);
+
+} // namespace HE

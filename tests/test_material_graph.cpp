@@ -17,6 +17,7 @@
 #include <Trails/TrailClipmap.h>
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/UIEffectMaterials.h>
 #include <MaterialGraph/MaterialGraph.h>
 // he_materialshader is linked into he_tests in every flavour (the stub answers the
 // compiles); only the cross-compile TEST CASES below are gated on HE_TESTS_HAVE_SHADERC.
@@ -3853,7 +3854,58 @@ TEST_CASE("Engine UI effects: every shipped function cross-compiles for Metal an
 		}
 	}
 }
+
+// The ready-made UI materials (Thema 342) are picked from a slot by people who
+// never open the material editor, so nobody would see the compile error: each
+// goes through the real cross-compiler for every backend that has one.
+TEST_CASE("UI effect materials: every one cross-compiles for Metal, GL, D3D and Vulkan")
+{
+	HE::MaterialShaderLibrary lib;
+	using B = HE::MaterialShaderLibrary::Backend;
+	for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+	{
+		const auto kind = static_cast<HE::UIEffectMaterial>(i);
+		CAPTURE(std::string(HE::uiEffectMaterialName(kind)));
+		const std::string glsl = HE::generateFragment(HE::buildUIEffectMaterial(kind)).glsl;
+		REQUIRE_FALSE(glsl.empty());
+		const uint64_t hash = std::hash<std::string>{}(glsl);
+		for (const B backend : { B::Metal, B::GLSL410, B::HLSL, B::SpirV })
+		{
+			CAPTURE(static_cast<int>(backend));
+			const auto& out = lib.fragment(hash, glsl, backend);
+			CHECK_MESSAGE(out.ok, "cross-compile failed: ", out.log);
+		}
+	}
+}
 #endif
+
+TEST_CASE("The shipped UI effect materials are exactly what the builders make")
+{
+	// Generated (mat_gen) and committed, like the auto landscape below: a change
+	// to UIEffectMaterials.cpp without re-running the generator would ship the
+	// old graph. Also pins the UUID a widget's Material slot resolves to and
+	// that the file carries its shader (the packer ships the baked text).
+	const std::filesystem::path dir =
+		std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent" / "Materials";
+	ContentManager cm(dir.string());
+	for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+	{
+		const auto kind = static_cast<HE::UIEffectMaterial>(i);
+		const std::string file = std::string(HE::uiEffectMaterialName(kind)) + ".hasset";
+		CAPTURE(file);
+		REQUIRE(std::filesystem::exists(dir / file));
+		const HE::UUID id = cm.loadAsset(file);
+		// mat_gen's block is 0x600, and these follow its four materials.
+		CHECK(id == HE::UUID{ 0x0000000000000604ULL + static_cast<uint64_t>(i), 1 });
+		const MaterialAsset* m = cm.getMaterial(id);
+		REQUIRE(m);
+		CHECK_MESSAGE(m->nodeGraphJson == HE::materialGraphToJson(HE::buildUIEffectMaterial(kind)),
+		              "re-run mat_gen and commit EditorDeps/EngineContent/Materials/" << file);
+		CHECK(m->domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+		CHECK_FALSE(m->customShaderFragGlsl.empty());
+		CHECK(m->graphParamNames.size() == HE::uiEffectMaterialParams(kind).size());
+	}
+}
 
 TEST_CASE("The shipped M_AutoLandscape.hasset is exactly what the builder makes")
 {
