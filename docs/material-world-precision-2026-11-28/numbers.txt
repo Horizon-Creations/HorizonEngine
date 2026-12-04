@@ -44,3 +44,21 @@ negative control (D3D12, 0 km, the swap loop without SetRvtNearMaterial): grain 
   RVT off 86.73 (the white ground); the log says "active after 7 tick(s), 55 page(s) painted" in every RVT run
 pages only (D3D12, HE_RVT_NATIVE_NEAR=0, 0 km): grain 0.06, difference to RVT off 7.91
 engine water, regenerated Water.hasset (HE_DUMP_WATERTEST=1): draws on all four, 0 errors (windows-water-4-backends.jpg)
+
+Follow-up 2026-12-04 (Apple M5, macOS 27.2.1, Metal; branch claude/material-precision-357-rest on cd0fd1fc0)
+Checker / Sine from World Position (HE_DUMP_MATERIALTEST=worldchecker, control worldcheckersum = the same pattern through a
+Lerp, which reads the rounded sum; sphere 2 m in front of the camera, HE_DUMP_MATTESTPOS=<X>,2,-4.5 HE_DUMP_CAMX=<X> CAMY=2 CAMZ=0):
+  two-part vs rounded sum, mean difference of the picture:   0 km 0.17   45 km 7.78   (metal-checker-sine-45km.jpg, 8x crop:
+  two-part 0 km, two-part 45 km, sum 0 km, sum 45 km: the sum's stripes are blocks of uneven width, its squares' edges lean)
+camera in motion, shipped M_AutoLandscape, HE_RVT=0, the command above with CAMZ=140 at both places, 8 poses 1/128 m apart
+along X (a step a float holds exactly at 45 km), mean abs difference of the lower third between neighbouring poses:
+      0 km: 11.13 11.14 11.20 11.21 11.18 11.18 11.19   grain 3.43   same pose twice 0.07
+     45 km:  7.44 10.87 10.92 10.90 10.93 10.94 10.93   grain 3.13   same pose twice 0.00
+  (the first 45 km step is smaller, not larger; not explained. Steps of 0.01 m alternate 10.9 / 12.5 at 45 km because the
+  camera position itself is a float there: 2 or 3 steps of 3.9 mm.)
+tile landscape (LandscapeWorldComponent, HE_DUMP_TILEWORLD=<landscape_gpu_check --write-pack>,1, 16 x 8 tiles, camera 1 m up,
+pitch -12, HE_DUMP_COVERAGE=0): grain of the lower third at x = 300 m 5.83, at x = 7900 m 5.89; 0 errors
+  (metal-tile-landscape-0-8km.jpg). The pack ends at 8.2 km: nothing drawn further out.
+RVT on vs off after MetalRenderer::ApplyRvtSwaps asks RvtNearChunks::drawn (45 km, FRAMES=40, SETTLEMS=100): lower third 0.00,
+  whole picture 0.09; "active after 7 tick(s), 55 page(s) painted"
+Desert (regenerated M_AutoLandscape_Desert.hasset, HE_DUMP_AUTOLANDGROUP=Desert): draws at 0 and 45 km, 0 errors, grain 1.47 / 1.29

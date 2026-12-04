@@ -638,8 +638,9 @@ struct EmitCtx
     // texture or a noise lattice next to the camera shows as grain. So a pin that carries a position keeps the two
     // apart: outVar holds the small part, outOrg (same key, absent = no such part) an expression for the large one.
     // The nodes that only move a position along (split, combine, +, -, x and / by a plain number, functions) hand
-    // both on; the texture and noise nodes take the large part's whole cells and its fraction separately
-    // (inputParts); every other node reads the sum, as it always did (inputExpr).
+    // both on; the texture and noise nodes, Fract, Checker and Sine take the large part's whole cells (tiles,
+    // squares, periods) and its fraction separately (inputParts); every other node reads the sum, as it always
+    // did (inputExpr).
     std::unordered_map<std::string, std::string> outOrg;
     std::vector<std::string> orgOut;                     // the node being emitted: its pins' large parts, set LAST
     bool usesWorldParts = false;                         // heRel / heOrg and the two varyings they come from
@@ -1861,7 +1862,16 @@ HE_MG_NOINLINE bool emitMathNode(EmitCtx& c, const Scope& sc, const MatGraphNode
             decl = "float " + v + " = dot(" + a + ", " + b + ");"; break;
         }
         case MatNodeType::Sine:
-            decl = "float " + v + " = sin(" + inputExpr(c, sc, n, 0, F::Float) + ");"; break;
+        {
+            // A position in two parts: whole periods of the large part do not change a sine, so only its rest is
+            // added to the small part, which keeps its bits. Without a large part the text is what it always was.
+            // shortcut: the large part is one float, exact to 2^-24 of it; a wave of 20 radians a metre 45 km out
+            // sits up to 0.06 radians off (the same for every pixel). Carry the large part split if that ever shows.
+            const Parts x = inputParts(c, sc, n, 0, F::Float);
+            decl = x.org.empty() ? "float " + v + " = sin(" + x.lo + ");"
+                                 : "float " + v + " = sin(" + x.lo + " + mod(" + x.org + ", 6.283185307));";
+            break;
+        }
         case MatNodeType::Combine3:
         {
             const Parts z = inputParts(c, sc, n, 2, F::Float), y = inputParts(c, sc, n, 1, F::Float),
@@ -1894,7 +1904,13 @@ HE_MG_NOINLINE bool emitMathNode(EmitCtx& c, const Scope& sc, const MatGraphNode
         case MatNodeType::Absolute:
             decl = "vec3 " + v + " = abs(" + inputExpr(c, sc, n, 0, F::Vec3) + ");"; break;
         case MatNodeType::Fract:
-            decl = "vec3 " + v + " = fract(" + inputExpr(c, sc, n, 0, F::Vec3) + ");"; break;
+        {
+            // A position in two parts: the large part's whole numbers fall away, see preciseUv.
+            const Parts x = inputParts(c, sc, n, 0, F::Vec3);
+            decl = x.org.empty() ? "vec3 " + v + " = fract(" + x.lo + ");"
+                                 : "vec3 " + v + " = fract(" + x.lo + " + fract(" + x.org + "));";
+            break;
+        }
         case MatNodeType::Ddx:
             decl = dsStage(sc) ? "vec3 " + v + " = vec3(0.0);"
                                : "vec3 " + v + " = dFdx(" + inputExpr(c, sc, n, 0, F::Vec3) + ");"; break;
@@ -2130,10 +2146,22 @@ HE_MG_NOINLINE bool emitPatternNode(EmitCtx& c, const Scope& sc, const MatGraphN
         }
         case MatNodeType::Checker:
         {
-            const std::string uv = uvInput(c, sc, n, 0);
+            const Parts uvp = uvParts(c, sc, n, 0);
             const std::string sc2 = inputExpr(c, sc, n, 1, F::Float);
-            decl = "float " + v + " = mod(floor(" + uv + ".x * " + sc2 + ") + floor("
-                 + uv + ".y * " + sc2 + "), 2.0);"; break;
+            if (uvp.org.empty())
+            {
+                const std::string& uv = uvp.lo;
+                decl = "float " + v + " = mod(floor(" + uv + ".x * " + sc2 + ") + floor("
+                     + uv + ".y * " + sc2 + "), 2.0);"; break;
+            }
+            // A position in two parts: the large part's whole squares are counted on their own and only its
+            // fraction of a square is added to the small part, which keeps its bits. One statement on purpose:
+            // several would need guardedWhole to stay inside an If (the n499 bug of f826141ea).
+            // shortcut: the large part times the scale is one float product, see latticeCoord.
+            const std::string o = "(" + uvp.org + " * " + sc2 + ")";   // the large part in squares
+            decl = "float " + v + " = mod(floor(" + uvp.lo + ".x * " + sc2 + " + fract(" + o + ".x)) + floor("
+                 + uvp.lo + ".y * " + sc2 + " + fract(" + o + ".y)) + floor(" + o + ".x) + floor(" + o + ".y), 2.0);";
+            break;
         }
         default: return false;
     }
