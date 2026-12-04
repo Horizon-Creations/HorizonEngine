@@ -712,11 +712,19 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
     `ViewportPick`. `Components/LandscapeGenerated.h` holds `isTerrainGenerated` (proxies only).
   - `EditorApplication.cpp` 19434 -> 15018 lines: every dump witness built on a `TerrainComponent` landscape.
   - The navmesh skips the tile water sheet (`NavigationSystem.cpp`, was `WaterSurfaceComponent` only).
-- **Verified (Mac, Release):** HorizonEditor, HorizonGame, he_tests, asset_compiler, hpak_packer, landscape_gpu_check
-  build; ctest 417 of 417; `editor_help_audit.py --check` (2377 entries).
-- **Not verified:** Windows and Linux (CI on the PR compiles them; D3D / Vulkan untouched except what the extractor
-  feeds); an old-form scene opened in the running editor (no such scene at hand: the owner's projects are tile worlds);
-  Metal pictures of Catania after the cut; the three test cases whose bodies changed run green but were never red.
+- **Verified (Mac, Release, Metal):** HorizonEditor, HorizonGame, he_tests, asset_compiler, hpak_packer,
+  landscape_gpu_check build; ctest 417 of 417; `editor_help_audit.py --check` (2377 entries); `landscape_gpu_check
+  --only metal` and `--only gl` exit 0 (ground casts 150 vs 223, GI 113 vs 218, as before). Convert on open in the
+  hidden editor: a copy of Catania's `StartupScene.before-tiles.hescene` as a project's startup scene became 196 x 196
+  tiles in 16.9 s, the scene was saved without a `TerrainComponent`, and the reopened project draws its ground
+  (`HE_CAPTURE_FRAME`). `HE_DUMP_TILEWORLD` (8 x 8 generated tiles): ground from pages, "active after 45 ticks"; the
+  picture is the same as from an editor built at `fa654129d` (0.16 % of the bytes differ).
+- **Found, not from this step:** with texture group 1 (Desert) the tile ground has black flecks on Metal, before and
+  after the cut alike, with the virtual texture on or off; gone with `HE_LANDSCAPE_PASSES=0`, groups 0 and 2 are clean,
+  an editor of release (`442a5810d`) is clean. `HE_DUMP_TILEWORLDGEN=8,300,20 HE_DUMP_TILEWORLD=<pack>,1`, camera
+  (2000, 400, 2000), pitch -25.
+- **Not verified:** Windows and Linux (the Windows job of the last CI run never started; CI on the PR compiles them);
+  Metal pictures of the owner's Catania after the cut; the kept test cases whose bodies changed were never seen red.
 - **Lost with the old path (regressions, named):**
   - Tessellation / displacement near the camera, trails that plough it; two-person landscape editing (`TerrainSync`).
   - Water on a tile world is the plain sheet: no Flow / Stream / Tessellation material variant per body, no spray at a
@@ -742,5 +750,5 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   green preview of a new single landscape (`EditorApplication.cpp` ~4984), the first-run camera on a terrain (~13270),
   `TerrainSync::serializeWithoutGrids` in collaboration (~11186); about 50 comments that still name `TerrainSystem` or
   `WaterSurface` (`git grep -n "TerrainSystem\|WaterSurface" -- src`).
-- **Next steps:** 1. Log in on NN-WS03, then the hardware check of step 11 and step 16 there. 2. Open an old-form scene
-  in the editor once and look at the converted ground. 3. Step 21, then step 22.
+- **Next steps:** 1. Log in on NN-WS03, then the hardware check of step 11 and step 16 there. 2. The Desert flecks
+  (above). 3. Step 21, then step 22.
