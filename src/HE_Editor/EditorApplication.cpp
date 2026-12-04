@@ -15098,17 +15098,10 @@ void EditorApplication::setupMcpTools()
 	HE::Ed::registerSceneTools(m_mcp->registry(), contentManager(), std::move(scene));
 
 	// ── Shaping the ground ──────────────────────────────────────────────────
-	// Everything else about a terrain edit — undo, the publish to a session, the
-	// play-mode refusal — comes from the gateway, so the only thing the tools
-	// need from this class is the rebuild the Landscape brush also makes at the
-	// end of a stroke. A tile landscape never passes the gateway: its edits go
-	// through the Landscape mode's edit session (McpTileGround).
+	// A tile landscape never passes the gateway: its edits go through the
+	// Landscape mode's edit session (McpTileGround), undo included.
 	HE::Ed::McpTerrainHooks terrain;
 	terrain.tiles = LandscapeWorldTools::mcpTileGround(&m_undo, [this] { return m_isPlaying; });
-	terrain.regenerate = [this] {
-		if (!m_editorWorld) return;
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), renderer());
-	};
 	HE::Ed::registerTerrainTools(m_mcp->registry(), m_commands, std::move(terrain));
 
 	// ── The widget tree of a UI Widget asset ────────────────────────────────

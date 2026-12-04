@@ -33,19 +33,13 @@
 //
 // ── One coordinate system on this whole interface: WORLD ─────────────────────
 // Every x, z and height here is world space, including the numbers that come
-// back out of terrain_heightmap. The component stores heights terrain-LOCAL
-// (mesh vertices are local to the entity), and the brushes take terrain-local
-// XZ — so the conversion happens exactly once per tool, at the edge, against
-// HE::worldPositionOf. Never against `tc.worldMatrix`: that field is only as
-// fresh as the last propagateTransforms, and a terrain created in this same
-// frame answers with the identity. This repository has been bitten by that four
-// times (see docs/ and TransformHierarchy.h).
+// back out of terrain_heightmap. The brushes take XZ local to the terrain they
+// work on, which is the edit session's region (focusTile), so the conversion
+// happens exactly once per tool, at the edge, against that region's centre.
 //
-// Handing a client local coordinates would have been less code and a worse
-// interface: it already knows where things are in the world from
-// entity_get.worldPosition and from physics raycasts, and a landscape that
-// happens to sit at the origin — as most do — would make the bug invisible
-// until the one project where it does not.
+// ── The ground is the tile landscape ─────────────────────────────────────────
+// Its edits never pass the command gateway: they go through the Landscape
+// mode's edit session (McpTileGround), which is also where undo comes from.
 
 namespace HE::Ed
 {
@@ -110,10 +104,9 @@ struct Terrain
 	Entity            entity = entt::null;
 	TerrainComponent* tc = nullptr;
 	glm::vec3         worldPos{ 0.0f };
-	// A tile landscape. `tc` is null until focusTile has put the edit session's region
-	// under the edit; then `worldPos` is that region's centre in scene space, and
-	// loY / hiY are the world Y a tile can store between.
-	bool              tile = false;
+	// `tc` is null until focusTile has put the edit session's region under the edit;
+	// then `worldPos` is that region's centre in scene space, and loY / hiY are the
+	// world Y a tile can store between.
 	float             loY = std::numeric_limits<float>::lowest();
 	float             hiY = std::numeric_limits<float>::max();
 	bool              ok = false;
@@ -137,44 +130,35 @@ Terrain resolveTerrain(EditorCommands& cmds, const json& args, const McpTileGrou
 	t.entity = entityByUuid(*t.world, uuid);
 	if (t.entity == entt::null) { t.failure = failFor(CmdError::NotFound, uuid); return t; }
 
-	t.tc = t.world->registry().try_get<TerrainComponent>(t.entity);
-	if (!t.tc && t.world->registry().all_of<LandscapeWorldComponent>(t.entity))
+	if (!t.world->registry().all_of<LandscapeWorldComponent>(t.entity))
 	{
-		// The gateway never sees a tile edit, so what it would refuse is refused here.
-		if (mutates && tiles.playing && tiles.playing()) { t.failure = failFor(CmdError::PlayMode, uuid); return t; }
-		// Not "not a landscape": a client told that would go and create a second one.
-		const std::string why = tiles.region && tiles.whyNot
-			? tiles.whyNot()
-			: std::string("Entity '" + uuid + "' is a tile landscape (a streamed pack), and nothing "
-			              "here can reach its tiles. It is edited in the editor's Landscape mode.");
-		if (!why.empty()) { t.failure = failFor(CmdError::InvalidPayload, why); return t; }
-		t.tile = true;
-		t.ok = true;
-		return t;
-	}
-	if (!t.tc)
-	{
+		// A scene of the single landscape is converted when the editor opens it, so a
+		// terrain component met here is one that conversion has not reached yet.
 		t.failure = failFor(CmdError::InvalidPayload,
-		                    "Entity '" + uuid + "' has no terrain component, so it is not "
-		                    "a landscape. Create one in the editor's Landscape mode, or "
-		                    "with entity_create carrying a 'terrain' component.");
+			t.world->registry().all_of<TerrainComponent>(t.entity)
+				? "Entity '" + uuid + "' is a landscape of the old single kind. The editor converts it "
+				  "to a tile landscape when the scene is opened; these tools work on that one."
+				: "Entity '" + uuid + "' is not a landscape. Create one in the editor's "
+				  "Landscape mode; terrain_info lists the ones the scene has.");
 		return t;
 	}
-	// Composed by walking the parent chain, NOT read off worldMatrix — see the
-	// file header.
-	t.worldPos = HE::worldPositionOf(*t.world, t.entity);
+	// The gateway never sees a tile edit, so what it would refuse is refused here.
+	if (mutates && tiles.playing && tiles.playing()) { t.failure = failFor(CmdError::PlayMode, uuid); return t; }
+	const std::string why = tiles.region && tiles.whyNot
+		? tiles.whyNot()
+		: std::string("Entity '" + uuid + "' is a tile landscape (a streamed pack), and nothing "
+		              "here can reach its tiles. It is edited in the editor's Landscape mode.");
+	if (!why.empty()) { t.failure = failFor(CmdError::InvalidPayload, why); return t; }
 	t.ok = true;
 	return t;
 }
 
-// On a tile landscape: the edit session's region is put under `reach` metres around
-// world (wx, wz) and becomes the terrain the handler works on, so the handlers below
-// run the same brush on the same kind of copy for both landscapes. A no-op elsewhere.
+// The edit session's region is put under `reach` metres around world (wx, wz) and
+// becomes the terrain the handler works on: the brushes run on a copy of it.
 // shortcut: single precision from here on, like the brushes themselves (millimetres
 // at 100 km from the origin); compose in double if a tool ever needs better.
 bool focusTile(Terrain& t, const McpTileGround& tiles, double wx, double wz, double reach)
 {
-	if (!t.tile) return true;
 	const glm::dvec3 o = t.world->origin();
 	glm::dvec3 centre(0.0);
 	glm::dvec2 size(0.0);
@@ -209,81 +193,6 @@ std::string nameOf(HorizonWorld& world, Entity e)
 {
 	const auto* n = world.registry().try_get<NameComponent>(e);
 	return n ? n->name : std::string();
-}
-
-// The component state of one entity as the scene format's own JSON. Read back
-// through the ONE serializer rather than described a second time here: a field
-// added to the terrain component appears in this patch the moment it appears in
-// a saved scene, and never one release later.
-json componentsOf(HorizonWorld& world, Entity e)
-{
-	SceneSerializer ser;
-	const std::vector<std::uint8_t> cbor = ser.serializeEntityComponents(world, e);
-	json j = json::from_cbor(cbor, /*strict=*/true, /*allow_exceptions=*/false);
-	return j.is_object() ? j : json::object();
-}
-
-// The resolution the chunk builder will snap to (2ⁿ+1, so LOD0 vertices land on
-// source grid points). Reported by terrain_info so a client is not surprised by
-// a grid step that changes under it the first time it sculpts.
-std::uint32_t snappedResolution(std::uint32_t res)
-{
-	const std::uint32_t r0 = std::clamp(res, 2u, kTerrainMaxResolution);
-	std::uint32_t cells = r0 - 1, p = 1;
-	while (p < cells) p <<= 1;
-	return p + 1;
-}
-
-json vec3Json(const glm::vec3& v) { return json::array({ v.x, v.y, v.z }); }
-
-// ── Writing the edited component back ────────────────────────────────────────
-// The brush ran on a copy; this is what turns that copy into a change the editor
-// made. `patch` is the terrain object the caller already read out of
-// `componentsOf` and modified, so nothing here re-describes the component.
-//
-// The runtime carry-over afterwards is the one write outside the gateway, and
-// the header says why. `heightmapTexture` is deliberately not in it: since the
-// heightmap import gave the editor a way to set it, the scene writer emits it,
-// so it rides through the serializer round-trip with the other authored fields.
-struct CarryOver
-{
-	HE::UUID      weightmapTextureId{};
-	std::uint32_t builtRes = 0;
-	std::uint32_t builtChunksPerSide = 0;
-	bool          fullRebuild = false;   // resolution snap, or no chunk grid yet
-	bool          weightsDirty = false;
-	bool          regionDirty = false;
-	float         minX = 0, minZ = 0, maxX = 0, maxZ = 0;
-};
-
-ToolResult writeBack(EditorCommands& cmds, Terrain& t, json terrainPatch,
-                     const CarryOver& carry, const McpTerrainHooks& hooks)
-{
-	const std::string uuid = uuidOf(*t.world, t.entity);
-	json write = json::object();
-	write["terrain"] = std::move(terrainPatch);
-
-	const Result res = cmds.execute(
-		Command::setComponents(t.entity, json::to_cbor(write)), Origin::External);
-	if (!res.ok()) return failFor(res.error, uuid);
-
-	// The component is a NEW one now — emplace_or_replace built it from the JSON —
-	// so the pointer captured before the command is stale by construction.
-	TerrainComponent* now = t.world->registry().try_get<TerrainComponent>(t.entity);
-	if (!now) return failFor(CmdError::Failed, uuid);
-	t.tc = now;
-
-	now->weightmapTextureId  = carry.weightmapTextureId;
-	now->builtRes            = carry.builtRes;
-	now->builtChunksPerSide  = carry.builtChunksPerSide;
-	now->weightsDirty        = carry.weightsDirty;
-	now->dirty               = carry.fullRebuild;
-	now->regionDirty         = carry.regionDirty;
-	now->dirtyMinX = carry.minX; now->dirtyMaxX = carry.maxX;
-	now->dirtyMinZ = carry.minZ; now->dirtyMaxZ = carry.maxZ;
-
-	if (hooks.regenerate) hooks.regenerate();
-	return ToolResult::ok(json::object());
 }
 
 // terrain_heightmap on a tile landscape. No copy of the ground exists to sample: the
@@ -446,13 +355,12 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 		McpTool t;
 		t.name        = "terrain_info";
 		t.description =
-			"Describe the landscapes in the open scene: world footprint, height grid, "
-			"noise parameters and whether the ground has been sculpted or painted. With "
-			"no argument it lists every one of them, which is how a client learns the "
-			"uuid the other terrain tools take. A streamed tile landscape is listed "
-			"under 'tileLandscapes' and takes the same tools, one editing region (about "
-			"1.9 tiles across) per call. Every coordinate and height on this interface "
-			"is WORLD space.";
+			"Describe the landscapes in the open scene under 'tileLandscapes': the pack, "
+			"the world rectangle, the height range a tile stores and whether these tools "
+			"can edit it right now. With no argument it lists every one of them, which is "
+			"how a client learns the uuid the other terrain tools take. An edit reaches "
+			"one editing region (about 1.9 tiles across) per call. Every coordinate and "
+			"height on this interface is WORLD space.";
 		t.inputSchema = objectSchema(json{
 			{ "uuid", stringProp("Uuid of one landscape entity. Omit to describe all "
 			                     "of them.") },
@@ -461,91 +369,15 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			HorizonWorld* world = c->world();
 			if (!world) return failFor(CmdError::NoWorld, {});
 
-			std::vector<Entity> subjects, tileSubjects;
+			std::vector<Entity> tileSubjects;
 			if (hasArg(args, "uuid"))
 			{
 				const Terrain r = resolveTerrain(*c, args, h->tiles, /*mutates=*/false);
 				if (!r.ok) return r.failure;
-				if (r.tile) tileSubjects.push_back(r.entity);
-				else        subjects.push_back(r.entity);
-			}
-			else
-			{
-				// Collected first, walked second — the same rule the entity tools
-				// follow: reading components creates component storage, and adding
-				// pools to the registry while iterating one of them is a crash.
-				for (auto e : world->registry().view<TerrainComponent>())
-					subjects.push_back(e);
+				tileSubjects.push_back(r.entity);
 			}
 
-			json list = json::array();
-			for (Entity e : subjects)
-			{
-				const auto& tc = world->registry().get<TerrainComponent>(e);
-				const glm::vec3 wp = HE::worldPositionOf(*world, e);
-				const std::uint32_t res = std::clamp(tc.resolution, 2u, kTerrainMaxResolution);
-
-				// Over the WHOLE field, which is the master heightfield the chunks
-				// are built from — sculpted heights when they exist, the fBm
-				// otherwise, flat when the seed is 0.
-				const std::vector<float> field = computeTerrainHeightField(tc);
-				float mn = 0.0f, mx = 0.0f;
-				if (!field.empty())
-				{
-					mn = *std::min_element(field.begin(), field.end());
-					mx = *std::max_element(field.begin(), field.end());
-				}
-
-				json j{
-					{ "uuid",          uuidOf(*world, e) },
-					{ "name",          nameOf(*world, e) },
-					{ "worldPosition", vec3Json(wp) },
-					{ "sizeX",         tc.sizeX },
-					{ "sizeZ",         tc.sizeZ },
-					{ "resolution",    res },
-					// World XZ rectangle the landscape covers. A brush position
-					// outside it changes nothing, so this is the first thing to
-					// check when a sculpt reports changed = 0.
-					{ "bounds", json{
-						{ "minX", wp.x - tc.sizeX * 0.5f },
-						{ "maxX", wp.x + tc.sizeX * 0.5f },
-						{ "minZ", wp.z - tc.sizeZ * 0.5f },
-						{ "maxZ", wp.z + tc.sizeZ * 0.5f } } },
-					{ "gridStep",   json::array({ tc.sizeX / static_cast<float>(res - 1),
-					                              tc.sizeZ / static_cast<float>(res - 1) }) },
-					{ "heightRange", json::array({ wp.y + mn, wp.y + mx }) },
-					{ "sculpted",   tc.sculptHeights.size() ==
-					                static_cast<size_t>(res) * res },
-					{ "heightScale", tc.heightScale },
-					{ "seed",        tc.seed },
-					{ "octaves",     tc.octaves },
-					{ "frequency",   tc.frequency },
-					{ "lacunarity",  tc.lacunarity },
-					{ "gain",        tc.gain },
-					{ "uvTiling",    tc.uvTiling },
-					{ "lodDistanceScale", tc.lodDistanceScale },
-					// Visual only: the heights above (and collision) do not
-					// include the displacement.
-					{ "tessellationFactor",   tc.tessellationFactor },
-					{ "displacementStrength", tc.displacementStrength },
-					{ "painted",    !tc.layerWeights.empty() },
-					{ "weightRes",   tc.weightRes },
-					// The mean layer mix over the whole landscape, normalised,
-					// one entry per layer (eight). Unpainted reads as
-					// [1, 0, …], which is what the shader falls back to.
-					{ "layerAverage", json(std::vector<float>(std::begin(tc.avgLayerWeights),
-					                                          std::end(tc.avgLayerWeights))) },
-				};
-				// Only when it is a surprise. The chunk builder snaps the grid to
-				// 2ⁿ+1 the first time it runs, resampling the heights — a client
-				// that measured its grid step at 128 would find it moved.
-				if (const std::uint32_t snap = snappedResolution(res); snap != res)
-					j["resolutionSnapsTo"] = snap;
-				list.push_back(std::move(j));
-			}
-
-			// The tile landscapes of the scene (a streamed pack, LandscapeWorldComponent): listed so a client sees that the
-			// scene HAS ground, and does not create a second landscape because 'terrains' came back empty.
+			// The tile landscapes of the scene (a streamed pack, LandscapeWorldComponent).
 			json tiles = json::array();
 			{
 				if (!hasArg(args, "uuid"))
@@ -579,11 +411,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				}
 			}
 
-			return ToolResult::ok(json{
-				{ "terrains", std::move(list) },
-				{ "count",    static_cast<int>(subjects.size()) },   // of 'terrains'
-				{ "tileLandscapes", std::move(tiles) },
-			});
+			return ToolResult::ok(json{ { "tileLandscapes", std::move(tiles) } });
 		};
 		registry.add(std::move(t));
 	}
@@ -599,7 +427,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			"with Z as the outer axis: heights[row * samples + column], row 0 at minZ, "
 			"column 0 at minX. Feed a value straight back to terrain_sculpt with "
 			"op 'set'. The grid is capped, so a full landscape comes back as a coarse "
-			"survey; narrow the rectangle to look closely. On a tile landscape 'source' "
+			"survey; narrow the rectangle to look closely. 'source' "
 			"says where the numbers come from: 'tiles' (exact, a rectangle that fits one "
 			"editing region), 'coarse' (the 32 m far heights around the editor camera) or "
 			"'mixed'; a point outside what is loaded is null.";
@@ -618,66 +446,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 		t.handler = [c, h](const json& args) -> ToolResult {
 			const Terrain r = resolveTerrain(*c, args, h->tiles, /*mutates=*/false);
 			if (!r.ok) return r.failure;
-			if (r.tile) return tileHeightmap(r, h->tiles, args);
-			const TerrainComponent& tc = *r.tc;
-
-			const float bMinX = r.worldPos.x - tc.sizeX * 0.5f;
-			const float bMaxX = r.worldPos.x + tc.sizeX * 0.5f;
-			const float bMinZ = r.worldPos.z - tc.sizeZ * 0.5f;
-			const float bMaxZ = r.worldPos.z + tc.sizeZ * 0.5f;
-
-			float minX = static_cast<float>(numArg(args, "minX", bMinX));
-			float maxX = static_cast<float>(numArg(args, "maxX", bMaxX));
-			float minZ = static_cast<float>(numArg(args, "minZ", bMinZ));
-			float maxZ = static_cast<float>(numArg(args, "maxZ", bMaxZ));
-			if (minX > maxX) std::swap(minX, maxX);
-			if (minZ > maxZ) std::swap(minZ, maxZ);
-			// Clamped rather than refused: "give me the ground around the player"
-			// legitimately reaches over the edge, and a refusal there would make the
-			// tool unusable near a border. The rect that was actually read comes
-			// back in the result, so nothing is hidden.
-			minX = std::clamp(minX, bMinX, bMaxX); maxX = std::clamp(maxX, bMinX, bMaxX);
-			minZ = std::clamp(minZ, bMinZ, bMaxZ); maxZ = std::clamp(maxZ, bMinZ, bMaxZ);
-
-			const int n = std::clamp(intArg(args, "samples", 33), 2, 128);
-
-			// A degenerate rect (a line, or a request entirely off the landscape
-			// that clamped to zero width) still samples: every column then reads
-			// the same X, which is a legal question about a cross-section.
-			const float stepX = (n > 1) ? (maxX - minX) / static_cast<float>(n - 1) : 0.0f;
-			const float stepZ = (n > 1) ? (maxZ - minZ) / static_cast<float>(n - 1) : 0.0f;
-
-			json heights = json::array();
-			float mn = std::numeric_limits<float>::max();
-			float mx = std::numeric_limits<float>::lowest();
-			for (int zi = 0; zi < n; ++zi)
-			{
-				const float wz = minZ + static_cast<float>(zi) * stepZ;
-				for (int xi = 0; xi < n; ++xi)
-				{
-					const float wx = minX + static_cast<float>(xi) * stepX;
-					// terrainHeightAt takes terrain-LOCAL XZ and returns a local Y.
-					const float y = r.worldPos.y +
-						terrainHeightAt(tc, wx - r.worldPos.x, wz - r.worldPos.z);
-					heights.push_back(y);
-					mn = std::min(mn, y);
-					mx = std::max(mx, y);
-				}
-			}
-
-			return ToolResult::ok(json{
-				{ "uuid",    uuidOf(*r.world, r.entity) },
-				{ "samples", n },
-				{ "rect", json{ { "minX", minX }, { "maxX", maxX },
-				                { "minZ", minZ }, { "maxZ", maxZ } } },
-				{ "step",    json::array({ stepX, stepZ }) },
-				// Where heights[0] was read, so a client can map an index back to a
-				// world position without re-deriving the step.
-				{ "origin",  json::array({ minX, minZ }) },
-				{ "min",     heights.empty() ? 0.0f : mn },
-				{ "max",     heights.empty() ? 0.0f : mx },
-				{ "heights", std::move(heights) },
-			});
+			return tileHeightmap(r, h->tiles, args);
 		};
 		registry.add(std::move(t));
 	}
@@ -692,8 +461,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			"roughen. Full strength inside `radius`, fading linearly across `falloff`. "
 			"Undoable in the editor like any other change. Read the result back with "
 			"terrain_heightmap — a dab that landed outside the landscape reports "
-			"changed 0 rather than failing (on a tile landscape, a dab off the world or "
-			"wider than one editing region is refused with a sentence).";
+			"changed 0 rather than failing; a dab off the world or wider than one "
+			"editing region is refused with a sentence.";
 		t.inputSchema = objectSchema(json{
 			{ "uuid",   stringProp("Uuid of the landscape, from terrain_info.") },
 			{ "x",      numberProp("World X of the brush centre.") },
@@ -757,13 +526,9 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				? static_cast<float>(numArg(args, "height", 0.0)) - r.worldPos.y
 				: static_cast<float>(numArg(args, "amount", 1.0));
 
-			// The brush runs on a COPY: the world is only written through the
-			// gateway, and a refused command must leave nothing behind.
+			// The brush runs on a COPY: a dab that changes nothing must leave nothing
+			// behind, and the region takes the result as one undo step.
 			TerrainComponent work = *r.tc;
-			const HE::UUID      keepWeightmap = work.weightmapTextureId;
-			const std::uint32_t keepBuiltRes  = work.builtRes;
-			const std::uint32_t keepBuiltCps  = work.builtChunksPerSide;
-			const bool          wasDirty      = work.dirty;
 			work.dirty = false;   // ensureHeights sets it again if it snaps the grid
 
 			const TerrainSculpt::Result sr = TerrainSculpt::apply(
@@ -793,7 +558,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			}
 
 			// Nothing moved — off the landscape, or an amount of zero. Reported as a
-			// success with changed 0 rather than pushed through the gateway: an undo
+			// success with changed 0 rather than made a step of the undo history: an undo
 			// entry for a change that did not happen is an undo step that appears to
 			// do nothing when a human presses it.
 			if (sr.changed == 0)
@@ -801,38 +566,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				result["regenerated"] = false;
 				return ToolResult::ok(std::move(result));
 			}
-			if (r.tile)
-			{
-				tileStep(r, h->tiles, "Sculpt Landscape", std::move(work));
-				result["regenerated"] = true;   // the tiles rebuild what is made from them
-				return ToolResult::ok(std::move(result));
-			}
-
-			json terrain = componentsOf(*r.world, r.entity)["terrain"];
-			if (!terrain.is_object())
-				return failFor(CmdError::Failed, uuid);
-			terrain["resolution"] = work.resolution;
-			terrain["sculptHeightsB64"] = SceneSerializer::encodeBase64(
-				reinterpret_cast<const std::uint8_t*>(work.sculptHeights.data()),
-				work.sculptHeights.size() * sizeof(float));
-
-			CarryOver carry;
-			carry.weightmapTextureId = keepWeightmap;
-			carry.builtRes           = keepBuiltRes;
-			carry.builtChunksPerSide = keepBuiltCps;
-			// A grid that was never built, or one whose resolution just snapped, has
-			// to be rebuilt whole; anything else is the handful of chunks under the
-			// brush.
-			carry.fullRebuild  = wasDirty || work.dirty || keepBuiltRes == 0;
-			carry.weightsDirty = false;
-			carry.regionDirty  = work.regionDirty;
-			carry.minX = work.dirtyMinX; carry.maxX = work.dirtyMaxX;
-			carry.minZ = work.dirtyMinZ; carry.maxZ = work.dirtyMaxZ;
-
-			const ToolResult wb = writeBack(*c, r, std::move(terrain), carry, *h);
-			if (wb.isError) return wb;
-
-			result["regenerated"] = static_cast<bool>(h->regenerate);
+			tileStep(r, h->tiles, "Sculpt Landscape", std::move(work));
+			result["regenerated"] = true;   // the tiles rebuild what is made from them
 			return ToolResult::ok(std::move(result));
 		};
 		registry.add(std::move(t));
@@ -983,10 +718,6 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 
 			// On a COPY, for the same reason as terrain_sculpt.
 			TerrainComponent work = *r.tc;
-			const HE::UUID      keepWeightmap = work.weightmapTextureId;
-			const std::uint32_t keepBuiltRes  = work.builtRes;
-			const std::uint32_t keepBuiltCps  = work.builtChunksPerSide;
-			const bool          wasDirty      = work.dirty;
 			work.dirty = false;   // ensureHeights sets it again if it snaps the grid
 
 			const TerrainGenerate::Result gr = TerrainGenerate::mountain(work, area, p);
@@ -1037,36 +768,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				result["regenerated"] = false;
 				return ToolResult::ok(std::move(result));
 			}
-			if (r.tile)
-			{
-				tileStep(r, h->tiles, "Generate Mountain", std::move(work));
-				result["regenerated"] = true;
-				return ToolResult::ok(std::move(result));
-			}
-
-			json terrain = componentsOf(*r.world, r.entity)["terrain"];
-			if (!terrain.is_object())
-				return failFor(CmdError::Failed, uuid);
-			terrain["resolution"] = work.resolution;
-			terrain["sculptHeightsB64"] = SceneSerializer::encodeBase64(
-				reinterpret_cast<const std::uint8_t*>(work.sculptHeights.data()),
-				work.sculptHeights.size() * sizeof(float));
-
-			CarryOver carry;
-			carry.weightmapTextureId = keepWeightmap;
-			carry.builtRes           = keepBuiltRes;
-			carry.builtChunksPerSide = keepBuiltCps;
-			// The region is the area's bounding box, which TerrainGenerate set.
-			carry.fullRebuild  = wasDirty || work.dirty || keepBuiltRes == 0;
-			carry.weightsDirty = false;
-			carry.regionDirty  = work.regionDirty;
-			carry.minX = work.dirtyMinX; carry.maxX = work.dirtyMaxX;
-			carry.minZ = work.dirtyMinZ; carry.maxZ = work.dirtyMaxZ;
-
-			const ToolResult wb = writeBack(*c, r, std::move(terrain), carry, *h);
-			if (wb.isError) return wb;
-
-			result["regenerated"] = static_cast<bool>(h->regenerate);
+			tileStep(r, h->tiles, "Generate Mountain", std::move(work));
+			result["regenerated"] = true;   // the tiles rebuild what is made from them
 			return ToolResult::ok(std::move(result));
 		};
 		registry.add(std::move(t));
@@ -1130,10 +833,6 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			if (!focusTile(r, h->tiles, wx, wz, radius + falloff)) return r.failure;
 
 			TerrainComponent work = *r.tc;
-			const HE::UUID      keepWeightmap = work.weightmapTextureId;
-			const std::uint32_t keepBuiltRes  = work.builtRes;
-			const std::uint32_t keepBuiltCps  = work.builtChunksPerSide;
-			const bool          wasDirty      = work.dirty;
 
 			const std::vector<std::uint8_t> before  = work.layerWeights;
 			const std::vector<std::uint8_t> before2 = work.layerWeights2;
@@ -1196,44 +895,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				return ToolResult::ok(std::move(result));
 			}
 			result["changed"] = true;
-			if (r.tile)
-			{
-				tileStep(r, h->tiles, "Paint Landscape", std::move(work));
-				result["regenerated"] = true;
-				return ToolResult::ok(std::move(result));
-			}
-
-			json terrain = componentsOf(*r.world, r.entity)["terrain"];
-			if (!terrain.is_object())
-				return failFor(CmdError::Failed, uuid);
-			terrain["weightRes"] = work.weightRes;
-			terrain["layerWeightsB64"] = SceneSerializer::encodeBase64(
-				work.layerWeights.data(), work.layerWeights.size());
-			if (work.layerWeights2.size() == work.layerWeights.size())
-			{
-				terrain["layerWeights2B64"] = SceneSerializer::encodeBase64(
-					work.layerWeights2.data(), work.layerWeights2.size());
-				if (work.layerWeights3.size() == work.layerWeights.size())
-					terrain["layerWeights3B64"] = SceneSerializer::encodeBase64(
-						work.layerWeights3.data(), work.layerWeights3.size());
-			}
-
-			CarryOver carry;
-			// The texture is REPLACED in place when its uuid survives, and registered
-			// afresh when it does not — carrying it over is what keeps a hundred
-			// paint calls from leaving a hundred abandoned textures behind.
-			carry.weightmapTextureId = keepWeightmap;
-			carry.builtRes           = keepBuiltRes;
-			carry.builtChunksPerSide = keepBuiltCps;
-			carry.fullRebuild        = wasDirty || keepBuiltRes == 0;
-			carry.weightsDirty       = true;
-			// Paint changes no heights, so no chunk mesh has to be rebuilt at all.
-			carry.regionDirty        = false;
-
-			const ToolResult wb = writeBack(*c, r, std::move(terrain), carry, *h);
-			if (wb.isError) return wb;
-
-			result["regenerated"] = static_cast<bool>(h->regenerate);
+			tileStep(r, h->tiles, "Paint Landscape", std::move(work));
+			result["regenerated"] = true;   // the tiles rebuild what is made from them
 			return ToolResult::ok(std::move(result));
 		};
 		registry.add(std::move(t));
@@ -1242,9 +905,8 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 	// ── terrain_lake ─────────────────────────────────────────────────────────
 	// The Spline panel's Lake section and the Water panel's To Lake button for a
 	// client. The registry's water.* rows are exec rows and MCP does not call
-	// those (they write the world without undo); this one runs on a COPY of the
-	// landscape and goes back through the gateway, so it is one undo step like
-	// terrain_sculpt. The lake is identified by its spline: draw a closed one with
+	// those (they write the world without undo); this one is one step of the
+	// edit session's undo history, like terrain_sculpt. The lake is identified by its spline: draw a closed one with
 	// entity_create (a 'spline' component with controlPoints and closed: true),
 	// then call this with action 'create'.
 	{
@@ -1259,8 +921,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			"is identified by its spline. "
 			"Actions: 'create' (default) makes the lake — with 'level' (WORLD Y) the "
 			"surface stands there, without it at the lowest ground under the outline "
-			"plus 'above'; give 'body' to turn an existing painted pond into this "
-			"spline's lake instead of making new water. 'reshape' lays the water along "
+			"plus 'above'. 'reshape' lays the water along "
 			"the spline's CURRENT points (the editor also does this by itself every "
 			"frame; water painted with the brush stays, the ground is never touched). "
 			"'dig' digs the bed again under the current outline. 'level' moves the "
@@ -1285,10 +946,6 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 			                       "— inward down to the bed, outward back up to the old ground, both "
 			                       "from the water's level right on the outline. Default 4. 0 is a hard "
 			                       "edge (the full depth right up to the outline).") },
-			{ "body",   json{ { "type", "integer" },
-			                  { "description", "create: the number of a painted pond on this landscape to "
-			                                   "turn into this spline's lake (its level is kept). Omit to "
-			                                   "make new water." } } },
 		}, { "uuid", "spline" });
 		t.mutates = true;
 		t.handler = [c, h](const json& args) -> ToolResult {
@@ -1329,151 +986,7 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 				return failFor(CmdError::InvalidPayload,
 				               "That spline already is a lake. Move its points to reshape it, or use action 'dig' / 'level'.");
 
-			if (r.tile) return tileLake(r, h->tiles, sp, splineUuid, action, args);
-
-			// Everything runs on a copy: the world is only written through the gateway.
-			TerrainComponent work = *r.tc;
-			const HE::UUID      keepWeightmap = work.weightmapTextureId;
-			const std::uint32_t keepBuiltRes  = work.builtRes;
-			const std::uint32_t keepBuiltCps  = work.builtChunksPerSide;
-			const bool          wasDirty      = work.dirty;
-			work.dirty = false;   // ensureHeights sets it again if it snaps the grid
-
-			const std::string uuid = uuidOf(*r.world, r.entity);
-			json result{ { "uuid", uuid }, { "spline", splineUuid }, { "action", action } };
-			std::uint32_t groundChanged = 0;
-			bool changed = false;
-			std::uint16_t body = link.body;
-
-			if (action == "create")
-			{
-				L::Params p;
-				p.levelFromGround = !hasArg(args, "level");
-				p.levelOffset     = static_cast<float>(numArg(args, "above", 0.0));
-				p.level           = static_cast<float>(numArg(args, "level", 0.0)) - r.worldPos.y;
-				p.dig             = boolArg(args, "dig", true);
-				p.depth           = static_cast<float>(numArg(args, "depth", 2.0));
-				p.bank            = static_cast<float>(numArg(args, "bank", 4.0));
-				if (!std::isfinite(p.level) || !std::isfinite(p.levelOffset) ||
-				    !std::isfinite(p.depth) || !std::isfinite(p.bank) || p.depth < 0.0f || p.bank < 0.0f)
-					return failFor(CmdError::InvalidPayload,
-					               "'level', 'above', 'depth' and 'bank' must be numbers; 'depth' and 'bank' must not be negative.");
-
-				const L::Plan plan = L::plan(*r.world, r.entity, sp, p);
-				if (!plan.error.empty()) return failFor(CmdError::InvalidPayload, plan.error);
-
-				if (hasArg(args, "body"))
-				{
-					const int pond = intArg(args, "body", 0);
-					if (pond <= 0 || pond > 65535 || !work.water.findBody(static_cast<std::uint16_t>(pond)))
-						return failFor(CmdError::InvalidPayload,
-						               "'body' is not a body of water on this landscape. api_water_bodyAt "
-						               "tells which body a point is in.");
-					body = static_cast<std::uint16_t>(pond);
-					if (work.water.findBody(body)->fromSpline())
-						return failFor(CmdError::InvalidPayload, "That body already is a lake.");
-					if (!L::adopt(work, body, plan.spline, plan.polygon).ok)
-						return failFor(CmdError::InvalidPayload, "The outline could not be given to that pond.");
-					if (p.dig)
-					{
-						const TerrainSculpt::Result sr = L::dig(work, body, p.depth, p.bank);
-						groundChanged = sr.changed;
-					}
-					result["level"] = r.worldPos.y + work.water.findBody(body)->level;
-				}
-				else
-				{
-					const L::Created made = L::apply(work, plan, p);
-					if (!made.ok) return failFor(CmdError::InvalidPayload, made.error);
-					body = made.body;
-					groundChanged = made.ground;
-					result["level"] = r.worldPos.y + made.level;
-				}
-				changed = true;
-			}
-			else if (action == "reshape")
-			{
-				std::vector<glm::vec2> poly;
-				if (!L::polygonOf(*r.world, sp, r.entity, poly))
-					return failFor(CmdError::InvalidPayload,
-					               "The spline is not a closed shape of at least three points right now.");
-				// follow, not the bare reshape: a lake that digs its own bed takes it
-				// along, as the editor's own sync does (Thema 188 Schritt 2).
-				const HE::water::Result rs = L::follow(work, body, poly);
-				if (!rs.ok) return failFor(CmdError::InvalidPayload, "The outline lies outside the landscape.");
-				changed = rs.changed > 0 || work.water.findBody(body)->polygon != r.tc->water.findBody(body)->polygon;
-				result["cellsChanged"] = static_cast<int>(rs.changed);
-			}
-			else if (action == "dig")
-			{
-				const float depth = static_cast<float>(numArg(args, "depth", 2.0));
-				const float bank  = static_cast<float>(numArg(args, "bank", 4.0));
-				if (!std::isfinite(depth) || !std::isfinite(bank) || depth < 0.0f || bank < 0.0f)
-					return failFor(CmdError::InvalidPayload, "'depth' and 'bank' must be numbers and not negative.");
-				const TerrainSculpt::Result sr = L::dig(work, body, depth, bank);
-				if (!sr.ok) return failFor(CmdError::InvalidPayload, "The lake has no outline to dig under.");
-				groundChanged = sr.changed;
-				changed = sr.changed > 0;
-			}
-			else if (action == "level")
-			{
-				if (!hasArg(args, "level"))
-					return failFor(CmdError::InvalidPayload, "action 'level' needs 'level': the WORLD Y of the surface.");
-				const float local = static_cast<float>(numArg(args, "level", 0.0)) - r.worldPos.y;
-				if (!HE::water::setLevel(work, body, local))
-					return failFor(CmdError::InvalidPayload, "'level' must be a number.");
-				changed = work.water.findBody(body)->level != r.tc->water.findBody(body)->level;
-			}
-			else   // remove
-			{
-				HE::water::removeBody(work, body);
-				changed = true;
-			}
-
-			result["body"]    = static_cast<int>(body);
-			result["ground"]  = static_cast<int>(groundChanged);
-			if (action != "remove")
-				if (const HE::water::Body* b = work.water.findBody(body))
-				{
-					result["wetCells"] = static_cast<int>(work.water.wetCells(body));
-					result["level"]    = r.worldPos.y + b->level;
-				}
-			result["changed"] = changed || groundChanged > 0;
-
-			// Nothing moved: a success, and no undo step for it.
-			if (!changed && groundChanged == 0)
-			{
-				result["regenerated"] = false;
-				return ToolResult::ok(std::move(result));
-			}
-
-			// The edited copy as the scene format would write it: one serializer, so a
-			// field added to the landscape or its water appears here with no change.
-			json terrain;
-			{
-				HorizonWorld scratch;
-				const Entity se = scratch.createEntity("Landscape");
-				scratch.registry().emplace<TerrainComponent>(se, work);
-				terrain = componentsOf(scratch, se)["terrain"];
-			}
-			if (!terrain.is_object())
-				return failFor(CmdError::Failed, uuid);
-
-			CarryOver carry;
-			carry.weightmapTextureId = keepWeightmap;
-			carry.builtRes           = keepBuiltRes;
-			carry.builtChunksPerSide = keepBuiltCps;
-			carry.fullRebuild  = wasDirty || work.dirty || keepBuiltRes == 0;
-			carry.weightsDirty = false;
-			carry.regionDirty  = work.regionDirty;
-			carry.minX = work.dirtyMinX; carry.maxX = work.dirtyMaxX;
-			carry.minZ = work.dirtyMinZ; carry.maxZ = work.dirtyMaxZ;
-
-			const ToolResult wb = writeBack(*c, r, std::move(terrain), carry, *h);
-			if (wb.isError) return wb;
-
-			result["regenerated"] = static_cast<bool>(h->regenerate);
-			return ToolResult::ok(std::move(result));
+			return tileLake(r, h->tiles, sp, splineUuid, action, args);
 		};
 		registry.add(std::move(t));
 	}
