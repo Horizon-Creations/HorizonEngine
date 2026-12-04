@@ -466,7 +466,7 @@ The old path is NOT removed: the tile ground costs 1.9 to 2.9 times the old G-bu
   world, a 'set' height outside the tile range. Coordinates are scene space (the floating origin is taken off).
 - **Water queries** (`WaterQuery.cpp` `refresh`): the runtime's water region is one more landscape in the `WaterIndex`
   under the tile world's entity, so buoyancy, `World.Water.surfaceAt / depthAt / flowAt`, obstacle foam and the
-  underwater camera see tile water. `LandscapeWorldProxies.h`'s "NOT here" note on buoyancy is out of date on that point.
+  underwater camera see tile water.
 - **Script API** (`EngineApi.cpp` water section, comment in `EngineApi.h` "TILE WORLD"): `bodyAt / levelAt / lakeSpline /
   wetCells` read the region (`waterOf`); every writing row is refused on a tile world with a log line (`landOf`, `tileLake`).
 - **Decided:** scripts do not write a tile world's water. A write would land in the editor's edit overlay (in play mode
