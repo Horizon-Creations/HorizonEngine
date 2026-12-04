@@ -204,6 +204,10 @@ public:
 	// that everything built from a tile (ground bodies, foliage, navigation, water sheets) is built again from the new one.
 	void endStroke();
 
+	// The world's water table replaced as one undo step (inside a stroke: part of it): a body's settings, the shore clipping, a
+	// lake detached from its spline, every body gone. The tiles' water cells are not touched.
+	void setWaterTable(LandscapeWaterTable table);
+
 	bool canUndo() const { return m_undoAt > 0; }
 	bool canRedo() const { return m_undoAt < m_steps.size(); }
 	bool undo();
@@ -216,7 +220,15 @@ public:
 
 private:
 	struct Change { LandscapeTileKey key; LandscapeTilePtr before, after; };   // before null: the tile was not edited yet
-	using Step = std::vector<Change>;
+	// A step is the tiles a stroke changed and, when it changed the water table (a body made, a lake's link, a setting), the table
+	// before and after (the runtime's water is made again from a table that is another object: LandscapeWater::update).
+	struct Step
+	{
+		std::vector<Change> tiles;
+		bool water = false;
+		LandscapeWaterTable waterBefore, waterAfter;
+		bool empty() const { return tiles.empty() && !water; }
+	};
 	void apply(const std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& tiles, bool finish);
 	LandscapeTilePtr read(LandscapeTileKey key) const;
 
@@ -225,6 +237,7 @@ private:
 	LandscapeRegionTerrain m_region;
 	mutable std::map<std::pair<int, int>, LandscapeTilePtr> m_tiles;   // the region's tiles as they are now: a dab compares against these, not against a fresh load
 	int   m_n = 0;
+	std::vector<uint16_t> m_regionBodies;   // the bodies the region had when it was assembled: one that is gone at commit() was removed
 	LandscapeTileTerrainParams m_params;
 	bool  m_inStroke = false;
 	Step  m_stroke;

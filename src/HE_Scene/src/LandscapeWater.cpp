@@ -51,6 +51,8 @@ void LandscapeWater::clear()
 	m_region.reset();
 	m_building = false;
 	m_wantOrigin = { -1, -1 };
+	m_usedTiles.clear();
+	m_usedTable = nullptr;
 	std::lock_guard<std::mutex> lock(m_shared->mutex);
 	m_shared->done.clear();
 }
@@ -109,7 +111,18 @@ void LandscapeWater::update(const LandscapeStore& store, const glm::dvec3& camer
 		inner = cx >= current.x + 1 && cx <= current.x + n - 2 && cz >= current.z + 1 && cz <= current.z + n - 2;
 	LandscapeTileKey target = desired;
 	if (have && currentN == n && (inner || desired == current)) target = current;
-	if (have && target == current && currentN == n) return;   // nothing to do: the region (built or in flight) is the right one
+	bool stale = false;   // an edit since the region was made (only looked at once nothing is in flight)
+	if (m_region && !m_building && target == current && currentN == n && m_usedTiles.size() == static_cast<size_t>(n) * n)
+	{
+		stale = table != m_usedTable;
+		for (int j = 0; j < n && !stale; ++j)
+			for (int i = 0; i < n && !stale; ++i)
+			{
+				const auto now = store.tile({ target.x + i, target.z + j });
+				stale = now && now != m_usedTiles[static_cast<size_t>(j) * n + i];   // null: being loaded again, wait for it
+			}
+	}
+	if (have && target == current && currentN == n && !stale) return;   // nothing to do: the region (built or in flight) is the right one
 
 	if (m_hasFailed && target == m_failedOrigin) return;     // that request failed; the camera has to move on before it is tried again
 	m_hasFailed = m_hasFailed && target == m_failedOrigin;
@@ -124,6 +137,8 @@ void LandscapeWater::update(const LandscapeStore& store, const glm::dvec3& camer
 		}
 
 	m_job.cancel();   // a build for an older region that has not started never does
+	m_usedTiles = tiles;
+	m_usedTable = table;
 	m_ticket = m_nextRevision++;
 	m_wantOrigin = target;
 	m_building = true;

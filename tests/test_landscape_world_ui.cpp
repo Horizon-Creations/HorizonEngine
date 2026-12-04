@@ -972,3 +972,74 @@ TEST_CASE("landscape mode on tiles: Mountain's seed and Rectangle shape, the Fol
 	world.setLandscapeRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
 }
+
+TEST_CASE("landscape mode on tiles: the water table stands in as a terrain for the bodies panel; what the panel changed is one step, nothing changed is none")
+{
+	Harness h;
+	const fs::path dir = tempDir("waterstandin");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 2;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "standin.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+
+	HE::LandscapeWaterTable table;
+	HE::LandscapeWaterBody lake;
+	lake.id = 3;
+	lake.level = 12.5f;
+	lake.polygon = { { 9000.25, 100.0 }, { 9100.25, 100.0 }, { 9050.25, 200.0 } };   // far out: a float would round it
+	table.bodies.push_back(lake);
+	rt.edits()->setWaterTable(table);
+
+	// Nothing touched: no step, the same table.
+	TerrainComponent tc;
+	REQUIRE(LWT::waterStandIn(tc));
+	REQUIRE(tc.water.bodies.size() == 1);
+	CHECK(tc.water.bodies[0].level == doctest::Approx(12.5f));
+	const uint64_t start = LWT::editPosition();
+	const HE::LandscapeWaterTable* was = rt.edits()->water();
+	LWT::waterStandInDone(tc);
+	CHECK(LWT::editPosition() == start);
+	CHECK(rt.edits()->water() == was);
+
+	// A body's switch and the field's setting: one step, the outline keeps its doubles, and undo takes it back.
+	REQUIRE(LWT::waterStandIn(tc));
+	tc.water.bodies[0].physics.enabled = false;
+	tc.water.clipToGround = false;
+	LWT::waterStandInDone(tc);
+	CHECK(LWT::editPosition() == start + 1);
+	REQUIRE(rt.edits()->water()->find(3));
+	CHECK(!rt.edits()->water()->find(3)->physics.enabled);
+	CHECK(!rt.edits()->water()->clipToGround);
+	CHECK(rt.edits()->water()->find(3)->polygon[0].x == 9000.25);
+	LWT::moveEditTo(start);
+	CHECK(rt.edits()->water()->find(3)->physics.enabled);
+	CHECK(rt.edits()->water()->clipToGround);
+
+	// A stand-in made before someone else wrote the table is stale and writes nothing.
+	REQUIRE(LWT::waterStandIn(tc));
+	tc.water.bodies.clear();
+	rt.edits()->setWaterTable(table);
+	LWT::waterStandInDone(tc);
+	CHECK(rt.edits()->water()->find(3));
+
+	// Clear All Water: the row leaves the table.
+	REQUIRE(LWT::waterStandIn(tc));
+	tc.water.bodies.clear();
+	LWT::waterStandInDone(tc);
+	CHECK(rt.edits()->water()->bodies.empty());
+
+	LWT::setRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}

@@ -1379,6 +1379,398 @@ void sculptInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot,
 #endif // HE_IMGUI_ENABLED
 }
 
+// The Water tab below the brush: the landscape's grid and tessellation switch, the bodies (To Lake / Select Spline /
+// Detach, what each does to a body in it, how it looks from below) and Clear All Water. One panel for both grounds:
+// `tc` is a landscape's own terrain, or (`tiles`) a stand-in that holds a tile world's bodies from its water table and
+// no cells; the caller writes what changed back (LandscapeWorldTools' Water tab).
+void drawWaterBodies(AppContext& ctx, TerrainComponent& tc, Entity terrainEnt, bool tiles)
+{
+    namespace WF = HE::water;
+    HE::Ed::Help::Scope helpScope("Landscape");   // the tile world's tab has a scope of its own; these rows are the Landscape's
+    // The grid's resolution is the single landscape's: a tile's water raster comes with the pack.
+    if (!tiles)
+    {
+        // The grid the water lives on: cells per side over the whole
+        // landscape. A drag like the weightmap's, applied when the field is
+        // let go rather than per step - a resample per step would blur the
+        // shape - as one undo step.
+        sectionLabel("Water Grid");
+        {
+            int wres = s_waterResEditing ? s_waterResEdit : static_cast<int>(tc.water.res);
+            rowLabel("Resolution");
+            if (ImGui::DragInt("##water_res", &wres, 1.0f, 32, 2048))
+            {
+                s_waterResEdit    = wres;
+                s_waterResEditing = true;
+            }
+            EditorWidgets::helpForLabel("Resolution##water");
+            if (ImGui::IsItemDeactivatedAfterEdit() && s_waterResEditing)
+            {
+                s_waterResEditing = false;
+                const uint32_t want = static_cast<uint32_t>(std::clamp(s_waterResEdit, 32, 2048));
+                if (want != tc.water.res)
+                {
+                    if (ctx.undoSys) ctx.undoSys->snapshotNow("Water Grid");
+                    WF::setResolution(tc, want);
+                }
+            }
+        }
+        dimText("%.1f m per cell", tc.sizeX / static_cast<float>(std::max(1u, tc.water.res)));
+    }
+
+    // The water's waves as real geometry (GPU tessellation of the engine water material's
+    // Static Switch "Tessellation"): a landscape-wide switch, like the shore clipping.
+    {
+        bool tess = tc.water.tessellation;
+        if (rowCheckbox("Tessellation##water", &tess))
+        {
+            if (ctx.undoSys) ctx.undoSys->snapshotNow("Water Tessellation");
+            tc.water.tessellation = tess;
+        }
+        EditorWidgets::helpForLabel("Tessellation##water");
+        // Its own line: beside the box it would follow the box's hidden label.
+        dimText("Per-body height and coast fade: Tessellated Waves, below.");
+    }
+
+    ImGui::Spacing();
+    dimText("Drag in the viewport to paint water.");
+    if (tc.water.bodies.empty())
+        dimText("No water on this landscape yet.");
+    else
+        dimText(tiles ? "%zu water bod%s" : "%zu water bod%s, %u wet cells", tc.water.bodies.size(),
+                tc.water.bodies.size() == 1 ? "y" : "ies", tc.water.wetCells());
+
+    // ── The bodies: what is a lake and what is a pond ────────────
+    // A painted pond has no outline; "To Lake" reads its shore, draws a
+    // closed spline through it and hands the pond to that spline, so
+    // its points can reshape it from then on. A lake shows where its
+    // spline is. One undo step each.
+    if (!tc.water.bodies.empty())
+    {
+        sectionLabel("Bodies");
+        namespace L = HE::water::lake;
+        for (const WF::Body& b : tc.water.bodies)
+        {
+            ImGui::PushID(static_cast<int>(b.id));
+            const Entity sp = b.fromSpline() ? ctx.world->findByEntityId(b.sourceSpline) : entt::null;
+            // Several lakes on one landscape used to all read "Lake 1",
+            // "Lake 2", ... — a numbered body id, nothing a human ever
+            // named. A lake spawned as its own actor (or renamed in the
+            // Outliner) has a NameComponent on its spline; show that
+            // instead, so this row reads as ITS lake, not a slot in an
+            // anonymous list (Thema 174 Schritt 14's "not a flat list").
+            char label[96];
+            if (!b.fromSpline())
+                std::snprintf(label, sizeof label, "Pond %u", static_cast<unsigned>(b.id));
+            else if (sp == entt::null)
+                std::snprintf(label, sizeof label, "Lake %u, spline gone", static_cast<unsigned>(b.id));
+            else
+            {
+                const auto* n = ctx.world->registry().try_get<NameComponent>(sp);
+                if (n && !n->name.empty())
+                    std::snprintf(label, sizeof label, "%s", n->name.c_str());
+                else
+                    std::snprintf(label, sizeof label, "Lake %u", static_cast<unsigned>(b.id));
+            }
+            if (tiles) ImGui::Text("%s: level %.2f m", label, b.level);
+            else ImGui::Text("%s: level %.2f m, %u cells", label, b.level, tc.water.wetCells(b.id));
+            if (!b.fromSpline())
+            {
+                if (EditorWidgets::button("To Lake"))
+                {
+                    // On a tile world the cells are in the tiles, not in this list's field: convertBody reads the
+                    // outline from the region around the water and says itself when there is none.
+                    if (!tiles && !L::extractOutline(tc, b.id).ok)
+                        s_waterNote = "This water is too small or too thin to outline.";
+                    else
+                    {
+                        if (ctx.undoSys) ctx.undoSys->snapshotNow("Water To Lake");
+                        const uint16_t id = b.id;       // convertBody may not move the body, but the loop holds a reference
+                        const L::Converted cv = L::convertBody(*ctx.world, terrainEnt, id);
+                        if (cv.spline == entt::null)
+                            s_waterNote = cv.error;
+                        else
+                        {
+                            char line[200];
+                            std::snprintf(line, sizeof line, "Lake drawn with %u points%s%s", cv.points,
+                                          cv.islands ? "; the island inside is filled" : "",
+                                          cv.pieces > 1 ? "; smaller pieces stay as brush water" : "");
+                            s_waterNote = line;
+                            // Over to the Spline tool with the new spline selected: its
+                            // points are what edits the lake now.
+                            ctx.selection.clear();
+                            ctx.selection.add(cv.spline);
+                            ctx.editorConfig.mode = EditorMode::Spline;
+                            if (ctx.noteEntityEdited) ctx.noteEntityEdited(terrainEnt);
+                        }
+                    }
+                    ImGui::PopID();
+                    break;      // the body list may have changed under the loop
+                }
+                EditorWidgets::helpForLabel("To Lake");
+            }
+            else if (sp != entt::null)
+            {
+                if (EditorWidgets::button("Select Spline"))
+                {
+                    ctx.selection.clear();
+                    ctx.selection.add(sp);
+                    ctx.editorConfig.mode = EditorMode::Spline;
+                }
+                EditorWidgets::helpForLabel("Select Spline");
+            }
+            else if (EditorWidgets::button("Detach"))
+            {
+                if (ctx.undoSys) ctx.undoSys->snapshotNow("Detach Lake");
+                L::detach(tc, b.id);
+                ImGui::PopID();
+                break;
+            }
+            else
+                EditorWidgets::helpForLabel("Detach");
+
+            // ── What this water does to a body in it (Thema 179) ─────
+            // HE::water::BodyPhysics: floats what is lighter than Density, drags
+            // what moves through it, carries it along with Flow, and rings when
+            // something falls in. Every write goes through water::setPhysics,
+            // which holds the numbers to their bounds and tells the physics the
+            // field changed; it rebuilds no surface and never touches
+            // TerrainComponent::dirty (that would rebuild every chunk). Undo is the
+            // Details panel's own pair: the scene is stashed when a control is
+            // first touched and committed when it is let go, so a drag is ONE step.
+            // The water is in the scene, so its settings save, load, undo and
+            // copy with it.
+            const ImGuiTreeNodeFlags physFlags = ImGuiTreeNodeFlags_SpanAvailWidth;
+            const bool physOpen = ImGui::TreeNodeEx("Physics##wphys", physFlags);
+            EditorWidgets::helpForLabel("Physics##wphys");
+            if (physOpen)
+            {
+                WF::BodyPhysics ph = b.physics;
+                bool physEdited = false;
+                // stashPre() takes what capturePre() last saw, and nothing in this
+                // panel calls capturePre() every frame the way the Details panel
+                // does: so the scene is captured here, at the moment the control is
+                // grabbed and before this frame's write below (the gizmo does the same).
+                const auto track = [&]
+                {
+                    if (!ctx.undoSys) return;
+                    if (ImGui::IsItemActivated())
+                    {
+                        ctx.undoSys->capturePre();
+                        ctx.undoSys->stashPre("Water Physics");
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
+                };
+                const auto physDrag = [&](const char* label, const char* itemId, const char* help,
+                                          float* value, float speed, float lo, float hi, const char* fmt)
+                {
+                    rowLabel(label);
+                    if (ImGui::DragFloat(itemId, value, speed, lo, hi, fmt)) physEdited = true;
+                    track();
+                    EditorWidgets::helpForLabel(help);
+                };
+
+                if (EditorWidgets::checkbox("Enabled##wphys", &ph.enabled)) physEdited = true;
+                track();
+                EditorWidgets::helpForLabel("Enabled##wphys");
+                ImGui::BeginDisabled(!ph.enabled);
+                physDrag("Density", "##wphys_density", "Density##wphys", &ph.density,
+                         5.0f, WF::kMinDensity, WF::kMaxDensity, "%.0f kg/m3");
+                physDrag("Linear Drag", "##wphys_ldrag", "Linear Drag##wphys", &ph.linearDrag,
+                         0.01f, 0.0f, WF::kMaxDrag, "%.2f");
+                physDrag("Angular Drag", "##wphys_adrag", "Angular Drag##wphys", &ph.angularDrag,
+                         0.005f, 0.0f, WF::kMaxDrag, "%.3f");
+                physDrag("Flow X", "##wphys_fx", "Flow##wphys", &ph.flow.x,
+                         0.02f, -WF::kMaxFlow, WF::kMaxFlow, "%.2f m/s");
+                physDrag("Flow Z", "##wphys_fz", "Flow##wphys", &ph.flow.y,
+                         0.02f, -WF::kMaxFlow, WF::kMaxFlow, "%.2f m/s");
+                physDrag("Splash", "##wphys_splash", "Splash##wphys", &ph.splash,
+                         0.01f, 0.0f, WF::kMaxSplash, "%.2f");
+                ImGui::EndDisabled();
+                // Body::flowAuto: the water brush derives Flow from the ground.
+                bool flowAuto = b.flowAuto;
+                if (EditorWidgets::checkbox("Flow From Slope##wphysauto", &flowAuto))
+                {
+                    if (ctx.undoSys)
+                    {
+                        ctx.undoSys->capturePre();
+                        ctx.undoSys->stashPre("Water Flow From Slope");
+                    }
+                    WF::setFlowAuto(tc, b.id, flowAuto);
+                    if (ctx.undoSys) ctx.undoSys->commitPending();
+                }
+                EditorWidgets::helpForLabel("Flow From Slope##wphysauto");
+                if (physEdited && ph != b.physics)
+                    WF::setPhysics(tc, b.id, ph);
+                ImGui::TreePop();
+            }
+
+            // ── What this body looks like from BELOW its surface (Thema 185) ─
+            // HE::water::UnderwaterFogParams: the post-processing stage's own
+            // tint/fog, read every frame off RenderWorld::underwaterCamera —
+            // separate from this material's own ShallowColor/DeepColor/Turbidity
+            // (which shade looking DOWN into the water and never read scene
+            // depth). Every write goes through water::setUnderwaterFog, which
+            // holds the numbers to their bounds and bumps the revision; it
+            // rebuilds no surface, same as Physics above.
+            const bool fogOpen = ImGui::TreeNodeEx("Underwater Fog##wfog", physFlags);
+            EditorWidgets::helpForLabel("Underwater Fog##wfog");
+            if (fogOpen)
+            {
+                WF::UnderwaterFogParams fog = b.underwaterFog;
+                bool fogEdited = false;
+                const auto trackFog = [&]
+                {
+                    if (!ctx.undoSys) return;
+                    if (ImGui::IsItemActivated())
+                    {
+                        ctx.undoSys->capturePre();
+                        ctx.undoSys->stashPre("Underwater Fog");
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
+                };
+
+                rowLabel("Shallow Color");
+                if (ImGui::ColorEdit3("##wfog_shallow", &fog.shallowColor.x, ImGuiColorEditFlags_Float))
+                    fogEdited = true;
+                trackFog();
+                EditorWidgets::helpForLabel("Shallow Color##wfog");
+
+                rowLabel("Deep Color");
+                if (ImGui::ColorEdit3("##wfog_deep", &fog.deepColor.x, ImGuiColorEditFlags_Float))
+                    fogEdited = true;
+                trackFog();
+                EditorWidgets::helpForLabel("Deep Color##wfog");
+
+                rowLabel("Density");
+                if (ImGui::DragFloat("##wfog_density", &fog.density, 0.01f, 0.0f,
+                                     WF::kMaxUnderwaterDensity, "%.2f /m"))
+                    fogEdited = true;
+                trackFog();
+                EditorWidgets::helpForLabel("Density##wfog");
+
+                rowLabel("Depth Curve");
+                if (ImGui::DragFloat("##wfog_falloff", &fog.falloff, 0.02f, WF::kMinUnderwaterFalloff,
+                                     WF::kMaxUnderwaterFalloff, "%.2f"))
+                    fogEdited = true;
+                trackFog();
+                EditorWidgets::helpForLabel("Depth Curve##wfog");
+
+                if (fogEdited && fog != b.underwaterFog)
+                    WF::setUnderwaterFog(tc, b.id, fog);
+                ImGui::TreePop();
+            }
+
+            // ── Tessellated waves of this body ───────────────────────────────
+            // HE::water::TessellationParams: how high the real waves stand and how
+            // far from the coast they grow in. A river wants a fraction of what a
+            // sea does, so it is per body. Only acts while the landscape's
+            // Tessellation switch (above) is on, so the rows grey out otherwise.
+            const bool tessOpen = ImGui::TreeNodeEx("Tessellated Waves##wtess", physFlags);
+            EditorWidgets::helpForLabel("Tessellated Waves##wtess");
+            if (tessOpen)
+            {
+                WF::TessellationParams tp = b.tessellation;
+                bool tpEdited = false;
+                const auto trackTess = [&]
+                {
+                    if (!ctx.undoSys) return;
+                    if (ImGui::IsItemActivated())
+                    {
+                        ctx.undoSys->capturePre();
+                        ctx.undoSys->stashPre("Tessellated Waves");
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
+                };
+                ImGui::BeginDisabled(!tc.water.tessellation);
+                rowLabel("Wave Height");
+                if (ImGui::DragFloat("##wtess_height", &tp.height, 0.01f, 0.0f, HE::water::kMaxTessHeight, "%.2f x"))
+                    tpEdited = true;
+                trackTess();
+                EditorWidgets::helpForLabel("Wave Height##wtess");
+                rowLabel("Coast Fade");
+                if (ImGui::DragFloat("##wtess_shore", &tp.shoreWidth, 0.02f, HE::water::kMinTessShore,
+                                     HE::water::kMaxTessShore, "%.2f m"))
+                    tpEdited = true;
+                trackTess();
+                EditorWidgets::helpForLabel("Coast Fade##wtess");
+                ImGui::EndDisabled();
+                if (tpEdited && tp != b.tessellation)
+                    WF::setTessellation(tc, b.id, tp);
+                ImGui::TreePop();
+            }
+
+            // ── Refracted light from the surface (Thema 185 Schritt 3) ───────
+            // HE::water::UnderwaterCausticsParams: the net of bright lines the
+            // waves throw onto what lies below, painted by the caustic pass
+            // (fed by Physics/WaterWaves.h, the engine water's own wave trains).
+            // Same write path as the fog above: water::setUnderwaterCaustics.
+            const bool cauOpen = ImGui::TreeNodeEx("Refracted Light##wcau", physFlags);
+            EditorWidgets::helpForLabel("Refracted Light##wcau");
+            if (cauOpen)
+            {
+                WF::UnderwaterCausticsParams cau = b.underwaterCaustics;
+                bool cauEdited = false;
+                const auto trackCau = [&]
+                {
+                    if (!ctx.undoSys) return;
+                    if (ImGui::IsItemActivated())
+                    {
+                        ctx.undoSys->capturePre();
+                        ctx.undoSys->stashPre("Refracted Light");
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
+                };
+
+                rowLabel("Intensity");
+                if (ImGui::DragFloat("##wcau_intensity", &cau.intensity, 0.01f, 0.0f,
+                                     WF::kMaxCausticsIntensity, "%.2f"))
+                    cauEdited = true;
+                trackCau();
+                EditorWidgets::helpForLabel("Intensity##wcau");
+
+                rowLabel("Scale");
+                if (ImGui::DragFloat("##wcau_scale", &cau.scale, 0.01f, WF::kMinCausticsScale,
+                                     WF::kMaxCausticsScale, "%.2f"))
+                    cauEdited = true;
+                trackCau();
+                EditorWidgets::helpForLabel("Scale##wcau");
+
+                rowLabel("Speed");
+                if (ImGui::DragFloat("##wcau_speed", &cau.speed, 0.01f, 0.0f,
+                                     WF::kMaxCausticsSpeed, "%.2f"))
+                    cauEdited = true;
+                trackCau();
+                EditorWidgets::helpForLabel("Speed##wcau");
+
+                rowLabel("Fade Depth");
+                if (ImGui::DragFloat("##wcau_depth", &cau.depth, 0.1f, WF::kMinCausticsDepth,
+                                     WF::kMaxCausticsDepth, "%.1f m"))
+                    cauEdited = true;
+                trackCau();
+                EditorWidgets::helpForLabel("Fade Depth##wcau");
+
+                if (cauEdited && cau != b.underwaterCaustics)
+                    WF::setUnderwaterCaustics(tc, b.id, cau);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if (!s_waterNote.empty()) EditorWidgets::hint("%s", s_waterNote.c_str());
+    }
+
+    ImGui::Spacing();
+    if (EditorWidgets::removeButton("Clear All Water") &&
+        (!tc.water.bodies.empty() || !tc.water.coverage.empty()))
+    {
+        if (ctx.undoSys) ctx.undoSys->snapshotNow("Clear Water");
+        const uint32_t keepRes = tc.water.res;   // clearAll puts the default back
+        WF::clearAll(tc);
+        tc.water.res = keepRes;
+    }
+    EditorWidgets::helpForLabel("Clear All Water");
+}
+
 // ── Landscape tool panel (body of the "Landscape###Quick Settings" window) ───
 void renderPanel(AppContext& ctx)
 {
@@ -2303,382 +2695,7 @@ void renderPanel(AppContext& ctx)
                 EditorWidgets::checkbox("Follow Slope##water", &s_waterFollow);
                 EditorWidgets::helpForLabel("Follow Slope##water");
 
-                // The grid the water lives on: cells per side over the whole
-                // landscape. A drag like the weightmap's, applied when the field is
-                // let go rather than per step - a resample per step would blur the
-                // shape - as one undo step.
-                sectionLabel("Water Grid");
-                {
-                    int wres = s_waterResEditing ? s_waterResEdit : static_cast<int>(tc.water.res);
-                    rowLabel("Resolution");
-                    if (ImGui::DragInt("##water_res", &wres, 1.0f, 32, 2048))
-                    {
-                        s_waterResEdit    = wres;
-                        s_waterResEditing = true;
-                    }
-                    EditorWidgets::helpForLabel("Resolution##water");
-                    if (ImGui::IsItemDeactivatedAfterEdit() && s_waterResEditing)
-                    {
-                        s_waterResEditing = false;
-                        const uint32_t want = static_cast<uint32_t>(std::clamp(s_waterResEdit, 32, 2048));
-                        if (want != tc.water.res)
-                        {
-                            if (ctx.undoSys) ctx.undoSys->snapshotNow("Water Grid");
-                            WF::setResolution(tc, want);
-                        }
-                    }
-                }
-                dimText("%.1f m per cell", tc.sizeX / static_cast<float>(std::max(1u, tc.water.res)));
-
-                // The water's waves as real geometry (GPU tessellation of the engine water material's
-                // Static Switch "Tessellation"): a landscape-wide switch, like the shore clipping.
-                {
-                    bool tess = tc.water.tessellation;
-                    if (rowCheckbox("Tessellation##water", &tess))
-                    {
-                        if (ctx.undoSys) ctx.undoSys->snapshotNow("Water Tessellation");
-                        tc.water.tessellation = tess;
-                    }
-                    EditorWidgets::helpForLabel("Tessellation##water");
-                    // Its own line: beside the box it would follow the box's hidden label.
-                    dimText("Per-body height and coast fade: Tessellated Waves, below.");
-                }
-
-                ImGui::Spacing();
-                dimText("Drag in the viewport to paint water.");
-                if (tc.water.bodies.empty())
-                    dimText("No water on this landscape yet.");
-                else
-                    dimText("%zu water bod%s, %u wet cells", tc.water.bodies.size(),
-                            tc.water.bodies.size() == 1 ? "y" : "ies", tc.water.wetCells());
-
-                // ── The bodies: what is a lake and what is a pond ────────────
-                // A painted pond has no outline; "To Lake" reads its shore, draws a
-                // closed spline through it and hands the pond to that spline, so
-                // its points can reshape it from then on. A lake shows where its
-                // spline is. One undo step each.
-                if (!tc.water.bodies.empty())
-                {
-                    sectionLabel("Bodies");
-                    namespace L = HE::water::lake;
-                    for (const WF::Body& b : tc.water.bodies)
-                    {
-                        ImGui::PushID(static_cast<int>(b.id));
-                        const Entity sp = b.fromSpline() ? ctx.world->findByEntityId(b.sourceSpline) : entt::null;
-                        // Several lakes on one landscape used to all read "Lake 1",
-                        // "Lake 2", ... — a numbered body id, nothing a human ever
-                        // named. A lake spawned as its own actor (or renamed in the
-                        // Outliner) has a NameComponent on its spline; show that
-                        // instead, so this row reads as ITS lake, not a slot in an
-                        // anonymous list (Thema 174 Schritt 14's "not a flat list").
-                        char label[96];
-                        if (!b.fromSpline())
-                            std::snprintf(label, sizeof label, "Pond %u", static_cast<unsigned>(b.id));
-                        else if (sp == entt::null)
-                            std::snprintf(label, sizeof label, "Lake %u, spline gone", static_cast<unsigned>(b.id));
-                        else
-                        {
-                            const auto* n = ctx.world->registry().try_get<NameComponent>(sp);
-                            if (n && !n->name.empty())
-                                std::snprintf(label, sizeof label, "%s", n->name.c_str());
-                            else
-                                std::snprintf(label, sizeof label, "Lake %u", static_cast<unsigned>(b.id));
-                        }
-                        ImGui::Text("%s: level %.2f m, %u cells", label, b.level, tc.water.wetCells(b.id));
-                        if (!b.fromSpline())
-                        {
-                            if (EditorWidgets::button("To Lake"))
-                            {
-                                const L::Outline o = L::extractOutline(tc, b.id);
-                                if (!o.ok)
-                                    s_waterNote = "This water is too small or too thin to outline.";
-                                else
-                                {
-                                    if (ctx.undoSys) ctx.undoSys->snapshotNow("Water To Lake");
-                                    const uint16_t id = b.id;       // convertBody may not move the body, but the loop holds a reference
-                                    const L::Converted cv = L::convertBody(*ctx.world, terrainEnt, id);
-                                    if (cv.spline == entt::null)
-                                        s_waterNote = cv.error;
-                                    else
-                                    {
-                                        char line[200];
-                                        std::snprintf(line, sizeof line, "Lake drawn with %u points%s%s", cv.points,
-                                                      cv.islands ? "; the island inside is filled" : "",
-                                                      cv.pieces > 1 ? "; smaller pieces stay as brush water" : "");
-                                        s_waterNote = line;
-                                        // Over to the Spline tool with the new spline selected: its
-                                        // points are what edits the lake now.
-                                        ctx.selection.clear();
-                                        ctx.selection.add(cv.spline);
-                                        ctx.editorConfig.mode = EditorMode::Spline;
-                                        if (ctx.noteEntityEdited) ctx.noteEntityEdited(terrainEnt);
-                                    }
-                                }
-                                ImGui::PopID();
-                                break;      // the body list may have changed under the loop
-                            }
-                            EditorWidgets::helpForLabel("To Lake");
-                        }
-                        else if (sp != entt::null)
-                        {
-                            if (EditorWidgets::button("Select Spline"))
-                            {
-                                ctx.selection.clear();
-                                ctx.selection.add(sp);
-                                ctx.editorConfig.mode = EditorMode::Spline;
-                            }
-                            EditorWidgets::helpForLabel("Select Spline");
-                        }
-                        else if (EditorWidgets::button("Detach"))
-                        {
-                            if (ctx.undoSys) ctx.undoSys->snapshotNow("Detach Lake");
-                            L::detach(tc, b.id);
-                            ImGui::PopID();
-                            break;
-                        }
-                        else
-                            EditorWidgets::helpForLabel("Detach");
-
-                        // ── What this water does to a body in it (Thema 179) ─────
-                        // HE::water::BodyPhysics: floats what is lighter than Density, drags
-                        // what moves through it, carries it along with Flow, and rings when
-                        // something falls in. Every write goes through water::setPhysics,
-                        // which holds the numbers to their bounds and tells the physics the
-                        // field changed; it rebuilds no surface and never touches
-                        // TerrainComponent::dirty (that would rebuild every chunk). Undo is the
-                        // Details panel's own pair: the scene is stashed when a control is
-                        // first touched and committed when it is let go, so a drag is ONE step.
-                        // The water is in the scene, so its settings save, load, undo and
-                        // copy with it.
-                        const ImGuiTreeNodeFlags physFlags = ImGuiTreeNodeFlags_SpanAvailWidth;
-                        const bool physOpen = ImGui::TreeNodeEx("Physics##wphys", physFlags);
-                        EditorWidgets::helpForLabel("Physics##wphys");
-                        if (physOpen)
-                        {
-                            WF::BodyPhysics ph = b.physics;
-                            bool physEdited = false;
-                            // stashPre() takes what capturePre() last saw, and nothing in this
-                            // panel calls capturePre() every frame the way the Details panel
-                            // does: so the scene is captured here, at the moment the control is
-                            // grabbed and before this frame's write below (the gizmo does the same).
-                            const auto track = [&]
-                            {
-                                if (!ctx.undoSys) return;
-                                if (ImGui::IsItemActivated())
-                                {
-                                    ctx.undoSys->capturePre();
-                                    ctx.undoSys->stashPre("Water Physics");
-                                }
-                                if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
-                            };
-                            const auto physDrag = [&](const char* label, const char* itemId, const char* help,
-                                                      float* value, float speed, float lo, float hi, const char* fmt)
-                            {
-                                rowLabel(label);
-                                if (ImGui::DragFloat(itemId, value, speed, lo, hi, fmt)) physEdited = true;
-                                track();
-                                EditorWidgets::helpForLabel(help);
-                            };
-
-                            if (EditorWidgets::checkbox("Enabled##wphys", &ph.enabled)) physEdited = true;
-                            track();
-                            EditorWidgets::helpForLabel("Enabled##wphys");
-                            ImGui::BeginDisabled(!ph.enabled);
-                            physDrag("Density", "##wphys_density", "Density##wphys", &ph.density,
-                                     5.0f, WF::kMinDensity, WF::kMaxDensity, "%.0f kg/m3");
-                            physDrag("Linear Drag", "##wphys_ldrag", "Linear Drag##wphys", &ph.linearDrag,
-                                     0.01f, 0.0f, WF::kMaxDrag, "%.2f");
-                            physDrag("Angular Drag", "##wphys_adrag", "Angular Drag##wphys", &ph.angularDrag,
-                                     0.005f, 0.0f, WF::kMaxDrag, "%.3f");
-                            physDrag("Flow X", "##wphys_fx", "Flow##wphys", &ph.flow.x,
-                                     0.02f, -WF::kMaxFlow, WF::kMaxFlow, "%.2f m/s");
-                            physDrag("Flow Z", "##wphys_fz", "Flow##wphys", &ph.flow.y,
-                                     0.02f, -WF::kMaxFlow, WF::kMaxFlow, "%.2f m/s");
-                            physDrag("Splash", "##wphys_splash", "Splash##wphys", &ph.splash,
-                                     0.01f, 0.0f, WF::kMaxSplash, "%.2f");
-                            ImGui::EndDisabled();
-                            // Body::flowAuto: the water brush derives Flow from the ground.
-                            bool flowAuto = b.flowAuto;
-                            if (EditorWidgets::checkbox("Flow From Slope##wphysauto", &flowAuto))
-                            {
-                                if (ctx.undoSys)
-                                {
-                                    ctx.undoSys->capturePre();
-                                    ctx.undoSys->stashPre("Water Flow From Slope");
-                                }
-                                WF::setFlowAuto(tc, b.id, flowAuto);
-                                if (ctx.undoSys) ctx.undoSys->commitPending();
-                            }
-                            EditorWidgets::helpForLabel("Flow From Slope##wphysauto");
-                            if (physEdited && ph != b.physics)
-                                WF::setPhysics(tc, b.id, ph);
-                            ImGui::TreePop();
-                        }
-
-                        // ── What this body looks like from BELOW its surface (Thema 185) ─
-                        // HE::water::UnderwaterFogParams: the post-processing stage's own
-                        // tint/fog, read every frame off RenderWorld::underwaterCamera —
-                        // separate from this material's own ShallowColor/DeepColor/Turbidity
-                        // (which shade looking DOWN into the water and never read scene
-                        // depth). Every write goes through water::setUnderwaterFog, which
-                        // holds the numbers to their bounds and bumps the revision; it
-                        // rebuilds no surface, same as Physics above.
-                        const bool fogOpen = ImGui::TreeNodeEx("Underwater Fog##wfog", physFlags);
-                        EditorWidgets::helpForLabel("Underwater Fog##wfog");
-                        if (fogOpen)
-                        {
-                            WF::UnderwaterFogParams fog = b.underwaterFog;
-                            bool fogEdited = false;
-                            const auto trackFog = [&]
-                            {
-                                if (!ctx.undoSys) return;
-                                if (ImGui::IsItemActivated())
-                                {
-                                    ctx.undoSys->capturePre();
-                                    ctx.undoSys->stashPre("Underwater Fog");
-                                }
-                                if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
-                            };
-
-                            rowLabel("Shallow Color");
-                            if (ImGui::ColorEdit3("##wfog_shallow", &fog.shallowColor.x, ImGuiColorEditFlags_Float))
-                                fogEdited = true;
-                            trackFog();
-                            EditorWidgets::helpForLabel("Shallow Color##wfog");
-
-                            rowLabel("Deep Color");
-                            if (ImGui::ColorEdit3("##wfog_deep", &fog.deepColor.x, ImGuiColorEditFlags_Float))
-                                fogEdited = true;
-                            trackFog();
-                            EditorWidgets::helpForLabel("Deep Color##wfog");
-
-                            rowLabel("Density");
-                            if (ImGui::DragFloat("##wfog_density", &fog.density, 0.01f, 0.0f,
-                                                 WF::kMaxUnderwaterDensity, "%.2f /m"))
-                                fogEdited = true;
-                            trackFog();
-                            EditorWidgets::helpForLabel("Density##wfog");
-
-                            rowLabel("Depth Curve");
-                            if (ImGui::DragFloat("##wfog_falloff", &fog.falloff, 0.02f, WF::kMinUnderwaterFalloff,
-                                                 WF::kMaxUnderwaterFalloff, "%.2f"))
-                                fogEdited = true;
-                            trackFog();
-                            EditorWidgets::helpForLabel("Depth Curve##wfog");
-
-                            if (fogEdited && fog != b.underwaterFog)
-                                WF::setUnderwaterFog(tc, b.id, fog);
-                            ImGui::TreePop();
-                        }
-
-                        // ── Tessellated waves of this body ───────────────────────────────
-                        // HE::water::TessellationParams: how high the real waves stand and how
-                        // far from the coast they grow in. A river wants a fraction of what a
-                        // sea does, so it is per body. Only acts while the landscape's
-                        // Tessellation switch (above) is on, so the rows grey out otherwise.
-                        const bool tessOpen = ImGui::TreeNodeEx("Tessellated Waves##wtess", physFlags);
-                        EditorWidgets::helpForLabel("Tessellated Waves##wtess");
-                        if (tessOpen)
-                        {
-                            WF::TessellationParams tp = b.tessellation;
-                            bool tpEdited = false;
-                            const auto trackTess = [&]
-                            {
-                                if (!ctx.undoSys) return;
-                                if (ImGui::IsItemActivated())
-                                {
-                                    ctx.undoSys->capturePre();
-                                    ctx.undoSys->stashPre("Tessellated Waves");
-                                }
-                                if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
-                            };
-                            ImGui::BeginDisabled(!tc.water.tessellation);
-                            rowLabel("Wave Height");
-                            if (ImGui::DragFloat("##wtess_height", &tp.height, 0.01f, 0.0f, HE::water::kMaxTessHeight, "%.2f x"))
-                                tpEdited = true;
-                            trackTess();
-                            EditorWidgets::helpForLabel("Wave Height##wtess");
-                            rowLabel("Coast Fade");
-                            if (ImGui::DragFloat("##wtess_shore", &tp.shoreWidth, 0.02f, HE::water::kMinTessShore,
-                                                 HE::water::kMaxTessShore, "%.2f m"))
-                                tpEdited = true;
-                            trackTess();
-                            EditorWidgets::helpForLabel("Coast Fade##wtess");
-                            ImGui::EndDisabled();
-                            if (tpEdited && tp != b.tessellation)
-                                WF::setTessellation(tc, b.id, tp);
-                            ImGui::TreePop();
-                        }
-
-                        // ── Refracted light from the surface (Thema 185 Schritt 3) ───────
-                        // HE::water::UnderwaterCausticsParams: the net of bright lines the
-                        // waves throw onto what lies below, painted by the caustic pass
-                        // (fed by Physics/WaterWaves.h, the engine water's own wave trains).
-                        // Same write path as the fog above: water::setUnderwaterCaustics.
-                        const bool cauOpen = ImGui::TreeNodeEx("Refracted Light##wcau", physFlags);
-                        EditorWidgets::helpForLabel("Refracted Light##wcau");
-                        if (cauOpen)
-                        {
-                            WF::UnderwaterCausticsParams cau = b.underwaterCaustics;
-                            bool cauEdited = false;
-                            const auto trackCau = [&]
-                            {
-                                if (!ctx.undoSys) return;
-                                if (ImGui::IsItemActivated())
-                                {
-                                    ctx.undoSys->capturePre();
-                                    ctx.undoSys->stashPre("Refracted Light");
-                                }
-                                if (ImGui::IsItemDeactivatedAfterEdit()) ctx.undoSys->commitPending();
-                            };
-
-                            rowLabel("Intensity");
-                            if (ImGui::DragFloat("##wcau_intensity", &cau.intensity, 0.01f, 0.0f,
-                                                 WF::kMaxCausticsIntensity, "%.2f"))
-                                cauEdited = true;
-                            trackCau();
-                            EditorWidgets::helpForLabel("Intensity##wcau");
-
-                            rowLabel("Scale");
-                            if (ImGui::DragFloat("##wcau_scale", &cau.scale, 0.01f, WF::kMinCausticsScale,
-                                                 WF::kMaxCausticsScale, "%.2f"))
-                                cauEdited = true;
-                            trackCau();
-                            EditorWidgets::helpForLabel("Scale##wcau");
-
-                            rowLabel("Speed");
-                            if (ImGui::DragFloat("##wcau_speed", &cau.speed, 0.01f, 0.0f,
-                                                 WF::kMaxCausticsSpeed, "%.2f"))
-                                cauEdited = true;
-                            trackCau();
-                            EditorWidgets::helpForLabel("Speed##wcau");
-
-                            rowLabel("Fade Depth");
-                            if (ImGui::DragFloat("##wcau_depth", &cau.depth, 0.1f, WF::kMinCausticsDepth,
-                                                 WF::kMaxCausticsDepth, "%.1f m"))
-                                cauEdited = true;
-                            trackCau();
-                            EditorWidgets::helpForLabel("Fade Depth##wcau");
-
-                            if (cauEdited && cau != b.underwaterCaustics)
-                                WF::setUnderwaterCaustics(tc, b.id, cau);
-                            ImGui::TreePop();
-                        }
-                        ImGui::PopID();
-                    }
-                    if (!s_waterNote.empty()) EditorWidgets::hint("%s", s_waterNote.c_str());
-                }
-
-                ImGui::Spacing();
-                if (EditorWidgets::removeButton("Clear All Water") &&
-                    (!tc.water.bodies.empty() || !tc.water.coverage.empty()))
-                {
-                    if (ctx.undoSys) ctx.undoSys->snapshotNow("Clear Water");
-                    const uint32_t keepRes = tc.water.res;   // clearAll puts the default back
-                    WF::clearAll(tc);
-                    tc.water.res = keepRes;
-                }
-                EditorWidgets::helpForLabel("Clear All Water");
+                drawWaterBodies(ctx, tc, terrainEnt, false);
             }
             // ═════════════════════════ SCULPT ════════════════════════════
             else

@@ -10,10 +10,12 @@
 #include <HorizonScene/Components/MaterialComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/LandscapeStampComponent.h>
+#include "TerrainTools.h"    // the Water tab's bodies panel
 #include "StampHeightmap.h"   // "Edit Heightmap..." on the Stamp tool opens the Stamp Heightmap tab
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/FoliagePaint.h>
 #include <HorizonScene/WaterBrush.h>
+#include <HorizonScene/WaterLake.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/NameComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
@@ -221,6 +223,8 @@ void pump(HorizonWorld& world)
 {
 	State& s = st();
 	auto& reg = world.registry();
+	// A tile lake follows its spline (the single landscape's sync runs in TerrainSystem; a world without one never gets there).
+	if (reg.view<TerrainComponent>().empty()) HE::water::lake::syncSplines(world);
 	// A heightmap file picked for a stamp (browseStampFile): into the entity's component, or into the Stamp tool's next stamp.
 	if (s.stampFileReady.exchange(false, std::memory_order_acquire))
 	{
@@ -653,6 +657,8 @@ struct EditState : Brush
 	float flattenTo = 0.0f;
 	glm::dvec3 rampFrom{ 0.0 };
 	glm::dvec3 mountainEndWS{ 0.0 };                           // the drag's far point so far (absolute): growMountain reads it against rampFrom
+	const HE::LandscapeWaterTable* standInOf = nullptr;      // waterStandIn: the table the stand-in was made from ...
+	HE::LandscapeWaterTable standInWas;                         // ... and its rows then
 	HE::water::brush::Stroke waterStroke;                      // Water: the stroke in progress (one body)
 	HE::UUID stampTexture;                                   // Stamp: the heightmap the next placed stamp gets
 	float stampHeight = 100.0f;
@@ -679,6 +685,53 @@ HE::LandscapeEditSession* sessionNow()
 }
 } // namespace
 
+// The lake actions (HE::water::lake, the Spline tool's lake rows, To Lake) work on a tile world through the edit session: the
+// region around the lake is the terrain they write, the session's commit puts it into the tiles and the water table. The
+// editor has one tile runtime, so the landscape entity an action names is not looked at.
+static void installLakeGround()
+{
+	HE::water::lake::TileGround g;
+	g.acquire = [](HorizonWorld&, Entity, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
+		HE::LandscapeEditSession* s = sessionNow();
+		if (!s || !s->focus(x, z, radius)) return nullptr;
+		centre = s->centre();
+		return &s->terrain();
+	};
+	g.commit = [](HorizonWorld&, Entity) {
+		if (HE::LandscapeEditSession* s = sessionNow()) s->commit();
+	};
+	g.table = [](HorizonWorld&, Entity, const HE::LandscapeWaterTable*& table, glm::dvec2& sizeM) {
+		EditState& e = es();
+		HE::LandscapeEditSource* edits = e.runtime && e.runtime->active() ? e.runtime->edits() : nullptr;
+		if (!edits) return false;
+		table = edits->water();
+		sizeM = glm::dvec2(edits->tilesX(), edits->tilesZ()) * static_cast<double>(edits->geometry().tileM);
+		return true;
+	};
+	g.locate = [](HorizonWorld&, Entity, uint16_t body, double& x, double& z, double& radius) {
+		EditState& e = es();
+		const auto region = e.runtime ? e.runtime->waterRegion() : nullptr;
+		if (!region) return false;
+		for (const HE::LandscapeWaterSheet& sheet : region->sheets)
+		{
+			if (sheet.body != body) continue;
+			// The sheet's cell box in the region's field (terrain-local: the field spans the terrain around its centre).
+			if (!region->terrain || region->terrain->water.res == 0) return false;
+			const TerrainComponent& tc = *region->terrain;
+			const double cx = tc.sizeX / static_cast<double>(tc.water.res), cz = tc.sizeZ / static_cast<double>(tc.water.res);
+			const HE::water::CellRect& c = sheet.surface.cells;
+			const double x0 = c.x0 * cx - tc.sizeX * 0.5, x1 = (c.x1 + 1) * cx - tc.sizeX * 0.5;
+			const double z0 = c.z0 * cz - tc.sizeZ * 0.5, z1 = (c.z1 + 1) * cz - tc.sizeZ * 0.5;
+			x = region->centre.x + (x0 + x1) * 0.5;
+			z = region->centre.z + (z0 + z1) * 0.5;
+			radius = 0.5 * std::sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0));
+			return true;
+		}
+		return false;
+	};
+	HE::water::lake::setTileGround(std::move(g));
+}
+
 void setRuntime(HE::LandscapeRuntime* runtime)
 {
 	EditState& e = es();
@@ -687,6 +740,7 @@ void setRuntime(HE::LandscapeRuntime* runtime)
 	e.stroke = false;
 	e.runtime = runtime;
 	if (runtime) runtime->setEditable(true);
+	if (runtime) installLakeGround(); else HE::water::lake::setTileGround({});
 }
 
 void setTool(int tool) { es().tool = tool; }
@@ -741,6 +795,62 @@ bool hasTileWorld(HorizonWorld& world) { return !world.registry().view<Landscape
 
 // The Landscape mode's panel for a tile world (TerrainTools::renderPanel draws the tab strip and calls this): the mode's five
 // tabs, each arming its brush. `tab`: 0 Sculpt, 1 Paint, 2 Foliage, 3 Water, 4 Setup (no brush).
+// A tile world's water table as a stand-in terrain: its rows as bodies, the field's settings, no ground and no cells. The single
+// landscape's water panels (TerrainTools::drawWaterBodies, the Spline tool's lake rows) read and write it like a terrain's own
+// field; waterStandInDone puts what they changed back into the table as one step of the session. An action that wrote the table
+// itself in between (To Lake commits through the lake layer) is left alone: every write makes a new table, so the pointer tells.
+bool waterStandIn(TerrainComponent& tc)
+{
+	EditState& e = es();
+	if (!sessionNow()) return false;
+	e.standInOf = e.runtime->edits()->water();
+	e.standInWas = e.standInOf ? *e.standInOf : HE::LandscapeWaterTable{};
+	tc = TerrainComponent{};
+	tc.sizeX = tc.sizeZ = 1.0f;   // the field's setters refuse a terrain without area
+	tc.water.clipToGround = e.standInWas.clipToGround;
+	tc.water.shoreOvershoot = e.standInWas.shoreOvershoot;
+	tc.water.tessellation = e.standInWas.tessellation;
+	for (const HE::LandscapeWaterBody& row : e.standInWas.bodies) tc.water.bodies.push_back(HE::landscapeBodyFromTable(row, 0.0, 0.0));
+	return true;
+}
+
+void waterStandInDone(const TerrainComponent& tc)
+{
+	EditState& e = es();
+	HE::LandscapeEditSession* session = sessionNow();
+	if (!session || e.runtime->edits()->water() != e.standInOf) return;
+	HE::LandscapeWaterTable after = e.standInWas;
+	after.clipToGround = tc.water.clipToGround;
+	after.shoreOvershoot = tc.water.shoreOvershoot;
+	after.tessellation = tc.water.tessellation;
+	bool changed = after.clipToGround != e.standInWas.clipToGround || after.shoreOvershoot != e.standInWas.shoreOvershoot
+	               || after.tessellation != e.standInWas.tessellation;
+	// shortcut: a row that leaves the table (Clear All Water) leaves its cells in the tiles without an owner, so they draw
+	// no water but stay in the pack; clearing them is a job over every tile (the pack jobs of step 8).
+	for (auto it = after.bodies.begin(); it != after.bodies.end();)
+	{
+		const HE::water::Body* b = tc.water.findBody(it->id);
+		if (!b) { it = after.bodies.erase(it); changed = true; continue; }
+		const HE::LandscapeWaterBody was = *it;
+		HE::landscapeBodyToTable(*b, 0.0, 0.0, *it);
+		if (!b->polygon.empty()) it->polygon = was.polygon;   // the panels only ever drop an outline (Detach); keep the doubles
+		changed = changed || !HE::landscapeWaterBodyEq(was, *it);
+		++it;
+	}
+	if (changed) session->setWaterTable(std::move(after));
+}
+
+// The Water tab's bodies on a tile world: the single landscape's panel over the stand-in.
+static void drawTileWaterBodies(AppContext& ctx)
+{
+	if (!ctx.world) return;
+	const auto worlds = ctx.world->registry().view<LandscapeWorldComponent>();
+	TerrainComponent tc;
+	if (worlds.empty() || !waterStandIn(tc)) return;
+	TerrainTools::drawWaterBodies(ctx, tc, worlds.front(), true);
+	waterStandInDone(tc);
+}
+
 void drawModeTab(AppContext& ctx, int tab)
 {
 	EditState& e = es();
@@ -809,6 +919,7 @@ void drawModeTab(AppContext& ctx, int tab)
 			Row::sliderFloat("Water Bed Roughness##tlwe", &e.waterBedRoughness, 0.0f, 1.0f);
 		}
 		EditorWidgets::checkbox("Close Water Bed on Erase##tlwe", &e.waterCloseBed);
+		drawTileWaterBodies(ctx);
 	}
 	if (e.tool >= 0)
 	{

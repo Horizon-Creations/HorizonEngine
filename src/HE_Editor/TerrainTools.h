@@ -7,6 +7,7 @@ struct AppContext;
 struct ImVec2;
 class  RenderWorld;
 namespace HE { struct UUID; }
+struct TerrainComponent;
 
 // ── Landscape (terrain) editing tools ────────────────────────────────────────
 // Everything the Landscape editor mode owns: the sculpt/paint/foliage brush
@@ -48,6 +49,8 @@ namespace TerrainTools
 	// does (replaces the sculpt, keeps paint and foliage, takes an undo step).
 	// `terrain` is the entity holding the TerrainComponent.
 	void drawHeightmapBlock(AppContext& ctx, Entity terrain);
+	// The bodies part of the Water tab (list, To Lake, per-body switches, Clear All Water), shared with the tile world.
+	void drawWaterBodies(AppContext& ctx, TerrainComponent& tc, Entity terrainEnt, bool tiles);
 
 	// The two imports behind the block, without the widgets: pull the slotted
 	// texture asset into the heights, or read a file. Both take the undo

@@ -615,6 +615,8 @@ bool LandscapeEditSession::focus(double absX, double absZ, double radiusM)
 			return false;
 		m_region = std::move(region);
 		m_n = n;
+		m_regionBodies.clear();
+		for (const water::Body& b : m_region.terrain.water.bodies) m_regionBodies.push_back(b.id);
 		return true;
 	}
 	return false;
@@ -638,7 +640,7 @@ void LandscapeEditSession::beginStroke()
 {
 	if (m_inStroke) endStroke();
 	m_inStroke = true;
-	m_stroke.clear();
+	m_stroke = {};
 }
 
 void LandscapeEditSession::apply(const std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& tiles, bool finish)
@@ -665,44 +667,82 @@ void LandscapeEditSession::apply(const std::vector<std::pair<LandscapeTileKey, L
 	if (finish) m_runtime.coarseChanged(&reload);
 }
 
+void LandscapeEditSession::setWaterTable(LandscapeWaterTable table)
+{
+	commit();
+	const bool own = !m_inStroke;
+	if (own) m_stroke = {};
+	if (!m_stroke.water)
+	{
+		m_stroke.water = true;
+		m_stroke.waterBefore = m_edits.water() ? *m_edits.water() : LandscapeWaterTable{};
+	}
+	m_stroke.waterAfter = table;
+	m_edits.setWaterTable(std::move(table));
+	m_n = 0;   // the region's bodies are the old table's: assembled again at the next focus()
+	m_tiles.clear();
+	if (own) { m_inStroke = true; endStroke(); }
+}
+
 size_t LandscapeEditSession::commit()
 {
 	if (m_n == 0) return 0;
 	std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>> changed;
 	if (!landscapeWriteRegionTerrain(m_region.terrain, m_edits.geometry(), m_region.origin, m_n, m_params,
-	                                 [this](LandscapeTileKey k) { return read(k); }, changed, &m_region.foliageDensity, &m_region.foliageMasks)
-	    || changed.empty())
+	                                 [this](LandscapeTileKey k) { return read(k); }, changed, &m_region.foliageDensity, &m_region.foliageMasks))
 		return 0;
-	// A body the water brush made or moved goes into the overlay's water table (bodies are never taken out: one without a wet
-	// cell left is a table row nobody reads).
+	// The region's bodies and the field's settings go into the overlay's water table: a body the brush made or moved, a lake's link
+	// and outline, a setting. A body the region had and has no more was removed (lake::remove, Clear All Water): its row goes.
+	// shortcut: a removed body's cells outside the region stay in their tiles, ownerless; a lake wider than a region (about 1.9
+	// tiles) cannot be edited as one yet.
+	LandscapeWaterTable before;
+	bool tableChanged = false;
 	{
+		const water::Field& f = m_region.terrain.water;
 		const LandscapeWaterTable* now = m_edits.water();
-		LandscapeWaterTable table = now ? *now : LandscapeWaterTable{};
-		bool differs = false;
-		for (const water::Body& b : m_region.terrain.water.bodies)
+		before = now ? *now : LandscapeWaterTable{};
+		LandscapeWaterTable table = before;
+		for (const water::Body& b : f.bodies)
 		{
 			auto it = std::find_if(table.bodies.begin(), table.bodies.end(), [&](const LandscapeWaterBody& w) { return w.id == b.id; });
-			if (it == table.bodies.end()) { table.bodies.push_back({}); it = table.bodies.end() - 1; it->id = b.id; it->level = b.level - 1.0f; }
-			if (it->level == b.level) continue;
-			it->level = b.level;
-			it->physics = b.physics;
-			it->underwaterFog = b.underwaterFog;
-			it->underwaterCaustics = b.underwaterCaustics;
-			it->tessellation = b.tessellation;
-			differs = true;
+			const bool isNew = it == table.bodies.end();
+			if (isNew) { table.bodies.push_back({}); it = table.bodies.end() - 1; it->id = b.id; }
+			LandscapeWaterBody row = *it;
+			landscapeBodyToTable(b, m_region.centre.x, m_region.centre.z, row);
+			if (!isNew && landscapeWaterBodyEq(row, *it)) continue;
+			*it = std::move(row);
+			tableChanged = true;
 		}
-		if (differs) m_edits.setWaterTable(std::move(table));
+		for (const uint16_t id : m_regionBodies)
+			if (std::none_of(f.bodies.begin(), f.bodies.end(), [&](const water::Body& b) { return b.id == id; }))
+				tableChanged = std::erase_if(table.bodies, [&](const LandscapeWaterBody& w) { return w.id == id; }) > 0 || tableChanged;
+		m_regionBodies.clear();
+		for (const water::Body& b : f.bodies) m_regionBodies.push_back(b.id);
+		if (now && (table.clipToGround != f.clipToGround || table.shoreOvershoot != f.shoreOvershoot || table.tessellation != f.tessellation))
+		{
+			table.clipToGround = f.clipToGround;
+			table.shoreOvershoot = f.shoreOvershoot;
+			table.tessellation = f.tessellation;
+			tableChanged = true;
+		}
+		if (tableChanged) m_edits.setWaterTable(std::move(table));
 	}
-	// The undo step keeps what each tile was BEFORE its first change in this stroke.
+	if (changed.empty() && !tableChanged) return 0;
+	// The undo step keeps what each tile (and the table) was BEFORE its first change in this stroke.
 	const bool own = !m_inStroke;
-	if (own) m_stroke.clear();
+	if (own) m_stroke = {};
+	if (tableChanged)
+	{
+		if (!m_stroke.water) { m_stroke.water = true; m_stroke.waterBefore = std::move(before); }
+		m_stroke.waterAfter = *m_edits.water();
+	}
 	for (const auto& [key, tile] : changed)
 	{
-		auto it = std::find_if(m_stroke.begin(), m_stroke.end(), [&](const Change& c) { return c.key == key; });
-		if (it == m_stroke.end()) m_stroke.push_back({ key, m_edits.edited(key), tile });
+		auto it = std::find_if(m_stroke.tiles.begin(), m_stroke.tiles.end(), [&](const Change& c) { return c.key == key; });
+		if (it == m_stroke.tiles.end()) m_stroke.tiles.push_back({ key, m_edits.edited(key), tile });
 		else it->after = tile;
 	}
-	apply(changed, false);
+	if (!changed.empty()) apply(changed, false);
 	if (own) { m_inStroke = true; endStroke(); }
 	return changed.size();
 }
@@ -714,13 +754,13 @@ void LandscapeEditSession::endStroke()
 	m_inStroke = false;
 	if (m_stroke.empty()) return;
 	std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>> last;
-	for (const Change& c : m_stroke) last.emplace_back(c.key, c.after);
-	apply(last, true);
+	for (const Change& c : m_stroke.tiles) last.emplace_back(c.key, c.after);
+	if (!last.empty()) apply(last, true);
 	m_steps.resize(m_undoAt);
 	m_steps.push_back(std::move(m_stroke));
 	if (m_steps.size() > kMaxSteps) { m_steps.erase(m_steps.begin()); ++m_dropped; }
 	m_undoAt = m_steps.size();
-	m_stroke.clear();
+	m_stroke = {};
 }
 
 bool LandscapeEditSession::undo()
@@ -729,8 +769,9 @@ bool LandscapeEditSession::undo()
 	if (!canUndo()) return false;
 	const Step& step = m_steps[--m_undoAt];
 	std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>> tiles;
-	for (const Change& c : step) tiles.emplace_back(c.key, c.before);
-	apply(tiles, true);
+	for (const Change& c : step.tiles) tiles.emplace_back(c.key, c.before);
+	if (step.water) m_edits.setWaterTable(step.waterBefore);
+	if (!tiles.empty()) apply(tiles, true);
 	m_n = 0;   // the region terrain shows what was undone: assembled again at the next focus()
 	return true;
 }
@@ -749,8 +790,9 @@ bool LandscapeEditSession::redo()
 	if (!canRedo()) return false;
 	const Step& step = m_steps[m_undoAt++];
 	std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>> tiles;
-	for (const Change& c : step) tiles.emplace_back(c.key, c.after);
-	apply(tiles, true);
+	for (const Change& c : step.tiles) tiles.emplace_back(c.key, c.after);
+	if (step.water) m_edits.setWaterTable(step.waterAfter);
+	if (!tiles.empty()) apply(tiles, true);
 	m_n = 0;
 	return true;
 }

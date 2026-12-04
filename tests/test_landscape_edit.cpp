@@ -11,12 +11,14 @@
 #include <HorizonScene/Components/LandscapeStampComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/SplineComponent.h>
 #include <ContentManager/ContentManager.h>
 #include <HorizonScene/LandscapeSource.h>
 #include <HorizonScene/LandscapeTileTerrain.h>
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/TerrainSculpt.h>
 #include <HorizonScene/WaterBrush.h>
+#include <HorizonScene/WaterLake.h>
 #include <HorizonScene/LandscapeFoliage.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 
@@ -777,6 +779,193 @@ TEST_CASE("LandscapeEditSession: the water brush makes a lake on a dry tile worl
 	}
 	std::filesystem::remove(sidecar);
 	std::filesystem::remove(packFile);
+}
+
+TEST_CASE("LandscapeEditSession: a lake laid from an outline keeps its spline and outline in the water table across regions and the "
+          "edits file, a removed lake takes its row along, and undo brings both back (topic 355 step 8)")
+{
+	const auto base = world(4);
+	const auto edits = std::make_shared<LandscapeEditSource>(base);
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	LandscapeEditSession session(rt, *edits);
+	const double cx = 1.5 * 512.0, cz = 1.5 * 512.0;
+	REQUIRE(session.focus(cx, cz, 80.0));
+	const HE::UUID spline{ 7, 9 };
+	const auto ring = [&](double ox, double oz) {
+		std::vector<glm::vec2> p;
+		for (const auto& [x, z] : { std::pair{ -30.0, -30.0 }, { 30.0, -30.0 }, { 30.0, 30.0 }, { -30.0, 30.0 } })
+			p.emplace_back(static_cast<float>(cx + x - ox), static_cast<float>(cz + z - oz));
+		return p;
+	};
+	float ground = 0.0f;
+	REQUIRE(session.heightAt(cx, cz, ground));
+	session.beginStroke();
+	const uint16_t id = HE::water::lake::create(session.terrain(), spline, ring(session.centre().x, session.centre().z), ground + 6.0f);
+	REQUIRE(id != HE::water::kNoBody);
+	session.endStroke();
+	REQUIRE(edits->waterEdited());
+	const LandscapeWaterBody* row = edits->water()->find(id);
+	REQUIRE(row);
+	CHECK(row->sourceSpline == spline);
+	REQUIRE(row->polygon.size() == 4);
+	CHECK(row->polygon[0].x == doctest::Approx(cx - 30.0));   // absolute
+	CHECK(row->polygon[2].y == doctest::Approx(cz + 30.0));
+
+	// Another region over the same lake: the body is a lake there too, its outline around THAT region's centre.
+	REQUIRE(session.focus(cx + 100.0, cz, 150.0));
+	const HE::water::Body* body = session.terrain().water.findBody(id);
+	REQUIRE(body);
+	CHECK(body->sourceSpline == spline);
+	REQUIRE(body->polygon.size() == 4);
+	CHECK(body->polygon[0].x == doctest::Approx(cx - 30.0 - session.centre().x));
+	CHECK(session.commit() == 0);                    // nothing changed: no tile, no new table
+	CHECK(edits->water()->find(id)->polygon.size() == 4);
+
+	// The edits file keeps the lake.
+	const std::filesystem::path file = tempFile("lake_edits");
+	std::string err;
+	REQUIRE_MESSAGE(edits->save(file, &err), err);
+	LandscapeEditSource again(base);
+	CHECK(again.loadFile(file) >= 1);
+	REQUIRE(again.water());
+	REQUIRE(again.water()->find(id));
+	CHECK(again.water()->find(id)->sourceSpline == spline);
+	CHECK(again.water()->find(id)->polygon.size() == 4);
+
+	// Removed: the row goes with the water; undo brings the lake back, redo takes it again.
+	session.beginStroke();
+	CHECK(HE::water::removeBody(session.terrain(), id).ok);
+	session.endStroke();
+	CHECK(edits->water()->find(id) == nullptr);
+	CHECK(session.undo());
+	REQUIRE(edits->water()->find(id));
+	CHECK(edits->water()->find(id)->sourceSpline == spline);
+	CHECK(edits->edited({ 1, 1 })->hasWater());
+	CHECK(session.redo());
+	CHECK(edits->water()->find(id) == nullptr);
+}
+
+TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs and lays water through the session's region, the lake "
+          "follows its moved spline, a brushed pond becomes a lake, and Remove takes it away (topic 355 step 8)")
+{
+	namespace L = HE::water::lake;
+	const auto base = world(4);
+	const auto edits = std::make_shared<LandscapeEditSource>(base);
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	LandscapeEditSession session(rt, *edits);
+
+	// What the editor's tile tools install (LandscapeWorldTools.cpp, installLakeGround), on this test's session.
+	double pondX = 0.0, pondZ = 0.0;
+	L::TileGround hooks;
+	hooks.acquire = [&](HorizonWorld&, Entity, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
+		if (!session.focus(x, z, radius)) return nullptr;
+		centre = session.centre();
+		return &session.terrain();
+	};
+	hooks.commit = [&](HorizonWorld&, Entity) { session.commit(); };
+	hooks.table = [&](HorizonWorld&, Entity, const LandscapeWaterTable*& table, glm::dvec2& size) {
+		table = edits->water();
+		size = glm::dvec2(edits->tilesX(), edits->tilesZ()) * static_cast<double>(edits->geometry().tileM);
+		return true;
+	};
+	hooks.locate = [&](HorizonWorld&, Entity, uint16_t, double& x, double& z, double& radius) { x = pondX; z = pondZ; radius = 60.0; return true; };
+	L::setTileGround(hooks);
+	struct Unset { ~Unset() { HE::water::lake::setTileGround({}); } } unset;
+
+	HorizonWorld scene;
+	const Entity land = scene.createEntity("Landscape");
+	scene.registry().emplace<LandscapeWorldComponent>(land);
+	const double cx = 2.5 * 512.0, cz = 1.5 * 512.0;
+	const auto splineAt = [&](double ox, double oz, float half) {
+		const Entity e = scene.createEntity("Outline");
+		SplineComponent sc;
+		sc.closed = true;
+		for (const auto& [x, z] : { std::pair{ -half, -half }, { half, -half }, { half, half }, { -half, half } })
+			sc.controlPoints.emplace_back(static_cast<float>(ox) + x, 0.0f, static_cast<float>(oz) + z);
+		scene.registry().emplace<SplineComponent>(e, std::move(sc));
+		return e;
+	};
+	const Entity outline = splineAt(cx, cz, 30.0f);
+
+	CHECK(L::landscapeUnder(scene, outline) == land);
+	CHECK(L::whyNot(scene, land, outline).empty());
+	L::Params lp;
+	lp.levelOffset = 3.0f;
+	lp.depth = 2.0f;
+	lp.bank = 4.0f;
+	float groundBefore = 0.0f;
+	REQUIRE(session.focus(cx, cz, 60.0));
+	REQUIRE(session.heightAt(cx, cz, groundBefore));
+	const uint64_t stepsBefore = session.position();
+	const L::Created made = L::create(scene, land, outline, lp);
+	REQUIRE_MESSAGE(made.ok, made.error);
+	CHECK(made.cells > 0);
+	CHECK(session.position() == stepsBefore + 1);                    // one step: ground, water and the table together
+	const L::Link link = L::linkOf(scene, outline);
+	CHECK(link.terrain == land);
+	CHECK(link.body == made.body);
+	const LandscapeWaterBody* row = edits->water()->find(made.body);
+	REQUIRE(row);
+	CHECK(row->sourceSpline == scene.entityId(outline));
+	CHECK(row->digsBed);
+	CHECK(row->level == doctest::Approx(made.level));
+	float groundAfter = 0.0f;
+	REQUIRE(session.focus(cx, cz, 60.0));
+	REQUIRE(session.heightAt(cx, cz, groundAfter));
+	CHECK(groundAfter == doctest::Approx(made.level - 2.0f).epsilon(0.01));   // the bed, dug into the tiles
+	CHECK(L::whyNot(scene, land, outline).find("already is a lake") != std::string::npos);
+
+	// The spline moves 40 m east: the sync reshapes the lake (water where it is now, none where it was).
+	CHECK(L::syncSplines(scene) == 0);                                // first sight only records
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
+	CHECK(L::syncSplines(scene) == 1);
+	row = edits->water()->find(made.body);
+	REQUIRE(row);
+	double minX = 1e30, maxX = -1e30;   // the curve bulges past its control points, evenly on both sides
+	for (const glm::dvec2& p : row->polygon) { minX = std::min(minX, p.x); maxX = std::max(maxX, p.x); }
+	CHECK(0.5 * (minX + maxX) == doctest::Approx(cx + 40.0).epsilon(0.001));
+	CHECK(L::syncSplines(scene) == 0);
+
+	// A pond the brush painted elsewhere becomes a lake with a spline of its own.
+	pondX = 0.5 * 512.0; pondZ = 2.5 * 512.0;
+	REQUIRE(session.focus(pondX, pondZ, 60.0));
+	uint16_t pond = 0;
+	{
+		namespace WB = HE::water::brush;
+		WB::Params wp;
+		wp.radius = 30.0f;
+		wp.falloff = 5.0f;
+		wp.amount = 1.0f;
+		wp.levelOffset = 4.0f;
+		WB::Stroke stroke;
+		const float lx = static_cast<float>(pondX - session.centre().x), lz = static_cast<float>(pondZ - session.centre().z);
+		session.beginStroke();
+		WB::begin(stroke, session.terrain(), lx, lz, wp);
+		for (int i = 0; i < 4; ++i) WB::dab(stroke, session.terrain(), lx, lz, wp);
+		pond = stroke.body;
+		WB::end(stroke, session.terrain());
+		session.endStroke();
+	}
+	REQUIRE(pond != 0);
+	const L::Converted cv = L::convertBody(scene, land, pond);
+	REQUIRE_MESSAGE((cv.spline != entt::null), cv.error);
+	CHECK(L::linkOf(scene, cv.spline).body == pond);
+	REQUIRE(edits->water()->find(pond));
+	CHECK(edits->water()->find(pond)->sourceSpline == scene.entityId(cv.spline));
+	// Its control points are absolute (the landscape entity stands at the origin), around the pond.
+	const glm::vec3 first = scene.registry().get<SplineComponent>(cv.spline).controlPoints.front();
+	CHECK(std::abs(first.x - pondX) < 80.0);
+	CHECK(std::abs(first.z - pondZ) < 80.0);
+
+	// Remove: the water and the row go, the spline stays.
+	CHECK(L::remove(scene, outline));
+	CHECK(edits->water()->find(made.body) == nullptr);
+	CHECK(L::linkOf(scene, outline).body == HE::water::kNoBody);
+	CHECK(scene.registry().valid(outline));
+	CHECK(session.undo());                                            // and back, as one step
+	CHECK(L::linkOf(scene, outline).body == made.body);
 }
 
 TEST_CASE("LandscapeEditSession on a world with a sea: a commit without a change writes no tile, a sculpt dab changes its own tile and "

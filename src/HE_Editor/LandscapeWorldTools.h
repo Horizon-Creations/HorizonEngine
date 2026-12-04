@@ -105,6 +105,10 @@ namespace LandscapeWorldTools
 	std::string startCreate(AppContext& ctx, Entity target, const TerrainComponent& shape);
 	bool        hasTileWorld(HorizonWorld& world);
 	void        drawModeTab(AppContext& ctx, int tab);
+	// The tile world's water table as a stand-in terrain (bodies and field settings, no cells) for the single landscape's water
+	// panels, and what they changed back into the table as one step. False without an open pack.
+	bool        waterStandIn(TerrainComponent& tc);
+	void        waterStandInDone(const TerrainComponent& tc);
 	// The mode's current brush (drawModeTab's own numbering, Mountain is 7): drawModeTab sets it from its tab's picker; a
 	// headless witness or a test that drives brushInViewport directly without the picker sets it here instead.
 	void        setTool(int tool);

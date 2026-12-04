@@ -197,14 +197,7 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 			{
 				const LandscapeWaterBody* wb = waterTable->find(id);
 				if (!wb) continue;   // a cell names a body the pack does not know: its water stays in the raster, unowned in effect (no level)
-				water::Body b;
-				b.id = wb->id;
-				b.level = wb->level;
-				b.physics = wb->physics;
-				b.underwaterFog = wb->underwaterFog;
-				b.underwaterCaustics = wb->underwaterCaustics;
-				b.tessellation = wb->tessellation;
-				f.bodies.push_back(b);
+				f.bodies.push_back(landscapeBodyFromTable(*wb, out.centre.x, out.centre.z));
 				maxId = std::max(maxId, id);
 			}
 			(void)maxId;   // nextBodyId is the world's (above)

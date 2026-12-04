@@ -200,6 +200,40 @@ TEST_CASE("water table: round trip, the bounds a reader holds, damaged tables re
 	CHECK(back.find(900) != nullptr);
 	CHECK(back.find(4) == nullptr);
 
+	// Version 2 (topic 355 step 8): a lake's link, outline and bed and a stream's flag come back; the same table without them is version 1.
+	CHECK(blob[4] == 1);
+	{
+		LandscapeWaterTable lakes = t;
+		LandscapeWaterBody& lake = lakes.bodies[1];
+		lake.sourceSpline = HE::UUID{ 0x1122334455667788ull, 0x99aabbccddeeff00ull };
+		lake.polygon = { { 70000.125, 70010.5 }, { 70100.0, 70010.5 }, { 70050.0, 70090.25 } };
+		lake.digsBed = true;
+		lake.dugDepth = 2.5f;
+		lake.dugBank = 4.0f;
+		lake.flowAuto = true;
+		lakes.bodies[0].stream = true;
+		lakes.bodies[0].streamDepth = 0.8f;
+		lakes.bodies[0].brushBed.enabled = true;
+		lakes.bodies[0].brushBed.maxDepth = 3.0f;
+		const auto v2 = encodeLandscapeWaterTable(lakes);
+		CHECK(v2[4] == 2);
+		LandscapeWaterTable got;
+		REQUIRE_MESSAGE(decodeLandscapeWaterTable(v2.data(), v2.size(), got, &err), err);
+		REQUIRE(got.bodies.size() == 2);
+		CHECK(landscapeWaterBodyEq(got.bodies[0], lakes.bodies[0]));
+		CHECK(landscapeWaterBodyEq(got.bodies[1], lakes.bodies[1]));
+		CHECK(got.bodies[1].polygon[2].y == 70090.25);   // absolute metres, in double
+		LandscapeWaterTable none;
+		for (size_t n = 0; n < v2.size(); ++n) CHECK_FALSE(decodeLandscapeWaterTable(v2.data(), n, none));
+		// A region centred 70 km out sees the outline around its centre and gives the same row back.
+		const water::Body body = landscapeBodyFromTable(got.bodies[1], 70050.0, 70050.0);
+		CHECK(body.polygon[0].x == doctest::Approx(-49.875f));
+		CHECK(body.sourceSpline == lake.sourceSpline);
+		LandscapeWaterBody row = got.bodies[1];
+		landscapeBodyToTable(body, 70050.0, 70050.0, row);
+		CHECK(landscapeWaterBodyEq(row, got.bodies[1]));
+	}
+
 	// damaged: every truncation, a wrong magic, a size that does not match, a count the blob cannot hold, id 0, an id twice, a level that is NaN
 	LandscapeWaterTable x;
 	for (size_t n = 0; n < blob.size(); ++n) CHECK_FALSE(decodeLandscapeWaterTable(blob.data(), n, x));
