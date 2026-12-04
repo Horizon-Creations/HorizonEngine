@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class ContentManager;
@@ -976,8 +977,18 @@ private:
         // moment both values have arrived at 0 — isAnimating() reads whether it
         // is empty, and an entry that stays behind after the pointer left is an
         // event-driven application that never sleeps again.
-        struct Blend { float hover = 0.0f; float press = 0.0f; };
+        struct Blend { float hover = 0.0f; float press = 0.0f; float focus = 0.0f; float disabled = 0.0f; };
         std::unordered_map<int, Blend> blends;
+        // Focus and disabled have no "nobody = 0" rest like hover: an element
+        // can sit focused or disabled for good, and an entry kept for that is
+        // the application that never sleeps. So the tick remembers what it LAST
+        // SAW, an entry exists only on the way from that to the new state, and
+        // an element without one draws what the tick last saw.
+        // blendDisabled holds only elements with a Transition and a Disabled
+        // state effect; nothing else has anything to blend.
+        int  blendFocusElem = 0;
+        std::unordered_set<int> blendDisabled;
+        bool blendSeeded = false;     // false until the first tick has looked
         // This widget's script instance in the runtime (owns the graph + the
         // private variable store); 0 = no logic graph.
         HorizonCode::InstanceId scriptId = 0;

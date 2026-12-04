@@ -2277,6 +2277,7 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
     if (!e.texture.empty())  o["texture"]  = e.texture;
     if (!e.font.empty())     o["font"]     = e.font;
     if (!e.hitTestable)      o["hitTestable"] = false;
+    if (e.takesPointer)      o["takesPointer"] = true;
     if (e.windowDrag)        o["windowDrag"] = true;
     // Written only when it says something, so every widget authored before
     // tooltips existed saves byte-identical.
@@ -2300,6 +2301,9 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         if (fx.scale != 1.0f) j["scale"] = fx.scale;
         if (fx.tint.a > 0.0f) j["tint"] = { fx.tint.r, fx.tint.g, fx.tint.b, fx.tint.a };
         if (fx.offsetX != 0.0f || fx.offsetY != 0.0f) j["offset"] = { fx.offsetX, fx.offsetY };
+        if (fx.glow.a > 0.0f) j["glow"] = { fx.glow.r, fx.glow.g, fx.glow.b, fx.glow.a };
+        if (fx.sheen > 0.0f)      j["sheen"] = fx.sheen;
+        if (fx.desaturate > 0.0f) j["desaturate"] = fx.desaturate;
     }
     // Same rule, and here it matters twice over: 0 means "take my place from the
     // tree", which is what every element authored before Tab Index existed does.
@@ -2439,6 +2443,7 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->texture  = o.value("texture", std::string());
     e->font     = o.value("font", std::string());
     e->hitTestable   = o.value("hitTestable", true);
+    e->takesPointer  = o.value("takesPointer", false);
     e->windowDrag    = o.value("windowDrag", false);
     e->tooltip       = o.value("tooltip", std::string());
     e->clipChildren  = o.value("clipChildren", false);
@@ -2460,6 +2465,11 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
                             (*t)[2].get<float>(), (*t)[3].get<float>() };
             if (const auto off = j->find("offset"); off != j->end() && off->is_array() && off->size() == 2)
             { fx.offsetX = (*off)[0].get<float>(); fx.offsetY = (*off)[1].get<float>(); }
+            if (const auto g = j->find("glow"); g != j->end() && g->is_array() && g->size() == 4)
+                fx.glow = { (*g)[0].get<float>(), (*g)[1].get<float>(),
+                            (*g)[2].get<float>(), (*g)[3].get<float>() };
+            fx.sheen      = std::clamp(j->value("sheen", 0.0f), 0.0f, 1.0f);
+            fx.desaturate = std::clamp(j->value("desaturate", 0.0f), 0.0f, 1.0f);
         }
     e->tabIndex      = o.value("tabIndex", 0);
     e->enabled       = o.value("enabled", true);
@@ -3367,15 +3377,17 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
 }
 
 
-// How far each state is in, indexed by UIEffectState. Hover and press are the
-// blended amounts; focus and disabled have no journey and are 0 or 1.
+// How far each state is in, indexed by UIEffectState: the blended amounts where
+// a manager drives them (an element with a Transition), else 0 or 1.
 static void stateEffectWeights(const UIWidgetTree& tree, const UIElement& e,
                                const UIElementRenderState& st, float* w)
 {
 	w[static_cast<int>(UIEffectState::Hovered)]  = st.hoverAmount();
 	w[static_cast<int>(UIEffectState::Pressed)]  = st.pressAmount();
-	w[static_cast<int>(UIEffectState::Focused)]  = st.focused ? 1.0f : 0.0f;
-	w[static_cast<int>(UIEffectState::Disabled)] = uiElementEffectiveEnabled(tree, e) ? 0.0f : 1.0f;
+	w[static_cast<int>(UIEffectState::Focused)]  =
+		st.focusT >= 0.0f ? st.focusT : (st.focused ? 1.0f : 0.0f);
+	w[static_cast<int>(UIEffectState::Disabled)] =
+		st.disabledT >= 0.0f ? st.disabledT : (uiElementEffectiveEnabled(tree, e) ? 0.0f : 1.0f);
 }
 
 UIStateXform uiStateEffectXform(const UIWidgetTree& tree, const UIElement& e,
@@ -3481,9 +3493,12 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 	// negative hover in a shader is a black button.
 	if (matId != HE::UUID{})
 	{
-		const glm::vec4 state(st.hoverAmount(), st.pressAmount(),
-		                      st.focused ? 1.0f : 0.0f,
-		                      e.enabled ? 0.0f : 1.0f);
+		// The same four amounts the state effects blend by, so a focus or a
+		// disable that eases on the quad eases in the shader too. Disabled
+		// through the ancestors: a button in a disabled form IS disabled.
+		float w[static_cast<int>(UIEffectState::COUNT)];
+		stateEffectWeights(tree, e, st, w);
+		const glm::vec4 state(w[0], w[1], w[2], w[3]);
 		for (size_t qi = firstQuad; qi < out.size(); ++qi)
 			if (out[qi].materialAssetId == matId) out[qi].uiState = state;
 	}

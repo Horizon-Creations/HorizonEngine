@@ -47,7 +47,9 @@ HE_ENGINE_ENUM(WidgetProperty, "UI",
     SliceTop, Spacing, Step, StripColor, TabColor, TabHeight, TabPadding, TextColor,
     TextIndent, Tint, TrackColor, Value,
     HoveredScale, HoveredTint, HoveredOffset, PressedScale, PressedTint, PressedOffset,
-    FocusedScale, FocusedTint, FocusedOffset, DisabledScale, DisabledTint, DisabledOffset)
+    FocusedScale, FocusedTint, FocusedOffset, DisabledScale, DisabledTint, DisabledOffset,
+    HoveredGlow, HoveredSheen, HoveredDesaturate, PressedGlow, PressedSheen, PressedDesaturate,
+    FocusedGlow, FocusedSheen, FocusedDesaturate, DisabledGlow, DisabledSheen, DisabledDesaturate)
 
 } // namespace Engine::UI
 

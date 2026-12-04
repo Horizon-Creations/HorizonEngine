@@ -18,6 +18,7 @@
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <MaterialGraph/UIEffectMaterials.h>
+#include <UIWidget/UIElement.h>               // UIStateEffect, for the state effect material
 #include <MaterialGraph/MaterialGraph.h>
 // he_materialshader is linked into he_tests in every flavour (the stub answers the
 // compiles); only the cross-compile TEST CASES below are gated on HE_TESTS_HAVE_SHADERC.
@@ -3875,6 +3876,25 @@ TEST_CASE("UI effect materials: every one cross-compiles for Metal, GL, D3D and 
 			const auto& out = lib.fragment(hash, glsl, backend);
 			CHECK_MESSAGE(out.ok, "cross-compile failed: ", out.log);
 		}
+	}
+}
+
+// …and the one the engine builds by itself from an element's state effects,
+// which nobody ever sees as a graph at all: every effect, on every state.
+TEST_CASE("UI state effect material: all effects on all states cross-compile for Metal, GL, D3D and Vulkan")
+{
+	HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];
+	for (HE::UIStateEffect& e : fx)
+	{ e.glow = { 0.4f, 0.7f, 1.0f, 0.8f }; e.sheen = 0.5f; e.desaturate = 0.5f; }
+	const std::string glsl = HE::generateFragment(HE::buildUIStateEffectMaterial(fx)).glsl;
+	REQUIRE_FALSE(glsl.empty());
+	HE::MaterialShaderLibrary lib;
+	using B = HE::MaterialShaderLibrary::Backend;
+	for (const B backend : { B::Metal, B::GLSL410, B::HLSL, B::SpirV })
+	{
+		CAPTURE(static_cast<int>(backend));
+		const auto& out = lib.fragment(std::hash<std::string>{}(glsl), glsl, backend);
+		CHECK_MESSAGE(out.ok, "cross-compile failed: ", out.log);
 	}
 }
 #endif

@@ -938,6 +938,9 @@ const std::vector<BaseProp>& baseProps()
         { { "Hit Testable", T::Bool }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofBool(e.hitTestable); },
           [](UIElement& e, const V& v) { e.hitTestable = v.b; } },
+        { { "Takes Pointer", T::Bool }, BaseOffer::Always,
+          [](const UIElement& e) { return V::ofBool(e.takesPointer); },
+          [](UIElement& e, const V& v) { e.takesPointer = v.b; } },
         { { "Window Drag", T::Bool }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofBool(e.windowDrag); },
           [](UIElement& e, const V& v) { e.windowDrag = v.b; } },
@@ -1076,6 +1079,24 @@ const std::vector<BaseProp>& baseProps()
         { { "Material", T::String }, BaseOffer::MaterialSlot,
           [](const UIElement& e) { return V::ofString(e.material); },
           [](UIElement& e, const V& v) { e.material = v.s; } },
+        // The state effects that need a shader. Beside Material and offered
+        // where it is: the engine puts the material it builds for them into that
+        // slot, so a type without one could do nothing with them.
+#define HE_UI_STATE_SHADER_ROWS(Name, State)                                                         \
+        { { Name " Glow", T::Color }, BaseOffer::MaterialSlot,                                          \
+          [](const UIElement& e) { return V::ofColor(e.stateEffects[(int)UIEffectState::State].glow); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].glow = v.col; } },   \
+        { { Name " Sheen", T::Float, 0.0f, 1.0f }, BaseOffer::MaterialSlot,                             \
+          [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].sheen); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].sheen = std::clamp(v.f, 0.0f, 1.0f); } }, \
+        { { Name " Desaturate", T::Float, 0.0f, 1.0f }, BaseOffer::MaterialSlot,                        \
+          [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].desaturate); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].desaturate = std::clamp(v.f, 0.0f, 1.0f); } }
+        HE_UI_STATE_SHADER_ROWS("Hovered",  Hovered),
+        HE_UI_STATE_SHADER_ROWS("Pressed",  Pressed),
+        HE_UI_STATE_SHADER_ROWS("Focused",  Focused),
+        HE_UI_STATE_SHADER_ROWS("Disabled", Disabled),
+#undef HE_UI_STATE_SHADER_ROWS
         // The path is the authored value; the resolved id is transient and the
         // runtime re-resolves it when this changes (WidgetManager watches both).
         { { "Texture", T::String }, BaseOffer::TextureSlot,
@@ -1170,6 +1191,18 @@ const BaseProp* findBaseProp(const std::string& name)
 }
 
 } // namespace
+
+bool uiPropChangesAssets(const std::string& name)
+{
+    if (name == "Material" || name == "Font") return true;
+    for (const char* suffix : { " Glow", " Sheen", " Desaturate" })
+    {
+        const std::string_view s(suffix);
+        if (name.size() > s.size() && std::string_view(name).substr(name.size() - s.size()) == s)
+            return findBaseProp(name) != nullptr;
+    }
+    return false;
+}
 
 const std::vector<UIPropDesc>& uiBaseProperties()
 {

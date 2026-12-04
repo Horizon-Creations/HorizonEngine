@@ -410,6 +410,62 @@ TEST_CASE("UI effect materials: every one compiles for the GPU and for the softw
     CHECK(HE::uiEffectMaterialPath(HE::UIEffectMaterial::Glow) == "Engine/Materials/UI_Glow.hasset");
 }
 
+TEST_CASE("UI state effect material: glow, sheen and desaturate each answer to their own state")
+{
+    HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];
+    CHECK(HE::uiStateEffectMaterialPath(fx).empty());            // nothing set, no material
+    fx[(int)HE::UIEffectState::Hovered].glow        = { 0.0f, 0.0f, 1.0f, 1.0f };
+    fx[(int)HE::UIEffectState::Focused].sheen       = 0.5f;
+    fx[(int)HE::UIEffectState::Disabled].desaturate = 1.0f;
+    const std::string path = HE::uiStateEffectMaterialPath(fx);
+    CHECK_FALSE(path.empty());
+
+    const MaterialGraph g = HE::buildUIStateEffectMaterial(fx);
+    const HE::MatShaderGen gen = HE::generateFragment(g);
+    CHECK_FALSE(gen.glsl.empty());
+    CHECK(gen.domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+    CHECK(gen.textures.empty());
+    CHECK(gen.params.empty());                                   // per-element values, all constants
+    HE::MatCpuProgram p;
+    std::string err;
+    REQUIRE_MESSAGE(p.compile(g, {}, nullptr, &err), err);
+
+    const glm::vec3 base(0.2f, 0.3f, 0.4f);
+    HE::MatCpuElement rest; rest.size = { 100.0f, 40.0f };
+    const glm::vec2 edge(0.5f, 0.05f), middle(0.5f, 0.5f);       // 2 px and 20 px in
+
+    // At rest it is the element's own colour, everywhere and at any time.
+    CHECK(approx(run(p, edge, rest, base, 1.0f).b, base.b));
+    CHECK(approx(run(p, { 0.7f, 0.0f }, rest, base, 1.0f).r, base.r));
+
+    HE::MatCpuElement hover = rest; hover.state.x = 1.0f;
+    CHECK(run(p, edge, hover, base).b > base.b + 0.1f);          // blue light at the edge
+    CHECK(approx(run(p, edge, hover, base).r, base.r));          // …and only blue
+    CHECK(approx(run(p, middle, hover, base).b, base.b));        // 12 px wide, the middle is past it
+    // Half hovered is half the light: the Transition blend reaches the shader.
+    HE::MatCpuElement half = rest; half.state.x = 0.5f;
+    CHECK(approx(run(p, edge, half, base).b - base.b, (run(p, edge, hover, base).b - base.b) * 0.5f));
+
+    // Focused: the bar is at 0.7 at t = 1 s (the ready-made Sheen's timing).
+    HE::MatCpuElement focus = rest; focus.state.z = 1.0f;
+    CHECK(approx(run(p, { 0.7f, 0.0f }, focus, base, 1.0f).r, base.r + 0.5f));
+    CHECK(approx(run(p, { 0.1f, 0.0f }, focus, base, 1.0f).r, base.r));
+
+    // Disabled: no colour left, the brightness kept.
+    HE::MatCpuElement off = rest; off.state.w = 1.0f;
+    const glm::vec4 grey = run(p, middle, off, base);
+    const float lum = base.r * 0.299f + base.g * 0.587f + base.b * 0.114f;
+    CHECK(approx(grey.r, lum));
+    CHECK(approx(grey.g, lum));
+    CHECK(approx(grey.b, lum));
+
+    // Other values, another material; the same values, the same one.
+    HE::UIStateEffect other[static_cast<int>(HE::UIEffectState::COUNT)];
+    other[(int)HE::UIEffectState::Hovered].glow = { 0.0f, 0.0f, 1.0f, 0.5f };
+    CHECK(HE::uiStateEffectMaterialPath(other) != path);
+    CHECK(HE::uiStateEffectMaterialPath(fx) == path);
+}
+
 TEST_CASE("UI effect materials: each does what its name says, on the element's own colour")
 {
     const glm::vec3 base(0.2f, 0.3f, 0.4f);

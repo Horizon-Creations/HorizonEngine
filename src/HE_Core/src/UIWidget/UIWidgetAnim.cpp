@@ -177,6 +177,11 @@ bool uiAnimTypeInterpolates(UIPropType t)
 
 UIAnimTrackOffer uiAnimTrackOffer(const UIElement& e, const UIPropDesc& pd)
 {
+    // A property that decides WHICH material the element draws with is not a
+    // value a clip can glide: the state effects' glow, sheen and desaturate are
+    // baked into a generated shader, and a track on one would ask for a new
+    // shader at every sample.
+    if (uiPropChangesAssets(pd.name)) return UIAnimTrackOffer::No;
     if (uiAnimTypeInterpolates(pd.type)) return UIAnimTrackOffer::Offer;
     if (pd.type != UIPropType::Bool) return UIAnimTrackOffer::No;
     // The switches a clip may throw. A table so the next one ("Hit Testable")

@@ -204,6 +204,10 @@ struct UIPropDesc
 // two are an if-chain, and a name added to them and not here would simply never
 // be offered.
 HE_API const std::vector<UIPropDesc>& uiBaseProperties();
+// Does setting this property change which material or font the element draws
+// with? "Material", "Font", and the state effects that need a shader. The
+// caller re-resolves the element's assets when it does.
+HE_API bool uiPropChangesAssets(const std::string& name);
 
 class UIElement;
 
@@ -298,7 +302,25 @@ struct UIStateEffect
     float     scale = 1.0f;
     // Canvas units.
     float     offsetX = 0.0f, offsetY = 0.0f;
-    bool active() const { return tint.a > 0.0f || scale != 1.0f || offsetX != 0.0f || offsetY != 0.0f; }
+
+    // ── The ones a quad cannot do ────────────────────────────────────────────
+    // These need a shader, and nobody has to write one: for an element with a
+    // material slot and no material of its own the engine builds the material
+    // from these values (buildUIStateEffectMaterial) and puts it in the slot.
+    // An element's own Material wins; a type without a slot ignores them.
+    //
+    // Light along the inside of the element's outline: rgb, a = how strong.
+    glm::vec4 glow{ 1.0f, 1.0f, 1.0f, 0.0f };
+    // A highlight sweeping across while the state lasts; 0..1 = how bright.
+    float     sheen = 0.0f;
+    // Towards grey; 1 = no colour left.
+    float     desaturate = 0.0f;
+
+    bool needsShader() const { return glow.a > 0.0f || sheen > 0.0f || desaturate > 0.0f; }
+    bool active() const
+    {
+        return tint.a > 0.0f || scale != 1.0f || offsetX != 0.0f || offsetY != 0.0f || needsShader();
+    }
 };
 // A scale and a shift in screen pixels: p' = p * scale + shift. What the state
 // effects of an element come to, and what its children inherit so a button's
@@ -353,6 +375,12 @@ struct UIElementRenderState
     // back to the bools, and an untouched caller keeps drawing what it drew.
     float hoverT = -1.0f;
     float pressT = -1.0f;
+
+    // The same for focus and disabled, read by the state effects only. Disabled
+    // has no bool here (it is the element's, and its ancestors'), so -1 means
+    // "ask the tree".
+    float focusT    = -1.0f;
+    float disabledT = -1.0f;
 
     float hoverAmount() const { return hoverT >= 0.0f ? hoverT : (hovered ? 1.0f : 0.0f); }
     float pressAmount() const { return pressT >= 0.0f ? pressT : (pressed ? 1.0f : 0.0f); }
@@ -775,6 +803,13 @@ public:
     // across the screen.
     bool        clipChildren = false;
 
+    // Makes an element that is not a control (a Panel, an Image) take hover and
+    // press like one, so its Hovered/Pressed state effects have something to
+    // answer to. A flag and not "has a hover effect": whether a decorated panel
+    // swallows the click that used to reach what lies under it is the author's
+    // call. Off by default; a Button needs none.
+    bool        takesPointer = false;
+
     // ── Where the focus ring goes ────────────────────────────────────────────
     // Set on an ANCESTOR: while anything inside it has the focus, the ring is
     // drawn around THIS element instead of around the focused one. CSS calls the
@@ -1047,6 +1082,7 @@ protected:
         dst.textureW = textureW; dst.textureH = textureH;
         dst.font = font; dst.fontAtlasKey = fontAtlasKey;
         dst.hitTestable = hitTestable; dst.hoverCursor = hoverCursor;
+        dst.takesPointer = takesPointer;
         dst.windowDrag = windowDrag;
         dst.tooltip = tooltip;
         dst.clipChildren = clipChildren;

@@ -139,15 +139,31 @@ Focused, Disabled; `UIStateEffect` = Tint rgba mit a als Stärke, Scale, Offset)
 Scale/Offset um die Rect-Mitte, alle Längen des Quads mit). Kinder erben über `UIElementRenderState::inherited`,
 das `WidgetManager::extract` aus der Elternkette faltet (`uiStateEffectXform`). Zwölf Basis-Properties
 („Hovered Scale/Tint/Offset" …), JSON `stateEffects.{hovered,…}` nur wenn gesetzt, `WidgetProperty` um zwölf
-Einträge verlängert. Ein Element mit Hover- oder Pressed-Effekt gilt als interaktiv (`isInteractive`).
-Entschieden: Blendzeit ist die bestehende `transition`; Focused/Disabled springen (kein Blendwert vorhanden).
+Einträge verlängert. Vom Owner entschieden (04.12.): ein Hover-/Pressed-Effekt macht ein Element NICHT von
+selbst interaktiv; dafür gibt es den Schalter „Takes Pointer" (`UIElement::takesPointer`, Standard aus,
+`isInteractive`). Blendzeit ist die bestehende `transition`, auch für Focused und Disabled: der Tick merkt sich,
+was er zuletzt sah (`Instance::blendFocusElem`, `blendDisabled`), ein `blends`-Eintrag lebt nur auf dem Weg,
+damit ein dauerhaft fokussiertes oder deaktiviertes Element die App nicht wach hält.
 Grenzen: Hit-Test, Fokusring und Clip bleiben am Ruhe-Rect; der Designer-Canvas (`UIEditorPanel.cpp:4445`)
 füllt `inherited` nicht, die Zustandsvorschau zeigt also nur den eigenen Effekt, Kinder bleiben stehen
 (Schritt 13). Nicht verifiziert: kein Bild im Editor oder Spiel, nur Quad-Werte im Test.
 
+**Nachtrag Schritt 12:** Shader-Effekte mit automatisch erzeugtem Material. `UIStateEffect` hat zusätzlich
+`glow` (rgba, a = Stärke), `sheen`, `desaturate`; Properties „<Zustand> Glow/Sheen/Desaturate" nur bei Typen
+mit Material-Slot (`BaseOffer::MaterialSlot`). `buildUIStateEffectMaterial(fx)` und
+`uiStateEffectMaterialPath(fx)` in `MaterialGraph/UIEffectMaterials.*`: ein flacher Graph, Treiber
+`ElementState`, alle Werte als Konstanten. `WidgetManager::resolveElementAssets` registriert ihn bei leerem
+Material-Slot unter `mem://ui-state-fx/<Werte>` (`registerMaterial` + `regenerateMaterialFromGraph`), gleiche
+Werte teilen ein Material, ein eigenes Material gewinnt. Der an die Shader gestempelte Zustand
+(`uiState`) nimmt jetzt dieselben vier Blendwerte wie die Quad-Effekte (Focus/Disabled blenden, Disabled über
+die Elternkette). Grenzen: ein Shader je Wertekombination (Werte animieren = neuer Shader je Wert, deshalb
+nicht tun); Glow-Breite 12 px und Sheen-Tempo fest; Änderung zur Laufzeit wirkt über die Script-Pfade
+(`uiPropChangesAssets`), nicht über `WidgetManager::setElementProp` (das löst auch „Material" nicht neu auf).
+Nicht verifiziert: kein Bild auf GPU oder im Editor, kein Export; geprüft sind CPU-Auswertung,
+Cross-Compile und die Registrierung.
+
 **Nächste Schritte:**
-1. Schritt 13 braucht im Designer nur noch: die zwölf Zeilen als Abschnitt „Effects" gruppieren und
-   `inherited` im Canvas füllen.
-2. Schritt 12: Generator Effektliste → Graph neben `buildUIEffectMaterial` (gleiche Datei, gleiche drei Regeln),
-   Treiber ist `ElementState`; Material zur Laufzeit registrieren statt als Datei.
-3. Danach hive_steps 342 der Reihe nach.
+1. Schritt 13 im Designer: die Effekt-Zeilen (12 Quad + 12 Shader + „Takes Pointer") als Abschnitt „Effects"
+   gruppieren, `inherited` im Canvas füllen (`UIEditorPanel.cpp:4445`); der Canvas löst das erzeugte Material
+   schon über `resolveElementAssets` auf (`UIEditorPanel.cpp:4398`).
+2. Danach hive_steps 342 der Reihe nach.

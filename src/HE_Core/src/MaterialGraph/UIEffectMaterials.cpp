@@ -1,6 +1,9 @@
 #include <MaterialGraph/UIEffectMaterials.h>
 
+#include <UIWidget/UIElement.h>
+
 #include <cassert>
+#include <cstdio>
 
 namespace HE
 {
@@ -191,6 +194,97 @@ MaterialGraph dissolve()
     return b.g;
 }
 } // namespace
+
+// The values ARE the name: two elements with the same effects share one
+// material and one compiled shader, and nothing has to be hashed or counted.
+std::string uiStateEffectMaterialPath(const UIStateEffect* fx)
+{
+    std::string path = "mem://ui-state-fx";
+    bool any = false;
+    for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+    {
+        const UIStateEffect& e = fx[s];
+        any = any || e.needsShader();
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "/%g,%g,%g,%g,%g,%g",
+                      e.glow.r, e.glow.g, e.glow.b, e.glow.a, e.sheen, e.desaturate);
+        path += buf;
+    }
+    return any ? path : std::string();
+}
+
+// Same three rules as the ready-made materials above, and one more: every value
+// is a CONSTANT. A parameter would be shared by every element using the
+// material, and these are per-element settings.
+// shortcut: one shader per distinct set of values, fine for the handful of
+// styles a UI has; move the values into per-quad data if a project animates them.
+MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
+{
+    constexpr int kStates = static_cast<int>(UIEffectState::COUNT);
+    B b;
+    const int state = b.node(T::ElementState);
+    int cur = b.node(T::VertexColor);
+
+    // Σ value(s) · how far state s is in, for one scalar setting.
+    const auto weighted = [&](float UIStateEffect::* field) -> int
+    {
+        int sum = -1;
+        for (int s = 0; s < kStates; ++s)
+        {
+            if (fx[s].*field <= 0.0f) continue;
+            const int term = b.op(T::Multiply, b.k(fx[s].*field), state, 0, s);
+            sum = sum < 0 ? term : b.op(T::Add, sum, term);
+        }
+        return sum;
+    };
+
+    // Towards grey first, so the light added below keeps its colour.
+    if (const int amount = weighted(&UIStateEffect::desaturate); amount >= 0)
+    {
+        const int spl = b.un(T::SplitRGBA, cur);
+        const int lum = b.op(T::Add,
+            b.op(T::Add, b.op(T::Multiply, spl, b.k(0.299f), 0), b.op(T::Multiply, spl, b.k(0.587f), 1)),
+            b.op(T::Multiply, spl, b.k(0.114f), 2));
+        const int white = b.node(T::ConstColor);
+        { MatGraphNode& n = *b.g.findNode(white); n.p[0] = n.p[1] = n.p[2] = 1.0f; }
+        const int mix = b.node(T::Lerp);
+        b.link(cur, 0, mix, 0);
+        b.link(b.op(T::Multiply, white, lum), 0, mix, 1);
+        b.link(b.un(T::Saturate, amount), 0, mix, 2);
+        cur = mix;
+    }
+
+    // Light along the inside of the outline (the ready-made Glow's rim), one
+    // colour per state.
+    int rim = -1;
+    for (int s = 0; s < kStates; ++s)
+    {
+        if (fx[s].glow.a <= 0.0f) continue;
+        if (rim < 0)
+            rim = b.un(T::Saturate, b.un(T::OneMinus,
+                       b.op(T::Divide, b.node(T::BorderDistance), b.k(12.0f))));
+        const int color = b.node(T::ConstColor);
+        { MatGraphNode& n = *b.g.findNode(color);
+          n.p[0] = fx[s].glow.r; n.p[1] = fx[s].glow.g; n.p[2] = fx[s].glow.b; }
+        const int amount = b.op(T::Multiply, b.op(T::Multiply, rim, b.k(fx[s].glow.a)), state, 0, s);
+        cur = b.op(T::Add, cur, b.op(T::Multiply, color, amount));
+    }
+
+    // The ready-made Sheen's band, as bright as the states say.
+    if (const int amount = weighted(&UIStateEffect::sheen); amount >= 0)
+    {
+        const int spl  = b.un(T::SplitRGBA, b.node(T::ElementUV));
+        const int x    = b.op(T::Add, spl, b.op(T::Multiply, spl, b.k(0.4f), /*V*/1), /*U*/0);
+        const int cyc  = b.un(T::Fract, b.op(T::Multiply, b.node(T::Time), b.k(0.5f)));
+        const int pos  = b.op(T::Subtract, b.op(T::Multiply, cyc, b.k(1.8f)), b.k(0.2f));
+        const int dist = b.un(T::Absolute, b.op(T::Subtract, x, pos));
+        const int band = b.un(T::Saturate, b.un(T::OneMinus, b.op(T::Divide, dist, b.k(0.15f))));
+        cur = b.op(T::Add, cur, b.op(T::Multiply, band, amount));
+    }
+
+    b.link(cur, 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
+    return b.g;
+}
 
 const char* uiEffectMaterialName(UIEffectMaterial m)
 {

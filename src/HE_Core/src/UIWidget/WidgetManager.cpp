@@ -3,6 +3,7 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <MaterialGraph/MaterialGraph.h>   // matGlslUsesTime
+#include <MaterialGraph/UIEffectMaterials.h>   // the material behind an element's state effects
 #include <Renderer/UIFont.h>
 #include <UIWidget/UIShortcut.h>  // a menu entry's chord, parsed out of its text
 #include <UIWidget/UILayoutScope.h>  // one layout pass per widget in extract and the hit test
@@ -193,7 +194,7 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 		m_visualDirty = true;
 		// Asset-path properties change what the element draws with — re-resolve
 		// immediately so the set is visible this frame, not on the next reload.
-		if (prop == "Material" || prop == "Font")
+		if (HE::uiPropChangesAssets(prop))
 			refreshElementAssets(*w, *e);
 		afterScriptWrite(*w, *e, prop);
 	};
@@ -218,7 +219,7 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 		if (!e || !w) return;
 		e->setPropAny(prop, HE::uiHcValueToProp(v, e->getPropAny(prop).type));
 		m_visualDirty = true;
-		if (prop == "Material" || prop == "Font") refreshElementAssets(*w, *e);
+		if (HE::uiPropChangesAssets(prop)) refreshElementAssets(*w, *e);
 		afterScriptWrite(*w, *e, prop);
 	};
 	// "Self" for an EMBEDDED widget is that widget, not the whole page it sits
@@ -292,7 +293,24 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 		}
 	}
 	// Material path → UUID, which the caller keeps beside the element.
-	return e.material.empty() ? HE::UUID{} : content.loadAsset(e.material);
+	if (!e.material.empty()) return content.loadAsset(e.material);
+
+	// No material of its own: the one its state effects need (glow, sheen,
+	// desaturate), built here the first time anything asks for these values and
+	// found by its path ever after. Never written to disk — the values on the
+	// element are the source, and the graph is a function of them.
+	if (!e.hasMaterialSlot()) return {};
+	const std::string fxPath = HE::uiStateEffectMaterialPath(e.stateEffects);
+	if (fxPath.empty()) return {};
+	if (const HE::UUID known = content.idForPath(fxPath); known != HE::UUID{}) return known;
+	MaterialAsset a;
+	a.type          = HE::AssetType::Material;
+	a.name          = "UI State Effects";
+	a.path          = fxPath;
+	a.nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
+	const HE::UUID id = content.registerMaterial(std::move(a));
+	content.regenerateMaterialFromGraph(id);
+	return id;
 }
 
 void WidgetManager::embedWidgetRefs(Instance& w, ContentManager& content,
@@ -2837,12 +2855,43 @@ void WidgetManager::tick(float dt)
 			// Elements that need an entry: the two targets, when they have a
 			// transition at all. Anything else in the map is on its way back to 0
 			// and stays until it gets there.
-			for (const int elem : { hoverTarget, pressTarget })
+			// A new entry starts from what the tick last saw of focus and
+			// disabled, or a hover on a focused element would blend its focus
+			// in from nothing.
+			const auto entryFor = [&w](int elem)
 			{
-				if (elem == 0) continue;
+				if (elem == 0) return;
 				const HE::UIElement* e = w.tree.find(elem);
-				if (e && e->transition > 0.0f) w.blends.try_emplace(elem);
+				if (!e || e->transition <= 0.0f) return;
+				const auto [it, fresh] = w.blends.try_emplace(elem);
+				if (!fresh) return;
+				it->second.focus    = elem == w.blendFocusElem ? 1.0f : 0.0f;
+				it->second.disabled = w.blendDisabled.count(elem) ? 1.0f : 0.0f;
+			};
+			for (const int elem : { hoverTarget, pressTarget }) entryFor(elem);
+
+			// Focus moved since the last tick: the element it left and the one
+			// it landed on both have a journey to make.
+			const int focusTarget = w.focusedElem;
+			if (focusTarget != w.blendFocusElem)
+			{
+				if (w.blendSeeded) { entryFor(w.blendFocusElem); entryFor(focusTarget); }
+				w.blendFocusElem = focusTarget;
 			}
+			// Disabled or enabled since the last tick. Only elements that have a
+			// Disabled state effect to blend are looked at; the first tick only
+			// takes stock, so a widget that starts disabled does not fade into it.
+			for (const auto& ep : w.tree.elements)
+			{
+				const HE::UIElement& e = *ep;
+				if (e.transition <= 0.0f ||
+				    !e.stateEffects[static_cast<int>(HE::UIEffectState::Disabled)].active()) continue;
+				const bool now = !HE::uiElementEffectiveEnabled(w.tree, e);
+				if (now == (w.blendDisabled.count(e.id) != 0)) continue;
+				if (w.blendSeeded) entryFor(e.id);
+				if (now) w.blendDisabled.insert(e.id); else w.blendDisabled.erase(e.id);
+			}
+			w.blendSeeded = true;
 
 			bool moved = false;
 			for (auto it = w.blends.begin(); it != w.blends.end(); )
@@ -2865,11 +2914,17 @@ void WidgetManager::tick(float dt)
 				};
 				it->second.hover = toward(it->second.hover, it->first == hoverTarget ? 1.0f : 0.0f);
 				it->second.press = toward(it->second.press, it->first == pressTarget ? 1.0f : 0.0f);
+				const float focusGoal    = it->first == focusTarget ? 1.0f : 0.0f;
+				const float disabledGoal = w.blendDisabled.count(it->first) ? 1.0f : 0.0f;
+				it->second.focus    = toward(it->second.focus, focusGoal);
+				it->second.disabled = toward(it->second.disabled, disabledGoal);
 
 				// Arrived, and arrived at rest: nothing is left to draw and
 				// nothing is left to remember. Kept while the value is 1, because
-				// that entry is what the way back out will start from.
+				// that entry is what the way back out will start from. Focus and
+				// disabled need no entry once they have arrived at either end.
 				if (it->second.hover == 0.0f && it->second.press == 0.0f &&
+				    it->second.focus == focusGoal && it->second.disabled == disabledGoal &&
 				    it->first != hoverTarget && it->first != pressTarget)
 					it = w.blends.erase(it);
 				else
@@ -3126,10 +3181,8 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 	// "the pointer does something here" has to be one of the answers to "does
 	// the pointer do something here".
 	if (e.draggable) return true;
-	// …and so does something that says what it looks like under the pointer: a
-	// panel with a hover effect has to be able to BE hovered.
-	if (e.stateEffects[static_cast<int>(HE::UIEffectState::Hovered)].active() ||
-	    e.stateEffects[static_cast<int>(HE::UIEffectState::Pressed)].active()) return true;
+	// …and so does anything its author says does (UIElement::takesPointer).
+	if (e.takesPointer) return true;
 	// Bound by a pointer-event node? (elem 0 = any element.) eventBindingsOf
 	// serves interpreted (Event nodes) and compiled (static tables) scripts alike.
 	// The bindings to ask are the ones of the script that OWNS this element, and
@@ -6374,6 +6427,21 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 					blendIt != w.blends.end() ? blendIt->second : Instance::Blend{};
 				st.hoverT = HE::uiEaseApply(HE::UIEase::OutQuad, b.hover);
 				st.pressT = HE::uiEaseApply(HE::UIEase::OutQuad, b.press);
+				// Focus and disabled: on a journey while there is an entry,
+				// otherwise what the tick last saw — not the bools, or the frame
+				// between the change and the tick shows the far end (the same
+				// flicker as above). Before the first tick nobody has looked.
+				if (blendIt != w.blends.end())
+				{
+					st.focusT    = HE::uiEaseApply(HE::UIEase::OutQuad, b.focus);
+					st.disabledT = HE::uiEaseApply(HE::UIEase::OutQuad, b.disabled);
+				}
+				else if (w.blendSeeded)
+				{
+					st.focusT = e.id == w.blendFocusElem ? 1.0f : 0.0f;
+					if (e.stateEffects[static_cast<int>(HE::UIEffectState::Disabled)].active())
+						st.disabledT = w.blendDisabled.count(e.id) ? 1.0f : 0.0f;
+				}
 			}
 			return st;
 		};

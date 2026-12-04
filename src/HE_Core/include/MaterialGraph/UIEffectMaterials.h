@@ -44,4 +44,15 @@ HE_API std::vector<std::string> uiEffectMaterialParams(UIEffectMaterial m);
 
 HE_API MaterialGraph buildUIEffectMaterial(UIEffectMaterial m);
 
+// ── The material behind an element's state effects ───────────────────────────
+// UIStateEffect's glow, sheen and desaturate need a shader; this is the graph
+// that does them, driven by Element State, for the four states in `fx`
+// (UIElement::stateEffects). Never a file: WidgetManager::resolveElementAssets
+// registers it under the path below when an element first needs it.
+struct UIStateEffect;
+HE_API MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx);
+// The virtual path that material lives under; empty when none of the four
+// states needs a shader. Equal settings give equal paths, so they share it.
+HE_API std::string uiStateEffectMaterialPath(const UIStateEffect* fx);
+
 } // namespace HE

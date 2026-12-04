@@ -3,6 +3,7 @@
 #include <UIWidget/UIElements.h>
 #include <UIWidget/UIWidgetTree.h>
 #include <UIWidget/UIWidgetBinding.h>
+#include <MaterialGraph/MaterialGraph.h>   // MatDomain, for the state effect material
 #include <HorizonCode/HorizonCode.h>
 #include <Renderer/UIFont.h>
 #include <ContentManager/ContentManager.h>
@@ -12448,7 +12449,7 @@ TEST_CASE("Base properties: the enumerable list and the if-chain agree")
     }
     // Not in either list, so it falls through to the TYPE's table and misses
     // there too — which is what the panel reports as "no longer exists".
-    CHECK(HE::uiBaseProperties().size() == 65);
+    CHECK(HE::uiBaseProperties().size() == 78);
 }
 
 // allProperties() and uiBaseProperties() are cut from one table (CORE-603).
@@ -15924,6 +15925,9 @@ TEST_CASE("State effects: a hovered panel grows and leans to its tint over the T
         HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
         e.posX = 100.0f; e.posY = 100.0f; e.sizeX = 200.0f; e.sizeY = 60.0f;
         e.setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 0.0f, 1.0f }));
+        // A panel is not a control: without this the pointer passes it by and
+        // the effect below never has a hover to answer to.
+        e.setPropAny("Takes Pointer", HE::UIPropValue::ofBool(true));
         e.setPropAny("Hovered Scale", HE::UIPropValue::ofFloat(1.05f));
         e.setPropAny("Hovered Tint",  HE::UIPropValue::ofColor({ 1.0f, 1.0f, 1.0f, 0.5f }));
         e.transition = 0.2f;
@@ -16002,6 +16006,138 @@ TEST_CASE("State effects: a hovered panel grows and leans to its tint over the T
     CHECK(small.size.x == 20.0f);
 }
 
+TEST_CASE("State effects: focus and disabled blend over the Transition time too, a hover effect alone takes no pointer")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    // Four rows, told apart by where their centre is: a scale keeps it.
+    auto row = [&](HE::UIWidgetType type, float y)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        e.transition = 0.2f;
+        return id;
+    };
+    const int btn = row(HE::UIWidgetType::Button, 0.0f);
+    t.find(btn)->stateEffects[(int)HE::UIEffectState::Focused].scale = 1.1f;
+    const int later = row(HE::UIWidgetType::Panel, 100.0f);      // disabled while running
+    t.find(later)->stateEffects[(int)HE::UIEffectState::Disabled].scale = 0.9f;
+    const int born = row(HE::UIWidgetType::Panel, 200.0f);       // disabled from the start
+    t.find(born)->stateEffects[(int)HE::UIEffectState::Disabled].scale = 0.5f;
+    t.find(born)->enabled = false;
+    const int plain = row(HE::UIWidgetType::Panel, 300.0f);      // a hover effect, no Takes Pointer
+    t.find(plain)->stateEffects[(int)HE::UIEffectState::Hovered].scale = 1.5f;
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    auto width = [&](float centreY)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && std::abs(o.position.y + o.size.y * 0.5f - centreY) < 0.01f) return o.size.x;
+        return -1.0f;
+    };
+
+    // Disabled from the start is simply there, before and after the first tick.
+    CHECK(width(220.0f) == doctest::Approx(100.0f));
+    wm.tick(0.1f);
+    CHECK(width(220.0f) == doctest::Approx(100.0f));
+
+    // Focus: a journey there…
+    REQUIRE(wm.setFocus(id, btn));
+    CHECK(width(20.0f) == 200.0f);               // the frame before the tick is still at rest
+    wm.tick(0.1f);
+    CHECK(width(20.0f) > 200.0f);
+    CHECK(width(20.0f) < 220.0f);
+    wm.tick(0.2f);
+    CHECK(width(20.0f) == doctest::Approx(220.0f));
+    // …and standing focused keeps nothing awake.
+    CHECK_FALSE(wm.isAnimating());
+
+    // Disabled while running: a journey too.
+    REQUIRE(wm.setElementProp(id, later, "Enabled", HE::UIPropValue::ofBool(false)));
+    wm.tick(0.1f);
+    CHECK(width(120.0f) < 200.0f);
+    CHECK(width(120.0f) > 180.0f);
+    wm.tick(0.2f);
+    CHECK(width(120.0f) == doctest::Approx(180.0f));
+    CHECK_FALSE(wm.isAnimating());
+
+    // A hover effect does not make a panel take the pointer.
+    wm.processPointer(400.0f, 400.0f, 100.0f, 320.0f, false, true);
+    wm.tick(0.3f);
+    CHECK(width(320.0f) == 200.0f);
+}
+
+TEST_CASE("State effects: glow, sheen and desaturate get their material built, shared and replaced by an own one")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto row = [&](HE::UIWidgetType type, float y)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        return id;
+    };
+    const int a = row(HE::UIWidgetType::Panel, 0.0f);
+    const int b = row(HE::UIWidgetType::Panel, 100.0f);
+    const int c = row(HE::UIWidgetType::Panel, 200.0f);          // other values
+    const int plain = row(HE::UIWidgetType::Panel, 300.0f);      // none
+    for (int id : { a, b })
+        t.find(id)->setPropAny("Hovered Glow", HE::UIPropValue::ofColor({ 0.4f, 0.7f, 1.0f, 0.8f }));
+    t.find(c)->setPropAny("Disabled Desaturate", HE::UIPropValue::ofFloat(1.0f));
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    auto materialAt = [&](float y)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.position.y == y) return o.materialAssetId;
+        return HE::UUID{ ~0ull, ~0ull };
+    };
+    const HE::UUID ma = materialAt(0.0f), mb = materialAt(100.0f), mc = materialAt(200.0f);
+    CHECK(ma != HE::UUID{});
+    CHECK(ma == mb);                             // same values, one material
+    CHECK(mc != HE::UUID{});
+    CHECK(mc != ma);
+    CHECK(materialAt(300.0f) == HE::UUID{});     // no effect, no material
+    (void)plain;
+
+    // A real UI material with a shader, and nothing on disk.
+    const MaterialAsset* m = cm.getMaterial(ma);
+    REQUIRE(m);
+    CHECK(m->domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+    CHECK_FALSE(m->customShaderFragGlsl.empty());
+    CHECK(m->graphParamNames.empty());
+    CHECK(std::filesystem::is_empty(dir.path));
+
+    // A Text has no material slot: the property is not even offered.
+    HE::UIWidgetTree other;
+    const HE::UIElement& text = *other.find(other.add(HE::UIWidgetType::Text));
+    bool offered = false;
+    for (const HE::UIPropDesc& d : text.allProperties()) offered = offered || d.name == "Hovered Glow";
+    CHECK_FALSE(offered);
+}
+
 TEST_CASE("State effects: saved losslessly, and not at all when there are none")
 {
     HE::UIWidgetTree t;
@@ -16012,6 +16148,9 @@ TEST_CASE("State effects: saved losslessly, and not at all when there are none")
     e.stateEffects[(int)HE::UIEffectState::Hovered].scale = 1.05f;
     e.stateEffects[(int)HE::UIEffectState::Pressed].offsetY = 2.0f;
     e.stateEffects[(int)HE::UIEffectState::Disabled].tint = { 0.5f, 0.5f, 0.5f, 0.75f };
+    e.stateEffects[(int)HE::UIEffectState::Focused].glow = { 0.25f, 0.5f, 1.0f, 0.5f };
+    e.stateEffects[(int)HE::UIEffectState::Focused].sheen = 0.25f;
+    e.stateEffects[(int)HE::UIEffectState::Disabled].desaturate = 0.5f;
     const std::string saved = HE::uiWidgetTreeToJson(t);
 
     HE::UIWidgetTree r;
@@ -16021,7 +16160,9 @@ TEST_CASE("State effects: saved losslessly, and not at all when there are none")
     CHECK(back.stateEffects[(int)HE::UIEffectState::Hovered].scale == 1.05f);
     CHECK(back.stateEffects[(int)HE::UIEffectState::Pressed].offsetY == 2.0f);
     CHECK(back.stateEffects[(int)HE::UIEffectState::Disabled].tint.a == 0.75f);
-    CHECK_FALSE(back.stateEffects[(int)HE::UIEffectState::Focused].active());
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Focused].glow.a == 0.5f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Focused].sheen == 0.25f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Disabled].desaturate == 0.5f);
     // …and a copy carries them.
     CHECK(back.clone()->stateEffects[(int)HE::UIEffectState::Hovered].scale == 1.05f);
 }
