@@ -546,3 +546,27 @@ into the RSS on this machine is not established, so the two deltas are not a CPU
    second one exists was not looked at.
 
 Order suggested: 3 (it decides how large the gap is), then 5 and 7 (memory, no picture change), then 1's relief rule.
+
+### Items 3 and 8 answered (4.12., read in code; no timing, the Mac was on battery and the captures' scratch folder is gone)
+
+**3: the tile ground is in the ray passes, but only the 2 km around the camera.** `EncodeGIAccelBuild`
+(`MetalRenderer.mm:9452`) adds ONE instance for the tile ground: the GI height clipmap, a region of 4 x 4 tiles = 2048 m
+(`LandscapeGi.h`, `tilesPerSide = 4`), thinned to at most 513 x 513 vertices (4 m). The region moves when the camera leaves
+its inner 2 x 2 tiles, so the ground ends 512 to 1536 m from the camera. Past that a reflection, GI shadow or bounce ray
+finds no ground: the kernels have no coarse fallback (none found in `MetalRenderer.mm`). The old landscape puts every
+chunk of the terrain into the structure (the caster loop is unculled). So the cheaper passes are not like for like:
+- GIAccel -0.15 ms: one instance and one BLAS instead of all chunks. Real, and it stays.
+- Reflections -0.47 ms on view 4: rays that would hit far ground end in the sky instead. The saving is a missing picture
+  (far hills absent from water and wet-ground reflections, no far ground shadow in GI), not a cheaper pass. Closing it
+  costs up to that 0.47 ms, so the like-for-like gap on view 4 is nearer 1.3 ms than 0.85.
+- Not done: a second, coarse instance from the coarse world (the same mesh code, one more `GiHeightfield`; GL, Vulkan and
+  D3D11 turn their heightfield path off at more than one entry, `RenderExtractor.cpp:961`, so that rule goes first).
+  Not verified by a picture: a view over water with a ridge beyond 1.5 km would show it.
+
+**8: the second page table is the far tier, by design.** `RvtLandscapeTiles.cpp:117` makes two consumers
+(`TileRvtConsumer`, `TileRvtConsumerFar`: "the same graph, its own table and volume vectors"), each with a volume of
+2048 pages a side (`:232`), each given to `SetRvtPageTable`. The far tier is on when the world is larger than the fine
+volume and the backend reads it (`landscapeRvtFarTier`); `HE_RVT_FAR_TIER=0` switches it off. Not a leak. What it costs:
+22 MB on the GPU (2048² x 4 bytes, 12 mips) plus the renderer's CPU copies of the table (`RvtTable::src`, `shadow`); the log
+shows 43 MB more on the device per table, the part above 22 MB is not attributed. A far volume of 1024 pages a side would quarter that but halve its reach or double
+its texel; not worth it against the 360 MB of the atlas (item 5).
