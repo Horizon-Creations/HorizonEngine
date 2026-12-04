@@ -114,6 +114,8 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/WaterBrush.h>
 #include <HorizonScene/WaterLake.h>
 #include <HorizonScene/WaterMesh.h>
+#include <HorizonScene/WaterSpray.h>
+#include <HorizonScene/WaterQuery.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>   // HE_DUMP_TILEWORLD
 #include <HorizonScene/Components/LandscapeStampComponent.h>   // HE_DUMP_STAMP
@@ -8831,8 +8833,12 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 	{
 		namespace water = HE::water;
 		auto& reg = m_editorWorld->registry();
+		// The dump runs before the editor's own content scan: index the content now, so every asset the water
+		// names by UUID (its material, the foam's, the spray's particle assets) resolves the way it does in a session.
+		contentManager().scanContentDirectory();
 		const std::string_view mode(wl);
-		const bool bank = mode == "slope" || mode == "bowl" || mode == "brush";
+		const bool bank = mode == "slope" || mode == "bowl" || mode == "brush" || mode == "cascade" || mode == "hill" || mode == "join" || mode == "fall"
+		               || mode == "crest" || mode == "river";
 		const float level = [bank] { const char* v = std::getenv("HE_DUMP_WATERLEVEL"); return v && *v ? static_cast<float>(std::atof(v)) : (bank ? 2.0f : 0.4f); }();
 		auto land = m_editorWorld->createEntity("WaterLakeLandscape");
 		TransformComponent ltf;
@@ -8860,6 +8866,17 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			// makes the shoreline of a flat sheet jagged, a steep smooth bank does not (Thema 206).
 			const float bankSlope = [] { const char* v = std::getenv("HE_DUMP_WATERSLOPE"); return v && *v ? static_cast<float>(std::atof(v)) : 0.12f; }();
 			const float bankRough = [] { const char* v = std::getenv("HE_DUMP_WATERROUGH"); return v && *v ? static_cast<float>(std::atof(v)) : 0.0f; }();
+			// "crest": a rounded crest (the brush on a steep valley wall, not a cut cliff): 14 m over a tanh profile, at
+			// most 2 m/m, its edge bending back at the sides, a pool at the foot. HE_DUMP_CRESTLEDGE=1 cuts a shelf into
+			// the face over part of its width (z < 1): flat from x = -0.5 to 2.5, then a hard step of ~3 m back down.
+			const bool crestLedge = [] { const char* v = std::getenv("HE_DUMP_CRESTLEDGE"); return v && std::atoi(v) != 0; }();
+			auto crestHeight = [crestLedge](float x, float z) {
+				auto profile = [z](float px) { return 14.0f * (0.5f - 0.5f * std::tanh((px - (-2.0f + 0.025f * z * z)) / 3.5f)); };
+				float h = profile(x);
+				if (crestLedge && x > -0.5f && x < 2.5f)
+					h += (profile(-0.5f) - h) * (0.5f - 0.5f * std::tanh((z - 1.0f) / 0.5f));
+				return h - 1.6f * std::exp(-((x - 14.0f) * (x - 14.0f) + z * z) / 40.0f) + 0.15f * std::sin(0.7f * z);
+			};
 			auto hashNoise = [](uint32_t a, uint32_t b) {
 				uint32_t h = a * 374761393u + b * 668265263u;
 				h = (h ^ (h >> 13)) * 1274126177u;
@@ -8875,6 +8892,15 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 					const float z = -64.0f + 128.0f * static_cast<float>(zi) / static_cast<float>(hr - 1);
 					ltc.sculptHeights[static_cast<size_t>(zi) * hr + xi] =
 						mode == "bowl" ? 0.004f * (x * x + z * z) - 6.0f
+						// a modelled hill (Thema 232 step 10): a gaussian mound, 24 m high, with a ridged undulation so it is not a plane
+						// a waterfall (Thema 232): a plateau 14 m up, a cliff (2.5 m/m) down to the plain, a pool below it
+						: mode == "fall" ? (x < 4.0f ? 14.0f : x < 9.6f ? 14.0f - (x - 4.0f) * 2.5f : 0.0f)
+						                   - 1.6f * std::exp(-((x - 15.0f) * (x - 15.0f) + z * z) / 30.0f)
+						                   + 0.15f * std::sin(0.7f * z)
+						: mode == "crest" ? crestHeight(x, z)
+						: (mode == "hill" || mode == "join") ? 24.0f * std::exp(-(x * x + z * z) / (2.0f * 18.0f * 18.0f))
+						                     + 0.6f * std::sin(0.35f * x + 0.5f * z) + 0.4f * std::sin(0.23f * z - 0.2f * x)
+						: mode == "cascade" ? bankSlope * x     // a plain ramp, rising toward +X (HE_DUMP_WATERSLOPE, steep: 0.8)
 						               : bankSlope * x + 10.0f * bankSlope * std::sin(0.15f * z) + bankRough * hashNoise(xi, zi);
 				}
 		}
@@ -8934,6 +8960,90 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				ok = ok && water::addCircle(ltc, b, -34.0f + 62.0f * t, -26.0f + 50.0f * std::sin(t * 3.0f), 17.0f, 6.0f).ok;
 			}
 		}
+		else if (mode == "cascade" || mode == "hill" || mode == "join" || mode == "fall" || mode == "crest" || mode == "river")
+		{
+			// Thema 232: a stroke dragged DOWN the ramp (or the mound) with Follow Slope on, through the brush's
+			// own begin/dab/end, so the witness shows what the tool makes: a stream that lies on the ground
+			// and runs down it, and a pond where it flattens out. HE_DUMP_WATERLEVEL is not used (levels come
+			// from the ground).
+			namespace brush = HE::water::brush;
+			brush::Params p;
+			p.radius = 2.5f; p.falloff = 1.0f; p.amount = 1.0f;
+			p.levelFromGround = true; p.levelOffset = 0.3f;
+			p.followSlope = true; p.autoFlow = true;
+			// The stream's depth is the panel's Above Ground (levelOffset); HE_DUMP_WATERDEPTH=<m> sets it.
+			if (const char* v = std::getenv("HE_DUMP_WATERDEPTH"); v && *v) p.levelOffset = static_cast<float>(std::atof(v));
+			// Dig Bed along the stroke (Thema 232 Schritt 12, the stream's channel): HE_DUMP_WATERDIG=<Max Depth m>
+			// switches it on, HE_DUMP_WATERDIGSLOPE=<m per m> is the panel's Slope (default kDefaultBedSlope).
+			if (const char* v = std::getenv("HE_DUMP_WATERDIG"); v && *v && std::atof(v) > 0.0)
+			{
+				p.dig = true;
+				p.digDepth = static_cast<float>(std::atof(v));
+				if (const char* sl = std::getenv("HE_DUMP_WATERDIGSLOPE"); sl && *sl) p.bedSlope = static_cast<float>(std::atof(sl));
+			}
+			// "hill": from near the crest down the +X flank of the mound, with a gentle sideways meander.
+			// "river": Thema 232 Schritt 17 — the OTHER shape of curve, on the gentle default terrain (bankSlope
+			// 0.12 m/m, the fallback height formula below), not a mound or a ramp: three full bends over a long
+			// run, the point of the witness being that the current must still run downhill round every one of
+			// them on a slope this slight, not just on the steep hill/fall/crest witnesses' flanks.
+			const bool hill  = mode == "hill" || mode == "join";
+			const bool fall  = mode == "fall";
+			const bool crest = mode == "crest";
+			const bool river = mode == "river";
+			const float x0 = crest ? -16.0f : fall ? -14.0f : hill ? 3.0f : river ? 48.0f : 22.0f;
+			const float x1 = crest ? 26.0f : fall ? 28.0f : hill ? 46.0f : river ? -48.0f : -12.0f;
+			if (fall) { p.radius = 3.0f; p.falloff = 1.0f; }
+			if (crest) { p.radius = 5.0f; p.falloff = 1.0f; }   // a broad stroke, as on a valley wall
+			auto zAt = [hill, river](float t) { return hill ? 5.0f * std::sin(t * 4.0f) : river ? 18.0f * std::sin(t * 9.42478f) : 0.0f; };
+			const std::vector<float> groundBefore = ltc.sculptHeights;
+			brush::Stroke st;
+			brush::begin(st, ltc, x0, zAt(0.0f), p);
+			const int steps = (hill || river) ? 200 : 120;
+			uint32_t dugVertices = 0;
+			for (int i = 0; i <= steps; ++i)
+			{
+				const float t = static_cast<float>(i) / static_cast<float>(steps);
+				dugVertices += brush::dab(st, ltc, x0 + (x1 - x0) * t, zAt(t), p).ground;
+			}
+			// The channel as a number next to the picture: the deepest cut and how many vertices moved.
+			float deepestCut = 0.0f;
+			uint32_t movedVertices = 0;
+			for (size_t i = 0; i < ltc.sculptHeights.size() && i < groundBefore.size(); ++i)
+				if (ltc.sculptHeights[i] != groundBefore[i]) { ++movedVertices; deepestCut = std::max(deepestCut, groundBefore[i] - ltc.sculptHeights[i]); }
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE=cascade: %zu bodies, dig %s: %u vertices moved, "
+			            "deepest cut %.2f m (%u vertex updates)",
+			            st.bodies.size(), p.dig ? "on" : "off", movedVertices, deepestCut, dugVertices);
+			brush::end(st, ltc);
+			// "join": the same hill, and at its foot two lakes painted separately (Follow Slope off) at ONE level, side by
+			// side, next to the stream's end: the seams the joining of neighbouring water closes (WaterMesh.h joinReaches).
+			if (mode == "join")
+			{
+				brush::Params lp = p;
+				lp.followSlope = false; lp.dig = false;
+				lp.radius = 3.0f; lp.falloff = 0.5f;
+				lp.levelFromGround = false;
+				lp.level = terrainHeightAt(ltc, 47.0f, 0.0f) + 0.4f;
+				for (const float zc : { -3.2f, 3.2f })
+				{
+					brush::Stroke ls;
+					brush::begin(ls, ltc, 47.0f, zc, lp);
+					for (int i = 0; i <= 12; ++i) brush::dab(ls, ltc, 47.0f + 4.0f * static_cast<float>(i) / 12.0f, zc, lp);
+					brush::end(ls, ltc);
+				}
+				// A second stream beside the main one, close enough to touch it: a stream joining a stream (Thema 232
+				// Schritt 19), the same one-cell reach as into a lake above, but deeper so an unclamped overlap shows.
+				brush::Params sp = p;
+				sp.levelOffset = p.levelOffset + 0.3f;
+				brush::Stroke s2;
+				brush::begin(s2, ltc, x0, zAt(0.0f) + 1.3f, sp);
+				for (int i = 0; i <= steps; ++i)
+				{
+					const float t = static_cast<float>(i) / static_cast<float>(steps);
+					brush::dab(s2, ltc, x0 + (x1 - x0) * t, zAt(t) + 1.3f, sp);
+				}
+				brush::end(s2, ltc);
+			}
+		}
 		else if (mode == "two")
 		{
 			const uint16_t a = ltc.water.createBody(level);
@@ -8983,13 +9093,171 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 					haveCau ? "set" : "default", cauOv.intensity, cauOv.scale, cauOv.speed, cauOv.depth);
 			}
 		}
+		// HE_DUMP_WATERFLOW="x,z": a current (terrain-local, m/s) on EVERY body of the witness, through
+		// the same setter the Water tab uses (Thema 232 step 3): the flowing bodies draw with the
+		// WaterFlow material variant, the ripples carried along it. Pair with HE_SKY_TIME (the
+		// material clock) at two values to see the pattern move, and HE_DUMP_SETTLEMS=1500 HE_DUMP_FRAMES=6
+		// so the new material's pipeline has landed (a pending one is not drawn). A project that overrides
+		// Engine/Materials/Water.hasset keeps ITS graph, which has no Flow switch: the variant then draws as
+		// the plain water. Unset = still water, as before.
+		{
+			float fl[2] = { 0.0f, 0.0f };
+			if (uwFloats("HE_DUMP_WATERFLOW", fl, 2))
+			{
+				for (const water::Body& body : std::vector<water::Body>(ltc.water.bodies))
+				{
+					water::BodyPhysics ph = body.physics;
+					ph.flow = glm::vec2(fl[0], fl[1]);
+					water::setPhysics(ltc, body.id, ph);
+				}
+				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERFLOW %.2f,%.2f set on %zu body(ies)",
+					fl[0], fl[1], ltc.water.bodies.size());
+			}
+		}
 		reg.emplace<TerrainComponent>(land, ltc);
+		// HE_DUMP_WATERLANDMAT=<content path> | rock: the landscape's material (default: the engine's plain terrain).
+		// White spray is hard to see on the white default; "rock" is a lit constant dark grey-brown graph material that
+		// needs no texture.
+		if (const char* lm = std::getenv("HE_DUMP_WATERLANDMAT"); lm && *lm)
+		{
+			HE::UUID landMat;
+			if (std::string_view(lm) == "rock")
+			{
+				HE::MaterialGraph g;
+				const int out = g.addNode(HE::MatNodeType::Output);
+				const int col = g.addNode(HE::MatNodeType::ConstColor);
+				g.findNode(col)->p[0] = 0.30f; g.findNode(col)->p[1] = 0.27f; g.findNode(col)->p[2] = 0.24f;
+				g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
+				MaterialAsset am;
+				am.type = HE::AssetType::Material;
+				am.name = "WaterWitnessRock";
+				am.nodeGraphJson = HE::materialGraphToJson(g);
+				landMat = contentManager().registerMaterial(std::move(am));
+				contentManager().regenerateMaterialFromGraph(landMat);
+			}
+			else
+				landMat = contentManager().loadAsset(lm);
+			if (landMat != HE::UUID{}) reg.emplace_or_replace<MaterialComponent>(land, MaterialComponent{ landMat });
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLANDMAT %s %s", lm, landMat != HE::UUID{} ? "set" : "NOT FOUND");
+		}
 		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
+		// HE_DUMP_WATEROBSTACLE=x,z,size[;x,z,size...] (world X/Z, metres): a grey block with a WaterObstacleComponent
+		// standing in the water there — its centre at the water's level, size wide, twice as tall — so the foam the
+		// running water gathers around it shows (WaterObstacle.h). A block in still water must show none.
+		if (const char* wo = std::getenv("HE_DUMP_WATEROBSTACLE"); wo && *wo)
+		{
+			HE::propagateTransforms(*m_editorWorld);
+			const HE::water::WaterIndex idx = HE::water::WaterIndex::build(*m_editorWorld);
+			// The blocks are dark grey rock (a lit constant graph material), so the white foam reads against them.
+			HE::UUID rockMat;
+			{
+				HE::MaterialGraph g;
+				const int out = g.addNode(HE::MatNodeType::Output);
+				const int col = g.addNode(HE::MatNodeType::ConstColor);
+				g.findNode(col)->p[0] = 0.22f; g.findNode(col)->p[1] = 0.21f; g.findNode(col)->p[2] = 0.20f;
+				g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
+				MaterialAsset am;
+				am.type = HE::AssetType::Material;
+				am.name = "WaterObstacleWitnessRock";
+				am.nodeGraphJson = HE::materialGraphToJson(g);
+				rockMat = contentManager().registerMaterial(std::move(am));
+				contentManager().regenerateMaterialFromGraph(rockMat);
+			}
+			std::string spec(wo);
+			size_t at = 0;
+			while (at < spec.size())
+			{
+				const size_t end = std::min(spec.find(';', at), spec.size());
+				float ox = 0.0f, oz = 0.0f, osz = 1.0f;
+				if (std::sscanf(spec.substr(at, end - at).c_str(), "%f,%f,%f", &ox, &oz, &osz) >= 2)
+				{
+					HE::water::Surface ws;
+					const bool wet = idx.surfaceAt(ox, oz, 0.0, ws) && ws.wet;
+					float y = wet ? ws.level : 300.0f;
+					if (!wet)
+						for (int k = 0; k < 8 && !wet; ++k)
+						{
+							const float th = 0.785398f * static_cast<float>(k);
+							HE::water::Surface s2;
+							if (idx.surfaceAt(ox + std::cos(th) * osz, oz + std::sin(th) * osz, 0.0, s2) && s2.wet) y = s2.level;
+						}
+					auto rock = m_editorWorld->createEntity("WaterObstacleWitness");
+					TransformComponent rt;
+					rt.position = glm::vec3(ox, y, oz);
+					rt.scale    = glm::vec3(osz, osz * 2.0f, osz);
+					rt.dirty    = true;
+					reg.emplace_or_replace<TransformComponent>(rock, rt);
+					reg.emplace_or_replace<MeshComponent>(rock, MeshComponent{ HE::kDefaultCubeMeshId });
+					reg.emplace_or_replace<WaterObstacleComponent>(rock, WaterObstacleComponent{});
+					reg.emplace_or_replace<MaterialComponent>(rock, MaterialComponent{ rockMat });
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATEROBSTACLE block at (%.1f, %.2f, %.1f) size %.1f, water %s, flow (%.2f, %.2f)",
+					            ox, y, oz, osz, wet ? "here" : "beside it", ws.flow.x, ws.flow.z);
+				}
+				at = end + 1;
+			}
+			HE::propagateTransforms(*m_editorWorld);
+		}
+		// The spray and the falls are particle emitters (WaterSpray.h). The settle frames below only render, so they
+		// would show none: run the particles here, in real 60 Hz steps, for HE_DUMP_PARTICLESECS seconds (default 3).
+		{
+			float secs = 3.0f;
+			if (const char* ps = std::getenv("HE_DUMP_PARTICLESECS"); ps && *ps) secs = static_cast<float>(std::atof(ps));
+			const int steps = std::clamp(static_cast<int>(secs * 60.0f), 0, 6000);
+			HE::propagateTransforms(*m_editorWorld);
+			for (int i = 0; i < steps; ++i) ParticleSystem::update(*m_editorWorld, contentManager(), 1.0f / 60.0f, nullptr);
+			size_t emitters = 0, particles = 0;
+			for (auto [pe, pws, pps] : reg.view<WaterSurfaceComponent, ParticleSystemComponent>().each())
+				if (pws.spray) { ++emitters; particles += pps.particles.size(); }
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE spray: %zu emitter(s), %zu particle(s) after %.1f s",
+			            emitters, particles, secs);
+			// Where each emitter stands and where its particles are (world metres): the twin of the image for "does the
+			// spray sit where the water falls". The landscape is at ltf.position, so subtract it for terrain-local.
+			for (auto [pe, pws, pps] : reg.view<WaterSurfaceComponent, ParticleSystemComponent>().each())
+			{
+				if (!pws.spray || pps.particles.empty()) continue;
+				glm::vec3 lo(1e30f), hi(-1e30f);
+				for (const auto& pt : pps.particles) { lo = glm::min(lo, pt.position); hi = glm::max(hi, pt.position); }
+				const glm::vec3 at = glm::vec3(HE::worldMatrixOf(*m_editorWorld, pe)[3]) - ltf.position;
+				const glm::vec3 l2 = lo - ltf.position, h2 = hi - ltf.position;
+				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE emitter %016llx at local (%.2f, %.2f, %.2f), %zu particle(s) in "
+				            "(%.2f..%.2f, %.2f..%.2f, %.2f..%.2f)", static_cast<unsigned long long>(pps.particleAssetId.hi),
+				            at.x, at.y, at.z, pps.particles.size(), l2.x, h2.x, l2.y, h2.y, l2.z, h2.z);
+			}
+			// The falls' edges as the spray sees them: every lip, and the lines they were merged into.
+			if (const auto* ltcNow = reg.try_get<TerrainComponent>(land))
+			{
+				for (const HE::water::FallLip& l : HE::water::findFallLips(*ltcNow))
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE fall lip at (%.2f, %.2f) dir (%.2f, %.2f) surface %.2f height %.1f",
+					            l.pos.x, l.pos.y, l.dir.x, l.dir.y, l.surfaceY, l.height);
+				for (const HE::water::FallLine& f : HE::water::findFallLines(*ltcNow))
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE fall line at (%.2f, %.2f) dir (%.2f, %.2f) half width %.2f "
+					            "surface %.2f height %.1f, %u lip(s), lands %.1f m on at (%.2f, %.2f) y %.2f",
+					            f.center.x, f.center.y, f.dir.x, f.dir.y, f.halfWidth, f.surfaceY, f.height, f.lips, f.run,
+					            f.landing.x, f.landing.y, f.landingY);
+				for (const HE::water::SprayFoot& ft : HE::water::findSprayFeet(*ltcNow))
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE spray foot at (%.2f, %.2f) dir (%.2f, %.2f) drop %.1f strength %.2f",
+					            ft.pos.x, ft.pos.y, ft.dir.x, ft.dir.y, ft.drop, ft.strength);
+			}
+		}
 		const WaterSurface::Stats& ws = WaterSurface::lastStats();
+		// Which material each sheet draws with (the Flow witness: a flowing body must say 0x600,3).
+		for (auto [we, wsc, wmat] : reg.view<WaterSurfaceComponent, MaterialComponent>().each())
+		{
+			const MaterialAsset* wm = contentManager().getMaterial(wmat.materialAssetId);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE body %u draws with material %llx,%llx (%s, shader %s), %zu override(s)",
+				static_cast<unsigned>(wsc.body), static_cast<unsigned long long>(wmat.materialAssetId.hi),
+				static_cast<unsigned long long>(wmat.materialAssetId.lo), wm ? wm->name.c_str() : "not loaded",
+				wm && !wm->customShaderFragGlsl.empty() ? "ready" : "missing", wmat.paramOverrides.size());
+		}
 		// The sheet alone: the landscape's chunks stay in the world (collision, the
 		// field) but are not drawn.
 		if (const char* hg = std::getenv("HE_DUMP_WATERHIDEGROUND"); hg && std::atoi(hg) != 0)
 			for (auto [ce, cc, mc] : reg.view<TerrainChunkComponent, MeshComponent>().each())
+				mc.visible = false;
+		// The ground alone (Thema 232 Schritt 12): the sheets and bands stay in the world but are not
+		// drawn, so a dig witness shows the channel the stroke cut without the water over it.
+		if (const char* hw = std::getenv("HE_DUMP_WATERHIDEWATER"); hw && std::atoi(hw) != 0)
+			for (auto [we, wc, mc] : reg.view<WaterSurfaceComponent, MeshComponent>().each())
 				mc.visible = false;
 		// The number that says what the picture cannot: how far the ground stands
 		// above the sheet's level at the sheet's own vertices (a clipped sheet has

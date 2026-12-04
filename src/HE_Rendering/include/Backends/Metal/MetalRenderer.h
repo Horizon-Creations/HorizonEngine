@@ -1359,6 +1359,7 @@ private:
 	// (clouds are soft; a 1-frame lag in this perf mode is imperceptible) so the pre-pass
 	// can run before the scene encoder without re-running the extractor.
 	void* m_cloudPipeline = nullptr;  // id<MTLRenderPipelineState> (skyVertex + cloudFragment)
+	void* m_cloudGeoPipeline = nullptr; // id<MTLRenderPipelineState> (skyVertex + cloudGeoFragment, blended over the HDR colour)
 	void* m_cloudColor    = nullptr;  // id<MTLTexture> RGBA16F, quarter-res (L, T)
 	int   m_cloudW        = 0;
 	int   m_cloudH        = 0;
@@ -1400,7 +1401,12 @@ private:
 	void       EnsureFogTargets(const glm::ivec3& grid);
 	void       DestroyFogTargets();
 	void       EncodeFogVolume(void* cmdBuf, float aspect);          // Inject + Integrate
-	void*      EncodeFogApplyAndReopen(void* sceneEncoder, void* cmdBuf, void* scenePass, int width, int height);
+	// Also composites the 3D clouds over the opaque geometry, after the Apply, when `cloudSkyParams`
+	// (the sky draw's HE::SkyFrameParams) is given; the split happens when either pass runs.
+	void*      EncodeFogApplyAndReopen(void* sceneEncoder, void* cmdBuf, void* scenePass, int width, int height,
+	                                   const void* cloudSkyParams = nullptr, bool fogApply = true);
+	// Whether this frame's scene pass splits for the clouds-over-geometry composite (cloudMode 1).
+	bool       CloudsOverGeometryWanted() const;
 	void       FillFogLighting(HE::MaterialShaderLibrary::Lighting& lit) const;
 	void*      m_fogInjectPipe    = nullptr; // id<MTLComputePipelineState>
 	void*      m_fogIntegratePipe = nullptr; // id<MTLComputePipelineState>

@@ -71,6 +71,13 @@ namespace
 	  "the air, a projectile streak. Points are dropped as it travels and fade out "
 	  "again after their lifetime.",
 	  "", "systems#particles" },
+	{ "Component/Water Obstacle", "Water Obstacle",
+	  "Makes the landscape water treat the entity as standing in it: a rock in a "
+	  "river, a bridge pier, a post in a lake. Where the water runs past it, foam "
+	  "gathers along its mesh bounds, thick where the water meets it and trailing "
+	  "off downstream, the stronger the faster the water. Still water shows none. "
+	  "The water does not flow around it: this is the foam, not a change to the water.",
+	  "", "scenes#components" },
 	{ "Component/Rigid Body", "Rigid Body",
 	  "Hands the entity to the physics solver. Without a Collider it uses a box "
 	  "derived from the transform.",
@@ -379,6 +386,14 @@ namespace
 	  "wants less, an open sea more). y = metres of water over which they grow in from "
 	  "the coast (0.1 to 3): the surface is flat at the waterline whatever x is. A "
 	  "landscape's water sets it per body in the landscape's Water details.",
+	  "", "materials#water" },
+	{ "Material/Flow", "",
+	  "Only in the Flow permutation of the water, which a water body with a current draws "
+	  "with (a landscape's Water details, Flow, or water.setFlow). x, y = the current's X "
+	  "and Z in world axes, metres per second: the ripples, the foam lace and the caustics "
+	  "are carried along it, so the surface visibly runs downstream. The big wave trains and "
+	  "the tessellated swell keep their own direction. The engine sets it per body; still "
+	  "water has no such knob and costs nothing extra.",
 	  "", "materials#water" },
 	{ "Material/WaveB", "",
 	  "Second wave train, laid across the swell so the crests do not line up. "
@@ -902,6 +917,29 @@ namespace
 	  "in metres. A little keeps the water's rim tucked under the bank instead of "
 	  "a hair short of it. On a gentle bank it pushes the rim further than on a "
 	  "steep one. 0 ends it exactly where the surface meets the ground.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Water Material", "",
+	  "The material every lake, pond and stream of this landscape is drawn with — the "
+	  "engine's Water unless you drop another one here. Its Static Switches Flow, Stream "
+	  "and Tessellation are turned on where the water runs or tessellates; a material "
+	  "without them draws the same everywhere. It reads the sheet (shore, depth, slope) "
+	  "through the Water Surface node.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Fall Curtain", "",
+	  "The particle system that falls from the lip wherever a stream of this landscape "
+	  "drops over a steep edge — the engine's water curtain unless you drop another one "
+	  "here. It is placed and tuned per fall (how wide the edge, how high the drop, which "
+	  "way the water leaves), the look is the asset's. Its graph's +X is the way the water "
+	  "leaves, +Z runs along the edge. Empty: no curtain.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Fall Drops", "",
+	  "The particle system thrown up where fast water lands in calm water, at the foot of "
+	  "a fall — the engine's drops by default, stronger for a higher fall. Its graph's +X "
+	  "is the way the water arrives. Empty: none.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Fall Mist", "",
+	  "The particle system that hangs over the foot of a fall — the engine's mist by "
+	  "default, thicker for a higher fall. Empty: none.",
 	  "", "scenes#terrain" },
 	{ "Terrain/Seed", "",
 	  "Which random landscape is generated. 0 is flat ground; any other number is "
@@ -2175,6 +2213,28 @@ namespace
 	  "How long a dropped point survives. It is also the length of the band in "
 	  "time: a fast entity with a short lifetime leaves a short streak.",
 	  "", "systems#particles" },
+	{ "Water Obstacle/Enabled", "",
+	  "Off: no foam around this entity, the settings stay.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Foam", "",
+	  "How much foam: 1 is the default look, 0 none, up to 4 for a churning rapid. "
+	  "The current scales it further — slow water foams little, from 1.5 m/s on it "
+	  "is at full strength.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Margin", "",
+	  "How far the foam reaches out from the mesh bounds at the sides and upstream, "
+	  "where the water piles against it.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Foam Material", "",
+	  "The material the foam band is drawn with: the engine's own foam by default. "
+	  "Any translucent material can take its place; it reads the band through the "
+	  "Foam Band node (where on the band, how strong, which way the water runs). Give "
+	  "it a higher Sort Priority than the water so it draws on top.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Wake", "",
+	  "How far the foam trails downstream behind it at full current. A slower current "
+	  "draws a shorter wake.",
+	  "", "scenes#components" },
 	{ "Trail/Min Vertex Distance", "",
 	  "How far the entity has to travel before the next point is dropped. Larger "
 	  "spends fewer points on a long trail; smaller follows a tight curve without "
@@ -6285,6 +6345,12 @@ namespace
 	  "rest of the editor.",
 	  "", "materials#parameters" },
 
+	{ "Material Settings/Sort Priority", "",
+	  "For a translucent material: which blended draws come later. Within one priority "
+	  "the far ones are drawn first; a higher priority is drawn after every lower one, "
+	  "whatever the distances. Give foam or spray lying on water a higher priority than "
+	  "the water, or a lake whose middle is nearer the camera covers them.",
+	  "", "materials#concept" },
 	{ "Material Settings/Clip", "Clip Threshold",
 	  "Where a masked material cuts: pixels whose opacity falls below this are "
 	  "discarded entirely, leaving a hard edge. It is what makes leaves and "
@@ -8885,8 +8951,37 @@ namespace
 	  "reaching up to the brush's radius plus falloff past the shore. "
 	  "It only ever lowers — a hole already deeper stays — and holding still "
 	  "does not dig on forever. "
+	  "With Follow Slope, a stream always digs a channel, with or without Dig "
+	  "Bed: the ground under it goes down a little deeper than the water, with "
+	  "steep banks, so the water does not stand over the slope. Dig Bed makes "
+	  "that channel deeper (Max Depth) and the banks gentler (Slope). No bank is "
+	  "shaved there. "
 	  "The eraser never digs. One undo step takes the water and the pit back "
 	  "together.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Flow From Slope##water", "Flow From Slope",
+	  "When a stroke ends, the water it painted gets a current that runs downhill "
+	  "along the ground under it, faster the steeper that is (still on level ground "
+	  "and in a bowl, up to 3 m/s on a steep slope). The current is stored in the "
+	  "body's Flow (Water Physics) and switches that body's Flow From Slope on. "
+	  "Off: a stroke never switches it on, so the Flow you set stays. A body "
+	  "that already follows the ground keeps doing so until you turn that off in "
+	  "its Water Physics.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Follow Slope##water", "Follow Slope",
+	  "Water stays flat, so a stroke dragged down a hillside would only grow an ever "
+	  "deeper wedge hanging in the air over the slope. With this on, a stroke that "
+	  "starts on dry ground paints a stream: one smooth sheet that lies on the ground, "
+	  "Above Ground deep, runs down the hill with it and thins out at its edges, in a "
+	  "channel it digs for itself so the water does not stand over the slope. Its "
+	  "current at every point is the way the ground falls there, faster the steeper it "
+	  "is, and you see it in the ripples and the streaks along the water. On level "
+	  "ground the same water stands still, so a stroke that runs on over the foot of "
+	  "the hill is one body without a seam. A stroke that starts on water that is "
+	  "already there leaves that water as it is, and a stream that runs into a lake "
+	  "joins it. For a pond or a lake with a level of its own, turn this off. With Dig "
+	  "Bed on, the channel can be deeper (see Dig Bed). One undo step still takes the "
+	  "whole stroke back.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Close Bed on Erase##water", "Close Bed on Erase",
 	  "When the eraser dries ground the brush dug (Dig Bed), that ground is raised "
@@ -8984,6 +9079,13 @@ namespace
 	  "in the water is pulled toward it through the drag, so a river carries what "
 	  "floats on it; there is no force beyond that, and the waves of the water "
 	  "material do not follow it. Rings travel with it. 0 is still water.",
+	  "", "systems#water-physics" },
+	{ "Landscape/Flow From Slope##wphysauto", "Water Flow From Slope",
+	  "On: when the water brush finishes a stroke on this body, it works out the "
+	  "current from the ground under the water: downhill, as fast as the slope is "
+	  "steep (still below about 2 degrees, 3 m/s from about 35 degrees), and writes it "
+	  "into Flow. A pond in a bowl stays still. Off (the default): Flow is yours and "
+	  "painting never changes it. Sculpting afterwards does not recompute it.",
 	  "", "systems#water-physics" },
 	{ "Landscape/Splash##wphys", "Water Splash",
 	  "How strong the rings are that a body makes in this water when it falls in, "
@@ -11465,7 +11567,7 @@ namespace
 	// editor.
 	constexpr const char* kComponentScopes[] = {
 		"Transform", "Transform 2D", "Mesh", "Skeletal Mesh", "Material", "Light",
-		"Decal", "Rope", "Spline", "Trail", "Rigid Body", "Collider", "Joint", "Character Controller", "Movement",
+		"Decal", "Rope", "Spline", "Trail", "Water Obstacle", "Rigid Body", "Collider", "Joint", "Character Controller", "Movement",
 		"Replication",
 		"Camera", "Camera Rig", "Script", "Terrain", "Tile Landscape", "Landscape Stamp", "Foliage", "Nav Mesh",
 		"Nav Agent", "Audio Source", "Audio Listener", "Animator", "Animator Blend",

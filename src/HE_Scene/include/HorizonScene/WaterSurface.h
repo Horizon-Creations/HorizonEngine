@@ -43,11 +43,16 @@ class IRenderer;
 // call.
 namespace WaterSurface
 {
-    // Content path of the material every surface draws with (kEngineWaterMaterialId).
-    inline constexpr const char* kMaterialPath = "Engine/Materials/Water.hasset";
+    // (The material a landscape's water draws with, and the particle graphs of its falls' spray, are its
+    // own references: Field::material, Field::fallCurtain/fallDrops/fallMist.)
 
     // Metres per UV unit. UVs are world coordinates / this, so 1 = one tile per metre.
     inline constexpr float kUvMetersPerTile = 1.0f;
+
+    // A current slower than this (m/s) draws as standing water: the body keeps the plain material and
+    // pays nothing for flow (Thema 232 step 3). Slower than a drift of a few centimetres a second no
+    // eye sees the pattern move.
+    inline constexpr float kMinVisibleFlow = 0.02f;
 
     struct Stats
     {
