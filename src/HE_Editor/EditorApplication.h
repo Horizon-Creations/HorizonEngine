@@ -14,7 +14,7 @@
 #include "CollabDocSync.h"   // DocMirror for the two documents the editor owns
 #include "CollabUndo.h"
 #include "StructuralSync.h"  // StructPassGate: when the per-frame structure diff runs
-#include "TerrainSync.h"     // landscape grids and settings over the session
+#include "TerrainSync.h"     // an entity's component blob without its grids
 #include "SceneAutosave.h"   // the solo recovery snapshot, independent of a session
 #include "AssetAutosave.h"   // the same for dirty asset tabs
 #include "NotificationStore.h"
@@ -966,10 +966,7 @@ private:
 	void updateMcpLocks(std::uint64_t nowMs);
 	bool mcpLockedByOther(std::uint64_t subject);
 	CollabUndo       m_collabUndo;
-	// Landscape edits: diffed each frame like the entity set below, so every
-	// tool that shapes, paints or plants a landscape replicates (TerrainSync.h).
-	HE::Ed::TerrainSync m_terrainSync;
-	bool                m_terrainSyncLive = false;   // in a session last frame
+	bool             m_collabWasInSession = false;   // in a session last frame
 	// Entities the session already knows about. Diffed (whenever the structure
 	// epoch moved, and once a second regardless) so every creation and deletion
 	// path is covered without hooking any of them.
