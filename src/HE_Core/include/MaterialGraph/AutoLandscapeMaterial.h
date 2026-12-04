@@ -174,7 +174,8 @@ struct AutoLandscapeGroup
 // it for its arrays (0x415..0x418 Forest, 0x419..0x41C Grassland). Desert takes 0x4A0..0x4A3: the
 // three ids left under 0x420 are one short of a group, 0x420..0x42E are the loose maps and
 // 0x430..0x498 the variants (kMaxVariants 8 of 5 layers), so the first block clear of both is 0x4A0.
-// 0x41D / 0x41E are the procedural snow and sand functions (ProceduralSurfaceFunctions.h), 0x41F stays free.
+// 0x41D / 0x41E are the procedural snow and sand functions (ProceduralSurfaceFunctions.h), 0x41F is the trail
+// clipmap's runtime texture (TrailClipmap.h) and 0x499 the season function (SeasonMaterialFunctions.h).
 inline constexpr AutoLandscapeGroup kAutoLandscapeGroups[kAutoLandscapeGroupCount] = {
     { AutoLandscapeGroupId::Mountains, "Mountains",
       kAutoLandscapeMaterialId, kAutoLandscapeMaterialPath,

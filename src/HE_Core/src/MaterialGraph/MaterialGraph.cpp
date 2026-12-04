@@ -158,6 +158,10 @@ const std::vector<MatNodeDesc>& registry()
           {}, { { "Wetness", F::Float, 0 }, { "Snow Amount", F::Float, 0 },
                 { "Puddles", F::Float, 0 }, { "Snow Cover", F::Float, 0 },
                 { "Puddle Size", F::Float, 0 } }, 0 },
+        { MatNodeType::Season, "Season", "Input",
+          {}, { { "Season", F::Float, 0 }, { "A", F::Float, 0 }, { "B", F::Float, 0 }, { "Blend", F::Float, 0 },
+                { "Spring", F::Float, 0 }, { "Summer", F::Float, 0 }, { "Autumn", F::Float, 0 },
+                { "Winter", F::Float, 0 } }, 0 },
 
         // ── v11: the widget under the pixel (D5 Schicht 1) ──
         { MatNodeType::ElementSize, "Element Size", "UI",
@@ -746,7 +750,7 @@ bool branchPure(MatNodeType t)
         case MatNodeType::WorldPos: case MatNodeType::ViewDir: case MatNodeType::CameraPos:
         case MatNodeType::CameraDistance: case MatNodeType::ParamFloat: case MatNodeType::ParamColor:
         case MatNodeType::ParamVec2: case MatNodeType::ParamVec4: case MatNodeType::ParamBool:
-        case MatNodeType::Sun: case MatNodeType::Weather: case MatNodeType::Wind:
+        case MatNodeType::Sun: case MatNodeType::Weather: case MatNodeType::Season: case MatNodeType::Wind:
         case MatNodeType::Add: case MatNodeType::Multiply: case MatNodeType::Lerp: case MatNodeType::OneMinus:
         case MatNodeType::Power: case MatNodeType::Saturate: case MatNodeType::DotProduct: case MatNodeType::Sine:
         case MatNodeType::Combine3: case MatNodeType::Subtract: case MatNodeType::Divide: case MatNodeType::Absolute:
@@ -1268,6 +1272,20 @@ HE_MG_NOINLINE bool emitLeafNode(EmitCtx& c, const Scope& sc, const MatGraphNode
             // divide a noise scale by zero: the node hands out at least half a metre.
             pinExpr = { v + ".x", v + ".y", v + ".z", v + ".w", "max(heLight.weather2.x, 0.5)" };
             break;
+        case MatNodeType::Season:
+        {
+            // heLight.weather2.y is the season + 1; 0 is a block nobody filled (previews, UI) and
+            // reads as summer. mod() folds whatever arrives into [0, 4), so 4.2 is early spring.
+            // The weights are one tent per season around the year: 1 at its own number, 0 a whole
+            // season away, and the two neighbours of any value sum to 1.
+            const std::string w = v + "w";
+            decl = "float " + v + " = heLight.weather2.y > 0.0 ? mod(heLight.weather2.y - 1.0, 4.0) : 1.0; "
+                   "vec4 " + w + " = abs(vec4(" + v + ") - vec4(0.0, 1.0, 2.0, 3.0)); "
+                 + w + " = max(vec4(0.0), vec4(1.0) - min(" + w + ", vec4(4.0) - " + w + "));";
+            pinExpr = { v, "floor(" + v + ")", "mod(floor(" + v + ") + 1.0, 4.0)", "fract(" + v + ")",
+                        w + ".x", w + ".y", w + ".z", w + ".w" };
+            break;
+        }
 
         // ── v11: the widget under the pixel (D5 Schicht 1) ──
         // All of these read heUI, which is a uniform block in a UI material and a

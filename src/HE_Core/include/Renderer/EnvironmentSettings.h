@@ -106,6 +106,9 @@ struct EnvironmentSettings
     float     puddleAmount = 0.64f;
     float     snowCover    = 0.0f;
     float     puddleSize   = 10.0f;   // metres across one puddle hollow (the noise field's scale)
+    // The season, cyclic: 0 spring, 1 summer, 2 autumn, 3 winter, fractions blend toward the next
+    // (heLight.weather2.y → the material graph's Season node). Summer is the picture without seasons.
+    float     season       = 1.0f;
     // Cloud render mode (OpenGL): 0 = sky-dome (default), 1 = 3D volumetric clouds
     // anchored in the world so they parallax as the camera moves. cloudHeight = the
     // 3D layer's height above the camera in world units. Other backends ignore these.

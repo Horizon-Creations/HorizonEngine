@@ -19,6 +19,7 @@
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <Physics/WaterWaves.h>   // the wave trains the water physics shares with the material
 
 #include <chrono>
@@ -393,6 +394,7 @@ TEST_CASE("Engine content: no two shipped assets share a UUID")
 		                        || id == HE::kAutoLandscapeMixMaterialId
 		                        || id == HE::kWeatherPuddlesFunctionId || id == HE::kWeatherSnowFunctionId
 		                        || id == HE::kProceduralSnowFunctionId || id == HE::kProceduralSandFunctionId
+		                        || id == HE::kSeasonFunctionId   // MF_Season (Thema 330), 0x499
 		                        || rel.rfind("Engine/Textures/", 0) == 0;
 		const bool clear = !inLandscapeBlock || knownOccupant;
 		CHECK_MESSAGE(clear,

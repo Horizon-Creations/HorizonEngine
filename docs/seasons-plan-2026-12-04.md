@@ -157,7 +157,7 @@ zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 
 - **Traps:** `makeEnvironmentSettings` verändert sein Argument (rückt `timeOfDay` vor), Jahreszeit also auf die Rückgabe. Ein fünfter Graph-Texturplatz schlägt nicht fehl, er liest `heTex0`. `test_scene_serializer.cpp:1334` nagelt die Schlüssel auf der Platte fest. Die Kommentare zu `0x41F` „frei“ sind falsch.
 - **Next steps:** 1. Topic-Branch von `release/0.8.0`. 2. `season` in `EnvironmentFields.h:13ff` eintragen, Test „alte Szene = Sommer“. 3. `SeasonSky`-Tabelle mit JSON-Unterobjekt. 4. Fade neben `SceneSystems.cpp:141`, API-Zeile nach `World.Water.disturb`. 5. Inspector + Hilfe, `python3 scripts/editor_help_audit.py --check`.
 
-## Handoff
+## Schritt 2 (Season-Wert und Sky-Tabelle), Übergabe vom 4.12.
 
 - **Topic / step:** Thema 330 (Jahreszeiten), Schritt 2 von 9 (Season-Wert und Sky-Tabelle als Daten)
 - **Branch / commit:** `claude/jahreszeiten-330`, Worktree `F:\hw330`, Build-Baum `F:\hw330b` (Release, eigener Deploy-Ordner); Commit und Push siehe `git log`
@@ -177,3 +177,24 @@ zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 
 - **Pending:** Schritte 3 und 4, dann 5-7 nach Thema 355 Schritt 11, dann 8 und 9.
 - **Traps:** Neben `F:\hw330b\tests\he_tests.exe` liegen nach einem Build ältere `HorizonCore.dll` / `HorizonScene.dll`; vor einem Testlauf die aus `src\HE_Core` und `src\HE_Scene` kopieren, NICHT die aus `src\HE_Tools` (die sind noch älter). `trackEdit()` im Inspector gehört nach JEDES Control, nicht nur bei Änderung. `tests/test_engine_api.cpp` zählt die Zeilen von `World.Environment.` fest, `tests/test_hc_node_docs.cpp` verlangt für jede dieser Zeilen einen Text, der mit „Sets“/„Reads“ beginnt und bei Settern die Weather-Komponente nennt. `fillEveryEnvironmentField` schreibt 1.375 in `season`; ein Float-Feld, das weiter hinten in der Liste steht, bekäme einen Wert über 4.
 - **Next steps:** 1. Schritt 3: `weather2.y = env.season` in `FillMaterialWeather` (`src/HE_Rendering/src/LightPacking.cpp:84`), dafür `season` in `EnvironmentSettings` und in `makeEnvironmentSettings` durchreichen. 2. `MatNodeType::Season` nach dem Muster des Weather-Knotens (`MaterialGraph.cpp:1263`). 3. `SeasonMaterialFunctions.h/.cpp` mit `buildSeasonFunction`, Id `0x499` nach Prüfung. 4. Schritt 4 nutzt `HE::seasonSkyAt(env, env.season)` in `makeEnvironmentSettings` auf der Rückgabe.
+
+## Handoff
+
+- **Topic / step:** Thema 330 (Jahreszeiten), Schritt 3 von 9 (Season-Wert im Shader, Knoten `Season`, Funktion `MF_Season`)
+- **Branch / commit:** `claude/jahreszeiten-330`, Worktree `F:\hw330`, Build-Baum `F:\hw330b`; Commit und Push siehe `git log`
+- **Done:** Jedes Graph-Material kann die Jahreszeit lesen: über den neuen Knoten `Season` oder über die fertige Funktion `MF_Season` (Tönung, Laubdichte, Gewichte je Jahreszeit). Noch ruft kein ausgeliefertes Material sie auf, das Bild ändert sich also nicht.
+- **Files touched:**
+  - `src/HE_Core/include/Renderer/EnvironmentSettings.h:109` — `season` (Vorgabe 1 = Sommer); `src/HE_Scene/src/EnvironmentPush.cpp:49` reicht `wrapSeason(env.season)` durch
+  - `src/HE_Rendering/src/LightPacking.cpp:84` — `FillMaterialWeather` schreibt `weather2[1] = season + 1` (0 = nicht gefüllt = Sommer); Kommentar in `material/MaterialShaderLibrary.cpp:292`
+  - `src/HE_Core/include/MaterialGraph/MaterialGraph.h:87`, `src/MaterialGraph/MaterialGraph.cpp` (Tabelle ~161, `branchPure` ~753, Codegen ~1275) — `MatNodeType::Season`, acht Float-Pins: Season, A, B, Blend, Spring, Summer, Autumn, Winter
+  - `src/HE_Core/include/MaterialGraph/SeasonMaterialFunctions.h`, `src/MaterialGraph/SeasonMaterialFunctions.cpp` (neu) — `buildSeasonFunction`, `kSeasonFunctionPath`, `kSeasonFunctionId` = `0x499`
+  - `src/HE_Core/src/MaterialGraph/WeatherMaterialFunctions.cpp` — `weatherFunctionLoader()` kennt den Pfad; `src/HE_Tools/src/MatFnGen/main.cpp` schreibt das Asset
+  - `EditorDeps/EngineContent/MaterialFunctions/Season/MF_Season.hasset` (neu, von `matfn_gen`)
+  - `src/HE_Editor/McpToolsMaterial.cpp:665` — MCP-Name `Season`
+- **Verified:** `he_tests` komplett, Release, NN-WS03: 6881 Fälle bestanden, 0 fehlgeschlagen, 21 übersprungen; danach der nachgetragene Fall `FillMaterialWeather` mit den Season-Fällen einzeln grün. Darin für den Knoten und für einen handgebauten Graphen, der `MF_Season` aufruft: HLSL und SPIR-V, FXC-Kompilat wie D3D11/D3D12, MSL-Cross-Compile, GL-4.30-Link. Ausgeliefertes Asset = Builder, Id-Eindeutigkeit, `0x499` frei. `matfn_gen` schreibt alle anderen Funktionen byte-gleich. Hilfe-Audit grün.
+- **Not verified:** Kein Bild: kein Material nutzt die Funktion, der Editor wurde nicht gestartet. Die Formeln des Knotens (Faltung, Gewichte, B nach Winter = Frühling) sind nur als Shader-Text geprüft und kompiliert, nicht ausgewertet. Metal nur cross-kompiliert, nicht auf einem Mac. `HorizonEditor` und `landscape_tex_gen` nicht neu gebaut (die Editor-Quelle steckt in `he_tests`). CI steht aus.
+- **Decisions taken:** Eigener Knoten statt sechstem Weather-Pin (Schritt 6 muss Jahreszeit und Wetter im RVT trennen). Gewichte als vier Float-Pins statt Vec4. Tönungsfarben stehen fest in der Funktion, weil ein Funktionseingang nur eine Zahl als Vorgabe kennt; eigene Farben mischt ein Material über die vier Gewichte. Eingänge: `Tint Strength` (1), `Winter Leaves` (0). Sommer = weiß und Dichte 1.
+- **Decisions suggested, not taken:** die drei Tönungsfarben (Frühling, Herbst, Winter) sind geschätzt; `Leaf Density` fällt nur im Winter, nicht schon im Herbst.
+- **Pending:** Schritt 4 (Himmel), dann 5-7 nach Thema 355 Schritt 11, dann 8 und 9.
+- **Traps:** `isFrozenInput` in `RvtSplit.cpp:217` kennt `Season` noch nicht: der Knoten gilt dort als backbar, was für Schritt 6 gewollt ist, aber erst mit dem Season-Schlüssel in `tileGroundKey` stimmt. `registerWeatherFunctions` in `LandscapeTexGen/main.cpp:1032` kennt `MF_Season` noch nicht; nachtragen, sobald der Landscape-Graph sie aufruft. `Fn::e()` setzt Knoten ohne eigene Spalte in Spalte 1, deshalb ist die Funktion im expliziten Stil gebaut.
+- **Next steps:** 1. Schritt 4: `HE::seasonSkyAt(env, env.season)` in `makeEnvironmentSettings` auf die Rückgabe anwenden (Lichtfarbe, Wolken). 2. Sonnenbogen `RenderExtractor.cpp:2598` von der festen 0.45 auf `sunTilt` und `daylight` umstellen. 3. `skyTint` als Uniform am Ende von `skyColor()` in `kSkyFS`, Metal-Spiegel nachziehen. 4. Bilder je Jahreszeit mit `HE_DUMP_SEASON`.

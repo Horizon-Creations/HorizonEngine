@@ -289,7 +289,7 @@ layout(std140, set = 0, binding = 0) uniform HeLighting {
     vec4 viewMode;       // x = 1 → Unlit/Wireframe view: heLitP hands the base colour back, heApplyFog is a no-op (scene-pass fill sites only); y = 1 → RVT debug view (heRvtSample shows its page map)
     vec4 clusterParams;  // HE_CLUSTERED variant only: x/y/z = cluster grid dims (x = 0 → off, window lights only), w = gridZ / log(far/near)
     vec4 clusterCamFwd;  // xyz = camera forward (cluster depth axis), w = cluster near plane
-    vec4 weather2;       // x = puddle size in metres (the Weather node's 5th output)
+    vec4 weather2;       // x = puddle size in metres (the Weather node's 5th output), y = season + 1 (0 = not filled → summer; the Season node)
     vec4 waterRipples;   // water rings: x = live count (0 = none), y = ring speed (m/s), z = decay time (s)
     vec4 waterRippleA[16]; // xy = ring centre (world XZ), z = start radius (m), w = strength 0..1
     vec4 waterRippleB[16]; // x = age (s), y = kind (0 impact, 1 trail, 2 script, 3 exit)

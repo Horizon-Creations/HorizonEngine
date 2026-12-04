@@ -41,6 +41,7 @@
 #include <ContentManager/Assets.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <Types/UUID.h>
 
@@ -554,13 +555,14 @@ int main(int argc, char** argv)
     // goes to its own sub-folder: the UI-effect library above is one flat folder that a test
     // enumerates (and compiles in the UI domain, which a Weather node has no business in). Their
     // UUIDs are the fixed ones of the landscape block (0x413 / 0x414 weather, 0x41D / 0x41E
-    // procedural snow / sand), not the index above.
+    // procedural snow / sand, 0x499 season), not the index above.
     struct SurfaceEntry { const char* dir; const char* file; HE::UUID id; MaterialGraph g; };
     std::vector<SurfaceEntry> weather;
     weather.push_back({ "Weather", "MF_WeatherPuddles",   kWeatherPuddlesFunctionId, buildWeatherPuddlesFunction() });
     weather.push_back({ "Weather", "MF_WeatherSnow",      kWeatherSnowFunctionId,    buildWeatherSnowFunction()    });
     weather.push_back({ "Surface", "MF_ProceduralSnow",   kProceduralSnowFunctionId, buildProceduralSnowFunction() });
     weather.push_back({ "Surface", "MF_ProceduralSand",   kProceduralSandFunctionId, buildProceduralSandFunction() });
+    weather.push_back({ "Season",  "MF_Season",           kSeasonFunctionId,         buildSeasonFunction()         });
     int weatherOk = 0;
     for (const SurfaceEntry& e : weather)
     {

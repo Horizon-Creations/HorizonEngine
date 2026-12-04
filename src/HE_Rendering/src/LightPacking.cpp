@@ -88,6 +88,9 @@ void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary
     out.weather[2] = env.puddleAmount;
     out.weather[3] = env.snowCover;
     out.weather2[0] = env.puddleSize;
+    // Stored + 1, like the quality lane above: 0 means "nobody filled this" (previews, UI) and the
+    // Season node reads that as summer, the picture a material has without seasons.
+    out.weather2[1] = env.season + 1.0f;
 }
 
 // The Lighting tail and the block the scene packs are the same three arrays: a size that

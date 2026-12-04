@@ -120,7 +120,7 @@ constexpr uint64_t kTexBaseHi = 0x0000000000000400ULL;
 // M_AutoLandscape (kAutoLandscapeMaterialId), 0x413 / 0x414 are the weather functions
 // (WeatherMaterialFunctions.h), 0x415..0x41C are the Forest and Grassland groups
 // (kAutoLandscapeGroups: material + its three arrays each), 0x41D / 0x41E are the procedural snow
-// and sand functions (ProceduralSurfaceFunctions.h), 0x41F stays free, and the Desert group sits at
+// and sand functions (ProceduralSurfaceFunctions.h), 0x41F is the trail clipmap's runtime texture, and the Desert group sits at
 // 0x4A0..0x4A3 (clear of the variants below). Index = kLooseIndexBase + layer * 3 + map, per kLayers order
 // (WetGround would get 0x42C..0x42E), so a layer added later never shifts one.
 constexpr int kLooseIndexBase = 0x20;

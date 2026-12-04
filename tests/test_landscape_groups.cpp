@@ -19,6 +19,7 @@
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <Trails/TrailClipmap.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <Renderer/IRenderer.h>
 #include <material/MaterialShaderBake.h>
 #include <material/MaterialShaderLibrary.h>
@@ -103,6 +104,7 @@ TEST_CASE("Texture groups: the table is consistent and Mountains is the legacy m
 	// landscape_tex_gen's loose maps (0x420..0x42E) and variants (0x430..0x498: 8 variants of 5 layers),
 	// which the groups after Grassland must not land on. Forest and Grassland sit below them, Desert above.
 	for (uint64_t hi = 0x420; hi <= 0x498; ++hi) used.insert(hi);
+	CHECK(used.insert(HE::kSeasonFunctionId.hi).second);   // MF_Season (Thema 330): the id after the variants
 	for (int i = 1; i < HE::kAutoLandscapeGroupCount; ++i)
 	{
 		const HE::AutoLandscapeGroup& g = HE::kAutoLandscapeGroups[i];
