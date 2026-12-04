@@ -2,29 +2,26 @@
 #include <Renderer/UIFont.h>
 #include <vector>
 
-// The shared font atlas is baked ONCE per process, so a project's weight can be
-// chosen only before the first character is drawn. That makes this file its own
-// ctest entry on purpose: it is the one process in the suite that runs as a
-// REGULAR-weight project, and every case here needs that to still be true.
+// The shared font atlas is baked once, so a project's weight can be chosen only
+// before the first character is drawn. These cases run as a REGULAR-weight project.
 //
 // Everything else about faces (the parser, the no-op when the base is already
 // bold) lives in test_ui_widgets.cpp, where the weight is the engine's default.
 
-// ctest runs one process per test FILE, so asking here is asking first. Run the
-// whole binary by hand instead and whichever file gets there first wins — so
-// every case below steps aside rather than failing on somebody else's weight.
-// (A static initialiser would NOT do: it runs even when doctest's filter excludes
-// this file, which is exactly how the bold cases in test_ui_widgets.cpp were
-// broken once already.)
+// Each case starts from an unbaked default font and leaves one behind: the suite
+// shares one process, and later text tests expect the engine's bold default.
+namespace
+{
+    struct DefaultFontAround
+    {
+        DefaultFontAround()  { HE::uiResetSharedFontForTests(); }
+        ~DefaultFontAround() { HE::uiResetSharedFontForTests(); }
+    };
+}
+
 #define REQUIRE_REGULAR_PROCESS()                                              \
-    do {                                                                       \
-        if (!HE::uiSetFontWeightBold(false))                                   \
-        {                                                                      \
-            MESSAGE("shared font already baked bold in this process — this "    \
-                    "file needs one of its own (ctest gives it one)");         \
-            return;                                                            \
-        }                                                                      \
-    } while (0)
+    DefaultFontAround fontState;                                               \
+    REQUIRE(HE::uiSetFontWeightBold(false))
 
 TEST_CASE("A project can ask for regular text, and gets it")
 {

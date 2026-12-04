@@ -1,0 +1,17 @@
+          <p>
+            Lines, spheres and boxes drawn into the 3D view, to see what a script
+            is doing: where a ray went, what an overlap covered. Positions are
+            <code>Engine.Vec3</code>; the color is red, green, blue and alpha from
+            0 to 1, a table <code>{1, 0, 0, 1}</code> in Lua and a tuple
+            <code>(1, 0, 0, 1)</code> in Python, yellow when left off. A shape
+            stays for <code>seconds</code>; 0, the default, draws it for one
+            frame, so a shape that follows something moving is drawn again every
+            frame from <code>onTick</code>. <code>seconds</code> counts down in
+            real time, so a paused game does not keep a shape alive longer; in the
+            editor the countdown runs only during Play.
+          </p>
+          <p>
+            <code>clearDrawings</code> removes every shape, including the ones
+            other scripts drew. Debug shapes appear in a packaged game too, so
+            take them out, or put them behind a flag of your own, before you ship.
+          </p>

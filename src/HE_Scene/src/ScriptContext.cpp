@@ -4,6 +4,8 @@
 #include <algorithm>   // sort — the deterministic key order of an unordered Lua map
 #include <functional>
 #include <cstdint>
+#include <cstring>    // strlen — the engine-enum key prefix
+#include <cctype>     // tolower — a handle view's method name
 #include <cstdio>     // snprintf — a Double default as a round-tripping Lua literal
 #include <iterator>   // std::next — the cooldown sweep in destroyInstance
 #include <filesystem>
@@ -16,11 +18,12 @@
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/PhysicsWorld.h"
 #include "HorizonScene/ScriptApi.h"
-#include "HorizonScene/EngineApi.h"   // HE::api registry (registry-driven groups)
+#include "HorizonScene/EngineApi.h"   // HE::impl registry (registry-driven groups)
 #include "HorizonScene/Components/ScriptComponent.h"
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Diagnostics/Log.h>
+#include <nlohmann/json.hpp>   // Storage.Database's rows as Lua tables
 
 #include <string>
 #include <vector>
@@ -75,16 +78,16 @@ static const std::function<void()>* getQuit(lua_State* L)
 // it, because the alternative is what this file used to do: each call site
 // assembled its own, and each one filled in the three handles the Lua registry
 // happens to hold. Everything else — audio, the entity host, the HorizonCode
-// runtime — silently stayed null, so those HE::api rows returned their neutral
-// default and horizon.audio.* was a no-op in every Lua script ever written. One
-// builder means the next row added to HE::api works from Lua on the day it
+// runtime — silently stayed null, so those HE::impl rows returned their neutral
+// default and every audio row was a no-op in every Lua script ever written. One
+// builder means the next row added to HE::impl works from Lua on the day it
 // lands, instead of the day someone notices.
-static HE::api::Ctx apiCtx(lua_State* L)
+static HE::impl::Ctx apiCtx(lua_State* L)
 {
     const ScriptContext::HostServices& hs = ScriptContext::hostServices();
     // Assigned member by member rather than built as an aggregate: Ctx grows,
     // and a positional list silently mis-assigns when a field is inserted.
-    HE::api::Ctx c{};
+    HE::impl::Ctx c{};
     c.world    = getWorld(L);
     c.physics  = getPhysics(L);
     c.content  = getContent(L);
@@ -99,379 +102,36 @@ static HE::api::Ctx apiCtx(lua_State* L)
     c.destroyObject = hs.destroyObject;
     c.antiCheat     = hs.antiCheat;
     c.net           = hs.net;
-    // What "quit" means, as the host bound it — horizon.app.quit is a logged
+    // The window, tray, menu, notification and autostart callbacks, bound by
+    // the host's own binder so a script reaches what a graph reaches. Before
+    // `self` and quit below: those two are this builder's answer, not the host's.
+    if (hs.bindCtx) hs.bindCtx(c);
+    c.self = 0;
+    // What "quit" means, as the host bound it — Engine.Platform.App.quit is a logged
     // no-op without it, so a Lua-only project could not close its own game. Read
     // from the registry rather than from HostServices: the quit hook predates
     // that holder and points AT the owning context's member, so a later
     // setQuitHandler is visible without re-registering anything.
-    if (const std::function<void()>* quit = getQuit(L)) c.requestQuit = *quit;
+    if (const std::function<void()>* quit = getQuit(L); quit && *quit) c.requestQuit = *quit;
     return c;
 }
 
-// ─── Lua C functions ─────────────────────────────────────────────────────────
-// Thin marshalling shims: all behavior lives in the language-neutral ScriptApi
-// (shared 1:1 with the Python backend).
-
-static int lua_horizon_log(lua_State* L)
-{
-    ScriptApi::log(luaL_checkstring(L, 1));
-    return 0;
-}
-
-static int lua_horizon_getName(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushstring(L, ScriptApi::getName(*getWorld(L), id).c_str());
-    return 1;
-}
-
-static int lua_horizon_getPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec3 p = ScriptApi::getPosition(*getWorld(L), id);
-    lua_pushnumber(L, p.x); lua_pushnumber(L, p.y); lua_pushnumber(L, p.z);
-    return 3;
-}
-
-// The two transform WRITES go through HE::api::transform rather than straight to
-// ScriptApi: that layer turns a write on an entity with a body or a character
-// into a teleport. Without it the physics step overwrote the transform in the
-// same frame, so horizon.setPosition/setRotation were silent no-ops on exactly
-// the entities a script moves most — a Lua respawn never arrived. The arity the
-// bindings expose is unchanged; only who does the work is.
-static int lua_horizon_setPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    HE::api::Ctx c = apiCtx(L);
-    HE::api::transform::setPosition(c, id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_getRotation(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec3 r = ScriptApi::getRotation(*getWorld(L), id);
-    lua_pushnumber(L, r.x); lua_pushnumber(L, r.y); lua_pushnumber(L, r.z);
-    return 3;
-}
-
-static int lua_horizon_setRotation(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    HE::api::Ctx c = apiCtx(L);
-    HE::api::transform::setRotation(c, id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_getScale(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec3 s = ScriptApi::getScale(*getWorld(L), id);
-    lua_pushnumber(L, s.x); lua_pushnumber(L, s.y); lua_pushnumber(L, s.z);
-    return 3;
-}
-
-static int lua_horizon_setScale(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setScale(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_spawn(lua_State* L)
-{
-    const auto parentId = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name    = luaL_optstring(L, 2, "Entity");
-    const uint32_t child = ScriptApi::spawn(*getWorld(L), parentId, name);
-    lua_pushinteger(L, static_cast<lua_Integer>(child));
-    return 1;
-}
-
-static int lua_horizon_destroy(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::destroy(*getWorld(L), id);
-    return 0;
-}
-
-static int lua_horizon_raycast(lua_State* L)
-{
-    const glm::vec3 origin{ static_cast<float>(luaL_checknumber(L, 1)),
-                            static_cast<float>(luaL_checknumber(L, 2)),
-                            static_cast<float>(luaL_checknumber(L, 3)) };
-    const glm::vec3 dir{ static_cast<float>(luaL_checknumber(L, 4)),
-                         static_cast<float>(luaL_checknumber(L, 5)),
-                         static_cast<float>(luaL_checknumber(L, 6)) };
-    const float maxDist = static_cast<float>(luaL_optnumber(L, 7, 1000.0));
-
-    const auto hit = ScriptApi::raycast(getPhysics(L), origin, dir, maxDist);
-    if (!hit.hit) { lua_pushnil(L); return 1; }
-
-    lua_newtable(L);
-    lua_pushinteger(L, static_cast<lua_Integer>(hit.entityId));
-    lua_setfield(L, -2, "entity");
-    lua_pushnumber(L, hit.point.x);    lua_setfield(L, -2, "x");
-    lua_pushnumber(L, hit.point.y);    lua_setfield(L, -2, "y");
-    lua_pushnumber(L, hit.point.z);    lua_setfield(L, -2, "z");
-    lua_pushnumber(L, hit.normal.x);   lua_setfield(L, -2, "nx");
-    lua_pushnumber(L, hit.normal.y);   lua_setfield(L, -2, "ny");
-    lua_pushnumber(L, hit.normal.z);   lua_setfield(L, -2, "nz");
-    lua_pushnumber(L, hit.distance);   lua_setfield(L, -2, "distance");
-    return 1;
-}
-
-static int lua_horizon_setVelocity(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setVelocity(getPhysics(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)) });
-    return 0;
-}
-
-static int lua_horizon_isGrounded(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushboolean(L, ScriptApi::isGrounded(getPhysics(L), id) ? 1 : 0);
-    return 1;
-}
-
-// horizon.setMaterialParam(entityId, name, x [, y, z, w]) — 1..4 numeric components;
-// omitted components default to 0. Returns true if the parameter was found.
-static int lua_horizon_setMaterialParam(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name = luaL_checkstring(L, 2);
-    glm::vec4 v(0.0f);
-    v.x = static_cast<float>(luaL_checknumber(L, 3));
-    v.y = static_cast<float>(luaL_optnumber(L, 4, 0.0));
-    v.z = static_cast<float>(luaL_optnumber(L, 5, 0.0));
-    v.w = static_cast<float>(luaL_optnumber(L, 6, 0.0));
-    const bool ok = ScriptApi::setMaterialParam(*getWorld(L), getContent(L), id, name, v);
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-// horizon.getMaterialParam(entityId, name) → x, y, z, w (four numbers).
-static int lua_horizon_getMaterialParam(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name = luaL_checkstring(L, 2);
-    const glm::vec4 v = ScriptApi::getMaterialParam(*getWorld(L), getContent(L), id, name);
-    lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
-    lua_pushnumber(L, v.z); lua_pushnumber(L, v.w);
-    return 4;
-}
-
-// ── In-game UI ────────────────────────────────────────────────────────────────
-
-// horizon.setUIText(entityId, text)
-static int lua_horizon_setUIText(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIText(*getWorld(L), id, luaL_checkstring(L, 2));
-    return 0;
-}
-
-// horizon.getUIText(entityId) → text
-static int lua_horizon_getUIText(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushstring(L, ScriptApi::getUIText(*getWorld(L), id).c_str());
-    return 1;
-}
-
-// horizon.setUIColor(entityId, r, g, b [, a=1])
-static int lua_horizon_setUIColor(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIColor(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)),
-          static_cast<float>(luaL_checknumber(L, 4)),
-          static_cast<float>(luaL_optnumber(L, 5, 1.0)) });
-    return 0;
-}
-
-// horizon.getUIColor(entityId) → r, g, b, a
-static int lua_horizon_getUIColor(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec4 c = ScriptApi::getUIColor(*getWorld(L), id);
-    lua_pushnumber(L, c.r); lua_pushnumber(L, c.g);
-    lua_pushnumber(L, c.b); lua_pushnumber(L, c.a);
-    return 4;
-}
-
-// horizon.setUIVisible(entityId, visible)
-static int lua_horizon_setUIVisible(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIVisible(*getWorld(L), id, lua_toboolean(L, 2) != 0);
-    return 0;
-}
-
-// horizon.isUIVisible(entityId) → bool
-static int lua_horizon_isUIVisible(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    lua_pushboolean(L, ScriptApi::isUIVisible(*getWorld(L), id) ? 1 : 0);
-    return 1;
-}
-
-// horizon.setUIPosition(entityId, x, y) — canvas units
-static int lua_horizon_setUIPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUIPosition(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)) });
-    return 0;
-}
-
-// horizon.getUIPosition(entityId) → x, y
-static int lua_horizon_getUIPosition(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec2 v = ScriptApi::getUIPosition(*getWorld(L), id);
-    lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
-    return 2;
-}
-
-// horizon.setUISize(entityId, w, h) — canvas units
-static int lua_horizon_setUISize(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    ScriptApi::setUISize(*getWorld(L), id,
-        { static_cast<float>(luaL_checknumber(L, 2)),
-          static_cast<float>(luaL_checknumber(L, 3)) });
-    return 0;
-}
-
-// horizon.getUISize(entityId) → w, h
-static int lua_horizon_getUISize(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const glm::vec2 v = ScriptApi::getUISize(*getWorld(L), id);
-    lua_pushnumber(L, v.x); lua_pushnumber(L, v.y);
-    return 2;
-}
-
-// horizon.setUIMaterialParam(entityId, name, x [, y, z, w]) → bool
-static int lua_horizon_setUIMaterialParam(lua_State* L)
-{
-    const auto id = static_cast<uint32_t>(luaL_checkinteger(L, 1));
-    const char* name = luaL_checkstring(L, 2);
-    glm::vec4 v(0.0f);
-    v.x = static_cast<float>(luaL_checknumber(L, 3));
-    v.y = static_cast<float>(luaL_optnumber(L, 4, 0.0));
-    v.z = static_cast<float>(luaL_optnumber(L, 5, 0.0));
-    v.w = static_cast<float>(luaL_optnumber(L, 6, 0.0));
-    const bool ok = ScriptApi::setUIMaterialParam(*getWorld(L), getContent(L), id, name, v);
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-// ── Live widgets + cursor ─────────────────────────────────────────────────────
-
-// horizon.createWidget(assetPath) → widgetId (0 = failed)
-static int lua_horizon_createWidget(lua_State* L)
-{
-    const int id = ScriptApi::createWidget(*getWorld(L), getContent(L), luaL_checkstring(L, 1));
-    lua_pushinteger(L, id);
-    return 1;
-}
-
-static int lua_horizon_destroyWidget(lua_State* L)
-{
-    ScriptApi::destroyWidget(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)));
-    return 0;
-}
-
-static int lua_horizon_showWidget(lua_State* L)
-{
-    ScriptApi::showWidget(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)));
-    return 0;
-}
-
-static int lua_horizon_hideWidget(lua_State* L)
-{
-    ScriptApi::hideWidget(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)));
-    return 0;
-}
-
-// horizon.setWidgetZOrder(widgetId, z)
-static int lua_horizon_setWidgetZOrder(lua_State* L)
-{
-    ScriptApi::setWidgetZOrder(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1)),
-                               static_cast<int>(luaL_checkinteger(L, 2)));
-    return 0;
-}
-
-static int lua_horizon_isWidgetVisible(lua_State* L)
-{
-    lua_pushboolean(L, ScriptApi::isWidgetVisible(*getWorld(L), static_cast<int>(luaL_checkinteger(L, 1))) ? 1 : 0);
-    return 1;
-}
-
-// horizon.callWidgetFunction(widgetId, name) → bool (public functions only)
-static int lua_horizon_callWidgetFunction(lua_State* L)
-{
-    const bool ok = ScriptApi::callWidgetFunction(*getWorld(L),
-        static_cast<int>(luaL_checkinteger(L, 1)), luaL_checkstring(L, 2));
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-// horizon.showCursor() / horizon.hideCursor() — release/re-grab the mouse.
-static int lua_horizon_showCursor(lua_State* L)
-{
-    (void)L;
-    ScriptApi::setCursorVisible(true);
-    return 0;
-}
-
-static int lua_horizon_hideCursor(lua_State* L)
-{
-    (void)L;
-    ScriptApi::setCursorVisible(false);
-    return 0;
-}
-
-// ─── Registry-driven engine API (HE::api) ─────────────────────────────────────
+// ─── Registry-driven engine API (HE::impl) ─────────────────────────────────────
 // One generic dispatcher marshals HorizonCode Values by pin type, so a whole
 // group of engine functions is exposed by iterating the registry — no per-function
-// C shim. The Value ABI carries a vec2 as 2 numbers and a Color as 4 (the same
-// spread the hand-written bindings use), so scalars/vectors read and return the
-// familiar way. WHICH namespaces arrive here is decided by HE::api::isScriptGroup,
-// not by this file — it started as math only and has grown since; read that list,
-// not this comment, for the current surface.
-// The FLAT gameplay functions above (horizon.setPosition, horizon.setUIText, the
-// widget calls, …) keep their ergonomic hand-written shims. Routing them through
-// here instead would change their script-visible arity (a packed vec3 spreads as 4
-// numbers on this path), i.e. it breaks existing user scripts — so it is a
-// migration, not a cleanup, and is deliberately deferred:
-// docs/rework-2026-07-deferrals.md §1.
+// C shim. The Value ABI carries a vec2 as 2 numbers and a Color as 4, so
+// scalars/vectors read and return the familiar way. Every public row arrives as
+// Engine.<Module>.<Submodule>.<fn> (registerEngineApi below).
 
 // ── Struct values on the Lua boundary ────────────────────────────────────────
 // A struct crosses as a plain table: named fields plus `__type` = the
-// definition asset's path (what horizon.structs.<Name>() constructors emit).
+// definition asset's path (what Engine.Scripting.HorizonCode.structs.<Name>() emit).
 // Field encodings inside the table: Vec2 = {x, y}, Color = {r, g, b, a},
 // Transform = { pos={x,y,z}, rot={x,y,z}, scl={x,y,z} }, arrays = sequences,
 // nested structs = nested tables. Missing fields keep the definition default;
 // unknown keys are ignored. Depth-capped so a self-referencing table degrades
 // instead of recursing forever.
-static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth);
+static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth, const char* typeHint = nullptr);
 static void luaPushStructTable(lua_State* L, const HorizonCode::Value& v, int depth);
 
 static void luaPushVec3Table(lua_State* L, const glm::vec3& v)
@@ -488,6 +148,21 @@ static glm::vec3 luaToVec3(lua_State* L, int idx, const glm::vec3& def)
     for (int i = 0; i < 3; ++i)
     { lua_rawgeti(L, idx, i + 1); if (lua_isnumber(L, -1)) r[i] = (float)lua_tonumber(L, -1); lua_pop(L, 1); }
     return r;
+}
+
+// An Engine.Vec3 / Engine.Vec2 object (the bootstrap's), as the public API's
+// results and every event's vector argument arrive (backlog B: uniformly).
+static void luaPushEngineVector(lua_State* L, const HorizonCode::Value& v, HorizonCode::PinType t)
+{
+    const bool two = t == HorizonCode::PinType::Vec2;
+    lua_getglobal(L, "Engine");
+    lua_getfield(L, -1, two ? "Vec2" : "Vec3");
+    lua_getfield(L, -1, "new");
+    if (two) { lua_pushnumber(L, v.v2.x); lua_pushnumber(L, v.v2.y); }
+    else     { lua_pushnumber(L, v.v3.x); lua_pushnumber(L, v.v3.y); lua_pushnumber(L, v.v3.z); }
+    lua_call(L, two ? 2 : 3, 1);
+    lua_replace(L, -3);
+    lua_pop(L, 1);
 }
 
 // Push ONE field value as ONE Lua value (unlike the top-level ABI, which
@@ -541,12 +216,32 @@ static void luaPushFieldValue(lua_State* L, const HorizonCode::Value& v, int dep
         }
         return;
     }
+    // A handle the engine hands a script (typeName "handle:<Name>", e.g. an
+    // event's Player or WidgetElement) arrives as its object, Engine.<Name>.new(id),
+    // the same one the public API's functions answer.
+    if ((v.type == P::Int || v.type == P::Ref) && v.typeName.rfind("handle:", 0) == 0)
+    {
+        const lua_Integer id = v.type == P::Ref ? static_cast<lua_Integer>(v.ref) : v.i;
+        const int top = lua_gettop(L);
+        lua_getglobal(L, "Engine");
+        if (lua_istable(L, -1) && lua_getfield(L, -1, v.typeName.c_str() + 7) == LUA_TTABLE &&
+            lua_getfield(L, -1, "new") == LUA_TFUNCTION)
+        {
+            lua_pushinteger(L, id);
+            lua_call(L, 1, 1);                         // [Engine, H, object]
+            lua_replace(L, top + 1);
+            lua_settop(L, top + 1);
+            return;
+        }
+        lua_settop(L, top);                            // no such handle: the number, below
+    }
     switch (v.type)
     {
     case P::Bool:   lua_pushboolean(L, v.b); break;
     case P::Double: lua_pushnumber(L, v.d); break;
     case P::Int:    lua_pushinteger(L, v.i); break;
     case P::Enum:   lua_pushinteger(L, v.i); break;
+    case P::Ref:    lua_pushinteger(L, static_cast<lua_Integer>(v.ref)); break;   // an object reference
     case P::String: lua_pushstring(L, v.s.c_str()); break;
     case P::Vec2:
         lua_createtable(L, 2, 0);
@@ -750,7 +445,7 @@ static HorizonCode::Value luaToFieldValue(lua_State* L, int idx, const HE::Struc
     }
 }
 
-static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth)
+static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth, const char* typeHint)
 {
     using P = HorizonCode::PinType;
     HorizonCode::Value v; v.type = P::Struct;
@@ -758,6 +453,8 @@ static HorizonCode::Value luaToStructValue(lua_State* L, int idx, int depth)
     idx = lua_absindex(L, idx);
     lua_getfield(L, idx, "__type");
     if (lua_isstring(L, -1)) v.typeName = lua_tostring(L, -1);
+    // A typed pin (Settings.Display.setResolution) names its struct: a plain table will do.
+    else if (typeHint) v.typeName = typeHint;
     lua_pop(L, 1);
     HE::StructDef def;
     if (!HE::TypeRegistry::instance().getStruct(v.typeName, def)) return v;
@@ -791,7 +488,7 @@ static HorizonCode::Value luaReadValue(lua_State* L, int& idx, HorizonCode::PinT
                             b = (float)luaL_checknumber(L, idx++), a = (float)luaL_checknumber(L, idx++);
                       return V::ofColor({ r, g, b, a }); }
     // A Vec3 takes THREE numbers, not four. That is the point of the type
-    // existing: horizon.transform.setPosition(e, x, y, z) used to demand a
+    // existing: World.Transform.setPosition(e, x, y, z) used to demand a
     // fourth number nobody had, because the parameter was a Color.
     case P::Vec3:   { float x = (float)luaL_checknumber(L, idx++), y = (float)luaL_checknumber(L, idx++),
                             z = (float)luaL_checknumber(L, idx++);
@@ -833,25 +530,172 @@ static int luaPushValue(lua_State* L, const HorizonCode::Value& v, HorizonCode::
 // Upvalue 1 = the ApiFn* (a stable pointer into the process-lifetime registry).
 static int lua_engine_dispatch(lua_State* L)
 {
-    const auto* fn = static_cast<const HE::api::ApiFn*>(lua_touserdata(L, lua_upvalueindex(1)));
+    const auto* fn = static_cast<const HE::impl::ApiFn*>(lua_touserdata(L, lua_upvalueindex(1)));
     if (!fn) return 0;
-    HE::api::Ctx c = apiCtx(L);
+    HE::impl::Ctx c = apiCtx(L);
     std::vector<HorizonCode::Value> args; args.reserve(fn->params.size());
     int idx = 1;
-    for (const auto& p : fn->params) args.push_back(luaReadValue(L, idx, p.type));
+    const bool engineRow = HE::impl::isEngineApiId(fn->id);
+    for (const auto& p : fn->params)
+    {
+        // The public API's trailing parameters may be left off; the row answers
+        // with its default (Physics.Query's layerMask = every channel, not 0).
+        if (engineRow && lua_isnone(L, idx)) break;
+        // A list of ids (Physics.Query's excluded): a table of handles or numbers.
+        if (engineRow && p.isArray && p.type == HorizonCode::PinType::Int)
+        {
+            HorizonCode::Value list = HorizonCode::Value::ofArray(HorizonCode::PinType::Int);
+            if (lua_istable(L, idx))
+                for (lua_Integer k = 1, n = static_cast<lua_Integer>(lua_rawlen(L, idx)); k <= n; ++k)
+                {
+                    lua_rawgeti(L, idx, k);
+                    if (lua_istable(L, -1)) { lua_getfield(L, -1, "id"); lua_replace(L, -2); }
+                    list.items.push_back(HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
+                    lua_pop(L, 1);
+                }
+            ++idx;
+            args.push_back(std::move(list));
+            continue;
+        }
+        // A list of strings (Platform.Process.run's args): a table of strings.
+        if (engineRow && p.isArray && p.type == HorizonCode::PinType::String)
+        {
+            HorizonCode::Value list = HorizonCode::Value::ofArray(HorizonCode::PinType::String);
+            if (lua_istable(L, idx))
+                for (lua_Integer k = 1, n = static_cast<lua_Integer>(lua_rawlen(L, idx)); k <= n; ++k)
+                {
+                    lua_rawgeti(L, idx, k);
+                    const char* s = lua_tostring(L, -1);
+                    list.items.push_back(HorizonCode::Value::ofString(s ? s : ""));
+                    lua_pop(L, 1);
+                }
+            ++idx;
+            args.push_back(std::move(list));
+            continue;
+        }
+        // A handle (Engine.Entity…) arrives as its object; its id is the pin's value.
+        // An untyped Int pin of the public API takes one too (Entity.spawn's parent).
+        if (((p.handle && *p.handle) || (engineRow && p.type == HorizonCode::PinType::Int)) &&
+            lua_istable(L, idx))
+        {
+            // An Engine.Entity for an Object pin stays the entity (an Int): the
+            // row takes it as that entity's object (C++'s Entity → Object).
+            bool entityForObject = false;
+            if (p.type == HorizonCode::PinType::Ref && p.handle && std::strcmp(p.handle, "Object") == 0 &&
+                lua_getmetatable(L, idx))
+            {
+                lua_getglobal(L, "Engine");
+                if (lua_istable(L, -1)) lua_getfield(L, -1, "Entity"); else lua_pushnil(L);
+                entityForObject = lua_rawequal(L, -1, -3) != 0;
+                lua_pop(L, 3);
+            }
+            lua_getfield(L, idx++, "id");
+            // An object handle (Engine.Player…) rides a Ref pin.
+            args.push_back(p.type == HorizonCode::PinType::Ref && !entityForObject
+                ? HorizonCode::Value::ofRef(static_cast<uint32_t>(lua_tointeger(L, -1)))
+                : HorizonCode::Value::ofInt(static_cast<int>(lua_tointeger(L, -1))));
+            lua_pop(L, 1);
+            continue;
+        }
+        // An Engine.Vec2 (or any {x, y} / {1, 2} table) for a Vec2 pin; two
+        // numbers still work (the form every Vec2 pin took before Engine.Vec2).
+        if (engineRow && p.type == HorizonCode::PinType::Vec2 && !p.isArray && lua_istable(L, idx))
+        {
+            float xy[2] = { 0.0f, 0.0f };
+            const char* names[2] = { "x", "y" };
+            for (int k = 0; k < 2; ++k)
+            {
+                lua_getfield(L, idx, names[k]);
+                if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_rawgeti(L, idx, k + 1); }
+                xy[k] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            ++idx;
+            args.push_back(HorizonCode::Value::ofVec2({ xy[0], xy[1] }));
+            continue;
+        }
+        // The public API takes an Engine.Vec3 (or any {x, y, z} table) for a Vec3 pin.
+        if (engineRow && p.type == HorizonCode::PinType::Vec3 && !p.isArray && lua_istable(L, idx))
+        {
+            float xyz[3] = { 0.0f, 0.0f, 0.0f };
+            const char* names[3] = { "x", "y", "z" };
+            for (int k = 0; k < 3; ++k)
+            {
+                lua_getfield(L, idx, names[k]);
+                if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_rawgeti(L, idx, k + 1); }
+                xyz[k] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            ++idx;
+            args.push_back(HorizonCode::Value::ofVec3({ xyz[0], xyz[1], xyz[2] }));
+            continue;
+        }
+        if (p.type == HorizonCode::PinType::Struct && !p.isArray && p.typeName && *p.typeName)
+        {
+            args.push_back(luaToStructValue(L, idx++, 0, p.typeName));
+            continue;
+        }
+        // A Color: a table ({r, g, b, a} or {1, 0.5, 0}), or, as the row's LAST
+        // parameter, 1..4 numbers (Material.setParam(e, "Roughness", 0.7), the
+        // flat setMaterialParam's form). Missing components are 0, as they were.
+        if (engineRow && p.type == HorizonCode::PinType::Color && !p.isArray &&
+            (lua_istable(L, idx) || &p == &fn->params.back()))
+        {
+            float rgba[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            if (lua_istable(L, idx))
+            {
+                const char* names[4] = { "r", "g", "b", "a" };
+                for (int k = 0; k < 4; ++k)
+                {
+                    lua_getfield(L, idx, names[k]);
+                    if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_rawgeti(L, idx, k + 1); }
+                    rgba[k] = static_cast<float>(lua_tonumber(L, -1));
+                    lua_pop(L, 1);
+                }
+                ++idx;
+            }
+            else
+                for (int k = 0; k < 4 && lua_type(L, idx) == LUA_TNUMBER; ++k)
+                    rgba[k] = static_cast<float>(lua_tonumber(L, idx++));
+            args.push_back(HorizonCode::Value::ofColor({ rgba[0], rgba[1], rgba[2], rgba[3] }));
+            continue;
+        }
+        args.push_back(luaReadValue(L, idx, p.type));
+    }
     const std::vector<HorizonCode::Value> res = fn->invoke(c, args);
     int pushed = 0;
     for (size_t i = 0; i < fn->results.size(); ++i)
     {
         if (fn->results[i].isArray)
         {
-            // A LIST result (physics.raycastAll, pollJointBroken, water.pollImmersion…) is ONE
+            // A LIST result (Physics.Query.raycastAll…) is ONE
             // table, whatever the element type. luaPushValue below goes by the declared TYPE
             // alone, so without this a list of ints came back as the number 0 and the row was
             // unusable from Lua. A row that returned nothing for a list result is an empty list.
             HorizonCode::Value list = i < res.size() ? res[i] : HorizonCode::Value{};
             list.isArray = true;
             luaPushFieldValue(L, list, 0);
+            ++pushed;
+        }
+        else if (engineRow && (fn->results[i].type == HorizonCode::PinType::Vec3 ||
+                               fn->results[i].type == HorizonCode::PinType::Vec2))
+        {
+            // One Engine.Vec3 / Engine.Vec2, not loose numbers.
+            luaPushEngineVector(L, i < res.size() ? res[i] : HorizonCode::Value{}, fn->results[i].type);
+            ++pushed;
+        }
+        else if (const char* h = fn->results[i].handle; h && *h)
+        {
+            // A handle result is its object: Engine.<Handle>.new(id).
+            lua_getglobal(L, "Engine");
+            lua_getfield(L, -1, h);
+            lua_getfield(L, -1, "new");
+            lua_pushinteger(L, i >= res.size() ? 0
+                               : fn->results[i].type == HorizonCode::PinType::Ref ? static_cast<lua_Integer>(res[i].ref)
+                                                                                 : res[i].i);
+            lua_call(L, 1, 1);
+            lua_replace(L, -3);
+            lua_pop(L, 1);
             ++pushed;
         }
         else
@@ -886,6 +730,43 @@ static HorizonCode::Value luaGuessValue(lua_State* L, int idx, int depth)
     if (!lua_istable(L, idx)) return V{};
 
     const int t = lua_absindex(L, idx);
+    // The public API's objects: an Engine.Vec3 (x, y, z) and a handle (its id).
+    if (lua_getmetatable(L, t))
+    {
+        lua_pop(L, 1);
+        lua_getfield(L, t, "x");
+        const bool isVec = lua_isnumber(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, t, "z");
+        const bool hasZ = lua_isnumber(L, -1);
+        lua_pop(L, 1);
+        if (isVec && !hasZ)
+        {
+            lua_getfield(L, t, "x"); const float x = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            lua_getfield(L, t, "y"); const float y = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            return V::ofVec2({ x, y });
+        }
+        if (isVec)
+        {
+            float xyz[3] = { 0.0f, 0.0f, 0.0f };
+            const char* names[3] = { "x", "y", "z" };
+            for (int k = 0; k < 3; ++k)
+            {
+                lua_getfield(L, t, names[k]);
+                xyz[k] = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+            }
+            return V::ofVec3({ xyz[0], xyz[1], xyz[2] });
+        }
+        lua_getfield(L, t, "id");
+        if (lua_isinteger(L, -1))
+        {
+            const int id = static_cast<int>(lua_tointeger(L, -1));
+            lua_pop(L, 1);
+            return V::ofInt(id);
+        }
+        lua_pop(L, 1);
+    }
     // A map, in the shape luaPushFieldValue writes and luaToStructValue reads:
     // the pairs plus `__keys` carrying the authored ORDER, which a plain table
     // would lose (Memory `horizoncode-containers`).
@@ -938,89 +819,512 @@ static std::vector<HorizonCode::Value> luaVarargs(lua_State* L, int from)
     return out;
 }
 
-// horizon.net.callServer(entity, "fn", …)
+// A handle argument: its object (Engine.Entity, Engine.Player …) or the bare id.
+static lua_Integer luaHandleArg(lua_State* L, int idx)
+{
+    if (!lua_istable(L, idx)) return luaL_checkinteger(L, idx);
+    lua_getfield(L, idx, "id");
+    const lua_Integer id = lua_tointeger(L, -1);
+    lua_pop(L, 1);
+    return id;
+}
+
+// Engine.Net.Rpc.callServer(entity, "fn", …)
 static int lua_net_callServer(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
-    const int entity = static_cast<int>(luaL_checkinteger(L, 1));
+    HE::impl::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* fn   = luaL_checkstring(L, 2);
-    lua_pushboolean(L, HE::api::net::callServer(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::callServer(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
     return 1;
 }
 
-// horizon.net.callClient(player, entity, "fn", …)
+// Engine.Net.Rpc.callClient(player, entity, "fn", …)
 static int lua_net_callClient(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
-    const int player = static_cast<int>(luaL_checkinteger(L, 1));
-    const int entity = static_cast<int>(luaL_checkinteger(L, 2));
+    HE::impl::Ctx c = apiCtx(L);
+    const int player = HE::impl::net::rosterOf(c, static_cast<uint32_t>(luaHandleArg(L, 1)));
+    const int entity = static_cast<int>(luaHandleArg(L, 2));
     const char* fn   = luaL_checkstring(L, 3);
-    lua_pushboolean(L, HE::api::net::callClient(c, player, entity, fn, luaVarargs(L, 4)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::callClient(c, player, entity, fn, luaVarargs(L, 4)) ? 1 : 0);
     return 1;
 }
 
-// horizon.net.callAllClients(entity, "fn", …)
+// Engine.Net.Rpc.callAllClients(entity, "fn", …)
 static int lua_net_callAllClients(lua_State* L)
 {
-    HE::api::Ctx c = apiCtx(L);
-    const int entity = static_cast<int>(luaL_checkinteger(L, 1));
+    HE::impl::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
     const char* fn   = luaL_checkstring(L, 2);
-    lua_pushboolean(L, HE::api::net::callAllClients(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
+    lua_pushboolean(L, HE::impl::net::callAllClients(c, entity, fn, luaVarargs(L, 3)) ? 1 : 0);
     return 1;
 }
 
-// Expose namespaced HE::api entries as nested tables: horizon.<group>.<fn>.
-static void registerEngineApiGroups(lua_State* L)
+// Engine.Net.Replication.declareVariable(entity, "name", initial, notify): the
+// one function C++'s overloads are; the type is the initial value's.
+static int lua_net_declareVariable(lua_State* L)
 {
-    lua_getglobal(L, "horizon");                          // [horizon]
-    for (const HE::api::ApiFn& fn : HE::api::registry())
+    HE::impl::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
+    const char* name = luaL_checkstring(L, 2);
+    const HorizonCode::Value v = luaGuessValue(L, 3, 0);
+    lua_pushboolean(L, HE::impl::net::declareVarValue(c, entity, name, v, lua_toboolean(L, 4) != 0) ? 1 : 0);
+    return 1;
+}
+
+// Engine.Net.Replication.setVariable(entity, "name", value)
+static int lua_net_setVariable(lua_State* L)
+{
+    HE::impl::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
+    const char* name = luaL_checkstring(L, 2);
+    lua_pushboolean(L, HE::impl::net::setVarValue(c, entity, name, luaGuessValue(L, 3, 0)) ? 1 : 0);
+    return 1;
+}
+
+// Engine.Net.Replication.variable(entity, "name"): whatever type it was declared
+// with; nil when it is not declared.
+static int lua_net_variable(lua_State* L)
+{
+    HE::impl::Ctx c = apiCtx(L);
+    const int entity = static_cast<int>(luaHandleArg(L, 1));
+    const HorizonCode::Value v = HE::impl::net::varValue(c, entity, luaL_checkstring(L, 2));
+    switch (v.type)
     {
-        const std::string id = fn.id;
-        const auto dot = id.find('.');
-        if (dot == std::string::npos) continue;           // only namespaced ("math.clamp")
-        const std::string group = id.substr(0, dot), name = id.substr(dot + 1);
-        // Registry-driven groups exposed as horizon.<group>.<fn> — one shared list
-        // (HE::api::isScriptGroup) so Lua and Python expose the same surface.
-        if (!HE::api::isScriptGroup(group)) continue;
-        lua_getfield(L, -1, group.c_str());               // [horizon, group?]
+        case HorizonCode::PinType::Bool:   lua_pushboolean(L, v.b ? 1 : 0); return 1;
+        case HorizonCode::PinType::Int:    lua_pushinteger(L, v.i); return 1;
+        case HorizonCode::PinType::Float:  lua_pushnumber(L, v.f); return 1;
+        case HorizonCode::PinType::String: lua_pushstring(L, v.s.c_str()); return 1;
+        case HorizonCode::PinType::Vec3:
+            lua_getglobal(L, "Engine");
+            lua_getfield(L, -1, "Vec3");
+            lua_getfield(L, -1, "new");
+            lua_pushnumber(L, v.v3.x); lua_pushnumber(L, v.v3.y); lua_pushnumber(L, v.v3.z);
+            lua_call(L, 3, 1);
+            lua_replace(L, -3);
+            lua_pop(L, 1);
+            return 1;
+        default: lua_pushnil(L); return 1;
+    }
+}
+
+// ── Storage.Database in Lua: tables, not JSON text (Storage.md) ──────────────
+// A Lua table is an array when its keys are exactly 1..n (an empty one too: a
+// query's params and a result with no rows are both lists).
+static nlohmann::json luaToJson(lua_State* L, int idx, int depth = 0)
+{
+    idx = lua_absindex(L, idx);
+    switch (lua_type(L, idx))
+    {
+        case LUA_TBOOLEAN: return lua_toboolean(L, idx) != 0;
+        case LUA_TNUMBER:
+            if (lua_isinteger(L, idx)) return static_cast<long long>(lua_tointeger(L, idx));
+            return lua_tonumber(L, idx);
+        case LUA_TSTRING: return std::string(lua_tostring(L, idx));
+        case LUA_TTABLE:
+        {
+            if (depth > 32) return nullptr;   // a table that holds itself
+            const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, idx));
+            lua_Integer keys = 0;
+            lua_pushnil(L);
+            while (lua_next(L, idx)) { ++keys; lua_pop(L, 1); }
+            if (keys == n)
+            {
+                nlohmann::json a = nlohmann::json::array();
+                for (lua_Integer i = 1; i <= n; ++i)
+                {
+                    lua_rawgeti(L, idx, i);
+                    a.push_back(luaToJson(L, -1, depth + 1));
+                    lua_pop(L, 1);
+                }
+                return a;
+            }
+            nlohmann::json o = nlohmann::json::object();
+            lua_pushnil(L);
+            while (lua_next(L, idx))
+            {
+                lua_pushvalue(L, -2);   // tostring on a copy: lua_next needs the key as it was
+                const char* k = lua_tostring(L, -1);
+                o[k ? k : ""] = luaToJson(L, -2, depth + 1);
+                lua_pop(L, 2);
+            }
+            return o;
+        }
+        default: return nullptr;
+    }
+}
+
+static void luaPushJson(lua_State* L, const nlohmann::json& j)
+{
+    if (j.is_boolean())               lua_pushboolean(L, j.get<bool>() ? 1 : 0);
+    else if (j.is_number_integer())   lua_pushinteger(L, static_cast<lua_Integer>(j.get<long long>()));
+    else if (j.is_number())           lua_pushnumber(L, j.get<double>());
+    else if (j.is_string())           lua_pushstring(L, j.get_ref<const std::string&>().c_str());
+    else if (j.is_array())
+    {
+        lua_createtable(L, static_cast<int>(j.size()), 0);
+        lua_Integer i = 1;
+        for (const nlohmann::json& e : j) { luaPushJson(L, e); lua_rawseti(L, -2, i++); }
+    }
+    else if (j.is_object())
+    {
+        lua_createtable(L, 0, static_cast<int>(j.size()));
+        for (auto it = j.begin(); it != j.end(); ++it) { luaPushJson(L, it.value()); lua_setfield(L, -2, it.key().c_str()); }
+    }
+    else lua_pushnil(L);   // SQL NULL, a BLOB
+}
+
+// `params` as a table (or the JSON text C++ and HorizonCode pass; nil = none).
+static std::string luaParams(lua_State* L, int idx)
+{
+    if (lua_isnoneornil(L, idx)) return "[]";
+    if (lua_type(L, idx) == LUA_TSTRING) return lua_tostring(L, idx);
+    return luaToJson(L, idx).dump();
+}
+
+// Engine.Storage.Database.Connection.execute(db, sql, params)
+static int lua_db_execute(lua_State* L)
+{
+    HE::impl::Ctx c = apiCtx(L);
+    const int db = static_cast<int>(luaHandleArg(L, 1));
+    lua_pushboolean(L, HE::impl::db::exec(c, db, luaL_checkstring(L, 2), luaParams(L, 3)) ? 1 : 0);
+    return 1;
+}
+
+// Engine.Storage.Database.Connection.query(db, sql, params): a list of row tables.
+static int lua_db_query(lua_State* L)
+{
+    HE::impl::Ctx c = apiCtx(L);
+    const int db = static_cast<int>(luaHandleArg(L, 1));
+    const std::string rows = HE::impl::db::query(c, db, luaL_checkstring(L, 2), luaParams(L, 3));
+    const nlohmann::json j = nlohmann::json::parse(rows, nullptr, false);
+    luaPushJson(L, j.is_discarded() ? nlohmann::json::array() : j);
+    return 1;
+}
+
+// ── The public engine API: Engine.<Module>.<Submodule>.<fn> (Thema 360) ──────
+// Spelled exactly like C++ (Engine::Rendering::DLSS::Upscaling::setMode). Every
+// registry row whose id is such a path lands here, and every engine enum
+// (key "engine:<path>.<Name>") as Engine.<path>.<Name>.<Entry>. No allow-list:
+// the public API is public in every language.
+static void luaWalkPath(lua_State* L, const std::string& path)   // [root] → [root, table]
+{
+    lua_pushvalue(L, -1);
+    size_t start = 0;
+    while (start < path.size())
+    {
+        const size_t dot = path.find('.', start);
+        const std::string seg = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        lua_getfield(L, -1, seg.c_str());
         if (!lua_istable(L, -1))
         {
-            lua_pop(L, 1);                                 // [horizon]
-            lua_newtable(L);                               // [horizon, group]
-            lua_pushvalue(L, -1);                          // [horizon, group, group]
-            lua_setfield(L, -3, group.c_str());            // horizon[group]=group → [horizon, group]
+            lua_pop(L, 1);
+            lua_newtable(L);
+            lua_pushvalue(L, -1);
+            lua_setfield(L, -3, seg.c_str());
         }
-        lua_pushlightuserdata(L, const_cast<HE::api::ApiFn*>(&fn));  // [horizon, group, fn*]
-        lua_pushcclosure(L, lua_engine_dispatch, 1);       // [horizon, group, closure]
-        lua_setfield(L, -2, name.c_str());                 // group[name]=closure → [horizon, group]
-        lua_pop(L, 1);                                     // [horizon]
+        lua_remove(L, -2);
+        if (dot == std::string::npos) break;
+        start = dot + 1;
     }
+}
 
-    // AFTER the loop, so these replace the generic closures the registry rows
-    // produced. The rows still exist and still work — a graph uses them — but
-    // from Lua the variadic form is the only one worth having, and two
-    // functions of the same name would be a coin toss decided by iteration
-    // order.
-    lua_getfield(L, -1, "net");                            // [horizon, net?]
-    if (lua_istable(L, -1))
+static void registerEngineApi(lua_State* L)
+{
+    lua_getglobal(L, "Engine");
+    if (!lua_istable(L, -1))
     {
-        lua_pushcfunction(L, lua_net_callServer);
-        lua_setfield(L, -2, "callServer");
-        lua_pushcfunction(L, lua_net_callClient);
-        lua_setfield(L, -2, "callClient");
-        lua_pushcfunction(L, lua_net_callAllClients);
-        lua_setfield(L, -2, "callAllClients");
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setglobal(L, "Engine");
+    }                                                      // [Engine]
+    for (const HE::impl::ApiFn& fn : HE::impl::registry())
+    {
+        if (!HE::impl::isEngineApiId(fn.id)) continue;
+        const std::string id = fn.id;
+        const auto dot = id.rfind('.');
+        if (dot == std::string::npos) continue;
+        luaWalkPath(L, id.substr(0, dot));                 // [Engine, sub]
+        lua_pushlightuserdata(L, const_cast<HE::impl::ApiFn*>(&fn));
+        lua_pushcclosure(L, lua_engine_dispatch, 1);
+        lua_setfield(L, -2, id.substr(dot + 1).c_str());
+        lua_pop(L, 1);                                     // [Engine]
     }
-    lua_pop(L, 1);                                         // [horizon]
+    // AFTER the rows, so these replace their generic closures: a remote call's
+    // arguments are whatever the called function takes (the rows declare none),
+    // and a script's replicated variable has the one dynamic form C++'s
+    // overloads are. The typed rows stay, for graphs and for explicit typing.
+    {
+        struct Hand { const char* path; const char* name; lua_CFunction fn; };
+        static const Hand kHand[] = {
+            { "Net.Rpc", "callServer", lua_net_callServer },
+            { "Net.Rpc", "callClient", lua_net_callClient },
+            { "Net.Rpc", "callAllClients", lua_net_callAllClients },
+            { "Net.Replication", "declareVariable", lua_net_declareVariable },
+            { "Net.Replication", "setVariable", lua_net_setVariable },
+            { "Net.Replication", "variable", lua_net_variable },
+            // A query's rows and params are tables in Lua (Storage.md).
+            { "Storage.Database.Connection", "execute", lua_db_execute },
+            { "Storage.Database.Connection", "query", lua_db_query },
+        };
+        for (const Hand& h : kHand)
+        {
+            luaWalkPath(L, h.path);                        // [Engine, sub]
+            lua_pushcfunction(L, h.fn);
+            lua_setfield(L, -2, h.name);
+            lua_pop(L, 1);                                 // [Engine]
+        }
+    }
+    // Engine.Vec3, then the handles (HE::impl::engineHandles): Engine.Entity is the
+    // object a script holds for an entity. Its own submodule's rows
+    // (World.Entity.isValid …) are methods; every other submodule whose rows take
+    // it first is a view, as in C++: e:transform():forward() ==
+    // Engine.World.Transform.forward(e).
+    {
+        std::string src =
+            "local V = Engine.Vec3 or {}\n"
+            "Engine.Vec3 = V\n"
+            // v[1] v[2] v[3] read x y z: the {x, y, z} array an event handed out
+            // before its vectors were Engine.Vec3 is read the same way.
+            "local axes3 = { 'x', 'y', 'z' }\n"
+            "V.__index = function(t, k) local a = axes3[k]; if a then return rawget(t, a) end; return V[k] end\n"
+            "function V.new(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, V) end\n"
+            "setmetatable(V, { __call = function(_, x, y, z) return V.new(x, y, z) end })\n"
+            "local function num(a) return type(a) == 'number' end\n"
+            "V.__add = function(a, b) return V.new(a.x + b.x, a.y + b.y, a.z + b.z) end\n"
+            "V.__sub = function(a, b) return V.new(a.x - b.x, a.y - b.y, a.z - b.z) end\n"
+            "V.__mul = function(a, b)\n"
+            "  if num(a) then return V.new(a * b.x, a * b.y, a * b.z) end\n"
+            "  if num(b) then return V.new(a.x * b, a.y * b, a.z * b) end\n"
+            "  return V.new(a.x * b.x, a.y * b.y, a.z * b.z)\n"
+            "end\n"
+            "V.__div = function(a, b) return V.new(a.x / b, a.y / b, a.z / b) end\n"
+            "V.__unm = function(a) return V.new(-a.x, -a.y, -a.z) end\n"
+            "V.__eq = function(a, b) return a.x == b.x and a.y == b.y and a.z == b.z end\n"
+            "V.__tostring = function(a) return string.format('Vec3(%g, %g, %g)', a.x, a.y, a.z) end\n"
+            "function V:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end\n"
+            "function V:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end\n"
+            "function V:cross(b) return V.new(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end\n"
+            "function V:normalized() local l = self:length(); if l == 0 then return V.new() end; return self / l end\n"
+            // Engine.Vec2: a horizontal position (World.Water's x, z) or a screen
+            // point, as the public API hands it out and takes it.
+            "local V2 = Engine.Vec2 or {}\n"
+            "Engine.Vec2 = V2\n"
+            "local axes2 = { 'x', 'y' }\n"
+            "V2.__index = function(t, k) local a = axes2[k]; if a then return rawget(t, a) end; return V2[k] end\n"
+            "function V2.new(x, y) return setmetatable({ x = x or 0, y = y or 0 }, V2) end\n"
+            "setmetatable(V2, { __call = function(_, x, y) return V2.new(x, y) end })\n"
+            "V2.__add = function(a, b) return V2.new(a.x + b.x, a.y + b.y) end\n"
+            "V2.__sub = function(a, b) return V2.new(a.x - b.x, a.y - b.y) end\n"
+            "V2.__mul = function(a, b)\n"
+            "  if num(a) then return V2.new(a * b.x, a * b.y) end\n"
+            "  if num(b) then return V2.new(a.x * b, a.y * b) end\n"
+            "  return V2.new(a.x * b.x, a.y * b.y)\n"
+            "end\n"
+            "V2.__div = function(a, b) return V2.new(a.x / b, a.y / b) end\n"
+            "V2.__unm = function(a) return V2.new(-a.x, -a.y) end\n"
+            "V2.__eq = function(a, b) return a.x == b.x and a.y == b.y end\n"
+            "V2.__tostring = function(a) return string.format('Vec2(%g, %g)', a.x, a.y) end\n"
+            "function V2:length() return math.sqrt(self.x * self.x + self.y * self.y) end\n"
+            "function V2:dot(b) return self.x * b.x + self.y * b.y end\n"
+            "function V2:normalized() local l = self:length(); if l == 0 then return V2.new() end; return self / l end\n"
+            // One view may span several submodules (e:net() = Net.Replication + Net.Rpc).
+            "local function view(owner, ...)\n"
+            "  local modules = { ... }\n"
+            "  return setmetatable({}, { __index = function(_, k)\n"
+            "    for _, module in ipairs(modules) do\n"
+            "      local f = module[k]\n"
+            "      if f ~= nil then return function(_, ...) return f(owner, ...) end end\n"
+            "    end\n"
+            "    return nil\n"
+            "  end })\n"
+            "end\n";
+        for (const HE::impl::EngineHandle& h : HE::impl::engineHandles())
+        {
+            const std::string H = h.name;
+            src += "do\n"
+                   "  local E = Engine." + H + " or {}\n"
+                   "  Engine." + H + " = E\n"
+                   "  E.__index = E\n"
+                   "  E.__eq = function(a, b) return a.id == b.id end\n"
+                   "  E.__tostring = function(a) return '" + H + "(' .. tostring(a.id) .. ')' end\n"
+                   "  function E.new(id) return setmetatable({ id = id }, E) end\n";
+            // view member → the submodules it holds, in registry order.
+            std::vector<std::pair<std::string, std::vector<std::string>>> views;
+            for (const HE::impl::ApiFn& fn : HE::impl::registry())
+            {
+                const HE::impl::HandleRole role = HE::impl::handleRoleOf(fn);
+                if (role.handle != &h || role.form == HE::impl::HandleForm::None) continue;
+                const std::string id = fn.id;
+                const std::string path = id.substr(0, id.rfind('.'));
+                if (role.form == HE::impl::HandleForm::Method)
+                {
+                    src += "  E." + role.name + " = function(self, ...) return Engine." + id + "(self, ...) end\n";
+                    continue;
+                }
+                auto v = std::find_if(views.begin(), views.end(), [&](const auto& x){ return x.first == role.name; });
+                if (v == views.end()) v = views.insert(views.end(), { role.name, {} });
+                if (std::find(v->second.begin(), v->second.end(), path) == v->second.end()) v->second.push_back(path);
+            }
+            for (const auto& [method, paths] : views)
+            {
+                src += "  E." + method + " = function(self) return view(self";
+                for (const std::string& p : paths) src += ", Engine." + p;
+                src += ") end\n";
+            }
+            // The second doors (EngineHandle::aliases): the handle goes in as the
+            // row's argument handleArg (body:wetCellCount(terrain) has it second).
+            auto aliasFn = [](const HE::impl::EngineHandleAlias& a, const std::string& owner)
+            {
+                const std::string call = std::string("Engine.") + a.rowId;
+                if (a.handleArg == 0) return "function(_, ...) return " + call + "(" + owner + ", ...) end";
+                const std::string k = std::to_string(a.handleArg + 1);
+                return "function(_, ...) local a, n = { ... }, select('#', ...)\n"
+                       "    for i = n, " + k + ", -1 do a[i + 1] = a[i] end\n"
+                       "    a[" + k + "] = " + owner + "\n"
+                       "    return " + call + "(table.unpack(a, 1, math.max(n + 1, " + k + "))) end";
+            };
+            std::vector<std::pair<std::string, std::string>> aliasViews;   // view -> its table's fields
+            for (const HE::impl::EngineHandleAlias& a : h.aliases)
+            {
+                if (!*a.view) { src += "  E." + std::string(a.name) + " = " + aliasFn(a, "_") + "\n"; continue; }
+                auto v = std::find_if(aliasViews.begin(), aliasViews.end(), [&](const auto& x){ return x.first == a.view; });
+                if (v == aliasViews.end()) v = aliasViews.insert(aliasViews.end(), { a.view, {} });
+                v->second += "    " + std::string(a.name) + " = " + aliasFn(a, "self") + ",\n";
+            }
+            for (const auto& [view, fields] : aliasViews)
+                src += "  E." + view + " = function(self) return {\n" + fields + "  } end\n";
+            src += "end\n";
+        }
+        // e:net():callClient(player, fn, …): the one view call whose entity is not
+        // the first argument (Rpc.callClient takes the player first).
+        src += "do\n"
+               "  local netView = Engine.Entity.net\n"
+               "  if netView then\n"
+               "    Engine.Entity.net = function(self)\n"
+               "      local v = netView(self)\n"
+               "      return setmetatable({ callClient = function(_, player, ...)\n"
+               "        return Engine.Net.Rpc.callClient(player, self, ...) end }, { __index = v })\n"
+               "    end\n"
+               "  end\n"
+               "end\n";
+        // Engine.Audio.AudioBus("Music"): the constructor (Audio.md); the bus is its name.
+        src += "do\n"
+               "  local B = Engine.Audio and Engine.Audio.AudioBus\n"
+               "  if B then setmetatable(B, { __call = function(_, name) return B.AudioBus(name) end }) end\n"
+               "end\n";
+        // A query's hit is ONE Engine.Physics.Query.RaycastHit table, fields as in
+        // C++ (Physics.md), hit=false on a miss; raycastAll a list of them. The rows
+        // keep their six pins (five lists) for HorizonCode.
+        src += "do\n"
+               "  local Q = Engine.Physics and Engine.Physics.Query\n"
+               "  if Q then\n"
+               "    local function hitOf(hit, e, p, n, d, l)\n"
+               "      return { hit = hit, entity = e, point = p, normal = n, distance = d, layer = l }\n"
+               "    end\n"
+               "    Q.RaycastHit = function(t) t = t or {}\n"
+               "      return hitOf(t.hit or false, t.entity or Engine.Entity.new(0), t.point or Engine.Vec3.new(0, 0, 0),\n"
+               "                   t.normal or Engine.Vec3.new(0, 0, 0), t.distance or 0, t.layer or 0) end\n"
+               "    for _, name in ipairs({ 'raycast', 'sphereCast', 'boxCast', 'capsuleCast' }) do\n"
+               "      local f = Q[name]\n"
+               "      if f then Q[name] = function(...) return hitOf(f(...)) end end\n"
+               "    end\n"
+               "    local all = Q.raycastAll\n"
+               "    if all then Q.raycastAll = function(...)\n"
+               "      local es, ps, ns, ds, ls = all(...)\n"
+               "      local out = {}\n"
+               "      for i = 1, #es do\n"
+               "        local p, n = ps[i], ns[i]\n"
+               "        out[i] = hitOf(true, Engine.Entity.new(es[i]), Engine.Vec3.new(p[1], p[2], p[3]),\n"
+               "                       Engine.Vec3.new(n[1], n[2], n[3]), ds[i], ls[i])\n"
+               "      end\n"
+               "      return out\n"
+               "    end end\n"
+               "  end\n"
+               "end\n";
+        // Process.run answers ONE Engine.Platform.Process.ProcessResult table
+        // {ok, exitCode, out, err}, as C++ (Platform.md); the row keeps four pins.
+        src += "do\n"
+               "  local P = Engine.Platform and Engine.Platform.Process\n"
+               "  if P and P.run then\n"
+               "    local run = P.run\n"
+               "    P.ProcessResult = function(t) t = t or {}\n"
+               "      return { ok = t.ok or false, exitCode = t.exitCode or -1, out = t.out or '', err = t.err or '' } end\n"
+               "    P.run = function(...)\n"
+               "      local ok, code, out, err = run(...)\n"
+               "      return { ok = ok, exitCode = code, out = out, err = err }\n"
+               "    end\n"
+               "  end\n"
+               "end\n";
+        // Scripting.md: the base a script table may take its defaults from (a
+        // script is a plain table in Lua; self.entity is set per instance).
+        // Core.md "Handles": Engine.Json(text), a JSON document with Core.Json's
+        // functions as methods; Scripting.HorizonCode.variable answers one.
+        // Core.Value: a watched variable's old/new value with a fallback for
+        // another type, as C++'s Engine::Core::Value reads it.
+        src += "do\n"
+               "  Engine.Scripting = Engine.Scripting or {}\n"
+               "  Engine.Scripting.Behavior = Engine.Scripting.Behavior or {}\n"
+               "  local CJ = Engine.Core and Engine.Core.Json\n"
+               "  local J = {}\n"
+               "  J.__index = J\n"
+               "  J.__tostring = function(d) return d.text end\n"
+               "  J.__eq = function(a, b) return a.text == b.text end\n"
+               "  function J.new(text) return setmetatable({ text = text or '' }, J) end\n"
+               "  setmetatable(J, { __call = function(_, text) return J.new(text) end })\n"
+               "  function J:isNull() return self.text == '' or self.text == 'null' end\n"
+               "  function J:string(p, f) return CJ.string(self.text, p, f or '') end\n"
+               "  function J:number(p, f) return CJ.number(self.text, p, f or 0) end\n"
+               "  function J:boolean(p, f) return CJ.boolean(self.text, p, f or false) end\n"
+               "  function J:has(p) return CJ.has(self.text, p) end\n"
+               "  function J:count(p) return CJ.count(self.text, p) end\n"
+               "  function J:withString(p, v) return J.new(CJ.withString(self.text, p, v)) end\n"
+               "  function J:withNumber(p, v) return J.new(CJ.withNumber(self.text, p, v)) end\n"
+               "  function J:withBoolean(p, v) return J.new(CJ.withBoolean(self.text, p, v)) end\n"
+               "  Engine.Json = J\n"
+               "  local H = Engine.Scripting.HorizonCode\n"
+               "  if H and H.variable then\n"
+               "    local variable = H.variable\n"
+               "    H.variable = function(...) return J.new(variable(...)) end\n"
+               "  end\n"
+               "  Engine.Core = Engine.Core or {}\n"
+               "  Engine.Core.Value = {\n"
+               "    number = function(v, f) if type(v) == 'number' then return v end return f or 0 end,\n"
+               "    string = function(v, f) if type(v) == 'string' then return v end return f or '' end,\n"
+               "    boolean = function(v, f) if type(v) == 'boolean' then return v end return f or false end,\n"
+               "  }\n"
+               "end\n";
+        if (luaL_dostring(L, src.c_str()) != LUA_OK)
+        {
+            HE_LOG_WARN(Script, "ScriptContext: Engine handle bootstrap failed: %s",
+                        lua_isstring(L, -1) ? lua_tostring(L, -1) : "?");
+            lua_pop(L, 1);
+        }
+    }
 
+    // After the rows: building the registry is what registers its enums.
+    for (const auto& d : HE::TypeRegistry::instance().enums())
+    {
+        if (!HE::TypeRegistry::isBuiltin(d.assetPath)) continue;
+        const std::string key = d.assetPath.substr(std::strlen(HE::kBuiltinTypePrefix));
+        if (key.find('.') == std::string::npos) continue;  // a pre-360 engine enum: Scripting.HorizonCode.enums only
+        luaWalkPath(L, key);                               // [Engine, Name]
+        for (const auto& e : d.entries)
+        {
+            lua_pushinteger(L, e.value);
+            lua_setfield(L, -2, e.name.c_str());
+        }
+        lua_pop(L, 1);                                     // [Engine]
+    }
     lua_pop(L, 1);                                         // []
 }
 
-// ── User-defined types: horizon.enums.<Name>.<Entry> + horizon.structs.<Name>() ──
+// ── User-defined types: Engine.Scripting.HorizonCode.enums.<Name>.<Entry> + .structs.<Name>() ──
 // Generated from the TypeRegistry at context creation (the registry is complete
 // by then: editor = project open, game = the pak's type index). Constructors
 // build the boundary-table form documented at luaToStructValue, so a table from
-// horizon.structs.X() round-trips through any Struct-typed API parameter.
+// structs.X() round-trips through any Struct-typed API parameter.
 static void registerUserTypes(lua_State* L)
 {
     auto& reg = HE::TypeRegistry::instance();
@@ -1102,17 +1406,22 @@ static void registerUserTypes(lua_State* L)
         }
     };
 
-    std::string src = "horizon.enums = horizon.enums or {}\n"
-                      "horizon.structs = horizon.structs or {}\n";
+    // Engine.Scripting.HorizonCode.enums / .structs (Scripting.md).
+    std::string src = "Engine = Engine or {}\n"
+                      "Engine.Scripting = Engine.Scripting or {}\n"
+                      "Engine.Scripting.HorizonCode = Engine.Scripting.HorizonCode or {}\n"
+                      "local H = Engine.Scripting.HorizonCode\n"
+                      "H.enums = H.enums or {}\n"
+                      "H.structs = H.structs or {}\n";
     for (const auto& d : reg.enums())
     {
-        src += "horizon.enums[" + luaStr(d.name) + "] = {";
+        src += "H.enums[" + luaStr(d.name) + "] = {";
         for (const auto& e : d.entries)
             src += "[" + luaStr(e.name) + "]=" + std::to_string(e.value) + ",";
         src += "}\n";
     }
     for (const auto& d : reg.structs())
-        src += "horizon.structs[" + luaStr(d.name) + "] = function() return "
+        src += "H.structs[" + luaStr(d.name) + "] = function() return "
              + lit(reg.makeDefaultValue(d.assetPath)) + " end\n";
 
     if (luaL_dostring(L, src.c_str()) != LUA_OK)
@@ -1123,46 +1432,28 @@ static void registerUserTypes(lua_State* L)
     }
 }
 
-// ─── Registration table ──────────────────────────────────────────────────────
+// ─── The old root ────────────────────────────────────────────────────────────
+// `horizon` was the scripts' root before Thema 360; Engine is the only one now.
+// The name stays as a table that says so on any use, instead of a script
+// failing later on an unexplained nil.
+static int lua_horizonGone(lua_State* L)
+{
+    return luaL_error(L, "'horizon' is gone: the engine's script root is Engine "
+                         "(Engine.<Module>.<Submodule>, e.g. Engine.Core.Log.info)");
+}
 
-static const luaL_Reg kHorizonFuncs[] = {
-    { "log",         lua_horizon_log         },
-    { "getName",     lua_horizon_getName     },
-    { "getPosition", lua_horizon_getPosition },
-    { "setPosition", lua_horizon_setPosition },
-    { "getRotation", lua_horizon_getRotation },
-    { "setRotation", lua_horizon_setRotation },
-    { "getScale",    lua_horizon_getScale    },
-    { "setScale",    lua_horizon_setScale    },
-    { "spawn",       lua_horizon_spawn       },
-    { "destroy",     lua_horizon_destroy     },
-    { "raycast",     lua_horizon_raycast     },
-    { "setVelocity", lua_horizon_setVelocity },
-    { "isGrounded",  lua_horizon_isGrounded  },
-    { "setMaterialParam", lua_horizon_setMaterialParam },
-    { "getMaterialParam", lua_horizon_getMaterialParam },
-    { "setUIText",     lua_horizon_setUIText     },
-    { "getUIText",     lua_horizon_getUIText     },
-    { "setUIColor",    lua_horizon_setUIColor    },
-    { "getUIColor",    lua_horizon_getUIColor    },
-    { "setUIVisible",  lua_horizon_setUIVisible  },
-    { "isUIVisible",   lua_horizon_isUIVisible   },
-    { "setUIPosition", lua_horizon_setUIPosition },
-    { "getUIPosition", lua_horizon_getUIPosition },
-    { "setUISize",     lua_horizon_setUISize     },
-    { "getUISize",     lua_horizon_getUISize     },
-    { "setUIMaterialParam", lua_horizon_setUIMaterialParam },
-    { "createWidget",       lua_horizon_createWidget       },
-    { "destroyWidget",      lua_horizon_destroyWidget      },
-    { "showWidget",         lua_horizon_showWidget         },
-    { "hideWidget",         lua_horizon_hideWidget         },
-    { "setWidgetZOrder",    lua_horizon_setWidgetZOrder    },
-    { "isWidgetVisible",    lua_horizon_isWidgetVisible    },
-    { "callWidgetFunction", lua_horizon_callWidgetFunction },
-    { "showCursor",         lua_horizon_showCursor         },
-    { "hideCursor",         lua_horizon_hideCursor         },
-    { nullptr, nullptr }
-};
+static void registerRemovedHorizonRoot(lua_State* L)
+{
+    lua_newtable(L);                                       // [horizon]
+    lua_newtable(L);                                       // [horizon, mt]
+    for (const char* event : { "__index", "__newindex", "__call" })
+    {
+        lua_pushcfunction(L, lua_horizonGone);
+        lua_setfield(L, -2, event);
+    }
+    lua_setmetatable(L, -2);                               // [horizon]
+    lua_setglobal(L, "horizon");                           // []
+}
 
 // ─── ScriptContext ────────────────────────────────────────────────────────────
 
@@ -1323,12 +1614,8 @@ void ScriptContext::registerHorizonApi()
     lua_pushlightuserdata(L, &m_quitHandler);
     lua_setfield(L, LUA_REGISTRYINDEX, kQuitKey);
 
-    // Create `horizon` global table and register all functions
-    luaL_newlib(L, kHorizonFuncs);
-    lua_setglobal(L, "horizon");
-
-    // Registry-driven groups (horizon.math.*, …) layered on top of the flat API.
-    registerEngineApiGroups(L);
+    registerRemovedHorizonRoot(L);
+    registerEngineApi(L);
     registerUserTypes(L);
 }
 
@@ -1399,12 +1686,12 @@ ScriptContext::~ScriptContext()
 
 void ScriptContext::dropScriptWatches(HorizonCode::Runtime* runtime)
 {
-    // Every horizon.hc.watch of this context's scripts sits in the runtime
-    // under a script token (HE::api::hc::scriptToken). The runtime outlives the
+    // Every watchVariable of this context's scripts sits in the runtime
+    // under a script token (HE::impl::hc::scriptToken). The runtime outlives the
     // context — the Game Instance's lives for the whole application — so a
     // context that lets go of it takes its subscriptions along; otherwise the
     // next scene's script on an entity of the same number would hear them.
-    if (runtime) runtime->unwatchIf(HE::api::hc::isScriptToken);
+    if (runtime) runtime->unwatchIf(HE::impl::hc::isScriptToken);
 }
 
 void ScriptContext::setHostServices(HostServices s)
@@ -1520,7 +1807,7 @@ ScriptEngine::InstanceId ScriptContext::createInstance(const std::string& script
         return IScriptBackend::kInvalidInstance; // Python requested, unavailable
     }
     m_lastBackend = backend;
-    // The entity binding (self.entityId / self.entity_id) is set by the backend.
+    // The entity binding (self.entity) is set by the backend.
     const InstanceId raw = backend->createInstance(scriptName, static_cast<uint32_t>(entity));
     if (raw == IScriptBackend::kInvalidInstance)
     {
@@ -1649,6 +1936,13 @@ int ScriptContext::startScriptsFor(const std::vector<entt::entity>& entities,
 // delayed but never reported at all — its error looked exactly like a script
 // that does nothing. A first report always goes out; only the repeats of the
 // SAME instance in the SAME callback wait.
+const char* ScriptContext::internCallbackName(const std::string& fn)
+{
+    // A handler name an event or a remote call names (onInputPressed, an RPC's
+    // own): kept for the life of the context, one entry per distinct name.
+    return m_callbackNames.insert(fn).first->c_str();
+}
+
 void ScriptContext::reportCallbackError(InstanceId id, const char* cbName, IScriptBackend* b)
 {
 	constexpr int64_t kCooldownMs = 2000;
@@ -1661,6 +1955,21 @@ void ScriptContext::reportCallbackError(InstanceId id, const char* cbName, IScri
 	             cbName, b->lastError().c_str());
 }
 
+// The calling instance (callingInstance()): set around every callback this
+// context runs, restored after it, so a callback that triggers another
+// instance's (an event it fires) gets its own back.
+namespace {
+thread_local ScriptEngine::InstanceId t_callingInstance = 0;
+struct CallingScope
+{
+    ScriptEngine::InstanceId prev;
+    explicit CallingScope(ScriptEngine::InstanceId id) : prev(t_callingInstance) { t_callingInstance = id; }
+    ~CallingScope() { t_callingInstance = prev; }
+};
+} // namespace
+
+ScriptEngine::InstanceId ScriptContext::callingInstance() { return t_callingInstance; }
+
 #define HE_SCRIPT_CALL(cbName, expr)                                            \
 	do {                                                                        \
 		if (expr) return true;                                                  \
@@ -1670,105 +1979,44 @@ void ScriptContext::reportCallbackError(InstanceId id, const char* cbName, IScri
 
 bool ScriptContext::callOnStart(ScriptEngine::InstanceId id)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onStart", b->callOnStart(rawId(id)));
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
+    HE_SCRIPT_CALL("onBeginPlay", b->callOnStart(rawId(id)));
 }
 
 bool ScriptContext::callOnUpdate(ScriptEngine::InstanceId id, float dt)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onUpdate", b->callOnUpdate(rawId(id), dt));
-}
-
-bool ScriptContext::callOnCollisionEnter(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onCollisionEnter", b->callOnCollisionEnter(rawId(id), otherEntityId));
-}
-
-bool ScriptContext::callOnCollisionExit(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onCollisionExit", b->callOnCollisionExit(rawId(id), otherEntityId));
-}
-
-bool ScriptContext::callOnBeginOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onBeginOverlap", b->callOnBeginOverlap(rawId(id), otherEntityId));
-}
-
-bool ScriptContext::callOnEndOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onEndOverlap", b->callOnEndOverlap(rawId(id), otherEntityId));
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
+    HE_SCRIPT_CALL("onTick", b->callOnUpdate(rawId(id), dt));
 }
 
 bool ScriptContext::callOnAnimationNotify(ScriptEngine::InstanceId id, const std::string& name)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onAnimationNotify", b->callOnAnimationNotify(rawId(id), name));
 }
 
 bool ScriptContext::callOnAnimationNotifyBegin(ScriptEngine::InstanceId id, const std::string& name)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onAnimationNotifyBegin", b->callOnAnimationNotifyBegin(rawId(id), name));
 }
 
 bool ScriptContext::callOnAnimationNotifyEnd(ScriptEngine::InstanceId id, const std::string& name)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onAnimationNotifyEnd", b->callOnAnimationNotifyEnd(rawId(id), name));
 }
 
 bool ScriptContext::callOnUIEvent(ScriptEngine::InstanceId id, UIScriptEvent ev)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onUIEvent", b->callOnUIEvent(rawId(id), ev));
-}
-
-bool ScriptContext::callOnInputPressed(ScriptEngine::InstanceId id, const std::string& action)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputPressed", b->callOnInputPressed(rawId(id), action));
-}
-
-bool ScriptContext::callOnInputReleased(ScriptEngine::InstanceId id, const std::string& action)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputReleased", b->callOnInputReleased(rawId(id), action));
-}
-
-bool ScriptContext::callOnInputAxis(ScriptEngine::InstanceId id, const std::string& action, float value)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputAxis", b->callOnInputAxis(rawId(id), action, value));
-}
-
-bool ScriptContext::callOnInputAxis2D(ScriptEngine::InstanceId id, const std::string& action,
-                                      float x, float y)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onInputAxis2D", b->callOnInputAxis2D(rawId(id), action, x, y));
-}
-
-bool ScriptContext::callOnTimer(ScriptEngine::InstanceId id, int handle)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onTimer", b->callOnTimer(rawId(id), handle));
-}
-
-bool ScriptContext::callOnCheatDetected(ScriptEngine::InstanceId id, int reportId)
-{
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
-    HE_SCRIPT_CALL("onCheatDetected", b->callOnCheatDetected(rawId(id), reportId));
 }
 
 bool ScriptContext::callOnRep(ScriptEngine::InstanceId id, const std::string& varName,
                               const HorizonCode::Value& oldValue)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     if (langOf(id) == HE::ScriptLanguage::Python)
         HE_SCRIPT_CALL("onRep", b->callOnRep(rawId(id), varName, oldValue));
 
@@ -1790,7 +2038,7 @@ bool ScriptContext::callOnChanged(ScriptEngine::InstanceId id, const std::string
                                   uint32_t source, const HorizonCode::Value& oldValue,
                                   const HorizonCode::Value& newValue)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     if (langOf(id) == HE::ScriptLanguage::Python)
         HE_SCRIPT_CALL("onChanged", b->callOnChanged(rawId(id), varName, source, oldValue, newValue));
 
@@ -1800,7 +2048,10 @@ bool ScriptContext::callOnChanged(ScriptEngine::InstanceId id, const std::string
     HE_SCRIPT_CALL("onChanged", m_engine.callInstanceMethod(
         rawId(id), fn.c_str(),
         [&](lua_State* L) {
-            lua_pushinteger(L, static_cast<lua_Integer>(source));
+            // The source is an entity: an Engine.Entity like every event's entity.
+            HorizonCode::Value src = HorizonCode::Value::ofInt(static_cast<int>(source));
+            src.typeName = "handle:Entity";
+            luaPushFieldValue(L, src, 0);
             luaPushFieldValue(L, oldValue, 0);
             luaPushFieldValue(L, newValue, 0);
             return 3;
@@ -1810,29 +2061,51 @@ bool ScriptContext::callOnChanged(ScriptEngine::InstanceId id, const std::string
 bool ScriptContext::callRpc(ScriptEngine::InstanceId id, const std::string& fn,
                             const std::vector<HorizonCode::Value>& args)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     if (!b) return false;
-    if (langOf(id) == HE::ScriptLanguage::Python) return b->callRpc(rawId(id), fn, args);
-
-    // Lua: the ARGUMENTS are pushed here, with luaPushFieldValue — the same
-    // shape a struct, a map (with its `__keys` sidecar) or an enum takes
-    // anywhere else across this boundary, exactly as callOnRep does it. The
-    // engine only supplies the call.
-    if (!m_engine.hasInstanceMethod(rawId(id), fn.c_str())) return false;
-    m_engine.callInstanceMethod(rawId(id), fn.c_str(), [&args](lua_State* L) {
-        int pushed = 0;
-        for (const HorizonCode::Value& v : args) { luaPushFieldValue(L, v, 0); ++pushed; }
-        return pushed;
-    });
+    // Every event that reaches a script this way (input, contacts, water, a
+    // widget's, an RPC) fails loudly here, in one place: a raise inside the
+    // handler is logged like one in onUpdate, never swallowed.
+    bool raised = false;
+    if (langOf(id) == HE::ScriptLanguage::Python)
+    {
+        if (!b->callRpc(rawId(id), fn, args)) return false;
+        raised = !b->lastError().empty();
+    }
+    else
+    {
+        // Lua: the ARGUMENTS are pushed here, with luaPushFieldValue — the same
+        // shape a struct, a map (with its `__keys` sidecar) or an enum takes
+        // anywhere else across this boundary, exactly as callOnRep does it. The
+        // engine only supplies the call.
+        if (!m_engine.hasInstanceMethod(rawId(id), fn.c_str())) return false;
+        raised = !m_engine.callInstanceMethod(rawId(id), fn.c_str(), [&args](lua_State* L) {
+            int pushed = 0;
+            for (const HorizonCode::Value& v : args)
+            {
+                // An event's vector argument is an Engine.Vec3 / Engine.Vec2 (its
+                // [1] [2] [3] still read, Engine.Vec3's __index); inside a list or
+                // a struct (a Contact) a vector keeps the table form.
+                const bool vec = !v.isArray && (v.type == HorizonCode::PinType::Vec3 ||
+                                                v.type == HorizonCode::PinType::Vec2);
+                if (vec) luaPushEngineVector(L, v, v.type);
+                else     luaPushFieldValue(L, v, 0);
+                ++pushed;
+            }
+            return pushed;
+        });
+    }
+    // The handler's name as a stable pointer (the cooldown keys on it).
+    if (raised) reportCallbackError(id, internCallbackName(fn), b);
     // TRUE even when the call itself raised: the instance HAD the method, so
-    // the call was claimed. Handing it on to the next frontend after a Lua
-    // error would run the same intent twice.
+    // the call was claimed. Handing it on to the next frontend after an error
+    // would run the same intent twice.
     return true;
 }
 
 bool ScriptContext::callOnNetEvent(ScriptEngine::InstanceId id, NetScriptEvent ev, int arg)
 {
-    IScriptBackend* b = backendForId(id); m_lastBackend = b;
+    IScriptBackend* b = backendForId(id); m_lastBackend = b; CallingScope calling(id);
     HE_SCRIPT_CALL("onNetEvent", b->callOnNetEvent(rawId(id), ev, arg));
 }
 

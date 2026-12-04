@@ -510,7 +510,7 @@ bool NavigationSystem::moveTo(HorizonWorld& world, entt::entity e, const glm::ve
     if (!agent)
     {
         HE_LOG_THROTTLE(Nav, Warning, 5.0,
-                        "Entity %u: nav.moveTo did nothing — the entity has no Nav Agent "
+                        "Entity %u: Gameplay.Navigation.moveTo did nothing — the entity has no Nav Agent "
                         "component", static_cast<std::uint32_t>(e));
         return false;
     }
@@ -528,8 +528,8 @@ bool NavigationSystem::moveTo(HorizonWorld& world, entt::entity e, const glm::ve
     {
         if (!nmc || !nmc->navQuery)
             HE_LOG_THROTTLE(Nav, Warning, 5.0, "%s",
-                            nmc ? "nav.moveTo failed: the scene's NavMesh is not baked"
-                                : "nav.moveTo failed: the scene has no NavMesh entity");
+                            nmc ? "Gameplay.Navigation.moveTo failed: the scene's NavMesh is not baked"
+                                : "Gameplay.Navigation.moveTo failed: the scene has no NavMesh entity");
         // Stopped rather than left walking: an agent told to go somewhere new
         // must not keep walking to the old place as if nothing was said. The
         // next update() releases the character's velocity.

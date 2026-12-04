@@ -17,6 +17,7 @@
 #include "HorizonScene/Components/RopeComponent.h"
 #include "HorizonScene/Components/SplineComponent.h"
 #include "HorizonScene/Components/TrailComponent.h"
+#include "HorizonScene/Components/WaterObstacleComponent.h"
 #include "HorizonScene/Components/RigidBodyComponent.h"
 #include "HorizonScene/Components/ColliderComponent.h"
 #include "HorizonScene/Components/JointComponent.h"
@@ -27,6 +28,7 @@
 #include "HorizonScene/Components/SaveStateComponent.h"
 #include "HorizonScene/Components/StreamingComponent.h"
 #include "HorizonScene/Components/EditorLockComponent.h"   // the Outliner's lock, an entity-level field
+#include "HorizonScene/Components/TagComponent.h"
 #include "HorizonScene/Components/InactiveComponent.h"     // the "Active" switch, a component like any other
 #include "HorizonScene/Components/MobilityComponent.h"    // the author's Static/Movable choice (entity cooking)
 #include "HorizonScene/Components/PrefabInstanceComponent.h"
@@ -556,6 +558,18 @@ namespace
 				{ "material",          uuidToJson(tr->materialAssetId) },
 			};
 		}
+		if (auto* wo = registry.try_get<WaterObstacleComponent>(entity))
+		{
+			comps["waterObstacle"] = {
+				{ "enabled", wo->enabled },
+				{ "foam",    wo->foam },
+				{ "margin",  wo->margin },
+				{ "wake",    wo->wake },
+				// Written even at its default: the reference is what the packer and the
+				// preload follow, an omitted one would ship the scene without its foam.
+				{ "foamMaterial", uuidToJson(wo->foamMaterial) },
+			};
+		}
 		if (auto* r = registry.try_get<RigidBodyComponent>(entity))
 		{
 			comps["rigidbody"] = {
@@ -708,7 +722,7 @@ namespace
 			// names are the member names, exactly as the hand-written block wrote
 			// them — the on-disk format is unchanged.
 			json env = json::object();
-#define HE_ENV_SER_PLAIN(m, Name, disp) if (envFieldPersisted(#m)) env[#m] = e->m;
+#define HE_ENV_SER_PLAIN(m, Name, disp, ...) if (envFieldPersisted(#m)) env[#m] = e->m;
 #define HE_ENV_SER_COLOR(m, Name, disp) if (envFieldPersisted(#m)) env[#m] = vec3ToJson(e->m);
 			HE_ENV_FIELDS_FLOAT(HE_ENV_SER_PLAIN)
 			HE_ENV_FIELDS_BOOL (HE_ENV_SER_PLAIN)
@@ -867,6 +881,11 @@ namespace
 						if (b.physics.splash      != d.splash)      pj["splash"]      = b.physics.splash;
 						bj["physics"] = std::move(pj);
 					}
+					// Whether the brush derives physics.flow from the ground (Thema 232):
+					// written only when on, so a body that never asked saves as before.
+					if (b.flowAuto) bj["flowAuto"] = true;
+					// A stream (Thema 232): the surface follows the ground by streamDepth metres.
+					if (b.stream) { bj["stream"] = true; bj["streamDepth"] = b.streamDepth; }
 					// What this body looks like from below its surface (Thema 185 Schritt
 					// 2): same "only the non-default settings" rule as physics above.
 					if (b.underwaterFog != HE::water::UnderwaterFogParams{})
@@ -926,6 +945,11 @@ namespace
 				if (!w.clipToGround) tc["waterClip"] = false;
 				if (w.tessellation) tc["waterTess"] = true;
 				if (w.shoreOvershoot != HE::water::kDefaultShoreOvershoot) tc["waterShoreOvershoot"] = w.shoreOvershoot;
+				// Written even at their defaults: they are the references the packer and the preload follow.
+				tc["waterMaterial"]    = uuidToJson(w.material);
+				tc["waterFallCurtain"] = uuidToJson(w.fallCurtain);
+				tc["waterFallDrops"]   = uuidToJson(w.fallDrops);
+				tc["waterFallMist"]    = uuidToJson(w.fallMist);
 				const std::vector<uint8_t> cells = HE::water::encodeCells(w);
 				if (!cells.empty())
 					tc["waterCellsB64"] = base64Encode(cells.data(), cells.size());
@@ -1243,6 +1267,10 @@ namespace
 		// when set; see InactiveComponent.h.
 		if (registry.all_of<InactiveComponent>(entity))
 			comps["inactive"] = json::object();
+		// The entity's tags (World.Entity.hasTag), sorted; absent in every scene
+		// saved before tags existed, which loads as "no tags".
+		if (const auto* tg = registry.try_get<TagComponent>(entity); tg && !tg->tags.empty())
+			comps["tags"] = tg->tags;
 		// Static/Movable, only when the author decided; no component means "derived
 		// by CookAnalysis", which is what every older scene loads as.
 		if (const auto* mob = registry.try_get<MobilityComponent>(entity))
@@ -1578,6 +1606,18 @@ namespace
 			tr.materialAssetId   = jsonToMaterialUuid(c.value("material", json()));
 			registry.emplace_or_replace<TrailComponent>(entity, tr);
 		}
+		if (comps.contains("waterObstacle"))
+		{
+			const json& c = comps["waterObstacle"];
+			WaterObstacleComponent wo;
+			// Clamped to what the inspector offers: a hand-edited scene cannot ask for a negative collar.
+			wo.enabled = c.value("enabled", wo.enabled);
+			wo.foam    = std::clamp(c.value("foam",   wo.foam),   0.0f, 4.0f);
+			wo.margin  = std::clamp(c.value("margin", wo.margin), 0.0f, 10.0f);
+			wo.wake    = std::clamp(c.value("wake",   wo.wake),   0.0f, 50.0f);
+			if (c.contains("foamMaterial")) wo.foamMaterial = jsonToMaterialUuid(c["foamMaterial"]);
+			registry.emplace_or_replace<WaterObstacleComponent>(entity, wo);
+		}
 		if (comps.contains("rigidbody"))
 		{
 			const json& c = comps["rigidbody"];
@@ -1772,7 +1812,7 @@ namespace
 			EnvironmentComponent e;
 			// Same field list as the writer (see envFieldPersisted): a missing key
 			// keeps the component default, exactly as the hand-written block did.
-#define HE_ENV_APPLY_PLAIN(m, Name, disp) if (envFieldPersisted(#m)) e.m = c.value(#m, e.m);
+#define HE_ENV_APPLY_PLAIN(m, Name, disp, ...) if (envFieldPersisted(#m)) e.m = c.value(#m, e.m);
 #define HE_ENV_APPLY_COLOR(m, Name, disp) if (envFieldPersisted(#m)) e.m = jsonToVec3(c.value(#m, json()), e.m);
 			HE_ENV_FIELDS_FLOAT(HE_ENV_APPLY_PLAIN)
 			HE_ENV_FIELDS_BOOL (HE_ENV_APPLY_PLAIN)
@@ -1901,6 +1941,11 @@ namespace
 					w.tessellation = c["waterTess"].get<bool>();
 				if (c.contains("waterShoreOvershoot") && c["waterShoreOvershoot"].is_number())
 					w.shoreOvershoot = c["waterShoreOvershoot"].get<float>();   // sanitize() clamps it
+				// A scene from before the reference: the engine water, which is what it drew with.
+				if (c.contains("waterMaterial")) w.material = jsonToMaterialUuid(c["waterMaterial"]);
+				if (c.contains("waterFallCurtain")) w.fallCurtain = jsonToUuid(c["waterFallCurtain"]);
+				if (c.contains("waterFallDrops"))   w.fallDrops   = jsonToUuid(c["waterFallDrops"]);
+				if (c.contains("waterFallMist"))    w.fallMist    = jsonToUuid(c["waterFallMist"]);
 				if (c.contains("waterBodies") && c["waterBodies"].is_array())
 					for (const json& bj : c["waterBodies"])
 					{
@@ -1983,6 +2028,14 @@ namespace
 							    pj["flow"][0].is_number() && pj["flow"][1].is_number())
 								b.physics.flow = { pj["flow"][0].get<float>(), pj["flow"][1].get<float>() };
 						}
+						// An older file has no "flowAuto": the default (false) stands.
+						if (bj.contains("flowAuto") && bj["flowAuto"].is_boolean())
+							b.flowAuto = bj["flowAuto"].get<bool>();
+						// An older file has no "stream": an ordinary flat body.
+						if (bj.contains("stream") && bj["stream"].is_boolean())
+							b.stream = bj["stream"].get<bool>();
+						if (b.stream && bj.contains("streamDepth") && bj["streamDepth"].is_number())
+							b.streamDepth = bj["streamDepth"].get<float>();
 						// What this body looks like from below its surface (Thema 185
 						// Schritt 2). Every key is optional; sanitize() below clamps it.
 						if (bj.contains("underwaterFog") && bj["underwaterFog"].is_object())
@@ -2518,6 +2571,16 @@ namespace
 		}
 		if (comps.contains("inactive"))
 			registry.emplace_or_replace<InactiveComponent>(entity);
+		if (comps.contains("tags") && comps["tags"].is_array())
+		{
+			TagComponent tg;
+			for (const json& t : comps["tags"])
+				if (t.is_string() && !t.get<std::string>().empty()) tg.tags.push_back(t.get<std::string>());
+			// Sorted and unique whatever the file says (a hand-edited scene).
+			std::sort(tg.tags.begin(), tg.tags.end());
+			tg.tags.erase(std::unique(tg.tags.begin(), tg.tags.end()), tg.tags.end());
+			if (!tg.tags.empty()) registry.emplace_or_replace<TagComponent>(entity, std::move(tg));
+		}
 		if (comps.contains("mobility"))
 		{
 			MobilityComponent mob;
@@ -3159,7 +3222,7 @@ namespace
 	X("decal",               DecalComponent) \
 	X("rope",                RopeComponent) \
 	X("spline",              SplineComponent) \
-	X("trail",               TrailComponent) \
+	X("trail",               TrailComponent) 	X("waterObstacle",       WaterObstacleComponent) \
 	X("rigidbody",           RigidBodyComponent) \
 	X("collider",            ColliderComponent) \
 	X("joint",               JointComponent) \
@@ -3194,6 +3257,7 @@ namespace
 	X("uiimage",             UIImageComponent) \
 	X("uibutton",            UIButtonComponent) \
 	X("inactive",            InactiveComponent) \
+	X("tags",                TagComponent) \
 	X("mobility",            MobilityComponent)
 
 	bool removeComponentForKey(entt::registry& registry, Entity entity, const std::string& key)
@@ -3446,12 +3510,16 @@ bool SceneSerializer::isKnownComponentKey(const std::string& key)
 		"streaming",
 		"terrain",
 		"trail",
+		// Foam where the water runs past the entity (WaterObstacleComponent).
+		"waterObstacle",
 		"transform", "transform2d", "uibutton", "uicanvas", "uielement",
 		"uiimage", "uitext", "weather",
 		// The "Active" switch, off (InactiveComponent) — an empty object.
 		"inactive",
 		// Static/Movable (MobilityComponent) — "static" or "movable".
 		"mobility",
+		// The entity's tags (TagComponent) — a sorted list of strings.
+		"tags",
 		// Not a component: serializeEntityComponents carries the display name
 		// in the same object, because a rename would otherwise be the one edit
 		// the component-sync path drops.

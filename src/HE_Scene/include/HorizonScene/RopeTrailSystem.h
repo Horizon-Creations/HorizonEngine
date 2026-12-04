@@ -61,7 +61,9 @@ namespace RopeTrailSystem
     // Advance one trail by dt at `worldPos`: age the points, drop the expired
     // ones, and append a new one once the entity has travelled far enough.
     // Public so anything driving a trail outside the world tick behaves the same.
-    void stepTrail(TrailComponent& trail, const glm::vec3& worldPos, float dt);
+    // `density` is the VFX quality (ParticleSystem::density): below 1 the points
+    // are dropped further apart and fewer are kept, a coarser band of the same length.
+    void stepTrail(TrailComponent& trail, const glm::vec3& worldPos, float dt, float density = 1.0f);
 
     // Everything that decides what the geometry looks like, in one number. The
     // attachment positions are folded in by resolveControlPoints, so a rope

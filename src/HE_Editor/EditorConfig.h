@@ -200,6 +200,11 @@ struct EditorConfig
 	int   AntiAliasing        = 1;
 	float AASharpness         = 0.35f; // temporal modes only
 	float RenderScale         = 1.0f;  // < 1 upscales, > 1 supersamples
+	// The packaged game's frame generation until the player chooses (Rendering.<Tech>.FrameGen.setMode): frames shown per
+	// rendered one, 1 = off. Needs FSR or DLSS as the AA; the editor viewport never generates frames.
+	int   FrameGeneration     = 1;
+	// NVIDIA dynamic multi frame generation (DLSS): the multiplier follows the display's rate, FrameGeneration the most.
+	bool  FrameGenerationDynamic = false;
 	bool  SpecularAA          = true;  // roughness regularization (shading aliasing)
 	float SpecularAAStrength  = 1.0f;
 
@@ -207,6 +212,9 @@ struct EditorConfig
 	// instead of the CPU pool. Default on; the backend's supportsGpuParticles gates it
 	// (GL + Metal = yes, so it's the path used unless the user turns it off).
 	bool  GpuParticles  = true;
+	// The VFX quality (Settings::Graphics, area VFX): the share of every emitter's and
+	// the weather's particles that is drawn. 1 = all of them (High, Ultra).
+	float ParticleDensity = 1.0f;
 
 	// Weather sounds (rain, wind, thunder …) in the edit-mode viewport, not just in
 	// Play. On by default — the weather is part of the scene you are editing, and
@@ -271,6 +279,13 @@ struct EditorConfig
 	// actually made of is to look with it gone. Flip the checkbox in Preferences
 	// (or this default) to bring it back.
 	bool  GIReflBlur           = false;
+
+	// Asset detail, 0 Low / 1 Medium / 2 High (High = full detail = the engine's
+	// behaviour before these existed). Part of the quality presets
+	// (HE::QualityPreset, ProjectSettings.h); a backend or system that does not
+	// act on a level yet ignores it, see docs/engine-quality-settings-*.md.
+	int   TextureQuality       = 2;
+	int   MaterialQuality      = 2;
 
 	// NOTE: environment / sky settings (day-night, sun, moon, clouds, fog, night
 	// sky, wind) are scene data now — they live on the World root entity as an

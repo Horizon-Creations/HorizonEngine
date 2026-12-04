@@ -93,9 +93,13 @@ public:
 
     void SetDebugLines(const std::vector<DebugLine>& lines) override;
     void SetMoonTexture(const void* rgba8Pixels, int width, int height) override;
+    void SetQualitySettings(const QualitySettings& s) override;
     void SetSSAOSettings(const SSAOSettings& settings) override;
     void SetBloomSettings(const BloomSettings& settings) override;
+    void SetMotionBlurSettings(const MotionBlurSettings& settings) override;
     void SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;
+    void SetFrameGeneration(int multiplier) override;
+    void SetLowLatencyMode(int mode) override;
     // Ray-traced DDGI (software BVH + CS 5.0 compute) — pushed every frame by
     // the editor prefs / packaged game, mirroring the Metal/GL/D3D11 backends.
     void SetGISettings(const GISettings& settings) override;
@@ -123,6 +127,9 @@ public:
     // HDR/LDR target already decided) — mirrors GL/Metal; cache hits are free.
     void WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
     bool SupportsTessellation() const override;
+    // The 3D clouds need the full cross-compiled sky and the clouds-over-geometry pipeline; without them the
+    // sky dome is all that is drawn.
+    bool Supports3DClouds() const override;
     // Editor texture hot-reload: drop a graph project texture (heTexP slot) so the
     // next material draw re-uploads it.
     void InvalidateTexture(const HE::UUID& textureId) override;

@@ -1,0 +1,31 @@
+{
+  "_comment": "Hand-written additions per row id of Audio, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Audio.Playback.play": {
+    "note": "<code>success</code> is <code>false</code> and the Sound invalid when the asset does not load or outside a play session. Lua gets two returns, Python a pair: <code>sound, ok = play(...)</code>. Trailing arguments may be left off: volume and pitch 1, no loop."
+  },
+  "Audio.Playback.playAt": {
+    "note": "The position is an <code>Engine.Vec3</code> in world space. Two returns, like <code>play</code>.",
+    "examples": {
+      "file": "footsteps",
+      "lua": "local M = {}\nlocal STEP = \"Audio/footstep.hasset\"\n\n-- The walk clip carries \"FootL\" and \"FootR\" notifies on its timeline.\nfunction M.onAnimationNotify(self, name)\n    if name ~= \"FootL\" and name ~= \"FootR\" then return end\n    -- A finished sound is held until it is stopped, so free the last step.\n    if self.step then self.step:stop() end\n    local at = self.entity:transform():worldPosition()\n    local pitch = Engine.Core.Random.range(0.9, 1.1)   -- no two steps alike\n    self.step = Engine.Audio.Playback.playAt(STEP, at, 0.7, pitch, false, 1, 25)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nSTEP = \"Audio/footstep.hasset\"\n\nclass Footsteps(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.step = None\n\n    # The walk clip carries \"FootL\" and \"FootR\" notifies on its timeline.\n    def onAnimationNotify(self, name):\n        if name not in (\"FootL\", \"FootR\"):\n            return\n        # A finished sound is held until it is stopped, so free the last step.\n        if self.step is not None:\n            self.step.stop()\n        at = self.entity.transform().worldPosition()\n        pitch = Engine.Core.Random.range(0.9, 1.1)   # no two steps alike\n        self.step, ok = Engine.Audio.Playback.playAt(STEP, at, 0.7, pitch, False, 1, 25)\n"
+    }
+  },
+  "Audio.Playback.Sound.stop": {
+    "note": "The only way, besides <code>stopAll</code>, to free a sound that finished by itself (see the <a href=\"#Audio-Playback-Sound\">submodule notes</a>)."
+  },
+  "Audio.Playback.Sound.setVolume": {
+    "note": "Not clamped: above 1 amplifies. The bus volumes are <code>Audio.Mixer</code> (the game's) and <code>Settings.Audio</code> (the player's).",
+    "examples": {
+      "file": "music_fade",
+      "lua": "local M = {}\nlocal MUSIC = \"Audio/theme.hasset\"\nlocal VOLUME, FADE = 0.6, 2.0   -- fade length in seconds\n\nfunction M.onBeginPlay(self)\n    self.music = Engine.Audio.Playback.play(MUSIC, VOLUME, 1, true)\n    self.left = 0\nend\n\n-- \"EndLevel\" is a button action.\nfunction M.onInputPressed(self, player, action)\n    if action == \"EndLevel\" and self.music:isPlaying() then self.left = FADE end\nend\n\nfunction M.onTick(self, dt)\n    if self.left <= 0 then return end\n    self.left = self.left - dt\n    if self.left <= 0 then\n        self.music:stop()   -- stop, not volume 0: frees the voice\n    else\n        self.music:setVolume(VOLUME * self.left / FADE)\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nMUSIC = \"Audio/theme.hasset\"\nVOLUME, FADE = 0.6, 2.0   # fade length in seconds\n\nclass MusicFade(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.music, ok = Engine.Audio.Playback.play(MUSIC, VOLUME, 1, True)\n        self.left = 0.0\n\n    # \"EndLevel\" is a button action.\n    def onInputPressed(self, player, action):\n        if action == \"EndLevel\" and self.music.isPlaying():\n            self.left = FADE\n\n    def onTick(self, dt):\n        if self.left <= 0:\n            return\n        self.left -= dt\n        if self.left <= 0:\n            self.music.stop()   # stop, not volume 0: frees the voice\n        else:\n            self.music.setVolume(VOLUME * self.left / FADE)\n"
+    }
+  },
+  "Audio.Playback.Sound.setPitch": {
+    "note": "A pitch of 0 or below is ignored; the old pitch stays."
+  },
+  "Audio.Mixer.setVolume": {
+    "note": "A bus the project does not have logs a warning and is not created."
+  }
+}

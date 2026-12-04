@@ -28,8 +28,9 @@
 //     kSkyFS uniform the prelude does not map.
 //   * Everything below the //#SKYFUNC# marker must stay valid in BOTH GLSL 4.10
 //     and Vulkan GLSL 4.50: no layout qualifiers, no GL-only built-ins.
-//   * The quarter-res cloud pre-pass (uCloudPrepass / uLowResClouds) and the
-//     cloud-shadow map (uCloudShadowPass) are GL/Metal passes; the prelude pins
+//   * The quarter-res cloud pre-pass (uCloudPrepass / uLowResClouds), the
+//     cloud-shadow map (uCloudShadowPass) and the clouds-over-geometry pass
+//     (uCloudGeoPass / uSceneDepth) are GL/Metal passes; the prelude pins
 //     them to 0, so the Vulkan/D3D sky always raymarches its clouds inline.
 namespace HE::glsl
 {
@@ -67,6 +68,11 @@ uniform sampler3D uNoise;       // tiling 3D value-noise (replaces the hash fbm)
 uniform sampler2D uCloudTex;    // quarter-res cloud buffer (rgb = L, a = T) for low-res clouds
 uniform float     uLowResClouds; // 1 = composite uCloudTex instead of the inline raymarch
 uniform float     uCloudPrepass; // 1 = this draw outputs (L, T) only (the quarter-res cloud pass)
+uniform sampler2D uSceneDepth;   // opaque scene depth (read only behind uCloudGeoPass)
+uniform float     uCloudGeoPass; // 1 = this draw outputs (L, T) of the clouds IN FRONT OF the opaque geometry (blended over it)
+// Opaque depth value -> clip-space z for uInvViewProj. GL clip z is -1..1, the Vulkan/D3D
+// prelude redefines this for their 0..1.
+#define heSceneDepthToNdc(d) ((d) * 2.0 - 1.0)
 uniform float     uRainAmount;   // rain (0..1) → rainbow arc when the sun is up + low
 uniform float     uGodRays;      // crepuscular sun-shaft strength (0 = off)
 uniform float     uShootingStars; // meteor frequency (0 = none) — night only
@@ -854,7 +860,7 @@ vec4 cloudShapeParams()
 // The weather-map half of the Realistic field: where clouds are (cover) and how tall they tower (macro). Smooth
 // along a view ray, so the view march evaluates it at every Kth step and interpolates; the sun march and the
 // cloud-shadow map call cloudFieldDensity, which evaluates it exactly. Mirror of the Metal cloudColumnReal.
-vec2 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float time, vec3 wind, float evo)
+vec3 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float time, vec3 wind, float evo)
 {
 	float hf = clamp((pos.y - baseY) / thick, 0.0, 1.0);
 		// Wind shear: tops lean downwind. World-space offset before noise
@@ -878,10 +884,11 @@ vec2 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float tim
 		// farW = 0 → only the two broad octaves decide WHERE clouds are;
 		// renormalized by the dropped octaves' amplitude (0.75) so the coverage
 		// threshold keeps the same meaning as the 4-octave classic field.
-		float cover = cloudCoverFbm(npc + vec3(0.0, time * 0.02 * evo, 0.0), 0.0) * (1.0 / 0.75);
+		float cover = cloudCoverFbm(npc + vec3(0.0, time * 0.003 * evo, 0.0), 0.0) * (1.0 / 0.75);
 		// Extra MACRO octave: very-low-frequency variation so formations differ
 		// in size — lone puffs next to long banks, not a uniform sprinkle.
-		float macro = starNoise3(npc * 0.20 + 53.0);
+		// It drifts through its noise slowly, so a formation towers up and sinks back over a few minutes.
+		float macro = starNoise3(npc * 0.20 + vec3(53.0, 53.0 + time * 0.003 * evo, 53.0));
 		cover += (macro - 0.5) * 0.26;
 		// Perlin-Worley base: the low-frequency Worley field CLUSTERS the
 		// coverage around its cell centres (zero-mean, mild — a strong weight
@@ -889,17 +896,20 @@ vec2 cloudColumnReal(vec3 pos, float baseY, float thick, float nscale, float tim
 		float w = worleyNoise3(npc * 0.75);
 		cover += (w - 0.5) * 0.16;
 		// Slow formation field: local coverage breathes over time (zero-mean).
-		float form = starNoise3(npc * 0.22 + vec3(time * 0.013 * evo, 31.0, -time * 0.009 * evo));
-		cover += (form - 0.5) * 0.14;
+		float form = starNoise3(npc * 0.22 + vec3(time * 0.004 * evo, 31.0, -time * 0.003 * evo));
+		cover += (form - 0.5) * 0.34;   // strong: a cloud grows out of clear sky and dissolves again where it stands
+		// CHARACTER of the formation, slow in space and time: from compact heaps with full, even flanks to
+		// ragged ones that taper to a point and break up. A cloud passes from one into the other as it lives.
+		float kind = starNoise3(npc * 0.31 + vec3(time * 0.003 * evo, 113.0, 7.0));
 		// WIDE presence transition (and early onset to keep the coverage
 		// calibration): a narrow window leaves only a paper-thin shell where
 		// env is intermediate, and the carve erosion below then has no volume
 		// to sculpt — the clouds stay smooth balls with rough skin. The wide
 		// band gives the erosion a thick rind to cut real lobes out of.
-	return vec2(cover, macro);
+	return vec3(cover, macro, kind);
 }
-// The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion, mist skirt).
-float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, float time, vec3 wind, float fluff, float evo, vec2 col)
+// The 3D half: from the column's cover/macro to the density (envelope, body lumps, erosion).
+float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, float time, vec3 wind, float fluff, float evo, vec3 col)
 {
 	float hfu = (pos.y - baseY) / thick;               // unclamped: below the nominal base it is negative
 	float hf  = clamp(hfu, 0.0, 1.0);
@@ -910,6 +920,7 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 			pos.xz += wind.xz * ((hf * hf * (0.35 / nscale) * min(wlen * 40.0, 1.0)) / wlen);
 	float cover = col.x;
 	float macro = col.y;
+	float kind  = smoothstep(0.30, 0.70, col.z);
 		float pres = smoothstep(lo - 0.05, lo + 0.30, cover);
 		if (pres <= 0.0) return 0.0;
 		// Tower height varies per formation (macro): some stay flat banks,
@@ -922,14 +933,25 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 		// below the nominal base to let it show (applyClouds3DReal).
 		float baseShift = (macro - 0.5) * 0.20;
 		float rise  = smoothstep(0.0, 0.10, hfu - baseShift);
-		float crown = 1.0 - smoothstep(towerTop * 0.55, towerTop, hf);
+		float crown = 1.0 - smoothstep(towerTop * mix(0.72, 0.38, kind), towerTop, hf);   // full shoulders .. tapering to a point
 		if (crown <= 0.0) return 0.0;
-		// 3D body: rounded interior lumps inside the column envelope.
+		// 3D body, shaped like the dome clouds: ONE narrow threshold over the column envelope plus the
+		// body noise. The noise moves the surface itself in and out (lumps of 60 to 125 units on a 300 unit
+		// cloud), so the outline is ragged and the flanks are sculpted. Multiplying a smooth envelope by a
+		// wide body term, as before, left smooth balloons that the carve below only scored on the skin.
 		vec3 np    = pos * nscale + uWindDrift;
-		float body  = cloudCoverFbm(np + vec3(0.0, time * 0.02 * evo, 0.0), 1.0);
-		float bodyD = smoothstep(0.30, 0.60, body + pres * 0.10);
-		float env   = pres * rise * crown * bodyD;             // smooth envelope 0..1
-		if (env <= 0.0) return 0.0;
+		// (the lumps RISE through the cloud - the sample point sinks - as convection does: they well up from the base and
+		// vanish in the crown, instead of the whole body re-rolling in place)
+		float body  = cloudCoverFbm(np - vec3(0.0, time * 0.008 * evo, 0.0), 1.0);
+		float envS  = pres * rise * crown;                     // smooth column envelope 0..1
+		// (the noise fades out with the envelope: no lumps under the base or beside the formation)
+		float shape = envS * 0.6 + (body - 0.47) * mix(0.65, 1.30, kind) * min(envS * 6.0, 1.0);
+		float env   = smoothstep(0.30, 0.56, shape);
+		// A thin veil just outside the surface: vapour thins out, it does not end at an edge. It follows the
+		// shape itself (the same field, below its threshold), so it feathers the outline and the creases without
+		// filling the sky between the formations as the old skirt did.
+		float veil  = 0.09 * smoothstep(0.23, 0.30, shape);
+		if (env <= 0.0) return veil;
 		// HZD-style REMAP erosion: the Worley billow carves the envelope from
 		// the OUTSIDE — a thin shell breaks into rounded lobes, the deep core
 		// survives (a plain multiply only dims, it never re-shapes).
@@ -941,11 +963,11 @@ float cloudBodyReal(vec3 pos, float baseY, float thick, float nscale, float lo, 
 		             + worleyNoise3(np * 2.4 + vec3(3.0, -time * 0.06 * evo, 0.0)) * 0.38;
 		float carve  = billow * (mix(0.55, 0.85, fluff) + 0.22 * (1.0 - smoothstep(0.0, 0.30, hfu - baseShift)));   // ragged underside
 		float x      = (env - carve) / max(1.0 - carve, 1e-3);
-		// MIST SKIRT: a low-density veil in the zone the carve just cut away —
-		// it hugs every lobe as a soft evaporating fringe, so the crisp cores
-		// keep their shape but the outline stops being knife-sharp.
-		float mist = 0.17 * smoothstep(-0.40, 0.0, min(x, 0.0)) * rise;
-		return clamp(max(x, 0.0) + mist, 0.0, 1.0);
+		// No veil in the zone the carve cut away: it filled the gaps between the lobes with grey fog (the
+		// clouds read as one smeared mass) and drew a dark shell over the cloud behind it. The density
+		// rises over a short stretch instead, so a cloud has a surface and not a fuzzy halo.
+		// The body rises out of the veil (env, before the carve) instead of standing in it as a second, harder cloud.
+		return max(smoothstep(0.0, 0.55, x), veil + 0.30 * env * env);
 }
 float cloudFieldDensity(vec3 pos, float baseY, float thick, float nscale, float lo,
                         float time, vec3 wind, float fluff, float style, float evo)
@@ -974,6 +996,16 @@ float cloudFieldDensity(vec3 pos, float baseY, float thick, float nscale, float 
 	return pres * vshape * erode;
 }
 
+// Distance from the camera to the opaque surface behind the pixel being marched (world units).
+// 1e30 = nothing in the way (a sky pixel): the march runs the whole slab and the horizon
+// backdrop (overcast band / deck) applies. The clouds-over-geometry pass (uCloudGeoPass) sets
+// it per pixel, so the march stops AT the surface: a mountain stands in front of the clouds
+// behind it, and the clouds in front of it cover it. The backdrop fills model a deck that
+// continues to infinity: in front of a surface they are skipped where the ray misses the slab
+// and scaled by the stretch of slab crossed where it does not. Plain global (not a
+// parameter) so applyClouds3D/Real keep one signature across GL, Vulkan, D3D and the bakes.
+float gCloudSurfaceT = 1.0e30;
+
 // 3D volumetric clouds (cloud mode 1): a WORLD-ANCHORED slab so the clouds parallax /
 // shift as the camera moves through the world. The slab sits `cloudH` world units ABOVE
 // the camera (camera-relative altitude → scale-robust at any world size), but the
@@ -990,9 +1022,15 @@ vec3 applyClouds3D(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float time,
 	dir    = normalize(dir);
 	sunDir = normalize(sunDir);
 	float ov = overcastAmount(coverage);
-	if (dir.y < 0.02)                             // at/below the horizon → ray misses the slab above
+	bool surfaceHit = gCloudSurfaceT < 1.0e20;       // marching toward a real surface, not the sky
+	// At/below the horizon the ray misses the slab above — unless the camera is up in or above the
+	// deck, where a downward ray crosses it (flying over the clouds, looking down).
+	if (dir.y < 0.02 && !(camPos.y > max(cloudH, 1.0)))
+	{
+		if (surfaceHit) return baseSky;
 		return overcastBand(baseSky, ov * smoothstep(-0.01, 0.01, dir.y), dir, sunDir, sunColor,
 		                    deck3DXZ(camPos, dir, cloudH, wind, time), outT);
+	}
 
 	// Quality (perf knob, uCloudQuality): 0 Low, 1 Med, 2 High. High == original counts.
 	// The quarter-res pre-pass (uCloudPrepass) demotes one tier — see applyClouds3DReal.
@@ -1008,8 +1046,13 @@ vec3 applyClouds3D(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float time,
 	float maxDist = cloudH * 60.0;                // fade clouds beyond this (∝ altitude)
 	float tNear, tFar;
 	if (!cloudSlabRange(camPos, dir, baseY, baseY + thick, maxDist, tNear, tFar))
+	{
+		if (surfaceHit) return baseSky;
 		return overcastBand(baseSky, ov, dir, sunDir, sunColor,
 		                    deck3DXZ(camPos, dir, cloudH, wind, time), outT);   // a missed ray is still under the deck
+	}
+	tFar = min(tFar, gCloudSurfaceT);             // the surface ends the ray
+	if (tFar <= tNear) return baseSky;            // the surface lies in front of the whole slab
 
 	// Step count grows with how much slab the ray crosses (much more near the horizon)
 	// so the world-space sample spacing stays roughly constant — undersampling near the
@@ -1164,6 +1207,9 @@ vec3 applyClouds3D(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float time,
 	// At full coverage the deck is also what fills any thin spot the noise left, so "100 %"
 	// really covers the whole background (and what is behind it - stars, moon - cannot show).
 	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, deck3DXZ(camPos, dir, cloudH, wind, time));
@@ -1226,9 +1272,15 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 	float baseY = cloudH;                         // ABSOLUTE world altitude of the deck
 	float maxDist = cloudH * 60.0;
 	float tNear, tFar;
+	bool surfaceHit = gCloudSurfaceT < 1.0e20;       // marching toward a real surface, not the sky
 	if (!cloudSlabRange(camPos, dir, baseY - 0.12 * thick, baseY + thick, maxDist, tNear, tFar))
+	{
+		if (surfaceHit) return baseSky;
 		return overcastBand(baseSky, ov * smoothstep(-0.01, 0.01, dir.y), dir, sunDir, sunColor,
 		                    deck3DXZ(camPos, dir, cloudH, wind, time), outT);   // a missed ray is still under the deck
+	}
+	tFar = min(tFar, gCloudSurfaceT);             // the surface ends the ray
+	if (tFar <= tNear) return baseSky;            // the surface lies in front of the whole slab
 
 	int   N  = int(clamp((tFar - tNear) / (thick * qStepF), qMinN, qMaxN));
 	float ds = (tFar - tNear) / float(N);
@@ -1266,8 +1318,8 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 	vec3  L = vec3(0.0);
 	float tAcc = 0.0;   // opacity-weighted mean distance of what the pixel sees: where the visible surface is
 	float wAcc = 0.0;
-	vec2 colA = vec2(0.0);
-	vec2 colB = vec2(0.0);
+	vec3 colA = vec3(0.0);
+	vec3 colB = vec3(0.0);
 	// Explicit march position: the step length changes between coarse and fine samples.
 	int   NM       = int(float(N) * 1.6) + 4;
 	float dsFine   = ds * qFineF;
@@ -1284,7 +1336,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		vec3  pos = camPos + dir * t;
 		float hf  = clamp((pos.y - baseY) / thick, 0.0, 1.0);
 		float detailFade = 1.0 - smoothstep(maxDist * 0.10, maxDist * 0.40, t);
-		vec2 col;
+		vec3 col;
 		// The weather map is smooth along a ray: anchors every qColEvery coarse steps, interpolated by distance; fine
 		// samples (inside a cloud) read it exactly.
 		if (qColEvery <= 1 || fine)
@@ -1347,7 +1399,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 				dens *= mix(1.0, smoothstep(0.15, 0.75, fl), 0.75 * skin * nearW);
 			}
 		}
-		dens *= smoothstep(0.0, 0.05, dens); // kill only true dust — the mist skirt stays
+		dens *= smoothstep(0.0, 0.05, dens); // kill only true dust
 		if (dens <= 0.002) continue;
 
 		// Sun march over the same field; the FIRST step is tight so each
@@ -1357,7 +1409,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		float distFade     = 1.0 - smoothstep(maxDist * 0.5, maxDist, t);
 		float opticalDepth = dens * (dsCur / thick) * 12.0 * distFade * densMul * (1.0 + 2.0 * ov);
 		float a = 1.0 - exp(-opticalDepth);
-		// A thin wisp (a < qSkipA: the skirt and the ragged underside) hardly shows, so it skips the sun march and takes a
+		// A thin wisp (a < qSkipA: the ragged underside) hardly shows, so it skips the sun march and takes a
 		// typical light (High never skips).
 		float sun = 0.8;
 		if (a >= qSkipA)
@@ -1373,6 +1425,9 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 					if (shf > 1.35) break;                 // left the slab upward
 					od += cloudFieldDensity(sp, baseY, thick, nscale, lo, time, wind,
 					                        fluff, 1.0, evo) * (st / thick) * 10.0;
+					// Opaque toward the sun already: the light left is under 1 % (multi-scatter sum below), and
+					// each further step is a full field evaluation.
+					if (od > 4.0) break;
 					st *= stGrow;
 				}
 			}
@@ -1389,10 +1444,11 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 			sun = ms / wsum;
 		}
 		float powder = 1.0 - exp(-dens * mix(3.5, 5.0, fluff));
-		// Powder FLOOR: the thin mist skirt must read as luminous sunlit haze,
+		// Powder FLOOR: a thin fringe must read as luminous sunlit haze,
 		// not as grey soot — darkness should come from the sun march (od), not
 		// from low local density.
-		float lit    = pow(sun, 1.15) * mix(0.50, 1.0, powder);   // sharper: the shadowed side falls off faster
+		// The floor is higher for the thinnest density, so the veil around a cloud is as bright as the cloud.
+		float lit    = pow(sun, 1.15) * mix(mix(0.85, 0.42, smoothstep(0.0, 0.25, dens)), 1.0, powder);   // sharper: the shadowed side falls off faster
 		// Blue-grey skylit belly → near-white sunlit top; night/dusk logic kept
 		// from classic so the clouds enter and leave sunset with the sky.
 		vec3 dayCol   = mix(skyAmb, sunColor * 1.45, lit);
@@ -1405,7 +1461,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 		          * (phase * sun * 1.15 * max(day, dusk));
 		// Flat dark base → bright crown. Milder than classic's 0.30..1.32 ramp —
 		// the sun march already carries most of the vertical contrast.
-		cloudCol *= mix(0.40, 1.22, smoothstep(0.0, 0.60, hf));
+		cloudCol *= mix(0.34, 1.26, smoothstep(0.0, 0.60, hf));
 		cloudCol += vec3(0.06, 0.09, 0.15) * ((1.0 - hf) * day * 0.20); // sky bounce under the base
 		cloudCol *= uCloudTint;
 		if (ov > 0.0)   // overcast: lighter and darker masses so a closed deck still reads as clouds
@@ -1413,7 +1469,7 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 			                cloudCoverFbm(pos * nscale * 0.35 + uWindDrift, 0.0))), ov);
 		// Aerial perspective: extinction along the ray (Beer), not a late linear ramp, so a far cloud recedes into the haze
 		// colour of its own direction instead of standing sharp until it hits the grazing-angle fade.
-		float hazeFar = 1.0 - exp(-t / (maxDist * 0.20));
+		float hazeFar = 1.0 - exp(-t / (maxDist * 0.45));
 		cloudCol = mix(cloudCol, baseSky, hazeFar * 0.9);
 
 		tAcc += T * a * t;
@@ -1452,6 +1508,9 @@ vec3 applyClouds3DReal(vec3 baseSky, vec3 dir, vec3 camPos, vec3 sunDir, float t
 	// At full coverage the deck is also what fills any thin spot the noise left, so "100 %"
 	// really covers the whole background (and what is behind it - stars, moon - cannot show).
 	float gap = max((1.0 - horizon) * ov, smoothstep(0.95, 1.0, coverage));
+	// In front of a surface the deck fills in with the stretch of slab the ray crossed before it: none
+	// right at the surface, the sky's own beyond one slab thickness, so a far peak sinks into the overcast.
+	if (surfaceHit) gap *= clamp((tFar - tNear) / thick, 0.0, 1.0);
 	if (gap > 0.0)
 	{
 		L += T * gap * overcastDeck(dir, sunDir, sunColor, deck3DXZ(camPos, dir, cloudH, wind, time));
@@ -2366,6 +2425,28 @@ void main()
 	// to frame → stars flicker / jump as the camera turns. (skyColor/applyClouds
 	// normalize internally, so nothing downstream needs the raw vector.)
 	vec3 dir = normalize(wp1.xyz / wp1.w - wp0.xyz / wp0.w);
+	if (uCloudGeoPass > 0.5)
+	{
+		// Clouds in front of the opaque geometry: this draw covers the whole frame, but only the
+		// pixels the sky pass left alone (depth < 1) are ours. March the slab up to the surface
+		// and output (L, T); the blend (ONE, SRC_ALPHA) lays it over the lit scene. Sky pixels
+		// (depth == 1) were already handled, with the whole slab, by the sky pass.
+		float sd = texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+		if (sd >= 1.0) discard;
+		// uInvViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj) on the scene's jitter
+		// grid, so the unprojected point is already relative to the camera.
+		vec4 ws = uInvViewProj * vec4(vNDC, heSceneDepthToNdc(sd), 1.0);
+		gCloudSurfaceT = max(length(ws.xyz / ws.w), 1.0e-3);
+		vec3  hazeSky = skyColor(dir, uSunDir);                    // aerial-perspective reference, like the pre-pass
+		float T = 1.0;
+		vec3 comp = (uCloudStyle == 1)
+			? applyClouds3DReal(hazeSky, dir, uCameraPos, uSunDir, uTime, uCloudCoverage,
+			                    uSunColor, uWind, uCloudHeight, T)
+			: applyClouds3D(hazeSky, dir, uCameraPos, uSunDir, uTime, uCloudCoverage,
+			                uSunColor, uWind, uCloudHeight, T);
+		FragColor = vec4(comp - hazeSky * T, T);                   // L, T
+		return;
+	}
 	if (uCloudPrepass > 0.5)
 	{
 		// Quarter-res clouds-only pass: output (L, T); the sky pass upsamples + composites.
@@ -2643,6 +2724,9 @@ struct SkySlot { uint32_t binding; uint32_t hlslReg; };
 inline constexpr SkySlot kSkySlotEnv  { 0, 0 };
 inline constexpr SkySlot kSkySlotMoon { 1, 0 };
 inline constexpr SkySlot kSkySlotNoise{ 2, 1 };
+// Only the clouds-over-geometry variant (BuildSkyFragmentGLSL450(true)) declares this one: the
+// opaque depth, read with texelFetch (so no sampler is needed on D3D; s2 is pinned all the same).
+inline constexpr SkySlot kSkySlotSceneDepth{ 3, 2 };
 
 // Replaces kSkyFS's GL declaration block for the Vulkan/D3D build. The uniform
 // block is HE::SkyFrameParams byte for byte (std140 = the HLSL cbuffer packing
@@ -2746,19 +2830,44 @@ vec4 heSkyTexture(sampler3D s, vec3 p)  { return textureLod(s, p, 0.0); }
 #define uCloudShadowPass    0.0
 #define uCloudShadowRegion  vec4(0.0)
 #define uCloudTex           uMoonTex
+
+// Clouds over the opaque geometry (uCloudGeoPass): a second compile of the same text, with
+// HE_SKY_GEO_PASS defined (BuildSkyFragmentGLSL450(true)). That variant is JUST the geometry
+// composite — the (L, T) of the cloud slab marched up to each opaque surface, which the
+// renderer blends over the lit scene (rgb = L + dst * T) — and reads the opaque depth from
+// binding 3. The normal sky variant never touches the depth, so it keeps its three bindings.
+// Vulkan/D3D depth is 0..1 clip z already; GL's is remapped to -1..1 in kSkyFS.
+#define heSceneDepthToNdc(d) (d)
+#ifdef HE_SKY_GEO_PASS
+layout(set = 0, binding = 3) uniform sampler2D uSceneDepth;
+#define uCloudGeoPass       1.0
+#else
+#define uSceneDepth         uMoonTex
+#define uCloudGeoPass       0.0
+#endif
 )GLSL";
 
 // The Vulkan-GLSL 4.50 sky fragment shader: kSkyVulkanPrelude, then the shared
 // analytic sky, then kSkyFS from its //#SKYFUNC# marker on (the GL declaration
 // block above the marker is what the prelude replaces). Empty if the marker is
 // missing, which the callers treat like a failed compile.
-inline std::string BuildSkyFragmentGLSL450()
+// `cloudGeoPass` builds the clouds-over-geometry variant instead of the sky: same text with
+// HE_SKY_GEO_PASS defined (see the end of the prelude) — it has the opaque depth as an extra
+// sampler2D at set 0 / binding 3 and outputs (L, T) for the renderer to blend over the scene.
+inline std::string BuildSkyFragmentGLSL450(bool cloudGeoPass = false)
 {
 	const std::string_view fs     = kSkyFS; // view, not a copy of the ~2200-line shader
 	const std::string      marker = "//#SKYFUNC#";
 	const size_t           at     = fs.find(marker);
 	if (at == std::string::npos) return {};
-	return std::string(kSkyVulkanPrelude) + kSkyFuncGLSL + std::string(fs.substr(at + marker.size()));
+	std::string prelude = kSkyVulkanPrelude;
+	if (cloudGeoPass)
+	{
+		const size_t eol = prelude.find('\n');            // #version has to stay the first line
+		if (eol == std::string::npos) return {};
+		prelude.insert(eol + 1, "#define HE_SKY_GEO_PASS 1\n");
+	}
+	return prelude + kSkyFuncGLSL + std::string(fs.substr(at + marker.size()));
 }
 
 // Fullscreen far-plane triangle for the cross-compiled sky pixel shader on

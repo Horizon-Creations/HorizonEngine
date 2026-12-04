@@ -101,7 +101,7 @@ const HC::Graph* resolveClassGraph(const HC::Node& srcNode, const HC::Graph& sel
 
 // The ENGINE BASE CLASS behind that same Ref output ("" when unknown or plain
 // Object). The graph above carries a class's authored members; this carries the
-// ones its base class brings with it, which are HE::api rows rather than nodes
+// ones its base class brings with it, which are HE::impl rows rather than nodes
 // in any graph — see HorizonCode::engineClassMembers.
 std::string resolveClassBase(const HC::Node& srcNode, const HC::Graph& selfGraph,
                              const std::string& selfBaseClass, ContentManager* content);
@@ -151,7 +151,7 @@ struct Host
 	const HC::Graph*    giGraph      = nullptr; // for Get Game Instance member menus
 	// The engine base class the edited graph derives from ("" = Object). Lets a
 	// drag off Get Self offer the base's built-in members — Possess on a
-	// PlayerController, Get Owning Entity on any Entity. Only the class tab has
+	// Player, Get Owning Entity on any Entity. Only the class tab has
 	// one; a widget, a level script and the GameInstance leave it empty.
 	std::string         selfBaseClass;
 	// The edited graph's own asset path — what a Get Self resolves to. Lets the
@@ -224,7 +224,7 @@ void endAddMenu();
 //   Event          — a level script / class picks from an event catalog (or names
 //                    its own); a widget binds an ELEMENT and that element's events.
 //   FunctionEntry  — different access labels and different "who can call this"
-//                    hint (Lua/Python vs horizon.callWidgetFunction).
+//                    hint (Lua/Python vs UI.Widget.callFunction).
 //   FunctionCall   — the level script hides unnamed functions, the widget does not.
 //   BindEvent /
 //   EmitEvent      — same widgets, but the hint says "script" vs "widget".

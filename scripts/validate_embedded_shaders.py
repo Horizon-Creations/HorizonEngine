@@ -68,7 +68,12 @@ HLSL_SOURCES = {
     "SkyShaderSource.h": SKY_SOURCE,
     # kLandscapeHLSL (Thema 326): the hand port of the landscape shaders, one source for D3D11 and D3D12 (VSMain, PSMain).
     "LandscapeShaderSource.h": LANDSCAPE_SOURCE,
+    # kFsr1EasuHLSL / kFsr1RcasHLSL (topic 356): FSR 1 on D3D11 and D3D12; they #include AMD's headers (FSR1_DIR below).
+    "Fsr1Hlsl.h": RENDER / "D3D_Shared" / "Fsr1Hlsl.h",
 }
+# AMD's FSR 1 headers. The renderers hand them to D3DCompile through an include handler (Fsr1Hlsl.h), fxc finds them
+# here; every HLSL job gets the /I, the other strings include nothing.
+FSR1_DIR = REPO / "src" / "HE_Rendering" / "vendor" / "fidelityfx-fsr1"
 # kSkyFS + kSkyFuncGLSL moved to SkyShaderSource.h (Thema 78, Schritt 3): the
 # GL sky is also what Vulkan/D3D11/D3D12 compile, behind kSkyVulkanPrelude.
 GLSL_SOURCES = [RENDER / "OpenGL" / "OpenGLRenderer.cpp", SKY_SOURCE, LANDSCAPE_SOURCE]
@@ -85,7 +90,10 @@ MATERIAL_LIB_H = REPO / "src" / "HE_Rendering" / "include" / "material" / "Mater
 # this script exists to catch.
 PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLSL",
             "kSkyVulkanPrelude", "kSkyFuncMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
-            "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude"}
+            "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude", "kFsr1ShimGLSL"}
+
+# FSR 1 on GL (topic 356, OpenGLRenderer.cpp fsr1Source): kFsr1ShimGLSL + AMD's ffx_a.h at //#FSR1_PRE#, ffx_fsr1.h at
+# //#FFX_FSR1#. The headers are FSR1_DIR's above, the vendor directory he_fsr1 embeds them from (Fsr1::headerText).
 
 # What each call site prepends before compiling. Mirrors the C++ verbatim:
 #   D3D11Renderer.cpp:2309  std::string(kSkyFuncHLSL) + kSceneHLSL
@@ -305,7 +313,7 @@ def check_hlsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
 
     ok_n = 0
     for key, f, entry, profile in jobs:
-        ok, out = run([fxc, "/nologo", "/T", profile, "/E", entry, "/Fo", os.devnull, str(f)])
+        ok, out = run([fxc, "/nologo", "/T", profile, "/E", entry, "/I", str(FSR1_DIR), "/Fo", os.devnull, str(f)])
         if ok:
             ok_n += 1
             if verbose:
@@ -330,6 +338,13 @@ def check_glsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
         strings.update(extract(path, "GLSL"))
     skyfunc = strings.get("kSkyFuncGLSL", "")
     ok_n, failures = 0, unhandled_placeholders(strings)
+    fsr1_headers = [FSR1_DIR / "ffx_a.h", FSR1_DIR / "ffx_fsr1.h"]
+    if all(p.exists() for p in fsr1_headers):
+        fsr1_pre = strings.get("kFsr1ShimGLSL", "") + fsr1_headers[0].read_text(encoding="utf-8", errors="replace")
+        fsr1_body = fsr1_headers[1].read_text(encoding="utf-8", errors="replace")
+    else:
+        fsr1_pre = fsr1_body = ""
+        failures.append(f"FSR 1 headers missing in {FSR1_DIR}")
 
     # The Vulkan/D3D build of the GL sky, assembled like BuildSkyFragmentGLSL450()
     # (SkyShaderSource.h) and checked with Vulkan semantics (-V). The HLSL that
@@ -440,6 +455,7 @@ def check_glsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
             pre_names = [pre_names]
         src = "".join(strings.get(p, "") for p in pre_names) + body if pre_names else body
         src = src.replace("//#SKYFUNC#", skyfunc)          # injectSkyFunc (OpenGLRenderer.cpp:4095)
+        src = src.replace("//#FSR1_PRE#", fsr1_pre).replace("//#FFX_FSR1#", fsr1_body)   # fsr1Source
         if "#version" not in src:
             src = "#version 430 core\n" + src               # the compute call sites' header
         f = tmp / f"gl__{name}.{stage}"

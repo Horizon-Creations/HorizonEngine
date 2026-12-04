@@ -72,7 +72,7 @@ SCHEMA_VERSION = 1
 # from the sidebar.
 SKIP_PAGES = {
     "index.html",
-    # The node reference is GENERATED in the editor from HE::api::registry() and
+    # The node reference is GENERATED in the editor from HE::impl::registry() and
     # the node enum (src/HE_Editor/HcNodeReference.cpp) — one section per
     # callable thing, with its real pins. The website's hand-written version was
     # two sections of tables and already behind the engine, so shipping it would

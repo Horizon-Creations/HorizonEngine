@@ -1,0 +1,15 @@
+          <p>
+            Held keys. The engine takes one input snapshot per frame, so every query
+            in <code>Input</code> gives the same answer for the rest of that frame.
+            Only a running game or play mode fills it; in the editor outside play the
+            values are stale. For one-shot reactions prefer the input action events
+            (<code>onInputPressed(self, player, action)</code> and friends, see
+            <a href="#events">Events</a>) over polling.
+          </p>
+          <p>
+            A key is an <code>Engine.Input.Key</code>
+            (<code>Engine.Input.Key.LeftShift</code>, <code>Key.Space</code>,
+            <code>Key.W</code>): the physical position, so <code>W</code> is where W
+            is on a US keyboard whatever the layout prints on it. While the input
+            mode is <code>UIOnly</code> every key reads as released.
+          </p>

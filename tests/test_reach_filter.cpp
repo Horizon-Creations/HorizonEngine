@@ -389,3 +389,44 @@ TEST_CASE("Reach: an engine asset with a small id is found in a CBOR scene")
 	CHECK(w.packedPaths().count("m1193046.hasset"));
 	he_test::removeAllQuiet(dir);
 }
+
+TEST_CASE("Reach: a CameraShake named only by a graph's asset pin is packed, and loads by path from the pak")
+{
+	// The Play Camera Shake Asset node stores its pin as the content-relative path in
+	// the class graph (asset:CameraShake is a String pin). Nothing else names the shake:
+	// the path scan over the class asset — a root by type — is what has to keep it.
+	Project p("camerashake");
+	const auto out = std::filesystem::temp_directory_path() / "he_reach_camerashake_out";
+	he_test::removeAllQuiet(out);
+	std::filesystem::create_directories(p.dir / "Shakes");
+	{
+		ContentManager cm(p.dir.string());
+		for (const char* name : { "Boom", "Unused" })
+		{
+			CameraShakeAsset a; a.type = HE::AssetType::CameraShake; a.name = name;
+			a.path = std::string("Shakes/") + name + ".hasset";
+			a.json = "{\"frequency\":7.0}";
+			REQUIRE(cm.saveAsset(a));
+		}
+		HorizonCodeClassAsset hc; hc.type = HE::AssetType::HorizonCodeClass; hc.name = "Player";
+		hc.path = "Player.hasset";
+		hc.graphJson = "{\"nodes\":[{\"type\":\"EngineCall\",\"s\":\"Rendering.Camera.playShakeAsset\","
+		               "\"pins\":{\"shake\":\"Shakes/Boom.hasset\"}}]}";
+		REQUIRE(cm.saveAsset(hc));
+	}
+
+	const std::vector<uint8_t> startup = bytesOf("{\"entities\":[]}");
+	std::vector<std::pair<std::string, std::vector<uint8_t>>> scenes = { { "Content/Startup.hescene", startup } };
+	ExportSettings settings;
+	settings.compress = false;
+	settings.onlyReferenced = true;
+	REQUIRE(ProjectExporter::exportProject(p.dir, "Shakes", "", out, settings, startup, scenes).success);
+
+	ContentManager game(".");
+	REQUIRE(game.mountPak((out / "Shakes.hpak").string()));
+	const CameraShakeAsset* boom = game.getCameraShake(game.loadAsset("Shakes/Boom.hasset"));
+	REQUIRE(boom != nullptr);
+	CHECK(boom->json == "{\"frequency\":7.0}");
+	CHECK(game.loadAsset("Shakes/Unused.hasset") == HE::UUID{});   // named by nothing: left out
+	he_test::removeAllQuiet(out);
+}

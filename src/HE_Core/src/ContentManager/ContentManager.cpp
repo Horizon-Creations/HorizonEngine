@@ -411,6 +411,8 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			// older files → {} = none (readPOD leaves it untouched at EOF).
 			HAsset::Reader::readPOD(c->data,o,a.foliageSetId.hi);
 			HAsset::Reader::readPOD(c->data,o,a.foliageSetId.lo);
+			// Translucent sort priority: after the foliage set, absent in older files → 0.
+			HAsset::Reader::readPOD(c->data,o,a.sortPriority);
 		}
 		// Baked graph-texture UUIDs live in MTLU alongside shaderId/textureIds.
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_MTLU))
@@ -465,8 +467,23 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			a.graphJson.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCBC)) // absent → plain Object
 			a.baseClass.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+		// The engine class was called PlayerController before the Engine API rework
+		// (Thema 360); such a class loads as a Player, and saving it writes the new name.
+		if (a.baseClass == "PlayerController")
+		{
+			a.baseClass = "Player";
+			HE_LOG_INFO(Asset, "%s", ("'" + relativePath + "': base class PlayerController is now "
+			                          "Player (loaded as Player; save the class to keep it)").c_str());
+		}
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCCP)) // absent → no components
 			a.componentBlob = c->data;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_HCNC)) // absent → a graph class
+		{
+			const std::string v(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+			const auto nl = v.find('\n');
+			a.nativeClass  = v.substr(0, nl);
+			a.nativeHeader = nl == std::string::npos ? std::string() : v.substr(nl + 1);
+		}
 		handle = m_hcClassAssets.insert(std::move(a)); break;
 	}
 	case HE::AssetType::InputAction:
@@ -557,6 +574,13 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_BMSK))
 			a.json.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
 		handle = m_boneMaskAssets.insert(std::move(a)); break;
+	}
+	case HE::AssetType::CameraShake:
+	{
+		CameraShakeAsset a{}; a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_CSHK))
+			a.json.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+		handle = m_cameraShakeAssets.insert(std::move(a)); break;
 	}
 	case HE::AssetType::BlendSpace:
 	{
@@ -913,6 +937,7 @@ void ContentManager::regenerateMaterialFromGraph(HE::UUID materialId)
 	mat->customShaderDispGlsl = gen.displacementBody;
 	mat->blendMode            = gen.blendMode;
 	mat->domain               = gen.domain;
+	mat->sortPriority         = gen.sortPriority;
 	mat->graphTexturePaths    = gen.textures;
 	mat->graphTextureIds.clear();
 	bindRuntimeTextureIds(*this, *mat);
@@ -995,6 +1020,7 @@ void ContentManager::syncMaterialInstance(HE::UUID instanceId)
 			inst->graphLayerNames      = gen.layerNames; // landscape paint layers
 			inst->foliageSetId         = gen.foliageSetId;
 			inst->blendMode            = gen.blendMode;
+			inst->sortPriority         = gen.sortPriority;
 			inst->domain               = gen.domain;
 			inst->customShaderVertGlsl = gen.vertexBody;
 			inst->customShaderDispGlsl = gen.displacementBody;
@@ -1024,6 +1050,7 @@ void ContentManager::syncMaterialInstance(HE::UUID instanceId)
 		inst->shaderParamData      = parent->shaderParamData;
 		inst->precompiledShaders   = parent->precompiledShaders;
 		inst->blendMode            = parent->blendMode;
+		inst->sortPriority         = parent->sortPriority;
 		inst->customShaderVertGlsl = parent->customShaderVertGlsl;
 		inst->customShaderDispGlsl = parent->customShaderDispGlsl;
 		// Same shader = same fold; the slots stay valid because the param layout
@@ -2079,7 +2106,7 @@ size_t ContentManager::streamMountedAssets(const std::unordered_set<HE::UUID>& e
 	// ProjectExporter.h belongs in this list; kTypeIndexEntry was missing and only
 	// went unnoticed because the exporter omits it for a project without any
 	// Struct/Enum/SaveGameTemplate asset. (kSceneIndexEntry mirrors
-	// HE::api::scene::kSceneIndexEntry.)
+	// HE::impl::scene::kSceneIndexEntry.)
 	const HE::UUID assetIdx = sceneUuidForPath(kAssetPathIndexEntry);
 	const HE::UUID typeIdx  = sceneUuidForPath(kAssetTypeIndexEntry);
 	const HE::UUID sceneIdx = sceneUuidForPath(kSceneIndexEntry);
@@ -2380,6 +2407,8 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 		// verbatim copy of everything after the approx block ships it too.
 		HAsset::Writer::appendPOD(b,a.foliageSetId.hi);
 		HAsset::Writer::appendPOD(b,a.foliageSetId.lo);
+		// Translucent sort priority — the last field, so the packer's verbatim tail copy ships it.
+		HAsset::Writer::appendPOD(b,a.sortPriority);
 		w.addChunk(HAsset::CHUNK_MTRL,b.data(),b.size());
 		break;
 	}
@@ -2421,6 +2450,11 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 			w.addChunk(HAsset::CHUNK_HCBC, a.baseClass.data(), a.baseClass.size());
 		if (!a.componentBlob.empty())
 			w.addChunk(HAsset::CHUNK_HCCP, a.componentBlob.data(), a.componentBlob.size());
+		if (!a.nativeClass.empty())
+		{
+			const std::string v = a.nativeClass + "\n" + a.nativeHeader;
+			w.addChunk(HAsset::CHUNK_HCNC, v.data(), v.size());
+		}
 		break;
 	}
 	case HE::AssetType::InputAction:
@@ -2486,6 +2520,13 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 		auto& a = static_cast<BoneMaskAsset&>(asset);
 		if (!a.json.empty())
 			w.addChunk(HAsset::CHUNK_BMSK, a.json.data(), a.json.size());
+		break;
+	}
+	case HE::AssetType::CameraShake:
+	{
+		auto& a = static_cast<CameraShakeAsset&>(asset);
+		if (!a.json.empty())
+			w.addChunk(HAsset::CHUNK_CSHK, a.json.data(), a.json.size());
 		break;
 	}
 	case HE::AssetType::BlendSpace:
@@ -3072,6 +3113,8 @@ const ThemeAsset*            ContentManager::getTheme(HE::UUID id) const { retur
 ThemeAsset*                  ContentManager::getThemeMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_themeAssets, id); }
 const BoneMaskAsset*         ContentManager::getBoneMask(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_boneMaskAssets, id); }
 BoneMaskAsset*               ContentManager::getBoneMaskMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_boneMaskAssets, id); }
+const CameraShakeAsset*      ContentManager::getCameraShake(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_cameraShakeAssets, id); }
+CameraShakeAsset*            ContentManager::getCameraShakeMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_cameraShakeAssets, id); }
 const BlendSpaceAsset*       ContentManager::getBlendSpace(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_blendSpaceAssets, id); }
 BlendSpaceAsset*             ContentManager::getBlendSpaceMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_blendSpaceAssets, id); }
 const SaveGameTemplateAsset* ContentManager::getSaveGameTemplate(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_saveTemplateAssets, id); }
@@ -3247,6 +3290,7 @@ HE::UUID ContentManager::registerStructType(StructTypeAsset asset) { return regi
 HE::UUID ContentManager::registerSaveGameTemplate(SaveGameTemplateAsset asset) { return registerRuntimeAsset(m_saveTemplateAssets, std::move(asset), HE::AssetType::SaveGameTemplate); }
 HE::UUID ContentManager::registerTheme(ThemeAsset asset) { return registerRuntimeAsset(m_themeAssets, std::move(asset), HE::AssetType::Theme); }
 HE::UUID ContentManager::registerBoneMask(BoneMaskAsset asset) { return registerRuntimeAsset(m_boneMaskAssets, std::move(asset), HE::AssetType::BoneMask); }
+HE::UUID ContentManager::registerCameraShake(CameraShakeAsset asset) { return registerRuntimeAsset(m_cameraShakeAssets, std::move(asset), HE::AssetType::CameraShake); }
 HE::UUID ContentManager::registerSequence(SequenceAsset asset) { return registerRuntimeAsset(m_sequenceAssets, std::move(asset), HE::AssetType::Sequence); }
 HE::UUID ContentManager::registerLandscapeFoliageLayer(LandscapeFoliageLayerAsset asset) { return registerRuntimeAsset(m_landscapeFoliageLayerAssets, std::move(asset), HE::AssetType::LandscapeFoliageLayer); }
 HE::UUID ContentManager::registerBlendSpace(BlendSpaceAsset asset) { return registerRuntimeAsset(m_blendSpaceAssets, std::move(asset), HE::AssetType::BlendSpace); }
@@ -3731,7 +3775,7 @@ bool ContentManager::mountPak(const std::string& path, const uint8_t key[32])
 	// knows what a pak asset IS before anything loads it. Mounting used to
 	// contribute residency and paths only, and a type was learned on load — so
 	// enumerateIds(type)/discoverAssets(type) came back empty in a packaged game,
-	// PlayerHost found no PlayerController class to instantiate, no BeginPlay ran
+	// PlayerHost found no Player class to instantiate, no BeginPlay ran
 	// and the game booted into an empty world. Later mounts overwrite (overlay
 	// priority), matching the residency rule above. Best-effort like the path
 	// index: an older pak (or a mod pak) without the entry contributes nothing.

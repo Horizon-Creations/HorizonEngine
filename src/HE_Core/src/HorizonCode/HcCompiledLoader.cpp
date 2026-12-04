@@ -73,6 +73,30 @@ bool CompiledClassTable::load(const std::filesystem::path& libPath, const std::s
     return true;
 }
 
+void CompiledClassTable::addNative(const CompiledClassEntry* entries, int count, const void* owner)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        const CompiledClassEntry& e = entries[i];
+        if (!e.key || !e.create || !e.destroy) continue;
+        m_entries[e.key]     = &e;
+        m_nativeOwner[e.key] = owner;
+    }
+}
+
+void CompiledClassTable::removeNative(const void* owner)
+{
+    for (auto it = m_nativeOwner.begin(); it != m_nativeOwner.end();)
+    {
+        if (it->second == owner)
+        {
+            m_entries.erase(it->first);
+            it = m_nativeOwner.erase(it);
+        }
+        else ++it;
+    }
+}
+
 const CompiledClassEntry* CompiledClassTable::find(const std::string& key) const
 {
     auto it = m_entries.find(key);

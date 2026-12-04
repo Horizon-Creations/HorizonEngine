@@ -1,0 +1,49 @@
+          <p>
+            The sky and the day-night cycle of the level: every field of the
+            Environment component on the <em>Sky</em> entity, which the Environment
+            window adds. If a level carries more than one Sky, these functions and the
+            renderer both use the first. The table below is generated from the
+            engine's own field list, so it always has every field there is. Wind,
+            rain, snow, wetness and the lightning flash are
+            <a href="#World-Weather">World.Weather</a>'s.
+          </p>
+          <ul>
+            <li>
+              <strong>Types.</strong> A colour field takes a table / sequence
+              (<code>{1, 0.8, 0.6}</code>) or, from Lua and Python, one to four
+              numbers: <code>setSunColor(1, 0.8, 0.6)</code>; missing components are
+              0. An enum field takes its enum
+              (<code>Engine.World.Environment.FogMode.Volumetric</code>) and clamps a
+              number outside it into range. A switch is
+              <code>is…Enabled()</code> / <code>set…Enabled(on)</code>:
+              <code>setDayNightCycleEnabled(true)</code>.
+            </li>
+            <li>
+              <strong>Number fields are not clamped.</strong> A setter stores exactly
+              what it is given: a time of day of 1.7 or a negative fog density read
+              back unchanged. Stay inside the ranges the descriptions give. Time of
+              day is wrapped into 0 to 1 only when Auto Advance moves it on.
+            </li>
+            <li>
+              <strong>Time of day needs the cycle switched on.</strong>
+              <code>setTimeOfDay</code> only moves the sun while
+              <code>isDayNightCycleEnabled</code> is true; the Details panel switches
+              that on for you when you drag the slider, a script does not. For a
+              clock that runs by itself turn on Auto Advance as well: with a
+              <code>cycleSeconds</code> of 10, one second moves the time by 0.1.
+            </li>
+            <li>
+              <strong>Weather.</strong> A Weather component writes some of these
+              fields (cloud coverage, fog density) toward its preset, blending over
+              its transition time. It backs off a field as soon as its value differs
+              from the last value Weather wrote, so a value a script sets
+              <strong>stays</strong> until a new preset is selected. The
+              <strong>Weather</strong> column of the table says which fields it
+              touches.
+            </li>
+            <li>
+              <strong>No Sky entity</strong> (removed in the Environment window):
+              every getter answers 0, <code>false</code> or black, and every setter
+              does nothing. A time of day of 0 then does not mean midnight.
+            </li>
+          </ul>

@@ -1,4 +1,5 @@
 #include "EditorSettingsPanel.h"
+#include "HardwarePage.h"        // Preferences » Preview » Hardware (Thema 337)
 #include "EditorGraphics.h"   // which rows the project's values lock
 #include "EditorApplication.h"           // AppContext, EditorConfig, EditorCamera
 #include "ToolSetupDialog.h"             // Tool Status "Fix" opens the setup dialog on that tool's row
@@ -355,6 +356,11 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 				{ nullptr, "Deferred render path", c.supportsDeferredRendering },
 				{ nullptr, "Temporal anti-aliasing", c.supportsTemporalAA },
 				{ nullptr, "MetalFX upscaling", c.supportsMetalFX },
+				{ nullptr, "AMD FSR", c.supportsFSR },
+				{ nullptr, "NVIDIA DLSS", c.supportsDLSS },
+				{ nullptr, "Intel XeSS", c.supportsXeSS },
+				{ nullptr, "Render scale", c.supportsRenderScale },
+				{ nullptr, "Frame generation", c.maxFrameGeneration > 1 || c.maxFrameGenerationDLSS > 1 },
 				{ nullptr, "Screen-space reflections", c.supportsScreenSpaceReflections },
 				{ nullptr, "Volumetric fog", c.supportsVolumetricFog },
 				{ nullptr, "GPU particles", c.supportsGpuParticles },
@@ -442,27 +448,77 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 		// the hint says so rather than silently doing something else.
 		const bool taaOK    = ctx.renderer && ctx.renderer->GetCapabilities().supportsTemporalAA;
 		const bool mfxOK    = ctx.renderer && ctx.renderer->GetCapabilities().supportsMetalFX;
-		const char* kAA[]   = { "Off", "FXAA", "SMAA", "TAA", "MetalFX" };
-		int aaMode = std::clamp(cfg.AntiAliasing, 0, 4);
-		if (Row::combo("Anti-Aliasing", &aaMode, kAA, IM_ARRAYSIZE(kAA)))
+		const bool fsrOK    = ctx.renderer && ctx.renderer->GetCapabilities().supportsFSR;
+		const bool dlssOK   = ctx.renderer && ctx.renderer->GetCapabilities().supportsDLSS;
+		const bool xessOK   = ctx.renderer && ctx.renderer->GetCapabilities().supportsXeSS;
+		const char* kAA[]   = { "Off", "FXAA", "SMAA", "TAA", "MetalFX", "FSR", "DLSS", "XeSS" };
+		// The upscalers are always listed; one this machine or backend cannot run is greyed out with the reason, so
+		// "FSR does nothing here" is visible before it is picked. A config that names one anyway falls back at push time.
+		const bool fsrBackend = ctx.backend == HE::RendererBackend::D3D12 || ctx.backend == HE::RendererBackend::Vulkan;
+		const char* kWhyNot[IM_ARRAYSIZE(kAA)] = {
+			nullptr, nullptr, nullptr,
+			taaOK  ? nullptr : "This backend writes no velocity buffer yet — TAA falls back to SMAA.",
+			mfxOK  ? nullptr : "MetalFX needs Metal on Apple Silicon — falls back to TAA.",
+			fsrOK  ? nullptr : fsrBackend ? "AMD's FSR runtime (amd_fidelityfx_*.dll) was not found beside the editor — falls back to TAA."
+			                              : "AMD FSR runs on DirectX 12 and Vulkan — falls back to TAA.",
+			dlssOK ? nullptr : (fsrBackend || ctx.backend == HE::RendererBackend::D3D11)
+			                       ? "NVIDIA DLSS needs an NVIDIA RTX GPU and NVIDIA's Streamline runtime (sl.*.dll, nvngx_dlss.dll) beside the editor — falls back to FSR, else TAA."
+			                       : "NVIDIA DLSS runs on DirectX 12, DirectX 11 (native resolution) and Vulkan with an NVIDIA RTX GPU — falls back to FSR, else TAA.",
+			xessOK ? nullptr : (ctx.backend == HE::RendererBackend::D3D12 || ctx.backend == HE::RendererBackend::Vulkan)
+			                       ? "Intel XeSS needs a GPU with Shader Model 6.4 (DP4a) and Intel's runtime (libxess.dll) beside the editor — falls back to FSR, else TAA."
+			                       : "Intel XeSS runs on DirectX 12 and Vulkan — falls back to FSR, else TAA.",
+		};
+		int aaMode = std::clamp(cfg.AntiAliasing, 0, IM_ARRAYSIZE(kAA) - 1);
+		if (Row::comboAvailable("Anti-Aliasing", &aaMode, kAA, IM_ARRAYSIZE(kAA), kWhyNot))
 			cfg.AntiAliasing = aaMode;
 		{
 			SubGroup sub(aaMode >= 3);
 			Row::sliderFloat("AA Sharpness", &cfg.AASharpness, 0.0f, 1.0f, "%.2f");
 		}
-		// Render scale is independent of the AA mode: < 1 renders smaller and
-		// upscales (with TAA that becomes TAAU), > 1 is plain supersampling.
-		// Only Metal sizes its render targets by it — the other four never read
-		// renderScale, so the slider moved and nothing happened. Gated on the
-		// ACTIVE backend rather than on a new IRenderer capability: one slider
-		// does not justify a change in five backends.
-		const bool scaleOK = (ctx.backend == HE::RendererBackend::Metal);
+		// Render scale is independent of the AA mode: < 1 renders smaller and upscales — through the temporal
+		// upscaler when the AA is one (FSR, DLSS, XeSS, MetalFX), else through FSR 1 (EASU + RCAS) after the AA pass
+		// (topic 356). Above 1 counts as 1 on the Windows backends. Only a backend that sizes its render targets by it
+		// reports supportsRenderScale; on the others the slider would move and nothing would happen.
+		const bool scaleCap = ctx.renderer && ctx.renderer->GetCapabilities().supportsRenderScale;
+		const bool scaleOK  = scaleCap;
 		ImGui::BeginDisabled(!scaleOK);
-		Row::sliderFloat("Render Scale", &cfg.RenderScale, 0.5f, 2.0f, "%.2f");
+		Row::sliderFloat("Render Scale", &cfg.RenderScale, 0.33f, 2.0f, "%.2f");
 		ImGui::EndDisabled();
 		if (!scaleOK && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-			ImGui::SetTooltip("Metal only — the other backends always render at the "
-			                  "window's own resolution.");
+			ImGui::SetTooltip("This backend always renders at the window's own resolution (no render scale).");
+		// The upscalers' named modes, as presets of the render scale (the ratios of AMD's ffx_upscale.h, which DLSS
+		// maps to its own modes); "Custom" when the slider sits between them.
+		{
+			static const char* kQuality[] = { "Custom", "Native AA", "Quality", "Balanced", "Performance", "Ultra Performance" };
+			static const float kScale[]   = { 0.0f, 1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 3.0f };
+			int q = 0;
+			for (int i = 1; i < IM_ARRAYSIZE(kQuality); ++i)
+				if (std::fabs(cfg.RenderScale - kScale[i]) < 0.01f) q = i;
+			ImGui::BeginDisabled(!scaleOK);
+			if (Row::combo("Upscaler Quality", &q, kQuality, IM_ARRAYSIZE(kQuality)) && q > 0)
+				cfg.RenderScale = kScale[q];
+			ImGui::EndDisabled();
+		}
+		// Frame generation belongs to the upscaler (AMD's with FSR, NVIDIA DLSS-G with DLSS) and runs in the packaged
+		// game only; this is the game's default until the player chooses in a settings menu.
+		{
+			const IRenderer::Capabilities caps = ctx.renderer ? ctx.renderer->GetCapabilities() : IRenderer::Capabilities{};
+			// MetalFX's interpolator reports through maxFrameGeneration too (FSR's field; a backend has one of the two).
+			const int fgMax = aaMode == 5 || aaMode == 4 ? caps.maxFrameGeneration : aaMode == 6 ? caps.maxFrameGenerationDLSS
+			                : aaMode == 7 ? caps.maxFrameGenerationXeSS : 1;
+			// Up to 6x: DLSS multi frame generation on GPUs that report it (Streamline's numFramesToGenerateMax 5).
+			static const char* kFg[] = { "Off", "2x", "3x", "4x", "5x", "6x" };
+			const char* fgWhy = fgMax > 1 ? "This GPU generates fewer frames per rendered one."
+			                              : "Frame generation needs FSR, DLSS, XeSS or MetalFX as the anti-aliasing, on a machine that runs it.";
+			const char* kFgWhyNot[IM_ARRAYSIZE(kFg)] = {};
+			for (int i = 1; i < IM_ARRAYSIZE(kFg); ++i) kFgWhyNot[i] = i + 1 <= fgMax ? nullptr : fgWhy;
+			int fg = std::clamp(cfg.FrameGeneration, 1, IM_ARRAYSIZE(kFg)) - 1;
+			if (Row::comboAvailable("Frame Generation", &fg, kFg, IM_ARRAYSIZE(kFg), kFgWhyNot))
+				cfg.FrameGeneration = fg + 1;
+			// NVIDIA dynamic MFG: DLSS as the AA on a GPU that offers it (RTX 50), and frame generation on.
+			SubGroup dyn(aaMode == 6 && caps.dynamicFrameGenerationDLSS && cfg.FrameGeneration > 1);
+			EditorWidgets::checkbox("Dynamic Frame Generation", &cfg.FrameGenerationDynamic);
+		}
 		// Same story one step further: the normal-variance term is in the Metal and
 		// OpenGL shading paths, Vulkan and both DirectX backends ignore it.
 		const bool specOK = (ctx.backend == HE::RendererBackend::Metal ||
@@ -477,8 +533,10 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 		ImGui::EndDisabled();
 		if (!specOK && specHovered)
 			ImGui::SetTooltip("Metal and OpenGL only — Vulkan and DirectX ignore it.");
-		if (aaMode == 4 && !mfxOK)
-			hint("MetalFX needs Apple Silicon — falls back to TAA.");
+		if (kWhyNot[aaMode])
+			hint(kWhyNot[aaMode]);   // a config that names an unavailable mode: what runs instead
+		else if (aaMode == 5)
+			hint("AMD FSR: temporal anti-aliasing (and upscaling with Render Scale below 1).");
 		else if (aaMode >= 3 && !taaOK)
 			hint("TAA needs a velocity buffer, which this backend does not write yet; falls back to SMAA.");
 		else if (aaMode == 0)
@@ -526,9 +584,8 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			hint("Lens blur outside the focus band; a smaller f-number blurs more.");
 	});
 	row("motionblur", "Post-Processing", [&]{
-		// Same backend pair as DoF; the other backends ignore the push.
-		const bool mbOK = (ctx.backend == HE::RendererBackend::Metal ||
-		                   ctx.backend == HE::RendererBackend::OpenGL);
+		// Every GPU backend; only the software renderer (UI only) ignores the push.
+		const bool mbOK = ctx.backend != HE::RendererBackend::Software;
 		ImGui::BeginDisabled(!mbOK);
 		EditorWidgets::checkbox("Motion Blur", &cfg.MotionBlurEnabled);
 		const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -539,7 +596,7 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 		}
 		ImGui::EndDisabled();
 		if (!mbOK && hovered)
-			ImGui::SetTooltip("Metal and OpenGL only — Vulkan and DirectX ignore it.");
+			ImGui::SetTooltip("The software renderer draws no 3D scene to blur.");
 		else if (mbOK)
 			hint("Streaks along the camera's motion; objects moving past a still camera stay sharp.");
 	});
@@ -653,6 +710,11 @@ void DrawEngineSettings(AppContext& ctx, SettingsMode mode, const DrawOptions& o
 			ImGui::SetTooltip("Not available on this backend (needs OpenGL / transform feedback).");
 		else if (supported)
 			hint("Simulate rain/snow on the GPU (transform feedback).");
+	});
+
+	row("particledensity", "Effects", [&]{
+		Row::sliderFloat("Particle Density", &cfg.ParticleDensity, 0.1f, 1.0f, "%.2f");
+		hint("Share of every emitter's and the weather's particles that is drawn (the VFX quality).");
 	});
 
 	row("weathersound", "Effects", [&]{
@@ -1213,6 +1275,7 @@ void requestOpenProjectPage(ProjectSettingsPanel::Page page)
 	case P::RenderDefaults:  target = Page::ProjectWindow;       break;
 	case P::Fonts:           target = Page::ProjectFonts;        break;
 	case P::Permissions:     target = Page::ProjectPermissions;  break;
+	case P::Quality:         target = Page::WorldQuality;        break;
 	case P::Shadows:         target = Page::WorldShadows;        break;
 	case P::VirtualTexture:  target = Page::WorldVirtualTexture; break;
 	case P::Simulation:      target = Page::WorldSimulation;     break;
@@ -2289,6 +2352,7 @@ constexpr NavItem kEditorItems[] = {
 constexpr NavItem kPreviewItems[] = {
 	{ Page::EditorRenderer,  "Editor Renderer" },
 	{ Page::ViewportQuality, "Graphics" },
+	{ Page::Hardware,        "Hardware" },
 };
 constexpr NavItem kConnectionItems[] = {
 	{ Page::SourceControl, "Source Control" },
@@ -2308,6 +2372,7 @@ constexpr NavItem kProjectItems[] = {
 	{ Page::ProjectPermissions, "Permissions" },
 };
 constexpr NavItem kWorldItems[] = {
+	{ Page::WorldQuality,        "Quality" },
 	{ Page::WorldShadows,        "Shadows" },
 	{ Page::WorldVirtualTexture, "Virtual Texture" },
 	{ Page::WorldSimulation,     "Simulation" },
@@ -2339,6 +2404,7 @@ bool projectPageOf(Page p, ProjectSettingsPanel::Page& out)
 	case Page::ProjectWindow:       out = P::RenderDefaults;  return true;
 	case Page::ProjectFonts:        out = P::Fonts;           return true;
 	case Page::ProjectPermissions:  out = P::Permissions;     return true;
+	case Page::WorldQuality:        out = P::Quality;         return true;
 	case Page::WorldShadows:        out = P::Shadows;         return true;
 	case Page::WorldVirtualTexture: out = P::VirtualTexture;  return true;
 	case Page::WorldSimulation:     out = P::Simulation;      return true;
@@ -2523,6 +2589,7 @@ void render(AppContext& ctx, const ImVec2& pos, const ImVec2& size)
 	}
 	else if (s_page == Page::SourceControl) drawSourceControlPage(ctx);
 	else if (s_page == Page::Status)      drawStatusPage(ctx);
+	else if (s_page == Page::Hardware)    HardwarePage::draw();
 	ImGui::EndChild();
 
 	// ── Footer ───────────────────────────────────────────────────────────────
@@ -2578,6 +2645,7 @@ void render(AppContext& ctx, const ImVec2& pos, const ImVec2& size)
 			cfg.SSAOIntensity     = 1.0f;
 			cfg.SSAOMethod        = 0;
 			cfg.GpuParticles      = true;
+			cfg.ParticleDensity   = 1.0f;
 			cfg.WeatherSoundInEditor = true;
 			cfg.CollabLanDiscovery = true;
 			// Restore Defaults is the one path that can move CollabSyncLargeAssets

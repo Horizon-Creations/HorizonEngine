@@ -1,0 +1,33 @@
+          <p>
+            Small settings that outlive the game: volume, the last folder, “don't
+            show this again”. Each value sits under a key of your choosing in
+            <code>Prefs.json</code> in the game's data folder (see
+            <a href="#Storage-FileSystem">Storage.FileSystem</a>), shared by every
+            script and graph of the game. Progress belongs in a
+            <a href="#Storage-SaveGame">save</a> instead.
+          </p>
+          <p>
+            A set changes the value in memory at once, but <strong>does not write
+            the file</strong>. Pending changes are written at most every two
+            seconds, when the game quits or Play stops, and when you call
+            <code>save</code>, which writes them at once and answers whether that
+            worked. Call it after a change that must survive a crash.
+          </p>
+          <ul>
+            <li>
+              A getter returns its fallback when the key was never set or holds
+              another type: <code>boolean</code> on a number gives the fallback,
+              not <code>true</code>. <code>has</code> tells a missing key from one
+              that is set to the default value.
+            </li>
+            <li>
+              Numbers are stored with about seven significant digits:
+              <code>setNumber("volume", 0.1)</code> writes
+              <code>0.10000000149011612</code>, and whole numbers are exact only
+              up to 16 777 216. Keep ids and large counts as strings.
+            </li>
+            <li>
+              <code>clear</code> removes every key, the player's saved
+              settings included.
+            </li>
+          </ul>
