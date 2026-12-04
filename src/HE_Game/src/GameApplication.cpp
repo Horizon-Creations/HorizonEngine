@@ -758,6 +758,7 @@ void GameApplication::OnInit()
 	// downstream ask, and reaching into m_config at each of them invites one of
 	// them being forgotten.
 	m_appMode = m_config.appMode;
+	m_widgets.setThemeSwitching(projectSupportsThemes(m_config));
 	if (m_appMode)
 	{
 		HE_LOG_INFO(Core, "%s", "GameApplication: application mode — no world, no physics, "

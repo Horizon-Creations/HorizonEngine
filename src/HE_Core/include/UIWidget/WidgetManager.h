@@ -121,6 +121,13 @@ public:
              : m_themePref == HE::UIThemePreference::Dark   ? HE::UIThemeMode::Dark
                                                             : m_systemMode;
     }
+    // May a SCRIPT swap the theme or its mode (UI.Theme.*)? On by default and
+    // for applications; a game's host turns it off (projectSupportsThemes).
+    // Deliberately not a gate on setTheme itself: the host still applies what
+    // the project stored, so a game that shipped with a project theme before
+    // themes became an application feature keeps booting with it.
+    void setThemeSwitching(bool on) { m_themeSwitching = on; }
+    bool themeSwitching() const { return m_themeSwitching; }
 
     // ── The language everything is written in ────────────────────────────────
     // The catalog every widget's bound text resolves against (see
@@ -1368,6 +1375,7 @@ private:
     // an application that draws in whatever was in that memory.
     HE::UITheme           m_theme = HE::uiDefaultTheme();
     HE::UIThemePreference m_themePref = HE::UIThemePreference::System;
+    bool                  m_themeSwitching = true;
     // The theme THIS instance resolves against: its own when the asset named
     // one (UIWidgetTree::themeAsset), the application's otherwise. Shared and
     // const, so ten widgets pointing at one theme parse it once and none of them
