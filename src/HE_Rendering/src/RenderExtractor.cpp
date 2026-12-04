@@ -983,6 +983,20 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			out.tileLandscapeBounds.min = glm::vec3(static_cast<float>(-o.x), y0, static_cast<float>(-o.z));
 			out.tileLandscapeBounds.max = glm::vec3(static_cast<float>(size.x - o.x), y0 + lr->config().heightScaleM, static_cast<float>(size.y - o.z));
 		}
+		// The far ground (RenderWorld::tileLandscapeFar): the same translation as the clipmap's below, moved with the origin.
+		// HE_LANDSCAPE_GI_FAR=0 leaves it out, for a picture with and without it.
+		static const bool farOn = [] { const char* e = std::getenv("HE_LANDSCAPE_GI_FAR"); return !(e && *e == '0'); }();
+		const HE::LandscapeGiHeightfield* fg = want && farOn && lr->giFarHeightfield().active() ? &lr->giFarHeightfield() : nullptr;
+		if (!fg) out.tileLandscapeFar = GiHeightfield{};
+		else
+		{
+			GiHeightfield& f = out.tileLandscapeFar;
+			if (f.version != fg->version) { f.data = fg->data; f.res = fg->res; f.version = fg->version; f.key = kLandscapeGiHeightfieldKey; f.size = { fg->sizeX, fg->sizeZ }; }
+			glm::mat4 m(1.0f);
+			m[3] = glm::vec4(static_cast<float>(fg->centreAbsolute.x - world.origin().x), static_cast<float>(-world.origin().y),
+			                 static_cast<float>(fg->centreAbsolute.z - world.origin().z), 1.0f);
+			f.worldToLocal = glm::inverse(m);
+		}
 		const auto old = std::find_if(out.heightfields.begin(), out.heightfields.end(),
 		                              [](const GiHeightfield& h) { return h.key == kLandscapeGiHeightfieldKey; });
 		if (old != out.heightfields.end())

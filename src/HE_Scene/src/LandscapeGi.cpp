@@ -47,6 +47,8 @@ void LandscapeGi::clear()
 	m_token = CancelToken::create();
 	m_job = JobHandle();
 	m_hf = LandscapeGiHeightfield{};
+	m_far = LandscapeGiHeightfield{};
+	m_farOf = nullptr;
 	m_lastOrigin = { -1, -1 };
 	m_lastN = 0;
 	m_building = false;
@@ -160,6 +162,61 @@ void LandscapeGi::update(const LandscapeStore& store, const glm::dvec3& camera, 
 		}
 		shared->running.fetch_sub(1);
 	}, std::move(desc));
+}
+
+bool landscapeGiFarHeightfield(const LandscapeCoarseWorld& c, LandscapeTileKey windowTile, int originX, int originZ, int cells,
+                               const LandscapeTileTerrainParams& params, LandscapeGiHeightfield& out)
+{
+	if (!c.valid() || cells < 2 || originX < 0 || originZ < 0) return false;
+	const LandscapeGrid16& g = c.heights[0];
+	if (originX + cells >= g.w || originZ + cells >= g.h) return false;
+	const size_t res = static_cast<size_t>(cells) + 1;
+	std::vector<float> h(res * res);
+	const float k = params.heightScaleM / 65535.0f;
+	for (size_t j = 0; j < res; ++j)
+	{
+		const uint16_t* row = &g.v[(static_cast<size_t>(originZ) + j) * static_cast<size_t>(g.w) + static_cast<size_t>(originX)];
+		for (size_t i = 0; i < res; ++i) h[j * res + i] = params.heightMinM + static_cast<float>(row[i]) * k;
+	}
+	const double cell = static_cast<double>(c.cellM(0));
+	out.res = static_cast<uint32_t>(res);
+	out.data = std::make_shared<const std::vector<float>>(std::move(h));
+	out.centreAbsolute = { (static_cast<double>(windowTile.x) * c.cellsPerTile + originX + cells * 0.5) * cell, 0.0,
+	                       (static_cast<double>(windowTile.z) * c.cellsPerTile + originZ + cells * 0.5) * cell };
+	out.sizeX = out.sizeZ = static_cast<float>(cells * cell);
+	return true;
+}
+
+void LandscapeGi::updateFar(const LandscapeCoarseWorld* c, LandscapeTileKey windowTile, uint64_t revision, const glm::dvec3& camera,
+                            const LandscapeTileTerrainParams& params)
+{
+	const int cells = c && c->valid() ? std::min({ m_config.farCells, c->heights[0].w - 1, c->heights[0].h - 1 }) : 0;
+	if (cells < 2) { m_far = LandscapeGiHeightfield{}; m_farOf = nullptr; return; }
+	const LandscapeGrid16& g = c->heights[0];
+	const double cell = static_cast<double>(c->cellM(0));
+	// The camera on grid 0.
+	const double cx = camera.x / cell - static_cast<double>(windowTile.x) * c->cellsPerTile;
+	const double cz = camera.z / cell - static_cast<double>(windowTile.z) * c->cellsPerTile;
+	const bool same = m_far.active() && m_farOf == c && m_farWindow == windowTile && static_cast<int>(m_far.res) == cells + 1;
+	// Where it is, until the camera leaves its inner half: a move makes a backend build its mesh again.
+	if (same && std::abs(cx - (m_farX + cells * 0.5)) <= cells * 0.25 && std::abs(cz - (m_farZ + cells * 0.5)) <= cells * 0.25)
+	{
+		if (revision == m_farRevision) return;
+	}
+	else
+	{
+		// In whole tiles, as the clipmap moves.
+		const int step = std::max(1, c->cellsPerTile);
+		m_farX = clampi(static_cast<int>(std::floor((cx - cells * 0.5) / step + 0.5)) * step, 0, g.w - 1 - cells);
+		m_farZ = clampi(static_cast<int>(std::floor((cz - cells * 0.5) / step + 0.5)) * step, 0, g.h - 1 - cells);
+	}
+	LandscapeGiHeightfield hf;
+	if (!landscapeGiFarHeightfield(*c, windowTile, m_farX, m_farZ, cells, params, hf)) { m_far = LandscapeGiHeightfield{}; m_farOf = nullptr; return; }
+	hf.version = m_nextVersion++;
+	m_far = std::move(hf);
+	m_farOf = c;
+	m_farWindow = windowTile;
+	m_farRevision = revision;
 }
 
 } // namespace HE

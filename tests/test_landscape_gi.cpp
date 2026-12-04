@@ -12,6 +12,7 @@
 #include <HorizonRendering/RenderWorld.h>
 
 #include <chrono>
+#include <cmath>
 #include <thread>
 
 using namespace HE;
@@ -236,4 +237,61 @@ TEST_CASE("render extractor: a tile landscape's GI clipmap lands in RenderWorld:
 	RenderWorld rwBare;
 	extractor.extract(bare, rwBare, 16.0f / 9.0f);
 	CHECK(rwBare.heightfields.empty());
+}
+
+TEST_CASE("LandscapeGi: the far ground is the coarse grid's own points and stays put inside its inner half")
+{
+	// A coarse world of 40 x 40 tiles of 512 m, 16 cells a tile (32 m): height = x + 3 z in grid points, so every point names itself.
+	LandscapeCoarseWorld c;
+	c.tilesX = c.tilesZ = 40; c.tileM = 512.0f; c.cellsPerTile = 16;
+	c.heights.resize(1);
+	LandscapeGrid16& g = c.heights[0];
+	g.w = g.h = 40 * 16 + 1;
+	g.v.resize(static_cast<size_t>(g.w) * g.h);
+	for (int z = 0; z < g.h; ++z)
+		for (int x = 0; x < g.w; ++x) g.v[static_cast<size_t>(z) * g.w + x] = static_cast<uint16_t>(x + 3 * z);
+	const LandscapeTileTerrainParams params{ -100.0f, 65535.0f };   // a stored step is a metre
+
+	LandscapeGiHeightfield hf;
+	REQUIRE(landscapeGiFarHeightfield(c, { 2, 1 }, 32, 48, 64, params, hf));
+	CHECK(hf.res == 65u);
+	CHECK(hf.sizeX == doctest::Approx(64 * 32.0));
+	CHECK(hf.centreAbsolute.x == doctest::Approx((2 * 16 + 32 + 32) * 32.0));
+	CHECK(hf.centreAbsolute.z == doctest::Approx((1 * 16 + 48 + 32) * 32.0));
+	CHECK((*hf.data)[0] == doctest::Approx(-100.0f + 32 + 3 * 48));
+	CHECK((*hf.data)[static_cast<size_t>(7) * 65 + 5] == doctest::Approx(-100.0f + 37 + 3 * 55));
+	CHECK_FALSE(landscapeGiFarHeightfield(c, { 0, 0 }, 600, 0, 64, params, hf));   // past the grid
+
+	LandscapeGiConfig cfg;
+	cfg.farCells = 128;   // 4 km
+	LandscapeGi gi(cfg);
+	const glm::dvec3 cam(10000.0, 0.0, 10000.0);
+	gi.updateFar(&c, { 0, 0 }, 1, cam, params);
+	const LandscapeGiHeightfield a = gi.farHeightfield();
+	REQUIRE(a.active());
+	CHECK(std::fmod(a.centreAbsolute.x - a.sizeX * 0.5, 512.0) == doctest::Approx(0.0));   // on tile borders: the clipmap's hole fits
+	CHECK(std::abs(a.centreAbsolute.x - cam.x) <= 256.0);
+	// 900 m on: inside the inner half (1 km either way), the same field
+	gi.updateFar(&c, { 0, 0 }, 1, cam + glm::dvec3(900.0, 0.0, 0.0), params);
+	CHECK(gi.farHeightfield().version == a.version);
+	// the far data changed: made again in place
+	gi.updateFar(&c, { 0, 0 }, 2, cam + glm::dvec3(900.0, 0.0, 0.0), params);
+	CHECK(gi.farHeightfield().version != a.version);
+	CHECK(gi.farHeightfield().centreAbsolute.x == a.centreAbsolute.x);
+	// 1.5 km on: it follows, and a point both squares hold has the height it had
+	gi.updateFar(&c, { 0, 0 }, 2, cam + glm::dvec3(1500.0, 0.0, 0.0), params);
+	const LandscapeGiHeightfield b = gi.farHeightfield();
+	CHECK(b.centreAbsolute.x > a.centreAbsolute.x);
+	const auto at = [](const LandscapeGiHeightfield& f, double x, double z) {
+		const double cell = f.sizeX / (f.res - 1);
+		return (*f.data)[static_cast<size_t>(std::lround((z - (f.centreAbsolute.z - f.sizeZ * 0.5)) / cell)) * f.res +
+		                 static_cast<size_t>(std::lround((x - (f.centreAbsolute.x - f.sizeX * 0.5)) / cell))];
+	};
+	CHECK(at(a, 10752.0, 10240.0) == at(b, 10752.0, 10240.0));
+	// at the world's edge the square stays inside the grid
+	gi.updateFar(&c, { 0, 0 }, 2, glm::dvec3(100.0, 0.0, 20400.0), params);
+	CHECK(gi.farHeightfield().centreAbsolute.x == doctest::Approx(64 * 32.0));
+	CHECK(gi.farHeightfield().centreAbsolute.z == doctest::Approx(40 * 512.0 - 64 * 32.0));
+	gi.updateFar(nullptr, { 0, 0 }, 2, cam, params);
+	CHECK_FALSE(gi.farHeightfield().active());
 }

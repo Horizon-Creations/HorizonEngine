@@ -2591,6 +2591,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 			r.min_distance = 0.02;
 			r.max_distance = 10000.0;
 			intersection_params params;
+			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			params.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> q;
 			q.reset(r, accel, params);
@@ -2623,6 +2624,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 		lr.min_distance = 0.02;
 		lr.max_distance = max(distL - 0.1, 0.02); // stop short of the light itself
 		intersection_params lparams;
+		lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 		lparams.accept_any_intersection(true);
 		intersection_query<triangle_data, instancing> lq;
 		lq.reset(lr, accel, lparams);
@@ -2761,6 +2763,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 	r.max_distance = max(P.rayParams.x, 1.0);
 
 	intersection_params params;
+	params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 	intersection_query<triangle_data, instancing> q;
 	q.reset(r, accel, params);
 	q.next();
@@ -2800,6 +2803,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 			sr.min_distance = 0.02;
 			sr.max_distance = 10000.0;
 			intersection_params sparams;
+			sparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			sparams.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> sq;
 			sq.reset(sr, accel, sparams);
@@ -2838,6 +2842,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 			lr.min_distance = 0.02;
 			lr.max_distance = max(d - 0.1, 0.02);
 			intersection_params lparams;
+			lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			lparams.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> lq;
 			lq.reset(lr, accel, lparams);
@@ -3246,6 +3251,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 			r.min_distance = 0.02;
 			r.max_distance = max(P.camPos.w, 1.0);
 			intersection_params params; // committed closest hit (no accept_any)
+			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			intersection_query<triangle_data, instancing> q;
 			q.reset(r, accel, params);
 			q.next();
@@ -3334,6 +3340,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 				sr.min_distance = 0.02;
 				sr.max_distance = 10000.0;
 				intersection_params sp2;
+				sp2.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 				sp2.accept_any_intersection(true);
 				intersection_query<triangle_data, instancing> sq;
 				sq.reset(sr, accel, sp2);
@@ -7509,6 +7516,11 @@ void MetalRenderer::Shutdown()
 	if (m_giLandMesh.indexBuf)  CFBridgingRelease(m_giLandMesh.indexBuf);
 	m_giLandMesh = GpuMesh{};
 	m_giLandMeshVersion = 0;
+	if (m_giLandFarMesh.blas)      CFBridgingRelease(m_giLandFarMesh.blas);
+	if (m_giLandFarMesh.vertexBuf) CFBridgingRelease(m_giLandFarMesh.vertexBuf);
+	if (m_giLandFarMesh.indexBuf)  CFBridgingRelease(m_giLandFarMesh.indexBuf);
+	m_giLandFarMesh = GpuMesh{};
+	m_giLandFarVersion = m_giLandFarHole = 0;
 	if (m_uiBackdrop) { CFBridgingRelease(m_uiBackdrop); m_uiBackdrop = nullptr; }
 	m_uiBackdropW = m_uiBackdropH = 0;
 	if (m_bloomBrightPipeline)  { CFBridgingRelease(m_bloomBrightPipeline);  m_bloomBrightPipeline = nullptr; }
@@ -9449,57 +9461,53 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(obj.landscapeIndex); // paint sampling at the hit
 		}
-		// The tile landscape's ground: its GI height clipmap (the 2 km around the camera, RenderExtractor's
-		// extractLandscapeGiHeightfield) as one more instance, so rays hit it: the ground shadows itself and what stands behind
-		// it, and light bounces off it. A mesh of at most 513 x 513 vertices, made again when the clipmap is another one.
-		for (const GiHeightfield& hf : m_renderWorld.heightfields)
-		{
-			if (hf.key != kLandscapeGiHeightfieldKey || !hf.data || hf.res < 2 || hf.data->size() < static_cast<size_t>(hf.res) * hf.res) continue;
-			if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') break;   // the A/B switch of EncodeLandscapePass
-			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.vertexBuf)
-			{
-				const uint32_t stride = std::max(1u, (hf.res - 1 + 511) / 512), n = (hf.res - 1) / stride + 1;
-				const float sx = hf.size.x / static_cast<float>(n - 1), sz = hf.size.y / static_cast<float>(n - 1);
-				const auto hAt = [&](uint32_t i, uint32_t j) {
-					return (*hf.data)[static_cast<size_t>(std::min(j * stride, hf.res - 1)) * hf.res + std::min(i * stride, hf.res - 1)];
-				};
-				std::vector<float> v(static_cast<size_t>(n) * n * 8);
-				for (uint32_t j = 0; j < n; ++j)
-					for (uint32_t i = 0; i < n; ++i)
-					{
-						float* o = &v[(static_cast<size_t>(j) * n + i) * 8];
-						o[0] = -0.5f * hf.size.x + static_cast<float>(i) * sx;   // local space is centred on the clipmap's window
-						o[1] = hAt(i, j);
-						o[2] = -0.5f * hf.size.y + static_cast<float>(j) * sz;
-						const glm::vec3 nrm = glm::normalize(glm::vec3(hAt(i > 0 ? i - 1 : i, j) - hAt(std::min(i + 1, n - 1), j), 2.0f * sx,
-						                                               hAt(i, j > 0 ? j - 1 : j) - hAt(i, std::min(j + 1, n - 1))));
-						o[3] = nrm.x; o[4] = nrm.y; o[5] = nrm.z;
-						o[6] = o[7] = 0.0f;
-					}
-				std::vector<uint32_t> idx;
-				idx.reserve(static_cast<size_t>(n - 1) * (n - 1) * 6);
-				for (uint32_t j = 0; j + 1 < n; ++j)
-					for (uint32_t i = 0; i + 1 < n; ++i)
-					{
-						const uint32_t a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-						idx.insert(idx.end(), { a, c, b, b, c, d });
-					}
-				RetireGIObject(m_giLandMesh.blas);        // frames in flight still trace the old one
-				RetireGIObject(m_giLandMesh.vertexBuf);
-				RetireGIObject(m_giLandMesh.indexBuf);
-				m_giLandMesh = GpuMesh{};
-				m_giLandMesh.vertexBuf = (void*)CFBridgingRetain([device newBufferWithBytes:v.data() length:v.size() * sizeof(float) options:MTLResourceStorageModeShared]);
-				m_giLandMesh.indexBuf  = (void*)CFBridgingRetain([device newBufferWithBytes:idx.data() length:idx.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared]);
-				m_giLandMesh.indexCount = static_cast<int>(idx.size());
-				m_giLandMesh.blas = BuildBLAS(m_giLandMesh);
-				m_giLandMeshVersion = hf.version;
-			}
-			if (!m_giLandMesh.blas) break;
-			const glm::mat4 toWorld = glm::inverse(hf.worldToLocal);
+		// The ground as a mesh with its BLAS: at most 513 x 513 vertices of `hf`, without the quads inside `hole` (first and
+		// one past the last quad in x and z; empty = none).
+		const auto groundMesh = [&](GpuMesh& mesh, const GiHeightfield& hf, const glm::vec4& holeLocal) {
+			const uint32_t stride = std::max(1u, (hf.res - 1 + 511) / 512), n = (hf.res - 1) / stride + 1;
+			const float sx = hf.size.x / static_cast<float>(n - 1), sz = hf.size.y / static_cast<float>(n - 1);
+			const auto hAt = [&](uint32_t i, uint32_t j) {
+				return (*hf.data)[static_cast<size_t>(std::min(j * stride, hf.res - 1)) * hf.res + std::min(i * stride, hf.res - 1)];
+			};
+			std::vector<float> v(static_cast<size_t>(n) * n * 8);
+			for (uint32_t j = 0; j < n; ++j)
+				for (uint32_t i = 0; i < n; ++i)
+				{
+					float* o = &v[(static_cast<size_t>(j) * n + i) * 8];
+					o[0] = -0.5f * hf.size.x + static_cast<float>(i) * sx;   // local space is centred on the clipmap's window
+					o[1] = hAt(i, j);
+					o[2] = -0.5f * hf.size.y + static_cast<float>(j) * sz;
+					const glm::vec3 nrm = glm::normalize(glm::vec3(hAt(i > 0 ? i - 1 : i, j) - hAt(std::min(i + 1, n - 1), j), 2.0f * sx,
+					                                               hAt(i, j > 0 ? j - 1 : j) - hAt(i, std::min(j + 1, n - 1))));
+					o[3] = nrm.x; o[4] = nrm.y; o[5] = nrm.z;
+					o[6] = o[7] = 0.0f;
+				}
+			const long hx0 = std::lround((holeLocal.x + 0.5f * hf.size.x) / sx), hx1 = std::lround((holeLocal.z + 0.5f * hf.size.x) / sx);
+			const long hz0 = std::lround((holeLocal.y + 0.5f * hf.size.y) / sz), hz1 = std::lround((holeLocal.w + 0.5f * hf.size.y) / sz);
+			std::vector<uint32_t> idx;
+			idx.reserve(static_cast<size_t>(n - 1) * (n - 1) * 6);
+			for (uint32_t j = 0; j + 1 < n; ++j)
+				for (uint32_t i = 0; i + 1 < n; ++i)
+				{
+					if (static_cast<long>(i) >= hx0 && static_cast<long>(i) < hx1 && static_cast<long>(j) >= hz0 && static_cast<long>(j) < hz1) continue;
+					const uint32_t a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+					idx.insert(idx.end(), { a, c, b, b, c, d });
+				}
+			RetireGIObject(mesh.blas);        // frames in flight still trace the old one
+			RetireGIObject(mesh.vertexBuf);
+			RetireGIObject(mesh.indexBuf);
+			mesh = GpuMesh{};
+			if (idx.empty()) return;
+			mesh.vertexBuf = (void*)CFBridgingRetain([device newBufferWithBytes:v.data() length:v.size() * sizeof(float) options:MTLResourceStorageModeShared]);
+			mesh.indexBuf  = (void*)CFBridgingRetain([device newBufferWithBytes:idx.data() length:idx.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared]);
+			mesh.indexCount = static_cast<int>(idx.size());
+			mesh.blas = BuildBLAS(mesh);
+		};
+		const auto groundInstance = [&](const GpuMesh& mesh, const GiHeightfield& hf) {
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
-			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)m_giLandMesh.blas);
-			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)m_giLandMesh.vertexBuf, (__bridge id<MTLBuffer>)m_giLandMesh.indexBuf);
-			instanceTransform.push_back(toWorld);
+			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)mesh.blas);
+			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf, (__bridge id<MTLBuffer>)mesh.indexBuf);
+			instanceTransform.push_back(glm::inverse(hf.worldToLocal));
 			// What a hit shows: with an Auto Landscape material the kernels colour it per hit from slope and height, as on a
 			// TerrainComponent's chunk (RenderWorld::tileLandscapeIndex); this flat colour is for any other material.
 			// The probes' diffuse bounce takes the flat colour either way: the material's ground mean when there is an entry.
@@ -9509,6 +9517,43 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(flat, 0.0f));
 			instanceBaseColor.push_back(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 			instanceLandIndex.push_back(land);
+		};
+		// The tile landscape's ground: its GI height clipmap (the 2 km around the camera, RenderExtractor's
+		// extractLandscapeGiHeightfield) as one more instance, so rays hit it: the ground shadows itself and what stands behind
+		// it, and light bounces off it. Made again when the clipmap is another one.
+		size_t farInstance = SIZE_MAX;   // the far ground's place in the instance list
+		for (const GiHeightfield& hf : m_renderWorld.heightfields)
+		{
+			if (hf.key != kLandscapeGiHeightfieldKey || !hf.data || hf.res < 2 || hf.data->size() < static_cast<size_t>(hf.res) * hf.res) continue;
+			if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') break;   // the A/B switch of EncodeLandscapePass
+			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.vertexBuf)
+			{
+				groundMesh(m_giLandMesh, hf, glm::vec4(0.0f));
+				m_giLandMeshVersion = hf.version;
+			}
+			if (!m_giLandMesh.blas) break;
+			groundInstance(m_giLandMesh, hf);
+			// The ground past the clipmap (RenderWorld::tileLandscapeFar): the coarse world's grid with the clipmap's rectangle
+			// cut out, so the two never lie over each other, and never without the clipmap: coarse ground under the camera
+			// would stand above the real one. Same colour entry, so the hit's colour does not change at the edge. Its cells are
+			// far larger than the drawn ground's, which therefore lies under it in places: the kernels cull its back faces
+			// (see the instance options below), so a ray that starts under it leaves through it.
+			const GiHeightfield& far = m_renderWorld.tileLandscapeFar;
+			if (far.data && far.res >= 2 && far.data->size() >= static_cast<size_t>(far.res) * far.res)
+			{
+				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.vertexBuf)
+				{
+					const glm::vec3 c = glm::vec3(glm::inverse(hf.worldToLocal)[3]) - glm::vec3(glm::inverse(far.worldToLocal)[3]);
+					groundMesh(m_giLandFarMesh, far, glm::vec4(c.x - 0.5f * hf.size.x, c.z - 0.5f * hf.size.y, c.x + 0.5f * hf.size.x, c.z + 0.5f * hf.size.y));
+					m_giLandFarVersion = far.version;
+					m_giLandFarHole = hf.version;
+				}
+				if (m_giLandFarMesh.blas)
+				{
+					farInstance = instanceBlasIndex.size();
+					groundInstance(m_giLandFarMesh, far);
+				}
+			}
 			break;
 		}
 		if (uniqueBlas.empty()) return;
@@ -9530,7 +9575,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		for (NSUInteger i = 0; i < count; ++i)
 		{
 			instances[i].accelerationStructureIndex        = instanceBlasIndex[i];
-			instances[i].options                            = MTLAccelerationStructureInstanceOptionOpaque;
+			// Every kernel culls back faces, and only the far ground has any: a ray that starts under its coarse sheet (the
+			// drawn ground is finer) passes through it instead of reading as shadowed or mirroring the ground.
+			instances[i].options                            = MTLAccelerationStructureInstanceOptionOpaque
+			                                                | (i == farInstance ? 0 : MTLAccelerationStructureInstanceOptionDisableTriangleCulling);
 			instances[i].mask                               = 0xFF;
 			instances[i].intersectionFunctionTableOffset    = 0;
 			const glm::mat4& t = instanceTransform[i];

@@ -570,3 +570,42 @@ volume and the backend reads it (`landscapeRvtFarTier`); `HE_RVT_FAR_TIER=0` swi
 22 MB on the GPU (2048² x 4 bytes, 12 mips) plus the renderer's CPU copies of the table (`RvtTable::src`, `shadow`); the log
 shows 43 MB more on the device per table, the part above 22 MB is not attributed. A far volume of 1024 pages a side would quarter that but halve its reach or double
 its texel; not worth it against the 360 MB of the atlas (item 5).
+
+## Handoff (the far ground in the ray structure, 4.12., Metal)
+
+- **Goal of this step:** rays find the tile ground past the 2 km clipmap (item 3 above), without a colour step at the edge
+  and without the whole far ground changing at once.
+- **State:** done on Metal, hardware ray tracing. The other backends and Metal's software kernels are unchanged.
+- **Correction to item 3:** a reflection ray is 200 m long (`m_giReflMaxDistance`), so "far hills missing from a water
+  reflection" was wrong. What was missing: the ground under reflective pixels that are themselves past the clipmap (a high
+  camera, view 4), and every GI sun shadow past it (those rays are 10 km long). The shadow is what the pictures show.
+- **How it works:**
+  - `LandscapeGi::updateFar` (`src/HE_Scene/src/LandscapeGi.cpp`, `landscapeGiFarHeightfield`): 512 x 512 cells of the
+    window's coarse world around the camera, on the coarse grid's OWN points (32 m at the default tile, 16 km). Nothing is
+    sampled between points, so a height does not change when the square moves; it moves in whole tiles and only when the
+    camera leaves its inner half, or when the far data changed (`coarseRevision`). Made on the main thread.
+  - `RenderWorld::tileLandscapeFar` (not an entry of `heightfields`: GL, Vulkan and D3D11 take one field), filled in
+    `extractLandscapeGiHeightfield`. `HE_LANDSCAPE_GI_FAR=0` leaves it out.
+  - `EncodeGIAccelBuild` (`MetalRenderer.mm`, `groundMesh` / `groundInstance`): a second instance with the clipmap's
+    rectangle cut out (tile borders are grid lines, so the two never overlap), only together with the clipmap, with the
+    same landscape entry and flat colour, so a hit is coloured by the same slope/height rule on both sides of the edge.
+  - Every `intersection_params` culls back faces; every instance but the far ground opts out
+    (`DisableTriangleCulling`). The drawn ground is finer than the 32 m sheet and lies under it in places: a ray that
+    starts there leaves through the sheet instead of reading as shadowed.
+- **Verified** (deployed Release editor, hidden, `docs/landscape-one-system-gi-far-2026-12-04/shot.sh`, a procedural
+  40 x 40 tile world, two runs of one build are bit-identical):
+  - `shadow-without.png` / `shadow-with.png`: at a low sun the ridges' shadows ended in a straight line at the clipmap's
+    edge; now they run on into the valleys. No sun-facing slope darkens (`shadow-difference.png`: only shadow shapes).
+  - `topdown-wet-with.png`: wet ground seen from 2 km up with the clipmap's corner in the picture: no line at the edge;
+    with and without differ in 1751 of 921 600 pixels, all puddles at the edge that now mirror ground.
+  - `ctest -R "landscape|gi_|render_extract|test_gi"`: 43 of 43; the new case is in `tests/test_landscape_gi.cpp`.
+- **Not verified:** any timing (the Mac was on battery): the mesh and BLAS of 524 000 triangles are built again when
+  either square moves, on the render path, like the clipmap's. A mirror close to the camera cannot show the far ground
+  (200 m rays), so the hit COLOUR past the edge was judged only through wet ground, not through a mirror. The normals of a
+  32 m grid are smoother than the clipmap's 4 m ones: less rock in a hit's colour past the edge is possible, not seen.
+- **Witness switches added:** `HE_DUMP_TILEWORLDGEN=<tiles>,<range m>[,<sea m>]` (writes a procedural pack for
+  `HE_DUMP_TILEWORLD`), `HE_DUMP_GIREFLTESTAT=x,y,z,size` (moves the mirror witness). `HE_DUMP_STAMP` showed no cone in a
+  dump here (not looked into).
+- **Next steps:** 1. on mains: Reflections / GIShadow / GIAccel on views 1, 4, 5 with `HE_LANDSCAPE_GI_FAR=0` and without,
+  and a flight for hitches at the squares' moves. 2. if the move shows: build the far mesh on a job. 3. the other backends
+  (their heightfield path takes one field; NN-WS03 for D3D and Vulkan).

@@ -118,6 +118,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/WaterQuery.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>   // HE_DUMP_TILEWORLD
+#include <HorizonScene/LandscapePackBuild.h>                   // HE_DUMP_TILEWORLDGEN
 #include <HorizonScene/Components/LandscapeStampComponent.h>   // HE_DUMP_STAMP
 #include <HorizonScene/Components/FoliageComponent.h>   // HE_DUMP_FOLIAGETEST witness
 #include <HorizonScene/FoliageSystem.h>
@@ -7323,13 +7324,18 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 	if (const char* gw = std::getenv("HE_DUMP_GIREFLTEST"); gw && *gw && m_editorWorld)
 	{
 		auto& reg = m_editorWorld->registry();
+		// HE_DUMP_GIREFLTESTAT=x,y,z,size: the whole witness moved there and made `size` times as large (a mirror over a tile
+		// landscape, to see far ground in it).
+		glm::vec3 at(0.0f);
+		float size = 1.0f;
+		if (const char* ga = std::getenv("HE_DUMP_GIREFLTESTAT"); ga && *ga) std::sscanf(ga, "%f,%f,%f,%f", &at.x, &at.y, &at.z, &size);
 		auto addCube = [&](const char* name, HE::UUID matId,
 		                   glm::vec3 pos, glm::vec3 scale)
 		{
 			auto e = m_editorWorld->createEntity(name);
 			TransformComponent tc;
-			tc.position = pos;
-			tc.scale    = scale;
+			tc.position = at + pos * size;
+			tc.scale    = scale * size;
 			reg.emplace<TransformComponent>(e, tc);
 			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
 			reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
@@ -8461,6 +8467,16 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		{
 			group = std::atoi(packFile.c_str() + comma + 1);
 			packFile.resize(comma);
+		}
+		// HE_DUMP_TILEWORLDGEN=<tiles a side>,<height range m>[,<sea level m>]: the pack is written first when there is none, as
+		// the procedural world Create makes (hills and a sea, for a witness that needs relief far from the camera).
+		if (const char* gen = std::getenv("HE_DUMP_TILEWORLDGEN"); gen && *gen && !std::filesystem::exists(packFile))
+		{
+			HE::ProceduralLandscapeParams pp;
+			std::sscanf(gen, "%d,%f,%f", &pp.tilesX, &pp.heightScale, &pp.seaLevelM);
+			pp.tilesZ = pp.tilesX;
+			const HE::LandscapeBuildResult br = HE::buildProceduralPack(packFile, pp);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWORLDGEN %s a %d x %d tile world as %s", br.ok ? "wrote" : "COULD NOT WRITE", pp.tilesX, pp.tilesZ, packFile.c_str());
 		}
 		const Entity e = m_editorWorld->createEntity("TileLandscape");
 		LandscapeWorldComponent lw;

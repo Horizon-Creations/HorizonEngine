@@ -172,6 +172,7 @@ public:
 	// reads it (HorizonWorld::landscapeRuntime()) and turns it into the GI shadow kernel's HE::GiHeightfield. Inactive
 	// (LandscapeGiHeightfield::active() == false) until the first window finishes building.
 	const LandscapeGiHeightfield& giHeightfield() const { return m_gi.heightfield(); }
+	const LandscapeGiHeightfield& giFarHeightfield() const { return m_gi.farHeightfield(); }   // the ground past the clipmap (LandscapeGi.h)
 	const LandscapeGiStats&       giStats() const { return m_gi.stats(); }
 
 	// Navigation (step 3). With a config the runtime builds a tiled navmesh around the anchors (LandscapeNavigation.h); null takes it away. Anchors

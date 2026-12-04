@@ -1797,6 +1797,9 @@ private:
 	bool TakeRvtTilePatchesFar(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside);
 	GpuMesh  m_giLandMesh;                       // the tile landscape's GI height clipmap as a mesh with its BLAS (EncodeGIAccelBuild)
 	uint64_t m_giLandMeshVersion = 0;            // GiHeightfield::version it was made from
+	GpuMesh  m_giLandFarMesh;                    // the ground past the clipmap (RenderWorld::tileLandscapeFar), the clipmap's rectangle cut out
+	uint64_t m_giLandFarVersion = 0;             // the far field's version and the clipmap's (the hole) it was made from
+	uint64_t m_giLandFarHole = 0;
 	HE::UUID m_landscapeMaterialLoadTried{};     // the group material this renderer tried to load from its path
 	bool EnsureLandscape();
 	static constexpr int kLandscapePassKinds = 5;   // shadow, GI pre-pass, SSAO position, SSAO position + normal + depth, velocity
