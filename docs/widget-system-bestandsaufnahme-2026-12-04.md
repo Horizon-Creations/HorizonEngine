@@ -122,9 +122,19 @@ an Füllung bzw. Feld (`UIElement.cpp`, render der drei Typen); der Designer-Slo
 Nicht verifiziert: kein Pixelbild mit echtem Material, kein Blick in den laufenden Editor. Grenze: die
 Material-UV spannt über das Füll-Quad, ein Verlauf staucht sich mit dem Füllstand.
 
+**Nachtrag Schritt 10 (eadd510e8):** vier fertige UI-Materialien `Engine/Materials/UI_{Sheen,Pulse,Glow,Dissolve}`.
+Graph-Bauer in `MaterialGraph/UIEffectMaterials.h/.cpp` (HE_Core), `mat_gen` schreibt sie nach seinen vier
+Materialien (UUID `{0x604+i, 1}`), die `.hasset` sind eingecheckt. Der Designer-Slot zeigt sie ohne Code
+(`assetFiles` läuft auch über den Engine-Root, Filter `isUiDomainMaterial`). Verifiziert: `he_tests` 6881/6881;
+neu: CPU-Auswertung je Vorlage (`test_mat_cpu_eval.cpp`), Cross-Compile Metal/GLSL410/HLSL/SPIR-V und
+Tripwire „Datei == Bauer" (`test_material_graph.cpp`); `mat_gen` zweimal gelaufen, bytegleich. Nicht verifiziert:
+kein Bild auf echter GPU, nicht im Editor ausgewählt, kein Export mit einer Vorlage, Tripwire ohne
+Negativkontrolle. Die bestehende Bibliothek `Engine/MaterialFunctions` (Sheen, Pulse, State Tint, Focus Ring …)
+sind Bausteine für eigene Graphen; die Vorlagen rufen sie bewusst nicht auf (flach, ohne ContentManager).
+Nebenbefund, nicht angefasst: `mat_gen` erzeugt `Water.hasset` anders als eingecheckt (die drei anderen gleich).
+
 **Nächste Schritte:**
-1. Schritt 10, Material-Vorlagen: zuerst lesen, wie ein `*_gen`-Tool einen UI-Domain-Graphen schreibt
-   (`src/HE_Tools/src/WidgetGen/main.cpp`, `MatDomain::UserInterface` in `MaterialGraph.h:410`); jede Vorlage
-   mit UV-Node (sonst ein Texel) und Element State.
-2. Schritt 11: Effektliste je Zustand neben `transition` in `UIElement.h:451`; Button-Farben bleiben gültig.
+1. Schritt 11: Effektliste je Zustand neben `transition` in `UIElement.h:451`; Button-Farben bleiben gültig.
+2. Schritt 12: Generator Effektliste → Graph neben `buildUIEffectMaterial` (gleiche Datei, gleiche drei Regeln),
+   Treiber ist `ElementState`; Material zur Laufzeit registrieren statt als Datei.
 3. Danach hive_steps 342 der Reihe nach.
