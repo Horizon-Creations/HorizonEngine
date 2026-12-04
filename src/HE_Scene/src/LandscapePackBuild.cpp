@@ -1,7 +1,6 @@
 #include "HorizonScene/LandscapePackBuild.h"
 
 #include "HorizonScene/Components/TerrainComponent.h"
-#include "HorizonScene/Components/TerrainChunkComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/Components/HierarchyComponent.h"
 #include "HorizonScene/Components/LandscapeWorldComponent.h"
@@ -705,12 +704,6 @@ size_t applySceneLandscapeMigration(HorizonWorld& world, const LandscapeSceneMig
 {
 	auto& reg = world.registry();
 	if (!pack.ok || !plan.ok() || !reg.valid(plan.terrain) || !reg.all_of<TerrainComponent>(plan.terrain)) return 0;
-	// The chunk meshes the terrain made (children of its entity, never saved) go with it.
-	std::vector<entt::entity> chunks;
-	for (auto [ce, cc] : reg.view<TerrainChunkComponent>().each())
-		if (cc.terrain == plan.terrain) chunks.push_back(ce);
-	for (const entt::entity ce : chunks)
-		if (reg.valid(ce)) world.destroyEntity(ce);
 	reg.remove<TerrainComponent>(plan.terrain);
 	LandscapeWorldComponent lw;
 	lw.pack = packRef;

@@ -2,16 +2,11 @@
 #include "EditorUndo.h"
 #include <HorizonScene/TerrainSculpt.h>
 #include <HorizonScene/TerrainMeshGenerator.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/WaterField.h>
-#include <HorizonScene/WaterSurface.h>
+#include <HorizonScene/WaterMesh.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/TerrainComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
-#include <HorizonScene/Components/LODComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
-#include <ContentManager/ContentManager.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -26,7 +21,7 @@ namespace water  = HE::water;
 
 // Excavation under a polygon (TerrainSculpt::excavatePolygon): the ground inside
 // goes to a floor, a soft bank eases back to the old ground, nothing beyond it is
-// touched, the chunks under it are rebuilt, and the editor's one undo step gives
+// touched, the rectangle that moved is marked dirty, and the editor's one undo step gives
 // the old ground back bit for bit.
 //
 // Terrain 64 × 64 m at 65 vertices unless a test says otherwise, so a vertex sits
@@ -660,7 +655,7 @@ TEST_CASE("Excavate: a big lake with a long outline on a big landscape takes a m
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Which chunks are rebuilt
+// What is marked for a rebuild
 // ═════════════════════════════════════════════════════════════════════════════
 
 TEST_CASE("Excavate: the dirty rectangle is the vertices that moved plus one step, joined to what was there")
@@ -684,120 +679,25 @@ TEST_CASE("Excavate: the dirty rectangle is the vertices that moved plus one ste
     CHECK_FALSE(tc.dirty);
 }
 
-TEST_CASE("Excavate: only the chunks under the pit are rebuilt, every LOD level of them")
-{
-    HorizonWorld world;
-    ContentManager cm(".");
-    auto& reg = world.registry();
-
-    // 64 m at 257 vertices: 4 × 4 chunks of 16 m, four LOD levels each.
-    const Entity te = world.createEntity("Landscape");
-    reg.emplace<TransformComponent>(te);
-    TerrainComponent tc = makeLand(64.0f, 64.0f, 257);
-    tc.dirty = true;
-    reg.emplace<TerrainComponent>(te, tc);
-    TerrainSystem::updateTerrains(world, cm);
-
-    struct Built { uint32_t cx, cz; std::vector<HE::UUID> ids; std::vector<std::vector<float>> verts; };
-    auto snapshot = [&]()
-    {
-        std::vector<Built> out;
-        for (auto [ce, cc, lod] : reg.view<TerrainChunkComponent, LODComponent>().each())
-        {
-            Built b{ cc.cx, cc.cz, {}, {} };
-            for (const auto& lv : lod.levels)
-            {
-                const StaticMeshAsset* m = cm.getStaticMesh(lv.meshId);
-                REQUIRE(m);
-                b.ids.push_back(lv.meshId);
-                b.verts.push_back(m->vertices);
-            }
-            out.push_back(std::move(b));
-        }
-        return out;
-    };
-    auto find = [](std::vector<Built>& v, uint32_t cx, uint32_t cz) -> Built&
-    {
-        for (auto& b : v) if (b.cx == cx && b.cz == cz) return b;
-        FAIL("no such chunk");
-        return v.front();
-    };
-
-    const auto first = snapshot();
-    REQUIRE(first.size() == 16u);
-    REQUIRE(first.front().ids.size() == 4u);
-
-    // A pit that fills chunk (2, 2), x and z in [0, 16], and ends inside it.
-    auto& live = reg.get<TerrainComponent>(te);
-    REQUIRE(sculpt::excavatePolygon(live, rect(2, 2, 14, 14), floorAt(1.0f, 1.0f)).ok);
-    CHECK_FALSE(live.dirty);
-    TerrainSystem::updateTerrains(world, cm);
-
-    // `rebuilt` chunks have new vertices at every LOD level (same UUIDs: the renderer
-    // re-uploads, it does not re-register); every other chunk is byte-for-byte as it was.
-    auto expectRebuilt = [&](std::vector<Built> was, std::vector<Built> now,
-                             std::vector<std::pair<uint32_t, uint32_t>> rebuilt, float floorY)
-    {
-        REQUIRE(now.size() == 16u);
-        for (uint32_t cz = 0; cz < 4; ++cz)
-            for (uint32_t cx = 0; cx < 4; ++cx)
-            {
-                Built& w = find(was, cx, cz);
-                Built& n = find(now, cx, cz);
-                REQUIRE(w.verts.size() == n.verts.size());
-                const bool hit = std::find(rebuilt.begin(), rebuilt.end(), std::make_pair(cx, cz)) != rebuilt.end();
-                for (size_t k = 0; k < w.verts.size(); ++k)
-                {
-                    CHECK(w.ids[k] == n.ids[k]);
-                    if (hit) CHECK(w.verts[k] != n.verts[k]);
-                    else     CHECK(w.verts[k] == n.verts[k]);   // not touched, not rebuilt
-                }
-                if (cx == 2 && cz == 2)
-                    for (size_t k = 0; k < n.verts.size(); ++k)
-                    {
-                        bool onFloor = false;                   // the floor shows in the mesh
-                        for (size_t i = 1; i < n.verts[k].size(); i += 3)
-                            onFloor = onFloor || std::fabs(n.verts[k][i] - floorY) < 1e-4f;
-                        CHECK(onFloor);
-                    }
-            }
-    };
-    const auto second = snapshot();
-    expectRebuilt(first, second, { { 2, 2 } }, 1.0f);
-    CHECK_FALSE(live.regionDirty);                         // TerrainSystem consumed the rectangle
-
-    // A pit whose edge sits ON the border between chunks (2, 2) and (3, 2), x = 16:
-    // the vertex there belongs to both, and so both are rebuilt (the seam stays shut).
-    REQUIRE(sculpt::excavatePolygon(live, rect(10, 2, 16, 14), floorAt(0.5f, 0.0f)).ok);
-    TerrainSystem::updateTerrains(world, cm);
-    expectRebuilt(second, snapshot(), { { 2, 2 }, { 3, 2 } }, 0.5f);
-}
-
 TEST_CASE("Excavate: a pit under a sheet of water that the plateau had hidden brings the sheet back")
 {
-    HorizonWorld world;
-    ContentManager cm(".");
-    auto& reg = world.registry();
-    const Entity te = world.createEntity("Landscape");
-    reg.emplace<TransformComponent>(te);
     TerrainComponent tc = makeLand(64.0f, 64.0f, 65);
     std::fill(tc.sculptHeights.begin(), tc.sculptHeights.end(), 5.0f);       // a flat plateau
     tc.water.res = 64;
-    tc.dirty = true;
     const uint16_t lake = tc.water.createBody(1.0f);                         // 4 m under the ground
     REQUIRE(water::addPolygon(tc, lake, rect(-20, -20, 20, 20)).ok);
-    reg.emplace<TerrainComponent>(te, tc);
 
-    auto sheets = [&] { size_t n = 0; for (auto e : reg.view<WaterSurfaceComponent>()) { (void)e; ++n; } return n; };
-    TerrainSystem::updateTerrains(world, cm);
-    CHECK(sheets() == 0u);                                  // the ground is above the water everywhere
+    // The sheet as it is drawn: the body's cells clipped against the ground.
+    water::SurfaceOptions opt;
+    opt.clipToGround = true;
+    water::SurfaceMesh sheet;
+    REQUIRE(water::buildSurface(tc, lake, opt, sheet));
+    CHECK(sheet.empty());                                   // the ground is above the water everywhere
 
-    auto& live = reg.get<TerrainComponent>(te);
-    REQUIRE(sculpt::excavatePolygon(live, rect(-8, -8, 8, 8), floorAt(-2.0f, 3.0f)).ok);
-    TerrainSystem::updateTerrains(world, cm);
-    REQUIRE(sheets() == 1u);                                // the pit holds water now
-    CHECK_FALSE(live.water.dirty);
-    CHECK(live.water.wetCells(lake) == 1600u);              // the field never changed, only the ground
+    REQUIRE(sculpt::excavatePolygon(tc, rect(-8, -8, 8, 8), floorAt(-2.0f, 3.0f)).ok);
+    REQUIRE(water::buildSurface(tc, lake, opt, sheet));
+    CHECK_FALSE(sheet.empty());                             // the pit holds water now
+    CHECK(tc.water.wetCells(lake) == 1600u);                // the field never changed, only the ground
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

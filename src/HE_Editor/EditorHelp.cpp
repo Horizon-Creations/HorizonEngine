@@ -5825,15 +5825,6 @@ namespace
 	  "(128 m and more) at a time, so much more ground than the near radius is computed in place: about a fifth more frame "
 	  "time for the ground. Turn it on when the ground right at the camera looks soft and the frame time allows it.",
 	  "", "rendering#performance" },
-	{ "Virtual Texture/Native near view", "Native near view",
-	  "Keeps the landscape's own material close to the camera. A page has a fixed ground resolution (the texel size), the "
-	  "material has its textures' resolution, which is far finer: from close up the pages are blurry whatever their level. "
-	  "With this on, every landscape chunk nearer than the distance where one finest-level texel covers one screen pixel draws "
-	  "its own material, and only the chunks beyond it are drawn from pages. That distance follows the texel size and the "
-	  "camera (about 290 m for 0.25 m texels on a 1080-pixel-high image); a finer texel size moves it closer and saves more.\n\n"
-	  "The price: the near chunks run the full material again, and its large texture arrays stay in memory. Off draws every "
-	  "chunk from pages. Applies at once.",
-	  "", "rendering#performance" },
 	{ "Virtual Texture/Pool size", "Pool size",
 	  "How many pages the pool holds, shared by every landscape: each page is 136 x 136 pixels in three layers, about "
 	  "0.22 MB, so 512 pages are 108 MB of video memory. A pool that is too small shows up on this page as a request "
@@ -5854,12 +5845,6 @@ namespace
 	  "How far around the camera the landscape is kept at the finest level, in metres. Beyond it coarser levels are used, "
 	  "four times fewer pages per step. A larger radius needs more pages (see the pool size) and paints more after a "
 	  "change; changes to it apply at once, without rebuilding anything.",
-	  "", "rendering#performance" },
-	{ "Virtual Texture/Activation radius", "Activation radius",
-	  "How near a landscape must be to the camera, measured to its edge, to be drawn from pages. A farther one keeps "
-	  "drawing its own material and holds no pages, so a world of many landscapes only pays for the ones around you. "
-	  "It is drawn from pages again once it comes back in range, from a slightly larger radius than it switched on at, so "
-	  "it does not flicker at the border. Applies at once.",
 	  "", "rendering#performance" },
 	{ "Virtual Texture/Pages per frame", "Pages per frame",
 	  "The most pages one frame may paint, over every landscape together: the budget that spreads a first fill or the "
@@ -9387,21 +9372,7 @@ namespace
 	  "", "export#overview" },
 	{ "Export/Bake far landscape", "Bake far landscape",
 	  "Far terrain is drawn from a picture instead of from the landscape's material. "
-	  "For every Auto Landscape in an exported scene the export photographs each "
-	  "chunk from above in three views of its own material (albedo, normal, "
-	  "ambient occlusion + roughness) and ships them as three small textures and "
-	  "one simple material per chunk. The chunk's far levels of detail then draw "
-	  "that material: a few texture reads instead of the layer blend, the noise "
-	  "and the texture bombing. Near terrain keeps the real material. The picture "
-	  "is as sharp as the screen needs at the distance where the far level takes "
-	  "over, and coarser when it would not fit the budget below. The landscape's "
-	  "own parameters (a Material Instance's overrides, its static switches, "
-	  "painted layers) are what is photographed. A custom landscape material that "
-	  "is not an Auto Landscape is left as it is. The picture is taken by the "
-	  "editor's own renderer (Metal, OpenGL, Vulkan, D3D11 and D3D12 all hand back "
-	  "the material's colour without tonemap or post effects); a renderer that "
-	  "cannot makes the export say so and the far levels keep the real material. "
-	  "A Tile Landscape gets a far image too: one picture of the whole world, what "
+	  "A Tile Landscape gets a far image: one picture of the whole world, what "
 	  "its layer blend comes to, written into the shipped copy of its pack and read "
 	  "with one texture access for all ground beyond the streamed tiles. It is made "
 	  "in regions of 8 x 8 tiles and only the regions whose tiles changed since the "
@@ -9421,35 +9392,9 @@ namespace
 	  "the profile.",
 	  "", "export#overview" },
 	{ "Export/Far landscape budget (MB)", "Far landscape budget (MB)",
-	  "What all baked far-landscape textures of this export may cost once cooked "
-	  "(block-compressed, with mip levels), in megabytes. When the pictures the "
-	  "screen would want do not fit, every chunk's picture is halved in size until "
-	  "they do, down to 16 texels per chunk side; the export log says which "
-	  "landscapes were baked below what the screen wants. Saved in the profile.",
-	  "", "export#overview" },
-	{ "Export/Bake RVT base", "Bake RVT base",
-	  "Landscapes whose material has an RVT Write / RVT Read pair paint what sits "
-	  "before the Write node (layers, groups, texture bombing) into virtual texture "
-	  "pages while the game runs. For a landscape the game never edits that is the "
-	  "same work every run, so the export does it once: it photographs the pages' "
-	  "three layers (colour, normal, ambient occlusion + roughness) over the whole "
-	  "landscape and ships them as three textures. The game then paints its pages "
-	  "from those pictures and never builds the material's page graphs; the snow, "
-	  "sand, puddles and trails after the Read node stay a live shader. The pictures "
-	  "are as sharp as the live pages (0.25 m a texel) up to 4096 texels a side and "
-	  "the budget below, coarser beyond. They are only used when the landscape's "
-	  "ground and the material's page inputs are exactly what the export saw; the "
-	  "first sculpt or paint stroke, or a script that changes a parameter before the "
-	  "Write node, makes the game use the material's own graphs again. Needs the "
-	  "Runtime Virtual Texture switch on (Preferences > Rendering) and a landscape "
-	  "that is square, unrotated and unscaled. Saved in the profile.",
-	  "", "export#overview" },
-	{ "Export/RVT base budget (MB)", "RVT base budget (MB)",
-	  "What the baked RVT base pictures of all landscapes in this export may cost "
-	  "once cooked (block-compressed, with mip levels), in megabytes. When a "
-	  "landscape's picture does not fit, it is halved in size until it does; the "
-	  "export log says which landscapes were baked below the live pages' "
-	  "resolution. Saved in the profile.",
+	  "What the far image of a Tile Landscape may cost in the shipped pack, in "
+	  "megabytes. When the picture the screen would want does not fit, it is made "
+	  "coarser until it does. Saved in the profile.",
 	  "", "export#overview" },
 	{ "Export/Match the game's backend", "Match the game's backend",
 	  "Bake the precompiled material shaders for the one graphics backend the "

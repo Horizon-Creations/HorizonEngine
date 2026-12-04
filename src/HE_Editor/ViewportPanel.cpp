@@ -13,7 +13,7 @@
 #include "SplineTool.h"                  // Spline mode: points, handles, the Move gizmo on one
 #include <HorizonScene/TransformHierarchy.h>          // worldPositionOf — fresh, not a frame old
 #include <HorizonScene/Components/TerrainComponent.h>      // vertex snap skips the landscape
-#include <HorizonScene/Components/TerrainChunkComponent.h>
+#include <HorizonScene/Components/LandscapeGenerated.h>
 #include "TerrainTools.h"                // Landscape brush cursor + sculpt stroke
 #include "LandscapeWorldTools.h"         // the tile landscape's brush
 #include "CollabPresenceBar.h"           // name tags for the other people in the session

@@ -1,6 +1,6 @@
 // A scene moved off the single landscape (topic 355, step 9; HE::planSceneLandscapeMigration / applySceneLandscapeMigration):
 // the plan's refusals, the shift that puts the terrain's south-west corner at (0, 0), and the scene after it (component swapped on
-// the same entity, its chunks gone, every top-level entity moved, children left as they were relative to their parents).
+// the same entity, every top-level entity moved, children left as they were relative to their parents).
 #include "doctest.h"
 #include "TestFsUtil.h"
 #include <HorizonScene/Components/FoliageComponent.h>
@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
+#include <HorizonScene/Components/LandscapeGenerated.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -91,12 +91,6 @@ TEST_CASE("scene migration: the scene moves with the ground and the terrain's en
 	const entt::entity door = place(w, "Door", glm::vec3(1.0f, 2.0f, 3.0f));
 	w.reparentEntity(door, house);
 	reg.get<TransformComponent>(door).position = glm::vec3(1.0f, 2.0f, 3.0f);   // local to the house
-	// A chunk the terrain made (the TerrainSystem's children of the terrain entity).
-	const entt::entity chunk = w.createEntity("TerrainChunk");
-	w.reparentEntity(chunk, terrain);
-	TerrainChunkComponent cc;
-	cc.terrain = terrain;
-	reg.emplace<TerrainChunkComponent>(chunk, cc);
 
 	const LandscapeSceneMigration plan = planSceneLandscapeMigration(w);
 	REQUIRE_MESSAGE(plan.ok(), plan.error);
@@ -132,7 +126,6 @@ TEST_CASE("scene migration: the scene moves with the ground and the terrain's en
 	CHECK(lw.heightScaleM == doctest::Approx(pack.heightScaleM));
 	CHECK(lw.textureGroup == 2);
 	CHECK(reg.all_of<MaterialComponent>(terrain));   // the ground keeps its material
-	CHECK_FALSE(reg.valid(chunk));
 	CHECK(reg.get<TransformComponent>(house).position.x == doctest::Approx(422.0f));
 	CHECK(reg.get<TransformComponent>(house).position.z == doctest::Approx(292.0f));
 	CHECK(reg.get<TransformComponent>(door).position.x == doctest::Approx(1.0f));   // a child keeps its place on its parent

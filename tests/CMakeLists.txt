@@ -234,7 +234,6 @@ add_executable(he_tests
     test_terrain_excavate.cpp
     # The refined level near the camera: Catmull-Rom between the samples,
     # displacement, the build/release life cycle and its budget.
-    test_terrain_tessellation.cpp
     # Greyscale heightmap → heights: the pixel path, the texture and file
     # wrappers (8/16-bit PGM, .r16), orientation and the down-sampling box.
     test_terrain_heightmap.cpp
@@ -417,7 +416,6 @@ add_executable(he_tests
     # The game bakes the sky noise in the background while SDL starts (Thema 228)
     test_sky_noise_prewarm.cpp
     # The planner for the baked far-landscape material: needed resolution and the downscaling to a byte budget (Thema 228 request, for 326)
-    test_landscape_hlod_plan.cpp
     # Runtime Virtual Textures, CPU side: layout, page requests, dirty rects, pool/LRU, page table (Thema 333, step 1)
     test_rvt_core.cpp
     # The RVT read as a graph node: shared lookup, t40..t43 pins, no live sampler, FXC (Thema 333 step 3)
@@ -427,12 +425,10 @@ add_executable(he_tests
     # Block encoder for RVT cold pages: ASTC (Metal, step 6j) and BC7 (Windows, step 9)
     test_block_encode.cpp
     # The RVT change journal on TerrainComponent: strokes leave a rect, rebuilds leave all (Thema 333 step 4)
-    test_rvt_journal.cpp
     # RVT 2.0 step 3: what makes a page stale, derived from the page subgraphs (Thema 335)
     test_rvt_page_invalidation.cpp
     # RVT 2.0 step 4: the auto landscape material cut at Write/Read: base before the Write, snow/sand/puddles/trails after the Read (Thema 335)
     test_rvt_auto_landscape.cpp
-    test_rvt_base_bake.cpp
     # two real exports of a project, filtered and not; a no-op without HE_REACH_PROJECT
     test_bench_export_reach.cpp
     # BC1/BC4/BC5 next to BC7/BC3: enum + block math, encoders (2D and arrays), CPU decoders (Thema 180, Schritt 10)
@@ -443,8 +439,6 @@ add_executable(he_tests
     test_bench_landscape_arrays.cpp
     # size / encode time / zstd of ONE baked landscape tile map per side and format; a no-op without HE_BENCH_TILE_PNG (Thema 228, for 326)
     test_bench_hlod_tile.cpp
-    test_hlod_baker.cpp
-    test_hlod_assets.cpp
     test_async_streaming.cpp
     test_crash_handler.cpp
     test_logging.cpp

@@ -19,8 +19,6 @@
 #include <HorizonScene/RvtLandscape.h>
 #include <HorizonScene/LandscapeStamps.h>
 #include <HorizonScene/Components/LandscapeStampComponent.h>
-#include <HorizonScene/Components/TerrainComponent.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <Renderer/IRenderer.h>
 #include <Renderer/RendererFactory.h>
@@ -1450,12 +1448,11 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 	return failures == 0 ? 0 : 1;
 }
 
-// What a frame costs, old landscape against new, through the real renderer: the median wall time of RenderSceneImage (the frame and
+// What a frame costs, through the real renderer: the median wall time of RenderSceneImage (the frame and
 // its read-back, so the read-back is in every number alike and the DIFFERENCES are the scene's) at 1600 x 900.
 //   tile, fixed blend        the landscape's own shader, as before the material path
 //   tile, material           the engine's Auto Landscape material (Forest) on the tile ground, every pass it is in
 //   tile, material, scene only   the same with HE_LANDSCAPE_PASSES=0: without the ground in the shadow, GI, SSAO and velocity passes
-//   terrain, material        a TerrainComponent landscape of 2 x 2 km (1025 samples a side, chunked) with the same material
 // A measurement of this machine under whatever else runs on it: the table says how many frames each number is the median of.
 int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const std::string& packPath, const std::string& arrayRoot)
 {
@@ -1519,8 +1516,8 @@ int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const st
 			w.registry().emplace<LightComponent>(e, l);
 		};
 
-		double tileFixed = 0.0, tileMat = 0.0, tileMatScene = 0.0, terrainMat = 0.0, tileRvt = 0.0, tileRvtPageMs = 0.0, terrainRvt = 0.0;
-		bool tileRvtOn = false, terrainRvtOn = false;
+		double tileFixed = 0.0, tileMat = 0.0, tileMatScene = 0.0, tileRvt = 0.0, tileRvtPageMs = 0.0;
+		bool tileRvtOn = false;
 		{
 			HorizonWorld world;
 			const glm::dvec3 origin{ 2048.0, 100.0, 1024.0 };
@@ -1589,56 +1586,6 @@ int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const st
 			renderer->SetLandscapeProvider({});
 			renderer->SetWorld(nullptr);
 		}
-		{
-			HorizonWorld world;
-			renderer->SetWorld(&world);
-			sun(world);
-			const HE::AutoLandscapeGroup& grp = HE::autoLandscapeGroup(checkGroup());
-			const MaterialAsset* ma = content.resolveMaterialRef(HE::UUID{}, grp.materialPath);
-			const HE::UUID matId = ma ? ma->id : HE::UUID{};
-			const auto te = world.createEntity("Terrain");
-			TransformComponent tf;
-			tf.position = glm::vec3(1000.0f, 0.0f, 0.0f);   // the camera stands over its near edge and looks along it
-			world.registry().emplace<TransformComponent>(te, tf);
-			TerrainComponent tc;
-			tc.resolution = 1025;
-			tc.sizeX = tc.sizeZ = 2048.0f;
-			tc.heightScale = 0.0f;
-			tc.dirty = true;
-			world.registry().emplace<TerrainComponent>(te, tc);
-			if (matId != HE::UUID{}) world.registry().emplace<MaterialComponent>(te, MaterialComponent{ matId });
-			TerrainSystem::updateTerrains(world, content, renderer.get());
-			HE::propagateTransforms(world);
-			EditorCameraOverride ov;
-			const glm::vec3 eye(0.0f, 60.0f, 0.0f);
-			ov.active = true;
-			ov.view = glm::lookAt(eye, eye + glm::normalize(glm::vec3(1.0f, -0.25f, 0.15f)), glm::vec3(0, 1, 0));
-			ov.position = eye;
-			ov.fovDegrees = 70.0f;
-			ov.nearPlane = 2.0f;
-			ov.farPlane = 20000.0f;
-			terrainMat = matId != HE::UUID{} ? median(ov) : 0.0;
-			// The same landscape with ITS virtual texture driver settled: the fair row to hold the tile ground's against.
-			if (matId != HE::UUID{} && HE::matRvtEnabled() && renderer->GetCapabilities().supportsRvt)
-			{
-				HE::landscape::RvtLandscape drv(content, *renderer);
-				std::vector<uint8_t> img;
-				for (int i = 0, quiet = 0; i < 900 && quiet < 30; ++i)
-				{
-					const auto st = drv.tick(world, eye);
-					renderer->RenderSceneImage(ov, tw, th, img);
-					quiet = (drv.active() && st.pagesPainted == 0) ? quiet + 1 : 0;
-				}
-				terrainRvtOn = drv.active();
-				terrainRvt = median(ov);
-				drv.detach();
-			}
-			std::vector<uint8_t> shot;
-			renderer->RenderSceneImage(ov, kW, kH, shot);
-			if (shot.size() == static_cast<size_t>(kW) * kH * 4)
-				writePngFile(std::string("landscape_") + bname + "_timing_terrain.png", static_cast<int>(kW), static_cast<int>(kH), shot.data());
-			renderer->SetWorld(nullptr);
-		}
 		std::printf("  median of %d frames at %u x %u, ms a frame (with the read-back):\n", kFrames, tw, th);
 		std::printf("    tile landscape, fixed blend              %7.2f\n", tileFixed);
 		if (material)
@@ -1651,10 +1598,6 @@ int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const st
 		if (tileRvt > 0.0)
 			std::printf("    tile landscape, virtual texture          %7.2f   (%+.2f against the material in place; %s; a page costs %.2f ms to paint)\n",
 			            tileRvt, tileRvt - tileMat, tileRvtOn ? "drawn from pages" : "NOT drawn from pages", tileRvtPageMs);
-		if (terrainMat > 0.0) std::printf("    TerrainComponent 2 x 2 km, same material %7.2f   (no pages painted: with RVT on this is a grey ground)\n", terrainMat);
-		if (terrainRvt > 0.0)
-			std::printf("    TerrainComponent, virtual texture        %7.2f   (%s; the tile landscape with its virtual texture is %+.2f against it)\n",
-			            terrainRvt, terrainRvtOn ? "drawn from pages" : "NOT drawn from pages", tileRvt - terrainRvt);
 		renderer->Shutdown();
 	}
 	catch (const std::exception& e)

@@ -34,7 +34,7 @@
 #include "HorizonScene/Components/PrefabInstanceComponent.h"
 #include "HorizonScene/Components/EnvironmentComponent.h"
 #include "HorizonScene/Components/EnvironmentLightComponent.h"
-#include "HorizonScene/Components/TerrainChunkComponent.h"
+#include "HorizonScene/Components/LandscapeGenerated.h"
 #include <ContentManager/DefaultAssets.h>   // kLegacyEngineWaterMaterialId
 #include "HorizonScene/Components/WeatherComponent.h"
 #include "HorizonScene/Components/TerrainComponent.h"

@@ -187,10 +187,8 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "windowWidth": 1280
   },
   "rvt": {
-    "activationRadiusM": 600.0,
     "maxPagesPerFrame": 8,
     "metersPerTexel": 0.25,
-    "nativeNear": true,
     "nearRadiusM": 64.0,
     "poolPages": 512,
     "tileNativeNear": false

@@ -33,8 +33,6 @@
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>  // chunk → parent landscape
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
 #include <HorizonScene/LandscapeRuntime.h>                  // GI height clipmap of a tile landscape
 #include <HorizonScene/WaterQuery.h>                         // queryUnderwaterCamera's WaterIndex
 #include <HorizonScene/WaterObstacle.h>                      // foam bands around water obstacles
@@ -167,31 +165,6 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		}
 }
 
-
-	// The water material's Flow knob z/w for a landscape surface (Thema 232): z = how deep a camera can be below the surface plane and still
-	// be IN this water, w = 1 (set). The camera NOT in this body: -10, so the material never shows the underside of a pool the camera
-	// merely stands under (a perched lake over a hillside, Schritt 13/16). The camera IN this body: `deepest` (WaterSurfaceComponent::deepest,
-	// the mesh's own deepest water, -1 = unknown) rather than an unlimited bound — a stream body can span a cliff's whole height, and a
-	// camera wet ankle-deep in the foot pool is still "in this body"; without the cap every fragment of the curtain far overhead (well past
-	// any depth the camera could possibly be submerged to) read as "below the camera's plane AND in reach", the teal underside at the base
-	// of a waterfall looking up (Thema 232 Schritt 15) even though the camera never left dry ground. Unknown depth keeps the old unlimited
-	// bound (a lake with no shore clipping has no sensible cap either). `block` starts from the material's own values when empty.
-	void waterCameraKnob(const MaterialAsset& ma, std::vector<float>& block, bool cameraInThisBody, float deepest)
-	{
-		for (size_t k = 0; k < ma.graphParamNames.size() && k < 16; ++k)
-		{
-			if (ma.graphParamNames[k] != "Flow") continue;
-			if (block.empty())
-			{
-				block.assign(64, 0.0f);
-				const size_t n = std::min(ma.shaderParamData.size(), size_t(64));
-				std::copy(ma.shaderParamData.begin(), ma.shaderParamData.begin() + n, block.begin());
-			}
-			block[k * 4 + 2] = cameraInThisBody ? (deepest >= 0.0f ? deepest : 1.0e4f) : -10.0f;
-			block[k * 4 + 3] = 1.0f;
-			return;
-		}
-	}
 
 	using HE::localMatrix;
 
@@ -485,7 +458,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	// are copied in phase 2, in the same slot the walk would give them, instead of being rebuilt.
 	// The material the TILE landscape's ground is drawn with (RenderWorld::tileLandscapeMaterial). The landscape's own material
 	// cannot be it in two cases, and then a derived asset is made (once, and again when what it is made from changes):
-	//   * its graph reads a Runtime Virtual Texture. The tile ground has no pages (the RVT driver paints a TerrainComponent's), and a
+	//   * its graph reads a Runtime Virtual Texture. The ground's own draw reads no pages here (the RVT driver swaps in its consumer), and a
 	//     read without a page is a flat grey, not the material: the derived graph is the one RVT OFF draws (matInlineRvt).
 	//   * the landscape entity overrides parameters. A mesh draw carries the merged block per draw; the ground's draw has no such
 	//     thing, so the values go into the derived graph's parameter nodes (the asset's own current values first, then the entity's).
@@ -521,12 +494,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	{
 
 		// ── Landscape table (GI reflection paint sampling) ───────────────────
-		// One entry per terrain, built BEFORE the mesh loop so every chunk can
-		// point at its own. The layer colours come from the LANDSCAPE entity's
-		// material (TerrainSystem keeps the chunks in sync with it), folded on
-		// the CPU into MaterialAsset::approxLayerColor. See GiLandscape.h for
-		// why a landscape — and only a landscape — can be sampled per texel.
-		std::unordered_map<uint32_t, int32_t> landscapeOf; // terrain entity → index
+		// The tile landscape's entry, see below and GiLandscape.h.
 		// The scene's Puddles slider, for the auto landscapes' GI entries (the default is the
 		// component's own, so a scene with no Sky entity keeps the old puddle share).
 		float puddleScale = EnvironmentComponent{}.puddleAmount;
@@ -534,84 +502,9 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		// The wind the engine water's wave knobs follow (windWaterParams).
 		float windDir = 0.0f, windSpd = 1.0f;
 		const bool windOn = sceneWind(reg, windDir, windSpd);
-		for (auto [te, ttf, tc] : reg.view<TransformComponent, TerrainComponent>().each())
-		{
-			// The height field for the GI sun-shadow kernel — independent of the paint table below,
-			// which several `continue`s skip.
-			if (tc.builtField && tc.builtFieldRes >= 2 && tc.builtField->size() >= size_t(tc.builtFieldRes) * tc.builtFieldRes)
-			{
-				GiHeightfield hf;
-				hf.data = tc.builtField; hf.res = tc.builtFieldRes; hf.version = tc.builtFieldVersion;
-				hf.key = static_cast<uint64_t>(static_cast<uint32_t>(te));
-				hf.worldToLocal = glm::inverse(ttf.worldMatrix);
-				hf.size = { tc.sizeX, tc.sizeZ };
-				out.heightfields.push_back(std::move(hf));
-			}
-			HE::GiLandscape ls;
-			ls.worldToLocal = glm::inverse(ttf.worldMatrix);
-			ls.invSize      = { 1.0f / std::max(tc.sizeX, 1e-4f), 1.0f / std::max(tc.sizeZ, 1e-4f) };
-			ls.uvTiling     = tc.effectiveUvTiling();   // what the chunk meshes carry (TerrainComponent::uvTilingBuilt)
-			ls.weightmapId  = tc.weightmapTextureId;
-			ls.terrainEntity = static_cast<uint32_t>(te);
-			HE::UUID    autoTexId{};   // auto material's albedo array, resolved below
-			std::string autoTexPath;
-			if (contentManager)
-				if (const auto* lmat = reg.try_get<MaterialComponent>(te))
-					if (const MaterialAsset* ma = contentManager->getMaterial(lmat->materialAssetId))
-					{
-						ls.layerCount = std::min(ma->approxLayerCount, 4);
-						for (int i = 0; i < ls.layerCount; ++i)
-							ls.layerColor[i] = { ma->approxLayerColor[i][0], ma->approxLayerColor[i][1],
-							                     ma->approxLayerColor[i][2], 0.0f };
-						// Auto landscape material (no layers, no weightmap): its masks
-						// are rebuilt in the kernels from slope and height, see
-						// GiLandscape.h. HE_GIREFL_AUTOLAND=0 = the old flat colour
-						// (white), the A/B switch at one binary.
-						static const bool autoOn = [] {
-							const char* v = std::getenv("HE_GIREFL_AUTOLAND");
-							return !(v && v[0] == '0');
-						}();
-						if (ls.layerCount <= 0 && autoOn)
-						{
-							auto ov = [lmat](const std::string& name, float& v) {
-								for (const auto& o : lmat->paramOverrides)
-									if (o.name == name) { v = o.value[0]; return true; }
-								return false;
-							};
-							const int slot = HE::giAutoLandscapeParams(*ma, ov, ls, puddleScale);
-							if (slot >= 0)
-							{
-								// Copied out: resolving may loadAsset, which moves `ma`.
-								if (static_cast<size_t>(slot) < ma->graphTextureIds.size())
-									autoTexId = ma->graphTextureIds[slot];
-								if (static_cast<size_t>(slot) < ma->graphTexturePaths.size())
-									autoTexPath = ma->graphTexturePaths[slot];
-							}
-						}
-					}
-			if (ls.layerCount == HE::kGiLandAuto)
-			{
-				// The array is the material's own (already loaded for the raster
-				// path); not resident or not an array → no entry, the flat colour.
-				const TextureAsset* arr = contentManager->resolveTextureRef(autoTexId, autoTexPath);
-				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls)) continue;
-				landscapeOf.emplace(static_cast<uint32_t>(te),
-				                    static_cast<int32_t>(out.landscapes.size()));
-				out.landscapes.push_back(ls);
-				continue;
-			}
-			// No layer split (plain material, or a BaseColor the fold could not
-			// reach) → nothing to blend per texel; the flat colour already says
-			// everything this landscape can say.
-			if (ls.layerCount <= 0 || ls.weightmapId == HE::UUID{}) continue;
-			landscapeOf.emplace(static_cast<uint32_t>(te),
-			                    static_cast<int32_t>(out.landscapes.size()));
-			out.landscapes.push_back(ls);
-		}
-
 		// The TILE landscape's entry (LandscapeWorldComponent): its ground is no mesh entity, the GI kernels reach it through the
 		// height clipmap a backend puts into its ray structure. With an Auto Landscape material (its own, else its texture group's)
-		// a hit on it is coloured like a hit on a TerrainComponent's auto landscape: grass, dirt, rock and snow by slope and height,
+		// a hit on it is coloured by the auto landscape's rule: grass, dirt, rock and snow by slope and height,
 		// from the means of the material's own albedo array. Another material: no entry, the backend's flat ground colour.
 		out.tileLandscapeIndex = -1;
 		out.tileLandscapeMaterial = HE::UUID{};
@@ -660,14 +553,10 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		const HE::ActiveFilter active(reg);
 		// The component pools the walk asks about, fetched once and CONST: reg.try_get<T> finds its
 		// pool by type on every call and, on a non-const registry, creates it when it is missing, which
-		// two workers must not do at once. A pool that is empty (TerrainChunk, in most scenes) answers
-		// no without looking at the entity at all.
+		// two workers must not do at once. A pool that is empty answers no without looking at the entity at all.
 		const entt::registry& creg        = reg;
 		const auto*           matPool     = creg.storage<MaterialComponent>();
-		const auto*           chunkPool   = creg.storage<TerrainChunkComponent>();
-		const auto*           terrainPool = creg.storage<TerrainComponent>();
 		const auto*           lodPool     = creg.storage<LODComponent>();
-		const bool            anyChunk    = chunkPool && !chunkPool->empty();
 
 		// The walk runs wide in three phases over blocks of kBlock entities: (1) which entities draw,
 		// (2) every drawing entity built straight into its slot of out.objects (the slots are the
@@ -794,14 +683,6 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					if (windOn && contentManager)
 						if (const MaterialAsset* ma = contentManager->getMaterial(matId); ma && windDrivesWaves(*ma))
 							windWaterParams(*ma, matComp, windDir, windSpd, obj.paramOverride);
-					// The underside of the water only for a camera that is IN this body (waterCameraKnob).
-					if (contentManager)
-						if (const auto* wsurf = reg.try_get<WaterSurfaceComponent>(e); wsurf && !wsurf->spray)
-							if (const MaterialAsset* ma = contentManager->getMaterial(matId))
-								waterCameraKnob(*ma, obj.paramOverride,
-								                out.underwaterCamera.wet && out.underwaterCamera.terrainEntity == static_cast<uint32_t>(wsurf->terrain) &&
-								                out.underwaterCamera.bodyId == wsurf->body,
-								                wsurf->deepest);
 				}
 				// A far LOD level that carries a material of its own (the baked far landscape) is drawn with it,
 				// whatever the entity's material is, while that level is the chosen one.
@@ -812,26 +693,6 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					{
 						matId = levelMat;
 						obj.paramOverride.clear();
-					}
-				}
-				// Terrain chunk → its parent landscape's painted layer weightmap, so a
-				// Landscape Layer Blend material samples the right terrain's paint. Read
-				// from the PARENT: the weights belong to the landscape, the chunks are
-				// just the pieces it renders as.
-				if (const auto* chunk = (anyChunk && chunkPool->contains(e)) ? &chunkPool->get(e) : nullptr)
-				{
-					obj.terrainChunk = true;
-					obj.terrainEntity = static_cast<uint32_t>(chunk->terrain);
-					if (creg.valid(chunk->terrain) && terrainPool && terrainPool->contains(chunk->terrain))
-					{
-						const TerrainComponent& pt = terrainPool->get(chunk->terrain);
-						obj.weightmapTextureId = pt.weightmapTextureId;
-						// Same source, for the consumers that cannot sample a texel
-						// (the DDGI probe bounce) — see RenderObject.
-						obj.landscapeLayerWeights = { pt.avgLayerWeights[0], pt.avgLayerWeights[1],
-						                              pt.avgLayerWeights[2], pt.avgLayerWeights[3] };
-						if (auto it = landscapeOf.find(static_cast<uint32_t>(chunk->terrain)); it != landscapeOf.end())
-							obj.landscapeIndex = it->second;
 					}
 				}
 				const LODComponent* lodComp = (lodPool && lodPool->contains(e)) ? &lodPool->get(e) : nullptr;
@@ -959,8 +820,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	}
 
 	// ── GI height clipmap of a tile landscape (Thema 326, step 4) ─────────────
-	// The TerrainComponent loop above pushes AT MOST one entry already (a scene is documented to carry
-	// either a TerrainComponent or a tile landscape, never both as GI casters); every GI-heightfield
+	// The one GI height field of a world: every GI-heightfield
 	// backend (GL, Vulkan, D3D11) turns its whole shadow-heightfield path off the moment
 	// RenderWorld::heightfields holds more than one, so this never adds a second.
 	// kLandscapeGiHeightfieldKey itself lives in RenderWorld.h, next to GiHeightfield: the GI

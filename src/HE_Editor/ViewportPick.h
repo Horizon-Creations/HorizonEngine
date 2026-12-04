@@ -22,10 +22,7 @@ class RenderWorld;
 //
 // The rule, unchanged from the lambda: every object in the snapshot is tested
 // with its LOCAL box under its own transform (exact for rotated objects); the
-// nearest mesh hit wins. Terrain is a category of its own — a landscape chunk's
-// box is huge and loose, its near face sits closer to the camera than a small
-// prop resting on it, so terrain only answers when nothing else is under the
-// cursor, and then it is the owning Landscape entity, never a raw chunk. An
+// nearest hit wins. An
 // entity locked in the Outliner (EditorLockComponent) is not under the cursor
 // at all: the click lands on whatever is behind it.
 namespace ViewportPick
@@ -40,9 +37,8 @@ namespace ViewportPick
 	// of its AABB cache; a test hands in whatever it likes.
 	using BoxLookup = std::function<const HE::AABB*(const HE::UUID& meshId)>;
 
-	// Nearest entity along a world-space ray, mesh before terrain. entt::null
-	// when the ray hits nothing. `reg` is consulted only to tell terrain apart
-	// from everything else.
+	// Nearest entity along a world-space ray. entt::null when the ray hits
+	// nothing. `reg` is consulted only for the Outliner lock.
 	Entity pick(const RenderWorld& snapshot, entt::registry& reg, const BoxLookup& boxes,
 	            const glm::vec3& rayOrigin, const glm::vec3& rayDir);
 

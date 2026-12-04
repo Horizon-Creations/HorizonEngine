@@ -6,7 +6,6 @@
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/TransformHierarchy.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
@@ -301,9 +300,8 @@ TEST_CASE("Water obstacle: the extractor keeps a resting obstacle's band and bui
         TerrainComponent& tc = reg.get<TerrainComponent>(land);
         for (uint32_t z = 34; z <= 42; ++z)
             for (uint32_t x = 0; x < 65; ++x) tc.sculptHeights[static_cast<size_t>(z) * 65 + x] = 13.0f;
-        tc.dirty = true;
+        water::noteGroundChanged(tc, true);          // a sheet clipped against the ground has to follow it
     }
-    TerrainSystem::updateTerrains(world, cm);
     changed("ground raised");
 }
 
