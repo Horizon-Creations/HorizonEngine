@@ -5825,15 +5825,6 @@ namespace
 	  "(128 m and more) at a time, so much more ground than the near radius is computed in place: about a fifth more frame "
 	  "time for the ground. Turn it on when the ground right at the camera looks soft and the frame time allows it.",
 	  "", "rendering#performance" },
-	{ "Virtual Texture/Native near view", "Native near view",
-	  "Keeps the landscape's own material close to the camera. A page has a fixed ground resolution (the texel size), the "
-	  "material has its textures' resolution, which is far finer: from close up the pages are blurry whatever their level. "
-	  "With this on, every landscape chunk nearer than the distance where one finest-level texel covers one screen pixel draws "
-	  "its own material, and only the chunks beyond it are drawn from pages. That distance follows the texel size and the "
-	  "camera (about 290 m for 0.25 m texels on a 1080-pixel-high image); a finer texel size moves it closer and saves more.\n\n"
-	  "The price: the near chunks run the full material again, and its large texture arrays stay in memory. Off draws every "
-	  "chunk from pages. Applies at once.",
-	  "", "rendering#performance" },
 	{ "Virtual Texture/Pool size", "Pool size",
 	  "How many pages the pool holds, shared by every landscape: each page is 136 x 136 pixels in three layers, about "
 	  "0.22 MB, so 512 pages are 108 MB of video memory. A pool that is too small shows up on this page as a request "
@@ -5854,12 +5845,6 @@ namespace
 	  "How far around the camera the landscape is kept at the finest level, in metres. Beyond it coarser levels are used, "
 	  "four times fewer pages per step. A larger radius needs more pages (see the pool size) and paints more after a "
 	  "change; changes to it apply at once, without rebuilding anything.",
-	  "", "rendering#performance" },
-	{ "Virtual Texture/Activation radius", "Activation radius",
-	  "How near a landscape must be to the camera, measured to its edge, to be drawn from pages. A farther one keeps "
-	  "drawing its own material and holds no pages, so a world of many landscapes only pays for the ones around you. "
-	  "It is drawn from pages again once it comes back in range, from a slightly larger radius than it switched on at, so "
-	  "it does not flicker at the border. Applies at once.",
 	  "", "rendering#performance" },
 	{ "Virtual Texture/Pages per frame", "Pages per frame",
 	  "The most pages one frame may paint, over every landscape together: the budget that spreads a first fill or the "
@@ -8542,11 +8527,23 @@ namespace
 	  "away until the next bake. Only Auto Landscape materials are baked. "
 	  "Preferences decides whether this runs by itself.",
 	  "", "editor#landscape-mode" },
+	{ "Landscape/Convert to Tile World", "",
+	  "Moves this scene's landscape onto the tile world: its heights, painted layers "
+	  "and water are written into a tile pack (Content/Landscape/<scene>.hlp), and the "
+	  "landscape's entity draws from it with the same material. The tile world starts "
+	  "at (0, 0), so the whole scene moves with the ground and the camera follows; "
+	  "nothing changes place relative to the landscape. The scene is saved when the "
+	  "pack is done, and the scene as it was is kept beside it as "
+	  "<scene>.before-tiles.hescene. Needs a saved scene with one unrotated landscape.",
+	  "", "editor#landscape-mode" },
 	{ "Preferences/Content Browser/Far Landscape Bake", "",
-	  "When the editor bakes a landscape's far tiles. Off: only the export does. "
-	  "Manual: with Bake Far Landscape in Landscape Setup. Automatic: by itself, a "
-	  "few seconds after a landscape was last changed; the editor pauses for the "
-	  "length of the bake.",
+	  "When the editor bakes a landscape's far tiles, and the distant proxies of "
+	  "the streaming cells (Streaming tab). Off: only the export does. "
+	  "Manual: with Bake Far Landscape in Landscape Setup, Bake Far Image in Tile "
+	  "Landscape and Bake Cell Proxies in the Streaming tab. Automatic: by itself, a "
+	  "few seconds after a landscape was last changed, and for the cell proxies "
+	  "every few seconds a cell's file changed; the editor pauses for the "
+	  "length of a far landscape bake.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Ridges##mountain", "Mountain Ridges",
 	  "How much of the relief is ridged: sharp crests with V-shaped valleys "
@@ -8658,11 +8655,17 @@ namespace
 	{ "Tile Landscape/Choose Output...", "",
 	  "Picks the file the next build writes.",
 	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Tile Size", "",
+	  "The edge of one tile in the packs made below. 512 m is right for large worlds. Smaller tiles suit small worlds: a 300 m island is one mostly empty 512 m tile, or nine 128 m tiles. A pack keeps the tile size it was made with.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Vertex Spacing", "",
+	  "The distance between two height samples in the packs made below. 1 m has four times the vertices of 2 m, and 0.5 m sixteen times; a tile takes about 2 and 7 times the memory (the paint stays at 4 m) and about 2 and 5 times the disk. The two lines below show what a tile costs and how much of the memory budget the load radius takes. Paint, water and foliage stay at 4 m. A pack keeps the spacing it was made with.",
+	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Tiles X", "",
-	  "How many 512 m tiles the generated world has from west to east. 196 tiles are 100 km.",
+	  "How many tiles the generated world has from west to east. The line below the button shows the size in kilometres for the chosen Tile Size.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Tiles Z", "",
-	  "How many 512 m tiles the generated world has from north to south.",
+	  "How many tiles the generated world has from north to south.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Seed", "",
 	  "The same seed and size always give the same world.",
@@ -8674,13 +8677,19 @@ namespace
 	  "The height in metres between the lowest and the highest ground of the generated world.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/100 km World", "",
-	  "Sets Tiles X and Z to 196: a world a little over 100 km on a side. Generating it takes a few minutes and several gigabytes of disk.",
+	  "Sets Tiles X and Z so the world is a little over 100 km on a side (196 tiles of 512 m). Generating it took 9 minutes and 3.6 GB of disk at 2 m between vertices on a fast Mac, and 23 minutes and 5.8 GB at 1 m (the disk depends on how rough the ground is).",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Generate Procedural World", "",
 	  "Builds a pack from the engine's noise: mountains, valleys, and layer paint by height and slope. It runs in the background with a progress bar and can be cancelled. Good for tests and as a starting point.",
 	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Bake Far Image", "",
+	  "Bakes the image the ground beyond the loaded tiles is drawn with, from the tiles as you edited them: the same bake the "
+	  "export runs, only the regions whose tiles changed are painted again. It runs in the background, the editor goes on. The "
+	  "result is kept in the project's Saved folder, where the next export finds it, and shows at once. Preferences decides "
+	  "whether it runs by itself after an edit.",
+	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Migrate Terrain to Tiles", "",
-	  "Cuts the scene's Terrain (its sculpted heights and painted layers) into tiles and writes them as a pack. The Terrain's south-west corner lands at the pack's origin. Its water is not carried over. The Terrain stays in the scene; hide or delete it once the tile landscape looks right.",
+	  "Cuts the scene's Terrain (its sculpted heights and painted layers) into tiles and writes them as a pack. The tiles keep the vertices the Terrain has (2 m, 1 m or 0.5 m) and are as small as the Terrain needs: a 300 m island is nine 128 m tiles. Tile Size and Vertex Spacing above do not apply here. The Terrain's south-west corner lands at the pack's origin. Its water is not carried over. The Terrain stays in the scene; hide or delete it once the tile landscape looks right.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Metres per Pixel", "",
 	  "How far apart the height map's pixels are on the ground. A 4097 pixel picture at 2 m covers 8 km.",
@@ -8709,11 +8718,53 @@ namespace
 	{ "Tile Landscape/Stream Tiles", "",
 	  "On: only the tiles within Load Radius of the camera are in memory, and far ground is drawn from the coarse levels. Off: every tile of the world is loaded and kept, whatever the camera does; the far levels are there all the same, so the picture does not change. Off works for worlds of up to 1024 tiles (16 km a side at 512 m tiles), because each loaded tile is a layer of the GPU atlas; a larger world says so in the log and stays unloaded until streaming is on again.",
 	  "", "editor#landscape-mode" },
-	{ "Tile Landscape/Edit Tiles", "",
-	  "Arms a brush in the Scene viewport that sculpts and paints the tiles under the cursor. Hold the left button to work; each press is one stroke. The pack itself is never changed: edits are kept in a file beside it (<pack>.edits), shown by every editor and game that opens the pack, and baked into the shipped pack by an export.",
+	{ "Tile Landscape/Paint Group", "",
+	  "On a landscape with mixed texture groups: the group whose layer the Paint brush paints. A stroke makes the ground under it that group's and paints the chosen layer of it, so Forest and Mossy Rock is one pick here and one in Paint Layer.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Foliage Layer", "",
+	  "Which foliage the brush works on. A layer of the landscape's Foliage component has a mask of its own, so trees can be cleared where the grass stays. All Layers paints the one mask every layer shares.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Foliage Target Density", "",
+	  "The density the Foliage brush pulls the painted mask toward: 0 thins the foliage out until none is left, 1 lets all of it stand, a value between leaves that share. Holding Ctrl always grows the foliage back fully.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Shape", "",
+	  "How the drag marks the Mountain tool's area. Circle: press at the centre and drag out to the rim. Rectangle: press at one corner and drag to the opposite one; the mountain fills the ellipse inside it.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Seed", "",
+	  "The number the Mountain tool's shape is made from. The same drag with the same seed and settings gives the same mountain. It counts up by one after every mountain, so the next one differs; type a seed back in to repeat one.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/New Mountain Seed", "",
+	  "Picks a random seed for the next mountain.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Erase Water", "",
+	  "On: the Water brush takes water away instead of painting it. Holding Ctrl turns the brush around for one stroke either way.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Level from Ground", "",
+	  "On: a new lake's surface lies at the height of the ground where the stroke begins, plus the offset. Off: it lies at the height typed in Water Level. A stroke that begins on existing water always continues that water at its own level.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Level Offset", "",
+	  "How far above the ground under the stroke's first point a new lake's surface lies, in metres.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Level", "",
+	  "The height of a new lake's surface in metres, when the level is not taken from the ground.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Bed Slope", "",
+	  "How steeply the dug bed sinks from the shore: metres down per metre away from the water's edge, until Water Depth is reached.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Bed Roughness", "",
+	  "How uneven the dug bed is: the share of its depth that a fixed noise adds or takes. 0 is a smooth bed.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Close Water Bed on Erase", "",
+	  "On: erasing water also gives back the ground the brush dug under it, so no dry pit is left.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Flow From Slope", "",
+	  "When a stroke ends, the water it painted gets a current that runs downhill along the ground under it, faster the steeper that is. The current is stored in the body's Flow (Water Physics, below) and switches that body's Flow From Slope on.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Follows Slope", "",
+	  "On: a stroke that starts on dry ground paints a stream, one sheet that lies on the ground and runs down the hill with it in a channel it digs itself, instead of flat water at one level. For a pond or a lake turn it off.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Tile Brush", "",
-	  "What the brush does: Raise and Lower move the ground (Ctrl turns one into the other), Smooth evens it out, Flatten pulls it to the height where the stroke began, Paint Layer paints one of the twelve ground layers, Roughen adds small bumps, Ramp draws a straight slope from where the stroke began to the cursor, Mountain grows one mountain in the brush's circle with each click, Stamp places a heightmap as an entity that can be moved afterwards, Foliage Mask erases the foliage of every layer under the brush (Ctrl lets it grow back), Water paints a lake at the height of the ground where the stroke began, or continues the water under it (Ctrl erases).",
+	  "What the Sculpt brush does. Hold the left button in the viewport to work; each press is one stroke and one step of Undo. Raise and Lower move the ground (Ctrl turns one into the other), Smooth evens it out, Flatten pulls it to the height where the stroke began, Roughen adds small bumps, Ramp draws a straight slope from where the stroke began to the cursor, Mountain grows one mountain in the area a drag marks, Stamp places a heightmap as an entity that can be moved afterwards. The pack itself is never changed: edits are kept in a file beside it (<pack>.edits), shown by every editor and game that opens the pack, and baked into the shipped pack by an export.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Dig Water Bed", "",
 	  "On: the Water tool also lowers the ground under the water it paints, so the lake gets a bed instead of lying on the surface. The ground is edited like with the sculpt tools and is saved with the tile edits.",
@@ -8725,7 +8776,7 @@ namespace
 	  "How many metres a white pixel of the heightmap adds where the Stamp tool places it. Negative digs. The brush radius plus falloff is half the stamp's edge. Each click makes a Landscape Stamp entity: select it in the Scene mode to move, turn or scale the stamp later; an export bakes all stamps into the shipped landscape.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Mountain Height", "",
-	  "How high the Mountain tool's peak rises above the ground, in metres. Negative digs a basin. The brush radius is the mountain's foot, the falloff how softly it meets the ground; every click uses another seed, so no two mountains are alike.",
+	  "How high the Mountain tool's peak rises above the ground, in metres. Negative digs a basin. Drag in the viewport to mark the mountain's foot (its outline is shown on the ground); it grows when the button is let go. The brush falloff is how softly it meets the ground.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Mountain Ridges", "",
 	  "How much of the mountain's relief is ridged: sharp crests with V-shaped valleys between them. At 0 it is the round noise of a plain hill.",
@@ -8743,7 +8794,7 @@ namespace
 	  "How wide the level bench of a mountain path is, in metres.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Mountain Path Splines", "",
-	  "On: every path the Mountain tool cuts also becomes a Spline entity named Mountain Path that follows the trail. The splines are scene content with their own undo step; the ground is undone with Undo Stroke.",
+	  "On: every path the Mountain tool cuts also becomes a Spline entity named Mountain Path that follows the trail. One Undo takes the mountain and its splines back together.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Brush Radius", "",
 	  "The radius of full strength, in metres. Radius plus falloff can be about 950 m at most: the brush works on a block of up to 4 x 4 tiles around the cursor, and the ring turns red where no block holds it.",
@@ -8755,13 +8806,19 @@ namespace
 	  "How fast the brush works: metres a second times twenty for Raise and Lower, the share a second for Smooth and Paint Layer. A change smaller than half a height step (shown below the buttons) is lost, because a tile stores heights in 16 bit.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Paint Layer", "",
-	  "The ground layer the Paint Layer brush paints, 0 to 11. Layers 0 to 3 are the texture group's grass, dirt, rock and snow.",
+	  "The ground layer the Paint brush paints, by the name the landscape's material gives it (Auto is the automatic ground of a texture group; the next four are the group's own surfaces). A material without a Landscape Layer Blend node shows the twelve layers as numbers.",
 	  "", "editor#landscape-mode" },
-	{ "Tile Landscape/Undo Stroke", "",
-	  "Takes the last stroke back, all of its tiles at once. Up to 32 strokes are kept. This is the tile brush's own history, apart from the editor's undo.",
+	{ "Tile Landscape/Mix Texture Groups", "",
+	  "On: the Paint tab can paint any of the four texture groups on this landscape; the group it has now stays what every unpainted spot is. The groups' shares are stored in every tile, so switching it is a job over the whole pack with a progress line (Undo does not take it back). Off again drops the shares and the landscape looks like its one group.",
 	  "", "editor#landscape-mode" },
-	{ "Tile Landscape/Redo Stroke", "",
-	  "Brings back the stroke that Undo Stroke took away.",
+	{ "Tile Landscape/Fill World With Layer", "",
+	  "Covers the whole world with the picked layer: every tile of the pack is written again, with the edits so far in it. This is a job with a progress line, not a brush stroke, and Undo does not take it back. On a world with mixed texture groups the groups' shares stay.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Erase Foliage Everywhere", "",
+	  "Sets the picked foliage layer's mask to zero over the whole world (All Layers: the mask every layer shares), so nothing grows until it is painted back in. A job over every tile of the pack; Undo does not take it back.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Reset Foliage Mask", "",
+	  "Throws the picked foliage layer's painted mask away over the whole world, so the layer grows everywhere its rules allow again. A job over every tile of the pack; Undo does not take it back.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Save Tile Edits", "",
 	  "Writes the edited tiles to the file beside the pack. Saving the scene does the same.",
@@ -8984,7 +9041,8 @@ namespace
 	{ "Landscape/Clear All Water", "",
 	  "Removes every body of water from the landscape — painted ponds and "
 	  "spline lakes alike. The ground is not touched, and the grid resolution "
-	  "stays. One undo step.",
+	  "stays. One undo step. On a tile world it is a job over every tile of "
+	  "the pack (the water's cells are in the tiles) and Undo does not take it back.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Physics##wphys", "Water Physics",
 	  "What this body of water does to a body in it: it lifts the light ones, "
@@ -9314,21 +9372,7 @@ namespace
 	  "", "export#overview" },
 	{ "Export/Bake far landscape", "Bake far landscape",
 	  "Far terrain is drawn from a picture instead of from the landscape's material. "
-	  "For every Auto Landscape in an exported scene the export photographs each "
-	  "chunk from above in three views of its own material (albedo, normal, "
-	  "ambient occlusion + roughness) and ships them as three small textures and "
-	  "one simple material per chunk. The chunk's far levels of detail then draw "
-	  "that material: a few texture reads instead of the layer blend, the noise "
-	  "and the texture bombing. Near terrain keeps the real material. The picture "
-	  "is as sharp as the screen needs at the distance where the far level takes "
-	  "over, and coarser when it would not fit the budget below. The landscape's "
-	  "own parameters (a Material Instance's overrides, its static switches, "
-	  "painted layers) are what is photographed. A custom landscape material that "
-	  "is not an Auto Landscape is left as it is. The picture is taken by the "
-	  "editor's own renderer (Metal, OpenGL, Vulkan, D3D11 and D3D12 all hand back "
-	  "the material's colour without tonemap or post effects); a renderer that "
-	  "cannot makes the export say so and the far levels keep the real material. "
-	  "A Tile Landscape gets a far image too: one picture of the whole world, what "
+	  "A Tile Landscape gets a far image: one picture of the whole world, what "
 	  "its layer blend comes to, written into the shipped copy of its pack and read "
 	  "with one texture access for all ground beyond the streamed tiles. It is made "
 	  "in regions of 8 x 8 tiles and only the regions whose tiles changed since the "
@@ -9348,35 +9392,9 @@ namespace
 	  "the profile.",
 	  "", "export#overview" },
 	{ "Export/Far landscape budget (MB)", "Far landscape budget (MB)",
-	  "What all baked far-landscape textures of this export may cost once cooked "
-	  "(block-compressed, with mip levels), in megabytes. When the pictures the "
-	  "screen would want do not fit, every chunk's picture is halved in size until "
-	  "they do, down to 16 texels per chunk side; the export log says which "
-	  "landscapes were baked below what the screen wants. Saved in the profile.",
-	  "", "export#overview" },
-	{ "Export/Bake RVT base", "Bake RVT base",
-	  "Landscapes whose material has an RVT Write / RVT Read pair paint what sits "
-	  "before the Write node (layers, groups, texture bombing) into virtual texture "
-	  "pages while the game runs. For a landscape the game never edits that is the "
-	  "same work every run, so the export does it once: it photographs the pages' "
-	  "three layers (colour, normal, ambient occlusion + roughness) over the whole "
-	  "landscape and ships them as three textures. The game then paints its pages "
-	  "from those pictures and never builds the material's page graphs; the snow, "
-	  "sand, puddles and trails after the Read node stay a live shader. The pictures "
-	  "are as sharp as the live pages (0.25 m a texel) up to 4096 texels a side and "
-	  "the budget below, coarser beyond. They are only used when the landscape's "
-	  "ground and the material's page inputs are exactly what the export saw; the "
-	  "first sculpt or paint stroke, or a script that changes a parameter before the "
-	  "Write node, makes the game use the material's own graphs again. Needs the "
-	  "Runtime Virtual Texture switch on (Preferences > Rendering) and a landscape "
-	  "that is square, unrotated and unscaled. Saved in the profile.",
-	  "", "export#overview" },
-	{ "Export/RVT base budget (MB)", "RVT base budget (MB)",
-	  "What the baked RVT base pictures of all landscapes in this export may cost "
-	  "once cooked (block-compressed, with mip levels), in megabytes. When a "
-	  "landscape's picture does not fit, it is halved in size until it does; the "
-	  "export log says which landscapes were baked below the live pages' "
-	  "resolution. Saved in the profile.",
+	  "What the far image of a Tile Landscape may cost in the shipped pack, in "
+	  "megabytes. When the picture the screen would want does not fit, it is made "
+	  "coarser until it does. Saved in the profile.",
 	  "", "export#overview" },
 	{ "Export/Match the game's backend", "Match the game's backend",
 	  "Bake the precompiled material shaders for the one graphics backend the "
@@ -9513,6 +9531,16 @@ namespace
 	  "Loads every cell of a split scene back into it as ordinary entities and "
 	  "drops the cell list, so the scene is one piece again and everything in it "
 	  "can be edited. Split again when done. One undo step; save to keep it.",
+	  "", "editor#profiler" },
+	{ "Profiler/Bake Cell Proxies", "",
+	  "Bakes what Play and the game draw for a streaming cell that is not built: "
+	  "the static meshes of the cell merged into one simple mesh, coloured like "
+	  "the materials, drawn out to a few kilometres while the real objects stay "
+	  "unloaded. The file reading and the merge run on worker threads, the "
+	  "editor goes on. Only cells whose file changed are baked again; the result "
+	  "is kept in the project's Saved folder. A changed mesh or material is not "
+	  "seen: split again to bake those cells. Preferences > Far Landscape Bake "
+	  "decides whether this runs by itself.",
 	  "", "editor#profiler" },
 	{ "Profiler/Fit", "",
 	  "Resets the timeline's zoom and pan so the whole capture fits the view "

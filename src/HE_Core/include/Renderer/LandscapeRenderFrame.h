@@ -72,6 +72,11 @@ struct LandscapeRenderStatic
 	std::vector<uint16_t> patchIndices;
 	uint32_t quadrantFirst[4] = {};
 	uint32_t quadrantCount[4] = {};
+	// The skirts of a patch with LandscapeRenderPatch::skirt (HorizonScene/LandscapePatchMesh.h): an index buffer of its own, drawn
+	// after the grid's. Only a backend with Capabilities::landscapeSkirts is ever given such a patch.
+	std::vector<uint16_t> skirtIndices;
+	uint32_t skirtFirst[4] = {};
+	uint32_t skirtCount[4] = {};
 };
 
 struct LandscapeRenderPatch
@@ -84,6 +89,7 @@ struct LandscapeRenderPatch
 	float    x0 = 0.0f, z0 = 0.0f;                       // corner, origin-relative metres
 	float    size = 0.0f;
 	float    morphStart = 0.0f, morphEnd = 0.0f;
+	bool     skirt = false;                              // also draw skirtIndices (the same quadrants)
 };
 
 struct LandscapeRenderUpload
@@ -135,6 +141,44 @@ inline bool landscapePassesOn()
 {
 	const char* v = std::getenv("HE_LANDSCAPE_PASSES");
 	return !(v && *v == '0');
+}
+// The skirts on D3D11, D3D12, Vulkan and OpenGL: ONE index buffer, the grid's indices and the skirts' behind them (Metal keeps
+// two buffers). A skirt index is a vertex id from 4225 up, which the vertex shaders turn into a grid vertex a quarter cell lower.
+inline std::vector<uint16_t> landscapeIndicesWithSkirts(const LandscapeRenderStatic& w)
+{
+	std::vector<uint16_t> all = w.patchIndices;
+	all.insert(all.end(), w.skirtIndices.begin(), w.skirtIndices.end());
+	return all;
+}
+// The grid vertex buffer of the backends that have one (OpenGL, Vulkan: kLandscapeVS's aGrid), with the skirt vertices behind
+// the 65 x 65 grid in the order the skirt indices count them: vertex 4225 + line * 65 + t is the grid vertex (t, 32 line) for
+// the three lines along x, (32 (line - 3), t) for the three along z. A skirt vertex carries i + 128, which is how the shader
+// tells it from its grid vertex.
+inline std::vector<float> landscapeGridWithSkirts()
+{
+	constexpr int n = 65;
+	std::vector<float> grid;
+	grid.reserve(static_cast<size_t>(n * n + 6 * n) * 2);
+	for (int j = 0; j < n; ++j)
+		for (int i = 0; i < n; ++i) { grid.push_back(static_cast<float>(i)); grid.push_back(static_cast<float>(j)); }
+	for (int line = 0; line < 6; ++line)
+		for (int t = 0; t < n; ++t)
+		{
+			grid.push_back(static_cast<float>((line < 3 ? t : 32 * (line - 3)) + 128));
+			grid.push_back(static_cast<float>(line < 3 ? 32 * line : t));
+		}
+	return grid;
+}
+// Calls draw(indexCount, firstIndex) for the skirts of `p` in that joined buffer, after its grid was drawn (the same quadrants).
+// HE_LANDSCAPE_SKIRTS=0 draws none (landscape_gpu_check's control; read per call, the check flips it between two frames).
+template <typename Draw>
+inline void forEachLandscapeSkirt(const LandscapeRenderStatic& w, const LandscapeRenderPatch& p, Draw&& draw)
+{
+	if (!p.skirt || w.skirtIndices.empty()) return;
+	if (const char* v = std::getenv("HE_LANDSCAPE_SKIRTS"); v && *v == '0') return;
+	for (int q = 0; q < 4; ++q)
+		if ((p.quadrants & (1 << q)) && w.skirtCount[q] != 0)
+			draw(w.skirtCount[q], static_cast<uint32_t>(w.patchIndices.size()) + w.skirtFirst[q]);
 }
 // Passes of the ground that were written without a machine to run them (docs/landscape-world-scale-windows-handoff-2026-11-21.md,
 // section 8). Each is ON by default on the platform where it can run and be judged, and off where it cannot or was seen not to

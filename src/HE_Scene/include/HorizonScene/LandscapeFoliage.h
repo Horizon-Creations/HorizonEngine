@@ -83,6 +83,7 @@ public:
 	std::shared_ptr<const FoliageStore> storeOf(LandscapeTileKey tile, size_t layer) const;
 	void draws(std::vector<LandscapeFoliageDraw>& out) const;
 	const LandscapeFoliageStats& stats() const { return m_stats; }
+	const LandscapeFoliageConfig& config() const { return m_config; }
 	void clear();
 
 private:

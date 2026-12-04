@@ -109,9 +109,13 @@ public:
 	// The pool is three BGRA8 texture2d_array (the format of the viewport target a page is drawn into, so the page goes in with
 	// a plain blit; BaseColor is read through an sRGB view), the tables one R32Uint mipmapped texture per consumer material.
 	bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;
+	bool  GrowRvtPoolSlots(uint32_t slots) override;
+	uint32_t RvtPageRendersInFlight() const override { return m_rvtPagesInFlight->load(); }
 	void  DestroyRvtPool() override;
 	bool  ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_t>& rgba) override;
 	bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
+	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
 	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
 	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
@@ -119,6 +123,8 @@ public:
 	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
 	{ m_tileRvtConsumer = consumerMaterial; m_tileRvtMin = minXZ; m_tileRvtMax = maxXZ; m_tileRvtNearM = nativeNearM; }
+	void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
+	{ m_tileRvtFarConsumer = consumerMaterial; m_tileRvtFarMin = minXZ; m_tileRvtFarMax = maxXZ; }
 	void  SetSceneVisible(bool visible) override { m_sceneHidden = !visible; }
 	bool  m_sceneHidden = false;   // SetSceneVisible: the offscreen viewport is not shown this frame, its scene passes are skipped
 	bool  ReadRvtFeedback(std::vector<uint32_t>& keys) override;
@@ -693,26 +699,52 @@ private:
 	// tables per consumer material, the per-landscape material swap, and the inert defaults bound while a draw has no table.
 	void*    m_rvtPool[3]        = { nullptr, nullptr, nullptr };   // id<MTLTexture> 2D array, BGRA8Unorm, PixelFormatView
 	void*    m_rvtPoolAlbedoSrgb = nullptr;                         // id<MTLTexture> view of m_rvtPool[0] as BGRA8Unorm_sRGB
+	// Page copies committed and not completed (shared: a completion handler may run after the renderer is gone).
+	std::shared_ptr<std::atomic<uint32_t>> m_rvtPagesInFlight = std::make_shared<std::atomic<uint32_t>>(0);
+	void CountRvtPageInFlight(void* commandBuffer);   // id<MTLCommandBuffer> of a page's copy, before its commit
 	uint32_t m_rvtSlots = 0, m_rvtPagePx = 0;   // the manager's slot count (the most pages that can be resident) and the page size
 	uint32_t m_rvtAllocSlots = 0;               // HOT slices the three BGRA arrays hold: they start small and grow with the pages in use
 	bool     m_rvtPack = false;              // layers 1 and 2 are RG8 (normal x and z, surface R and G): a compute copy writes the page, 8 bytes per texel instead of 12
 	void*    m_rvtPackPso = nullptr;         // id<MTLComputePipelineState> of that copy, built on first use
+	// A page's picture goes from the scene pass straight into its pool slice (EncodeFrame, after the scene): what
+	// RenderSceneImage asks for (dst null: not this frame) and whether the frame did it.
+	void*    m_rvtStorePso = nullptr;        // id<MTLComputePipelineState>, built on first use
+	void*    m_rvtStoreDst = nullptr;        // the pool array (not retained), for this capture only
+	uint32_t m_rvtStoreSlice = 0, m_rvtStoreMode = 0;   // mode 0 colour (all channels), 1 normal (x, z), 2 surface (R, G)
+	bool     m_rvtStoreDone = false;
 	uint32_t RvtLayerChannels(int layer) const override;
 	bool     GrowRvtPool(uint32_t needHot);
 	// A page's slot (what the manager hands out) is NOT its slice any more (step 6j): a page that has not been painted for a
 	// while is block-compressed (ASTC 4x4) into the COLD arrays, slice = slot, and its hot slice goes back to a small free list;
 	// the table the shader reads is the manager's table with every entry rewritten to say which array and which slice.
-	// tex: id<MTLTexture> R32Uint with mips, the ring entry written last; src: the manager's table as given; dirty: src changed since
-	// tex was made (uploaded by the next real frame, UpdateRvtCold step 4, so a table set several times a frame is written once).
-	// ring: kRvtTableRing private textures written in turn; staging: the shared buffer the entries are copied from, reused once the GPU
-	// has done its last copy (stagingDone), else replaced (UploadRvtTable).
-	static constexpr int kRvtTableRing = 4;
+	// tex: id<MTLTexture> R32Uint with mips, ONE texture, owned, updated in place: an upload is a blit in its own command buffer
+	// on the renderer's one queue, so it runs after every frame committed before it and before the frame that follows (a ring
+	// of four textures written in turn held each change four times, in work and in memory). src: the manager's table as given.
+	// What tex lacks is `pending` (or everything, `whole`); `changed` says something was noted since the last upload, and the
+	// next real frame uploads then (UpdateRvtCold step 4), once however often the table was touched.
+	// staging: shared buffers the entries are copied from, used in turn; one is reused once the GPU has done its last copy
+	// (stagingDone), else replaced (UploadRvtTable).
+	static constexpr int kRvtTableStaging = 4;
 	struct RvtTable
 	{
-		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src; uint64_t stateVer = 0; bool dirty = false;
-		void* ring[kRvtTableRing] = {}; int ringNext = 0;
-		void* staging = nullptr; std::shared_ptr<std::atomic<bool>> stagingDone;
+		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src;
+		void* staging[kRvtTableStaging] = {}; std::shared_ptr<std::atomic<bool>> stagingDone[kRvtTableStaging]; int stagingNext = 0;
+		// A root is an entry and the entries under it at the finer mips: a changed page's subtree (UpdateRvtPageTable), or a
+		// page whose slot went hot or cold (NoteRvtSlotState). Kept without repeats: a root under a pending one is not added,
+		// the pending ones under a new one go.
+		struct Root { uint8_t mip; uint16_t x, y; };
+		std::vector<Root> pending;
+		bool whole = true, changed = false;
+		std::vector<uint32_t> shadow;   // HE_RVT_TABLE_VERIFY=1 only: what the texture holds
+		void noteWhole() { whole = changed = true; pending.clear(); }
+		void noteRoot(int mip, int x, int y);
 	};
+	// Which entry of which table is each pool slot's own page (set as the tables are updated): a slot that changes between hot
+	// and cold changes that entry and the ones falling back to it. Unknown: every table is written whole.
+	struct RvtSlotAt { HE::UUID table{}; uint8_t mip = 0; uint16_t x = 0, y = 0; bool known = false; };
+	std::vector<RvtSlotAt> m_rvtSlotAt;
+	void NoteRvtSlotState(uint32_t slot);
+	void IndexRvtTableSlots(const HE::UUID& consumer, const RvtTable& t);   // after a table was set as a whole
 	void RetireRvtTable(RvtTable& t);   // its textures and buffers, released once no frame in flight can use them
 	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;
 	bool     m_rvtColdOn = false;                  // ASTC cold pool in use (Apple GPU, encoder present, HE_RVT_COLD != 0)
@@ -724,7 +756,6 @@ private:
 	std::vector<uint32_t> m_rvtSlotVer;            // per slot: bumped by every paint (an encode of an older picture is dropped)
 	std::vector<uint64_t> m_rvtSlotPainted;        // per slot: m_rvtRealFrames at its last paint
 	std::vector<uint32_t> m_rvtHotFree;            // hot slices not in use
-	uint64_t m_rvtStateVer = 1;                    // bumped when a slot changes between hot and cold, tables are re-uploaded
 	uint64_t m_rvtRealFrames = 0;
 	double   m_rvtNextShrinkAt = 0.0, m_rvtNextColdLogAt = 0.0;
 	struct RvtColdWork;                            // the encoder thread and the readbacks in flight (MetalRenderer.mm)
@@ -1663,6 +1694,8 @@ private:
 	uint32_t m_viewportReqH    = 0;
 	void*    m_viewportColor   = nullptr; // id<MTLTexture> (retained), doubles as ImTextureID
 	void*    m_viewportDepth   = nullptr; // id<MTLTexture> (retained)
+	void*    m_rvtPageColor    = nullptr; // the pair virtual texture pages are drawn into, one after the other (RenderSceneImage)
+	void*    m_rvtPageDepth    = nullptr;
 	// Set for the one EncodeFrame RenderSceneImage drives: the scene goes into
 	// the offscreen target as always, but the swapchain pass (drawable, ImGui
 	// overlay, present) is skipped — a still on request must not flash a black
@@ -1758,8 +1791,15 @@ private:
 	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
 	float      m_tileRvtNearM = 0.0f;   // patches nearer than this keep the ground's own material (native near view)
 	bool TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside);
+	// SetRvtTileGroundFar: the second tier. Of the patches the first left, those wholly inside this rectangle (no near view here).
+	HE::UUID   m_tileRvtFarConsumer{};
+	glm::dvec2 m_tileRvtFarMin{ 0.0 }, m_tileRvtFarMax{ 0.0 };
+	bool TakeRvtTilePatchesFar(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside);
 	GpuMesh  m_giLandMesh;                       // the tile landscape's GI height clipmap as a mesh with its BLAS (EncodeGIAccelBuild)
 	uint64_t m_giLandMeshVersion = 0;            // GiHeightfield::version it was made from
+	GpuMesh  m_giLandFarMesh;                    // the ground past the clipmap (RenderWorld::tileLandscapeFar), the clipmap's rectangle cut out
+	uint64_t m_giLandFarVersion = 0;             // the far field's version and the clipmap's (the hole) it was made from
+	uint64_t m_giLandFarHole = 0;
 	HE::UUID m_landscapeMaterialLoadTried{};     // the group material this renderer tried to load from its path
 	bool EnsureLandscape();
 	static constexpr int kLandscapePassKinds = 5;   // shadow, GI pre-pass, SSAO position, SSAO position + normal + depth, velocity

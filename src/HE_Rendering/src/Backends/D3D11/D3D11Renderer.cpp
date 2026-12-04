@@ -1720,6 +1720,7 @@ struct D3D11RendererImpl
         uint32_t                         side = 0, mips = 0;
         std::vector<std::vector<uint32_t>> src;
         uint64_t                            stateVer = 0;
+        std::vector<uint32_t>               mapped;   // uploadRvtTable's rewrite of the largest mip, kept: a 100 km table's is 16 MB
     };
     std::unordered_map<HE::UUID, RvtTable> rvtTables;
     // ── Cold pages (Thema 333 step 9, counterpart of Metal 6j): a page not repainted for HE_RVT_COLD_AFTER real frames is
@@ -8204,6 +8205,7 @@ void D3D11Renderer::DrawScene(int width, int height)
     {
         if (!p.landscapeFrameLive) return;
         D3D11Landscape::Shading sh;
+        sh.noFarImage = m_editorCamera.rvtTileGround;
         sh.sunDir = glm::normalize(p.m_renderWorld.sunDirection);
         sh.ambient = p.m_renderWorld.ambient;
         for (const LightData& l : p.m_renderWorld.lights)
@@ -9432,7 +9434,8 @@ void D3D11Renderer::DrawScene(int width, int height)
                             // blocks and images (D3D11Landscape::drawPatches); the index buffer it leaves is replaced by the
                             // next draw, the rest by the restore below.
                             uploadMatDraw(viewProj, glm::mat4(1.0f));
-                            lsDrawn = p.landscape.drawPatches(ctx, *lsDraw, viewProj);
+                            // (no far image in a page of the ground or in the ground image it is baked from)
+                            lsDrawn = p.landscape.drawPatches(ctx, *lsDraw, viewProj, /*farImage=*/!m_editorCamera.rvtTileGround);
                         }
                         else if (shInst && shInst->vs && shInst->ps && shInst->il
                             && SUCCEEDED(ctx->Map(p.m_matInstVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &im)))
@@ -9639,20 +9642,32 @@ void D3D11Renderer::DrawScene(int width, int height)
                 lsDraw = nullptr;
                 return lsDrawn;
             };
+            // The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the
+            // view drawn on the whole ground, never from the pages or the far image itself.
+            const bool groundImage = !page && m_editorCamera.rvtTileGround;
             // What is drawn: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived material
             // where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
-            const HE::UUID own = page ? m_editorCamera.rvtMaterial
+            const HE::UUID own = (page || groundImage) ? m_editorCamera.rvtMaterial
                                : p.m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? p.m_renderWorld.tileLandscapeMaterial : lf.materialId;
             // Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which
             // reads the pages; when the consumer's variant does not build they go back to the ground's own material.
             HE::LandscapeRenderFrame rest = lf, paged = lf;
             paged.patches.clear();
             bool any = false;
-            if (!page && m_tileRvtConsumer != HE::UUID{} && p.rvtPoolSRV[0] && p.rvtTables.count(m_tileRvtConsumer))
+            if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && p.rvtPoolSRV[0] && p.rvtTables.count(m_tileRvtConsumer))
             {
                 HE::splitRvtTilePatches(rest, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, paged.patches);
                 if (drawWith(m_tileRvtConsumer, paged)) any = true;
                 else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
+            }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && p.rvtPoolSRV[0] && p.rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = lf;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
             }
             if (drawWith(own, rest)) any = true;
             gbufferPass = wasGBuffer;
@@ -10732,6 +10747,9 @@ IRenderer::Capabilities D3D11Renderer::GetCapabilities() const
     c.landscapeCoarseRevision   = true;   // D3D11Landscape.cpp: new coarse and far images, the atlas stays
     c.landscapeMaterial         = m_impl->m_matReady;   // drawDC with lsDraw: the ground through its material's landscape variant
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // D3D11Landscape::draw / drawPatches (forEachLandscapeSkirt)
+    c.landscapeGroundImage      = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial)
     // Froxel volumetric fog (Thema 225 step 8): Inject/Integrate/Apply compiled and
     // the HeFogVol/dummy resources built at Initialize. False leaves the analytic
     // height-fog (applyFog/uFog) running everywhere, byte-identical to before.
@@ -11086,23 +11104,25 @@ static uint32_t rvtHotFor(D3D11RendererImpl& p, uint32_t slot)
 // by slot). D3D11's single immediate context orders a CPU UpdateSubresource against later draws in the same context
 // correctly by itself (unlike Metal's parallel command buffers), so — unlike MetalRenderer::UploadRvtTable — this
 // updates the EXISTING texture in place; no new texture/no tear to guard against here.
+// The manager sets its table once a frame while pages arrive, and a 100 km volume's is 2048^2 entries plus mips: the rewrite
+// looks each slot up once (not a branch chain per entry) into a buffer the table keeps, not a fresh 16 MB one per call (6.5 ->
+// 5.2 ms a frame in a flight over the 100 km test world, 27.11.; the rewrite itself is ~3 ms of it, the copy ~1).
 static void uploadRvtTable(D3D11RendererImpl& p, D3D11RendererImpl::RvtTable& t)
 {
     if (t.src.empty() || !t.tex) return;
-    std::vector<uint32_t> mapped;
+    std::vector<uint32_t> slotMap(p.rvtSlots);
+    for (uint32_t s = 0; s < p.rvtSlots; ++s)
+        slotMap[s] = p.rvtSlotCold[s] ? (0x800000u | s) : p.rvtSlotHot[s] >= 0 ? uint32_t(p.rvtSlotHot[s]) : 0xFFFFFFFFu;
+    std::vector<uint32_t>& mapped = t.mapped;
     for (size_t m = 0; m < t.src.size(); ++m)
     {
         const std::vector<uint32_t>& in = t.src[m];
         mapped.resize(in.size());
         for (size_t i = 0; i < in.size(); ++i)
         {
-            const uint32_t e = in[i];
-            if (e == 0xFFFFFFFFu) { mapped[i] = e; continue; }
-            const uint32_t slot = e & 0xFFFFFFu, eff = e >> 24;
-            if (slot >= p.rvtSlots)               mapped[i] = 0xFFFFFFFFu;
-            else if (p.rvtSlotCold[slot])         mapped[i] = (eff << 24) | 0x800000u | slot;
-            else if (p.rvtSlotHot[slot] >= 0)     mapped[i] = (eff << 24) | uint32_t(p.rvtSlotHot[slot]);
-            else                                   mapped[i] = 0xFFFFFFFFu;   // never painted here: no page
+            const uint32_t e = in[i], slot = e & 0xFFFFFFu;
+            const uint32_t to = (e == 0xFFFFFFFFu || slot >= p.rvtSlots) ? 0xFFFFFFFFu : slotMap[slot];
+            mapped[i] = to == 0xFFFFFFFFu ? to : (e & 0xFF000000u) | to;   // never painted here: no page
         }
         const uint32_t ms = t.side >> m;
         p.context->UpdateSubresource(t.tex.Get(), static_cast<UINT>(m), nullptr, mapped.data(), ms * sizeof(uint32_t), 0);

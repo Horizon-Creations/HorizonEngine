@@ -4,6 +4,7 @@
 #include <Math/Math.h>
 #include <entt/entt.hpp>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 class HorizonWorld;
@@ -101,6 +102,7 @@ namespace HE::water
         {
             entt::entity            entity = entt::null;
             const TerrainComponent* tc     = nullptr;
+            std::shared_ptr<const TerrainComponent> keep;   // a tile world's water region (shared, immutable); null for a landscape entity
             glm::mat4               localToWorld{ 1.0f };
             glm::mat4               worldToLocal{ 1.0f };
             glm::mat3               rotation{ 1.0f };   // localToWorld's turn, scale removed (for the current)

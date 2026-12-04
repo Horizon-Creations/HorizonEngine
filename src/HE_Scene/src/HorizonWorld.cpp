@@ -3,7 +3,7 @@
 #include "HorizonScene/Components/EnvironmentComponent.h"
 #include "HorizonScene/Components/WeatherComponent.h"
 #include "HorizonScene/Components/TerrainComponent.h"
-#include "HorizonScene/Components/TerrainChunkComponent.h"
+#include "HorizonScene/Components/LandscapeGenerated.h"
 #include "HorizonScene/Components/EnvironmentLightComponent.h"
 #include "HorizonScene/Components/LightComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
@@ -288,13 +288,11 @@ void HorizonWorld::syncEnvironmentLights()
 
 void HorizonWorld::purgeOrphanedGeneratedEntities()
 {
-    // Terrain chunks are runtime output: the TerrainSystem finds them through
-    // TerrainChunkComponent, which is never serialised. A chunk that came back from
-    // a scene file has lost that component, so the system neither updates nor
-    // deletes it — it just sits there as a frozen second copy of the landscape
-    // (stale mesh, stale heights) on top of the real, regenerated one. They only
-    // ever got into a file via subtree serialisation walking a terrain's children;
-    // delete them so the terrain rebuilds clean.
+    // The single landscape's chunks and water sheets were runtime output, never
+    // serialised on purpose. Some got into a scene file anyway (subtree
+    // serialisation walking a terrain's children) and come back as plain mesh
+    // entities: a frozen copy of the ground under the tile landscape the scene is
+    // converted to. Delete them.
     std::vector<Entity> ghosts;
     for (auto [te, tc] : m_registry.view<TerrainComponent>().each())
     {
@@ -304,15 +302,15 @@ void HorizonWorld::purgeOrphanedGeneratedEntities()
         for (Entity child : hier->children)
         {
             if (!m_registry.valid(child)) continue;
-            if (HE::isTerrainGenerated(m_registry, child)) continue; // live chunk or water surface
+            if (HE::isTerrainGenerated(m_registry, child)) continue; // a live water surface
             const auto* n = m_registry.try_get<NameComponent>(child);
             if (n && (n->name == "TerrainChunk" || n->name == "WaterSurface"))
                 ghosts.push_back(child);
         }
     }
     if (ghosts.empty()) return;
-    HE_LOG_WARN(Scene, "Scene repair: removed %zu orphaned terrain chunk(s) from the "
-                       "scene file (they are regenerated from the TerrainComponent).",
+    HE_LOG_WARN(Scene, "Scene repair: removed %zu orphaned terrain chunk(s) or water sheet(s) "
+                       "that a scene file should never have held.",
                 ghosts.size());
     for (Entity e : ghosts)
         if (m_registry.valid(e)) destroyRecursive(e);

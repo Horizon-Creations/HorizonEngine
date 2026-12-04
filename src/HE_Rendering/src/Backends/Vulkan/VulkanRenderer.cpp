@@ -35,6 +35,7 @@
 #include <Backends/Vulkan/VulkanLandscape.h> // the world-scale landscape (Thema 326)
 #include <Diagnostics/Profiler.h>   // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <HorizonRendering/ClipSpace.h>
+#include <HorizonRendering/FarOriginPrecision.h> // HE::setResolveCameraRelative, landscapeCasterDepthBias
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RvtTilePatches.h>   // the tile ground's patches a virtual texture's consumer serves
@@ -1930,6 +1931,11 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     c.supportsRawCapture        = m_postFxReady;   // RenderSceneImage's rawOutput rides the tonemap pass
     c.supportsRvt               = m_postFxReady && m_matReady && m_matRvt;   // a page is that raw capture copied into the pool
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;      // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // VulkanLandscape's draw loop (forEachLandscapeSkirt)
+    // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial). Shown on an RTX 4070: its bake is
+    // D3D11's to one level. (MoltenVK's sixteen samplers leave no room for RVT, so a Mac has no landscapeRvt on Vulkan.)
+    c.landscapeGroundImage      = c.landscapeRvt;
     return c;
 }
 
@@ -4303,7 +4309,7 @@ void VulkanRenderer::createMaterialResources()
         // shaders declares them as textures), so they count against the device's sampled IMAGES per stage, of which there are
         // plenty, and not against its samplers, where a material is at the limit on a device with Metal's sixteen.
         const uint32_t maxSamplers = props.limits.maxPerStageDescriptorSampledImages;
-        uint32_t fragSamplers = 7;
+        uint32_t fragSamplers = 8;
         for (uint32_t i = 0; i < nb; ++i)
             if (b[i].descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (b[i].stageFlags & VK_SHADER_STAGE_FRAGMENT_BIT)) ++fragSamplers;
         if (fragSamplers <= maxSamplers)
@@ -4320,6 +4326,7 @@ void VulkanRenderer::createMaterialResources()
             for (uint32_t k = 52; k <= 57; ++k) add(k, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, F);
             add(59, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, V);
             add(60, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, V);
+            add(62, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, F);   // the baked far image (HE_LS_FAR): no sampler either, filtered by hand (heLsFarRead)
             VkDescriptorSetLayoutCreateInfo lci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
             lci.bindingCount = static_cast<uint32_t>(lb.size());
             lci.pBindings    = lb.data();
@@ -4375,7 +4382,7 @@ void VulkanRenderer::createMaterialResources()
             { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          countOf(DescKind::SampledImage)         * k_matMaxDraws }, // b10-b13,b15-b18,b31-b33
             { VK_DESCRIPTOR_TYPE_SAMPLER,                countOf(DescKind::Sampler)              * k_matMaxDraws }, // b48,b49 (the shared samplers)
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         countOf(DescKind::StorageBuffer)        * k_matMaxDraws }, // b24-b26 (cluster lists)
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          9 * 8 },   // the tile landscape's nine images (m_lsMatSetLayout), a few sets a frame
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          10 * 8 },   // the tile landscape's nine images and its far image (m_lsMatSetLayout), a few sets a frame
         };
         VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dpci.maxSets       = k_matMaxDraws;
@@ -10954,7 +10961,18 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
         if (vi < m_landscapeShadowFrames.size())
-            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], clip);
+        {
+            // The ground's own caster bias in the sun's cascades (FarOriginPrecision.h), as a shift of the cascade's clip depth
+            // (an orthographic cascade's depth is linear: the same shift everywhere, whatever the map's format). Four times
+            // the measured one: on an RTX 4070 the ground beyond 32 km from the origin drew a black lattice of its own
+            // shadow with it (dark ground pixels at 25 / 50 / 90 km: 0 / 6 969 / 15 124; twice the bias 1 411 at 50 km;
+            // four times 0 at 50 and at 90 km).
+            constexpr float kGroundCasterBias = 4.0f;
+            glm::mat4 groundClip = clip;
+            if (vi < static_cast<size_t>(nCascades))
+                groundClip = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, kGroundCasterBias * HE::landscapeCasterClipBias(m_shadowSettings.slopeBias, static_cast<int>(vi)))) * clip;
+            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], groundClip);
+        }
     };
 
     // One depth render per cascade into its own array layer. Each cascade
@@ -12415,6 +12433,7 @@ void VulkanRenderer::landscapeDraw(VkCommandBuffer cmd, uint32_t width, uint32_t
 {
     if (!m_landscapeFrameLive || !m_landscape || !m_landscape->ready() || !m_landscapeFrame.world) return;
     HE::VulkanLandscape::Shading sh;
+    sh.noFarImage = m_editorCamera.rvtTileGround;
     // The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
     sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
     sh.ambient = m_renderWorld.ambient;
@@ -13195,7 +13214,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
                             for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
                                 texPII[k] = { worldSampler(), heTexP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            VkWriteDescriptorSet w[HE::vkmat::kBindingCount + 10]{};   // + the landscape's rows (lsDraw)
+                            VkWriteDescriptorSet w[HE::vkmat::kBindingCount + 11]{};   // + the landscape's rows (lsDraw): block, nine images, far image
                             auto wr = [&](int idx, uint32_t binding, VkDescriptorType type,
                                           const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii) {
                                 w[idx].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -13395,7 +13414,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             // The landscape's rows (m_lsMatSetLayout): its numbers, the slot table, the tile and coarse
                             // weight pages for the fragment, the tile and coarse heights for the vertex stage. Nearest,
                             // every one: they are read with texelFetch.
-                            VkDescriptorImageInfo lsII[9]{};
+                            VkDescriptorImageInfo lsII[9]{}, lsFarII{};
                             if (lsDraw)
                             {
                                 const VkImageView lsViews[9] = { lsImages.table, lsImages.weights[0], lsImages.weights[1], lsImages.weights[2],
@@ -13408,6 +13427,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     lsII[k] = { VK_NULL_HANDLE, lsViews[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                                     wr(static_cast<int>(nWrites++), lsBind[k], VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &lsII[k]);
                                 }
+                                lsFarII = { VK_NULL_HANDLE, lsImages.farAlbedo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                                wr(static_cast<int>(nWrites++), 62, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &lsFarII);
                             }
                             // Key = everything the writes name (FNV-1a over binding, type and the
                             // handles/ranges), so a changed texture, AO/GI view or cluster buffer gets
@@ -13631,7 +13652,11 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 if (!m_contentManager->resolveMaterialRef(m_landscapeFrame.materialId, m_landscapeFrame.materialPath))
                     m_contentManager->loadAsset(m_landscapeFrame.materialPath);
             }
-            if (!m_landscape->materialImages(m_currentFrame, m_landscapeFrame, m_landscapeViewProj, lsImages)) return false;
+            // The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the view
+            // drawn on the whole ground, never from the pages; and no far image in it or in a page of the ground.
+            const bool groundImage = !page && m_editorCamera.rvtTileGround;
+            if (!m_landscape->materialImages(m_currentFrame, m_landscapeFrame, m_landscapeViewProj, lsImages, /*farImage=*/!m_editorCamera.rvtTileGround))
+                return false;
             const bool gb = gbufferPass;
             gbufferPass = gbuffer;
             const auto drawWith = [&](const HE::UUID& material, const HE::LandscapeRenderFrame& frame) -> bool
@@ -13647,18 +13672,27 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             };
             // What is drawn: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived material
             // where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
-            const HE::UUID own = page ? m_editorCamera.rvtMaterial
+            const HE::UUID own = (page || groundImage) ? m_editorCamera.rvtMaterial
                                : m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? m_renderWorld.tileLandscapeMaterial : m_landscapeFrame.materialId;
             // Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which
             // reads the pages; when the consumer's variant does not build they go back to the ground's own material.
             HE::LandscapeRenderFrame rest = m_landscapeFrame, paged = m_landscapeFrame;
             paged.patches.clear();
             bool any = false;
-            if (!page && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtConsumer))
+            if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtConsumer))
             {
                 HE::splitRvtTilePatches(rest, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, paged.patches);
                 if (drawWith(m_tileRvtConsumer, paged)) any = true;
                 else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
+            }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = m_landscapeFrame;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
             }
             if (drawWith(own, rest)) any = true;
             gbufferPass = gb;
@@ -13779,8 +13813,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 // so its inverse maps Vulkan NDC straight back. The decal pass's
                 // convention: gl_FragCoord.y counts down and so does Vulkan's NDC
                 // y (+1), depth already 0..1 (scale 1, bias 0).
-                const glm::mat4 invViewProj = glm::inverse(viewProj);
-                std::memcpy(ru.invViewProj, &invViewProj[0][0], 16 * sizeof(float));
+                HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // see FarOriginPrecision.h
                 ru.depthParams[0] = 1.0f;
                 ru.depthParams[1] = 1.0f;
                 ru.depthParams[2] = 0.0f;

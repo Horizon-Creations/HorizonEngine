@@ -364,3 +364,97 @@ TEST_CASE("landscape quadtree: with the store's disc loaded, neighbouring levels
 	CHECK(worstFit <= 1);
 	CHECK(worstShort >= 1);
 }
+
+// ── Flat ground stays coarse (topic 355) ─────────────────────────────────────────────────────────
+namespace
+{
+// A square of the world, on the lattice of level 3, whose ground is flat: every node inside it adds nothing to its parent.
+constexpr double kFlatX0 = 40.0 * 1024.0, kFlatZ0 = 44.0 * 1024.0, kFlatSize = 8.0 * 1024.0;
+bool flatNode(const LandscapeQuadtreeConfig& cfg, int level, int ix, int iz)
+{
+	const double s = cfg.patchSize(level), x0 = ix * s, z0 = iz * s;
+	return x0 >= kFlatX0 && z0 >= kFlatZ0 && x0 + s <= kFlatX0 + kFlatSize && z0 + s <= kFlatZ0 + kFlatSize;
+}
+} // namespace
+
+TEST_CASE("landscape quadtree: nothing is flat = the selection it always was")
+{
+	const LandscapeQuadtreeConfig cfg = defaultConfig();
+	const glm::dvec3 cam(kFlatX0 + 3000.0, 180.0, kFlatZ0 + 2500.0);
+	const auto plain = selectLandscapePatches(cfg, cam);
+	const auto asked = selectLandscapePatches(cfg, cam, nullptr, {}, [](int, int, int) { return false; });
+	REQUIRE(plain.size() == asked.size());
+	for (size_t i = 0; i < plain.size(); ++i)
+	{
+		CHECK(plain[i].level == asked[i].level);
+		CHECK(plain[i].ix == asked[i].ix);
+		CHECK(plain[i].iz == asked[i].iz);
+		CHECK(plain[i].quadrants == asked[i].quadrants);
+		CHECK_FALSE(asked[i].flat);
+		CHECK_FALSE(asked[i].skirt);
+	}
+}
+
+TEST_CASE("landscape quadtree: flat ground is drawn at the tile level from every distance, and the world is still covered once")
+{
+	const LandscapeQuadtreeConfig cfg = defaultConfig();
+	const LandscapeNodeFlat flat = [&](int level, int ix, int iz) { return flatNode(cfg, level, ix, iz); };
+	std::mt19937 rng(23);
+	std::uniform_real_distribution<double> off(-3000.0, kFlatSize + 3000.0), height(20.0, 1500.0), u(0.0, 1.0);
+	size_t flats = 0, skirtsBeside = 0;
+	for (int round = 0; round < 10; ++round)
+	{
+		const glm::dvec3 cam(kFlatX0 + off(rng), height(rng), kFlatZ0 + off(rng));
+		const auto patches = selectLandscapePatches(cfg, cam, nullptr, {}, flat);
+		const auto rects = rectsOf(cfg, patches);
+		for (int k = 0; k < 4000; ++k)
+		{
+			// around the camera, where the levels are fine and the flat square's border is
+			const double x = cam.x + (u(rng) - 0.5) * 12000.0, z = cam.z + (u(rng) - 0.5) * 12000.0;
+			if (x < 0.0 || z < 0.0 || x >= worldMeters(cfg) || z >= worldMeters(cfg)) continue;
+			REQUIRE(coverCount(rects, x, z) == 1);
+		}
+		for (const LandscapePatch& p : patches)
+		{
+			const bool inside = p.x0 >= kFlatX0 && p.z0 >= kFlatZ0 && p.x0 + p.size <= kFlatX0 + kFlatSize && p.z0 + p.size <= kFlatZ0 + kFlatSize;
+			// Inside the square nothing finer than the tile level is ever drawn, however near the camera is: the level of
+			// flat ground does not depend on the distance, so nothing changes while the camera moves over it.
+			if (inside) CHECK(p.level >= cfg.tileLevels);
+			if (p.flat)
+			{
+				++flats;
+				CHECK(inside);
+				CHECK(p.level >= 1);   // any level from 1 up: the largest node that lies in the square (4 km here) is drawn whole
+				CHECK(p.level <= 5);
+				CHECK(p.skirt);
+				CHECK(p.quadrants == 15);
+			}
+			else if (p.skirt) ++skirtsBeside;
+		}
+		// Whatever touches a flat node has its skirt as well.
+		for (const LandscapePatch& a : patches)
+			for (const LandscapePatch& b : patches)
+			{
+				if (!a.flat || &a == &b) continue;
+				const bool touch = b.x0 <= a.x0 + a.size && a.x0 <= b.x0 + b.size && b.z0 <= a.z0 + a.size && a.z0 <= b.z0 + b.size;
+				if (touch) CHECK(b.skirt);
+			}
+	}
+	CHECK(flats > 20);
+	CHECK(skirtsBeside > 0);
+}
+
+TEST_CASE("landscape quadtree: a flat node whose tiles are not in memory is not drawn from them")
+{
+	const LandscapeQuadtreeConfig cfg = defaultConfig();
+	const glm::dvec3 cam(kFlatX0 + 4000.0, 100.0, kFlatZ0 + 4000.0);
+	const auto patches = selectLandscapePatches(cfg, cam, nullptr, [](int, int) { return false; },
+	                                            [&](int level, int ix, int iz) { return flatNode(cfg, level, ix, iz); });
+	size_t coarseFlat = 0;
+	for (const LandscapePatch& p : patches)
+	{
+		CHECK(p.level > cfg.tileLevels);   // a flat node of the tile levels needs its tiles as much as any other
+		coarseFlat += p.flat ? 1 : 0;      // one above them is drawn from the coarse world, which is always there
+	}
+	CHECK(coarseFlat > 0);
+}

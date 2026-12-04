@@ -513,17 +513,12 @@ void VulkanLandscape::upload(HE::LandscapeRenderFrame& f)
 		for (unsigned p = 0; p < 3; ++p)
 			good = good && m.makeImage(m.img[kCoarseW + p], VK_FORMAT_R8G8B8A8_UNORM, cww, cwh, 1, false);
 
-		// the grid: (i, j) as floats (the shader's aGrid), and the shared 16-bit index buffer
-		const int n = vkls::kGridVerts;
-		std::vector<float> grid(static_cast<size_t>(n) * n * 2);
-		for (int j = 0; j < n; ++j)
-			for (int i = 0; i < n; ++i)
-			{
-				grid[(static_cast<size_t>(j) * n + i) * 2 + 0] = static_cast<float>(i);
-				grid[(static_cast<size_t>(j) * n + i) * 2 + 1] = static_cast<float>(j);
-			}
+		// the grid: (i, j) as floats (the shader's aGrid) with the skirt vertices behind it, and the shared 16-bit index buffer
+		// (the patch mesh, its skirts behind it)
+		const std::vector<float> grid = landscapeGridWithSkirts();
+		const std::vector<uint16_t> allIndices = landscapeIndicesWithSkirts(w);
 		good = good && m.makeBuffer(grid.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, grid.data(), m.vbo, m.vboMem)
-		       && m.makeBuffer(w.patchIndices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, w.patchIndices.data(), m.ibo, m.iboMem);
+		       && m.makeBuffer(allIndices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, allIndices.data(), m.ibo, m.iboMem);
 		if (good)
 		{
 			// Pages the tiles do not have stay zero (a landscape of fewer than 9 channels; the shader reads all three): Vulkan does not zero memory.
@@ -644,7 +639,7 @@ void VulkanLandscape::draw(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D ex
 
 	vkls::Globals g;
 	vkls::fillGlobals(g, f, viewProj, shading.sunDir, shading.sunColor, shading.ambient, shading.albedoArray != VK_NULL_HANDLE,
-	                  shading.normalArray != VK_NULL_HANDLE, shading.maskArray != VK_NULL_HANDLE, m.farAlbedo.view != VK_NULL_HANDLE);
+	                  shading.normalArray != VK_NULL_HANDLE, shading.maskArray != VK_NULL_HANDLE, m.farAlbedo.view != VK_NULL_HANDLE && !shading.noFarImage);
 	std::memcpy(m.uboMapped[frameIndex], &g, sizeof(g));
 
 	// Set 0 of this frame in flight (its fence has been waited on): the block and the thirteen images; an array the renderer could not resolve is the
@@ -759,13 +754,15 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	drawPatches(cmd, m.pipeLayout, f);
 }
 
-bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRenderFrame& f, const glm::mat4& viewProj, MaterialImages& out)
+bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRenderFrame& f, const glm::mat4& viewProj, MaterialImages& out, bool farImage)
 {
 	Impl& m = *m_impl;
 	out = MaterialImages{};
 	if (!m.ok || !f.active || !f.world || !m.world || m.world->generation != f.world->generation || frameIndex >= m.env.framesInFlight) return false;
 	vkls::Globals g;
 	vkls::fillGlobals(g, f, viewProj, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);   // the material lights, not these
+	const bool farOn = farImage && m.farAlbedo.view != VK_NULL_HANDLE;
+	g.tile[3] = farOn ? 1 : 0;   // the material variant's heLsFar (uTile.w): the far image at binding 62
 	std::memcpy(m.uboMapped[frameIndex], &g, sizeof(g));
 	out.globals = { m.ubo[frameIndex], 0, sizeof(vkls::Globals) };
 	out.heights = m.img[kHeights].view;
@@ -773,6 +770,7 @@ bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRen
 	out.coarseHeights = m.img[kCoarseH].view;
 	for (unsigned p = 0; p < 3; ++p) { out.weights[p] = m.img[kWeights + p].view; out.coarseWeights[p] = m.img[kCoarseW + p].view; }
 	out.nearest = m.nearest;
+	out.farAlbedo = farOn ? m.farAlbedo.view : m.img[kCoarseW].view;
 	return out.heights && out.table && out.coarseHeights && out.weights[0] && out.coarseWeights[0];
 }
 
@@ -803,6 +801,7 @@ void VulkanLandscape::drawPatches(VkCommandBuffer cmd, VkPipelineLayout layout, 
 				++m.stats.drawCalls;
 			}
 		}
+		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { vkCmdDrawIndexed(cmd, count, 1, first, 0, 0); ++m.stats.drawCalls; });
 		++m.stats.patches;
 	}
 }

@@ -13875,6 +13875,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     {
         if (!p.landscapeFrameLive) return;
         D3D12Landscape::Shading sh;
+        sh.noFarImage = m_editorCamera.rvtTileGround;
         sh.sunDir = glm::normalize(p.m_renderWorld.sunDirection);
         sh.ambient = p.m_renderWorld.ambient;
         for (const LightData& l : p.m_renderWorld.lights)
@@ -15063,8 +15064,10 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                 if (p.landscape.writeMaterialViews(p.matSrvCpu(lsBlk).ptr, p.m_matSrvInc))
                                 {
                                     cl->SetGraphicsRootDescriptorTable(HE::d3d12mat::kRootLandscapeTable, p.matSrvGpu(lsBlk));
+                                    // (no far image in a page of the ground or in the ground image it is baked from)
                                     lsDrawn = p.landscape.drawPatches(cl, *lsDraw, viewProj, HE::d3d12mat::kRootLandscapeGlobals,
-                                                                      HE::d3d12mat::kRootLandscapePatch);
+                                                                      HE::d3d12mat::kRootLandscapePatch,
+                                                                      /*farImage=*/!m_editorCamera.rvtTileGround);
                                 }
                             }
                         }
@@ -15258,20 +15261,32 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 lsDraw = nullptr;
                 return lsDrawn;
             };
+            // The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the
+            // view drawn on the whole ground, never from the pages or the far image itself.
+            const bool groundImage = !page && m_editorCamera.rvtTileGround;
             // What is drawn: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived material
             // where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
-            const HE::UUID own = page ? m_editorCamera.rvtMaterial
+            const HE::UUID own = (page || groundImage) ? m_editorCamera.rvtMaterial
                                : p.m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? p.m_renderWorld.tileLandscapeMaterial : lf.materialId;
             // Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which
             // reads the pages; when the consumer's variant does not build they go back to the ground's own material.
             HE::LandscapeRenderFrame rest = lf, paged = lf;
             paged.patches.clear();
             bool any = false;
-            if (!page && m_tileRvtConsumer != HE::UUID{} && p.rvtPool[0] && p.rvtTables.count(m_tileRvtConsumer))
+            if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && p.rvtPool[0] && p.rvtTables.count(m_tileRvtConsumer))
             {
                 HE::splitRvtTilePatches(rest, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, paged.patches);
                 if (drawWith(m_tileRvtConsumer, paged)) any = true;
                 else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
+            }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && p.rvtPool[0] && p.rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = lf;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
             }
             if (drawWith(own, rest)) any = true;
             gbufferPass = wasGBuffer;
@@ -16777,6 +16792,9 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     c.landscapeCoarseRevision   = true;   // D3D12Landscape.cpp: new coarse and far images, the atlas stays
     c.landscapeMaterial         = m_impl->m_matReady && m_impl->m_lsMatRootSig;   // drawDC12 with lsDraw: the ground through its material's landscape variant
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // D3D12Landscape's three draw loops (forEachLandscapeSkirt)
+    c.landscapeGroundImage      = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial)
     // Froxel volumetric fog (Thema 225 step 9): Inject/Integrate/Apply built at Initialize. It
     // draws on the HDR viewport frame only; every other frame keeps the analytic height fog.
     c.supportsVolumetricFog     = m_impl->fogPipelinesOk;
@@ -17202,46 +17220,48 @@ static uint32_t rvtHotFor12(D3D12RendererImpl& p, uint32_t slot)
 // The table the shader reads: the manager's entries with each slot rewritten to hot slice or bit 23 + slot (same
 // contract as D3D11/Metal). Unlike D3D11, D3D12's existing RVT path is entirely synchronous (rvtBegin/rvtEnd wait for
 // every frame already, for ANY table/pool admin op on this backend) — an upload here pays that same cost, not a new one.
+// The manager sets its table once a frame while pages arrive, and a 100 km volume's is 2048^2 entries plus mips (22 MB): the
+// entries go straight into the upload buffer, each slot looked up once instead of a branch chain per entry plus a copy
+// (10.5 -> 6.7 ms a frame in a flight over the 100 km test world, 27.11.). The buffer stays one per call: a kept, mapped one
+// (or three, recorded into the frames' own lists without the waits) made the RVT driver's page renders two to three times
+// slower in about half the runs on NN-WS03 (RTX 4070), 31 instead of 9.5 ms a frame.
 static void uploadRvtTable12(D3D12RendererImpl& p, D3D12RendererImpl::RvtTable& t)
 {
     if (t.src.empty() || !t.tex) return;
     const D3D12_RESOURCE_DESC rd = t.tex->GetDesc();
-    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp(t.src.size());
-    std::vector<UINT> rows(t.src.size());
-    std::vector<UINT64> rowBytes(t.src.size());
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[12];
     UINT64 total = 0;
-    p.device->GetCopyableFootprints(&rd, 0, static_cast<UINT>(t.src.size()), 0, fp.data(), rows.data(), rowBytes.data(), &total);
-    void* mapped = nullptr;
-    ComPtr<ID3D12Resource> up = p.createUploadBuffer(total, &mapped);
-    if (!up || !mapped) return;
-    std::vector<uint32_t> row;
-    for (size_t m = 0; m < t.src.size(); ++m)
+    const UINT n = static_cast<UINT>(t.src.size());
+    p.device->GetCopyableFootprints(&rd, 0, n, 0, fp, nullptr, nullptr, &total);
+    void* upPtr = nullptr;
+    ComPtr<ID3D12Resource> up = p.createUploadBuffer(total, &upPtr);
+    if (!up || !upPtr) return;
+    std::vector<uint32_t> slotMap(p.rvtSlots);
+    for (uint32_t s = 0; s < p.rvtSlots; ++s)
+        slotMap[s] = p.rvtSlotCold[s] ? (0x800000u | s) : p.rvtSlotHot[s] >= 0 ? uint32_t(p.rvtSlotHot[s]) : 0xFFFFFFFFu;
+    for (UINT m = 0; m < n; ++m)
     {
-        const std::vector<uint32_t>& in = t.src[m];
-        row.resize(in.size());
-        for (size_t i = 0; i < in.size(); ++i)
-        {
-            const uint32_t e = in[i];
-            if (e == 0xFFFFFFFFu) { row[i] = e; continue; }
-            const uint32_t slot = e & 0xFFFFFFu, eff = e >> 24;
-            if (slot >= p.rvtSlots)           row[i] = 0xFFFFFFFFu;
-            else if (p.rvtSlotCold[slot])     row[i] = (eff << 24) | 0x800000u | slot;
-            else if (p.rvtSlotHot[slot] >= 0) row[i] = (eff << 24) | uint32_t(p.rvtSlotHot[slot]);
-            else                               row[i] = 0xFFFFFFFFu;
-        }
         const uint32_t ms = t.side >> m;
+        const uint32_t* in = t.src[m].data();
         for (uint32_t y = 0; y < ms; ++y)
-            std::memcpy(static_cast<uint8_t*>(mapped) + fp[m].Offset + size_t(y) * fp[m].Footprint.RowPitch,
-                        &row[size_t(y) * ms], size_t(ms) * sizeof(uint32_t));
+        {
+            uint32_t* o = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(upPtr) + fp[m].Offset + size_t(y) * fp[m].Footprint.RowPitch);
+            for (uint32_t x = 0; x < ms; ++x)
+            {
+                const uint32_t e = in[size_t(y) * ms + x], slot = e & 0xFFFFFFu;
+                const uint32_t to = (e == 0xFFFFFFFFu || slot >= p.rvtSlots) ? 0xFFFFFFFFu : slotMap[slot];
+                o[x] = to == 0xFFFFFFFFu ? to : (e & 0xFF000000u) | to;   // never painted here: no page
+            }
+        }
     }
     up->Unmap(0, nullptr);
     ID3D12GraphicsCommandList* cl = p.rvtBegin();
     p.barrier12(cl, t.tex.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-    for (size_t m = 0; m < t.src.size(); ++m)
+    for (UINT m = 0; m < n; ++m)
     {
         D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
         src.pResource = up.Get();    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; src.PlacedFootprint = fp[m];
-        dst.pResource = t.tex.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = static_cast<UINT>(m);
+        dst.pResource = t.tex.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = m;
         cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
     p.barrier12(cl, t.tex.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

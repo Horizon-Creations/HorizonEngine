@@ -8,7 +8,7 @@
 #include <HorizonScene/Components/HierarchyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/LODComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
+#include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/Components/CharacterControllerComponent.h>
@@ -131,7 +131,7 @@ std::size_t NavigationSystem::collectStaticGeometry(HorizonWorld& world, Content
         if (!mc.visible) continue;
         // Water is something you wade through or swim in, not walk on: the sheet
         // at a lake's level must not make the lake a walkable floor.
-        if (reg.all_of<WaterSurfaceComponent>(e)) continue;
+        if (const auto* px = reg.try_get<LandscapeProxyComponent>(e); px && px->kind == LandscapeProxyComponent::Kind::Water) continue;
         if (const auto* col = reg.try_get<ColliderComponent>(e); col && col->isTrigger) continue;
         if (movesAtRuntime(reg, e)) continue;
 

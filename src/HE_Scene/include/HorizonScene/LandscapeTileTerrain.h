@@ -28,6 +28,9 @@ struct LandscapeTileTerrainParams
 {
 	float heightMinM = 0.0f;
 	float heightScaleM = 3000.0f;
+	// Mixed texture groups (LandscapeWorldComponent::mixBaseGroup): a region terrain made with a group here has groupMix on, so the
+	// paint functions leave the share layers 8..11 alone and the group brush writes them. -1 = twelve paint layers.
+	int   mixBaseGroup = -1;
 };
 
 // An empty-sized terrain (sizeX == 0) for a tile that cannot be represented: no level 0, or more height samples than a TerrainComponent
@@ -63,11 +66,48 @@ struct LandscapeRegionTerrain
 	// its weights. Always filled (255 where a tile has none), so a brush has something to paint into.
 	std::vector<uint8_t> foliageDensity;
 	uint32_t             foliageRes = 0;
+	// The foliage layers' own masks over the region (LandscapeTile::foliageMasks side by side): one per id any tile of the
+	// region carries, `side` = n x the tiles' side for that id, 255 where a tile has none. A layer nobody painted here is not
+	// in the list: foliageMaskFor() makes it.
+	std::vector<LandscapeFoliageMask> foliageMasks;
+	// The region's mask of layer `id`, made (255 everywhere, `tileSide` texels a tile) when the region has none yet. Null for id 0.
+	LandscapeFoliageMask* foliageMaskFor(uint8_t id, uint16_t tileSide)
+	{
+		if (id == 0 || tileSide == 0 || n < 1) return nullptr;
+		for (LandscapeFoliageMask& m : foliageMasks)
+			if (m.id == id) return &m;
+		LandscapeFoliageMask m;
+		m.id = id;
+		m.side = static_cast<uint16_t>(tileSide * n);
+		m.density.assign(static_cast<size_t>(m.side) * m.side, 255);
+		foliageMasks.push_back(std::move(m));
+		return &foliageMasks.back();
+	}
 };
 
 // `tileAt` hands out the resident tile of a key (null when it is not in memory). False when any tile of the region is missing, `n` is
 // out of range, or the heights would not fit a TerrainComponent. `waterTable` null: no Field is built (the terrain is heights and weights).
+//
+// A tile finer than 2 m between vertices (topic 355, step 7): `heightLevel` takes the heights from that mip of the tiles instead
+// of level 0 (weights, foliage and water stay at their own raster, which does not follow the vertices), so a reader that wants
+// the ground and not every vertex keeps its area and its cost: landscapeRegionLevel() below. `maxResolution` is what the caller
+// can hold: a TerrainComponent that becomes meshes or a body 1025, a brush's region kLandscapeRegionMaxResolution.
+inline constexpr uint32_t kLandscapeRegionMaxResolution = 4097;   // 4 tiles of 0.5 m, 67 MB of heights while a stroke is open
 bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeTile>(LandscapeTileKey)>& tileAt, LandscapeTileKey origin, int n,
-                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out);
+                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out,
+                            int heightLevel = 0, uint32_t maxResolution = kTerrainMaxResolution);
+
+// How many tiles a side cover `metres` of ground (at least 1), and the finest mip of them that fits `maxResolution` samples a side.
+// For the default tile and 2048 m that is 4 tiles at level 0, as before; 0.5 m tiles are read at level 2, 128 m tiles 16 a side.
+inline int landscapeRegionTiles(const LandscapeGeometry& g, float metres)
+{
+	return std::max(1, static_cast<int>(metres / g.tileM + 0.5f));
+}
+inline int landscapeRegionLevel(const LandscapeGeometry& g, int n, uint32_t maxResolution = kTerrainMaxResolution)
+{
+	int level = 0;
+	while (level + 1 < g.heightLevels() && static_cast<uint32_t>(n) * static_cast<uint32_t>(g.hCells >> level) + 1u > maxResolution) ++level;
+	return level;
+}
 
 } // namespace HE

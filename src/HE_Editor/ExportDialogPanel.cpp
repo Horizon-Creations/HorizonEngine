@@ -20,9 +20,8 @@
 #include <HorizonCode/HcCompiledLoader.h>  // compiledLibraryName
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/MaterialOverrides.h> // meshes an entity overrides: the texture bake skips them
-#include <HorizonScene/LandscapeHlod.h>      // the far-landscape bake the export runs
 #include <HorizonScene/LandscapeExport.h>    // a tile landscape's pack ships beside the pak, with its cell proxies
-#include <HorizonScene/RvtBaseBake.h>        // the RVT base bake the export runs (RVT 2.0 step 6)
+#include "LandscapeFarBake.h"                // the far image the editor baked from the landscape material
 #include <MaterialGraph/RvtSplit.h>          // matRvtEnabled
 #include <HorizonScene/EntityHost.h>         // a class's component body, for the same scan
 #include <ContentManager/ContentManager.h>
@@ -87,11 +86,9 @@ static std::string s_exportExcludes;               // one glob pattern per line
 static std::string s_exportIncludes;               // always-include globs, one per line
 static bool        s_exportOnlyReferenced = true;  // pack only what the game reaches
 static bool        s_exportBakeMeshTextures = true; // bake textures onto meshes (needs the filter above)
-static bool        s_exportBakeFarLandscape = true; // bake each Auto Landscape's look for its far LOD levels
+static bool        s_exportBakeFarLandscape = true; // bake the tile landscape's far image
 static bool        s_exportBakeCellHlod     = true; // bake the streaming cells' static meshes into distant proxies in the shipped landscape pack
 static int         s_exportFarLandscapeMB   = 512;  // what the baked textures may cost, cooked
-static bool        s_exportBakeRvtBase      = true; // bake the RVT base pages of static landscapes (RvtBaseBake.h)
-static int         s_exportRvtBaseMB        = 256;  // what they may cost, cooked
 static bool   s_exportIncremental = true;
 static bool   s_exportAppBundle   = false;         // macOS .app bundle
 static bool   s_exportCompileHC   = false;         // compile HorizonCode → C++ (Host targets, needs cmake + compiler)
@@ -580,8 +577,6 @@ static void exportProfileToDialog(const ExportProfile& p, const std::filesystem:
 	s_exportBakeFarLandscape = p.bakeFarLandscape;
 	s_exportBakeCellHlod     = p.bakeCellHlod;
 	s_exportFarLandscapeMB   = p.farLandscapeBudgetMB;
-	s_exportBakeRvtBase      = p.bakeRvtBase;
-	s_exportRvtBaseMB        = p.rvtBaseBudgetMB;
 	s_exportIncludes.clear();
 	for (const auto& pat : p.alwaysIncludePatterns) { s_exportIncludes += pat; s_exportIncludes += '\n'; }
 }
@@ -601,8 +596,6 @@ static void exportDialogToProfile(ExportProfile& p)
 	p.bakeFarLandscape = s_exportBakeFarLandscape;
 	p.bakeCellHlod     = s_exportBakeCellHlod;
 	p.farLandscapeBudgetMB = s_exportFarLandscapeMB;
-	p.bakeRvtBase = s_exportBakeRvtBase;
-	p.rvtBaseBudgetMB = s_exportRvtBaseMB;
 	p.alwaysIncludePatterns = parseExcludeLines(s_exportIncludes.c_str());
 	p.incremental      = s_exportIncremental;
 	p.targetPlatform   = s_exportPlatform;
@@ -1288,15 +1281,6 @@ void render(AppContext& ctx)
             }
             EditorWidgets::checkbox("Bake streaming cell proxies", &s_exportBakeCellHlod);
             EditorWidgets::helpForKey("Export/Bake streaming cell proxies");
-            EditorWidgets::checkbox("Bake RVT base", &s_exportBakeRvtBase);
-            EditorWidgets::helpForKey("Export/Bake RVT base");
-            if (s_exportBakeRvtBase)
-            {
-                ImGui::SetNextItemWidth(120.0f);
-                ImGui::DragInt("RVT base budget (MB)", &s_exportRvtBaseMB, 8.0f, 16, 16384);
-                s_exportRvtBaseMB = std::clamp(s_exportRvtBaseMB, 16, 16384);
-                EditorWidgets::helpForKey("Export/RVT base budget (MB)");
-            }
             if (s_exportOnlyReferenced)
             {
                 ImGui::Text("Always include:");
@@ -1563,15 +1547,22 @@ void startExport(AppContext& ctx)
                 HE::LandscapeExportPlan landscapePlan;
                 const auto shipLandscapePack = [&](HorizonWorld& w, const std::string& label)
                 {
+                    // The single landscape has no runtime any more: the editor converts a scene to a tile landscape when it is
+                    // opened. A scene that was never opened since still holds the old one, and its game would have no ground.
+                    if (!w.registry().view<TerrainComponent>().empty())
+                        cookLogLines.push_back("Warning: " + label + ": holds a landscape of the old single kind, which the game "
+                                               "does not draw. Open the scene in the editor (it is converted to a tile "
+                                               "landscape) and save it, then export again.");
                     if (!ctx.contentManager) return;
                     HE::LandscapeExportOptions lo;
                     lo.bakeHlod = s_exportBakeCellHlod;
-                    // The far image of the tile landscape rides on the same switch and budget as the far material of the chunked one. Only
+                    // The far image of the tile landscape. Only
                     // the regions that changed since the last export are painted; the last table lives under Saved/, which is not shipped.
                     lo.bakeFar = s_exportBakeFarLandscape;
                     lo.farBudgetBytes = static_cast<uint64_t>(std::max(16, s_exportFarLandscapeMB)) << 20;
                     lo.farCacheDir = projectRoot / "Saved" / "LandscapeFar";
-                    // cookLogLines, not Build::log: Build::begin() below would clear it (see bakeFarLandscapes).
+                    lo.farKeepPainterHash = LandscapeFarBake::groundPainterHash();   // what the editor baked from the material ships as it is
+                    // cookLogLines, not Build::log: Build::begin() below would clear it.
                     HE::prepareLandscapePacksForExport(w, projectRoot, *ctx.contentManager, lo, landscapePlan,
                         [&](int level, const std::string& text) { cookLogLines.push_back((level ? "Warning: " : "") + label + ": " + text); });
                 };
@@ -1603,76 +1594,6 @@ void startExport(AppContext& ctx)
                 // game. A scene that fails to load is skipped with a note rather
                 // than failing the whole export — only the STARTUP scene is
                 // boot-critical.
-                // The far landscape: every Auto Landscape of every scene is photographed into three small textures per
-                // chunk (HorizonScene/LandscapeHlod.h) and packed as extra assets. It renders, so it runs here on the
-                // main thread, before the pack thread starts; a landscape two scenes share is baked once.
-                std::vector<Hpak::PackSettings::ExtraAsset> farAssets;
-                std::vector<HE::UUID> farSeen;
-                bool farBackendNoted = false;
-                const auto bakeFarLandscapes = [&](HorizonWorld& w, const std::string& label)
-                {
-                    if (!s_exportBakeFarLandscape || !ctx.renderer || !ctx.contentManager) return;
-                    if (!ctx.renderer->GetCapabilities().supportsRawCapture)
-                    {
-                        // cookLogLines, not Build::log: Build::begin() below would clear it (see there).
-                        if (!farBackendNoted)
-                            cookLogLines.push_back("Warning: far landscape not baked, the picture needs a renderer that can hand back a "
-                                          "frame without tonemap and post effects and this editor's one cannot (the far "
-                                          "levels keep the landscape's own material)");
-                        farBackendNoted = true;
-                        return;
-                    }
-                    HE::landscape::HlodExportOptions o;
-                    o.budgetBytes = static_cast<uint64_t>(std::max(16, s_exportFarLandscapeMB)) << 20;
-                    std::vector<HE::landscape::HlodAssetBlob> blobs;
-                    const HE::landscape::HlodExportStats st = HE::landscape::bakeWorldLandscapes(
-                        w, ctx.world, *ctx.contentManager, *ctx.renderer, o, blobs, farSeen,
-                        [&](const std::string& s) { cookLogLines.push_back(label + ": " + s); });
-                    for (HE::landscape::HlodAssetBlob& b : blobs)
-                    {
-                        Hpak::PackSettings::ExtraAsset ea;
-                        ea.id = b.id; ea.relPath = std::move(b.relPath); ea.type = b.type; ea.bytes = std::move(b.bytes);
-                        farAssets.push_back(std::move(ea));
-                    }
-                    if (st.terrains > 0)
-                        cookLogLines.push_back(label + ": far landscape " + std::to_string(st.terrains) + " landscape(s), "
-                                      + std::to_string(st.chunks) + " chunk(s) in " + std::to_string(static_cast<int>(st.ms))
-                                      + " ms");
-                };
-                // The RVT base (RVT 2.0 step 6, HorizonScene/RvtBaseBake.h): the same walk for landscapes whose material has an RVT
-                // Write / Read pair; their page pictures go into the pak as three textures per landscape and the game paints its
-                // pages from them (a game that edits the ground leaves them again). Same packing path as the far landscape.
-                std::vector<HE::UUID> rvtBaseSeen;
-                bool rvtBaseNoted = false;
-                const auto bakeRvtBase = [&](HorizonWorld& w, const std::string& label)
-                {
-                    if (!s_exportBakeRvtBase || !ctx.renderer || !ctx.contentManager) return;
-                    if (!HE::matRvtEnabled() || !ctx.renderer->GetCapabilities().supportsRawCapture)
-                    {
-                        if (!rvtBaseNoted)
-                            Build::log(1, "RVT base: not baked, " + std::string(HE::matRvtEnabled()
-                                          ? "this editor's renderer cannot hand back a frame without tonemap and post effects"
-                                          : "the Runtime Virtual Texture switch is off (Preferences > Rendering), so the game "
-                                            "would not use the pages either"));
-                        rvtBaseNoted = true;
-                        return;
-                    }
-                    HE::landscape::RvtBaseOptions o;
-                    o.budgetBytes = static_cast<uint64_t>(std::max(16, s_exportRvtBaseMB)) << 20;
-                    std::vector<HE::landscape::HlodAssetBlob> blobs;
-                    const HE::landscape::RvtBaseStats st = HE::landscape::bakeRvtBaseWorld(
-                        w, ctx.world, *ctx.contentManager, *ctx.renderer, o, blobs, rvtBaseSeen,
-                        [&](const std::string& s) { Build::log(0, label + ": " + s); });
-                    for (HE::landscape::HlodAssetBlob& b : blobs)
-                    {
-                        Hpak::PackSettings::ExtraAsset ea;
-                        ea.id = b.id; ea.relPath = std::move(b.relPath); ea.type = b.type; ea.bytes = std::move(b.bytes);
-                        farAssets.push_back(std::move(ea));
-                    }
-                    if (st.landscapes > 0)
-                        Build::log(0, label + ": RVT base " + std::to_string(st.landscapes) + " landscape(s) in "
-                                      + std::to_string(static_cast<int>(st.ms)) + " ms");
-                };
                 std::vector<std::pair<std::string, std::vector<uint8_t>>> extraScenes;
                 std::vector<HE::hccg::ClassSource> hcSources;   // codegen inputs (hcCompile)
                 {
@@ -1693,9 +1614,7 @@ void startExport(AppContext& ctx)
                             const bool loaded = ser2.load(w2, sit->path(), SerializeFormat::JSON);
                             if (loaded) syncPrefabsForExport(w2, rel);
                             if (loaded) HE::collectMeshesWithMaterialOverrides(w2, overriddenMeshes);
-                            if (loaded) bakeFarLandscapes(w2, rel);
                             if (loaded) shipLandscapePack(w2, rel);
-                            if (loaded) bakeRvtBase(w2, rel);
                             HE::CookSummary cookSummary;
                             if (loaded && ser2.saveToMemory(w2, bytes, packCookVerdict,
                                                              packCookVerdict ? &cookSummary : nullptr))
@@ -1972,7 +1891,6 @@ void startExport(AppContext& ctx)
                     };
                     es.dataFiles.push_back(std::move(df));
                 }
-                es.extraAssets      = std::move(farAssets);
                 es.alwaysIncludePatterns = parseExcludeLines(s_exportIncludes.c_str());
                 es.onNotice = [](const std::string& msg) { Build::log(0, msg); };
                 es.incremental      = s_exportIncremental;

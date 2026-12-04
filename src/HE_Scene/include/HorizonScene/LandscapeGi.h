@@ -36,6 +36,7 @@ namespace HE
 struct LandscapeGiConfig
 {
 	int tilesPerSide = 4;
+	int farCells = 512;   // the far ground's cells a side (of the coarse world's grid 0: 32 m at the default tile, 16 km)
 };
 
 // Mirrors HE::GiHeightfield (HorizonRendering/RenderWorld.h) without depending on HE_Rendering:
@@ -51,6 +52,15 @@ struct LandscapeGiHeightfield
 	float      sizeX = 0.0f, sizeZ = 0.0f;
 	bool active() const { return res >= 2 && data && data->size() >= static_cast<size_t>(res) * res; }
 };
+
+// ── The far ground ─────────────────────────────────────────────────────────────────────────────
+// Past the clipmap a ray found no ground at all: far slopes were missing from reflections and threw no shadow. The far
+// ground is a square of the window's coarse world (LandscapeRuntime::windowCoarse, always in memory) around the camera, on
+// the coarse grid's OWN points: `originX` / `originZ` are grid 0 indices, nothing is sampled between them, so a height does
+// not change when the square moves. A backend cuts the clipmap's rectangle out of it (tile borders are grid lines).
+// False for a square the grid does not hold. Heights are absolute metres, like the clipmap's.
+bool landscapeGiFarHeightfield(const LandscapeCoarseWorld& coarse, LandscapeTileKey windowTile, int originX, int originZ, int cells,
+                               const LandscapeTileTerrainParams& params, LandscapeGiHeightfield& out);
 
 struct LandscapeGiStats
 {
@@ -72,7 +82,13 @@ public:
 	// Main thread, once a frame.
 	void update(const LandscapeStore& store, const glm::dvec3& cameraAbsolute, const LandscapeTileTerrainParams& params);
 
+	// The far ground, after update(): made on the calling thread (a quarter of a million heights), again only when the
+	// camera left the square's inner half, the window moved or the far data changed (`revision`, coarseRevision()).
+	void updateFar(const LandscapeCoarseWorld* coarse, LandscapeTileKey windowTile, uint64_t revision, const glm::dvec3& cameraAbsolute,
+	               const LandscapeTileTerrainParams& params);
+
 	const LandscapeGiHeightfield& heightfield() const { return m_hf; }
+	const LandscapeGiHeightfield& farHeightfield() const { return m_far; }
 	const LandscapeGiStats&       stats() const { return m_stats; }
 	void clear();
 
@@ -94,6 +110,11 @@ private:
 	CancelToken             m_token;
 	JobHandle               m_job;
 	LandscapeGiHeightfield  m_hf;
+	LandscapeGiHeightfield  m_far;
+	const LandscapeCoarseWorld* m_farOf = nullptr;    // what m_far was made of: the coarse world, its window, its revision
+	LandscapeTileKey        m_farWindow{ -1, -1 };
+	uint64_t                m_farRevision = 0;
+	int                     m_farX = 0, m_farZ = 0;   // m_far's first point on grid 0
 	LandscapeTileKey        m_lastOrigin{ -1, -1 };   // the window m_hf was built from
 	int                     m_lastN = 0;
 	LandscapeTileKey        m_wantOrigin{ -1, -1 };   // the region in flight, or the last one taken in

@@ -173,7 +173,10 @@ void ensureHeights(TerrainComponent& tc)
     // exactly on source grid points). Doing it BEFORE the brush is what keeps a
     // caller's arithmetic honest: at resolution 128 the grid step is size/127,
     // and one regen later it is size/128 with every height resampled.
-    const uint32_t r0 = std::clamp(tc.resolution, 2u, kTerrainMaxResolution);
+    // A field that exists at its resolution is taken as it is: a region of fine tiles (LandscapeTileTerrain.h) is up to 4097 a
+    // side and only ever lives on the stack. The cap is for a landscape entity, whose meshes and body stop at 1025.
+    const bool whole = tc.resolution >= 2 && tc.sculptHeights.size() == static_cast<size_t>(tc.resolution) * tc.resolution;
+    const uint32_t r0 = whole ? tc.resolution : std::clamp(tc.resolution, 2u, kTerrainMaxResolution);
     uint32_t cells = r0 - 1, p = 1;
     while (p < cells) p <<= 1;
     const uint32_t snapped = p + 1;

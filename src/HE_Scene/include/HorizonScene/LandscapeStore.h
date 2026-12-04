@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -54,6 +56,15 @@ struct LandscapeStoreConfig
 	size_t maxInFlight  = 32;                    // loads scheduled at once
 	// The wanted set is worked out again when an anchor (or its lookahead point) moved this far, in tiles.
 	double replanTiles  = 0.25;
+	// > 0: the load job also makes LandscapeTile::relief for levels 1..reliefLevels of patches of reliefPatchCells cells
+	// (LandscapeRelief.h), off the main thread. The runtime sets both from its quadtree.
+	int    reliefLevels     = 0;
+	int    reliefPatchCells = 64;
+	// The load job also makes LandscapeTile::packed, the tile as a GPU atlas layer (LandscapeGpuLayout.h). For a store a
+	// renderer draws from; physics- or tool-only stores leave it off.
+	bool   packForGpu       = false;
+	// shedData: the hysteresis between a tile getting its data back (inside the radius) and giving it up (beyond this many).
+	float  dataKeepFactor   = 1.25f;
 };
 
 struct LandscapeStoreStats
@@ -72,6 +83,9 @@ struct LandscapeStoreStats
 	uint64_t loadsCancelled = 0; // never ran: dropped while queued
 	uint64_t loadsDiscarded = 0; // ran, but nobody wanted the tile any more
 	uint64_t evictions = 0;      // resident tiles dropped
+	uint64_t shed = 0;           // resident tiles that gave up their data (shedData)
+	uint64_t reloads = 0;        // ... and got it back
+	size_t   withoutData = 0;    // resident tiles without their data now
 	uint64_t plans = 0;
 	double   lastUpdateMs = 0.0; // main-thread time of the last update()
 	double   maxUpdateMs = 0.0;
@@ -94,8 +108,18 @@ public:
 	// re-plans when an anchor moved, drops what left the kept ring, and starts loads for what is wanted.
 	void update(const std::vector<LandscapeAnchor>& anchors, double budgetMs = 1.0);
 
-	// The resident tile, or null. The pointer keeps the tile alive after it was evicted.
+	// The resident tile, or null: not loaded, or resident without its data (shedData). The pointer keeps the tile alive after
+	// it was evicted or shed.
 	TilePtr tile(LandscapeTileKey key) const;
+	// What the resident tile's content is, as a number: another one after replace(), the SAME after its data was shed and
+	// loaded again. 0 for a key that is not resident. What an uploader compares to know whether it has this content.
+	uint64_t serial(LandscapeTileKey key) const;
+	// Resident tiles farther than dataRadius * dataKeepFactor from every anchor drop their decoded data, ones nearer than
+	// dataRadius get it back (LandscapeStore.cpp, shedData). `mayShed`: this tile's data is not needed elsewhere any more (the
+	// atlas has uploaded it). dataRadius <= 0: nothing happens. Main thread, once a frame.
+	void shedData(const std::vector<glm::dvec3>& anchors, float dataRadius, const std::function<bool(LandscapeTileKey)>& mayShed);
+	// Milliseconds since the load of this tile was scheduled (LandscapeMeter's wait); negative for a key the store does not hold.
+	double  sinceScheduledMs(LandscapeTileKey key) const;
 	bool    isResident(LandscapeTileKey key) const;
 	bool    isLoading(LandscapeTileKey key) const;
 	std::vector<LandscapeTileKey> residentKeys() const;
@@ -135,9 +159,13 @@ private:
 		uint64_t    ticket = 0;
 		bool        unwanted = false;   // Loading, but left the kept ring while it ran
 		double      dist = 0.0;         // to the nearest anchor at the last plan, scaled
+		std::chrono::steady_clock::time_point scheduledAt{};
 		CancelToken cancel;
 		JobHandle   job;
 		TilePtr     tile;
+		// Resident only (shedData): the tile gave up its data (`tile` is null) and may be getting it back (`job`, `ticket`).
+		bool        shed = false, reloading = false, reloadFailed = false;
+		uint64_t    serial = 0;         // of the content: another one after an edit, the same after a reload
 	};
 	struct Done
 	{
@@ -157,6 +185,7 @@ private:
 	void   plan(const std::vector<LandscapeAnchor>& anchors);
 	void   pump();
 	void   drain(double budgetMs);
+	JobHandle startLoad(LandscapeTileKey key, uint64_t ticket, const CancelToken& cancel, bool derive);
 	void   quiesce();     // cancel what has not started, wait for what is running
 	void   dropEntry(std::unordered_map<LandscapeTileKey, Entry, LandscapeTileKeyHash>::iterator it);
 	bool   needsPlan(const std::vector<LandscapeAnchor>& anchors) const;
@@ -177,8 +206,9 @@ private:
 	bool     m_dirty = true;
 	size_t   m_tileBytes = 0;
 	size_t   m_maxTiles = 0;
-	size_t   m_resident = 0, m_residentBytes = 0, m_loading = 0, m_failed = 0;
+	size_t   m_resident = 0, m_residentBytes = 0, m_loading = 0, m_failed = 0, m_reloading = 0;
 	uint64_t m_nextTicket = 1;
+	uint64_t m_nextSerial = 1;
 	LandscapeStoreStats m_stats;
 };
 

@@ -219,17 +219,14 @@ struct HE_API ProjectRvtSettings
     int   poolPages         = 512;       // 108 MB
     // The finest level: metres of ground per texel of a page. Changing it rebuilds the pool.
     float metersPerTexel    = 0.25f;
-    // Pages at the finest level are kept within this radius of the camera (metres); a landscape within the activation
-    // radius is drawn from pages, a farther one from its own material. Both change live, without a rebuild.
+    // Pages at the finest level are kept within this radius of the camera (metres). Changes live, without a rebuild.
     float nearRadiusM       = 64.0f;
-    float activationRadiusM = 600.0f;
     // How many pages one frame may paint: the budget that spreads a fill or a stroke's repaint over frames.
     int   maxPagesPerFrame  = 8;
-    // Native near view: the landscape chunks closer than the distance where a finest-level texel covers one pixel keep their own
-    // material (as sharp as the material is); only the rest is drawn from pages. Live, no rebuild.
-    bool  nativeNear        = true;
-    // The same for the TILE landscape's ground, off by default: its patches are 128 m and larger and change material whole, so
-    // the near view takes far more ground off the pages than the radius (2.7 ms of 12.7 at 1600 x 900 on an M5).
+    // Native near view: the ground closer than the distance where a finest-level texel covers one pixel keeps its own material
+    // (as sharp as the material is); only the rest is drawn from pages. Live, no rebuild. Off by default: the tile landscape's
+    // patches are 128 m and larger and change material whole, so the near view takes far more ground off the pages than the
+    // radius (2.7 ms of 12.7 at 1600 x 900 on an M5).
     bool  tileNativeNear    = false;
 
     // One declaration a line: MSVC refuses a second name after a comma in a dllexport class (C2487).

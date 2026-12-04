@@ -12,6 +12,7 @@
 #include <HorizonRendering/RvtTilePatches.h>
 #include "Backends/Vulkan/VulkanLandscapeLayout.h"   // HE::vkls::velocityClip, shared by every backend's ground
 #include <HorizonRendering/TemporalAA.h>              // HE::taaPrevViewProjAt
+#include <HorizonRendering/FarOriginPrecision.h>      // HE::setResolveCameraRelative
 #include <HorizonRendering/SsaoKernel.h>     // shared SSAO kernel + rotation noise
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: rays / resolution / blur per tier (all backends)
@@ -12978,6 +12979,7 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 
 	// The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
 	OpenGLLandscape::Shading sh;
+	sh.noFarImage = m_editorCamera.rvtTileGround;
 	sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
 	sh.ambient = m_renderWorld.ambient;
 	for (const LightData& l : m_renderWorld.lights)
@@ -13060,7 +13062,10 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 		};
 		// Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which reads
 		// the pages; when the consumer's variant does not build they go back to the ground's own material.
-		if (!page && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0] && m_rvtTables.count(m_tileRvtConsumer))
+		// The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the layer's
+		// view on the whole ground, never from the pages.
+		const bool groundImage = !page && m_editorCamera.rvtTileGround;
+		if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0] && m_rvtTables.count(m_tileRvtConsumer))
 		{
 			std::vector<HE::LandscapeRenderPatch> inside;
 			HE::splitRvtTilePatches(frame, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, inside);
@@ -13075,10 +13080,27 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 			}
 			else
 				frame.patches.insert(frame.patches.end(), inside.begin(), inside.end());
+			// The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+			if (m_tileRvtFarConsumer != HE::UUID{} && m_rvtTables.count(m_tileRvtFarConsumer))
+			{
+				std::vector<HE::LandscapeRenderPatch> outer;
+				HE::splitRvtTilePatchesFar(frame, m_tileRvtFarMin, m_tileRvtFarMax, inside, outer);
+				if (!outer.empty() && bindMaterial(m_tileRvtFarConsumer))
+				{
+					frame.patches.swap(outer);
+					m_landscape.draw(frame, viewProj, sh);
+					frame.patches.swap(outer);
+					frame.uploads.clear();        // executed by that draw
+					frame.tableUpdates.clear();
+					any = true;
+				}
+				else
+					frame.patches.insert(frame.patches.end(), outer.begin(), outer.end());
+			}
 		}
 		// What the rest is drawn with: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived
 		// material where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
-		bindMaterial(page ? m_editorCamera.rvtMaterial
+		bindMaterial((page || groundImage) ? m_editorCamera.rvtMaterial
 		             : m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? m_renderWorld.tileLandscapeMaterial : frame.materialId);
 	}
 #endif
@@ -13622,8 +13644,13 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.
 				if (boundProgram != m_depthProgram) glUseProgram(m_depthProgram);
-				// The tile landscape's ground casts into the same layer, with the polygon offset that is on.
+				// The tile landscape's ground casts into the same layer. In the sun's cascades it takes its own constant bias, as on
+				// Metal and Vulkan (FarOriginPrecision.h: the ground otherwise stripes itself with its own shadow far out); a local
+				// light's layer is a perspective depth and keeps the plain offset.
+				const bool sunCascade = target == m_shadowDepthTex;
+				if (sunCascade) glPolygonOffset(2.0f, HE::landscapeCasterDepthBias(m_shadowSettings.slopeBias, layer));
 				DrawLandscapeDepth(vp);
+				if (sunCascade) glPolygonOffset(2.0f, 4.0f);   // back to the meshes' offset for the next layer
 			};
 
 			if (shadows)
@@ -15120,7 +15147,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// [0,1] → ndc z = d*2-1) + the G-buffer view (SetViewMode /
 				// HE_DUMP_GBUFFER).
 				HE::MaterialShaderLibrary::ResolveUniforms ru;
-				std::memcpy(ru.invViewProj, glm::value_ptr(invViewProj), 16 * sizeof(float));
+				HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // see FarOriginPrecision.h
 				ru.depthParams[0] = 1.0f;
 				ru.depthParams[1] = 2.0f;
 				ru.depthParams[2] = -1.0f;
@@ -16134,6 +16161,9 @@ IRenderer::Capabilities OpenGLRenderer::GetCapabilities() const
 #endif
 	c.supportsRvt                = m_rvtSupported;   // a page is that raw capture blitted into the pool (the programs come from the cross-compiler)
 	c.landscapeRvt               = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (DrawLandscape)
+	c.landscapeRvtFarTier        = c.landscapeRvt;   // SetRvtTileGroundFar
+	c.landscapeSkirts            = true;             // OpenGLLandscape::draw, both loops (forEachLandscapeSkirt)
+	c.landscapeGroundImage       = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; DrawLandscape)
 	// SSR: the FORWARD variant only (docs/ssr-cross-backend-plan.md checkpoint
 	// A) — the reflection MRT pre-pass plus last frame's HDR copy, exactly
 	// Metal's Option-A path. The deferred composite (A6) is not built, so in

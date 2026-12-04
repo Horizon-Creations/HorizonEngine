@@ -2,7 +2,6 @@
 #include "HorizonScene/LandscapeRuntime.h"
 #include "HorizonScene/LandscapeWater.h"
 #include "HorizonScene/HorizonWorld.h"
-#include "HorizonScene/WaterSurface.h"
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/Components/LandscapeProxyComponent.h"
 #include "HorizonScene/Components/MaterialComponent.h"
@@ -49,7 +48,7 @@ namespace
 
 	void ensureWaterMaterial(ContentManager& cm)
 	{
-		cm.ensureResident(kEngineWaterMaterialId);   // by reference, as WaterSurface loads a field's material (Thema 232)
+		cm.ensureResident(kEngineWaterMaterialId);   // by reference, so that it is loaded (Thema 232)
 	}
 }
 
@@ -204,7 +203,7 @@ void LandscapeWorldProxies::sync(HorizonWorld& world, const LandscapeRuntime& la
 
 				MeshComponent mc;
 				mc.meshAssetId = meshId;
-				mc.castsShadow = false;     // a translucent sheet; its shadow would be a hard grey slab (as WaterSurface)
+				mc.castsShadow = false;     // a translucent sheet; its shadow would be a hard grey slab 
 				mc.dirty = true;
 				reg.emplace_or_replace<MeshComponent>(e, mc);
 

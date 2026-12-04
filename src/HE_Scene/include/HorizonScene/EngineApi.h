@@ -896,6 +896,11 @@ namespace nav {
 // are for play-in-editor (the world is restored when play stops); an external MCP
 // client reaches the undoable form through the `terrain_lake` tool, and the pure rows
 // (bodyAt, levelAt, lakeBody, lakeSpline, wetCells) are callable from MCP as they are.
+//
+// TILE WORLD. On a tile landscape (LandscapeWorldComponent) the reading rows answer from
+// the water loaded around the camera; a place outside it reads as dry. The rows that
+// write are refused there with a log line (0 / -1 / false): that water is part of the
+// pack, and the editor changes it (the Landscape mode, the `terrain_lake` tool).
 namespace water {
     // A lake from a closed spline over a landscape: the water at `level` (world Y),
     // and with `dig` a bed `depth` metres below it with a `bank` slope back to the

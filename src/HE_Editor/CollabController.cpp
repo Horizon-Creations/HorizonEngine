@@ -1159,14 +1159,6 @@ void CollabController::wireCallbacks()
 		if (local != 0 && m_onRemoteComponents) m_onRemoteComponents(local, u.blob);
 	});
 
-	m_collab->onTerrainPatch([this](HE::Net::ParticipantId,
-	                                const HE::Net::CollabSession::TerrainPatch& p, bool own) {
-		noteSceneTouched();
-		if (!m_onRemoteTerrainPatch) return;
-		// The echo of our own needs no entity: it only acknowledges a sequence number.
-		m_onRemoteTerrainPatch(own ? 0u : entityForNetId(p.netId), p, own);
-	});
-
 	m_collab->onStructural([this](HE::Net::ParticipantId,
 	                              const HE::Net::CollabSession::StructuralChange& c) {
 		using Kind = HE::Net::CollabSession::StructuralChange::Kind;
@@ -2714,26 +2706,6 @@ void CollabController::publishComponents(std::uint32_t entityHandle,
 		m_lastComponentHashes[entityHandle] = hash;
 		noteSceneTouched();
 	}
-}
-
-void CollabController::rememberComponents(std::uint32_t entityHandle,
-                                          const std::vector<std::uint8_t>& blob)
-{
-	if (blob.empty()) return;
-	m_lastComponentHashes[entityHandle] = componentBlobHash(blob);
-}
-
-// ─── Landscape patches ───────────────────────────────────────────────────────
-
-bool CollabController::publishTerrainPatch(std::uint32_t entityHandle,
-                                           HE::Net::CollabSession::TerrainPatch patch)
-{
-	if (!m_collab || !inSession()) return false;
-	patch.netId = netIdFor(entityHandle);
-	if (patch.netId == 0) return false;
-	if (!m_collab->sendTerrainPatch(patch)) return false;
-	noteSceneTouched();
-	return true;
 }
 
 // ─── Structural replication ──────────────────────────────────────────────────

@@ -121,12 +121,15 @@ private:
 	JobHandle m_job;
 	std::shared_ptr<const LandscapeWaterRegion> m_region;
 	LandscapeTileKey m_wantOrigin{ -1, -1 };    // the region in flight, or the last one asked for
+	// What the region (built or in flight) was made from: an edited tile comes back from the store as another object and an edited
+	// water table is another table, and either makes the region again (the old one is shown until the new one is done).
+	std::vector<std::shared_ptr<const LandscapeTile>> m_usedTiles;
+	const LandscapeWaterTable*                        m_usedTable = nullptr;
 	uint64_t m_ticket = 0;
 	uint64_t m_nextRevision = 1;
 	bool m_building = false;
 	LandscapeTileKey m_failedOrigin{ -1, -1 };
 	bool m_hasFailed = false;
-	bool m_warnedSize = false;
 	LandscapeWaterStats m_stats;
 };
 

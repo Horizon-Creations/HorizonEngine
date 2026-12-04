@@ -34,6 +34,9 @@
 #include "HorizonScene/WaterBrush.h"         // the water group: the brush,
 #include "HorizonScene/WaterLake.h"          //   the lakes and
 #include "HorizonScene/WaterField.h"         //   the model they edit
+#include "HorizonScene/LandscapeRuntime.h"   //   a tile world's water region
+#include "HorizonScene/Components/LandscapeWorldComponent.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include "HorizonScene/WaterQuery.h"         // …and the questions the physics asks of it
 #include "HorizonScene/WaterRipples.h"       // the rings water.disturb adds to
 #include "HorizonScene/Components/TerrainComponent.h"
@@ -1503,6 +1506,14 @@ bool landOf(Ctx& c, Entity e, const char* who, Land& out)
     auto& reg = c.world->registry();
     const auto id = static_cast<entt::entity>(e);
     TerrainComponent* tc = reg.valid(id) ? reg.try_get<TerrainComponent>(id) : nullptr;
+    if (!tc && reg.valid(id) && reg.all_of<LandscapeWorldComponent>(id))
+    {
+        // A tile world's water is part of its pack. Changing it while the game runs would need the edits kept beside the
+        // pack and in the save; the editor changes it (the Landscape mode, the MCP terrain tools).
+        HE_LOG_THROTTLE(Terrain, Warning, 5.0, "%s: entity %u is a tile landscape; its water is read-only for scripts "
+                        "(it is edited in the editor's Landscape mode)", who, static_cast<uint32_t>(e));
+        return false;
+    }
     if (!tc)
     {
         HE_LOG_THROTTLE(Terrain, Warning, 5.0, "%s: entity %u is not a landscape (it has no TerrainComponent)",
@@ -1513,6 +1524,34 @@ bool landOf(Ctx& c, Entity e, const char* who, Land& out)
     out.entity = id;
     out.toWorld = HE::worldMatrixOf(*c.world, id);
     out.toLocal = glm::inverse(out.toWorld);
+    return true;
+}
+
+// The field a read asks: the landscape's own, or on a tile world the water loaded around the camera
+// (LandscapeRuntime::waterRegion, a terrain around its own centre with heights in absolute metres; a place outside it
+// reads as dry). Null when there is none; `out.tc` stays null for a tile world, which nothing may write.
+const TerrainComponent* waterOf(Ctx& c, Entity e, const char* who, Land& out, std::shared_ptr<const HE::LandscapeWaterRegion>& keep)
+{
+    if (!c.world) return nullptr;
+    auto& reg = c.world->registry();
+    const auto id = static_cast<entt::entity>(e);
+    if (!reg.valid(id) || !reg.all_of<LandscapeWorldComponent>(id)) return landOf(c, e, who, out) ? out.tc : nullptr;
+    const HE::LandscapeRuntime* rt = c.world->landscapeRuntime();
+    keep = rt && rt->active() ? rt->waterRegion() : nullptr;
+    if (!keep || !keep->terrain) return nullptr;
+    out.entity = id;
+    out.toWorld = glm::translate(glm::mat4(1.0f), glm::vec3(keep->centre - c.world->origin()));
+    out.toLocal = glm::inverse(out.toWorld);
+    return keep->terrain.get();
+}
+
+// A lake's spline on a tile world: the actions below would write the pack's water (see landOf).
+bool tileLake(Ctx& c, entt::entity spline, const char* who)
+{
+    const HE::water::lake::Link l = HE::water::lake::linkOf(*c.world, spline);
+    if (l.terrain == entt::null || !c.world->registry().all_of<LandscapeWorldComponent>(l.terrain)) return false;
+    Land unused;
+    landOf(c, static_cast<Entity>(l.terrain), who, unused);   // says why
     return true;
 }
 
@@ -1565,7 +1604,7 @@ int createLakeAtGround(Ctx& c, Entity terrain, Entity spline, float above, bool 
 int reshapeLake(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "World.Water.reshapeLake", sp)) return -1;
+    if (!splineOf(c, spline, "World.Water.reshapeLake", sp) || tileLake(c, sp, "World.Water.reshapeLake")) return -1;
     const HE::water::Result r = HE::water::lake::reshape(*c.world, sp);
     return r.ok ? static_cast<int>(r.changed) : -1;
 }
@@ -1573,7 +1612,7 @@ int reshapeLake(Ctx& c, Entity spline)
 int digLake(Ctx& c, Entity spline, float depth, float bank)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "World.Water.digLake", sp)) return -1;
+    if (!splineOf(c, spline, "World.Water.digLake", sp) || tileLake(c, sp, "World.Water.digLake")) return -1;
     const TerrainSculpt::Result r = HE::water::lake::dig(*c.world, sp, depth, bank);
     return r.ok ? static_cast<int>(r.changed) : -1;
 }
@@ -1592,7 +1631,8 @@ bool setLakeLevel(Ctx& c, Entity spline, float level)
 bool removeLake(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    return splineOf(c, spline, "World.Water.removeLake", sp) && HE::water::lake::remove(*c.world, sp);
+    return splineOf(c, spline, "World.Water.removeLake", sp) && !tileLake(c, sp, "World.Water.removeLake") &&
+           HE::water::lake::remove(*c.world, sp);
 }
 
 Entity convertToLake(Ctx& c, Entity terrain, int body)
@@ -1642,18 +1682,22 @@ int erase(Ctx& c, Entity terrain, float x, float z, float radius, float falloff)
 int bodyAt(Ctx& c, Entity terrain, float x, float z)
 {
     Land land;
-    if (!landOf(c, terrain, "World.Water.bodyAt", land)) return 0;
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.bodyAt", land, keep);
+    if (!tc) return 0;
     const glm::vec2 at = land.xz(x, z);
-    return static_cast<int>(HE::water::bodyAt(*land.tc, at.x, at.y));
+    return static_cast<int>(HE::water::bodyAt(*tc, at.x, at.y));
 }
 
 bool levelAt(Ctx& c, Entity terrain, float x, float z, float& worldLevel)
 {
     Land land;
-    if (!landOf(c, terrain, "World.Water.levelAt", land)) return false;
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.levelAt", land, keep);
+    if (!tc) return false;
     const glm::vec2 at = land.xz(x, z);
     float local = 0.0f;
-    if (!HE::water::levelAt(*land.tc, at.x, at.y, local)) return false;
+    if (!HE::water::levelAt(*tc, at.x, at.y, local)) return false;
     worldLevel = land.worldY(local);
     return true;
 }
@@ -1668,8 +1712,10 @@ int lakeBody(Ctx& c, Entity spline)
 Entity lakeSpline(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "World.Water.lakeSpline", land) || body <= 0 || body > 65535) return 0;
-    const HE::water::Body* b = land.tc->water.findBody(static_cast<uint16_t>(body));
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.lakeSpline", land, keep);
+    if (!tc || body <= 0 || body > 65535) return 0;
+    const HE::water::Body* b = tc->water.findBody(static_cast<uint16_t>(body));
     if (!b || !b->fromSpline()) return 0;
     const entt::entity e = c.world->findByEntityId(b->sourceSpline);
     return e == entt::null ? 0 : static_cast<Entity>(e);
@@ -1678,8 +1724,10 @@ Entity lakeSpline(Ctx& c, Entity terrain, int body)
 int wetCells(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "World.Water.wetCellCount", land)) return 0;
-    return static_cast<int>(land.tc->water.wetCells(body <= 0 ? HE::water::kNoBody : static_cast<uint16_t>(body)));
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.wetCellCount", land, keep);
+    if (!tc) return 0;
+    return static_cast<int>(tc->water.wetCells(body <= 0 ? HE::water::kNoBody : static_cast<uint16_t>(body)));
 }
 
 // ── What the water does to the things in it (Thema 179 step 5) ──────────────

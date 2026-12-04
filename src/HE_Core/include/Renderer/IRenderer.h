@@ -73,6 +73,8 @@ struct EditorCameraOverride
     HE::UUID  rvtMaterial;
     // With rvtSlot >= 0: the page is the TILE landscape's (SetLandscapeProvider), whose ground is then drawn with rvtMaterial.
     // False: a page of meshes, and the tile ground stays out of it.
+    // With rvtSlot < 0 (Capabilities::landscapeGroundImage): the tile ground drawn with rvtMaterial into the image RenderSceneImage
+    // reads back, never from the far image or the virtual texture: the far image is baked from this (the editor's LandscapeFarBake).
     bool      rvtTileGround = false;
 };
 
@@ -310,6 +312,15 @@ public:
         // SetRvtTileGround / EditorCameraOverride::rvtTileGround work: the tile landscape's ground can be painted into virtual
         // texture pages and drawn from them. Without it the ground is computed in place.
         bool landscapeRvt = false;
+        // SetRvtTileGroundFar works: a second, coarser volume is read around the first. Without it the ground beyond the first
+        // volume is computed in place.
+        bool landscapeRvtFarTier = false;
+        // The tile landscape's patches with LandscapeRenderPatch::skirt are drawn with their skirts (LandscapeRenderStatic::
+        // skirtIndices), in every pass that draws the ground. Only then may the owner turn LandscapeRuntime::setReliefLod on.
+        bool landscapeSkirts = false;
+        // EditorCameraOverride::rvtTileGround with rvtSlot < 0 works: the tile ground's material (a layer view) is read back from
+        // RenderSceneImage, the far image is baked from it. Without it the far image is painted from the layer weights.
+        bool landscapeGroundImage = false;
         // CreateRvtPool / EditorCameraOverride::rvtSlot work: the backend can hold the page pool of the Runtime
         // Virtual Textures and fill a slice of it from RenderSceneImage (Thema 333). False = the landscape keeps
         // running its material directly.
@@ -913,6 +924,12 @@ public:
     // False (and nothing created) when the backend cannot (Capabilities::supportsRvt).
     virtual bool CreateRvtPool(uint32_t /*slots*/, uint32_t /*pagePx*/) { return false; }
     virtual void DestroyRvtPool() {}
+    // More pages in the pool made by CreateRvtPool, keeping every page that is in it (slots only grow, at most 2048). The
+    // driver asks for it while the view wants more pages than fit (RvtLandscape). False: the backend's pool is fixed in size.
+    virtual bool GrowRvtPoolSlots(uint32_t /*slots*/) { return false; }
+    // Page renders (RenderSceneImage with rvtSlot >= 0) the GPU has not finished yet. The driver paints no new page while
+    // too many are queued: they only wait behind each other, and a full queue blocks the frame. 0 = not tracked.
+    virtual uint32_t RvtPageRendersInFlight() const { return 0; }
     // Reads one slice back (a witness or a debug view; not for per-frame use). `rgba` = pagePx * pagePx * 4 bytes,
     // row 0 first. False when there is no pool or the slice is out of range.
     virtual bool ReadbackRvtSlot(int /*layer*/, uint32_t /*slot*/, std::vector<uint8_t>& /*rgba*/) { return false; }
@@ -923,6 +940,13 @@ public:
     // One table per VOLUME, named by the consumer material that reads it: a draw whose material is that consumer gets that
     // table bound, so a landscape cut into tiles (one volume each, all in the one pool) draws every tile from its own.
     virtual bool SetRvtPageTable(const HE::UUID& /*consumerMaterial*/, const std::vector<std::vector<uint32_t>>& /*mips*/) { return false; }
+    // The same table after a few pages came or went: `mips` is the WHOLE table again (borrowed for the call), `roots` say which
+    // of it changed since the last Set/Update for this consumer: the entry (mip, x, y) and every entry under it at the finer
+    // mips, nothing else. A backend then touches those entries only. False: this backend (or this table: not set yet, another
+    // shape) cannot, and the caller sets the whole table with SetRvtPageTable.
+    struct RvtTableRoot { uint8_t mip = 0; uint16_t x = 0, y = 0; };
+    virtual bool UpdateRvtPageTable(const HE::UUID& /*consumerMaterial*/, const std::vector<const std::vector<uint32_t>*>& /*mips*/,
+                                    const std::vector<RvtTableRoot>& /*roots*/) { return false; }
     // Reads the table back the same way (a witness).
     virtual bool ReadbackRvtPageTable(const HE::UUID& /*consumerMaterial*/, std::vector<std::vector<uint32_t>>& /*mips*/) { return false; }
     // From now on the terrain chunks of landscape entity `terrainEntity` that are drawn with `landscapeMaterial` are drawn with
@@ -947,6 +971,10 @@ public:
     // at which a mip-0 texel is a pixel, so the change of material is where both are equally sharp).
     virtual void SetRvtTileGround(const HE::UUID& /*consumerMaterial*/, const glm::dvec2& /*minXZ*/, const glm::dvec2& /*maxXZ*/,
                                   float /*nativeNearM*/ = 0.0f) {}
+    // A second, coarser tier around the first (Capabilities::landscapeRvtFarTier): patches that are not drawn with the first
+    // consumer and lie wholly inside THIS rectangle are drawn with `consumerMaterial` (its own table and volume). Null = off.
+    // A backend without it draws them with the ground's own material, as before the tier existed.
+    virtual void SetRvtTileGroundFar(const HE::UUID& /*consumerMaterial*/, const glm::dvec2& /*minXZ*/, const glm::dvec2& /*maxXZ*/) {}
     // The pages the lookup's feedback reported since the last call (keys of RvtLookup.h's rvtFeedbackKey, unordered, may repeat),
     // appended to `keys`. False = the backend has no feedback (the driver then serves the camera square alone).
     virtual bool ReadRvtFeedback(std::vector<uint32_t>& /*keys*/) { return false; }

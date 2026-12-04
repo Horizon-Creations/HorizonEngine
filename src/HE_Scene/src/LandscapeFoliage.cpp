@@ -202,9 +202,28 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 				const TerrainComponent tc = landscapeTileTerrain(*tile, params);
 				if (tc.sizeX > 0.0f)
 				{
-					// The tile's painted density (one mask for every layer), where it has one.
+					// What thins this layer on this tile: the tile's painted density (one mask for every layer) times the layer's
+					// own mask in the tile (LandscapeTile::foliageMasks under FoliageLayer::maskId), each where the tile has one.
+					// Never the mask the layer carries in the scene: that one spans a single landscape, not a tile (a migrated
+					// terrain's masks are in the tiles; laid over every tile it repeated itself 512 m apart).
+					layer.densityMask.clear();
 					const size_t wt = static_cast<size_t>(tile->geometry.weightDim(0));
-					if (tile->foliageDensity.size() == wt * wt)
+					const bool all = tile->foliageDensity.size() == wt * wt;
+					const LandscapeFoliageMask* own = layer.maskId != 0 ? tile->foliageMask(layer.maskId) : nullptr;
+					if (own && own->valid())
+					{
+						layer.maskRes = own->side;
+						layer.densityMask = own->density;
+						if (all)
+							for (uint32_t z = 0; z < own->side; ++z)
+								for (uint32_t x = 0; x < own->side; ++x)
+								{
+									const size_t dx = std::min(wt - 1, static_cast<size_t>(x) * wt / own->side), dz = std::min(wt - 1, static_cast<size_t>(z) * wt / own->side);
+									uint8_t& v = layer.densityMask[static_cast<size_t>(z) * own->side + x];
+									v = static_cast<uint8_t>((static_cast<unsigned>(v) * tile->foliageDensity[dz * wt + dx] + 127u) / 255u);
+								}
+					}
+					else if (all)
 					{
 						layer.maskRes = static_cast<uint32_t>(wt);
 						layer.densityMask = tile->foliageDensity;

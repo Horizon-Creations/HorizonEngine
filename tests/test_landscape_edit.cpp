@@ -4,18 +4,21 @@
 #include <HorizonScene/LandscapeEdit.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeExport.h>
+#include <HorizonScene/LandscapePackBuild.h>
 #include <HorizonScene/LandscapeStamps.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/Components/LandscapeStampComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/SplineComponent.h>
 #include <ContentManager/ContentManager.h>
 #include <HorizonScene/LandscapeSource.h>
 #include <HorizonScene/LandscapeTileTerrain.h>
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/TerrainSculpt.h>
 #include <HorizonScene/WaterBrush.h>
+#include <HorizonScene/WaterLake.h>
 #include <HorizonScene/LandscapeFoliage.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 
@@ -84,6 +87,67 @@ bool settle(LandscapeRuntime& rt, const glm::dvec3& cam, int ms = 30000)
 std::filesystem::path tempFile(const char* name)
 {
 	return std::filesystem::temp_directory_path() / (std::string("he_landscape_edit_") + name + "_" + std::to_string(std::random_device{}()));
+}
+
+// A world as the editor's dialog makes it (landscapeGeometryFor: tile size, spacing; `tiles` a side), written by the build, opened as an
+// editable runtime, its tiles streamed around the middle tile and one stroke of the real brush made in that tile.
+struct FineWorld
+{
+	LandscapeBuildResult build;
+	LandscapeGeometry    geometry;
+	size_t   resident = 0, residentBytes = 0, coarseBytes = 0;
+	uint32_t regionRes = 0, borderRes = 0;   // the region of a brush inside the middle tile, and of one across the border to its west
+	bool     landed = false;                 // the stroke raised the ground by what it asked for, in that one tile and no other
+	bool     landedOnBorder = false;         // the same across the border: both tiles took it
+	double   streamSeconds = 0.0;
+};
+
+FineWorld fineWorld(float tileM, float spacingM, int tiles, const std::filesystem::path& packFile, int settleMs = 30000)
+{
+	FineWorld out;
+	ProceduralLandscapeParams p;
+	p.geometry = landscapeGeometryFor(tileM, spacingM);
+	p.tilesX = p.tilesZ = tiles;
+	out.geometry = p.geometry;
+	out.build = buildProceduralPack(packFile.string(), p);
+	REQUIRE_MESSAGE(out.build.ok, out.build.error);
+
+	LandscapeRuntime rt;
+	rt.setEditable(true);
+	std::string err;
+	REQUIRE_MESSAGE(rt.beginFromPack(packFile.string(), LandscapeRuntimeConfig{}, &err), err);
+	REQUIRE(rt.store()->source().geometry() == p.geometry);
+	const int mt = tiles / 2;
+	const double cx = (mt + 0.5) * tileM;
+	const glm::dvec3 cam(cx, 900.0, cx);
+	const auto t0 = std::chrono::steady_clock::now();
+	REQUIRE(settle(rt, cam, settleMs));
+	out.streamSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	out.resident = rt.store()->stats().resident;
+	out.residentBytes = rt.store()->stats().residentBytes;
+	out.coarseBytes = rt.store()->source().coarse() ? rt.store()->source().coarse()->bytes() : 0;
+
+	LandscapeEditSource& edits = *rt.edits();
+	LandscapeEditSession session(rt, edits);
+	// One stroke of the real brush at (x, z): +12 m there, in as many tiles as the region of the brush has, and the field keeps its size
+	// (a field of 2049 samples stays one: ensureHeights). Returns the region's samples a side, and whether the ground rose by 12 m.
+	const auto stroke = [&](double x, double z, double radius, int tilesChanged, uint32_t& regionRes) {
+		REQUIRE(session.focus(x, z, radius));
+		regionRes = session.terrain().resolution;
+		float before = 0.0f, after = 0.0f;
+		REQUIRE(session.heightAt(x, z, before));
+		const float lx = static_cast<float>(x - session.centre().x), lz = static_cast<float>(z - session.centre().z);
+		const TerrainSculpt::Result r = TerrainSculpt::apply(session.terrain(), lx, lz, TerrainSculpt::Op::Raise, 20.0f, 10.0f, 12.0f);
+		REQUIRE(r.ok);
+		REQUIRE(session.terrain().resolution == regionRes);
+		const int committed = session.commit();
+		REQUIRE(session.heightAt(x, z, after));
+		return committed == tilesChanged && std::abs(after - (before + 12.0f)) < 0.05f;
+	};
+	out.landed = stroke(cx, cx, 30.0, 1, out.regionRes) && edits.editedKeys().size() == 1 && edits.edited({ mt, mt }) != nullptr;
+	// On the border between that tile and the one to its west: two tiles, which share the samples on the border.
+	out.landedOnBorder = stroke(mt * tileM, cx, 40.0, 2, out.borderRes) && edits.editedKeys().size() == 2;
+	return out;
 }
 } // namespace
 
@@ -373,8 +437,11 @@ TEST_CASE("LandscapeEditSession: the region follows the brush, takes 2 or 4 tile
 	// A large brush across a corner: four.
 	REQUIRE(session.focus(5.0 * 512.0, 5.0 * 512.0, 600.0));
 	CHECK(session.terrain().resolution == 1025);
-	// More than a 4 x 4 region can hold with a sample to spare.
-	CHECK_FALSE(session.focus(5.0 * 512.0, 5.0 * 512.0, 1100.0));
+	// A brush wider than four tiles: eight (a region holds up to 4097 samples a side, kLandscapeRegionMaxResolution).
+	REQUIRE(session.focus(5.0 * 512.0, 5.0 * 512.0, 1100.0));
+	CHECK(session.terrain().resolution == 2049);
+	// More than any region of this world can hold.
+	CHECK_FALSE(session.focus(5.0 * 512.0, 5.0 * 512.0, 9000.0));
 	CHECK_FALSE(session.hasRegion());
 	// Outside the world.
 	CHECK_FALSE(session.focus(-50.0, 100.0, 10.0));
@@ -393,6 +460,62 @@ TEST_CASE("LandscapeEditSession: the region follows the brush, takes 2 or 4 tile
 	REQUIRE(right);
 	const int dim = edits->geometry().hCells + 1;
 	for (int z = 0; z < dim; ++z) CHECK(left->heights[0][static_cast<size_t>(z) * dim + dim - 1] == right->heights[0][static_cast<size_t>(z) * dim]);
+}
+
+TEST_CASE("fine worlds (topic 355, step 7): 1 m and 0.5 m between vertices and small tiles are made, streamed and sculpted at every vertex")
+{
+	struct Case { float tileM, spacingM; int tiles; };
+	// 512 m tiles at 1 m and 0.5 m (a region of 4097 samples is where the brush's reach ends), the editor's small tiles at 0.5 m and 1 m.
+	for (const Case c : { Case{ 512.0f, 1.0f, 3 }, Case{ 512.0f, 0.5f, 2 }, Case{ 128.0f, 0.5f, 4 }, Case{ 256.0f, 1.0f, 4 } })
+	{
+		CAPTURE(c.tileM);
+		CAPTURE(c.spacingM);
+		const std::filesystem::path packFile = tempFile("fine.bin");
+		const FineWorld w = fineWorld(c.tileM, c.spacingM, c.tiles, packFile);
+		const uint32_t cells = w.geometry.hCells;
+		CHECK(w.geometry.tileM / static_cast<float>(cells) == doctest::Approx(c.spacingM));
+		CHECK(w.regionRes == cells + 1);          // one tile, every vertex of it: no mip, no resampling
+		CHECK(w.borderRes == 2 * cells + 1);      // two tiles across a border, even where that is 2049 samples (> kTerrainMaxResolution)
+		CHECK(w.landed);
+		CHECK(w.landedOnBorder);
+		CHECK(w.resident == static_cast<size_t>(c.tiles) * c.tiles);   // a world of a few tiles is all resident
+		// What the dialog says a tile costs is what the store holds (within a few percent: the dialog counts the water and foliage rasters
+		// the generated tiles do not have).
+		const LandscapeGeometryBudget b = landscapeGeometryBudget(w.geometry, 0.0f);
+		CHECK(static_cast<double>(w.residentBytes) / static_cast<double>(w.resident) <= static_cast<double>(b.tileBytes));
+		CHECK(static_cast<double>(w.residentBytes) / static_cast<double>(w.resident) >= 0.9 * static_cast<double>(b.tileBytes - 3u * w.geometry.wTexels * w.geometry.wTexels));
+		std::filesystem::remove(landscapeEditsFile(packFile));
+		std::filesystem::remove(packFile);
+	}
+}
+
+// The 100 km world of the step's goal, for real: written, streamed around its middle, one stroke. It takes minutes and gigabytes, so it is
+// off unless asked for (`HE_FINE_WORLD_DIR=<folder>`; `HE_FINE_WORLD_SPACING` metres, `HE_FINE_WORLD_TILES` a side, `HE_FINE_WORLD_TILE`
+// metres) and prints what it measured: docs/landscape-one-system-fine-resolution-2026-11-29.md.
+TEST_CASE("fine worlds: the 100 km world at 1 m is made, streams and takes a stroke (HE_FINE_WORLD_DIR)")
+{
+	const char* dir = std::getenv("HE_FINE_WORLD_DIR");
+	if (!dir || !*dir) return;
+	const auto env = [](const char* name, double fallback) { const char* v = std::getenv(name); return v && *v ? std::atof(v) : fallback; };
+	const float tileM = static_cast<float>(env("HE_FINE_WORLD_TILE", 512.0)), spacing = static_cast<float>(env("HE_FINE_WORLD_SPACING", 1.0));
+	const int tiles = static_cast<int>(env("HE_FINE_WORLD_TILES", std::ceil(100000.0 / tileM)));
+	const std::filesystem::path packFile = std::filesystem::path(dir) / "fine_world.hlp";
+	const FineWorld w = fineWorld(tileM, spacing, tiles, packFile, 600000);
+	const double km2 = static_cast<double>(tiles) * tiles * tileM * tileM / 1.0e6;
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	const LandscapeGeometryBudget b = landscapeGeometryBudget(w.geometry, 0.0f);
+	std::printf("fine world: %d x %d tiles of %.0f m at %.2f m = %.0f km2, built in %.0f s, %.2f GB on disk = %.2f MB per km2 (%.1f s per 1000 tiles)\n",
+	            tiles, tiles, static_cast<double>(tileM), static_cast<double>(spacing), km2, w.build.seconds, static_cast<double>(w.build.packBytes) / (1024.0 * 1024.0 * 1024.0),
+	            static_cast<double>(w.build.packBytes) * mb / km2, w.build.seconds * 1000.0 / (static_cast<double>(tiles) * tiles));
+	std::printf("  streamed %zu tiles in %.1f s: %.1f MB resident = %.2f MB a tile (the dialog says %.2f), %.1f MB per km2 of ground in memory; coarse world %.1f MB\n",
+	            w.resident, w.streamSeconds, static_cast<double>(w.residentBytes) * mb, static_cast<double>(w.residentBytes) * mb / static_cast<double>(w.resident),
+	            static_cast<double>(b.tileBytes) * mb, static_cast<double>(b.tileBytes) * mb * 1.0e6 / (static_cast<double>(tileM) * tileM), static_cast<double>(w.coarseBytes) * mb);
+	std::printf("  region of a brush in a tile: %u samples, across a border: %u; stroke landed: %s\n", w.regionRes, w.borderRes, w.landed ? "yes" : "NO");
+	CHECK(w.landed);
+	CHECK(w.landedOnBorder);
+	CHECK(w.regionRes == w.geometry.hCells + 1u);
+	std::filesystem::remove(landscapeEditsFile(packFile));
+	std::filesystem::remove(packFile);
 }
 
 TEST_CASE("landscapePackBakeEdits: the pack takes the edited tiles and keeps its other sections, and a runtime shows an edits file beside a pack")
@@ -658,6 +781,205 @@ TEST_CASE("LandscapeEditSession: the water brush makes a lake on a dry tile worl
 	std::filesystem::remove(packFile);
 }
 
+TEST_CASE("LandscapeEditSession: a lake laid from an outline keeps its spline and outline in the water table across regions and the "
+          "edits file, a removed lake takes its row along, and undo brings both back (topic 355 step 8)")
+{
+	const auto base = world(4);
+	const auto edits = std::make_shared<LandscapeEditSource>(base);
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	LandscapeEditSession session(rt, *edits);
+	const double cx = 1.5 * 512.0, cz = 1.5 * 512.0;
+	REQUIRE(session.focus(cx, cz, 80.0));
+	const HE::UUID spline{ 7, 9 };
+	const auto ring = [&](double ox, double oz) {
+		std::vector<glm::vec2> p;
+		for (const auto& [x, z] : { std::pair{ -30.0, -30.0 }, { 30.0, -30.0 }, { 30.0, 30.0 }, { -30.0, 30.0 } })
+			p.emplace_back(static_cast<float>(cx + x - ox), static_cast<float>(cz + z - oz));
+		return p;
+	};
+	float ground = 0.0f;
+	REQUIRE(session.heightAt(cx, cz, ground));
+	session.beginStroke();
+	const uint16_t id = HE::water::lake::create(session.terrain(), spline, ring(session.centre().x, session.centre().z), ground + 6.0f);
+	REQUIRE(id != HE::water::kNoBody);
+	session.endStroke();
+	REQUIRE(edits->waterEdited());
+	const LandscapeWaterBody* row = edits->water()->find(id);
+	REQUIRE(row);
+	CHECK(row->sourceSpline == spline);
+	REQUIRE(row->polygon.size() == 4);
+	CHECK(row->polygon[0].x == doctest::Approx(cx - 30.0));   // absolute
+	CHECK(row->polygon[2].y == doctest::Approx(cz + 30.0));
+
+	// Another region over the same lake: the body is a lake there too, its outline around THAT region's centre.
+	REQUIRE(session.focus(cx + 100.0, cz, 150.0));
+	const HE::water::Body* body = session.terrain().water.findBody(id);
+	REQUIRE(body);
+	CHECK(body->sourceSpline == spline);
+	REQUIRE(body->polygon.size() == 4);
+	CHECK(body->polygon[0].x == doctest::Approx(cx - 30.0 - session.centre().x));
+	CHECK(session.commit() == 0);                    // nothing changed: no tile, no new table
+	CHECK(edits->water()->find(id)->polygon.size() == 4);
+
+	// The edits file keeps the lake.
+	const std::filesystem::path file = tempFile("lake_edits");
+	std::string err;
+	REQUIRE_MESSAGE(edits->save(file, &err), err);
+	LandscapeEditSource again(base);
+	CHECK(again.loadFile(file) >= 1);
+	REQUIRE(again.water());
+	REQUIRE(again.water()->find(id));
+	CHECK(again.water()->find(id)->sourceSpline == spline);
+	CHECK(again.water()->find(id)->polygon.size() == 4);
+
+	// Removed: the row goes with the water; undo brings the lake back, redo takes it again.
+	session.beginStroke();
+	CHECK(HE::water::removeBody(session.terrain(), id).ok);
+	session.endStroke();
+	CHECK(edits->water()->find(id) == nullptr);
+	CHECK(session.undo());
+	REQUIRE(edits->water()->find(id));
+	CHECK(edits->water()->find(id)->sourceSpline == spline);
+	CHECK(edits->edited({ 1, 1 })->hasWater());
+	CHECK(session.redo());
+	CHECK(edits->water()->find(id) == nullptr);
+}
+
+TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs and lays water through the session's region, the lake "
+          "follows its moved spline, a brushed pond becomes a lake, and Remove takes it away (topic 355 step 8)")
+{
+	namespace L = HE::water::lake;
+	const auto base = world(4);
+	const auto edits = std::make_shared<LandscapeEditSource>(base);
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	LandscapeEditSession session(rt, *edits);
+
+	// What the editor's tile tools install (LandscapeWorldTools.cpp, installLakeGround), on this test's session.
+	double pondX = 0.0, pondZ = 0.0;
+	L::TileGround hooks;
+	hooks.acquire = [&](HorizonWorld&, Entity, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
+		if (!session.focus(x, z, radius)) return nullptr;
+		centre = session.centre();
+		return &session.terrain();
+	};
+	hooks.commit = [&](HorizonWorld&, Entity) { session.commit(); };
+	hooks.table = [&](HorizonWorld&, Entity, const LandscapeWaterTable*& table, glm::dvec2& size) {
+		table = edits->water();
+		size = glm::dvec2(edits->tilesX(), edits->tilesZ()) * static_cast<double>(edits->geometry().tileM);
+		return true;
+	};
+	hooks.locate = [&](HorizonWorld&, Entity, uint16_t, double& x, double& z, double& radius) { x = pondX; z = pondZ; radius = 60.0; return true; };
+	L::setTileGround(hooks);
+	struct Unset { ~Unset() { HE::water::lake::setTileGround({}); } } unset;
+
+	HorizonWorld scene;
+	const Entity land = scene.createEntity("Landscape");
+	scene.registry().emplace<LandscapeWorldComponent>(land);
+	const double cx = 2.5 * 512.0, cz = 1.5 * 512.0;
+	const auto splineAt = [&](double ox, double oz, float half) {
+		const Entity e = scene.createEntity("Outline");
+		SplineComponent sc;
+		sc.closed = true;
+		for (const auto& [x, z] : { std::pair{ -half, -half }, { half, -half }, { half, half }, { -half, half } })
+			sc.controlPoints.emplace_back(static_cast<float>(ox) + x, 0.0f, static_cast<float>(oz) + z);
+		scene.registry().emplace<SplineComponent>(e, std::move(sc));
+		return e;
+	};
+	const Entity outline = splineAt(cx, cz, 30.0f);
+
+	CHECK(L::landscapeUnder(scene, outline) == land);
+	CHECK(L::whyNot(scene, land, outline).empty());
+	L::Params lp;
+	lp.levelOffset = 3.0f;
+	lp.depth = 2.0f;
+	lp.bank = 4.0f;
+	float groundBefore = 0.0f;
+	REQUIRE(session.focus(cx, cz, 60.0));
+	REQUIRE(session.heightAt(cx, cz, groundBefore));
+	const uint64_t stepsBefore = session.position();
+	const L::Created made = L::create(scene, land, outline, lp);
+	REQUIRE_MESSAGE(made.ok, made.error);
+	CHECK(made.cells > 0);
+	CHECK(session.position() == stepsBefore + 1);                    // one step: ground, water and the table together
+	const L::Link link = L::linkOf(scene, outline);
+	CHECK(link.terrain == land);
+	CHECK(link.body == made.body);
+	const LandscapeWaterBody* row = edits->water()->find(made.body);
+	REQUIRE(row);
+	CHECK(row->sourceSpline == scene.entityId(outline));
+	CHECK(row->digsBed);
+	CHECK(row->level == doctest::Approx(made.level));
+	float groundAfter = 0.0f;
+	REQUIRE(session.focus(cx, cz, 60.0));
+	REQUIRE(session.heightAt(cx, cz, groundAfter));
+	CHECK(groundAfter == doctest::Approx(made.level - 2.0f).epsilon(0.01));   // the bed, dug into the tiles
+	CHECK(L::whyNot(scene, land, outline).find("already is a lake") != std::string::npos);
+
+	// The spline moves 40 m east: the sync reshapes the lake (water where it is now, none where it was).
+	CHECK(L::syncSplines(scene) == 0);                                // first sight only records
+	const uint64_t beforeMove = session.position();
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
+	CHECK(L::syncSplines(scene) == 1);
+	// Undo (the editor puts the spline back and moves the session): the sync finds the lake where its spline is and adds no step,
+	// which would cut the redo off. Redo likewise.
+	const uint64_t afterMove = session.position();
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x -= 40.0f;
+	session.moveTo(beforeMove);
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(session.position() == beforeMove);
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
+	session.moveTo(afterMove);
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(session.position() == afterMove);
+	row = edits->water()->find(made.body);
+	REQUIRE(row);
+	double minX = 1e30, maxX = -1e30;   // the curve bulges past its control points, evenly on both sides
+	for (const glm::dvec2& p : row->polygon) { minX = std::min(minX, p.x); maxX = std::max(maxX, p.x); }
+	CHECK(0.5 * (minX + maxX) == doctest::Approx(cx + 40.0).epsilon(0.001));
+	CHECK(L::syncSplines(scene) == 0);
+
+	// A pond the brush painted elsewhere becomes a lake with a spline of its own.
+	pondX = 0.5 * 512.0; pondZ = 2.5 * 512.0;
+	REQUIRE(session.focus(pondX, pondZ, 60.0));
+	uint16_t pond = 0;
+	{
+		namespace WB = HE::water::brush;
+		WB::Params wp;
+		wp.radius = 30.0f;
+		wp.falloff = 5.0f;
+		wp.amount = 1.0f;
+		wp.levelOffset = 4.0f;
+		WB::Stroke stroke;
+		const float lx = static_cast<float>(pondX - session.centre().x), lz = static_cast<float>(pondZ - session.centre().z);
+		session.beginStroke();
+		WB::begin(stroke, session.terrain(), lx, lz, wp);
+		for (int i = 0; i < 4; ++i) WB::dab(stroke, session.terrain(), lx, lz, wp);
+		pond = stroke.body;
+		WB::end(stroke, session.terrain());
+		session.endStroke();
+	}
+	REQUIRE(pond != 0);
+	const L::Converted cv = L::convertBody(scene, land, pond);
+	REQUIRE_MESSAGE((cv.spline != entt::null), cv.error);
+	CHECK(L::linkOf(scene, cv.spline).body == pond);
+	REQUIRE(edits->water()->find(pond));
+	CHECK(edits->water()->find(pond)->sourceSpline == scene.entityId(cv.spline));
+	// Its control points are absolute (the landscape entity stands at the origin), around the pond.
+	const glm::vec3 first = scene.registry().get<SplineComponent>(cv.spline).controlPoints.front();
+	CHECK(std::abs(first.x - pondX) < 80.0);
+	CHECK(std::abs(first.z - pondZ) < 80.0);
+
+	// Remove: the water and the row go, the spline stays.
+	CHECK(L::remove(scene, outline));
+	CHECK(edits->water()->find(made.body) == nullptr);
+	CHECK(L::linkOf(scene, outline).body == HE::water::kNoBody);
+	CHECK(scene.registry().valid(outline));
+	CHECK(session.undo());                                            // and back, as one step
+	CHECK(L::linkOf(scene, outline).body == made.body);
+}
+
 TEST_CASE("LandscapeEditSession on a world with a sea: a commit without a change writes no tile, a sculpt dab changes its own tile and "
           "leaves the water rasters and the water table as they were")
 {
@@ -885,6 +1207,74 @@ TEST_CASE("tile foliage density: an unpainted tile is stored as before, a painte
 	for (const glm::mat4& m : masked) CHECK(m[3].x > -8.0f);
 }
 
+TEST_CASE("LandscapeEditSession: a foliage layer's own mask and the group mix reach the tiles through a stroke and come back with undo")
+{
+	const auto edits = std::make_shared<LandscapeEditSource>(world());
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 900.0, 3000.0);
+	REQUIRE(settle(rt, cam));
+	LandscapeEditSession session(rt, *edits);
+	// On the border of tiles (5, 5) and (6, 5): a region of two tiles a side.
+	const double bx = 6.0 * 512.0, bz = 5.5 * 512.0;
+	REQUIRE(session.focus(bx, bz, 60.0));
+	REQUIRE(session.terrain().resolution == 513);
+	CHECK(session.foliageMask(0) == nullptr);
+
+	// Layer 4's own mask: made at the paint raster (128 a tile), painted in both tiles' halves along the border.
+	session.beginStroke();
+	LandscapeFoliageMask* m = session.foliageMask(4);
+	REQUIRE(m != nullptr);
+	REQUIRE(m->side == 256);
+	for (uint32_t z = 100; z < 110; ++z)
+		for (uint32_t x = 120; x < 136; ++x) m->density[static_cast<size_t>(z) * m->side + x] = 0;   // 8 texels in each tile
+	CHECK(session.commit() == 2);
+	session.endStroke();
+	const auto tileNow = [&](int x, int z) { return edits->edited({ x, z }); };
+	int withMask = 0;
+	for (const LandscapeTileKey& k : edits->editedKeys())
+	{
+		const LandscapeTilePtr t = tileNow(k.x, k.z);
+		REQUIRE(t);
+		if (const LandscapeFoliageMask* tm = t->foliageMask(4))
+		{
+			++withMask;
+			CHECK(tm->side == 128);
+			CHECK(std::count(tm->density.begin(), tm->density.end(), uint8_t(0)) == 80);
+		}
+		CHECK(t->foliageDensity.empty());   // the mask of all layers was not touched
+	}
+	CHECK(withMask == 2);
+
+	// The region assembled again carries it; painting it back to 255 takes it out of the tiles.
+	REQUIRE(session.focus(bx + 600.0, bz, 60.0));   // another region
+	REQUIRE(session.focus(bx, bz, 60.0));
+	m = session.foliageMask(4);
+	REQUIRE(m != nullptr);
+	CHECK(std::count(m->density.begin(), m->density.end(), uint8_t(0)) == 160);
+	REQUIRE(session.undo());
+	for (const LandscapeTileKey& k : edits->editedKeys())
+		if (const LandscapeTilePtr t = tileNow(k.x, k.z)) CHECK(t->foliageMask(4) == nullptr);
+	REQUIRE(session.redo());
+	REQUIRE(session.focus(bx, bz, 60.0));
+	session.beginStroke();
+	m = session.foliageMask(4);
+	REQUIRE(m != nullptr);
+	std::fill(m->density.begin(), m->density.end(), uint8_t(255));
+	session.endStroke();
+	for (const LandscapeTileKey& k : edits->editedKeys())
+		if (const LandscapeTilePtr t = tileNow(k.x, k.z)) CHECK(t->foliageMask(4) == nullptr);
+
+	// Mixed texture groups: the region terrain is made with the mix on, so the share layers are reserved for the group brush.
+	CHECK_FALSE(session.terrain().groupMix);
+	session.setMixBaseGroup(2);
+	REQUIRE(session.focus(bx, bz, 60.0));
+	CHECK(session.terrain().groupMix);
+	CHECK(session.terrain().baseGroup == 2);
+	CHECK(TerrainPaint::reservedLayers(session.terrain()) == 0xF);
+	CHECK(TerrainPaint::isReservedLayer(session.terrain(), 9));
+}
+
 TEST_CASE("LandscapeStamp channel: red, green, blue, alpha or the grey value of a texture or of a file is the height, and a change of "
           "the channel is a change of the stamp")
 {
@@ -1081,5 +1471,152 @@ TEST_CASE("LandscapeStampSync: a stamp entity reaches the runtime's overlay, an 
 		baked.reset();
 		std::filesystem::remove(copy);
 	}
+	std::filesystem::remove(packFile);
+}
+
+TEST_CASE("landscape edit: a water body's id is given out once; a row that left the table (Clear All Water) does not hand its cells to the next pond")
+{
+	const auto base = world(4);
+	const auto edits = std::make_shared<LandscapeEditSource>(base);
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+	LandscapeEditSession session(rt, *edits);
+
+	LandscapeWaterTable table;
+	for (uint16_t id : { uint16_t(1), uint16_t(2), uint16_t(7) })
+	{
+		LandscapeWaterBody b;
+		b.id = id;
+		table.bodies.push_back(b);
+	}
+	edits->setWaterTable(table);
+	CHECK(edits->water()->nextId == 0);                               // nothing left: still a version 1 table
+	session.setWaterTable(LandscapeWaterTable{});                     // what Clear All Water does
+	CHECK(edits->water()->nextId == 8);
+	REQUIRE(session.focus(1.5 * 512.0, 1.5 * 512.0, 60.0));
+	CHECK(session.terrain().water.nextBodyId == 8);
+
+	// The floor survives the edits file's codec, and a row coming back (undo) does not lower it.
+	std::vector<uint8_t> blob = encodeLandscapeWaterTable(*edits->water());
+	LandscapeWaterTable read;
+	REQUIRE(decodeLandscapeWaterTable(blob.data(), blob.size(), read, nullptr));
+	CHECK(read.nextId == 8);
+	edits->setWaterTable(table);
+	edits->setWaterTable(LandscapeWaterTable{});
+	CHECK(edits->water()->nextId == 8);
+}
+
+TEST_CASE("landscapePackBakeEdits with a change is a job over every tile: Fill With Layer, the foliage masks, drying water nobody owns; cancelling leaves the pack")
+{
+	ProceduralLandscapeParams p;
+	p.geometry.hCells = 32;
+	p.geometry.wTexels = 16;
+	p.geometry.channels = 12;
+	p.tilesX = p.tilesZ = 2;
+	const ProceduralLandscapeSource src(p);
+	const std::filesystem::path packFile = tempFile("job.bin");
+	const size_t cells = 16 * 16;
+	{
+		LandscapePackWriter w;
+		REQUIRE(w.begin(packFile.string(), src.geometry(), 2, 2, 3, 0.0f, 3000.0f));
+		for (int z = 0; z < 2; ++z)
+			for (int x = 0; x < 2; ++x)
+			{
+				LandscapeTile t = src.generate({ x, z });
+				// Shares on channels 8-11 (a mixed world), and water of two bodies in tile (1, 0).
+				for (size_t i = 0; i < cells; ++i) { t.weights[0][i * 12 + 9] = 200; t.weights[0][i * 12 + 0] = 255; }
+				if (x == 1 && z == 0)
+				{
+					t.waterCoverage.assign(cells, 0);
+					t.waterOwner.assign(cells, 0);
+					for (size_t i = 0; i < 10; ++i) { t.waterCoverage[i] = 255; t.waterOwner[i] = i < 5 ? 4 : 9; }
+				}
+				t.buildMips();
+				REQUIRE(w.add({ x, z }, encodeLandscapeTile(t)));
+			}
+		REQUIRE(w.finish());
+	}
+	std::string err;
+	const auto run = [&](const LandscapeTileChange& change, const std::function<bool(size_t, size_t)>& progress = {}) {
+		auto pack = LandscapePackSource::open(packFile.string(), &err);
+		REQUIRE_MESSAGE(pack, err);
+		const LandscapeEditSource edits(pack);
+		return landscapePackBakeEdits(packFile.string(), edits, &err, change, progress);
+	};
+	const auto tileOf = [&](LandscapeTileKey key) {
+		auto pack = LandscapePackSource::open(packFile.string(), &err);
+		REQUIRE_MESSAGE(pack, err);
+		LandscapeTile t;
+		REQUIRE(pack->load(key, -1, t));
+		return t;
+	};
+	const LandscapeTile before = tileOf({ 0, 1 });
+
+	// Cancelled at the first tile: the pack is what it was.
+	CHECK(!run(landscapeFillLayerChange(2, false), [](size_t, size_t) { return false; }));
+	CHECK(tileOf({ 0, 1 }) == before);
+
+	// Fill on a mixed world: layer 2 alone on the paint channels, the shares stay, the heights stay, the mips follow.
+	std::vector<LandscapeTile> was;
+	for (int i = 0; i < 4; ++i) was.push_back(tileOf({ i % 2, i / 2 }));
+	REQUIRE_MESSAGE(run(landscapeFillLayerChange(2, true)), err);
+	for (int z = 0; z < 2; ++z)
+		for (int x = 0; x < 2; ++x)
+		{
+			const LandscapeTile t = tileOf({ x, z });
+			const std::vector<uint8_t>& old = was[static_cast<size_t>(z * 2 + x)].weights[0];
+			bool right = true;
+			for (size_t i = 0; i < cells; ++i)
+				for (size_t k = 0; k < 12; ++k)
+					right = right && t.weights[0][i * 12 + k] == (k == 2 ? 255 : k >= 8 ? old[i * 12 + k] : 0);
+			CHECK(t.weights[0][9] == 200);
+			CHECK(right);
+			CHECK(t.weights[1][2] == 255);
+			CHECK(t.weights[1][0] == 0);
+		}
+	CHECK(tileOf({ 0, 1 }).heights == before.heights);
+	// Without a mix every channel is paint.
+	REQUIRE_MESSAGE(run(landscapeFillLayerChange(9, false)), err);
+	CHECK(tileOf({ 1, 1 }).weights[0][9] == 255);
+	CHECK(tileOf({ 1, 1 }).weights[0][2] == 0);
+
+	// The group mix going on (base group 1): channels 8-11 are the shares, all group 1, and the paint that was on them is
+	// folded into layer 0; going off drops the shares.
+	REQUIRE_MESSAGE(run(landscapeGroupMixChange(1)), err);
+	{
+		const LandscapeTile t = tileOf({ 1, 1 });
+		CHECK(t.weights[0][8] == 0);
+		CHECK(t.weights[0][9] == 255);
+		CHECK(t.weights[0][0] == 255);   // the fill's layer 9 folded in
+		CHECK(t.weights[0][2] == 0);
+	}
+	REQUIRE_MESSAGE(run(landscapeGroupMixChange(-1)), err);
+	CHECK(tileOf({ 1, 1 }).weights[0][9] == 0);
+	CHECK(tileOf({ 1, 1 }).weights[0][0] == 255);
+
+	// Foliage: the one mask to zero and back to none; a layer's own mask made, then taken away.
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(0, 0)), err);
+	CHECK(tileOf({ 0, 0 }).foliageDensity == std::vector<uint8_t>(cells, 0));
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(0, -1)), err);
+	CHECK(tileOf({ 0, 0 }).foliageDensity.empty());
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(7, 0, 8)), err);
+	REQUIRE(tileOf({ 1, 1 }).foliageMask(7));
+	CHECK(tileOf({ 1, 1 }).foliageMask(7)->side == 8);
+	CHECK(tileOf({ 1, 1 }).foliageMask(7)->density == std::vector<uint8_t>(64, 0));
+	REQUIRE_MESSAGE(run(landscapeFoliageMaskChange(7, -1)), err);
+	CHECK(!tileOf({ 1, 1 }).foliageMask(7));
+
+	// Water: body 4 is gone from the table, 9 lives. Then nobody: the tile carries no rasters.
+	REQUIRE_MESSAGE(run(landscapeDryOwnerlessWaterChange({ 9 })), err);
+	{
+		const LandscapeTile t = tileOf({ 1, 0 });
+		REQUIRE(t.hasWater());
+		CHECK(t.waterOwner[0] == 0);
+		CHECK(t.waterCoverage[0] == 0);
+		CHECK(t.waterOwner[7] == 9);
+		CHECK(t.waterCoverage[7] == 255);
+	}
+	REQUIRE_MESSAGE(run(landscapeDryOwnerlessWaterChange({})), err);
+	CHECK(!tileOf({ 1, 0 }).hasWater());
 	std::filesystem::remove(packFile);
 }
