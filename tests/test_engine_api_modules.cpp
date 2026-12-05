@@ -1374,10 +1374,22 @@ TEST_CASE("Engine::UI: a Tab Box's, Splitter's and Accordion's old events load a
         ev.elem = 7;
         ev.hasArg = true;
         ev.propType = HorizonCode::PinType::Int;
-        g.addNode(ev);
+        const int e = g.addNode(ev);
+        // What hung on it stays hung: the flow and the value, into a variable.
+        HorizonCode::Node set;
+        set.type = HorizonCode::NodeType::SetVariable;
+        set.s = "v";
+        set.propType = HorizonCode::PinType::Float;
+        const int s = g.addNode(set);
+        g.links.push_back({ e, 0, s, 0 });
+        g.links.push_back({ e, 1, s, 2 });
     }
     HorizonCode::Graph back;
     REQUIRE(HorizonCode::fromJson(HorizonCode::toJson(g), back));
+    REQUIRE(back.nodes.size() == 6);
+    CHECK(back.links.size() == 6);
+    back.nodes.erase(std::remove_if(back.nodes.begin(), back.nodes.end(),
+        [](const HorizonCode::Node& n) { return n.type != HorizonCode::NodeType::Event; }), back.nodes.end());
     REQUIRE(back.nodes.size() == 3);
     for (const HorizonCode::Node& n : back.nodes)
     {

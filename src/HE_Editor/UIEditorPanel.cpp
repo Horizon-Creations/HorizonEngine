@@ -3418,7 +3418,20 @@ void drawDetails(State& st, AppContext& ctx)
 		for (int id : st.selectedMore)
 			if (UIElement* m = st.tree.find(id))
 				for (const UIPropDesc& d : m->allProperties())
-					if (d.name == name && d.type == is.type) { m->setPropAny(name, is); break; }
+				{
+					if (d.name != name || d.type != is.type) continue;
+					// A pair (Position, Size…) is two fields: only the one that
+					// was changed goes over, or setting X would stack them on one Y.
+					HE::UIPropValue to = is;
+					if (is.type == UIPropType::Vec2)
+					{
+						to = m->getPropAny(name);
+						if (was.v2.x != is.v2.x) to.v2.x = is.v2.x;
+						if (was.v2.y != is.v2.y) to.v2.y = is.v2.y;
+					}
+					m->setPropAny(name, to);
+					break;
+				}
 		edit = true;
 	}
 
@@ -6454,6 +6467,10 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			st.dragStartPos[0] = sel->posX;     st.dragStartPos[1] = sel->posY;
 			st.dragStartPivot[0] = sel->pivotX; st.dragStartPivot[1] = sel->pivotY;
 			st.dragDidEdit = false;
+			// A press that does not travel was a click on what lies there, as
+			// everywhere else: the dot must not make the middle unclickable.
+			st.pendingPick    = topmostAt(toCanvas(mouse));
+			st.hasPendingPick = true;
 		}
 		else if (sel && hoveredHandle >= 0)
 		{

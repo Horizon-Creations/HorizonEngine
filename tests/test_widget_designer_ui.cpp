@@ -3696,6 +3696,22 @@ TEST_CASE("ui shot: widget designer — pivot drag, open embedded, Try names the
 		CHECK(UIEditorPanel::takeOpenRequest().empty());
 	}
 
+	// ── A click on the pivot dot is still a click on what lies there ─────────
+	{
+		// The Background's pivot is put on the Start button: a press on the dot
+		// that does not travel picks the button, as a press beside it would.
+		const float px = tree().find(4)->posX + 40.0f, py = tree().find(4)->posY + 20.0f;
+		HE::UIElement& bg = *tree().find(1);
+		bg.pivotX = px / 1280.0f; bg.pivotY = py / 720.0f;
+		bg.posX = px; bg.posY = py;
+		UIEditorPanel::markEdited(ctx, rel);
+		click(screenOf(200.0f, 600.0f));
+		REQUIRE(selected() == 1);
+		click(screenOf(px, py));
+		CHECK(selected() == 4);
+		CHECK(tree().find(1)->pivotX == doctest::Approx(px / 1280.0f));
+	}
+
 	// ── The palette as a list ────────────────────────────────────────────────
 	UIEditorPanel::setPaletteList(true);
 	click(screenOf(1020.0f, 580.0f));              // the check box: its Text Align is the one-row grid
@@ -3740,6 +3756,10 @@ TEST_CASE("ui shot: widget designer — pivot drag, open embedded, Try names the
 		REQUIRE(details);
 		auto radius = [&](int id) { return tree().find(id)->cornerRadius.x; };
 		const float was[2] = { radius(primary), radius(other) };
+		// The scan drags the second field of every pair (x = 0.7 of the panel):
+		// the other element's first field must stay its own.
+		const float otherX = tree().find(other)->posX, otherW = tree().find(other)->sizeX;
+		const float primaryX = tree().find(primary)->posX;
 		const float x = details->Pos.x + details->Size.x * 0.7f;
 		bool found = false;
 		for (float y = details->Pos.y + 8.0f; y < details->Pos.y + details->Size.y - 8.0f && !found; y += 9.0f)
@@ -3758,6 +3778,10 @@ TEST_CASE("ui shot: widget designer — pivot drag, open embedded, Try names the
 		d.shoot("widget-designer-multi-edit");
 		REQUIRE(found);
 		CHECK(radius(other) == doctest::Approx(radius(primary)));
+		REQUIRE(tree().find(primary)->posX == doctest::Approx(primaryX));   // the scan never touched X
+		CHECK(tree().find(other)->posX == doctest::Approx(otherX));
+		CHECK(tree().find(other)->sizeX == doctest::Approx(otherW));
+		CHECK(tree().find(other)->posY == doctest::Approx(tree().find(primary)->posY));   // Y it did
 		// One release was one undo step, for both.
 		io.AddMousePosEvent(screenOf(640.0f, 20.0f).x, screenOf(640.0f, 20.0f).y);
 		d.frame(false);

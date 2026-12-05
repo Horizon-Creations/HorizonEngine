@@ -668,5 +668,8 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
     `ctest -j4` 419/419, Hilfe-Audit 0. Nicht geprüft: von Hand im laufenden Editor; dass der Tab
     wirklich aufgeht (nur die Anfrage ist getestet); dass `UIDesignerViews` einen Neustart
     übersteht (nur der Speicher im Prozess ist getestet).
+    Nachgebessert: Mehrfach-Bearbeitung überträgt bei Paaren (Position, Size) nur das geänderte
+    Feld; ein Klick auf den Pivot-Punkt ohne Ziehen wählt, was dort liegt. Ein Druck genau auf den
+    Punkt eines gewählten Elements zieht jetzt den Pivot, nicht das Element.
     Abkürzungen (`shortcut:` im Code): Mehrfach-Bearbeitung nur für Properties (nicht Name, Pivot,
     Anker, Material-Parameter); Pivot-Ziehen rechnet nur die eigene Rotation ein.
