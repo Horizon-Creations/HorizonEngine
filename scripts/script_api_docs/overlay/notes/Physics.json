@@ -1,0 +1,56 @@
+{
+  "_comment": "Hand-written additions per row id of Physics, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Physics.Query.raycast": {
+    "script_returns": "RaycastHit {hit, entity, point, normal, distance, layer}",
+    "note": "A ray that starts inside a collider hits it at distance 0, so a ray from a character's own position finds the character: pass the character in <code>excluded</code>. Sees trigger volumes.",
+    "examples": {
+      "file": "push_crate",
+      "lua": "local M = {}\nlocal REACH = 2.0   -- metres in front of the character\nlocal PUSH  = 4.0   -- impulse, newton-seconds\n\n-- \"Interact\" is a button action. Pushes whatever dynamic body is in front.\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Interact\" then return end\n    local t = self.entity:transform()\n    local ahead = t:forward()   -- world space, -Z at yaw 0\n    -- Every layer (65535), and not the own capsule: a ray from inside it\n    -- would hit it at distance 0.\n    local h = Engine.Physics.Query.raycast(t:worldPosition(), ahead, REACH, 65535, { self.entity })\n    if h.hit then\n        -- The hit point is world space, which is what AtPosition expects.\n        -- A wall is static: the push answers false and nothing moves.\n        h.entity:body():addImpulseAtPosition(ahead * PUSH, h.point)\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nREACH = 2.0   # metres in front of the character\nPUSH = 4.0    # impulse, newton-seconds\n\nclass PushCrate(Engine.Scripting.Behavior):\n    # \"Interact\" is a button action. Pushes whatever dynamic body is in front.\n    def onInputPressed(self, player, action):\n        if action != \"Interact\":\n            return\n        t = self.entity.transform()\n        ahead = t.forward()   # world space, -Z at yaw 0\n        # Every layer (65535), and not the own capsule: a ray from inside it\n        # would hit it at distance 0.\n        h = Engine.Physics.Query.raycast(t.worldPosition(), ahead, REACH, 65535, [self.entity])\n        if h.hit:\n            # The hit point is world space, which is what AtPosition expects.\n            # A wall is static: the push answers False and nothing moves.\n            h.entity.body().addImpulseAtPosition(ahead * PUSH, h.point)\n"
+    }
+  },
+  "Physics.Query.sphereCast": {
+    "script_returns": "RaycastHit {hit, entity, point, normal, distance, layer}",
+    "note": "<code>point</code> is where the sphere's centre stopped, not the contact point. Ignores trigger volumes."
+  },
+  "Physics.Query.boxCast": {
+    "script_returns": "RaycastHit {hit, entity, point, normal, distance, layer}",
+    "note": "<code>point</code> is where the box's centre stopped. Ignores trigger volumes."
+  },
+  "Physics.Query.capsuleCast": {
+    "script_returns": "RaycastHit {hit, entity, point, normal, distance, layer}",
+    "note": "<code>point</code> is where the capsule's centre stopped. Ignores trigger volumes."
+  },
+  "Physics.Query.raycastAll": {
+    "script_returns": "list of RaycastHit, nearest first"
+  },
+  "Physics.Body.addForce": {
+    "note": "<code>false</code> on a static or kinematic body, which includes a character."
+  },
+  "Physics.Body.addImpulse": {
+    "note": "<code>false</code> on a static or kinematic body, which includes a character; a character jumps with <code>Gameplay.Locomotion.jump</code>."
+  },
+  "Physics.Body.setVelocity": {
+    "note": "On a character with a Movement component the next frame replaces the horizontal part with what <code>Gameplay.Locomotion.move</code> asked for."
+  },
+  "Physics.Body.teleport": {
+    "note": "The position is <strong>local</strong>, relative to the parent, like <code>World.Transform.setPosition</code>. With <code>resetVelocity</code> the linear and the angular velocity are zeroed. <code>false</code> without a body.",
+    "examples": {
+      "file": "kill_plane",
+      "lua": "local M = {}\nlocal FLOOR = -20   -- below this height the character has fallen out\n\nfunction M.onBeginPlay(self)\n    self.start = self.entity:transform():position()\nend\n\nfunction M.onTick(self, dt)\n    if self.entity:transform():worldPosition().y < FLOOR then\n        -- Back to where the level started it, without the speed of the fall.\n        self.entity:body():teleport(self.start, true)\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nFLOOR = -20   # below this height the character has fallen out\n\nclass KillPlane(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.start = self.entity.transform().position()\n\n    def onTick(self, dt):\n        if self.entity.transform().worldPosition().y < FLOOR:\n            # Back to where the level started it, without the speed of the fall.\n            self.entity.body().teleport(self.start, True)\n"
+    }
+  },
+  "Physics.Simulation.setGravity": {
+    "note": "Rigid bodies only: a character falls by the gravity on its own Character Controller."
+  },
+  "Physics.Joint.add": {
+    "note": "The first entity owns the joint. A type that is no <code>JointType</code> is refused."
+  },
+  "Physics.Joint.has": {
+    "note": "Only the owner, the first entity passed to <code>add</code>, reports <code>true</code>."
+  },
+  "Physics.Joint.setMotor": {
+    "note": "<code>false</code> on a Fixed, Point or Distance joint."
+  }
+}

@@ -410,9 +410,76 @@ float3 aces(float3 x) {
 }
 float4 main(In i) : SV_Target {
     float3 h = uHDR.Sample(uSamp, i.uv).rgb;
+    if (uExposure < 0.0)   // raw capture (EditorCameraOverride::rawOutput): the material's colour, untouched
+    {
+        float3 c = saturate(h);
+        if (uExposure < -1.5)   // rawSrgb: the exact sRGB curve, for a picture that becomes an sRGB texture
+            c = (c <= 0.0031308) ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+        return float4(c, 1.0);
+    }
     h += uBloom.Sample(uSamp, i.uv).rgb * uBloomStrength;
     h *= uExposure;
     return float4(pow(max(aces(h), 0.0001), 1.0/2.2), 1.0);
+}
+)HLSL";
+
+// ─── Camera motion blur (IRenderer::MotionBlurSettings) ──────────────────────
+// The two passes of the GL / Metal backends (OpenGLRenderer.cpp's kMbVelocityFS / kMbBlurFS,
+// MetalRenderer.mm's kMotionBlurMSL), line for line. The D3D scene depth holds GL ndc z and
+// the uv origin is top-left (kFSTriangleVS), which is Metal's case: ndc.y = 1 - 2 uv.y in, the
+// previous uv flipped back out. Velocity in PIXELS (R16G16_FLOAT), capped at the max blur.
+// cbuffer b0 (96 B, D3D12: 24 root constants): reproject = prevViewProj * inverse(viewProj),
+// params = (shutter fraction, max blur px, target w, h), texel = (1/w, 1/h).
+// Velocity: t0 = scene depth, s0 = point clamp. Blur: t0 = HDR, t1 = velocity, s0 = linear clamp.
+inline constexpr const char* kMbVelocityHLSL = R"HLSL(
+Texture2D    uDepth : register(t0);
+SamplerState uSamp  : register(s0);
+cbuffer CB : register(b0) { float4x4 uReproject; float4 uParams; float4 uTexel; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float2 main(In i) : SV_Target
+{
+    float  d    = uDepth.Sample(uSamp, i.uv).r;
+    float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
+    float4 prev = mul(uReproject, ndc);
+    if (prev.w <= 1e-5) return float2(0.0, 0.0);   // behind the previous camera
+    float2 prevNdc = prev.xy / prev.w;
+    float2 prevUV  = float2(prevNdc.x * 0.5 + 0.5, 1.0 - (prevNdc.y * 0.5 + 0.5));
+    float2 vPx     = (i.uv - prevUV) * uParams.zw * uParams.x;
+    float  len     = length(vPx);
+    if (len > uParams.y) vPx *= uParams.y / len;
+    return vPx;
+}
+)HLSL";
+
+inline constexpr const char* kMbBlurHLSL = R"HLSL(
+Texture2D    uImage    : register(t0);
+Texture2D    uVelocity : register(t1);
+SamplerState uSamp     : register(s0);
+cbuffer CB : register(b0) { float4x4 uReproject; float4 uParams; float4 uTexel; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(In i) : SV_Target
+{
+    const int kTaps = 6;   // per side; 12 taps + centre over the velocity's length
+    float2 vC = uVelocity.Sample(uSamp, i.uv).rg;
+    float  lC = length(vC);
+    float4 c0 = uImage.Sample(uSamp, i.uv);
+    if (lC < 0.5) return float4(c0.rgb, 1.0);   // still: pass through, bit-exact
+    float3 sum  = c0.rgb;
+    float  wsum = 1.0;
+    [unroll] for (int k = 1; k <= kTaps; ++k)
+    {
+        float t = float(k) / float(kTaps + 1);
+        [unroll] for (int s = -1; s <= 1; s += 2)
+        {
+            float2 uv = i.uv + vC * (0.5 * t * float(s)) * uTexel.xy;
+            float2 vT = uVelocity.Sample(uSamp, uv).rg;
+            // a (near) still tap belongs to something that is not streaking: barely counted
+            float  w  = clamp(length(vT) * 2.0 / lC, 0.0, 1.0);
+            sum  += uImage.Sample(uSamp, uv).rgb * w;
+            wsum += w;
+        }
+    }
+    return float4(sum / wsum, 1.0);
 }
 )HLSL";
 
@@ -434,7 +501,10 @@ float4 main(In i) : SV_Target {
 // camera's own eye crosses y = surfaceY, never a step.
 //
 // cbuffer CB (b0, PS only): invViewProj (64B) + depthParams (16B) +
-// camPos.xyz/surfaceY (16B) + tintColor.rgb/density (16B) = 112B, no padding.
+// camPos.xyz/surfaceY (16B) + tintColor.rgb/density (16B) + surfWave (16B) + surfParams (16B) = 144B, no padding.
+// The last two are the tessellated surface (UnderwaterSurfaceShared.h, @SURF@ is spliced in before compiling):
+// the surface is the plane at surfParams.w plus the wave AT each point, so the waterline on the screen follows the
+// waves; height 0 (surfParams.x) is the flat plane exactly as before.
 // Output is PREMULTIPLIED (rgb = tint * fogAmount, a = fogAmount) for a
 // ONE/INV_SRC_ALPHA blend state: dst' = tint*fog + dst*(1-fog) in one draw.
 inline constexpr const char* kUnderwaterFogHLSL = R"HLSL(
@@ -446,7 +516,10 @@ cbuffer CB : register(b0)
     float4   uDepthParams;    // x = uv.y sign, y/z = ndc-z scale/bias, w unused
     float4   uCamPosSurfaceY; // xyz = camera world pos, w = surfaceY
     float4   uTintDensity;    // rgb = resolved tint, a = per-metre density
+    float4   uSurfWave;       // the wind on the tessellated surface: turn (rad), length / speed / steepness factor
+    float4   uSurfParams;     // height (0 = flat plane), shore width, wave clock (s), flat level
 };
+@SURF@
 struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(In i) : SV_Target
 {
@@ -458,9 +531,14 @@ float4 main(In i) : SV_Target
     float3 P = wp.xyz / max(wp.w, 1e-8);
 
     float3 camPos   = uCamPosSurfaceY.xyz;
-    float  surfaceY = uCamPosSurfaceY.w;
+    float  surfaceY = uCamPosSurfaceY.w;     // the surface under the camera
+    // The surface is a plane at uSurfParams.w plus, with tessellation, the wave AT each point (heSurfaceH):
+    // the camera, this pixel's point and the near-plane point each compare against their own height.
+    float  level  = uSurfParams.w;
+    float  gDepth = max(level - P.y, 0.0);
+    float  sP     = level + heSurfaceH(P.xz, gDepth, uSurfWave, uSurfParams);
     bool camBelow = camPos.y < surfaceY;
-    bool pBelow   = P.y < surfaceY;
+    bool pBelow   = P.y < sP;
 
     // This pixel's point on the near plane (d = 0 through the same mapping). For a DRY
     // camera (the waterline band, Thema 185 Schritt 5) the fog only belongs where the
@@ -469,15 +547,25 @@ float4 main(In i) : SV_Target
     // surface. Everywhere else the translucent surface itself is drawn (it is not in
     // this depth buffer), and fogging what lies under it would tint the lake.
     float4 wn = mul(uInvViewProj, float4(clip.xy, uDepthParams.z, 1.0));
-    bool nearBelow = wn.y / max(wn.w, 1e-8) < surfaceY;
+    float3 nearPt = wn.xyz / max(wn.w, 1e-8);
+    bool nearBelow = nearPt.y < level + heSurfaceH(nearPt.xz, 1000.0, uSurfWave, uSurfParams);
 
     float segment;
     if (camBelow == pBelow)
         segment = camBelow ? length(camPos - P) : 0.0;
     else
     {
-        float t = (surfaceY - camPos.y) / (P.y - camPos.y);
-        float3 crossPt = camPos + t * (P - camPos);
+        // Where the ray meets the displaced surface: a few steps of "intersect the plane at the height the
+        // wave has where the last guess landed" (the surface is gently sloped, it settles at once).
+        float  sY = camBelow ? surfaceY : sP;
+        float3 crossPt = camPos;
+        [unroll]
+        for (int it = 0; it < 3; ++it)
+        {
+            float t = clamp((sY - camPos.y) / (P.y - camPos.y), 0.0, 1.0);
+            crossPt = camPos + t * (P - camPos);
+            sY = level + heSurfaceH(crossPt.xz, gDepth, uSurfWave, uSurfParams);
+        }
         segment = camBelow ? length(camPos - crossPt) : (nearBelow ? length(crossPt - P) : 0.0);
     }
 
@@ -501,7 +589,8 @@ float4 main(In i) : SV_Target
 // else. Same depthParams convention as kUnderwaterFogHLSL. The derivatives are taken in
 // uniform flow only (HLSL leaves ddx/ddy undefined after divergent flow): the one early-out
 // is the same for every pixel, the sky is selected away at the end.
-// cbuffer b0 = mat4 + 5 x float4 (144 bytes), t0 = scene depth, s0 = point clamp.
+// cbuffer b0 = mat4 + 7 x float4 (176 bytes: the last two are the tessellated surface, see kUnderwaterFogHLSL),
+// t0 = scene depth, s0 = point clamp.
 inline constexpr const char* kUnderwaterCausticsHLSL = R"HLSL(
 Texture2D    uDepth : register(t0);
 SamplerState uSamp  : register(s0);
@@ -513,7 +602,10 @@ cbuffer CB : register(b0)
     float4   uSun;           // xyz = direction TOWARD the sun (unit)
     float4   uSunColor;      // rgb = sun radiance (0 at night)
     float4   uCaustics;      // x = intensity (faded in), y = scale, z = wave clock (s), w = depth where the net is gone (m)
+    float4   uSurfWave;      // the wind on the tessellated surface: turn (rad), length / speed / steepness factor
+    float4   uSurfParams;    // height (0 = flat plane), shore width, wave clock (s), flat level
 };
+@SURF@
 static const float kTrains[12] = { @TRAINS@ };
 static const int   kChopTrains = 10;     // short trains on top of the engine's six (see the GL twin)
 static const float kChopSteep  = 0.05;
@@ -546,7 +638,8 @@ float4 main(In i) : SV_Target
         return float4(0.0, 0.0, 0.0, 0.0);           // no sun
     bool hit = d < 1.0;                              // the sky has no floor to catch the net
     P = hit ? P : uCamSurface.xyz;
-    float depth = uCamSurface.w - P.y;               // metres below the flat surface
+    // Metres below the surface AT this pixel: the flat level, plus the tessellated wave there (0 when flat).
+    float depth = uSurfParams.w + heSurfaceH(P.xz, max(uSurfParams.w - P.y, 0.0), uSurfWave, uSurfParams) - P.y;
     float fadeDepth = uCaustics.w;
 
     float2 hz   = L.xz / kEta;
@@ -656,6 +749,36 @@ float2 PSVelocity(VSOut i) : SV_TARGET
     float2 ndcNow  = i.clipNow.xy  / max(i.clipNow.w,  1e-6);
     float2 ndcPrev = i.clipPrev.xy / max(i.clipPrev.w, 1e-6);
     return (ndcNow - ndcPrev) * float2(0.5, -0.5);   // uvNow - uvPrev
+}
+// Skinned meshes: this frame's palette (the one the skinned pass drew with, b2) and last frame's (b3). The skin and the
+// clip position are formed exactly as kSkinnedHLSL's VSMainSkinned forms them, so the raster lands on its depth.
+cbuffer TaaBonesCB     : register(b2) { float4x4 uBones[128]; };
+cbuffer TaaPrevBonesCB : register(b3) { float4x4 uPrevBones[128]; };
+struct VSInSkinned
+{
+    float3 pos     : POSITION;
+    float3 n       : NORMAL;
+    float2 uv      : TEXCOORD0;
+    uint4  boneIds : BLENDINDICES;
+    float4 boneWgt : BLENDWEIGHT;
+};
+VSOut VSVelocitySkinned(VSInSkinned i)
+{
+    float4x4 skin = i.boneWgt.x * uBones[i.boneIds.x]
+                  + i.boneWgt.y * uBones[i.boneIds.y]
+                  + i.boneWgt.z * uBones[i.boneIds.z]
+                  + i.boneWgt.w * uBones[i.boneIds.w];
+    float4x4 prev = i.boneWgt.x * uPrevBones[i.boneIds.x]
+                  + i.boneWgt.y * uPrevBones[i.boneIds.y]
+                  + i.boneWgt.z * uPrevBones[i.boneIds.z]
+                  + i.boneWgt.w * uPrevBones[i.boneIds.w];
+    float4 sp = mul(skin, float4(i.pos, 1.0f));
+    float4 pp = mul(prev, float4(i.pos, 1.0f));
+    VSOut o;
+    o.clip     = mul(uMvpJitter, sp);
+    o.clipNow  = mul(uMvpNow,    sp);
+    o.clipPrev = mul(uMvpPrev,   pp);
+    return o;
 }
 )HLSL";
 
@@ -973,11 +1096,13 @@ bool hfAnyHit(float3 o, float3 d, float tMin, float tMax)
     if (t0 >= t1) return false;
 
     // The receiver sits on a (possibly coarser) LOD mesh that can lie a little under the exact field:
-    // lift the start so a point on the ground is not its own occluder.
+    // lift the start so a point on the ground is not its own occluder. Only as far as a LOD mesh can be
+    // off, though: a start that is metres under the field is not ON the ground but below it (something
+    // standing under an overhang of the height clipmap), and the ground is its occluder.
     float2 tpS = tp0 + tpd * t0;
     float  hS  = hfBilinear(tpS);
     float  yS  = oL.y + dL.y * t0;
-    float  lift = max(0.0, hS + 0.15 - yS);
+    float  lift = (hS - yS) < 8.0 ? max(0.0, hS + 0.15 - yS) : 0.0;
 
     int    topLvl = int(uHfParams2.x);
     int    lvl    = min(2, topLvl);

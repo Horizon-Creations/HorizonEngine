@@ -1,9 +1,20 @@
 #include "HorizonScene/GameInstanceHost.h"
 #include <HorizonCode/HorizonCode.h>
+#include <HorizonCode/HcCompiledLoader.h>   // a native GameInstance class
+#include <Hpak/ProjectExporter.h>             // kGameInstanceEntry
 #include <Diagnostics/Log.h>
 
 void GameInstanceHost::setGraph(const std::string& graphJson)
 {
+    // A native GameInstance class (Thema 360, Engine::Scripting::GameInstance in
+    // the game library) IS the project's game instance: it wins over the graph,
+    // in the editor's Play and in the game alike.
+    if (auto native = HorizonCode::compiledClasses().create(kGameInstanceEntry))
+    {
+        m_runtime.setGameInstanceCompiled(std::move(native));
+        HE_LOG_INFO(HorizonCode, "%s", "GameInstance: the native class");
+        return;
+    }
     HorizonCode::Graph g;
     if (!graphJson.empty() && !HorizonCode::fromJson(graphJson, g))
         // An unparsable GameInstance silently becomes an empty one — and then
@@ -37,10 +48,11 @@ void GameInstanceHost::fireShutdown()
     m_runtime.reseedVariables(m_runtime.gameInstance());
 }
 
-void GameInstanceHost::setWindowFocus(bool focused)
+bool GameInstanceHost::setWindowFocus(bool focused)
 {
-    if (!m_running || focused == m_focused) return;
+    if (!m_running || focused == m_focused) return false;
     m_focused = focused;
-    m_runtime.fireEvent(m_runtime.gameInstance(), "OnWindowFocusChanged", 0,
-                        HorizonCode::Value::ofBool(focused));
+    // The typed fire, so a native GameInstance class's onWindowFocusChanged hears it.
+    m_runtime.fireOnWindowFocusChanged(m_runtime.gameInstance(), focused);
+    return true;
 }

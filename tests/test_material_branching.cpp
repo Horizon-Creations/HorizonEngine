@@ -80,6 +80,34 @@ TEST_CASE("material If: an arithmetic side runs inside a branch, not under mix()
     CHECK(countOf(body, "heFbm(") == 1);
 }
 
+TEST_CASE("material If: an integer-hash noise moves into the branch whole, with its guarded frequency")
+{
+    // Thema 357: the noise's coordinate became statements of its own, so the noise stayed in the body, ahead of the block that
+    // declares its frequency (the engine water did not compile: undeclared identifier), and then ran for every pixel.
+    Fixture f = makeBranchGraph(MatNodeType::FbmGrad);
+    const int wp = f.g.addNode(MatNodeType::WorldPos);
+    CHECK(f.g.connect(wp, 0, f.fbm, 0));
+    const int a = f.g.addNode(MatNodeType::ConstFloat), b = f.g.addNode(MatNodeType::ConstFloat);
+    const int freq = f.g.addNode(MatNodeType::Multiply);
+    CHECK(f.g.connect(a, 0, freq, 0));
+    CHECK(f.g.connect(b, 0, freq, 1));
+    CHECK(f.g.connect(freq, 0, f.fbm, 1));
+    const std::string body = mainBody(HE::generateFragment(f.g).glsl);
+    const size_t ifPos = body.find("    if ("), freqPos = body.find(") * vec3("), coordPos = body.find("_p = "), fbmPos = body.find("heFbmIGrad(");
+    REQUIRE(ifPos != std::string::npos);
+    INFO(body);
+    REQUIRE(freqPos != std::string::npos);    // the frequency (the Multiply) is assigned inside the branch
+    REQUIRE(coordPos != std::string::npos);
+    REQUIRE(fbmPos != std::string::npos);
+    CHECK(ifPos < freqPos);
+    CHECK(freqPos < coordPos);                // read only after it was assigned
+    CHECK(coordPos < fbmPos);
+    CHECK(fbmPos < body.find("    } else {"));   // inside the branch, not after a flushed block
+    CHECK(body.find("_k = floor(") != std::string::npos);   // the position in two parts: the form of several statements
+    CHECK(countOf(body, "    if (") == 1);    // one block, not flushed ahead of the noise
+    CHECK(body.find('\x01') == std::string::npos);
+}
+
 TEST_CASE("material If: a texture side stays a mix() (no implicit derivatives in a branch)")
 {
     const Fixture f = makeBranchGraph(MatNodeType::TextureSample);
@@ -212,7 +240,10 @@ TEST_CASE("material If: branched fragments cross-compile for Metal, HLSL and GLS
     CHECK(b.g.connect(b.fbm, 0, b.out, 3));
     const Fixture c = makeBombBranchGraph(MatNodeType::TextureArrayBombSample);
     const Fixture d = makeBombBranchGraph(MatNodeType::NormalMapArrayBombSample);
-    for (const MaterialGraph* g : std::initializer_list<const MaterialGraph*>{ &a.g, &b.g, &c.g, &d.g })
+    // an integer-hash noise whole in the branch, on a world position in two parts (Thema 357)
+    Fixture e = makeBranchGraph(MatNodeType::FbmGrad);
+    CHECK(e.g.connect(e.g.addNode(MatNodeType::WorldPos), 0, e.fbm, 0));
+    for (const MaterialGraph* g : std::initializer_list<const MaterialGraph*>{ &a.g, &b.g, &c.g, &d.g, &e.g })
     {
         const std::string glsl = HE::generateFragment(*g).glsl;
         const uint64_t hash = std::hash<std::string>{}(glsl);

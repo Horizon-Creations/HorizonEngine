@@ -1,6 +1,7 @@
 #include "HorizonScene/SceneSystems.h"
 #include <algorithm>
 #include "HorizonScene/TerrainSystem.h"
+#include "HorizonScene/TrailSystem.h"
 #include "HorizonScene/AnimationSystem.h"
 #include "HorizonScene/AnimationBlendSystem.h"
 #include "HorizonScene/AnimationStateMachineSystem.h"
@@ -34,6 +35,7 @@
 #include "HorizonScene/Components/LODComponent.h"
 #include "HorizonScene/Components/RopeComponent.h"
 #include "HorizonScene/Components/TrailComponent.h"
+#include "HorizonScene/Components/WaterObstacleComponent.h"
 #include "HorizonScene/Components/LightComponent.h"
 #include "HorizonScene/Components/RigidBodyComponent.h"
 #include "RootMotionApply.h"
@@ -57,8 +59,9 @@ namespace {
 constexpr int kDefaultPrecipCap = 20000;
 int getWeatherPrecipCap(const WeatherComponent* wc, bool isSnow)
 {
-    if (!wc) return kDefaultPrecipCap;
-    return isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    const int cap = !wc ? kDefaultPrecipCap : isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    // The VFX quality thins the weather like every emitter (ParticleSystem::density).
+    return static_cast<int>(std::lround(static_cast<float>(std::max(0, cap)) * ParticleSystem::density()));
 }
 
 // Build the GPU precipitation parameters from the EnvironmentComponent (the single
@@ -141,6 +144,8 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     // (if any) and used to each run this same view().each() search themselves.
     const WeatherComponent* weather = nullptr;
     for (auto [e, wc] : world.registry().view<WeatherComponent>().each()) { weather = &wc; break; }
+    // The trodden snow and sand heal with this weather, and the landscape reads them back through a texture.
+    { HE_PROFILE_SCOPE_N("Trails");              TrailSystem::update(world, cm, renderer, cameraPos, dt, weather); }
     if (renderer)
     {
         HE_PROFILE_SCOPE_N("GpuParticleParams");
@@ -159,6 +164,7 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     // The refined terrain level near the camera: it becomes levels[0] of the
     // chunk's LOD chain, so it too has to land before LOD picks.
     { HE_PROFILE_SCOPE_N("TerrainTess");    TerrainSystem::updateTessellation(world, cm, renderer, cameraPos); }
+    { HE_PROFILE_SCOPE_N("LODBind");        LODSystem::bindAssetLevels(world, cm); }
     { HE_PROFILE_SCOPE_N("LOD");            LODSystem::update(world, cameraPos); }
     // Needs the levels LOD just chose (a seam is only mixed once both sides
     // have picked theirs), so it is the one thing that runs after it.
@@ -291,11 +297,18 @@ std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
     for (auto [e, c] : reg.view<AudioSourceComponent>().each())     if (keep(e)) add(c.assetId);
     for (auto [e, c] : reg.view<UIImageComponent>().each())         if (keep(e)) add(c.materialAssetId);
     for (auto [e, c] : reg.view<TerrainComponent>().each())         if (keep(e)) add(c.heightmapTexture);
+    // A landscape's water material, when it has water to draw (its Static Switch variants are made from it at run time).
+    for (auto [e, c] : reg.view<TerrainComponent>().each())         if (keep(e) && !c.water.bodies.empty()) add(c.water.material);
+    // …and the particle graphs of its falls, when it has a stream that can fall.
+    for (auto [e, c] : reg.view<TerrainComponent>().each())
+        if (keep(e) && std::any_of(c.water.bodies.begin(), c.water.bodies.end(), [](const HE::water::Body& b) { return b.stream; }))
+            { add(c.water.fallCurtain); add(c.water.fallDrops); add(c.water.fallMist); }
     // Only the MATERIAL of a rope or a trail. RopeComponent::runtimeMeshId is
     // the UUID of a procedural mesh that exists in memory and nowhere else — put
     // it in here and the packer would go looking for a file that was never written.
     for (auto [e, c] : reg.view<RopeComponent>().each())            if (keep(e)) add(c.materialAssetId);
     for (auto [e, c] : reg.view<TrailComponent>().each())           if (keep(e)) add(c.materialAssetId);
+    for (auto [e, c] : reg.view<WaterObstacleComponent>().each())   if (keep(e)) add(c.foamMaterial);
     // The weather's OWN sounds, the slots that are set. A null slot plays the
     // EngineContent default (WeatherAudio::soundFor) and is deliberately not listed:
     // the exporter ships the whole engine content folder in the pak, WeatherAudio

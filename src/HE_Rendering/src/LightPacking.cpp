@@ -1,4 +1,5 @@
 #include "HorizonRendering/LightPacking.h"
+#include <Renderer/IRenderer.h>   // IRenderer::MaterialQualityLevel for the quality lane
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -42,6 +43,10 @@ void FillMaterialLightWindow(const RenderWorld&               rw,
                              MaterialShaderLibrary::Lighting& out,
                              bool                             localShadowsActive)
 {
+	// The floating origin, for the materials' absolute World Position. Here because every backend's every fill calls this.
+	out.worldOrigin[0] = static_cast<float>(rw.worldOrigin.x);
+	out.worldOrigin[1] = static_cast<float>(rw.worldOrigin.y);
+	out.worldOrigin[2] = static_cast<float>(rw.worldOrigin.z);
 	const int lc = std::min(static_cast<int>(rw.lights.size()), kMaxLightWindow);
 	for (int li = 0; li < lc; ++li)
 	{
@@ -67,6 +72,13 @@ void FillMaterialWind(const ::EnvironmentSettings& env, MaterialShaderLibrary::L
 	out.sunColor[3] = std::sin(rad);
 	out.ambient[3]  = -std::cos(rad);
 	out.camPos[3]   = std::max(env.windSpeed, 0.0f);
+	// The material quality (0 Low .. 2 High) as counts.y, plus one: 0 stays "nobody
+	// filled this" (previews, UI, a pass that skips this helper) and reads as High in the
+	// shader, so a lane that is not written is full quality. Here and not in a helper of
+	// its own because this is the one that every backend already calls at every pass that
+	// animates a graph material, which are exactly the passes the Quality Level node and
+	// the noise helpers' octave count are for.
+	out.counts[1]   = static_cast<float>(IRenderer::MaterialQualityLevel()) + 1.0f;
 }
 
 void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary::Lighting& out)
@@ -143,7 +155,13 @@ ClusterLightBuild BuildClusterLights(const RenderWorld& rw,
 
 	// Per-cell light lists, flattened below. A few hundred lights × a few
 	// touched cells each — rebuilt fresh every frame, no GPU sync hazards.
-	std::vector<std::vector<uint32_t>> cells(kClusterCount);
+	// Counting-sort layout instead of 3456 little vectors: each light records the cell box it
+	// covers, a count per cell is summed from the boxes, and a second pass writes the indices.
+	// The result is identical (indices per cell stay in light order) without a heap
+	// allocation per touched cell; the call runs twice a frame on D3D11/D3D12.
+	struct CellBox { uint32_t li; int16_t x0, x1, y0, y1, z0, z1; };
+	std::vector<CellBox> boxes;
+	boxes.reserve(64);
 	size_t indexTotal = 0;
 
 	// GI local-mask channel bookkeeping: the mask covers the first
@@ -221,20 +239,36 @@ ClusterLightBuild BuildClusterLights(const RenderWorld& rw,
 			(localShadowsActive && l.shadowLayer >= 0) ? static_cast<float>(l.shadowLayer + 1) : 0.0f,
 			static_cast<float>(maskChannel + 1),
 			0.0f));
-		for (int z = z0; z <= z1; ++z)
-			for (int y = y0; y <= y1; ++y)
-				for (int x = x0; x <= x1; ++x)
-					cells[(z * kClusterGridY + y) * kClusterGridX + x].push_back(li);
+		boxes.push_back({ li, static_cast<int16_t>(x0), static_cast<int16_t>(x1),
+		                  static_cast<int16_t>(y0), static_cast<int16_t>(y1),
+		                  static_cast<int16_t>(z0), static_cast<int16_t>(z1) });
 	}
 
 	// Flatten: per-cluster {offset, count} + one index list.
-	out.indices.reserve(indexTotal);
+	uint32_t counts[kClusterCount] = {};
+	for (const CellBox& b : boxes)
+		for (int z = b.z0; z <= b.z1; ++z)
+			for (int y = b.y0; y <= b.y1; ++y)
+				for (int x = b.x0; x <= b.x1; ++x)
+					++counts[(z * kClusterGridY + y) * kClusterGridX + x];
+	uint32_t offsets[kClusterCount];
+	uint32_t running = 0;
 	for (int cIdx = 0; cIdx < kClusterCount; ++cIdx)
 	{
-		out.grid[cIdx] = glm::uvec2(static_cast<uint32_t>(out.indices.size()),
-		                            static_cast<uint32_t>(cells[cIdx].size()));
-		out.indices.insert(out.indices.end(), cells[cIdx].begin(), cells[cIdx].end());
+		offsets[cIdx] = running;
+		out.grid[cIdx] = glm::uvec2(running, counts[cIdx]);
+		running += counts[cIdx];
 	}
+	out.indices.resize(running);
+	uint32_t fill[kClusterCount] = {};
+	for (const CellBox& b : boxes)
+		for (int z = b.z0; z <= b.z1; ++z)
+			for (int y = b.y0; y <= b.y1; ++y)
+				for (int x = b.x0; x <= b.x1; ++x)
+				{
+					const int cIdx = (z * kClusterGridY + y) * kClusterGridX + x;
+					out.indices[offsets[cIdx] + fill[cIdx]++] = b.li;
+				}
 	if (out.lights.empty())  out.lights.push_back(glm::vec4(0.0f)); // never a 0-byte buffer
 	if (out.indices.empty()) out.indices.push_back(0u);
 

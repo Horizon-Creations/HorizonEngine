@@ -1,0 +1,14 @@
+          <p>
+            The main window and second windows for a desktop application: a tool window
+            beside the main one, a document per window. Every window is a
+            <a href="#Platform-Window-Window">Window</a> handle; <code>main()</code> is
+            the application's own, so <code>Engine::Platform::Window::main().setTitle("Notes")</code>
+            renames it and the main window's size is <code>main().size()</code>.
+            <code>close</code> on the main window is refused with a pointer to
+            <a href="#Platform-App-quit"><code>App.quit</code></a>. Only an exported
+            application has second windows to give: in the editor <code>open</code>
+            answers a Window that is not valid, and so it does on a renderer without a
+            path into a second window (Software and Metal have one). A second window
+            that closes fires <code>onWindowClosed(self, window)</code> while it still
+            exists.
+          </p>

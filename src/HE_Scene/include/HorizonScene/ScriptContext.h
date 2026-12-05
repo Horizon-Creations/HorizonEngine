@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class HorizonWorld;
@@ -18,6 +19,7 @@ class AudioEngine;
 class EntityHost;
 namespace HorizonCode { class Runtime; }
 namespace HE::AntiCheat { class AntiCheatHost; }
+namespace HE::impl { struct Ctx; }
 
 // Hosts the per-language script backends (Lua via ScriptEngine, Python via
 // PyScriptBackend) and binds them to a HorizonWorld, exposing the identical
@@ -29,13 +31,11 @@ namespace HE::AntiCheat { class AntiCheatHost; }
 //     so Lua-only ids stay bit-identical); per-instance calls decode it and
 //     dispatch to the right backend.
 //
-// API available to scripts (Lua `horizon.*` table / Python `import horizon`):
-//   log(msg), getName(id)→str, get/setPosition(id[,x,y,z]),
-//   get/setRotation (Euler degrees), get/setScale, spawn(parentId,name)→id,
-//   destroy(id), setVelocity(id,vx,vy,vz), isGrounded(id)→bool.
+// API available to scripts: the Engine root (Lua global `Engine`, Python
+// `import Engine`), spelled like C++ (Engine.<Module>.<Submodule>.<fn>).
 //
-// Each instance is bound to its entity (self.entityId in Lua / self.entity_id
-// in Python) set to the owning entity's raw handle.
+// Each instance is bound to its entity (self.entity, an Engine.Entity, in Lua
+// and Python).
 class NetGameSession;
 
 class ScriptContext
@@ -57,7 +57,7 @@ public:
                     HE::ScriptLanguage lang = HE::ScriptLanguage::Lua);
 
     // Create an instance of a named script bound to an entity.
-    // self.entityId is set to the raw entt::entity value.
+    // self.entity is that entity (an Engine.Entity).
     //
     // The 2-arg form routes by which backend currently owns the name (Python
     // first) — convenient, but ambiguous if the same name is loaded in both
@@ -93,23 +93,11 @@ public:
     int startScriptsFor(const std::vector<entt::entity>& entities,
                         ContentManager& cm, InstanceMap& out);
 
-    // Call onStart(self) on the instance.
+    // Call onBeginPlay(self) on the instance.
     bool callOnStart(ScriptEngine::InstanceId id);
 
-    // Call onUpdate(self, dt) on the instance.
+    // Call onTick(self, dt) on the instance.
     bool callOnUpdate(ScriptEngine::InstanceId id, float dt);
-
-    // Call onCollisionEnter(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionEnter(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-
-    // Call onCollisionExit(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionExit(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-
-    // Call onBeginOverlap/onEndOverlap(self, otherEntityId) — the TRIGGER pair
-    // (snake_case in Python). The collision pair above fires for both kinds of
-    // contact, so a script that only knows it loses nothing.
-    bool callOnBeginOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId);
-    bool callOnEndOverlap(ScriptEngine::InstanceId id, uint32_t otherEntityId);
 
     // Call onAnimationNotify / onAnimationNotifyBegin / onAnimationNotifyEnd
     // (self, name) — the events an artist put on an animation clip's timeline
@@ -124,28 +112,16 @@ public:
     // snake_case in Python). No-op if not defined.
     bool callOnUIEvent(ScriptEngine::InstanceId id, UIScriptEvent ev);
 
-    // Input actions — onInputPressed / onInputReleased(self, action),
-    // onInputAxis(self, action, value), onInputAxis2D(self, action, x, y)
-    // (snake_case in Python, on_input_axis2d for the last). The same events a
-    // PlayerController graph gets as Input.<Action>.*, pumped by PlayerHost to
-    // every text-script instance of the session. No-op if not defined.
-    bool callOnInputPressed(ScriptEngine::InstanceId id, const std::string& action);
-    bool callOnInputReleased(ScriptEngine::InstanceId id, const std::string& action);
-    bool callOnInputAxis(ScriptEngine::InstanceId id, const std::string& action, float value);
-    bool callOnInputAxis2D(ScriptEngine::InstanceId id, const std::string& action, float x, float y);
+    // Input actions — onInputPressed / onInputReleased(self, player, action),
+    // onInputAxis(self, player, action, value), onInputAxis2D(self, player,
+    // action, x, y), the same spelling in Lua and Python — come through callRpc
+    // (PlayerHost::tick), to every text-script instance of the session.
 
-    // onTimer(self, handle) / on_timer — a horizon.timer.after or .every came
-    // due. Every instance hears every timer; the handle tells them apart.
-    bool callOnTimer(ScriptEngine::InstanceId id, int handle);
-    // onCheatDetected(self, reportId) / on_cheat_detected — the anti-cheat made
-    // a report, or the host sent this client a notice. Every instance hears
-    // every report; horizon.anticheat.report* say whom it concerns.
-    bool callOnCheatDetected(ScriptEngine::InstanceId id, int reportId);
-    // onPlayerJoined(self, player) / on_player_joined and their five siblings —
+    // onPlayerJoined(self, player) in both languages and their five siblings —
     // the multiplayer session's lifecycle (docs/gameplay-replication-plan.md
     // §7.4). Every instance hears every one, like a report above.
     bool callOnNetEvent(ScriptEngine::InstanceId id, NetScriptEvent ev, int arg);
-    // onRep_<name>(self, old) / on_rep_<name> — a replicated variable on THIS
+    // onRep_<name>(self, old) in both languages — a replicated variable on THIS
     // instance's entity arrived from the authority (plan §6.4). Unlike the
     // events above, this one is addressed: only the instance on the entity
     // whose property changed hears it.
@@ -161,11 +137,17 @@ public:
     bool callRpc(ScriptEngine::InstanceId id, const std::string& fn,
                  const std::vector<HorizonCode::Value>& args);
 
+    // The instance whose callback (onStart, onUpdate, an event…) is running on
+    // this thread, as this context's id; 0 outside one (a bare exec). What makes
+    // a widget a script creates that script's own (UI.Widget.create records it,
+    // WidgetScriptEvents delivers its events to it alone).
+    static ScriptEngine::InstanceId callingInstance();
+
     bool callOnRep(ScriptEngine::InstanceId id, const std::string& varName,
                    const HorizonCode::Value& oldValue);
 
-    // onChanged_<name>(self, source, old, new) / on_changed_<name> — a
-    // HorizonCode variable THIS instance subscribed to with horizon.hc.watch
+    // onChanged_<name>(self, source, old, new) — a HorizonCode variable THIS
+    // instance subscribed to with Engine.Scripting.HorizonCode.watchVariable
     // changed (docs/bind-to-variable-binding-plan.md §4.5). Addressed like
     // onRep: the host routes it to the script on the subscribing entity
     // (HcWatchEvents). `source` is the entity whose class owns the variable,
@@ -193,33 +175,33 @@ public:
     size_t instanceCount() const;
     const std::string& lastError() const;
 
-    // Provide access to the active PhysicsWorld so scripts can call horizon.raycast.
+    // Provide access to the active PhysicsWorld so scripts can call Engine.Physics.*.
     // Pass nullptr to disable raycasting (default, and safe for editor prop inspection).
     void setPhysicsWorld(PhysicsWorld* pw);
 
-    // Provide the ContentManager so scripts can call horizon.setMaterialParam /
-    // getMaterialParam. Pass nullptr to disable (default) — those calls then no-op.
+    // Provide the ContentManager so scripts can call Engine.Rendering.Material.setParam /
+    // param. Pass nullptr to disable (default) — those calls then no-op.
     void setContentManager(ContentManager* cm);
 
-    // What "quit" means to the host: this is what horizon.app.quit calls, in Lua
+    // What "quit" means to the host: this is what Engine.Platform.App.quit calls, in Lua
     // and in Python. HE_Scene owns no Application, and the answer differs per
     // host — the packaged game leaves its loop, the editor stops play mode — so
-    // the host supplies it. Unset (the default) leaves app.quit a logged no-op,
+    // the host supplies it. Unset (the default) leaves Platform.App.quit a logged no-op,
     // which is the right answer for a context with no session to end (editor
     // property inspection, tests).
     void setQuitHandler(std::function<void()> fn);
 
     // The same handler for a backend that lives in ANOTHER module: the CPython
-    // plugin builds its own HE::api::Ctx and never holds a ScriptContext, so it
+    // plugin builds its own HE::impl::Ctx and never holds a ScriptContext, so it
     // reads the hook from here. Process-wide and last-writer-wins, like the
     // world/physics/content pointers that backend already keeps in file-statics.
     // Empty until a host binds one.
     static const std::function<void()>& hostQuitHandler();
 
     // ── Everything else a text-script frontend cannot reach on its own ───────
-    // A Lua or Python call ends up in HE::api through a Ctx, and until now the
+    // A Lua or Python call ends up in HE::impl through a Ctx, and until now the
     // backends could only fill the three handles they hold themselves (world,
-    // physics, content). Every HE::api row that reads Ctx::audio, ::entities or
+    // physics, content). Every HE::impl row that reads Ctx::audio, ::entities or
     // ::runtime therefore returned its neutral default from Lua and Python —
     // eleven audio rows were dead in both languages and nobody noticed, because
     // "no sound" and "a no-op" look the same.
@@ -252,12 +234,12 @@ public:
         // object it then cannot name. destroyObject takes that same ref.
         std::function<uint32_t(const std::string&, const float*, const float*)> createObject;
         std::function<void(uint32_t)> destroyObject;
-        // The anti-cheat's event/response side (horizon.anticheat.*). Null is
-        // anti-cheat OFF: the readers answer their neutral default, check says
-        // "passes", every other row is a no-op.
+        // The anti-cheat's event/response side (Engine.Net.AntiCheat.*). Null is
+        // anti-cheat OFF: the readers answer their neutral default, every other
+        // row is a no-op.
         HE::AntiCheat::AntiCheatHost* antiCheat = nullptr;
         // The multiplayer session (docs/gameplay-replication-plan.md §7.1).
-        // Without it EVERY horizon.net.* row was dead from Lua and Python: the
+        // Without it EVERY Engine.Net.* row was dead from Lua and Python: the
         // rows existed in the registry and the dispatcher exposed them, but
         // their Ctx arrived with a null session, so each one answered its
         // offline default and a script could not host, join, replicate a
@@ -267,6 +249,16 @@ public:
         // session in this process — which is what a tool, a test and an
         // editor outside play mode all are.
         NetGameSession*               net = nullptr;
+        // Everything else the host binds into the Ctx it builds for HorizonCode:
+        // the window, the second window, the tray, the menu bar, notifications,
+        // autostart, redraw. ONE callback — the host's own binder — rather than
+        // a copy of each field here, because a copy is what left every one of
+        // those rows a silent no-op from Lua and Python while graphs and C++
+        // worked: the fields were added to the HorizonCode Ctx and never here.
+        // The script builders call it after the members above and then put
+        // their own `self` (0) and quit back, so it may set anything. Unset is
+        // a host with no window to offer (a tool, a test).
+        std::function<void(HE::impl::Ctx&)> bindCtx;
     };
 
     // Bind the host's services for this session. Call it where setQuitHandler is
@@ -276,14 +268,14 @@ public:
     void setHostServices(HostServices s);
 
     // The same services for a backend that lives in ANOTHER module: the CPython
-    // plugin builds its own HE::api::Ctx and never holds a ScriptContext, so it
+    // plugin builds its own HE::impl::Ctx and never holds a ScriptContext, so it
     // reads them from here — exactly the arrangement hostQuitHandler() already
     // uses, and for exactly the same reason. Process-wide and last-writer-wins;
     // a context that dies withdraws only its OWN publication, so a stale pointer
     // to a destroyed EntityHost can never outlive the session that published it.
     // Default-constructed (all null/empty) until a host binds one, which is the
     // right answer for a context with no session at all (editor property
-    // inspection, tests) — the affected HE::api rows then return their neutral
+    // inspection, tests) — the affected HE::impl rows then return their neutral
     // default, like every other null-Ctx call.
     static const HostServices& hostServices();
 
@@ -291,7 +283,7 @@ public:
 
 private:
     void registerHorizonApi();
-    // Drops every script subscription (horizon.hc.watch) held in `runtime`:
+    // Drops every script subscription (watchVariable) held in `runtime`:
     // the context is letting go of it, and its scripts with it.
     static void dropScriptWatches(HorizonCode::Runtime* runtime);
 
@@ -362,4 +354,7 @@ private:
         { return std::hash<InstanceId>()(k.id) ^ (std::hash<const void*>()(k.cb) << 1); }
     };
     std::unordered_map<CallbackKey, int64_t, CallbackKeyHash> m_callbackReportNext;
+    // callRpc's handler names, interned for CallbackKey (it keys on the pointer).
+    std::unordered_set<std::string> m_callbackNames;
+    const char* internCallbackName(const std::string& fn);
 };

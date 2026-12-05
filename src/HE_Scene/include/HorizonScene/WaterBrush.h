@@ -1,6 +1,7 @@
 #pragma once
 #include <HorizonScene/WaterField.h>
 #include <cstdint>
+#include <vector>
 
 struct TerrainComponent;
 
@@ -12,7 +13,8 @@ struct TerrainComponent;
 // editor (TerrainTools.cpp) owns the cursor, the pacing and the undo step; this
 // owns what a stroke means for the water model (WaterField.h) and the ground.
 //
-// A STROKE is begin(), any number of dab()s, end(). It paints into ONE body:
+// A STROKE is begin(), any number of dab()s, end(). It paints into ONE body (but
+// see Params::followSlope: dragged down a slope it paints a stream that lies on the ground):
 //
 //   - pressed on water that is already there (a lake, or earlier brush water),
 //     the stroke CONTINUES that body, at its level. That is what makes the brush
@@ -60,7 +62,15 @@ struct TerrainComponent;
 // dried goes back toward where it stood before the brush dug it (by `amount`, weighted
 // by the brush profile), and the patch shrinks by what was given back. Ground the
 // user sculpted afterwards keeps that change; only the brush's own share is returned.
+// Under water that is left, whichever body's, the bed stays.
 //
+// A stream (Params::followSlope) ALWAYS digs a CHANNEL (Thema 232), Dig Bed or not (Dig Bed only makes it deeper
+// and the banks gentler), not a bed: the ground before the
+// brush - min(maxDepth, slope * d), d = the distance to the stream's outline, inside the outline only,
+// only ever lower, paced by `amount`. "Before the brush" is the height now minus what the body's
+// brushPatch says the brush moved there, so a dab repeated at one spot converges, and so does a
+// second stroke along the same stream. No bank, no cut to a level. The stream lies on the ground
+// (WaterMesh.h), so it settles into the channel by itself.
 //
 // PACING is the caller's: Params::amount is the share (0..1) one dab moves each
 // cell toward wet (or dry), the same number addCircle/removeCircle take as their
@@ -89,7 +99,56 @@ namespace HE::water::brush
         float bedSlope = kDefaultBedSlope;   // Slope: bed sinks this many metres per metre from the shore
         bool  closeBed = false;    // erasing also gives the ground the brush dug under the erased water back
         float bedRoughness = 0.0f; // Bed Roughness 0..1: share of the depth a fixed noise adds or takes
+
+        // Flow From Slope (Thema 232): switches Body::flowAuto on for the body this
+        // stroke paints into, so end() derives its current from the ground (slopeFlow).
+        // Off never switches it OFF: a body that already follows the ground keeps
+        // doing so, and one that does not keeps its own physics.flow untouched.
+        bool  autoFlow = false;
+
+        // Follow Slope (Thema 232): water stays flat per body, so a stroke dragged DOWN a slope would
+        // only grow an ever deeper wedge, a sheet hanging in the air over the falling ground. With this
+        // on, a stroke that starts on dry ground paints a STREAM (Body::stream): one smooth sheet that
+        // lies on the ground, lipDepth() metres over it, runs down the hill with it, with no steps and no
+        // falls, thinning to nothing at its edge and lying in a channel it digs itself. Its current at
+        // every point is the ground's downhill direction (WaterMesh.h streamFlowAt), still on level ground,
+        // so the same stroke goes on over the flat foot of the hill as water standing in its hollow, with
+        // no seam: it is ONE body all the way. A stroke that starts on water that is already there paints
+        // its own stream next to it, joined to that water, and leaves that water as it is. For a pond or a lake of its own level turn this off. Off by default:
+        // "one stroke, one body" is the rule everywhere else.
+        bool  followSlope = false;
     };
+
+    inline constexpr float kStreamDepthFixedLevel = 0.3f;    // m: a stream's depth at a fixed Level (no Above Ground to take)
+    inline constexpr float kMinLipDepth     = 0.1f;    // m: the shallowest stream, whatever Above Ground says
+
+    // The channel a stream digs under itself (WaterBrush.cpp dab): a little deeper than the water, so the water's
+    // surface stays at or under the old ground, with banks this steep (m of depth per m from the outline) so the
+    // thin edge of the film is under the old ground too.
+    inline constexpr float kStreamChannelFactor = 1.25f;
+    inline constexpr float kStreamBankSlope     = 0.8f;
+
+    // A stream's depth over the ground: the depth the stroke paints with, Above Ground (levelOffset), at
+    // least kMinLipDepth; kStreamDepthFixedLevel at a fixed level.
+    float lipDepth(const Params& p);
+
+    // Steepness of the terrain at terrain-local (x, z): |grad h| by central differences
+    // one water cell apart. 0 for a landscape with no area or a non-finite point.
+    float groundSlope(const TerrainComponent& tc, float x, float z);
+
+    // Candidate thresholds (the same as the stream's own, WaterMesh.h): below kFlowStillSlope the water
+    // stands, from kFlowFallSlope on it runs at kFlowMaxSpeed; between them the speed follows a smoothstep.
+    inline constexpr float kFlowStillSlope = kStreamStillSlope;
+    inline constexpr float kFlowFallSlope  = kStreamFallSlope;
+    inline constexpr float kFlowMaxSpeed   = kStreamMaxSpeed;
+
+    // The current the ground under a body's wet cells asks for: the downhill
+    // direction, i.e. minus the mean of the terrain's height gradient over the wet
+    // cells (central differences one water cell apart, terrainHeightAt), at a speed
+    // of kFlowMaxSpeed * smoothstep(kFlowStillSlope, kFlowFallSlope, |mean|).
+    // Terrain-local XZ as BodyPhysics::flow (z -> .y). A bowl averages to ~0, so a
+    // pond stands without a special case. Zero for a body with no wet cell.
+    glm::vec2 slopeFlow(const TerrainComponent& tc, uint16_t body);
 
     struct Stroke
     {
@@ -97,8 +156,13 @@ namespace HE::water::brush
         bool     erase   = false;
         uint16_t body    = kNoBody;   // 0 for an erasing stroke
         float    level   = 0.0f;
-        bool     created = false;     // this stroke made `body` (false = it continued one)
+        bool     created = false;     // this stroke made its FIRST body (false = it continued one)
         uint32_t dabs    = 0;
+        // Every body the stroke has painted into, in order (today always one). `body` and `level` are the last.
+        std::vector<uint16_t> bodies;
+        // Where the previous dab went.
+        bool      hasLast = false;
+        glm::vec2 last{ 0.0f, 0.0f };
     };
 
     // What a stroke that began at (x, z) would paint into, for the cursor and the

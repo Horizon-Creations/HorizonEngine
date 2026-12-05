@@ -14,7 +14,7 @@ class HorizonWorld;
 class PhysicsWorld;
 class NetGameSession;   // global, like the class itself (NetGameSession.h)
 
-namespace HE::api { struct Ctx; }
+namespace HE::impl { struct Ctx; }
 
 namespace HE
 {
@@ -81,7 +81,7 @@ public:
 	// runtime and its EntityHost, without which a class's Save Game variables are
 	// neither written out nor put back. Default: nothing added (transform and
 	// visibility only).
-	virtual void cellApiCtx(api::Ctx& ctx) { (void)ctx; }
+	virtual void cellApiCtx(impl::Ctx& ctx) { (void)ctx; }
 
 	// The players whose characters the cells must stand under, asked once a frame:
 	// on a server every player's, not only the one the camera follows, because the
@@ -139,6 +139,7 @@ public:
 	int    pin(const glm::dvec3& absolute, float radius);
 	// False for a handle that is not pinned (never was, or unpinned already).
 	bool   unpin(int handle);
+	bool   isPinned(int handle) const { return m_pins.count(handle) != 0; }
 	size_t pinCount() const { return m_pins.size(); }
 
 	// Every cell unloaded from `world` through the hooks — the host's cellUnloading,

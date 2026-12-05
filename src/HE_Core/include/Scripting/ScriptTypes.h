@@ -85,27 +85,30 @@ namespace HE
 }
 
 // UI pointer events dispatched to a UI element's behavior script. Handler
-// names: Lua onClick/onHoverEnter/onHoverExit, Python on_click/on_hover_enter/
-// on_hover_exit — a missing handler is a silent no-op, like the collision pair.
+// names (Lua and Python alike): onClick/onHoverEnter/onHoverExit — a missing
+// handler is a silent no-op, like the collision pair.
 enum class UIScriptEvent : uint8_t { Click = 0, HoverEnter = 1, HoverExit = 2 };
 
 // The multiplayer session's lifecycle, as ONE event with a kind rather than six
 // backend methods (docs/gameplay-replication-plan.md §7.4). UIScriptEvent's
 // shape, for UIScriptEvent's reason: what differs between the six is the method
 // NAME a script defines, and every backend spells names its own way anyway
-// (onPlayerJoined in Lua, on_player_joined in Python) — so the mapping belongs
+// (once onPlayerJoined in Lua, on_player_joined in Python) — so the mapping belongs
 // in the backend, and six near-identical virtuals would only spread it out.
 //
-// `arg` is the PlayerId for PlayerJoined/Left, the DisconnectReason for
-// Disconnected, and unused (0) for the other three.
+// `arg` is the Player (the public API's handle, HE::impl::net::playerHandle) for
+// PlayerJoined/Left, the DisconnectReason for Disconnected, and unused (0) for
+// the others. Both languages spell the handlers like C++ (onPlayerJoined).
 enum class NetScriptEvent : uint8_t
 {
-    PlayerJoined   = 0,
-    PlayerLeft     = 1,
-    Connected      = 2,
-    Disconnected   = 3,
-    SessionStarted = 4,
-    SessionEnded   = 5,
+    PlayerJoined       = 0,
+    PlayerLeft         = 1,
+    Connected          = 2,
+    Disconnected       = 3,
+    SessionStarted     = 4,
+    SessionEnded       = 5,
+    LanSessionsChanged = 6,
+    HttpResponse       = 7,   // `arg` is the HttpRequest (Net.Http.onHttpResponse)
 };
 
 // A single typed value used both as a default (in ScriptPropDef) and as a

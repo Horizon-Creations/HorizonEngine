@@ -28,7 +28,7 @@ public:
 	// How the editor builds a script API Ctx for the play world (its apiCtx), so
 	// that a cell's Save Game variables go through the play session's script
 	// runtime (CellState). Unset: transform and visibility only.
-	void setApiCtx(std::function<void(HE::api::Ctx&)> fill) { m_apiCtx = std::move(fill); }
+	void setApiCtx(std::function<void(HE::impl::Ctx&)> fill) { m_apiCtx = std::move(fill); }
 	// The play session's script hosts, asked at every cell that is built or goes
 	// (the script context is made after begin() and reset after end()). Unset: a
 	// cell's scripts are neither started nor stopped.
@@ -51,7 +51,7 @@ public:
 	PhysicsWorld* cellPhysics() override { return m_physics ? m_physics() : nullptr; }
 	void streamCellAssets(HorizonWorld& world, const HE::CancelToken& token,
 	                      const std::vector<uint32_t>& entities) override;
-	void cellApiCtx(HE::api::Ctx& ctx) override { if (m_apiCtx) m_apiCtx(ctx); }
+	void cellApiCtx(HE::impl::Ctx& ctx) override { if (m_apiCtx) m_apiCtx(ctx); }
 	void cellLoaded(HorizonWorld& world, entt::entity root, const std::vector<entt::entity>& created) override;
 	void cellUnloading(HorizonWorld& world, entt::entity root) override;
 	void cellPlayers(HorizonWorld& world, std::vector<HE::CellPlayer>& out) override
@@ -63,7 +63,7 @@ private:
 	ContentManager&                m_content;
 	HE::CellRuntime                m_runtime{ *this };
 	std::function<PhysicsWorld*()> m_physics;
-	std::function<void(HE::api::Ctx&)> m_apiCtx;
+	std::function<void(HE::impl::Ctx&)> m_apiCtx;
 	std::function<HE::CellScriptHosts()> m_scripts;
 	NetGameSession*                m_session = nullptr;
 	std::filesystem::path          m_root;

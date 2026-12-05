@@ -64,9 +64,9 @@ std::vector<Docs::Page> firstStepsPages()
 			     "holding the pad, the CHARACTER is the body in the world. Splitting "
 			     "them is what lets one player take over a different body later."),
 			steps({
-				{ "In the Content Browser, right-click -> Gameplay -> Player Controller",
+				{ "In the Content Browser, right-click -> Gameplay -> Player",
 				  "Under Gameplay, not at the top level. It creates a HorizonCode "
-				  "class that already derives from PlayerController — do not build one "
+				  "class that already derives from Player — do not build one "
 				  "from a plain HorizonCode Class and set the base yourself." },
 				{ "Right-click -> Gameplay -> Player Character",
 				  "The same, deriving from PlayerCharacter." },
@@ -93,7 +93,7 @@ std::vector<Docs::Page> firstStepsPages()
 			     "on the page, and getting it wrong is the difference between a game "
 			     "and an empty world."),
 			steps({
-				{ "Open the Player Controller class",
+				{ "Open the Player class",
 				  "Its graph is where the game starts." },
 				{ "Add the Begin Play event",
 				  "It runs once, when the controller comes into the world." },
@@ -111,7 +111,7 @@ std::vector<Docs::Page> firstStepsPages()
 				     "is built around. A level-placed character does get found and can "
 				     "be possessed, but you still have to say so."),
 			}),
-			tip("Get Player Controller and Get Player Character work from anywhere", {
+			tip("Get Player At and Get Player Character work from anywhere", {
 				para("Any graph can ask for them, which is how a door, a trigger or a "
 				     "menu reaches the player without a wired reference. Cast the "
 				     "result to your own class to get at its variables."),
@@ -238,9 +238,9 @@ std::vector<Docs::Page> firstStepsPages()
 			lead("When a menu is open, the game should stop reacting to clicks. That "
 			     "is what the input modes are for."),
 			table({ "Node", "What it does" }, {
-				{ "Set Input Mode: Game Only", "UI is visible but receives nothing" },
-				{ "Set Input Mode: Game and UI", "Both react; a click on a widget is consumed by it" },
-				{ "Set Input Mode: UI Only", "The game receives nothing — pause menus" },
+				{ "Set Input Mode (Game Only)", "UI is visible but receives nothing" },
+				{ "Set Input Mode (Game and UI)", "Both react; a click on a widget is consumed by it" },
+				{ "Set Input Mode (UI Only)", "The game receives nothing — pause menus" },
 			}),
 			para("Is Pointer Over UI answers the same question for a single case, when "
 			     "you want to keep Game and UI but skip one particular click."),
@@ -270,7 +270,7 @@ std::vector<Docs::Page> firstStepsPages()
 			table({ "", "Reaches", "Good for" }, {
 				{ "HorizonCode", "Everything, plus Delay and events",
 				  "Gameplay. The only one with a wait node, and the only one the "
-				  "ready-made Player Controller and Player Character entries exist for." },
+				  "ready-made Player and Player Character entries exist for." },
 				{ "Lua", "The scriptable groups",
 				  "Quick logic and iteration, with hot reload in the editor." },
 				{ "Python", "The scriptable groups",

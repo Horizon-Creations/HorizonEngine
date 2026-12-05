@@ -21,6 +21,7 @@
 #include "TypeAssetPanel.h"
 #include "ThemeAssetPanel.h"
 #include "BoneMaskPanel.h"
+#include "CameraShakePanel.h"
 #include "BlendSpacePanel.h"
 #include "SequencerPanel.h"
 #include "CinematicPanel.h"
@@ -48,6 +49,8 @@
 #include <HorizonCode/HorizonCode.h>     // starter graph for freshly created HorizonCode classes
 #include <Types/Enums.h>
 #include "MeshImporter.h"
+#include "AutoLodDialog.h"      // Generate LODs...
+#include "AutoLod.h"            // isLodSidecarPath
 #include "SkeletalMeshImporter.h"
 #include "AnimationClipImporter.h"
 #include "TextureImporter.h"
@@ -786,6 +789,9 @@ static std::vector<std::string> s_pendingOpenFullPaths;
 // class name here, then this popup writes Source/<Name>.{h,cpp}.
 static bool        s_openCppClassPopup = false;
 static char        s_cppClassName[128] = "GameplayClass";
+// The engine class a new native C++ class derives from (Thema 360).
+static int         s_cppClassBase = 1;
+static const char* const kCppClassBases[] = { "Object", "Entity", "PlayerCharacter", "Player", "GameInstance" };
 
 static void drawRenameDialog(AppContext& ctx)
 {
@@ -1007,18 +1013,23 @@ static void drawRenameDialog(AppContext& ctx)
 					s_quietContentRefresh = true;
 
 					// In a C++ project, a freshly created scene gets a matching
-					// native level script (Source/<Scene>LevelScript.{h,cpp}) with
-					// event stubs — the C++ mirror of the HorizonCode Level Script
-					// graph. Uses the scene's final name.
+					// native level script (Source/<Scene>LevelScript.{h,cpp} deriving
+					// from Engine::World::LevelScript, and its class asset naming the
+					// scene) — the C++ mirror of the HorizonCode Level Script graph.
 					if (s_renameIsCreate && ctx.projectManager &&
 					    ctx.projectManager->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp &&
 					    newPath.extension() == ".hescene")
 					{
 						const std::filesystem::path projRoot =
 							std::filesystem::path(ctx.projectManager->currentProject().path).parent_path();
-						if (writeCppLevelScript(projRoot.string(), newName))
+						std::error_code relEc;
+						const std::string sceneRel = std::filesystem::relative(newPath, projRoot / "Content", relEc).generic_string();
+						if (!relEc && writeNativeLevelScript(projRoot.string(), sceneRel))
+						{
 							HE_LOG_INFO(Editor, "%s",
 								("Editor: generated C++ level script for scene '" + newName + "'").c_str());
+							s_quietContentRefresh = true;   // its class asset is in Content/
+						}
 					}
 				}
 			}
@@ -2000,7 +2011,9 @@ static void drawCppClassDialog(AppContext& ctx)
 			ImGui::SetNextItemWidth(-1.0f);
 			confirm = ImGui::InputText("##cpp_class_input", s_cppClassName, sizeof(s_cppClassName),
 				ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-			ImGui::TextDisabled("Creates Source/<Name>.h and .cpp");
+			EditorWidgets::Row::combo("Base class##cpp_class_base", &s_cppClassBase, kCppClassBases,
+			                     static_cast<int>(IM_ARRAYSIZE(kCppClassBases)));
+			ImGui::TextDisabled("Creates Source/<Name>.h and .cpp and its class asset");
 			ImGui::Spacing();
 		}
 		const bool canCreate = s_cppClassName[0] != '\0' && ctx.projectManager &&
@@ -2010,10 +2023,12 @@ static void drawCppClassDialog(AppContext& ctx)
 			const std::filesystem::path projRoot =
 				std::filesystem::path(ctx.projectManager->currentProject().path).parent_path();
 			std::string created;
-			if (writeCppClass(projRoot.string(), s_cppClassName, &created))
+			if (writeNativeClass(projRoot.string(), s_cppClassName, kCppClassBases[s_cppClassBase], &created))
 			{
 				HE_LOG_INFO(Editor, "%s",
 					("Editor: created C++ class at " + created).c_str());
+				// Its class asset is in Content/: show it.
+				ctx.contentRefreshPending = true;
 				// BOTH halves. A class is a .h and a .cpp, and a peer that
 				// received only the header would have a declaration with
 				// nothing behind it — which compiles right up until it does
@@ -2063,12 +2078,6 @@ void render(AppContext& ctx, int& tabSelectRequest,
 	// Source root (its .h/.cpp classes + the h/cpp viewer).
 	const bool cbShowSource = ctx.projectManager &&
 		ctx.projectManager->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp;
-	// Same shape of restriction as the language above: a project with Advanced
-	// Shader Effects switched off never authors a material, so it is not offered
-	// one. Existing material FILES stay visible on purpose — a file that exists
-	// and cannot be seen only confuses source control and the reference scan.
-	const bool cbAllowMaterials = !ctx.projectManager ||
-		ctx.projectManager->currentProject().advancedShaderEffects;
     if (ctx.fontHeading) ImGui::PushFont(ctx.fontHeading);
     ImGui::Begin("Content Browser", nullptr, ImGuiWindowFlags_NoTitleBar);
     if (ctx.fontHeading) ImGui::PopFont();
@@ -2616,8 +2625,11 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				const bool         isLast = (ci + 1 == crumbs.size());
 				const std::string  id     = "##bc_" + std::to_string(ci);
 				// The folder you are IN is armed rather than disabled: it is where
-				// you are, not something that failed to be available.
-				if (bar.item(id.c_str(), nullptr, crumb->name.c_str(), isLast, !isLast,
+				// you are, not something that failed to be available. (It was passed
+				// as disabled too, which wins in the cell, so every folder after the
+				// root read grey.) Every crumb is a folder like the root, icon included
+				// — cellWidth already counts the icon's room.
+				if (bar.item(id.c_str(), T::iconFolder, crumb->name.c_str(), isLast, true,
 				             isLast ? nullptr : "Go up to this folder"))
 				{
 					s_gridFolder         = crumb;
@@ -2660,6 +2672,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 			{ "Blend Space",       HE::AssetType::BlendSpace },
 			{ "Property Animation", HE::AssetType::PropertyAnimClip },
 			{ "Sequence",          HE::AssetType::Sequence },
+			{ "Landscape Foliage", HE::AssetType::LandscapeFoliageLayer },
+			{ "Camera Shake",      HE::AssetType::CameraShake },
 			{ "Input Action",      HE::AssetType::InputAction },
 			{ "Input Mapping",     HE::AssetType::InputMappingContext },
 			{ "Audio",             HE::AssetType::Audio },
@@ -2758,6 +2772,10 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				// The property clip's glyph — a timeline — tinted apart until a
 				// cinematic sequence earns its own .tga.
 				case HE::AssetType::Sequence:            return { I.propertyAnimClip,     {0.70f, 0.80f, 1.00f, 1.0f} };
+				// No glyph of its own yet: the foliage tool's colour family (green).
+				case HE::AssetType::LandscapeFoliageLayer: return { I.model3d,            {0.55f, 0.90f, 0.45f, 1.0f} };
+				// No glyph of its own yet: the particle system's, tinted warm.
+				case HE::AssetType::CameraShake:         return { I.particleSystem,       {0.98f, 0.62f, 0.40f, 1.0f} };
 				case HE::AssetType::Unknown: break; // not an HAsset — try the extension
 			}
 
@@ -2932,6 +2950,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 			      ParticleGraphEditorPanel::isParticleAsset(fullPath) ||
 			      AnimatorStateMachineEditorPanel::isAnimatorStateMachineAsset(fullPath) ||
 			      BoneMaskPanel::isBoneMaskAsset(fullPath) ||
+			      CameraShakePanel::isCameraShakeAsset(fullPath) ||
 			      BlendSpacePanel::isBlendSpaceAsset(fullPath) ||
 			      SequencerPanel::isSequencerAsset(fullPath) ||
 			      CinematicPanel::isCinematicAsset(fullPath)))
@@ -3935,7 +3954,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 					tryCreate("NewTheme", ".hasset", HE::AssetType::Theme);
 
 				// The logic asset of whatever language the project was created in.
-				// Only the PLAIN class: Entity, Player Controller and Player
+				// Only the PLAIN class: Entity, Player and Player
 				// Character are the character/gameplay rows of the taxonomy and
 				// have nothing to sit on here.
 				switch (ctx.projectManager->currentProject().scriptLanguage)
@@ -3963,14 +3982,10 @@ void render(AppContext& ctx, int& tabSelectRequest,
 					break;
 				}
 
-				// Only with Advanced Shader Effects — the same gate as everywhere else.
-				if (cbAllowMaterials)
-				{
-					if (EditorWidgets::menuItem("Material"))
-						tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
-					if (EditorWidgets::menuItem("Material Function"))
-						tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
-				}
+				if (EditorWidgets::menuItem("Material"))
+					tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
+				if (EditorWidgets::menuItem("Material Function"))
+					tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
 
 				ImGui::Separator();
 				if (EditorWidgets::menuItem("Folder")) createFolderIn(targetFolder);
@@ -4009,8 +4024,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 					if (EditorWidgets::menuItem("HorizonCode Class")) tryCreate("NewClass", ".hasset", HE::AssetType::HorizonCodeClass);
 					if (EditorWidgets::menuItem("Entity"))
 						tryCreate("NewEntity", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "Entity");
-					if (EditorWidgets::menuItem("Player Controller"))
-						tryCreate("NewPlayerController", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "PlayerController");
+					if (EditorWidgets::menuItem("Player"))
+						tryCreate("NewPlayer", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "Player");
 					if (EditorWidgets::menuItem("Player Character"))
 						tryCreate("NewPlayerCharacter", ".hasset", HE::AssetType::HorizonCodeClass, HE::ScriptLanguage::Lua, "PlayerCharacter");
 					break;
@@ -4055,13 +4070,10 @@ void render(AppContext& ctx, int& tabSelectRequest,
 
 			if (ImGui::BeginMenu("Rendering"))
 			{
-				// Materials only where the project allows them (cbAllowMaterials).
-				if (cbAllowMaterials)
-				{
-					if (EditorWidgets::menuItem("Material"))          tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
-					if (EditorWidgets::menuItem("Material Function")) tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
-				}
+				if (EditorWidgets::menuItem("Material"))          tryCreate("NewMaterial", ".hasset", HE::AssetType::Material);
+				if (EditorWidgets::menuItem("Material Function")) tryCreate("NewMaterialFunction", ".hasset", HE::AssetType::MaterialFunction);
 				if (EditorWidgets::menuItem("Particle System"))   tryCreate("NewParticleSystem", ".hasset", HE::AssetType::ParticleSystem);
+				if (EditorWidgets::menuItem("Camera Shake"))      tryCreate("NewCameraShake", ".hasset", HE::AssetType::CameraShake);
 				ImGui::EndMenu();
 			}
 
@@ -4661,7 +4673,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				// Allowed even for an engine-default material: it creates a NEW,
 				// separate asset (a plain project one, not "Engine/..."-namespaced)
 				// rather than mutating the default.
-				if (ext == ".hasset" && ctx.contentManager && cbAllowMaterials &&
+				if (ext == ".hasset" && ctx.contentManager &&
 				    MaterialEditorPanel::isMaterialAsset(s_ctxMenuItem) &&
 				    EditorWidgets::menuItem("Create Material Instance"))
 				{
@@ -4692,6 +4704,28 @@ void render(AppContext& ctx, int& tabSelectRequest,
 							("Editor: created material instance of '" + parentRel + "'").c_str());
 					}
 					ImGui::CloseCurrentPopup();
+				}
+
+				// ── Generate LODs (Thema 331, step 3) ─────────────────────
+				// Simpler versions of a static mesh, kept inside its asset. Not on
+				// engine ground (read-only, and the engine meshes ship their own
+				// levels) and not on an old _LOD<n> sidecar file.
+				if (!engineLocked && ext == ".hasset" && ctx.contentManager &&
+				    EditorAssetTypeCache::is(s_ctxMenuItem, HE::AssetType::StaticMesh) &&
+				    !AutoLod::isLodSidecarPath(srcPath.string()))
+				{
+					const std::string rel = ctx.contentManager->toContentRelativePath(srcPath.string());
+					// An asset outside the content root (e.g. one referenced from
+					// another project) is not this project's to rewrite;
+					// offering a menu item that would then silently do nothing reads
+					// as a broken editor, so it is hidden instead.
+					if (!rel.empty() && EditorWidgets::menuItem("Generate LODs..."))
+					{
+						AutoLodDialog::Request req;
+						req.kind = AutoLodDialog::Kind::MeshAsset;
+						req.mesh = ctx.contentManager->loadAsset(rel);
+						AutoLodDialog::open(req);
+					}
 				}
 
 				// ── Add a StaticMesh .hasset to the scene ─────────────────

@@ -1,6 +1,7 @@
 #include "Window/Window.h"
 #include "UIWidget/UIWindowFrame.h"   // UIWindowHit — the hit test speaks it
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -359,9 +360,12 @@ namespace
                             SDL_GetError());
                 throw std::runtime_error("SDL_GL_CreateContext failed: " + std::string(SDL_GetError()));
             }
-            if (!SDL_GL_SetSwapInterval(props.vsync ? 1 : 0))
+            // A window that is never shown has no display to wait for: on macOS the
+            // vsynced swap of a hidden window blocks forever after the first frame.
+            const int swapInterval = (props.vsync && !hiddenWindowRequested()) ? 1 : 0;
+            if (!SDL_GL_SetSwapInterval(swapInterval))
                 HE_LOG_WARN(Window, "SDL_GL_SetSwapInterval(%d) failed: %s — the driver is "
-                                    "overriding vsync", props.vsync ? 1 : 0, SDL_GetError());
+                                    "overriding vsync", swapInterval, SDL_GetError());
             {
                 int major = 0, minor = 0;
                 SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major);
@@ -464,13 +468,54 @@ namespace
         if (m_api == RendererBackend::OpenGL && m_window && m_glContext)
         {
             SDL_GL_MakeCurrent(m_window, static_cast<SDL_GLContext>(m_glContext));
-            SDL_GL_SetSwapInterval(enabled ? 1 : 0);
+            // Same reason as at creation: never vsync a window that stays hidden.
+            SDL_GL_SetSwapInterval((enabled && !hiddenWindowRequested()) ? 1 : 0);
         }
     }
 
     void Window::SetFullscreen(bool fullscreen)
     {
         if (m_window) SDL_SetWindowFullscreen(m_window, fullscreen);
+    }
+
+    namespace
+    {
+        // SDL lists a mode in points with a pixel density; the player picks pixels.
+        Window::DisplayModeInfo pixelsOf(const SDL_DisplayMode& m)
+        {
+            return { static_cast<int>(m.w * m.pixel_density + 0.5f),
+                     static_cast<int>(m.h * m.pixel_density + 0.5f), m.refresh_rate };
+        }
+    } // namespace
+
+    std::vector<Window::DisplayModeInfo> Window::GetFullscreenModes() const
+    {
+        std::vector<DisplayModeInfo> out;
+        if (!m_window) return out;
+        int n = 0;
+        SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(m_window), &n);
+        if (!modes) return out;
+        for (int i = 0; i < n; ++i) out.push_back(pixelsOf(*modes[i]));
+        SDL_free(modes);
+        return out;
+    }
+
+    bool Window::SetFullscreenMode(int width, int height, float refreshRate)
+    {
+        if (!m_window) return false;
+        if (width <= 0) return SDL_SetWindowFullscreenMode(m_window, nullptr);
+        int n = 0;
+        SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(m_window), &n);
+        if (!modes) return false;
+        bool ok = false;
+        for (int i = 0; i < n && !ok; ++i)
+        {
+            const DisplayModeInfo p = pixelsOf(*modes[i]);
+            if (p.width == width && p.height == height && std::fabs(p.refreshRate - refreshRate) < 0.01f)
+                ok = SDL_SetWindowFullscreenMode(m_window, modes[i]);
+        }
+        SDL_free(modes);
+        return ok;
     }
 
     void Window::SetBorderless(bool borderless)

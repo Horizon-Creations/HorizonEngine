@@ -1,0 +1,43 @@
+          <p>
+            Asking the physics world what is where. Without a running physics world
+            (edit mode, a world with no bodies built) every query misses and every
+            list is empty. Units are metres; every point and normal a query answers
+            is in <strong>world</strong> space.
+          </p>
+          <ul>
+            <li>
+              <strong>Hits from Lua/Python.</strong> <code>raycast</code> and the
+              three casts answer one <code>Engine.Physics.Query.RaycastHit</code>
+              (a table in Lua, an object in Python) with <code>hit</code>,
+              <code>entity</code> (an <code>Engine.Entity</code>), <code>point</code>,
+              <code>normal</code> (<code>Engine.Vec3</code>), <code>distance</code> and
+              <code>layer</code>; on a miss <code>hit</code> is <code>false</code> and
+              the rest is zero. <code>raycastAll</code> answers a list of them,
+              nearest first, the overlaps a list of what they touch. HorizonCode keeps one
+              pin per field. The direction does not have to be normalised.
+            </li>
+            <li>
+              <strong>A ray started inside a collider hits that collider</strong>
+              at distance 0. A ray from a character's own position therefore finds
+              the character. Pass it in <code>excluded</code>, the list of entities
+              every query ignores (<code>{ self.entity }</code> in Lua,
+              <code>[self.entity]</code> in Python), or give the character its own
+              collision layer and leave that bit out of the mask.
+            </li>
+            <li>
+              <strong>Shape casts report the centre, not the contact.</strong>
+              For <code>sphereCast</code>, <code>boxCast</code> and
+              <code>capsuleCast</code>, <code>point</code> and <code>distance</code>
+              are where the shape's centre stopped (a 0.25 m sphere dropped on a
+              floor at y = 1 reports y = 1.25), which is what a camera boom or a
+              placement check wants. The shape casts ignore trigger volumes;
+              <code>raycast</code> and the overlaps see them.
+            </li>
+            <li>
+              <strong>Layer masks</strong> are bitfields: bit N is collision layer
+              N, 0 sees nothing. Leave the mask (and <code>excluded</code>) off to see
+              every layer; to pass <code>excluded</code> from a script, give the mask
+              as 65535. The layer names are in Project Settings under Collision
+              Layers.
+            </li>
+          </ul>

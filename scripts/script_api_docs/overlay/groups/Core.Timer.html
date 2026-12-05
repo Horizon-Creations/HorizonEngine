@@ -1,0 +1,35 @@
+          <p>
+            A timer calls back instead of waiting. <code>after</code> and
+            <code>every</code> return a <code>Timer</code> at once and the script
+            carries on; when the time is up the engine calls
+            <code>onTimer(self, timer)</code> on <strong>every</strong> Lua and
+            Python script instance, and fires the GameInstance's <em>On Timer</em>
+            event (see <a href="#events">Events</a>). Keep the Timer and compare
+            it (<code>timer == self.autosave</code>), because the other scripts'
+            timers arrive too.
+          </p>
+          <ul>
+            <li>
+              Timers run on <strong>real time</strong>: pause, slow motion and hit
+              stop do not stretch them. To wait in game time, add up
+              <code>dt</code> in <code>onTick</code>.
+            </li>
+            <li>
+              <strong>A Timer that did not start</strong> answers
+              <code>isActive()</code> false: the interval was shorter than 0.001
+              seconds or not a number, or 64 timers were already running. A
+              one-shot that has fired is not active either.
+            </li>
+            <li>
+              <code>every</code> measures each interval from the moment it fired.
+              After a stall it fires once, not once for every interval it missed.
+            </li>
+            <li>
+              A timer belongs to the session, not to the script or entity that
+              started it. Destroying the entity or loading another level does not
+              stop it; stopping Play or quitting the game does.
+              <code>cancelAll</code> stops every timer, other scripts' and the
+              GameInstance's included. To stop only your own, call
+              <code>cancel()</code> on its Timer.
+            </li>
+          </ul>

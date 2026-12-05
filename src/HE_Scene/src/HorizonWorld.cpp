@@ -55,7 +55,7 @@ void HorizonWorld::reserveComponentStorage()
     // Force-create the core component pools up front so each pool's type-erased
     // operations belong to THIS module (the editor/game executable), never to a
     // hot-loaded native game-logic dylib. entt bakes a pool's destroy/move thunks into
-    // whichever module first touches the type; if a dlopen'd IGameLogic is the first to
+    // whichever module first touches the type; if a dlopen'd game library is the first to
     // add e.g. a TransformComponent to an otherwise-empty world, that pool dangles the
     // moment the dylib is unloaded and the registry crashes at teardown. These five were
     // previously created implicitly by the constructor's default sky + sun/moon lights;
@@ -97,7 +97,7 @@ void HorizonWorld::reserveComponentStorage()
     // reads this pool through a const registry, which only ever finds a pool
     // that already exists — so it exists from the first frame.
     (void)m_registry.storage<InactiveComponent>();
-    // Replicated variables (plan §6.1). The C++ frontend's net.declareVar writes
+    // Replicated variables (plan §6.1). The C++ frontend's Net.Replication.declareVariable writes
     // this pool, and that call comes FROM the hot-loaded game-logic dylib — so
     // this is not merely a plausible first toucher, it is the expected one.
     (void)m_registry.storage<ReplicatedVarsComponent>();
@@ -340,7 +340,15 @@ Entity HorizonWorld::addSky()
     if (Entity e = environmentEntity(); e != entt::null)
         return e; // already have a sky
     Entity sky = createEntity("Sky");
-    m_registry.emplace<EnvironmentComponent>(sky);
+    // A Sky somebody adds today starts on the volumetric fog (Thema 225 step 7). This is the
+    // only place the default differs from the struct's 0: EnvironmentComponent{}.fogMode stays
+    // 0 because the loader keeps the struct value for a key a scene never saved, and every
+    // scene older than the field must read 0 (pixel-identical). Fog stays off until the
+    // density or the bank is raised, and a backend without the volume falls back to the
+    // analytic formula (MakeFogVolumeData), so this changes no picture by itself.
+    EnvironmentComponent env;
+    env.fogMode = 1;
+    m_registry.emplace<EnvironmentComponent>(sky, env);
     ensureEnvironmentLights(); // sun/moon become children of the Sky entity
     return sky;
 }

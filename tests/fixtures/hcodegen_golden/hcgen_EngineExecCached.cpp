@@ -9,14 +9,15 @@ void EngineExecCached::Roll() { RunState rs; Roll(rs); }
 
 void EngineExecCached::Roll(RunState& rs)
 {
-    HE::api::random::seed(42);
-    rs.randomValue_value = HE::api::random::value();
+    Engine::Scripting::HorizonCode::Scope api(m_ctx);
+    Engine::Core::Random::setSeed(42);
+    rs.randomValue_value = Engine::Core::Random::value();
     v1 = rs.randomValue_value;
     v1b = rs.randomValue_value;
-    rs.randomRange_value = HE::api::random::range(0.0f, 10.0f);
+    rs.randomRange_value = Engine::Core::Random::range(0.0f, 10.0f);
     v2 = rs.randomRange_value;
-    rs.saveSetNumber_ok = HE::api::save::setNumber("hc.parity", 3.5f);
-    saved = HE::api::save::getNumber("hc.parity", -1.0f);
+    rs.setSavedNumber_ok = Engine::Storage::SaveGame::setNumber("hc.parity", 3.5f);
+    saved = Engine::Storage::SaveGame::number("hc.parity", -1.0f);
 }
 
 } // namespace hcgen

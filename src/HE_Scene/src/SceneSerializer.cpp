@@ -1,5 +1,7 @@
 #include "HorizonScene/SceneSerializer.h"
 #include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/CookAnalysis.h"
+#include "HorizonScene/CookedStatic.h"
 #include "HorizonScene/Components/NameComponent.h"
 #include "HorizonScene/Components/HierarchyComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
@@ -15,15 +17,20 @@
 #include "HorizonScene/Components/RopeComponent.h"
 #include "HorizonScene/Components/SplineComponent.h"
 #include "HorizonScene/Components/TrailComponent.h"
+#include "HorizonScene/Components/WaterObstacleComponent.h"
 #include "HorizonScene/Components/RigidBodyComponent.h"
 #include "HorizonScene/Components/ColliderComponent.h"
 #include "HorizonScene/Components/JointComponent.h"
 #include "HorizonScene/Components/CharacterControllerComponent.h"
 #include "HorizonScene/Components/ScriptComponent.h"
+#include "HorizonScene/Components/LandscapeWorldComponent.h"
+#include "HorizonScene/Components/LandscapeStampComponent.h"
 #include "HorizonScene/Components/SaveStateComponent.h"
 #include "HorizonScene/Components/StreamingComponent.h"
 #include "HorizonScene/Components/EditorLockComponent.h"   // the Outliner's lock, an entity-level field
+#include "HorizonScene/Components/TagComponent.h"
 #include "HorizonScene/Components/InactiveComponent.h"     // the "Active" switch, a component like any other
+#include "HorizonScene/Components/MobilityComponent.h"    // the author's Static/Movable choice (entity cooking)
 #include "HorizonScene/Components/PrefabInstanceComponent.h"
 #include "HorizonScene/Components/EnvironmentComponent.h"
 #include "HorizonScene/Components/EnvironmentLightComponent.h"
@@ -199,6 +206,12 @@ namespace
 		if (l.heightMin != def.heightMin)           j["heightMin"]      = l.heightMin;
 		if (l.heightMax != def.heightMax)           j["heightMax"]      = l.heightMax;
 		if (l.weightLayer != def.weightLayer)       j["weightLayer"]    = l.weightLayer;
+		// Apply-tag (Thema 327): absent for a hand-added layer, exactly like today.
+		if (l.sourceAssetId != def.sourceAssetId)
+		{
+			j["sourceAsset"] = uuidToJson(l.sourceAssetId);
+			j["sourceEntry"] = l.sourceEntry;
+		}
 		// Farther detail levels; a layer without any writes no key at all.
 		if (!l.lods.empty())
 		{
@@ -242,6 +255,11 @@ namespace
 		// Out of range = no paint rule (a hand-edited file, or a peer with more layers).
 		l.weightLayer     = c.value("weightLayer", l.weightLayer);
 		if (l.weightLayer < 0 || l.weightLayer >= kTerrainMaxLayers) l.weightLayer = -1;
+		if (c.contains("sourceAsset"))
+		{
+			l.sourceAssetId = jsonToUuid(c["sourceAsset"]);
+			l.sourceEntry   = c.value("sourceEntry", l.sourceEntry);
+		}
 		if (c.contains("lods") && c["lods"].is_array())
 		{
 			for (const json& d : c["lods"])
@@ -352,8 +370,16 @@ namespace
 		if (auto* m = registry.try_get<MeshComponent>(entity);
 		    m != nullptr && !registry.all_of<TerrainComponent>(entity))
 		{
+			// The mesh the entity HAS, not the level LODSystem swapped in this frame:
+			// when the id is one of the entity's levels, LOD0 is levels[0] (navigation
+			// and physics read it there too).
+			HE::UUID asset = m->meshAssetId;
+			if (const auto* lod = registry.try_get<LODComponent>(entity); lod && !lod->levels.empty()
+			    && !(lod->levels[0].meshId == HE::UUID{}))
+				for (size_t i = 1; i < lod->levels.size(); ++i)
+					if (lod->levels[i].meshId == asset) { asset = lod->levels[0].meshId; break; }
 			comps["mesh"] = {
-				{ "asset",          uuidToJson(m->meshAssetId) },
+				{ "asset",          uuidToJson(asset) },
 				{ "lodBias",        m->lodBias },
 				{ "visible",        m->visible },
 				{ "castsShadow",    m->castsShadow },
@@ -532,6 +558,18 @@ namespace
 				{ "material",          uuidToJson(tr->materialAssetId) },
 			};
 		}
+		if (auto* wo = registry.try_get<WaterObstacleComponent>(entity))
+		{
+			comps["waterObstacle"] = {
+				{ "enabled", wo->enabled },
+				{ "foam",    wo->foam },
+				{ "margin",  wo->margin },
+				{ "wake",    wo->wake },
+				// Written even at its default: the reference is what the packer and the
+				// preload follow, an omitted one would ship the scene without its foam.
+				{ "foamMaterial", uuidToJson(wo->foamMaterial) },
+			};
+		}
 		if (auto* r = registry.try_get<RigidBodyComponent>(entity))
 		{
 			comps["rigidbody"] = {
@@ -614,6 +652,34 @@ namespace
 				{ "saveScriptVars", ss->saveScriptVars },
 			};
 		}
+		// The world-scale tile landscape (Thema 326): a pack and how far to stream it.
+		if (auto* lw = registry.try_get<LandscapeWorldComponent>(entity))
+		{
+			comps["landscapeWorld"] = {
+				{ "enabled",      lw->enabled },
+				{ "pack",         lw->pack },
+				{ "streaming",    lw->streaming },
+				{ "loadRadius",   lw->loadRadius },
+				{ "budgetMB",     lw->budgetMB },
+				{ "heightMinM",   lw->heightMinM },
+				{ "heightScaleM", lw->heightScaleM },
+				{ "textureGroup", lw->textureGroup },
+				{ "textureMeters", lw->textureMeters },
+			};
+		}
+		// A heightmap stamped onto the tile landscape (LandscapeStamps.h); its place is the entity's transform.
+		if (auto* ls = registry.try_get<LandscapeStampComponent>(entity))
+		{
+			comps["landscapeStamp"] = {
+				{ "enabled", ls->enabled },
+				{ "texture", uuidToJson(ls->textureId) },
+				{ "heightmapFile", ls->heightmapFile },
+				{ "channel", ls->channel },
+				{ "sizeM",   ls->sizeM },
+				{ "heightM", ls->heightM },
+				{ "falloff", ls->falloff },
+			};
+		}
 		// Where the entity lives in a split scene (the splitter reads it, CellSplit.cpp).
 		if (auto* st = registry.try_get<StreamingComponent>(entity))
 			comps["streaming"] = { { "mode", static_cast<int>(st->mode) } };
@@ -656,7 +722,7 @@ namespace
 			// names are the member names, exactly as the hand-written block wrote
 			// them — the on-disk format is unchanged.
 			json env = json::object();
-#define HE_ENV_SER_PLAIN(m, Name, disp) if (envFieldPersisted(#m)) env[#m] = e->m;
+#define HE_ENV_SER_PLAIN(m, Name, disp, ...) if (envFieldPersisted(#m)) env[#m] = e->m;
 #define HE_ENV_SER_COLOR(m, Name, disp) if (envFieldPersisted(#m)) env[#m] = vec3ToJson(e->m);
 			HE_ENV_FIELDS_FLOAT(HE_ENV_SER_PLAIN)
 			HE_ENV_FIELDS_BOOL (HE_ENV_SER_PLAIN)
@@ -738,9 +804,23 @@ namespace
 				// its weightRes² × 4 meaning and older builds still read the
 				// first four layers of a scene written by this one.
 				if (t->layerWeights2.size() == t->layerWeights.size())
+				{
 					tc["layerWeights2B64"] = base64Encode(t->layerWeights2.data(),
 					                                      t->layerWeights2.size());
+					// Layers 8..11 the same way, only beside a second page and only
+					// once there is one: a scene with no third page is written exactly
+					// as before there were twelve layers, and an older build reads
+					// the first eight layers of one that has it.
+					if (t->layerWeights3.size() == t->layerWeights.size())
+						tc["layerWeights3B64"] = base64Encode(t->layerWeights3.data(),
+						                                      t->layerWeights3.size());
+				}
 			}
+			// Mixed texture groups (Thema 233): layers 8..11 are the four groups' shares.
+			// Written only when on, so a one-group terrain (every scene before this field)
+			// saves byte for byte as before. The first build kept two shares in layers 6/7
+			// under "mixGroups"; that was never rendered and is not read any more.
+			if (t->groupMix) { tc["groupMix"] = true; tc["baseGroup"] = t->baseGroup; }
 			if (!t->sculptHeights.empty())
 			{
 				// As a base64 blob, NOT a JSON array of N floats — the array form
@@ -801,6 +881,11 @@ namespace
 						if (b.physics.splash      != d.splash)      pj["splash"]      = b.physics.splash;
 						bj["physics"] = std::move(pj);
 					}
+					// Whether the brush derives physics.flow from the ground (Thema 232):
+					// written only when on, so a body that never asked saves as before.
+					if (b.flowAuto) bj["flowAuto"] = true;
+					// A stream (Thema 232): the surface follows the ground by streamDepth metres.
+					if (b.stream) { bj["stream"] = true; bj["streamDepth"] = b.streamDepth; }
 					// What this body looks like from below its surface (Thema 185 Schritt
 					// 2): same "only the non-default settings" rule as physics above.
 					if (b.underwaterFog != HE::water::UnderwaterFogParams{})
@@ -860,6 +945,11 @@ namespace
 				if (!w.clipToGround) tc["waterClip"] = false;
 				if (w.tessellation) tc["waterTess"] = true;
 				if (w.shoreOvershoot != HE::water::kDefaultShoreOvershoot) tc["waterShoreOvershoot"] = w.shoreOvershoot;
+				// Written even at their defaults: they are the references the packer and the preload follow.
+				tc["waterMaterial"]    = uuidToJson(w.material);
+				tc["waterFallCurtain"] = uuidToJson(w.fallCurtain);
+				tc["waterFallDrops"]   = uuidToJson(w.fallDrops);
+				tc["waterFallMist"]    = uuidToJson(w.fallMist);
 				const std::vector<uint8_t> cells = HE::water::encodeCells(w);
 				if (!cells.empty())
 					tc["waterCellsB64"] = base64Encode(cells.data(), cells.size());
@@ -1094,7 +1184,9 @@ namespace
 				{ "params",            std::move(params) },
 			};
 		}
-		if (auto* lod = registry.try_get<LODComponent>(entity))
+		// Levels mirrored from the mesh asset's own (LODSystem::bindAssetLevels) are not
+		// the scene's: they come back from the asset on load, and follow it when it changes.
+		if (auto* lod = registry.try_get<LODComponent>(entity); lod && !lod->fromAsset)
 		{
 			json levels = json::array();
 			for (const auto& lvl : lod->levels)
@@ -1147,6 +1239,10 @@ namespace
 				{ "fontSize", t2->fontSize },
 				{ "color",    vec4ToJson(t2->color) },
 			};
+			// Same key as UIElement in UIWidgetTree.cpp. Empty = default UI font,
+			// so older readers and scenes without the key stay identical. The baked
+			// fontAtlasKey is transient and re-resolved at extract.
+			if (!t2->font.empty()) comps["uitext"]["font"] = t2->font;
 		}
 		if (auto* img = registry.try_get<UIImageComponent>(entity))
 		{
@@ -1171,6 +1267,14 @@ namespace
 		// when set; see InactiveComponent.h.
 		if (registry.all_of<InactiveComponent>(entity))
 			comps["inactive"] = json::object();
+		// The entity's tags (World.Entity.hasTag), sorted; absent in every scene
+		// saved before tags existed, which loads as "no tags".
+		if (const auto* tg = registry.try_get<TagComponent>(entity); tg && !tg->tags.empty())
+			comps["tags"] = tg->tags;
+		// Static/Movable, only when the author decided; no component means "derived
+		// by CookAnalysis", which is what every older scene loads as.
+		if (const auto* mob = registry.try_get<MobilityComponent>(entity))
+			comps["mobility"] = mob->mode == MobilityComponent::Mode::Static ? "static" : "movable";
 		return comps;
 	}
 
@@ -1502,6 +1606,18 @@ namespace
 			tr.materialAssetId   = jsonToMaterialUuid(c.value("material", json()));
 			registry.emplace_or_replace<TrailComponent>(entity, tr);
 		}
+		if (comps.contains("waterObstacle"))
+		{
+			const json& c = comps["waterObstacle"];
+			WaterObstacleComponent wo;
+			// Clamped to what the inspector offers: a hand-edited scene cannot ask for a negative collar.
+			wo.enabled = c.value("enabled", wo.enabled);
+			wo.foam    = std::clamp(c.value("foam",   wo.foam),   0.0f, 4.0f);
+			wo.margin  = std::clamp(c.value("margin", wo.margin), 0.0f, 10.0f);
+			wo.wake    = std::clamp(c.value("wake",   wo.wake),   0.0f, 50.0f);
+			if (c.contains("foamMaterial")) wo.foamMaterial = jsonToMaterialUuid(c["foamMaterial"]);
+			registry.emplace_or_replace<WaterObstacleComponent>(entity, wo);
+		}
 		if (comps.contains("rigidbody"))
 		{
 			const json& c = comps["rigidbody"];
@@ -1597,6 +1713,34 @@ namespace
 			ss.saveScriptVars = c.value("saveScriptVars", ss.saveScriptVars);
 			registry.emplace_or_replace<SaveStateComponent>(entity, ss);
 		}
+		if (comps.contains("landscapeWorld"))
+		{
+			const json& c = comps["landscapeWorld"];
+			LandscapeWorldComponent lw;
+			lw.enabled      = c.value("enabled",      lw.enabled);
+			lw.pack         = c.value("pack",         lw.pack);
+			lw.streaming    = c.value("streaming",    lw.streaming);   // absent in a scene from before the switch: streamed, as it was
+			lw.loadRadius   = c.value("loadRadius",   lw.loadRadius);
+			lw.budgetMB     = c.value("budgetMB",     lw.budgetMB);
+			lw.heightMinM   = c.value("heightMinM",   lw.heightMinM);
+			lw.heightScaleM = c.value("heightScaleM", lw.heightScaleM);
+			lw.textureGroup = c.value("textureGroup", lw.textureGroup);
+			lw.textureMeters = c.value("textureMeters", lw.textureMeters);
+			registry.emplace_or_replace<LandscapeWorldComponent>(entity, lw);
+		}
+		if (comps.contains("landscapeStamp"))
+		{
+			const json& c = comps["landscapeStamp"];
+			LandscapeStampComponent ls;
+			ls.enabled   = c.value("enabled", ls.enabled);
+			ls.textureId = jsonToUuid(c.value("texture", json()));
+			ls.heightmapFile = c.value("heightmapFile", ls.heightmapFile);   // absent in a scene from before the file field
+			ls.channel   = c.value("channel", ls.channel);   // absent: red, what a stamp read before the choice existed
+			ls.sizeM     = c.value("sizeM",   ls.sizeM);
+			ls.heightM   = c.value("heightM", ls.heightM);
+			ls.falloff   = c.value("falloff", ls.falloff);
+			registry.emplace_or_replace<LandscapeStampComponent>(entity, ls);
+		}
 		if (comps.contains("streaming"))
 		{
 			const json& c = comps["streaming"];
@@ -1668,7 +1812,7 @@ namespace
 			EnvironmentComponent e;
 			// Same field list as the writer (see envFieldPersisted): a missing key
 			// keeps the component default, exactly as the hand-written block did.
-#define HE_ENV_APPLY_PLAIN(m, Name, disp) if (envFieldPersisted(#m)) e.m = c.value(#m, e.m);
+#define HE_ENV_APPLY_PLAIN(m, Name, disp, ...) if (envFieldPersisted(#m)) e.m = c.value(#m, e.m);
 #define HE_ENV_APPLY_COLOR(m, Name, disp) if (envFieldPersisted(#m)) e.m = jsonToVec3(c.value(#m, json()), e.m);
 			HE_ENV_FIELDS_FLOAT(HE_ENV_APPLY_PLAIN)
 			HE_ENV_FIELDS_BOOL (HE_ENV_APPLY_PLAIN)
@@ -1756,6 +1900,23 @@ namespace
 				if (t.layerWeights2.size() != t.layerWeights.size())
 					t.layerWeights2.clear();
 			}
+			// Absent in every scene written before there were twelve layers → empty =
+			// layers 8..11 all zero. Needs a second page beside it (the writer only
+			// emits it then); a mismatched blob is dropped like the others.
+			if (!t.layerWeights2.empty() && c.contains("layerWeights3B64")
+			    && c["layerWeights3B64"].is_string())
+			{
+				t.layerWeights3 = base64Decode(c["layerWeights3B64"].get<std::string>());
+				if (t.layerWeights3.size() != t.layerWeights.size())
+					t.layerWeights3.clear();
+			}
+			// Mixed texture groups. Absent in every scene written before this field, and in
+			// every one-group terrain written by this build → both slots stay -1, which is
+			// the legacy, single-group look. Out-of-range or duplicate entries are dropped
+			// rather than carried, same as a truncated weightmap above.
+			t.groupMix = c.value("groupMix", false)
+			             && !t.layerWeights.empty() && t.layerWeights3.size() == t.layerWeights.size();
+			t.baseGroup = t.groupMix ? std::clamp(c.value("baseGroup", 0), 0, 3) : -1;
 			if (c.contains("sculptHeightsB64") && c["sculptHeightsB64"].is_string())
 			{
 				const std::vector<uint8_t> bytes =
@@ -1780,6 +1941,11 @@ namespace
 					w.tessellation = c["waterTess"].get<bool>();
 				if (c.contains("waterShoreOvershoot") && c["waterShoreOvershoot"].is_number())
 					w.shoreOvershoot = c["waterShoreOvershoot"].get<float>();   // sanitize() clamps it
+				// A scene from before the reference: the engine water, which is what it drew with.
+				if (c.contains("waterMaterial")) w.material = jsonToMaterialUuid(c["waterMaterial"]);
+				if (c.contains("waterFallCurtain")) w.fallCurtain = jsonToUuid(c["waterFallCurtain"]);
+				if (c.contains("waterFallDrops"))   w.fallDrops   = jsonToUuid(c["waterFallDrops"]);
+				if (c.contains("waterFallMist"))    w.fallMist    = jsonToUuid(c["waterFallMist"]);
 				if (c.contains("waterBodies") && c["waterBodies"].is_array())
 					for (const json& bj : c["waterBodies"])
 					{
@@ -1862,6 +2028,14 @@ namespace
 							    pj["flow"][0].is_number() && pj["flow"][1].is_number())
 								b.physics.flow = { pj["flow"][0].get<float>(), pj["flow"][1].get<float>() };
 						}
+						// An older file has no "flowAuto": the default (false) stands.
+						if (bj.contains("flowAuto") && bj["flowAuto"].is_boolean())
+							b.flowAuto = bj["flowAuto"].get<bool>();
+						// An older file has no "stream": an ordinary flat body.
+						if (bj.contains("stream") && bj["stream"].is_boolean())
+							b.stream = bj["stream"].get<bool>();
+						if (b.stream && bj.contains("streamDepth") && bj["streamDepth"].is_number())
+							b.streamDepth = bj["streamDepth"].get<float>();
 						// What this body looks like from below its surface (Thema 185
 						// Schritt 2). Every key is optional; sanitize() below clamps it.
 						if (bj.contains("underwaterFog") && bj["underwaterFog"].is_object())
@@ -2374,6 +2548,7 @@ namespace
 			t2.text     = c.value("text",     t2.text);
 			t2.fontSize = c.value("fontSize", t2.fontSize);
 			t2.color    = jsonToVec4(c.value("color", json()), t2.color);
+			t2.font     = c.value("font",     std::string());
 			registry.emplace_or_replace<UITextComponent>(entity, std::move(t2));
 		}
 		if (comps.contains("uiimage"))
@@ -2396,6 +2571,23 @@ namespace
 		}
 		if (comps.contains("inactive"))
 			registry.emplace_or_replace<InactiveComponent>(entity);
+		if (comps.contains("tags") && comps["tags"].is_array())
+		{
+			TagComponent tg;
+			for (const json& t : comps["tags"])
+				if (t.is_string() && !t.get<std::string>().empty()) tg.tags.push_back(t.get<std::string>());
+			// Sorted and unique whatever the file says (a hand-edited scene).
+			std::sort(tg.tags.begin(), tg.tags.end());
+			tg.tags.erase(std::unique(tg.tags.begin(), tg.tags.end()), tg.tags.end());
+			if (!tg.tags.empty()) registry.emplace_or_replace<TagComponent>(entity, std::move(tg));
+		}
+		if (comps.contains("mobility"))
+		{
+			MobilityComponent mob;
+			if (comps["mobility"].is_string() && comps["mobility"].get<std::string>() == "static")
+				mob.mode = MobilityComponent::Mode::Static;
+			registry.emplace_or_replace<MobilityComponent>(entity, mob);
+		}
 	}
 #undef HE_NAVCFG_FIELDS
 
@@ -2482,6 +2674,71 @@ namespace
 	}
 
 	// ── JSON → Scene ─────────────────────────────────────────────────────────
+	// ── The packed cook verdict (project setting "Cook static entities") ─────────
+	// An OPTIONAL top-level key, the way levelScript and cells are: a reader that does not know it
+	// walks past it, and a scene without it is analysed at its first extract as ever, so no format
+	// version moves. What it holds is the VERDICT only: the entities analyzeCookability() cleared,
+	// as the 16 bytes of their UUIDs, base64 in one string (the entity ids are what the file keys
+	// everything by; entt handles are not stable across a load). Not a matrix, not a bound: the
+	// first walk after the load produces those, from a mesh that is resident by then.
+	constexpr const char* kCookedStaticKey = "cookedStatic";
+	static_assert(sizeof(HE::UUID) == 2 * sizeof(uint64_t), "the packed verdict is the UUIDs' raw bytes");
+
+	// `outSummary`, when given, gets the same population `ids` is drawn from, broken down
+	// by blocker reason (HE::summarizeCookability) — the export log's per-scene line
+	// (ExportDialogPanel.cpp). Built from this one analyzeCookability() pass, not a second walk.
+	void addCookedSeed(HorizonWorld& world, json& scene, HE::CookSummary* outSummary = nullptr)
+	{
+		auto& registry = world.registry();
+		const std::vector<HE::CookEntry> entries = HE::analyzeCookability(registry);
+		std::vector<HE::UUID> ids;
+		std::vector<HE::CookEntry> candidates;
+		if (outSummary) candidates.reserve(entries.size());
+		for (const HE::CookEntry& ce : entries)
+		{
+			// What buildSceneJson wrote is all the load can find again.
+			if (!registry.all_of<MeshComponent, NameComponent>(ce.entity) || isEngineGenerated(registry, ce.entity))
+				continue;
+			if (outSummary) candidates.push_back(ce);
+			if (ce.verdict.cookable())
+				ids.push_back(entityUuid(registry, ce.entity));
+		}
+		scene[kCookedStaticKey] = {
+			{ "version",  1 },
+			{ "cookable", base64Encode(reinterpret_cast<const uint8_t*>(ids.data()), ids.size() * sizeof(HE::UUID)) } };
+		if (outSummary) *outSummary = HE::summarizeCookability(candidates, registry);
+	}
+
+	// Hands the block the verdict the scene carried. One UUID that does not name an entity of this load,
+	// or one without a transform and a mesh, and the whole verdict is dropped: the scene was edited
+	// by something that did not know it, and the analysis at the first extract is the safe answer.
+	void applyCookedSeed(HorizonWorld& world, const json& packed,
+	                     const std::unordered_map<HE::UUID, Entity>& idMap)
+	{
+		if (!packed.is_object() || packed.value("version", 0) != 1) return;
+		const auto it = packed.find("cookable");
+		if (it == packed.end() || !it->is_string()) return;
+		const std::vector<uint8_t> bytes = base64Decode(it->get_ref<const std::string&>());
+		if (bytes.empty() || bytes.size() % sizeof(HE::UUID) != 0) return;
+
+		auto& registry = world.registry();
+		std::vector<Entity> cookable;
+		cookable.reserve(bytes.size() / sizeof(HE::UUID));
+		for (size_t off = 0; off < bytes.size(); off += sizeof(HE::UUID))
+		{
+			HE::UUID id;
+			std::memcpy(&id, bytes.data() + off, sizeof(HE::UUID));
+			const auto found = idMap.find(id);
+			if (found == idMap.end() || !registry.all_of<TransformComponent, MeshComponent>(found->second))
+			{
+				HE_LOG_WARN(Serialize, "Scene load: the packed cook verdict does not match the scene; it is ignored");
+				return;
+			}
+			cookable.push_back(found->second);
+		}
+		HE::seedCookedStatic(registry, std::move(cookable), world.structureEpoch());
+	}
+
 	bool applySceneJson(HorizonWorld& world, const json& scene)
 	{
 		// Level script (scene-wide HorizonCode graph). Load it before the early
@@ -2568,6 +2825,10 @@ namespace
 		// the ordinary "Sun"/"Moon" copies such a scene file carries.
 		world.ensureEnvironmentLights();
 		world.markHierarchyDirty();
+		// Last, so the epoch it is valid for is the one the world is left at, and the block's
+		// listeners only hear what happens after the load.
+		if (const auto packed = scene.find(kCookedStaticKey); packed != scene.end())
+			applyCookedSeed(world, *packed, idMap);
 		return true;
 	}
 
@@ -2961,12 +3222,14 @@ namespace
 	X("decal",               DecalComponent) \
 	X("rope",                RopeComponent) \
 	X("spline",              SplineComponent) \
-	X("trail",               TrailComponent) \
+	X("trail",               TrailComponent) 	X("waterObstacle",       WaterObstacleComponent) \
 	X("rigidbody",           RigidBodyComponent) \
 	X("collider",            ColliderComponent) \
 	X("joint",               JointComponent) \
 	X("characterController", CharacterControllerComponent) \
 	X("saveState",           SaveStateComponent) 	X("streaming",           StreamingComponent) \
+	X("landscapeWorld",      LandscapeWorldComponent) \
+	X("landscapeStamp",      LandscapeStampComponent) \
 	X("prefab",              PrefabInstanceComponent) \
 	X("script",              ScriptComponent) \
 	X("environment",         EnvironmentComponent) \
@@ -2993,7 +3256,9 @@ namespace
 	X("uitext",              UITextComponent) \
 	X("uiimage",             UIImageComponent) \
 	X("uibutton",            UIButtonComponent) \
-	X("inactive",            InactiveComponent)
+	X("inactive",            InactiveComponent) \
+	X("tags",                TagComponent) \
+	X("mobility",            MobilityComponent)
 
 	bool removeComponentForKey(entt::registry& registry, Entity entity, const std::string& key)
 	{
@@ -3235,6 +3500,8 @@ bool SceneSerializer::isKnownComponentKey(const std::string& key)
 		"network",
 		"decal", "environment", "foliage", "joint", "light", "lod", "material", "mesh",
 		"navagent", "navmesh", "particlesystem",
+		// The world-scale tile landscape (LandscapeWorldComponent, Thema 326).
+		"landscapeWorld", "landscapeStamp",
 		// Which prefab an entity was instantiated from (PrefabInstanceComponent).
 		"prefab",
 		"propertyanimator",
@@ -3243,10 +3510,16 @@ bool SceneSerializer::isKnownComponentKey(const std::string& key)
 		"streaming",
 		"terrain",
 		"trail",
+		// Foam where the water runs past the entity (WaterObstacleComponent).
+		"waterObstacle",
 		"transform", "transform2d", "uibutton", "uicanvas", "uielement",
 		"uiimage", "uitext", "weather",
 		// The "Active" switch, off (InactiveComponent) — an empty object.
 		"inactive",
+		// Static/Movable (MobilityComponent) — "static" or "movable".
+		"mobility",
+		// The entity's tags (TagComponent) — a sorted list of strings.
+		"tags",
 		// Not a component: serializeEntityComponents carries the display name
 		// in the same object, because a rename would otherwise be the one edit
 		// the component-sync path drops.
@@ -3617,9 +3890,11 @@ bool SceneSerializer::loadJSON(HorizonWorld& world, const std::filesystem::path&
 }
 
 // ── In-memory snapshots (CBOR) ────────────────────────────────────────────────
-bool SceneSerializer::saveToMemory(const HorizonWorld& world, std::vector<uint8_t>& out)
+bool SceneSerializer::saveToMemory(const HorizonWorld& world, std::vector<uint8_t>& out, bool packCookVerdict,
+                                    HE::CookSummary* outCookSummary)
 {
     json scene = buildSceneJson(const_cast<HorizonWorld&>(world));
+    if (packCookVerdict) addCookedSeed(const_cast<HorizonWorld&>(world), scene, outCookSummary);
     out = json::to_cbor(scene);
     HE_LOG_DEBUG(Serialize, "Scene snapshot to memory: %zu entity/-ies, %zu byte(s)",
                  sceneEntityCount(scene), out.size());

@@ -68,6 +68,19 @@ namespace HE::water
     // the whole range, and with one metre the water went from clear to its deep colour inside a
     // single contour, which is the line the eye sees where the water meets the landscape.
     inline constexpr float kShoreFadeDepth  = 3.0f;          // metres of water over which e runs 1 -> 0
+
+    // A stream (Body::stream, WaterMesh.h): the ground's steepness |grad h| (m/m) below which its water
+    // stands and from which it runs at full speed, and that speed (m/s). The water brush, the physics
+    // query and the material (its Stream switch reads the slope off the mesh UV) all use these.
+    inline constexpr float kStreamStillSlope = 0.03f;    // about 1.7 degrees
+    inline constexpr float kStreamFallSlope  = 0.7f;     // about 35 degrees
+    inline constexpr float kStreamMaxSpeed   = 3.0f;     // m/s
+
+    // The foam band around a water obstacle (HorizonScene/WaterObstacle.h) and the material that draws it (mat_gen's
+    // WaterFoam) agree on these: floor(uv.x) / kObstacleFoamLevels is the foam's strength, the normal's lean
+    // n.xz / n.y / kObstacleFoamFlowGain the current it runs with.
+    inline constexpr float kObstacleFoamLevels   = 16.0f;
+    inline constexpr float kObstacleFoamFlowGain = 0.25f;
     inline constexpr float kShoreNormalGain = 1.0f / 32.0f;  // a 1.8 degree tilt at the waterline
 
     // The trains the physics follows: the two that carry the height (C is 2 cm).
@@ -99,10 +112,15 @@ namespace HE::water
 
     inline WindWaveFactors windWaveFactors(float windSpeed)
     {
-        const float u = windSpeed < 0.25f ? 0.25f : (windSpeed > 4.0f ? 4.0f : windSpeed);
+        const float w = windSpeed < 0.0f ? 0.0f : (windSpeed > 4.0f ? 4.0f : windSpeed);
+        const float u = w < 0.25f ? 0.25f : w;     // the wavelength/speed floor (a train needs a length)
         const float l = u;                         // wavelength grows with the wind
-        const float st = 1.0f + 0.3f * (u - 1.0f); // and so does the steepness, gently
-        return { l, std::sqrt(l), st < 0.4f ? 0.4f : st };
+        // Steepness is the SLOPE of the surface, which is what a reflection sees: it grows
+        // gently above calm, and below calm it runs down to a nearly still surface at wind 0
+        // (continuous at 1 = the material's own sea). The old floor of 0.4 kept a 40 % slope
+        // at wind 0, which broke every reflection up.
+        const float st = w >= 1.0f ? 1.0f + 0.3f * (w - 1.0f) : 0.04f + 0.96f * w;
+        return { l, std::sqrt(l), st };
     }
 
     // Compass heading (0 = toward -Z, clockwise: 90 = +X) -> a wave direction in this

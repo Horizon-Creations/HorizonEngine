@@ -1354,7 +1354,7 @@ TEST_CASE("the engine class chain runs Object → Entity → the two player clas
     CHECK(engineClassIsA("", "Object"));
     // Downward and sideways are not "is a".
     CHECK_FALSE(engineClassIsA("Entity", "PlayerCharacter"));
-    CHECK_FALSE(engineClassIsA("PlayerCharacter", "PlayerController"));
+    CHECK_FALSE(engineClassIsA("PlayerCharacter", "Player"));
     CHECK_FALSE(engineClassIsA("Object", "Entity"));
     // A name the table does not know matches itself and nothing else — a
     // garbage baseClass must not answer "yes" to every cast.
@@ -1366,9 +1366,11 @@ TEST_CASE("the engine class chain runs Object → Entity → the two player clas
 TEST_CASE("a class's event catalog is its whole chain, base first")
 {
     const auto object = engineClassEvents("");
-    REQUIRE(object.size() == 2);
+    REQUIRE(object.size() == 3);
     CHECK(std::string(object[0]) == "Construct");
     CHECK(std::string(object[1]) == "Destruct");
+    // The fixed step reaches every object (the Game Instance and a level script too).
+    CHECK(std::string(object[2]) == "FixedTick");
 
     // Entity is where the game lifecycle and the physics contacts start, and a
     // player class inherits both without restating either.
@@ -1385,8 +1387,11 @@ TEST_CASE("a class's event catalog is its whole chain, base first")
     CHECK(has(entity, "Tick"));
     CHECK(has(entity, "OnBeginOverlap"));
     CHECK(has(entity, "OnEndOverlap"));
-    CHECK(has(entity, "OnHit"));
-    CHECK(has(entity, "OnHitEnd"));
+    CHECK(has(entity, "OnCollisionEnter"));
+    CHECK(has(entity, "OnCollisionExit"));
+    CHECK(has(entity, "OnJointBroken"));
+    CHECK_FALSE(has(entity, "OnHit"));       // merged into OnCollisionEnter (answer 104)
+    CHECK(findEngineEvent("OnHitEnd") == nullptr);
     // The animation notifies land on Entity for the same reason the contacts do:
     // they are addressed to a thing in the world, and the clip that fires them
     // is played on one.
@@ -1402,7 +1407,7 @@ TEST_CASE("a class's event catalog is its whole chain, base first")
     // A plain Object has no world presence, so neither the game lifecycle nor
     // any contact can reach it.
     CHECK_FALSE(has(object, "Tick"));
-    CHECK_FALSE(has(object, "OnHit"));
+    CHECK_FALSE(has(object, "OnCollisionEnter"));
 
     // Every event a class offers must be one the engine actually fires.
     for (const char* e : player) CHECK(findEngineEvent(e) != nullptr);
@@ -1426,7 +1431,7 @@ TEST_CASE("an instance knows its class, so a reference can be tested against one
     CHECK(rt.instanceIsA(goblin, "Object"));
     CHECK(rt.instanceIsA(hero, "PlayerCharacter"));
     CHECK(rt.instanceIsA(hero, "Entity"));
-    CHECK_FALSE(rt.instanceIsA(hero, "PlayerController"));
+    CHECK_FALSE(rt.instanceIsA(hero, "Player"));
     CHECK_FALSE(rt.instanceIsA(goblin, "PlayerCharacter"));
     // HorizonCode classes do not derive from one another: an asset path only
     // ever matches itself, never another class's path.
@@ -1538,9 +1543,9 @@ TEST_CASE("Cast to a base class succeeds; the other way round and sideways fail"
         CHECK(rt.getVariable(c, "hit").b);
         CHECK(rt.getVariable(c, "got").ref == hero);
     }
-    // Sideways: it is not a PlayerController.
+    // Sideways: it is not a Player.
     {
-        const InstanceId c = rt.add(castGraph("PlayerController"));
+        const InstanceId c = rt.add(castGraph("Player"));
         rt.fireEvent(c, "Go", 0, Value::ofRef(hero));
         CHECK(rt.getVariable(c, "miss").b);
         CHECK(rt.getVariable(c, "got").ref == 0u);
@@ -1610,10 +1615,16 @@ TEST_CASE("the Cast node's serialized name does not depend on its target")
 
 TEST_CASE("elementary types convert on the wire")
 {
-    // What connect() accepts is exactly what coerce() performs — no more.
+    // What connect() accepts is a subset of what coerce() performs.
     CHECK(canConvertPinType(PinType::Float, PinType::Int));
-    CHECK(canConvertPinType(PinType::Int,   PinType::Bool));
     CHECK(canConvertPinType(PinType::Bool,  PinType::Float));
+    CHECK(canConvertPinType(PinType::Bool,  PinType::Int));
+    // A number into a Bool pin takes a comparison node (Blueprint's rule too);
+    // coerce still reads such a wire from an older graph as "not zero".
+    CHECK_FALSE(canConvertPinType(PinType::Int,    PinType::Bool));
+    CHECK_FALSE(canConvertPinType(PinType::Float,  PinType::Bool));
+    CHECK_FALSE(canConvertPinType(PinType::Double, PinType::Bool));
+    CHECK_FALSE(canConvertPinType(PinType::Enum,   PinType::Bool));
     CHECK(canConvertPinType(PinType::Enum,  PinType::Int));
     CHECK(canConvertPinType(PinType::Int,   PinType::Enum));
     CHECK(canConvertPinType(PinType::Vec2,  PinType::Vec2));
@@ -1640,6 +1651,10 @@ TEST_CASE("elementary types convert on the wire")
     Node cs; cs.type = NodeType::ConstString; cs.s = "x";
     const int str = g.addNode(std::move(cs));
     CHECK_FALSE(g.connect(str, 0, s, 2));
+    // …and the Float refuses a Bool pin.
+    Node sb; sb.type = NodeType::SetVariable; sb.s = "flag"; sb.propType = PinType::Bool;
+    const int setB = g.addNode(std::move(sb));
+    CHECK_FALSE(g.connect(c, 0, setB, 2));
 
     Runtime rt;
     const InstanceId id = rt.add(std::move(g));
@@ -1923,6 +1938,46 @@ TEST_CASE("an axis Input Action has one chain and carries its value")
 	// An axis action has no press or release — those names reach nothing.
 	rt.fireEvent(id, "Input.Move.Pressed", 0, Value::ofFloat(9.0f));
 	CHECK(rt.getVariable(id, "amount").f == doctest::Approx(0.75f));
+}
+
+TEST_CASE("an Input Action node names the Player the input came from")
+{
+	// The host fires an input event with the Player as its elem (PlayerHost::
+	// fireInputEvent); the node's last output is that Player, after Value.
+	Graph g;
+	Variable who; who.name = "who"; who.type = PinType::Ref; g.variables.push_back(who);
+	Variable amt; amt.name = "amt"; amt.type = PinType::Float; g.variables.push_back(amt);
+	Node ia; ia.type = NodeType::InputAction; ia.s = "Jump";
+	const int a = g.addNode(std::move(ia));
+	const NodeSig sig = signatureOf(*g.findNode(a));
+	REQUIRE(sig.dataOuts.size() == 1);
+	CHECK(std::string(sig.dataOuts[0].name) == "Player");
+	CHECK(sig.dataOuts[0].type == PinType::Ref);
+	CHECK(std::string(sig.dataOuts[0].typeName) == "handle:Player");
+	Node sv; sv.type = NodeType::SetVariable; sv.s = "who"; sv.propType = PinType::Ref;
+	const int s = g.addNode(std::move(sv));
+	REQUIRE(g.connect(a, 0, s, 0));          // Pressed
+	REQUIRE(g.connect(a, 2, s, 2));          // Player (after the two exec-outs)
+	// An axis keeps Value on data-out 0; Player is data-out 1.
+	Node ax; ax.type = NodeType::InputAction; ax.s = "Move"; ax.hasArg = true;
+	const int x = g.addNode(std::move(ax));
+	REQUIRE(signatureOf(*g.findNode(x)).dataOuts.size() == 2);
+	Node sa; sa.type = NodeType::SetVariable; sa.s = "amt"; sa.propType = PinType::Float;
+	const int sAmt = g.addNode(std::move(sa));
+	Node sw; sw.type = NodeType::SetVariable; sw.s = "who"; sw.propType = PinType::Ref;
+	const int sWho = g.addNode(std::move(sw));
+	REQUIRE(g.connect(x, 0, sAmt, 0));
+	REQUIRE(g.connect(x, 1, sAmt, 2));       // Value
+	REQUIRE(g.connect(sAmt, 1, sWho, 0));
+	REQUIRE(g.connect(x, 2, sWho, 2));       // Player
+
+	Runtime rt;
+	const InstanceId id = rt.add(std::move(g));
+	rt.fireEvent(id, "Input.Jump.Pressed", 42, {});
+	CHECK(rt.getVariable(id, "who").ref == 42u);
+	rt.fireEvent(id, "Input.Move.Axis", 9, Value::ofFloat(0.5f));
+	CHECK(rt.getVariable(id, "who").ref == 9u);
+	CHECK(rt.getVariable(id, "amt").f == doctest::Approx(0.5f));
 }
 
 TEST_CASE("an Input Action node is reported as handling its events")
@@ -2951,4 +3006,20 @@ TEST_CASE("runtime errors: a run cut short by the nesting limit says so once, as
 	HE_LOG_INFO(HorizonCode, "between the two runs");
 	rt.fireEvent(id, "Go");
 	CHECK(seen.count("limit hit", HE::LogLevel::Error) == 2);
+}
+
+TEST_CASE("runtime: element references are their own handle space, stable per element, null once the widget is gone")
+{
+	Runtime rt;
+	const InstanceId w = rt.add(Graph{});
+	REQUIRE(w != 0);
+	const InstanceId a = rt.elementRef(w, 3);
+	CHECK(Runtime::isElementRef(a));
+	CHECK_FALSE(Runtime::isElementRef(w));
+	CHECK(rt.elementRef(w, 3) == a);          // two Get Elements of one label compare equal
+	CHECK(rt.elementRef(w, 4) != a);
+	CHECK_FALSE(rt.alive(a));                 // never an instance
+	CHECK(rt.elementRef(0, 3) == 0);          // no owner, no handle
+	rt.remove(w);
+	CHECK(rt.elementRef(w, 3) == 0);          // a dead owner mints nothing new
 }

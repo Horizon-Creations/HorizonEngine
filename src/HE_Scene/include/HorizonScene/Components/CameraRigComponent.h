@@ -275,4 +275,10 @@ struct CameraRigComponent {
     // hiding" when the rig retargets, leaving the old target invisible forever
     // and the new one drawn straight through the camera.
     entt::entity meshHiddenEntity = entt::null;
+
+    // Runtime only, not serialised: the target the last update resolved
+    // (entt::null for none). MovementSystem tilts this rig by that entity's
+    // Locomotion::look pitch; only the rig knows who it follows when its own
+    // target is empty (the possessed character).
+    entt::entity followedEntity = entt::null;
 };

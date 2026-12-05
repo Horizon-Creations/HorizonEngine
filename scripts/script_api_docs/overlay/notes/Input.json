@@ -1,0 +1,14 @@
+{
+  "_comment": "Hand-written additions per row id of Input, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Input.Gamepad.axis": {
+    "note": "Y axes are positive <strong>downwards</strong>, as in SDL."
+  },
+  "Input.Routing.setMode": {
+    "note": "<code>GameAndUI</code> is the default, and what play mode starts in. Under <code>UIOnly</code> actions with <em>Fires while the game is paused</em> still work, so the key that opened a menu can close it.",
+    "examples": {
+      "file": "inventory",
+      "lua": "local M = {}\nlocal Input = Engine.Input\n\n-- \"Inventory\" is a button action. While the inventory is open the cursor is\n-- visible and clicks go to the UI; the game still reads the keys.\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Inventory\" then return end\n    self.open = not self.open\n    if self.open then\n        Input.Routing.setMode(Input.InputMode.GameAndUI)\n    else\n        Input.Routing.setMode(Input.InputMode.GameOnly)\n    end\n    Engine.UI.Cursor.setVisible(self.open)   -- the mode does not show the cursor\nend\n\nreturn M\n",
+      "python": "import Engine\n\nInput = Engine.Input\n\nclass Inventory(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.open = False\n\n    # \"Inventory\" is a button action. While the inventory is open the cursor\n    # is visible and clicks go to the UI; the game still reads the keys.\n    def onInputPressed(self, player, action):\n        if action != \"Inventory\":\n            return\n        self.open = not self.open\n        if self.open:\n            Input.Routing.setMode(Input.InputMode.GameAndUI)\n        else:\n            Input.Routing.setMode(Input.InputMode.GameOnly)\n        Engine.UI.Cursor.setVisible(self.open)   # the mode does not show the cursor\n"
+    }
+  }
+}

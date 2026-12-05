@@ -69,8 +69,8 @@ int stopCellScripts(const CellScriptHosts& hosts, HorizonWorld& world, entt::ent
 			if (it == hosts.textInstances->end()) continue;
 			if (hosts.text) hosts.text->destroyInstance(it->second);
 			hosts.textInstances->erase(it);
-			// What it subscribed to (horizon.hc.watch) goes with it.
-			if (hosts.runtime) hosts.runtime->unwatch(api::hc::scriptToken(id));
+			// What it subscribed to (watchVariable) goes with it.
+			if (hosts.runtime) hosts.runtime->unwatch(impl::hc::scriptToken(id));
 			++stopped;
 		}
 	return stopped;
