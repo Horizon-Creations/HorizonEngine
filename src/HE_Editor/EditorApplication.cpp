@@ -10764,8 +10764,11 @@ void EditorApplication::dumpFrameHeadless()
 	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
 	         ui && (std::string_view(ui) == "pause" || std::string_view(ui) == "settings") && m_editorWorld)
 	{
-		const char* path = std::string_view(ui) == "pause" ? "Engine/Widgets/PauseMenu.hasset"
-		                                                    : "Engine/Widgets/SettingsPage.hasset";
+		const char* path = std::string_view(ui) == "pause" ? "Engine/Widgets/Game/PauseMenu.hasset"
+		                                                    : "Engine/Widgets/Game/SettingsPage.hasset";
+		// HE_DUMP_UITHEME=Light | Dark: the mode the blocks' roles resolve in.
+		if (const char* mode = std::getenv("HE_DUMP_UITHEME"))
+			m_editorWorld->widgets().setThemePreference(HE::uiThemePreferenceFromName(mode));
 		if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), path))
 			m_editorWorld->widgets().showWidget(inst);
 	}
@@ -10782,9 +10785,9 @@ void EditorApplication::dumpFrameHeadless()
 			e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
 			e.setProp("Widget", HE::UIPropValue::ofString(asset));
 		};
-		embed("Engine/Widgets/HealthBar.hasset",     60.0f,  60.0f, 200.0f,  20.0f);
-		embed("Engine/Widgets/DialogueBox.hasset",   60.0f, 480.0f, 720.0f, 180.0f);
-		embed("Engine/Widgets/InventoryGrid.hasset", 840.0f, 60.0f, 380.0f, 346.0f);
+		embed("Engine/Widgets/Game/HealthBar.hasset",     60.0f,  60.0f, 200.0f,  20.0f);
+		embed("Engine/Widgets/Game/DialogueBox.hasset",   60.0f, 480.0f, 720.0f, 180.0f);
+		embed("Engine/Widgets/Game/InventoryGrid.hasset", 840.0f, 60.0f, 380.0f, 346.0f);
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;
 		wa.name = "__uiBlocksWitness";

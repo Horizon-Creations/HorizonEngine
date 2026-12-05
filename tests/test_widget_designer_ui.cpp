@@ -3091,11 +3091,13 @@ TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bin
 	std::filesystem::create_directories(root / "UI");
 	ContentManager cm;
 	cm.setContentRoot(root.string());
+	// What makes the palette's engine list exist at all.
+	cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
 
 	HE::UIWidgetTree page;
 	{
 		ContentManager lib((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent" / "Widgets").string());
-		const UIWidgetAsset* shipped = lib.getWidget(lib.loadAsset("PauseMenu.hasset"));
+		const UIWidgetAsset* shipped = lib.getWidget(lib.loadAsset("Game/PauseMenu.hasset"));
 		REQUIRE(shipped);
 		REQUIRE(HE::uiWidgetTreeFromJson(shipped->treeJson, page));
 	}
@@ -3110,7 +3112,23 @@ TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bin
 	UIWidgetAsset asset;
 	asset.name = "Pause342"; asset.path = "UI/Pause342.hasset";
 	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	{
+		HorizonCode::Graph g;
+		HorizonCode::Variable paused;
+		paused.name = "Paused"; paused.type = HorizonCode::PinType::Bool;
+		g.variables.push_back(paused);
+		asset.graphJson = HorizonCode::toJson(g);
+	}
 	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	// The path the palette files a game block under: the Game folder is how it
+	// tells them from the application components.
+	{
+		const ContentManager::AssetFileList files = cm.assetFiles(HE::AssetType::Widget);
+		REQUIRE(files);
+		CHECK(std::any_of(files->begin(), files->end(), [](const ContentManager::AssetFileEntry& a)
+		{ return a.path == "Engine/Widgets/Game/PauseMenu.hasset"; }));
+	}
 
 	HorizonWorld world;
 	EditorUndo   undo;
@@ -3126,6 +3144,9 @@ TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bin
 	d.shoot("widget-designer-blocks-warmup");
 	REQUIRE(d.clickRow(d.hierarchyRowId("Dim##hn" + std::to_string(dim))));
 	REQUIRE(d.openSection("Bindings"));
+	// The palette's last list is the engine's: scroll it into the picture.
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_palette")) ImGui::SetScrollY(w, w->ScrollMax.y);
 	const he_ui::Image plain = d.shoot("widget-designer-pause-plain");
 	REQUIRE(plain.valid());
 

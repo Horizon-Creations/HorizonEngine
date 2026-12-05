@@ -7631,6 +7631,9 @@ void render(AppContext& ctx, const std::string& assetPath,
 				// matters when you are looking for a form row.
 				auto isEngine = [](const std::string& p)
 				{ return p.rfind("Engine/", 0) == 0; };
+				// The engine's game blocks (widget_gen writes them there).
+				auto isGameBlock = [](const std::string& p)
+				{ return p.rfind("Engine/Widgets/Game/", 0) == 0; };
 
 				auto drawOne = [&](const ContentManager::AssetFileEntry& a)
 				{
@@ -7691,14 +7694,14 @@ void render(AppContext& ctx, const std::string& assetPath,
 				// application's vocabulary (title bar, form rows, status bar),
 				// and a game's widget has no use for them. They stay on disk and
 				// in the Content Browser; only the palette stops offering them.
-				if (ctx.projectManager && ctx.projectManager->currentProject().appProject)
-				{
-					ImGui::Spacing();
-					ImGui::TextDisabled("Components");
-					ImGui::Separator();
-					for (const auto& a : widgets)
-						if (a.path != st.relPath && isEngine(a.path)) drawOne(a);
-				}
+				// A game gets the other half: health bar, dialogue box, pause
+				// menu, settings page, inventory.
+				const bool app = ctx.projectManager && ctx.projectManager->currentProject().appProject;
+				ImGui::Spacing();
+				ImGui::TextDisabled(app ? "Components" : "Game Blocks");
+				ImGui::Separator();
+				for (const auto& a : widgets)
+					if (a.path != st.relPath && isEngine(a.path) && isGameBlock(a.path) != app) drawOne(a);
 			}
 			ImGui::EndChild();
 

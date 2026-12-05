@@ -1009,7 +1009,7 @@ Comp pauseMenu(HorizonCode::Graph& graphOut)
 {
     Comp c(1280.0f, 720.0f);
     int title = 0;
-    const int card = gameScreenCard(c, 360.0f, 300.0f, "Paused", title);
+    const int card = gameScreenCard(c, 360.0f, 270.0f, "Paused", title);
 
     const int box = c.add(UIWidgetType::VerticalBox, card, "Buttons");
     c.fill(box, 28.0f, 80.0f, 28.0f, 28.0f);
@@ -1201,7 +1201,7 @@ Comp inventoryGrid()
     {
         const std::string name = "Slot " + std::to_string(i);
         const int ref = c.add(UIWidgetType::WidgetRef, grid, name.c_str());
-        c.str(ref, "Widget", "Engine/Widgets/InventorySlot.hasset");
+        c.str(ref, "Widget", "Engine/Widgets/Game/InventorySlot.hasset");
         c.at(ref).sizeX = kSlot; c.at(ref).sizeY = kSlot;
     }
 
@@ -1248,20 +1248,23 @@ int main(int argc, char** argv)
     // that referenced them points at the wrong one.
     entries.push_back({ "Divider",       divider(),       nullptr });
     entries.push_back({ "Badge",         badge(),         nullptr });
-    // The game building blocks (Thema 342).
-    entries.push_back({ "HealthBar",     healthBar(),     nullptr });
-    entries.push_back({ "DialogueBox",   dialogueBox(dialogueLogic), &dialogueLogic });
-    entries.push_back({ "PauseMenu",     pauseMenu(pauseLogic),      &pauseLogic });
-    entries.push_back({ "SettingsPage",  settingsPage(settingsLogic), &settingsLogic });
-    entries.push_back({ "InventorySlot", inventorySlot(), nullptr });
-    entries.push_back({ "InventoryGrid", inventoryGrid(), nullptr });
+    // The game building blocks (Thema 342). Their folder is what the designer's
+    // palette tells them apart by: Game/ is offered in game projects, the rest
+    // in application projects.
+    std::filesystem::create_directories(std::filesystem::path(outDir) / "Game", ec);
+    entries.push_back({ "Game/HealthBar",     healthBar(),     nullptr });
+    entries.push_back({ "Game/DialogueBox",   dialogueBox(dialogueLogic), &dialogueLogic });
+    entries.push_back({ "Game/PauseMenu",     pauseMenu(pauseLogic),      &pauseLogic });
+    entries.push_back({ "Game/SettingsPage",  settingsPage(settingsLogic), &settingsLogic });
+    entries.push_back({ "Game/InventorySlot", inventorySlot(), nullptr });
+    entries.push_back({ "Game/InventoryGrid", inventoryGrid(), nullptr });
 
     int ok = 0, index = 0;
     for (const Entry& e : entries)
     {
         UIWidgetAsset a;
         a.type      = HE::AssetType::Widget;
-        a.name      = e.name;
+        a.name      = std::filesystem::path(e.name).filename().string();
         a.path      = std::string(e.name) + ".hasset";
         a.id        = HE::UUID{ kWidgetBaseHi + static_cast<uint64_t>(index),
                                 0x0000000000000001ULL };

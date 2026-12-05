@@ -14228,9 +14228,10 @@ TEST_CASE("Engine components: every shipped one loads, draws, and means what it 
     REQUIRE(std::filesystem::is_directory(dir));
 
     std::vector<std::string> names;
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    // Recursive: the game blocks live in Widgets/Game.
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
         if (entry.path().extension() == ".hasset")
-            names.push_back(entry.path().filename().string());
+            names.push_back(std::filesystem::relative(entry.path(), dir).generic_string());
     std::sort(names.begin(), names.end());
     // The plan's first twelve, B9's Divider and Badge, and the six game blocks
     // (Health Bar, Dialogue Box, Pause Menu, Settings Page, Inventory Slot and
@@ -14308,10 +14309,10 @@ TEST_CASE("Engine components: their colours belong to the theme, not to them")
     REQUIRE(std::filesystem::is_directory(dir));
     ContentManager cm(dir.string());
 
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
     {
         if (entry.path().extension() != ".hasset") continue;
-        const std::string file = entry.path().filename().string();
+        const std::string file = std::filesystem::relative(entry.path(), dir).generic_string();
         CAPTURE(file);
         const UIWidgetAsset* asset = cm.getWidget(cm.loadAsset(file));
         REQUIRE(asset);
@@ -14475,8 +14476,9 @@ TEST_CASE("Engine components: the contact sheet")
     REQUIRE(std::filesystem::is_directory(dir));
 
     std::vector<std::string> names;
-    for (const auto& e : std::filesystem::directory_iterator(dir))
-        if (e.path().extension() == ".hasset") names.push_back(e.path().filename().string());
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir))
+        if (e.path().extension() == ".hasset")
+            names.push_back(std::filesystem::relative(e.path(), dir).generic_string());
     std::sort(names.begin(), names.end());
 
     // The manager reads assets relative to a content root; pointing it at the
@@ -17019,10 +17021,10 @@ TEST_CASE("Contrast: every shipped component is legible in both modes")
         const glm::vec4 page =
             HE::uiDefaultTheme().colorFor(HE::UIThemeRole::Background, mode);
 
-        for (const auto& entry : std::filesystem::directory_iterator(dir))
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
         {
             if (entry.path().extension() != ".hasset") continue;
-            const std::string file = entry.path().filename().string();
+            const std::string file = std::filesystem::relative(entry.path(), dir).generic_string();
             CAPTURE(file);
             const HE::UUID id = cm.loadAsset(file);
             REQUIRE(id != HE::UUID{});

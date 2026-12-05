@@ -362,18 +362,23 @@ sind fest), Logik sendet nur Ereignisse. Ein Spiel folgt damit dem Hell/Dunkel d
 setzt `themeMode` (`GameApplication.cpp:955` gilt auch für Spiele). Pause-Menü und Settings haben Start-Fokus,
 Fokus-Effekt und SafeArea. Zeugen-Hooks `HE_DUMP_UITEST=blocks|pause|settings` (`EditorApplication.cpp`).
 Verifiziert: `test_ui_widgets` komplett (Zahl 14 → 20, Rollen, Kontrast hell + dunkel, Parameter schreiben),
-`ctest` 418/419 (`test_collab_controller` nur im Parallellauf rot, einzeln 105/105 grün), Audit, Metal-Bilder
-`docs/images/widget-342-{game-blocks,pause-menu,settings-page}-metal.png` (dunkel). Nicht verifiziert: helles
-Bild auf Metal (nur der Kontrast-Test), Klick/Pad-Durchlauf im Spiel, GL, D3D/Vulkan. Der Deploy kopiert neue
-EngineContent-Dateien nicht von selbst (für die Bilder von Hand nach `out/deploy/Editor/EngineContent/Widgets`).
+`ctest` 419/419 (ein Lauf davor 418: `test_collab_controller` wackelt, ohne Bezug zu Widgets), Audit,
+Metal-Bilder `docs/images/widget-342-{game-blocks,pause-menu,settings-page}-metal.png` (dunkel) und
+`…-settings-page-light-metal.png` (`he_shot.py … UITEST=settings UITHEME=Light`). Nicht verifiziert:
+Klick/Pad-Durchlauf im Spiel, GL, D3D/Vulkan.
+Nachgezogen (Palette): Die sechs Dateien liegen in `EngineContent/Widgets/Game/`; der Ordner ist das Merkmal,
+an dem die Palette sie erkennt (`UIEditorPanel.cpp`, `isGameBlock`): Spiel-Projekte sehen die Liste „Game
+Blocks", App-Projekte wie bisher „Components" ohne sie. Vorher bot die Palette Engine-Komponenten nur in
+App-Projekten an, die Bausteine wären in einem Spiel also gar nicht erschienen. Die vier Bibliotheks-Tests
+laufen dafür rekursiv. Der Deploy kopiert EngineContent nur, wenn der Editor neu linkt.
 
 **Nachtrag Schritt 25 (Mac-Anteil, Schritt bleibt offen):** Designer-Bild mit dem echten `PauseMenu`-Baustein,
-Focus-Ansicht (Pfeile, „Start"-Ring) und offenem Abschnitt Bindings:
+Palette mit „Game Blocks", Focus-Ansicht (Pfeile, „Start"-Ring) und offenem Abschnitt Bindings:
 `docs/images/widget-342-designer-pause-focus-bindings.png`, erzeugt vom Test „ui shot: widget designer — the
 Pause Menu block, Focus view and Bindings" (`tests/test_widget_designer_ui.cpp`, Ende; prüft, dass die
 Focus-Ansicht das Bild ändert und das Dokument nicht schmutzig macht). Dafür der Test-Hook
 `UIEditorPanel::setFocusPaths` (Geschwister von `setPreviewState`). Ergebnis des Themas auf Metal/macOS:
-Schritte 1 bis 24 erledigt (9 übersprungen, weil vorhanden); Bildnachweise in `docs/images/widget-342-*`
+Schritte 1 bis 24 erledigt (Schritt 9 übersprungen, weil schon vorhanden); Bildnachweise in `docs/images/widget-342-*`
 und `docs/widget-system-342-bilder/`. Was auf dem Mac nicht nachweisbar ist: D3D11/D3D12/Vulkan-Bilder
 (Windows-Gerät), Ton der UI-Sounds, SafeArea auf einem Gerät mit Notch, Welt-Widgets und Bausteine in einem
 laufenden bzw. gepackten Spiel.
