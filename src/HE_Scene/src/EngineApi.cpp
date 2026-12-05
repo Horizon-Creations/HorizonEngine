@@ -49,6 +49,7 @@
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/Components/EntityIdComponent.h"
 #include "HorizonScene/Components/SaveStateComponent.h"
+#include "HorizonScene/Components/WorldWidgetComponent.h"
 #include <Hpak/ProjectExporter.h>   // sceneUuidForPath (packed scene index)
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
@@ -1810,6 +1811,16 @@ int  listRow(Ctx& c, int id, const std::string& list, int index)
 { return c.world ? ScriptApi::listRow(*c.world, id, list, index) : 0; }
 bool openMenu(Ctx& c, int id, const std::string& menu)
 { return c.world ? ScriptApi::openMenu(*c.world, id, menu) : false; }
+int ofEntity(Ctx& c, Entity e)
+{
+    if (!c.world || !c.world->registry().valid((entt::entity)e)) return 0;
+    const auto* ww = c.world->registry().try_get<WorldWidgetComponent>((entt::entity)e);
+    if (!ww || ww->widgetId == 0) return 0;
+    // Only an instance the component really made: an id left over from a run
+    // that ended must not name somebody else's widget.
+    const std::vector<int> placed = c.world->widgets().worldPlacedWidgets();
+    return std::find(placed.begin(), placed.end(), ww->widgetId) != placed.end() ? ww->widgetId : 0;
+}
 bool refreshList(Ctx& c, int id, const std::string& list)
 { return c.world ? ScriptApi::refreshList(*c.world, id, list) : false; }
 bool setListSelected(Ctx& c, int id, const std::string& list, int index, bool sel)
@@ -8197,6 +8208,11 @@ const std::vector<ApiFn>& registry()
                 [wg, B](Ctx&, const VV& a){ return B(W::refreshList(wg(a, 0), aS(a, 1))); });
             row("UI.Widget.openMenu", "Widget", true, { widgetIn, {"menu", P::String} }, {{"ok", P::Bool}},
                 [wg, B](Ctx&, const VV& a){ return B(W::openMenu(wg(a, 0), aS(a, 1))); });
+            // `entity` is no handle pin, like spawn's parent: a typed first pin
+            // would make this a method of Entity, and the function is Widget's.
+            row("UI.Widget.ofEntity", "Widget", false, { {"entity", P::Int} },
+                { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::ofEntity(::Engine::Entity(static_cast<uint32_t>(aI(a, 0))))); });
             row("UI.Widget.setListSelected", "Widget", true,
                 { widgetIn, {"list", P::String}, {"index", P::Int}, {"selected", P::Bool} }, {{"ok", P::Bool}},
                 [wg, B](Ctx&, const VV& a){ return B(W::setListSelected(wg(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))); });
@@ -9263,6 +9279,7 @@ const std::vector<ApiFn>& registry()
             { "UI.Widget.setZOrder", "Set Widget Z-Order" }, { "UI.Widget.isVisible", "Is Widget Visible" },
             { "UI.Widget.callFunction", "Call Widget Function" },
             { "UI.Widget.isDesignTime", "Is Design Time" },
+            { "UI.Widget.ofEntity", "World Widget Of" },
             { "UI.Widget.showModal", "Show Modal Widget" },
             { "UI.Widget.openPopup", "Open Popup" },
             { "UI.Widget.openPopupAtPointer", "Open Popup At Pointer" },

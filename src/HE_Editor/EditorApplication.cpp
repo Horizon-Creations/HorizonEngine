@@ -135,6 +135,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/NavigationSystem.h>
 #include <HorizonScene/ParticleSystem.h>
 #include <HorizonScene/WeatherSystem.h>
+#include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonScene/RopeTrailSystem.h>
 #include <HorizonScene/Components/RopeComponent.h>
 #include <HorizonScene/Components/TrailComponent.h>
@@ -4462,6 +4463,8 @@ void EditorApplication::OnRender(float dt)
 		// no entity classes to tick.
 		if (uiLive && m_editorWorld)
 		{
+			// Widgets hanging at entities (WorldWidgetComponent) exist before their first tick.
+			HE::syncWorldWidgets(*m_editorWorld, contentManager());
 			// Raw dt — see the gameDt note above: the pause menu keeps ticking.
 			m_editorWorld->widgets().tick(dt);
 			// Latent HorizonCode flow (Delay nodes) — PIE only, like the tick.
@@ -10713,7 +10716,49 @@ void EditorApplication::dumpFrameHeadless()
 	// The same sheet on Metal, GL and Software is the proof that the CPU
 	// interpreter (MatCpuProgram) draws what the GPU draws. Nothing here reads
 	// Time: two captures could not agree on the clock.
-	if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "materials" && m_editorWorld)
+	// HE_DUMP_UITEST=world: two cubes with a World Widget each (Thema 342 step
+	// 23), 8 m and 14 m in front of the dump camera at PITCH=0. Each plate has
+	// to stand with its bottom centre on its cube's top face, the same size on
+	// both, the nearer one drawn over the farther where they meet.
+	if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "world" && m_editorWorld)
+	{
+		HE::UIWidgetTree t;
+		t.canvasWidth = 140.0f; t.canvasHeight = 32.0f;
+		HE::UIElement& bg = *t.find(t.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(bg, HE::kUIAnchorFill);
+		bg.setProp("Color", HE::UIPropValue::ofColor({ 0.08f, 0.09f, 0.12f, 0.9f }));
+		bg.cornerRadius = glm::vec4(6.0f);
+		HE::UIElement& label = *t.find(t.add(HE::UIWidgetType::Text));
+		HE::uiSetAnchorPreset(label, HE::kUIAnchorFill);
+		label.setProp("Text", HE::UIPropValue::ofString("Guard"));
+		label.setProp("FontSize", HE::UIPropValue::ofFloat(18.0f));
+		label.setProp("Align H", HE::UIPropValue::ofInt(1));
+		label.setProp("Align V", HE::UIPropValue::ofInt(1));
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiWorldPlate";
+		wa.path = "__uiWorldPlate.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+		{
+			auto& reg = m_editorWorld->registry();
+			for (const glm::vec3 at : { glm::vec3(0.0f, 2.0f, -8.0f), glm::vec3(1.2f, 2.0f, -14.0f) })
+			{
+				const auto e = m_editorWorld->createEntity("PlateCube");
+				TransformComponent tc;
+				tc.position = at;
+				reg.emplace_or_replace<TransformComponent>(e, tc);
+				reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+				WorldWidgetComponent ww;
+				ww.widgetAsset = "__uiWorldPlate.hasset";
+				ww.offset = { 0.0f, 0.5f, 0.0f };   // the cube's top face
+				reg.emplace<WorldWidgetComponent>(e, ww);
+			}
+			// The editor is not playing, so nothing else makes the instances.
+			HE::syncWorldWidgets(*m_editorWorld, contentManager());
+		}
+	}
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "materials" && m_editorWorld)
 	{
 		using MT = HE::MatNodeType;
 		HE::UIWidgetTree t;

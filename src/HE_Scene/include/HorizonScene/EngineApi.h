@@ -1056,6 +1056,8 @@ namespace widget {
     int  listRow(Ctx&, int id, const std::string& listName, int index);
     bool refreshList(Ctx&, int id, const std::string& listName);
     bool openMenu(Ctx&, int id, const std::string& menuName);
+    // The live widget of the entity's World Widget component; 0 before it exists.
+    int  ofEntity(Ctx&, Entity e);
     bool setListSelected(Ctx&, int id, const std::string& listName, int index, bool selected);
     int  listSelected(Ctx&, int id, const std::string& listName);   // -1 = none
     bool scrollListToItem(Ctx&, int id, const std::string& listName, int index);

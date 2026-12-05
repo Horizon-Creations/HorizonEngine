@@ -16,6 +16,11 @@
 #include <UIWidget/WidgetManager.h>
 #include <UIWidget/UIShortcut.h>
 #include <HorizonScene/EngineApi.h>
+#include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonScene/SceneSerializer.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
+#include <HorizonScene/Components/TransformComponent.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <Backends/Software/SoftwareRaster.h>
 #include <Hpak/ProjectExporter.h>
 #include <Hpak/ProjectConfig.h>
@@ -20034,4 +20039,127 @@ TEST_CASE("Material slot: ProgressBar, Slider and CheckBox put it on one quad")
     REQUIRE(out.size() >= 2);
     CHECK(out[0].materialAssetId == mat);
     CHECK(out[1].materialAssetId == HE::UUID{});
+}
+
+// A widget at an entity (WorldWidgetComponent): its canvas is the plate, bottom
+// centre on the entity's projected point, in pixels whatever the asset's scale
+// mode says; behind the camera or too far it is hidden; it sits under every
+// screen widget; and it goes when its entity does.
+TEST_CASE("World widgets: the plate stands on its entity's point and goes with it")
+{
+    const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 proj = glm::perspective(glm::radians(60.0f), 2.0f, 0.1f, 100.0f);
+    glm::vec2 px{};
+    REQUIRE(HE::projectToViewport(view, proj, glm::vec3(0.0f), 800.0f, 400.0f, px));
+    CHECK(px.x == doctest::Approx(400.0f));
+    CHECK(px.y == doctest::Approx(200.0f));
+    REQUIRE(HE::projectToViewport(view, proj, glm::vec3(-1.0f, 1.0f, 0.0f), 800.0f, 400.0f, px));
+    CHECK(px.x < 400.0f);
+    CHECK(px.y < 200.0f);   // up in the world is a smaller y on the glass
+    CHECK_FALSE(HE::projectToViewport(view, proj, glm::vec3(0.0f, 0.0f, 10.0f), 800.0f, 400.0f, px));
+
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 120.0f; t.canvasHeight = 30.0f;   // Stretch, the default: must NOT fill the window
+    const int plate = t.add(HE::UIWidgetType::Button);
+    {
+        HE::UIElement& e = *t.find(plate);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 120.0f; e.sizeY = 30.0f;
+    }
+    t.startFocus = plate;
+    registerWidget(cm, t);
+    const std::string asset = "mem://w.hasset";
+    // A copied tree keeps its start focus (the instance is a copy of the asset's).
+    CHECK(HE::UIWidgetTree(t).startFocus == plate);
+
+    HorizonWorld world;
+    WidgetManager& wm = world.widgets();
+    const Entity npc = world.createEntity("Npc");
+    world.registry().emplace_or_replace<TransformComponent>(npc, TransformComponent{});
+    WorldWidgetComponent ww;
+    ww.widgetAsset = asset;
+    ww.offset = glm::vec3(0.0f);
+    world.registry().emplace<WorldWidgetComponent>(npc, ww);
+
+    HE::syncWorldWidgets(world, cm);
+    const int id = world.registry().get<WorldWidgetComponent>(npc).widgetId;
+    REQUIRE(id != 0);
+    CHECK_FALSE(wm.isVisible(id));   // made hidden; the first placement shows it
+    HE::syncWorldWidgets(world, cm);
+    CHECK(world.registry().get<WorldWidgetComponent>(npc).widgetId == id);   // not remade every frame
+
+    const auto plateQuad = [&](glm::vec2& pos)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(800.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.size.x == doctest::Approx(120.0f) && o.size.y == doctest::Approx(30.0f))
+            { pos = o.position; return true; }
+        return false;
+    };
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    CHECK(wm.isVisible(id));
+    glm::vec2 pos{};
+    REQUIRE(plateQuad(pos));
+    CHECK(pos.x == doctest::Approx(400.0f - 60.0f));   // centred on the point
+    CHECK(pos.y == doctest::Approx(200.0f - 30.0f));   // standing on it
+    // Not where the pad starts, start focus or not.
+    CHECK(wm.focusedElement() == 0);
+    CHECK_FALSE(wm.navigate(WidgetManager::NavDir::Down, 800.0f, 400.0f));
+    CHECK(wm.focusedElement() == 0);
+
+    // Under a screen widget, however low that one was put.
+    const int hud = wm.createWidget(cm, "mem://w.hasset");
+    wm.showWidget(hud);
+    wm.setZOrder(hud, -5);
+    CHECK(wm.zOrder(id) < wm.zOrder(hud));
+
+    // The entity moves, the plate follows.
+    world.registry().get<TransformComponent>(npc).position = glm::vec3(-1.0f, 0.0f, 0.0f);
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    glm::vec2 moved{};
+    wm.hideWidget(hud);
+    REQUIRE(plateQuad(moved));
+    CHECK(moved.x < pos.x);
+
+    // A script's own Hide Widget holds: the placement only speaks when its verdict changes.
+    wm.hideWidget(id);
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    CHECK_FALSE(wm.isVisible(id));
+    wm.showWidget(id);
+
+    // Too far, behind the camera, switched off: hidden, and back again.
+    WorldWidgetComponent& live = world.registry().get<WorldWidgetComponent>(npc);
+    live.maxDistance = 2.0f;
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    CHECK_FALSE(wm.isVisible(id));
+    live.maxDistance = 0.0f;
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    CHECK(wm.isVisible(id));
+    world.registry().get<TransformComponent>(npc).position = glm::vec3(0.0f, 0.0f, 10.0f);
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    CHECK_FALSE(wm.isVisible(id));
+    world.registry().get<TransformComponent>(npc).position = glm::vec3(0.0f);
+    live.visible = false;
+    HE::placeWorldWidgets(world, view, proj, 800.0f, 400.0f);
+    CHECK_FALSE(wm.isVisible(id));
+
+    // It survives the scene file, without the live instance.
+    SceneSerializer ser;
+    const Entity copy = world.createEntity("Copy");
+    REQUIRE(ser.applyEntityComponents(world, copy, ser.serializeEntityComponents(world, npc)));
+    const WorldWidgetComponent& read = world.registry().get<WorldWidgetComponent>(copy);
+    CHECK(read.widgetAsset == asset);
+    CHECK(read.visible == false);
+    CHECK(read.maxDistance == 0.0f);
+    CHECK(read.widgetId == 0);
+    world.destroyEntity(copy);
+
+    // The entity goes, and takes the widget with it; the screen's own stays.
+    world.destroyEntity(npc);
+    HE::syncWorldWidgets(world, cm);
+    CHECK_FALSE(wm.isAlive(id));
+    CHECK(wm.isAlive(hud));
 }

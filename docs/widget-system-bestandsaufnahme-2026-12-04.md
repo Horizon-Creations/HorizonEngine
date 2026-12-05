@@ -325,8 +325,31 @@ verifiziert: die Pfeile wurden nicht am Bildschirm gesehen (Schritt 25). Grenze:
 laufenden Graphen, ein nur durch einen Event-Knoten klickbares Element fehlt im Bild; eingebettete Widgets
 bringen ihren eigenen Start-Fokus nicht mit.
 
+**Nachtrag Schritt 23:** Welt-Widgets. `WorldWidgetComponent` (`widgetAsset` als Pfad, `offset`, `maxDistance`,
+`visible`; Schlüssel `worldwidget`) hängt ein Widget-Asset an eine Entity. Entschieden (Hive-Entscheidung):
+AUF das Bild projiziert, nicht im Raum gezeichnet. Also gleiche Größe in jeder Entfernung, keine Verdeckung
+durch Geometrie; `UIRenderMode::WorldSpace` bleibt unbenutzt. Aufbau:
+- Platzierung an einer Stelle: `UIWidgetTree::placed/placeX/placeY` (Laufzeit, nicht in der Datei) →
+  `uiResolveCanvas` liefert einen Canvas in Autorengröße, 1 Einheit = 1 geräteunabhängiges Pixel, mit
+  `UIWidgetCanvas::originX/Y`; `canvasRectOf` (`UIWidgetTree.cpp`) ist das Rechteck der Wurzel. Unterkante Mitte
+  steht auf dem Punkt. `WidgetManager::setWorldPlacement / worldPlacedWidgets`.
+- `HE::syncWorldWidgets` (`WorldWidgetSystem.cpp`, vor `widgets().tick` in Spiel und Editor) legt Instanzen an
+  und räumt sie ab; `HE::placeWorldWidgets` läuft in `RenderExtractor::extractUI` (Hauptfenster) mit der Kamera
+  des Frames: zeigen/verstecken nur bei Wechsel des Urteils (hinter der Kamera, `maxDistance`, `visible`,
+  Entity aus), Z unter allen Bildschirm-Widgets, fern unter nah. Nicht auf der Tastatur-/Gamepad-Route.
+- Skript: `UI.Widget.ofEntity` („World Widget Of"). Inspector: Abschnitt „World Widget", Add Component → Gameplay.
+- Nebenbei behoben: `UIWidgetTree::operator=` kopierte `startFocus` nicht (Schritt 22).
+
+Verifiziert: Test „World widgets: the plate stands on its entity's point and goes with it" (33 Prüfungen),
+`ctest` komplett, Audit 1363/1363, Metal-Bild `docs/images/widget-342-world-widgets-metal.png`
+(`he_shot.py … UITEST=world PITCH=0`: zwei Würfel, Schild mittig auf der Oberkante, nahes über fernem).
+Nicht verifiziert: Lauf im Spiel bzw. in Play (der Zeuge läuft im Editor ohne Play), GL, D3D/Vulkan
+(Windows). Gepacktes Spiel nicht eigens exportiert: der Verweis ist ein `.hasset`-Pfad in der Szene, die Form,
+die `test_reach_filter.cpp` („every spelling of a reference is found", „loads by path from the pak") abdeckt;
+eine UUID hätte `pathForId` gebraucht, das im Pak nichts kennt, deshalb der Pfad. Grenzen: ein Dropdown/Kontextmenü in einem Schild wird noch gegen einen Canvas am
+Ursprung geklemmt (`shortcut:` bei `setWorldPlacement`); der Software-Renderer extrahiert keine Kamera, dort
+steht ein Schild falsch (Apps haben keine Welt).
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 23 (Welt-Widgets). Gelesen: `UIRenderMode::WorldSpace`
-   (`UICanvasComponent.h`) ist nur deklariert, nichts zeichnet es; `UIRenderObject` kennt nur
-   Bildschirmpixel. Weg: auf den Bildschirm projiziert, Platzierung in `parentRectOf`
-   (`UIWidgetTree.cpp` ~298), Komponente mit den sechs Registrierstellen.
+1. Schritt 25 (Abschluss): Designer-Bilder der Abschnitte Bindings, Focus-Pfeile, neue Palette-Einträge,
+   Spiel-Bausteine; D3D/Vulkan-Bilder brauchen Windows, der Schritt bleibt dafür offen.

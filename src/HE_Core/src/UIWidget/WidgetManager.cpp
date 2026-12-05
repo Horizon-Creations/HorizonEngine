@@ -2282,7 +2282,7 @@ void WidgetManager::showWidget(int id)
 	// gamepad has to have the pad ON something. Not when it already holds one,
 	// and not while a layer above holds the input: a HUD shown behind an open
 	// dialog must not take the focus out of it.
-	if (w->focusedElem != 0 || !takesInput(id)) return;
+	if (w->tree.placed || w->focusedElem != 0 || !takesInput(id)) return;
 	const HE::UIElement* s = w->tree.find(w->tree.startFocus);
 	if (s && isFocusable(*w, *s, resolveCanvas(w->tree, w->windowId, m_lastViewportW, m_lastViewportH)))
 		setFocus(id, s->id);
@@ -2330,6 +2330,25 @@ void WidgetManager::releaseGrabsOf(int widgetId)
 	}
 }
 void WidgetManager::setZOrder(int id, int z) { if (Instance* w = find(id)) { w->zOrder = z; m_visualDirty = true; } }
+
+// shortcut: an open dropdown or context menu is still kept inside a canvas at
+// the origin (dropdownRect, openContextMenu), so one inside a placed widget can
+// open off its plate; give those canvas.originX/Y when a world widget needs a menu.
+void WidgetManager::setWorldPlacement(int id, float px, float py)
+{
+	Instance* w = find(id);
+	if (!w || (w->tree.placed && w->tree.placeX == px && w->tree.placeY == py)) return;
+	w->tree.placed = true;
+	w->tree.placeX = px; w->tree.placeY = py;
+	m_visualDirty = true;
+}
+
+std::vector<int> WidgetManager::worldPlacedWidgets() const
+{
+	std::vector<int> ids;
+	for (const Instance& w : m_instances) if (w.tree.placed) ids.push_back(w.id);
+	return ids;
+}
 
 const HE::UIWidgetTree* WidgetManager::tree(int widgetId) const
 {
@@ -6146,7 +6165,9 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 		if (const Grab* g = topGrabOf(kwin)) { w = find(g->widget); if (!w) return false; }
 		else
 		{
-			const auto sorted = widgetsByZ(m_instances, kwin, /*topFirst=*/true);
+			// A sign in the world is not where the pad starts: it is pointed at, not walked to.
+			const auto sorted = widgetsByZ(m_instances, kwin, /*topFirst=*/true,
+				[](const Instance& inst) { return !inst.tree.placed; });
 			w = sorted.empty() ? nullptr : sorted.front();
 			if (!w) return false;
 		}
@@ -6294,7 +6315,7 @@ bool WidgetManager::focusNext(bool backwards, float vpWidth, float vpHeight)
 	if (!w || !w->visible || !takesInput(w->id))
 	{
 		const auto sorted = widgetsByZ(m_instances, kwin, /*topFirst=*/true,
-			[this](const Instance& inst) { return takesInput(inst.id); });
+			[this](const Instance& inst) { return takesInput(inst.id) && !inst.tree.placed; });
 		w = sorted.empty() ? nullptr : sorted.front();
 	}
 	if (!w) return false;

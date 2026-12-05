@@ -278,6 +278,29 @@ namespace
 	{ "Component/UI Button", "UI Button",
 	  "A clickable region with a colour per state and an action to fire.",
 	  "", "ui#elements" },
+	{ "Component/World Widget", "World Widget",
+	  "Hangs a Widget asset at this entity while the game runs: a name plate over "
+	  "a head, a hint at a door. The widget's canvas size is the plate's size on "
+	  "screen; it stands with its bottom centre on the entity plus the offset. It "
+	  "is drawn on top of the picture, so it keeps its size with distance and a "
+	  "wall in front does not cover it.",
+	  "", "ui#elements" },
+	{ "World Widget/Widget", "",
+	  "The Widget asset to show. Give it a small canvas, the size the plate should "
+	  "have on screen. Pick it from the project's widgets.",
+	  "", "ui#elements" },
+	{ "World Widget/Offset", "",
+	  "Where the plate hangs, measured from the entity's position along the world "
+	  "axes, in metres. Two metres up puts it over a character's head.",
+	  "", "ui#elements" },
+	{ "World Widget/Max Distance", "",
+	  "Farther from the camera than this and the plate is hidden. 0 shows it at "
+	  "any distance.",
+	  "", "ui#elements" },
+	{ "World Widget/Visible", "",
+	  "Switches the plate off without removing the component. Scripts get the "
+	  "live widget with World Widget Of and can set its texts.",
+	  "", "ui#elements" },
 
 	// ── Transform ────────────────────────────────────────────────────────────
 	{ "Transform/Position", "",
@@ -11664,7 +11687,7 @@ namespace
 		"Inverse Kinematics",
 		"Property Animator", "Sequence Player", "Particle System",
 		"Save State", "Streaming", "Mobility", "Tags", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
-		"UI Text", "UI Image", "UI Button",
+		"UI Text", "UI Image", "UI Button", "World Widget",
 	};
 
 	// The current section, as a stack. A vector rather than one string because

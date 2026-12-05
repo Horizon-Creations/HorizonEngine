@@ -48,6 +48,7 @@
 #include "HorizonScene/Components/UITextComponent.h"
 #include "HorizonScene/Components/UIImageComponent.h"
 #include "HorizonScene/Components/UIButtonComponent.h"
+#include "HorizonScene/Components/WorldWidgetComponent.h"
 #include "HorizonScene/Components/AnimatorStateMachineComponent.h"
 #include "HorizonScene/Components/AnimatorComponent.h"
 #include "HorizonScene/Components/AnimatorBlendComponent.h"
@@ -1258,6 +1259,16 @@ namespace
 				{ "hoveredColor",  vec4ToJson(btn->hoveredColor) },
 				{ "pressedColor",  vec4ToJson(btn->pressedColor) },
 				{ "onClickFunction", btn->onClickFunction },
+			};
+		}
+		if (auto* ww = registry.try_get<WorldWidgetComponent>(entity))
+		{
+			// widgetId and madeFrom are the live instance: nothing of them is a scene.
+			comps["worldwidget"] = {
+				{ "widget",      ww->widgetAsset },
+				{ "offset",      vec3ToJson(ww->offset) },
+				{ "maxDistance", ww->maxDistance },
+				{ "visible",     ww->visible },
 			};
 		}
 		// The "Active" switch, off. An empty object rather than a flag on the
@@ -2569,6 +2580,16 @@ namespace
 			btn.onClickFunction  = c.value("onClickFunction", btn.onClickFunction);
 			registry.emplace_or_replace<UIButtonComponent>(entity, std::move(btn));
 		}
+		if (comps.contains("worldwidget"))
+		{
+			const json& c = comps["worldwidget"];
+			WorldWidgetComponent ww;
+			ww.widgetAsset = c.value("widget", ww.widgetAsset);
+			ww.offset      = jsonToVec3(c.value("offset", json()), ww.offset);
+			ww.maxDistance = c.value("maxDistance", ww.maxDistance);
+			ww.visible     = c.value("visible", ww.visible);
+			registry.emplace_or_replace<WorldWidgetComponent>(entity, ww);
+		}
 		if (comps.contains("inactive"))
 			registry.emplace_or_replace<InactiveComponent>(entity);
 		if (comps.contains("tags") && comps["tags"].is_array())
@@ -3256,6 +3277,7 @@ namespace
 	X("uitext",              UITextComponent) \
 	X("uiimage",             UIImageComponent) \
 	X("uibutton",            UIButtonComponent) \
+	X("worldwidget",         WorldWidgetComponent) \
 	X("inactive",            InactiveComponent) \
 	X("tags",                TagComponent) \
 	X("mobility",            MobilityComponent)
@@ -3513,7 +3535,7 @@ bool SceneSerializer::isKnownComponentKey(const std::string& key)
 		// Foam where the water runs past the entity (WaterObstacleComponent).
 		"waterObstacle",
 		"transform", "transform2d", "uibutton", "uicanvas", "uielement",
-		"uiimage", "uitext", "weather",
+		"uiimage", "uitext", "weather", "worldwidget",
 		// The "Active" switch, off (InactiveComponent) — an empty object.
 		"inactive",
 		// Static/Movable (MobilityComponent) — "static" or "movable".

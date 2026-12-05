@@ -796,6 +796,11 @@ namespace
 	  "you call its functions, bind its events and read its public variables — "
 	  "and how a page tells one of three identical cards apart. Leave Widget "
 	  "unwired for this widget's own slots." },
+	{ "UI.Widget.ofEntity",
+	  "The live widget an entity's World Widget component shows — its name plate "
+	  "or hint. Use it with Set Property or Call Widget Function to write a name "
+	  "or a health value onto it. Invalid while the entity has no such component "
+	  "or its widget has not been made yet (it is made on the next frame)." },
 	{ "UI.Widget.isDesignTime",
 	  "True while the widget designer runs this graph's Pre Construct to draw "
 	  "what it does, false in the game and in Play. Branch on it in Pre "

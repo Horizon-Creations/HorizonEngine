@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+namespace Engine { class Entity; }
+
 namespace Engine::UI {
 
 // The curve of a property animation (HE::UIEase, same order).
@@ -244,6 +246,9 @@ public:
     static ::Engine::Widget listRow(::Engine::Widget widget, const std::string& list, int index);
     static bool refreshList(::Engine::Widget widget, const std::string& list);
     static bool openMenu(::Engine::Widget widget, const std::string& menu);
+    // The live widget of the entity's World Widget component (its name plate),
+    // to set its texts; invalid before the component has made it.
+    static ::Engine::Widget ofEntity(const ::Engine::Entity& entity);
     // Index -1 clears the selection; nothing happens with ListSelectionMode::None.
     static bool setListSelected(::Engine::Widget widget, const std::string& list, int index, bool selected);
     // -1 when none; the lowest selected index with Multiple.

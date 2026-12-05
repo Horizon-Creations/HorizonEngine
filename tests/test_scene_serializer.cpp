@@ -47,6 +47,7 @@
 #include <HorizonScene/Components/UITextComponent.h>
 #include <HorizonScene/Components/UIImageComponent.h>
 #include <HorizonScene/Components/UIButtonComponent.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/Components/InactiveComponent.h>
 #include <HorizonScene/EntityActive.h>
 #include <nlohmann/json.hpp>
@@ -2091,6 +2092,11 @@ namespace
 			WaterObstacleComponent wo;
 			wo.enabled = false; wo.foam = 2.5f; wo.margin = 1.25f; wo.wake = 7.5f;
 			reg.emplace<WaterObstacleComponent>(rock, wo);
+			// …with a name plate hanging over it (WorldWidgetComponent).
+			WorldWidgetComponent plate;
+			plate.widgetAsset = "UI/NamePlate.hasset";
+			plate.offset = { 0.5f, 3.0f, 0.0f }; plate.maxDistance = 12.0f; plate.visible = false;
+			reg.emplace<WorldWidgetComponent>(rock, plate);
 		}
 
 		return a;

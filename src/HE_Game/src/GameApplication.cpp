@@ -33,6 +33,7 @@
 #include <HorizonScene/RootMotion.h>
 #include <HorizonScene/SequenceSystem.h>
 #include <HorizonScene/AudioSystem.h>
+#include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
@@ -3477,7 +3478,12 @@ void GameApplication::OnRender(float deltaTime)
 	// Live widgets: per-frame logic tick (EventTick). RAW dt on purpose — the
 	// pause menu is a widget, and a menu that stops ticking when the game pauses
 	// cannot animate, count down, or hand the player a way back out.
-	if (m_world) m_world->widgets().tick(deltaTime);
+	if (m_world)
+	{
+		// Widgets hanging at entities (WorldWidgetComponent) exist before their first tick.
+		HE::syncWorldWidgets(*m_world, contentManager());
+		m_world->widgets().tick(deltaTime);
+	}
 
 	// An animation is the one thing that changes the picture without anyone
 	// touching the machine, and an event-driven application sleeps until

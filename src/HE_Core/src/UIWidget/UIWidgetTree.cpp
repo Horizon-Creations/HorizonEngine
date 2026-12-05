@@ -295,12 +295,17 @@ namespace
         outMin = ref + pos - pivot * outSize;
     }
 
+    // The canvas as a rect: at the origin, except for a widget placed in the world.
+    UIWidgetRect canvasRectOf(const UIWidgetTree& tree, const UIWidgetCanvas* canvas)
+    {
+        if (canvas) return { canvas->originX, canvas->originY, canvas->width, canvas->height };
+        return { 0.0f, 0.0f, tree.canvasWidth, tree.canvasHeight };
+    }
+
     UIWidgetRect parentRectOf(const UIWidgetTree& tree, const UIElement& e,
                               const UIWidgetCanvas* canvas)
     {
-        UIWidgetRect parent{ 0.0f, 0.0f,
-                             canvas ? canvas->width  : tree.canvasWidth,
-                             canvas ? canvas->height : tree.canvasHeight };
+        UIWidgetRect parent = canvasRectOf(tree, canvas);
         if (e.parentId != 0)
             if (const UIElement* p = tree.find(e.parentId))
             {
@@ -394,6 +399,19 @@ int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int from
 UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                float displayScale)
 {
+    if (tree.placed)
+    {
+        // A sign in the world keeps its size on the glass: one unit is one
+        // device-independent pixel, whatever scale mode the asset was authored
+        // with for the day it covers a screen.
+        UIWidgetCanvas c;
+        c.scaleX = c.scaleY = std::max(0.05f, displayScale);
+        c.width  = std::max(1.0f, tree.canvasWidth);
+        c.height = std::max(1.0f, tree.canvasHeight);
+        c.originX = tree.placeX / c.scaleX - c.width * 0.5f;
+        c.originY = tree.placeY / c.scaleY - c.height;
+        return c;
+    }
     return uiResolveCanvasFor(tree.canvasWidth, tree.canvasHeight, tree.scaleMode,
                               vpWidth, vpHeight, displayScale);
 }
@@ -1218,6 +1236,7 @@ namespace
         return s.hasCanvas &&
                canvas->scaleX == s.canvas.scaleX && canvas->scaleY == s.canvas.scaleY &&
                canvas->width  == s.canvas.width  && canvas->height == s.canvas.height &&
+               canvas->originX == s.canvas.originX && canvas->originY == s.canvas.originY &&
                canvas->safeLeft  == s.canvas.safeLeft  && canvas->safeTop    == s.canvas.safeTop &&
                canvas->safeRight == s.canvas.safeRight && canvas->safeBottom == s.canvas.safeBottom;
     }
@@ -1456,8 +1475,7 @@ UIWidgetRect uiElementRect(const UIWidgetTree& tree, const UIElement& e,
     // Deeper than there are elements means the chain loops: the canvas, which
     // is what an element with no parent gets.
     if (t_rectNesting > tree.elements.size() + 1)
-        return { 0.0f, 0.0f, canvas ? canvas->width  : tree.canvasWidth,
-                             canvas ? canvas->height : tree.canvasHeight };
+        return canvasRectOf(tree, canvas);
     const RectNesting nesting;
     UIWidgetRect r = uiElementRectUnbounded(tree, e, canvas);
     applySizeBounds(tree, e, canvas, r);
@@ -1465,13 +1483,13 @@ UIWidgetRect uiElementRect(const UIWidgetTree& tree, const UIElement& e,
     {
         // Clipped, not moved: whatever of it lies in the cut-off margin goes,
         // and a safe area somebody made smaller than the screen stays that.
-        const float cw = canvas ? canvas->width  : tree.canvasWidth;
-        const float ch = canvas ? canvas->height : tree.canvasHeight;
+        const UIWidgetRect cr = canvasRectOf(tree, canvas);
+        const float cw = cr.w, ch = cr.h;
         const float os = static_cast<const UISafeArea&>(e).overscan * 0.01f;
-        const float x0 = std::max(r.x, std::max(canvas ? canvas->safeLeft : 0.0f, cw * os));
-        const float y0 = std::max(r.y, std::max(canvas ? canvas->safeTop  : 0.0f, ch * os));
-        const float x1 = std::min(r.x + r.w, cw - std::max(canvas ? canvas->safeRight  : 0.0f, cw * os));
-        const float y1 = std::min(r.y + r.h, ch - std::max(canvas ? canvas->safeBottom : 0.0f, ch * os));
+        const float x0 = std::max(r.x, cr.x + std::max(canvas ? canvas->safeLeft : 0.0f, cw * os));
+        const float y0 = std::max(r.y, cr.y + std::max(canvas ? canvas->safeTop  : 0.0f, ch * os));
+        const float x1 = std::min(r.x + r.w, cr.x + cw - std::max(canvas ? canvas->safeRight  : 0.0f, cw * os));
+        const float y1 = std::min(r.y + r.h, cr.y + ch - std::max(canvas ? canvas->safeBottom : 0.0f, ch * os));
         r = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
     }
     if (m) { m->rect = r; m->have |= LayoutMemo::kRect; }
@@ -1959,10 +1977,7 @@ std::vector<UISnapLine> uiSnapCandidates(const UIWidgetTree& tree, const UIEleme
     }
     else
     {
-        UIWidgetRect c{};
-        c.w = canvas ? canvas->width  : tree.canvasWidth;
-        c.h = canvas ? canvas->height : tree.canvasHeight;
-        push(c, 0);
+        push(canvasRectOf(tree, canvas), 0);
     }
 
     for (const auto& sp : tree.elements)
@@ -3387,8 +3402,7 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
         }
         else
         {
-            frame.w = canvas ? canvas->width  : tree.canvasWidth;
-            frame.h = canvas ? canvas->height : tree.canvasHeight;
+            frame = canvasRectOf(tree, canvas);
         }
     }
 

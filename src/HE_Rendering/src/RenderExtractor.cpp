@@ -13,6 +13,7 @@
 #include <HorizonScene/EnvironmentPush.h>   // the ONE EnvironmentComponent → settings map
 #include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/TransformHierarchy.h>
+#include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonScene/CookedStatic.h>           // flat rows of the static meshes (entity cooking)
 #include <HorizonScene/EntityActive.h>            // the "Active" switch, inherited down the tree
 #include <HorizonScene/Components/TransformComponent.h>
@@ -2687,7 +2688,11 @@ void RenderExtractor::extractUI(HorizonWorld& world, float vpWidth, float vpHeig
 {
 	out.uiObjects.clear();
 	if (windowId == 0)
+	{
 		UISystem::extract(world, vpWidth, vpHeight, out.uiObjects, m_contentManager);
+		// Widgets hanging at entities, onto them with the camera this frame is drawn with.
+		HE::placeWorldWidgets(world, out.camera.view, out.camera.projection, vpWidth, vpHeight);
+	}
 	// Live widgets (WidgetManager) append after the sorted entity UI, so they
 	// always draw on top of it; internally sorted by (zOrder, layer, depth).
 	world.widgets().extract(windowId, vpWidth, vpHeight, out.uiObjects);
