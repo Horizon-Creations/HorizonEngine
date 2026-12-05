@@ -7976,8 +7976,9 @@ namespace
 	{ "UI Widget/Corner Radius", "",
 	  "How far the surface's corners are rounded off, in canvas pixels. It is one "
 	  "number for all four; at half the shorter side the shape becomes a capsule, "
-	  "and no further. Text and the layout boxes do not have it, because they have "
-	  "no surface to round.",
+	  "and no further, so the field stops there: a larger number would change "
+	  "nothing on screen. Text and the layout boxes do not have it, because they "
+	  "have no surface to round.",
 	  "", "ui#elements" },
 	{ "UI Widget/Per Corner", "",
 	  "Rounds each corner on its own: the four fields are laid out where the "
@@ -8049,7 +8050,9 @@ namespace
 	  "Where the text sits inside its own box: the nine cells are left/centre/right "
 	  "across and top/middle/bottom down. This is not the anchor — the anchor places "
 	  "the element in its parent, this places the letters in the element. A caption "
-	  "stretched across a button needs this one.",
+	  "stretched across a button needs this one. A Combo Box has it too: the "
+	  "selected entry sits there, and every row of the open list takes the "
+	  "left/centre/right half of it.",
 	  "", "ui#designer" },
 	{ "UI Widget/Slot Fill", "",
 	  "0 keeps the widget's own size along the box's axis. Above 0 it takes a "

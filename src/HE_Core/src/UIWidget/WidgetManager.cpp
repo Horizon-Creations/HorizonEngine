@@ -7119,7 +7119,7 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 	const float rad = HE::UIComboBox::listRadius(
 		cb->maxCornerRadius() * (sy * evs), rowH, hei);
 	// …and the inset follows that rounding, so no label crosses the curve.
-	const float pad = HE::UIComboBox::contentInset(rad);
+	const float pad = HE::UIComboBox::contentInset(rad, rowH);
 
 	UIRenderObject bg;
 	bg.position = { x, y };
@@ -7158,6 +7158,7 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 		}
 		HE::UITextLayout opts;
 		opts.alignV = 1;   // centred in its row
+		opts.alignH = std::clamp(cb->alignH, 0, 2);
 		HE::emitUITextGlyphs(HE::sharedUIFont(), 0, cb->options[i],
 		                     { x + pad, ry }, { wid - 2.0f * pad, rowH },
 		                     cb->fontSize * sy * evs * m_fontScale, cb->textColor,

@@ -938,6 +938,9 @@ const UIPropTable& UIComboBox::propTable() const
         uiprop::slot<&UIComboBox::textColor>     ({ "Text Color", UIPropType::Color }),
         uiprop::slot<&UIComboBox::highlightColor>({ "Highlight Color", UIPropType::Color }),
         uiprop::slot<&UIComboBox::autoSize>      ({ "AutoSize", UIPropType::Bool }),
+        // UIText's names: the details panel draws the pair as one 3×3 grid.
+        uiprop::slot<&UIComboBox::alignH>({ "Align H", UIPropType::Int, 0.0f, 2.0f }),
+        uiprop::slot<&UIComboBox::alignV>({ "Align V", UIPropType::Int, 0.0f, 2.0f }),
     };
     return t;
 }
@@ -2646,7 +2649,7 @@ void UIComboBox::applyAutoSize(float resolvedWidth, float fontScale)
         // the three spans render() lays the closed box out of. contentInset
         // reads the authored radius here, which is the canvas-unit radius, the
         // same space this measurement is in.
-        const float pad = contentInset(cornerRadius.x);
+        const float pad = contentInset(cornerRadius.x, h);
         // `h` and not sizeY: on an axis a stretching anchor owns, sizeY is an
         // inset and not a height, and the arrow would come out the wrong size.
         sizeX = pad + widest + fs * 0.25f + h;
@@ -2660,9 +2663,12 @@ void UIComboBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
     quad(out, px.x, px.y, px.w, px.h, bg, {}, 0.0f);   // radius is stamped (authored)
     // The inset follows the ROUNDING, not a fixed number: on a pill-shaped combo
     // a fixed 6 puts the first letters out over the curve.
-    const float pad = contentInset(cornerRadius.x * pxScaleY);
-    emitText(*this, currentText(), { px.x + pad, px.y }, { px.w - px.h - pad, px.h },
-             st.fontPx(fontSize, pxScaleY), textColor, false, out);
+    const float pad = contentInset(cornerRadius.x * pxScaleY, std::min(px.w, px.h));
+    HE::UITextLayout opts;
+    opts.alignH = std::clamp(alignH, 0, 2);
+    opts.alignV = std::clamp(alignV, 0, 2);
+    emitTextL(*this, currentText(), { px.x + pad, px.y }, { px.w - px.h - pad, px.h },
+              st.fontPx(fontSize, pxScaleY), textColor, opts, out);
     // The indicator. It used to be the LETTER "v" set in the UI font, which is
     // what it looked like: a letter. Now it is the same triangle the designer
     // draws, from the same numbers, and it turns over while the list is down —
@@ -3422,6 +3428,8 @@ void UIComboBox::writeJson(nlohmann::json& j) const
     j["backColor"] = colJson(backColor); j["textColor"] = colJson(textColor);
     j["highlightColor"] = colJson(highlightColor);
     if (autoSize) j["autoSize"] = true;    // only once set, like every other switch here
+    if (alignH != 0) j["alignH"] = alignH;
+    if (alignV != 1) j["alignV"] = alignV;
 }
 void UIComboBox::readJson(const nlohmann::json& j)
 {
@@ -3429,6 +3437,8 @@ void UIComboBox::readJson(const nlohmann::json& j)
         options = j["options"].get<std::vector<std::string>>();
     selectedIndex = j.value("selectedIndex", selectedIndex);
     autoSize = j.value("autoSize", false);
+    alignH = std::clamp(j.value("alignH", 0), 0, 2);
+    alignV = std::clamp(j.value("alignV", 1), 0, 2);
     fontSize = j.value("fontSize", fontSize);
     backColor = colFrom(j.value("backColor", nlohmann::json()), backColor);
     textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);

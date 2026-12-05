@@ -239,7 +239,9 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Back Color", UIPropType::Color },
             { "Text Color", UIPropType::Color },
             { "Highlight Color", UIPropType::Color },
-            { "AutoSize", UIPropType::Bool } } },
+            { "AutoSize", UIPropType::Bool },
+            { "Align H", UIPropType::Int },
+            { "Align V", UIPropType::Int } } },
         // The layout boxes share one table: the slot algorithm reads these two
         // BY NAME (see boxSlotRect), so renaming them silently un-pads every
         // box in every saved widget.
@@ -12566,8 +12568,40 @@ TEST_CASE("ComboBox: the open list survives a pill-shaped box")
     CHECK(rad == doctest::Approx(rowH * 0.5f));
     CHECK(rad < cb->maxCornerRadius());          // it really was cut down
     // 2. The text starts clear of that curve rather than at a fixed inset.
-    CHECK(HE::UIComboBox::contentInset(rad) > 6.0f);
-    CHECK(HE::UIComboBox::contentInset(0.0f) == doctest::Approx(6.0f));
+    CHECK(HE::UIComboBox::contentInset(rad, rowH) > 6.0f);
+    CHECK(HE::UIComboBox::contentInset(0.0f, rowH) == doctest::Approx(6.0f));
+    // 3. …and stops where the rounding stops: a radius past half the box's
+    //    height changes neither the shape nor where the text begins.
+    CHECK(HE::UIComboBox::contentInset(500.0f, 40.0f)
+          == doctest::Approx(HE::UIComboBox::contentInset(20.0f, 40.0f)));
+    {
+        HE::UIComboBox box;
+        box.sizeX = 200.0f; box.sizeY = 40.0f;
+        auto firstGlyphX = [&](float radius, int alignH)
+        {
+            box.cornerRadius = glm::vec4(radius);
+            box.alignH = alignH;
+            std::vector<UIRenderObject> q;
+            box.render({ 0.0f, 0.0f, 200.0f, 40.0f }, {}, {}, 1.0f, q);
+            REQUIRE(q.size() > 2);
+            return q[1].position.x;   // q[0] is the box
+        };
+        CHECK(firstGlyphX(20.0f, 0) == doctest::Approx(firstGlyphX(500.0f, 0)));
+        // Align H moves the text: centred starts further right than left.
+        CHECK(firstGlyphX(4.0f, 1) > firstGlyphX(4.0f, 0) + 10.0f);
+        CHECK(firstGlyphX(4.0f, 2) > firstGlyphX(4.0f, 1) + 10.0f);
+        // Saved only when it is not the default, and read back.
+        box.alignH = 2; box.alignV = 0;
+        nlohmann::json j; box.writeJson(j);
+        HE::UIComboBox back; back.readJson(j);
+        CHECK(back.alignH == 2);
+        CHECK(back.alignV == 0);
+        nlohmann::json plain; HE::UIComboBox{}.writeJson(plain);
+        CHECK_FALSE(plain.contains("alignH"));
+        HE::UIComboBox old; old.readJson(plain);   // a file from before the property
+        CHECK(old.alignH == 0);
+        CHECK(old.alignV == 1);
+    }
 
     HE::sw::Image img;
     img.resize(640, 300);
@@ -18555,7 +18589,7 @@ TEST_CASE("ComboBox: AutoSize measures every option, not the selected one")
     CHECK(cb->sizeX < w);
     // The arrow keeps its square: the width always leaves at least the height
     // free on the right, plus the rounded inset on the left.
-    CHECK(cb->sizeX > cb->sizeY + HE::UIComboBox::contentInset(cb->cornerRadius.x));
+    CHECK(cb->sizeX > cb->sizeY + HE::UIComboBox::contentInset(cb->cornerRadius.x, cb->sizeY));
 }
 
 TEST_CASE("ComboBox: no options is still a box somebody can click")

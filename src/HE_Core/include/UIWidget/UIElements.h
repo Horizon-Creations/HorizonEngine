@@ -879,6 +879,10 @@ public:
     glm::vec4   backColor{ 0.15f, 0.15f, 0.15f, 1.0f };
     glm::vec4   textColor{ 1.0f, 1.0f, 1.0f, 1.0f };
     glm::vec4   highlightColor{ 0.25f, 0.35f, 0.50f, 1.0f };
+    // Where the text sits (UIText's two, under the same property names, so the
+    // designer's 3×3 grid serves both): alignH for the closed box and every row
+    // of the list, alignV for the closed box only — a row is one line high.
+    int         alignH = 0, alignV = 1;
 
     // ── The open list (docs/he-apps-plan.md B4) ──────────────────────────────
     // Runtime state, like a slider's value while it is being dragged: which of
@@ -909,8 +913,16 @@ public:
     // 0.8 of the radius rather than all of it: at the vertical middle of a row,
     // where text actually sits, the curve has already come most of the way back,
     // so the full radius would push every label needlessly far in.
-    static float contentInset(float radiusPx)
-    { return radiusPx * 0.8f > 6.0f ? radiusPx * 0.8f : 6.0f; }
+    //
+    // `boxHeightPx`: a corner is never rounder than half the box's short side
+    // (heRoundedBoxSDF clamps it there), so the inset stops growing where the
+    // rounding does. Without it a radius of 200 on a 40-high box pushed the text
+    // 160 px in while the shape had stopped changing at 20.
+    static float contentInset(float radiusPx, float boxHeightPx)
+    {
+        const float r = radiusPx < boxHeightPx * 0.5f ? radiusPx : boxHeightPx * 0.5f;
+        return r * 0.8f > 6.0f ? r * 0.8f : 6.0f;
+    }
 
     // ── How round the OPEN LIST may be ───────────────────────────────────────
     // Not "as round as the box". A corner deeper than half a row is a corner

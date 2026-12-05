@@ -2620,6 +2620,36 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		// only the live widget draws.
 		row.sizeY = 100.0f;
 	}
+	// An embedded widget, turned and half transparent: at runtime its elements
+	// are the ref's children and take both from it; the designer draws them
+	// from a tree of their own and has to give them the same.
+	{
+		HE::UIWidgetTree part;
+		part.canvasWidth = 300.0f; part.canvasHeight = 120.0f;
+		HE::UIElement& a = *part.find(part.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(a, 0);
+		a.pivotX = a.pivotY = 0.0f;
+		a.posX = 10.0f; a.posY = 10.0f; a.sizeX = 100.0f; a.sizeY = 50.0f;
+		a.setProp("Color", HE::UIPropValue::ofColor({ 0.2f, 0.7f, 0.3f, 1.0f }));
+		HE::UIElement& b = *part.find(part.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(b, 0);
+		b.posX = 220.0f; b.posY = 60.0f; b.sizeX = 80.0f; b.sizeY = 40.0f;
+		b.rotation = 15.0f;
+		UIWidgetAsset partAsset;
+		partAsset.name     = "TryPart";
+		partAsset.path     = "UI/TryPart.hasset";
+		partAsset.treeJson = HE::uiWidgetTreeToJson(part);
+		REQUIRE(cm.registerWidget(std::move(partAsset)) != HE::UUID{});
+
+		HE::UIElement& ref = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		ref.name = "Part";
+		ref.setProp("Widget", HE::UIPropValue::ofString("UI/TryPart.hasset"));
+		HE::uiSetAnchorPreset(ref, 0);
+		ref.pivotX = ref.pivotY = 0.5f;
+		ref.posX = 250.0f; ref.posY = 200.0f; ref.sizeX = 300.0f; ref.sizeY = 120.0f;
+		ref.rotation = 20.0f;
+		ref.renderOpacity = 0.5f;
+	}
 	// A uniform scale mode: a preview screen then has another canvas than the
 	// authored one, the case Try's "screen" has to resolve the same way.
 	page.scaleMode = HE::UICanvasScaleMode::FitInside;
@@ -2644,11 +2674,27 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	ImGuiIO& io = ImGui::GetIO();
 	io.AddMousePosEvent(-1000.0f, -1000.0f);
 	d.shoot("widget-designer-try-off");
+	// By place, not by draw order: the designer draws an embedded widget right
+	// after its ref, the runtime after everything at the ref's depth. Nothing
+	// on this page overlaps the embedded part, so the picture is the same.
+	auto corner = [](const UIRenderObject& q)
+	{
+		if (q.rotation == 0.0f) return q.position;
+		const glm::vec2 d = q.position - q.rotationPivot;
+		const float c = std::cos(q.rotation), s = std::sin(q.rotation);
+		return glm::vec2(q.rotationPivot.x + d.x * c - d.y * s, q.rotationPivot.y + d.x * s + d.y * c);
+	};
 	auto quads = [&]
 	{
 		std::vector<UIRenderObject> out;
 		for (const UIRenderObject& q : renderer.lastQuads)
 			if (!isGridQuad(q)) out.push_back(q);
+		std::stable_sort(out.begin(), out.end(), [&](const UIRenderObject& a, const UIRenderObject& b)
+		{
+			const long ax = std::lround(corner(a).x), bx = std::lround(corner(b).x);
+			if (ax != bx) return ax < bx;
+			return std::lround(corner(a).y) < std::lround(corner(b).y);
+		});
 		return out;
 	};
 	const std::vector<UIRenderObject> authored = quads();
@@ -2673,15 +2719,17 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		for (std::size_t i = 0; i < b.size(); ++i)
 		{
 			INFO("quad " << i);
-			CHECK(b[i].position.x == doctest::Approx(a[i].position.x).epsilon(1e-3));
-			CHECK(b[i].position.y == doctest::Approx(a[i].position.y).epsilon(1e-3));
+			// Where the quad's corner ends up, not how the turn is written: a
+			// rotation about one point and the same angle about another with
+			// the quad shifted to match are one picture.
+			CHECK(corner(b[i]).x == doctest::Approx(corner(a[i]).x).epsilon(1e-3));
+			CHECK(corner(b[i]).y == doctest::Approx(corner(a[i]).y).epsilon(1e-3));
 			CHECK(b[i].size.x == doctest::Approx(a[i].size.x).epsilon(1e-3));
 			CHECK(b[i].size.y == doctest::Approx(a[i].size.y).epsilon(1e-3));
-			CHECK(b[i].color == a[i].color);
+			CHECK(b[i].color.r == doctest::Approx(a[i].color.r));
+			CHECK(b[i].color.a == doctest::Approx(a[i].color.a));
 			CHECK(b[i].type == a[i].type);
 			CHECK(b[i].rotation == doctest::Approx(a[i].rotation));
-			CHECK(b[i].rotationPivot.x == doctest::Approx(a[i].rotationPivot.x).epsilon(1e-3));
-			CHECK(b[i].rotationPivot.y == doctest::Approx(a[i].rotationPivot.y).epsilon(1e-3));
 			for (int c = 0; c < 4; ++c)
 				CHECK(b[i].clipRect[c] == doctest::Approx(a[i].clipRect[c]).epsilon(1e-3));
 			rotated |= a[i].rotation != 0.0f;

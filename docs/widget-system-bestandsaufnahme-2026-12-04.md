@@ -559,3 +559,27 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Grenzen von Try: rechte Taste schwenkt weiter (Kontextmenü-Elemente nicht ausprobierbar), der
    Maus-Cursor der Elemente wird nicht übernommen. Eine Scroll Box mit überlaufendem Inhalt zeigt ihren
    Scrollbalken nur in Try, die Entwurfsansicht zeichnet keinen (im Test gesehen, so gelassen).
+   Nachtrag Try: der Zeiger nimmt den Cursor des Elements (`EditorWidgets::mouseCursorForUI`, auch vom
+   Play-Viewport benutzt), Palette/Hierarchie/Timeline/Details sind in Try ausgegraut.
+7. Nachbesserungen auf Zuruf des Owners (05.12.2026), alles CPU-seitig (Quad-Erzeugung und Editor), kein
+   Backend-Code, also nichts je Backend zu portieren:
+   * Combo Box: der Text-Einzug folgte dem Radius ohne Obergrenze (`UIComboBox::contentInset`), jetzt
+     endet er bei der halben Kastenhöhe, wo auch die Rundung endet (`heRoundedBoxSDF` klemmt dort).
+     Neu „Align H"/„Align V" an der Combo Box (JSON `alignH`/`alignV`, nur wenn nicht Standard; alte
+     Dateien laden mit links/mittig), im Designer das 3×3-Raster des Text-Elements.
+   * Corner Radius in Details (`drawSurfaceStyle`, gilt für jeden Elementtyp, auch je Ecke): Feld endet
+     bei der halben kürzeren Seite, Zieh-Geschwindigkeit = Bereich/200. Der Wert wird nur beim Editieren
+     gekappt; Graph, Theme und alte Dateien dürfen größere Zahlen halten (der Renderer klemmt).
+   * Zahlenfelder in Details: bei Elementen mit Min/Max (Slider, Zahlenfeld) ziehen Value/Value
+     Low/Step/Min/Max mit Bereich/200 je Pixel, Value bleibt im Bereich (`propDragSpeed`).
+   * Eingebettetes Widget aus der Palette (`addWidgetRefAt`): so groß wie sein Canvas (in den Parent
+     eingepasst), statt 200 x 100.
+   * Rotation und Render Opacity eines WidgetRef wirken jetzt auch in der Entwurfsansicht auf den
+     eingebetteten Inhalt (`emitTreeQuads`, nach der Rekursion); zur Laufzeit taten sie es schon.
+   Geprüft: `test_ui_widgets` (Einzug gekappt, Align, JSON alt/neu, Tabelle), Try-Test (gedrehtes,
+   halbtransparentes WidgetRef: Entwurfsansicht = Laufzeit-Quads), `ctest -j4` 419/419, Hilfe-Audit 0.
+   Nicht geprüft: Radius-Cap, Zieh-Geschwindigkeit und die neue Ref-Größe haben keinen eigenen Test
+   und wurden nicht von Hand bedient; GL/Vulkan/D3D nicht gelaufen (kein Backend-Code berührt).
+   Aufgefallen, nicht geändert: die Entwurfsansicht zeichnet eingebettete Inhalte direkt nach ihrem
+   Ref, die Laufzeit nach allem auf der Tiefe des Refs; bei Überlappung kann die Reihenfolge abweichen.
+   Text Input, Check Box und Radio Button haben weiter keine Text-Ausrichtung.

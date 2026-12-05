@@ -657,7 +657,9 @@ int addElementAt(State& st, UIWidgetType type, int parentId, const ImVec2* canva
 
 // Add a WidgetRef that embeds `widgetPath`. Same placement rules as any other
 // element; the path is what turns the empty slot into that widget at runtime.
-int addWidgetRefAt(State& st, const std::string& widgetPath, int parentId,
+const HE::UIWidgetTree* embeddedTreeFor(AppContext& ctx, const std::string& path);
+
+int addWidgetRefAt(State& st, AppContext& ctx, const std::string& widgetPath, int parentId,
                    const ImVec2* canvasPt)
 {
 	const int id = addElementAt(st, UIWidgetType::WidgetRef, parentId, canvasPt);
@@ -667,6 +669,28 @@ int addWidgetRefAt(State& st, const std::string& widgetPath, int parentId,
 		// Named after the widget it embeds, so the hierarchy reads as a list of
 		// what is on the page rather than three rows of "WidgetRef".
 		e->name = std::filesystem::path(widgetPath).stem().string();
+		// As big as the widget was authored, so what is drawn and what can be
+		// clicked are the same rectangle: a settings page left at the ref
+		// type's 200 x 100 either drew past its own box or came out a thumbnail.
+		// Shrunk (aspect kept) to fit the parent, and kept inside it.
+		const HE::UIWidgetTree* sub = embeddedTreeFor(ctx, widgetPath);
+		if (sub && sub->canvasWidth > 0.0f && sub->canvasHeight > 0.0f)
+		{
+			const Rect parent = parentCanvasRect(st.tree, parentId);
+			const float pw = parent.mx.x - parent.mn.x, ph = parent.mx.y - parent.mn.y;
+			float k = 1.0f;
+			if (pw > 0.0f && ph > 0.0f)
+				k = std::min({ 1.0f, pw / sub->canvasWidth, ph / sub->canvasHeight });
+			e->sizeX = sub->canvasWidth * k;
+			e->sizeY = sub->canvasHeight * k;
+			if (canvasPt && pw > 0.0f && ph > 0.0f)
+			{
+				// addElementAt: anchored top-left, the drop point is the pivot.
+				const float lx = e->sizeX * e->pivotX, ly = e->sizeY * e->pivotY;
+				e->posX = std::clamp(e->posX, lx, std::max(lx, pw - (e->sizeX - lx)));
+				e->posY = std::clamp(e->posY, ly, std::max(ly, ph - (e->sizeY - ly)));
+			}
+		}
 	}
 	return id;
 }
@@ -1394,7 +1418,7 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 		if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("HE_UIWIDGET_REF"))
 		{
 			const int parent = n->acceptsChildren() ? nodeId : n->parentId;
-			st.selected = addWidgetRefAt(st, static_cast<const char*>(p->Data), parent, nullptr);
+			st.selected = addWidgetRefAt(st, ctx,static_cast<const char*>(p->Data), parent, nullptr);
 			structureEdit = true;
 		}
 		ImGui::EndDragDropTarget();
@@ -1717,6 +1741,14 @@ void drawSurfaceStyle(State& st, UIElement& n, bool& edit, bool& committed)
 	// Expanded either because the author asked, or because the values ALREADY
 	// differ — collapsing that into one field would silently throw three of
 	// them away.
+	// A corner is never rounder than half the element's shorter side (the
+	// renderer clamps it there), so the fields stop there too: past it the
+	// number grew and nothing on screen did. The drag covers that range in
+	// about two hundred pixels of travel, whatever the element's size.
+	const HE::UIWidgetRect surfaceRect = HE::uiElementRect(st.tree, n);
+	const float radiusCap   = std::max(0.0f, std::min(surfaceRect.w, surfaceRect.h) * 0.5f);
+	const float radiusSpeed = std::max(0.05f, radiusCap / 200.0f);
+
 	const bool differ = !n.uniformCornerRadius();
 	bool perCorner = differ || st.cornerPerSide;
 	if (EditorWidgets::checkbox("Per Corner", &perCorner))
@@ -1735,8 +1767,9 @@ void drawSurfaceStyle(State& st, UIElement& n, bool& edit, bool& committed)
 		drawThemeRoleButton(n, "Corner Radius", committed, ThemeBindKind::SizeStep);
 		ImGui::BeginDisabled(radiusBound);
 		ImGui::SetNextItemWidth(detailControlWidth());
-		if (ImGui::DragFloat("##Corner Radius", &r, 0.5f, 0.0f, 10000.0f, "%.2f"))
-		{ n.cornerRadius = glm::vec4(std::max(0.0f, r)); edit = true; }
+		if (ImGui::DragFloat("##Corner Radius", &r, radiusSpeed, 0.0f, radiusCap, "%.2f",
+		                     ImGuiSliderFlags_AlwaysClamp))
+		{ n.cornerRadius = glm::vec4(std::clamp(r, 0.0f, radiusCap)); edit = true; }
 		committed |= ImGui::IsItemDeactivatedAfterEdit();
 		ImGui::EndDisabled();
 		EditorWidgets::helpForLabel("Corner Radius");
@@ -1754,8 +1787,9 @@ void drawSurfaceStyle(State& st, UIElement& n, bool& edit, bool& committed)
 		{
 			if (i % 2) ImGui::SameLine();
 			ImGui::SetNextItemWidth(w);
-			if (ImGui::DragFloat(kId[i], cell[i], 0.5f, 0.0f, 10000.0f))
-			{ *cell[i] = std::max(0.0f, *cell[i]); edit = true; }
+			if (ImGui::DragFloat(kId[i], cell[i], radiusSpeed, 0.0f, radiusCap, "%.3f",
+			                     ImGuiSliderFlags_AlwaysClamp))
+			{ *cell[i] = std::clamp(*cell[i], 0.0f, radiusCap); edit = true; }
 			committed |= ImGui::IsItemDeactivatedAfterEdit();
 		}
 		ImGui::TextDisabled("Corners: top-left / top-right, then bottom.");
@@ -1822,6 +1856,34 @@ void drawSurfaceStyle(State& st, UIElement& n, bool& edit, bool& committed)
 // Draws one editable widget for a UIPropDesc; reads via getProp, writes via
 // setProp. `edit` set on any change this frame (live view), `committed` when an
 // edit finished (undo snapshot + live asset).
+// How far one pixel of drag moves an unranged number. Half a unit suits a
+// position or a size; on a slider that runs from 0 to 1 it is half the range
+// per pixel. So where the element itself says what range its numbers live in
+// (a Slider's Min/Max, a number field's Min Value/Max Value), the drag covers
+// that range in about two hundred pixels, and `lo`/`hi` come back as the
+// bounds a value inside it may take (lo >= hi = none).
+float propDragSpeed(const UIElement& e, const std::string& name, float& lo, float& hi)
+{
+	lo = hi = 0.0f;
+	const char* minName = nullptr; const char* maxName = nullptr;
+	for (const UIPropDesc& d : e.properties())
+	{
+		if (d.type != UIPropType::Float) continue;
+		if (d.name == "Min" || d.name == "Min Value") minName = d.name == "Min" ? "Min" : "Min Value";
+		if (d.name == "Max" || d.name == "Max Value") maxName = d.name == "Max" ? "Max" : "Max Value";
+	}
+	if (!minName || !maxName) return 0.5f;
+	const float mn = e.getProp(minName).f, mx = e.getProp(maxName).f;
+	const float range = std::fabs(mx - mn);
+	const bool isBound = name == minName || name == maxName;
+	if (!isBound && name != "Value" && name != "Value Low" && name != "Step") return 0.5f;
+	// The bounds themselves have no range to go by but their own size.
+	const float span = isBound ? std::max({ range, std::fabs(mn), std::fabs(mx) }) : range;
+	if (span <= 0.0f) return isBound ? 0.01f : 0.5f;
+	if (name == "Value" || name == "Value Low") { lo = std::min(mn, mx); hi = std::max(mn, mx); }
+	return span / 200.0f;
+}
+
 void drawPropertyWidget(UIElement& e, const UIPropDesc& pd, bool& edit, bool& committed)
 {
 	const std::string id = "##p_" + pd.name;
@@ -1854,9 +1916,12 @@ void drawPropertyWidget(UIElement& e, const UIPropDesc& pd, bool& edit, bool& co
 		else if (bound) drawThemeRoleButton(e, pd.name, committed, ThemeBindKind::NoRole);
 		ImGui::BeginDisabled(bound);
 		ImGui::SetNextItemWidth(detailControlWidth());
+		float lo = 0.0f, hi = 0.0f;
+		const float speed = ranged ? 0.0f : propDragSpeed(e, pd.name, lo, hi);
 		const bool ch = ranged
 			? ImGui::SliderFloat(id.c_str(), &v, pd.minV, pd.maxV)
-			: ImGui::DragFloat(id.c_str(), &v, 0.5f);
+			: ImGui::DragFloat(id.c_str(), &v, speed, lo, hi, "%.3f",
+			                   lo < hi ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None);
 		if (ch) { e.setProp(pd.name, UIPropValue::ofFloat(v)); edit = true; }
 		committed |= ImGui::IsItemDeactivatedAfterEdit();
 		ImGui::EndDisabled();
@@ -2017,10 +2082,14 @@ void drawParamValues(HE::UIWidgetRef& ref, const HE::UIWidgetTree& sub,
 		switch (pd->type)
 		{
 		case UIPropType::Float:
+		{
+			float lo = 0.0f, hi = 0.0f;
+			const float speed = propDragSpeed(*target, pd->name, lo, hi);
 			changed = pd->minV < pd->maxV
 				? EditorWidgets::Row::sliderFloat(label.c_str(), &v.f, pd->minV, pd->maxV)
-				: EditorWidgets::Row::dragFloat(label.c_str(), &v.f, 0.5f);
+				: EditorWidgets::Row::dragFloat(label.c_str(), &v.f, speed, lo, hi);
 			break;
+		}
 		case UIPropType::Int:
 			changed = EditorWidgets::Row::dragInt(label.c_str(), &v.i, 1.0f);
 			break;
@@ -5123,9 +5192,43 @@ void emitTreeQuads(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCa
 		const int subOffset = depth == 0 ? designOffsetOf(it.n->id)
 		                    : designOffset < 0 ? -1 : designOffsetOf(designOffset + it.n->id);
 		HE::UIWidgetTree laid = laidEmbeddedCopy(*sub, ref, subCanvas, subOffset);
+		const std::size_t firstSub = out.size();
 		emitTreeQuads(ctx, laid, &subCanvas, subCanvas.scaleX * kx, subCanvas.scaleY * ky,
 		              { off.x + it.r.x * kx, off.y + it.r.y * ky }, inner, depth + 1,
 		              depth == 0 ? &tree : nullptr, ref, subOffset, out);
+
+		// At runtime the embedded elements are the ref's CHILDREN, so its Render
+		// Opacity and its rotation (and its ancestors') fold down onto them in
+		// uiEmitElement. Here they are a tree of their own and never met the ref,
+		// so the same two are applied to what they just emitted.
+		const float alpha = HE::uiElementEffectiveOpacity(tree, *it.n);
+		if (alpha < 1.0f)
+			for (std::size_t i = firstSub; i < out.size(); ++i)
+			{
+				out[i].color.a *= alpha;
+				if (out[i].materialAssetId != HE::UUID{}) out[i].uiState.z = out[i].color.a;
+			}
+		HE::UIRotation rot;
+		if (HE::uiElementRotation(tree, *it.n, rot, &canvas))
+		{
+			// The ref's frame turns every point x into R(x - src) + dst. A quad
+			// that turns about its own pivot c keeps doing so about where c went,
+			// by the sum of the two angles (an unrotated one: about its middle).
+			const float rad = rot.degrees * 3.14159265358979323846f / 180.0f;
+			const float cs = std::cos(rad), sn = std::sin(rad);
+			const glm::vec2 src(off.x + rot.srcX * kx, off.y + rot.srcY * ky);
+			const glm::vec2 dst(off.x + rot.dstX * kx, off.y + rot.dstY * ky);
+			for (std::size_t i = firstSub; i < out.size(); ++i)
+			{
+				UIRenderObject& q = out[i];
+				const glm::vec2 c = q.rotation != 0.0f ? q.rotationPivot : q.position + q.size * 0.5f;
+				const glm::vec2 d = c - src;
+				const glm::vec2 moved(dst.x + d.x * cs - d.y * sn, dst.y + d.x * sn + d.y * cs);
+				q.position     += moved - c;
+				q.rotationPivot = moved;
+				q.rotation     += rad;
+			}
+		}
 	}
 }
 
@@ -6400,7 +6503,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("HE_UIWIDGET_REF"))
 		{
 			const ImVec2 cpt = toCanvas(mouse);
-			st.selected = addWidgetRefAt(st, static_cast<const char*>(p->Data),
+			st.selected = addWidgetRefAt(st, ctx,static_cast<const char*>(p->Data),
 			                             containerAt(cpt), &cpt);
 			commitEdit(st, ctx);
 		}
@@ -8269,7 +8372,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 						int parent = 0;
 						if (const UIElement* selN = st.tree.find(st.selected))
 							parent = selN->acceptsChildren() ? selN->id : selN->parentId;
-						st.selected = addWidgetRefAt(st, a.path, parent, nullptr);
+						st.selected = addWidgetRefAt(st, ctx,a.path, parent, nullptr);
 						commitEdit(st, ctx);
 					}
 					ImGui::PopID();
@@ -8344,7 +8447,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 				}
 				if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("HE_UIWIDGET_REF"))
 				{
-					st.selected = addWidgetRefAt(st, static_cast<const char*>(p->Data), 0, nullptr);
+					st.selected = addWidgetRefAt(st, ctx,static_cast<const char*>(p->Data), 0, nullptr);
 					commitEdit(st, ctx);
 				}
 				ImGui::EndDragDropTarget();
