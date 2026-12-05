@@ -3079,3 +3079,65 @@ TEST_CASE("ui shot: widget designer — an embedded component draws as the runti
 	std::error_code ec;
 	std::filesystem::remove_all(root, ec);
 }
+
+// The shipped Pause Menu in the designer: the Focus view draws where the pad
+// goes from each button and rings the Start Focus, and Bindings lists what a
+// property is fed by. The block is the real asset, not a tree built here.
+#ifdef HE_EDITOR_DEPS_DIR
+TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bindings")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "blocks342";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page;
+	{
+		ContentManager lib((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent" / "Widgets").string());
+		const UIWidgetAsset* shipped = lib.getWidget(lib.loadAsset("PauseMenu.hasset"));
+		REQUIRE(shipped);
+		REQUIRE(HE::uiWidgetTreeFromJson(shipped->treeJson, page));
+	}
+	REQUIRE(page.startFocus != 0);
+	// The root row: a nested row's id hangs under its parents' and they start folded.
+	int dim = 0;
+	for (const auto& e : page.elements)
+		if (e && e->name == "Dim") dim = e->id;
+	REQUIRE(dim != 0);
+	page.find(dim)->setVarBinding("Visible", "Paused");
+
+	UIWidgetAsset asset;
+	asset.name = "Pause342"; asset.path = "UI/Pause342.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "Pause342.hasset").string() };
+	d.shoot("widget-designer-blocks-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Dim##hn" + std::to_string(dim))));
+	REQUIRE(d.openSection("Bindings"));
+	const he_ui::Image plain = d.shoot("widget-designer-pause-plain");
+	REQUIRE(plain.valid());
+
+	UIEditorPanel::setFocusPaths(d.assetPath, true);
+	const he_ui::Image focus = d.shoot("widget-designer-pause-focus");
+	REQUIRE(focus.valid());
+	// The arrows are the only thing that changed between the two frames.
+	CHECK(focus.rgba != plain.rgba);
+	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath("UI/Pause342.hasset"));
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+#endif

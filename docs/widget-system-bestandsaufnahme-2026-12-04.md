@@ -367,6 +367,18 @@ Verifiziert: `test_ui_widgets` komplett (Zahl 14 → 20, Rollen, Kontrast hell +
 Bild auf Metal (nur der Kontrast-Test), Klick/Pad-Durchlauf im Spiel, GL, D3D/Vulkan. Der Deploy kopiert neue
 EngineContent-Dateien nicht von selbst (für die Bilder von Hand nach `out/deploy/Editor/EngineContent/Widgets`).
 
+**Nachtrag Schritt 25 (Mac-Anteil, Schritt bleibt offen):** Designer-Bild mit dem echten `PauseMenu`-Baustein,
+Focus-Ansicht (Pfeile, „Start"-Ring) und offenem Abschnitt Bindings:
+`docs/images/widget-342-designer-pause-focus-bindings.png`, erzeugt vom Test „ui shot: widget designer — the
+Pause Menu block, Focus view and Bindings" (`tests/test_widget_designer_ui.cpp`, Ende; prüft, dass die
+Focus-Ansicht das Bild ändert und das Dokument nicht schmutzig macht). Dafür der Test-Hook
+`UIEditorPanel::setFocusPaths` (Geschwister von `setPreviewState`). Ergebnis des Themas auf Metal/macOS:
+Schritte 1 bis 24 erledigt (9 übersprungen, weil vorhanden); Bildnachweise in `docs/images/widget-342-*`
+und `docs/widget-system-342-bilder/`. Was auf dem Mac nicht nachweisbar ist: D3D11/D3D12/Vulkan-Bilder
+(Windows-Gerät), Ton der UI-Sounds, SafeArea auf einem Gerät mit Notch, Welt-Widgets und Bausteine in einem
+laufenden bzw. gepackten Spiel.
+
 **Nächste Schritte:**
-1. Schritt 25 (Abschluss): Designer-Bilder der Abschnitte Bindings, Focus-Pfeile, neue Palette-Einträge,
-   Spiel-Bausteine; D3D/Vulkan-Bilder brauchen Windows, der Schritt bleibt dafür offen.
+1. Schritt 25 abschließen: D3D11/D3D12/Vulkan-Bilder derselben Zeugen auf Windows
+   (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`), dann `hive_step_done(2030)`.
+2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer Entity.

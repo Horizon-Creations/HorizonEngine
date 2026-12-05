@@ -7995,6 +7995,10 @@ void setPreviewState(const std::string& assetPath, int state)
 {
 	if (State* st = s_states.find(assetPath)) st->previewState = std::clamp(state, 0, 4);
 }
+void setFocusPaths(const std::string& assetPath, bool on)
+{
+	if (State* st = s_states.find(assetPath)) st->showFocusPaths = on;
+}
 int  hierarchyRowsDrawn()             { return s_hierarchyRowsDrawn; }
 
 } // namespace UIEditorPanel

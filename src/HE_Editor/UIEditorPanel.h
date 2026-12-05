@@ -79,6 +79,8 @@ namespace UIEditorPanel
 	// The toolbar's State for an open designer (0 = Normal, 1 = Hovered,
 	// 2 = Pressed, 3 = Focused, 4 = Disabled) — what a click in its popup sets.
 	void setPreviewState(const std::string& assetPath, int state);
+	// The toolbar's Focus view for an open designer — what a click on it sets.
+	void setFocusPaths(const std::string& assetPath, bool on);
 	int  hierarchyRowsDrawn();
 
 }
