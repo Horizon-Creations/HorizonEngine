@@ -261,6 +261,8 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 // The in-memory material instances that hold an element's own parameter values
 // (resolveElementAssets) all live under this path.
 static const std::string kUiParamInstancePrefix = "mem://ui-material-params/";
+// …and the ones kept per element (resolveElementAssets' ownKey).
+static const std::string kUiOwnMaterialPrefix = "mem://ui-own/";
 
 // A parameter the element does NOT set stays the material's: a script that
 // changes it on the material at runtime (setMaterialParam) must still reach an
@@ -269,7 +271,8 @@ static const std::string kUiParamInstancePrefix = "mem://ui-material-params/";
 static bool followMaterialOfParamInstance(ContentManager& content, HE::UUID id)
 {
 	MaterialAsset* inst = content.getMaterialMutable(id);
-	if (!inst || inst->path.compare(0, kUiParamInstancePrefix.size(), kUiParamInstancePrefix) != 0) return false;
+	if (!inst || (inst->path.compare(0, kUiParamInstancePrefix.size(), kUiParamInstancePrefix) != 0 &&
+	              inst->path.compare(0, kUiOwnMaterialPrefix.size(), kUiOwnMaterialPrefix) != 0)) return false;
 	const MaterialAsset* parent = content.getMaterial(content.idForPath(inst->parentMaterialPath));
 	if (!parent) return false;
 	// The parent was regenerated (other parameters, other shader): the full sync.
@@ -297,14 +300,15 @@ static bool followMaterialOfParamInstance(ContentManager& content, HE::UUID id)
 void WidgetManager::refreshElementAssets(Instance& w, HE::UIElement& e)
 {
 	if (!m_content) return;
-	const HE::UUID mid = resolveElementAssets(*m_content, e);
+	std::string ownKey;
+	if (!m_ownMaterialKey.empty()) ownKey = m_ownMaterialKey + "#" + std::to_string(e.id);
+	const HE::UUID mid = resolveElementAssets(*m_content, e, ownKey.empty() ? nullptr : &ownKey);
 	if (mid == HE::UUID{}) w.materials.erase(e.id);
 	else                   w.materials[e.id] = mid;
 }
 
 // The materials kept per element (resolveElementAssets' ownKey): their path,
 // and the values last written into them, so an unchanged element costs a lookup.
-static const std::string kUiOwnMaterialPrefix = "mem://ui-own/";
 static std::unordered_map<std::string, std::string>& ownMaterials()
 {
 	static std::unordered_map<std::string, std::string> m;

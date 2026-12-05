@@ -145,6 +145,11 @@ public:
     // the project stored, so a game that shipped with a project theme before
     // themes became an application feature keeps booting with it.
     void setThemeSwitching(bool on) { m_themeSwitching = on; }
+    // For a manager that shows a document WHILE IT IS EDITED (the designer's
+    // design-time run and Try): its elements keep materials of their own under
+    // this key instead of one per set of values (see resolveElementAssets).
+    // One widget instance per such manager; empty = off, the running game.
+    void setOwnMaterialKey(std::string key) { m_ownMaterialKey = std::move(key); }
     bool themeSwitching() const { return m_themeSwitching; }
 
     // ── The language everything is written in ────────────────────────────────
@@ -1495,6 +1500,7 @@ private:
     HE::UITextCatalog     m_catalog;
     std::string           m_language;
     bool m_visualDirty = true;     // see consumeVisualDirty
+    std::string m_ownMaterialKey;  // see setOwnMaterialKey
     // The clock every indeterminate progress bar reads (UIElementRenderState::
     // time). Wrapped rather than left to grow: a float that has been counting
     // for a day has lost the resolution a 1.4-second cycle is made of.

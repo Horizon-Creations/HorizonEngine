@@ -4634,6 +4634,7 @@ void refreshDesignTimeRun(State& st, AppContext& ctx)
 	if (g_previewTheme) wm.setTheme(*g_previewTheme);
 	wm.setThemePreference(g_previewMode == HE::UIThemeMode::Light ? HE::UIThemePreference::Light
 	                                                               : HE::UIThemePreference::Dark);
+	wm.setOwnMaterialKey(st.relPath + "@run");   // re-run on every edit: no material per value
 	const WidgetManager::DesignTimeRun run =
 		wm.runDesignTimePreConstruct(*ctx.contentManager, st.relPath, st.tree, st.graph);
 
@@ -4673,6 +4674,7 @@ TryRun* refreshTryRun(State& st, AppContext& ctx)
 		if (g_previewTheme) run->wm.setTheme(*g_previewTheme);
 		run->wm.setThemePreference(g_previewMode == HE::UIThemeMode::Light ? HE::UIThemePreference::Light
 		                                                                   : HE::UIThemePreference::Dark);
+		run->wm.setOwnMaterialKey(st.relPath + "@try");
 		run->widget = run->wm.createWidget(*ctx.contentManager, st.relPath);
 		if (run->widget != 0) run->wm.showWidget(run->widget);
 		st.tryRun = std::move(run);
@@ -5895,7 +5897,11 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 				if (UIElement* e = page.find(sid)) e->enabled = false;
 		if (ctx.contentManager)
 			for (const std::string& closed : g_ownReleases)
+			{
+				// The canvas's ("#"), the design-time run's and Try's ("@run#", "@try#").
 				WidgetManager::releaseOwnMaterials(*ctx.contentManager, closed + "#");
+				WidgetManager::releaseOwnMaterials(*ctx.contentManager, closed + "@");
+			}
 		g_ownReleases.clear();
 		g_ownKeyDoc = &st.relPath;
 		emitTreeQuads(ctx, page, layoutCanvas, s * fb.x, s * fb.y, off, glm::vec4(0.0f),

@@ -3452,6 +3452,58 @@ TEST_CASE("ui shot: widget designer — a material's parameters are rows of the 
 	REQUIRE(cm.getMaterialParam(matId, "Strength", v));
 	CHECK(v[0] == doctest::Approx(0.5f));
 
+	// Dragging the value: twenty steps, and the content manager holds as many
+	// materials as before — the element's one instance was rewritten, and it
+	// is what the canvas draws with.
+	const std::string rel = "UI/MatParams.hasset";
+	const size_t before = cm.enumerateIds().size();
+	for (int step = 1; step <= 20; ++step)
+	{
+		UIEditorPanel::liveTree(rel)->find(startId)->materialParams =
+			{ { "Strength", { 2.0f + 0.1f * static_cast<float>(step), 0.0f, 0.0f, 0.0f } } };
+		UIEditorPanel::markEdited(ctx, rel);
+		d.frame(false);
+		d.frame(false);
+	}
+	CHECK(cm.enumerateIds().size() == before);
+	HE::UUID after{};
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (q.materialAssetId != HE::UUID{}) after = q.materialAssetId;
+	CHECK(after == drawn);
+	REQUIRE(cm.getMaterialParam(after, "Strength", v));
+	CHECK(v[0] == doctest::Approx(4.0f));
+
+	// The same for a state effect that needs a shader (a glow while hovered),
+	// on an element without a material of its own: one generated material,
+	// rewritten as the glow is dragged — and the picture follows, which is the
+	// part a material kept under one id could get wrong.
+	int bgId = 0;
+	for (const auto& ep : UIEditorPanel::liveTree(rel)->elements)
+		if (ep && ep->hasMaterialSlot() && ep->material.empty() && ep->id != startId) { bgId = ep->id; break; }
+	REQUIRE(bgId != 0);
+	UIEditorPanel::setPreviewState(d.assetPath, 1);
+	REQUIRE(d.clickRow(d.hierarchyRowId(UIEditorPanel::liveTree(rel)->find(bgId)->name + "##hn" + std::to_string(bgId))));
+	SoftwareRenderer sw;
+	sw.Initialize(nullptr);
+	sw.SetContentManager(&cm);
+	auto picture = [&](float glow)
+	{
+		UIEditorPanel::liveTree(rel)->find(bgId)->stateEffects[0].glow = { 1.0f, 0.2f, 0.1f, glow };
+		UIEditorPanel::markEdited(ctx, rel);
+		d.frame(false);
+		d.frame(false);
+		std::vector<uint8_t> px;
+		REQUIRE(sw.RasterizeUI(renderer.lastQuads, 1280, 1600, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), px));
+		return px;
+	};
+	const std::vector<uint8_t> faint = picture(0.2f);
+	const size_t withFx = cm.enumerateIds().size();
+	CHECK(withFx == before + 2);   // the canvas's and the design-time run's, one each
+	for (int step = 3; step <= 9; ++step) picture(0.1f * static_cast<float>(step));
+	const std::vector<uint8_t> strong = picture(1.0f);
+	CHECK(cm.enumerateIds().size() == withFx);
+	CHECK(faint != strong);
+
 	UIEditorPanel::forget(d.assetPath);
 	std::error_code ec;
 	std::filesystem::remove_all(root, ec);

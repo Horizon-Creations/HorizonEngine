@@ -621,6 +621,13 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
      `releaseOwnMaterials` entlädt sie, der Designer ruft es beim nächsten gezeichneten Canvas nach
      `forget()` (`g_ownReleases`, `UIEditorPanel.cpp`). Laufende Widgets teilen weiter nach Werten;
      dort gibt es so viele wie die Widgets sagen. Test: 100 Werte = 1 Material, Freigabe, Neuaufbau.
+     Auch der Vorschau-Lauf und Try des Designers sind eigene `WidgetManager` und lösten nach Werten
+     auf: `WidgetManager::setOwnMaterialKey` (`<Dokument>@run`, `@try`) gibt ihnen dasselbe Verhalten.
+     Designer-Test „a material's parameters are rows of the element": 20 gezogene Werte, Zahl der
+     Materialien bleibt; Glow-Effekt gezogen, Software-Raster-Bild ändert sich unter derselben Id.
+     Metal baut seine Pipeline nach Shader-Hash (`MetalRenderer.mm`, „cached by source hash"), das
+     Überschreiben kommt dort also an; von Hand nicht angesehen. Der Pipeline-Cache des Renderers
+     wächst beim Ziehen eines Effekts weiter um eine je Wert (wie vorher, nicht Teil dieses Fixes).
    * Text Align im mehrzeiligen Text Input: je Zeile (`UITextInput::alignShiftFor`, in `render` und
      `caretAtPoint`). Test „Text Align: every type that offers it honours it" läuft über alle Typen.
    * Fadenkreuz: `EditorWidgets::setMouseCursorForUI` blendet den Systemzeiger aus
@@ -631,4 +638,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
      macOS räumt den Temp-Ordner des Tests weg, den CMake nur beim Konfigurieren anlegt.
      `tests/main.cpp` legt `TMPDIR`/`TMP`/`TEMP` jetzt beim Start an; mit gelöschtem Ordner grün.
    Geprüft: `test_ui_widgets` + `test_widget_designer_ui` 507/507, `ctest -j4` 419/419, Audit 0.
-   Offen: Schritt 25 (Windows, NN-WS03) und die Bedienung von Hand im laufenden Editor.
+   Der Typen-Test zu Text Align überspringt Typen, die ohne Inhalt keinen Text zeichnen.
+   Offen: die Bedienung von Hand im laufenden Editor, und Schritt 25 (Windows, NN-WS03):
+   `hive_dispatch` lehnte ihn ab („Topic 342 is in wave 5; wave 2 is not done yet (#232, #326, #329,
+   #330)"), das ist die Sperre des Release-Plans und Sache des Owners.
