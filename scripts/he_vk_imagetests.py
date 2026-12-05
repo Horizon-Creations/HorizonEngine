@@ -482,6 +482,20 @@ CASES = {
                              ("blue BL", 0.09375, 0.933, (30, 80, 230)),
                              ("yellow BR", 0.1875, 0.933, (240, 220, 40))]},
     },
+    # A material on a UI quad (Thema 342): HE_DUMP_UITEST=materials draws twelve
+    # tiles, each a widget material. Tile 1 (x 60..300, y 80..190) fades from
+    # black top-left to red top-right, green bottom-left and yellow bottom-right;
+    # tile 2 (x 360..600) is a checker whose second square of the top row is
+    # blue. Before Vulkan's UI pass read UIRenderObject::materialAssetId every
+    # tile was its white tint (NN-WS03, 05.12.2026), and with the quad mirrored
+    # top to bottom the red corner reads yellow: both fail the leads below.
+    "ui_material": {
+        "base": {"UITEST": "materials", "FRAMES": "16"},
+        "variants": {"materials": {}},
+        "pairs": [],
+        "probes": {"materials": [("red TR", 0.21875, 0.132, "r"), ("green BL", 0.0586, 0.25, "g"),
+                                 ("blue check", 0.328, 0.1236, "b")]},
+    },
 }
 
 # Probe verdict: the named channel of the box mean must lead both others by at

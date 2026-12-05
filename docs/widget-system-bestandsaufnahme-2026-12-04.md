@@ -470,9 +470,10 @@ Bausteine, ContextMenu, der „Theme"-Eintrag im Neu-Menü, vertikaler/gerastert
 im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist im Bild grau (GPU-Textur).
 
 **Nächste Schritte:**
-1. Owner entscheidet; wenn ja: UI-Material-Pipeline im UI-Pass von D3D11, D3D12 und Vulkan bauen (Vorbild
-   `OpenGLRenderer.cpp:8835`), danach `effects`, `materials`, `look-neon` auf den drei Backends neu ansehen
-   (`scripts/widget-342-witness/shots.sh "D3D11 D3D12 Vulkan"`).
+1. Owner hat entschieden (05.12.2026): wird behoben. **Vulkan ist erledigt**, siehe Punkt 12 unten.
+   Offen: dasselbe im UI-Pass von D3D11 und D3D12 (Vorbild jetzt `VulkanRenderer.cpp`,
+   `GetOrBuildUIMaterialPipeline` + `drawMaterialQuad` in `runUIPass`), danach `effects`, `materials`,
+   `look-neon` auf allen drei neu ansehen (`scripts/widget-342-witness/shots.sh "D3D11 D3D12 Vulkan"`).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
    mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
    (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
@@ -716,3 +717,23 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     heraus (vermutet: Zustands-Effekt ist ein Material, `Engine/`-Schriftpfade lösen dort nicht
     auf; Ursache nicht untersucht), darum schreibt der Test kein Bild.
     Grenze: Slider und CheckBox haben nur Farben, keinen Rahmen/Radius/Schatten.
+12. UI-Materialien auf Vulkan (05.12.2026, Mac über MoltenVK). `VulkanRenderer.cpp`:
+    * `m_uiMatSetLayout`/`m_uiMatPipelineLayout` (in `createMaterialResources`): das Material-Set, Zeile 8
+      als HeUI (Fragment, dynamisch), Zeile 9 als heBackdrop. `GetOrBuildUIMaterialPipeline(id, rp)`:
+      gebackenes Paar zuerst, sonst `uiVertex(SpirV)` + `fragment`; Blend wie `createUIPipeline`; Schlüssel
+      = Fragment-Hash + Pass. `runUIPass(…, rp, basePipe)` zeichnet Material-Quads über `drawMaterialQuad`.
+    * Je Quad zwei Slots des Material-Rings: U + HeParams im ersten, HeUI im zweiten (dynamische Offsets
+      1, 3, 8). Alle Szenen-Texturen der Präambel sind die weißen Defaults.
+    * Zwei Fallen, beide gesehen: (a) `uiVertex` schreibt GL-Clip-Raum (y nach oben), das Rechteck wird
+      darum gespiegelt übergeben (`H - y`, Höhe negativ, Rotation und Pivot mit); D3D hat y nach oben und
+      braucht das nicht. (b) `DrawScene` kehrt in einer leeren Szene vor dem Pool-Reset und dem Füllen
+      von HeLighting zurück: die UI-Runde hat darum einen eigenen Lighting-Puffer (`m_uiMatLightBuf`, Zeit
+      in `sunDir.w`) und setzt den Pool selbst zurück, wenn es in diesem Frame noch niemand tat
+      (`m_matResetSerial`). Ohne das stand die Zeit auf 0 (kein Sheen, kein Pulse).
+    Geprüft: `effects` bei `HE_SKY_TIME=0.6` neben Metal gleich, `materials` gleich bis auf die
+    Backdrop-Kachel, `look` Neon richtig (`docs/images/widget-342-{effects,look-neon}-vulkan-moltenvk.png`);
+    mit `HE_GPU_DEBUG=1` und der Khronos-Schicht keine VUID; neuer Fall `ui_material` in
+    `scripts/he_vk_imagetests.py` (läuft im lavapipe-Job mit) besteht lokal; `ctest -j4` 419/419.
+    Nicht geprüft: lavapipe selbst (erst in CI), gepacktes Spiel mit gebackenem SPIR-V-Paar, Windows-Vulkan.
+    Offen (`shortcut:` im Code): heBackdrop ist weiß, ein Material mit Backdrop-Blur zeigt auf Vulkan
+    keinen Hintergrund; es braucht eine Kopie aus dem laufenden Pass (GL: `snapshotBackdrop`).

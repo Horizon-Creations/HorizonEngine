@@ -999,7 +999,7 @@ void VulkanRenderer::Render()
             VkRect2D   uisc = { {0,0}, {m_swapExtent.width, m_swapExtent.height} };
             vkCmdSetViewport(cmd, 0, 1, &uivp);
             vkCmdSetScissor(cmd,  0, 1, &uisc);
-            runUIPass(cmd, int(m_swapExtent.width), int(m_swapExtent.height));
+            runUIPass(cmd, int(m_swapExtent.width), int(m_swapExtent.height), m_renderPass, m_uiPipeline);
         }
     }
     if (m_overlayCallback)
@@ -1769,7 +1769,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
             vkCmdSetViewport(cmd, 0, 1, &uivp);
             vkCmdSetScissor(cmd,  0, 1, &uisc);
-            runUIPass(cmd, int(m_viewportW), int(m_viewportH));
+            runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline);
             vkCmdEndRenderPass(cmd);
             m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
@@ -1792,7 +1792,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
                 VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
                 vkCmdSetViewport(cmd, 0, 1, &uivp);
                 vkCmdSetScissor(cmd,  0, 1, &uisc);
-                runUIPass(cmd, int(m_viewportW), int(m_viewportH));
+                runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline);
             }
             vkCmdEndRenderPass(cmd);   // leaves it SHADER_READ_ONLY
             m_fgUiValid = true;
@@ -1851,7 +1851,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
             vkCmdSetViewport(cmd, 0, 1, &uivp);
             vkCmdSetScissor(cmd,  0, 1, &uisc);
-            runUIPass(cmd, int(m_viewportW), int(m_viewportH));
+            runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline);
             vkCmdEndRenderPass(cmd);
             m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
@@ -4289,6 +4289,34 @@ void VulkanRenderer::createMaterialResources()
         return;
     }
 
+    // The same set for a material on a UI quad, with the two rows the UI domain uses differently (MaterialGraph.cpp):
+    // 8 is HeUI in the fragment stage, per quad and therefore dynamic like U, and 9 is heBackdrop. Left null on a
+    // failure: runUIPass then draws such a quad in its plain colour.
+    {
+        VkDescriptorSetLayoutBinding ub[HE::vkmat::kBindingCount]{};
+        std::copy(b, b + nb, ub);
+        for (uint32_t i = 0; i < nb; ++i)
+        {
+            if (ub[i].binding == 8)
+            { ub[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; ub[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
+            if (ub[i].binding == 9)
+            { ub[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ub[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
+        }
+        VkDescriptorSetLayoutCreateInfo uslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        uslci.bindingCount = nb;
+        uslci.pBindings    = ub;
+        VkPipelineLayoutCreateInfo uplci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        uplci.setLayoutCount = 1;
+        uplci.pSetLayouts    = &m_uiMatSetLayout;
+        if (vkCreateDescriptorSetLayout(m_device, &uslci, nullptr, &m_uiMatSetLayout) != VK_SUCCESS
+            || vkCreatePipelineLayout(m_device, &uplci, nullptr, &m_uiMatPipelineLayout) != VK_SUCCESS)
+        {
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: the UI material layout failed, widgets draw without their materials");
+            if (m_uiMatSetLayout) { vkDestroyDescriptorSetLayout(m_device, m_uiMatSetLayout, nullptr); m_uiMatSetLayout = VK_NULL_HANDLE; }
+            m_uiMatPipelineLayout = VK_NULL_HANDLE;
+        }
+    }
+
     // ── The tile landscape drawn with a material (Thema 326) ─────────────────────
     // Its own set layout: the material's rows as they are, plus what the landscape variant of the two shaders reads
     // (MaterialShaderLibrary::landscapeVertex / landscapeFragment): 50 LsGlobals (both stages), 51 the slot table (both), 52-57
@@ -4368,7 +4396,8 @@ void VulkanRenderer::createMaterialResources()
         using HE::vkmat::DescKind;
         using HE::vkmat::countOf;
         static_assert(HE::vkmat::dynamicCount() == HE::vkmat::kDynamicOffsetCount, "bindings 1, 3, 9");
-        VkDescriptorPoolSize ps[7] = {
+        VkDescriptorPoolSize ps[8] = {
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256 },     // heBackdrop of the UI material sets (m_uiMatSetLayout), one a set
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         (countOf(DescKind::UniformBuffer) - HE::vkmat::dynamicCount()) * k_matMaxDraws }, // b0,b8
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, HE::vkmat::dynamicCount()                       * k_matMaxDraws }, // b1,b3,b9
             { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, countOf(DescKind::CombinedImageSampler) * k_matMaxDraws }, // b2,b4-b7,b14
@@ -4379,7 +4408,7 @@ void VulkanRenderer::createMaterialResources()
         };
         VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dpci.maxSets       = k_matMaxDraws;
-        dpci.poolSizeCount = 7;
+        dpci.poolSizeCount = 8;
         dpci.pPoolSizes    = ps;
         if (vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_matPool[f]) != VK_SUCCESS)
         {
@@ -4390,6 +4419,7 @@ void VulkanRenderer::createMaterialResources()
         // block) while the fill site memcpy'd sizeof(Lighting), overflowing the
         // mapped allocation ever since the v2 8-light window landed.
         if (!makeBuf(sizeof(HE::MaterialShaderLibrary::Lighting), m_matLightBuf[f])
+            || !makeBuf(sizeof(HE::MaterialShaderLibrary::Lighting), m_uiMatLightBuf[f])
             || !makeBuf(ringSize, m_matObjBuf[f]) || !makeBuf(ringSize, m_matParBuf[f]))
         {
             HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: A4 material UBO ring allocation failed");
@@ -4455,9 +4485,14 @@ void VulkanRenderer::destroyMaterialResources()
     for (auto& kv : m_materialPipelines)
         if (kv.second) vkDestroyPipeline(m_device, kv.second, nullptr);
     m_materialPipelines.clear();
+    for (auto& kv : m_uiMaterialPipelines)
+        if (kv.second) vkDestroyPipeline(m_device, kv.second, nullptr);
+    m_uiMaterialPipelines.clear();
+    if (m_uiMatPipelineLayout) { vkDestroyPipelineLayout(m_device, m_uiMatPipelineLayout, nullptr); m_uiMatPipelineLayout = VK_NULL_HANDLE; }
+    if (m_uiMatSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_uiMatSetLayout, nullptr); m_uiMatSetLayout = VK_NULL_HANDLE; }
     for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
     {
-        for (MatFrameBuf* mb : { &m_matLightBuf[f], &m_matObjBuf[f], &m_matParBuf[f] })
+        for (MatFrameBuf* mb : { &m_matLightBuf[f], &m_uiMatLightBuf[f], &m_matObjBuf[f], &m_matParBuf[f] })
         {
             if (mb->mem) vkUnmapMemory(m_device, mb->mem);
             if (mb->buf) vkDestroyBuffer(m_device, mb->buf, nullptr);
@@ -12685,6 +12720,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
         m_matDrawCursor[m_currentFrame] = 0;
         m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
+        m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
 
         HE::MaterialShaderLibrary::Lighting lit{};
         // Dominant directional (NOT the sky-dome sun/raw env colour — the
@@ -20861,7 +20897,105 @@ void VulkanRenderer::createUIPipeline()
     HE_LOG_INFO(RHI, "%s", "VulkanRenderer: UI canvas pipelines created (swapchain + viewport)");
 }
 
-void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height)
+// The pipeline that draws a UI quad with a node-graph material: the material's own fragment paired with the screen-space
+// uiVertex (MaterialShaderLibrary::uiVertex, its U block repurposed), blended like every other UI quad, into `rp`.
+// Same split as GL's GetOrBuildUIMaterialProgram: the baked pair first, else the runtime cross-compile. Null (cached)
+// when the material has no shader or it does not build: the quad then draws in its plain colour.
+VkPipeline VulkanRenderer::GetOrBuildUIMaterialPipeline(const HE::UUID& materialId, VkRenderPass rp)
+{
+    if (!m_matReady || !m_uiMatPipelineLayout || !m_contentManager || rp == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+    uint64_t hash = 0; std::string frag, vertBody;
+    if (!m_matShaderLib.resolveShaders(*m_contentManager, materialId, hash, frag, vertBody)) return VK_NULL_HANDLE;
+    const uint64_t key = hash ^ (rp == m_renderPass ? 0x9E3779B97F4A7C15ULL : 0ULL);
+    if (auto it = m_uiMaterialPipelines.find(key); it != m_uiMaterialPipelines.end()) return it->second;
+
+    using Backend = HE::MaterialShaderLibrary::Backend;
+    std::vector<uint32_t> vsWords, fsWords;
+    bool ok = false;
+    // Copied out at once: the getter points into a dense vector the next load moves.
+    if (const MaterialAsset* ma = m_contentManager->getMaterial(materialId))
+        for (const auto& var : ma->precompiledShaders)
+            if (var.backend == static_cast<uint8_t>(HE::RendererBackend::Vulkan) && !var.uiVertex.empty())
+            {
+                ok = HE::MaterialShaderLibrary::spirvFromBytes(var.uiVertex, vsWords)
+                  && HE::MaterialShaderLibrary::spirvFromBytes(var.fragment, fsWords);
+                break;
+            }
+    if (!ok)
+    {
+        const auto& v = m_matShaderLib.uiVertex(Backend::SpirV);
+        const auto& f = m_matShaderLib.fragment(hash, frag, Backend::SpirV);
+        ok = v.ok && f.ok;
+        if (ok) { vsWords = v.spirv; fsWords = f.spirv; }
+        else HE_LOG_WARN(RHI, "%s", ("VulkanRenderer: UI material shader did not compile, the quad draws plain: "
+                                     + v.log + f.log).c_str());
+    }
+
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkShaderModule mods[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    if (ok)
+    {
+        const std::vector<uint32_t>* words[2] = { &vsWords, &fsWords };
+        for (int i = 0; i < 2; ++i)
+        {
+            VkShaderModuleCreateInfo ci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            ci.codeSize = words[i]->size() * sizeof(uint32_t);
+            ci.pCode    = words[i]->data();
+            if (vkCreateShaderModule(m_device, &ci, nullptr, &mods[i]) != VK_SUCCESS) ok = false;
+        }
+    }
+    if (ok)
+    {
+        VkPipelineShaderStageCreateInfo stages[2]{};
+        stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   stages[0].module = mods[0]; stages[0].pName = "main";
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = mods[1]; stages[1].pName = "main";
+        // Everything below is createUIPipeline's state: a strip from gl_VertexIndex, no depth, the UI's blend.
+        VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+        VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+        vps.viewportCount = 1; vps.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+        rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+        VkPipelineColorBlendAttachmentState cba{};
+        cba.blendEnable         = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.colorBlendOp        = VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.alphaBlendOp        = VK_BLEND_OP_ADD;
+        cba.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+                                | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+        cb.attachmentCount = 1; cb.pAttachments = &cba;
+        VkDynamicState dynStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+        VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+        dyn.dynamicStateCount = 2; dyn.pDynamicStates = dynStates;
+        VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+        pci.stageCount = 2;              pci.pStages = stages;
+        pci.pVertexInputState = &vi;     pci.pInputAssemblyState = &ia;
+        pci.pViewportState = &vps;       pci.pRasterizationState = &rs;
+        pci.pMultisampleState = &ms;     pci.pDepthStencilState = &ds;
+        pci.pColorBlendState = &cb;      pci.pDynamicState = &dyn;
+        pci.layout = m_uiMatPipelineLayout; pci.renderPass = rp; pci.subpass = 0;
+        if (createGraphicsPipelines(1, &pci, nullptr, &pipe) != VK_SUCCESS)
+        {
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: UI material pipeline creation failed, the quad draws plain");
+            pipe = VK_NULL_HANDLE;
+        }
+    }
+    for (VkShaderModule m : mods) if (m) vkDestroyShaderModule(m_device, m, nullptr);
+    m_uiMaterialPipelines.emplace(key, pipe);   // success or failure: no retry per quad
+    return pipe;
+}
+
+void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRenderPass rp, VkPipeline basePipe)
 {
     // Caller is responsible for binding the correct pipeline and setting
     // viewport/scissor before calling. This function only loops over UI objects
@@ -20917,9 +21051,181 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height)
         vkCmdSetScissor(cmd, 0, 1, &s);
     };
 
+    // A quad with a node-graph material (GL: the matProg branch of its UI loop). Two slots of the material ring per
+    // quad: U and HeParams in the first, HeUI in the second (bindings 1, 3 and 8, all three dynamic offsets). The
+    // lighting buffer is the one DrawScene filled this frame; every scene texture of the preamble is the white
+    // default, as the UI domain reads none of them. False: no slot or no set left, the quad draws plain.
+    bool baseBound = true;
+    bool matFrameReady = false;
+    auto drawMaterialQuad = [&](VkPipeline pipe, const UIRenderObject& obj) -> bool
+    {
+        // Once per pass, before its first material quad: the pool and ring of this frame, if DrawScene did not
+        // start them (an empty scene), and the UI's own lighting block, the same for every quad.
+        if (!matFrameReady)
+        {
+            matFrameReady = true;
+            if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1)
+            {
+                vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
+                m_matDrawCursor[m_currentFrame] = 0;
+                m_matSetCache[m_currentFrame].clear();
+                m_matResetSerial[m_currentFrame] = m_submitSerial + 1;
+            }
+            HE::MaterialShaderLibrary::Lighting lit{};
+            glm::vec3 sd, sc;
+            m_renderWorld.dominantDirectionalLight(sd, sc);
+            static const char* s_timeOv = std::getenv("HE_SKY_TIME");   // pinned for captures, as in DrawScene
+            lit.sunDir[0] = sd.x; lit.sunDir[1] = sd.y; lit.sunDir[2] = sd.z;
+            lit.sunDir[3] = (s_timeOv && *s_timeOv) ? static_cast<float>(std::atof(s_timeOv))
+                                                    : static_cast<float>(SDL_GetTicks()) / 1000.0f;
+            lit.sunColor[0] = sc.r; lit.sunColor[1] = sc.g; lit.sunColor[2] = sc.b;
+            lit.ambient[0] = m_renderWorld.ambient.r; lit.ambient[1] = m_renderWorld.ambient.g; lit.ambient[2] = m_renderWorld.ambient.b;
+            lit.camPos[0] = m_renderWorld.camera.position.x; lit.camPos[1] = m_renderWorld.camera.position.y;
+            lit.camPos[2] = m_renderWorld.camera.position.z;
+            if (m_uiMatLightBuf[m_currentFrame].mapped)
+                std::memcpy(m_uiMatLightBuf[m_currentFrame].mapped, &lit, sizeof(lit));
+        }
+        uint32_t& cursor = m_matDrawCursor[m_currentFrame];
+        uint8_t* objRing = static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped);
+        uint8_t* parRing = static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped);
+        if (cursor + 2 > k_matMaxDraws || !objRing || !parRing) return false;
+
+        // The material's numbers and textures, copied out before a texture is resolved: a load moves the asset.
+        float padded[HE::kMatParamFloats] = { 0.0f };
+        std::vector<HE::UUID> texIds; std::vector<std::string> texPaths; uint32_t arrMask = 0;
+        if (const MaterialAsset* ma = m_contentManager->getMaterial(obj.materialAssetId))
+        {
+            if (!ma->shaderParamData.empty())
+                std::memcpy(padded, ma->shaderParamData.data(),
+                            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+            texIds = ma->graphTextureIds; texPaths = ma->graphTexturePaths;
+            arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+        }
+        VkImageView texP[HE::kMatMaxGraphTextures];
+        for (size_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
+        {
+            texP[k] = VK_NULL_HANDLE;
+            if (k < texIds.size() || k < texPaths.size())
+                texP[k] = resolveGraphTexture(k < texIds.size() ? texIds[k] : HE::UUID{},
+                                              k < texPaths.size() ? texPaths[k] : std::string{}, (arrMask >> k) & 1u);
+            if (!texP[k]) texP[k] = ((arrMask >> k) & 1u) ? m_whiteArrayView : m_whiteAlbedoView;
+        }
+
+        const uint32_t i = cursor; cursor += 2;
+        const VkDeviceSize slot = static_cast<VkDeviceSize>(i) * k_matSlotStride;
+        // The uiVertex's repurposed U block (see MaterialShaderLibrary::uiVertex).
+        struct UBlock { glm::mat4 mvp; glm::mat4 model; glm::vec4 color; glm::vec4 flags; glm::vec4 pbr; } ub{};
+        // uiVertex turns pixels into GL's clip space (y up), and Vulkan's runs down: the rect is handed over mirrored
+        // at the middle of the picture, top edge first, so corner 0 stays the element's top-left and vUV with it. The
+        // rotation mirrors too: its pivot's y, and the other way round.
+        const float H = static_cast<float>(height);
+        ub.model[0] = glm::vec4(obj.position.x, H - obj.position.y, obj.size.x, -obj.size.y);
+        ub.model[1] = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
+        ub.model[2] = glm::vec4(static_cast<float>(width), H, 0.0f, 0.0f);
+        ub.model[3] = glm::vec4(-obj.rotation, obj.rotationPivot.x, H - obj.rotationPivot.y, 0.0f);
+        ub.color    = obj.color;
+        std::memcpy(objRing + slot, &ub, sizeof(ub));
+        std::memcpy(parRing + slot, padded, sizeof(padded));
+        // HeUI: the element under the pixel. screen.z = 0: a backdrop here has its first row at the top.
+        const glm::vec4 heUI[4] = {
+            { obj.size.x, obj.size.y, obj.position.x, obj.position.y },
+            obj.cornerRadius,
+            obj.uiState,
+            { static_cast<float>(width), static_cast<float>(height), 0.0f, 0.0f },
+        };
+        std::memcpy(objRing + slot + k_matSlotStride, heUI, sizeof(heUI));
+
+        const VkSampler linear = m_ssaoSampler ? m_ssaoSampler : m_albedoSampler;
+        const VkDescriptorBufferInfo lightBI{ m_uiMatLightBuf[m_currentFrame].buf, 0, sizeof(HE::MaterialShaderLibrary::Lighting) };
+        const VkDescriptorBufferInfo objBI  { m_matObjBuf[m_currentFrame].buf, 0, sizeof(UBlock) };
+        const VkDescriptorBufferInfo parBI  { m_matParBuf[m_currentFrame].buf, 0, HE::kMatParamBytes };
+        const VkDescriptorBufferInfo uiBI   { m_matObjBuf[m_currentFrame].buf, 0, sizeof(heUI) };
+        const VkDescriptorImageInfo white     { worldSampler(), m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo whiteClamp{ linear,         m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo whiteArray{ linear,         m_whiteArrayView,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo whiteCube { linear,         m_whiteCubeView,   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo fogII     { VK_NULL_HANDLE, m_fogDummy.view,   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo sampLinII { linear, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+        const VkDescriptorImageInfo sampShII  { m_shadowSampler ? m_shadowSampler : m_albedoSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+        VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
+        for (size_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
+            texPII[k] = { worldSampler(), texP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+
+        VkWriteDescriptorSet w[HE::vkmat::kBindingCount]{};
+        uint32_t n = 0;
+        uint64_t key = 0xcbf29ce484222325ULL ^ 0x55494D6174536574ULL;   // not a mesh material's set: another layout
+        auto mix = [&](uint64_t v) { key = (key ^ v) * 0x100000001b3ULL; };
+        auto wr = [&](uint32_t binding, VkDescriptorType type, const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii)
+        {
+            w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[n].dstBinding = binding; w[n].descriptorCount = 1; w[n].descriptorType = type;
+            w[n].pBufferInfo = bi; w[n].pImageInfo = ii;
+            ++n;
+            mix(binding);
+            if (ii) { mix(reinterpret_cast<uint64_t>(ii->sampler)); mix(reinterpret_cast<uint64_t>(ii->imageView)); }
+            if (bi) { mix(reinterpret_cast<uint64_t>(bi->buffer)); mix(bi->range); }
+        };
+        wr(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);   // HeLighting
+        wr(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &objBI,   nullptr);   // U
+        wr(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,  &white);    // heTex0
+        wr(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);   // HeParams
+        for (uint32_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
+            wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texPII[k]);   // heTexP0..3
+        wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &uiBI,    nullptr);   // HeUI
+        // shortcut: heBackdrop is white, a material that blurs what is behind it shows no backdrop on Vulkan; it needs
+        // a copy out of the running pass (GL's snapshotBackdrop) once such a material ships.
+        wr(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,  &whiteClamp);
+        for (const uint32_t bnd : { 10u, 11u, 16u, 17u, 18u, 31u, 32u, 33u })
+            wr(bnd, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &whiteClamp);
+        for (const uint32_t bnd : { 12u, 13u })                                 // heCsm, heLocalShadow: arrays
+            wr(bnd, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &whiteArray);
+        wr(15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &whiteCube);          // heSkyEnv
+        wr(HE::vkmat::kSamplerLinearBinding, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &sampLinII);
+        wr(HE::vkmat::kSamplerShadowBinding, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &sampShII);
+        if (m_matFogVolume && m_fogDummy.view)
+            wr(HE::vkmat::kFogVolumeBinding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &fogII);
+        if (m_matLandscapeWeights)
+            wr(HE::vkmat::kLandscapeWeightsBinding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &whiteClamp);
+
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        auto& setCache = m_matSetCache[m_currentFrame];
+        if (auto hit = setCache.find(key); hit != setCache.end())
+            set = hit->second;
+        else
+        {
+            VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            dsai.descriptorPool     = m_matPool[m_currentFrame];
+            dsai.descriptorSetCount = 1;
+            dsai.pSetLayouts        = &m_uiMatSetLayout;
+            if (vkAllocateDescriptorSets(m_device, &dsai, &set) != VK_SUCCESS) return false;
+            for (uint32_t k = 0; k < n; ++k) w[k].dstSet = set;
+            vkUpdateDescriptorSets(m_device, n, w, 0, nullptr);
+            setCache.emplace(key, set);
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        // Ascending binding order: 1 (U), 3 (HeParams), 8 (HeUI, the slot after).
+        const uint32_t dyn[3] = { static_cast<uint32_t>(slot), static_cast<uint32_t>(slot),
+                                  static_cast<uint32_t>(slot + k_matSlotStride) };
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_uiMatPipelineLayout, 0, 1, &set, 3, dyn);
+        vkCmdDraw(cmd, 4, 1, 0, 0);
+        baseBound = false;
+        return true;
+    };
+
     for (const UIRenderObject& obj : m_renderWorld.uiObjects)
     {
         applyClip(obj.clipRect);
+        if (obj.type == 0 && obj.materialAssetId != HE::UUID{})
+            if (const VkPipeline matPipe = GetOrBuildUIMaterialPipeline(obj.materialAssetId, rp))
+                if (drawMaterialQuad(matPipe, obj)) continue;
+        // Back from a material quad: the UI's own pipeline, and its set (another layout was bound over it).
+        if (!baseBound)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, basePipe);
+            boundSet = VK_NULL_HANDLE;
+            bindSet(atlasSet);
+            baseBound = true;
+        }
         // A glyph quad may use an imported font's atlas — bind its set.
         if (obj.type == 2)
         {
