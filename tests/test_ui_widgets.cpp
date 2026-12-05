@@ -14900,9 +14900,10 @@ TEST_CASE("Engine components: the contact sheet")
 // The example looks: one screen, nine rows of widget_gen's table. What is worth
 // pinning is the claim they exist to make — the SAME tree every time, and a
 // look that is nothing but property values — plus that each is readable and its
-// buttons answer the pointer. No picture from here: the buttons' state effects
-// are a material, which the software rasteriser paints white, so the picture is
-// taken on a real backend (HE_DUMP_UITEST=look, docs/images/widget-342-example-looks-metal.png).
+// buttons answer the pointer. No picture from here: through HE::sw::draw the
+// buttons came out white and every text in one face (presumably the state
+// effects' material and the Engine/ font paths; not looked into), so the picture
+// is taken on a real backend (HE_DUMP_UITEST=look, docs/images/widget-342-example-looks-metal.png).
 TEST_CASE("Engine components: the example looks are one tree in nine dresses")
 {
     const std::filesystem::path root = std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent";
@@ -14944,12 +14945,19 @@ TEST_CASE("Engine components: the example looks are one tree in nine dresses")
         }
 
         // The middle of the first button (the card is centred on 960 x 600).
+        // Every look says what a hovered button does, and hovering changes what
+        // is drawn. (Not WHAT it changes to: a sheen moves with the clock.)
         REQUIRE(start != 0);
+        const HE::UIStateEffect& hover =
+            t.find(start)->stateEffects[static_cast<int>(HE::UIEffectState::Hovered)];
+        CHECK((hover.tint.a > 0.0f || hover.glow.a > 0.0f || hover.sheen > 0.0f || hover.scale != 1.0f));
+        std::vector<UIRenderObject> rest, out;
+        wm.extract(960.0f, 600.0f, rest);
         wm.processPointer(960.0f, 600.0f, 315.0f, 445.0f, false, true);
         CHECK(wm.hoveredElement(id) == start);
-        std::vector<UIRenderObject> out;
         wm.extract(960.0f, 600.0f, out);
         CHECK(out.size() > 15);
+        CHECK_FALSE(out == rest);
     }
 }
 

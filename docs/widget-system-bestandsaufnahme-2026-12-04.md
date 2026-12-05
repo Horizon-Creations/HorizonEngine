@@ -685,6 +685,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
     angesehen: `he_shot.py … UITEST=look UILOOK=<Name> RHI=Metal TOD=0.5 COVERAGE=0 CLOUDMODE=0`,
     Blatt `docs/images/widget-342-example-looks-metal.png`.
     Nicht geprüft: Hover/Pressed im Bild (der Dump hat keinen Zeiger; im Designer über Try), andere
-    Backends. Der Software-Rasterizer malt Knöpfe mit Zustands-Effekt weiß (der Effekt ist ein
-    Material), darum schreibt der Test kein Bild.
+    Backends. Über `HE::sw::draw` im Test kamen die Knöpfe weiß und alle Texte in einer Schrift
+    heraus (vermutet: Zustands-Effekt ist ein Material, `Engine/`-Schriftpfade lösen dort nicht
+    auf; Ursache nicht untersucht), darum schreibt der Test kein Bild.
     Grenze: Slider und CheckBox haben nur Farben, keinen Rahmen/Radius/Schatten.
