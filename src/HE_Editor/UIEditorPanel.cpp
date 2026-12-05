@@ -5449,6 +5449,18 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			                  hov ? IM_COL32(255, 210, 120, 255) : IM_COL32(255, 170, 40, 255));
 		}
 		} // end of the freely-placed (non-box-child) branch
+
+		// The pivot: the point of the element that sits at its position, and
+		// that it turns and scales around. A ringed dot in the element's own
+		// rect, white on dark so it reads apart from the orange anchor marker
+		// (which says where in the PARENT the position is measured from). Drawn
+		// last, over the handles: at 0/0.5/1 it lies exactly on one.
+		{
+			const ImVec2 pv(mn.x + (mx.x - mn.x) * sel->pivotX, mn.y + (mx.y - mn.y) * sel->pivotY);
+			dl->AddCircleFilled(pv, 5.5f, IM_COL32(20, 20, 20, 230));
+			dl->AddCircle(pv, 5.5f, IM_COL32(255, 255, 255, 255), 0, 1.5f);
+			dl->AddCircleFilled(pv, 2.0f, IM_COL32(255, 255, 255, 255));
+		}
 	}
 
 	// The cursor says what the handle under it does — a plain arrow over a
