@@ -200,6 +200,8 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Max", UIPropType::Float },
             { "Step", UIPropType::Float },
             { "Vertical", UIPropType::Bool },
+            { "Range", UIPropType::Bool },
+            { "Value Low", UIPropType::Float },
             { "Track Color", UIPropType::Color },
             { "Fill Color", UIPropType::Color },
             { "Handle Color", UIPropType::Color } } },
