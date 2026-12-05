@@ -45,6 +45,8 @@
 #include <string>
 #include <vector>
 
+#include "GameArt.h"
+
 namespace
 {
 using namespace HE;
@@ -808,63 +810,6 @@ Comp dialogFrame(HorizonCode::Graph& graphOut)
     return c;
 }
 
-// ── Game building blocks ─────────────────────────────────────────────────────
-// The pieces nearly every game needs on its first day: a health bar, a
-// dialogue box, a pause menu, a settings page, an inventory.
-//
-// Both rules above hold. Colours are roles like everywhere else in the
-// library, so a game block beside an engine Dialog agrees with it; a game that
-// wants one look whatever the desktop says pins the project's theme mode to
-// Dark or Light. Only the scrim and the focus tint are literals: they are not
-// surfaces to read on.
-// Logic only EMITS, as the dialog's does. A pause menu that paused the game
-// itself would have to know what pausing means in this game.
-const glm::vec4 kGameFocus { 0.29f, 0.56f, 1.0f, 0.55f };
-const glm::vec4 kGameDim   { 0.0f, 0.0f, 0.0f, 0.6f };
-
-void color(Comp& c, int id, const char* prop, const glm::vec4& v)
-{ c.prop(id, prop, UIPropValue::ofColor(v)); }
-
-int gameText(Comp& c, int parent, const char* name, const std::string& text, float size,
-             UIThemeRole role)
-{
-    const int id = c.add(UIWidgetType::Text, parent, name);
-    c.str(id, "Text", text);
-    c.num(id, "FontSize", size);
-    c.role(id, "Color", role);
-    return id;
-}
-
-void plate(Comp& c, int id, float radius)
-{
-    c.role(id, "Color", UIThemeRole::Surface);
-    c.at(id).cornerRadius = glm::vec4(radius);
-    c.at(id).borderWidth = 1.0f;
-    c.role(id, "Border Color", UIThemeRole::Border);
-}
-
-// A menu button. The Focused state is what a gamepad player sees: without it
-// the pad moves a cursor nobody can find.
-int gameButton(Comp& c, int parent, const char* name, const std::string& text, int& caption,
-               bool primary = false)
-{
-    const int id = c.add(UIWidgetType::Button, parent, name);
-    c.at(id).sizeY = 46.0f;
-    c.at(id).cornerRadius = glm::vec4(6.0f);
-    c.role(id, "Normal Color",  primary ? UIThemeRole::Accent : UIThemeRole::Background);
-    c.role(id, "Hovered Color", primary ? UIThemeRole::Accent : UIThemeRole::Border);
-    c.role(id, "Pressed Color", primary ? UIThemeRole::Accent : UIThemeRole::Border);
-    UIStateEffect& focused = c.at(id).stateEffects[static_cast<int>(UIEffectState::Focused)];
-    focused.tint  = kGameFocus;
-    focused.scale = 1.03f;
-    caption = gameText(c, id, "Caption", text, 18.0f,
-                       primary ? UIThemeRole::AccentText : UIThemeRole::Text);
-    c.fill(caption);
-    c.whole(caption, "Align H", 1); c.whole(caption, "Align V", 1);
-    c.at(caption).hitTestable = false;
-    return id;
-}
-
 // OnClicked(button) → Emit `event` (→ Hide Self). The dialog's chain, for any
 // button; a refused link is a bug here and says so.
 void emitOnClick(HorizonCode::Graph& g, int button, const char* event, float y, bool hideAfter)
@@ -896,25 +841,121 @@ void emitOnClick(HorizonCode::Graph& g, int button, const char* event, float y, 
     if (!wired) std::fprintf(stderr, "  could not wire the %s chain\n", event);
 }
 
-// A bar and an optional number on it. Small on purpose: it is a HUD piece and
-// equally the plate of a World Widget component over an enemy's head.
+// ── Game building blocks ─────────────────────────────────────────────────────
+// The pieces nearly every game needs on its first day: a health bar, a
+// dialogue box, a pause menu, a settings page, an inventory.
+//
+// Rule 1 above does NOT hold here, on purpose. A game's interface is part of
+// its world, and a theme role is the opposite of that: it resolves against the
+// default theme and gives every game the look of a desktop application. So
+// these wear one fixed look — parchment, wood, bronze, an old book's type
+// (GameArt.h) — as an example of what a game does with them: swap the five
+// textures and the two fonts and the blocks are another game's.
+//
+// Rule 2 holds, and so does the dialog's: logic only EMITS. A pause menu that
+// paused the game itself would have to know what pausing means in this game.
+const glm::vec4 kInk      { 0.17f, 0.10f, 0.05f, 1.0f };   // writing on parchment
+const glm::vec4 kInkSoft  { 0.38f, 0.26f, 0.13f, 1.0f };
+const glm::vec4 kRubric   { 0.50f, 0.10f, 0.06f, 1.0f };   // the red a scribe writes names in
+const glm::vec4 kGold     { 0.96f, 0.87f, 0.63f, 1.0f };   // writing on wood
+const glm::vec4 kWood     { 0.15f, 0.095f, 0.055f, 1.0f };
+const glm::vec4 kBronze   { 0.60f, 0.42f, 0.16f, 1.0f };
+const glm::vec4 kBlood    { 0.66f, 0.11f, 0.08f, 1.0f };
+const glm::vec4 kNone     { 0.0f, 0.0f, 0.0f, 0.0f };
+const glm::vec4 kGameFocus{ 1.0f, 0.84f, 0.40f, 0.40f };
+const glm::vec4 kGameDim  { 0.05f, 0.03f, 0.01f, 0.62f };
+
+void color(Comp& c, int id, const char* prop, const glm::vec4& v)
+{ c.prop(id, prop, UIPropValue::ofColor(v)); }
+
+int gameText(Comp& c, int parent, const char* name, const std::string& text, float size,
+             const glm::vec4& col, bool caps = false)
+{
+    const int id = c.add(UIWidgetType::Text, parent, name);
+    c.str(id, "Text", text);
+    c.num(id, "FontSize", size);
+    c.str(id, "Font", caps ? GameArt::kFontCaps : GameArt::kFont);
+    color(c, id, "Color", col);
+    return id;
+}
+
+// A 9-slice picture filling its parent: the parchment under a card, the
+// plaque under a button's caption. Never takes the pointer.
+int sliced(Comp& c, int parent, const char* name, const char* texture, float slice, bool fillCentre = true)
+{
+    const int id = c.add(UIWidgetType::Image, parent, name);
+    c.fill(id);
+    c.str(id, "Texture", texture);
+    for (const char* side : { "Slice Left", "Slice Top", "Slice Right", "Slice Bottom" })
+        c.num(id, side, slice);
+    c.flag(id, "Slice Fill Centre", fillCentre);
+    c.at(id).hitTestable = false;
+    return id;
+}
+
+// A sheet of parchment to put things on. A Panel that draws nothing, with the
+// picture as its first child, because a picture takes no children.
+int sheet(Comp& c, int parent, const char* name)
+{
+    const int id = c.add(UIWidgetType::Panel, parent, name);
+    color(c, id, "Color", kNone);
+    sliced(c, id, "Parchment", GameArt::kParchment, GameArt::kParchmentSlice);
+    return id;
+}
+
+int rule(Comp& c, int parent, float y, float inset)
+{
+    const int id = c.add(UIWidgetType::Image, parent, "Rule");
+    c.strip(id, y, 12.0f, inset, inset);
+    c.str(id, "Texture", GameArt::kDivider);
+    c.at(id).hitTestable = false;
+    return id;
+}
+
+// A menu button: a wooden plaque. The state effects are the button's and its
+// children wear them, so the plaque brightens under the pointer and sinks when
+// pressed. Focused is what a gamepad player sees: without it the pad moves a
+// cursor nobody can find.
+int gameButton(Comp& c, int parent, const char* name, const std::string& text, int& caption)
+{
+    const int id = c.add(UIWidgetType::Button, parent, name);
+    c.at(id).sizeY = 48.0f;
+    for (const char* p : { "Normal Color", "Hovered Color", "Pressed Color" }) color(c, id, p, kNone);
+    auto& fx = c.at(id).stateEffects;
+    fx[static_cast<int>(UIEffectState::Hovered)].tint    = { 1.0f, 0.90f, 0.60f, 0.22f };
+    fx[static_cast<int>(UIEffectState::Pressed)].offsetY = 2.0f;
+    fx[static_cast<int>(UIEffectState::Pressed)].tint    = { 0.0f, 0.0f, 0.0f, 0.20f };
+    fx[static_cast<int>(UIEffectState::Focused)].tint    = kGameFocus;
+    fx[static_cast<int>(UIEffectState::Focused)].scale   = 1.03f;
+    sliced(c, id, "Plaque", GameArt::kPlaque, GameArt::kPlaqueSlice);
+    caption = gameText(c, id, "Caption", text, 22.0f, kGold);
+    c.fill(caption);
+    c.whole(caption, "Align H", 1); c.whole(caption, "Align V", 1);
+    c.at(caption).hitTestable = false;
+    return id;
+}
+
+// A bar in a bronze frame and an optional number on it. Small on purpose: it
+// is a HUD piece and equally the plate of a World Widget component over an
+// enemy's head.
 Comp healthBar()
 {
-    Comp c(200.0f, 20.0f);
+    Comp c(220.0f, 26.0f);
     const int bar = c.add(UIWidgetType::ProgressBar, 0, "Bar");
-    c.fill(bar);
+    c.fill(bar, 4.0f, 4.0f, 4.0f, 4.0f);
     c.num(bar, "Value", 0.75f);
-    c.role(bar, "Back Color", UIThemeRole::Border);
-    c.role(bar, "Fill Color", UIThemeRole::Error);
-    c.at(bar).cornerRadius = glm::vec4(4.0f);
+    color(c, bar, "Back Color", { 0.10f, 0.04f, 0.03f, 0.90f });
+    color(c, bar, "Fill Color", kBlood);
+    c.at(bar).cornerRadius = glm::vec4(2.0f);
+    sliced(c, 0, "Frame", GameArt::kFrame, GameArt::kFrameSlice, false);
 
-    const int label = gameText(c, 0, "Label", "75 / 100", 13.0f, UIThemeRole::Text);
+    const int label = gameText(c, 0, "Label", "75 / 100", 15.0f, kGold);
     c.fill(label);
     c.whole(label, "Align H", 1); c.whole(label, "Align V", 1);
     c.at(label).hitTestable = false;
     c.at(label).visible = false;
 
-    c.t.description = "A health bar: a fill from 0 to 1 and an optional number on it. "
+    c.t.description = "A health bar in a bronze frame: a fill from 0 to 1 and an optional number on it. "
                       "Works on a HUD and as the widget of a World Widget component.";
     c.param("Value", bar, "Value",
             "How full, from 0 to 1. Health divided by maximum health.");
@@ -922,7 +963,6 @@ Comp healthBar()
     c.param("Back Color", bar, "Back Color", "What shows where the bar is empty.");
     c.param("Label", label, "Text", "The number on the bar, e.g. \"75 / 100\".");
     c.param("Show Label", label, "Visible", "Whether the number is drawn. Off by default.");
-    c.bake();
     return c;
 }
 
@@ -931,43 +971,44 @@ Comp healthBar()
 // line comes next is the game's dialogue system's business.
 Comp dialogueBox(HorizonCode::Graph& graphOut)
 {
-    Comp c(720.0f, 180.0f);
-    const int card = c.add(UIWidgetType::Panel, 0, "Card");
+    Comp c(720.0f, 190.0f);
+    const int card = sheet(c, 0, "Card");
     c.fill(card);
-    plate(c, card, 8.0f);
 
-    const int speaker = gameText(c, card, "Speaker", "Speaker", 20.0f, UIThemeRole::Accent);
-    c.strip(speaker, 14.0f, 26.0f, 22.0f, 22.0f);
+    const int speaker = gameText(c, card, "Speaker", "Speaker", 24.0f, kRubric, true);
+    c.strip(speaker, 20.0f, 30.0f, 34.0f, 34.0f);
+    rule(c, card, 52.0f, 30.0f);
 
-    const int line = gameText(c, card, "Line", "What they say goes here.", 17.0f, UIThemeRole::Text);
-    c.fill(line, 22.0f, 48.0f, 22.0f, 44.0f);
+    const int line = gameText(c, card, "Line", "What they say goes here.", 20.0f, kInk);
+    c.fill(line, 34.0f, 70.0f, 34.0f, 50.0f);
     c.flag(line, "WordWrap", true);
 
     const int hint = c.add(UIWidgetType::HorizontalBox, card, "Hint");
     { UIElement& e = c.at(hint);
       uiSetAnchorPreset(e, 11);            // whole bottom side
-      uiSetAnchorInsetsX(e, 22.0f, 22.0f);
-      e.pivotY = 1.0f; e.posY = -12.0f; e.sizeY = 24.0f; }
+      uiSetAnchorInsetsX(e, 34.0f, 34.0f);
+      e.pivotY = 1.0f; e.posY = -20.0f; e.sizeY = 24.0f; }
     c.num(hint, "Padding", 0.0f);
     c.num(hint, "Spacing", 8.0f);
     const int gap = c.add(UIWidgetType::Spacer, hint, "Gap");
     c.at(gap).slotFill = 1.0f;
     const int key = c.add(UIWidgetType::InputGlyph, hint, "Key");
-    c.num(key, "FontSize", 13.0f);
+    c.num(key, "FontSize", 14.0f);
+    color(c, key, "Color", kWood);
+    color(c, key, "Text Color", kGold);
     // Hidden until it is told which action: a keycap reading "?" is a bug report.
     c.at(key).visible = false;
-    const int cont = gameText(c, hint, "Continue", "Continue", 14.0f, UIThemeRole::MutedText);
-    c.at(cont).sizeX = 80.0f;
+    const int cont = gameText(c, hint, "Continue", "Continue", 17.0f, kInkSoft);
+    c.at(cont).sizeX = 90.0f;
     c.whole(cont, "Align V", 1);
 
     // Last, so it lies over everything: the whole box is the button.
     const int advance = c.add(UIWidgetType::Button, card, "Advance");
     c.fill(advance);
-    for (const char* p : { "Normal Color", "Hovered Color", "Pressed Color" })
-        color(c, advance, p, { 0.0f, 0.0f, 0.0f, 0.0f });
+    for (const char* p : { "Normal Color", "Hovered Color", "Pressed Color" }) color(c, advance, p, kNone);
     c.t.startFocus = advance;
 
-    c.t.description = "A dialogue box: the speaker's name, the line, and a hint how to continue. "
+    c.t.description = "A dialogue box on parchment: the speaker's name, the line, and a hint how to continue. "
                       "Emits \"Advanced\" on a click or the accept button; it shows no next line itself.";
     c.param("Speaker", speaker, "Text", "Who is talking.");
     c.param("Text", line, "Text", "The line. Wraps on its own.");
@@ -979,11 +1020,10 @@ Comp dialogueBox(HorizonCode::Graph& graphOut)
     c.param("Show Hint", hint, "Visible", "Off for a line the player cannot skip.");
 
     emitOnClick(graphOut, advance, "Advanced", 0.0f, false);
-    c.bake();
     return c;
 }
 
-// The dimmed screen and the card in its middle that the two full-screen
+// The darkened screen and the sheet in its middle that the two full-screen
 // blocks share. Inside a Safe Area: a notch or a TV's overscan must not eat a button.
 int gameScreenCard(Comp& c, float w, float h, const std::string& titleText, int& title)
 {
@@ -992,14 +1032,14 @@ int gameScreenCard(Comp& c, float w, float h, const std::string& titleText, int&
     color(c, dim, "Color", kGameDim);
     const int safe = c.add(UIWidgetType::SafeArea, dim, "Safe");
     c.fill(safe);
-    const int card = c.add(UIWidgetType::Panel, safe, "Card");
+    const int card = sheet(c, safe, "Card");
     { UIElement& e = c.at(card);
       uiSetAnchorPreset(e, 5);             // the middle
       e.pivotX = e.pivotY = 0.5f; e.posX = e.posY = 0.0f; e.sizeX = w; e.sizeY = h; }
-    plate(c, card, 10.0f);
-    title = gameText(c, card, "Title", titleText, 28.0f, UIThemeRole::Text);
-    c.strip(title, 22.0f, 36.0f, 28.0f, 28.0f);
+    title = gameText(c, card, "Title", titleText, 34.0f, kInk, true);
+    c.strip(title, 26.0f, 42.0f, 34.0f, 34.0f);
     c.whole(title, "Align H", 1);
+    rule(c, card, 72.0f, 60.0f);
     return card;
 }
 
@@ -1009,21 +1049,21 @@ Comp pauseMenu(HorizonCode::Graph& graphOut)
 {
     Comp c(1280.0f, 720.0f);
     int title = 0;
-    const int card = gameScreenCard(c, 360.0f, 270.0f, "Paused", title);
+    const int card = gameScreenCard(c, 400.0f, 330.0f, "Paused", title);
 
     const int box = c.add(UIWidgetType::VerticalBox, card, "Buttons");
-    c.fill(box, 28.0f, 80.0f, 28.0f, 28.0f);
+    c.fill(box, 50.0f, 104.0f, 50.0f, 44.0f);
     c.num(box, "Padding", 0.0f);
-    c.num(box, "Spacing", 12.0f);
+    c.num(box, "Spacing", 14.0f);
     int resumeCap = 0, settingsCap = 0, quitCap = 0;
     const int resume   = gameButton(c, box, "Resume", "Resume", resumeCap);
     const int settings = gameButton(c, box, "Settings", "Settings", settingsCap);
     const int quit     = gameButton(c, box, "Quit", "Quit", quitCap);
     c.t.startFocus = resume;
 
-    c.t.description = "A pause menu: Resume, Settings, Quit on a dimmed screen. Show it modal. "
-                      "It emits \"Resumed\" (and hides), \"SettingsRequested\" and \"QuitRequested\"; "
-                      "pausing and quitting are the game's to do.";
+    c.t.description = "A pause menu: Resume, Settings, Quit on a sheet of parchment over the darkened game. "
+                      "Show it modal. It emits \"Resumed\" (and hides), \"SettingsRequested\" and "
+                      "\"QuitRequested\"; pausing and quitting are the game's to do.";
     c.param("Title", title, "Text", "The heading. \"Paused\".");
     c.param("Resume Label", resumeCap, "Text", "What the first button says.");
     c.param("Settings Label", settingsCap, "Text", "What the second button says.");
@@ -1033,7 +1073,6 @@ Comp pauseMenu(HorizonCode::Graph& graphOut)
     emitOnClick(graphOut, resume,   "Resumed",           0.0f,   true);
     emitOnClick(graphOut, settings, "SettingsRequested", 200.0f, false);
     emitOnClick(graphOut, quit,     "QuitRequested",     400.0f, false);
-    c.bake();
     return c;
 }
 
@@ -1044,10 +1083,10 @@ Comp settingsPage(HorizonCode::Graph& graphOut)
 {
     Comp c(1280.0f, 720.0f);
     int title = 0;
-    const int card = gameScreenCard(c, 560.0f, 430.0f, "Settings", title);
+    const int card = gameScreenCard(c, 600.0f, 480.0f, "Settings", title);
 
     const int rows = c.add(UIWidgetType::VerticalBox, card, "Rows");
-    c.fill(rows, 28.0f, 80.0f, 28.0f, 88.0f);
+    c.fill(rows, 54.0f, 104.0f, 54.0f, 110.0f);
     c.num(rows, "Padding", 0.0f);
     c.num(rows, "Spacing", 8.0f);
     auto row = [&](const char* rowName, const char* labelText, UIWidgetType type, const char* controlName)
@@ -1056,7 +1095,7 @@ Comp settingsPage(HorizonCode::Graph& graphOut)
         c.at(line).sizeY = 40.0f;
         c.num(line, "Padding", 0.0f);
         c.num(line, "Spacing", 12.0f);
-        const int label = gameText(c, line, "Label", labelText, 17.0f, UIThemeRole::Text);
+        const int label = gameText(c, line, "Label", labelText, 21.0f, kInk);
         c.at(label).sizeX = 190.0f;
         c.whole(label, "Align V", 1);
         const int control = c.add(type, line, controlName);
@@ -1068,20 +1107,20 @@ Comp settingsPage(HorizonCode::Graph& graphOut)
     {
         const int s = row(rowName, labelText, UIWidgetType::Slider, name);
         c.num(s, "Value", 0.8f);
-        c.role(s, "Track Color", UIThemeRole::Border);
-        c.role(s, "Fill Color", UIThemeRole::Accent);
-        c.role(s, "Handle Color", UIThemeRole::Text);
+        color(c, s, "Track Color", { 0.30f, 0.20f, 0.10f, 0.45f });
+        color(c, s, "Fill Color", kBronze);
+        color(c, s, "Handle Color", kRubric);
         return s;
     };
+    // A box with a tick, not a switch: a switch is a phone's idea.
     auto toggle = [&](const char* rowName, const char* labelText, const char* name, bool on)
     {
         const int t = row(rowName, labelText, UIWidgetType::CheckBox, name);
         c.str(t, "Label", "");
-        c.flag(t, "Switch", true);
         c.flag(t, "Checked", on);
-        c.role(t, "Box Color", UIThemeRole::Background);
-        c.role(t, "Check Color", UIThemeRole::Accent);
-        c.role(t, "Text Color", UIThemeRole::Text);
+        color(c, t, "Box Color", kWood);
+        color(c, t, "Check Color", kGold);
+        color(c, t, "Text Color", kInk);
         return t;
     };
     const int master     = slider("Master Row", "Master Volume", "MasterVolume");
@@ -1094,35 +1133,37 @@ Comp settingsPage(HorizonCode::Graph& graphOut)
     opts.list = { "Low", "Medium", "High", "Ultra" };
     c.prop(quality, "Options", opts);
     c.whole(quality, "Selected Index", 2);
-    c.role(quality, "Back Color", UIThemeRole::Background);
-    c.role(quality, "Text Color", UIThemeRole::Text);
-    c.role(quality, "Highlight Color", UIThemeRole::Accent);
-    c.at(quality).cornerRadius = glm::vec4(6.0f);
+    color(c, quality, "Back Color", kWood);
+    color(c, quality, "Text Color", kGold);
+    color(c, quality, "Highlight Color", kBronze);
+    c.str(quality, "Font", GameArt::kFont);
+    c.num(quality, "FontSize", 19.0f);
+    c.at(quality).cornerRadius = glm::vec4(4.0f);
     c.t.startFocus = master;
 
     const int buttons = c.add(UIWidgetType::HorizontalBox, card, "Buttons");
     { UIElement& e = c.at(buttons);
       uiSetAnchorPreset(e, 11);            // whole bottom side
-      uiSetAnchorInsetsX(e, 28.0f, 28.0f);
-      e.pivotY = 1.0f; e.posY = -24.0f; e.sizeY = 46.0f; }
+      uiSetAnchorInsetsX(e, 54.0f, 54.0f);
+      e.pivotY = 1.0f; e.posY = -44.0f; e.sizeY = 48.0f; }
     c.num(buttons, "Padding", 0.0f);
-    c.num(buttons, "Spacing", 10.0f);
+    c.num(buttons, "Spacing", 12.0f);
     const int gap = c.add(UIWidgetType::Spacer, buttons, "Gap");
     c.at(gap).slotFill = 1.0f;
     int backCap = 0, applyCap = 0;
     const int back  = gameButton(c, buttons, "Back", "Back", backCap);
-    c.at(back).sizeX = 130.0f;
-    const int apply = gameButton(c, buttons, "Apply", "Apply", applyCap, true);
-    c.at(apply).sizeX = 130.0f;
+    c.at(back).sizeX = 140.0f;
+    const int apply = gameButton(c, buttons, "Apply", "Apply", applyCap);
+    c.at(apply).sizeX = 140.0f;
 
-    c.t.description = "A settings page: master and music volume, fullscreen, VSync, quality. "
+    c.t.description = "A settings page on parchment: master and music volume, fullscreen, VSync, quality. "
                       "Emits \"Applied\" and \"Closed\" (and hides on Back). Read the controls by name "
                       "(MasterVolume, MusicVolume, Fullscreen, VSync, Quality) and hand the values to Settings.";
     c.param("Title", title, "Text", "The heading.");
     c.param("Master Volume", master, "Value", "Where the first slider starts, 0 to 1.");
     c.param("Music Volume", music, "Value", "Where the second slider starts, 0 to 1.");
-    c.param("Fullscreen", fullscreen, "Checked", "Whether the switch starts on.");
-    c.param("VSync", vsync, "Checked", "Whether the switch starts on.");
+    c.param("Fullscreen", fullscreen, "Checked", "Whether the box starts ticked.");
+    c.param("VSync", vsync, "Checked", "Whether the box starts ticked.");
     c.param("Quality Options", quality, "Options", "The quality levels, one per line.");
     c.param("Quality", quality, "Selected Index", "Which level is picked to start with, counting from zero.");
     c.param("Apply Label", applyCap, "Text", "What the accepting button says.");
@@ -1130,20 +1171,17 @@ Comp settingsPage(HorizonCode::Graph& graphOut)
 
     emitOnClick(graphOut, apply, "Applied", 0.0f,   false);
     emitOnClick(graphOut, back,  "Closed",  200.0f, true);
-    c.bake();
     return c;
 }
 
-// One square of an inventory: an icon, a count, a frame when it is the chosen one.
+// One place in a pack: an icon, a count, a frame when it is the chosen one.
 Comp inventorySlot()
 {
     Comp c(64.0f, 64.0f);
     const int slot = c.add(UIWidgetType::Panel, 0, "Slot");
     c.fill(slot);
-    c.role(slot, "Color", UIThemeRole::Background);
-    c.at(slot).cornerRadius = glm::vec4(6.0f);
-    c.at(slot).borderWidth = 1.0f;
-    c.role(slot, "Border Color", UIThemeRole::Border);
+    color(c, slot, "Color", kNone);
+    sliced(c, slot, "Recess", GameArt::kSlot, GameArt::kSlotSlice);
 
     const int icon = c.add(UIWidgetType::Image, slot, "Icon");
     c.fill(icon, 8.0f, 8.0f, 8.0f, 8.0f);
@@ -1151,17 +1189,17 @@ Comp inventorySlot()
     // An image without a picture is a white square: hidden until it has one.
     c.at(icon).visible = false;
 
-    const int count = gameText(c, slot, "Count", "", 13.0f, UIThemeRole::Text);
-    c.fill(count, 4.0f, 4.0f, 6.0f, 3.0f);
+    const int count = gameText(c, slot, "Count", "", 15.0f, kGold);
+    c.fill(count, 4.0f, 4.0f, 8.0f, 5.0f);
     c.whole(count, "Align H", 2); c.whole(count, "Align V", 2);   // bottom right
     c.at(count).hitTestable = false;
 
     const int chosen = c.add(UIWidgetType::Panel, slot, "Selected");
     c.fill(chosen);
-    color(c, chosen, "Color", { 0.0f, 0.0f, 0.0f, 0.0f });
+    color(c, chosen, "Color", kNone);
     c.at(chosen).cornerRadius = glm::vec4(6.0f);
     c.at(chosen).borderWidth = 2.0f;
-    c.role(chosen, "Border Color", UIThemeRole::Accent);
+    color(c, chosen, "Border Color", kGold);
     c.at(chosen).hitTestable = false;
     c.at(chosen).visible = false;
 
@@ -1171,7 +1209,6 @@ Comp inventorySlot()
     c.param("Show Icon", icon, "Visible", "On for a slot that holds something.");
     c.param("Count", count, "Text", "How many, in the corner. Empty for a single item.");
     c.param("Selected", chosen, "Visible", "The frame around the chosen slot.");
-    c.bake();
     return c;
 }
 
@@ -1181,16 +1218,17 @@ Comp inventorySlot()
 Comp inventoryGrid()
 {
     constexpr int   kCols = 5, kRows = 4;
-    constexpr float kSlot = 64.0f, kGap = 8.0f, kPad = 14.0f, kTitle = 44.0f;
+    constexpr float kSlot = 64.0f, kGap = 8.0f, kPad = 30.0f, kTitle = 78.0f;
     const float w = kPad * 2.0f + kCols * kSlot + (kCols - 1) * kGap;
     const float h = kTitle + kPad + kRows * kSlot + (kRows - 1) * kGap;
     Comp c(w, h);
-    const int card = c.add(UIWidgetType::Panel, 0, "Card");
+    const int card = sheet(c, 0, "Card");
     c.fill(card);
-    plate(c, card, 10.0f);
 
-    const int title = gameText(c, card, "Title", "Inventory", 20.0f, UIThemeRole::Text);
-    c.strip(title, 12.0f, 26.0f, kPad, kPad);
+    const int title = gameText(c, card, "Title", "Inventory", 26.0f, kInk, true);
+    c.strip(title, 22.0f, 32.0f, kPad, kPad);
+    c.whole(title, "Align H", 1);
+    rule(c, card, 56.0f, 40.0f);
 
     const int grid = c.add(UIWidgetType::WrapBox, card, "Slots");
     c.fill(grid, kPad, kTitle, kPad, kPad);
@@ -1205,11 +1243,10 @@ Comp inventoryGrid()
         c.at(ref).sizeX = kSlot; c.at(ref).sizeY = kSlot;
     }
 
-    c.t.description = "An inventory: twenty Inventory Slot components, five across, under a title. "
+    c.t.description = "An inventory: twenty Inventory Slot components, five across, on parchment under a title. "
                       "The slots are named \"Slot 1\" to \"Slot 20\".";
     c.param("Title", title, "Text", "The heading. \"Inventory\", \"Chest\", \"Shop\".");
     c.param("Show Title", title, "Visible", "Off for a bare grid.");
-    c.bake();
     return c;
 }
 
@@ -1227,6 +1264,11 @@ int main(int argc, char** argv)
     std::filesystem::create_directories(outDir, ec);
 
     ContentManager cm(outDir);
+
+    // What the game blocks are dressed in. <out-dir> is EngineContent/Widgets,
+    // so the art lands in EngineContent/UI and the fonts come from EditorDeps/Fonts.
+    const std::filesystem::path engineContent = std::filesystem::absolute(outDir).lexically_normal().parent_path();
+    const bool artOk = GameArt::write(engineContent, engineContent.parent_path() / "Fonts");
 
     HorizonCode::Graph dialogLogic, dialogueLogic, pauseLogic, settingsLogic;
     struct Entry { const char* name; Comp comp; const HorizonCode::Graph* graph; };
@@ -1291,5 +1333,5 @@ int main(int argc, char** argv)
 
     std::printf("widget_gen: wrote %d/%zu components to %s\n",
                 ok, entries.size(), outDir.c_str());
-    return ok == static_cast<int>(entries.size()) ? 0 : 1;
+    return ok == static_cast<int>(entries.size()) && artOk ? 0 : 1;
 }

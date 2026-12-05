@@ -162,6 +162,7 @@ target_include_directories(mesh_gen PRIVATE ${CMAKE_SOURCE_DIR}/src/HE_Core/incl
 # library is precisely what has to stay reviewable — every project inherits it.
 add_executable(widget_gen
     src/WidgetGen/main.cpp
+    src/WidgetGen/GameArt.cpp
 )
 target_link_libraries(widget_gen PRIVATE HorizonCore)
 target_include_directories(widget_gen PRIVATE ${CMAKE_SOURCE_DIR}/src/HE_Core/include)

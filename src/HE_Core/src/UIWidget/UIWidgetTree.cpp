@@ -3191,8 +3191,14 @@ std::vector<UIContrastFinding> uiCheckContrast(const UIWidgetTree& tree,
         const char* againstProp = nullptr;
         std::vector<const UIElement*> chain;
         int guard = 0;
+        // A PICTURE under the text: a textured Image drawn before it in the
+        // same parent, at any level on the way up (the parchment under a card's
+        // text). Its colours are in the texture, which this check cannot read,
+        // and measuring against whatever lies behind the picture would report
+        // a number about a place the text does not stand on. Not judged.
+        bool onPicture = false;
         for (const UIElement* c = &e;
-             c && guard++ <= static_cast<int>(tree.elements.size());)
+             c && !onPicture && guard++ <= static_cast<int>(tree.elements.size());)
         {
             if (const char* sp = surfacePropOf(*c))
             {
@@ -3203,8 +3209,16 @@ std::vector<UIContrastFinding> uiCheckContrast(const UIWidgetTree& tree,
                 // Opaque: nothing behind it can show through, so stop.
                 if (colorProp(*c, sp).a >= 0.999f) break;
             }
+            for (const auto& sp : tree.elements)
+            {
+                if (!sp || sp.get() == c) break;
+                if (sp->parentId == c->parentId && sp->type() == UIWidgetType::Image &&
+                    sp->visible && !sp->texture.empty())
+                { onPicture = true; break; }
+            }
             c = c->parentId != 0 ? tree.find(c->parentId) : nullptr;
         }
+        if (onPicture) continue;
         glm::vec4 back = backdrop;
         back.a = 1.0f;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)

@@ -10785,9 +10785,9 @@ void EditorApplication::dumpFrameHeadless()
 			e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
 			e.setProp("Widget", HE::UIPropValue::ofString(asset));
 		};
-		embed("Engine/Widgets/Game/HealthBar.hasset",     60.0f,  60.0f, 200.0f,  20.0f);
-		embed("Engine/Widgets/Game/DialogueBox.hasset",   60.0f, 480.0f, 720.0f, 180.0f);
-		embed("Engine/Widgets/Game/InventoryGrid.hasset", 840.0f, 60.0f, 380.0f, 346.0f);
+		embed("Engine/Widgets/Game/HealthBar.hasset",     60.0f,  60.0f, 220.0f,  26.0f);
+		embed("Engine/Widgets/Game/DialogueBox.hasset",   60.0f, 470.0f, 720.0f, 190.0f);
+		embed("Engine/Widgets/Game/InventoryGrid.hasset", 810.0f, 60.0f, 412.0f, 388.0f);
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;
 		wa.name = "__uiBlocksWitness";

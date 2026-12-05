@@ -14313,6 +14313,10 @@ TEST_CASE("Engine components: their colours belong to the theme, not to them")
     {
         if (entry.path().extension() != ".hasset") continue;
         const std::string file = std::filesystem::relative(entry.path(), dir).generic_string();
+        // The game blocks wear one fixed look on purpose (parchment, wood): a
+        // game's interface belongs to its world, and themes are an application
+        // feature. They are still held to the contrast check below.
+        if (file.rfind("Game/", 0) == 0) continue;
         CAPTURE(file);
         const UIWidgetAsset* asset = cm.getWidget(cm.loadAsset(file));
         REQUIRE(asset);
@@ -17004,6 +17008,25 @@ TEST_CASE("Contrast: a field's text stands on the field, a button's on the butto
 // The check exists to be RUN over what ships, not only over trees a test built.
 // This is the run: every component in the engine library, dressed by the
 // default theme, in both modes.
+TEST_CASE("Contrast: text over a picture is not judged against what lies behind the picture")
+{
+    HE::UIWidgetTree t;
+    const int card = t.add(HE::UIWidgetType::Panel);
+    t.find(card)->setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 0.0f, 0.0f }));
+    const int picture = t.add(HE::UIWidgetType::Image);
+    t.find(picture)->parentId = card;
+    const int text = t.add(HE::UIWidgetType::Text);
+    t.find(text)->parentId = card;
+    t.find(text)->setProp("Color", HE::UIPropValue::ofColor({ 0.1f, 0.1f, 0.1f, 1.0f }));
+
+    // Dark ink on a dark page, and no picture: a finding.
+    const glm::vec4 page(0.05f, 0.05f, 0.05f, 1.0f);
+    CHECK(HE::uiCheckContrast(t, page).size() == 1);
+    // The same ink on parchment: the check cannot see parchment and says nothing.
+    t.find(picture)->texture = "UI/Parchment.hasset";
+    CHECK(HE::uiCheckContrast(t, page).empty());
+}
+
 #ifdef HE_EDITOR_DEPS_DIR
 TEST_CASE("Contrast: every shipped component is legible in both modes")
 {
