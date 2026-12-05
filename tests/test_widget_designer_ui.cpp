@@ -2564,6 +2564,131 @@ TEST_CASE("widget designer: the arrow keys move the selection on the canvas, one
 	fs::remove_all(root, ec);
 }
 
+// ── Eye, padlock, search and the canvas menu (Thema 342) ─────────────────────
+TEST_CASE("ui shot: widget designer — hidden and locked rows, the search list, the canvas's right-click menu")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "HideLock342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const std::string rel = "UI/HideLock342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "HideLock342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "HideLock342.hasset").string() };
+	d.shoot("widget-designer-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+
+	// Canvas units → screen, as drawCanvas places them (fit scale, centred).
+	auto screenOf = [&](float cx, float cy)
+	{
+		ImVec2 p(0.0f, 0.0f);
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (std::strstr(w->Name, "##uiw_canvas"))
+			{
+				const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+				p = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + (cx - 640.0f) * s,
+				           (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + (cy - 360.0f) * s);
+			}
+		return p;
+	};
+	auto click = [&](const ImVec2& p, ImGuiMouseButton button = ImGuiMouseButton_Left)
+	{
+		io.AddMousePosEvent(p.x, p.y);
+		d.frame(false);
+		io.AddMouseButtonEvent(button, true);
+		d.frame(button == ImGuiMouseButton_Left);
+		io.AddMouseButtonEvent(button, false);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto selected = [&] { return UIEditorPanel::selectedElement(d.assetPath); };
+	const ImVec2 onStart = screenOf(640.0f, 488.0f);   // the Start button (4), over the Background (1)
+	const ImVec2 onPage  = screenOf(200.0f, 600.0f);   // only the Background there
+
+	click(onStart);
+	REQUIRE(selected() == 4);
+
+	// Locked: the click goes through to what lies under it.
+	UIEditorPanel::setDesignLocked(d.assetPath, 4, true);
+	click(onPage);
+	click(onStart);
+	CHECK(selected() == 1);
+	// …and with that hidden as well, to nothing at all. A hidden parent hides
+	// nothing here that is not its child: the page's elements are siblings.
+	UIEditorPanel::setDesignHidden(d.assetPath, 1, true);
+	click(onStart);
+	CHECK(selected() == 0);
+	click(onPage);
+	CHECK(selected() == 0);
+	// None of it is in the document.
+	{
+		const HE::UIWidgetTree* t = UIEditorPanel::liveTree(rel);
+		REQUIRE(t);
+		CHECK(t->find(1)->visible);
+		CHECK(t->find(1)->renderOpacity == doctest::Approx(1.0f));
+		CHECK_FALSE(UIEditorPanel::isDirtyByContentPath(rel));
+	}
+	d.shoot("widget-designer-hide-lock");
+
+	UIEditorPanel::setDesignLocked(d.assetPath, 4, false);
+	UIEditorPanel::setDesignHidden(d.assetPath, 1, false);
+
+	// A right click on an element that is not selected selects it and opens
+	// the menu; a right DRAG pans and opens nothing.
+	click(onPage);
+	REQUIRE(selected() == 1);
+	click(onStart, ImGuiMouseButton_Right);
+	CHECK(selected() == 4);
+	CHECK(ImGui::GetCurrentContext()->OpenPopupStack.Size == 1);
+	ImGui::GetCurrentContext()->OpenPopupStack.clear();   // dismissed
+	d.frame(false);
+	io.AddMousePosEvent(onPage.x, onPage.y);
+	d.frame(false);
+	io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+	d.frame(false);
+	for (int i = 1; i <= 5; ++i) { io.AddMousePosEvent(onPage.x + 8.0f * float(i), onPage.y); d.frame(false); }
+	io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+	d.frame(false);
+	d.frame(false);
+	CHECK(ImGui::GetCurrentContext()->OpenPopupStack.Size == 0);
+	CHECK(selected() == 4);
+
+	// The search box: a flat list of the hits, each still a row that selects.
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 4);
+	UIEditorPanel::setHierarchyFilter(d.assetPath, "LOG");
+	d.frame(false);
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 1);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Logo##hn2")));
+	CHECK(selected() == 2);
+	UIEditorPanel::setHierarchyFilter(d.assetPath, "text");   // by type: the Title
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 1);
+	UIEditorPanel::setHierarchyFilter(d.assetPath, "");
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 4);
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
 // ── The hierarchy column draws only the rows in view (EDT-1802) ──────────────
 // A page of a few hundred elements, scrolled into its middle, with a container
 // folded above the view: the clipped column must be the same picture as the one

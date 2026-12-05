@@ -298,55 +298,10 @@ namespace
             HE_LOG_ERROR(Editor, "%s", ("Editor: failed to save prefab " + relPath).c_str());
     }
 
-    // ── The eye and the padlock ──────────────────────────────────────────────
-    // Drawn from primitives rather than glyphs: the editor font has no eye or
-    // lock in it, and a shape drawn through GetColorU32 dims with the row the
-    // way a glyph would not. `min` is the top-left of a `size`×`size` box.
-    void drawEye(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool open)
-    {
-        const ImVec2 c(min.x + size * 0.5f, min.y + size * 0.5f);
-        const float  rx = size * 0.44f, ry = size * 0.27f;
-        const float  th = std::max(1.0f, size * 0.09f);
-        dl->AddEllipse(c, ImVec2(rx, ry), col, 0.0f, 0, th);
-        if (open)
-            dl->AddCircleFilled(c, size * 0.14f, col);
-        else
-            // Shut: a slash through it, corner to corner, the universal "not".
-            dl->AddLine(ImVec2(c.x - rx, c.y + ry), ImVec2(c.x + rx, c.y - ry), col, th);
-    }
-
-    void drawPadlock(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool locked)
-    {
-        const float th = std::max(1.0f, size * 0.09f);
-        const float w  = size * 0.56f;                 // body width
-        const float x0 = min.x + (size - w) * 0.5f, x1 = x0 + w;
-        const float y1 = min.y + size * 0.92f;         // body bottom
-        const float y0 = min.y + size * 0.50f;         // body top
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col, size * 0.08f);
-        // The shackle: an arc over the body when locked; when open it stands
-        // beside it, one leg lifted, so the two states read apart at a glance.
-        const float r  = w * 0.32f;
-        const float cx = locked ? (x0 + x1) * 0.5f : x1 - r * 0.15f;
-        const float cy = y0 - r * 0.15f;
-        dl->PathClear();
-        dl->PathArcTo(ImVec2(cx, cy), r, IM_PI, IM_PI * 2.0f, 12);
-        if (locked)
-        {
-            dl->PathLineTo(ImVec2(cx + r, y0));
-            dl->PathStroke(col, ImDrawFlags_None, th);
-            dl->PathLineTo(ImVec2(cx - r, cy));
-            dl->PathLineTo(ImVec2(cx - r, y0));
-            dl->PathStroke(col, ImDrawFlags_None, th);
-        }
-        else
-        {
-            dl->PathLineTo(ImVec2(cx + r, cy + r * 0.4f));
-            dl->PathStroke(col, ImDrawFlags_None, th);
-            dl->PathLineTo(ImVec2(cx - r, cy));
-            dl->PathLineTo(ImVec2(cx - r, y0));
-            dl->PathStroke(col, ImDrawFlags_None, th);
-        }
-    }
+    // The eye and the padlock themselves are EditorWidgets::drawEye / drawPadlock
+    // (shared with the widget designer's hierarchy).
+    using EditorWidgets::drawEye;
+    using EditorWidgets::drawPadlock;
 
     // ── Row furniture ────────────────────────────────────────────────────────
     // Everything below is drawn into the window's draw list on top of the row

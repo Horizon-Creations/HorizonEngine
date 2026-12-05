@@ -81,6 +81,14 @@ namespace UIEditorPanel
 	void setPreviewState(const std::string& assetPath, int state);
 	// The toolbar's Focus view for an open designer — what a click on it sets.
 	void setFocusPaths(const std::string& assetPath, bool on);
+	// The eye and the padlock of a hierarchy row, and the hierarchy's search
+	// box, for an open designer — what a click on each / typing sets. View
+	// state: none of it is saved with the widget.
+	void setDesignHidden(const std::string& assetPath, int elementId, bool hidden);
+	void setDesignLocked(const std::string& assetPath, int elementId, bool locked);
+	void setHierarchyFilter(const std::string& assetPath, const std::string& text);
+	// The primary selection of an open designer (0 = none).
+	int  selectedElement(const std::string& assetPath);
 	int  hierarchyRowsDrawn();
 
 }

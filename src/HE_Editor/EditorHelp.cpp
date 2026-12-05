@@ -6483,6 +6483,47 @@ namespace
 	  "point at it; one that names a property the new type lacks does nothing "
 	  "until you change it.",
 	  "", "ui#designer" },
+	{ "UI Hierarchy/Hidden In Designer", "Hidden In Designer",
+	  "Takes the selected widgets, and everything under them, off the canvas "
+	  "while you work: they are not drawn and cannot be clicked there, so what "
+	  "lies behind them can be reached. The layout does not change, and nothing "
+	  "about the widget does: this is not the Visible property, the game still "
+	  "shows them, and it is not saved with the widget. The same switch as the "
+	  "eye on a row.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Locked In Designer", "Locked In Designer",
+	  "Keeps the selected widgets, and everything under them, from being "
+	  "clicked, dragged, resized or moved with the arrow keys on the canvas; a "
+	  "click goes through to what is under them. They can still be selected in "
+	  "the hierarchy and edited in Details. A working aid like the eye: not "
+	  "saved with the widget, and the game knows nothing of it. The same switch "
+	  "as the padlock on a row.",
+	  "", "ui#designer" },
+	{ "ui.designer-hide", "Hide in the designer",
+	  "Click the eye to take this widget and its children off the canvas while "
+	  "you work, for instance a full-screen panel that covers what you want to "
+	  "reach. The layout stays as it is. It is not the Visible property: the "
+	  "game still shows the widget, and the eye is not saved with it.",
+	  "", "ui#designer" },
+	{ "ui.designer-lock", "Lock in the designer",
+	  "Click the padlock to keep this widget and its children from being "
+	  "clicked or moved on the canvas; clicks go through to what is under it. "
+	  "It can still be selected here and edited in Details. Not saved with the "
+	  "widget.",
+	  "", "ui#designer" },
+	{ "ui.hierarchy-search", "Search widgets",
+	  "Type part of a widget's name or of its type. While the box holds text, "
+	  "the tree below is a flat list of the widgets that match; clear it to get "
+	  "the tree back. Rows of the list select, open the menu and carry the eye "
+	  "and the padlock as usual, but cannot be dragged.",
+	  "", "ui#designer" },
+	{ "ui.designer-canvas-menu", "The canvas's right-click menu",
+	  "A right click on a widget on the canvas opens the same menu as a right "
+	  "click on its row: copy, cut, paste, duplicate, wrap in a container, "
+	  "change the type, hide, lock and delete. On a widget outside the "
+	  "selection it selects that one first. Dragging with the right button "
+	  "still pans the view.",
+	  "", "ui#designer" },
 	{ "ui.designer-nudge", "Moving the selection with the arrow keys",
 	  "With the canvas clicked, the arrow keys move the selection by one unit, "
 	  "and by ten with Shift held. Holding a key repeats, and the whole hold is "

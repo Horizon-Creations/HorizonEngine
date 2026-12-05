@@ -3,6 +3,7 @@
 #include <imgui_internal.h>
 #include <Types/TypeRegistry.h>
 #include "EditorToolbar.h"   // shared toolbar strip
+#include "EditorTheme.h"     // the accent a hidden / locked row's mark is drawn in
 #include "EditorInput.h"           // trackpadActive — swipe pans, pinch (Ctrl/Cmd+scroll) zooms
 #include "EditorSettingsPanel.h"   // widgetRunPreConstruct — Preferences ▸ Panels ▸ Widgets
 
@@ -221,6 +222,19 @@ struct State
 	bool   canvasFocused = false;
 	// A held arrow key is one undo step: committed when the keys are up again.
 	bool   nudgePending = false;
+
+	// ── Hidden and locked IN THE DESIGNER (the eye and padlock on a row) ─────
+	// Working aids, like a layer's eye in a paint program: a hidden element is
+	// not drawn on the canvas and cannot be clicked there, a locked one is
+	// drawn but cannot be clicked, dragged or nudged. Both reach down to the
+	// children. View state: not saved with the widget, not in undo, and
+	// nothing the running game ever sees (that is the Visible property).
+	std::vector<int> designHidden, designLocked;
+	// The hierarchy's search box. Non-empty = a flat list of the matches.
+	std::string hierarchyFilter;
+	// A right click on the canvas that was not a pan: open the element menu.
+	bool   rightPanned = false;
+	bool   openCanvasMenu = false;
 
 	// ── Pre Construct at design time (docs/widget-pre-construct-design.md §5) ─
 	// Whether it runs is Preferences ▸ Editor ▸ Panels ▸ Widgets (on by default,
@@ -740,16 +754,47 @@ void duplicateSelection(State& st)
 	if (!fresh.empty()) selectSet(st, fresh);
 }
 
+// ── Hidden / locked in the designer (State::designHidden, designLocked) ─────
+// Is `id`, or anything above it, in `ids`? The eye and the padlock reach down.
+bool designFlagged(const State& st, const std::vector<int>& ids, int id)
+{
+	if (ids.empty()) return false;
+	for (int guard = 0; id != 0 && guard < 256; ++guard)
+	{
+		if (std::find(ids.begin(), ids.end(), id) != ids.end()) return true;
+		const UIElement* e = st.tree.find(id);
+		id = e ? e->parentId : 0;
+	}
+	return false;
+}
+bool designHidden(const State& st, int id) { return designFlagged(st, st.designHidden, id); }
+bool designLocked(const State& st, int id) { return designFlagged(st, st.designLocked, id); }
+void designToggle(std::vector<int>& ids, int id)
+{
+	const auto it = std::find(ids.begin(), ids.end(), id);
+	if (it == ids.end()) ids.push_back(id);
+	else                 ids.erase(it);
+}
+// Once per frame: an id the tree no longer holds must not wait for the next
+// element that is given it (undo rewinds nextId).
+void pruneDesignFlags(State& st)
+{
+	for (std::vector<int>* ids : { &st.designHidden, &st.designLocked })
+		ids->erase(std::remove_if(ids->begin(), ids->end(),
+			[&](int id) { return !st.tree.find(id); }), ids->end());
+}
+
 // The arrow keys: every root of the selection that places itself, by (dx, dy)
 // of its own units. One placed by a layout box is skipped, as a drag skips it —
-// its position is a number nothing reads. True when anything moved.
+// its position is a number nothing reads — and so is a locked one. True when
+// anything moved.
 bool nudgeSelection(State& st, float dx, float dy)
 {
 	bool moved = false;
 	for (int id : HE::uiSelectionRoots(st.tree, selectionIds(st)))
 	{
 		UIElement* e = st.tree.find(id);
-		if (!e) continue;
+		if (!e || designLocked(st, id)) continue;
 		const UIElement* par = e->parentId != 0 ? st.tree.find(e->parentId) : nullptr;
 		if (par && par->laysOutChildren()) continue;
 		e->posX += dx;
@@ -1109,11 +1154,75 @@ void drawElementMenu(State& st, bool& structureEdit)
 		ImGui::EndMenu();
 	}
 	ImGui::Separator();
+	// The eye and the padlock of the rows, for the whole selection at once:
+	// every member takes the state the primary is switched to.
+	const auto flagItem = [&](const char* label, std::vector<int>& ids)
+	{
+		const bool on = any && std::find(ids.begin(), ids.end(), st.selected) != ids.end();
+		if (!EditorWidgets::menuItem(label, nullptr, on, any)) return;
+		for (int id : selectionIds(st))
+			if ((std::find(ids.begin(), ids.end(), id) != ids.end()) == on) designToggle(ids, id);
+	};
+	flagItem("Hidden In Designer", st.designHidden);
+	flagItem("Locked In Designer", st.designLocked);
+	ImGui::Separator();
 	if (EditorWidgets::dangerMenuItem("Delete", any))
 	{
 		deleteSelection(st);
 		structureEdit = true;
 	}
+}
+
+// The eye and the padlock at the right edge of a hierarchy row, over the row
+// (the Outliner's scheme: items of their own, so a click on one is not a click
+// on the row). An open eye and an open padlock only show while the pointer is
+// on the row (`hot`); a hidden or locked element keeps its mark, in the accent.
+// One a parent hides or locks shows the mark dimmed: the switch is up there.
+void drawHierarchyRowIcons(State& st, int id, const ImVec2& rowMin, const ImVec2& rowMax, bool hot)
+{
+	const float rowH = rowMax.y - rowMin.y;
+	const float sz = std::floor(rowH * 0.9f);   // a tree row is barely a line high
+	const float y  = std::floor(rowMin.y + (rowH - sz) * 0.5f);
+	const ImVec2 lockMin(rowMax.x - 4.0f - sz, y);
+	const ImVec2 eyeMin(lockMin.x - 3.0f - sz, y);
+	ImGuiWindow* win = ImGui::GetCurrentWindow();
+	ImDrawList* dl = win->DrawList;
+	ImGui::PushID(id);
+	const auto icon = [&](const char* idStr, const ImVec2& mn, std::vector<int>& ids, bool up,
+	                      const char* helpKey, bool eye)
+	{
+		const bool own = std::find(ids.begin(), ids.end(), id) != ids.end();
+		const ImRect bb(mn, ImVec2(mn.x + sz, mn.y + sz));
+		const ImGuiID iid = win->GetID(idStr);
+		if (!ImGui::ItemAdd(bb, iid)) return;
+		bool hovered = false, held = false;
+		const bool pressed = ImGui::ButtonBehavior(bb, iid, &hovered, &held);
+		if (own || up || hot || hovered)
+		{
+			const ImU32 col = hovered ? ImGui::GetColorU32(HE::Ed::Theme::AccentBright)
+			                : own     ? ImGui::GetColorU32(HE::Ed::Theme::Accent)
+			                          : ImGui::GetColorU32(HE::Ed::Theme::alpha(
+			                                ImGui::GetStyleColorVec4(ImGuiCol_Text), up ? 0.45f : 0.35f));
+			if (eye) EditorWidgets::drawEye(dl, bb.Min, sz, col, !(own || up));
+			else     EditorWidgets::drawPadlock(dl, bb.Min, sz, col, own || up);
+		}
+		EditorWidgets::helpForKey(helpKey);
+		if (pressed) designToggle(ids, id);
+	};
+	icon("##eye",  eyeMin,  st.designHidden, designHidden(st, id), "ui.designer-hide", true);
+	icon("##lock", lockMin, st.designLocked, designLocked(st, id), "ui.designer-lock", false);
+	ImGui::PopID();
+}
+
+// Does the hierarchy's search box keep this element? Name or type, any case.
+bool hierarchyMatches(const UIElement& e, const std::string& needleLower)
+{
+	const auto has = [&](std::string s)
+	{
+		for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+		return s.find(needleLower) != std::string::npos;
+	};
+	return has(e.name) || has(e.typeName());
 }
 
 void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIndex& index,
@@ -1148,13 +1257,16 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 	clip.measureFrom = ImGui::GetCursorScreenPos().y;
 	++s_hierarchyRowsDrawn;
 
+	// AllowOverlap: the eye and the padlock sit ON the row (drawHierarchyRowIcons).
 	ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
 	                           ImGuiTreeNodeFlags_SpanAvailWidth |
+	                           ImGuiTreeNodeFlags_AllowOverlap |
 	                           ImGuiTreeNodeFlags_DefaultOpen;
 	if (children.empty())      flags |= ImGuiTreeNodeFlags_Leaf;
 	if (isSelected(st, nodeId)) flags |= ImGuiTreeNodeFlags_Selected;
 
 	const bool open = ImGui::TreeNodeEx(hierarchyLabel(*n), flags);
+	const bool rowHot = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
 	// The row's box, taken while the tree node is still the last item: the three
 	// drop zones below are read out of it, and BeginDragDropSource submits no
 	// item of its own but the payload accept blocks do their own bookkeeping.
@@ -1276,6 +1388,9 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 		drawElementMenu(st, structureEdit);
 		ImGui::EndPopup();
 	}
+	// Last: the drag source, the drop target and the menu above all hang on
+	// the tree node as the last item.
+	drawHierarchyRowIcons(st, nodeId, rowMin, rowMax, rowHot);
 
 	if (open)
 	{
@@ -5377,6 +5492,11 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		// A copy: the theme resolves bound colours INTO the tree at runtime, and
 		// the document must keep what the author wrote (see g_previewTheme).
 		HE::UIWidgetTree page = st.tree;
+		// Hidden in the designer: gone from the picture (children with it — the
+		// opacity folds down), still there for the layout, so nothing around it
+		// moves. On the copy only; the document never hears of it.
+		for (int hid : st.designHidden)
+			if (UIElement* e = page.find(hid)) e->renderOpacity = 0.0f;
 		if (g_previewTheme) HE::uiApplyTheme(page, *g_previewTheme, g_previewMode);
 		HE::uiApplyAutoSize(page, layoutCanvas);
 		// The toolbar's State, on the selection: Disabled is the element's own
@@ -5439,6 +5559,9 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 	{
 		const UIElement& n = *ep;
 		if (!HE::uiElementEffectiveVisible(st.tree, n)) continue;
+		// Hidden in the designer: no aids, and nothing to click (topmostAt
+		// walks this list).
+		if (designHidden(st, n.id)) continue;
 		int depth = 0;
 		for (const UIElement* c = &n; c->parentId != 0 && depth < 255; ++depth)
 		{
@@ -5626,7 +5749,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		{
 			const bool hov = std::abs(mouse.x - hpos[i].x) <= hs + 2 &&
 			                 std::abs(mouse.y - hpos[i].y) <= hs + 2;
-			if (hov) hoveredHandle = i;
+			if (hov && !designLocked(st, sel->id)) hoveredHandle = i;   // locked: no resize
 			dl->AddRectFilled(ImVec2(hpos[i].x - hs, hpos[i].y - hs),
 			                  ImVec2(hpos[i].x + hs, hpos[i].y + hs),
 			                  hov ? IM_COL32(255, 210, 120, 255) : IM_COL32(255, 170, 40, 255));
@@ -5681,10 +5804,32 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			if (HE::uiElementClipRect(st.tree, *it->n, clip, layoutCanvas))
 				if (canvasPt.x < clip.x || canvasPt.x > clip.x + clip.w ||
 				    canvasPt.y < clip.y || canvasPt.y > clip.y + clip.h) continue;
+			// Locked in the designer: the click goes through to what is under it.
+			if (designLocked(st, it->n->id)) continue;
 			return it->n->id;
 		}
 		return 0;
 	};
+	// What a rubber band takes: not what is hidden or locked in the designer.
+	const auto bandable = [&](int id) { return !designHidden(st, id) && !designLocked(st, id); };
+
+	// ── Right click: the element menu ────────────────────────────────────────
+	// The right button also pans, so the menu opens on a release that did not
+	// travel. On an element outside the selection it selects that one first;
+	// on empty canvas it selects nothing (Paste is then all the menu offers).
+	// Only the request is recorded: the menu changes the tree, and it runs
+	// after this function, once the previews above have let go of it.
+	if (hovered && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) st.rightPanned = true;
+	if (ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+	{
+		if (hovered && !st.rightPanned)
+		{
+			const int top = topmostAt(toCanvas(mouse));
+			if (top == 0 || !isSelected(st, top)) selectOnly(st, top);
+			st.openCanvasMenu = true;
+		}
+		st.rightPanned = false;
+	}
 
 	if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 	{
@@ -5705,7 +5850,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			// number nothing reads. Re-ordering there is the hierarchy's job.
 			auto draggable = [&](const UIElement* n2)
 			{
-				if (!n2) return false;
+				if (!n2 || designLocked(st, n2->id)) return false;
 				const UIElement* par = n2->parentId != 0 ? st.tree.find(n2->parentId) : nullptr;
 				return !par || !par->laysOutChildren();
 			};
@@ -5833,7 +5978,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			const ImVec2 ca = toCanvas(a), cb = toCanvas(b);
 			const HE::UIWidgetRect box{ ca.x, ca.y, cb.x - ca.x, cb.y - ca.y };
 			for (int id : HE::uiElementsInside(st.tree, box, layoutCanvas))
-				if (const UIElement* m = st.tree.find(id))
+				if (const UIElement* m = bandable(id) ? st.tree.find(id) : nullptr)
 				{
 					const Rect mr = elementCanvasRect(st.tree, *m, layoutCanvas);
 					dl->AddRect(toScreen(mr.mn), toScreen(mr.mx), IM_COL32(255, 170, 40, 120), 0, 0, 1.0f);
@@ -6005,7 +6150,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 				const HE::UIWidgetRect box{ ca.x, ca.y, cb.x - ca.x, cb.y - ca.y };
 				std::vector<int> ids = st.marqueeAdd ? selectionIds(st) : std::vector<int>{};
 				for (int id : HE::uiElementsInside(st.tree, box, layoutCanvas))
-					if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+					if (bandable(id) && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
 				selectSet(st, ids);
 			}
 		}
@@ -7941,6 +8086,13 @@ void render(AppContext& ctx, const std::string& assetPath,
 			// anybody does. So the heading carries it.
 			EditorWidgets::helpMarker("ui.hierarchy-drop");
 			ImGui::Separator();
+			// Find an element by name or type. While something is typed the
+			// tree is a flat list of the hits (no drag and drop: a list of hits
+			// has no "between").
+			ImGui::SetNextItemWidth(-1.0f);
+			ImGui::InputTextWithHint("##uihierarchysearch", "Search widgets", &st.hierarchyFilter);
+			EditorWidgets::helpForKey("ui.hierarchy-search");
+			pruneDesignFlags(st);
 			ImGui::BeginChild("##uiw_tree", ImVec2(0.0f, 0.0f));
 
 			// Canvas root: select-none target + reparent-to-root drop target.
@@ -7972,6 +8124,44 @@ void render(AppContext& ctx, const std::string& assetPath,
 			}
 
 			bool structureEdit = false;
+			if (!st.hierarchyFilter.empty())
+			{
+				std::string needle = st.hierarchyFilter;
+				for (char& ch : needle) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+				// Ids first: a menu on one row may change the tree under the loop.
+				std::vector<int> hits;
+				for (const auto& ep : st.tree.elements)
+					if (ep && hierarchyMatches(*ep, needle)) hits.push_back(ep->id);
+				s_hierarchyRowsDrawn = 0;
+				for (int id : hits)
+				{
+					const UIElement* e = st.tree.find(id);
+					if (!e) continue;
+					++s_hierarchyRowsDrawn;
+					ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen |
+					                           ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_AllowOverlap;
+					if (isSelected(st, id)) flags |= ImGuiTreeNodeFlags_Selected;
+					ImGui::TreeNodeEx(hierarchyLabel(*e), flags);
+					const bool rowHot = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+					const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+					if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+					{
+						if (ImGui::GetIO().KeyShift) selectToggle(st, id);
+						else                         selectOnly(st, id);
+					}
+					char ctxId[24];
+					std::snprintf(ctxId, sizeof(ctxId), "##hctx%d", id);
+					if (ImGui::BeginPopupContextItem(ctxId))
+					{
+						if (!isSelected(st, id)) selectOnly(st, id);
+						drawElementMenu(st, structureEdit);
+						ImGui::EndPopup();
+					}
+					drawHierarchyRowIcons(st, id, rowMin, rowMax, rowHot);
+				}
+				if (hits.empty()) ImGui::TextDisabled("No widget matches.");
+			}
+			else
 			{
 				static HierarchyIndex s_index;
 				s_index.rebuild(st.tree);
@@ -8016,6 +8206,17 @@ void render(AppContext& ctx, const std::string& assetPath,
 				ImGuiChildFlags_Borders,
 				ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 			drawCanvas(st, ctx, ImGui::GetContentRegionAvail());
+			// The canvas's right-click menu, asked for inside drawCanvas and
+			// run here: it changes the tree, and by now nothing in that
+			// function holds on to it any more.
+			if (st.openCanvasMenu) { ImGui::OpenPopup("##uicanvasctx"); st.openCanvasMenu = false; }
+			if (ImGui::BeginPopup("##uicanvasctx"))
+			{
+				bool menuEdit = false;
+				drawElementMenu(st, menuEdit);
+				ImGui::EndPopup();
+				if (menuEdit) commitEdit(st, ctx);
+			}
 			ImGui::EndChild();
 			// The timeline's top edge: dragging it UP makes the strip taller.
 			PanelSize::timelineH = timelineH;
@@ -8230,6 +8431,29 @@ void setPreviewState(const std::string& assetPath, int state)
 void setFocusPaths(const std::string& assetPath, bool on)
 {
 	if (State* st = s_states.find(assetPath)) st->showFocusPaths = on;
+}
+void setDesignHidden(const std::string& assetPath, int elementId, bool hidden)
+{
+	State* st = s_states.find(assetPath);
+	if (st && (std::find(st->designHidden.begin(), st->designHidden.end(), elementId)
+	           != st->designHidden.end()) != hidden)
+		designToggle(st->designHidden, elementId);
+}
+void setDesignLocked(const std::string& assetPath, int elementId, bool locked)
+{
+	State* st = s_states.find(assetPath);
+	if (st && (std::find(st->designLocked.begin(), st->designLocked.end(), elementId)
+	           != st->designLocked.end()) != locked)
+		designToggle(st->designLocked, elementId);
+}
+void setHierarchyFilter(const std::string& assetPath, const std::string& text)
+{
+	if (State* st = s_states.find(assetPath)) st->hierarchyFilter = text;
+}
+int selectedElement(const std::string& assetPath)
+{
+	const State* st = s_states.find(assetPath);
+	return st ? st->selected : 0;
 }
 int  hierarchyRowsDrawn()             { return s_hierarchyRowsDrawn; }
 
