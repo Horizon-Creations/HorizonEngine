@@ -680,6 +680,11 @@ public:
     // How far Text Align moved a short single line to the right, as render()
     // last worked it out (0 = left, or the line fills the field).
     mutable float alignShiftPx = 0.0f;
+    // Text Align's share of the room a line leaves in the field (the field's
+    // width less the line's and the caret's): half for centre, all for right.
+    // One rule for render() and caretAtPoint, per line in a multiline field.
+    float alignShiftFor(float roomPx) const
+    { return (textAlign > 0 && roomPx > 0.0f) ? roomPx * (textAlign == 1 ? 0.5f : 1.0f) : 0.0f; }
     // …and downwards, for a multiline field. Same reasoning, same mutability.
     // Exposed through scrollOffsetPtr/maxScrollAmount below so the wheel and the
     // preview's state capture reach it through the machinery they already have

@@ -4761,8 +4761,8 @@ void EditorApplication::OnRender(float dt)
 			// Reflect the hovered element's cursor in the PIE viewport. ImGui owns
 			// the cursor in the editor, so route through ImGui::SetMouseCursor.
 			if (m_uiPointerValid && !m_playMouseCaptured)
-				ImGui::SetMouseCursor(EditorWidgets::mouseCursorForUI(
-					static_cast<int>(m_editorWorld->widgets().hoverCursor())));
+				EditorWidgets::setMouseCursorForUI(
+					static_cast<int>(m_editorWorld->widgets().hoverCursor()));
 
 			// Entity UI (canvas elements in the scene) runs BEHIND the widgets, so
 			// it is told the pointer is not there at all while a widget has it —

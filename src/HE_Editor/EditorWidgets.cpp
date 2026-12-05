@@ -335,7 +335,25 @@ ImGuiMouseCursor mouseCursorForUI(int uiCursor)
 		case HE::UICursor::Move:       return ImGuiMouseCursor_ResizeAll;
 		case HE::UICursor::No:         return ImGuiMouseCursor_NotAllowed;
 		case HE::UICursor::Wait:       return ImGuiMouseCursor_Wait;
+		case HE::UICursor::Crosshair:  return ImGuiMouseCursor_None;
 		default:                       return ImGuiMouseCursor_Arrow;
+	}
+}
+
+void setMouseCursorForUI(int uiCursor)
+{
+	ImGui::SetMouseCursor(mouseCursorForUI(uiCursor));
+	if (static_cast<HE::UICursor>(uiCursor) != HE::UICursor::Crosshair) return;
+	// The cross itself: white on a dark edge, so it reads on any picture.
+	const ImVec2 p = ImGui::GetIO().MousePos;
+	const float  r = 9.0f;
+	ImDrawList* dl = ImGui::GetForegroundDrawList();
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		const ImU32 col = pass == 0 ? IM_COL32(0, 0, 0, 200) : IM_COL32(255, 255, 255, 255);
+		const float th  = pass == 0 ? 3.0f : 1.0f;
+		dl->AddLine(ImVec2(p.x - r, p.y), ImVec2(p.x + r + 1.0f, p.y), col, th);
+		dl->AddLine(ImVec2(p.x, p.y - r), ImVec2(p.x, p.y + r + 1.0f), col, th);
 	}
 }
 

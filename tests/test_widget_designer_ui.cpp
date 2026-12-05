@@ -2597,6 +2597,7 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	}
 	REQUIRE(page.find(4));
 	page.find(4)->hoverCursor = HE::UICursor::Hand;   // the Start button
+	page.find(boxId)->hoverCursor = HE::UICursor::Crosshair;
 	const int nameId = page.add(HE::UIWidgetType::TextInput);
 	{
 		HE::UIElement& name = *page.find(nameId);
@@ -2840,6 +2841,10 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	};
 	CHECK(hover(0.0f, 128.0f) == ImGuiMouseCursor_Hand);
 	CHECK(hover(300.0f, 128.0f) == ImGuiMouseCursor_Arrow);
+	// A crosshair has no ImGui shape: the system cursor goes away and a cross
+	// is drawn at the pointer (see the picture).
+	CHECK(hover(0.0f, 220.0f) == ImGuiMouseCursor_None);
+	d.shoot("widget-designer-try-crosshair");
 
 	// While Try is on the editing panels are switched off: a hierarchy row
 	// takes no click.
@@ -2956,6 +2961,78 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		CHECK(UIEditorPanel::dragSpeedFor(*slider, "Thickness", lo, hi) == doctest::Approx(0.5f));
 		CHECK(lo >= hi);
 	}
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
+// Details → Surface → Corner Radius stops where the rounding stops: at half the
+// element's shorter side. The field is found the way a hand finds it — by
+// dragging the fields of the Details column far to the right, top to bottom,
+// until the radius moves — so this is the real control and not its formula.
+TEST_CASE("widget designer — the Corner Radius field ends at half the shorter side")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Radius342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const std::string rel = "UI/Radius342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "Radius342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "Radius342.hasset").string() };
+	ImGuiIO& io = ImGui::GetIO();
+	d.frame(false);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	REQUIRE(UIEditorPanel::selectedElement(d.assetPath) == 4);
+	REQUIRE(UIEditorPanel::liveTree(rel)->find(4)->hasSurfaceStyle());
+	d.frame(false);
+	REQUIRE(d.openSection("Surface"));
+	d.frame(false);
+	d.frame(false);
+
+	ImGuiWindow* details = nullptr;
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (!details && std::strstr(w->Name, "##uiw_details")) details = w;
+	REQUIRE(details);
+	INFO("details " << details->Name << " at " << details->Pos.x << "," << details->Pos.y
+	     << " size " << details->Size.x << "x" << details->Size.y);
+	auto radius = [&] { return UIEditorPanel::liveTree(rel)->find(4)->cornerRadius.x; };
+	const float authored = radius();
+	const float x = details->Pos.x + details->Size.x * 0.7f;
+	bool found = false;
+	for (float y = details->Pos.y + 8.0f; y < details->Pos.y + details->Size.y - 8.0f && !found; y += 9.0f)
+	{
+		io.AddMousePosEvent(x, y);
+		d.frame(false);
+		d.frame(true);
+		io.AddMousePosEvent(x + 40.0f, y);
+		d.frame(true);
+		io.AddMousePosEvent(x + 4000.0f, y);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+		found = radius() != authored;
+	}
+	d.shoot("widget-designer-radius-cap");
+	REQUIRE(found);
+	const HE::UIElement& e = *UIEditorPanel::liveTree(rel)->find(4);
+	const HE::UIWidgetRect r = HE::uiElementRect(*UIEditorPanel::liveTree(rel), e);
+	CHECK(radius() == doctest::Approx(std::min(r.w, r.h) * 0.5f));
 
 	UIEditorPanel::forget(d.assetPath);
 	fs::remove_all(root, ec);

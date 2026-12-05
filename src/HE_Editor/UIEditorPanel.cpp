@@ -377,6 +377,14 @@ HE::UIThemeMode    g_previewMode  = HE::UIThemeMode::Dark;
 // 0 = as authored, 1 = hovered, 2 = pressed, 3 = focused, 4 = disabled. A way
 // of looking, like the theme preview — nothing is written to the widget.
 // Read by emitTreeQuads; set by drawCanvas for the frame it draws.
+// The document whose page emitTreeQuads is drawing (its content path), while a
+// designer canvas draws: its elements get materials of their OWN for their
+// parameter values and state effects (WidgetManager::resolveElementAssets'
+// ownKey), so dragging a value rewrites one material instead of leaving one
+// behind per step. `g_ownReleases` are the documents closed since: forget() has
+// no content manager to unload from, the next canvas drawn does it.
+const std::string*       g_ownKeyDoc = nullptr;
+std::vector<std::string> g_ownReleases;
 int              g_stateKind = 0;
 std::vector<int> g_stateIds;
 
@@ -5133,7 +5141,12 @@ void emitTreeSpans(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCa
 				if (recentlyMissed(e.texture))  e.texture.clear();
 				if (recentlyMissed(e.font))     e.font.clear();
 				if (recentlyMissed(e.material)) e.material.clear();
-				const HE::UUID m = WidgetManager::resolveElementAssets(*ctx.contentManager, e);
+				// The page's own elements only: what it embeds is an asset as
+				// saved, whose values nobody drags here.
+				std::string ownKey;
+				if (depth == 0 && g_ownKeyDoc) ownKey = *g_ownKeyDoc + "#" + std::to_string(e.id);
+				const HE::UUID m = WidgetManager::resolveElementAssets(*ctx.contentManager, e,
+				                                                       ownKey.empty() ? nullptr : &ownKey);
 				if (m != HE::UUID{}) materials[e.id] = m;
 				if (!e.texture.empty()  && e.textureAssetId == HE::UUID{}) s_missedAt[e.texture]  = now;
 				if (!e.font.empty()     && e.fontAtlasKey == 0)            s_missedAt[e.font]     = now;
@@ -5738,7 +5751,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		            st.canvasFocused, ImGui::GetID("##uitrykeys"));
 		// The cursor the element under the pointer asks for, as in the game.
 		if (hovered || canvasHeld)
-			ImGui::SetMouseCursor(EditorWidgets::mouseCursorForUI(static_cast<int>(tr->wm.hoverCursor())));
+			EditorWidgets::setMouseCursorForUI(static_cast<int>(tr->wm.hoverCursor()));
 	}
 
 	// ── Wheel / swipe over the canvas ────────────────────────────────────────
@@ -5880,8 +5893,14 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		if (st.previewState == 4)
 			for (int sid : g_stateIds)
 				if (UIElement* e = page.find(sid)) e->enabled = false;
+		if (ctx.contentManager)
+			for (const std::string& closed : g_ownReleases)
+				WidgetManager::releaseOwnMaterials(*ctx.contentManager, closed + "#");
+		g_ownReleases.clear();
+		g_ownKeyDoc = &st.relPath;
 		emitTreeQuads(ctx, page, layoutCanvas, s * fb.x, s * fb.y, off, glm::vec4(0.0f),
 		              0, nullptr, nullptr, -1, quads);
+		g_ownKeyDoc = nullptr;
 		g_stateKind = 0;
 		g_stateIds.clear();
 		// One target per designer drawn this frame: two docked side by side
@@ -7828,7 +7847,11 @@ void appendSnapshots(AppContext& ctx, std::vector<HE::Ed::AssetSnapshotSource>& 
 		} });
 	});
 }
-void forget(const std::string& assetPath) { s_states.forget(assetPath); }
+void forget(const std::string& assetPath)
+{
+	if (const State* st = s_states.find(assetPath)) g_ownReleases.push_back(st->relPath);
+	s_states.forget(assetPath);
+}
 
 bool save(AppContext& ctx, const std::string& assetPath)
 {

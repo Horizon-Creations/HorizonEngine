@@ -6537,7 +6537,8 @@ namespace
 	  "graph runs. Nothing reaches the document; switching Try off shows the "
 	  "widget as authored again. The graph runs in the designer's sandbox: "
 	  "calls into the world, files or the network are refused and listed "
-	  "under the canvas. The pointer takes the cursor each element asks for. "
+	  "under the canvas. The pointer takes the cursor each element asks for (a "
+	  "crosshair is drawn at the pointer). "
 	  "While Try is on, everything that edits the widget is greyed out: the "
 	  "palette, the hierarchy, the timeline and Details. Dragging with the "
 	  "right mouse button still pans; a right click that does not move goes "
@@ -8057,8 +8058,8 @@ namespace
 	  "own (a text field's content, the label of a check box or radio button, tab "
 	  "and section captions, list headers, a toast) has a Left/Center/Right choice "
 	  "instead; Default is what that control has always done. In a text field it "
-	  "moves a line shorter than the field; a longer one scrolls as before, and a "
-	  "multi-line field stays on the left.",
+	  "moves a line shorter than the field; a longer one scrolls as before. A "
+	  "multi-line field aligns each of its lines by itself.",
 	  "", "ui#designer" },
 	{ "UI Widget/Slot Fill", "",
 	  "0 keeps the widget's own size along the box's axis. Above 0 it takes a "

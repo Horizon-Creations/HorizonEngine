@@ -612,9 +612,23 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    getestet; die übrigen Typen laufen durch dieselbe `emitText`, sind aber nicht einzeln angesehen.
    `test_selfupdate_apply` war einmal unter `-j4` rot (Marker-Datei fehlte), allein und im nächsten
    Gesamtlauf grün; nicht von diesem Thema berührt.
-   Nicht geprüft / bewusst offen: nichts davon im laufenden Editor von Hand bedient; Radius-Cap in
-   Details ohne eigenen Test (zwei Zeilen); Material-Parameter-Instanzen werden weiter nie freigegeben
-   (`shortcut:` in `WidgetManager.cpp`, Freigeben ohne Wissen, wer die UUID noch hält, wäre riskanter
-   als das Leck); der Fadenkreuz-Cursor hat in ImGui keine Form (bräuchte einen SDL-Cursor, headless
-   nicht prüfbar); `test_engine_api_direct` war einmal unter `-j4` rot und in drei weiteren Läufen
-   grün, Ursache unbekannt.
+   Nicht geprüft: nichts davon im laufenden Editor von Hand bedient.
+9. Rest aus Punkt 8 geschlossen (05.12.2026), weiter ohne Backend-Code:
+   * Material je Element im Designer: `WidgetManager::resolveElementAssets(content, e, ownKey)` hält
+     für ein Element mit `ownKey` (Designer: `<Dokument>#<Id>`, nur die eigenen Elemente der Seite)
+     EINE Parameter-Instanz und EIN Zustands-Effekt-Material unter `mem://ui-own/<key>/…` und
+     überschreibt sie bei geänderten Werten, statt je Wert eine neue anzulegen;
+     `releaseOwnMaterials` entlädt sie, der Designer ruft es beim nächsten gezeichneten Canvas nach
+     `forget()` (`g_ownReleases`, `UIEditorPanel.cpp`). Laufende Widgets teilen weiter nach Werten;
+     dort gibt es so viele wie die Widgets sagen. Test: 100 Werte = 1 Material, Freigabe, Neuaufbau.
+   * Text Align im mehrzeiligen Text Input: je Zeile (`UITextInput::alignShiftFor`, in `render` und
+     `caretAtPoint`). Test „Text Align: every type that offers it honours it" läuft über alle Typen.
+   * Fadenkreuz: `EditorWidgets::setMouseCursorForUI` blendet den Systemzeiger aus
+     (`ImGuiMouseCursor_None`) und zeichnet ein Kreuz am Zeiger; Try und Play-Viewport benutzen es.
+     Im Testbild gesehen; dass der Systemzeiger wirklich verschwindet, ist headless nicht prüfbar.
+   * Radius-Cap: Test „the Corner Radius field ends at half the shorter side" zieht das echte Feld.
+   * Die zwei „Flakes" (`test_selfupdate_apply`, `test_engine_api_direct`) waren derselbe Fehler:
+     macOS räumt den Temp-Ordner des Tests weg, den CMake nur beim Konfigurieren anlegt.
+     `tests/main.cpp` legt `TMPDIR`/`TMP`/`TEMP` jetzt beim Start an; mit gelöschtem Ordner grün.
+   Geprüft: `test_ui_widgets` + `test_widget_designer_ui` 507/507, `ctest -j4` 419/419, Audit 0.
+   Offen: Schritt 25 (Windows, NN-WS03) und die Bedienung von Hand im laufenden Editor.

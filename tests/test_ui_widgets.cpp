@@ -36,6 +36,7 @@
 #include <Diagnostics/Log.h>   // the circle guard is checked by what it does NOT say
 #include "../src/HE_Editor/UITimelineMath.h"   // header-only: the timeline's seconds ⇄ pixels
 #include <cmath>
+#include <map>
 #include <cstdio>
 #include <fstream>
 #include <algorithm>
@@ -8769,6 +8770,81 @@ TEST_CASE("Text Align: a control's own text takes left, centre or right")
     CHECK(field.caretAtPoint(field.alignShiftPx + 500.0f, 20.0f, 1.0f, 1.0f) == 3);
     CHECK(field.caretAtPoint(field.alignShiftPx + 1.0f, 20.0f, 1.0f, 1.0f) == 0);
     CHECK(field.caretAtPoint(1.0f, 20.0f, 1.0f, 1.0f) == 0);
+
+    // Several lines: each line goes to the right edge by itself, and a click
+    // on the second line finds its letters where they now are.
+    HE::UITextInput area;
+    area.multiline = true;
+    area.text = "ab\nabcdef";
+    auto lineRights = [&]
+    {
+        std::vector<UIRenderObject> q;
+        area.render({ 0.0f, 0.0f, 300.0f, 120.0f }, {}, {}, 1.0f, q);
+        std::map<long, float> byRow;   // glyph row (rounded baseline band) → right edge
+        float top = 1e9f;
+        for (const UIRenderObject& o : q) if (o.type == 2) top = std::min(top, o.position.y);
+        for (const UIRenderObject& o : q)
+            if (o.type == 2)
+            {
+                const long row = static_cast<long>(std::floor((o.position.y - top) / area.fontSize));
+                byRow[row] = std::max(byRow[row], o.position.x + o.size.x);
+            }
+        return byRow;
+    };
+    const std::map<long, float> leftRows = lineRights();
+    REQUIRE(leftRows.size() == 2);
+    area.textAlign = 2;
+    const std::map<long, float> rightRows = lineRights();
+    REQUIRE(rightRows.size() == 2);
+    CHECK(rightRows.begin()->second > leftRows.begin()->second + 100.0f);
+    CHECK(rightRows.begin()->second == doctest::Approx(rightRows.rbegin()->second).epsilon(0.02));
+    const float secondLineY = area.fontSize * 1.7f;
+    CHECK(area.caretAtPoint(1.0f, secondLineY, 1.0f, 1.0f) == 3);       // left of the line: its start
+    CHECK(area.caretAtPoint(5000.0f, secondLineY, 1.0f, 1.0f) == 9);    // right of it: its end
+    area.textAlign = 0;
+    lineRights();
+    const size_t mid = area.caretAtPoint(leftRows.rbegin()->second * 0.5f, secondLineY, 1.0f, 1.0f);
+    area.textAlign = 2;
+    lineRights();
+    // The same letters, moved: the old middle of the line is now left of it.
+    CHECK(mid > 3);
+    CHECK(area.caretAtPoint(leftRows.rbegin()->second * 0.5f, secondLineY, 1.0f, 1.0f) == 3);
+}
+
+// Every type that offers Text Align moves its text with it (a Tab Box's tab is
+// as wide as its label, so there is no room to move in), and a Date Picker's
+// day cells stay centred whatever it says.
+TEST_CASE("Text Align: every type that offers it honours it")
+{
+    int moved = 0;
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+    {
+        auto e = HE::makeUIElement(t);
+        bool offered = false;
+        for (const HE::UIPropDesc& d : e->allProperties()) offered |= d.name == "Text Align";
+        if (!offered) continue;
+        auto glyphs = [&]
+        {
+            std::vector<UIRenderObject> q, g;
+            e->render({ 0.0f, 0.0f, 600.0f, 300.0f }, {}, {}, 1.0f, q);
+            for (const UIRenderObject& o : q) if (o.type == 2) g.push_back(o);
+            return g;
+        };
+        e->textAlign = 0;
+        const std::vector<UIRenderObject> left = glyphs();
+        e->textAlign = 2;
+        const std::vector<UIRenderObject> right = glyphs();
+        if (left.empty()) continue;   // draws no text until it is given some
+        INFO(HE::uiWidgetTypeName(t));
+        REQUIRE(right.size() == left.size());
+        bool any = false;
+        for (size_t i = 0; i < left.size(); ++i) any |= right[i].position.x > left[i].position.x + 1.0f;
+        if (t != HE::UIWidgetType::TabBox) { CHECK(any); }
+        if (any) ++moved;
+        if (t == HE::UIWidgetType::DatePicker)
+            CHECK(right.back().position.x == doctest::Approx(left.back().position.x));
+    }
+    CHECK(moved >= 4);
 }
 
 // A base property that is not saved when it is at its default is a base property
@@ -21166,6 +21242,64 @@ TEST_CASE("Material parameters on an element: applied when the widget is created
     CHECK(v[0] == doctest::Approx(8.0f));
     REQUIRE(cm.getMaterialParam(mA, "Glow", v));
     CHECK(v[0] == doctest::Approx(1.0f));
+
+    // An element being EDITED (the designer's ownKey): one instance of its own,
+    // rewritten as the value is dragged, so a hundred steps leave no hundred
+    // materials behind; released by its key, and made again when asked for.
+    {
+        HE::UIPanel e;
+        e.material = matPath;
+        const std::string key = "UI/Doc.hasset#7";
+        const size_t before = cm.enumerateIds().size();
+        HE::UUID own{};
+        for (int step = 1; step <= 100; ++step)
+        {
+            e.materialParams = { { "Glow", { static_cast<float>(step), 0.0f, 0.0f, 0.0f } } };
+            const HE::UUID id = WidgetManager::resolveElementAssets(cm, e, &key);
+            REQUIRE(id != HE::UUID{});
+            if (step == 1) own = id;
+            CHECK(id == own);
+        }
+        CHECK(cm.enumerateIds().size() == before + 1);
+        CHECK(own != mA);
+        REQUIRE(cm.getMaterialParam(own, "Glow", v));
+        CHECK(v[0] == doctest::Approx(100.0f));
+        // Another parameter instead: the first one is the material's again.
+        e.materialParams = { { "Speed", { 2.0f, 0.0f, 0.0f, 0.0f } } };
+        CHECK(WidgetManager::resolveElementAssets(cm, e, &key) == own);
+        REQUIRE(cm.getMaterialParam(own, "Glow", v));
+        CHECK(v[0] == doctest::Approx(0.5f));
+        REQUIRE(cm.getMaterialParam(own, "Speed", v));
+        CHECK(v[0] == doctest::Approx(2.0f));
+        // The shared instance of the running widget is untouched by all this.
+        REQUIRE(cm.getMaterialParam(mA, "Glow", v));
+        CHECK(v[0] == doctest::Approx(1.0f));
+
+        WidgetManager::releaseOwnMaterials(cm, "UI/Doc.hasset#");
+        CHECK(cm.enumerateIds().size() == before);
+        CHECK(cm.getMaterial(own) == nullptr);
+        const HE::UUID again = WidgetManager::resolveElementAssets(cm, e, &key);
+        REQUIRE(cm.getMaterial(again) != nullptr);
+        REQUIRE(cm.getMaterialParam(again, "Speed", v));
+        CHECK(v[0] == doctest::Approx(2.0f));
+        WidgetManager::releaseOwnMaterials(cm, "UI/Doc.hasset#");
+
+        // The same for the state-effect material: one per element, however
+        // many values it went through.
+        HE::UIPanel fx;
+        const size_t beforeFx = cm.enumerateIds().size();
+        HE::UUID ownFx{};
+        for (int step = 1; step <= 5; ++step)
+        {
+            fx.stateEffects[1].glow.a = 0.1f * static_cast<float>(step);
+            const HE::UUID id = WidgetManager::resolveElementAssets(cm, fx, &key);
+            if (step == 1) { REQUIRE(id != HE::UUID{}); ownFx = id; }
+            CHECK(id == ownFx);
+        }
+        CHECK(cm.enumerateIds().size() == beforeFx + 1);
+        WidgetManager::releaseOwnMaterials(cm, "UI/Doc.hasset#");
+        CHECK(cm.enumerateIds().size() == beforeFx);
+    }
 }
 
 TEST_CASE("Wrap in a container: nothing moves on screen, the container takes the first one's place")

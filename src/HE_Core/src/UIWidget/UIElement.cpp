@@ -2331,9 +2331,9 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
     // empty box that says nothing about itself.
     if (text.empty() && !st.editing)
     {
-        // Where the typed text will sit: aligned on one line, left on several.
+        // Where the typed text will sit.
         HE::UITextLayout hint;
-        if (!multiline && textAlign >= 0) hint.alignH = std::min(textAlign, 2);
+        if (textAlign >= 0) hint.alignH = std::min(textAlign, 2);
         emitTextL(*this, placeholder, tp, ts, sizePx,
                   glm::vec4(glm::vec3(textColor) * 0.5f, textColor.a * 0.7f), hint, out);
         return;
@@ -2416,6 +2416,13 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
             const size_t b = std::min(std::max(byte, ln.begin), ln.end);
             return runWidth(shownFor(text.substr(ln.begin, b - ln.begin)));
         };
+        // Text Align, a line at a time: each line's own free room, shared out
+        // as on a single line (caretAtPoint undoes it the same way).
+        auto lineShift = [&](const HE::UITextVisualLine& ln)
+        {
+            return textAlign > 0
+                ? alignShiftFor(ts.x - shownUpTo(ln, ln.end) - std::max(1.0f, sizePx * 0.08f)) : 0.0f;
+        };
 
         // Selection first, behind the glyphs. Three shapes in one loop: the
         // first line from the anchor to its end, whole lines in between, the
@@ -2435,7 +2442,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
                 const float stub = (ln.end < b) ? sizePx * 0.35f : 0.0f;
                 const float y = lineY(i);
                 if (y + sizePx < px.y || y > px.y + px.h) continue;
-                quad(out, x0 + xa, y, std::max(1.0f, xb - xa + stub), sizePx, selectionColor);
+                quad(out, x0 + lineShift(ln) + xa, y, std::max(1.0f, xb - xa + stub), sizePx, selectionColor);
             }
         }
 
@@ -2450,13 +2457,13 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
             const HE::UITextVisualLine& ln = lines[i];
             const std::string run = shownFor(text.substr(ln.begin, ln.end - ln.begin));
             if (run.empty()) continue;
-            emitTextL(*this, run, { x0, y }, { ts.x, sizePx }, sizePx, textColor, lopts, out);
+            emitTextL(*this, run, { x0 + lineShift(ln), y }, { ts.x, sizePx }, sizePx, textColor, lopts, out);
         }
 
         // The IME's unfinished text, at the caret, on the caret's line.
         float compW = 0.0f;
         const float caretY = lineY(caretLine);
-        const float caretX = shownUpTo(lines[caretLine], caret);
+        const float caretX = lineShift(lines[caretLine]) + shownUpTo(lines[caretLine], caret);
         if (st.editing && !composition.empty())
         {
             HE::UITextLayout copts; copts.alignV = 0;
@@ -2501,8 +2508,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
     {
         const float total = widthTo(text.size());
         const float room  = inner - total - std::max(1.0f, sizePx * 0.08f);
-        alignShiftPx = (textAlign > 0 && room > 0.0f)
-            ? room * (textAlign == 1 ? 0.5f : 1.0f) : 0.0f;
+        alignShiftPx = alignShiftFor(room);
     }
     const glm::vec2 sp{ tp.x - scrollPx + alignShiftPx, tp.y };
 
@@ -2613,6 +2619,10 @@ size_t UITextInput::caretAtPoint(float localX, float localY, float pxScaleY,
         if (idx >= static_cast<long>(lines.size())) idx = static_cast<long>(lines.size()) - 1;
         lo = lines[static_cast<size_t>(idx)].begin;
         hi = lines[static_cast<size_t>(idx)].end;
+        // …and the share of the line's free room Text Align put before it.
+        if (textAlign > 0)
+            localX -= alignShiftFor(wrapWidthPx - runWidth(text.substr(lo, hi - lo))
+                                    - std::max(1.0f, sizePx * 0.08f));
     }
     else
     {

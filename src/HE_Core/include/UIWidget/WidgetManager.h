@@ -86,7 +86,18 @@ public:
     // texture id and source size and font atlas key written onto the element,
     // the material's id returned (UUID{} = none). What the designer uses to
     // draw a tree no manager owns through the same renderer path.
-    static HE::UUID resolveElementAssets(ContentManager& content, HE::UIElement& e);
+    //
+    // The two in-memory materials an element can need (its parameter instance,
+    // its state-effect material) are normally found by their VALUES, so equal
+    // elements share one and a value never used again leaves one behind. That
+    // is right for a widget that is running and wrong for one being edited: a
+    // drag in the designer walks through a hundred values. With `ownKey` (one
+    // per element, e.g. "UI/Menu.hasset#12") the element has ONE of each, kept
+    // under that key and rewritten in place when its values change;
+    // releaseOwnMaterials unloads every one whose key starts with a prefix.
+    static HE::UUID resolveElementAssets(ContentManager& content, HE::UIElement& e,
+                                         const std::string* ownKey = nullptr);
+    static void releaseOwnMaterials(ContentManager& content, const std::string& ownKeyPrefix);
 
     void destroyWidget(int id);
     void showWidget(int id);

@@ -302,7 +302,29 @@ void WidgetManager::refreshElementAssets(Instance& w, HE::UIElement& e)
 	else                   w.materials[e.id] = mid;
 }
 
-HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElement& e)
+// The materials kept per element (resolveElementAssets' ownKey): their path,
+// and the values last written into them, so an unchanged element costs a lookup.
+static const std::string kUiOwnMaterialPrefix = "mem://ui-own/";
+static std::unordered_map<std::string, std::string>& ownMaterials()
+{
+	static std::unordered_map<std::string, std::string> m;
+	return m;
+}
+
+void WidgetManager::releaseOwnMaterials(ContentManager& content, const std::string& ownKeyPrefix)
+{
+	const std::string prefix = kUiOwnMaterialPrefix + ownKeyPrefix;
+	auto& own = ownMaterials();
+	for (auto it = own.begin(); it != own.end(); )
+	{
+		if (it->first.compare(0, prefix.size(), prefix) != 0) { ++it; continue; }
+		if (const HE::UUID id = content.idForPath(it->first); id != HE::UUID{}) content.unloadAsset(id);
+		it = own.erase(it);
+	}
+}
+
+HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElement& e,
+                                             const std::string* ownKey)
 {
 	// Texture path → UUID, straight on the element: unlike the material (which
 	// the backends look up per draw) the picture is part of what the element
@@ -355,10 +377,10 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 		// parent's shader (one pipeline for all of them) and follows the parent
 		// when that is edited. Found by its path, which is the material plus
 		// the values — two elements that say the same share one.
-		// shortcut: one instance per distinct set of values, never freed (like
-		// the state-effect materials below), so dragging a value in the
-		// designer leaves one per step until the editor closes; free unused
-		// ones if that ever shows up in memory.
+		// One per distinct set of values, kept for as long as the content
+		// manager lives: a running widget's values are the authored ones, so
+		// there are as many as the widgets say. The designer, where a drag
+		// walks through values, passes `ownKey` and gets one per element.
 		std::vector<const HE::UIElement::MaterialParam*> ps;
 		for (const auto& p : e.materialParams) ps.push_back(&p);
 		std::sort(ps.begin(), ps.end(), [](const auto* a, const auto* b) { return a->name < b->name; });
@@ -368,9 +390,29 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 			key += '|'; key += p->name;
 			key.append(reinterpret_cast<const char*>(p->value), sizeof(p->value));
 		}
-		const std::string path = kUiParamInstancePrefix + std::to_string(std::hash<std::string>{}(key))
-		                       + "-" + std::to_string(key.size());
-		if (const HE::UUID known = content.idForPath(path); known != HE::UUID{}) return known;
+		const std::string path = ownKey
+			? kUiOwnMaterialPrefix + *ownKey + "/params"
+			: kUiParamInstancePrefix + std::to_string(std::hash<std::string>{}(key))
+			  + "-" + std::to_string(key.size());
+		if (const HE::UUID known = content.idForPath(path); known != HE::UUID{})
+		{
+			if (!ownKey) return known;
+			std::string& applied = ownMaterials()[path];
+			if (applied == key) return known;
+			// The element's one instance, rewritten: another parent, another
+			// set of overridden names, other values.
+			if (MaterialAsset* inst = content.getMaterialMutable(known))
+			{
+				inst->parentMaterialPath = e.material;
+				inst->instanceOverriddenParams.clear();
+				for (const auto* p : ps) inst->instanceOverriddenParams.push_back(p->name);
+			}
+			content.syncMaterialInstance(known);
+			for (const auto* p : ps) content.setMaterialParam(known, p->name, p->value, 4);
+			applied = key;
+			return known;
+		}
+		if (ownKey) ownMaterials()[path] = key;
 		MaterialAsset a;
 		a.type               = HE::AssetType::Material;
 		a.name               = "UI Material Parameters";
@@ -390,11 +432,27 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 	if (!e.hasMaterialSlot()) return {};
 	const std::string fxPath = HE::uiStateEffectMaterialPath(e.stateEffects);
 	if (fxPath.empty()) return {};
-	if (const HE::UUID known = content.idForPath(fxPath); known != HE::UUID{}) return known;
+	// `fxPath` IS the values (uiStateEffectMaterialPath), so it is also what
+	// says whether the element's own material still shows them.
+	const std::string path = ownKey ? kUiOwnMaterialPrefix + *ownKey + "/effects" : fxPath;
+	if (const HE::UUID known = content.idForPath(path); known != HE::UUID{})
+	{
+		if (!ownKey) return known;
+		std::string& applied = ownMaterials()[path];
+		if (applied != fxPath)
+		{
+			if (MaterialAsset* m = content.getMaterialMutable(known))
+				m->nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
+			content.regenerateMaterialFromGraph(known);
+			applied = fxPath;
+		}
+		return known;
+	}
+	if (ownKey) ownMaterials()[path] = fxPath;
 	MaterialAsset a;
 	a.type          = HE::AssetType::Material;
 	a.name          = "UI State Effects";
-	a.path          = fxPath;
+	a.path          = path;
 	a.nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
 	const HE::UUID id = content.registerMaterial(std::move(a));
 	content.regenerateMaterialFromGraph(id);
