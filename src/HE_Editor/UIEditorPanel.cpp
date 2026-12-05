@@ -4856,6 +4856,8 @@ void paletteGlyph(ImDrawList* dl, const ImVec2& c, float size, UIWidgetType t, I
 		box(-0.8f, -0.8f, 0.8f, 0.8f, col); fill(0.45f, -0.6f, 0.65f, 0.1f, col, 0.05f); break;
 	case UIWidgetType::Spacer:
 		line(-0.9f, 0.0f, 0.9f, 0.0f); line(-0.9f, -0.35f, -0.9f, 0.35f); line(0.9f, -0.35f, 0.9f, 0.35f); break;
+	case UIWidgetType::Separator:
+		line(-0.9f, 0.0f, 0.9f, 0.0f); line(-0.6f, -0.45f, 0.6f, -0.45f, dim); line(-0.6f, 0.45f, 0.6f, 0.45f, dim); break;
 	case UIWidgetType::Splitter:
 		box(-0.9f, -0.7f, 0.9f, 0.7f, col); line(0.0f, -0.7f, 0.0f, 0.7f); break;
 	case UIWidgetType::NamedSlot:
@@ -7377,7 +7379,8 @@ void render(AppContext& ctx, const std::string& assetPath,
 				               UIWidgetType::DatePicker, UIWidgetType::ColorPicker } },
 				{ "Layout",  { UIWidgetType::VerticalBox, UIWidgetType::HorizontalBox,
 				               UIWidgetType::WrapBox, UIWidgetType::Grid, UIWidgetType::ScrollBox,
-				               UIWidgetType::Spacer, UIWidgetType::Splitter, UIWidgetType::NamedSlot } },
+				               UIWidgetType::Spacer, UIWidgetType::Separator, UIWidgetType::Splitter,
+				               UIWidgetType::NamedSlot } },
 				{ "Containers & Lists", { UIWidgetType::TabBox, UIWidgetType::Accordion,
 				               UIWidgetType::ListView, UIWidgetType::TreeView } },
 			};

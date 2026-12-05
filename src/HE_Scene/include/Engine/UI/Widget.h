@@ -50,7 +50,7 @@ HE_ENGINE_ENUM(WidgetProperty, "UI",
     FocusedScale, FocusedTint, FocusedOffset, DisabledScale, DisabledTint, DisabledOffset,
     HoveredGlow, HoveredSheen, HoveredDesaturate, PressedGlow, PressedSheen, PressedDesaturate,
     FocusedGlow, FocusedSheen, FocusedDesaturate, DisabledGlow, DisabledSheen, DisabledDesaturate,
-    StartAngle)
+    StartAngle, Thickness)
 
 } // namespace Engine::UI
 

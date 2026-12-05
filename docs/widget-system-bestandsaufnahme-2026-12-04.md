@@ -227,5 +227,17 @@ Nicht verifiziert: D3D11/D3D12/Vulkan (dort zeigt das Blatt auch, ob Element UV 
 70%-Kachel muss rechts beginnen und UNTEN herum laufen); umlaufendes Viertel (Indeterminate) nur gerechnet,
 kein Bild. Kein Ring (Loch in der Mitte), nicht verlangt.
 
+**Nachtrag Schritt 16:** Neuer Typ `Separator` (ans Ende von `UIWidgetType`, Registry, Namenstabelle;
+`UISeparator` in `UIElements.h` vor Spacer). Linie durch die MITTE des Rechtecks, „Thickness" dick, „Color",
+„Vertical"; das Rechteck um die Linie ist ihr Abstand. Vertical zu setzen dreht das Rechteck mit (sizeX/sizeY
+getauscht, `uiprop::custom`). In Layout-Boxen füllt er die Querachse ohne Zutun (Slot-Ausrichtung ist ab Werk
+Fill). Palette: Gruppe Layout, eigenes Icon; Help „UI Palette/Separator", „UI Widget/Thickness";
+`WidgetProperty::Thickness` angehängt. Verifiziert: Test „Separator: a line through the middle…"
+(`test_ui_widgets.cpp`, Spalte + Zeile + Datei-Rundreise), Help-Audit 1357/1357, `ctest` bis auf
+`test_collab_controller` (einmal rot im Parallellauf, allein grün: Netz-Timing, nicht berührt).
+Nicht verifiziert: kein Bild (ein einfarbiges Quad), kein Klick in der Palette. Kein Theme-Stil für Separator.
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 16 (Separator) der Reihe nach.
+1. hive_steps 342 ab Schritt 17 (Kontextmenü) der Reihe nach. Dropdown-Stellen der ComboBox im
+   `WidgetManager.cpp`: `comboListRect` (~3146), `comboOptionAtPointer` (~3169), Grab-Pfad `Grab::Kind::Dropdown`
+   (~3517), Tastatur (`openDropdown` ~5811, 5830, 5946), Zeichnen (~6728). Alle casten auf `UIComboBox`.

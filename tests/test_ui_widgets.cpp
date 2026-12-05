@@ -376,6 +376,10 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Collapsed", UIPropType::String } } },
         // A hole with a name on it — and the name is the base "Name" row.
         { UIWidgetType::NamedSlot, {} },
+        { UIWidgetType::Separator, {
+            { "Color", UIPropType::Color },
+            { "Thickness", UIPropType::Float },
+            { "Vertical", UIPropType::Bool } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -16152,6 +16156,67 @@ TEST_CASE("State effects: focus and disabled blend over the Transition time too,
 // element's surface keeps its border and corners (a generated material IN the
 // surface's place cost it both, and its texture, gradient and alpha — seen on
 // Metal, GL and Software, HE_DUMP_UITEST=effects). Desaturate needs no shader.
+TEST_CASE("Separator: a line through the middle of its rect, spanning a layout box across its axis")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto box = [&](HE::UIWidgetType type, float y)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 300.0f; e.sizeY = 100.0f;
+        return id;
+    };
+    const int col = box(HE::UIWidgetType::VerticalBox, 0.0f);
+    const int row = box(HE::UIWidgetType::HorizontalBox, 200.0f);
+    const int h = t.add(HE::UIWidgetType::Separator);
+    const int v = t.add(HE::UIWidgetType::Separator);
+    t.find(h)->parentId = col;
+    t.find(v)->parentId = row;
+    const glm::vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
+    for (int id : { h, v })
+    {
+        t.find(id)->setProp("Color", HE::UIPropValue::ofColor(red));
+        t.find(id)->setProp("Thickness", HE::UIPropValue::ofFloat(2.0f));
+    }
+    // Turning it turns the rect: 200 × 8 becomes 8 × 200, and back.
+    t.find(v)->setProp("Vertical", HE::UIPropValue::ofBool(true));
+    CHECK(t.find(v)->sizeX == doctest::Approx(8.0f));
+    CHECK(t.find(v)->sizeY == doctest::Approx(200.0f));
+    t.find(v)->setProp("Vertical", HE::UIPropValue::ofBool(true));     // set again: nothing turns
+    CHECK(t.find(v)->sizeX == doctest::Approx(8.0f));
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    REQUIRE(createShown(wm, cm, "mem://w.hasset") != 0);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    std::vector<UIRenderObject> lines;
+    for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) lines.push_back(o);
+    REQUIRE(lines.size() == 2);
+    // In the column: as wide as the box, 2 thick, centred in its 8 px slot.
+    CHECK(lines[0].size.x == doctest::Approx(300.0f));
+    CHECK(lines[0].size.y == doctest::Approx(2.0f));
+    CHECK(lines[0].position.y == doctest::Approx(3.0f));
+    // In the row: as tall as the box, centred in its 8 px slot.
+    CHECK(lines[1].size.x == doctest::Approx(2.0f));
+    CHECK(lines[1].size.y == doctest::Approx(100.0f));
+    CHECK(lines[1].position.x == doctest::Approx(3.0f));
+    CHECK(lines[1].position.y == doctest::Approx(200.0f));
+
+    // The type survives the file under its name, with Vertical.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    const auto* sep = dynamic_cast<const HE::UISeparator*>(back.find(v));
+    REQUIRE(sep != nullptr);
+    CHECK(sep->vertical);
+    CHECK(sep->thickness == doctest::Approx(2.0f));
+}
+
 TEST_CASE("ProgressBar: a radial fill is one quad with the pie material, amount/start/alpha in its state")
 {
     TempWidgetDir dir;

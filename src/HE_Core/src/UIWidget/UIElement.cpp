@@ -114,6 +114,7 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::RadioButton:   return std::make_unique<UIRadioButton>();
         case UIWidgetType::TreeView:      return std::make_unique<UITreeView>();
         case UIWidgetType::NamedSlot:     return std::make_unique<UINamedSlot>();
+        case UIWidgetType::Separator:     return std::make_unique<UISeparator>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -130,7 +131,7 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::TabBox, UIWidgetType::Splitter,
         UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
-        UIWidgetType::NamedSlot };
+        UIWidgetType::NamedSlot, UIWidgetType::Separator };
     return kAll;
 }
 
@@ -148,7 +149,7 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "VerticalBox", "HorizontalBox", "ScrollBox", "WidgetRef", "Spacer",
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
-        "NamedSlot" };
+        "NamedSlot", "Separator" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -442,6 +443,26 @@ void UIWidgetRef::readJson(const nlohmann::json& j)
 }
 
 // Nothing of its own — a Spacer is its rect and nothing else.
+const UIPropTable& UISeparator::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UISeparator::color>    ({ "Color", UIPropType::Color }),
+        uiprop::slot<&UISeparator::thickness>({ "Thickness", UIPropType::Float, 0.0f, 200.0f }),
+        // Turning it turns its rect with it: a 200 × 8 line set Vertical is
+        // 8 × 200, not a 200 pixel wide slab with a line down the middle.
+        uiprop::custom({ "Vertical", UIPropType::Bool },
+            [](const UIElement& e) -> UIPropValue
+            { return UIPropValue::ofBool(static_cast<const UISeparator&>(e).vertical); },
+            [](UIElement& e, const UIPropValue& v)
+            {
+                UISeparator& s = static_cast<UISeparator&>(e);
+                if (s.vertical != v.b) std::swap(s.sizeX, s.sizeY);
+                s.vertical = v.b;
+            }),
+    };
+    return t;
+}
+
 const UIPropTable& UISpacer::propTable() const
 {
     static const UIPropTable t = {};
@@ -2589,6 +2610,27 @@ namespace
 
 void UIPanel::writeJson(nlohmann::json& j) const { j["color"] = colJson(color); }
 void UIPanel::readJson(const nlohmann::json& j)  { color = colFrom(j.value("color", nlohmann::json()), color); }
+
+void UISeparator::render(const UIWidgetRect& px, const UIElementRenderState&,
+                         const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    const float th = thickness * pxScaleY;
+    if (th <= 0.0f) return;
+    if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, {}, 0.0f);
+    else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, {}, 0.0f);
+}
+
+void UISeparator::writeJson(nlohmann::json& j) const
+{
+    j["color"] = colJson(color); j["thickness"] = thickness;
+    if (vertical) j["vertical"] = true;
+}
+void UISeparator::readJson(const nlohmann::json& j)
+{
+    color = colFrom(j.value("color", nlohmann::json()), color);
+    thickness = j.value("thickness", thickness);
+    vertical = j.value("vertical", false);
+}
 
 void UIBoxBase::writeJson(nlohmann::json& j) const
 {

@@ -7167,6 +7167,15 @@ namespace
 	  "Nothing, with a size. It draws no pixel and takes no click; all it does is "
 	  "occupy its slot, which in a box is what pushes everything after it along.",
 	  "", "ui#elements" },
+	{ "UI Palette/Separator", "",
+	  "A dividing line through the middle of its rect: horizontal, or Vertical "
+	  "for one between the items of a row. In a layout box it spans the box on "
+	  "its own. The rect around the line is the room it keeps on either side.",
+	  "", "ui#elements" },
+	{ "UI Widget/Thickness", "",
+	  "How thick the separator's line is, in canvas pixels. The line stays "
+	  "centred in the element's rect.",
+	  "", "ui#designer" },
 	{ "UI Palette/ListView", "",
 	  "A list of any length built from ONE authored row. It holds a COUNT and a "
 	  "row widget, not the items — so ten thousand entries cost the rows the "

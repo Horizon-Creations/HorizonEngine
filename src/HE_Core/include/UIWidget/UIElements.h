@@ -1236,6 +1236,33 @@ public:
     void readJson(const nlohmann::json&) override;
 };
 
+// ── Separator ────────────────────────────────────────────────────────────────
+// A dividing line. The line runs through the MIDDLE of the rect and is
+// Thickness thick, so the rect around it is the room it keeps on either side —
+// a menu's divider is eight pixels of which one is drawn. In a layout box it
+// needs nothing set: a slot fills across the box by default, so a horizontal
+// one in a vertical box is as wide as the box, and a Vertical one in a row as
+// tall as the row.
+class HE_API UISeparator final : public UIElement
+{
+public:
+    glm::vec4 color{ 0.35f, 0.35f, 0.38f, 1.0f };
+    float     thickness = 1.0f;
+    bool      vertical = false;
+
+    UISeparator() { sizeX = 200.0f; sizeY = 8.0f; hitTestable = false; }
+    UIWidgetType type() const override { return UIWidgetType::Separator; }
+    const char*  typeName() const override { return "Separator"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UISeparator>(*this); }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
 // ── Spacer ────────────────────────────────────────────────────────────────────
 // A gap that is an element. It draws nothing and takes no click; the only thing
 // it does is take up its slot, and in a layout box that is exactly what moves

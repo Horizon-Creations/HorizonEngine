@@ -124,6 +124,8 @@ enum class UIWidgetType : uint8_t
     // children of the WidgetRef are moved into the slot of the same name. A
     // dialog frame with a "Content" slot is the reason it exists.
     NamedSlot,
+    // A dividing line, along its rect or (Vertical) down it.
+    Separator,
     COUNT
 };
 
