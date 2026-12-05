@@ -548,6 +548,12 @@ public:
     // audio of its own (that lives a layer up); without a sink the UI is silent.
     using SoundSink = std::function<void(const std::string& audioPath)>;
     void setSoundSink(SoundSink sink) { m_soundSink = std::move(sink); }
+    // Who knows what an Input Action is bound to: asked every tick for every
+    // InputGlyph with the action's name, answers with the text for the keycap
+    // ("E", "Gamepad A"). Without one, or for an empty answer, the glyph shows
+    // the action's name.
+    using InputGlyphSource = std::function<std::string(const std::string& action)>;
+    void setInputGlyphSource(InputGlyphSource src) { m_inputGlyphSource = std::move(src); }
     // A drawn menu-bar entry was chosen (a click or its shortcut): the app's door
     // to OnMenuItem at the Game Instance AND its Lua/Python scripts
     // (PlatformEvents::menuItem). Unset: the Game Instance alone.
@@ -1384,6 +1390,7 @@ private:
     HorizonCode::Runtime* m_runtime = nullptr; // injected shared runtime (null → own)
     ScriptEventSink       m_scriptEventSink;   // Lua/Python's door (setScriptEventSink)
     SoundSink             m_soundSink;
+    InputGlyphSource      m_inputGlyphSource;
     // One of an element's three sounds, if it has that one and is usable.
     void playElementSound(const Instance& w, int elem, std::string HE::UIElement::* which);
     MenuItemSink          m_menuItemSink;      // setMenuItemSink

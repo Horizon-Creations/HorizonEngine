@@ -1,5 +1,6 @@
 #include <UIWidget/UIElements.h>
 #include <Renderer/UIFont.h>
+#include <Application/InputAssets.h>   // inputActionNameFromPath
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -116,6 +117,7 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::NamedSlot:     return std::make_unique<UINamedSlot>();
         case UIWidgetType::Separator:     return std::make_unique<UISeparator>();
         case UIWidgetType::ContextMenu:   return std::make_unique<UIContextMenu>();
+        case UIWidgetType::InputGlyph:    return std::make_unique<UIInputGlyph>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -133,7 +135,7 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
         UIWidgetType::NamedSlot, UIWidgetType::Separator,
-        UIWidgetType::ContextMenu };
+        UIWidgetType::ContextMenu, UIWidgetType::InputGlyph };
     return kAll;
 }
 
@@ -151,7 +153,7 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "VerticalBox", "HorizontalBox", "ScrollBox", "WidgetRef", "Spacer",
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
-        "NamedSlot", "Separator", "ContextMenu" };
+        "NamedSlot", "Separator", "ContextMenu", "InputGlyph" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -442,6 +444,18 @@ void UIWidgetRef::readJson(const nlohmann::json& j)
             if (name.empty()) continue;
             paramValues.emplace_back(std::move(name), uiPropValueFromJson(e));
         }
+}
+
+const UIPropTable& UIInputGlyph::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UIInputGlyph::inputAction>({ "Input Action", UIPropType::String }),
+        uiprop::slot<&UIInputGlyph::fontSize>   ({ "FontSize", UIPropType::Float, 4.0f, 200.0f }),
+        uiprop::slot<&UIInputGlyph::color>      ({ "Color", UIPropType::Color }),
+        uiprop::slot<&UIInputGlyph::textColor>  ({ "Text Color", UIPropType::Color }),
+        uiprop::slot<&UIInputGlyph::autoSize>   ({ "AutoSize", UIPropType::Bool }),
+    };
+    return t;
 }
 
 // Nothing of its own — a Spacer is its rect and nothing else.
@@ -2647,6 +2661,55 @@ void UISeparator::render(const UIWidgetRect& px, const UIElementRenderState&,
     if (th <= 0.0f) return;
     if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, {}, 0.0f);
     else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, {}, 0.0f);
+}
+
+std::string UIInputGlyph::actionName() const { return HE::inputActionNameFromPath(inputAction); }
+
+std::string UIInputGlyph::label() const
+{
+    if (!shown.empty()) return shown;
+    const std::string a = actionName();
+    return a.empty() ? "?" : a;
+}
+
+void UIInputGlyph::applyAutoSize(float, float fontScale)
+{
+    const int axes = autoSizedAxes();
+    if (axes == 0) return;
+    const float fs = fontSize * fontScale;
+    const std::string text = label();
+    HE::UITextLayout opts;
+    const HE::BakedUIFont* f = HE::UIFontCache::find(fontAtlasKey);
+    const float tw = f ? HE::measureUIText(*f, text, fs, 0.0f, opts).x
+                       : HE::measureUIText(text, fs, 0.0f, opts).x;
+    // A keycap: a single letter sits in a square, a longer name ("Space",
+    // "Left Shoulder") widens it and keeps the same room either side.
+    const float h = fs * 1.7f;
+    if (axes & kAxisX) sizeX = std::max(h, tw + fs * 0.9f);
+    if (axes & kAxisY) sizeY = h;
+}
+
+void UIInputGlyph::render(const UIWidgetRect& px, const UIElementRenderState& st,
+                          const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    quad(out, px.x, px.y, px.w, px.h, color, {}, roundedR(px.w, px.h, 6.0f * pxScaleY));
+    emitText(*this, label(), { px.x, px.y }, { px.w, px.h },
+             st.fontPx(fontSize, pxScaleY), textColor, /*centerH=*/true, out);
+}
+
+void UIInputGlyph::writeJson(nlohmann::json& j) const
+{
+    j["action"] = inputAction; j["fontSize"] = fontSize;
+    j["color"] = colJson(color); j["textColor"] = colJson(textColor);
+    if (!autoSize) j["autoSize"] = false;
+}
+void UIInputGlyph::readJson(const nlohmann::json& j)
+{
+    inputAction = j.value("action", std::string());
+    fontSize = j.value("fontSize", fontSize);
+    color = colFrom(j.value("color", nlohmann::json()), color);
+    textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);
+    autoSize = j.value("autoSize", true);
 }
 
 void UISeparator::writeJson(nlohmann::json& j) const

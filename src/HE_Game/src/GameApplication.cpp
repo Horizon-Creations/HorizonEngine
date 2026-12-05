@@ -1065,6 +1065,8 @@ void GameApplication::OnInit()
 		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
 		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
 	});
+	// What an InputGlyph writes on its keycap: player one's binding on the device in hand.
+	m_widgets.setInputGlyphSource([this](const std::string& action) { return m_playerHost.glyphName(action); });
 	// The drawn menu bar's entries (Windows, Linux) reach the scripts too, like the macOS bar's below.
 	m_widgets.setMenuItemSink([this](const std::string& id)
 	{ PlatformEvents::menuItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances); });

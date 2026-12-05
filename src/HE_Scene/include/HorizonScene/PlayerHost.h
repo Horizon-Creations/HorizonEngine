@@ -223,6 +223,11 @@ public:
 	const std::string& rebindConflict(size_t player = 0) const;
 	std::string bindingName(const std::string& action, const std::string& device,
 	                        size_t player = 0) const;
+	// What an on-screen prompt shows for `action`: its FIRST binding on the
+	// device `player` last touched (a held key, a pad button, a stick pushed
+	// past half), or on the other device when that one has none. Empty for an
+	// action nothing is bound to.
+	std::string glyphName(const std::string& action, size_t player = 0) const;
 	// Drop a player's layer. Applied on the next tick (the mapping is rebuilt
 	// against that frame's input, so a held key does not read as a fresh press).
 	void        resetBindings(size_t player = 0);
@@ -261,6 +266,8 @@ private:
 		std::string          rebindAction;
 		std::string          rebindConflict;
 		bool                 mappingDirty = false;
+		// The device class this player last touched (glyphName).
+		HE::BindingDevice    lastDevice = HE::BindingDevice::KeyboardMouse;
 	};
 
 	// Deliver one of `player`'s input events the way the routing note

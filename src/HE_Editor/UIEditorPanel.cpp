@@ -2028,6 +2028,17 @@ void drawContentSection(State& st, AppContext& ctx, UIElement& n, bool& edit, bo
 		// a path one has to type correctly is the reason the list would be
 		// empty at run time with nothing to say why.
 		if (pd.name == "Row Widget") continue;
+		// The action a glyph shows is an asset too, picked the same way.
+		if (pd.name == "Input Action")
+		{
+			std::string path = n.getProp("Input Action").s;
+			if (assetSlot(ctx, "Input Action", path, HE::AssetType::InputAction, "glyphact"))
+			{
+				n.setProp("Input Action", HE::UIPropValue::ofString(path));
+				committed = true;
+			}
+			continue;
+		}
 		// …and its item count is runtime state. It is a property because a
 		// graph SETS it by name; it is not a field here because a number
 		// typed into the designer is thrown away the moment the list runs.
@@ -4874,6 +4885,9 @@ void paletteGlyph(ImDrawList* dl, const ImVec2& c, float size, UIWidgetType t, I
 	case UIWidgetType::ContextMenu:
 		box(-0.7f, -0.8f, 0.7f, 0.8f, col); line(-0.4f, -0.4f, 0.4f, -0.4f);
 		line(-0.4f, 0.0f, 0.4f, 0.0f); line(-0.4f, 0.4f, 0.4f, 0.4f); break;
+	case UIWidgetType::InputGlyph:
+		box(-0.7f, -0.7f, 0.7f, 0.7f, col); line(-0.25f, -0.3f, -0.25f, 0.3f);
+		line(-0.25f, -0.3f, 0.25f, -0.3f); line(-0.25f, 0.0f, 0.15f, 0.0f); line(-0.25f, 0.3f, 0.25f, 0.3f); break;
 	case UIWidgetType::Separator:
 		line(-0.9f, 0.0f, 0.9f, 0.0f); line(-0.6f, -0.45f, 0.6f, -0.45f, dim); line(-0.6f, 0.45f, 0.6f, 0.45f, dim); break;
 	case UIWidgetType::Splitter:
@@ -7391,7 +7405,8 @@ void render(AppContext& ctx, const std::string& assetPath,
 			struct Group { const char* title; std::vector<UIWidgetType> types; };
 			static const Group kGroups[] = {
 				{ "Common",  { UIWidgetType::Panel, UIWidgetType::Text, UIWidgetType::Image,
-				               UIWidgetType::Button, UIWidgetType::ProgressBar } },
+				               UIWidgetType::Button, UIWidgetType::ProgressBar,
+				               UIWidgetType::InputGlyph } },
 				{ "Input",   { UIWidgetType::CheckBox, UIWidgetType::RadioButton, UIWidgetType::Slider,
 				               UIWidgetType::TextInput, UIWidgetType::ComboBox,
 				               UIWidgetType::DatePicker, UIWidgetType::ColorPicker,

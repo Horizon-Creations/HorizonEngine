@@ -128,6 +128,8 @@ enum class UIWidgetType : uint8_t
     Separator,
     // A menu that opens at the pointer; see UIContextMenu.
     ContextMenu,
+    // The key or pad button an Input Action is bound to; see UIInputGlyph.
+    InputGlyph,
     COUNT
 };
 

@@ -2735,6 +2735,18 @@ bool WidgetManager::isAnimating() const
 
 void WidgetManager::tick(float dt)
 {
+	// ── Input glyphs ─────────────────────────────────────────────────────────
+	// Asked every tick rather than on a change: nothing tells the UI that the
+	// player rebound a key or picked up the pad, and the layout reads the
+	// answer the same frame (the keycap is as wide as what is written on it).
+	for (auto& w : m_instances)
+		for (const auto& ep : w.tree.elements)
+			if (ep && ep->type() == HE::UIWidgetType::InputGlyph)
+			{
+				auto& g = static_cast<HE::UIInputGlyph&>(*ep);
+				g.shown = m_inputGlyphSource ? m_inputGlyphSource(g.actionName()) : std::string();
+			}
+
 	// ── Authored clips ───────────────────────────────────────────────────────
 	// Before the single-property ones, so that a tween started DURING a clip
 	// (the "animate() replaces a clip's track" half of the rule) has the last

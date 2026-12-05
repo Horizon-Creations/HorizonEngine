@@ -388,6 +388,12 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Text Color", UIPropType::Color },
             { "Highlight Color", UIPropType::Color },
             { "Open On Right Click", UIPropType::Bool } } },
+        { UIWidgetType::InputGlyph, {
+            { "Input Action", UIPropType::String },
+            { "FontSize", UIPropType::Float },
+            { "Color", UIPropType::Color },
+            { "Text Color", UIPropType::Color },
+            { "AutoSize", UIPropType::Bool } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -11825,6 +11831,65 @@ TEST_CASE("UI sounds: hover, click and focus each hand their asset to the sink, 
     wm.processPointer(400.0f, 400.0f, 50.0f, 125.0f, false, true);
     clickAt(wm, 50.0f, 125.0f);
     for (const std::string& s : heard) CHECK(s.back() != 'b');
+}
+
+TEST_CASE("InputGlyph: the keycap carries what the source answers for its action, the action's name without one")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int g = t.add(HE::UIWidgetType::InputGlyph);
+    const glm::vec4 cap(0.0f, 1.0f, 0.0f, 1.0f);
+    t.find(g)->setProp("Input Action", HE::UIPropValue::ofString("Input/Jump.hasset"));
+    t.find(g)->setProp("Color", HE::UIPropValue::ofColor(cap));
+    registerWidget(cm, t);
+
+    // The file holds the action, never what was last shown.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    const auto* saved = dynamic_cast<const HE::UIInputGlyph*>(back.find(g));
+    REQUIRE(saved != nullptr);
+    CHECK(saved->inputAction == "Input/Jump.hasset");
+    CHECK(saved->actionName() == "Jump");
+    CHECK(HE::UIInputGlyph().label() == "?");
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto live = [&] { return dynamic_cast<const HE::UIInputGlyph*>(wm.tree(id)->find(g)); };
+    auto capWidth = [&]
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out) if (o.type == 0 && o.color == cap) return o.size.x;
+        return -1.0f;
+    };
+    // Nobody to ask: the action's name, so the keycap is never empty.
+    wm.tick(0.0f);
+    CHECK(live()->label() == "Jump");
+
+    std::string asked, answer = "E";
+    wm.setInputGlyphSource([&](const std::string& a) { asked = a; return answer; });
+    wm.tick(0.0f);
+    CHECK(asked == "Jump");
+    CHECK(live()->label() == "E");
+    const float one = capWidth();
+    CHECK(one > 0.0f);
+    // A single letter sits in a square.
+    CHECK(one == doctest::Approx(live()->sizeY));
+
+    // The player picks up the pad: the next tick shows it, and the keycap grows.
+    answer = "Left Shoulder";
+    wm.tick(0.0f);
+    CHECK(live()->label() == "Left Shoulder");
+    CHECK(capWidth() > one * 2.0f);
+
+    // An action nothing is bound to falls back to its name.
+    answer.clear();
+    wm.tick(0.0f);
+    CHECK(live()->label() == "Jump");
 }
 
 TEST_CASE("ContextMenu: a right-click on its parent opens it at the pointer, a pick fires every time")

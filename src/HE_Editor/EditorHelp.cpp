@@ -7186,6 +7186,17 @@ namespace
 	  "An audio asset played when this element takes the keyboard or gamepad "
 	  "focus, which is what a menu walked with a controller sounds like.",
 	  "", "ui#designer" },
+	{ "UI Palette/InputGlyph", "",
+	  "A keycap that shows what an Input Action is bound to: the key while the "
+	  "player uses the keyboard, the pad button once they pick up the gamepad, "
+	  "and the new one after a rebind. Put it next to a Text for a prompt like "
+	  "\"Press [E] to open\". In the designer it shows the action's name.",
+	  "", "ui#elements" },
+	{ "UI Widget/Input Action", "",
+	  "The Input Action whose binding this glyph shows. It shows the first "
+	  "binding on the device the player last touched, or the other device's "
+	  "when that one has none.",
+	  "", "ui#elements" },
 	{ "UI Widget/Open On Right Click", "",
 	  "On: a right-click on the menu's parent element opens it. Off: only a "
 	  "graph or script does (Open Menu), for a menu behind a button.",

@@ -265,8 +265,21 @@ the sink, a disabled element none", die zwei festgenagelten Basis-Property-Tests
 die Sound-Zeilen nicht an), `ctest`, Audit 1357/1357. Nicht verifiziert: nichts wurde gehört (kein Lauf mit
 Ton), keine eigene Lautstärke/Bus pro UI-Sound (spielt wie jeder 2D-Sound der Engine).
 
+**Nachtrag Schritt 19:** Neuer Typ `InputGlyph` (angehängt): eine Tastenkappe (Farbe, Text Color, FontSize,
+AutoSize, Font-Slot) mit dem Namen der Bindung der „Input Action" (Asset-Pfad, Stamm = Aktionsname). Der
+`WidgetManager` fragt in `tick` jede Glyphe über `setInputGlyphSource` und schreibt die Antwort ins transiente
+`shown`; die Kappe misst sich daran (ein Buchstabe = Quadrat, „Left Shoulder" = breiter). Ohne Quelle oder bei
+leerer Antwort steht der Aktionsname da (Designer, Editor ohne Play). Quelle in beiden Apps:
+`PlayerHost::glyphName(action, player=0)` = ERSTE Bindung auf dem zuletzt angefassten Gerät, sonst die des
+anderen. Das Gerät merkt sich `PlayerHost::tick` je Spieler (`LocalPlayer::lastDevice`) vor dem
+Rebind-Schweigen: etwas Gehaltenes entscheidet (Taste, Maustaste, Pad-Knopf, Stick über 0,5), nie Mausbewegung
+oder ein ruhender Stick; beides zugleich lässt es stehen. Verifiziert: Tests „InputGlyph: the keycap carries…"
+und „PlayerHost: glyphName follows the device in hand…", `ctest` 419/419, Audit 1357/1357. Von mir entschieden,
+umkehrbar: nur Spieler 1; Text statt Symbolbild (die Engine hat keine Tasten-/Pad-Grafiken; ein Bild je
+Bindung wäre ein Atlas plus Namenstabelle); keine Script-Zeile für `glyphName`.
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 19 (Eingabe-Symbol) der Reihe nach. Gelesen: `PlayerHost::bindingName(action,
-   "keyboard"|"gamepad", player)` (`PlayerHost.cpp` ~613) liefert den Tastennamen je Geräteklasse; ein
-   „zuletzt benutztes Gerät" gibt es nicht und gehört in `PlayerHost::tick`. Der `WidgetManager` braucht
-   dafür wieder eine Senke wie `setSoundSink`.
+1. hive_steps 342 ab Schritt 20 (Safe Area) der Reihe nach. Gelesen: nirgends gibt es Safe-Area-Werte.
+   Weg: Insets wie `setDisplayScale` in den `WidgetManager`, in den beiden `resolveCanvas`
+   (`WidgetManager.h` ~905) in `UIWidgetCanvas` legen, in `uiElementRect` (`UIWidgetTree.cpp` ~1397) das
+   Rechteck eines SafeArea-Elements damit beschneiden; SDL liefert `SDL_GetWindowSafeArea`.

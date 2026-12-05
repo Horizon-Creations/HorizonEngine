@@ -1286,6 +1286,46 @@ public:
     void readJson(const nlohmann::json&) override;
 };
 
+// ── InputGlyph ───────────────────────────────────────────────────────────────
+// "Press [E] to open": a keycap carrying the name of whatever the Input Action
+// is bound to on the device the player last touched. The element only knows
+// the action; the WidgetManager asks its glyph source (the PlayerHost, wired by
+// the application) every tick and writes the answer into `shown`, so a rebind
+// or a hand moving from the keyboard to the pad changes it by the next frame.
+// With nobody to ask (the designer) it shows the action's name instead — an
+// empty keycap would be a square nobody can place.
+class HE_API UIInputGlyph final : public UIElement
+{
+public:
+    std::string inputAction;   // the Input Action asset's path (its stem is the action)
+    float       fontSize = 18.0f;
+    glm::vec4   color{ 0.16f, 0.16f, 0.19f, 1.0f };   // the keycap
+    glm::vec4   textColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+    bool        autoSize = true;
+    std::string shown;         // transient: the binding's name, set by the manager
+
+    UIInputGlyph() { sizeX = 34.0f; sizeY = 30.0f; hitTestable = false; }
+    UIWidgetType type() const override { return UIWidgetType::InputGlyph; }
+    const char*  typeName() const override { return "InputGlyph"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UIInputGlyph>(*this); }
+
+    // The action as mappings and scripts name it.
+    std::string actionName() const;
+    // What is written on the keycap.
+    std::string label() const;
+
+    void applyAutoSize(float resolvedWidth, float fontScale = 1.0f) override;
+    int  autoSizedAxes() const override
+    { return autoSize ? ((kAxisX | kAxisY) & ~stretchedAxes()) : 0; }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
 // ── Separator ────────────────────────────────────────────────────────────────
 // A dividing line. The line runs through the MIDDLE of the rect and is
 // Thickness thick, so the rect around it is the room it keeps on either side —

@@ -2022,6 +2022,10 @@ void EditorApplication::OnInit()
 		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
 		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
 	});
+	// What an InputGlyph writes on its keycap: player one's binding on the device
+	// in hand. Outside play there are no players and the glyph shows the action's name.
+	m_editorWorld->widgets().setInputGlyphSource(
+		[this](const std::string& action) { return m_playerHost.glyphName(action); });
 	// …and that one runtime reports every node it executes to the editor, which
 	// is what lights nodes up on the canvas while a level plays or a widget is
 	// previewed (HcExecTrace.h). Installed once, here, for the same reason the
@@ -11011,6 +11015,8 @@ void EditorApplication::dumpFrameHeadless()
 		radial(110, 110, 0.33f, 0.0f, 55.0f, 0.5f);
 		radial(110, 110, 0.70f, 90.0f, 16.0f, 1.0f);
 		radial(240, 60, 0.50f, 0.0f, 8.0f, 1.0f);
+		// tile 16: an input glyph. No players here, so it shows the action's name.
+		tile(HE::UIWidgetType::InputGlyph, 60, 40).setProp("Input Action", HE::UIPropValue::ofString("Input/Jump.hasset"));
 
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;
