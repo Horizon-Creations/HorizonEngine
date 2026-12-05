@@ -190,8 +190,12 @@ struct State
 	int         fxShownFor = 0;
 
 	// Designer drag. mode: 0 = none, 1 = move element, 2 = resize element,
-	// 3 = rubber band over the canvas (nothing under the press).
+	// 3 = rubber band over the canvas (nothing under the press), 4 = the pivot
+	// marker (dragStartPos is where the element was, dragStartPivot its pivot).
 	int    dragMode = 0;
+	float  dragStartPivot[2] = {};
+	// Try: what the pointer is on and what has the focus, as the frame says it.
+	std::string tryStatus;
 	int    resizeHandle = -1;        // 0..7: corners+edges (see handleOffsets)
 	ImVec2 dragStartMouse;
 	float  dragStartPos[2]  = {};
@@ -385,6 +389,9 @@ HE::UIThemeMode    g_previewMode  = HE::UIThemeMode::Dark;
 // no content manager to unload from, the next canvas drawn does it.
 const std::string*       g_ownKeyDoc = nullptr;
 std::vector<std::string> g_ownReleases;
+// A widget (content path) somebody asked to open in a tab of its own: a double
+// click on an embedded one, or "Open Widget". The editor's tab bar takes it.
+std::string              g_openRequest;
 int              g_stateKind = 0;
 std::vector<int> g_stateIds;
 
@@ -1147,6 +1154,14 @@ void drawElementMenu(State& st, bool& structureEdit)
 {
 	HE::Ed::Help::Scope helpScope("UI Hierarchy");
 	const bool any = st.selected != 0;
+	// An embedded widget is edited where it lives, in a tab of its own.
+	if (const UIElement* ref = any ? st.tree.find(st.selected) : nullptr;
+	    ref && ref->type() == UIWidgetType::WidgetRef)
+	{
+		const std::string path = ref->getProp("Widget").s;
+		if (EditorWidgets::menuItem("Open Widget", nullptr, false, !path.empty())) g_openRequest = path;
+		ImGui::Separator();
+	}
 	if (EditorWidgets::menuItem("Copy", nullptr, false, any)) copySelection(st);
 	if (EditorWidgets::menuItem("Cut", nullptr, false, any))
 	{
@@ -1469,6 +1484,50 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 // grid is 4×4 amber dots and bars, this one is 3×3 and draws stacked text lines
 // in a cool grey. Two identical grids in one panel is a control the author
 // reaches for by position and gets wrong — which is exactly what happened.
+// The marker in a cell: two stacked lines — a paragraph seen from far away —
+// ragged on the side the text hangs off, sitting in that third of the box.
+void textAlignMark(const ImVec2& mn, const ImVec2& mx, int col, int row, bool active)
+{
+	const float pad = 5.0f;
+	const ImVec2 in0(mn.x + pad, mn.y + pad), in1(mx.x - pad, mx.y - pad);
+	const float w = in1.x - in0.x, h = in1.y - in0.y;
+	const float gap = 3.0f;
+	// Block of two lines, placed top / middle / bottom.
+	const float top = in0.y + (row == 0 ? 0.0f : row == 1 ? (h - gap) * 0.5f : h - gap);
+	const ImU32 markCol = IM_COL32(205, 210, 225, active ? 255 : 150);
+	const float len[2] = { w, w * 0.62f };   // long line, short line
+	for (int i = 0; i < 2; ++i)
+	{
+		const float slack = w - len[i];
+		const float x = in0.x + (col == 0 ? 0.0f : col == 1 ? slack * 0.5f : slack);
+		const float y = top + static_cast<float>(i) * gap;
+		ImGui::GetWindowDrawList()->AddLine(ImVec2(x, y), ImVec2(x + len[i], y), markCol, 1.6f);
+	}
+}
+
+// The same question for a control whose text has no box of its own to sit high
+// or low in (UIElement::textAlign): the grid's middle row alone, so the two
+// read as one control. No cell lit is Default — what that control has always
+// done — and a click on the lit cell goes back to it.
+void drawTextAlignRow(UIElement& e, bool& edit, bool& committed)
+{
+	ImGui::TextUnformatted("Text Align");
+	ImGui::BeginGroup();
+	for (int col = 0; col < 3; ++col)
+	{
+		if (col > 0) ImGui::SameLine();
+		const bool active = e.textAlign == col;
+		if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+		char id[16]; std::snprintf(id, sizeof id, "##tar%d", col);
+		if (ImGui::Button(id, ImVec2(22.0f, 22.0f)))
+		{ e.textAlign = active ? -1 : col; edit = committed = true; }
+		if (active) ImGui::PopStyleColor();
+		textAlignMark(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), col, 1, active);
+	}
+	ImGui::EndGroup();
+	EditorWidgets::helpForLabel("Text Align");
+}
+
 void drawTextAlignGrid(UIElement& e, bool& edit, bool& committed)
 {
 	const int curH = e.getProp("Align H").i;
@@ -1479,7 +1538,6 @@ void drawTextAlignGrid(UIElement& e, bool& edit, bool& committed)
 	ImGui::BeginGroup();
 	{
 		const float cell = 22.0f;
-		ImDrawList* dl   = ImGui::GetWindowDrawList();
 		for (int row = 0; row < 3; ++row)
 		{
 			for (int col = 0; col < 3; ++col)
@@ -1497,25 +1555,7 @@ void drawTextAlignGrid(UIElement& e, bool& edit, bool& committed)
 				}
 				if (active) ImGui::PopStyleColor();
 
-				// The marker says what the cell does: two stacked lines — a
-				// paragraph seen from far away — ragged on the side the text
-				// hangs off, sitting in that third of the box.
-				const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-				const float pad = 5.0f;
-				const ImVec2 in0(mn.x + pad, mn.y + pad), in1(mx.x - pad, mx.y - pad);
-				const float w = in1.x - in0.x, h = in1.y - in0.y;
-				const float gap = 3.0f;
-				// Block of two lines, placed top / middle / bottom.
-				const float top = in0.y + (row == 0 ? 0.0f : row == 1 ? (h - gap) * 0.5f : h - gap);
-				const ImU32 markCol = IM_COL32(205, 210, 225, active ? 255 : 150);
-				const float len[2] = { w, w * 0.62f };   // long line, short line
-				for (int i = 0; i < 2; ++i)
-				{
-					const float slack = w - len[i];
-					const float x = in0.x + (col == 0 ? 0.0f : col == 1 ? slack * 0.5f : slack);
-					const float y = top + static_cast<float>(i) * gap;
-					dl->AddLine(ImVec2(x, y), ImVec2(x + len[i], y), markCol, 1.6f);
-				}
+				textAlignMark(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), col, row, active);
 			}
 		}
 	}
@@ -1870,6 +1910,16 @@ void drawSurfaceStyle(State& st, UIElement& n, bool& edit, bool& committed)
 // (a Slider's Min/Max, a number field's Min Value/Max Value), the drag covers
 // that range in about two hundred pixels, and `lo`/`hi` come back as the
 // bounds a value inside it may take (lo >= hi = none).
+// How far `in` is from the four sides of `out`: left, top, right, bottom.
+// Negative where it reaches past that side.
+void edgeDistances(const HE::UIWidgetRect& in, const HE::UIWidgetRect& out, float d[4])
+{
+	d[0] = in.x - out.x;
+	d[1] = in.y - out.y;
+	d[2] = (out.x + out.w) - (in.x + in.w);
+	d[3] = (out.y + out.h) - (in.y + in.h);
+}
+
 float propDragSpeed(const UIElement& e, const std::string& name, float& lo, float& hi)
 {
 	lo = hi = 0.0f;
@@ -2492,13 +2542,7 @@ void drawContentSection(State& st, AppContext& ctx, UIElement& n, bool& edit, bo
 		// Combo Box have the 3×3 grid above instead, and ignore this one.
 		bool ownGrid = false;
 		for (const UIPropDesc& d : n.properties()) ownGrid = ownGrid || d.name == "Align H";
-		if (!ownGrid)
-		{
-			static const char* kAlign[] = { "Default", "Left", "Center", "Right" };
-			int a = std::clamp(n.textAlign, -1, 2) + 1;
-			if (EditorWidgets::Row::combo("Text Align", &a, kAlign, 4))
-			{ n.textAlign = a - 1; edit = committed = true; }
-		}
+		if (!ownGrid) drawTextAlignRow(n, edit, committed);
 	}
 
 	// The row a ListView repeats. Picked like any other asset, and never the
@@ -2710,6 +2754,22 @@ void drawDetails(State& st, AppContext& ctx)
 
 	bool edit      = false; // any value changed this frame (live view update)
 	bool committed = false; // an edit finished (undo snapshot + live asset)
+
+	// ── Several selected: a change here is a change of all of them ───────────
+	// The panel shows the primary. What its rows changed is found afterwards,
+	// by comparing its properties with what they were, and written to every
+	// other selected element that has a property of that name and type — so no
+	// row needs to know about the selection, and one release is one undo step
+	// for all of them (the commit at the end comes after the copy).
+	// shortcut: what is not a property (name, pivot, anchors, material
+	// parameters) stays the primary's alone; add them here when asked for.
+	std::vector<std::pair<std::string, HE::UIPropValue>> before;
+	if (!st.selectedMore.empty())
+	{
+		for (const UIPropDesc& d : n->allProperties()) before.emplace_back(d.name, n->getPropAny(d.name));
+		ImGui::TextDisabled("%d selected: a change here goes to all of them.",
+		                    static_cast<int>(st.selectedMore.size()) + 1);
+	}
 
 	// What KIND of thing this is. For a placed component that is the component's
 	// own name — "Card", "Form Row" — and not "WidgetRef", which is the
@@ -3350,6 +3410,18 @@ void drawDetails(State& st, AppContext& ctx)
 	}
 	} // end of the Interaction section
 
+	for (const auto& [name, was] : before)
+	{
+		const HE::UIPropValue is = n->getPropAny(name);
+		if (was.f == is.f && was.i == is.i && was.b == is.b && was.v2 == is.v2 &&
+		    was.col == is.col && was.s == is.s && was.list == is.list) continue;
+		for (int id : st.selectedMore)
+			if (UIElement* m = st.tree.find(id))
+				for (const UIPropDesc& d : m->allProperties())
+					if (d.name == name && d.type == is.type) { m->setPropAny(name, is); break; }
+		edit = true;
+	}
+
 	if (edit) st.dirty = true;
 	if (committed) commitEdit(st, ctx);
 }
@@ -3501,6 +3573,9 @@ namespace PanelSize
 	constexpr float kCanvasMin = 160.0f;   // what the canvas keeps however far a panel is dragged
 
 	float leftW = kLeftDef, rightW = kRightDef, timelineH = kTimeDef;
+	// The palette's components as rows of one line instead of tiles: the same
+	// kind of preference (how much fits on this person's screen).
+	bool  paletteList = false;
 	bool  loaded = false;
 
 	void load(AppContext& ctx)
@@ -3510,6 +3585,7 @@ namespace PanelSize
 		leftW     = ctx.globalState->getCustomConfigFloat("UIDesignerLeftW",     kLeftDef);
 		rightW    = ctx.globalState->getCustomConfigFloat("UIDesignerRightW",    kRightDef);
 		timelineH = ctx.globalState->getCustomConfigFloat("UIDesignerTimelineH", kTimeDef);
+		paletteList = ctx.globalState->getCustomConfigBool("UIDesignerPaletteList", false);
 	}
 
 	void save(AppContext& ctx)
@@ -3518,6 +3594,7 @@ namespace PanelSize
 		ctx.globalState->setCustomConfigEntry("UIDesignerLeftW",     leftW);
 		ctx.globalState->setCustomConfigEntry("UIDesignerRightW",    rightW);
 		ctx.globalState->setCustomConfigEntry("UIDesignerTimelineH", timelineH);
+		ctx.globalState->setCustomConfigEntry("UIDesignerPaletteList", paletteList);
 		ctx.globalState->writeConfig();
 	}
 
@@ -3574,6 +3651,71 @@ namespace PanelSize
 			dl->AddLine(ImVec2(p.x + 2.0f, y), ImVec2(p.x + dim.x - 2.0f, y), col, active || hovered ? 2.0f : 1.0f);
 		}
 		return released;
+	}
+}
+
+// ── The view of each document, remembered ────────────────────────────────────
+// Zoom, pan, preview size and snapping are view state and not part of the
+// widget — but closing a tab (or the editor) used to throw them away, and the
+// next visit began at "fit" again. Kept per document by its absolute path (so
+// two projects' "UI/Menu" do not share one), the last 48 of them, in the
+// editor's config beside the panel sizes.
+namespace DocView
+{
+	struct View { std::string path; float zoom = 1.0f, panX = 0.0f, panY = 0.0f; int preview = 0; bool snap = true; };
+	std::vector<View> all;      // oldest first
+	bool   loaded  = false;
+	double dirtyAt = -1.0;      // ImGui time of the last change not yet written
+	bool   inMemory = false;    // a test asked for the memory without a config
+
+	void load(AppContext& ctx)
+	{
+		if (loaded || !ctx.globalState) return;
+		loaded = true;
+		const nlohmann::json j = nlohmann::json::parse(
+			ctx.globalState->getCustomConfigString("UIDesignerViews", "[]"), nullptr, false);
+		if (!j.is_array()) return;
+		for (const auto& e : j)
+			if (e.is_array() && e.size() == 6 && e[0].is_string() && e[1].is_number() && e[2].is_number() &&
+			    e[3].is_number() && e[4].is_number_integer() && e[5].is_boolean())
+				all.push_back({ e[0].get<std::string>(), std::clamp(e[1].get<float>(), 0.15f, 8.0f),
+				                e[2].get<float>(), e[3].get<float>(), e[4].get<int>(), e[5].get<bool>() });
+	}
+
+	// A freshly loaded document takes the view it was left with.
+	void apply(State& st, const std::string& path)
+	{
+		for (const View& v : all)
+			if (v.path == path)
+			{ st.zoom = v.zoom; st.pan = ImVec2(v.panX, v.panY); st.previewIndex = v.preview; st.snapOn = v.snap; }
+	}
+
+	// Every frame: note what the view is now, and write it once it has been
+	// still for a second (a wheel zoom is many frames, one file write).
+	void note(const State& st, const std::string& path, AppContext& ctx)
+	{
+		// No config to keep it in (the headless tests): nothing is remembered,
+		// or one test's zoom would be the next one's first frame.
+		if (!ctx.globalState && !inMemory) return;
+		const View now{ path, st.zoom, st.pan.x, st.pan.y, st.previewIndex, st.snapOn };
+		auto it = std::find_if(all.begin(), all.end(), [&](const View& v) { return v.path == path; });
+		const bool isDefault = now.zoom == 1.0f && now.panX == 0.0f && now.panY == 0.0f && now.preview == 0 && now.snap;
+		if (it == all.end() ? !isDefault
+		                    : it->zoom != now.zoom || it->panX != now.panX || it->panY != now.panY ||
+		                      it->preview != now.preview || it->snap != now.snap)
+		{
+			if (it != all.end()) all.erase(it);
+			all.push_back(now);
+			if (all.size() > 48) all.erase(all.begin());
+			dirtyAt = ImGui::GetTime();
+		}
+		if (dirtyAt < 0.0 || ImGui::GetTime() - dirtyAt < 1.0 || !ctx.globalState) return;
+		dirtyAt = -1.0;
+		nlohmann::json j = nlohmann::json::array();
+		for (const View& v : all)
+			j.push_back(nlohmann::json::array({ v.path, v.zoom, v.panX, v.panY, v.preview, v.snap }));
+		ctx.globalState->setCustomConfigEntry("UIDesignerViews", j.dump());
+		ctx.globalState->writeConfig();
 	}
 }
 
@@ -3713,8 +3855,17 @@ void drawTimeline(State& st, AppContext& ctx, float height)
 
 	if (st.clipIndex < 0)
 	{
-		EditorWidgets::hint("No animation yet. \"New\" makes one; a track is a property of an "
-		                    "element, and a key is what that property is at a moment.");
+		// None at all: the strip is this one line (see the layout), and the
+		// sentence sits on it.
+		if (clipCount == 0)
+		{
+			ImGui::SameLine();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextDisabled("No animation yet. \"New\" makes one.");
+		}
+		else
+			EditorWidgets::hint("No animation open. A track is a property of an "
+			                    "element, and a key is what that property is at a moment.");
 		ImGui::EndChild();
 		return;
 	}
@@ -5957,6 +6108,20 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 	{
 		dl->AddText(ImVec2(origin.x + 6.0f, origin.y + 4.0f), IM_COL32(255, 190, 90, 255),
 		            "Try: the widget is live. Nothing you do here changes the document.");
+		// What the pointer is on and what has the focus, by name: "why does
+		// this not react" is nearly always one of the two being something else.
+		{
+			const HE::UIWidgetTree* live = tr->widget != 0 ? tr->wm.tree(tr->widget) : nullptr;
+			const auto nameOf = [&](int id) -> std::string
+			{
+				const UIElement* e = live && id != 0 ? live->find(id) : nullptr;
+				return e ? e->name : std::string("nothing");
+			};
+			st.tryStatus = "Pointer on: " + nameOf(tr->wm.hoveredElement(tr->widget)) +
+			               "     Focus: " + nameOf(tr->wm.focusedElement());
+			dl->AddText(ImVec2(origin.x + 6.0f, origin.y + 6.0f + ImGui::GetTextLineHeight()),
+			            IM_COL32(230, 190, 110, 220), st.tryStatus.c_str());
+		}
 		if (!tr->refused.empty())
 		{
 			std::string msg = "Skipped in the designer: ";
@@ -6113,6 +6278,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 	// ── Selection outline, resize handles, anchor marker ─────────────────────
 	const float hs = 4.0f; // handle half-size in px
 	int hoveredHandle = -1;
+	bool pivotHot = false;   // the pointer is on the pivot marker, or holds it
 	UIElement* sel = st.tree.find(st.selected);
 	// The other members of the selection: an outline each, thinner than the
 	// primary's and without handles — the handles resize ONE element, and the
@@ -6188,9 +6354,19 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		// rect, white on dark so it reads apart from the orange anchor marker
 		// (which says where in the PARENT the position is measured from). Drawn
 		// last, over the handles: at 0/0.5/1 it lies exactly on one.
+		//
+		// It can be taken hold of and put somewhere else in the element. A
+		// resize handle under it wins (the corner is the commoner grab; the
+		// Pivot row reaches those values), an element too small to press beside
+		// the dot keeps the press for moving, and inside a layout box the
+		// position is the box's, so there is nothing to keep in place.
 		{
 			const ImVec2 pv(mn.x + (mx.x - mn.x) * sel->pivotX, mn.y + (mx.y - mn.y) * sel->pivotY);
-			dl->AddCircleFilled(pv, 5.5f, IM_COL32(20, 20, 20, 230));
+			pivotHot = st.dragMode == 4 ||
+				(hovered && st.dragMode == 0 && hoveredHandle < 0 && !boxParent &&
+				 !designLocked(st, sel->id) && mx.x - mn.x >= 28.0f && mx.y - mn.y >= 28.0f &&
+				 std::abs(mouse.x - pv.x) <= 6.5f && std::abs(mouse.y - pv.y) <= 6.5f);
+			dl->AddCircleFilled(pv, 5.5f, pivotHot ? IM_COL32(255, 170, 40, 255) : IM_COL32(20, 20, 20, 230));
 			dl->AddCircle(pv, 5.5f, IM_COL32(255, 255, 255, 255), 0, 1.5f);
 			dl->AddCircleFilled(pv, 2.0f, IM_COL32(255, 255, 255, 255));
 		}
@@ -6208,7 +6384,9 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			ImGuiMouseCursor_ResizeEW,   ImGuiMouseCursor_ResizeEW };
 		const int active = (st.dragMode == 2 && st.resizeHandle >= 0)
 			? st.resizeHandle : (hovered ? hoveredHandle : -1);
-		if (active >= 0 && active < 8)
+		if (pivotHot)
+			ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+		else if (active >= 0 && active < 8)
 			ImGui::SetMouseCursor(kHandleCursor[active]);
 		else if (st.dragMode == 1)
 			ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);   // moving it
@@ -6261,7 +6439,23 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 	if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 	{
 		st.hasPendingPick = false;
-		if (sel && hoveredHandle >= 0)
+		// An embedded widget is edited where it lives: a double click opens it.
+		if (const UIElement* ref = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)
+		        ? st.tree.find(topmostAt(toCanvas(mouse))) : nullptr;
+		    ref && ref->type() == UIWidgetType::WidgetRef && !ref->getProp("Widget").s.empty())
+		{
+			g_openRequest = ref->getProp("Widget").s;
+			selectOnly(st, ref->id);
+		}
+		else if (sel && pivotHot)
+		{
+			st.dragMode = 4;
+			st.dragStartMouse = mouse;
+			st.dragStartPos[0] = sel->posX;     st.dragStartPos[1] = sel->posY;
+			st.dragStartPivot[0] = sel->pivotX; st.dragStartPivot[1] = sel->pivotY;
+			st.dragDidEdit = false;
+		}
+		else if (sel && hoveredHandle >= 0)
 		{
 			st.dragMode = 2;
 			st.resizeHandle = hoveredHandle;
@@ -6533,6 +6727,92 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			st.dirty = true;
 		}
 	}
+
+	// ── The pivot, dragged ───────────────────────────────────────────────────
+	// The element stays where it is: its position is where the PIVOT sits, so
+	// the position moves by what the pivot moved — turned with the element,
+	// because it turns about that very point. 0, 0.5 and 1 catch (Alt: not).
+	// shortcut: only the element's own Rotation is taken into account; under a
+	// rotated parent the element shifts a little, fix if rotated containers
+	// with re-pivoted children become common.
+	if (st.dragMode == 4 && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+	{
+		UIElement* n2 = st.tree.find(st.selected);
+		const float travel = std::max(std::abs(mouse.x - st.dragStartMouse.x),
+		                              std::abs(mouse.y - st.dragStartMouse.y));
+		if (n2 && (st.dragDidEdit || travel >= 4.0f))
+		{
+			st.dragDidEdit = true;
+			// From the values the drag started at, like the other two gestures.
+			n2->posX = st.dragStartPos[0];     n2->posY = st.dragStartPos[1];
+			n2->pivotX = st.dragStartPivot[0]; n2->pivotY = st.dragStartPivot[1];
+			const HE::UIWidgetRect r = HE::uiElementRect(st.tree, *n2, layoutCanvas);
+			if (r.w > 0.0f && r.h > 0.0f)
+			{
+				const float a = n2->rotation * 3.14159265f / 180.0f, cs = std::cos(a), sn = std::sin(a);
+				// The pointer, turned back into the element's upright rect.
+				const ImVec2 c = toCanvas(mouse);
+				const ImVec2 p0(r.x + n2->pivotX * r.w, r.y + n2->pivotY * r.h);
+				const float ux = c.x - p0.x, uy = c.y - p0.y;
+				float pv[2] = { (p0.x + ux * cs + uy * sn - r.x) / r.w,
+				                (p0.y - ux * sn + uy * cs - r.y) / r.h };
+				for (float& v : pv)
+				{
+					v = std::clamp(v, 0.0f, 1.0f);
+					if (!ImGui::GetIO().KeyAlt)
+						for (const float t : { 0.0f, 0.5f, 1.0f }) if (std::abs(v - t) < 0.04f) v = t;
+				}
+				const float dx = (pv[0] - n2->pivotX) * r.w, dy = (pv[1] - n2->pivotY) * r.h;
+				n2->pivotX = pv[0]; n2->pivotY = pv[1];
+				n2->posX += dx * cs - dy * sn;
+				n2->posY += dx * sn + dy * cs;
+			}
+			st.dirty = true;
+		}
+	}
+
+	// ── How far from the frame ───────────────────────────────────────────────
+	// While an element is moved or resized: its distance to the four sides of
+	// what it sits in (its parent, or the canvas), in canvas units, on a line
+	// from each side — the numbers one would otherwise read off the Details
+	// panel after letting go.
+	if ((st.dragMode == 1 || st.dragMode == 2) && st.dragDidEdit)
+		if (const UIElement* n2 = st.tree.find(st.selected))
+		{
+			const HE::UIWidgetRect r = HE::uiElementRect(st.tree, *n2, layoutCanvas);
+			HE::UIWidgetRect frame{ 0.0f, 0.0f, canvasW, canvasH };
+			if (const UIElement* par = n2->parentId != 0 ? st.tree.find(n2->parentId) : nullptr)
+				frame = HE::uiElementRect(st.tree, *par, layoutCanvas);
+			float d[4];
+			edgeDistances(r, frame, d);
+			const ImVec2 mid(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+			const ImVec2 from[4] = { { r.x, mid.y }, { mid.x, r.y }, { r.x + r.w, mid.y }, { mid.x, r.y + r.h } };
+			const ImVec2 to[4]   = { { frame.x, mid.y }, { mid.x, frame.y },
+			                         { frame.x + frame.w, mid.y }, { mid.x, frame.y + frame.h } };
+			const ImU32 col = IM_COL32(150, 200, 255, 220);
+			for (int i = 0; i < 4; ++i)
+			{
+				if (d[i] < 0.5f) continue;   // on the side, or past it: nothing to measure
+				const ImVec2 a = toScreen(from[i]), b = toScreen(to[i]);
+				dl->AddLine(a, b, col, 1.0f);
+				char txt[16]; std::snprintf(txt, sizeof txt, "%.0f", d[i]);
+				const ImVec2 ts = ImGui::CalcTextSize(txt);
+				const ImVec2 at((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f);
+				dl->AddRectFilled(ImVec2(at.x - 3.0f, at.y - 1.0f), ImVec2(at.x + ts.x + 3.0f, at.y + ts.y + 1.0f),
+				                  IM_COL32(20, 22, 28, 220), 3.0f);
+				dl->AddText(at, col, txt);
+			}
+			if (st.dragMode == 2)
+			{
+				// A resize also says what it has made.
+				char txt[32]; std::snprintf(txt, sizeof txt, "%.0f x %.0f", r.w, r.h);
+				const ImVec2 ts = ImGui::CalcTextSize(txt);
+				const ImVec2 at = toScreen(ImVec2(mid.x, r.y + r.h));
+				dl->AddRectFilled(ImVec2(at.x - ts.x * 0.5f - 3.0f, at.y + 5.0f),
+				                  ImVec2(at.x + ts.x * 0.5f + 3.0f, at.y + ts.y + 7.0f), IM_COL32(20, 22, 28, 220), 3.0f);
+				dl->AddText(ImVec2(at.x - ts.x * 0.5f, at.y + 6.0f), col, txt);
+			}
+		}
 
 	// The guides, drawn after the canvas so they lie over what they align to and
 	// clipped to it so they stop at its edge. A middle reads dashed, an edge
@@ -7872,7 +8152,9 @@ void render(AppContext& ctx, const std::string& assetPath,
             const ImVec2& pos, const ImVec2& size)
 {
 	State& st = s_states[assetPath];
-	if (!st.loaded) loadState(st, ctx, assetPath);
+	DocView::load(ctx);
+	if (!st.loaded) { loadState(st, ctx, assetPath); DocView::apply(st, assetPath); }
+	DocView::note(st, assetPath, ctx);
 	normalizeSelection(st);
 	HcPullUi::bindFrom(ctx);   // the variable details may write a pull source
 	HcExtractUi::bindFrom(ctx);  // …and the Extract on Destruct table a struct asset
@@ -8270,8 +8552,16 @@ void render(AppContext& ctx, const std::string& assetPath,
 
 			// Find a component by name. Typing opens every heading that has a
 			// hit; the grid underneath shows only those.
-			ImGui::SetNextItemWidth(-1.0f);
+			// …and beside it, rows instead of tiles: every component on one
+			// line with its whole name, three times as many to the screen.
+			const bool listMode = PanelSize::paletteList;
+			ImGui::SetNextItemWidth(-(ImGui::CalcTextSize("List").x + ImGui::GetStyle().FramePadding.x * 2.0f +
+			                          ImGui::GetStyle().ItemSpacing.x));
 			ImGui::InputTextWithHint("##uipalettesearch", "Search components", &st.paletteFilter);
+			ImGui::SameLine();
+			if (listMode) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			if (EditorWidgets::button("List")) { PanelSize::paletteList = !listMode; layoutChanged = true; }
+			if (listMode) ImGui::PopStyleColor();
 			const std::string needle = [&] {
 				std::string n = st.paletteFilter;
 				for (char& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -8296,6 +8586,19 @@ void render(AppContext& ctx, const std::string& assetPath,
 				// has it switched off.
 				dl->AddRectFilled(p0, p1, ImGui::GetColorU32(hot ? IM_COL32(60, 60, 68, 255) : IM_COL32(38, 38, 43, 255)), 5.0f);
 				dl->AddRect(p0, p1, ImGui::GetColorU32(IM_COL32(255, 255, 255, hot ? 55 : 22)), 5.0f);
+				if (listMode)
+				{
+					// A row: the glyph small at the left, the whole name beside it.
+					const float h = p1.y - p0.y;
+					paletteGlyph(dl, ImVec2(p0.x + h * 0.5f + 2.0f, (p0.y + p1.y) * 0.5f), h - 8.0f, t,
+					             ImGui::GetColorU32(hot ? IM_COL32(240, 240, 245, 255) : IM_COL32(190, 192, 202, 255)));
+					dl->PushClipRect(p0, p1, true);
+					dl->AddText(ImVec2(p0.x + h + 6.0f, p0.y + (h - ImGui::GetFontSize()) * 0.5f),
+					            ImGui::GetColorU32(IM_COL32(215, 215, 222, 255)), spacedTypeName(typeName(t)).c_str());
+					dl->PopClipRect();
+				}
+				else
+				{
 				const float gs = 28.0f * tileScale;
 				paletteGlyph(dl, ImVec2((p0.x + p1.x) * 0.5f, p0.y + 8.0f * tileScale + gs * 0.5f), gs, t,
 				             ImGui::GetColorU32(hot ? IM_COL32(240, 240, 245, 255) : IM_COL32(190, 192, 202, 255)));
@@ -8337,6 +8640,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 					            ImGui::GetColorU32(IM_COL32(215, 215, 222, 255)), ln.c_str());
 					ty += lineH;
 				}
+				} // tiles
 				// What this element IS. The scan that audits tooltip coverage
 				// only reads literal labels, so it never saw one of these
 				// buttons at all — third gap of that kind. A runtime test asks
@@ -8398,8 +8702,10 @@ void render(AppContext& ctx, const std::string& assetPath,
 			const float kMinW = 62.0f * tileScale, kTileH = 78.0f * tileScale;
 			const float spacing = ImGui::GetStyle().ItemSpacing.x;
 			const float availW  = ImGui::GetContentRegionAvail().x;
-			const int   cols    = std::max(1, static_cast<int>((availW + spacing) / (kMinW + spacing)));
-			const ImVec2 tileSz(std::floor((availW - spacing * (cols - 1)) / cols), kTileH);
+			const int   cols    = listMode ? 1
+				: std::max(1, static_cast<int>((availW + spacing) / (kMinW + spacing)));
+			const ImVec2 tileSz(std::floor((availW - spacing * (cols - 1)) / cols),
+			                    listMode ? ImGui::GetFrameHeight() : kTileH);
 
 			const auto drawGroup = [&](const char* title, const std::vector<UIWidgetType>& types)
 			{
@@ -8649,8 +8955,14 @@ void render(AppContext& ctx, const std::string& assetPath,
 			const float spacingY = ImGui::GetStyle().ItemSpacing.y;
 			const float availY   = ImGui::GetContentRegionAvail().y;
 			const float maxTimeline = availY - PanelSize::kCanvasMin - PanelSize::kSplit - 2.0f * spacingY;
-			const float timelineH = std::clamp(PanelSize::timelineH, PanelSize::kTimeMin,
-				std::max(PanelSize::kTimeMin, maxTimeline));
+			// A widget without an animation has nothing for the strip to show:
+			// it is one line (the "New" that makes the first one) and the
+			// canvas has the rest. The height the user dragged is kept for the
+			// day there is one.
+			const bool  noClips = st.tree.animations.empty();
+			const float oneLine = ImGui::GetFrameHeight() + 2.0f * ImGui::GetStyle().WindowPadding.y;
+			const float timelineH = noClips ? oneLine
+				: std::clamp(PanelSize::timelineH, PanelSize::kTimeMin, std::max(PanelSize::kTimeMin, maxTimeline));
 			ImGui::BeginChild("##uiw_canvas",
 				ImVec2(0, availY - timelineH - PanelSize::kSplit - 2.0f * spacingY),
 				ImGuiChildFlags_Borders,
@@ -8669,13 +8981,17 @@ void render(AppContext& ctx, const std::string& assetPath,
 			}
 			ImGui::EndChild();
 			// The timeline's top edge: dragging it UP makes the strip taller.
-			PanelSize::timelineH = timelineH;
-			if (PanelSize::handle("##uiw_split_timeline", false, PanelSize::timelineH, -1.0f,
-			                      PanelSize::kTimeMin, maxTimeline, PanelSize::kTimeDef))
-				layoutChanged = true;
+			if (noClips) ImGui::Dummy(ImVec2(0.0f, PanelSize::kSplit));   // nothing to drag
+			else
+			{
+				PanelSize::timelineH = timelineH;
+				if (PanelSize::handle("##uiw_split_timeline", false, PanelSize::timelineH, -1.0f,
+				                      PanelSize::kTimeMin, maxTimeline, PanelSize::kTimeDef))
+					layoutChanged = true;
+			}
 			ImGui::BeginDisabled(tryLock);
-			drawTimeline(st, ctx, std::clamp(PanelSize::timelineH, PanelSize::kTimeMin,
-				std::max(PanelSize::kTimeMin, maxTimeline)));
+			drawTimeline(st, ctx, noClips ? oneLine
+				: std::clamp(PanelSize::timelineH, PanelSize::kTimeMin, std::max(PanelSize::kTimeMin, maxTimeline)));
 			ImGui::EndDisabled();
 		}
 		ImGui::EndChild();
@@ -8932,5 +9248,36 @@ int selectedElement(const std::string& assetPath)
 	return st ? st->selected : 0;
 }
 int  hierarchyRowsDrawn()             { return s_hierarchyRowsDrawn; }
+
+std::string takeOpenRequest()
+{
+	std::string r = std::move(g_openRequest);
+	g_openRequest.clear();
+	return r;
+}
+std::string tryStatus(const std::string& assetPath)
+{
+	const State* st = s_states.find(assetPath);
+	return st && st->tryMode ? st->tryStatus : std::string();
+}
+void distancesToFrame(const HE::UIWidgetRect& in, const HE::UIWidgetRect& frame, float d[4])
+{
+	edgeDistances(in, frame, d);
+}
+float canvasZoom(const std::string& assetPath)
+{
+	const State* st = s_states.find(assetPath);
+	return st ? st->zoom : 0.0f;
+}
+void setCanvasZoom(const std::string& assetPath, float zoom)
+{
+	if (State* st = s_states.find(assetPath)) st->zoom = zoom;
+}
+void setPaletteList(bool on) { PanelSize::paletteList = on; }
+void keepViewsInMemory(bool on)
+{
+	DocView::inMemory = on;
+	DocView::all.clear();
+}
 
 } // namespace UIEditorPanel

@@ -6458,6 +6458,16 @@ namespace
 	  "widget on it moves that widget out to the top level, at the end. To put "
 	  "one between two top-level widgets, drop on one of their rows instead.",
 	  "", "ui#designer" },
+	{ "UI Hierarchy/Open Widget", "Open Widget",
+	  "Opens the widget this element embeds in a tab of its own, where it is "
+	  "edited; every place that embeds it follows. A double click on it on the "
+	  "canvas does the same.",
+	  "", "ui#designer" },
+	{ "UI Palette/List", "List",
+	  "Shows the components as rows of one line (a small picture and the whole "
+	  "name) instead of tiles, so about three times as many fit. Click again for "
+	  "the tiles. Remembered like the panel sizes.",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Duplicate", "Duplicate",
 	  "Copies this widget and everything under it, as a sibling. The copy keeps "
 	  "the properties and the layout, and gets its own name. With several rows "
@@ -6538,7 +6548,8 @@ namespace
 	  "widget as authored again. The graph runs in the designer's sandbox: "
 	  "calls into the world, files or the network are refused and listed "
 	  "under the canvas. The pointer takes the cursor each element asks for (a "
-	  "crosshair is drawn at the pointer). "
+	  "crosshair is drawn at the pointer). The second line at the top names the "
+	  "element the pointer is on and the one that has the focus. "
 	  "While Try is on, everything that edits the widget is greyed out: the "
 	  "palette, the hierarchy, the timeline and Details. Dragging with the "
 	  "right mouse button still pans; a right click that does not move goes "
@@ -8056,8 +8067,9 @@ namespace
 	  "selected entry sits there, and every row of the open list takes the "
 	  "left/centre/right half of it. Every other control that draws text of its "
 	  "own (a text field's content, the label of a check box or radio button, tab "
-	  "and section captions, list headers, a toast) has a Left/Center/Right choice "
-	  "instead; Default is what that control has always done. In a text field it "
+	  "and section captions, list headers, a toast) has the middle row of that grid "
+	  "instead: left, centre or right. No cell lit is Default, what that control has "
+	  "always done; click the lit cell to go back to it. In a text field it "
 	  "moves a line shorter than the field; a longer one scrolls as before. A "
 	  "multi-line field aligns each of its lines by itself.",
 	  "", "ui#designer" },
@@ -8115,7 +8127,9 @@ namespace
 	{ "UI Widget/Pivot", "",
 	  "The point of the widget that its position refers to, and the point it "
 	  "rotates about. 0,0 is the top left corner, 0.5,0.5 the middle, 1,1 the "
-	  "bottom right.",
+	  "bottom right. On the canvas it is the ringed dot in the selected "
+	  "element: drag it to move the pivot while the element stays where it is "
+	  "(it catches at the edges and the middle; hold Alt to place it freely).",
 	  "", "ui#designer" },
 	{ "UI Widget/Step", "",
 	  "The grid a slider's value lands on, counted from Min: dragging and the "

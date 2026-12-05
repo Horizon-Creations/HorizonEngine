@@ -3518,14 +3518,271 @@ TEST_CASE("ui shot: widget designer — a material's parameters are rows of the 
 	CHECK(glowSource() == faintSource);
 	// A setting that was off comes on: the one case that builds the shader anew.
 	UIEditorPanel::liveTree(rel)->find(bgId)->stateEffects[0].sheen = 0.5f;
-	const std::vector<uint8_t> sheen = picture(1.0f);
+	// (No picture compared: where the sheen's band is depends on the clock.)
+	picture(1.0f);
 	CHECK(glowSource() != faintSource);
-	CHECK(sheen != strong);
 	CHECK(cm.enumerateIds().size() == withFx);
 
 	UIEditorPanel::forget(d.assetPath);
 	std::error_code ec;
 	std::filesystem::remove_all(root, ec);
+}
+
+// ── The designer's comforts (Thema 342) ──────────────────────────────────────
+// The pivot dragged on the canvas, distances while dragging, an embedded widget
+// opened by a double click, Try naming what the pointer is on, several elements
+// edited at once, the strip of a widget without animations, the palette as a
+// list, and the view a document was left with.
+TEST_CASE("ui shot: widget designer — pivot drag, open embedded, Try names the hover, several edited at once, the view kept")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Comfort342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	{
+		HE::UIWidgetTree card;
+		card.canvasWidth = 300.0f; card.canvasHeight = 160.0f;
+		HE::UIElement& bg = *card.find(card.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(bg, 0);
+		bg.pivotX = bg.pivotY = 0.0f;
+		bg.sizeX = 300.0f; bg.sizeY = 160.0f;
+		UIWidgetAsset a;
+		a.name = "Card"; a.path = "UI/Card.hasset";
+		a.treeJson = HE::uiWidgetTreeToJson(card);
+		REQUIRE(cm.registerWidget(std::move(a)) != HE::UUID{});
+	}
+	const std::string rel = "UI/Comfort342.hasset";
+	int refId = 0;
+	{
+		HE::UIWidgetTree page = samplePage();
+		// The Logo (2) turns about its middle, where it was: 540,120 200x200.
+		HE::UIElement& logo = *page.find(2);
+		logo.texture.clear();
+		logo.pivotX = logo.pivotY = 0.5f;
+		logo.posX += 100.0f; logo.posY += 100.0f;
+		HE::UIElement& ref = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		refId = ref.id;
+		ref.name = "Card";
+		HE::uiSetAnchorPreset(ref, 0);
+		ref.pivotX = ref.pivotY = 0.0f;
+		ref.posX = 60.0f; ref.posY = 60.0f; ref.sizeX = 300.0f; ref.sizeY = 160.0f;
+		ref.setProp("Widget", HE::UIPropValue::ofString("UI/Card.hasset"));
+		// A control with text of its own and no 3×3 grid: the one-row Text Align.
+		HE::UIElement& check = *page.find(page.add(HE::UIWidgetType::CheckBox));
+		check.name = "Check";
+		HE::uiSetAnchorPreset(check, 0);
+		check.pivotX = check.pivotY = 0.0f;
+		check.posX = 900.0f; check.posY = 560.0f; check.sizeX = 240.0f; check.sizeY = 40.0f;
+		check.textAlign = 2;
+		UIWidgetAsset asset;
+		asset.name = "Comfort342"; asset.path = rel;
+		asset.treeJson = HE::uiWidgetTreeToJson(page);
+		REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+	}
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "Comfort342.hasset").string() };
+	d.shoot("widget-designer-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+	auto window = [&](const char* part) -> ImGuiWindow*
+	{
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (w->Active && std::strstr(w->Name, part)) return w;
+		return nullptr;
+	};
+	// Canvas units → screen, as drawCanvas places them (fit scale, centred).
+	auto screenOf = [&](float cx, float cy)
+	{
+		ImVec2 p(0.0f, 0.0f);
+		if (const ImGuiWindow* w = window("##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			p = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + (cx - 640.0f) * s,
+			           (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + (cy - 360.0f) * s);
+		}
+		return p;
+	};
+	auto click = [&](const ImVec2& p)
+	{
+		io.AddMousePosEvent(p.x, p.y);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto selected = [&] { return UIEditorPanel::selectedElement(d.assetPath); };
+	auto tree = [&]() -> HE::UIWidgetTree& { return *UIEditorPanel::liveTree(rel); };
+
+	// No animation: the strip under the canvas is one line.
+	{
+		const ImGuiWindow* tw = window("##uiw_timeline");
+		REQUIRE(tw);
+		CHECK(tw->Size.y < 60.0f);
+	}
+
+	// ── The pivot, dragged a quarter in: the element stays where it is ───────
+	click(screenOf(640.0f, 220.0f));
+	REQUIRE(selected() == 2);
+	{
+		const HE::UIWidgetRect r0 = HE::uiElementRect(tree(), *tree().find(2));
+		const ImVec2 a = screenOf(640.0f, 220.0f), b = screenOf(590.0f, 170.0f);
+		io.AddMousePosEvent(a.x, a.y);
+		d.frame(false);
+		d.frame(true);
+		io.AddMousePosEvent((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+		d.frame(true);
+		io.AddMousePosEvent(b.x, b.y);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+		const HE::UIElement& logo = *tree().find(2);
+		CHECK(logo.pivotX == doctest::Approx(0.25f).epsilon(0.05));
+		CHECK(logo.pivotY == doctest::Approx(0.25f).epsilon(0.05));
+		const HE::UIWidgetRect r1 = HE::uiElementRect(tree(), logo);
+		CHECK(r1.x == doctest::Approx(r0.x));
+		CHECK(r1.y == doctest::Approx(r0.y));
+		CHECK(r1.w == doctest::Approx(r0.w));
+		CHECK(selected() == 2);
+	}
+
+	// ── Distances: the numbers, and a drag that shows them ───────────────────
+	{
+		float dist[4];
+		UIEditorPanel::distancesToFrame({ 10.0f, 20.0f, 30.0f, 40.0f }, { 0.0f, 0.0f, 100.0f, 100.0f }, dist);
+		CHECK(dist[0] == doctest::Approx(10.0f));
+		CHECK(dist[1] == doctest::Approx(20.0f));
+		CHECK(dist[2] == doctest::Approx(60.0f));
+		CHECK(dist[3] == doctest::Approx(40.0f));
+
+		click(screenOf(640.0f, 488.0f));
+		REQUIRE(selected() == 4);
+		const ImVec2 a = screenOf(640.0f, 488.0f);
+		io.AddMousePosEvent(a.x, a.y);
+		d.frame(false);
+		d.frame(true);
+		io.AddMousePosEvent(a.x + 60.0f, a.y + 30.0f);
+		d.frame(true);
+		he_ui::Image held;
+		d.frame(true, &held);
+		if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+			he_ui::writeBmp(held, std::string(dir) + "/widget-designer-drag-distances.bmp");
+		d.frame(false);
+		d.frame(false);
+		CHECK(tree().find(4)->posX > 540.0f);
+	}
+
+	// ── A double click on an embedded widget asks for its own tab ────────────
+	{
+		CHECK(UIEditorPanel::takeOpenRequest().empty());
+		const ImVec2 c = screenOf(210.0f, 140.0f);
+		io.AddMousePosEvent(c.x, c.y);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		CHECK(selected() == refId);
+		CHECK(UIEditorPanel::takeOpenRequest() == "UI/Card.hasset");
+		CHECK(UIEditorPanel::takeOpenRequest().empty());
+	}
+
+	// ── The palette as a list ────────────────────────────────────────────────
+	UIEditorPanel::setPaletteList(true);
+	click(screenOf(1020.0f, 580.0f));              // the check box: its Text Align is the one-row grid
+	CHECK(tree().find(selected())->name == "Check");
+	d.shoot("widget-designer-palette-list");
+	UIEditorPanel::setPaletteList(false);
+
+	// ── Try says what the pointer is on ──────────────────────────────────────
+	{
+		const HE::UIElement& start = *tree().find(4);
+		const ImVec2 s = screenOf(start.posX + 100.0f, start.posY + 28.0f);
+		UIEditorPanel::setTryMode(d.assetPath, true);
+		io.AddMousePosEvent(s.x, s.y);
+		d.frame(false);
+		d.frame(false);
+		d.frame(false);
+		const std::string status = UIEditorPanel::tryStatus(d.assetPath);
+		INFO("status: " << status);
+		CHECK(status.find("Pointer on: Start") != std::string::npos);
+		d.shoot("widget-designer-try-status");
+		UIEditorPanel::setTryMode(d.assetPath, false);
+		d.frame(false);
+		CHECK(UIEditorPanel::tryStatus(d.assetPath).empty());
+	}
+
+	// ── Several selected: a change in Details goes to all of them ────────────
+	{
+		click(screenOf(200.0f, 600.0f));               // the Background (1)
+		REQUIRE(selected() == 1);
+		const ImVec2 onStart = screenOf(tree().find(4)->posX + 100.0f, tree().find(4)->posY + 28.0f);
+		io.AddKeyEvent(ImGuiMod_Shift, true);
+		click(onStart);
+		io.AddKeyEvent(ImGuiMod_Shift, false);
+		d.frame(false);
+		const int primary = selected();
+		REQUIRE((primary == 1 || primary == 4));
+		const int other = primary == 1 ? 4 : 1;
+		REQUIRE(d.openSection("Surface"));
+		d.frame(false);
+		d.frame(false);
+		const ImGuiWindow* details = window("##uiw_details");
+		REQUIRE(details);
+		auto radius = [&](int id) { return tree().find(id)->cornerRadius.x; };
+		const float was[2] = { radius(primary), radius(other) };
+		const float x = details->Pos.x + details->Size.x * 0.7f;
+		bool found = false;
+		for (float y = details->Pos.y + 8.0f; y < details->Pos.y + details->Size.y - 8.0f && !found; y += 9.0f)
+		{
+			io.AddMousePosEvent(x, y);
+			d.frame(false);
+			d.frame(true);
+			io.AddMousePosEvent(x + 40.0f, y);
+			d.frame(true);
+			io.AddMousePosEvent(x + 90.0f, y);
+			d.frame(true);
+			d.frame(false);
+			d.frame(false);
+			found = radius(primary) != was[0];
+		}
+		d.shoot("widget-designer-multi-edit");
+		REQUIRE(found);
+		CHECK(radius(other) == doctest::Approx(radius(primary)));
+		// One release was one undo step, for both.
+		io.AddMousePosEvent(screenOf(640.0f, 20.0f).x, screenOf(640.0f, 20.0f).y);
+		d.frame(false);
+		io.AddKeyEvent(ImGuiMod_Ctrl, true);
+		io.AddKeyEvent(ImGuiKey_Z, true);
+		d.frame(false);
+		io.AddKeyEvent(ImGuiKey_Z, false);
+		io.AddKeyEvent(ImGuiMod_Ctrl, false);
+		d.frame(false);
+		CHECK(radius(primary) == doctest::Approx(was[0]));
+		CHECK(radius(other) == doctest::Approx(was[1]));
+	}
+
+	// ── The view a document is left with is the one it comes back to ─────────
+	UIEditorPanel::keepViewsInMemory(true);
+	UIEditorPanel::setCanvasZoom(d.assetPath, 2.0f);
+	d.frame(false);
+	d.frame(false);
+	UIEditorPanel::forget(d.assetPath);
+	d.frame(false);
+	CHECK(UIEditorPanel::canvasZoom(d.assetPath) == doctest::Approx(2.0f));
+	UIEditorPanel::keepViewsInMemory(false);
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
 }
 
 // A Carousel and a Toast on the canvas. The carousel draws its arrows and dots

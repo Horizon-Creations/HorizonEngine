@@ -681,6 +681,13 @@ public:
         const Instance* w = find(widgetId);
         return w && (w->hoveredElem != 0 || w->pressedElem != 0);
     }
+    // Which element of this widget the pointer is on (0 = none): the designer's
+    // Try names it.
+    int hoveredElement(int widgetId) const
+    {
+        const Instance* w = find(widgetId);
+        return w ? w->hoveredElem : 0;
+    }
 
     // Keyboard routing for the focused TextInput (the apps call these). All are
     // no-ops when no TextInput is focused.

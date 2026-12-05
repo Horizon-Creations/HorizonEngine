@@ -805,7 +805,7 @@ const UIPropTable& UIProgressBar::propTable() const
         uiprop::slot<&UIProgressBar::value>    ({ "Value", UIPropType::Float, 0.0f, 1.0f }),
         uiprop::slot<&UIProgressBar::indeterminate>({ "Indeterminate", UIPropType::Bool }),
         uiprop::slot<&UIProgressBar::radial>   ({ "Radial", UIPropType::Bool }),
-        uiprop::slot<&UIProgressBar::startAngle>({ "Start Angle", UIPropType::Float }),
+        uiprop::slot<&UIProgressBar::startAngle>({ "Start Angle", UIPropType::Float, 0.0f, 360.0f }),
         uiprop::slot<&UIProgressBar::backColor>({ "Back Color", UIPropType::Color }),
         uiprop::slot<&UIProgressBar::fillColor>({ "Fill Color", UIPropType::Color }),
     };

@@ -642,3 +642,31 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Offen: die Bedienung von Hand im laufenden Editor, und Schritt 25 (Windows, NN-WS03):
    `hive_dispatch` lehnte ihn ab („Topic 342 is in wave 5; wave 2 is not done yet (#232, #326, #329,
    #330)"), das ist die Sperre des Release-Plans und Sache des Owners.
+10. Designer-Bedienung, zwölf Punkte (05.12.2026). Überholt aus Punkt 9: „Pipeline-Cache wächst
+    um eine je Wert" gilt nicht mehr.
+    * Glow/Sheen sind Material-PARAMETER (`uiStateEffectMaterialParams`, `UIEffectMaterials.cpp`):
+      der Shader-Quelltext hängt nur daran, welche Einstellung an ist. Der Designer schreibt Werte
+      per `setMaterialParam` und baut nur neu, wenn eine Einstellung dazukommt
+      (`WidgetManager::resolveElementAssets`). Das ändert die generierten Shader auf JEDEM Backend;
+      der Cross-Compile-Test (Metal, GL, HLSL, SPIR-V) ist grün, gelaufen ist es nur über Metal-Pfad
+      und Software-Raster. Windows: beim nächsten Hardware-Schritt einen Glow ansehen.
+    * Alte Ereignisnamen `OnTabChanged`/`OnSplitChanged`/`OnSectionToggled` laden als
+      `OnValueChanged` mit Float (`nodeFromJsonObj`, `HorizonCode.cpp`).
+    * `UIEditorPanel.cpp`: Pivot-Punkt ziehbar (`dragMode == 4`, Element bleibt stehen, rastet bei
+      0/0.5/1, Alt = frei; nicht in Layout-Boxen, Resize-Griff gewinnt); Abstände zum Rahmen
+      beim Ziehen (`edgeDistances`); Text Align als eine Rasterzeile (`drawTextAlignRow`, Klick auf
+      die aktive Zelle = Default); Zeitleiste ohne Animation eine Zeile; Palette als Liste
+      (`PanelSize::paletteList`, Knopf „List"); Try nennt Zeiger-Element und Fokus
+      (`WidgetManager::hoveredElement`); Doppelklick auf ein eingebettetes Widget und „Open Widget"
+      öffnen es im eigenen Tab (`takeOpenRequest`, abgeholt in `EditorUI.cpp`); mehrere Elemente
+      zugleich bearbeiten (Details vergleicht die Properties des Primären vorher/nachher und
+      schreibt Geändertes in die übrigen, ein Undo-Schritt); Ansicht je Dokument gemerkt
+      (`DocView`, Config-Schlüssel `UIDesignerViews`, 48 Dokumente).
+    * Punkt „Zieh-Tempo": Felder ohne Bereich waren nur noch Start Angle und die Slice-Werte.
+      Start Angle hat jetzt 0..360 (Slider); Pixelwerte behalten 0.5 je Pixel (Alt = fein).
+    Geprüft: neuer Test „pivot drag, open embedded, …" (33 Checks, Bilder angesehen),
+    `ctest -j4` 419/419, Hilfe-Audit 0. Nicht geprüft: von Hand im laufenden Editor; dass der Tab
+    wirklich aufgeht (nur die Anfrage ist getestet); dass `UIDesignerViews` einen Neustart
+    übersteht (nur der Speicher im Prozess ist getestet).
+    Abkürzungen (`shortcut:` im Code): Mehrfach-Bearbeitung nur für Properties (nicht Name, Pivot,
+    Anker, Material-Parameter); Pivot-Ziehen rechnet nur die eigene Rotation ein.
