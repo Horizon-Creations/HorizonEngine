@@ -2497,11 +2497,16 @@ void GameApplication::updateUIInput()
 	// ("the pointer is on something clickable") is kept, not dropped: it is what
 	// masks the mouse buttons out of gameplay next frame, so pressing a menu
 	// button does not also fire the weapon behind it.
-	m_uiWantsPointer =
-		m_world->widgets().processPointer(uiWindow,
-		                                  static_cast<float>(pw), static_cast<float>(ph),
-		                                  mx * sx, my * sy,
-		                                  uiLmb, pointerValid, uiRmb);
+	// The main window also looks into the world: a widget on a plate there
+	// (WorldWidgetComponent) is pointed at through the camera.
+	m_uiWantsPointer = uiWindow == 0u
+		? HE::processWorldWidgetPointer(*m_world, m_physicsWorld.get(), nullptr,
+		                                static_cast<float>(pw), static_cast<float>(ph),
+		                                mx * sx, my * sy, uiLmb, pointerValid, uiRmb)
+		: m_world->widgets().processPointer(uiWindow,
+		                                    static_cast<float>(pw), static_cast<float>(ph),
+		                                    mx * sx, my * sy,
+		                                    uiLmb, pointerValid, uiRmb);
 
 	// Tell the OS where the focused field is, so an input method opens its
 	// candidate list beside it instead of in the corner of the screen. Pushed

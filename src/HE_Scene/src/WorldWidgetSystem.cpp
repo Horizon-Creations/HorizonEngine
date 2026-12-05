@@ -1,9 +1,14 @@
 #include "HorizonScene/WorldWidgetSystem.h"
 #include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/EntityActive.h"
+#include "HorizonScene/PhysicsWorld.h"
+#include "HorizonScene/TransformHierarchy.h"
 #include "HorizonScene/Components/WorldWidgetComponent.h"
 #include <ContentManager/ContentManager.h>
+#include <UIWidget/UIWidgetTree.h>
 #include <UIWidget/WidgetManager.h>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace HE
@@ -41,5 +46,105 @@ namespace HE
 		// The component or its entity is gone and took the id with it.
 		for (int id : wm.worldWidgets())
 			if (std::find(live.begin(), live.end(), id) == live.end()) wm.destroyWidget(id);
+	}
+
+	glm::mat4 worldWidgetPlateTransform(HorizonWorld& world, entt::entity e,
+	                                    const WorldWidgetComponent& c, const glm::mat4& camWorld)
+	{
+		const glm::mat4 entity = worldMatrixOf(world, e);
+		// Turned to the camera's plane (not to its eye: a plate at the picture's
+		// edge stays upright and unsheared), or standing as its entity does.
+		const glm::mat4& basis = c.faceCamera ? camWorld : entity;
+		const glm::vec3 right = glm::normalize(glm::vec3(basis[0]));
+		const glm::vec3 up    = glm::normalize(glm::vec3(basis[1]));
+		const glm::vec3 back  = glm::normalize(glm::vec3(basis[2]));
+		glm::mat4 m(1.0f);
+		m[0] = glm::vec4(right * c.plateSize.x, 0.0f);
+		m[1] = glm::vec4(up    * c.plateSize.y, 0.0f);
+		m[2] = glm::vec4(back, 0.0f);
+		m[3] = glm::vec4(glm::vec3(entity[3]) + c.offset + up * (c.plateSize.y * 0.5f), 1.0f);
+		return m;
+	}
+
+	bool worldWidgetPlateShown(HorizonWorld& world, entt::entity e, const WorldWidgetComponent& c,
+	                           const glm::vec3& cameraPos)
+	{
+		if (!c.visible || c.plateMaterial == HE::UUID{} || c.plateSize.x <= 0.0f || c.plateSize.y <= 0.0f) return false;
+		if (!isEntityActive(world.registry(), e)) return false;
+		return c.maxDistance <= 0.0f
+		    || glm::length(worldPositionOf(world, e) + c.offset - cameraPos) <= c.maxDistance;
+	}
+
+	bool processPointerWithWorldWidgets(HorizonWorld& world, const PhysicsWorld* physics,
+	                                    const glm::mat4& view, const glm::mat4& proj,
+	                                    float vpWidth, float vpHeight, float mouseX, float mouseY,
+	                                    bool primaryDown, bool valid, bool secondaryDown)
+	{
+		WidgetManager& wm = world.widgets();
+		const auto onScreen = [&] {
+			return wm.processPointer(0u, vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid, secondaryDown);
+		};
+		const std::vector<int> plates = wm.worldWidgets();
+		if (!valid || plates.empty() || vpWidth <= 0.0f || vpHeight <= 0.0f) return onScreen();
+
+		// A press that began on a plate stays on it (a slider dragged past its
+		// plate's edge keeps following); one that began on the screen stays there.
+		const bool held = wm.pointerHeld();
+		int heldPlate = 0;
+		if (held)
+		{
+			for (int id : plates) if (WidgetManager::worldWindowOf(id) == wm.pointerWindow()) heldPlate = id;
+			if (heldPlate == 0) return onScreen();
+		}
+		else if (wm.pointerWouldHit(0u, vpWidth, vpHeight, mouseX, mouseY)) return onScreen();
+
+		// The pixel's ray, from the near plane.
+		const glm::mat4 camWorld = glm::inverse(view);
+		const glm::mat4 unproject = glm::inverse(proj * view);
+		const glm::vec2 ndc(2.0f * mouseX / vpWidth - 1.0f, 1.0f - 2.0f * mouseY / vpHeight);
+		glm::vec4 a = unproject * glm::vec4(ndc, -1.0f, 1.0f), b = unproject * glm::vec4(ndc, 1.0f, 1.0f);
+		if (a.w == 0.0f || b.w == 0.0f) return onScreen();
+		const glm::vec3 origin = glm::vec3(a) / a.w;
+		const glm::vec3 dir    = glm::normalize(glm::vec3(b) / b.w - origin);
+		const glm::vec3 camPos = glm::vec3(camWorld[3]);
+
+		int   hitId = 0;
+		float hitT = 0.0f, hitW = 0.0f, hitH = 0.0f;
+		glm::vec2 hitPx{};
+		for (auto [e, c] : world.registry().view<WorldWidgetComponent>().each())
+		{
+			if (heldPlate ? c.widgetId != heldPlate
+			              : std::find(plates.begin(), plates.end(), c.widgetId) == plates.end()) continue;
+			if (!worldWidgetPlateShown(world, e, c, camPos)) continue;
+			const HE::UIWidgetTree* tree = wm.tree(c.widgetId);
+			if (!tree) continue;
+			const glm::mat4 m = worldWidgetPlateTransform(world, e, c, camWorld);
+			const glm::vec3 centre(m[3]), normal(m[2]);
+			const float facing = glm::dot(dir, normal);
+			if (std::abs(facing) < 1.0e-6f) continue;             // edge-on: nothing to point at
+			const float t = glm::dot(centre - origin, normal) / facing;
+			if (t <= 0.0f) continue;                               // behind the camera
+			const glm::vec3 local = origin + dir * t - centre;
+			// m[0] and m[1] carry the plate's size, so dividing by their squared length gives -0.5 … 0.5.
+			const float u = glm::dot(local, glm::vec3(m[0])) / (c.plateSize.x * c.plateSize.x) + 0.5f;
+			const float v = 0.5f - glm::dot(local, glm::vec3(m[1])) / (c.plateSize.y * c.plateSize.y);
+			if (!heldPlate)
+			{
+				if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) continue;
+				if (hitId != 0 && t >= hitT) continue;             // a nearer plate is in front
+				// Something solid nearer than the plate (its own entity aside, and
+				// a sign may lie flat on its wall): the wall that hides it also shields it.
+				if (physics)
+					if (const auto block = physics->raycast(origin, dir, t, static_cast<uint32_t>(e));
+					    block.hit && block.distance < t - 0.05f) continue;
+			}
+			hitId = c.widgetId; hitT = t;
+			hitW = std::max(1.0f, tree->canvasWidth); hitH = std::max(1.0f, tree->canvasHeight);
+			hitPx = { u * hitW, v * hitH };
+		}
+		if (hitId == 0) return onScreen();
+		// The plate's window is its canvas, one unit to the pixel.
+		return wm.processPointer(WidgetManager::worldWindowOf(hitId), hitW, hitH, hitPx.x, hitPx.y,
+		                         primaryDown, true, secondaryDown);
 	}
 }

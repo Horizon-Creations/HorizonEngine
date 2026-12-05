@@ -11,6 +11,8 @@
 // The plate is an object IN the scene: a wall in front covers it, and it gets
 // smaller with distance like everything else. Its picture is the widget's
 // authored canvas, pixelsPerMetre of it to a metre (WorldWidgetPlates.h).
+// The mouse reaches it through the camera (processPointerWithWorldWidgets);
+// keyboard and pad focus stay with the screen's widgets.
 struct WorldWidgetComponent
 {
 	// Content-relative path of the Widget asset (empty = nothing shown). A path

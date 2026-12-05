@@ -14,6 +14,7 @@
 #include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <HorizonScene/Components/WorldWidgetComponent.h>
+#include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonScene/CookedStatic.h>           // flat rows of the static meshes (entity cooking)
 #include <HorizonScene/EntityActive.h>            // the "Active" switch, inherited down the tree
 #include <HorizonScene/Components/TransformComponent.h>
@@ -1705,26 +1706,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	// darkens no AO.
 	void extractWorldWidgets(HorizonWorld& world, RenderWorld& out)
 	{
-		auto& reg = world.registry();
 		const glm::mat4 camWorld = glm::inverse(out.camera.view);
-		const HE::ActiveFilter active(reg);
-		for (auto [e, c] : reg.view<WorldWidgetComponent>().each())
+		for (auto [e, c] : world.registry().view<WorldWidgetComponent>().each())
 		{
-			if (!c.visible || c.plateMaterial == HE::UUID{} || active.off(e)) continue;
-			const glm::mat4 entity = HE::worldMatrixOf(world, e);
-			const glm::vec3 foot   = glm::vec3(entity[3]) + c.offset;
-			if (c.maxDistance > 0.0f && glm::length(foot - out.camera.position) > c.maxDistance) continue;
-			// Turned to the camera's plane (not to its eye: a plate at the
-			// picture's edge stays upright and unsheared), or standing as its entity does.
-			const glm::mat4& basis = c.faceCamera ? camWorld : entity;
-			const glm::vec3 right = glm::normalize(glm::vec3(basis[0]));
-			const glm::vec3 up    = glm::normalize(glm::vec3(basis[1]));
-			const glm::vec3 back  = glm::normalize(glm::vec3(basis[2]));
-			glm::mat4 m(1.0f);
-			m[0] = glm::vec4(right * c.plateSize.x, 0.0f);
-			m[1] = glm::vec4(up    * c.plateSize.y, 0.0f);
-			m[2] = glm::vec4(back, 0.0f);
-			m[3] = glm::vec4(foot + up * (c.plateSize.y * 0.5f), 1.0f);
+			// Where and whether: the pointer asks the same two functions (WorldWidgetSystem.h).
+			if (!HE::worldWidgetPlateShown(world, e, c, out.camera.position)) continue;
+			const glm::mat4 m = HE::worldWidgetPlateTransform(world, e, c, camWorld);
 
 			RenderObject obj;
 			obj.meshAssetId     = HE::kDefaultQuadMeshId;

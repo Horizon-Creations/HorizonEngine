@@ -4659,7 +4659,10 @@ void EditorApplication::OnRender(float dt)
 			// focused "Rebind" button again. Same rule as the packaged game.
 			const bool rebinding = HE::impl::input::isRebinding();
 			const bool uiDown    = m_uiPointerDown && !rebinding;
-			const bool uiWantsPointer = m_editorWorld->widgets().processPointer(
+			// Through the camera the preview is drawn with, so a widget on a
+			// plate in the world (WorldWidgetComponent) takes the mouse too.
+			const bool uiWantsPointer = HE::processWorldWidgetPointer(
+				*m_editorWorld, m_physicsWorld.get(), renderer() ? &renderer()->GetEditorCamera() : nullptr,
 				m_uiViewportW, m_uiViewportH, m_uiPointerX, m_uiPointerY,
 				uiDown, uiPointerLive, m_uiPointerRight && uiPointerLive && !rebinding);
 

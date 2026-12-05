@@ -3333,6 +3333,17 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 	return false;
 }
 
+bool WidgetManager::pointerWouldHit(uint32_t windowId, float vpWidth, float vpHeight, float x, float y)
+{
+	if (topGrabOf(windowId)) return true;   // a dialog, an open menu or a dropdown owns the whole window
+	// topmostHit asks which window the mouse is in; for the length of the question it is this one.
+	const uint32_t was = m_pointerWindow;
+	m_pointerWindow = windowId;
+	const bool hit = topmostHit(vpWidth, vpHeight, x, y).widget != nullptr;
+	m_pointerWindow = was;
+	return hit;
+}
+
 // Topmost hit-testable element under a point. The pointer asks this, and so
 // does a file being dragged in — one arithmetic with two callers, because the
 // day they are two is the day the drop lands somewhere other than the highlight

@@ -24,6 +24,9 @@
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/PhysicsWorld.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <Backends/Software/SoftwareRaster.h>
 #include <Hpak/ProjectExporter.h>
@@ -20247,4 +20250,134 @@ TEST_CASE("World widgets: the plate is a quad in the scene showing the widget, a
     HE::updateWorldWidgetPlates(world, cm, nullptr);
     CHECK(reg.get<WorldWidgetComponent>(next).plateMaterial == matId);
     CHECK(corner() == glm::ivec4(255, 0, 0, 255));   // …showing ITS widget, the asset's red
+}
+
+TEST_CASE("World widgets: the mouse works the widget on a plate, through the camera")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    // 200 x 100 pixels: a checkbox on the left half, a slider on the right.
+    HE::UIWidgetTree t;
+    t.canvasWidth = 200.0f; t.canvasHeight = 100.0f;
+    const auto place = [&](int id, float x)
+    {
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = x; e.posY = 0.0f; e.sizeX = 100.0f; e.sizeY = 100.0f;
+    };
+    const int cb = t.add(HE::UIWidgetType::CheckBox);
+    t.find(cb)->setProp("Label", HE::UIPropValue::ofString(""));
+    place(cb, 0.0f);
+    const int sl = t.add(HE::UIWidgetType::Slider);
+    t.find(sl)->setProp("Value", HE::UIPropValue::ofFloat(0.0f));
+    place(sl, 100.0f);
+    registerWidget(cm, t);
+
+    HorizonWorld world;
+    auto& reg = world.registry();
+    WidgetManager& wm = world.widgets();
+    const Entity sign = world.createEntity("Sign");
+    TransformComponent at;
+    at.position = { 0.0f, 0.0f, -5.0f };
+    reg.emplace_or_replace<TransformComponent>(sign, at);
+    WorldWidgetComponent ww;
+    ww.widgetAsset    = "mem://w.hasset";
+    ww.offset         = glm::vec3(0.0f, -0.5f, 0.0f);   // the plate's centre on the entity
+    ww.pixelsPerMetre = 100.0f;                          // 2 m x 1 m
+    ww.maxDistance    = 0.0f;
+    ww.faceCamera     = false;
+    reg.emplace<WorldWidgetComponent>(sign, ww);
+    HE::syncWorldWidgets(world, cm);
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    const int id = reg.get<WorldWidgetComponent>(sign).widgetId;
+    REQUIRE(id != 0);
+    REQUIRE(wm.tree(id) != nullptr);
+    // Asked afresh each time: making another widget moves the instances.
+    const auto checked = [&] { return wm.tree(id)->find(cb)->getProp("Checked").b; };
+    const auto value   = [&] { return wm.tree(id)->find(sl)->getProp("Value").f; };
+
+    // At the origin looking down -Z, 90 degrees over a 400 x 400 window: five
+    // metres away one metre is 40 pixels, so the plate is x 160…240, y 180…220.
+    const glm::mat4 view = glm::mat4(1.0f);
+    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 100.0f);
+    const auto point = [&](const PhysicsWorld* phys, float x, float y, bool down)
+    {
+        return HE::processPointerWithWorldWidgets(world, phys, view, proj, 400.0f, 400.0f, x, y, down, true);
+    };
+    const auto click = [&](const PhysicsWorld* phys, float x, float y)
+    {
+        point(phys, x, y, true);
+        point(phys, x, y, false);
+    };
+
+    // Beside the plate nothing is hit; on it, the checkbox is.
+    CHECK_FALSE(point(nullptr, 100.0f, 100.0f, false));
+    CHECK(point(nullptr, 180.0f, 200.0f, false));
+    click(nullptr, 180.0f, 200.0f);
+    CHECK(checked());
+    click(nullptr, 100.0f, 100.0f);   // a click into the air changes nothing
+    CHECK(checked());
+
+    // The slider: pressed an eighth along, dragged far off the plate (it keeps
+    // following and stops at its end), and back to its middle.
+    point(nullptr, 205.0f, 200.0f, true);
+    CHECK(value() == doctest::Approx(0.125f));
+    point(nullptr, 300.0f, 200.0f, true);
+    CHECK(value() == doctest::Approx(1.0f));
+    point(nullptr, 220.0f, 200.0f, true);
+    CHECK(value() == doctest::Approx(0.5f));
+    point(nullptr, 220.0f, 200.0f, false);
+
+    // The entity moves and the pointer follows the plate, not where it was.
+    {
+        TransformComponent& tr = reg.get<TransformComponent>(sign);
+        tr.position = { 1.0f, 0.0f, -5.0f };
+        click(nullptr, 180.0f + 40.0f, 200.0f);   // the checkbox moved a metre = 40 pixels
+        CHECK_FALSE(checked());
+        tr.position = { 0.0f, 0.0f, -5.0f };
+    }
+
+    // A widget on the screen is drawn over the world and takes the mouse first.
+    {
+        HE::UIWidgetTree hudTree;
+        const int hudBox = hudTree.add(HE::UIWidgetType::CheckBox);
+        hudTree.find(hudBox)->setProp("Label", HE::UIPropValue::ofString(""));
+        HE::uiSetAnchorPreset(*hudTree.find(hudBox), HE::kUIAnchorFill);
+        registerWidget(cm, hudTree, nullptr, "mem://hud.hasset");
+        const int hud = createShown(wm, cm, "mem://hud.hasset");
+        REQUIRE(hud != 0);
+        click(nullptr, 180.0f, 200.0f);
+        CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);
+        CHECK_FALSE(checked());
+        wm.destroyWidget(hud);
+    }
+
+    // A wall in front of the left half shields the checkbox and not the slider.
+    {
+        const Entity wall = world.createEntity("Wall");
+        TransformComponent wt; wt.position = { -0.8f, 0.0f, -3.0f };
+        world.addComponent(wall, wt);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Static;
+        world.addComponent(wall, rb);
+        ColliderComponent col;
+        col.shape = ColliderShape::Box;
+        col.halfExtents = { 0.7f, 2.0f, 0.1f };   // x -1.5 … -0.1, three metres away
+        world.addComponent(wall, col);
+        PhysicsWorld phys;
+        phys.initialize(world);
+        // Three metres away a metre is 66.7 pixels: -0.5 m on the plate is seen
+        // through x = 180, which at the wall's distance is -0.3 m, inside it.
+        CHECK_FALSE(point(&phys, 180.0f, 200.0f, false));
+        click(&phys, 180.0f, 200.0f);
+        CHECK_FALSE(checked());
+        point(&phys, 220.0f, 200.0f, true);
+        CHECK(value() == doctest::Approx(0.5f));
+        point(&phys, 230.0f, 200.0f, true);
+        CHECK(value() == doctest::Approx(0.75f));
+        point(&phys, 230.0f, 200.0f, false);
+    }
+
+    // Switched off, it takes nothing.
+    reg.get<WorldWidgetComponent>(sign).visible = false;
+    CHECK_FALSE(point(nullptr, 180.0f, 200.0f, false));
 }

@@ -356,10 +356,30 @@ loads" (`tests/test_scene_serializer.cpp`), `ctest` 419/419, Audit. Metal-Bild
 `docs/images/widget-342-world-widgets-metal.png` (`he_shot.py … UITEST=world RHI=Metal PITCH=0 CAMX=0
 CAMY=2.6 CAMZ=0 FRAMES=300`): Balken halb hinter einem Würfel, derselbe Balken in doppelter Entfernung halb so
 groß, Dialogbox mit der Drehung ihres Würfels.
-Nicht verifiziert: Lauf in Play/im Spiel und im gepackten Spiel, GL, D3D/Vulkan (Windows; dort übersetzt das
-Material zur Laufzeit wie die Editor-Icons). Grenzen: Welt-Widgets nehmen keine Eingabe; im Editor ohne Play
-gibt es keine Schilder (keine Instanzen); die Laufzeit `app-advanced` hat keinen Software-Rasterizer und
-zeichnet keine (Warnung im Log); das Schild ist unbeleuchtet, Licht und Schatten der Szene wirken nicht darauf.
+- Textur am Material per UUID (`mat.graphTextureIds`), nicht per Pfad: nur so lädt ein Backend sie nach
+  `InvalidateTexture` neu. Zeuge für das Nachziehen im laufenden Renderer: `HE_DUMP_WORLDLIVE=1` (setzt in der
+  Dump-Schleife die Balken auf 25 %); Bild `docs/images/widget-342-world-widgets-metal.png` zeigt diesen Stand
+  (`he_shot.py … UITEST=world WORLDLIVE=1 RHI=Metal TOD=0.5 COVERAGE=0 CLOUDMODE=0 FRAMES=120 PITCH=0 CAMX=0
+  CAMY=2.6 CAMZ=0`), auf Metal Deferred (Standard) und Forward (`RENDERPATH=0`) geprüft.
+- Zeiger (05.12.): `HE::processWorldWidgetPointer` (`WorldWidgetPlates.h`) ersetzt im Spiel
+  (`GameApplication.cpp`, nur Hauptfenster) und in der Editor-Vorschau (`EditorApplication.cpp`) den Aufruf
+  `processPointer(0, …)`. Es holt die Kamera über `RenderExtractor::extractCameraOnly` und ruft
+  `HE::processPointerWithWorldWidgets` (`WorldWidgetSystem.cpp`): Bildschirm-Widget unter der Maus gewinnt
+  (`WidgetManager::pointerWouldHit`), sonst das nächste Schild auf dem Mausstrahl, sonst Bildschirm; ein
+  gehaltener Druck bleibt, wo er begann (`pointerHeld`, `pointerWindow`). Ein Collider vor dem Schild
+  (`PhysicsWorld::raycast`, eigene Entity ausgenommen) schirmt es ab. Lage und Sichtbarkeit kommen für Bild und
+  Zeiger aus denselben zwei Funktionen (`worldWidgetPlateTransform`, `worldWidgetPlateShown`).
+
+Verifiziert zusätzlich: Test „World widgets: the mouse works the widget on a plate, through the camera"
+(Klick auf Häkchen, Klick daneben, Regler über den Schildrand hinaus gezogen, verschobene Entity,
+Bildschirm-Widget gewinnt, Wand vor der linken Hälfte, `visible` aus).
+Nicht verifiziert: Klick in Play und im Spiel von Hand, gepacktes Spiel (ob das zur Laufzeit erzeugte
+Graph-Material dort und auf Vulkan/D3D übersetzt wird, ist offen), GL, D3D/Vulkan (Windows).
+Grenzen: Tastatur/Pad-Fokus bleibt bei den Bildschirm-Widgets; nur Collider verdecken den Zeiger (ein Mesh
+ohne Collider verdeckt das Bild, aber nicht den Klick); bei gefangener Maus (Ego-Kamera) gibt es keinen
+Zeiger, ein Fadenkreuz-Strahl ist nicht gebaut; im Editor ohne Play gibt es keine Schilder (keine Instanzen);
+die Laufzeit `app-advanced` hat keinen Software-Rasterizer und zeichnet keine (Warnung im Log); das Schild ist
+unbeleuchtet, Licht und Schatten der Szene wirken nicht darauf.
 
 **Nachtrag Schritt 24 (umgebaut am 05.12.: Spiel-Look statt App-Look, Beispiel Mittelalter):** Sechs
 Spiel-Bausteine im Generator (`src/HE_Tools/src/WidgetGen/main.cpp`, Abschnitt „Game building blocks"), Dateien
@@ -389,6 +409,8 @@ SafeArea auf einem Gerät mit Notch, Welt-Widgets und Bausteine in einem laufend
 **Nächste Schritte:**
 1. Schritt 25 abschließen: D3D11/D3D12/Vulkan-Bilder derselben Zeugen auf Windows
    (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`, für `world` mit
-   `PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0`), dann `hive_step_done(2030)`. Beim Welt-Zeugen auf Verdeckung, Größe mit
-   der Entfernung und richtig herum stehendes Bild achten.
-2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer bewegten Entity, einmal gepackt.
+   `WORLDLIVE=1 TOD=0.5 COVERAGE=0 CLOUDMODE=0 FRAMES=120 PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0`), dann
+   `hive_step_done(2030)`. Beim Welt-Zeugen auf Verdeckung, Größe mit der Entfernung, richtig herum stehendes
+   Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach).
+2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer bewegten Entity, ein Knopf
+   auf einem Schild mit der Maus geklickt, einmal gepackt.

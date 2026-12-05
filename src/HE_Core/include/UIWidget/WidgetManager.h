@@ -644,6 +644,14 @@ public:
     // HE::impl::ui::pointerOverUI — finds out that this frame's click belongs to
     // the UI: pressing "Start" in a menu must not also fire into the world.
     bool pointerOverUI() const { return m_pointerOverUI; }
+    // The question BEFORE the pointer is handed over: would the UI of this
+    // window answer at this point (an element under it, or a dialog, menu or
+    // dropdown that owns the window)? Changes nothing. A host with more than
+    // one place the mouse can be (the screen and a plate in the world) asks
+    // this to decide which window the one pointer is in this frame…
+    bool pointerWouldHit(uint32_t windowId, float vpWidth, float vpHeight, float x, float y);
+    // …and this, because a press belongs to the window it began in until it is let go.
+    bool pointerHeld() const { return m_wasDown; }
 
     // Keyboard routing for the focused TextInput (the apps call these). All are
     // no-ops when no TextInput is focused.

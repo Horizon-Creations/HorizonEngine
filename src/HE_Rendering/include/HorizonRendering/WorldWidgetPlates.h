@@ -4,6 +4,8 @@
 class HorizonWorld;
 class ContentManager;
 class IRenderer;
+class PhysicsWorld;
+struct EditorCameraOverride;
 
 // The picture half of a WorldWidgetComponent. A widget hanging at an entity is
 // an object of the scene (a wall in front covers it), so it cannot go through
@@ -20,4 +22,14 @@ namespace HE
 	// is the one that draws the scene; it is told which texture changed.
 	HE_RENDERING_API void updateWorldWidgetPlates(HorizonWorld& world, ContentManager& content,
 	                                              IRenderer* renderer);
+
+	// The main window's pointer for a host that draws the world, instead of
+	// WidgetManager::processPointer(0, …): the plates take the mouse too
+	// (HE::processPointerWithWorldWidgets, which this hands the camera the
+	// picture is drawn with: the editor's while it is active, else the scene's).
+	// `physics` (optional) is what can stand between the mouse and a plate.
+	HE_RENDERING_API bool processWorldWidgetPointer(HorizonWorld& world, const PhysicsWorld* physics,
+	                                                const EditorCameraOverride* editorCam,
+	                                                float vpWidth, float vpHeight, float mouseX, float mouseY,
+	                                                bool primaryDown, bool valid, bool secondaryDown = false);
 }
