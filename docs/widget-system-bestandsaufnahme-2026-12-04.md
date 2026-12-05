@@ -325,65 +325,70 @@ verifiziert: die Pfeile wurden nicht am Bildschirm gesehen (Schritt 25). Grenze:
 laufenden Graphen, ein nur durch einen Event-Knoten klickbares Element fehlt im Bild; eingebettete Widgets
 bringen ihren eigenen Start-Fokus nicht mit.
 
-**Nachtrag Schritt 23:** Welt-Widgets. `WorldWidgetComponent` (`widgetAsset` als Pfad, `offset`, `maxDistance`,
-`visible`; Schlüssel `worldwidget`) hängt ein Widget-Asset an eine Entity. Entschieden (Hive-Entscheidung):
-AUF das Bild projiziert, nicht im Raum gezeichnet. Also gleiche Größe in jeder Entfernung, keine Verdeckung
-durch Geometrie; `UIRenderMode::WorldSpace` bleibt unbenutzt. Aufbau:
-- Platzierung an einer Stelle: `UIWidgetTree::placed/placeX/placeY` (Laufzeit, nicht in der Datei) →
-  `uiResolveCanvas` liefert einen Canvas in Autorengröße, 1 Einheit = 1 geräteunabhängiges Pixel, mit
-  `UIWidgetCanvas::originX/Y`; `canvasRectOf` (`UIWidgetTree.cpp`) ist das Rechteck der Wurzel. Unterkante Mitte
-  steht auf dem Punkt. `WidgetManager::setWorldPlacement / worldPlacedWidgets`.
-- `HE::syncWorldWidgets` (`WorldWidgetSystem.cpp`, vor `widgets().tick` in Spiel und Editor) legt Instanzen an
-  und räumt sie ab; `HE::placeWorldWidgets` läuft in `RenderExtractor::extractUI` (Hauptfenster) mit der Kamera
-  des Frames: zeigen/verstecken nur bei Wechsel des Urteils (hinter der Kamera, `maxDistance`, `visible`,
-  Entity aus), Z unter allen Bildschirm-Widgets, fern unter nah. Nicht auf der Tastatur-/Gamepad-Route.
-- Skript: `UI.Widget.ofEntity` („World Widget Of"). Inspector: Abschnitt „World Widget", Add Component → Gameplay.
-- Nebenbei behoben: `UIWidgetTree::operator=` kopierte `startFocus` nicht (Schritt 22).
+**Nachtrag Schritt 23 (umgebaut am 05.12. auf Wunsch des Owners; die erste Fassung projizierte auf das Bild):**
+Welt-Widgets sind Objekte der Szene. `WorldWidgetComponent` (`widgetAsset` als Pfad, `offset`,
+`pixelsPerMetre` = 256, `faceCamera` = an, `maxDistance`, `visible`; Schlüssel `worldwidget`) hängt ein
+Widget-Asset an eine Entity. Geometrie davor verdeckt das Schild, es wird mit der Entfernung kleiner.
+- Instanz: `HE::syncWorldWidgets` (`WorldWidgetSystem.cpp`, vor `widgets().tick` in Spiel und Editor) legt an
+  und räumt ab. `WidgetManager::setInWorld(id)` setzt `UIWidgetTree::inWorld` und gibt der Instanz ein eigenes
+  Fenster `worldWindowOf(id)` (Bit 31), das es nicht gibt: kein Bildschirm, kein Zeiger, keine Taste, kein Pad.
+  `uiResolveCanvas` streckt für `inWorld` den Autoren-Canvas über die angefragte Größe.
+- Bild: `HE::updateWorldWidgetPlates(world, cm, renderer)` (`src/HE_Rendering/src/WorldWidgetPlates.cpp`, nach
+  dem Tick in `EditorApplication.cpp` und `GameApplication.cpp`) holt die Quads mit
+  `extract(worldWindowOf(id), w, h)`, rastert sie mit einem eigenen `SoftwareRenderer` (`RasterizeUI`, löscht
+  jetzt mit dem Alpha von `clear`) in eine Textur (2x Canvas, höchstens 1024, Mips, sRGB, gerades Alpha, Zeilen
+  von unten) und nur dann neu, wenn sich die Quads ändern oder ein Material die Uhr liest. Je Schild ein Slot
+  mit Textur + Material (unbeleuchtet, Translucent, beidseitig, gleicher Shader für alle); ein freier Slot wird
+  wiederverwendet (`replaceTexture` + `InvalidateTexture`).
+- Szene: `extractWorldWidgets` (`RenderExtractor.cpp`, nach `extractRopes`) legt je Schild ein Quad
+  (`kDefaultQuadMeshId`) in `RenderWorld::objects`, Unterkante Mitte auf Position + Offset, zur Kameraebene
+  gedreht oder mit der Drehung der Entity. Kein Backend-Code.
+- Skript: `UI.Widget.ofEntity` („World Widget Of"). Inspector „World Widget" mit „Pixels Per Metre" und
+  „Face Camera" (Hilfe-Einträge in `EditorHelp.cpp`).
+- Weg sind: `placed/placeX/placeY`, `UIWidgetCanvas::originX/Y`, `setWorldPlacement`, `placeWorldWidgets`,
+  `projectToViewport`.
 
-Verifiziert: Test „World widgets: the plate stands on its entity's point and goes with it" (33 Prüfungen),
-`ctest` komplett, Audit 1363/1363, Metal-Bild `docs/images/widget-342-world-widgets-metal.png`
-(`he_shot.py … UITEST=world PITCH=0`: zwei Würfel, Schild mittig auf der Oberkante, nahes über fernem).
-Nicht verifiziert: Lauf im Spiel bzw. in Play (der Zeuge läuft im Editor ohne Play), GL, D3D/Vulkan
-(Windows). Gepacktes Spiel nicht eigens exportiert: der Verweis ist ein `.hasset`-Pfad in der Szene, die Form,
-die `test_reach_filter.cpp` („every spelling of a reference is found", „loads by path from the pak") abdeckt;
-eine UUID hätte `pathForId` gebraucht, das im Pak nichts kennt, deshalb der Pfad. Grenzen: ein Dropdown/Kontextmenü in einem Schild wird noch gegen einen Canvas am
-Ursprung geklemmt (`shortcut:` bei `setWorldPlacement`); der Software-Renderer extrahiert keine Kamera, dort
-steht ein Schild falsch (Apps haben keine Welt).
+Verifiziert: Test „World widgets: the plate is a quad in the scene showing the widget, and goes with its
+entity" (`tests/test_ui_widgets.cpp`, Ende: nicht auf dem Bildschirm, kein Fokus, Textur 240x60 mit Mips,
+kein Neuzeichnen ohne Änderung, Farbwechsel kommt in der Textur an, Quad-Lage, Hide/Show, `maxDistance`,
+`visible`, Slot-Wiederverwendung), „World Widget: a scene saved before the plate had a size and a facing still
+loads" (`tests/test_scene_serializer.cpp`), `ctest` 419/419, Audit. Metal-Bild
+`docs/images/widget-342-world-widgets-metal.png` (`he_shot.py … UITEST=world RHI=Metal PITCH=0 CAMX=0
+CAMY=2.6 CAMZ=0 FRAMES=300`): Balken halb hinter einem Würfel, derselbe Balken in doppelter Entfernung halb so
+groß, Dialogbox mit der Drehung ihres Würfels.
+Nicht verifiziert: Lauf in Play/im Spiel und im gepackten Spiel, GL, D3D/Vulkan (Windows; dort übersetzt das
+Material zur Laufzeit wie die Editor-Icons). Grenzen: Welt-Widgets nehmen keine Eingabe; im Editor ohne Play
+gibt es keine Schilder (keine Instanzen); die Laufzeit `app-advanced` hat keinen Software-Rasterizer und
+zeichnet keine (Warnung im Log); das Schild ist unbeleuchtet, Licht und Schatten der Szene wirken nicht darauf.
 
-**Nachtrag Schritt 24:** Sechs Spiel-Bausteine im Generator (`src/HE_Tools/src/WidgetGen/main.cpp`, Abschnitt
-„Game building blocks", hinten an `entries` angehängt, die 14 alten Dateien byte-gleich): `HealthBar`
-(ProgressBar + optionale Zahl, taugt als Welt-Widget), `DialogueBox` (Speaker, Text, Continue-Hinweis mit
-`InputGlyph`; sendet „Advanced"), `PauseMenu` (sendet „Resumed" + versteckt sich, „SettingsRequested",
-„QuitRequested"), `SettingsPage` (Regler `MasterVolume`/`MusicVolume`, Schalter `Fullscreen`/`VSync`,
-Auswahl `Quality`; sendet „Applied", „Closed" + versteckt sich), `InventorySlot`, `InventoryGrid` (20
-WidgetRefs „Slot 1" … „Slot 20"). Entschieden: Farben sind Theme-Rollen wie im Rest der Bibliothek (die
-Tests „colours belong to the theme" und „Contrast" lassen keine Ausnahme zu; nur Abdunklung und Fokus-Tönung
-sind fest), Logik sendet nur Ereignisse. Ein Spiel folgt damit dem Hell/Dunkel des Desktops, außer das Projekt
-setzt `themeMode` (`GameApplication.cpp:955` gilt auch für Spiele). Pause-Menü und Settings haben Start-Fokus,
-Fokus-Effekt und SafeArea. Zeugen-Hooks `HE_DUMP_UITEST=blocks|pause|settings` (`EditorApplication.cpp`).
-Verifiziert: `test_ui_widgets` komplett (Zahl 14 → 20, Rollen, Kontrast hell + dunkel, Parameter schreiben),
-`ctest` 419/419 (ein Lauf davor 418: `test_collab_controller` wackelt, ohne Bezug zu Widgets), Audit,
-Metal-Bilder `docs/images/widget-342-{game-blocks,pause-menu,settings-page}-metal.png` (dunkel) und
-`…-settings-page-light-metal.png` (`he_shot.py … UITEST=settings UITHEME=Light`). Nicht verifiziert:
-Klick/Pad-Durchlauf im Spiel, GL, D3D/Vulkan.
-Nachgezogen (Palette): Die sechs Dateien liegen in `EngineContent/Widgets/Game/`; der Ordner ist das Merkmal,
-an dem die Palette sie erkennt (`UIEditorPanel.cpp`, `isGameBlock`): Spiel-Projekte sehen die Liste „Game
-Blocks", App-Projekte wie bisher „Components" ohne sie. Vorher bot die Palette Engine-Komponenten nur in
-App-Projekten an, die Bausteine wären in einem Spiel also gar nicht erschienen. Die vier Bibliotheks-Tests
-laufen dafür rekursiv. Der Deploy kopiert EngineContent nur, wenn der Editor neu linkt.
+**Nachtrag Schritt 24 (umgebaut am 05.12.: Spiel-Look statt App-Look, Beispiel Mittelalter):** Sechs
+Spiel-Bausteine im Generator (`src/HE_Tools/src/WidgetGen/main.cpp`, Abschnitt „Game building blocks"), Dateien
+in `EngineContent/Widgets/Game/`: `HealthBar` (220x26, Bronzerahmen), `DialogueBox` (720x190, Pergament;
+sendet „Advanced"), `PauseMenu` (sendet „Resumed" + versteckt sich, „SettingsRequested", „QuitRequested"),
+`SettingsPage` (Regler `MasterVolume`/`MusicVolume`, Häkchen `Fullscreen`/`VSync`, Auswahl `Quality`; sendet
+„Applied", „Closed"), `InventorySlot`, `InventoryGrid` (20 Slots). Der Look kommt aus Bildern und festen
+Farben, nicht aus Theme-Rollen: `src/HE_Tools/src/WidgetGen/GameArt.{h,cpp}` erzeugt prozedural Pergament,
+Holzplakette, Bronzerahmen, Slot und Trennlinie (9-Slice über `Image`) nach `EngineContent/UI/Medieval/` und
+packt die Schrift IM Fell English (OFL, `EditorDeps/Fonts/`, Lizenz daneben) als FontAsset dazu; UUIDs
+`{0x280 + n, 1}`. Der Test „colours belong to the theme" überspringt deshalb `Game/`; `uiCheckContrast` bewertet
+Text nicht mehr, der über einem Bild liegt (`onPicture`, eigener Test). Die Palette zeigt den Ordner in
+Spiel-Projekten als „Game Blocks" (`UIEditorPanel.cpp`, `isGameBlock`), App-Projekte sehen ihn nicht.
+Verifiziert: `test_ui_widgets`, `ctest` 419/419, Audit, Metal-Bilder
+`docs/images/widget-342-{game-blocks,pause-menu,settings-page}-metal.png`. Geprüft und kein Fehler: das letzte
+„s" in „Settings" wirkt bei 22 px dünn, eine FreeType-Rasterung derselben Schrift sieht gleich aus.
+Nicht verifiziert: Klick/Pad-Durchlauf im Spiel, GL, D3D/Vulkan. Der Deploy kopiert EngineContent nur, wenn der
+Editor neu linkt.
 
-**Nachtrag Schritt 25 (Mac-Anteil, Schritt bleibt offen):** Designer-Bild mit dem echten `PauseMenu`-Baustein,
-Palette mit „Game Blocks", Focus-Ansicht (Pfeile, „Start"-Ring) und offenem Abschnitt Bindings:
+**Nachtrag Schritt 25 (Mac-Anteil, Schritt bleibt offen):** Designer-Bild mit dem `PauseMenu`-Baustein im
+neuen Look, Palette mit „Game Blocks", Focus-Ansicht und offenem Abschnitt Bindings:
 `docs/images/widget-342-designer-pause-focus-bindings.png`, erzeugt vom Test „ui shot: widget designer — the
-Pause Menu block, Focus view and Bindings" (`tests/test_widget_designer_ui.cpp`, Ende; prüft, dass die
-Focus-Ansicht das Bild ändert und das Dokument nicht schmutzig macht). Dafür der Test-Hook
-`UIEditorPanel::setFocusPaths` (Geschwister von `setPreviewState`). Ergebnis des Themas auf Metal/macOS:
-Schritte 1 bis 24 erledigt (Schritt 9 übersprungen, weil schon vorhanden); Bildnachweise in `docs/images/widget-342-*`
-und `docs/widget-system-342-bilder/`. Was auf dem Mac nicht nachweisbar ist: D3D11/D3D12/Vulkan-Bilder
-(Windows-Gerät), Ton der UI-Sounds, SafeArea auf einem Gerät mit Notch, Welt-Widgets und Bausteine in einem
-laufenden bzw. gepackten Spiel.
+Pause Menu block, Focus view and Bindings" (`tests/test_widget_designer_ui.cpp`, Ende). Test-Hook
+`UIEditorPanel::setFocusPaths`. Auf dem Mac nicht nachweisbar: D3D11/D3D12/Vulkan-Bilder, Ton der UI-Sounds,
+SafeArea auf einem Gerät mit Notch, Welt-Widgets und Bausteine in einem laufenden bzw. gepackten Spiel.
 
 **Nächste Schritte:**
 1. Schritt 25 abschließen: D3D11/D3D12/Vulkan-Bilder derselben Zeugen auf Windows
-   (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`), dann `hive_step_done(2030)`.
-2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer Entity.
+   (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`, für `world` mit
+   `PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0`), dann `hive_step_done(2030)`. Beim Welt-Zeugen auf Verdeckung, Größe mit
+   der Entfernung und richtig herum stehendes Bild achten.
+2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer bewegten Entity, einmal gepackt.
