@@ -20428,9 +20428,37 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
         CHECK(checked());
         CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);
         wm.destroyWidget(hud);
+        // …but a layer on the SIGN is the sign's own (an open dropdown there
+        // has to be pickable): the crosshair still works it.
+        wm.showModal(id);
         aim(180.0f, 200.0f, true);                        // back to unticked for what follows
         aim(180.0f, 200.0f, false);
         CHECK_FALSE(checked());
+        wm.closeTopLayer();
+        wm.showWidget(id);
+
+        // A plate that only SHOWS something (a name plate, a health bar) is
+        // not "the UI has the pointer": the game keeps its fire button while
+        // the crosshair is on it.
+        HE::UIWidgetTree barTree;
+        barTree.canvasWidth = 200.0f; barTree.canvasHeight = 100.0f;
+        HE::uiSetAnchorPreset(*barTree.find(barTree.add(HE::UIWidgetType::Panel)), HE::kUIAnchorFill);
+        HE::uiSetAnchorPreset(*barTree.find(barTree.add(HE::UIWidgetType::ProgressBar)), HE::kUIAnchorFill);
+        registerWidget(cm, barTree, nullptr, "mem://bar.hasset");
+        const Entity foe = world.createEntity("Foe");
+        TransformComponent ft; ft.position = { 0.0f, 2.5f, -5.0f };   // its plate: x 160…240, y 80…120
+        reg.emplace_or_replace<TransformComponent>(foe, ft);
+        WorldWidgetComponent bar = ww;
+        bar.widgetAsset = "mem://bar.hasset";
+        reg.emplace<WorldWidgetComponent>(foe, bar);
+        HE::syncWorldWidgets(world, cm);
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        REQUIRE(reg.get<WorldWidgetComponent>(foe).widgetId != 0);
+        CHECK_FALSE(aim(200.0f, 100.0f, false));
+        CHECK_FALSE(aim(200.0f, 100.0f, true));
+        aim(200.0f, 100.0f, false);
+        world.destroyEntity(foe);
+        HE::syncWorldWidgets(world, cm);
     }
 
     // A wall in front of the left half shields the checkbox and not the slider.

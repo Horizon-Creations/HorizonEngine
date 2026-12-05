@@ -245,6 +245,8 @@ public:
     // …and the same question for ONE window. Grabs are window-modal: a dialog
     // in a tool window seals that window, and the main window carries on.
     bool hasModalIn(uint32_t windowId) const;
+    // Any layer at all in that window (a dialog, an open menu, a dropdown).
+    bool hasLayerIn(uint32_t windowId) const { return topGrabOf(windowId) != nullptr; }
 
     // ── The application's menu bar (plan A6) ─────────────────────────────────
     // A strip along the top of the render target, drawn by the MANAGER and not
@@ -652,6 +654,14 @@ public:
     bool pointerWouldHit(uint32_t windowId, float vpWidth, float vpHeight, float x, float y);
     // …and this, because a press belongs to the window it began in until it is let go.
     bool pointerHeld() const { return m_wasDown; }
+    // After processPointer: is the pointer on an element of this widget that
+    // REACTS (hovered or pressed), not merely on one that is in the way? A
+    // panel blocks a cursor; it is not something a crosshair presses.
+    bool pointerOnInteractive(int widgetId) const
+    {
+        const Instance* w = find(widgetId);
+        return w && (w->hoveredElem != 0 || w->pressedElem != 0);
+    }
 
     // Keyboard routing for the focused TextInput (the apps call these). All are
     // no-ops when no TextInput is focused.

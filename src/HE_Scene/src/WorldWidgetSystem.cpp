@@ -89,7 +89,8 @@ namespace HE
 		};
 		// …and with a dialog, menu or dropdown up there is nothing to aim at:
 		// the layer owns the input, as it does for a cursor (pointerWouldHit).
-		if (worldOnly && wm.hasLayer()) return onScreen();
+		// The SCREEN's layers only: a dropdown opened on a sign is the sign's own.
+		if (worldOnly && wm.hasLayerIn(0u)) return onScreen();
 		const std::vector<int> plates = wm.worldWidgets();
 		if (plates.empty() || vpWidth <= 0.0f || vpHeight <= 0.0f) return onScreen();
 		const glm::mat4 camWorld = glm::inverse(view);
@@ -160,7 +161,11 @@ namespace HE
 		}
 		if (hitId == 0) return onScreen();
 		// The plate's window is its canvas, one unit to the pixel.
-		return wm.processPointer(WidgetManager::worldWindowOf(hitId), hitW, hitH, hitPx.x, hitPx.y,
-		                         primaryDown, true, secondaryDown);
+		const bool onPlate = wm.processPointer(WidgetManager::worldWindowOf(hitId), hitW, hitH, hitPx.x, hitPx.y,
+		                                       primaryDown, true, secondaryDown);
+		// A crosshair rests on a name plate or a health bar whenever the player
+		// aims at who carries it. That must not take the fire button from the
+		// game: only an element that reacts counts as "the UI has the pointer".
+		return worldOnly ? wm.pointerOnInteractive(hitId) : onPlate;
 	}
 }

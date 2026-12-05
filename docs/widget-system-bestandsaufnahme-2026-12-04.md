@@ -464,8 +464,12 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    nicht klickbar. Das ist behoben (**Fadenkreuz**): bei gefangener Maus ist die Bildmitte der Zeiger und
    gilt nur den Schildern (`worldOnly` in `processPointerWithWorldWidgets`, `WorldWidgetSystem.cpp:78`;
    Aufrufer `GameApplication::updateUIInput` und der Play-Zweig in `EditorApplication.cpp`). Widgets auf
-   dem Bildschirm bekommen dabei keinen Zeiger, ein offener Dialog/Menü/Dropdown hält ihn auch von den
-   Schildern fern. Gezeigt: vierter Lauf im Spieltest (`HE_GAME_POINTER=…,1` lässt die Maus gefangen und
+   dem Bildschirm bekommen dabei keinen Zeiger, ein offener Dialog/Menü/Dropdown auf dem BILDSCHIRM hält
+   ihn auch von den Schildern fern (`hasLayerIn(0)`; eine Ebene auf dem Schild selbst, etwa sein offenes
+   Dropdown, gehört dem Schild). Ein reines Anzeige-Schild (Namensschild, Lebensbalken) im Fadenkreuz
+   nimmt dem Spiel die Maustasten NICHT: nur ein Element, das reagiert, zählt
+   (`WidgetManager::pointerOnInteractive`). Im Editor-Play kommen die Tasten dabei von SDL direkt, weil
+   ImGui die Maus während der Aufnahme nullt (`NoMouse`). Gezeigt: vierter Lauf im Spieltest (`HE_GAME_POINTER=…,1` lässt die Maus gefangen und
    klickt nur; Checkbox in der Bildmitte wird angehakt) und der Fadenkreuz-Abschnitt im Test „World
    widgets: the mouse works the widget on a plate, through the camera". Folge, die man kennen muss: wer
    bei gefangener Maus auf ein bedienbares Element eines Schilds in Reichweite (`maxDistance`) schaut,

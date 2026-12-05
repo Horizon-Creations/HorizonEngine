@@ -4664,13 +4664,17 @@ void EditorApplication::OnRender(float dt)
 			// plate in the world (WorldWidgetComponent) takes the mouse too.
 			// With the play mouse captive the pointer is the middle of the
 			// picture and aims at plates only, as in the packaged game.
+			// The buttons are then the PHYSICAL ones: mid-capture ImGui's mouse
+			// is zeroed (NoMouse), so what the viewport panel reports is up.
 			const bool crosshair = m_playMouseCaptured && uiTakesInput;
 			const bool uiAims    = uiPointerLive || crosshair;
+			const SDL_MouseButtonFlags held = crosshair && !rebinding ? SDL_GetMouseState(nullptr, nullptr) : 0;
 			const bool uiWantsPointer = HE::processWorldWidgetPointer(
 				*m_editorWorld, m_physicsWorld.get(), renderer() ? &renderer()->GetEditorCamera() : nullptr,
 				m_uiViewportW, m_uiViewportH,
 				crosshair ? m_uiViewportW * 0.5f : m_uiPointerX, crosshair ? m_uiViewportH * 0.5f : m_uiPointerY,
-				uiDown, uiAims, m_uiPointerRight && uiAims && !rebinding, crosshair);
+				crosshair ? (held & SDL_BUTTON_LMASK) != 0 : uiDown, uiAims,
+				crosshair ? (held & SDL_BUTTON_RMASK) != 0 : m_uiPointerRight && uiAims && !rebinding, crosshair);
 
 			// A double-click means "open this": the word under it in a text
 			// field, and otherwise the list row under it. The same order the
