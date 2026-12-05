@@ -20187,6 +20187,28 @@ TEST_CASE("World widgets: the plate is a quad in the scene showing the widget, a
         CHECK(o->transform[3].z == doctest::Approx(-5.0f));
     }
 
+    // Lit: the same texture on a lit, cut-out material (the G-buffer's kind, so
+    // lights, shadows and reflections work on it), and the plate casts a shadow.
+    {
+        reg.get<WorldWidgetComponent>(npc).lit = true;
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        const HE::UUID litId = reg.get<WorldWidgetComponent>(npc).plateMaterial;
+        CHECK_FALSE(litId == matId);
+        const MaterialAsset* litMat = cm.getMaterial(litId);
+        REQUIRE(litMat != nullptr);
+        CHECK(litMat->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Masked));
+        CHECK_FALSE(litMat->customShaderGBufGlsl.empty());
+        REQUIRE(litMat->graphTextureIds.size() == 1);
+        CHECK(litMat->graphTextureIds[0] == texId);
+        const RenderObject* o = plateObject();
+        REQUIRE(o != nullptr);
+        CHECK(o->castsShadow);
+        reg.get<WorldWidgetComponent>(npc).lit = false;
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == matId);
+        CHECK_FALSE(plateObject()->castsShadow);
+    }
+
     // Nothing changed: the same texture, not drawn again (the pixel a test wrote stays).
     const_cast<TextureAsset*>(cm.getTexture(texId))->data[1] = 77;
     HE::updateWorldWidgetPlates(world, cm, nullptr);

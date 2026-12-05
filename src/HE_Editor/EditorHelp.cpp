@@ -302,6 +302,13 @@ namespace
 	  "On, the plate always turns to the camera, as a name plate does. Off, it "
 	  "keeps the entity's rotation, like a sign on a wall, and is seen from both sides.",
 	  "", "ui#elements" },
+	{ "World Widget/Lit", "",
+	  "Off, the plate shows its own colours whatever the light, with soft edges: "
+	  "a name plate that reads at night. On, it is a painted board in the scene: "
+	  "the lights and shadows fall on it, it casts a shadow and reflections show "
+	  "it. Its edges are then cut out instead of blended, so half transparent "
+	  "parts of the widget are either there or not.",
+	  "", "ui#elements" },
 	{ "World Widget/Max Distance", "",
 	  "Farther from the camera than this and the plate is hidden. 0 shows it at "
 	  "any distance.",

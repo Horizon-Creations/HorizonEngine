@@ -26,6 +26,11 @@ struct WorldWidgetComponent
 	bool        faceCamera     = true;
 	float       maxDistance    = 30.0f;                 // from the camera; 0 = no limit
 	bool        visible        = true;
+	// Off: the plate shows its own colours whatever the light, with soft
+	// edges (a name plate reads at night). On: it is a painted board of the
+	// scene: lit and shadowed by its lights, casting a shadow, and in the
+	// G-buffer, so reflections see it. Its edges are then cut out, not blended.
+	bool        lit            = false;
 
 	// Runtime, NOT serialised: the live instance (WidgetManager id; 0 = none
 	// yet) and the asset it was made from (a changed one remakes it)…

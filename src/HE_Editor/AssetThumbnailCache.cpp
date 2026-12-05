@@ -300,9 +300,9 @@ namespace
 		const HE::BakedUIFont* font = HE::UIFontCache::find(key);
 		if (!font || !font->ok || font->pixels.empty()) return false;
 
-		// "Aa" — a capital and a lowercase show cap height, x-height and the
-		// stroke contrast between them, which is most of a face's character.
-		static const char kSample[] = "Aa";
+		// "abc" — three lowercase letters with a bowl, an ascender and an open
+		// curve: the running text a face is mostly read as.
+		static const char kSample[] = "abc";
 		struct Quad { float x0, y0, x1, y1; const HE::BakedGlyph* g; };
 		std::vector<Quad> quads;
 		float penX = 0.0f;

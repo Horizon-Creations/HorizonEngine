@@ -4352,6 +4352,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			Row::dragFloat3("Offset##ww", &ww->offset.x, 0.05f); trackEdit();
 			Row::dragFloat("Pixels Per Metre##ww", &ww->pixelsPerMetre, 1.0f, 8.0f, 4096.0f, "%.0f px"); trackEdit();
 			EditorWidgets::checkbox("Face Camera##ww", &ww->faceCamera); trackEdit();
+			EditorWidgets::checkbox("Lit##ww", &ww->lit); trackEdit();
 			Row::dragFloat("Max Distance##ww", &ww->maxDistance, 0.5f, 0.0f, 100000.0f, "%.1f m"); trackEdit();
 			EditorWidgets::checkbox("Visible##ww", &ww->visible); trackEdit();
 			hint("Shown while the game runs, as a plate in the scene: smaller with "

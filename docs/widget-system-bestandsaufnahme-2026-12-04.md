@@ -373,6 +373,17 @@ groß, Dialogbox mit der Drehung ihres Würfels.
   Bildschirm-Pixeln; liegt der Zeiger auf einem Schild, setzt `WidgetManager::pointerPlace` dafür Schildgröße
   und Schildposition ein (`processWheel`, `activateAtPointer`, `selectWordAtPointer`).
 
+- Beleuchtet (05.12., optional): `WorldWidgetComponent::lit` (Szene-Schlüssel `lit`, Inspector „Lit", Hilfe
+  „World Widget/Lit"). An: zweites Material je Schild (`Plate::materialLit`, lit + Masked statt unlit +
+  Translucent, dieselbe Textur), also im G-Buffer: Licht und Schatten der Szene wirken, das Schild wirft
+  Schatten (`castsShadow = lit`), SSR spiegelt es mit Bild. Raytracing-Spiegelungen und GI kennen je Objekt nur
+  EINE Farbe (allgemeine Grenze, `GiInstanceSurface.h`): dafür trägt das Material den Mittelwert des Bilds
+  (`approxBaseColor`, `averageColour`), nachgezogen wenn er sich sichtbar ändert. Aus = wie bisher.
+  Zeuge `HE_DUMP_WORLDLIT=1`; geprüft auf Metal Deferred und Forward (`FRAMES=240`, vorher fehlt das Schild im
+  Dump, weil die Pipeline noch baut), mit Spiegelboden `SSRTEST=1 SSR=1` bzw. `SSR=0 GIREFL=1`, `PITCH=-20`.
+  Grenzen: Kanten sind ausgestanzt statt weich; halb durchsichtige Widget-Teile sind da oder nicht; in der
+  Raytracing-Spiegelung ist das Schild ein einfarbiges Rechteck (auch durchsichtige Ecken).
+
 Verifiziert zusätzlich: Test „World widgets: the mouse works the widget on a plate, through the camera"
 (Klick auf Häkchen, Hover geht beim Verlassen und bei gefangener Maus wieder aus, Klick daneben, Regler über
 den Schildrand hinaus gezogen, verschobene Entity, Bildschirm-Widget gewinnt, Wand vor der linken Hälfte,

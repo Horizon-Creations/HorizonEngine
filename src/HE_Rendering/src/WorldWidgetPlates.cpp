@@ -37,6 +37,11 @@ namespace HE
 			const WidgetManager* owner = nullptr;   // nullptr = free
 			int      widgetId = 0;
 			HE::UUID texture, material;
+			HE::UUID materialLit;                   // made when a component first asks for it
+			// The picture's mean colour, and the one materialLit was last told: a ray
+			// that hits the plate (GI, traced reflections) gets one colour per
+			// object and cannot read the texture.
+			glm::vec3 average{ 1.0f }, litAverage{ 1.0f };
 			std::vector<UIRenderObject> quads;      // what the texture shows
 			uint32_t w = 0, h = 0;
 			bool     animated = false;              // a material in it reads the clock
@@ -76,16 +81,25 @@ namespace HE
 		// plate's shape. The editor's icon billboards are built the same way
 		// (ContentManager's default assets). One shader for every plate: the
 		// backends cache a material's pipeline by its source.
-		MaterialAsset plateMaterial(const HE::UUID& texture, size_t index)
+		//
+		// `lit` is the other plate (WorldWidgetComponent::lit): the same picture as
+		// the base colour of a lit surface, cut out by its alpha instead of
+		// blended, because only an opaque or masked surface is in the G-buffer
+		// that the lights, the shadows and the reflections work from.
+		MaterialAsset plateMaterial(const HE::UUID& texture, size_t index, bool lit,
+		                            const glm::vec3& average = glm::vec3(1.0f))
 		{
-			static std::string s_json, s_frag, s_gbuf;
-			static uint8_t s_blend = 0, s_domain = 0;
+			struct Shader { std::string json, frag, gbuf; uint8_t blend = 0, domain = 0; };
+			static Shader s_shaders[2];
+			Shader& sh = s_shaders[lit ? 1 : 0];
+			std::string& s_json = sh.json; std::string& s_frag = sh.frag; std::string& s_gbuf = sh.gbuf;
+			uint8_t& s_blend = sh.blend; uint8_t& s_domain = sh.domain;
 			if (s_frag.empty())
 			{
 				HE::MaterialGraph g;
 				const int out = g.addNode(HE::MatNodeType::Output);
-				g.findNode(out)->p[0] = 0.0f;                                        // unlit
-				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Translucent);
+				g.findNode(out)->p[0] = lit ? 1.0f : 0.0f;
+				g.findNode(out)->p[1] = static_cast<float>(lit ? HE::MatBlendMode::Masked : HE::MatBlendMode::Translucent);
 				const int uv  = g.addNode(HE::MatNodeType::UV);
 				const int smp = g.addNode(HE::MatNodeType::TextureSample);
 				// A PROJECT texture (heTexP0), not the material's own slot: bound by UUID
@@ -101,7 +115,7 @@ namespace HE
 				s_blend = gen.blendMode; s_domain = gen.domain;
 			}
 			MaterialAsset mat;
-			mat.name                 = "WorldWidgetPlate" + std::to_string(index);
+			mat.name                 = (lit ? "WorldWidgetPlateLit" : "WorldWidgetPlate") + std::to_string(index);
 			mat.path                 = "mem://" + mat.name + "_material";
 			mat.graphTexturePaths    = { "mem://WorldWidgetPlate" + std::to_string(index) + "_tex" };
 			mat.graphTextureIds      = { texture };
@@ -111,7 +125,27 @@ namespace HE
 			mat.customShaderGBufGlsl = s_gbuf;
 			mat.blendMode            = s_blend;
 			mat.domain               = s_domain;
+			mat.approxBaseColor[0] = average.r; mat.approxBaseColor[1] = average.g; mat.approxBaseColor[2] = average.b;
 			return mat;
+		}
+
+		// The mean of what the plate shows, linear, weighted by coverage: the
+		// colour of the board as a whole (plateTexture's level 0, straight alpha).
+		glm::vec3 averageColour(const TextureAsset& tex)
+		{
+			static float s_linear[256];
+			if (s_linear[255] == 0.0f)
+				for (int i = 0; i < 256; ++i) s_linear[i] = std::pow(i / 255.0f, 2.2f);
+			double sum[3] = { 0.0, 0.0, 0.0 }, weight = 0.0;
+			const size_t count = static_cast<size_t>(tex.width) * tex.height;
+			for (size_t i = 0; i < count; ++i)
+			{
+				const uint8_t* px = tex.data.data() + i * 4;
+				const double a = px[3];
+				for (int c = 0; c < 3; ++c) sum[c] += s_linear[px[c]] * a;
+				weight += a;
+			}
+			return weight > 0.0 ? glm::vec3(sum[0] / weight, sum[1] / weight, sum[2] / weight) : glm::vec3(1.0f);
 		}
 
 		// The rasterizer's picture as the texture a material samples: it blends
@@ -190,7 +224,7 @@ namespace HE
 			p.lastUse = s_tick;
 			// Another ContentManager (a project switch, a test of its own) knows nothing of this slot.
 			if (!(p.texture == HE::UUID{}) && (!content.getTexture(p.texture) || !content.getMaterial(p.material)))
-			{ p.texture = p.material = HE::UUID{}; p.quads.clear(); }
+			{ p.texture = p.material = p.materialLit = HE::UUID{}; p.quads.clear(); }
 			if (p.animated || p.w != w || p.h != h || p.quads != quads)
 			{
 				IRenderer* cpu = cpuRasterizer(content);
@@ -198,13 +232,14 @@ namespace HE
 				bool animated = false;
 				if (!cpu || !cpu->RasterizeUI(quads, w, h, glm::vec4(0.0f), px, &animated)) continue;
 				TextureAsset tex = plateTexture(std::move(px), w, h);
+				p.average = averageColour(tex);
 				if (p.texture == HE::UUID{})
 				{
 					const size_t index = static_cast<size_t>(&p - s_plates.data());
 					tex.name = "WorldWidgetPlate" + std::to_string(index);
 					tex.path = "mem://" + tex.name + "_tex";
 					p.texture  = content.registerTexture(std::move(tex));
-					p.material = content.registerMaterial(plateMaterial(p.texture, index));
+					p.material = content.registerMaterial(plateMaterial(p.texture, index, false));
 				}
 				else
 				{
@@ -213,7 +248,21 @@ namespace HE
 				}
 				p.quads = quads; p.w = w; p.h = h; p.animated = animated;
 			}
-			c.plateMaterial = p.material;
+			if (c.lit)
+			{
+				const size_t index = static_cast<size_t>(&p - s_plates.data());
+				const bool   have  = !(p.materialLit == HE::UUID{}) && content.getMaterial(p.materialLit);
+				// Made on first use; told again when the picture changed colour
+				// enough to see (a health bar ran empty).
+				if (!have || glm::length(p.average - p.litAverage) > 0.02f)
+				{
+					MaterialAsset mat = plateMaterial(p.texture, index, true, p.average);
+					if (have) content.replaceMaterial(p.materialLit, std::move(mat));
+					else      p.materialLit = content.registerMaterial(std::move(mat));
+					p.litAverage = p.average;
+				}
+			}
+			c.plateMaterial = c.lit ? p.materialLit : p.material;
 			c.plateSize     = { cw / std::max(1.0f, c.pixelsPerMetre), ch / std::max(1.0f, c.pixelsPerMetre) };
 		}
 		for (Plate& p : s_plates)

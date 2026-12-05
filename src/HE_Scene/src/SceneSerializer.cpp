@@ -1269,6 +1269,7 @@ namespace
 				{ "offset",      vec3ToJson(ww->offset) },
 				{ "pixelsPerMetre", ww->pixelsPerMetre },
 				{ "faceCamera",  ww->faceCamera },
+				{ "lit",         ww->lit },
 				{ "maxDistance", ww->maxDistance },
 				{ "visible",     ww->visible },
 			};
@@ -2590,6 +2591,7 @@ namespace
 			ww.offset      = jsonToVec3(c.value("offset", json()), ww.offset);
 			ww.pixelsPerMetre = c.value("pixelsPerMetre", ww.pixelsPerMetre);
 			ww.faceCamera  = c.value("faceCamera", ww.faceCamera);
+			ww.lit         = c.value("lit", ww.lit);
 			ww.maxDistance = c.value("maxDistance", ww.maxDistance);
 			ww.visible     = c.value("visible", ww.visible);
 			registry.emplace_or_replace<WorldWidgetComponent>(entity, ww);

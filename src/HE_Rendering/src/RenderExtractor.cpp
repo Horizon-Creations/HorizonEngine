@@ -1719,7 +1719,9 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			obj.transform       = m;
 			obj.worldBounds     = kUnitCube.transformed(m);
 			obj.entityId        = static_cast<uint32_t>(e);
-			obj.castsShadow     = false;
+			// A lit plate is a board in the scene and throws its shadow; an unlit
+			// one is a label and throws none.
+			obj.castsShadow     = c.lit;
 			obj.contributesAO   = false;
 			out.objects.push_back(obj);
 		}

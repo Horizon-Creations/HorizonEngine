@@ -10759,6 +10759,10 @@ void EditorApplication::dumpFrameHeadless()
 			sign.faceCamera     = false;
 			reg.emplace<WorldWidgetComponent>(cube("SignCube", { 2.2f, 1.6f, -4.5f }, -40.0f), sign);
 		}
+		// HE_DUMP_WORLDLIT=1: every plate lit (WorldWidgetComponent::lit), to see
+		// the scene's light, a shadow and the reflections on them.
+		if (const char* lit = std::getenv("HE_DUMP_WORLDLIT"); lit && *lit == '1')
+			for (auto [e, c] : reg.view<WorldWidgetComponent>().each()) c.lit = true;
 		// The editor is not playing, so nothing else makes the instances or draws their
 		// plates.
 		s_worldPlateWitness = true;

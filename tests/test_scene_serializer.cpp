@@ -2097,7 +2097,7 @@ namespace
 			WorldWidgetComponent plate;
 			plate.widgetAsset = "UI/NamePlate.hasset";
 			plate.offset = { 0.5f, 3.0f, 0.0f }; plate.maxDistance = 12.0f; plate.visible = false;
-			plate.pixelsPerMetre = 128.0f; plate.faceCamera = false;
+			plate.pixelsPerMetre = 128.0f; plate.faceCamera = false; plate.lit = true;
 			reg.emplace<WorldWidgetComponent>(rock, plate);
 		}
 
@@ -2511,6 +2511,7 @@ namespace
 			checkVec3(p->offset, { 0.5f, 3.0f, 0.0f });
 			CHECK(p->pixelsPerMetre == doctest::Approx(128.0f));
 			CHECK_FALSE(p->faceCamera);
+			CHECK(p->lit);
 			CHECK(p->maxDistance == doctest::Approx(12.0f));
 			CHECK_FALSE(p->visible);
 		}
@@ -2843,7 +2844,7 @@ TEST_CASE("World Widget: a scene saved before the plate had a size and a facing 
 	HorizonWorld world;
 	const Entity e = world.createEntity("Sign");
 	WorldWidgetComponent ww;
-	ww.widgetAsset = "UI/Sign.hasset"; ww.pixelsPerMetre = 64.0f; ww.faceCamera = false;
+	ww.widgetAsset = "UI/Sign.hasset"; ww.pixelsPerMetre = 64.0f; ww.faceCamera = false; ww.lit = true;
 	world.registry().emplace<WorldWidgetComponent>(e, ww);
 	const fs::path file = fs::temp_directory_path() / "he_test_old_world_widget.hescene";
 	SceneSerializer ser;
@@ -2856,11 +2857,12 @@ TEST_CASE("World Widget: a scene saved before the plate had a size and a facing 
 	const std::function<void(nlohmann::json&)> strip = [&](nlohmann::json& j)
 	{
 		if (j.is_object() && j.contains("worldwidget"))
-			stripped += static_cast<int>(j["worldwidget"].erase("pixelsPerMetre") + j["worldwidget"].erase("faceCamera"));
+			stripped += static_cast<int>(j["worldwidget"].erase("pixelsPerMetre") + j["worldwidget"].erase("faceCamera")
+			                             + j["worldwidget"].erase("lit"));
 		if (j.is_structured()) for (auto& child : j) strip(child);
 	};
 	strip(scene);
-	REQUIRE(stripped == 2);
+	REQUIRE(stripped == 3);
 	{ std::ofstream out(file); out << scene; }
 
 	HorizonWorld loaded;
@@ -2872,6 +2874,7 @@ TEST_CASE("World Widget: a scene saved before the plate had a size and a facing 
 	CHECK(p->widgetAsset == "UI/Sign.hasset");
 	CHECK(p->pixelsPerMetre == doctest::Approx(WorldWidgetComponent{}.pixelsPerMetre));
 	CHECK(p->faceCamera);
+	CHECK_FALSE(p->lit);
 	he_test::removeQuiet(file);
 }
 
