@@ -445,12 +445,22 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach). Dazu einmal
    mit `WORLDLIT=1 FRAMES=240` (beleuchtete Schilder: sichtbar, im Schatten dunkler, werfen Schatten).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
-   mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter, dessen Startszene ein Schild trägt,
-   startet es zweimal versteckt und klickt einmal neben, einmal auf das Schild. Das Schild steht im Bild,
-   die Checkbox ist nur nach dem Klick auf das Schild angehakt (238 geänderte Pixel), die Nachbarfläche
-   bleibt gleich. Bild: `docs/images/widget-342-packed-game-sign-click.png`. Die Maus kommt aus
-   `HE_GAME_POINTER=<fx>,<fy>,<down>,<up>` (`GameApplication::updateUIInput`), das nur Position und Taste
-   ersetzt und den Cursor freigibt; Eingabemodus und Treffertest sind die des Spiels.
-   Davon NICHT abgedeckt, weiter offen: Pause-Menü modal mit Pad im laufenden Spiel (kein Pad ohne Gerät),
-   ein Welt-Widget über einer bewegten Entity im Spiel, derselbe Test auf GL/D3D/Vulkan (läuft dort mit,
-   sobald CI ein Display und eine Laufzeit hat; Windows: `bootOnce` ist POSIX-only, wird übersprungen).
+   mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es dreimal versteckt
+   (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
+   Körper; die GameInstance öffnet ein Pause-Menü modal (On Init → Create Widget → Show Modal Widget),
+   dessen Knopf es über seinen eigenen Graphen schließt. Gezeigt, alle vier Punkte:
+   - Pad: D-Pad runter + Süd schließen das modale Menü (Läufe 1 und 2), ohne Pad bleibt es stehen (Lauf 3).
+   - Maus: nach dem Schließen hakt der Klick auf das Schild die Checkbox an (Lauf 2), der Klick daneben
+     nicht (Lauf 1); bei offenem Menü kommt derselbe Klick nicht durch (Lauf 3).
+   - Bewegte Entity: das blaue Schild steht dort, wo sein Körper gelandet ist, nicht wo es gesetzt wurde.
+   - Gepackt: alle drei Widgets kommen durch den Erreichbarkeitsfilter in die Pak.
+   Bild (Lauf 1, 2, 3): `docs/images/widget-342-packed-game-sign-click.png`. Eingabe ohne Mensch:
+   `HE_GAME_POINTER=<fx>,<fy>,<down>,<up>` und `HE_GAME_PAD=<button>,<down>,<up>[:…]` in
+   `GameApplication::updateUIInput`. Die Maus ersetzt nur Position und Taste und gibt den Cursor frei; das
+   Pad ist ein virtuelles SDL-Gamepad, das Input wie ein echtes öffnet (dazu Hintergrund-Eingabe an, weil
+   ein verstecktes Fenster nie den Fokus hat). Eingabemodus, Navigation und Treffertest sind die des Spiels.
+   Zwei Dinge, die dabei herauskamen: ein Spiel startet mit gefangener Maus, ein Schild ist also erst
+   klickbar, wenn das Spiel den Cursor zeigt (kein Fadenkreuz-Strahl bei gefangener Maus); und zwei
+   Assets aus einem wiederverwendeten Asset-Objekt teilen die UUID und werden in der Pak ein Eintrag.
+   Läuft in CI nur auf macOS (Linux-Runner ohne Display und Windows, wo `bootOnce` POSIX-only ist,
+   überspringen wie beim Todo-Starttest); GL/D3D/Vulkan sind damit weiter nicht gesehen.

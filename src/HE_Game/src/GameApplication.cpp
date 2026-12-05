@@ -2470,6 +2470,41 @@ void GameApplication::updateUIInput()
 		my = away ? 0.0f : s_witness.fy * wh;
 		buttons = frame >= s_witness.down && frame < s_witness.up ? SDL_BUTTON_LMASK : 0;
 	}
+	// HE_GAME_PAD=<button>,<down>,<up>[:<button>,<down>,<up>…]: the same for a controller. A virtual pad is
+	// attached (SDL announces it like a real one, and Input opens it like a real one) and each SDL gamepad
+	// button is held from frame <down> to frame <up>. Everything after SDL is the game's own path.
+	struct WitnessPad { SDL_Joystick* stick = nullptr; struct Press { int button, down, up; }; std::vector<Press> presses; };
+	static const WitnessPad s_witnessPad = [] {
+		WitnessPad p;
+		const char* e = std::getenv("HE_GAME_PAD");
+		WitnessPad::Press press{};
+		for (int used = 0; e && std::sscanf(e, "%d,%d,%d%n", &press.button, &press.down, &press.up, &used) == 3; )
+		{
+			p.presses.push_back(press);
+			e += used;
+			if (*e == ':') ++e;
+		}
+		if (p.presses.empty()) return p;
+		// A window nobody sees never has the focus, and SDL drops pad input for an application in the
+		// background. Only with the witness: a real game in the background should stay deaf.
+		SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+		SDL_VirtualJoystickDesc desc;
+		SDL_INIT_INTERFACE(&desc);
+		desc.type     = SDL_JOYSTICK_TYPE_GAMEPAD;
+		desc.naxes    = SDL_GAMEPAD_AXIS_COUNT;
+		desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+		desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1u;   // every one of them is there
+		desc.axis_mask   = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
+		p.stick = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
+		if (!p.stick) HE_LOG_WARN(Input, "HE_GAME_PAD: no virtual pad (%s)", SDL_GetError());
+		return p;
+	}();
+	if (s_witnessPad.stick)
+		for (const WitnessPad::Press& p : s_witnessPad.presses)
+		{
+			const int frame = static_cast<int>(m_frameIndex);
+			SDL_SetJoystickVirtualButton(s_witnessPad.stick, p.button, frame >= p.down && frame < p.up);
+		}
 
 	// The system scaling, asked fresh every frame rather than watched for
 	// SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: it is one cheap call, and it is

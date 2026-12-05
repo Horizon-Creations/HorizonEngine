@@ -947,6 +947,8 @@ TEST_CASE("Both app flavours actually start")
 // material at run time, and a click has to go through the game's own input
 // path to the checkbox on the plate.
 #include <HorizonScene/SceneSerializer.h>
+#include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/WorldWidgetComponent.h>
 
@@ -1019,6 +1021,72 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
         asset.path     = "UI/Sign.hasset";
         asset.treeJson = HE::uiWidgetTreeToJson(t);
         REQUIRE(cm.saveAsset(asset));
+
+        // A second, small sign that is all blue: the one that falls (below).
+        HE::UIWidgetTree b;
+        b.canvasWidth = b.canvasHeight = 100.0f;
+        const int blue = b.add(HE::UIWidgetType::Panel);
+        b.find(blue)->setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 1.0f, 1.0f }));
+        HE::uiSetAnchorPreset(*b.find(blue), HE::kUIAnchorFill);
+        b.find(blue)->posX = b.find(blue)->posY = b.find(blue)->sizeX = b.find(blue)->sizeY = 0.0f;
+        // Its own asset object: a saved one carries its id, and a second file
+        // under the same id is one entry in the pak.
+        UIWidgetAsset falling;
+        falling.type = HE::AssetType::Widget;
+        falling.name = "Falling"; falling.path = "UI/Falling.hasset";
+        falling.treeJson = HE::uiWidgetTreeToJson(b);
+        REQUIRE(cm.saveAsset(falling));
+
+        // The pause menu, on the screen: a magenta card to see it by and one
+        // button whose own graph closes the menu — On Clicked → Hide Widget(self).
+        HE::UIWidgetTree m;
+        m.canvasWidth = 1280.0f; m.canvasHeight = 720.0f;
+        const auto put = [&](int id, float x)
+        {
+            HE::UIElement& e = *m.find(id);
+            HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+            e.posX = x; e.posY = 560.0f; e.sizeX = 200.0f; e.sizeY = 100.0f;
+        };
+        const int card = m.add(HE::UIWidgetType::Panel);
+        m.find(card)->setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 1.0f, 1.0f }));
+        put(card, 40.0f);
+        const int resume = m.add(HE::UIWidgetType::Button);
+        put(resume, 280.0f);
+        HorizonCode::Graph g;
+        Node ev; ev.type = NT::Event; ev.s = "OnClicked"; ev.elem = resume;
+        const int evId = g.addNode(ev);
+        Node hide; hide.type = NT::HideWidget;
+        const int hideId = g.addNode(hide);
+        Node self; self.type = NT::GetSelf;
+        const int selfId = g.addNode(self);
+        REQUIRE(g.connect(evId, 0, hideId, 0));
+        REQUIRE(g.connect(selfId, 0, hideId, 2));
+        UIWidgetAsset pause;
+        pause.type = HE::AssetType::Widget;
+        pause.name = "Pause"; pause.path = "UI/Pause.hasset";
+        pause.treeJson  = HE::uiWidgetTreeToJson(m);
+        pause.graphJson = HorizonCode::toJson(g);
+        REQUIRE(cm.saveAsset(pause));
+    }
+
+    // The game opens the pause menu as it starts, MODAL: On Init → Create
+    // Widget → Show Modal Widget. Until it is closed nothing under it is reachable.
+    HorizonCode::Graph gi;
+    {
+        Node ev; ev.type = NT::Event; ev.s = "OnInit";
+        const int evId = gi.addNode(ev);
+        Node create; create.type = NT::CreateWidget; create.s = "UI/Pause.hasset";
+        const int createId = gi.addNode(create);
+        const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.showModal");
+        REQUIRE(fn != nullptr);
+        Node call; call.type = NT::EngineCall; call.s = fn->id;
+        call.hasArg = fn->isExec;
+        for (const auto& p : fn->params)  call.params.push_back({ p.name, p.type, p.isArray });
+        for (const auto& r : fn->results) call.results.push_back({ r.name, r.type, r.isArray });
+        const int callId = gi.addNode(call);
+        REQUIRE(gi.connect(evId, 0, createId, 0));
+        REQUIRE(gi.connect(createId, 1, callId, 0));
+        REQUIRE(gi.connect(createId, 2, callId, 2));
     }
 
     // The game's own camera (no authored one) stands at (0, 2, 8) and looks down
@@ -1037,6 +1105,27 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
         ww.pixelsPerMetre = 100.0f;
         ww.faceCamera     = false;
         world.registry().emplace<WorldWidgetComponent>(sign, ww);
+
+        // The entity that MOVES: a body dropped from four metres onto a floor,
+        // carrying the blue sign. Where it was authored the sign is above the
+        // frame; where the body comes to rest (y 0.5) the sign's middle is at
+        // eye height, at x 0.84 of the frame. Blue there means the plate went
+        // with the body, in the game's own physics step.
+        const Entity floor = world.createEntity("Floor");
+        tc.position = { 3.5f, 0.0f, 3.0f };
+        world.registry().emplace_or_replace<TransformComponent>(floor, tc);
+        ColliderComponent slab; slab.halfExtents = { 1.0f, 0.25f, 1.0f };
+        world.registry().emplace<ColliderComponent>(floor, slab);
+        world.registry().emplace<RigidBodyComponent>(floor);
+        const Entity faller = world.createEntity("Falling sign");
+        tc.position = { 3.5f, 4.0f, 3.0f };
+        world.registry().emplace_or_replace<TransformComponent>(faller, tc);
+        ColliderComponent box; box.halfExtents = glm::vec3(0.25f);
+        world.registry().emplace<ColliderComponent>(faller, box);
+        RigidBodyComponent body; body.type = RigidBodyType::Dynamic; body.restitution = 0.0f;
+        world.registry().emplace<RigidBodyComponent>(faller, body);
+        ww.widgetAsset = "UI/Falling.hasset";
+        world.registry().emplace<WorldWidgetComponent>(faller, ww);
         REQUIRE(SceneSerializer().saveToMemory(world, scene));
     }
 
@@ -1045,7 +1134,8 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
     settings.bundlePython   = false;
     settings.compress       = true;
     settings.onlyReferenced = true;      // the case that could lose the widget
-    const auto res = ProjectExporter::exportProject(proj, "SignGame", "", out, settings, scene);
+    const auto res = ProjectExporter::exportProject(proj, "SignGame", "", out, settings, scene, {},
+                                                    HorizonCode::toJson(gi));
     REQUIRE_MESSAGE(res.success, res.errorMessage);
 
     const auto exe = out / (runtimeHasEngineDir(runtimeDir) ? exportedExecutableName("SignGame", false)
@@ -1057,12 +1147,15 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
 #else
     constexpr int kDeadline = 600;
 #endif
-    // Two runs that differ in one thing: where the click lands. Both have the
-    // witness mouse, both end with it parked in the corner.
-    const auto run = [&](const char* where, const char* keep) -> Ppm
+    // Three runs. All have the witness mouse, which clicks on frame 200 and ends
+    // parked in the corner. Two of them first close the pause menu with the pad
+    // (D-pad down on frame 100, south on frame 120: SDL buttons 12 and 0) and
+    // differ only in where the click lands; the third leaves the menu up.
+    const std::string kPad = "HE_GAME_PAD=12,100,103:0,120,123 ";
+    const auto run = [&](const char* where, const std::string& pad, const char* keep) -> Ppm
     {
         const int code = bootOnce(exe, /*frames=*/300, kDeadline,
-                                  std::string("HE_GAME_POINTER=") + where + ",200,205 ");
+                                  pad + "HE_GAME_POINTER=" + where + ",200,205 ");
         if (code == -1) return {};
         INFO((out / "boot.log").string() << logTail(out / "boot.log"));
         CHECK_MESSAGE(code == 0, "the game did not reach a clean exit");
@@ -1072,11 +1165,41 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
                                    std::filesystem::copy_options::overwrite_existing, ec);
         return p;
     };
-    const Ppm beside = run("0.10,0.50", "beside.ppm");
+    const Ppm beside = run("0.10,0.50", kPad, "beside.ppm");
     if (beside.px.empty()) { MESSAGE("could not launch, or no frame captured — skipped"); return; }
-    const Ppm onIt = run("0.37,0.50", "clicked.ppm");
+    const Ppm onIt = run("0.37,0.50", kPad, "clicked.ppm");
     REQUIRE(onIt.px.size() == beside.px.size());
-    INFO("frames: " << (out / "beside.ppm").string() << "  " << (out / "clicked.ppm").string());
+    const Ppm paused = run("0.37,0.50", "", "paused.ppm");
+    REQUIRE(paused.px.size() == beside.px.size());
+    INFO("frames: " << (out / "beside.ppm").string() << "  clicked.ppm  paused.ppm");
+
+    // The pause menu: gone where the pad pressed its button, still up where
+    // nobody did. Its card is magenta, bottom left.
+    const auto magenta = [](const Rgb& c) { return c.r > 150 && c.b > 150 && c.g < 100; };
+    CHECK_MESSAGE(magenta(at(paused, 0.109f, 0.847f)), "the game did not open its pause menu");
+    CHECK_MESSAGE(!magenta(at(beside, 0.109f, 0.847f)), "the pad did not close the pause menu");
+    CHECK(!magenta(at(onIt, 0.109f, 0.847f)));
+    // The ticked checkbox is the only green thing on the sign's left half.
+    const auto green = [](const Ppm& p)
+    {
+        int n = 0;
+        for (int y = static_cast<int>(0.36f * p.h); y < static_cast<int>(0.64f * p.h); ++y)
+            for (int x = static_cast<int>(0.31f * p.w); x < static_cast<int>(0.49f * p.w); ++x)
+            {
+                const size_t i = (static_cast<size_t>(y) * p.w + x) * 3;
+                if (p.px[i + 1] > p.px[i] + 60 && p.px[i + 1] > p.px[i + 2] + 40) ++n;
+            }
+        return n;
+    };
+    INFO("green pixels: clicked " << green(onIt) << ", beside " << green(beside) << ", paused " << green(paused));
+    CHECK_MESSAGE(green(onIt) >= 60, "the click on the sign did not tick its checkbox");
+    CHECK(green(beside) == 0);
+    CHECK_MESSAGE(green(paused) == 0, "a click went through the modal pause menu to the sign behind it");
+    // The falling sign is where its body landed.
+    const Rgb fallen = at(beside, 0.84f, 0.5f);
+    INFO("fallen sign " << fallen.r << "," << fallen.g << "," << fallen.b);
+    CHECK_MESSAGE((fallen.b > fallen.r + 80 && fallen.b > fallen.g + 80),
+                  "the sign on the falling body is not where the body came to rest");
 
     // The plate is there at all: red where the panel is, not red beside it.
     const Rgb panel = at(beside, 0.65f, 0.5f), sky = at(beside, 0.10f, 0.5f);
