@@ -1357,6 +1357,15 @@ private:
     // features need it long after the call that reported it: a context menu
     // opens at it, and a tooltip is drawn beside it.
     float m_pointerX = 0.0f, m_pointerY = 0.0f;
+    // The size of the window that pointer was in. A host's wheel and
+    // double-click arrive in SCREEN pixels; while the pointer is on a plate in
+    // the world its place is the plate's canvas, which only processPointer was told.
+    float m_pointerVpW = 0.0f, m_pointerVpH = 0.0f;
+    void  pointerPlace(float& vpWidth, float& vpHeight, float& x, float& y) const
+    {
+        if ((m_pointerWindow & 0x80000000u) == 0) return;
+        vpWidth = m_pointerVpW; vpHeight = m_pointerVpH; x = m_pointerX; y = m_pointerY;
+    }
     // …and how big the render target last was. A popup is placed by a call that
     // gets no viewport (a graph says "open this menu here"), and placing needs
     // the canvas, which needs the viewport. Remembered from the last frame, like

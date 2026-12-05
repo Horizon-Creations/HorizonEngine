@@ -134,8 +134,10 @@ namespace HE
 				if (hitId != 0 && t >= hitT) continue;             // a nearer plate is in front
 				// Something solid nearer than the plate (its own entity aside, and
 				// a sign may lie flat on its wall): the wall that hides it also shields it.
+				// A thin sweep rather than a ray, because the sweep is the query that
+				// skips triggers: a "Press E" zone around a sign must not block its button.
 				if (physics)
-					if (const auto block = physics->raycast(origin, dir, t, static_cast<uint32_t>(e));
+					if (const auto block = physics->sphereCast(origin, dir, 0.01f, t, static_cast<uint32_t>(e));
 					    block.hit && block.distance < t - 0.05f) continue;
 			}
 			hitId = c.widgetId; hitT = t;

@@ -3551,7 +3551,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 	// arrives sixty times a second and would otherwise outvote the keyboard on
 	// everything the two of them share — a menu's highlight, above all.
 	const bool moved = valid && (mouseX != m_pointerX || mouseY != m_pointerY);
-	if (valid) { m_pointerX = mouseX; m_pointerY = mouseY; }
+	if (valid) { m_pointerX = mouseX; m_pointerY = mouseY; m_pointerVpW = vpWidth; m_pointerVpH = vpHeight; }
 
 	// ── An open dropdown owns the pointer ────────────────────────────────────
 	// Its list hangs OUTSIDE the combo's own rectangle, and every rectangle the
@@ -5439,6 +5439,7 @@ bool WidgetManager::dragCaretFromPointer(float vpWidth, float vpHeight,
 bool WidgetManager::selectWordAtPointer(float vpWidth, float vpHeight,
                                         float mouseX, float mouseY)
 {
+	pointerPlace(vpWidth, vpHeight, mouseX, mouseY);
 	Instance* w = nullptr;
 	HE::UITextInput* ti = focusedTextField(w);
 	size_t at = 0;
@@ -6089,6 +6090,7 @@ bool WidgetManager::activateFocused()
 bool WidgetManager::activateAtPointer(float vpWidth, float vpHeight,
                                       float mouseX, float mouseY)
 {
+	pointerPlace(vpWidth, vpHeight, mouseX, mouseY);
 	syncLists();
 	// Only the window the pointer is in — this is a gesture aimed at a place,
 	// and a place is in exactly one window.
@@ -6427,6 +6429,7 @@ bool WidgetManager::processWheel(float vpWidth, float vpHeight,
                                  float mouseX, float mouseY, float wheel)
 {
 	if (wheel == 0.0f) return false;
+	pointerPlace(vpWidth, vpHeight, mouseX, mouseY);
 	syncLists();            // a list's rows decide how far it can scroll at all
 	m_visualDirty = true;   // a scrolled box moves everything inside it
 	// One notch moves this many canvas units — the same order as a text line,

@@ -367,12 +367,18 @@ groß, Dialogbox mit der Drehung ihres Würfels.
   `HE::processPointerWithWorldWidgets` (`WorldWidgetSystem.cpp`): Bildschirm-Widget unter der Maus gewinnt
   (`WidgetManager::pointerWouldHit`), sonst das nächste Schild auf dem Mausstrahl, sonst Bildschirm; ein
   gehaltener Druck bleibt, wo er begann (`pointerHeld`, `pointerWindow`). Ein Collider vor dem Schild
-  (`PhysicsWorld::raycast`, eigene Entity ausgenommen) schirmt es ab. Lage und Sichtbarkeit kommen für Bild und
-  Zeiger aus denselben zwei Funktionen (`worldWidgetPlateTransform`, `worldWidgetPlateShown`).
+  (`PhysicsWorld::sphereCast` mit 1 cm, weil nur der Sweep Trigger überspringt; eigene Entity ausgenommen)
+  schirmt es ab. Lage und Sichtbarkeit kommen für Bild und Zeiger aus denselben zwei Funktionen
+  (`worldWidgetPlateTransform`, `worldWidgetPlateShown`). Mausrad und Doppelklick der Hosts kommen in
+  Bildschirm-Pixeln; liegt der Zeiger auf einem Schild, setzt `WidgetManager::pointerPlace` dafür Schildgröße
+  und Schildposition ein (`processWheel`, `activateAtPointer`, `selectWordAtPointer`).
 
 Verifiziert zusätzlich: Test „World widgets: the mouse works the widget on a plate, through the camera"
-(Klick auf Häkchen, Klick daneben, Regler über den Schildrand hinaus gezogen, verschobene Entity,
-Bildschirm-Widget gewinnt, Wand vor der linken Hälfte, `visible` aus).
+(Klick auf Häkchen, Hover geht beim Verlassen und bei gefangener Maus wieder aus, Klick daneben, Regler über
+den Schildrand hinaus gezogen, verschobene Entity, Bildschirm-Widget gewinnt, Wand vor der linken Hälfte,
+Trigger davor blockt nicht, derselbe Klick über `processWorldWidgetPointer` mit einer Szenenkamera, `visible`
+aus). Nicht im Test: Mausrad/Doppelklick auf einem Schild, Texteingabe auf einem Schild (das IME-Rechteck
+`focusedFieldRect` steht dann in Schild- statt Bildschirm-Pixeln).
 Nicht verifiziert: Klick in Play und im Spiel von Hand, gepacktes Spiel (ob das zur Laufzeit erzeugte
 Graph-Material dort und auf Vulkan/D3D übersetzt wird, ist offen), GL, D3D/Vulkan (Windows).
 Grenzen: Tastatur/Pad-Fokus bleibt bei den Bildschirm-Widgets; nur Collider verdecken den Zeiger (ein Mesh

@@ -24,6 +24,7 @@
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/CameraComponent.h>
 #include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/PhysicsWorld.h>
@@ -20310,8 +20311,25 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
         point(phys, x, y, false);
     };
 
-    // Beside the plate nothing is hit; on it, the checkbox is.
+    // Beside the plate nothing is hit; on it, the checkbox is, and it lights up
+    // on the plate (its picture changes) until the mouse leaves again.
+    const auto picture = [&]
+    {
+        std::vector<UIRenderObject> quads;
+        wm.extract(WidgetManager::worldWindowOf(id), 200.0f, 100.0f, quads);
+        return quads;
+    };
     CHECK_FALSE(point(nullptr, 100.0f, 100.0f, false));
+    const std::vector<UIRenderObject> idle = picture();
+    CHECK(point(nullptr, 180.0f, 200.0f, false));
+    CHECK(picture() != idle);
+    CHECK_FALSE(point(nullptr, 100.0f, 100.0f, false));
+    CHECK(picture() == idle);
+    // A captured mouse (no pointer at all) lets go of it as well.
+    CHECK(point(nullptr, 180.0f, 200.0f, false));
+    CHECK_FALSE(HE::processPointerWithWorldWidgets(world, nullptr, view, proj, 400.0f, 400.0f,
+                                                   180.0f, 200.0f, false, /*valid=*/false));
+    CHECK(picture() == idle);
     CHECK(point(nullptr, 180.0f, 200.0f, false));
     click(nullptr, 180.0f, 200.0f);
     CHECK(checked());
@@ -20363,6 +20381,15 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
         col.shape = ColliderShape::Box;
         col.halfExtents = { 0.7f, 2.0f, 0.1f };   // x -1.5 … -0.1, three metres away
         world.addComponent(wall, col);
+        // …and a trigger across the whole plate ("Press E" zone) blocks nothing.
+        const Entity zone = world.createEntity("Zone");
+        TransformComponent zt; zt.position = { 0.0f, 0.0f, -4.0f };
+        world.addComponent(zone, zt);
+        world.addComponent(zone, rb);
+        ColliderComponent trig = col;
+        trig.halfExtents = { 3.0f, 3.0f, 0.2f };
+        trig.isTrigger   = true;
+        world.addComponent(zone, trig);
         PhysicsWorld phys;
         phys.initialize(world);
         // Three metres away a metre is 66.7 pixels: -0.5 m on the plate is seen
@@ -20375,6 +20402,26 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
         point(&phys, 230.0f, 200.0f, true);
         CHECK(value() == doctest::Approx(0.75f));
         point(&phys, 230.0f, 200.0f, false);
+    }
+
+    // What the game and the editor call: the same, with the camera the picture
+    // is drawn with. A scene camera at the origin looks down -Z at the plate's
+    // checkbox half, which is moved onto the view axis so no lens matters.
+    {
+        const Entity camera = world.createEntity("Camera");
+        reg.emplace_or_replace<TransformComponent>(camera, TransformComponent{});
+        CameraComponent cam; cam.isMain = true;
+        reg.emplace_or_replace<CameraComponent>(camera, cam);
+        reg.get<TransformComponent>(sign).position = { 0.5f, 0.0f, -5.0f };
+        const bool before = checked();
+        CHECK(HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 400.0f, 200.0f, false, true));
+        HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 400.0f, 200.0f, true, true);
+        HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 400.0f, 200.0f, false, true);
+        CHECK(checked() != before);
+        // The corner of the window looks past it.
+        CHECK_FALSE(HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 5.0f, 5.0f, false, true));
+        reg.get<TransformComponent>(sign).position = { 0.0f, 0.0f, -5.0f };
+        world.destroyEntity(camera);
     }
 
     // Switched off, it takes nothing.
