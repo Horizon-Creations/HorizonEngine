@@ -14232,10 +14232,11 @@ TEST_CASE("Engine components: every shipped one loads, draws, and means what it 
         if (entry.path().extension() == ".hasset")
             names.push_back(entry.path().filename().string());
     std::sort(names.begin(), names.end());
-    // The plan's first twelve, plus B9's Divider and Badge. A fifteenth is
-    // welcome and has to be looked at: this number is the prompt to check it
-    // against the list, not a cap.
-    CHECK(names.size() == 14);
+    // The plan's first twelve, B9's Divider and Badge, and the six game blocks
+    // (Health Bar, Dialogue Box, Pause Menu, Settings Page, Inventory Slot and
+    // Grid). Another is welcome and has to be looked at: this number is the
+    // prompt to check it against the list, not a cap.
+    CHECK(names.size() == 20);
 
     ContentManager cm(dir.string());
     for (const std::string& file : names)

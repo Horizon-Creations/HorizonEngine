@@ -350,6 +350,23 @@ eine UUID hätte `pathForId` gebraucht, das im Pak nichts kennt, deshalb der Pfa
 Ursprung geklemmt (`shortcut:` bei `setWorldPlacement`); der Software-Renderer extrahiert keine Kamera, dort
 steht ein Schild falsch (Apps haben keine Welt).
 
+**Nachtrag Schritt 24:** Sechs Spiel-Bausteine im Generator (`src/HE_Tools/src/WidgetGen/main.cpp`, Abschnitt
+„Game building blocks", hinten an `entries` angehängt, die 14 alten Dateien byte-gleich): `HealthBar`
+(ProgressBar + optionale Zahl, taugt als Welt-Widget), `DialogueBox` (Speaker, Text, Continue-Hinweis mit
+`InputGlyph`; sendet „Advanced"), `PauseMenu` (sendet „Resumed" + versteckt sich, „SettingsRequested",
+„QuitRequested"), `SettingsPage` (Regler `MasterVolume`/`MusicVolume`, Schalter `Fullscreen`/`VSync`,
+Auswahl `Quality`; sendet „Applied", „Closed" + versteckt sich), `InventorySlot`, `InventoryGrid` (20
+WidgetRefs „Slot 1" … „Slot 20"). Entschieden: Farben sind Theme-Rollen wie im Rest der Bibliothek (die
+Tests „colours belong to the theme" und „Contrast" lassen keine Ausnahme zu; nur Abdunklung und Fokus-Tönung
+sind fest), Logik sendet nur Ereignisse. Ein Spiel folgt damit dem Hell/Dunkel des Desktops, außer das Projekt
+setzt `themeMode` (`GameApplication.cpp:955` gilt auch für Spiele). Pause-Menü und Settings haben Start-Fokus,
+Fokus-Effekt und SafeArea. Zeugen-Hooks `HE_DUMP_UITEST=blocks|pause|settings` (`EditorApplication.cpp`).
+Verifiziert: `test_ui_widgets` komplett (Zahl 14 → 20, Rollen, Kontrast hell + dunkel, Parameter schreiben),
+`ctest` 418/419 (`test_collab_controller` nur im Parallellauf rot, einzeln 105/105 grün), Audit, Metal-Bilder
+`docs/images/widget-342-{game-blocks,pause-menu,settings-page}-metal.png` (dunkel). Nicht verifiziert: helles
+Bild auf Metal (nur der Kontrast-Test), Klick/Pad-Durchlauf im Spiel, GL, D3D/Vulkan. Der Deploy kopiert neue
+EngineContent-Dateien nicht von selbst (für die Bilder von Hand nach `out/deploy/Editor/EngineContent/Widgets`).
+
 **Nächste Schritte:**
 1. Schritt 25 (Abschluss): Designer-Bilder der Abschnitte Bindings, Focus-Pfeile, neue Palette-Einträge,
    Spiel-Bausteine; D3D/Vulkan-Bilder brauchen Windows, der Schritt bleibt dafür offen.

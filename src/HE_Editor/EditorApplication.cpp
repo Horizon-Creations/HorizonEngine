@@ -10758,6 +10758,42 @@ void EditorApplication::dumpFrameHeadless()
 			HE::syncWorldWidgets(*m_editorWorld, contentManager());
 		}
 	}
+	// HE_DUMP_UITEST=pause | settings: the shipped game block of that name, as
+	// a game would show it. =blocks: a page embedding HealthBar, DialogueBox
+	// and InventoryGrid (Thema 342 step 24).
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
+	         ui && (std::string_view(ui) == "pause" || std::string_view(ui) == "settings") && m_editorWorld)
+	{
+		const char* path = std::string_view(ui) == "pause" ? "Engine/Widgets/PauseMenu.hasset"
+		                                                    : "Engine/Widgets/SettingsPage.hasset";
+		if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), path))
+			m_editorWorld->widgets().showWidget(inst);
+	}
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "blocks" && m_editorWorld)
+	{
+		HE::UIWidgetTree t;
+		t.canvasWidth = 1280.0f; t.canvasHeight = 720.0f;
+		t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+		auto embed = [&](const char* asset, float x, float y, float w, float h)
+		{
+			HE::UIElement& e = *t.find(t.add(HE::UIWidgetType::WidgetRef));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+			e.setProp("Widget", HE::UIPropValue::ofString(asset));
+		};
+		embed("Engine/Widgets/HealthBar.hasset",     60.0f,  60.0f, 200.0f,  20.0f);
+		embed("Engine/Widgets/DialogueBox.hasset",   60.0f, 480.0f, 720.0f, 180.0f);
+		embed("Engine/Widgets/InventoryGrid.hasset", 840.0f, 60.0f, 380.0f, 346.0f);
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiBlocksWitness";
+		wa.path = "__uiBlocksWitness.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiBlocksWitness.hasset"))
+				m_editorWorld->widgets().showWidget(inst);
+	}
 	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "materials" && m_editorWorld)
 	{
 		using MT = HE::MatNodeType;

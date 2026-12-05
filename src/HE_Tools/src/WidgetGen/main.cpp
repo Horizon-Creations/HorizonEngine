@@ -808,6 +808,411 @@ Comp dialogFrame(HorizonCode::Graph& graphOut)
     return c;
 }
 
+// ── Game building blocks ─────────────────────────────────────────────────────
+// The pieces nearly every game needs on its first day: a health bar, a
+// dialogue box, a pause menu, a settings page, an inventory.
+//
+// Both rules above hold. Colours are roles like everywhere else in the
+// library, so a game block beside an engine Dialog agrees with it; a game that
+// wants one look whatever the desktop says pins the project's theme mode to
+// Dark or Light. Only the scrim and the focus tint are literals: they are not
+// surfaces to read on.
+// Logic only EMITS, as the dialog's does. A pause menu that paused the game
+// itself would have to know what pausing means in this game.
+const glm::vec4 kGameFocus { 0.29f, 0.56f, 1.0f, 0.55f };
+const glm::vec4 kGameDim   { 0.0f, 0.0f, 0.0f, 0.6f };
+
+void color(Comp& c, int id, const char* prop, const glm::vec4& v)
+{ c.prop(id, prop, UIPropValue::ofColor(v)); }
+
+int gameText(Comp& c, int parent, const char* name, const std::string& text, float size,
+             UIThemeRole role)
+{
+    const int id = c.add(UIWidgetType::Text, parent, name);
+    c.str(id, "Text", text);
+    c.num(id, "FontSize", size);
+    c.role(id, "Color", role);
+    return id;
+}
+
+void plate(Comp& c, int id, float radius)
+{
+    c.role(id, "Color", UIThemeRole::Surface);
+    c.at(id).cornerRadius = glm::vec4(radius);
+    c.at(id).borderWidth = 1.0f;
+    c.role(id, "Border Color", UIThemeRole::Border);
+}
+
+// A menu button. The Focused state is what a gamepad player sees: without it
+// the pad moves a cursor nobody can find.
+int gameButton(Comp& c, int parent, const char* name, const std::string& text, int& caption,
+               bool primary = false)
+{
+    const int id = c.add(UIWidgetType::Button, parent, name);
+    c.at(id).sizeY = 46.0f;
+    c.at(id).cornerRadius = glm::vec4(6.0f);
+    c.role(id, "Normal Color",  primary ? UIThemeRole::Accent : UIThemeRole::Background);
+    c.role(id, "Hovered Color", primary ? UIThemeRole::Accent : UIThemeRole::Border);
+    c.role(id, "Pressed Color", primary ? UIThemeRole::Accent : UIThemeRole::Border);
+    UIStateEffect& focused = c.at(id).stateEffects[static_cast<int>(UIEffectState::Focused)];
+    focused.tint  = kGameFocus;
+    focused.scale = 1.03f;
+    caption = gameText(c, id, "Caption", text, 18.0f,
+                       primary ? UIThemeRole::AccentText : UIThemeRole::Text);
+    c.fill(caption);
+    c.whole(caption, "Align H", 1); c.whole(caption, "Align V", 1);
+    c.at(caption).hitTestable = false;
+    return id;
+}
+
+// OnClicked(button) → Emit `event` (→ Hide Self). The dialog's chain, for any
+// button; a refused link is a bug here and says so.
+void emitOnClick(HorizonCode::Graph& g, int button, const char* event, float y, bool hideAfter)
+{
+    auto execOut = [](const HorizonCode::Node& n, int k)
+    { return static_cast<int>(HorizonCode::signatureOf(n).execIns.size()) + k; };
+
+    HorizonCode::Node ev;
+    ev.id = g.nextId++; ev.type = HorizonCode::NodeType::Event;
+    ev.s = "OnClicked"; ev.elem = button;
+    ev.x = 0.0f; ev.y = y;
+    g.nodes.push_back(ev);
+
+    HorizonCode::Node emit;
+    emit.id = g.nextId++; emit.type = HorizonCode::NodeType::EmitEvent;
+    emit.s = event;
+    emit.x = 260.0f; emit.y = y;
+    g.nodes.push_back(emit);
+
+    bool wired = g.connect(ev.id, execOut(ev, 0), emit.id, 0);
+    if (hideAfter)
+    {
+        HorizonCode::Node hide;
+        hide.id = g.nextId++; hide.type = HorizonCode::NodeType::HideSelf;
+        hide.x = 520.0f; hide.y = y;
+        g.nodes.push_back(hide);
+        wired = wired && g.connect(emit.id, execOut(emit, 0), hide.id, 0);
+    }
+    if (!wired) std::fprintf(stderr, "  could not wire the %s chain\n", event);
+}
+
+// A bar and an optional number on it. Small on purpose: it is a HUD piece and
+// equally the plate of a World Widget component over an enemy's head.
+Comp healthBar()
+{
+    Comp c(200.0f, 20.0f);
+    const int bar = c.add(UIWidgetType::ProgressBar, 0, "Bar");
+    c.fill(bar);
+    c.num(bar, "Value", 0.75f);
+    c.role(bar, "Back Color", UIThemeRole::Border);
+    c.role(bar, "Fill Color", UIThemeRole::Error);
+    c.at(bar).cornerRadius = glm::vec4(4.0f);
+
+    const int label = gameText(c, 0, "Label", "75 / 100", 13.0f, UIThemeRole::Text);
+    c.fill(label);
+    c.whole(label, "Align H", 1); c.whole(label, "Align V", 1);
+    c.at(label).hitTestable = false;
+    c.at(label).visible = false;
+
+    c.t.description = "A health bar: a fill from 0 to 1 and an optional number on it. "
+                      "Works on a HUD and as the widget of a World Widget component.";
+    c.param("Value", bar, "Value",
+            "How full, from 0 to 1. Health divided by maximum health.");
+    c.param("Fill Color", bar, "Fill Color", "The bar. Red for health, blue for mana, yellow for stamina.");
+    c.param("Back Color", bar, "Back Color", "What shows where the bar is empty.");
+    c.param("Label", label, "Text", "The number on the bar, e.g. \"75 / 100\".");
+    c.param("Show Label", label, "Visible", "Whether the number is drawn. Off by default.");
+    c.bake();
+    return c;
+}
+
+// Who speaks, what they say, and how to go on. Clicking anywhere on it — or
+// the pad's accept button, it holds the start focus — emits "Advanced"; which
+// line comes next is the game's dialogue system's business.
+Comp dialogueBox(HorizonCode::Graph& graphOut)
+{
+    Comp c(720.0f, 180.0f);
+    const int card = c.add(UIWidgetType::Panel, 0, "Card");
+    c.fill(card);
+    plate(c, card, 8.0f);
+
+    const int speaker = gameText(c, card, "Speaker", "Speaker", 20.0f, UIThemeRole::Accent);
+    c.strip(speaker, 14.0f, 26.0f, 22.0f, 22.0f);
+
+    const int line = gameText(c, card, "Line", "What they say goes here.", 17.0f, UIThemeRole::Text);
+    c.fill(line, 22.0f, 48.0f, 22.0f, 44.0f);
+    c.flag(line, "WordWrap", true);
+
+    const int hint = c.add(UIWidgetType::HorizontalBox, card, "Hint");
+    { UIElement& e = c.at(hint);
+      uiSetAnchorPreset(e, 11);            // whole bottom side
+      uiSetAnchorInsetsX(e, 22.0f, 22.0f);
+      e.pivotY = 1.0f; e.posY = -12.0f; e.sizeY = 24.0f; }
+    c.num(hint, "Padding", 0.0f);
+    c.num(hint, "Spacing", 8.0f);
+    const int gap = c.add(UIWidgetType::Spacer, hint, "Gap");
+    c.at(gap).slotFill = 1.0f;
+    const int key = c.add(UIWidgetType::InputGlyph, hint, "Key");
+    c.num(key, "FontSize", 13.0f);
+    // Hidden until it is told which action: a keycap reading "?" is a bug report.
+    c.at(key).visible = false;
+    const int cont = gameText(c, hint, "Continue", "Continue", 14.0f, UIThemeRole::MutedText);
+    c.at(cont).sizeX = 80.0f;
+    c.whole(cont, "Align V", 1);
+
+    // Last, so it lies over everything: the whole box is the button.
+    const int advance = c.add(UIWidgetType::Button, card, "Advance");
+    c.fill(advance);
+    for (const char* p : { "Normal Color", "Hovered Color", "Pressed Color" })
+        color(c, advance, p, { 0.0f, 0.0f, 0.0f, 0.0f });
+    c.t.startFocus = advance;
+
+    c.t.description = "A dialogue box: the speaker's name, the line, and a hint how to continue. "
+                      "Emits \"Advanced\" on a click or the accept button; it shows no next line itself.";
+    c.param("Speaker", speaker, "Text", "Who is talking.");
+    c.param("Text", line, "Text", "The line. Wraps on its own.");
+    c.param("Continue Label", cont, "Text", "The word beside the key, e.g. \"Continue\".");
+    c.param("Continue Action", key, "Input Action",
+            "The Input Action that advances. The keycap shows its key or pad button "
+            "for the device in the player's hand.");
+    c.param("Show Key", key, "Visible", "Whether the keycap is drawn. Switch it on with Continue Action.");
+    c.param("Show Hint", hint, "Visible", "Off for a line the player cannot skip.");
+
+    emitOnClick(graphOut, advance, "Advanced", 0.0f, false);
+    c.bake();
+    return c;
+}
+
+// The dimmed screen and the card in its middle that the two full-screen
+// blocks share. Inside a Safe Area: a notch or a TV's overscan must not eat a button.
+int gameScreenCard(Comp& c, float w, float h, const std::string& titleText, int& title)
+{
+    const int dim = c.add(UIWidgetType::Panel, 0, "Dim");
+    c.fill(dim);
+    color(c, dim, "Color", kGameDim);
+    const int safe = c.add(UIWidgetType::SafeArea, dim, "Safe");
+    c.fill(safe);
+    const int card = c.add(UIWidgetType::Panel, safe, "Card");
+    { UIElement& e = c.at(card);
+      uiSetAnchorPreset(e, 5);             // the middle
+      e.pivotX = e.pivotY = 0.5f; e.posX = e.posY = 0.0f; e.sizeX = w; e.sizeY = h; }
+    plate(c, card, 10.0f);
+    title = gameText(c, card, "Title", titleText, 28.0f, UIThemeRole::Text);
+    c.strip(title, 22.0f, 36.0f, 28.0f, 28.0f);
+    c.whole(title, "Align H", 1);
+    return card;
+}
+
+// Resume, Settings, Quit. Shown with Create Widget → Show Modal, which is what
+// keeps the pad inside it; Resume holds the start focus.
+Comp pauseMenu(HorizonCode::Graph& graphOut)
+{
+    Comp c(1280.0f, 720.0f);
+    int title = 0;
+    const int card = gameScreenCard(c, 360.0f, 300.0f, "Paused", title);
+
+    const int box = c.add(UIWidgetType::VerticalBox, card, "Buttons");
+    c.fill(box, 28.0f, 80.0f, 28.0f, 28.0f);
+    c.num(box, "Padding", 0.0f);
+    c.num(box, "Spacing", 12.0f);
+    int resumeCap = 0, settingsCap = 0, quitCap = 0;
+    const int resume   = gameButton(c, box, "Resume", "Resume", resumeCap);
+    const int settings = gameButton(c, box, "Settings", "Settings", settingsCap);
+    const int quit     = gameButton(c, box, "Quit", "Quit", quitCap);
+    c.t.startFocus = resume;
+
+    c.t.description = "A pause menu: Resume, Settings, Quit on a dimmed screen. Show it modal. "
+                      "It emits \"Resumed\" (and hides), \"SettingsRequested\" and \"QuitRequested\"; "
+                      "pausing and quitting are the game's to do.";
+    c.param("Title", title, "Text", "The heading. \"Paused\".");
+    c.param("Resume Label", resumeCap, "Text", "What the first button says.");
+    c.param("Settings Label", settingsCap, "Text", "What the second button says.");
+    c.param("Quit Label", quitCap, "Text", "What the last button says. \"Main Menu\" in a game with one.");
+    c.param("Show Settings", settings, "Visible", "Off for a game without a settings page.");
+
+    emitOnClick(graphOut, resume,   "Resumed",           0.0f,   true);
+    emitOnClick(graphOut, settings, "SettingsRequested", 200.0f, false);
+    emitOnClick(graphOut, quit,     "QuitRequested",     400.0f, false);
+    c.bake();
+    return c;
+}
+
+// Two volumes, two switches, a quality choice, Apply and Back. The page holds
+// the controls and says when to read them; applying a setting is Settings.*'s
+// job, in the graph of whoever shows this.
+Comp settingsPage(HorizonCode::Graph& graphOut)
+{
+    Comp c(1280.0f, 720.0f);
+    int title = 0;
+    const int card = gameScreenCard(c, 560.0f, 430.0f, "Settings", title);
+
+    const int rows = c.add(UIWidgetType::VerticalBox, card, "Rows");
+    c.fill(rows, 28.0f, 80.0f, 28.0f, 88.0f);
+    c.num(rows, "Padding", 0.0f);
+    c.num(rows, "Spacing", 8.0f);
+    auto row = [&](const char* rowName, const char* labelText, UIWidgetType type, const char* controlName)
+    {
+        const int line = c.add(UIWidgetType::HorizontalBox, rows, rowName);
+        c.at(line).sizeY = 40.0f;
+        c.num(line, "Padding", 0.0f);
+        c.num(line, "Spacing", 12.0f);
+        const int label = gameText(c, line, "Label", labelText, 17.0f, UIThemeRole::Text);
+        c.at(label).sizeX = 190.0f;
+        c.whole(label, "Align V", 1);
+        const int control = c.add(type, line, controlName);
+        c.at(control).slotFill = 1.0f;
+        c.at(control).stateEffects[static_cast<int>(UIEffectState::Focused)].tint = kGameFocus;
+        return control;
+    };
+    auto slider = [&](const char* rowName, const char* labelText, const char* name)
+    {
+        const int s = row(rowName, labelText, UIWidgetType::Slider, name);
+        c.num(s, "Value", 0.8f);
+        c.role(s, "Track Color", UIThemeRole::Border);
+        c.role(s, "Fill Color", UIThemeRole::Accent);
+        c.role(s, "Handle Color", UIThemeRole::Text);
+        return s;
+    };
+    auto toggle = [&](const char* rowName, const char* labelText, const char* name, bool on)
+    {
+        const int t = row(rowName, labelText, UIWidgetType::CheckBox, name);
+        c.str(t, "Label", "");
+        c.flag(t, "Switch", true);
+        c.flag(t, "Checked", on);
+        c.role(t, "Box Color", UIThemeRole::Background);
+        c.role(t, "Check Color", UIThemeRole::Accent);
+        c.role(t, "Text Color", UIThemeRole::Text);
+        return t;
+    };
+    const int master     = slider("Master Row", "Master Volume", "MasterVolume");
+    const int music      = slider("Music Row", "Music Volume", "MusicVolume");
+    const int fullscreen = toggle("Fullscreen Row", "Fullscreen", "Fullscreen", true);
+    const int vsync      = toggle("VSync Row", "VSync", "VSync", true);
+    const int quality    = row("Quality Row", "Quality", UIWidgetType::ComboBox, "Quality");
+    UIPropValue opts;
+    opts.type = UIPropType::StringList;
+    opts.list = { "Low", "Medium", "High", "Ultra" };
+    c.prop(quality, "Options", opts);
+    c.whole(quality, "Selected Index", 2);
+    c.role(quality, "Back Color", UIThemeRole::Background);
+    c.role(quality, "Text Color", UIThemeRole::Text);
+    c.role(quality, "Highlight Color", UIThemeRole::Accent);
+    c.at(quality).cornerRadius = glm::vec4(6.0f);
+    c.t.startFocus = master;
+
+    const int buttons = c.add(UIWidgetType::HorizontalBox, card, "Buttons");
+    { UIElement& e = c.at(buttons);
+      uiSetAnchorPreset(e, 11);            // whole bottom side
+      uiSetAnchorInsetsX(e, 28.0f, 28.0f);
+      e.pivotY = 1.0f; e.posY = -24.0f; e.sizeY = 46.0f; }
+    c.num(buttons, "Padding", 0.0f);
+    c.num(buttons, "Spacing", 10.0f);
+    const int gap = c.add(UIWidgetType::Spacer, buttons, "Gap");
+    c.at(gap).slotFill = 1.0f;
+    int backCap = 0, applyCap = 0;
+    const int back  = gameButton(c, buttons, "Back", "Back", backCap);
+    c.at(back).sizeX = 130.0f;
+    const int apply = gameButton(c, buttons, "Apply", "Apply", applyCap, true);
+    c.at(apply).sizeX = 130.0f;
+
+    c.t.description = "A settings page: master and music volume, fullscreen, VSync, quality. "
+                      "Emits \"Applied\" and \"Closed\" (and hides on Back). Read the controls by name "
+                      "(MasterVolume, MusicVolume, Fullscreen, VSync, Quality) and hand the values to Settings.";
+    c.param("Title", title, "Text", "The heading.");
+    c.param("Master Volume", master, "Value", "Where the first slider starts, 0 to 1.");
+    c.param("Music Volume", music, "Value", "Where the second slider starts, 0 to 1.");
+    c.param("Fullscreen", fullscreen, "Checked", "Whether the switch starts on.");
+    c.param("VSync", vsync, "Checked", "Whether the switch starts on.");
+    c.param("Quality Options", quality, "Options", "The quality levels, one per line.");
+    c.param("Quality", quality, "Selected Index", "Which level is picked to start with, counting from zero.");
+    c.param("Apply Label", applyCap, "Text", "What the accepting button says.");
+    c.param("Back Label", backCap, "Text", "What the leaving button says.");
+
+    emitOnClick(graphOut, apply, "Applied", 0.0f,   false);
+    emitOnClick(graphOut, back,  "Closed",  200.0f, true);
+    c.bake();
+    return c;
+}
+
+// One square of an inventory: an icon, a count, a frame when it is the chosen one.
+Comp inventorySlot()
+{
+    Comp c(64.0f, 64.0f);
+    const int slot = c.add(UIWidgetType::Panel, 0, "Slot");
+    c.fill(slot);
+    c.role(slot, "Color", UIThemeRole::Background);
+    c.at(slot).cornerRadius = glm::vec4(6.0f);
+    c.at(slot).borderWidth = 1.0f;
+    c.role(slot, "Border Color", UIThemeRole::Border);
+
+    const int icon = c.add(UIWidgetType::Image, slot, "Icon");
+    c.fill(icon, 8.0f, 8.0f, 8.0f, 8.0f);
+    c.at(icon).hitTestable = false;
+    // An image without a picture is a white square: hidden until it has one.
+    c.at(icon).visible = false;
+
+    const int count = gameText(c, slot, "Count", "", 13.0f, UIThemeRole::Text);
+    c.fill(count, 4.0f, 4.0f, 6.0f, 3.0f);
+    c.whole(count, "Align H", 2); c.whole(count, "Align V", 2);   // bottom right
+    c.at(count).hitTestable = false;
+
+    const int chosen = c.add(UIWidgetType::Panel, slot, "Selected");
+    c.fill(chosen);
+    color(c, chosen, "Color", { 0.0f, 0.0f, 0.0f, 0.0f });
+    c.at(chosen).cornerRadius = glm::vec4(6.0f);
+    c.at(chosen).borderWidth = 2.0f;
+    c.role(chosen, "Border Color", UIThemeRole::Accent);
+    c.at(chosen).hitTestable = false;
+    c.at(chosen).visible = false;
+
+    c.t.description = "One inventory slot: an item's icon, how many, and a frame when selected. "
+                      "The Inventory Grid is twenty of these.";
+    c.param("Icon", icon, "Texture", "The item's picture.");
+    c.param("Show Icon", icon, "Visible", "On for a slot that holds something.");
+    c.param("Count", count, "Text", "How many, in the corner. Empty for a single item.");
+    c.param("Selected", chosen, "Visible", "The frame around the chosen slot.");
+    c.bake();
+    return c;
+}
+
+// Five by four slots under a title. Each slot is the Inventory Slot component,
+// named "Slot 1" … "Slot 20": fill one in the designer through its parameters,
+// or at runtime with Get Child Widget and the slot's own elements.
+Comp inventoryGrid()
+{
+    constexpr int   kCols = 5, kRows = 4;
+    constexpr float kSlot = 64.0f, kGap = 8.0f, kPad = 14.0f, kTitle = 44.0f;
+    const float w = kPad * 2.0f + kCols * kSlot + (kCols - 1) * kGap;
+    const float h = kTitle + kPad + kRows * kSlot + (kRows - 1) * kGap;
+    Comp c(w, h);
+    const int card = c.add(UIWidgetType::Panel, 0, "Card");
+    c.fill(card);
+    plate(c, card, 10.0f);
+
+    const int title = gameText(c, card, "Title", "Inventory", 20.0f, UIThemeRole::Text);
+    c.strip(title, 12.0f, 26.0f, kPad, kPad);
+
+    const int grid = c.add(UIWidgetType::WrapBox, card, "Slots");
+    c.fill(grid, kPad, kTitle, kPad, kPad);
+    c.num(grid, "Padding", 0.0f);
+    c.num(grid, "Spacing", kGap);
+    c.num(grid, "Line Spacing", kGap);
+    for (int i = 1; i <= kCols * kRows; ++i)
+    {
+        const std::string name = "Slot " + std::to_string(i);
+        const int ref = c.add(UIWidgetType::WidgetRef, grid, name.c_str());
+        c.str(ref, "Widget", "Engine/Widgets/InventorySlot.hasset");
+        c.at(ref).sizeX = kSlot; c.at(ref).sizeY = kSlot;
+    }
+
+    c.t.description = "An inventory: twenty Inventory Slot components, five across, under a title. "
+                      "The slots are named \"Slot 1\" to \"Slot 20\".";
+    c.param("Title", title, "Text", "The heading. \"Inventory\", \"Chest\", \"Shop\".");
+    c.param("Show Title", title, "Visible", "Off for a bare grid.");
+    c.bake();
+    return c;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -823,7 +1228,7 @@ int main(int argc, char** argv)
 
     ContentManager cm(outDir);
 
-    HorizonCode::Graph dialogLogic;
+    HorizonCode::Graph dialogLogic, dialogueLogic, pauseLogic, settingsLogic;
     struct Entry { const char* name; Comp comp; const HorizonCode::Graph* graph; };
     std::vector<Entry> entries;
     entries.push_back({ "FormRowText",   formRowText(),   nullptr });
@@ -843,6 +1248,13 @@ int main(int argc, char** argv)
     // that referenced them points at the wrong one.
     entries.push_back({ "Divider",       divider(),       nullptr });
     entries.push_back({ "Badge",         badge(),         nullptr });
+    // The game building blocks (Thema 342).
+    entries.push_back({ "HealthBar",     healthBar(),     nullptr });
+    entries.push_back({ "DialogueBox",   dialogueBox(dialogueLogic), &dialogueLogic });
+    entries.push_back({ "PauseMenu",     pauseMenu(pauseLogic),      &pauseLogic });
+    entries.push_back({ "SettingsPage",  settingsPage(settingsLogic), &settingsLogic });
+    entries.push_back({ "InventorySlot", inventorySlot(), nullptr });
+    entries.push_back({ "InventoryGrid", inventoryGrid(), nullptr });
 
     int ok = 0, index = 0;
     for (const Entry& e : entries)
