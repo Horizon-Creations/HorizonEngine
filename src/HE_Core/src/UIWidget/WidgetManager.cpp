@@ -2272,7 +2272,21 @@ void WidgetManager::clear()
 
 // Each of these changes what the next frame would look like, so each raises the
 // visual-dirty flag an event-driven app sleeps on (see consumeVisualDirty).
-void WidgetManager::showWidget(int id)  { if (Instance* w = find(id)) { w->visible = true;  m_visualDirty = true; } }
+void WidgetManager::showWidget(int id)
+{
+	Instance* w = find(id);
+	if (!w) return;
+	w->visible = true;
+	m_visualDirty = true;
+	// The widget's Start Focus (UIWidgetTree::startFocus): a menu put up for a
+	// gamepad has to have the pad ON something. Not when it already holds one,
+	// and not while a layer above holds the input: a HUD shown behind an open
+	// dialog must not take the focus out of it.
+	if (w->focusedElem != 0 || !takesInput(id)) return;
+	const HE::UIElement* s = w->tree.find(w->tree.startFocus);
+	if (s && isFocusable(*w, *s, resolveCanvas(w->tree, w->windowId, m_lastViewportW, m_lastViewportH)))
+		setFocus(id, s->id);
+}
 void WidgetManager::hideWidget(int id)
 {
 	// Hiding a dialog IS closing it. The natural OK button is
@@ -3090,6 +3104,7 @@ void WidgetManager::tick(float dt)
 				    v.v2 == cur.v2 && v.col == cur.col) continue;
 				ep->setPropAny(prop, v);
 				m_visualDirty = true;
+				afterScriptWrite(w, *ep, prop);   // what a Set Property node's write is followed by
 			}
 		}
 	}
@@ -6240,57 +6255,16 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 			return false;
 		}
 
-	auto centre = [&](const HE::UIElement& e, float& cx, float& cy)
-	{
-		const HE::UIWidgetRect r = HE::uiElementRect(w->tree, e, &canvas);
-		cx = r.x + r.w * 0.5f; cy = r.y + r.h * 0.5f;
-	};
-
-	const HE::UIElement* from = w->focusedElem != 0 ? w->tree.find(w->focusedElem) : nullptr;
-	float fx = 0.0f, fy = 0.0f;
-	if (from) centre(*from, fx, fy);
-
-	int   best = 0;
-	float bestCost = 0.0f;
-	for (const auto& ep : w->tree.elements)
-	{
-		const HE::UIElement& e = *ep;
-		if (e.id == w->focusedElem) continue;
-		if (!isFocusable(*w, e, canvas)) continue;
-		// …and the arrow keys follow the same route Tab does. Without this a
-		// Down from the field above a paragraph lands ON the paragraph, which
-		// then swallows every further arrow to move its own caret.
-		if (!onKeyboardRoute(e)) continue;
-
-		float cx = 0.0f, cy = 0.0f;
-		centre(e, cx, cy);
-		float cost = 0.0f;
-		if (!from)
-		{
-			// Nothing focused yet: take the top-most, then left-most candidate,
-			// which is where a menu expects to start.
-			cost = cy * 10000.0f + cx;
-		}
-		else
-		{
-			const float dx = cx - fx, dy = cy - fy;
-			// Along the direction, and how far off to the side. The lateral
-			// term is weighted so a candidate straight ahead beats a nearer one
-			// that is well off to the side — that is what makes a grid feel
-			// like a grid.
-			float along = 0.0f, lateral = 0.0f;
-			switch (dir)
-			{
-			case NavDir::Up:    along = -dy; lateral = std::fabs(dx); break;
-			case NavDir::Down:  along =  dy; lateral = std::fabs(dx); break;
-			case NavDir::Left:  along = -dx; lateral = std::fabs(dy); break;
-			case NavDir::Right: along =  dx; lateral = std::fabs(dy); break;
-			}
-			if (along <= 0.5f) continue;   // not in this direction at all
-			cost = along + lateral * 2.0f;
-		}
-		if (best == 0 || cost < bestCost) { best = e.id; bestCost = cost; }
-	}
+	// The arrow keys follow the same route Tab does (onKeyboardRoute). Without
+	// that a Down from the field above a paragraph lands ON the paragraph, which
+	// then swallows every further arrow to move its own caret.
+	const auto reachable = [&](const HE::UIElement& e)
+	{ return isFocusable(*w, e, canvas) && onKeyboardRoute(e); };
+	// Nothing focused yet: the widget's Start Focus if it has a usable one.
+	if (w->focusedElem == 0)
+		if (const HE::UIElement* s = w->tree.find(w->tree.startFocus); s && reachable(*s))
+			return setFocus(w->id, s->id);
+	const int best = HE::uiNavTarget(w->tree, &canvas, w->focusedElem, static_cast<int>(dir), reachable);
 	if (best == 0) return false;
 	return setFocus(w->id, best);
 }

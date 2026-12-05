@@ -341,6 +341,56 @@ const char* uiCanvasScaleModeName(UICanvasScaleMode m)
     return "Stretch";
 }
 
+int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int fromElem, int dir,
+                const std::function<bool(const UIElement&)>& focusable)
+{
+    auto centre = [&](const UIElement& e, float& cx, float& cy)
+    {
+        const UIWidgetRect r = uiElementRect(tree, e, canvas);
+        cx = r.x + r.w * 0.5f; cy = r.y + r.h * 0.5f;
+    };
+    const UIElement* from = fromElem != 0 ? tree.find(fromElem) : nullptr;
+    float fx = 0.0f, fy = 0.0f;
+    if (from) centre(*from, fx, fy);
+
+    int   best = 0;
+    float bestCost = 0.0f;
+    for (const auto& ep : tree.elements)
+    {
+        const UIElement& e = *ep;
+        if (e.id == fromElem || !focusable(e)) continue;
+        float cx = 0.0f, cy = 0.0f;
+        centre(e, cx, cy);
+        float cost = 0.0f;
+        if (!from)
+        {
+            // Nothing focused yet: take the top-most, then left-most candidate,
+            // which is where a menu expects to start.
+            cost = cy * 10000.0f + cx;
+        }
+        else
+        {
+            const float dx = cx - fx, dy = cy - fy;
+            // Along the direction, and how far off to the side. The lateral
+            // term is weighted so a candidate straight ahead beats a nearer one
+            // that is well off to the side — that is what makes a grid feel
+            // like a grid.
+            float along = 0.0f, lateral = 0.0f;
+            switch (dir)
+            {
+            case 0:  along = -dy; lateral = std::fabs(dx); break;
+            case 1:  along =  dy; lateral = std::fabs(dx); break;
+            case 2:  along = -dx; lateral = std::fabs(dy); break;
+            default: along =  dx; lateral = std::fabs(dy); break;
+            }
+            if (along <= 0.5f) continue;   // not in this direction at all
+            cost = along + lateral * 2.0f;
+        }
+        if (best == 0 || cost < bestCost) { best = e.id; bestCost = cost; }
+    }
+    return best;
+}
+
 UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                float displayScale)
 {
@@ -2601,6 +2651,7 @@ std::string uiWidgetTreeToJson(const UIWidgetTree& tree)
     // byte-identical to before descriptions existed.
     if (!tree.description.empty()) j["description"] = tree.description;
     if (!tree.themeAsset.empty())  j["themeAsset"]  = tree.themeAsset;
+    if (tree.startFocus != 0)      j["startFocus"]  = tree.startFocus;
 
     // The knobs this widget offers its hosts. Only once it declares one, so a
     // page (which is every widget authored before components existed) saves
@@ -2727,6 +2778,7 @@ bool widgetTreeFromText(const std::string& json, UIWidgetTree& out,
     t.nextId       = j.value("nextId", 1);
     t.description  = j.value("description", std::string());
     t.themeAsset   = j.value("themeAsset", std::string());
+    t.startFocus   = j.value("startFocus", 0);
 
     if (const auto jp = j.find("params"); jp != j.end() && jp->is_array())
         for (const auto& o : *jp)

@@ -11837,6 +11837,66 @@ TEST_CASE("UI sounds: hover, click and focus each hand their asset to the sink, 
     for (const std::string& s : heard) CHECK(s.back() != 'b');
 }
 
+TEST_CASE("Start Focus: shown with it focused; uiNavTarget is the walk the arrows take")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto button = [&](float x, float y)
+    {
+        const int id = t.add(HE::UIWidgetType::Button);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = x; e.posY = y; e.sizeX = 100.0f; e.sizeY = 40.0f;
+        return id;
+    };
+    // An L: a over b, c to the right of b.
+    const int a = button(0.0f, 0.0f), b = button(0.0f, 100.0f), c = button(200.0f, 100.0f);
+    const auto any = [](const HE::UIElement& e) { return e.interactive(); };
+    CHECK(HE::uiNavTarget(t, nullptr, a, 1, any) == b);       // down
+    CHECK(HE::uiNavTarget(t, nullptr, b, 0, any) == a);       // up
+    CHECK(HE::uiNavTarget(t, nullptr, b, 3, any) == c);       // right
+    CHECK(HE::uiNavTarget(t, nullptr, c, 2, any) == b);       // left
+    CHECK(HE::uiNavTarget(t, nullptr, a, 0, any) == 0);       // nothing above
+    CHECK(HE::uiNavTarget(t, nullptr, 0, 1, any) == a);       // from nowhere: top-left
+    CHECK(HE::uiNavTarget(t, nullptr, a, 1, [&](const HE::UIElement& e) { return e.id == c; }) == c);
+
+    // Unset it is not in the file; set, it survives it.
+    CHECK(HE::uiWidgetTreeToJson(t).find("startFocus") == std::string::npos);
+    t.startFocus = c;
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.startFocus == c);
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = wm.createWidget(cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    CHECK(wm.focusedElement() == 0);
+    wm.showWidget(id);
+    CHECK(wm.focusedElement() == c);
+    // Showing it again does not drag the focus back.
+    REQUIRE(wm.setFocus(id, a));
+    wm.showWidget(id);
+    CHECK(wm.focusedElement() == a);
+    // With the focus dropped, the first arrow lands on the start, whatever its direction.
+    wm.setFocus(id, 0);
+    CHECK(wm.navigate(WidgetManager::NavDir::Up, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == c);
+    CHECK(wm.navigate(WidgetManager::NavDir::Left, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b);
+
+    // A second one shown BEHIND an open dialog leaves the focus in the dialog.
+    wm.showModal(id);
+    REQUIRE(wm.setFocus(id, a));
+    const int hud = wm.createWidget(cm, "mem://w.hasset");
+    REQUIRE(hud != 0);
+    wm.showWidget(hud);
+    CHECK(wm.focusedElement() == a);
+}
+
 TEST_CASE("Variable bindings: a bound property follows the graph's variable every tick, with no node")
 {
     TempWidgetDir dir;
@@ -11959,6 +12019,17 @@ TEST_CASE("SafeArea: its children stay out of the device's insets and the Oversc
     CHECK(q->position.y == doctest::Approx(20.0f));
     CHECK(q->size.x == doctest::Approx(300.0f));
     CHECK(q->size.y == doctest::Approx(160.0f));
+
+    // The insets are PIXELS: on a screen twice the canvas a 100 px notch is
+    // 50 canvas units (more than the overscan's 40) and lands at pixel 100.
+    wm.setSafeInsets(100.0f, 0.0f, 0.0f, 0.0f);
+    out.clear();
+    wm.extract(800.0f, 400.0f, out);
+    q = nullptr;
+    for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) q = &o;
+    REQUIRE(q != nullptr);
+    CHECK(q->position.x == doctest::Approx(100.0f));
+    CHECK(q->position.y == doctest::Approx(40.0f));
 }
 
 TEST_CASE("InputGlyph: the keycap carries what the source answers for its action, the action's name without one")

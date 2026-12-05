@@ -7383,6 +7383,17 @@ namespace
 	  "Only the picture changes; nothing is written to the widget. Needs the "
 	  "renderer-drawn canvas (any backend with a renderer).",
 	  "", "ui#designer" },
+	{ "ui.focus-paths", "Focus",
+	  "Draws where the arrow keys and the gamepad move the focus: a dot on "
+	  "every element they can land on, an arrow to where each direction leads, "
+	  "and a ring on the widget's Start Focus. An element with no arrow coming "
+	  "in cannot be reached without a mouse. Only a picture; nothing is written.",
+	  "", "ui#designer" },
+	{ "UI Widget/Start Focus", "",
+	  "The element the keyboard or the gamepad starts on: focused when the "
+	  "widget is shown with nothing in it focused. One per widget; ticking it "
+	  "here takes it from the element that had it.",
+	  "", "ui#widgets" },
 	{ "UI State Preview/Normal", "",
 	  "The selection as authored, with nothing hovering, pressing or focusing it.",
 	  "", "ui#designer" },

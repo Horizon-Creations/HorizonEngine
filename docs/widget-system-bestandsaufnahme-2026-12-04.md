@@ -307,8 +307,26 @@ mit kompiliertem Graph (`getVariable` ist der gemeinsame Weg beider Backends). B
 `shortcut:` vermerkt: eine Bindung an eine umbenannte Variable zeigt 0. Von mir entschieden, umkehrbar: nur
 eine Richtung (Variable → Property), keine Formatvorlage („Score: {0}"), keine Asset-Properties und Listen.
 
+Nachgezogen nach Review: Bindungen rufen nach dem Schreiben `afterScriptWrite` (wie ein Set-Property-Knoten),
+der Designer markiert eine Bindung an eine nicht mehr vorhandene Variable als „(missing)", und der
+Safe-Area-Test prüft die Pixel→Canvas-Umrechnung bei skaliertem Canvas (800×400 auf 400×200).
+
+**Nachtrag Schritt 22:** Die Richtungswahl ist jetzt `HE::uiNavTarget(tree, canvas, from, dir, focusable)`
+(`UIWidgetTree.cpp`, vor `uiResolveCanvas`); `WidgetManager::navigate` ruft sie mit
+`isFocusable && onKeyboardRoute`, der Designer mit der Antwort des Elements selbst. Neu:
+`UIWidgetTree::startFocus` (Element-Id, JSON nur wenn gesetzt). `showWidget` fokussiert es, wenn im Widget
+nichts fokussiert ist, das Widget die Eingabe hat (`takesInput`, also nicht hinter einem offenen Dialog) und
+das Element fokussierbar ist; `navigate` landet ohne Fokus zuerst dort. Designer: Werkzeugleiste „Focus"
+(`st.showFocusPaths`, Hilfe `ui.focus-paths`) zeichnet je fokussierbarem Element einen Punkt, je Richtung einen
+Pfeil zum Ziel und einen Ring „Start"; Häkchen „Start Focus" im Abschnitt Interaction (eins je Widget).
+Verifiziert: Test „Start Focus: shown with it focused; uiNavTarget is the walk the arrows take" (L-Anordnung,
+JSON, zeigen, erneut zeigen, erster Pfeil, hinter einem Modal), `ctest` 419/419, Audit 1360/1360. Nicht
+verifiziert: die Pfeile wurden nicht am Bildschirm gesehen (Schritt 25). Grenze: der Designer kennt keine
+laufenden Graphen, ein nur durch einen Event-Knoten klickbares Element fehlt im Bild; eingebettete Widgets
+bringen ihren eigenen Start-Fokus nicht mit.
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 22 (Fokus-Hilfe) der Reihe nach. Gelesen: die Richtungswahl steht am Ende von
-   `WidgetManager::navigate` (`WidgetManager.cpp` ~6240–6295, Kosten = along + 2·lateral); sie gehört in
-   eine Funktion, die auch der Designer für die Pfeile ruft. Start-Fokus gibt es nicht: `showWidget`
-   (`WidgetManager.cpp` ~2275) setzt nur `visible`.
+1. hive_steps 342 ab Schritt 23 (Welt-Widgets). Gelesen: `UIRenderMode::WorldSpace`
+   (`UICanvasComponent.h`) ist nur deklariert, nichts zeichnet es; `UIRenderObject` kennt nur
+   Bildschirmpixel. Weg: auf den Bildschirm projiziert, Platzierung in `parentRectOf`
+   (`UIWidgetTree.cpp` ~298), Komponente mit den sechs Registrierstellen.

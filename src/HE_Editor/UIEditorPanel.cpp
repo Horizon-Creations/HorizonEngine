@@ -160,6 +160,9 @@ struct State
 	// The interaction state the selection is shown in (g_stateKind's values).
 	// View state: not saved, not in undo.
 	int         previewState = 0;
+	// Draw where the arrow keys / the pad go from every focusable element.
+	// View state too.
+	bool        showFocusPaths = false;
 	// The Effects section: which state's effects it lists (UIEffectState), and
 	// the rows the author added that still stand at their neutral value (bit =
 	// kFxRows index) — a row must not vanish because a slider passed through 0.
@@ -2839,7 +2842,13 @@ void drawDetails(State& st, AppContext& ctx)
 		for (const auto& [prop, var] : n->varBindings)
 		{
 			ImGui::PushID(prop.c_str());
-			ImGui::Text("%s  =  variable %s", prop.c_str(), var.c_str());
+			// A variable that was renamed or deleted reads as 0 at run time,
+			// which for a Value or an Opacity is an element that vanished.
+			const bool known = std::any_of(st.graph.variables.begin(), st.graph.variables.end(),
+				[&](const HorizonCode::Variable& gv) { return gv.name == var; });
+			if (known) ImGui::Text("%s  =  variable %s", prop.c_str(), var.c_str());
+			else ImGui::TextColored(ImVec4(0.86f, 0.48f, 0.12f, 1.0f), "%s  =  variable %s (missing)",
+			                        prop.c_str(), var.c_str());
 			ImGui::SameLine();
 			if (EditorWidgets::smallButton("Remove")) unbind = prop;
 			ImGui::PopID();
@@ -2902,6 +2911,13 @@ void drawDetails(State& st, AppContext& ctx)
 	// the one row that says where Tab goes next. 0 = the order of the tree on
 	// the left, which is what an author reads anyway.
 	if (EditorWidgets::Row::inputInt("Tab Index", &n->tabIndex)) committed = true;
+	// One per widget, so ticking it here takes it from wherever it was.
+	if (n->interactive())
+	{
+		bool start = st.tree.startFocus == n->id;
+		if (EditorWidgets::checkbox("Start Focus", &start))
+		{ st.tree.startFocus = start ? n->id : 0; committed = true; }
+	}
 	if (EditorWidgets::checkbox("Accepts Drop", &n->acceptsDrop)) committed = true;
 	if (EditorWidgets::checkbox("Draggable", &n->draggable)) committed = true;
 	if (n->draggable)
@@ -5297,6 +5313,52 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 	}
 	dl->PopClipRect();
 
+	// The toolbar's Focus view: from every element the keyboard can land on,
+	// an arrow to where each direction takes it (HE::uiNavTarget, the function
+	// the runtime walks with), and a ring on the widget's Start Focus. The
+	// designer has no graph running, so "can land on" is the element's own
+	// answer — one made clickable only by an event node is not in the picture.
+	if (st.showFocusPaths)
+	{
+		const auto reachable = [&](const UIElement& e)
+		{
+			return (e.interactive() || e.takesPointer || e.draggable) && e.tabIndex >= 0 &&
+			       HE::uiElementEffectiveVisible(st.tree, e) && HE::uiElementEffectiveEnabled(st.tree, e);
+		};
+		const auto centreOf = [&](const UIElement& e)
+		{
+			const Rect r = elementCanvasRect(st.tree, e, layoutCanvas);
+			return toScreen(ImVec2((r.mn.x + r.mx.x) * 0.5f, (r.mn.y + r.mx.y) * 0.5f));
+		};
+		const ImU32 col = IM_COL32(255, 200, 60, 230);
+		for (const auto& ep : st.tree.elements)
+		{
+			if (!ep || !reachable(*ep)) continue;
+			const ImVec2 a = centreOf(*ep);
+			dl->AddCircleFilled(a, 3.0f, col);
+			if (ep->id == st.tree.startFocus)
+			{
+				dl->AddCircle(a, 9.0f, col, 0, 2.0f);
+				dl->AddText(ImVec2(a.x + 12.0f, a.y - 7.0f), col, "Start");
+			}
+			for (int dir = 0; dir < 4; ++dir)
+			{
+				const UIElement* to = st.tree.find(HE::uiNavTarget(st.tree, layoutCanvas, ep->id, dir, reachable));
+				if (!to) continue;
+				// Pulled a little to the right of its own direction, so the way
+				// there and the way back are two lines and not one.
+				const ImVec2 b = centreOf(*to);
+				const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+				if (len < 1.0f) continue;
+				const ImVec2 d((b.x - a.x) / len, (b.y - a.y) / len), nrm(-d.y * 4.0f, d.x * 4.0f);
+				const ImVec2 p0(a.x + nrm.x, a.y + nrm.y), p1(b.x + nrm.x - d.x * 8.0f, b.y + nrm.y - d.y * 8.0f);
+				dl->AddLine(p0, p1, col, 1.5f);
+				dl->AddTriangleFilled(p1, ImVec2(p1.x - d.x * 8.0f + nrm.x, p1.y - d.y * 8.0f + nrm.y),
+				                      ImVec2(p1.x - d.x * 8.0f - nrm.x, p1.y - d.y * 8.0f - nrm.y), col);
+			}
+		}
+	}
+
 	// What the Pre Construct sandbox turned down, where the author is looking:
 	// a value the graph would load at runtime is missing on the canvas, and
 	// this says which call it was — the one to put behind Is Design Time.
@@ -7148,6 +7210,11 @@ void render(AppContext& ctx, const std::string& assetPath,
 			             st.previewState != 0, true,
 			             "Show the selection hovered, pressed, focused or disabled", "ui.state-preview"))
 				openStatePopup = true;
+			// …and where the keyboard and the gamepad walk: one arrow per
+			// direction from every element they can land on.
+			if (bar.item("##uifocus", T::iconBranch, "Focus", st.showFocusPaths, true,
+			             "Show where the arrow keys and the gamepad move the focus", "ui.focus-paths"))
+				st.showFocusPaths = !st.showFocusPaths;
 			bar.endGroup();
 		}
 

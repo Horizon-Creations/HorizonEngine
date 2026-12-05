@@ -3,6 +3,7 @@
 #include <UIWidget/UITheme.h>
 #include <UIWidget/UIWidgetAnim.h>   // UIAnimClip — a widget owns its animations
 #include <Types/Defines.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,6 +99,11 @@ struct HE_API UIWidgetTree
     float canvasHeight = 1080.0f;
     UICanvasScaleMode scaleMode = UICanvasScaleMode::Stretch;
     int   nextId = 1;
+    // The element the keyboard or the pad starts on (0 = none): focused when
+    // the widget is shown with nothing in it focused, and where the first
+    // arrow press lands. A menu opened with a gamepad needs one, or the first
+    // press only decides where the player IS.
+    int   startFocus = 0;
     std::vector<std::unique_ptr<UIElement>> elements; // sibling draw/hierarchy order
     // The knobs this widget offers its hosts. Empty for every widget authored
     // before components existed, and empty is what "this is a page, not a
@@ -294,6 +300,15 @@ HE_API int  uiAnchorLegacyPointOf(const UIElement& e); // -1 = not a 9-point anc
 // the enum above); only ConstantPixel reads it, and 1.0 is an unscaled display.
 HE_API UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                       float displayScale = 1.0f);
+
+// Where an arrow key or the pad's stick goes from `fromElem`: the element
+// `focusable` accepts whose centre lies in that direction (0 up, 1 down,
+// 2 left, 3 right), nearest first with sideways distance counting double —
+// which is what makes a grid feel like a grid. From 0 (nothing focused) it is
+// the top-most, then left-most. 0 = nothing that way. One function for the
+// runtime's navigation and the designer's picture of it.
+HE_API int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int fromElem, int dir,
+                       const std::function<bool(const UIElement&)>& focusable);
 // The same rule without a tree: an authored canvas, a mode, and the pixel size
 // it has to meet. Used for the tree above and for a WidgetRef's slot, which is
 // the embedded widget's screen and follows exactly the same rule.
