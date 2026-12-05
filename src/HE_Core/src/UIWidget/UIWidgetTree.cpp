@@ -907,7 +907,9 @@ namespace
         uiElementUnitScale(tree, tabs, bus, bvs, canvas);
         // A carousel has no strip; its page is what its arrows and dots leave.
         if (const auto* car = dynamic_cast<const UICarousel*>(&tabs))
-            return car->parts(b, bvs, uiChildCountOf(tree, tabs.id)).page;
+            return car->parts(b, bvs, uiChildCountOf(tree, tabs.id),
+                              canvas && canvas->scaleX > 0.0f
+                                  ? bvs * canvas->scaleY / canvas->scaleX : bvs).page;
         const float strip = std::min(b.h, tabs.tabHeight * bvs);
         return { b.x, b.y + strip, b.w, std::max(0.0f, b.h - strip) };
     }
@@ -3106,6 +3108,7 @@ const char* surfacePropOf(const UIElement& e)
     case UIWidgetType::ComboBox:    return "Back Color";
     case UIWidgetType::ListView:    return "Back Color";
     case UIWidgetType::ProgressBar: return "Back Color";
+    case UIWidgetType::Toast:       return "Back Color";
     case UIWidgetType::TabBox:      return "Tab Color";
     // The heading band, not the body: the body is whatever the author put in
     // the section and has its own surface, and the only text an accordion draws
@@ -3136,6 +3139,7 @@ const char* textPropOf(const UIElement& e)
     case UIWidgetType::DatePicker: return "Text Color";
     case UIWidgetType::RadioButton: return "Text Color";
     case UIWidgetType::TreeView:   return "Text Color";
+    case UIWidgetType::Toast:      return "Text Color";
     default:                      return nullptr;
     }
 }

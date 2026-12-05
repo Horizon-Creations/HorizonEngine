@@ -20732,6 +20732,15 @@ TEST_CASE("Toast: messages fade in, stack and go on their own; a click passes th
     CHECK(ticks < 100);
     CHECK(rows().empty());
 
+    // A message shown on a widget that is then hidden runs out all the same:
+    // it is not waiting there when the widget comes back.
+    REQUIRE(wm.showToast(id, "toast", "Unseen"));
+    wm.hideWidget(id);
+    wm.tick(5.0f);
+    wm.showWidget(id);
+    CHECK(rows().empty());
+    CHECK_FALSE(wm.isAnimating());
+
     // Stack Up stacks the other way, and Max Count drops the oldest at once.
     const HE::UIElement& liveToast = *wm.tree(id)->find(toast);
     REQUIRE(wm.setElementProp(id, toast, "Stack Up", HE::UIPropValue::ofBool(true)));
@@ -20791,7 +20800,23 @@ TEST_CASE("Carousel: its children are pages, turned by the arrows, the dots, a s
         CHECK_FALSE(j.contains("arrows"));
         CHECK_FALSE(j.contains("dots"));
     }
-    registerWidget(cm, t);
+    // The carousel's graph hears a turn: On Value Changed writes into a label.
+    const int label = t.add(HE::UIWidgetType::Text);
+    t.find(label)->setProp("Text", HE::UIPropValue::ofString(""));
+    t.find(label)->hitTestable = false;
+    HorizonCode::Graph g;
+    {
+        HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnValueChanged"; ev.elem = car;
+        const int evId = g.addNode(ev);
+        HorizonCode::Node lit; lit.type = NodeType::ConstString; lit.s = "TURNED";
+        const int litId = g.addNode(lit);
+        HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = label;
+        set.s = "Text"; set.propType = PinType::String;
+        const int setId = g.addNode(set);
+        g.connect(evId, 0, setId, 0);
+        g.connect(litId, 0, setId, 2);
+    }
+    registerWidget(cm, t, &g);
 
     WidgetManager wm;
     const int id = createShown(wm, cm, "mem://w.hasset");
@@ -20824,8 +20849,10 @@ TEST_CASE("Carousel: its children are pages, turned by the arrows, the dots, a s
     // The arrows. At the first page the left one does nothing without Wrap.
     click(18.0f, 100.0f);
     CHECK(page() == 0);
+    CHECK(wm.tree(id)->find(label)->getProp("Text").s.empty());   // nothing turned, nothing said
     click(382.0f, 100.0f);
     CHECK(page() == 1);
+    CHECK(wm.tree(id)->find(label)->getProp("Text").s == "TURNED");
     CHECK(shown(1)); CHECK_FALSE(shown(0));
     CHECK(activeDotX() == doctest::Approx(196.0f));
     // A plain click on the page is the page's: it reaches what is on it.
@@ -20894,4 +20921,34 @@ TEST_CASE("Carousel: its children are pages, turned by the arrows, the dots, a s
     CHECK(back.find(car)->getProp("Show Dots").b);
     // Without arrows the page is as wide as the carousel.
     CHECK(HE::uiElementRect(back, *back.find(pages[0])).w == doctest::Approx(400.0f));
+
+    // A canvas stretched twice as wide as it is high. The arrows are drawn
+    // from the vertical scale (36 pixels, not 72), so the page has to begin
+    // exactly where the arrow column ends, and a press on the drawn arrow turns.
+    t.scaleMode = HE::UICanvasScaleMode::Stretch;
+    t.find(car)->setProp("Page", HE::UIPropValue::ofInt(0));
+    t.find(car)->setProp("Wrap", HE::UIPropValue::ofBool(false));
+    t.find(car)->setProp("Show Arrows", HE::UIPropValue::ofBool(true));
+    const glm::vec4 green(0.0f, 1.0f, 0.0f, 1.0f);
+    t.find(pages[0])->setProp("Color", HE::UIPropValue::ofColor(green));
+    registerWidget(cm, t, nullptr, "mem://stretched.hasset");
+    WidgetManager wide;
+    const int sid = createShown(wide, cm, "mem://stretched.hasset");
+    REQUIRE(sid != 0);
+    {
+        std::vector<UIRenderObject> out;
+        wide.extract(800.0f, 300.0f, out);
+        const UIRenderObject* pageQuad = nullptr;
+        for (const UIRenderObject& o : out) if (o.type == 0 && o.color == green) { pageQuad = &o; break; }
+        REQUIRE(pageQuad);
+        CHECK(pageQuad->position.x == doctest::Approx(36.0f));
+        CHECK(pageQuad->size.x == doctest::Approx(728.0f));
+    }
+    auto widePage = [&]{ return wide.tree(sid)->find(car)->getProp("Page").i; };
+    wide.processPointer(800.0f, 300.0f, 50.0f, 100.0f, true, true);    // on the page, not an arrow
+    wide.processPointer(800.0f, 300.0f, 50.0f, 100.0f, false, true);
+    CHECK(widePage() == 0);
+    wide.processPointer(800.0f, 300.0f, 780.0f, 100.0f, true, true);   // the drawn right arrow
+    wide.processPointer(800.0f, 300.0f, 780.0f, 100.0f, false, true);
+    CHECK(widePage() == 1);
 }

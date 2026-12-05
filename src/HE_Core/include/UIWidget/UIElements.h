@@ -1872,7 +1872,11 @@ public:
         UIWidgetRect page, prev, next;     // prev/next are zero wide without arrows
         float dotX = 0.0f, dotY = 0.0f, dotD = 0.0f, dotStep = 0.0f;   // first dot, pitch
     };
-    Parts parts(const UIWidgetRect& px, float scale, int count) const;
+    // `arrowScale` is the scale of the arrow columns' WIDTH when it is not
+    // `scale` (< 0 = the same): the layout works in canvas units, and on a
+    // canvas stretched unevenly a canvas unit is not as wide as it is high. The
+    // drawing only knows the vertical scale, so the layout is the one to adjust.
+    Parts parts(const UIWidgetRect& px, float scale, int count, float arrowScale = -1.0f) const;
     // What a press at (x, y) turns to: a page index, or -1 for "nothing".
     int pageAtPoint(const UIWidgetRect& px, float scale, int count, float x, float y) const;
 

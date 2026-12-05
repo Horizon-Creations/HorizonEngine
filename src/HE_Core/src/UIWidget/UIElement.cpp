@@ -3560,10 +3560,12 @@ int UICarousel::stepped(int count, int dir) const
     return wrap ? (to + count) % count : -1;
 }
 
-UICarousel::Parts UICarousel::parts(const UIWidgetRect& px, float scale, int count) const
+UICarousel::Parts UICarousel::parts(const UIWidgetRect& px, float scale, int count,
+                                    float arrowScale) const
 {
     Parts p;
-    const float aw = showArrows ? std::min(arrowSize * scale, px.w * 0.5f) : 0.0f;
+    const float aw = showArrows
+        ? std::min(arrowSize * (arrowScale < 0.0f ? scale : arrowScale), px.w * 0.5f) : 0.0f;
     p.dotD = dotSize * scale;
     const float dh = showDots ? std::min(p.dotD * 2.5f, px.h) : 0.0f;
     const float ph = px.h - dh;

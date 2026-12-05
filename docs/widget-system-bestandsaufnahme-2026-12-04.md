@@ -504,4 +504,8 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Wischen mit echtem Touch (nur Maus-Zeiger), Karussell in einer Welt-Plakette, ScrollBox in einer
    Karussell-Seite (Wischen gegen Scrollen). Aufgefallen, nicht angefasst: die Tab Box meldet in
    `events()` „OnTabChanged", gefeuert wird aber `OnValueChanged` (`WidgetManager.cpp`, Tab-Zweig beim
-   Druck); ein Graph-Event-Node „OnTabChanged" käme demnach nie an.
+   Druck); ein Graph-Event-Node „OnTabChanged" käme demnach nie an (aus dem Code gelesen, kein Test).
+4. Pivot-Marker im Designer, erledigt: weißer Ring mit Punkt am Pivot des gewählten Elements
+   (`UIEditorPanel.cpp`, nach den Griffen gezeichnet, auch für Kinder einer Box). Bild:
+   `docs/images/widget-342-designer-pivot.png`. Nur Anzeige; den Pivot mit der Maus zu ziehen ist nicht
+   gebaut (vom Owner nicht gewählt).
