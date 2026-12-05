@@ -10,6 +10,7 @@
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RvtTilePatches.h>
+#include <HorizonRendering/RvtTableMirror.h>   // forEachRvtRootRect
 #include "Backends/Vulkan/VulkanLandscapeLayout.h"   // HE::vkls::velocityClip, shared by every backend's ground
 #include <HorizonRendering/TemporalAA.h>              // HE::taaPrevViewProjAt
 #include <HorizonRendering/FarOriginPrecision.h>      // HE::setResolveCameraRelative
@@ -12310,6 +12311,7 @@ void OpenGLRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 
 bool OpenGLRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
 {
+	HE_PROFILE_SCOPE_N("GL::RvtTableSet");
 	if (!m_rvtSlots || !m_primarySdlWindow || !m_glContext || mips.empty() || mips.size() > 12) return false;
 	uint32_t side = 1;
 	while (uint64_t(side) * side < mips[0].size()) ++side;
@@ -12353,6 +12355,34 @@ bool OpenGLRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std
 		m_rvtTables.erase(consumerMaterial);
 		return false;
 	}
+	return true;
+}
+
+// The texture holds the manager's entries as they are (no hot/cold rewrite here): only the named subtrees are written, straight
+// from the borrowed table. No glGetError: rectangles checked against the table's own shape, and the call would sync the driver.
+bool OpenGLRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+                                        const std::vector<RvtTableRoot>& roots)
+{
+	HE_PROFILE_SCOPE_N("GL::RvtTableUpdate");
+	const auto found = m_rvtTables.find(consumerMaterial);
+	if (found == m_rvtTables.end() || !found->second.tex || !m_primarySdlWindow || !m_glContext) return false;
+	const RvtTable& t = found->second;
+	if (mips.size() != t.mips) return false;
+	for (uint32_t m = 0; m < t.mips; ++m)
+		if (!mips[m] || mips[m]->size() != size_t(t.side >> m) * (t.side >> m)) return false;
+	SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	glBindTexture(GL_TEXTURE_2D, t.tex);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	for (const RvtTableRoot& root : roots)
+		if (root.mip < t.mips)
+			HE::forEachRvtRootRect(t.side, root.mip, root.x, root.y, [&](int m, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+				const uint32_t ms = t.side >> m;
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, int(ms));
+				glTexSubImage2D(GL_TEXTURE_2D, m, int(x), int(y), int(w), int(h), GL_RED_INTEGER, GL_UNSIGNED_INT,
+				                mips[size_t(m)]->data() + size_t(y) * ms + x);
+			});
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	glBindTexture(GL_TEXTURE_2D, 0);
 	return true;
 }
 

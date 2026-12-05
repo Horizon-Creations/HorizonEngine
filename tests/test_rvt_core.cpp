@@ -1,7 +1,9 @@
 #include "doctest.h"
+#include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonScene/RuntimeVirtualTexture.h>
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 
 // Runtime Virtual Textures, the CPU side (Thema 333, step 1): the layout of a volume, which pages a camera
 // needs, that a frame in which nothing changed paints nothing, dirty rects, the shared pool and the page table.
@@ -141,16 +143,37 @@ TEST_CASE("RVT page table: the table kept page by page equals resolve() of every
 
 TEST_CASE("RVT page table: a reader that copies only the subtrees takeTableRoots names holds the whole table")
 {
-	// What a renderer does with IRenderer::UpdateRvtPageTable: its own copy of the table, brought up to date from the named
-	// subtrees alone. A small pool, so pages are evicted as well as painted.
+	// What a renderer does with IRenderer::UpdateRvtPageTable (HE::RvtTableMirror): its own copy of the table, brought up to
+	// date from the named subtrees alone, and its texture, written from the pending rectangles alone. A small pool, so pages
+	// are evicted as well as painted.
 	RvtManager m(40, 16);
 	const uint16_t v = m.addVolume(square512());
 	const VolumeLayout& L = m.layout(v);
-	std::vector<std::vector<uint32_t>> mine(size_t(L.mipCount()));
-	const auto takeAll = [&] { for (int mip = 0; mip < L.mipCount(); ++mip) mine[size_t(mip)] = m.pageTableRef(v, mip); };
+	HE::RvtTableMirror mine;
+	mine.side = uint32_t(L.pagesPerSide(0));
+	mine.mips = uint32_t(L.mipCount());
+	mine.src.resize(mine.mips);
+	std::vector<std::vector<uint32_t>> texture;
+	const auto takeAll = [&] {
+		for (int mip = 0; mip < L.mipCount(); ++mip) mine.src[size_t(mip)] = m.pageTableRef(v, mip);
+		mine.noteWhole();
+	};
+	const auto upload = [&] {
+		if (mine.whole) texture = mine.src;
+		else
+			for (const auto& r : mine.pending)
+				HE::forEachRvtRootRect(mine.side, r.mip, r.x, r.y, [&](int k, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+					const uint32_t n = mine.side >> k;
+					for (uint32_t y = y0; y < y0 + h; ++y)
+						std::copy_n(mine.src[size_t(k)].begin() + y * n + x0, w, texture[size_t(k)].begin() + y * n + x0);
+				});
+		mine.pending.clear();
+		mine.whole = mine.changed = false;
+	};
 	std::vector<RvtManager::TableRoot> roots;
 	CHECK_FALSE(m.takeTableRoots(v, roots));   // a new volume: everything
 	takeAll();
+	upload();
 	uint32_t seed = 777u;
 	const auto rnd = [&](float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * float(seed >> 8) / float(1u << 24); };
 	size_t named = 0, wholes = 0;
@@ -164,19 +187,16 @@ TEST_CASE("RVT page table: a reader that copies only the subtrees takeTableRoots
 		if (f % 3 != 0) continue;            // several frames' changes in one take
 		if (!m.takeTableRoots(v, roots)) { ++wholes; takeAll(); }
 		else
-			for (const RvtManager::TableRoot& r : roots)
-			{
-				++named;
-				for (int k = r.mip; k >= 0; --k)
-				{
-					const int span = 1 << (r.mip - k), n = L.pagesPerSide(k);
-					const int x0 = int(r.x) << (r.mip - k), y0 = int(r.y) << (r.mip - k);
-					for (int y = y0; y < std::min(y0 + span, n); ++y)
-						for (int x = x0; x < std::min(x0 + span, n); ++x)
-							mine[size_t(k)][size_t(y) * size_t(n) + size_t(x)] = m.pageTableRef(v, k)[size_t(y) * size_t(n) + size_t(x)];
-				}
-			}
-		for (int mip = 0; mip < L.mipCount(); ++mip) REQUIRE(mine[size_t(mip)] == m.pageTable(v, mip));
+		{
+			std::vector<const std::vector<uint32_t>*> table;
+			for (int mip = 0; mip < L.mipCount(); ++mip) table.push_back(&m.pageTableRef(v, mip));
+			std::vector<IRenderer::RvtTableRoot> rr;
+			for (const RvtManager::TableRoot& r : roots) rr.push_back({ r.mip, r.x, r.y });
+			named += rr.size();
+			REQUIRE(mine.copyRoots(table, rr));
+		}
+		upload();
+		for (int mip = 0; mip < L.mipCount(); ++mip) REQUIRE(texture[size_t(mip)] == m.pageTable(v, mip));
 	}
 	CHECK(named > 20);
 	CHECK(wholes >= 1);
@@ -184,6 +204,45 @@ TEST_CASE("RVT page table: a reader that copies only the subtrees takeTableRoots
 	m.takeTableRoots(v, roots);   // what the last frames left
 	CHECK(m.takeTableRoots(v, roots));
 	CHECK(roots.empty());
+}
+
+TEST_CASE("RVT table mirror: pending roots hold no repeats, and a slot that changes notes its own page only")
+{
+	HE::RvtTableMirror t;
+	t.side = 64;
+	t.mips = 7;
+	for (uint32_t n = 64; n; n >>= 1) t.src.emplace_back(size_t(n) * n, 0xFFFFFFFFu);
+	t.whole = false;
+	t.noteRoot(0, 1, 1);
+	t.noteRoot(1, 0, 0);   // covers (0; 1, 1), which goes
+	t.noteRoot(0, 0, 1);   // under (1; 0, 0): nothing to add
+	REQUIRE(t.pending.size() == 1);
+	CHECK(t.pending[0].mip == 1);
+
+	t.src[0][2 * 64 + 3] = 5u;                // slot 5: the own page of (0; 3, 2)
+	t.src[0][0] = 7u | (2u << 24);            // slot 7: only a coarser page standing in here
+	const HE::UUID id{};
+	HE::RvtSlotPages slots;
+	slots.indexTable(id, t, 8);
+	std::unordered_map<HE::UUID, HE::RvtTableMirror> tables{ { id, t } };
+	HE::RvtTableMirror& held = tables.at(id);
+	held.pending.clear();
+	held.changed = false;
+	slots.noteSlot(7, tables);                // nothing it knows of reads differently
+	CHECK_FALSE(held.changed);
+	slots.noteSlot(5, tables);
+	REQUIRE(held.pending.size() == 1);
+	CHECK((held.pending[0].mip == 0 && held.pending[0].x == 3 && held.pending[0].y == 2));
+
+	// The slot's table released: another table, which names none of its pages, is not sent again.
+	std::unordered_map<HE::UUID, HE::RvtTableMirror> others;
+	HE::RvtTableMirror& other = others[HE::UUID{ 1, 2 }];
+	other.whole = false;
+	slots.noteSlot(5, others);
+	CHECK_FALSE(other.changed);
+
+	for (int i = 0; i < 2100; ++i) held.noteRoot(0, i % 64, i / 64);
+	CHECK(held.whole);                        // past a couple of thousand roots it is cheaper to say "everything"
 }
 
 TEST_CASE("RVT feedback: a reported page far outside the camera square is painted with its ancestors, then nothing")

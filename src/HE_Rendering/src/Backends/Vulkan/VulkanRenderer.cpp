@@ -8890,61 +8890,70 @@ uint32_t VulkanRenderer::rvtHotFor(uint32_t slot)
     const uint32_t hot = m_rvtHotFree.back();
     m_rvtHotFree.pop_back();
     m_rvtSlotHot[slot] = int32_t(hot);
-    ++m_rvtStateVer;
+    m_rvtSlotPages.noteSlot(slot, m_rvtTables);
     return hot;
 }
 
-// The table the shader reads: the manager's entries with each slot rewritten to hot slice or bit 23 + slot (the same
-// contract as D3D11/D3D12/Metal). Always uploads (SetRvtPageTable's caller already knows it has new data); UpdateRvtCold
-// calls it again, unconditionally, only for tables whose stateVer fell behind.
-void VulkanRenderer::rvtUploadTable(RvtTable& t, bool freshImage)
+// The table the shader reads is the manager's entries with each slot rewritten to hot slice or bit 23 + slot (the same
+// contract as D3D11/D3D12/Metal). Only what the table notes as lacking is rewritten: the pending subtrees, or every mip when
+// it lacks all or most of it. The copy goes into the upload batch and nothing waits: the batch is submitted before the next
+// graphics submit, and its barriers order it behind the earlier frames' reads. A failed staging leaves it noted.
+void VulkanRenderer::rvtFlushTable(RvtTable& t)
 {
-    if (t.src.empty() || !t.img.image) return;
-    VkDeviceSize total = 0;
-    for (size_t m = 0; m < t.src.size(); ++m) total += VkDeviceSize(t.src[m].size()) * sizeof(uint32_t);
-    VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory stageMem = VK_NULL_HANDLE;
-    if (!rvtMakeBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, stage, stageMem)) return;
-    void* mapped = nullptr;
-    vkMapMemory(m_device, stageMem, 0, total, 0, &mapped);
-    std::vector<VkBufferImageCopy> regions(t.src.size());
-    std::vector<uint32_t> row;
-    VkDeviceSize off = 0;
-    for (size_t m = 0; m < t.src.size(); ++m)
+    if (!t.changed || !t.img.image) return;
+    HE_PROFILE_SCOPE_N("Vulkan::RvtTableUpload");
+    size_t total = 0, entries = 0;
+    for (const auto& m : t.src) total += m.size();
+    m_rvtTableCopies.clear();
+    const auto add = [&](int mip, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+        VkBufferImageCopy c{};
+        c.bufferOffset = entries * sizeof(uint32_t);
+        c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32_t>(mip), 0, 1 };
+        c.imageOffset = { static_cast<int32_t>(x), static_cast<int32_t>(y), 0 };
+        c.imageExtent = { w, h, 1 };
+        m_rvtTableCopies.push_back(c);
+        entries += size_t(w) * h;
+    };
+    if (!t.whole)
+        for (const auto& r : t.pending) HE::forEachRvtRootRect(t.side, r.mip, r.x, r.y, add);
+    if (t.whole || entries * 4 >= total)
     {
-        const std::vector<uint32_t>& in = t.src[m];
-        const uint32_t ms = t.side >> m;
-        row.resize(in.size());
-        for (size_t i = 0; i < in.size(); ++i)
-        {
-            const uint32_t e = in[i];
-            if (e == 0xFFFFFFFFu) { row[i] = e; continue; }
-            const uint32_t slot = e & 0xFFFFFFu, eff = e >> 24;
-            if (slot >= m_rvtSlots)             row[i] = 0xFFFFFFFFu;
-            else if (m_rvtSlotCold[slot])       row[i] = (eff << 24) | 0x800000u | slot;
-            else if (m_rvtSlotHot[slot] >= 0)   row[i] = (eff << 24) | uint32_t(m_rvtSlotHot[slot]);
-            else                                 row[i] = 0xFFFFFFFFu;
-        }
-        std::memcpy(static_cast<uint8_t*>(mapped) + off, row.data(), row.size() * sizeof(uint32_t));
-        regions[m] = {};
-        regions[m].bufferOffset = off;
-        regions[m].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32_t>(m), 0, 1 };
-        regions[m].imageExtent = { ms, ms, 1 };
-        off += VkDeviceSize(in.size()) * sizeof(uint32_t);
+        m_rvtTableCopies.clear();
+        entries = 0;
+        for (uint32_t m = 0; m < t.mips; ++m) add(static_cast<int>(m), 0, 0, t.side >> m, t.side >> m);
     }
-    vkUnmapMemory(m_device, stageMem);
-    const VkImage img = t.img.image;
-    const uint32_t nMips = t.mips;
-    rvtOneShot([&](VkCommandBuffer c) {
-        rvtLayout(c, img, 1, nMips, freshImage ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, freshImage ? 0 : VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        vkCmdCopyBufferToImage(c, stage, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, nMips, regions.data());
-        rvtLayout(c, img, 1, nMips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    });
-    vkDestroyBuffer(m_device, stage, nullptr);
-    vkFreeMemory(m_device, stageMem, nullptr);
-    t.stateVer = m_rvtStateVer;
+    const auto remap = [this](uint32_t e) {
+        if (e == 0xFFFFFFFFu) return e;
+        const uint32_t slot = e & 0xFFFFFFu, high = e & 0xFF000000u;
+        if (slot >= m_rvtSlots)   return 0xFFFFFFFFu;
+        if (m_rvtSlotCold[slot])  return high | 0x800000u | slot;
+        return m_rvtSlotHot[slot] >= 0 ? high | uint32_t(m_rvtSlotHot[slot]) : 0xFFFFFFFFu;
+    };
+    m_rvtTableScratch.resize(entries);
+    for (const VkBufferImageCopy& c : m_rvtTableCopies)
+    {
+        const uint32_t ms = t.side >> c.imageSubresource.mipLevel, w = c.imageExtent.width;
+        const uint32_t* in = t.src[c.imageSubresource.mipLevel].data() + size_t(c.imageOffset.y) * ms + c.imageOffset.x;
+        uint32_t* out = m_rvtTableScratch.data() + c.bufferOffset / sizeof(uint32_t);
+        // 4 M entries in the top level of a 100 km volume: a rectangle of many rows goes over the workers.
+        parallel_for(c.imageExtent.height, [&](size_t y) {
+            for (uint32_t x = 0; x < w; ++x) out[y * w + x] = remap(in[y * ms + x]);
+        }, "RvtTableRemap", 64);
+    }
+    VkBuffer src = VK_NULL_HANDLE; VkDeviceSize off = 0;
+    if (!stageUpload(m_rvtTableScratch.data(), entries * sizeof(uint32_t), src, off)) return;
+    for (VkBufferImageCopy& c : m_rvtTableCopies) c.bufferOffset += off;
+    const VkCommandBuffer cb = uploadCmd();
+    rvtLayout(cb, t.img.image, 1, t.mips, t.uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t.uploaded ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vkCmdCopyBufferToImage(cb, src, t.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           static_cast<uint32_t>(m_rvtTableCopies.size()), m_rvtTableCopies.data());
+    rvtLayout(cb, t.img.image, 1, t.mips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    t.uploaded = true;
+    t.pending.clear();
+    t.whole = t.changed = false;
 }
 
 // The encoder thread (CPU only). Readback here is already a full device-idle (rvtOneShot), so like D3D12 there is no
@@ -9362,7 +9371,7 @@ void VulkanRenderer::DestroyRvtPool()
     m_rvtSlots = m_rvtAlloc = m_rvtPagePx = m_rvtColdAlloc = 0;
     m_rvtColdOn = false;
     m_rvtPack = false;
-    m_rvtStateVer = 1;
+    m_rvtSlotPages = {};
     m_rvtRealFrames = 0;
     m_rvtSlotHot.clear(); m_rvtSlotCold.clear(); m_rvtSlotBusy.clear(); m_rvtSlotVer.clear(); m_rvtSlotPainted.clear(); m_rvtHotFree.clear();
 }
@@ -9386,6 +9395,7 @@ void VulkanRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 
 bool VulkanRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
 {
+    HE_PROFILE_SCOPE_N("Vulkan::RvtTableSet");
     if (!m_device || !m_rvtSlots || mips.empty() || mips.size() > 12) return false;
     uint32_t side = 1;
     while (uint64_t(side) * side < mips[0].size()) ++side;
@@ -9396,12 +9406,12 @@ bool VulkanRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std
         if (ms == 0 || mips[m].size() != size_t(ms) * ms) return false;
     }
     const uint32_t nMips = static_cast<uint32_t>(mips.size());
-    deviceWaitIdle();                  // a recorded frame may still read the old table
     RvtTable& t = m_rvtTables[consumerMaterial];
-    const bool fresh = !t.img.image || t.side != side || t.mips != nMips;
-    if (fresh)
+    if (!t.img.image || t.side != side || t.mips != nMips)
     {
+        if (t.img.image) deviceWaitIdle();   // a recorded frame may still read the old image
         rvtDestroyImage(t.img);
+        t.uploaded = false;
         if (!rvtMakeImage(VK_FORMAT_R32_UINT, side, side, 1, nMips,
                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0, t.img)
             || !rvtMakeView(t.img, VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, 1, nMips))
@@ -9414,7 +9424,20 @@ bool VulkanRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std
         t.mips = nMips;
     }
     t.src = mips;
-    rvtUploadTable(t, fresh);
+    t.noteWhole();                           // every entry may be another one
+    m_rvtSlotPages.indexTable(consumerMaterial, t, m_rvtSlots);
+    rvtFlushTable(t);
+    return true;
+}
+
+bool VulkanRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+                                        const std::vector<RvtTableRoot>& roots)
+{
+    HE_PROFILE_SCOPE_N("Vulkan::RvtTableUpdate");
+    const auto found = m_rvtTables.find(consumerMaterial);
+    if (found == m_rvtTables.end() || !found->second.img.image || !found->second.copyRoots(mips, roots)) return false;
+    m_rvtSlotPages.indexRoots(consumerMaterial, found->second, roots, m_rvtSlots);
+    rvtFlushTable(found->second);
     return true;
 }
 
@@ -9558,7 +9581,7 @@ void VulkanRenderer::UpdateRvtCold()
             m_rvtHotFree.push_back(uint32_t(m_rvtSlotHot[d.slot]));
             m_rvtSlotHot[d.slot] = -1;
             m_rvtSlotCold[d.slot] = 1;
-            ++m_rvtStateVer;
+            m_rvtSlotPages.noteSlot(d.slot, m_rvtTables);
         }
 
         // 2. One page that has stood still long enough: read it back now (synchronous) and queue it for encoding.
@@ -9630,9 +9653,8 @@ void VulkanRenderer::UpdateRvtCold()
         }
     }
 
-    // 3. Tables whose entries are out of date (a page changed temperature or got a hot slice since the last upload).
-    for (auto& kv : m_rvtTables)
-        if (kv.second.stateVer != m_rvtStateVer) rvtUploadTable(kv.second);
+    // 3. Tables with entries that read differently since their last upload (a page changed temperature or got a hot slice).
+    for (auto& kv : m_rvtTables) rvtFlushTable(kv.second);
 }
 
 // ─── One still from somebody else's camera ────────────────────────────────────
@@ -9873,7 +9895,7 @@ bool VulkanRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32
             if (camera.rvtLayer == 0 && hotSlice != 0xFFFFFFFFu && m_rvtSlotCold[slot])
             {
                 m_rvtSlotCold[slot] = 0;
-                ++m_rvtStateVer;
+                m_rvtSlotPages.noteSlot(slot, m_rvtTables);
             }
         }
         // A kept page layer is not waited for: it rotates to the next frame slot (see m_rvtPending).
