@@ -441,6 +441,7 @@ namespace
 		WidgetManager wm;
 		const int id = wm.createWidget(*s_content, relPath);
 		if (id == 0) return false;
+		wm.showWidget(id);   // a created widget is hidden until shown, and a hidden one draws nothing
 
 		std::vector<UIRenderObject> quads;
 		wm.extract(static_cast<float>(kThumbSize), static_cast<float>(kThumbSize), quads);

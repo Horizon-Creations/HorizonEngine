@@ -434,13 +434,15 @@ gebacken. Font-Kachel im Content Browser zeigt „abc" statt „Aa" (`AssetThumb
 alte Kacheln neu entstehen). Zeuge: `HE_DUMP_THUMB=<dir>` schreibt `fonts.ppm`; Bild
 `docs/images/widget-342-font-shelf-tiles.png` (Reihenfolge alphabetisch). Nicht geprüft: Umlaute und
 Sonderzeichen je Schrift (PressStart2P, Bangers, Creepster haben nur einen kleinen Zeichensatz), die Kachel im
-laufenden Content Browser von Hand. Größe: 2,5 MB .ttf plus 2,4 MB .hasset (Inter allein 0,9 MB).
+laufenden Content Browser von Hand. Nebenbei behoben: die Widget-Kachel war leer (auch auf `release/0.8.0`),
+weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schreibt jetzt `widget.ppm`. Größe: 2,5 MB .ttf plus 2,4 MB .hasset (Inter allein 0,9 MB).
 
 **Nächste Schritte:**
 1. Schritt 25 abschließen: D3D11/D3D12/Vulkan-Bilder derselben Zeugen auf Windows
    (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`, für `world` mit
    `WORLDLIVE=1 TOD=0.5 COVERAGE=0 CLOUDMODE=0 FRAMES=120 PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0`), dann
    `hive_step_done(2030)`. Beim Welt-Zeugen auf Verdeckung, Größe mit der Entfernung, richtig herum stehendes
-   Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach).
+   Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach). Dazu einmal
+   mit `WORLDLIT=1 FRAMES=240` (beleuchtete Schilder: sichtbar, im Schatten dunkler, werfen Schatten).
 2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer bewegten Entity, ein Knopf
    auf einem Schild mit der Maus geklickt, einmal gepackt.

@@ -20203,6 +20203,18 @@ TEST_CASE("World widgets: the plate is a quad in the scene showing the widget, a
         const RenderObject* o = plateObject();
         REQUIRE(o != nullptr);
         CHECK(o->castsShadow);
+        // What a traced ray gets for the whole board: the picture's mean colour,
+        // told again when the picture changes.
+        CHECK(litMat->approxBaseColor[0] > litMat->approxBaseColor[2] + 0.3f);
+        REQUIRE(wm.setElementProp(id, fill, "Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 1.0f, 1.0f })));
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == litId);
+        const MaterialAsset* blue = cm.getMaterial(litId);
+        REQUIRE(blue != nullptr);
+        CHECK(blue->approxBaseColor[2] > blue->approxBaseColor[0] + 0.3f);
+        CHECK(blue->graphTextureIds == std::vector<HE::UUID>{ texId });
+        REQUIRE(wm.setElementProp(id, fill, "Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f })));
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
         reg.get<WorldWidgetComponent>(npc).lit = false;
         HE::updateWorldWidgetPlates(world, cm, nullptr);
         CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == matId);
