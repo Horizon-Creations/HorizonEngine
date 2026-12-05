@@ -14553,9 +14553,10 @@ TEST_CASE("Engine components: every shipped one loads, draws, and means what it 
     std::sort(names.begin(), names.end());
     // The plan's first twelve, B9's Divider and Badge, and the six game blocks
     // (Health Bar, Dialogue Box, Pause Menu, Settings Page, Inventory Slot and
-    // Grid). Another is welcome and has to be looked at: this number is the
-    // prompt to check it against the list, not a cap.
-    CHECK(names.size() == 20);
+    // Grid), and the nine example looks of one screen (Widgets/Examples).
+    // Another is welcome and has to be looked at: this number is the prompt to
+    // check it against the list, not a cap.
+    CHECK(names.size() == 29);
 
     ContentManager cm(dir.string());
     for (const std::string& file : names)
@@ -14635,6 +14636,9 @@ TEST_CASE("Engine components: their colours belong to the theme, not to them")
         // game's interface belongs to its world, and themes are an application
         // feature. They are still held to the contrast check below.
         if (file.rfind("Game/", 0) == 0) continue;
+        // The example looks are the opposite of a theme on purpose: each fixes
+        // every colour by hand, which is the thing they are there to show.
+        if (file.rfind("Examples/", 0) == 0) continue;
         CAPTURE(file);
         const UIWidgetAsset* asset = cm.getWidget(cm.loadAsset(file));
         REQUIRE(asset);
@@ -14802,6 +14806,9 @@ TEST_CASE("Engine components: the contact sheet")
         if (e.path().extension() == ".hasset")
             names.push_back(std::filesystem::relative(e.path(), dir).generic_string());
     std::sort(names.begin(), names.end());
+    // The example looks are whole screens, not components for a slot: they get
+    // a sheet of their own below.
+    std::erase_if(names, [](const std::string& n) { return n.rfind("Examples/", 0) == 0; });
 
     // The manager reads assets relative to a content root; pointing it at the
     // EngineContent root is what makes "Widgets/Card.hasset" the same file the
@@ -14887,6 +14894,62 @@ TEST_CASE("Engine components: the contact sheet")
             std::fwrite(&img.rgba[i], 1, 3, f);
         std::fclose(f);
         MESSAGE("component sheet written to " << shot.string());
+    }
+}
+
+// The example looks: one screen, nine rows of widget_gen's table. What is worth
+// pinning is the claim they exist to make — the SAME tree every time, and a
+// look that is nothing but property values — plus that each is readable and its
+// buttons answer the pointer. No picture from here: the buttons' state effects
+// are a material, which the software rasteriser paints white, so the picture is
+// taken on a real backend (HE_DUMP_UITEST=look, docs/images/widget-342-example-looks-metal.png).
+TEST_CASE("Engine components: the example looks are one tree in nine dresses")
+{
+    const std::filesystem::path root = std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent";
+    REQUIRE(std::filesystem::is_directory(root / "Widgets" / "Examples"));
+    std::vector<std::string> names;
+    for (const auto& e : std::filesystem::directory_iterator(root / "Widgets" / "Examples"))
+        if (e.path().extension() == ".hasset") names.push_back(e.path().filename().string());
+    std::sort(names.begin(), names.end());
+    REQUIRE(names.size() == 9);
+
+    std::vector<std::string> shape;   // type and name of every element but the window strip's
+    for (std::size_t n = 0; n < names.size(); ++n)
+    {
+        CAPTURE(names[n]);
+        ContentManager cm(root.string());
+        WidgetManager wm;
+        const int id = createShown(wm, cm, ("Widgets/Examples/" + names[n]).c_str());
+        REQUIRE(id != 0);
+        const HE::UIWidgetTree& t = *wm.tree(id);
+
+        std::vector<std::string> mine;
+        int start = 0;
+        for (const auto& ep : t.elements)
+        {
+            if (!ep) continue;
+            // No look brings an image or a material: that is the whole point.
+            CHECK(ep->type() != HE::UIWidgetType::Image);
+            CHECK(ep->material.empty());
+            if (ep->name == "Start") start = ep->id;
+            if (ep->name == "Title Bar" || ep->name == "Close" || ep->name == "X") continue;
+            mine.push_back(std::to_string(static_cast<int>(ep->type())) + ":" + ep->name);
+        }
+        if (shape.empty()) shape = mine;
+        CHECK(mine == shape);
+        for (const HE::UIContrastFinding& f : HE::uiCheckContrast(t, { 0.0f, 0.0f, 0.0f, 1.0f }))
+        {
+            const HE::UIElement* e = t.find(f.elementId);
+            FAIL_CHECK("unreadable: " << (e ? e->name : "?") << " at " << f.ratio << ", needs " << f.required);
+        }
+
+        // The middle of the first button (the card is centred on 960 x 600).
+        REQUIRE(start != 0);
+        wm.processPointer(960.0f, 600.0f, 315.0f, 445.0f, false, true);
+        CHECK(wm.hoveredElement(id) == start);
+        std::vector<UIRenderObject> out;
+        wm.extract(960.0f, 600.0f, out);
+        CHECK(out.size() > 15);
     }
 }
 

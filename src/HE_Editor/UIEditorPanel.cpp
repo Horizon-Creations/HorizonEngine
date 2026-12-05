@@ -8846,8 +8846,11 @@ void render(AppContext& ctx, const std::string& assetPath,
 				ImGui::Spacing();
 				ImGui::TextDisabled(app ? "Components" : "Game Blocks");
 				ImGui::Separator();
+				// The example looks are whole screens to open and copy from,
+				// not something to embed: neither kind of project is offered them.
 				for (const auto& a : widgets)
-					if (a.path != st.relPath && isEngine(a.path) && isGameBlock(a.path) != app) drawOne(a);
+					if (a.path != st.relPath && isEngine(a.path) && isGameBlock(a.path) != app &&
+					    a.path.rfind("Engine/Widgets/Examples/", 0) != 0) drawOne(a);
 			}
 			ImGui::EndChild();
 

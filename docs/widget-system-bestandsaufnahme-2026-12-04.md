@@ -673,3 +673,18 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
     Punkt eines gewählten Elements zieht jetzt den Pivot, nicht das Element.
     Abkürzungen (`shortcut:` im Code): Mehrfach-Bearbeitung nur für Properties (nicht Name, Pivot,
     Anker, Material-Parameter); Pivot-Ziehen rechnet nur die eigene Rotation ein.
+11. Beispiel-Looks (05.12.2026): ein Screen (Karte, Titel, zwei Balken, Slider, Checkbox, Textfeld,
+    drei Knöpfe) in neun Looks unter `Engine/Widgets/Examples/` (MedievalStone, SciFi, Modern,
+    RetroDesktop, Cartoon, Pixel, Horror, Neon, Typewriter). Quelle: Tabelle `kLooks` +
+    `exampleScreen()` in `src/HE_Tools/src/WidgetGen/main.cpp`; ein weiterer Look ist eine Zeile.
+    Kein Look hat Textur oder Material: nur Schrift vom Regal, Farben, Ecken, Rahmen, Verlauf,
+    Schatten, Zustands-Effekte. Die Palette bietet sie nicht an (`UIEditorPanel.cpp`, neben
+    `isGameBlock`); sie stehen im Content Browser.
+    Geprüft: Test „the example looks are one tree in nine dresses" (gleicher Baum, kein Bild/Material,
+    Kontrast, Start-Knopf nimmt den Zeiger), `ctest -j4` 419/419, Hilfe-Audit 0, alle neun auf Metal
+    angesehen: `he_shot.py … UITEST=look UILOOK=<Name> RHI=Metal TOD=0.5 COVERAGE=0 CLOUDMODE=0`,
+    Blatt `docs/images/widget-342-example-looks-metal.png`.
+    Nicht geprüft: Hover/Pressed im Bild (der Dump hat keinen Zeiger; im Designer über Try), andere
+    Backends. Der Software-Rasterizer malt Knöpfe mit Zustands-Effekt weiß (der Effekt ist ein
+    Material), darum schreibt der Test kein Bild.
+    Grenze: Slider und CheckBox haben nur Farben, keinen Rahmen/Radius/Schatten.

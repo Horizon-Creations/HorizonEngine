@@ -10810,6 +10810,15 @@ void EditorApplication::dumpFrameHeadless()
 		if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), path))
 			m_editorWorld->widgets().showWidget(inst);
 	}
+	// HE_DUMP_UITEST=look with HE_DUMP_UILOOK=<name>: one of the example looks
+	// (Engine/Widgets/Examples), as a game would show it.
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "look" && m_editorWorld)
+	{
+		const char* look = std::getenv("HE_DUMP_UILOOK");
+		const std::string path = std::string("Engine/Widgets/Examples/") + (look && *look ? look : "Modern") + ".hasset";
+		if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), path.c_str()))
+			m_editorWorld->widgets().showWidget(inst);
+	}
 	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "blocks" && m_editorWorld)
 	{
 		HE::UIWidgetTree t;

@@ -1250,6 +1250,349 @@ Comp inventoryGrid()
     return c;
 }
 
+// ── Example looks ────────────────────────────────────────────────────────────
+// ONE screen — a card with a title, two bars, a slider, a check box, a text
+// field and three buttons — in nine looks that share nothing but the tree.
+// That is the argument: no look below has a texture or a material of its own,
+// each is one row of this table (fonts from Engine/Fonts, colours, corners,
+// borders, gradients, shadows, state effects), which is exactly what the
+// Details panel offers. Open one, change the row's values by hand, and it is a
+// tenth. Not a library to embed: screens to look at and copy from.
+glm::vec4 hex(uint32_t rgb, float a = 1.0f)
+{
+    return { static_cast<float>((rgb >> 16) & 0xFF) / 255.0f, static_cast<float>((rgb >> 8) & 0xFF) / 255.0f,
+             static_cast<float>(rgb & 0xFF) / 255.0f, a };
+}
+
+struct Look
+{
+    const char* name;                          // Examples/<name>.hasset
+    const char* about;
+    const char* titleFont; const char* bodyFont;
+    float titleSize, bodySize;
+    glm::vec4 page, pageTo;                    // the backdrop, top to bottom
+    glm::vec4 card, cardTo, cardBorder;
+    float cardBorderW, cardRadius;
+    glm::vec4 shadow; float shadowBlur; glm::vec2 shadowOff;
+    glm::vec4 bar, barTo;                      // a window's title strip; a = 0: none, the title sits on the card
+    glm::vec4 title, text;
+    glm::vec4 btn, btnTo, btnBorder, btnText;
+    float btnBorderW, btnRadius;
+    glm::vec4 btnShadow; glm::vec2 btnShadowOff;   // a = 0: none
+    glm::vec4 accent, accentTo, accentText;    // the button that matters
+    glm::vec4 field, fieldBorder;
+    glm::vec4 track, health, energy, handle;
+    glm::vec4 hoverTint, hoverGlow;            // a = 0: none
+    float hoverSheen, hoverScale, pressY;
+};
+
+const Look kLooks[] = {
+    { "MedievalStone", "Medieval again, without parchment: cut stone, iron and gilt letters.",
+      "Engine/Fonts/Cinzel.hasset", "Engine/Fonts/Lora.hasset", 34.0f, 17.0f,
+      hex(0x14161A), hex(0x2B2E35),
+      hex(0x3C4048), hex(0x25272C), hex(0x8D929C), 3.0f, 4.0f,
+      hex(0x000000, 0.7f), 24.0f, { 0.0f, 10.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xE8C66A), hex(0xD8D4C8),
+      hex(0x4B4F58), hex(0x2E3138), hex(0x9AA0AB), hex(0xE8C66A), 2.0f, 3.0f,
+      hex(0x000000, 0.5f), { 0.0f, 3.0f },
+      hex(0x7A1F1A), hex(0x4D100D), hex(0xF3DCA0),
+      hex(0x1B1C20), hex(0x6B7079),
+      hex(0x17181B), hex(0xB3261E), hex(0x2F6FB3), hex(0xC9CED8),
+      hex(0xE8C66A, 0.16f), hex(0xE8C66A, 0.8f), 0.0f, 1.0f, 2.0f },
+    { "SciFi", "A ship's console: thin cyan lines on dark glass, light along the edges.",
+      "Engine/Fonts/Orbitron.hasset", "Engine/Fonts/ShareTechMono.hasset", 28.0f, 16.0f,
+      hex(0x03070D), hex(0x0A1A2A),
+      hex(0x08182A, 0.90f), hex(0x040C16, 0.94f), hex(0x29D3FF), 1.5f, 2.0f,
+      hex(0x29D3FF, 0.35f), 30.0f, { 0.0f, 0.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0x7FE9FF), hex(0xA9D6E6),
+      hex(0x29D3FF, 0.12f), hex(0x29D3FF, 0.03f), hex(0x29D3FF), hex(0x7FE9FF), 1.0f, 0.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x29D3FF), hex(0x1280C8), hex(0x021018),
+      hex(0x06131F), hex(0x1B6F8A),
+      hex(0x0B2233), hex(0xFF3B6B), hex(0x29D3FF), hex(0xE6FBFF),
+      hex(0, 0.0f), hex(0x7FE9FF, 1.0f), 0.5f, 1.0f, 1.0f },
+    { "Modern", "A current app: white, soft shadow, wide corners, one blue.",
+      "Engine/Fonts/Inter.hasset", "Engine/Fonts/Inter.hasset", 30.0f, 16.0f,
+      hex(0xF3F5F8), hex(0xE3E8EF),
+      hex(0xFFFFFF), hex(0xFFFFFF), hex(0xE3E7EE), 1.0f, 18.0f,
+      hex(0x141E3C, 0.18f), 40.0f, { 0.0f, 16.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0x111827), hex(0x4B5563),
+      hex(0xF1F3F7), hex(0xF1F3F7), hex(0xD9DEE7), hex(0x1F2937), 1.0f, 10.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x2563EB), hex(0x1D4ED8), hex(0xFFFFFF),
+      hex(0xF8FAFC), hex(0xD1D7E0),
+      hex(0xE5E9F0), hex(0xEF4444), hex(0x2563EB), hex(0x1D4ED8),
+      hex(0x000000, 0.06f), hex(0, 0.0f), 0.0f, 1.02f, 1.0f },
+    { "RetroDesktop", "A desktop window of the early 2000s: blue title strip, beige body, bevelled buttons.",
+      "Engine/Fonts/Inter.hasset", "Engine/Fonts/Inter.hasset", 16.0f, 15.0f,
+      hex(0x3A6EA5), hex(0x6FA0DC),
+      hex(0xECE9D8), hex(0xECE9D8), hex(0x0054E3), 3.0f, 8.0f,
+      hex(0x000000, 0.45f), 12.0f, { 4.0f, 6.0f },
+      hex(0x0A5FE0), hex(0x3A93FF),
+      hex(0xFFFFFF), hex(0x000000),
+      hex(0xFDFDFB), hex(0xDCD8C4), hex(0x003C74), hex(0x000000), 1.0f, 3.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0xFDFDFB), hex(0xC4D5F6), hex(0x000000),
+      hex(0xFFFFFF), hex(0x7F9DB9),
+      hex(0xCFCBB8), hex(0x37C837), hex(0x2F7BD9), hex(0x0054E3),
+      hex(0xFFB000, 0.25f), hex(0, 0.0f), 0.0f, 1.0f, 1.0f },
+    { "Cartoon", "A comic panel: thick black outlines, flat loud colours, buttons that bounce.",
+      "Engine/Fonts/Bangers.hasset", "Engine/Fonts/Bangers.hasset", 44.0f, 21.0f,
+      hex(0xFFD23F), hex(0xFF9F1C),
+      hex(0xFFFDF2), hex(0xFFFDF2), hex(0x1B1B1B), 5.0f, 26.0f,
+      hex(0x1B1B1B), 0.0f, { 9.0f, 9.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xFF3D7F), hex(0x1B1B1B),
+      hex(0x4DD0FF), hex(0x4DD0FF), hex(0x1B1B1B), hex(0x1B1B1B), 4.0f, 18.0f,
+      hex(0x1B1B1B), { 4.0f, 4.0f },
+      hex(0xFF3D7F), hex(0xFF6A3D), hex(0x1B1B1B),
+      hex(0xFFFFFF), hex(0x1B1B1B),
+      hex(0x1B1B1B), hex(0xFF3D3D), hex(0x35D461), hex(0xFFD23F),
+      hex(0xFFFFFF, 0.15f), hex(0, 0.0f), 0.0f, 1.08f, 4.0f },
+    { "Pixel", "An 8-bit menu: square corners, hard edges, a bitmap face.",
+      "Engine/Fonts/PressStart2P.hasset", "Engine/Fonts/PressStart2P.hasset", 22.0f, 10.0f,
+      hex(0x0F0F1B), hex(0x0F0F1B),
+      hex(0x1F2A44), hex(0x1F2A44), hex(0xF4F4F4), 4.0f, 0.0f,
+      hex(0x000000), 0.0f, { 6.0f, 6.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xFFD866), hex(0xF4F4F4),
+      hex(0x3B5DC9), hex(0x3B5DC9), hex(0xF4F4F4), hex(0xFFFFFF), 3.0f, 0.0f,
+      hex(0x000000), { 3.0f, 3.0f },
+      hex(0x38B764), hex(0x38B764), hex(0x0F0F1B),
+      hex(0x0F0F1B), hex(0x94B0C2),
+      hex(0x0F0F1B), hex(0xB13E53), hex(0x41A6F6), hex(0xF4F4F4),
+      hex(0xFFFFFF, 0.2f), hex(0, 0.0f), 0.0f, 1.0f, 3.0f },
+    { "Horror", "Something in the cellar: near black, dried red, a light that comes from the edges.",
+      "Engine/Fonts/Creepster.hasset", "Engine/Fonts/SpecialElite.hasset", 40.0f, 16.0f,
+      hex(0x050505), hex(0x1A0505),
+      hex(0x140D0D), hex(0x070505), hex(0x5C0F0F), 2.0f, 3.0f,
+      hex(0x8A0A12, 0.5f), 40.0f, { 0.0f, 0.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xC1121F), hex(0xB9A9A0),
+      hex(0x1C1212), hex(0x120B0B), hex(0x5C0F0F), hex(0xD9C8BD), 1.0f, 2.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x7A0C12), hex(0x3D0508), hex(0xF2E3D9),
+      hex(0x0A0707), hex(0x3A1A1A),
+      hex(0x0A0707), hex(0x9B0F18), hex(0x5A6B3A), hex(0xB9A9A0),
+      hex(0, 0.0f), hex(0xE01020, 1.0f), 0.0f, 1.0f, 1.0f },
+    { "Neon", "A night arcade: violet dark, magenta tubes, pill buttons that light up.",
+      "Engine/Fonts/Orbitron.hasset", "Engine/Fonts/Rajdhani.hasset", 30.0f, 19.0f,
+      hex(0x1A0B2E), hex(0x3D0B52),
+      hex(0x160A2D, 0.92f), hex(0x1E0B3A, 0.92f), hex(0xFF2BD6), 2.0f, 14.0f,
+      hex(0xFF2BD6, 0.55f), 36.0f, { 0.0f, 0.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xFFE14D), hex(0xE7D5FF),
+      hex(0xFF2BD6, 0.14f), hex(0x7A3CFF, 0.14f), hex(0xFF2BD6), hex(0xFF8BEA), 2.0f, 22.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0xFF2BD6), hex(0xFF8A3D), hex(0x1A0B2E),
+      hex(0x120826), hex(0x7A3CFF),
+      hex(0x120826), hex(0xFF2BD6), hex(0x2BF0FF), hex(0xFFE14D),
+      hex(0, 0.0f), hex(0x2BF0FF, 1.0f), 0.6f, 1.03f, 1.0f },
+    { "Typewriter", "A file on a desk: paper, ink, a typewriter's face, nothing rounded.",
+      "Engine/Fonts/SpecialElite.hasset", "Engine/Fonts/SpecialElite.hasset", 30.0f, 16.0f,
+      hex(0x2B2925), hex(0x1C1A17),
+      hex(0xEFE6D2), hex(0xE2D6BB), hex(0x2B2925), 1.0f, 1.0f,
+      hex(0x000000, 0.5f), 18.0f, { 3.0f, 8.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0x1C1A17), hex(0x3A352C),
+      hex(0xEFE6D2), hex(0xEFE6D2), hex(0x2B2925), hex(0x1C1A17), 2.0f, 0.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x1C1A17), hex(0x1C1A17), hex(0xEFE6D2),
+      hex(0xF7F0DF), hex(0x6B6252),
+      hex(0xCFC3A6), hex(0x8C2F1E), hex(0x2F4B5C), hex(0x1C1A17),
+      hex(0x000000, 0.10f), hex(0, 0.0f), 0.0f, 1.0f, 1.0f },
+};
+
+Comp exampleScreen(const Look& L)
+{
+    constexpr float kCardW = 560.0f, kCardH = 400.0f;
+    Comp c(960.0f, 600.0f);
+    c.t.scaleMode = UICanvasScaleMode::FitInside;   // a whole screen, not a component in a slot
+
+    // Top-left anchored inside the parent: the card's own grid.
+    const auto place = [&](int id, float x, float y, float w, float h)
+    {
+        UIElement& e = c.at(id);
+        uiSetAnchorPreset(e, 0);
+        e.pivotX = e.pivotY = 0.0f;
+        e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+    };
+    // A fill that runs from `from` at the top to `to` at the bottom.
+    const auto surface = [&](int id, const char* colorProp, const glm::vec4& from, const glm::vec4& to,
+                             float angle = 0.0f)
+    {
+        color(c, id, colorProp, from);
+        if (from == to) return;
+        c.flag(id, "Gradient", true);
+        color(c, id, "Gradient Color", to);
+        c.num(id, "Gradient Angle", angle);
+    };
+    const auto outline = [&](int id, const glm::vec4& col, float width, float radius)
+    {
+        c.at(id).cornerRadius = glm::vec4(radius);
+        c.at(id).borderWidth  = width;
+        color(c, id, "Border Color", col);
+    };
+    const auto shadow = [&](int id, const glm::vec4& col, float blur, const glm::vec2& off)
+    {
+        if (col.a <= 0.0f) return;
+        c.flag(id, "Shadow", true);
+        color(c, id, "Shadow Color", col);
+        c.num(id, "Shadow Blur", blur);
+        c.prop(id, "Shadow Offset", UIPropValue::ofVec2(off));
+    };
+    const auto text = [&](int parent, const char* name, const std::string& s, const char* font,
+                          float size, const glm::vec4& col)
+    {
+        const int id = c.add(UIWidgetType::Text, parent, name);
+        c.str(id, "Text", s);
+        c.str(id, "Font", font);
+        c.num(id, "FontSize", size);
+        color(c, id, "Color", col);
+        c.whole(id, "Align V", 1);
+        c.at(id).hitTestable = false;
+        return id;
+    };
+
+    const int page = c.add(UIWidgetType::Panel, 0, "Page");
+    c.fill(page);
+    surface(page, "Color", L.page, L.pageTo);
+
+    const int card = c.add(UIWidgetType::Panel, page, "Card");
+    { UIElement& e = c.at(card);
+      uiSetAnchorPreset(e, 5);             // the middle
+      e.pivotX = e.pivotY = 0.5f; e.posX = e.posY = 0.0f; e.sizeX = kCardW; e.sizeY = kCardH; }
+    surface(card, "Color", L.card, L.cardTo);
+    outline(card, L.cardBorder, L.cardBorderW, L.cardRadius);
+    shadow(card, L.shadow, L.shadowBlur, L.shadowOff);
+
+    // The title: on a window's strip where the look has one, else on the card.
+    int title = 0;
+    if (L.bar.a > 0.0f)
+    {
+        const int bar = c.add(UIWidgetType::Panel, card, "Title Bar");
+        c.strip(bar, L.cardBorderW, 32.0f, L.cardBorderW, L.cardBorderW);
+        surface(bar, "Color", L.bar, L.barTo, 90.0f);   // left to right, as such strips ran
+        c.at(bar).cornerRadius = glm::vec4(std::max(0.0f, L.cardRadius - L.cardBorderW));
+        title = text(bar, "Title", "Character", L.titleFont, L.titleSize, L.title);
+        c.fill(title, 12.0f, 0.0f, 44.0f, 0.0f);
+        const int close = c.add(UIWidgetType::Button, bar, "Close");
+        { UIElement& e = c.at(close);
+          uiSetAnchorPreset(e, 2);         // top right
+          e.pivotX = 1.0f; e.pivotY = 0.0f; e.posX = -5.0f; e.posY = 5.0f; e.sizeX = 22.0f; e.sizeY = 22.0f; }
+        color(c, close, "Normal Color", hex(0xC9341A));
+        color(c, close, "Hovered Color", hex(0xD9452A));
+        color(c, close, "Pressed Color", hex(0xA32A14));
+        outline(close, hex(0xFFFFFF), 1.0f, 3.0f);
+        const int x = text(close, "X", "x", L.bodyFont, 14.0f, hex(0xFFFFFF));
+        c.fill(x);
+        c.whole(x, "Align H", 1);
+    }
+    else
+    {
+        title = text(card, "Title", "Character", L.titleFont, L.titleSize, L.title);
+        c.strip(title, 22.0f, 52.0f, 40.0f, 40.0f);   // stretched, so Align H has a width to centre in
+        c.whole(title, "Align H", 1);
+    }
+    const int sub = text(card, "Subtitle", "The same screen in another look.", L.bodyFont, L.bodySize, L.text);
+    c.strip(sub, 74.0f, 24.0f, 40.0f, 40.0f);
+    c.whole(sub, "Align H", L.bar.a > 0.0f ? 0 : 1);
+
+    const auto label = [&](const char* name, const char* s, float y)
+    { place(text(card, name, s, L.bodyFont, L.bodySize, L.text), 40.0f, y, 110.0f, 26.0f); };
+    const auto bar = [&](const char* name, float y, float value, const glm::vec4& fill)
+    {
+        const int id = c.add(UIWidgetType::ProgressBar, card, name);
+        place(id, 160.0f, y + 3.0f, 360.0f, 20.0f);
+        c.num(id, "Value", value);
+        color(c, id, "Back Color", L.track);
+        color(c, id, "Fill Color", fill);
+        outline(id, L.fieldBorder, std::min(L.btnBorderW, 2.0f), std::min(L.btnRadius, 10.0f));
+        return id;
+    };
+    label("Health Label", "Health", 116.0f);
+    const int health = bar("Health", 116.0f, 0.72f, L.health);
+    label("Energy Label", "Energy", 152.0f);
+    const int energy = bar("Energy", 152.0f, 0.45f, L.energy);
+
+    label("Volume Label", "Volume", 192.0f);
+    const int volume = c.add(UIWidgetType::Slider, card, "Volume");
+    place(volume, 160.0f, 192.0f, 360.0f, 26.0f);
+    c.num(volume, "Value", 0.6f);
+    color(c, volume, "Track Color", L.track);
+    color(c, volume, "Fill Color", L.accent);
+    color(c, volume, "Handle Color", L.handle);
+
+    const int hard = c.add(UIWidgetType::CheckBox, card, "Hard Mode");
+    place(hard, 40.0f, 244.0f, 200.0f, 28.0f);
+    c.str(hard, "Label", "Hard mode");
+    c.flag(hard, "Checked", true);
+    c.str(hard, "Font", L.bodyFont);
+    c.num(hard, "FontSize", L.bodySize);
+    color(c, hard, "Box Color", L.field);
+    color(c, hard, "Check Color", L.energy);   // not the accent: one look's accent is its field's white
+    color(c, hard, "Text Color", L.text);
+
+    const int name = c.add(UIWidgetType::TextInput, card, "Name");
+    place(name, 260.0f, 240.0f, 260.0f, 36.0f);
+    c.str(name, "Text", "Alex");
+    c.str(name, "Placeholder", "Name");
+    c.str(name, "Font", L.bodyFont);
+    c.num(name, "FontSize", L.bodySize);
+    color(c, name, "Back Color", L.field);
+    color(c, name, "Text Color", L.text);
+    outline(name, L.fieldBorder, std::max(1.0f, std::min(L.btnBorderW, 3.0f)), std::min(L.btnRadius, 10.0f));
+
+    // Three buttons; the first is the one that matters. What they do under the
+    // pointer, when pressed and with the pad's focus is the look's as well.
+    const auto button = [&](const char* nm, const char* s, float x, bool primary, int& caption)
+    {
+        const int id = c.add(UIWidgetType::Button, card, nm);
+        place(id, x, 322.0f, 150.0f, 46.0f);
+        const glm::vec4& from = primary ? L.accent : L.btn;
+        surface(id, "Normal Color", from, primary ? L.accentTo : L.btnTo);
+        color(c, id, "Hovered Color", from);
+        color(c, id, "Pressed Color", from);
+        outline(id, L.btnBorder, L.btnBorderW, L.btnRadius);
+        shadow(id, L.btnShadow, 0.0f, L.btnShadowOff);
+        auto& fx = c.at(id).stateEffects;
+        UIStateEffect& hover = fx[static_cast<int>(UIEffectState::Hovered)];
+        hover.tint = L.hoverTint.a > 0.0f ? L.hoverTint : hover.tint;
+        hover.glow = L.hoverGlow.a > 0.0f ? L.hoverGlow : hover.glow;
+        hover.sheen = L.hoverSheen;
+        hover.scale = L.hoverScale;
+        UIStateEffect& pressed = fx[static_cast<int>(UIEffectState::Pressed)];
+        pressed.offsetY = L.pressY;
+        pressed.tint = { 0.0f, 0.0f, 0.0f, 0.18f };
+        UIStateEffect& focused = fx[static_cast<int>(UIEffectState::Focused)];
+        focused.glow = { L.title.r, L.title.g, L.title.b, 0.9f };
+        fx[static_cast<int>(UIEffectState::Disabled)].desaturate = 1.0f;
+        caption = text(id, "Caption", s, L.bodyFont, L.bodySize + 2.0f, primary ? L.accentText : L.btnText);
+        c.fill(caption);
+        c.whole(caption, "Align H", 1);
+        return id;
+    };
+    int startCap = 0, optionsCap = 0, quitCap = 0;
+    const int start = button("Start", "Start", 40.0f, true, startCap);
+    button("Options", "Options", 205.0f, false, optionsCap);
+    button("Quit", "Quit", 370.0f, false, quitCap);
+    c.t.startFocus = start;
+
+    c.t.description = std::string(L.about) + " One of nine example looks of the same screen "
+                      "(Engine/Widgets/Examples): no textures, no materials, only what the Details panel sets.";
+    c.param("Title", title, "Text", "The heading.");
+    c.param("Subtitle", sub, "Text", "The line under the heading.");
+    c.param("Health", health, "Value", "The first bar, from 0 to 1.");
+    c.param("Energy", energy, "Value", "The second bar, from 0 to 1.");
+    c.param("Start Label", startCap, "Text", "What the first button says.");
+    c.param("Options Label", optionsCap, "Text", "What the second button says.");
+    c.param("Quit Label", quitCap, "Text", "What the last button says.");
+    return c;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1300,6 +1643,16 @@ int main(int argc, char** argv)
     entries.push_back({ "Game/SettingsPage",  settingsPage(settingsLogic), &settingsLogic });
     entries.push_back({ "Game/InventorySlot", inventorySlot(), nullptr });
     entries.push_back({ "Game/InventoryGrid", inventoryGrid(), nullptr });
+    // One screen in nine looks (see kLooks). Whole screens to open and copy
+    // from; the palette offers none of them.
+    std::filesystem::create_directories(std::filesystem::path(outDir) / "Examples", ec);
+    std::vector<std::string> exampleNames;
+    exampleNames.reserve(std::size(kLooks));   // the entries keep pointers into it
+    for (const Look& look : kLooks)
+    {
+        exampleNames.push_back(std::string("Examples/") + look.name);
+        entries.push_back({ exampleNames.back().c_str(), exampleScreen(look), nullptr });
+    }
 
     int ok = 0, index = 0;
     for (const Entry& e : entries)
