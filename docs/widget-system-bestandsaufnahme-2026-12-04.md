@@ -444,5 +444,13 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    `hive_step_done(2030)`. Beim Welt-Zeugen auf Verdeckung, Größe mit der Entfernung, richtig herum stehendes
    Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach). Dazu einmal
    mit `WORLDLIT=1 FRAMES=240` (beleuchtete Schilder: sichtbar, im Schatten dunkler, werfen Schatten).
-2. Ein Play-Durchlauf im Spiel: Pause-Menü modal mit Pad, Welt-Widget über einer bewegten Entity, ein Knopf
-   auf einem Schild mit der Maus geklickt, einmal gepackt.
+2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
+   mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter, dessen Startszene ein Schild trägt,
+   startet es zweimal versteckt und klickt einmal neben, einmal auf das Schild. Das Schild steht im Bild,
+   die Checkbox ist nur nach dem Klick auf das Schild angehakt (238 geänderte Pixel), die Nachbarfläche
+   bleibt gleich. Bild: `docs/images/widget-342-packed-game-sign-click.png`. Die Maus kommt aus
+   `HE_GAME_POINTER=<fx>,<fy>,<down>,<up>` (`GameApplication::updateUIInput`), das nur Position und Taste
+   ersetzt und den Cursor freigibt; Eingabemodus und Treffertest sind die des Spiels.
+   Davon NICHT abgedeckt, weiter offen: Pause-Menü modal mit Pad im laufenden Spiel (kein Pad ohne Gerät),
+   ein Welt-Widget über einer bewegten Entity im Spiel, derselbe Test auf GL/D3D/Vulkan (läuft dort mit,
+   sobald CI ein Display und eine Laufzeit hat; Windows: `bootOnce` ist POSIX-only, wird übersprungen).

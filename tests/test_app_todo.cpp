@@ -690,14 +690,16 @@ namespace
     // not launch — skipped" — the same shape the no-display-server skip on
     // Linux uses, not a new kind of gap.
 #ifdef _WIN32
-    int bootOnce(const std::filesystem::path&, int, int)
+    int bootOnce(const std::filesystem::path&, int, int, const std::string& = {})
     {
         MESSAGE("bootOnce is POSIX-only (popen + kill by pid) — "
                 "needs a CreateProcess port; skipped on Windows");
         return -1;
     }
 #else
-    int bootOnce(const std::filesystem::path& exe, int frames, int timeoutSeconds)
+    // `env` is more of the same in front of the binary ("NAME=value ").
+    int bootOnce(const std::filesystem::path& exe, int frames, int timeoutSeconds,
+                 const std::string& env = {})
     {
         const std::string dir = exe.parent_path().string();
         // Redirected to a log beside the binary, so a failure leaves something to
@@ -715,7 +717,7 @@ namespace
         // would already imply it (hiddenWindowRequested), but written out it
         // survives a change to that rule and says what the test wants.
         const std::string cmd =
-            "cd " + dir + " && HE_HIDDEN_WINDOW=1 HE_EXIT_AFTER_FRAMES=" + std::to_string(frames) +
+            "cd " + dir + " && " + env + "HE_HIDDEN_WINDOW=1 HE_EXIT_AFTER_FRAMES=" + std::to_string(frames) +
             " HE_CAPTURE_FRAME=" + std::to_string(frames > 4 ? frames - 4 : 1) +
             " HE_CAPTURE_PATH=" + shot +
             " ./" + exe.filename().string() + " > " + log + " 2>&1 & echo $!";
@@ -935,4 +937,167 @@ TEST_CASE("Both app flavours actually start")
         CHECK(std::abs(corner.r - corner.b) < 24);   // grey-ish, not blue
         CHECK(std::abs(corner.g - corner.b) < 24);
     }
+}
+
+// ── A game, packed, with a widget standing in its world ─────────────────────
+// Everything about a world widget so far was shown in the editor or against a
+// world a test built in its own process. This is the other end: the exporter
+// has to carry the widget a WorldWidgetComponent names (the scene holds it as a
+// path, nothing else points at it), the shipped game has to build the plate's
+// material at run time, and a click has to go through the game's own input
+// path to the checkbox on the plate.
+#include <HorizonScene/SceneSerializer.h>
+#include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
+
+namespace
+{
+    struct Ppm { int w = 0, h = 0; std::vector<unsigned char> px; };
+    Ppm loadPpm(const std::filesystem::path& file)
+    {
+        Ppm p;
+        std::ifstream in(file, std::ios::binary);
+        std::string magic; int maxv = 0;
+        if (!(in >> magic >> p.w >> p.h >> maxv) || magic != "P6" || p.w <= 0 || p.h <= 0) return {};
+        in.get();
+        p.px.resize(static_cast<size_t>(p.w) * p.h * 3);
+        in.read(reinterpret_cast<char*>(p.px.data()), static_cast<std::streamsize>(p.px.size()));
+        return in ? p : Ppm{};
+    }
+    // At a fraction of the picture, so a Retina drawable needs no second set of numbers.
+    Rgb at(const Ppm& p, float fx, float fy)
+    {
+        const size_t i = (static_cast<size_t>(fy * p.h) * p.w + static_cast<size_t>(fx * p.w)) * 3;
+        return { p.px[i], p.px[i + 1], p.px[i + 2] };
+    }
+    int apart(const Rgb& a, const Rgb& b)
+    {
+        return std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b);
+    }
+}
+
+TEST_CASE("A packed game draws a world widget and its mouse reaches it")
+{
+#if defined(__unix__) && !defined(__APPLE__)
+    if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"))
+    {
+        MESSAGE("no display server (neither DISPLAY nor WAYLAND_DISPLAY) — skipped");
+        return;
+    }
+#endif
+    const std::filesystem::path runtimeDir = HE_TEST_GAME_RUNTIME_DIR;
+    if (!std::filesystem::is_directory(runtimeDir)) { MESSAGE("no deployed game runtime — skipped"); return; }
+
+    sweepDeadTempDirs("he_sign_project");
+    sweepDeadTempDirs("he_sign_export");
+    const auto proj = ownTempDir("he_sign_project");
+    const auto out  = ownTempDir("he_sign_export");
+    std::filesystem::remove_all(proj);
+    std::filesystem::remove_all(out);
+    std::filesystem::create_directories(proj / "UI");
+
+    // 400 x 200 pixels: a checkbox on the left half, a plain red panel on the right.
+    {
+        ContentManager cm(proj.string());
+        HE::UIWidgetTree t;
+        t.canvasWidth = 400.0f; t.canvasHeight = 200.0f;
+        const auto place = [&](int id, float x)
+        {
+            HE::UIElement& e = *t.find(id);
+            HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+            e.posX = x; e.posY = 0.0f; e.sizeX = 200.0f; e.sizeY = 200.0f;
+        };
+        const int cb = t.add(HE::UIWidgetType::CheckBox);
+        t.find(cb)->setProp("Label", HE::UIPropValue::ofString(""));
+        place(cb, 0.0f);
+        const int red = t.add(HE::UIWidgetType::Panel);
+        t.find(red)->setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+        place(red, 200.0f);
+        UIWidgetAsset asset;
+        asset.type     = HE::AssetType::Widget;
+        asset.name     = "Sign";
+        asset.path     = "UI/Sign.hasset";
+        asset.treeJson = HE::uiWidgetTreeToJson(t);
+        REQUIRE(cm.saveAsset(asset));
+    }
+
+    // The game's own camera (no authored one) stands at (0, 2, 8) and looks down
+    // -Z with 60 degrees: the plate, 4 m x 2 m and five metres in front of it on
+    // the axis, covers the middle of the 16:9 frame — x 0.31…0.69, y 0.33…0.67.
+    std::vector<uint8_t> scene;
+    {
+        HorizonWorld world;
+        const Entity sign = world.createEntity("Sign");
+        TransformComponent tc;
+        tc.position = { 0.0f, 0.0f, 3.0f };
+        world.registry().emplace_or_replace<TransformComponent>(sign, tc);
+        WorldWidgetComponent ww;
+        ww.widgetAsset    = "UI/Sign.hasset";
+        ww.offset         = { 0.0f, 1.0f, 0.0f };
+        ww.pixelsPerMetre = 100.0f;
+        ww.faceCamera     = false;
+        world.registry().emplace<WorldWidgetComponent>(sign, ww);
+        REQUIRE(SceneSerializer().saveToMemory(world, scene));
+    }
+
+    ExportSettings settings;
+    settings.gameRuntimeDir = runtimeDir;
+    settings.bundlePython   = false;
+    settings.compress       = true;
+    settings.onlyReferenced = true;      // the case that could lose the widget
+    const auto res = ProjectExporter::exportProject(proj, "SignGame", "", out, settings, scene);
+    REQUIRE_MESSAGE(res.success, res.errorMessage);
+
+    const auto exe = out / (runtimeHasEngineDir(runtimeDir) ? exportedExecutableName("SignGame", false)
+                                                             : std::string("HorizonGame"));
+    if (!std::filesystem::exists(exe)) { MESSAGE("no runnable binary for this platform — skipped"); return; }
+
+#ifdef NDEBUG
+    constexpr int kDeadline = 120;
+#else
+    constexpr int kDeadline = 600;
+#endif
+    // Two runs that differ in one thing: where the click lands. Both have the
+    // witness mouse, both end with it parked in the corner.
+    const auto run = [&](const char* where, const char* keep) -> Ppm
+    {
+        const int code = bootOnce(exe, /*frames=*/300, kDeadline,
+                                  std::string("HE_GAME_POINTER=") + where + ",200,205 ");
+        if (code == -1) return {};
+        INFO((out / "boot.log").string() << logTail(out / "boot.log"));
+        CHECK_MESSAGE(code == 0, "the game did not reach a clean exit");
+        const Ppm p = loadPpm(out / "boot.ppm");
+        std::error_code ec;
+        std::filesystem::copy_file(out / "boot.ppm", out / keep,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        return p;
+    };
+    const Ppm beside = run("0.10,0.50", "beside.ppm");
+    if (beside.px.empty()) { MESSAGE("could not launch, or no frame captured — skipped"); return; }
+    const Ppm onIt = run("0.37,0.50", "clicked.ppm");
+    REQUIRE(onIt.px.size() == beside.px.size());
+    INFO("frames: " << (out / "beside.ppm").string() << "  " << (out / "clicked.ppm").string());
+
+    // The plate is there at all: red where the panel is, not red beside it.
+    const Rgb panel = at(beside, 0.65f, 0.5f), sky = at(beside, 0.10f, 0.5f);
+    INFO("panel " << panel.r << "," << panel.g << "," << panel.b << "  beside " << sky.r << "," << sky.g << "," << sky.b);
+    CHECK_MESSAGE(panel.r > panel.g + 80, "the packed game shows no plate where the sign stands");
+    CHECK(panel.r > panel.b + 80);
+    CHECK_FALSE(sky.r > sky.g + 80);
+
+    // The click on the sign ticked the checkbox; the one beside it did not. The
+    // panel half of the same plate is the same picture in both.
+    // Every pixel of that half: the box itself is small (a checkbox does not
+    // grow with its element), about 24 pixels across at 1280 x 720.
+    int changed = 0;
+    for (int y = static_cast<int>(0.36f * onIt.h); y < static_cast<int>(0.64f * onIt.h); ++y)
+        for (int x = static_cast<int>(0.31f * onIt.w); x < static_cast<int>(0.49f * onIt.w); ++x)
+        {
+            const size_t i = (static_cast<size_t>(y) * onIt.w + x) * 3;
+            if (std::abs(beside.px[i] - onIt.px[i]) + std::abs(beside.px[i + 1] - onIt.px[i + 1]) +
+                std::abs(beside.px[i + 2] - onIt.px[i + 2]) > 60) ++changed;
+        }
+    INFO(changed << " pixels on the checkbox half differ");
+    CHECK_MESSAGE(changed >= 60, "the click on the sign changed nothing on it");
+    CHECK(apart(at(onIt, 0.65f, 0.5f), panel) < 24);
 }

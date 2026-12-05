@@ -74,6 +74,8 @@
 #include <Types/UUID.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>                // the host services a Ctx carries (see g_host)
 #include <unordered_set>
@@ -2417,7 +2419,7 @@ void GameApplication::updateUIInput()
 
 	SDL_Window* const primary = window() ? window()->GetNativeWindow() : nullptr;
 	float mx = 0.0f, my = 0.0f;
-	const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
+	SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
 
 	// ── Which window are those coordinates in? ───────────────────────────────
 	// SDL_GetMouseState reports relative to the window the mouse is OVER, so
@@ -2446,6 +2448,28 @@ void GameApplication::updateUIInput()
 	}
 	const float sx = ww > 0 ? static_cast<float>(pw) / ww : 1.0f;
 	const float sy = wh > 0 ? static_cast<float>(ph) / wh : 1.0f;
+
+	// HE_GAME_POINTER=<fx>,<fy>,<down>,<up>: a witness mouse for a run nobody sits at (a hidden window has
+	// none). The cursor is shown, as a game's own menu would have it, and rests at that fraction of the
+	// window; the left button goes down on frame <down>, up on frame <up>, and two frames later the mouse
+	// is off in the corner, so what the click left behind is not mixed with a hover. Only the raw mouse is
+	// replaced: capture, input mode and the hit test below are the game's own.
+	struct WitnessPointer { bool on = false; float fx = 0.0f, fy = 0.0f; int down = 0, up = 0; };
+	static const WitnessPointer s_witness = [] {
+		WitnessPointer p;
+		const char* e = std::getenv("HE_GAME_POINTER");
+		p.on = e && std::sscanf(e, "%f,%f,%d,%d", &p.fx, &p.fy, &p.down, &p.up) == 4;
+		return p;
+	}();
+	if (s_witness.on)
+	{
+		if (m_mouseCaptured) setMouseCaptured(false);
+		const int  frame = static_cast<int>(m_frameIndex);
+		const bool away  = frame >= s_witness.up + 2;
+		mx = away ? 0.0f : s_witness.fx * ww;
+		my = away ? 0.0f : s_witness.fy * wh;
+		buttons = frame >= s_witness.down && frame < s_witness.up ? SDL_BUTTON_LMASK : 0;
+	}
 
 	// The system scaling, asked fresh every frame rather than watched for
 	// SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: it is one cheap call, and it is
