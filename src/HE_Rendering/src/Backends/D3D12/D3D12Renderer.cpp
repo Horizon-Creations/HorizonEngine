@@ -4957,6 +4957,7 @@ float2 main(In i) : SV_Target
     // UI material root signature (D3D12MaterialRootSignature.h). Keyed by fragment hash; null = cached failure, plain quad.
     ComPtr<ID3D12RootSignature> m_uiMatRootSig;
     std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> m_uiMaterialPSOs;
+    std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
     // The UI pass's own HeLighting: m_matLightCB is the scene draws' and upload memory is read at execute time.
     ComPtr<ID3D12Resource> m_uiMatLightCB[k_frameCount]; uint8_t* m_uiMatLightPtr[k_frameCount]{};
     // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
@@ -6845,14 +6846,13 @@ float2 main(In i) : SV_Target
     ID3D12PipelineState* uiMaterialPSO(const HE::UUID& materialId, ContentManager& cm)
     {
         uint64_t hash = 0;
-        std::string frag;
-        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, frag)) return nullptr;
+        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, m_uiMatFrag)) return nullptr;
         if (auto it = m_uiMaterialPSOs.find(hash); it != m_uiMaterialPSOs.end()) return it->second.Get();
         ComPtr<ID3D12PipelineState>& pso = m_uiMaterialPSOs[hash]; // success or failure: no retry per frame
         ComPtr<ID3DBlob> vs, ps;
         if (!HE::d3dui::compile(m_matShaderLib,
                 HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D12),
-                hash, frag, "D3D12Renderer", vs, ps))
+                hash, m_uiMatFrag, "D3D12Renderer", vs, ps))
             return nullptr;
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = uiPsoDesc(m_uiMatRootSig.Get(), vs.Get(), ps.Get());
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))

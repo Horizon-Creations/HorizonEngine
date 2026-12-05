@@ -1529,6 +1529,7 @@ struct D3D11RendererImpl
     // Keyed by fragment hash; a null vs is a cached failure and the quad draws plain.
     struct UIMatShaders { ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; };
     std::unordered_map<uint64_t, UIMatShaders> m_uiMaterialShaders;
+    std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
     // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
     struct UIMatEntry
     {
@@ -6102,15 +6103,14 @@ struct D3D11RendererImpl
     const UIMatShaders* uiMaterialShaders(const HE::UUID& materialId, ContentManager& cm)
     {
         uint64_t hash = 0;
-        std::string frag;
-        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, frag)) return nullptr;
+        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, m_uiMatFrag)) return nullptr;
         if (auto it = m_uiMaterialShaders.find(hash); it != m_uiMaterialShaders.end())
             return it->second.vs ? &it->second : nullptr;
         UIMatShaders& sh = m_uiMaterialShaders[hash]; // success or failure: no retry per frame
         ComPtr<ID3DBlob> vsb, psb;
         if (!HE::d3dui::compile(m_matShaderLib,
                 HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D11),
-                hash, frag, "D3D11Renderer", vsb, psb))
+                hash, m_uiMatFrag, "D3D11Renderer", vsb, psb))
             return nullptr;
         if (FAILED(device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &sh.vs)) ||
             FAILED(device->CreatePixelShader (psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &sh.ps)))
