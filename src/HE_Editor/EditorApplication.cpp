@@ -318,6 +318,8 @@ namespace fs = std::filesystem;
 
 namespace
 {
+// HE_DUMP_UITEST=world built its scene (HE_DUMP_WORLDLIVE then changes it during the capture).
+bool s_worldPlateWitness = false;
 // ── The host half of every HE::impl::Ctx this file builds ─────────────────────
 // The editor's twin of the block in GameApplication.cpp, and deliberately the
 // same shape: what a Ctx carries that belongs to the APPLICATION rather than to
@@ -10754,7 +10756,9 @@ void EditorApplication::dumpFrameHeadless()
 			sign.faceCamera     = false;
 			reg.emplace<WorldWidgetComponent>(cube("SignCube", { 2.2f, 1.6f, -4.5f }, -40.0f), sign);
 		}
-		// The editor is not playing, so nothing else makes the instances or draws their plates.
+		// The editor is not playing, so nothing else makes the instances or draws their
+		// plates.
+		s_worldPlateWitness = true;
 		HE::syncWorldWidgets(*m_editorWorld, contentManager());
 		HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), renderer());
 	}
@@ -12114,6 +12118,30 @@ void EditorApplication::dumpFrameHeadless()
 			("EditorApplication: HE_DUMP_PANYAW/PANMOVE panned the camera by " + std::to_string(panYaw)
 			 + " deg / " + std::to_string(panMove) + " units per frame over "
 			 + std::to_string(settleFrames) + " frames").c_str());
+		settleFrames = 0;
+	}
+	// HE_DUMP_UITEST=world with HE_DUMP_WORLDLIVE=1: the bars drop to a quarter
+	// half way through the settle frames. The capture then shows a texture that
+	// was replaced under the running renderer (replaceTexture + InvalidateTexture),
+	// not the one registered before the first frame.
+	if (std::getenv("HE_DUMP_WORLDLIVE") && s_worldPlateWitness && m_editorWorld)
+	{
+		for (int i = 0; i < settleFrames; ++i)
+		{
+			if (i == settleFrames / 2)
+				for (auto [e, ww] : m_editorWorld->registry().view<WorldWidgetComponent>().each())
+				{
+					const HE::UIWidgetTree* tree = m_editorWorld->widgets().tree(ww.widgetId);
+					if (!tree) continue;
+					for (const auto& el : tree->elements)
+						if (el->name == "Bar")
+							m_editorWorld->widgets().setElementProp(ww.widgetId, el->id, "Value",
+							                                        HE::UIPropValue::ofFloat(0.25f));
+				}
+			m_editorWorld->widgets().tick(1.0f / 60.0f);   // what a running game does between the two
+			HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), r);
+			r->Render();
+		}
 		settleFrames = 0;
 	}
 	// HE_DUMP_SKINTEST: the column's upper joint bends by the step every settle frame about the joint between its halves

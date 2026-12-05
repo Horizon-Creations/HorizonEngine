@@ -67,7 +67,7 @@ namespace HE
 #endif
 		}
 
-		// UV -> Texture Sample (slot 0, the plate's own texture) -> BaseColor, its
+		// UV -> Texture Sample (the plate's own texture) -> BaseColor, its
 		// A -> Opacity; unlit, so a name plate reads the same at noon and at
 		// night, and translucent, so the widget's own transparency is the
 		// plate's shape. The editor's icon billboards are built the same way
@@ -85,6 +85,10 @@ namespace HE
 				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Translucent);
 				const int uv  = g.addNode(HE::MatNodeType::UV);
 				const int smp = g.addNode(HE::MatNodeType::TextureSample);
+				// A PROJECT texture (heTexP0), not the material's own slot: bound by UUID
+				// below, which is the only kind the backends upload again after
+				// InvalidateTexture. The path here only makes the node ask for the slot.
+				g.findNode(smp)->s = "mem://WorldWidgetPlate";
 				g.connect(uv,  0, smp, 0);   // an unconnected UV pin is the constant (0, 0)
 				g.connect(smp, 0, out, HE::kMatOutputBaseColorPin);
 				g.connect(smp, 1, out, HE::kMatOutputOpacityPin);
@@ -96,7 +100,8 @@ namespace HE
 			MaterialAsset mat;
 			mat.name                 = "WorldWidgetPlate" + std::to_string(index);
 			mat.path                 = "mem://" + mat.name + "_material";
-			mat.textureIds           = { texture };
+			mat.graphTexturePaths    = { "mem://WorldWidgetPlate" + std::to_string(index) + "_tex" };
+			mat.graphTextureIds      = { texture };
 			mat.doubleSided          = true;   // a sign that keeps its entity's rotation is seen from behind too
 			mat.nodeGraphJson        = s_json;
 			mat.customShaderFragGlsl = s_frag;
@@ -127,7 +132,9 @@ namespace HE
 				}
 			}
 			std::vector<std::vector<std::uint8_t>> mips;
+#ifdef HE_BACKEND_SOFTWARE   // without it nothing is ever rasterized, and the symbol is not linked
 			HE::sw::buildMipChain(px.data(), static_cast<int>(w), static_cast<int>(h), mips);
+#endif
 
 			TextureAsset tex;
 			tex.width = w; tex.height = h; tex.channels = 4;
@@ -178,6 +185,9 @@ namespace HE
 
 			Plate& p = plateFor(&wm, c.widgetId);
 			p.lastUse = s_tick;
+			// Another ContentManager (a project switch, a test of its own) knows nothing of this slot.
+			if (!(p.texture == HE::UUID{}) && (!content.getTexture(p.texture) || !content.getMaterial(p.material)))
+			{ p.texture = p.material = HE::UUID{}; p.quads.clear(); }
 			if (p.animated || p.w != w || p.h != h || p.quads != quads)
 			{
 				IRenderer* cpu = cpuRasterizer(content);

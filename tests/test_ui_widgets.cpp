@@ -20151,8 +20151,8 @@ TEST_CASE("World widgets: the plate is a quad in the scene showing the widget, a
     CHECK(mat->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Translucent));
     CHECK(mat->doubleSided);
     CHECK_FALSE(mat->customShaderFragGlsl.empty());
-    REQUIRE(mat->textureIds.size() == 1);
-    const HE::UUID texId = mat->textureIds[0];
+    REQUIRE(mat->graphTextureIds.size() == 1);   // by UUID: the only binding a backend uploads again
+    const HE::UUID texId = mat->graphTextureIds[0];
     // The corner pixel of the texture's FIRST row, which is the widget's bottom left.
     const auto corner = [&]() -> glm::ivec4
     {
