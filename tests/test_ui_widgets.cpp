@@ -20952,3 +20952,99 @@ TEST_CASE("Carousel: its children are pages, turned by the arrows, the dots, a s
     wide.processPointer(800.0f, 300.0f, 780.0f, 100.0f, false, true);
     CHECK(widePage() == 1);
 }
+
+TEST_CASE("Material parameters on an element: applied when the widget is created, the material itself untouched")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    // A material with two parameters. No graph: the shader text only has to be
+    // the same on the instance, which is what "one pipeline" means.
+    const char* matPath = "mem://mats/ui-glow.hasset";
+    MaterialAsset master;
+    master.type = HE::AssetType::Material;
+    master.name = "UI Glow";
+    master.path = matPath;
+    master.customShaderFragGlsl = "// shader";
+    master.graphParamNames = { "Glow", "Speed" };
+    master.shaderParamData = { 0.1f, 0.2f, 0.3f, 0.4f,   5.0f, 0.0f, 0.0f, 0.0f };
+    const HE::UUID masterId = cm.registerMaterial(std::move(master));
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto panel = [&](float y)
+    {
+        const int id = t.add(HE::UIWidgetType::Panel);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 100.0f; e.sizeY = 50.0f;
+        e.material = matPath;
+        return id;
+    };
+    const int plain = panel(0.0f), a = panel(100.0f), b = panel(200.0f), c = panel(300.0f);
+    t.find(a)->materialParams = { { "Glow", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+    t.find(b)->materialParams = { { "Glow", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+    // A different value, and a name the material does not have: carried, ignored.
+    t.find(c)->materialParams = { { "Glow", { 9.0f, 0.0f, 0.0f, 0.0f } }, { "Nope", { 7.0f, 0.0f, 0.0f, 0.0f } } };
+
+    // Saved with the widget; nothing is written for an element that has none.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    REQUIRE(back.find(a)->materialParams.size() == 1);
+    CHECK(back.find(a)->materialParams[0].name == "Glow");
+    CHECK(back.find(a)->materialParams[0].value[2] == doctest::Approx(3.0f));
+    CHECK(back.find(c)->materialParams.size() == 2);
+    CHECK(back.find(plain)->materialParams.empty());
+    {
+        HE::UIWidgetTree bare;
+        bare.add(HE::UIWidgetType::Panel);
+        CHECK(HE::uiWidgetTreeToJson(bare).find("materialParams") == std::string::npos);
+    }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    auto materialAt = [&](float y)
+    {
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.position.y == doctest::Approx(y) && o.materialAssetId != HE::UUID{})
+                return o.materialAssetId;
+        return HE::UUID{};
+    };
+    const HE::UUID mPlain = materialAt(0.0f), mA = materialAt(100.0f),
+                   mB = materialAt(200.0f), mC = materialAt(300.0f);
+    // No values of its own: the material itself. With values: an instance, one
+    // per distinct set, shared by the elements that say the same.
+    CHECK(mPlain == masterId);
+    REQUIRE(mA != HE::UUID{});
+    CHECK(mA != masterId);
+    CHECK(mA == mB);
+    CHECK(mC != masterId);
+    CHECK(mC != mA);
+
+    float v[4] = {};
+    REQUIRE(cm.getMaterialParam(mA, "Glow", v));
+    CHECK(v[0] == doctest::Approx(1.0f)); CHECK(v[3] == doctest::Approx(4.0f));
+    REQUIRE(cm.getMaterialParam(mA, "Speed", v));           // not set on the element: the material's
+    CHECK(v[0] == doctest::Approx(5.0f));
+    REQUIRE(cm.getMaterialParam(mC, "Glow", v));
+    CHECK(v[0] == doctest::Approx(9.0f));
+    REQUIRE(cm.getMaterialParam(masterId, "Glow", v));      // the asset is as it was
+    CHECK(v[0] == doctest::Approx(0.1f));
+    CHECK(cm.getMaterial(mA)->customShaderFragGlsl == cm.getMaterial(masterId)->customShaderFragGlsl);
+
+    // The material edited afterwards: what the element did not set follows,
+    // what it set stays.
+    const float speed[4] = { 8.0f, 0.0f, 0.0f, 0.0f }, glow[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+    REQUIRE(cm.setMaterialParam(masterId, "Speed", speed, 4));
+    REQUIRE(cm.setMaterialParam(masterId, "Glow", glow, 4));
+    cm.syncMaterialInstancesOf(matPath);
+    REQUIRE(cm.getMaterialParam(mA, "Speed", v));
+    CHECK(v[0] == doctest::Approx(8.0f));
+    REQUIRE(cm.getMaterialParam(mA, "Glow", v));
+    CHECK(v[0] == doctest::Approx(1.0f));
+}

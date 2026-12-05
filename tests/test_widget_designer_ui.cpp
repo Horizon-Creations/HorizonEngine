@@ -2682,6 +2682,79 @@ TEST_CASE("ui shot: widget designer — the canvas is the renderer's picture of 
 	std::filesystem::remove_all(root, ec);
 }
 
+// A material's parameters are rows of the element that uses it: the material's
+// own values until one is changed, and then the element's. The canvas draws the
+// element with the instance that holds its values, like the runtime will.
+TEST_CASE("ui shot: widget designer — a material's parameters are rows of the element")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "matparams";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const char* matPath = "mem://mats/designer-glow.hasset";
+	MaterialAsset mat;
+	mat.type = HE::AssetType::Material;
+	mat.name = "Glow";
+	mat.path = matPath;
+	mat.customShaderFragGlsl = "// shader";
+	mat.graphParamNames = { "Glow Color", "Strength", "Pulse", "Offset" };
+	mat.graphParamTypes = { uint8_t(HE::MatParamKind::Color), uint8_t(HE::MatParamKind::Float),
+	                        uint8_t(HE::MatParamKind::Bool),  uint8_t(HE::MatParamKind::Vec2) };
+	mat.graphParamMinMax = { 0.0f, 0.0f,  0.0f, 2.0f,  0.0f, 0.0f,  0.0f, 0.0f };
+	mat.shaderParamData = { 0.2f, 0.6f, 1.0f, 1.0f,   0.5f, 0, 0, 0,   1.0f, 0, 0, 0,   4.0f, 8.0f, 0, 0 };
+	const HE::UUID matId = cm.registerMaterial(std::move(mat));
+
+	HE::UIWidgetTree page = samplePage();
+	HE::UIElement* start = nullptr;
+	for (auto& ep : page.elements) if (ep && ep->name == "Start") start = ep.get();
+	REQUIRE(start);
+	start->material = matPath;
+	start->materialParams = { { "Strength", { 1.5f, 0.0f, 0.0f, 0.0f } } };
+	const int startId = start->id;
+
+	UIWidgetAsset asset;
+	asset.name = "MatParams"; asset.path = "UI/MatParams.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "MatParams.hasset").string() };
+	d.shoot("widget-designer-matparams-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn" + std::to_string(startId))));
+	d.frame(false);
+	REQUIRE(d.openSection("Material"));
+	const he_ui::Image img = d.shoot("widget-designer-material-params");
+	REQUIRE(img.valid());
+
+	// The canvas drew the button with an instance of the material that holds
+	// the element's Strength, and left the material as it was.
+	HE::UUID drawn{};
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (q.materialAssetId != HE::UUID{}) drawn = q.materialAssetId;
+	REQUIRE(drawn != HE::UUID{});
+	CHECK(drawn != matId);
+	float v[4] = {};
+	REQUIRE(cm.getMaterialParam(drawn, "Strength", v));
+	CHECK(v[0] == doctest::Approx(1.5f));
+	REQUIRE(cm.getMaterialParam(matId, "Strength", v));
+	CHECK(v[0] == doctest::Approx(0.5f));
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
 // A Carousel and a Toast on the canvas. The carousel draws its arrows and dots
 // from a page count the LAYOUT pass caches, so the designer must come out with
 // the runtime's quads for it; the toast shows nothing until a message comes,

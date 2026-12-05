@@ -310,7 +310,42 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 		}
 	}
 	// Material path → UUID, which the caller keeps beside the element.
-	if (!e.material.empty()) return content.loadAsset(e.material);
+	if (!e.material.empty())
+	{
+		const HE::UUID base = content.loadAsset(e.material);
+		if (e.materialParams.empty() || base == HE::UUID{}) return base;
+		// The element's own parameter values: an in-memory INSTANCE of the
+		// material that holds them. An instance and not a copy, so it has the
+		// parent's shader (one pipeline for all of them) and follows the parent
+		// when that is edited. Found by its path, which is the material plus
+		// the values — two elements that say the same share one.
+		// shortcut: one instance per distinct set of values, never freed (like
+		// the state-effect materials below), so dragging a value in the
+		// designer leaves one per step until the editor closes; free unused
+		// ones if that ever shows up in memory.
+		std::vector<const HE::UIElement::MaterialParam*> ps;
+		for (const auto& p : e.materialParams) ps.push_back(&p);
+		std::sort(ps.begin(), ps.end(), [](const auto* a, const auto* b) { return a->name < b->name; });
+		std::string key = e.material;
+		for (const auto* p : ps)
+		{
+			key += '|'; key += p->name;
+			key.append(reinterpret_cast<const char*>(p->value), sizeof(p->value));
+		}
+		const std::string path = "mem://ui-material-params/" + std::to_string(std::hash<std::string>{}(key))
+		                       + "-" + std::to_string(key.size());
+		if (const HE::UUID known = content.idForPath(path); known != HE::UUID{}) return known;
+		MaterialAsset a;
+		a.type               = HE::AssetType::Material;
+		a.name               = "UI Material Parameters";
+		a.path               = path;
+		a.parentMaterialPath = e.material;
+		for (const auto* p : ps) a.instanceOverriddenParams.push_back(p->name);
+		const HE::UUID id = content.registerMaterial(std::move(a));
+		content.syncMaterialInstance(id);
+		for (const auto* p : ps) content.setMaterialParam(id, p->name, p->value, 4);
+		return id;
+	}
 
 	// No material of its own: the one its state effects need (glow, sheen —
 	// light drawn over it, see uiEmitElement), built here the first time

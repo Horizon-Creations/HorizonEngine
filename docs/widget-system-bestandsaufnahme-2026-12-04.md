@@ -509,3 +509,20 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    (`UIEditorPanel.cpp`, nach den Griffen gezeichnet, auch für Kinder einer Box). Bild:
    `docs/images/widget-342-designer-pivot.png`. Nur Anzeige; den Pivot mit der Maus zu ziehen ist nicht
    gebaut (vom Owner nicht gewählt).
+5. Material-Parameter je Element, erledigt (05.12.2026, Wunsch des Owners): `UIElement::materialParams`
+   (Name → 4 Floats), gespeichert als `"materialParams"` nur wenn nicht leer (`UIWidgetTree.cpp`).
+   `WidgetManager::resolveElementAssets` legt dafür einmal eine Material-Instanz im Speicher an
+   (`mem://ui-material-params/<hash>`, Parent = das Material des Elements, gleicher Shader, gleiche
+   Pipeline); gleiche Werte teilen sich eine Instanz, das Material-Asset bleibt unberührt. Im Designer:
+   Details → Material → „Parameters (this element)" (`drawMaterialParams` in `UIEditorPanel.cpp`), eine
+   Zeile je Graph-Parameter, „Use Material's Value" nimmt die Überschreibung zurück. Bild:
+   `docs/images/widget-342-designer-material-params.png`.
+   Geprüft: `test_ui_widgets` (letzter Fall) und der Designer-Shot-Test, `ctest -j4` 419/419, Hilfe-Audit 0.
+   Nicht geprüft: von Hand im laufenden Editor, echtes Graph-Material mit UI-Shader auf Metal, gepacktes
+   Spiel, GL/D3D/Vulkan. Grenzen: Instanzen werden nie freigegeben (ein Slider-Zug im Designer hinterlässt
+   eine je Schritt, bis der Editor schließt; `shortcut:`-Kommentar an der Stelle); ein `setMaterialParam`
+   auf das geteilte Material ändert einen vom Element überschriebenen Parameter nicht mehr.
+6. Designer-Bedienung, nur gesichtet (nichts gebaut): es fehlen Pfeiltasten-Schubsen der Auswahl,
+   „Wrap in <Container>", Rechtsklick-Menü auf der Leinwand (rechte Taste schwenkt), Ausblenden/Sperren je
+   Hierarchie-Zeile, Suche in der Hierarchie, Elementtyp ändern, Ausprobieren ohne Play. Vorschlag an den
+   Owner: zuerst Schubsen + Wrap in + Ausblenden/Sperren.

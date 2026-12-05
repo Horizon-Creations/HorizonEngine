@@ -1395,6 +1395,82 @@ void drawBoundColor(const char* label, UIElement& n, glm::vec4& c, bool& edit, b
 	EditorWidgets::helpForLabel(label);
 }
 
+// ── The material's parameters, for this element ──────────────────────────────
+// One row per parameter the element's material exposes, showing the material's
+// own value until it is changed here. A changed value is the ELEMENT's
+// (UIElement::materialParams): saved with the widget and applied when the
+// widget is created, so a fixed value needs no Set Material Param in a graph
+// and the material asset itself is not touched.
+void drawMaterialParams(const AppContext& ctx, UIElement& n, bool& edit, bool& committed)
+{
+	HE::Ed::Help::Scope helpScope("UI Widget");
+	if (n.material.empty() || !ctx.contentManager) return;
+	const MaterialAsset* mat = ctx.contentManager->getMaterial(ctx.contentManager->loadAsset(n.material));
+	if (!mat || mat->graphParamNames.empty()) return;
+
+	EditorWidgets::subHeading("Parameters (this element)");
+	int resetAt = -1;   // erased after the loop: the rows index into the list
+	for (size_t i = 0; i < mat->graphParamNames.size(); ++i)
+	{
+		const std::string& nm = mat->graphParamNames[i];
+		if (nm.empty()) continue;
+		const HE::MatParamKind kind = i < mat->graphParamTypes.size()
+			? static_cast<HE::MatParamKind>(mat->graphParamTypes[i]) : HE::MatParamKind::Float;
+		int own = -1;
+		for (size_t j = 0; j < n.materialParams.size(); ++j)
+			if (n.materialParams[j].name == nm) { own = static_cast<int>(j); break; }
+		float val[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		for (int k = 0; k < 4; ++k)
+			val[k] = own >= 0 ? n.materialParams[static_cast<size_t>(own)].value[k]
+			       : (i * 4 + static_cast<size_t>(k) < mat->shaderParamData.size()
+			              ? mat->shaderParamData[i * 4 + static_cast<size_t>(k)] : 0.0f);
+		// The range the graph gave the parameter: a slider where it has one.
+		const float lo = i * 2 + 1 < mat->graphParamMinMax.size() ? mat->graphParamMinMax[i * 2] : 0.0f;
+		const float hi = i * 2 + 1 < mat->graphParamMinMax.size() ? mat->graphParamMinMax[i * 2 + 1] : 0.0f;
+
+		ImGui::PushID(static_cast<int>(i));
+		bool changed = false;
+		switch (kind)
+		{
+		case HE::MatParamKind::Color: changed = EditorWidgets::Row::colorEdit4(nm.c_str(), val); break;
+		case HE::MatParamKind::Vec2:  changed = EditorWidgets::Row::dragFloat2(nm.c_str(), val, 0.01f); break;
+		case HE::MatParamKind::Vec4:  changed = EditorWidgets::Row::dragFloat4(nm.c_str(), val, 0.01f); break;
+		case HE::MatParamKind::Bool:
+		{
+			bool b = val[0] > 0.5f;
+			if (EditorWidgets::checkbox(nm.c_str(), &b)) { val[0] = b ? 1.0f : 0.0f; changed = committed = true; }
+			break;
+		}
+		default:
+			changed = lo < hi ? EditorWidgets::Row::sliderFloat(nm.c_str(), val, lo, hi)
+			                  : EditorWidgets::Row::dragFloat(nm.c_str(), val, 0.01f);
+			break;
+		}
+		committed |= ImGui::IsItemDeactivatedAfterEdit();
+		if (i < mat->graphParamTooltips.size() && !mat->graphParamTooltips[i].empty() &&
+		    ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+			ImGui::SetTooltip("%s", mat->graphParamTooltips[i].c_str());
+		if (changed)
+		{
+			if (own < 0)
+			{
+				n.materialParams.push_back({ nm, {} });
+				own = static_cast<int>(n.materialParams.size()) - 1;
+			}
+			std::copy(val, val + 4, n.materialParams[static_cast<size_t>(own)].value);
+			edit = true;
+		}
+		// Only on a row that IS the element's: the way back to the material's value.
+		else if (own >= 0 && EditorWidgets::smallButton("Use Material's Value")) resetAt = own;
+		ImGui::PopID();
+	}
+	if (resetAt >= 0)
+	{
+		n.materialParams.erase(n.materialParams.begin() + resetAt);
+		committed = true;
+	}
+}
+
 // ── Surface style ("Schicht 0", docs/he-apps-plan.md D5) ─────────────────────
 // Rounding, border and gradient live on the BASE, not in any type's property
 // table, so the generic loop below never saw them and until now they could only
@@ -2747,7 +2823,8 @@ void drawDetails(State& st, AppContext& ctx)
 	// Material slot (only types that expose one — text runs have no quad).
 	// Folded: a material replaces everything above it, which is the exception.
 	if (n->hasMaterialSlot())
-		if (DetailSection materialSection("Material", false); materialSection.open)
+		// …but open once there IS one: its parameters are rows to work with.
+		if (DetailSection materialSection("Material", !n->material.empty()); materialSection.open)
 		{
 			committed |= assetSlot(ctx, "Material", n->material,
 			                       HE::AssetType::Material, "mat", &isUiDomainMaterial);
@@ -2755,6 +2832,7 @@ void drawDetails(State& st, AppContext& ctx)
 			if (!n->material.empty() && !isUiDomainMaterial(ctx, n->material))
 				ImGui::TextColored(ImVec4(0.86f, 0.48f, 0.12f, 1.0f),
 					"This is a Surface material: it will not draw correctly here.");
+			drawMaterialParams(ctx, *n, edit, committed);
 		}
 
 	// What the element does when hovered, pressed, focused or disabled

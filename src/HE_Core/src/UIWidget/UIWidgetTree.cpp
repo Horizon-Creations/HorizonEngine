@@ -2356,6 +2356,15 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         o["anchorMax"] = { e.anchorMaxX, e.anchorMaxY };
     }
     if (!e.material.empty()) o["material"] = e.material;
+    // Only once there are any, so a widget saved before this existed is the
+    // same bytes after a load and a save.
+    if (!e.materialParams.empty())
+    {
+        nlohmann::json ps = nlohmann::json::object();
+        for (const UIElement::MaterialParam& p : e.materialParams)
+            ps[p.name] = { p.value[0], p.value[1], p.value[2], p.value[3] };
+        o["materialParams"] = std::move(ps);
+    }
     if (!e.texture.empty())  o["texture"]  = e.texture;
     if (!e.font.empty())     o["font"]     = e.font;
     if (!e.hitTestable)      o["hitTestable"] = false;
@@ -2531,6 +2540,15 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->layer    = o.value("layer", 0);
     e->visible  = o.value("visible", true);
     e->material = o.value("material", std::string());
+    if (const auto ps = o.find("materialParams"); ps != o.end() && ps->is_object())
+        for (auto it = ps->begin(); it != ps->end(); ++it)
+        {
+            UIElement::MaterialParam p; p.name = it.key();
+            if (it.value().is_array())
+                for (size_t k = 0; k < 4 && k < it.value().size(); ++k)
+                    if (it.value()[k].is_number()) p.value[k] = it.value()[k].get<float>();
+            e->materialParams.push_back(std::move(p));
+        }
     e->texture  = o.value("texture", std::string());
     e->font     = o.value("font", std::string());
     e->hitTestable   = o.value("hitTestable", true);

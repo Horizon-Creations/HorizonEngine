@@ -8038,6 +8038,10 @@ namespace
 	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
 	  "Down change the value then, and Left and Right move the focus on.",
 	  "", "ui#designer" },
+	{ "UI Widget/Use Material's Value", "",
+	  "Drops this element's own value for the parameter: it shows the "
+	  "material's value again and follows it when the material changes.",
+	  "", "ui#designer" },
 	{ "UI Palette/Carousel", "",
 	  "Pages shown one at a time and turned: its children are the pages. An "
 	  "arrow on either side, a row of dots underneath (click one to jump), a "

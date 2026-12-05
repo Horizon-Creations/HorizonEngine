@@ -794,6 +794,14 @@ public:
     // Optional node-graph material on the quad (empty = solid color). Shared
     // storage; only types with hasMaterialSlot() expose it in the editor.
     std::string material;
+    // Values for the material's parameters that belong to THIS element, by the
+    // parameter's name. Authored in the designer and applied once, when the
+    // material is resolved: the element then draws with an in-memory instance
+    // of the material (same shader) that holds them, so a fixed value needs no
+    // Set Material Param in a graph, and two elements can share one material
+    // and differ. A name the material does not have is carried and ignored.
+    struct MaterialParam { std::string name; float value[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; };
+    std::vector<MaterialParam> materialParams;
 
     // Optional Texture asset (content-relative path) drawn on the quad, tinted
     // by the element's own colour. Shared storage like `material`; only types
@@ -1115,6 +1123,7 @@ protected:
         dst.anchorMinX = anchorMinX; dst.anchorMinY = anchorMinY;
         dst.anchorMaxX = anchorMaxX; dst.anchorMaxY = anchorMaxY;
         dst.layer = layer; dst.visible = visible; dst.material = material;
+        dst.materialParams = materialParams;
         dst.minSizeX = minSizeX; dst.minSizeY = minSizeY;
         dst.maxSizeX = maxSizeX; dst.maxSizeY = maxSizeY;
         dst.renderOpacity = renderOpacity; dst.transition = transition;
