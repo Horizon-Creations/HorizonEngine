@@ -442,7 +442,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
 `APPDATA` je Lauf. Treiber: `scripts/he_shot.py` (neu `HE_SHOT_EDITOR`; ohne `sips` über Pillow, bei
 umgebogenem `APPDATA` braucht Python `PYTHONUSERBASE`), Argumente wie in den Mac-Nachträgen. Designer-Paar:
 Scratch-Projekt mit `"appProject"` im `.heproj`, `HE_DUMP_UI`/`_TRIGGER` mit neuem Wort `click`
-(`EditorUiShot.cpp`), RHI OpenGL. Bilder `docs/images/widget-342-<Zeuge>-<backend>.png`, alle angesehen.
+(`EditorUiShot.cpp`). Rezepte: `scripts/widget-342-witness/`. Bilder `docs/images/widget-342-<Zeuge>-<backend>.png`, alle angesehen.
 
 | Zeuge | D3D11 / D3D12 / Vulkan | OpenGL / Software |
 |---|---|---|
@@ -452,24 +452,27 @@ Scratch-Projekt mit `"appProject"` im `.heproj`, `HE_DUMP_UI`/`_TRIGGER` mit neu
 | `effects`: Material auf ProgressBar/Slider/CheckBox, vier Vorlagen, Glow/Sweep, radialer Balken | **FEHLER** | gesehen |
 | `materials` | **FEHLER: alle Kacheln weiß** | gesehen |
 | `look-neon` | **FEHLER: Knöpfe weiß** | gesehen |
-| `designer-game-project` / `-app-project` (nur OpenGL) | nicht aufgenommen | Spiel: kein Theme-Knopf, keine Theme-Sektion; App: beides |
+| `designer-game-project` / `-app-project` | gesehen: Spiel ohne Theme-Knopf („Preview" in der Leiste) und Theme-Sektion, App mit beidem | OpenGL ebenso; Software nicht aufgenommen |
 
 **Befund, nicht behoben (an die Queen gemeldet):** UI-Materialien werden auf D3D11, D3D12 und Vulkan nicht
 gezeichnet. Deren UI-Pass liest `UIRenderObject::materialAssetId` nie (Schleifen `D3D11Renderer.cpp:7676`,
 `D3D12Renderer.cpp:6912`, `VulkanRenderer.cpp:20920`; nur OpenGL und Metal haben den Pfad). Folge: Material
 auf Elementen und Vorlagen unsichtbar, radialer Fortschritt voll, und das erzeugte Effekt-Quad liegt als
 **deckende graue/weiße Fläche über dem Element**. Der Hauptblock des Themas geht damit auf drei von fünf
-Backends nicht. FRAMES=300 ändert nichts (D3D11 geprüft). Ob die Lücke älter als das Thema ist: vermutlich
-(`git log -S` zeigt `obj.materialAssetId` nie in diesen drei Dateien), nicht per Alt-Build belegt.
+Backends nicht. FRAMES=300 ändert nichts (D3D11 geprüft). Die Lücke ist älter als das Thema: auch auf
+`origin/release/0.8.0` liest keine der drei UI-Schleifen `materialAssetId` (im Quelltext geprüft, kein
+Alt-Build). Der Themen-Auftrag schließt „neue Backend-Renderpfade" aus und setzt einen Material-Bind im
+UI-Pass voraus, den es hier nicht gibt: **Entscheidung des Owners offen**.
 
 Nebenbefund: `restoreOpenTabs` stellt die Tabs her, aber der gespeicherte aktive Tab geht verloren (die
 Tab-Leiste wählt „Viewport"), darum der `click`. Nicht gesehen: Metal (kein Windows), Separator außerhalb der
-Bausteine, ContextMenu, vertikaler/gerasterter Slider, SafeArea außer dem Designer-Rahmen, Ton, Welt-Widgets
+Bausteine, ContextMenu, der „Theme"-Eintrag im Neu-Menü, vertikaler/gerasterter Slider, SafeArea außer dem Designer-Rahmen, Ton, Welt-Widgets
 im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist im Bild grau (GPU-Textur).
 
 **Nächste Schritte:**
-1. UI-Material-Pipeline im UI-Pass von D3D11, D3D12 und Vulkan bauen (Vorbild `OpenGLRenderer.cpp:8835`),
-   danach `bash`-Reihe `effects`, `materials`, `look UILOOK=Neon` auf den drei Backends neu ansehen.
+1. Owner entscheidet; wenn ja: UI-Material-Pipeline im UI-Pass von D3D11, D3D12 und Vulkan bauen (Vorbild
+   `OpenGLRenderer.cpp:8835`), danach `effects`, `materials`, `look-neon` auf den drei Backends neu ansehen
+   (`scripts/widget-342-witness/shots.sh "D3D11 D3D12 Vulkan"`).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
    mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
    (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
@@ -664,9 +667,8 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
      `tests/main.cpp` legt `TMPDIR`/`TMP`/`TEMP` jetzt beim Start an; mit gelöschtem Ordner grün.
    Geprüft: `test_ui_widgets` + `test_widget_designer_ui` 507/507, `ctest -j4` 419/419, Audit 0.
    Der Typen-Test zu Text Align überspringt Typen, die ohne Inhalt keinen Text zeichnen.
-   Offen: die Bedienung von Hand im laufenden Editor, und Schritt 25 (Windows, NN-WS03):
-   `hive_dispatch` lehnte ihn ab („Topic 342 is in wave 5; wave 2 is not done yet (#232, #326, #329,
-   #330)"), das ist die Sperre des Release-Plans und Sache des Owners.
+   Offen: die Bedienung von Hand im laufenden Editor. Schritt 25 (Windows) ist inzwischen gelaufen,
+   siehe „Nachtrag Schritt 25 (Windows, NN-WS03)".
 10. Designer-Bedienung, zwölf Punkte (05.12.2026). Überholt aus Punkt 9: „Pipeline-Cache wächst
     um eine je Wert" gilt nicht mehr.
     * Glow/Sheen sind Material-PARAMETER (`uiStateEffectMaterialParams`, `UIEffectMaterials.cpp`):
