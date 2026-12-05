@@ -454,7 +454,8 @@ Scratch-Projekt mit `"appProject"` im `.heproj`, `HE_DUMP_UI`/`_TRIGGER` mit neu
 | `look-neon` | **FEHLER: Knöpfe weiß** | gesehen |
 | `designer-game-project` / `-app-project` | gesehen: Spiel ohne Theme-Knopf („Preview" in der Leiste) und Theme-Sektion, App mit beidem | OpenGL ebenso; Software nicht aufgenommen |
 
-**Befund, nicht behoben (an die Queen gemeldet):** UI-Materialien werden auf D3D11, D3D12 und Vulkan nicht
+**Befund (an die Queen gemeldet; behoben, Punkte 12 und 13 unten, Bilder und die drei FEHLER-Zeilen der Tabelle
+sind damit überholt):** UI-Materialien wurden auf D3D11, D3D12 und Vulkan nicht
 gezeichnet. Deren UI-Pass liest `UIRenderObject::materialAssetId` nie (Schleifen `D3D11Renderer.cpp:7676`,
 `D3D12Renderer.cpp:6912`, `VulkanRenderer.cpp:20920`; nur OpenGL und Metal haben den Pfad). Folge: Material
 auf Elementen und Vorlagen unsichtbar, radialer Fortschritt voll, und das erzeugte Effekt-Quad liegt als
@@ -470,13 +471,8 @@ Bausteine, ContextMenu, der „Theme"-Eintrag im Neu-Menü, vertikaler/gerastert
 im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist im Bild grau (GPU-Textur).
 
 **Nächste Schritte:**
-1. Owner hat entschieden (05.12.2026): wird behoben. **Vulkan ist erledigt**, siehe Punkt 12 unten.
-   Offen: dasselbe im UI-Pass von D3D11 und D3D12, im Hive als Schritt 26 (Id 2034) geplant. Das
-   Losschicken an NN-WS03 hat der Release-Plan abgelehnt (Thema 342 ist Welle 5, Welle 2 offen: #232,
-   #326, #329, #330), Post 3158; nicht umgangen. Der Schritt lässt den Backdrop auf D3D aus (Vorbild
-   dafür: `snapshotBackdrop` in `VulkanRenderer.cpp`). Vorbild für die Quads: `VulkanRenderer.cpp`,
-   `GetOrBuildUIMaterialPipeline` + `drawMaterialQuad` in `runUIPass`. Danach `effects`, `materials`,
-   `look-neon` auf allen drei neu ansehen (`scripts/widget-342-witness/shots.sh "D3D11 D3D12 Vulkan"`).
+1. Owner hat entschieden (05.12.2026): wird behoben. Erledigt auf Vulkan (Punkt 12) und auf D3D11/D3D12
+   (Punkt 13, 06.12.2026). Offen ist nur der Backdrop auf D3D (Schritt 27).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
    mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
    (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
@@ -752,3 +748,32 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     D3D11/D3D12: der Backdrop ist Schritt 27 (Id 2035, Vorbild `snapshotBackdrop`, Commit `6a74fde4a`).
     Für Schritt 26 heißt das: die Glas-Kachel bleibt auf D3D weiß und die Farbprobe `glass` von
     `ui_material` schlägt dort fehl, bis Schritt 27 fertig ist; alle anderen Kacheln müssen stimmen.
+13. UI-Materialien auf D3D11 und D3D12 (06.12.2026, NN-WS03, RTX 4070, Schritt 26):
+    * Gemeinsam `src/HE_Rendering/src/Backends/D3D_Shared/UIMaterialD3D.h` (`HE::d3dui`): Shader-Paar (gebacken vor
+      `uiVertex` + `fragment`), U-Block, HeUI, eigenes HeLighting (Zeit in `sunDir.w`, `HE_SKY_TIME`).
+    * D3D11 (`renderUIPass`, `uiMaterialEntry`): Shader nach Fragment-Hash, Texturen/Parameter je Material einmal pro
+      Pass, die Material-CBs per DISCARD, neu nur der HeUI-CB (b8). Fehlschlag: das Quad zeichnet seine Farbe.
+    * D3D12 (`renderUIPass12`, `addUIMaterialEntry`, `uiMaterialPSO`): eigene Root-Signatur
+      `DescribeUIMaterialRootSignature` (Material-Signatur + t9 hinter dem 25er-Block, Tabelle = 2 Ring-Blöcke), HeUI
+      über `kRootLightCBVS` (b8), Konstanten aus den Mesh-Material-Ringen (2 Slots je Quad), eigener Licht-CB.
+      Der Cursor-Reset steht jetzt am Anfang von `DrawScene`: hinter den Early-Returns lief er in einer leeren Szene
+      nie, die UI hätte den Ring nach wenigen Frames voll gehabt.
+    * Grenzen: höchstens 512 Material-Quads je Frame auf D3D12 (Ring mit den Mesh-Materialien geteilt, die UI kommt
+      zuletzt; mit DLSS-G/XeSS-FG zeichnet die UI zweimal), darüber zeichnet das Quad seine Farbe.
+    Geprüft: `ctest -j4` 421/421, Hilfe-Audit 1371/1371; WARP-Fall „D3D12: UI-domain materials build against the UI
+    material root signature" (sieben UI-Materialien; die Mesh-Signatur lehnt den Backdrop-Shader ab); Zeugenserie
+    D3D11/D3D12/Vulkan, neu in `docs/images/widget-342-{effects,materials,look-neon}-{d3d11,d3d12,vulkan}.png`
+    (die übrigen 21 Bilder pixelgleich zu Schritt 25). Mit `HE_SKY_TIME=0.6`: D3D11 = D3D12 bei `materials` und
+    `look-neon` pixelgleich; Vulkan weicht bei `materials` nur in der Glas-Kachel ab, bei `look-neon` höchstens um 1;
+    bei `effects` Unterschiede nur in den Rauschzellen von `UI_Dissolve` (132 Pixel D3D11/D3D12, 2478 zu Vulkan).
+    D3D12 600 Frames = 16 Frames; Debug-Layer und GPU-Validierung ohne Meldung.
+    **Nicht erfüllt:** `he_vk_imagetests.py --cases ui_material` auf D3D11 und D3D12: nur die Probe `glass` schlägt
+    fehl (255/255/255 statt 163/164/167), die anderen drei bestehen; Vulkan 4/4. Backdrop = Schritt 27 (Frage 196 an
+    die Queen, unbeantwortet; Probe nicht geändert).
+    Nicht geprüft: D3D11 mit Debug-Layer (kein Schalter), gepacktes Spiel mit gebackenem HLSL-Paar, der Pfad direkt in
+    die Swapchain, der UI-Puffer von DLSS-G/XeSS-FG, gedrehte oder geclippte Material-Quads als eigenes Bild.
+    Gesehen, nicht geändert: Vulkans `drawMaterialQuad` kopiert `graphTextureIds/Paths` und die Shader-Texte je Quad
+    (Allokationen im Frame); das UI-HeLighting auf Vulkan und D3D hat kein Lichtfenster, Wind und Wetter (GL hat sie),
+    ein beleuchtetes UI-Material oder ein Wind-/Weather-Knoten liest dort 0; GL ignoriert `HE_SKY_TIME` in der UI.
+    Nächster Schritt: Schritt 27 (`heBackdrop` auf D3D: statt Weiß den Schnappschuss in D3D11 t9 bzw. D3D12
+    `kUISlotBackdrop` binden), danach läuft `ui_material` auf D3D grün.

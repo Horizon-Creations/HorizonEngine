@@ -68,6 +68,7 @@
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
 #include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale without a temporal upscaler
+#include "Backends/D3D_Shared/UIMaterialD3D.h"    // a material on a UI quad, shared with D3D11 (Thema 342)
 #include "Backends/D3D12/D3D12MaterialRootSignature.h" // A4: the material root signature, shared with he_tests (Thema 56)
 #include "Backends/D3D12/D3D12Landscape.h"            // the world-scale landscape (Thema 326)
 #include "Backends/D3D12/D3D12Fsr.h"                  // AMD FSR (AAMethod::FSR)
@@ -4902,6 +4903,33 @@ float2 main(In i) : SV_Target
         m_graphTexCache.emplace(key, std::move(res));
         return raw;
     }
+    // heTexP0..3 of a graph material: its project textures, null where a slot is empty or unloadable — except an array
+    // slot of `arrayMask` (Texture Array Sample, Thema 158), which gets the white array: a null Texture2D view is the
+    // wrong dimension there. The slot list is snapshotted BEFORE any resolve: a resolve may load, and a load can move
+    // the material asset out from under a held pointer.
+    void graphTextureSlots(ID3D12GraphicsCommandList* cl, const HE::UUID& materialId, ContentManager* cm,
+                           uint32_t arrayMask, ID3D12Resource* (&out)[HE::kMatMaxGraphTextures])
+    {
+        HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
+        std::string gPaths[HE::kMatMaxGraphTextures];
+        size_t nTex = 0;
+        if (const MaterialAsset* ma = cm->getMaterial(materialId))
+        {
+            nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+                std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+            for (size_t i = 0; i < nTex; ++i)
+            {
+                if (i < ma->graphTextureIds.size())   gIds[i]   = ma->graphTextureIds[i];
+                if (i < ma->graphTexturePaths.size()) gPaths[i] = ma->graphTexturePaths[i];
+            }
+        }
+        for (size_t i = 0; i < HE::kMatMaxGraphTextures; ++i)
+        {
+            const bool array = (arrayMask >> i) & 1u;
+            out[i] = i < nTex ? resolveGraphTexture(cl, gIds[i], gPaths[i], cm, array) : nullptr;
+            if (!out[i] && array) out[i] = whiteArrayTexture(cl);
+        }
+    }
     // 1x1x1 white texture array: what an EMPTY sampler2DArray heTexP slot views (the
     // white default GL/Vulkan/D3D11/Metal bind there too). Uploaded on first use.
     ComPtr<ID3D12Resource> m_whiteArrayTex;
@@ -4924,6 +4952,22 @@ float2 main(In i) : SV_Target
     bool                         m_matHlslLogged = false;            // one-time dump of generated HLSL for HW verify
     static constexpr UINT        k_matMaxDraws   = 1024;             // U/HeParams ring slots per frame
     static constexpr UINT        k_matSlot       = HE::kMatParamBytes; // stride/slot of the U and HeParams rings (U=176, HeParams=kMatParamBytes)
+
+    // A material on a UI quad (renderUIPass12, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex under the
+    // UI material root signature (D3D12MaterialRootSignature.h). Keyed by fragment hash; null = cached failure, plain quad.
+    ComPtr<ID3D12RootSignature> m_uiMatRootSig;
+    std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> m_uiMaterialPSOs;
+    // The UI pass's own HeLighting: m_matLightCB is the scene draws' and upload memory is read at execute time.
+    ComPtr<ID3D12Resource> m_uiMatLightCB[k_frameCount]; uint8_t* m_uiMatLightPtr[k_frameCount]{};
+    // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
+    struct UIMatEntry
+    {
+        HE::UUID             id;
+        ID3D12PipelineState* pso = nullptr;
+        UINT                 blk = 0;       // its descriptor table: two blocks of the material SRV ring
+        float                params[HE::kMatParamFloats] = {};
+    };
+    std::vector<UIMatEntry> m_uiMatPass;
 
     // Image-based-ambient sky cube for graph materials (heSkyEnv, t15 = SRV block
     // slot kSlotSkyEnv, static sampler s15) — Thema 126. The SAME
@@ -6765,6 +6809,101 @@ float2 main(In i) : SV_Target
         if (sceneSrvHeap) createDepthSrv(depthBuffer.Get(), k_decalSceneDepthSlot);
     }
 
+    // The UI canvas PSO, for the built-in quad and a material's (uiMaterialPSO): vertices from SV_VertexID, alpha
+    // blend, no depth test, RGBA8 output (final viewport/swapchain RT).
+    static D3D12_GRAPHICS_PIPELINE_STATE_DESC uiPsoDesc(ID3D12RootSignature* rs, ID3DBlob* vs, ID3DBlob* ps)
+    {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = rs;
+        pd.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+        pd.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        pd.InputLayout           = { nullptr, 0 };
+        pd.SampleMask            = UINT_MAX;
+        pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        pd.DepthStencilState.DepthEnable = FALSE;
+        auto& rt = pd.BlendState.RenderTarget[0];
+        rt.BlendEnable    = TRUE;
+        rt.SrcBlend       = D3D12_BLEND_SRC_ALPHA;
+        rt.DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp        = D3D12_BLEND_OP_ADD;
+        // Alpha "over" (as D3D11/Vulkan): an opaque target stays opaque —
+        // ZERO let a drop shadow punch a see-through hole into the editor
+        // viewport, which ImGui composites with blending.
+        rt.SrcBlendAlpha  = D3D12_BLEND_ONE;
+        rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        rt.BlendOpAlpha   = D3D12_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pd.NumRenderTargets      = 1;
+        pd.RTVFormats[0]         = DXGI_FORMAT_R8G8B8A8_UNORM;
+        pd.SampleDesc.Count      = 1;
+        return pd;
+    }
+
+    // The PSO of a material on a UI quad, or null (no custom shader, or it did not build): draw plain.
+    ID3D12PipelineState* uiMaterialPSO(const HE::UUID& materialId, ContentManager& cm)
+    {
+        uint64_t hash = 0;
+        std::string frag;
+        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, frag)) return nullptr;
+        if (auto it = m_uiMaterialPSOs.find(hash); it != m_uiMaterialPSOs.end()) return it->second.Get();
+        ComPtr<ID3D12PipelineState>& pso = m_uiMaterialPSOs[hash]; // success or failure: no retry per frame
+        ComPtr<ID3DBlob> vs, ps;
+        if (!HE::d3dui::compile(m_matShaderLib,
+                HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D12),
+                hash, frag, "D3D12Renderer", vs, ps))
+            return nullptr;
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = uiPsoDesc(m_uiMatRootSig.Get(), vs.Get(), ps.Get());
+        if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))
+        {
+            HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: UI material PSO creation failed, the quad draws plain");
+            pso.Reset();
+        }
+        return pso.Get();
+    }
+
+    // This pass's entry for a material, made on the first quad that wears it: PSO, parameters and a descriptor table of
+    // two blocks of this frame's material SRV ring (the table of the UI material root signature). pso null = draw plain.
+    // Records texture uploads, so call it before the pass state is bound.
+    void addUIMaterialEntry(ID3D12GraphicsCommandList* cmd, int fi, const HE::UUID& materialId, ContentManager* cm)
+    {
+        for (const UIMatEntry& e : m_uiMatPass)
+            if (e.id == materialId) return;
+        UIMatEntry& e = m_uiMatPass.emplace_back();
+        e.id = materialId;
+        UINT& cur = m_matSrvCursor[fi];
+        static_assert(HE::d3d12mat::kUISrvCount <= 2 * HE::d3d12mat::kSrvPerDraw, "the UI table must fit in two ring blocks");
+        if (cur + 2 > k_matMaxDraws) return; // ring full
+        ID3D12PipelineState* pso = uiMaterialPSO(materialId, *cm);
+        ID3D12Resource* white = pso ? whiteArrayTexture(cmd) : nullptr; // one slice: a Texture2D view of it is legal
+        if (!white) return;
+
+        uint32_t arrayMask = 0;
+        if (const MaterialAsset* ma = cm->getMaterial(materialId))
+            arrayMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures];
+        graphTextureSlots(cmd, materialId, cm, arrayMask, heTexP);
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(materialId); ma && !ma->shaderParamData.empty())
+            std::memcpy(e.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+
+        // The material template (the preamble's other SRVs, read only behind gates the UI lighting leaves at 0), then
+        // white wherever the UI domain reads: heTex0, empty graph slots, the landscape weights and heBackdrop.
+        e.blk = (static_cast<UINT>(fi) * k_matMaxDraws + cur) * k_matSrvPerDraw;
+        cur += 2;
+        device->CopyDescriptorsSimple(k_matSrvPerDraw, matSrvCpu(e.blk), matSrvStagingCpu(0),
+                                      D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kSlotTex0));
+        for (UINT k = 0; k < HE::kMatMaxGraphTextures; ++k)
+            srvForTexture(heTexP[k] ? heTexP[k] : white, matSrvCpu(e.blk + HE::d3d12mat::kSlotTexP0 + k),
+                          (arrayMask >> k) & 1u);
+        srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kSlotLandscapeWeights));
+        srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kUISlotBackdrop)); // no backdrop yet
+        e.pso = pso;
+    }
+
     bool createUIPipeline()
     {
         UINT flags = 0;
@@ -6827,33 +6966,8 @@ float2 main(In i) : SV_Target
             }
         }
 
-        // PSO: alpha blend, no depth test, RGBA8 output (final viewport/swapchain RT).
         {
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
-            pd.pRootSignature = m_uiRootSig.Get();
-            pd.VS = { vsB->GetBufferPointer(), vsB->GetBufferSize() };
-            pd.PS = { psB->GetBufferPointer(), psB->GetBufferSize() };
-            pd.InputLayout           = { nullptr, 0 };
-            pd.SampleMask            = UINT_MAX;
-            pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-            pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-            pd.DepthStencilState.DepthEnable = FALSE;
-            auto& rt = pd.BlendState.RenderTarget[0];
-            rt.BlendEnable    = TRUE;
-            rt.SrcBlend       = D3D12_BLEND_SRC_ALPHA;
-            rt.DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
-            rt.BlendOp        = D3D12_BLEND_OP_ADD;
-            // Alpha "over" (as D3D11/Vulkan): an opaque target stays opaque —
-            // ZERO let a drop shadow punch a see-through hole into the editor
-            // viewport, which ImGui composites with blending.
-            rt.SrcBlendAlpha  = D3D12_BLEND_ONE;
-            rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-            rt.BlendOpAlpha   = D3D12_BLEND_OP_ADD;
-            rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-            pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            pd.NumRenderTargets      = 1;
-            pd.RTVFormats[0]         = DXGI_FORMAT_R8G8B8A8_UNORM;
-            pd.SampleDesc.Count      = 1;
+            const D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = uiPsoDesc(m_uiRootSig.Get(), vsB.Get(), psB.Get());
             if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&m_uiPSO))))
             {
                 HE_LOG_ERROR(RHI, "%s", "D3D12 UI PSO creation failed");
@@ -6909,23 +7023,82 @@ float2 main(In i) : SV_Target
         // Record any missing atlas/image uploads BEFORE the pass state is bound so
         // the copies + COPY_DEST→PSR barriers sit ahead of the draws that sample them.
         const int defaultSlot = uiAtlasSlotFor(cmd, 0);
+        m_uiMatPass.clear();
+        const bool materials = m_matReady && m_uiMatRootSig && cm;
         for (const UIRenderObject& obj : m_renderWorld.uiObjects)
         {
             if (obj.type == 2 && obj.fontAtlasKey != 0)
                 uiAtlasSlotFor(cmd, obj.fontAtlasKey);
-            else if (obj.type == 0 && obj.textureAssetId != HE::UUID{})
-                uiImageSlotFor(cmd, obj.textureAssetId, cm);
+            else if (obj.type == 0)
+            {
+                if (materials && obj.materialAssetId != HE::UUID{})
+                    addUIMaterialEntry(cmd, fi, obj.materialAssetId, cm);
+                if (obj.textureAssetId != HE::UUID{}) // also under a material: what it draws if that does not build
+                    uiImageSlotFor(cmd, obj.textureAssetId, cm);
+            }
         }
 
-        cmd->SetPipelineState(m_uiPSO.Get());
-        cmd->SetGraphicsRootSignature(m_uiRootSig.Get());
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        ID3D12DescriptorHeap* heaps[] = { m_uiAtlasHeap.Get() };
-        cmd->SetDescriptorHeaps(1, heaps);
         // Solid quads never sample the atlas, but the table must still point at a
         // valid descriptor — slot 0 is at worst a null SRV.
         int boundSlot = std::max(defaultSlot, 0);
-        cmd->SetGraphicsRootDescriptorTable(1, uiAtlasGpu(static_cast<UINT>(boundSlot)));
+        auto bindUIState = [&]
+        {
+            cmd->SetPipelineState(m_uiPSO.Get());
+            cmd->SetGraphicsRootSignature(m_uiRootSig.Get());
+            ID3D12DescriptorHeap* heaps[] = { m_uiAtlasHeap.Get() };
+            cmd->SetDescriptorHeaps(1, heaps);
+            cmd->SetGraphicsRootDescriptorTable(1, uiAtlasGpu(static_cast<UINT>(boundSlot)));
+        };
+        bindUIState();
+
+        // A quad with a node-graph material (GL: the matProg branch of its UI loop): the material's fragment on uiVertex,
+        // same strip, same blend. Constants from the mesh material rings, two slots a quad (DrawScene resets the cursor).
+        bool materialBound = false;      // the material heap and root signature are bound
+        bool materialLit   = false;      // this pass wrote its HeLighting
+        const UIMatEntry* boundEntry = nullptr;
+        auto drawMaterialQuad = [&](const UIMatEntry& m, const UIRenderObject& obj) -> bool
+        {
+            HE_PROFILE_SCOPE_N("UIMaterialQuad");
+            UINT& cur = m_matDrawCursor[fi];
+            if (cur + 2 > k_matMaxDraws) return false; // ring full: plain
+            const UINT64 at = static_cast<UINT64>(cur) * k_matSlot; // U and HeParams here, HeUI in the slot after
+            cur += 2;
+            if (!materialLit)
+            {
+                const HE::MaterialShaderLibrary::Lighting lit = HE::d3dui::frameLighting(m_renderWorld);
+                std::memcpy(m_uiMatLightPtr[fi], &lit, sizeof(lit));
+                materialLit = true;
+            }
+            if (!materialBound)
+            {
+                ID3D12DescriptorHeap* mheaps[] = { m_matSrvHeap.Get() };
+                cmd->SetDescriptorHeaps(1, mheaps);
+                cmd->SetGraphicsRootSignature(m_uiMatRootSig.Get());
+                cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCB,
+                                                       m_uiMatLightCB[fi]->GetGPUVirtualAddress());
+                materialBound = true;
+                boundEntry = nullptr;
+            }
+            if (boundEntry != &m)
+            {
+                cmd->SetPipelineState(m.pso);
+                cmd->SetGraphicsRootDescriptorTable(HE::d3d12mat::kRootSrvTable, matSrvGpu(m.blk));
+                boundEntry = &m;
+            }
+            const HE::d3dui::UBlock    u    = HE::d3dui::quadU(obj, w, h);
+            const HE::d3dui::HeUIBlock heUI = HE::d3dui::quadHeUI(obj, w, h);
+            std::memcpy(m_matObjPtr[fi] + at, &u, sizeof(u));
+            std::memcpy(m_matObjPtr[fi] + at + k_matSlot, &heUI, sizeof(heUI));
+            std::memcpy(m_matParamPtr[fi] + at, m.params, sizeof(m.params));
+            const D3D12_GPU_VIRTUAL_ADDRESS objVA = m_matObjRing[fi]->GetGPUVirtualAddress() + at;
+            cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootObjectCB, objVA);
+            cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCBVS, objVA + k_matSlot); // b8: HeUI here
+            cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootParamsCB,
+                                                   m_matParamRing[fi]->GetGPUVirtualAddress() + at);
+            cmd->DrawInstanced(4, 1, 0, 0);
+            return true;
+        };
 
         // 256-byte CB slots (k_uiCBSlot), so the added rows cost nothing.
         struct UICB { glm::vec4 rect; glm::vec4 color; glm::vec4 uvRect;
@@ -6963,6 +7136,17 @@ float2 main(In i) : SV_Target
         for (const UIRenderObject& obj : m_renderWorld.uiObjects) {
             if (qi >= static_cast<int>(k_maxUIQuads)) break;
             applyClip(obj.clipRect);
+            if (obj.type == 0 && obj.materialAssetId != HE::UUID{})
+            {
+                const auto it = std::find_if(m_uiMatPass.begin(), m_uiMatPass.end(),
+                    [&](const UIMatEntry& e) { return e.id == obj.materialAssetId; });
+                if (it != m_uiMatPass.end() && it->pso && drawMaterialQuad(*it, obj)) continue;
+            }
+            if (materialBound) // back to the UI's own pipeline, signature and heap
+            {
+                bindUIState();
+                materialBound = false;
+            }
             if (obj.type == 2)
             {
                 // A glyph may use an imported font's atlas; unknown keys fall back
@@ -11788,6 +11972,18 @@ void D3D12RendererImpl::createMaterialResources()
             m_lsMatRootSig.Reset();
         }
     }
+    {
+        // Materials on UI quads (uiMaterialPSO). Without it such a quad draws in its plain colour.
+        HE::d3d12mat::UIMaterialRootSignature uiRs;
+        HE::d3d12mat::DescribeUIMaterialRootSignature(uiRs);
+        ComPtr<ID3DBlob> uiSig, uiErr;
+        if (FAILED(D3D12SerializeRootSignature(&uiRs.desc, D3D_ROOT_SIGNATURE_VERSION_1, &uiSig, &uiErr)) ||
+            FAILED(device->CreateRootSignature(0, uiSig->GetBufferPointer(), uiSig->GetBufferSize(), IID_PPV_ARGS(&m_uiMatRootSig))))
+        {
+            HE_LOG_WARN(RHI, "%s", "D3D12Renderer: the UI material root signature failed, widgets draw without their materials");
+            m_uiMatRootSig.Reset();
+        }
+    }
 
     // Two heaps, kept separate from sceneSrvHeap so the material draw doesn't disturb the
     // A1/A2/A3 mesh-texture slot allocator (the draw path switches the bound heap and
@@ -11901,7 +12097,10 @@ void D3D12RendererImpl::createMaterialResources()
                                                reinterpret_cast<void**>(&m_matObjPtr[f]));
         m_matParamRing[f] = createUploadBuffer(static_cast<UINT64>(k_matMaxDraws) * k_matSlot,
                                                reinterpret_cast<void**>(&m_matParamPtr[f]));
-        if (!m_matLightCB[f] || !m_matObjRing[f] || !m_matParamRing[f])
+        m_uiMatLightCB[f] = createUploadBuffer(
+            alignUp(static_cast<UINT>(sizeof(HE::MaterialShaderLibrary::Lighting)), k_cbSlot),
+            reinterpret_cast<void**>(&m_uiMatLightPtr[f]));
+        if (!m_matLightCB[f] || !m_matObjRing[f] || !m_matParamRing[f] || !m_uiMatLightCB[f])
         {
             HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: A4 material ring allocation failed");
             return; // m_matReady stays false → draw path stays on the built-in PBR path
@@ -13651,9 +13850,13 @@ void D3D12Renderer::Shutdown()
     m_impl->m_whiteArrayTex.Reset();
     m_impl->m_pendingTexInval.clear();
     m_impl->m_matRootSig.Reset();
+    m_impl->m_uiMatRootSig.Reset();
+    m_impl->m_uiMaterialPSOs.clear();
+    m_impl->m_uiMatPass.clear();
     m_impl->m_matShaderLib.clear();
     for (UINT i = 0; i < k_frameCount; ++i)
     {
+        m_impl->m_uiMatLightCB[i].Reset(); m_impl->m_uiMatLightPtr[i] = nullptr;
         m_impl->m_matLightCB[i].Reset();   m_impl->m_matLightPtr[i] = nullptr;
         m_impl->m_matObjRing[i].Reset();   m_impl->m_matObjPtr[i]   = nullptr;
         m_impl->m_matParamRing[i].Reset(); m_impl->m_matParamPtr[i] = nullptr;
@@ -13708,6 +13911,10 @@ void D3D12Renderer::Shutdown()
 
 void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
 {
+    // A4: this frame slot's material ring/descriptor cursors, reset once per frame and BEFORE the early returns: the UI
+    // pass that follows takes slots from them too, also behind a scene with nothing in it.
+    m_impl->m_matDrawCursor[m_impl->frameIndex] = 0;
+    m_impl->m_matSrvCursor[m_impl->frameIndex]  = 0;
     if (!m_world || !m_impl->pso || width <= 0 || height <= 0) return;
     auto& p = *m_impl;
     auto* cl = static_cast<ID3D12GraphicsCommandList*>(cmdListPtr);
@@ -14076,12 +14283,6 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     };
     fillPerFrame(false, p.ssaoEnabled && p.ssaoReady);
 
-    // A4: reset this frame slot's material ring/descriptor cursors once per frame.
-    if (p.m_matReady)
-    {
-        p.m_matDrawCursor[p.frameIndex] = 0;
-        p.m_matSrvCursor[p.frameIndex]  = 0;
-    }
     // Fill the shared HeLighting CB (identical for every graph-material draw
     // this frame). A lambda because giParams.z is only known after the GI
     // passes ran (rewritten in the backbuffer branch — the GPU reads the mapped
@@ -14885,38 +15086,11 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
 
                         // heTexP0..3 = the graph's project textures (Texture Sample nodes),
                         // the template's null view where a slot is empty or unloadable.
-                        // The slot list is snapshotted BEFORE any resolve: a resolve may
-                        // load, and a load can move the material asset out from under a
-                        // held pointer — which is also why `ma` below is fetched only
-                        // AFTER this block.
-                        //
-                        // A sampler2DArray slot (Texture Array Sample, Thema 158) gets a
-                        // Texture2DArray view — over the white array when it is empty: the
-                        // template's null view is a Texture2D, the wrong dimension there.
-                        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures] = {};
-                        uint32_t heTexPArrays = 0;
-                        {
-                            HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
-                            std::string gPaths[HE::kMatMaxGraphTextures];
-                            size_t nTex = 0;
-                            if (const MaterialAsset* ma0 = m_contentManager->getMaterial(dc.materialAssetId))
-                            {
-                                heTexPArrays = matKey->texArrays;   // the mask of this very source, scanned once per DrawScene
-                                nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
-                                    std::max(ma0->graphTexturePaths.size(), ma0->graphTextureIds.size()));
-                                for (size_t i = 0; i < nTex; ++i)
-                                {
-                                    if (i < ma0->graphTextureIds.size())   gIds[i]   = ma0->graphTextureIds[i];
-                                    if (i < ma0->graphTexturePaths.size()) gPaths[i] = ma0->graphTexturePaths[i];
-                                }
-                            }
-                            for (size_t i = 0; i < nTex; ++i)
-                                heTexP[i] = p.resolveGraphTexture(cl, gIds[i], gPaths[i], m_contentManager,
-                                                                  (heTexPArrays >> i) & 1u);
-                            for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
-                                if (((heTexPArrays >> i) & 1u) && !heTexP[i])
-                                    heTexP[i] = p.whiteArrayTexture(cl);
-                        }
+                        // Resolving may load, which can move the material asset — which is
+                        // why `ma` below is fetched only AFTER this.
+                        const uint32_t heTexPArrays = matKey->texArrays; // the mask of this very source, scanned once per DrawScene
+                        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures];
+                        p.graphTextureSlots(cl, dc.materialAssetId, m_contentManager, heTexPArrays, heTexP);
 
                         // heLandscapeWeights (t14, block slot kSlotLandscapeWeights) = the
                         // object's landscape weightmap, PER DRAW like D3D11 t14 / Vulkan

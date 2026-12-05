@@ -3,6 +3,8 @@
 cd /f/hw342
 export HE_SHOT_EDITOR='F:\hw342b\deploy\Editor\HorizonEditor.exe'
 export HE_HIDDEN_WINDOW=1 HE_BACKGROUND_FPS=0 HE_SHOT_TIMEOUT=240
+# Each run moves APPDATA, and with it Python's user site: without this Pillow is not found and no PNG is written.
+export PYTHONUSERBASE=${PYTHONUSERBASE:-$(python -m site --user-base)}
 out=F:/hw342b/shots; mkdir -p $out
 sky="TOD=0.5 COVERAGE=0 CLOUDMODE=0"
 cam="PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0"

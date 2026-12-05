@@ -242,6 +242,53 @@ inline void DescribeMaterialRootSignature(MaterialRootSignature& out,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// A material on a UI quad (Thema 342): MaterialShaderLibrary::uiVertex with the
+// UI-domain fragment. The material signature plus what only that fragment reads:
+//   t9   heBackdrop (GLSL binding 9; its sampler s9 is already the static
+//        linear-clamp one heGIReflFwd shares)  → one more slot in the SAME
+//        table, after the material block (a UI quad's table spans 2 ring blocks)
+// HeUI (b8 in the pixel shader) is bound through kRootLightCBVS, whose HeLighting
+// copy only a World Position Offset vertex reads, and a UI quad has none.
+// Not a range of the mesh signature: the resolve's slots and he_tests' cold-RVT
+// negative control count on that one ending where it does.
+constexpr UINT kUIBackdropReg   = 9;
+constexpr UINT kUISlotBackdrop  = kSrvPerDraw;
+constexpr UINT kUISrvCount      = kSrvPerDraw + 1;
+
+struct UIMaterialRootSignature
+{
+    D3D12_ROOT_PARAMETER      params[kParamCount]{};
+    D3D12_DESCRIPTOR_RANGE    ranges[kRangeCount + 1]{};
+    D3D12_STATIC_SAMPLER_DESC samplers[kSamplerCount]{};
+    D3D12_ROOT_SIGNATURE_DESC desc{};
+};
+
+inline void DescribeUIMaterialRootSignature(UIMaterialRootSignature& out)
+{
+    MaterialRootSignature mat;
+    DescribeMaterialRootSignature(mat);
+    out = UIMaterialRootSignature{};
+    for (UINT i = 0; i < kParamCount; ++i)   out.params[i]   = mat.params[i];
+    for (UINT i = 0; i < kRangeCount; ++i)   out.ranges[i]   = mat.ranges[i];
+    for (UINT i = 0; i < kSamplerCount; ++i) out.samplers[i] = mat.samplers[i];
+
+    D3D12_DESCRIPTOR_RANGE& bd = out.ranges[kRangeCount];
+    bd.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    bd.NumDescriptors                    = 1;
+    bd.BaseShaderRegister                = kUIBackdropReg;
+    bd.RegisterSpace                     = 0;
+    bd.OffsetInDescriptorsFromTableStart = kUISlotBackdrop;
+    out.params[kRootSrvTable].DescriptorTable.NumDescriptorRanges = kRangeCount + 1;
+    out.params[kRootSrvTable].DescriptorTable.pDescriptorRanges   = out.ranges;
+
+    out.desc.NumParameters     = kParamCount;
+    out.desc.pParameters       = out.params;
+    out.desc.NumStaticSamplers = kSamplerCount;
+    out.desc.pStaticSamplers   = out.samplers;
+    out.desc.Flags             = D3D12_ROOT_SIGNATURE_FLAG_NONE; // vertices from SV_VertexID
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Deferred lighting resolve (Thema 150, docs/deferred-renderer-plan.md §10.3):
 // MaterialShaderLibrary::deferredResolve[Clustered](HLSL) carries the SAME
 // lighting preamble as a graph material (heLitP), so its signature is the
