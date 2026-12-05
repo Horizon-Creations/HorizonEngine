@@ -4350,10 +4350,12 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 		{
 			if (assetPathSlot(ctx, "Widget##ww", ww->widgetAsset, "ww", HE::AssetType::Widget)) trackEdit();
 			Row::dragFloat3("Offset##ww", &ww->offset.x, 0.05f); trackEdit();
+			Row::dragFloat("Pixels Per Metre##ww", &ww->pixelsPerMetre, 1.0f, 8.0f, 4096.0f, "%.0f px"); trackEdit();
+			EditorWidgets::checkbox("Face Camera##ww", &ww->faceCamera); trackEdit();
 			Row::dragFloat("Max Distance##ww", &ww->maxDistance, 0.5f, 0.0f, 100000.0f, "%.1f m"); trackEdit();
 			EditorWidgets::checkbox("Visible##ww", &ww->visible); trackEdit();
-			hint("Shown while the game runs, on top of the picture: the same size at "
-			     "every distance, and not hidden by what stands in front.");
+			hint("Shown while the game runs, as a plate in the scene: smaller with "
+			     "distance, and hidden by what stands in front.");
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<WorldWidgetComponent>(entity); }
 	}

@@ -13,7 +13,7 @@
 #include <HorizonScene/EnvironmentPush.h>   // the ONE EnvironmentComponent → settings map
 #include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/TransformHierarchy.h>
-#include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/CookedStatic.h>           // flat rows of the static meshes (entity cooking)
 #include <HorizonScene/EntityActive.h>            // the "Active" switch, inherited down the tree
 #include <HorizonScene/Components/TransformComponent.h>
@@ -1697,6 +1697,47 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		}
 	}
 
+	// ── World widgets ───────────────────────────────────────────────────────
+	// A widget hanging at an entity (WorldWidgetComponent): one quad showing the
+	// texture updateWorldWidgetPlates drew it into, bottom centre on the entity's
+	// position + offset. An object of the scene like the editor's icons —
+	// depth-tested, so a wall covers it — and like them it casts no shadow and
+	// darkens no AO.
+	void extractWorldWidgets(HorizonWorld& world, RenderWorld& out)
+	{
+		auto& reg = world.registry();
+		const glm::mat4 camWorld = glm::inverse(out.camera.view);
+		const HE::ActiveFilter active(reg);
+		for (auto [e, c] : reg.view<WorldWidgetComponent>().each())
+		{
+			if (!c.visible || c.plateMaterial == HE::UUID{} || active.off(e)) continue;
+			const glm::mat4 entity = HE::worldMatrixOf(world, e);
+			const glm::vec3 foot   = glm::vec3(entity[3]) + c.offset;
+			if (c.maxDistance > 0.0f && glm::length(foot - out.camera.position) > c.maxDistance) continue;
+			// Turned to the camera's plane (not to its eye: a plate at the
+			// picture's edge stays upright and unsheared), or standing as its entity does.
+			const glm::mat4& basis = c.faceCamera ? camWorld : entity;
+			const glm::vec3 right = glm::normalize(glm::vec3(basis[0]));
+			const glm::vec3 up    = glm::normalize(glm::vec3(basis[1]));
+			const glm::vec3 back  = glm::normalize(glm::vec3(basis[2]));
+			glm::mat4 m(1.0f);
+			m[0] = glm::vec4(right * c.plateSize.x, 0.0f);
+			m[1] = glm::vec4(up    * c.plateSize.y, 0.0f);
+			m[2] = glm::vec4(back, 0.0f);
+			m[3] = glm::vec4(foot + up * (c.plateSize.y * 0.5f), 1.0f);
+
+			RenderObject obj;
+			obj.meshAssetId     = HE::kDefaultQuadMeshId;
+			obj.materialAssetId = c.plateMaterial;
+			obj.transform       = m;
+			obj.worldBounds     = kUnitCube.transformed(m);
+			obj.entityId        = static_cast<uint32_t>(e);
+			obj.castsShadow     = false;
+			obj.contributesAO   = false;
+			out.objects.push_back(obj);
+		}
+	}
+
 	// ── Trails ──────────────────────────────────────────────────────────────
 	// The opposite choice, for the opposite data rate. RopeTrailSystem only ages
 	// and emits the points; the band itself is retriangulated HERE, every frame,
@@ -2528,6 +2569,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// camera position extractCamera resolved above.
 	extractRopes(reg, out);
 	extractTrails(reg, out);
+	extractWorldWidgets(world, out);
 	{
 		HE_PROFILE_SCOPE_N("Extract::waterObstacles");
 		if (!m_waterFoam) m_waterFoam = std::make_unique<HE::WaterFoamMemory>();
@@ -2688,11 +2730,7 @@ void RenderExtractor::extractUI(HorizonWorld& world, float vpWidth, float vpHeig
 {
 	out.uiObjects.clear();
 	if (windowId == 0)
-	{
 		UISystem::extract(world, vpWidth, vpHeight, out.uiObjects, m_contentManager);
-		// Widgets hanging at entities, onto them with the camera this frame is drawn with.
-		HE::placeWorldWidgets(world, out.camera.view, out.camera.projection, vpWidth, vpHeight);
-	}
 	// Live widgets (WidgetManager) append after the sorted entity UI, so they
 	// always draw on top of it; internally sorted by (zOrder, layer, depth).
 	world.widgets().extract(windowId, vpWidth, vpHeight, out.uiObjects);

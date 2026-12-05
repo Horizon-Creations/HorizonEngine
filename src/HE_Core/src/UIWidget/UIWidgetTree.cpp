@@ -295,10 +295,10 @@ namespace
         outMin = ref + pos - pivot * outSize;
     }
 
-    // The canvas as a rect: at the origin, except for a widget placed in the world.
+    // The canvas as a rect.
     UIWidgetRect canvasRectOf(const UIWidgetTree& tree, const UIWidgetCanvas* canvas)
     {
-        if (canvas) return { canvas->originX, canvas->originY, canvas->width, canvas->height };
+        if (canvas) return { 0.0f, 0.0f, canvas->width, canvas->height };
         return { 0.0f, 0.0f, tree.canvasWidth, tree.canvasHeight };
     }
 
@@ -399,17 +399,15 @@ int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int from
 UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                float displayScale)
 {
-    if (tree.placed)
+    if (tree.inWorld)
     {
-        // A sign in the world keeps its size on the glass: one unit is one
-        // device-independent pixel, whatever scale mode the asset was authored
-        // with for the day it covers a screen.
+        // A plate in the world: the authored canvas fills the plate's picture,
+        // whatever scale mode the asset was authored with for the day it covers a screen.
         UIWidgetCanvas c;
-        c.scaleX = c.scaleY = std::max(0.05f, displayScale);
         c.width  = std::max(1.0f, tree.canvasWidth);
         c.height = std::max(1.0f, tree.canvasHeight);
-        c.originX = tree.placeX / c.scaleX - c.width * 0.5f;
-        c.originY = tree.placeY / c.scaleY - c.height;
+        c.scaleX = vpWidth  / c.width;
+        c.scaleY = vpHeight / c.height;
         return c;
     }
     return uiResolveCanvasFor(tree.canvasWidth, tree.canvasHeight, tree.scaleMode,
@@ -1236,7 +1234,6 @@ namespace
         return s.hasCanvas &&
                canvas->scaleX == s.canvas.scaleX && canvas->scaleY == s.canvas.scaleY &&
                canvas->width  == s.canvas.width  && canvas->height == s.canvas.height &&
-               canvas->originX == s.canvas.originX && canvas->originY == s.canvas.originY &&
                canvas->safeLeft  == s.canvas.safeLeft  && canvas->safeTop    == s.canvas.safeTop &&
                canvas->safeRight == s.canvas.safeRight && canvas->safeBottom == s.canvas.safeBottom;
     }

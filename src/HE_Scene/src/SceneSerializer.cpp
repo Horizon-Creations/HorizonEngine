@@ -1263,10 +1263,12 @@ namespace
 		}
 		if (auto* ww = registry.try_get<WorldWidgetComponent>(entity))
 		{
-			// widgetId and madeFrom are the live instance: nothing of them is a scene.
+			// The live instance and its plate are runtime: nothing of them is a scene.
 			comps["worldwidget"] = {
 				{ "widget",      ww->widgetAsset },
 				{ "offset",      vec3ToJson(ww->offset) },
+				{ "pixelsPerMetre", ww->pixelsPerMetre },
+				{ "faceCamera",  ww->faceCamera },
 				{ "maxDistance", ww->maxDistance },
 				{ "visible",     ww->visible },
 			};
@@ -2586,6 +2588,8 @@ namespace
 			WorldWidgetComponent ww;
 			ww.widgetAsset = c.value("widget", ww.widgetAsset);
 			ww.offset      = jsonToVec3(c.value("offset", json()), ww.offset);
+			ww.pixelsPerMetre = c.value("pixelsPerMetre", ww.pixelsPerMetre);
+			ww.faceCamera  = c.value("faceCamera", ww.faceCamera);
 			ww.maxDistance = c.value("maxDistance", ww.maxDistance);
 			ww.visible     = c.value("visible", ww.visible);
 			registry.emplace_or_replace<WorldWidgetComponent>(entity, ww);

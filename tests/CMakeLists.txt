@@ -609,6 +609,7 @@ add_executable(he_tests
     # Culling/sorting/undo/camera/graph are compiled in directly — pulling in the
     # full HorizonRendering/Editor targets would drag GPU backends and ImGui in.
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/RenderExtractor.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/WorldWidgetPlates.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FoliageExtract.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiAutoLandscape.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiInstanceSurface.cpp
@@ -1265,7 +1266,8 @@ target_include_directories(he_tests PRIVATE
 # instead of linking the DLL. Define HE_RENDERING_BUILD_DLL so HE_RENDERING_API
 # resolves to dllexport (definitions are local to this exe) rather than dllimport,
 # which would emit unresolved __imp_ references for those same locally-built symbols.
-target_compile_definitions(he_tests PRIVATE HE_RENDERING_BUILD_DLL)
+# HE_BACKEND_SOFTWARE: SoftwareRenderer.cpp is compiled in above, and WorldWidgetPlates.cpp draws with it.
+target_compile_definitions(he_tests PRIVATE HE_RENDERING_BUILD_DLL HE_BACKEND_SOFTWARE)
 if(HE_HAVE_ASSIMP AND HE_ASSIMP_TEST_MODELS)
     # test_assimpimport.cpp reads Blender files out of Assimp's sample models.
     target_compile_definitions(he_tests PRIVATE HE_ASSIMP_TEST_MODELS="${HE_ASSIMP_TEST_MODELS}")

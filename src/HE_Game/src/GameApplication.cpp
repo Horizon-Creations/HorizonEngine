@@ -34,6 +34,7 @@
 #include <HorizonScene/SequenceSystem.h>
 #include <HorizonScene/AudioSystem.h>
 #include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonRendering/WorldWidgetPlates.h>
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
@@ -3483,6 +3484,7 @@ void GameApplication::OnRender(float deltaTime)
 		// Widgets hanging at entities (WorldWidgetComponent) exist before their first tick.
 		HE::syncWorldWidgets(*m_world, contentManager());
 		m_world->widgets().tick(deltaTime);
+		HE::updateWorldWidgetPlates(*m_world, contentManager(), renderer());   // their plates show what the tick left
 	}
 
 	// An animation is the one thing that changes the picture without anyone

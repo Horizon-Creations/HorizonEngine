@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -2096,6 +2097,7 @@ namespace
 			WorldWidgetComponent plate;
 			plate.widgetAsset = "UI/NamePlate.hasset";
 			plate.offset = { 0.5f, 3.0f, 0.0f }; plate.maxDistance = 12.0f; plate.visible = false;
+			plate.pixelsPerMetre = 128.0f; plate.faceCamera = false;
 			reg.emplace<WorldWidgetComponent>(rock, plate);
 		}
 
@@ -2500,6 +2502,18 @@ namespace
 		CHECK(reg.all_of<InactiveComponent>(panel));
 		CHECK_FALSE(HE::isEntityActiveSelf(reg, panel));
 		CHECK(HE::isEntityActiveSelf(reg, actor));
+		{
+			const Entity rock = findEntityByName(world, "Rock");
+			REQUIRE((rock != entt::null));
+			const auto* p = reg.try_get<WorldWidgetComponent>(rock);
+			REQUIRE(p != nullptr);
+			CHECK(p->widgetAsset == "UI/NamePlate.hasset");
+			checkVec3(p->offset, { 0.5f, 3.0f, 0.0f });
+			CHECK(p->pixelsPerMetre == doctest::Approx(128.0f));
+			CHECK_FALSE(p->faceCamera);
+			CHECK(p->maxDistance == doctest::Approx(12.0f));
+			CHECK_FALSE(p->visible);
+		}
 	}
 }
 
@@ -2822,6 +2836,43 @@ TEST_CASE("Every component survives a round-trip with non-default values in ever
 		REQUIRE(ser.loadFromMemory(loaded, blob));
 		verifyEveryComponent(loaded, authored);
 	}
+}
+
+TEST_CASE("World Widget: a scene saved before the plate had a size and a facing still loads")
+{
+	HorizonWorld world;
+	const Entity e = world.createEntity("Sign");
+	WorldWidgetComponent ww;
+	ww.widgetAsset = "UI/Sign.hasset"; ww.pixelsPerMetre = 64.0f; ww.faceCamera = false;
+	world.registry().emplace<WorldWidgetComponent>(e, ww);
+	const fs::path file = fs::temp_directory_path() / "he_test_old_world_widget.hescene";
+	SceneSerializer ser;
+	REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+
+	// The old form: the block without the two keys, wherever the scene keeps it.
+	nlohmann::json scene;
+	{ std::ifstream in(file); in >> scene; }
+	int stripped = 0;
+	const std::function<void(nlohmann::json&)> strip = [&](nlohmann::json& j)
+	{
+		if (j.is_object() && j.contains("worldwidget"))
+			stripped += static_cast<int>(j["worldwidget"].erase("pixelsPerMetre") + j["worldwidget"].erase("faceCamera"));
+		if (j.is_structured()) for (auto& child : j) strip(child);
+	};
+	strip(scene);
+	REQUIRE(stripped == 2);
+	{ std::ofstream out(file); out << scene; }
+
+	HorizonWorld loaded;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	const Entity sign = findEntityByName(loaded, "Sign");
+	REQUIRE((sign != entt::null));
+	const auto* p = loaded.registry().try_get<WorldWidgetComponent>(sign);
+	REQUIRE(p != nullptr);
+	CHECK(p->widgetAsset == "UI/Sign.hasset");
+	CHECK(p->pixelsPerMetre == doctest::Approx(WorldWidgetComponent{}.pixelsPerMetre));
+	CHECK(p->faceCamera);
+	he_test::removeQuiet(file);
 }
 
 TEST_CASE("NetworkComponent: the scene carries the authored levers and limits, never the session's ids")

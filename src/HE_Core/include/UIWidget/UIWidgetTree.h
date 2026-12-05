@@ -65,10 +65,6 @@ struct UIWidgetCanvas
     // What the screen cuts off at each edge (a notch, a rounded corner, the
     // system's bars), in canvas units. Only a SafeArea element reads these.
     float safeLeft = 0.0f, safeTop = 0.0f, safeRight = 0.0f, safeBottom = 0.0f;
-    // Where the canvas's top left corner sits, in canvas units. Zero for every
-    // widget that covers its window; a widget placed in the world
-    // (UIWidgetTree::placed) is a small canvas somewhere on the screen.
-    float originX = 0.0f, originY = 0.0f;
 };
 
 // ── A declared parameter ─────────────────────────────────────────────────────
@@ -108,12 +104,10 @@ struct HE_API UIWidgetTree
     // arrow press lands. A menu opened with a gamepad needs one, or the first
     // press only decides where the player IS.
     int   startFocus = 0;
-    // RUNTIME, never saved: this instance hangs at a point of
-    // the world (WorldWidgetComponent). Its canvas is then its authored size in
-    // device-independent pixels, standing with its bottom centre ON that point
-    // of the viewport (pixels), instead of covering the window.
-    bool  placed = false;
-    float placeX = 0.0f, placeY = 0.0f;
+    // RUNTIME, never saved: this instance is drawn on a plate in the world
+    // (WorldWidgetComponent) and on no window. Its canvas is its authored size,
+    // stretched over whatever picture it is asked to fill, whatever its scale mode.
+    bool  inWorld = false;
     std::vector<std::unique_ptr<UIElement>> elements; // sibling draw/hierarchy order
     // The knobs this widget offers its hosts. Empty for every widget authored
     // before components existed, and empty is what "this is a page, not a
@@ -156,7 +150,7 @@ struct HE_API UIWidgetTree
         canvasWidth = o.canvasWidth; canvasHeight = o.canvasHeight;
         scaleMode = o.scaleMode; nextId = o.nextId;
         startFocus = o.startFocus;
-        placed = o.placed; placeX = o.placeX; placeY = o.placeY;
+        inWorld = o.inWorld;
         params = o.params;
         description = o.description; themeAsset = o.themeAsset;
         animations = o.animations;

@@ -136,6 +136,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/ParticleSystem.h>
 #include <HorizonScene/WeatherSystem.h>
 #include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonRendering/WorldWidgetPlates.h>
 #include <HorizonScene/RopeTrailSystem.h>
 #include <HorizonScene/Components/RopeComponent.h>
 #include <HorizonScene/Components/TrailComponent.h>
@@ -4467,6 +4468,8 @@ void EditorApplication::OnRender(float dt)
 			HE::syncWorldWidgets(*m_editorWorld, contentManager());
 			// Raw dt — see the gameDt note above: the pause menu keeps ticking.
 			m_editorWorld->widgets().tick(dt);
+			// …and their plates show what the tick left (WorldWidgetPlates.h).
+			HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), renderer());
 			// Latent HorizonCode flow (Delay nodes) — PIE only, like the tick.
 			// Game seconds by default (a pause stops the wait), real seconds for
 			// the Delays whose Real Time pin is set — which is how a pause menu
@@ -10716,47 +10719,44 @@ void EditorApplication::dumpFrameHeadless()
 	// The same sheet on Metal, GL and Software is the proof that the CPU
 	// interpreter (MatCpuProgram) draws what the GPU draws. Nothing here reads
 	// Time: two captures could not agree on the clock.
-	// HE_DUMP_UITEST=world: two cubes with a World Widget each (Thema 342 step
-	// 23), 8 m and 14 m in front of the dump camera at PITCH=0. Each plate has
-	// to stand with its bottom centre on its cube's top face, the same size on
-	// both, the nearer one drawn over the farther where they meet.
+	// HE_DUMP_UITEST=world: World Widgets as objects of the scene (Thema 342
+	// step 23), for PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0. A health bar over a cube
+	// 5 m away with a second cube standing in front of its right half, which
+	// has to cover it; the same bar over a cube 10 m away, half the size; and a
+	// dialogue box that does not face the camera but keeps its entity's turn.
 	if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "world" && m_editorWorld)
 	{
-		HE::UIWidgetTree t;
-		t.canvasWidth = 140.0f; t.canvasHeight = 32.0f;
-		HE::UIElement& bg = *t.find(t.add(HE::UIWidgetType::Panel));
-		HE::uiSetAnchorPreset(bg, HE::kUIAnchorFill);
-		bg.setProp("Color", HE::UIPropValue::ofColor({ 0.08f, 0.09f, 0.12f, 0.9f }));
-		bg.cornerRadius = glm::vec4(6.0f);
-		HE::UIElement& label = *t.find(t.add(HE::UIWidgetType::Text));
-		HE::uiSetAnchorPreset(label, HE::kUIAnchorFill);
-		label.setProp("Text", HE::UIPropValue::ofString("Guard"));
-		label.setProp("FontSize", HE::UIPropValue::ofFloat(18.0f));
-		label.setProp("Align H", HE::UIPropValue::ofInt(1));
-		label.setProp("Align V", HE::UIPropValue::ofInt(1));
-		UIWidgetAsset wa;
-		wa.type = HE::AssetType::Widget;
-		wa.name = "__uiWorldPlate";
-		wa.path = "__uiWorldPlate.hasset";
-		wa.treeJson = HE::uiWidgetTreeToJson(t);
-		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+		auto& reg = m_editorWorld->registry();
+		auto cube = [&](const char* name, const glm::vec3& at, float turnY)
 		{
-			auto& reg = m_editorWorld->registry();
-			for (const glm::vec3 at : { glm::vec3(0.0f, 2.0f, -8.0f), glm::vec3(1.2f, 2.0f, -14.0f) })
-			{
-				const auto e = m_editorWorld->createEntity("PlateCube");
-				TransformComponent tc;
-				tc.position = at;
-				reg.emplace_or_replace<TransformComponent>(e, tc);
-				reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
-				WorldWidgetComponent ww;
-				ww.widgetAsset = "__uiWorldPlate.hasset";
-				ww.offset = { 0.0f, 0.5f, 0.0f };   // the cube's top face
-				reg.emplace<WorldWidgetComponent>(e, ww);
-			}
-			// The editor is not playing, so nothing else makes the instances.
-			HE::syncWorldWidgets(*m_editorWorld, contentManager());
+			const auto e = m_editorWorld->createEntity(name);
+			TransformComponent tc;
+			tc.position = at;
+			tc.rotation = { 0.0f, turnY, 0.0f };
+			reg.emplace_or_replace<TransformComponent>(e, tc);
+			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+			return e;
+		};
+		for (const glm::vec3 at : { glm::vec3(-0.8f, 2.0f, -5.0f), glm::vec3(-4.5f, 2.0f, -10.0f) })
+		{
+			WorldWidgetComponent ww;
+			ww.widgetAsset = "Engine/Widgets/Game/HealthBar.hasset";
+			ww.offset = { 0.0f, 0.7f, 0.0f };   // a little over the cube's top face
+			ww.pixelsPerMetre = 128.0f;
+			reg.emplace<WorldWidgetComponent>(cube("PlateCube", at, 0.0f), ww);
 		}
+		cube("Blocker", { -0.1f, 3.1f, -3.8f }, 0.0f);
+		{
+			WorldWidgetComponent sign;
+			sign.widgetAsset    = "Engine/Widgets/Game/DialogueBox.hasset";
+			sign.offset         = { 0.0f, 0.6f, 0.0f };
+			sign.pixelsPerMetre = 300.0f;
+			sign.faceCamera     = false;
+			reg.emplace<WorldWidgetComponent>(cube("SignCube", { 2.2f, 1.6f, -4.5f }, -40.0f), sign);
+		}
+		// The editor is not playing, so nothing else makes the instances or draws their plates.
+		HE::syncWorldWidgets(*m_editorWorld, contentManager());
+		HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), renderer());
 	}
 	// HE_DUMP_UITEST=pause | settings: the shipped game block of that name, as
 	// a game would show it. =blocks: a page embedding HealthBar, DialogueBox

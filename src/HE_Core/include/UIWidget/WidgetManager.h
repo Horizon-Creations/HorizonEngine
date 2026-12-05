@@ -92,13 +92,12 @@ public:
     void showWidget(int id);
     void hideWidget(int id);
     void setZOrder(int id, int z);
-    // Hang the widget at a point of the VIEWPORT (pixels) instead of over the
-    // whole window: its canvas becomes its authored size in device-independent
-    // pixels, bottom centre on the point (UIWidgetTree::placed). What a
-    // WorldWidgetComponent calls every frame with its entity's projected
-    // position; such a widget is left out of the keyboard and pad route.
-    void setWorldPlacement(int id, float px, float py);
-    std::vector<int> worldPlacedWidgets() const;
+    // Take the widget off the screen and onto a plate in the world
+    // (UIWidgetTree::inWorld, WorldWidgetComponent): it is drawn only by
+    // extract(worldWindowOf(id), plate width, plate height) and takes no input.
+    void setInWorld(int id);
+    std::vector<int> worldWidgets() const;
+    static constexpr uint32_t worldWindowOf(int id) { return 0x80000000u | static_cast<uint32_t>(id); }
 
     // ── What the application looks like ──────────────────────────────────────
     // The theme every widget's bound properties resolve against (see

@@ -1818,7 +1818,7 @@ int ofEntity(Ctx& c, Entity e)
     if (!ww || ww->widgetId == 0) return 0;
     // Only an instance the component really made: an id left over from a run
     // that ended must not name somebody else's widget.
-    const std::vector<int> placed = c.world->widgets().worldPlacedWidgets();
+    const std::vector<int> placed = c.world->widgets().worldWidgets();
     return std::find(placed.begin(), placed.end(), ww->widgetId) != placed.end() ? ww->widgetId : 0;
 }
 bool refreshList(Ctx& c, int id, const std::string& list)

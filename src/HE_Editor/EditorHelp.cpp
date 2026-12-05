@@ -280,18 +280,25 @@ namespace
 	  "", "ui#elements" },
 	{ "Component/World Widget", "World Widget",
 	  "Hangs a Widget asset at this entity while the game runs: a name plate over "
-	  "a head, a hint at a door. The widget's canvas size is the plate's size on "
-	  "screen; it stands with its bottom centre on the entity plus the offset. It "
-	  "is drawn on top of the picture, so it keeps its size with distance and a "
-	  "wall in front does not cover it.",
+	  "a head, a sign at a door. The widget is drawn on a flat plate in the scene "
+	  "that stands with its bottom centre on the entity plus the offset. It is an "
+	  "object like any other: smaller with distance, and a wall in front covers it.",
 	  "", "ui#elements" },
 	{ "World Widget/Widget", "",
-	  "The Widget asset to show. Give it a small canvas, the size the plate should "
-	  "have on screen. Pick it from the project's widgets.",
+	  "The Widget asset to show. Its canvas is the plate's picture, so give it a "
+	  "small canvas. Pick it from the project's widgets.",
 	  "", "ui#elements" },
 	{ "World Widget/Offset", "",
 	  "Where the plate hangs, measured from the entity's position along the world "
 	  "axes, in metres. Two metres up puts it over a character's head.",
+	  "", "ui#elements" },
+	{ "World Widget/Pixels Per Metre", "",
+	  "How many canvas pixels make one metre of plate. A 256 pixel wide widget at "
+	  "256 is one metre wide; a lower number makes the plate bigger.",
+	  "", "ui#elements" },
+	{ "World Widget/Face Camera", "",
+	  "On, the plate always turns to the camera, as a name plate does. Off, it "
+	  "keeps the entity's rotation, like a sign on a wall, and is seen from both sides.",
 	  "", "ui#elements" },
 	{ "World Widget/Max Distance", "",
 	  "Farther from the camera than this and the plate is hidden. 0 shows it at "
