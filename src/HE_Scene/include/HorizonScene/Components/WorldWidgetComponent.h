@@ -12,7 +12,7 @@
 // smaller with distance like everything else. Its picture is the widget's
 // authored canvas, pixelsPerMetre of it to a metre (WorldWidgetPlates.h).
 // The mouse reaches it through the camera (processPointerWithWorldWidgets);
-// keyboard and pad focus stay with the screen's widgets.
+// the pad's navigation does not start on a plate.
 struct WorldWidgetComponent
 {
 	// Content-relative path of the Widget asset (empty = nothing shown). A path

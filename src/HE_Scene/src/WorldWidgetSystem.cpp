@@ -85,7 +85,17 @@ namespace HE
 			return wm.processPointer(0u, vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid, secondaryDown);
 		};
 		const std::vector<int> plates = wm.worldWidgets();
-		if (!valid || plates.empty() || vpWidth <= 0.0f || vpHeight <= 0.0f) return onScreen();
+		if (plates.empty() || vpWidth <= 0.0f || vpHeight <= 0.0f) return onScreen();
+		const glm::mat4 camWorld = glm::inverse(view);
+		const glm::vec3 camPos   = glm::vec3(camWorld[3]);
+		// Focus can be on a plate (a clicked text field on a sign, a script's
+		// Set Focus). A plate that is no longer shown gives it up, or Enter
+		// would press a button nobody sees.
+		if (const int focused = wm.focusedWidget())
+			for (auto [e, c] : world.registry().view<WorldWidgetComponent>().each())
+				if (c.widgetId == focused && !worldWidgetPlateShown(world, e, c, camPos))
+					wm.setFocus(focused, 0);
+		if (!valid) return onScreen();
 
 		// A press that began on a plate stays on it (a slider dragged past its
 		// plate's edge keeps following); one that began on the screen stays there.
@@ -99,14 +109,12 @@ namespace HE
 		else if (wm.pointerWouldHit(0u, vpWidth, vpHeight, mouseX, mouseY)) return onScreen();
 
 		// The pixel's ray, from the near plane.
-		const glm::mat4 camWorld = glm::inverse(view);
 		const glm::mat4 unproject = glm::inverse(proj * view);
 		const glm::vec2 ndc(2.0f * mouseX / vpWidth - 1.0f, 1.0f - 2.0f * mouseY / vpHeight);
 		glm::vec4 a = unproject * glm::vec4(ndc, -1.0f, 1.0f), b = unproject * glm::vec4(ndc, 1.0f, 1.0f);
 		if (a.w == 0.0f || b.w == 0.0f) return onScreen();
 		const glm::vec3 origin = glm::vec3(a) / a.w;
 		const glm::vec3 dir    = glm::normalize(glm::vec3(b) / b.w - origin);
-		const glm::vec3 camPos = glm::vec3(camWorld[3]);
 
 		int   hitId = 0;
 		float hitT = 0.0f, hitW = 0.0f, hitH = 0.0f;

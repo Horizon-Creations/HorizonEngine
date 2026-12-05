@@ -381,7 +381,8 @@ aus). Nicht im Test: Mausrad/Doppelklick auf einem Schild, Texteingabe auf einem
 `focusedFieldRect` steht dann in Schild- statt Bildschirm-Pixeln).
 Nicht verifiziert: Klick in Play und im Spiel von Hand, gepacktes Spiel (ob das zur Laufzeit erzeugte
 Graph-Material dort und auf Vulkan/D3D übersetzt wird, ist offen), GL, D3D/Vulkan (Windows).
-Grenzen: Tastatur/Pad-Fokus bleibt bei den Bildschirm-Widgets; nur Collider verdecken den Zeiger (ein Mesh
+Grenzen: die Pad-Navigation beginnt nie auf einem Schild; Fokus kommt nur durch ein angeklicktes Textfeld
+oder ein Skript dorthin (ein nicht mehr gezeigtes Schild gibt ihn ab); nur Collider verdecken den Zeiger (ein Mesh
 ohne Collider verdeckt das Bild, aber nicht den Klick); bei gefangener Maus (Ego-Kamera) gibt es keinen
 Zeiger, ein Fadenkreuz-Strahl ist nicht gebaut; im Editor ohne Play gibt es keine Schilder (keine Instanzen);
 die Laufzeit `app-advanced` hat keinen Software-Rasterizer und zeichnet keine (Warnung im Log); das Schild ist

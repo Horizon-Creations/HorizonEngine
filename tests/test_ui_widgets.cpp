@@ -20424,7 +20424,16 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
         world.destroyEntity(camera);
     }
 
-    // Switched off, it takes nothing.
+    // A click on a box moves no focus, on a plate as on the screen. Focus that
+    // does get there (a clicked text field, a script) stays while the plate is shown…
+    click(nullptr, 180.0f, 200.0f);
+    CHECK(wm.focusedWidget() == 0);
+    REQUIRE(wm.setFocus(id, cb));
+    point(nullptr, 100.0f, 100.0f, false);
+    CHECK(wm.focusedWidget() == id);
+    // …and a plate that is switched off gives it up, and takes nothing.
     reg.get<WorldWidgetComponent>(sign).visible = false;
+    point(nullptr, 100.0f, 100.0f, false);
+    CHECK(wm.focusedWidget() == 0);
     CHECK_FALSE(point(nullptr, 180.0f, 200.0f, false));
 }
