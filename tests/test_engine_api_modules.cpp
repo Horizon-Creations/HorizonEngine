@@ -1363,6 +1363,31 @@ TEST_CASE("Engine::UI: the two hover pairs are one, and old graphs load as it")
     CHECK(back.nodes[0].elem == 3);
 }
 
+TEST_CASE("Engine::UI: a Tab Box's, Splitter's and Accordion's old events load as OnValueChanged")
+{
+    HorizonCode::Graph g;
+    for (const char* old : { "OnTabChanged", "OnSplitChanged", "OnSectionToggled" })
+    {
+        HorizonCode::Node ev;
+        ev.type = HorizonCode::NodeType::Event;
+        ev.s = old;
+        ev.elem = 7;
+        ev.hasArg = true;
+        ev.propType = HorizonCode::PinType::Int;
+        g.addNode(ev);
+    }
+    HorizonCode::Graph back;
+    REQUIRE(HorizonCode::fromJson(HorizonCode::toJson(g), back));
+    REQUIRE(back.nodes.size() == 3);
+    for (const HorizonCode::Node& n : back.nodes)
+    {
+        CHECK(n.s == "OnValueChanged");
+        CHECK(n.propType == HorizonCode::PinType::Float);
+        CHECK(n.hasArg);
+        CHECK(n.elem == 7);
+    }
+}
+
 #include <HorizonScene/Components/UIElementComponent.h>
 #include <HorizonScene/Components/UITextComponent.h>
 #include <HorizonScene/ScriptApi.h>
