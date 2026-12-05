@@ -262,14 +262,30 @@ std::string uiStateEffectMaterialPath(const UIStateEffect* fx)
     return any ? path : std::string();
 }
 
-// Same three rules as the ready-made materials above, and one more: every value
-// is a CONSTANT. A parameter would be shared by every element using the
-// material, and these are per-element settings.
-// shortcut: one shader per distinct set of values, fine for the handful of
-// styles a UI has; move the values into per-quad data if a project animates them.
+std::vector<UIStateEffectParam> uiStateEffectMaterialParams(const UIStateEffect* fx)
+{
+    std::vector<UIStateEffectParam> out;
+    for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+    {
+        const UIStateEffect& e = fx[s];
+        const std::string key = kUIEffectStateKeys[s];
+        const bool glow = e.glow.a > 0.0f;
+        out.push_back({ "Glow Color " + key, { e.glow.r, e.glow.g, e.glow.b, 0.0f }, glow });
+        out.push_back({ "Glow " + key,       { glow ? e.glow.a : 0.0f, 0.0f, 0.0f, 0.0f }, glow });
+        out.push_back({ "Sheen " + key,      { std::max(e.sheen, 0.0f), 0.0f, 0.0f, 0.0f }, e.sheen > 0.0f });
+    }
+    return out;
+}
+
+// Same three rules as the ready-made materials above. The numbers are
+// PARAMETERS (uiStateEffectMaterialParams) with the element's values as their
+// defaults: each distinct set of values is still its own material (its path),
+// but the shader source depends only on which settings are on, so they share a
+// pipeline and the designer changes a value without generating anything.
 MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
 {
     constexpr int kStates = static_cast<int>(UIEffectState::COUNT);
+    const std::vector<UIStateEffectParam> params = uiStateEffectMaterialParams(fx);
     B b;
     const int state = b.node(T::ElementState);
     // Only the LIGHT: this is drawn on a quad over the element (see
@@ -278,38 +294,36 @@ MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx)
     int alpha = -1;   // Σ strength
     const auto add = [&](int& sum, int term) { sum = sum < 0 ? term : b.op(T::Add, sum, term); };
 
-    // Σ value(s) · how far state s is in, for one scalar setting.
-    const auto weighted = [&](float UIStateEffect::* field) -> int
-    {
-        int sum = -1;
-        for (int s = 0; s < kStates; ++s)
-        {
-            if (fx[s].*field <= 0.0f) continue;
-            const int term = b.op(T::Multiply, b.k(fx[s].*field), state, 0, s);
-            sum = sum < 0 ? term : b.op(T::Add, sum, term);
-        }
-        return sum;
-    };
+    // params[s*3 + 0/1/2] = that state's glow colour, glow strength, sheen.
+    const auto knob = [&](int s, int which) -> const UIStateEffectParam& { return params[s * 3 + which]; };
 
     // Light along the inside of the outline (the ready-made Glow's rim), one
     // colour per state.
     int rim = -1;
     for (int s = 0; s < kStates; ++s)
     {
-        if (fx[s].glow.a <= 0.0f) continue;
+        if (!knob(s, 1).used) continue;
         if (rim < 0)
             rim = b.un(T::Saturate, b.un(T::OneMinus,
                        b.op(T::Divide, b.node(T::BorderDistance), b.k(12.0f))));
-        const int color = b.node(T::ConstColor);
+        const int color = b.node(T::ParamColor);
         { MatGraphNode& n = *b.g.findNode(color);
+          n.s = knob(s, 0).name;
           n.p[0] = fx[s].glow.r; n.p[1] = fx[s].glow.g; n.p[2] = fx[s].glow.b; }
-        const int amount = b.op(T::Multiply, b.op(T::Multiply, rim, b.k(fx[s].glow.a)), state, 0, s);
+        const int strength = b.param(knob(s, 1).name.c_str(), fx[s].glow.a);
+        const int amount = b.op(T::Multiply, b.op(T::Multiply, rim, strength), state, 0, s);
         add(light, b.op(T::Multiply, color, amount));
         add(alpha, amount);
     }
 
+    // Σ sheen(s) · how far state s is in.
+    int sheen = -1;
+    for (int s = 0; s < kStates; ++s)
+        if (knob(s, 2).used)
+            add(sheen, b.op(T::Multiply, b.param(knob(s, 2).name.c_str(), fx[s].sheen), state, 0, s));
+
     // The ready-made Sheen's band, as bright as the states say.
-    if (const int amount = weighted(&UIStateEffect::sheen); amount >= 0)
+    if (const int amount = sheen; amount >= 0)
     {
         const int spl  = b.un(T::SplitRGBA, b.node(T::ElementUV));
         const int x    = b.op(T::Add, spl, b.op(T::Multiply, spl, b.k(0.4f), /*V*/1), /*U*/0);

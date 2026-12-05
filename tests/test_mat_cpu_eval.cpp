@@ -479,7 +479,19 @@ TEST_CASE("UI state effect material: light only, glow and sheen each answer to t
     CHECK_FALSE(gen.glsl.empty());
     CHECK(gen.domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
     CHECK(gen.textures.empty());
-    CHECK(gen.params.empty());                                   // per-element values, all constants
+    // The numbers are parameters, only what is ON shapes the shader: other
+    // numbers on the same settings give the same source (one pipeline), and
+    // the element's values are the defaults, so the graph alone shows them.
+    CHECK(gen.params.size() == 3);                               // glow colour + strength, sheen
+    {
+        HE::UIStateEffect same[static_cast<int>(HE::UIEffectState::COUNT)];
+        same[(int)HE::UIEffectState::Hovered].glow  = { 1.0f, 0.5f, 0.0f, 0.3f };
+        same[(int)HE::UIEffectState::Focused].sheen = 0.9f;
+        CHECK(HE::generateFragment(HE::buildUIStateEffectMaterial(same)).glsl == gen.glsl);
+        int used = 0;
+        for (const auto& k : HE::uiStateEffectMaterialParams(same)) used += k.used ? 1 : 0;
+        CHECK(used == 3);
+    }
     HE::MatCpuProgram p;
     std::string err;
     REQUIRE_MESSAGE(p.compile(g, {}, nullptr, &err), err);

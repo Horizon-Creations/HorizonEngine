@@ -17138,7 +17138,7 @@ TEST_CASE("State effects: glow gets a material on an overlay quad, the surface s
     REQUIRE(m);
     CHECK(m->domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
     CHECK_FALSE(m->customShaderFragGlsl.empty());
-    CHECK(m->graphParamNames.empty());
+    CHECK_FALSE(m->graphParamNames.empty());     // the glow's colour and strength are parameters
     CHECK(std::filesystem::is_empty(dir.path));
 
     // A Text has no material slot: no glow offered. Desaturate is on its colour.

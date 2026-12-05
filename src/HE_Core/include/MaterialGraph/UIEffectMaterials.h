@@ -54,6 +54,14 @@ HE_API MaterialGraph buildUIStateEffectMaterial(const UIStateEffect* fx);
 // The virtual path that material lives under; empty when none of the four
 // states needs a shader. Equal settings give equal paths, so they share it.
 HE_API std::string uiStateEffectMaterialPath(const UIStateEffect* fx);
+// The numbers of those states as the material's parameters. Which settings are
+// on is the graph's SHAPE; how strong and what colour are parameters, so every
+// element with the same effects on the same states has the same shader source
+// (one pipeline) whatever its numbers are, and a dragged value compiles nothing.
+// All settings of all states are listed; `used` is false for one that is off
+// (not in the graph `fx` builds — write its 0 where an older shape still has it).
+struct UIStateEffectParam { std::string name; float value[4]; bool used; };
+HE_API std::vector<UIStateEffectParam> uiStateEffectMaterialParams(const UIStateEffect* fx);
 
 // ── The material behind a ProgressBar's radial fill ──────────────────────────
 // One for every bar: the amount and the start angle ride on the fill quad

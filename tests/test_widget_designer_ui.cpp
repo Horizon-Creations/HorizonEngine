@@ -3496,13 +3496,32 @@ TEST_CASE("ui shot: widget designer — a material's parameters are rows of the 
 		REQUIRE(sw.RasterizeUI(renderer.lastQuads, 1280, 1600, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), px));
 		return px;
 	};
+	// The drawn glow material's shader source: the numbers are parameters, so a
+	// drag must leave it as it is (nothing generated, nothing compiled).
+	auto glowSource = [&]
+	{
+		std::string src;
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (const MaterialAsset* m = q.materialAssetId == HE::UUID{} ? nullptr : cm.getMaterial(q.materialAssetId);
+			    m && m->name == "UI State Effects") src = m->customShaderFragGlsl;
+		return src;
+	};
 	const std::vector<uint8_t> faint = picture(0.2f);
+	const std::string faintSource = glowSource();
+	CHECK_FALSE(faintSource.empty());
 	const size_t withFx = cm.enumerateIds().size();
 	CHECK(withFx == before + 2);   // the canvas's and the design-time run's, one each
 	for (int step = 3; step <= 9; ++step) picture(0.1f * static_cast<float>(step));
 	const std::vector<uint8_t> strong = picture(1.0f);
 	CHECK(cm.enumerateIds().size() == withFx);
 	CHECK(faint != strong);
+	CHECK(glowSource() == faintSource);
+	// A setting that was off comes on: the one case that builds the shader anew.
+	UIEditorPanel::liveTree(rel)->find(bgId)->stateEffects[0].sheen = 0.5f;
+	const std::vector<uint8_t> sheen = picture(1.0f);
+	CHECK(glowSource() != faintSource);
+	CHECK(sheen != strong);
+	CHECK(cm.enumerateIds().size() == withFx);
 
 	UIEditorPanel::forget(d.assetPath);
 	std::error_code ec;

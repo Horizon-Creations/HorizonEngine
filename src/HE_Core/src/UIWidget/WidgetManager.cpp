@@ -445,9 +445,23 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 		std::string& applied = ownMaterials()[path];
 		if (applied != fxPath)
 		{
-			if (MaterialAsset* m = content.getMaterialMutable(known))
-				m->nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
-			content.regenerateMaterialFromGraph(known);
+			// Other numbers are other parameter values; only a setting that
+			// was off and is on now is not in the shader yet and builds it anew.
+			const auto params = HE::uiStateEffectMaterialParams(e.stateEffects);
+			const auto write = [&]
+			{
+				bool all = true;
+				for (const auto& p : params)
+					if (!content.setMaterialParam(known, p.name, p.value, 4) && p.used) all = false;
+				return all;
+			};
+			if (!write())
+			{
+				if (MaterialAsset* m = content.getMaterialMutable(known))
+					m->nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
+				content.regenerateMaterialFromGraph(known);
+				write();   // regenerating keeps the old values by name
+			}
 			applied = fxPath;
 		}
 		return known;
