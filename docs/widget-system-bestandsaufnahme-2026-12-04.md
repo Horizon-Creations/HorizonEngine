@@ -471,8 +471,11 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
 
 **Nächste Schritte:**
 1. Owner hat entschieden (05.12.2026): wird behoben. **Vulkan ist erledigt**, siehe Punkt 12 unten.
-   Offen: dasselbe im UI-Pass von D3D11 und D3D12 (Vorbild jetzt `VulkanRenderer.cpp`,
-   `GetOrBuildUIMaterialPipeline` + `drawMaterialQuad` in `runUIPass`), danach `effects`, `materials`,
+   Offen: dasselbe im UI-Pass von D3D11 und D3D12, im Hive als Schritt 26 (Id 2034) geplant. Das
+   Losschicken an NN-WS03 hat der Release-Plan abgelehnt (Thema 342 ist Welle 5, Welle 2 offen: #232,
+   #326, #329, #330), Post 3158; nicht umgangen. Der Schritt lässt den Backdrop auf D3D aus (Vorbild
+   dafür: `snapshotBackdrop` in `VulkanRenderer.cpp`). Vorbild für die Quads: `VulkanRenderer.cpp`,
+   `GetOrBuildUIMaterialPipeline` + `drawMaterialQuad` in `runUIPass`. Danach `effects`, `materials`,
    `look-neon` auf allen drei neu ansehen (`scripts/widget-342-witness/shots.sh "D3D11 D3D12 Vulkan"`).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
    mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
@@ -735,5 +738,11 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     mit `HE_GPU_DEBUG=1` und der Khronos-Schicht keine VUID; neuer Fall `ui_material` in
     `scripts/he_vk_imagetests.py` (läuft im lavapipe-Job mit) besteht lokal; `ctest -j4` 419/419.
     Nicht geprüft: lavapipe selbst (erst in CI), gepacktes Spiel mit gebackenem SPIR-V-Paar, Windows-Vulkan.
-    Offen (`shortcut:` im Code): heBackdrop ist weiß, ein Material mit Backdrop-Blur zeigt auf Vulkan
-    keinen Hintergrund; es braucht eine Kopie aus dem laufenden Pass (GL: `snapshotBackdrop`).
+    Backdrop (nachgezogen): `snapshotBackdrop` in `runUIPass` beendet den UI-Pass, kopiert das
+    Viewport-Bild mit Mip-Kette nach `m_uiBackdropImg` (Blit, der Unschärfe-Radius wählt die Stufe) und
+    beginnt den Pass neu (`m_uiViewportRP` lädt). Veraltet nach jedem Quad wie in GL. Geprüft: `materials`
+    auf Vulkan neben Metal gleich, auch die Glas-Kachel; Khronos-Schicht ohne VUID; `ui_material` und
+    `ui_image` bestehen; `ctest -j4` 419/419.
+    Offen (`shortcut:` im Code): der Inline-Pass direkt in die Swapchain (ohne Viewport-Bild) löscht beim
+    Beginn und lässt sich nicht unterbrechen, dort bleibt heBackdrop weiß. Der DLSS-G-UI-Puffer nimmt den
+    Schnappschuss des Hauptpasses.

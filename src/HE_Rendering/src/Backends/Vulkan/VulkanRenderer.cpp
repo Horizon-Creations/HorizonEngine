@@ -1769,7 +1769,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
             vkCmdSetViewport(cmd, 0, 1, &uivp);
             vkCmdSetScissor(cmd,  0, 1, &uisc);
-            runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline);
+            runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline, m_uiViewportFB);
             vkCmdEndRenderPass(cmd);
             m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
@@ -1851,7 +1851,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
             vkCmdSetViewport(cmd, 0, 1, &uivp);
             vkCmdSetScissor(cmd,  0, 1, &uisc);
-            runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline);
+            runUIPass(cmd, int(m_viewportW), int(m_viewportH), m_uiViewportRP, m_uiViewportPipeline, m_uiViewportFB);
             vkCmdEndRenderPass(cmd);
             m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
@@ -4488,6 +4488,8 @@ void VulkanRenderer::destroyMaterialResources()
     for (auto& kv : m_uiMaterialPipelines)
         if (kv.second) vkDestroyPipeline(m_device, kv.second, nullptr);
     m_uiMaterialPipelines.clear();
+    destroyUIBackdrop();
+    if (m_uiBackdropSampler) { vkDestroySampler(m_device, m_uiBackdropSampler, nullptr); m_uiBackdropSampler = VK_NULL_HANDLE; }
     if (m_uiMatPipelineLayout) { vkDestroyPipelineLayout(m_device, m_uiMatPipelineLayout, nullptr); m_uiMatPipelineLayout = VK_NULL_HANDLE; }
     if (m_uiMatSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_uiMatSetLayout, nullptr); m_uiMatSetLayout = VK_NULL_HANDLE; }
     for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
@@ -20901,11 +20903,23 @@ void VulkanRenderer::createUIPipeline()
 // uiVertex (MaterialShaderLibrary::uiVertex, its U block repurposed), blended like every other UI quad, into `rp`.
 // Same split as GL's GetOrBuildUIMaterialProgram: the baked pair first, else the runtime cross-compile. Null (cached)
 // when the material has no shader or it does not build: the quad then draws in its plain colour.
-VkPipeline VulkanRenderer::GetOrBuildUIMaterialPipeline(const HE::UUID& materialId, VkRenderPass rp)
+void VulkanRenderer::destroyUIBackdrop()
 {
+    if (m_uiBackdropView) vkDestroyImageView(m_device, m_uiBackdropView, nullptr);
+    if (m_uiBackdropImg)  vkDestroyImage(m_device, m_uiBackdropImg, nullptr);
+    if (m_uiBackdropMem)  vkFreeMemory(m_device, m_uiBackdropMem, nullptr);
+    m_uiBackdropView = VK_NULL_HANDLE; m_uiBackdropImg = VK_NULL_HANDLE; m_uiBackdropMem = VK_NULL_HANDLE;
+    m_uiBackdropW = m_uiBackdropH = m_uiBackdropMips = 0;
+}
+
+VkPipeline VulkanRenderer::GetOrBuildUIMaterialPipeline(const HE::UUID& materialId, VkRenderPass rp, bool* usesBackdrop)
+{
+    if (usesBackdrop) *usesBackdrop = false;
     if (!m_matReady || !m_uiMatPipelineLayout || !m_contentManager || rp == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     uint64_t hash = 0; std::string frag, vertBody;
     if (!m_matShaderLib.resolveShaders(*m_contentManager, materialId, hash, frag, vertBody)) return VK_NULL_HANDLE;
+    // Read off the source, as GL does: the one thing a graph, an instance and a packed build share.
+    if (usesBackdrop) *usesBackdrop = frag.find("heBackdrop") != std::string::npos;
     const uint64_t key = hash ^ (rp == m_renderPass ? 0x9E3779B97F4A7C15ULL : 0ULL);
     if (auto it = m_uiMaterialPipelines.find(key); it != m_uiMaterialPipelines.end()) return it->second;
 
@@ -20995,7 +21009,8 @@ VkPipeline VulkanRenderer::GetOrBuildUIMaterialPipeline(const HE::UUID& material
     return pipe;
 }
 
-void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRenderPass rp, VkPipeline basePipe)
+void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRenderPass rp, VkPipeline basePipe,
+                               VkFramebuffer restartFB)
 {
     // Caller is responsible for binding the correct pipeline and setting
     // viewport/scissor before calling. This function only loops over UI objects
@@ -21057,7 +21072,98 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRen
     // default, as the UI domain reads none of them. False: no slot or no set left, the quad draws plain.
     bool baseBound = true;
     bool matFrameReady = false;
-    auto drawMaterialQuad = [&](VkPipeline pipe, const UIRenderObject& obj) -> bool
+
+    // The backdrop snapshot (GL's snapshotBackdrop): stale from the start and after every quad, so a frosted dialog
+    // over a panel blurs the panel. An attachment cannot be read inside its own pass: the pass ends, the viewport
+    // image is copied with a mip chain (the blur radius picks a level), and the pass begins again, loading.
+    bool backdropStale = true;
+    auto snapshotBackdrop = [&]()
+    {
+        const uint32_t w = static_cast<uint32_t>(width), h = static_cast<uint32_t>(height);
+        if (!m_uiBackdropImg || m_uiBackdropW != w || m_uiBackdropH != h)
+        {
+            vkDeviceWaitIdle(m_device);   // a size change, rare: the frame in flight may still sample the old one
+            destroyUIBackdrop();
+            uint32_t mips = 1;
+            for (uint32_t s = std::max(w, h); s > 1; s >>= 1) ++mips;
+            VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ici.extent = { w, h, 1 }; ici.mipLevels = mips; ici.arrayLayers = 1;
+            ici.samples = VK_SAMPLE_COUNT_1_BIT; ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (vkCreateImage(m_device, &ici, nullptr, &m_uiBackdropImg) != VK_SUCCESS) { m_uiBackdropImg = VK_NULL_HANDLE; return; }
+            VkMemoryRequirements req; vkGetImageMemoryRequirements(m_device, m_uiBackdropImg, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = ici.format;
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1 };
+            if (vkAllocateMemory(m_device, &mai, nullptr, &m_uiBackdropMem) != VK_SUCCESS
+                || vkBindImageMemory(m_device, m_uiBackdropImg, m_uiBackdropMem, 0) != VK_SUCCESS
+                || (vci.image = m_uiBackdropImg, vkCreateImageView(m_device, &vci, nullptr, &m_uiBackdropView)) != VK_SUCCESS)
+            { destroyUIBackdrop(); return; }
+            m_uiBackdropW = w; m_uiBackdropH = h; m_uiBackdropMips = mips;
+        }
+        if (!m_uiBackdropSampler)
+        {
+            VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+            sci.magFilter = sci.minFilter = VK_FILTER_LINEAR; sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.maxLod = VK_LOD_CLAMP_NONE;
+            if (vkCreateSampler(m_device, &sci, nullptr, &m_uiBackdropSampler) != VK_SUCCESS) { m_uiBackdropSampler = VK_NULL_HANDLE; return; }
+        }
+
+        constexpr VkPipelineStageFlags kXfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        auto barrier = [&](VkImage img, uint32_t mip, uint32_t count, VkImageLayout from, VkImageLayout to,
+                           VkAccessFlags sa, VkAccessFlags da, VkPipelineStageFlags ss, VkPipelineStageFlags ds)
+        {
+            VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            b.oldLayout = from; b.newLayout = to;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, mip, count, 0, 1 };
+            b.srcAccessMask = sa; b.dstAccessMask = da;
+            vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        auto blit = [&](VkImage src, uint32_t srcMip, uint32_t dstMip, VkFilter filter)
+        {
+            VkImageBlit r{};
+            r.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, srcMip, 0, 1 };
+            r.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, dstMip, 0, 1 };
+            r.srcOffsets[1] = { int32_t(std::max(1u, w >> srcMip)), int32_t(std::max(1u, h >> srcMip)), 1 };
+            r.dstOffsets[1] = { int32_t(std::max(1u, w >> dstMip)), int32_t(std::max(1u, h >> dstMip)), 1 };
+            vkCmdBlitImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_uiBackdropImg,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, filter);
+        };
+
+        vkCmdEndRenderPass(cmd);   // leaves the viewport image SHADER_READ_ONLY (the pass's final layout)
+        barrier(m_viewportImage, 0, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, kXfer);
+        // UNDEFINED: the last snapshot is thrown away whole. Its readers were fragment shaders of this pass.
+        barrier(m_uiBackdropImg, 0, m_uiBackdropMips, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, kXfer);
+        blit(m_viewportImage, 0, 0, VK_FILTER_NEAREST);
+        for (uint32_t m = 1; m < m_uiBackdropMips; ++m)
+        {
+            barrier(m_uiBackdropImg, m - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, kXfer, kXfer);
+            blit(m_uiBackdropImg, m - 1, m, VK_FILTER_LINEAR);
+        }
+        if (m_uiBackdropMips > 1)
+            barrier(m_uiBackdropImg, 0, m_uiBackdropMips - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, kXfer, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        barrier(m_uiBackdropImg, m_uiBackdropMips - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kXfer, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        barrier(m_viewportImage, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                kXfer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+        rpbi.renderPass = rp; rpbi.framebuffer = restartFB; rpbi.renderArea.extent = { w, h };
+        vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);   // pipeline, sets, viewport and scissor still stand
+        backdropStale = false;
+    };
+
+    auto drawMaterialQuad = [&](VkPipeline pipe, const UIRenderObject& obj, bool wantsBackdrop) -> bool
     {
         // Once per pass, before its first material quad: the pool and ring of this frame, if DrawScene did not
         // start them (an empty scene), and the UI's own lighting block, the same for every quad.
@@ -21172,9 +21278,12 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRen
         for (uint32_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
             wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texPII[k]);   // heTexP0..3
         wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &uiBI,    nullptr);   // HeUI
-        // shortcut: heBackdrop is white, a material that blurs what is behind it shows no backdrop on Vulkan; it needs
-        // a copy out of the running pass (GL's snapshotBackdrop) once such a material ships.
-        wr(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,  &whiteClamp);
+        // heBackdrop. White where there is no snapshot: a material that reads none, and the swapchain's own pass.
+        // shortcut: the inline swapchain pass (no viewport image) clears on begin and cannot be interrupted, a
+        // frosted material is unblurred white there; it needs a loading twin of m_renderPass if that path ever shows UI.
+        const VkDescriptorImageInfo backdropII{ m_uiBackdropSampler, m_uiBackdropView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        wr(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,
+           wantsBackdrop && m_uiBackdropView && m_uiBackdropSampler ? &backdropII : &whiteClamp);
         for (const uint32_t bnd : { 10u, 11u, 16u, 17u, 18u, 31u, 32u, 33u })
             wr(bnd, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &whiteClamp);
         for (const uint32_t bnd : { 12u, 13u })                                 // heCsm, heLocalShadow: arrays
@@ -21216,8 +21325,16 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRen
     {
         applyClip(obj.clipRect);
         if (obj.type == 0 && obj.materialAssetId != HE::UUID{})
-            if (const VkPipeline matPipe = GetOrBuildUIMaterialPipeline(obj.materialAssetId, rp))
-                if (drawMaterialQuad(matPipe, obj)) continue;
+        {
+            bool wantsBackdrop = false;
+            if (const VkPipeline matPipe = GetOrBuildUIMaterialPipeline(obj.materialAssetId, rp, &wantsBackdrop))
+            {
+                if (wantsBackdrop && backdropStale && restartFB && rp == m_uiViewportRP) snapshotBackdrop();
+                backdropStale = true;
+                if (drawMaterialQuad(matPipe, obj, wantsBackdrop)) continue;
+            }
+        }
+        backdropStale = true;
         // Back from a material quad: the UI's own pipeline, and its set (another layout was bound over it).
         if (!baseBound)
         {
