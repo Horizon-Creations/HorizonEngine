@@ -1431,6 +1431,51 @@ public:
     void readJson(const nlohmann::json&) override;
 };
 
+// ── Toast ─────────────────────────────────────────────────────────────────────
+// Short messages that fade in, stay for Duration and fade out again. Nothing is
+// there until a graph or script shows one (Widget.showToast), which is why the
+// designer draws a handle for it the way it does for a Context Menu. The rect is
+// ONE message; a second one arriving while the first is still up pushes the
+// older ones along (down, or up with Stack Up), so the newest is always where
+// the element was placed. It takes no click: what is under a message stays
+// usable. The rows beyond the first lie outside the rect, so a parent that
+// clips cuts them off.
+class HE_API UIToast final : public UIElement
+{
+public:
+    float     fontSize = 18.0f;
+    glm::vec4 color{ 0.10f, 0.10f, 0.12f, 0.92f };
+    glm::vec4 textColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float     duration = 3.0f;   // seconds fully shown, the two fades not counted
+    float     fade = 0.25f;
+    float     spacing = 6.0f;
+    int       maxCount = 4;      // more than this and the oldest goes at once
+    bool      stackUp = false;
+
+    // What is up right now, oldest first. Runtime only: never saved, and not a
+    // property. `row` is where the message is drawn, in rows away from the
+    // rect; it glides to its place instead of jumping when another arrives.
+    struct Message { std::string text; float age = 0.0f; float row = 0.0f; };
+    std::vector<Message> shown;
+
+    UIToast() { sizeX = 320.0f; sizeY = 44.0f; hitTestable = false; }
+    UIWidgetType type() const override { return UIWidgetType::Toast; }
+    const char*  typeName() const override { return "Toast"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UIToast>(*this); }
+
+    void show(std::string text);
+    // Ages every message by dt and drops the ones whose time is over.
+    void advance(float dt);
+    bool movesWithTime() const override { return !shown.empty(); }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
 // ── Spacer ────────────────────────────────────────────────────────────────────
 // A gap that is an element. It draws nothing and takes no click; the only thing
 // it does is take up its slot, and in a layout box that is exactly what moves

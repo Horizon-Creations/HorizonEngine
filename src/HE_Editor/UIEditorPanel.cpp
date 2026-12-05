@@ -4088,6 +4088,12 @@ void drawElementAids(ImDrawList* dl, const UIElement& n, const ImVec2& mn,
 		dl->AddRect(mn, mx, IM_COL32(150, 190, 240, 140));
 		dl->AddText(ImVec2(mn.x + 4.0f, mn.y + 2.0f), IM_COL32(150, 190, 240, 200), "Context Menu");
 		break;
+	case UIWidgetType::Toast:
+		// Empty until a graph shows a message, and therefore drawn HERE: the
+		// place and size of one message.
+		dl->AddRect(mn, mx, IM_COL32(150, 190, 240, 140), 6.0f);
+		dl->AddText(ImVec2(mn.x + 4.0f, mn.y + 2.0f), IM_COL32(150, 190, 240, 200), "Toast");
+		break;
 	case UIWidgetType::SafeArea:
 		// Draws nothing at run time; here its edge is the thing being authored.
 		dl->AddRect(mn, mx, IM_COL32(120, 220, 160, 140));
@@ -4965,6 +4971,9 @@ void paletteGlyph(ImDrawList* dl, const ImVec2& c, float size, UIWidgetType t, I
 		line(-0.4f, 0.0f, 0.4f, 0.0f); line(-0.4f, 0.4f, 0.4f, 0.4f); break;
 	case UIWidgetType::SafeArea:
 		box(-0.9f, -0.7f, 0.9f, 0.7f, dim); box(-0.6f, -0.4f, 0.6f, 0.4f, col); break;
+	case UIWidgetType::Toast:
+		box(-0.9f, 0.1f, 0.9f, 0.75f, col); line(-0.5f, 0.42f, 0.5f, 0.42f);
+		box(-0.9f, -0.75f, 0.9f, -0.1f, dim); break;
 	case UIWidgetType::InputGlyph:
 		box(-0.7f, -0.7f, 0.7f, 0.7f, col); line(-0.25f, -0.3f, -0.25f, 0.3f);
 		line(-0.25f, -0.3f, 0.25f, -0.3f); line(-0.25f, 0.0f, 0.15f, 0.0f); line(-0.25f, 0.3f, 0.25f, 0.3f); break;
@@ -7549,7 +7558,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 			static const Group kGroups[] = {
 				{ "Common",  { UIWidgetType::Panel, UIWidgetType::Text, UIWidgetType::Image,
 				               UIWidgetType::Button, UIWidgetType::ProgressBar,
-				               UIWidgetType::InputGlyph } },
+				               UIWidgetType::InputGlyph, UIWidgetType::Toast } },
 				{ "Input",   { UIWidgetType::CheckBox, UIWidgetType::RadioButton, UIWidgetType::Slider,
 				               UIWidgetType::TextInput, UIWidgetType::ComboBox,
 				               UIWidgetType::DatePicker, UIWidgetType::ColorPicker,

@@ -94,6 +94,7 @@ namespace ScriptApi
 	// with, since the list never saw the data in the first place.
 	bool refreshList(HorizonWorld& world, int widgetId, const std::string& listName);
 	bool openMenu(HorizonWorld& world, int widgetId, const std::string& menuName);
+	bool showToast(HorizonWorld& world, int widgetId, const std::string& toastName, const std::string& text);
 	bool setListSelected(HorizonWorld& world, int widgetId, const std::string& listName,
 	                     int index, bool selected);
 	int  listSelected(HorizonWorld& world, int widgetId, const std::string& listName);

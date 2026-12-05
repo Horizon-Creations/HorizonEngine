@@ -119,6 +119,7 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::ContextMenu:   return std::make_unique<UIContextMenu>();
         case UIWidgetType::InputGlyph:    return std::make_unique<UIInputGlyph>();
         case UIWidgetType::SafeArea:      return std::make_unique<UISafeArea>();
+        case UIWidgetType::Toast:         return std::make_unique<UIToast>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -136,7 +137,8 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
         UIWidgetType::NamedSlot, UIWidgetType::Separator,
-        UIWidgetType::ContextMenu, UIWidgetType::InputGlyph, UIWidgetType::SafeArea };
+        UIWidgetType::ContextMenu, UIWidgetType::InputGlyph, UIWidgetType::SafeArea,
+        UIWidgetType::Toast };
     return kAll;
 }
 
@@ -154,7 +156,8 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "VerticalBox", "HorizontalBox", "ScrollBox", "WidgetRef", "Spacer",
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
-        "NamedSlot", "Separator", "ContextMenu", "InputGlyph", "SafeArea" };
+        "NamedSlot", "Separator", "ContextMenu", "InputGlyph", "SafeArea",
+        "Toast" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -463,6 +466,21 @@ const UIPropTable& UIInputGlyph::propTable() const
         uiprop::slot<&UIInputGlyph::color>      ({ "Color", UIPropType::Color }),
         uiprop::slot<&UIInputGlyph::textColor>  ({ "Text Color", UIPropType::Color }),
         uiprop::slot<&UIInputGlyph::autoSize>   ({ "AutoSize", UIPropType::Bool }),
+    };
+    return t;
+}
+
+const UIPropTable& UIToast::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UIToast::fontSize> ({ "FontSize", UIPropType::Float, 4.0f, 200.0f }),
+        uiprop::slot<&UIToast::color>    ({ "Back Color", UIPropType::Color }),
+        uiprop::slot<&UIToast::textColor>({ "Text Color", UIPropType::Color }),
+        uiprop::slot<&UIToast::duration> ({ "Duration", UIPropType::Float, 0.1f, 60.0f }),
+        uiprop::slot<&UIToast::fade>     ({ "Fade", UIPropType::Float, 0.0f, 5.0f }),
+        uiprop::slot<&UIToast::spacing>  ({ "Spacing", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIToast::maxCount> ({ "Max Count", UIPropType::Int, 1.0f, 16.0f }),
+        uiprop::slot<&UIToast::stackUp>  ({ "Stack Up", UIPropType::Bool }),
     };
     return t;
 }
@@ -2683,6 +2701,67 @@ void UISeparator::render(const UIWidgetRect& px, const UIElementRenderState&,
     if (th <= 0.0f) return;
     if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, {}, 0.0f);
     else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, {}, 0.0f);
+}
+
+void UIToast::show(std::string text)
+{
+    shown.push_back({ std::move(text), 0.0f, 0.0f });
+    const size_t cap = static_cast<size_t>(std::max(1, maxCount));
+    if (shown.size() > cap) shown.erase(shown.begin(), shown.end() - cap);
+}
+
+void UIToast::advance(float dt)
+{
+    const float life = duration + 2.0f * fade;
+    for (Message& m : shown) m.age += dt;
+    shown.erase(std::remove_if(shown.begin(), shown.end(),
+                    [life](const Message& m) { return m.age >= life; }), shown.end());
+    // The newest sits on the rect, each older one a row further out; the glide
+    // there is what keeps a message from jumping when another arrives.
+    const float k = std::min(1.0f, dt * 14.0f);
+    for (size_t i = 0; i < shown.size(); ++i)
+    {
+        Message& m = shown[i];
+        const float target = static_cast<float>(shown.size() - 1 - i);
+        m.row += (target - m.row) * k;
+        if (std::abs(target - m.row) < 0.002f) m.row = target;
+    }
+}
+
+void UIToast::render(const UIWidgetRect& px, const UIElementRenderState& st,
+                     const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    const float life = duration + 2.0f * fade;
+    const float step = (px.h + spacing * pxScaleY) * (stackUp ? -1.0f : 1.0f);
+    for (const Message& m : shown)
+    {
+        const float a = fade > 0.0f
+            ? std::clamp(std::min(m.age, life - m.age) / fade, 0.0f, 1.0f) : 1.0f;
+        const float y = px.y + m.row * step;
+        glm::vec4 bg = color;     bg.a *= a;
+        glm::vec4 fg = textColor; fg.a *= a;
+        quad(out, px.x, y, px.w, px.h, bg, {}, roundedR(px.w, px.h, 8.0f * pxScaleY));
+        emitText(*this, m.text, { px.x, y }, { px.w, px.h },
+                 st.fontPx(fontSize, pxScaleY), fg, /*centerH=*/true, out);
+    }
+}
+
+void UIToast::writeJson(nlohmann::json& j) const
+{
+    j["fontSize"] = fontSize; j["color"] = colJson(color); j["textColor"] = colJson(textColor);
+    j["duration"] = duration; j["fade"] = fade; j["spacing"] = spacing;
+    j["maxCount"] = maxCount;
+    if (stackUp) j["stackUp"] = true;
+}
+void UIToast::readJson(const nlohmann::json& j)
+{
+    fontSize = j.value("fontSize", fontSize);
+    color = colFrom(j.value("color", nlohmann::json()), color);
+    textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);
+    duration = j.value("duration", duration); fade = j.value("fade", fade);
+    spacing = j.value("spacing", spacing);
+    maxCount = std::max(1, j.value("maxCount", maxCount));
+    stackUp = j.value("stackUp", false);
 }
 
 void UISafeArea::writeJson(nlohmann::json& j) const { if (overscan != 0.0f) j["overscan"] = overscan; }

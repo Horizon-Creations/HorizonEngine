@@ -132,6 +132,8 @@ enum class UIWidgetType : uint8_t
     InputGlyph,
     // A container that stays out of the notch and the overscan; see UISafeArea.
     SafeArea,
+    // Short messages that come, stay a moment and go; see UIToast.
+    Toast,
     COUNT
 };
 

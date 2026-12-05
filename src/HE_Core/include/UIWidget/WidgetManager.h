@@ -205,6 +205,9 @@ public:
     // Opens the ContextMenu element called `menuName` at the pointer. False when
     // there is none, it has no entries, or it is already open.
     bool openContextMenu(int widgetId, const std::string& menuName);
+    // Shows a message on the Toast element of that name. False when there is
+    // no such element or it is not a Toast.
+    bool showToast(int widgetId, const std::string& toastName, const std::string& text);
     // Selection, by item index. Setting fires OnSelectionChanged when the set
     // actually changes; -1 to select means "clear".
     bool setListSelected(int widgetId, const std::string& listName, int index, bool on);

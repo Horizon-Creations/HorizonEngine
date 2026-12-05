@@ -52,7 +52,7 @@ HE_ENGINE_ENUM(WidgetProperty, "UI",
     FocusedScale, FocusedTint, FocusedOffset, DisabledScale, DisabledTint, DisabledOffset,
     HoveredGlow, HoveredSheen, HoveredDesaturate, PressedGlow, PressedSheen, PressedDesaturate,
     FocusedGlow, FocusedSheen, FocusedDesaturate, DisabledGlow, DisabledSheen, DisabledDesaturate,
-    StartAngle, Thickness, Overscan)
+    StartAngle, Thickness, Overscan, ValueLow, Duration, Fade)
 
 } // namespace Engine::UI
 
@@ -91,6 +91,8 @@ public:
     bool refreshList(const std::string& list) const;
     // Opens the Context Menu element of that name at the pointer.
     bool openMenu(const std::string& menu) const;
+    // Shows a message on the Toast element of that name.
+    bool showToast(const std::string& toast, const std::string& text) const;
     bool setListSelected(const std::string& list, int index, bool selected) const;
     int  selectedIndex(const std::string& list) const;
     bool scrollListToItem(const std::string& list, int index) const;
@@ -246,6 +248,7 @@ public:
     static ::Engine::Widget listRow(::Engine::Widget widget, const std::string& list, int index);
     static bool refreshList(::Engine::Widget widget, const std::string& list);
     static bool openMenu(::Engine::Widget widget, const std::string& menu);
+    static bool showToast(::Engine::Widget widget, const std::string& toast, const std::string& text);
     // The live widget of the entity's World Widget component (its name plate),
     // to set its texts; invalid before the component has made it.
     static ::Engine::Widget ofEntity(const ::Engine::Entity& entity);
@@ -342,6 +345,7 @@ inline int  Widget::listCount(const std::string& l) const { return UI::Widget::l
 inline Widget Widget::listRow(const std::string& l, int i) const { return UI::Widget::listRow(*this, l, i); }
 inline bool Widget::refreshList(const std::string& l) const { return UI::Widget::refreshList(*this, l); }
 inline bool Widget::openMenu(const std::string& m) const { return UI::Widget::openMenu(*this, m); }
+inline bool Widget::showToast(const std::string& n, const std::string& t) const { return UI::Widget::showToast(*this, n, t); }
 inline bool Widget::setListSelected(const std::string& l, int i, bool s) const { return UI::Widget::setListSelected(*this, l, i, s); }
 inline int  Widget::selectedIndex(const std::string& l) const { return UI::Widget::selectedIndex(*this, l); }
 inline bool Widget::scrollListToItem(const std::string& l, int i) const { return UI::Widget::scrollListToItem(*this, l, i); }

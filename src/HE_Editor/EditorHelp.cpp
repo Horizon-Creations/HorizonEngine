@@ -8038,6 +8038,29 @@ namespace
 	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
 	  "Down change the value then, and Left and Right move the focus on.",
 	  "", "ui#designer" },
+	{ "UI Palette/Toast", "",
+	  "Short messages that fade in, stay a moment and fade out by themselves "
+	  "(\"Saved\", \"Item picked up\"). Nothing shows until a graph or script "
+	  "calls Show Toast with this element's name and a text. The element's "
+	  "rect is one message; further ones stack beside it, the newest in "
+	  "place. It never takes a click. The stacked rows lie outside the rect, "
+	  "so do not put it inside a box that clips.",
+	  "", "ui#elements" },
+	{ "UI Widget/Duration", "",
+	  "Seconds a toast message stays fully visible. The two fades come on top.",
+	  "", "ui#designer" },
+	{ "UI Widget/Fade", "",
+	  "Seconds a toast message takes to fade in, and again to fade out. 0 = "
+	  "it is simply there and gone.",
+	  "", "ui#designer" },
+	{ "UI Widget/Max Count", "",
+	  "How many toast messages may be up at once. One more than this and the "
+	  "oldest goes at once.",
+	  "", "ui#designer" },
+	{ "UI Widget/Stack Up", "",
+	  "Older toast messages move up instead of down. For a toast placed at "
+	  "the bottom of the screen.",
+	  "", "ui#designer" },
 	{ "UI Widget/Range", "",
 	  "Gives the slider a second handle: it then holds a span from Value Low "
 	  "to Value, and the fill lies between the two. A press takes the nearer "

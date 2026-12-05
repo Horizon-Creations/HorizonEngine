@@ -2777,6 +2777,13 @@ void WidgetManager::tick(float dt)
 				auto& g = static_cast<HE::UIInputGlyph&>(*ep);
 				g.shown = m_inputGlyphSource ? m_inputGlyphSource(g.actionName()) : std::string();
 			}
+			// Aged whether or not anybody can see it: a message shown on a
+			// hidden widget must not be waiting there when the widget comes back.
+			else if (dt > 0.0f && ep && ep->type() == HE::UIWidgetType::Toast)
+			{
+				auto& t = static_cast<HE::UIToast&>(*ep);
+				if (!t.shown.empty()) { t.advance(dt); m_visualDirty = true; }
+			}
 
 	// ── Authored clips ───────────────────────────────────────────────────────
 	// Before the single-property ones, so that a tween started DURING a clip
@@ -6011,6 +6018,20 @@ bool WidgetManager::openContextMenuAt(Instance& w, int menuElem, float vpWidth, 
 	g.prevFocusWidget = m_focusWidget;
 	if (const Instance* pf = find(m_focusWidget)) g.prevFocusElem = pf->focusedElem;
 	m_grabs.push_back(g);
+	m_visualDirty = true;
+	return true;
+}
+
+bool WidgetManager::showToast(int widgetId, const std::string& toastName, const std::string& text)
+{
+	Instance* w = find(widgetId);
+	const int elem = w ? elementIdByName(widgetId, toastName) : 0;
+	auto* toast = elem != 0 ? dynamic_cast<HE::UIToast*>(w->tree.find(elem)) : nullptr;
+	if (!toast) return false;
+	toast->show(text);
+	// Said here and not left to the next tick: an application that only draws
+	// when something asks would otherwise never get to that tick.
+	m_spinning = true;
 	m_visualDirty = true;
 	return true;
 }

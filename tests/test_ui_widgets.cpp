@@ -411,6 +411,15 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "AutoSize", UIPropType::Bool } } },
         { UIWidgetType::SafeArea, {
             { "Overscan", UIPropType::Float } } },
+        { UIWidgetType::Toast, {
+            { "FontSize", UIPropType::Float },
+            { "Back Color", UIPropType::Color },
+            { "Text Color", UIPropType::Color },
+            { "Duration", UIPropType::Float },
+            { "Fade", UIPropType::Float },
+            { "Spacing", UIPropType::Float },
+            { "Max Count", UIPropType::Int },
+            { "Stack Up", UIPropType::Bool } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -20623,4 +20632,115 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
     point(nullptr, 100.0f, 100.0f, false);
     CHECK(wm.focusedWidget() == 0);
     CHECK_FALSE(point(nullptr, 180.0f, 200.0f, false));
+}
+
+TEST_CASE("Toast: messages fade in, stack and go on their own; a click passes through; none of it is saved")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto add = [&](HE::UIWidgetType type, const char* name)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        e.name = name;
+        return id;
+    };
+    const int check = add(HE::UIWidgetType::CheckBox, "check");
+    const int toast = add(HE::UIWidgetType::Toast, "toast");      // on top of the checkbox
+    t.find(toast)->setProp("Back Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+    t.find(toast)->setProp("Duration", HE::UIPropValue::ofFloat(1.0f));
+    t.find(toast)->setProp("Fade", HE::UIPropValue::ofFloat(0.5f));
+    t.find(toast)->setProp("Spacing", HE::UIPropValue::ofFloat(10.0f));
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto rows = [&]
+    {
+        std::vector<UIRenderObject> out, r;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.color.r == 1.0f && o.color.g == 0.0f && o.color.b == 0.0f) r.push_back(o);
+        std::sort(r.begin(), r.end(), [](const UIRenderObject& a, const UIRenderObject& b)
+                  { return a.position.y < b.position.y; });
+        return r;
+    };
+
+    // Nothing there, and nothing keeping the application awake.
+    CHECK(rows().empty());
+    CHECK_FALSE(wm.isAnimating());
+    CHECK_FALSE(wm.showToast(id, "nope", "x"));
+    CHECK_FALSE(wm.showToast(id, "check", "x"));      // not a Toast
+    CHECK(rows().empty());
+
+    // Showing one asks for frames by itself: no input follows in this test.
+    wm.consumeVisualDirty();
+    REQUIRE(wm.showToast(id, "toast", "Saved"));
+    CHECK(wm.consumeVisualDirty());
+    CHECK(wm.isAnimating());
+    wm.tick(0.25f);                                   // half way in
+    {
+        const auto r = rows();
+        REQUIRE(r.size() == 1);
+        CHECK(r[0].color.a == doctest::Approx(0.5f));
+        CHECK(r[0].position.y == doctest::Approx(0.0f));
+        CHECK(r[0].size.x == doctest::Approx(200.0f));
+    }
+    wm.tick(0.5f);
+    CHECK(rows()[0].color.a == doctest::Approx(1.0f));
+
+    // A second one takes the place; the first moves a row (its height + Spacing) on.
+    REQUIRE(wm.showToast(id, "toast", "Second"));
+    wm.tick(0.5f);
+    {
+        const auto r = rows();
+        REQUIRE(r.size() == 2);
+        CHECK(r[0].position.y == doctest::Approx(0.0f));
+        CHECK(r[1].position.y == doctest::Approx(50.0f));
+    }
+
+    // What is under a message stays usable.
+    clickAt(wm, 10.0f, 20.0f);
+    CHECK(wm.tree(id)->find(check)->getProp("Checked").b);
+
+    // The messages are not part of the element: it saves what it was authored as.
+    nlohmann::json authored, live;
+    t.find(toast)->writeJson(authored);
+    wm.tree(id)->find(toast)->writeJson(live);
+    CHECK(authored == live);
+
+    // Left alone they go, and then nothing asks for frames any more.
+    int ticks = 0;
+    while (wm.isAnimating() && ticks < 100) { wm.tick(0.1f); ++ticks; }
+    CHECK(ticks < 100);
+    CHECK(rows().empty());
+
+    // Stack Up stacks the other way, and Max Count drops the oldest at once.
+    const HE::UIElement& liveToast = *wm.tree(id)->find(toast);
+    REQUIRE(wm.setElementProp(id, toast, "Stack Up", HE::UIPropValue::ofBool(true)));
+    REQUIRE(wm.setElementProp(id, toast, "Max Count", HE::UIPropValue::ofInt(2)));
+    for (const char* s : { "a", "b", "c" }) REQUIRE(wm.showToast(id, "toast", s));
+    wm.tick(0.5f);
+    {
+        const auto r = rows();
+        REQUIRE(r.size() == 2);
+        CHECK(r[0].position.y == doctest::Approx(-50.0f));
+        CHECK(r[1].position.y == doctest::Approx(0.0f));
+    }
+    const auto& shown = static_cast<const HE::UIToast&>(liveToast).shown;
+    REQUIRE(shown.size() == 2);
+    CHECK(shown[0].text == "b");
+    CHECK(shown[1].text == "c");
+
+    // The round trip keeps every authored property.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(toast)->getProp("Duration").f == doctest::Approx(1.0f));
+    CHECK(back.find(toast)->getProp("Fade").f == doctest::Approx(0.5f));
 }

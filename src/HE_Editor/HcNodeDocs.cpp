@@ -715,6 +715,11 @@ namespace
 	  "should open on something other than the right mouse button. The pick "
 	  "arrives as the menu's On Selection Changed, with the entry's index. "
 	  "False when there is no such menu, it has no entries, or it is open already." },
+	{ "UI.Widget.showToast",
+	  "Shows a short message on the Toast element of that name: it fades in, "
+	  "stays for the element's Duration and fades out. Call it again while one "
+	  "is up and they stack, the newest where the element was placed. False "
+	  "when the widget has no Toast of that name." },
 	{ "UI.Widget.refreshList",
 	  "Asks every row on screen to be filled in again, without moving anything. "
 	  "What you call after sorting, filtering or editing your data: the list never "

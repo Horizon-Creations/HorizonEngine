@@ -163,6 +163,7 @@ int  Widget::listCount(::Engine::Widget x, const std::string& l) { return wi::li
 { return ::Engine::Widget(static_cast<uint32_t>(wi::listRow(c(), w(x), l, i))); }
 bool Widget::refreshList(::Engine::Widget x, const std::string& l) { return wi::refreshList(c(), w(x), l); }
 bool Widget::openMenu(::Engine::Widget x, const std::string& m) { return wi::openMenu(c(), w(x), m); }
+bool Widget::showToast(::Engine::Widget x, const std::string& n, const std::string& t) { return wi::showToast(c(), w(x), n, t); }
 ::Engine::Widget Widget::ofEntity(const ::Engine::Entity& e)
 { return ::Engine::Widget(static_cast<uint32_t>(wi::ofEntity(c(), e.id()))); }
 bool Widget::setListSelected(::Engine::Widget x, const std::string& l, int i, bool s) { return wi::setListSelected(c(), w(x), l, i, s); }

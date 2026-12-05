@@ -357,6 +357,10 @@ bool openMenu(HorizonWorld& world, int widgetId, const std::string& menuName)
 {
 	return world.widgets().openContextMenu(widgetId, menuName);
 }
+bool showToast(HorizonWorld& world, int widgetId, const std::string& toastName, const std::string& text)
+{
+	return world.widgets().showToast(widgetId, toastName, text);
+}
 
 bool refreshList(HorizonWorld& world, int widgetId, const std::string& listName)
 {

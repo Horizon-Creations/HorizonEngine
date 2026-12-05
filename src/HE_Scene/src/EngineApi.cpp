@@ -1811,6 +1811,8 @@ int  listRow(Ctx& c, int id, const std::string& list, int index)
 { return c.world ? ScriptApi::listRow(*c.world, id, list, index) : 0; }
 bool openMenu(Ctx& c, int id, const std::string& menu)
 { return c.world ? ScriptApi::openMenu(*c.world, id, menu) : false; }
+bool showToast(Ctx& c, int id, const std::string& toast, const std::string& text)
+{ return c.world ? ScriptApi::showToast(*c.world, id, toast, text) : false; }
 int ofEntity(Ctx& c, Entity e)
 {
     if (!c.world || !c.world->registry().valid((entt::entity)e)) return 0;
@@ -8208,6 +8210,8 @@ const std::vector<ApiFn>& registry()
                 [wg, B](Ctx&, const VV& a){ return B(W::refreshList(wg(a, 0), aS(a, 1))); });
             row("UI.Widget.openMenu", "Widget", true, { widgetIn, {"menu", P::String} }, {{"ok", P::Bool}},
                 [wg, B](Ctx&, const VV& a){ return B(W::openMenu(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.showToast", "Widget", true, { widgetIn, {"toast", P::String}, {"text", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::showToast(wg(a, 0), aS(a, 1), aS(a, 2))); });
             // `entity` is no handle pin, like spawn's parent: a typed first pin
             // would make this a method of Entity, and the function is Widget's.
             row("UI.Widget.ofEntity", "Widget", false, { {"entity", P::Int} },
@@ -9294,6 +9298,7 @@ const std::vector<ApiFn>& registry()
             { "UI.Widget.listRow", "Get List Row" },
             { "UI.Widget.refreshList", "Refresh List" },
             { "UI.Widget.openMenu", "Open Menu" },
+            { "UI.Widget.showToast", "Show Toast" },
             { "UI.Widget.setListSelected", "Set List Selected" },
             { "UI.Widget.selectedIndex", "Get List Selected" },
             { "UI.Widget.scrollListToItem", "Scroll List To Item" },
