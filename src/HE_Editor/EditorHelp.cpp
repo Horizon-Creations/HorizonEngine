@@ -6530,6 +6530,15 @@ namespace
 	  "one undo step. A widget placed by a layout box does not move: the box "
 	  "decides where it is.",
 	  "Arrow keys", "ui#designer" },
+	{ "ui.designer-try", "Try",
+	  "Makes the canvas a live copy of the widget, as the game would show it: "
+	  "buttons hover and press, check boxes tick, sliders drag, text fields "
+	  "take typing, Tab and the arrow keys move the focus, and the widget's "
+	  "graph runs. Nothing reaches the document; switching Try off shows the "
+	  "widget as authored again. The graph runs in the designer's sandbox: "
+	  "calls into the world, files or the network are refused and listed "
+	  "under the canvas. The right mouse button still pans.",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Copy", "Copy",
 	  "Puts the selected widgets and everything under them on the clipboard. "
 	  "The clipboard is shared by every open widget, so a card built in one "

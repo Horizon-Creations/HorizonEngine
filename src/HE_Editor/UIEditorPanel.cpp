@@ -76,6 +76,24 @@ using NT = HC::NodeType;
 using PT = HC::PinType;
 
 // ── Per-widget editor state (session-persistent, keyed by asset path) ─────────
+// ── Try (toolbar ▸ Try): the widget, live, on the canvas ─────────────────────
+// A real instance of the document on a widget manager of its own, fed the
+// pointer and the keyboard and drawn where the designer's picture was — so a
+// hover, a press, a slider, a tab, a text field can be tried without Play.
+// Its graph runs too, on the design-time sandbox (HE::impl::designTimeCallApi):
+// UI calls act on this manager, everything that would touch the world, files
+// or the network is turned down and listed. Nothing it does reaches the
+// document. The manager is declared after the runtime it runs on, so it goes
+// first.
+struct TryRun
+{
+	std::vector<std::string> refused;   // engine calls the sandbox turned down
+	HorizonCode::Runtime     rt;
+	WidgetManager            wm;
+	int                      widget = 0;
+	std::string              docSeen;   // the committed document it was built from
+};
+
 struct State
 {
 	UIWidgetTree tree;
@@ -235,6 +253,12 @@ struct State
 	// A right click on the canvas that was not a pan: open the element menu.
 	bool   rightPanned = false;
 	bool   openCanvasMenu = false;
+
+	// The toolbar's Try: the canvas shows a live instance (TryRun) instead of
+	// the document, and takes its input. Rebuilt whenever the document changes;
+	// gone when Try is switched off. View state.
+	bool   tryMode = false;
+	std::shared_ptr<TryRun> tryRun;
 
 	// ── Pre Construct at design time (docs/widget-pre-construct-design.md §5) ─
 	// Whether it runs is Preferences ▸ Editor ▸ Panels ▸ Widgets (on by default,
@@ -4535,6 +4559,124 @@ void refreshDesignTimeRun(State& st, AppContext& ctx)
 	st.design.refused = std::move(refused);
 }
 
+// ── Try: the live instance ───────────────────────────────────────────────────
+// Built when Try is switched on and again whenever the committed document
+// changes (commitEdit has put that document into the content manager, which is
+// where createWidget reads it), so an edit in Details shows at once and every
+// rebuild starts the widget from its beginning. Null while Try is off.
+TryRun* refreshTryRun(State& st, AppContext& ctx)
+{
+	if (!st.tryMode || !ctx.contentManager || st.relPath.empty())
+	{
+		st.tryRun.reset();
+		return nullptr;
+	}
+	const std::string& doc = st.undoPos >= 0 && st.undoPos < (int)st.undo.size()
+	                         ? st.undo[st.undoPos] : std::string();
+	if (!st.tryRun || st.tryRun->docSeen != doc)
+	{
+		auto run = std::make_shared<TryRun>();
+		run->docSeen = doc;
+		run->wm.setRuntime(&run->rt);
+		HorizonCode::Runtime::Services svc;
+		svc.callApi = HE::impl::designTimeCallApi(&run->wm, &run->refused);
+		run->rt.setServices(std::move(svc));
+		// The theme the canvas resolves against, as the design-time run does.
+		if (g_previewTheme) run->wm.setTheme(*g_previewTheme);
+		run->wm.setThemePreference(g_previewMode == HE::UIThemeMode::Light ? HE::UIThemePreference::Light
+		                                                                   : HE::UIThemePreference::Dark);
+		run->widget = run->wm.createWidget(*ctx.contentManager, st.relPath);
+		if (run->widget != 0) run->wm.showWidget(run->widget);
+		st.tryRun = std::move(run);
+	}
+	return st.tryRun->widget != 0 ? st.tryRun.get() : nullptr;
+}
+
+// One frame of input and time for the live instance, the way the game's own
+// loop feeds a widget manager (GameApplication): the pointer in the widget's
+// pixels, a double click, and — while the canvas has the keyboard — text,
+// the editing keys of a focused field, or focus navigation. The keys are
+// OWNED (`owner`), so ImGui's own keyboard navigation does not act on them too.
+void driveTryRun(TryRun& tr, float vpW, float vpH, float px, float py,
+                 bool valid, bool down, bool keyboard, ImGuiID owner)
+{
+	WidgetManager& wm = tr.wm;
+	const ImGuiIO& io = ImGui::GetIO();
+	wm.processPointer(vpW, vpH, px, py, down, valid);
+	if (valid && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+		if (!wm.selectWordAtPointer(vpW, vpH, px, py)) wm.activateAtPointer(vpW, vpH, px, py);
+
+	if (keyboard)
+	{
+		const auto key = [&](ImGuiKey k)
+		{
+			ImGui::SetKeyOwner(k, owner);
+			return ImGui::IsKeyPressed(k, ImGuiInputFlags_Repeat, owner);
+		};
+		const bool shift = io.KeyShift, alt = io.KeyAlt, ctrl = io.KeyCtrl || io.KeySuper;
+		using TE = WidgetManager::TextEdit;
+		if (key(ImGuiKey_Tab)) wm.focusNext(shift, vpW, vpH);
+		if (wm.isEditingText())
+		{
+			// Characters only arrive while the platform's text input is on, and
+			// the backend switches that on from this request.
+			ImGuiContext& g = *ImGui::GetCurrentContext();
+			g.PlatformImeData.WantTextInput = true;
+			g.PlatformImeData.ViewportId    = ImGui::GetWindowViewport()->ID;
+			for (const ImWchar c : io.InputQueueCharacters)
+			{
+				char utf8[5] = {};
+				if (c >= 0x20 && c != 0x7f && ImTextCharToUtf8(utf8, c) > 0) wm.inputText(utf8);
+			}
+			if (key(ImGuiKey_Backspace))
+			{
+				if (ctrl || alt) wm.editFocusedText(TE::DeleteWordLeft, false);
+				else             wm.inputBackspace();
+			}
+			if (key(ImGuiKey_Delete))     wm.editFocusedText(TE::Delete, false);
+			if (key(ImGuiKey_LeftArrow))  wm.editFocusedText((ctrl || alt) ? TE::WordLeft  : TE::Left,  shift);
+			if (key(ImGuiKey_RightArrow)) wm.editFocusedText((ctrl || alt) ? TE::WordRight : TE::Right, shift);
+			if (key(ImGuiKey_Home))       wm.editFocusedText(TE::Home, shift);
+			if (key(ImGuiKey_End))        wm.editFocusedText(TE::End,  shift);
+			if (key(ImGuiKey_UpArrow))    wm.editFocusedText(TE::Up,   shift);
+			if (key(ImGuiKey_DownArrow))  wm.editFocusedText(TE::Down, shift);
+			if (key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter)) wm.inputSubmit();
+			if (key(ImGuiKey_Escape))     wm.stopEditingText();
+			if (ctrl && key(ImGuiKey_A))  wm.editFocusedText(TE::SelectAll, false);
+			if (ctrl && key(ImGuiKey_Z))  { if (shift) wm.redoFocusedText(); else wm.undoFocusedText(); }
+			if (ctrl && key(ImGuiKey_Y))  wm.redoFocusedText();
+			if (ctrl && (key(ImGuiKey_C) || key(ImGuiKey_X)))
+			{
+				const bool cut = ImGui::IsKeyDown(ImGuiKey_X, owner);
+				const std::string sel = wm.focusedSelection();
+				if (!sel.empty())
+				{
+					ImGui::SetClipboardText(sel.c_str());
+					if (cut) wm.deleteFocusedSelection();
+				}
+			}
+			if (ctrl && key(ImGuiKey_V))
+				if (const char* clip = ImGui::GetClipboardText(); clip && *clip) wm.inputText(clip);
+		}
+		else
+		{
+			using ND = WidgetManager::NavDir;
+			if (key(ImGuiKey_UpArrow))    wm.navigate(ND::Up,    vpW, vpH);
+			if (key(ImGuiKey_DownArrow))  wm.navigate(ND::Down,  vpW, vpH);
+			if (key(ImGuiKey_LeftArrow))  wm.navigate(ND::Left,  vpW, vpH);
+			if (key(ImGuiKey_RightArrow)) wm.navigate(ND::Right, vpW, vpH);
+			if (key(ImGuiKey_Enter) || key(ImGuiKey_Space)) wm.activateFocused();
+			if (key(ImGuiKey_Escape)) wm.closeTopLayer();
+		}
+	}
+
+	tr.rt.update(io.DeltaTime);
+	wm.tick(io.DeltaTime);
+	// A call a Tick turns down would be listed sixty times a second.
+	std::sort(tr.refused.begin(), tr.refused.end());
+	tr.refused.erase(std::unique(tr.refused.begin(), tr.refused.end()), tr.refused.end());
+}
+
 // The run's values for the document's OWN elements, in the tree for exactly as
 // long as this object lives — ScrubPreview's rule and for its reason: nothing
 // outside one frame's drawing may see them, not the save, not an undo
@@ -5364,6 +5506,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
 		ImGuiButtonFlags_MouseButtonMiddle);
 	const bool hovered = ImGui::IsItemHovered();
+	const bool canvasHeld = ImGui::IsItemActive();   // a press that began on it
 	const ImVec2 mouse = ImGui::GetMousePos();
 	st.canvasFocused = ImGui::IsWindowFocused();
 
@@ -5389,6 +5532,23 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 
 	auto toScreen = [&](const ImVec2& c) { return ImVec2(cTL.x + c.x * s, cTL.y + c.y * s); };
 	auto toCanvas = [&](const ImVec2& p) { return ImVec2((p.x - cTL.x) / s, (p.y - cTL.y) / s); };
+
+	// ── Try: the live instance takes this frame's input ──────────────────────
+	// Its "screen" is the canvas rectangle as drawn here, in framebuffer
+	// pixels, and its display scale is what one canvas unit measures in them —
+	// with those two the runtime resolves the very canvas the designer shows
+	// (uiResolveCanvasFor), in every scale mode, at every zoom.
+	const ImVec2 tryFb = ImGui::GetIO().DisplayFramebufferScale;
+	const float  tryVpW = canvasPx.x * tryFb.x, tryVpH = canvasPx.y * tryFb.y;
+	const float  tryPx = (mouse.x - cTL.x) * tryFb.x, tryPy = (mouse.y - cTL.y) * tryFb.y;
+	TryRun* const tr = refreshTryRun(st, ctx);
+	if (tr)
+	{
+		tr->wm.setDisplayScale(s * tryFb.x);
+		driveTryRun(*tr, tryVpW, tryVpH, tryPx, tryPy, hovered || canvasHeld,
+		            canvasHeld && ImGui::IsMouseDown(ImGuiMouseButton_Left),
+		            st.canvasFocused, ImGui::GetID("##uitrykeys"));
+	}
 
 	// ── Wheel / swipe over the canvas ────────────────────────────────────────
 	// The same grammar as the HorizonCode graph. Mouse: the wheel zooms about the
@@ -5428,7 +5588,13 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		// The pinch (macOS: the native magnify event, see EditorInput.h).
 		if (const float pinch = EditorInput::pinchDelta(); pinch != 0.0f)
 			zoomBy(std::max(0.1f, 1.0f + pinch * 2.0f));
-		if (EditorInput::trackpadActive() && !zoomMod)
+		// Try: the wheel belongs to a scroll box under the cursor first, and
+		// what it does not take still moves the view.
+		if (tr && !zoomMod && gio.MouseWheel != 0.0f &&
+		    tr->wm.processWheel(tryVpW, tryVpH, tryPx, tryPy, gio.MouseWheel))
+		{
+		}
+		else if (EditorInput::trackpadActive() && !zoomMod)
 		{
 			constexpr float kSwipeToPx = 16.0f;   // wheel units → canvas pixels
 			st.pan.x += gio.MouseWheelH * kSwipeToPx;
@@ -5489,9 +5655,24 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 					g.size     = axis ? glm::vec2(canvasPx.x * fb.x, fb.y) : glm::vec2(fb.x, canvasPx.y * fb.y);
 					quads.push_back(g);
 				}
+		// Try: the live instance's own quads, moved to where the canvas starts
+		// in this target (what emitTreeQuads does with `off`).
+		if (tr)
+		{
+			std::vector<UIRenderObject> live;
+			tr->wm.extract(tryVpW, tryVpH, live);
+			for (UIRenderObject& q : live)
+			{
+				q.position += off;
+				q.rotationPivot += off;
+				if (q.clipRect.z > 0.0f && q.clipRect.w > 0.0f)
+				{ q.clipRect.x += off.x; q.clipRect.y += off.y; }
+				quads.push_back(std::move(q));
+			}
+		}
 		// A copy: the theme resolves bound colours INTO the tree at runtime, and
 		// the document must keep what the author wrote (see g_previewTheme).
-		HE::UIWidgetTree page = st.tree;
+		HE::UIWidgetTree page = tr ? HE::UIWidgetTree{} : st.tree;
 		// Hidden in the designer: gone from the picture (children with it — the
 		// opacity folds down), still there for the layout, so nothing around it
 		// moves. On the copy only; the document never hears of it.
@@ -5551,7 +5732,32 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			dl->AddLine(ImVec2(cTL.x, y), ImVec2(cTL.x + canvasPx.x, y), IM_COL32(255,255,255,10));
 	}
 	dl->AddRect(cTL, ImVec2(cTL.x + canvasPx.x, cTL.y + canvasPx.y),
-	            IM_COL32(90, 90, 100, 255));
+	            tr ? IM_COL32(255, 170, 40, 255) : IM_COL32(90, 90, 100, 255));
+	// Try: the picture is the widget itself and the pointer is ITS pointer — no
+	// aids, no selection, no drag, no menu. The frame says so, and what the
+	// sandbox turned down is named where the author is looking.
+	if (tr)
+	{
+		dl->AddText(ImVec2(origin.x + 6.0f, origin.y + 4.0f), IM_COL32(255, 190, 90, 255),
+		            "Try: the widget is live. Nothing you do here changes the document.");
+		if (!tr->refused.empty())
+		{
+			std::string msg = "Skipped in the designer: ";
+			const std::size_t n = tr->refused.size();
+			for (std::size_t i = 0; i < n && i < 4; ++i)
+			{
+				if (i) msg += ", ";
+				const HE::impl::ApiFn* fn = HE::impl::find(tr->refused[i]);
+				msg += fn && fn->displayName ? fn->displayName : tr->refused[i].c_str();
+			}
+			if (n > 4) msg += ", +" + std::to_string(n - 4);
+			dl->AddText(ImVec2(origin.x + 6.0f, origin.y + avail.y - ImGui::GetTextLineHeight() - 4.0f),
+			            IM_COL32(230, 190, 110, 220), msg.c_str());
+		}
+		st.dragMode = 0;
+		fitCornerDraw(fitBtn);
+		return;
+	}
 	// Paint order: (layer, depth) ascending — same rule as the runtime.
 	struct DrawItem { const UIElement* n; int layer; int depth; Rect r; };
 	std::vector<DrawItem> items;
@@ -7555,6 +7761,10 @@ void render(AppContext& ctx, const std::string& assetPath,
 			if (bar.item("##uifocus", T::iconBranch, "Focus", st.showFocusPaths, true,
 			             "Show where the arrow keys and the gamepad move the focus", "ui.focus-paths"))
 				st.showFocusPaths = !st.showFocusPaths;
+			if (bar.item("##uitry", T::iconPlay, "Try", st.tryMode, true,
+			             "Use the widget on the canvas: hover, click, type. Nothing changes the document",
+			             "ui.designer-try"))
+				st.tryMode = !st.tryMode;
 			bar.endGroup();
 		}
 
@@ -7695,7 +7905,10 @@ void render(AppContext& ctx, const std::string& assetPath,
 	// WantTextInput as well as IsAnyItemActive: an InputText that has keyboard
 	// focus without being "active" this frame still owns the keystrokes.
 	const bool typing = ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput;
-	if (!typing && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows))
+	// Try with the canvas focused: every key is the live widget's (driveTryRun).
+	// Delete in one of its text fields must not delete the selected element.
+	const bool tryKeys = st.viewMode == 0 && st.tryMode && st.canvasFocused;
+	if (!typing && !tryKeys && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows))
 	{
 		const bool ctrl = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
 		if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S)) saveState(st, ctx);
@@ -8449,6 +8662,15 @@ void setDesignLocked(const std::string& assetPath, int elementId, bool locked)
 void setHierarchyFilter(const std::string& assetPath, const std::string& text)
 {
 	if (State* st = s_states.find(assetPath)) st->hierarchyFilter = text;
+}
+void setTryMode(const std::string& assetPath, bool on)
+{
+	if (State* st = s_states.find(assetPath)) st->tryMode = on;
+}
+const HE::UIWidgetTree* tryTree(const std::string& assetPath)
+{
+	const State* st = s_states.find(assetPath);
+	return st && st->tryRun && st->tryRun->widget != 0 ? st->tryRun->wm.tree(st->tryRun->widget) : nullptr;
 }
 int selectedElement(const std::string& assetPath)
 {

@@ -2564,6 +2564,123 @@ TEST_CASE("widget designer: the arrow keys move the selection on the canvas, one
 	fs::remove_all(root, ec);
 }
 
+// ── Try (Thema 342) ──────────────────────────────────────────────────────────
+// The canvas becomes a live instance. Untouched it is the picture the designer
+// drew a frame before; a click ticks its check box and leaves the document alone.
+TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the document stays as authored")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Try342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();
+	const int boxId = page.add(HE::UIWidgetType::CheckBox);
+	{
+		HE::UIElement& box = *page.find(boxId);
+		box.name = "Sound";
+		HE::uiSetAnchorPreset(box, 0);
+		box.pivotX = box.pivotY = 0.0f;
+		box.posX = 540.0f; box.posY = 560.0f; box.sizeX = 200.0f; box.sizeY = 40.0f;
+	}
+	const std::string rel = "UI/Try342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "Try342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "Try342.hasset").string() };
+	ImGuiIO& io = ImGui::GetIO();
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.shoot("widget-designer-try-off");
+	auto quads = [&]
+	{
+		std::vector<UIRenderObject> out;
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (!isGridQuad(q)) out.push_back(q);
+		return out;
+	};
+	const std::vector<UIRenderObject> authored = quads();
+	REQUIRE_FALSE(authored.empty());
+	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
+
+	UIEditorPanel::setTryMode(d.assetPath, true);
+	d.frame(false);
+	d.shoot("widget-designer-try-on");
+	const std::vector<UIRenderObject> live = quads();
+	REQUIRE(live.size() == authored.size());
+	for (std::size_t i = 0; i < live.size(); ++i)
+	{
+		INFO("quad " << i);
+		CHECK(live[i].position.x == doctest::Approx(authored[i].position.x).epsilon(1e-3));
+		CHECK(live[i].position.y == doctest::Approx(authored[i].position.y).epsilon(1e-3));
+		CHECK(live[i].size.x == doctest::Approx(authored[i].size.x).epsilon(1e-3));
+		CHECK(live[i].size.y == doctest::Approx(authored[i].size.y).epsilon(1e-3));
+		CHECK(live[i].color == authored[i].color);
+		CHECK(live[i].type == authored[i].type);
+	}
+
+	auto checked = [&](const HE::UIWidgetTree* t)
+	{
+		REQUIRE(t);
+		const HE::UIElement* e = t->find(boxId);
+		REQUIRE(e);
+		return e->getProp("Checked").b;
+	};
+	REQUIRE_FALSE(checked(UIEditorPanel::tryTree(d.assetPath)));
+
+	// The check box's middle is 220 units under the page's (see the nudge test).
+	ImVec2 at(0.0f, 0.0f);
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			at = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f,
+			            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + 220.0f * s);
+		}
+	REQUIRE(at.x > 0.0f);
+	io.AddMousePosEvent(at.x, at.y);
+	d.frame(false);
+	d.frame(true);
+	d.frame(false);
+	d.frame(false);
+	d.shoot("widget-designer-try-clicked");
+
+	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)));
+	CHECK_FALSE(checked(UIEditorPanel::liveTree(rel)));
+	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath(rel));
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 0);
+
+	// Off again: the authored picture, the live instance gone.
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	UIEditorPanel::setTryMode(d.assetPath, false);
+	d.frame(false);
+	d.shoot("widget-designer-try-off-again");
+	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
+	const std::vector<UIRenderObject> back = quads();
+	REQUIRE(back.size() == authored.size());
+	for (std::size_t i = 0; i < back.size(); ++i)
+		CHECK(back[i].color == authored[i].color);
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
 // ── Eye, padlock, search and the canvas menu (Thema 342) ─────────────────────
 TEST_CASE("ui shot: widget designer — hidden and locked rows, the search list, the canvas's right-click menu")
 {

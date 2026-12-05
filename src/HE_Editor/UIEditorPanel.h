@@ -87,6 +87,10 @@ namespace UIEditorPanel
 	void setDesignHidden(const std::string& assetPath, int elementId, bool hidden);
 	void setDesignLocked(const std::string& assetPath, int elementId, bool locked);
 	void setHierarchyFilter(const std::string& assetPath, const std::string& text);
+	// The toolbar's Try for an open designer — what a click on it sets — and
+	// the tree of the live instance it runs (null while Try is off).
+	void setTryMode(const std::string& assetPath, bool on);
+	const HE::UIWidgetTree* tryTree(const std::string& assetPath);
 	// The primary selection of an open designer (0 = none).
 	int  selectedElement(const std::string& assetPath);
 	int  hierarchyRowsDrawn();

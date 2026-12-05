@@ -529,7 +529,27 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Grenzen: Instanzen werden nie freigegeben (ein Slider-Zug im Designer hinterlässt eine je Schritt, bis
    der Editor schließt; `shortcut:`-Kommentar an der Stelle); ein vom Element gesetzter Parameter lässt
    sich über das Material nicht mehr ändern (gewollt: er ist statisch).
-6. Designer-Bedienung, nur gesichtet (nichts gebaut): es fehlen Pfeiltasten-Schubsen der Auswahl,
-   „Wrap in <Container>", Rechtsklick-Menü auf der Leinwand (rechte Taste schwenkt), Ausblenden/Sperren je
-   Hierarchie-Zeile, Suche in der Hierarchie, Elementtyp ändern, Ausprobieren ohne Play. Vorschlag an den
-   Owner: zuerst Schubsen + Wrap in + Ausblenden/Sperren.
+6. Designer-Bedienung, erledigt (05.12.2026, alle sieben auf Wunsch des Owners), alles in
+   `UIEditorPanel.cpp`, Hilfetexte in `EditorHelp.cpp`:
+   * Pfeiltasten schubsen die Auswahl (1 Einheit, 10 mit Shift; ein Halten = ein Undo), nur wenn die
+     Leinwand angeklickt ist (`nudgeSelection`).
+   * „Wrap In ▸" und „Change Type ▸" im Element-Menü (`drawElementMenu`); Kern in `UIWidgetTree.cpp`:
+     `uiWrapElements` (Wurzeln brauchen denselben Parent), `uiChangeElementType` (übernimmt Eigenschaften
+     gleichen Namens und Typs, der Rest fällt weg).
+   * Auge und Schloss je Hierarchie-Zeile (`drawHierarchyRowIcons`, Symbole jetzt in `EditorWidgets`).
+     Reiner Ansichtszustand: nicht gespeichert, nicht im Undo, nicht die Eigenschaft „Visible".
+   * Suchfeld über der Hierarchie (flache Trefferliste), Rechtsklick-Menü auf der Leinwand (Loslassen
+     ohne Schwenk; Ziehen schwenkt weiter).
+   * „Try" in der Werkzeugleiste: die Leinwand zeigt eine lebende Instanz (`TryRun`: eigener
+     `WidgetManager` + HorizonCode-Runtime auf der Design-Zeit-Sandbox, `refreshTryRun`/`driveTryRun`),
+     Maus, Tastatur, Text und der Graph laufen, das Dokument bleibt unberührt; abgelehnte Aufrufe (Welt,
+     Dateien, Netz) stehen unter der Leinwand. Jede bestätigte Änderung am Dokument baut die Instanz neu.
+   Bilder: `docs/images/widget-342-designer-hide-lock.png`, `docs/images/widget-342-designer-try.png`.
+   Geprüft: `test_ui_widgets` (Wrap, Change Type), `test_widget_designer_ui` (Schubsen, Auge/Schloss/
+   Suche/Menü, Try: Quads ohne Eingabe gleich den Designer-Quads, Klick hakt die Check Box der Instanz
+   an, Dokument unverändert und nicht dirty), `ctest -j4` 419/419, Hilfe-Audit 0.
+   Nicht geprüft: von Hand im laufenden Editor; Texteingabe in Try (hängt daran, dass das SDL-Backend
+   `PlatformImeData.WantTextInput` beachtet, headless nicht prüfbar); Graph-Lauf in Try nur über die
+   bestehende Sandbox abgedeckt, kein eigener Test.
+   Grenzen von Try: rechte Taste schwenkt weiter (Kontextmenü-Elemente nicht ausprobierbar), der
+   Maus-Cursor der Elemente wird nicht übernommen.
