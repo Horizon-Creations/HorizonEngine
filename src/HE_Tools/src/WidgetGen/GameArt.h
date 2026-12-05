@@ -19,7 +19,8 @@ inline constexpr const char* kFontCaps  = "Engine/UI/Medieval/IMFellEnglishSC.ha
 
 inline constexpr float kParchmentSlice = 28.0f, kPlaqueSlice = 12.0f, kFrameSlice = 8.0f, kSlotSlice = 12.0f;
 
-// Writes the seven assets into <engineContent>/UI/Medieval, reading the fonts
-// from <fontsDir>. False when one could not be written or a font is missing.
+// Writes the seven assets into <engineContent>/UI/Medieval and the font shelf
+// into <engineContent>/Fonts, reading the fonts from <fontsDir>. False when
+// one could not be written or a font is missing.
 bool write(const std::filesystem::path& engineContent, const std::filesystem::path& fontsDir);
 }

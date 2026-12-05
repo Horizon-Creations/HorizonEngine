@@ -10642,6 +10642,40 @@ void EditorApplication::dumpFrameHeadless()
 					std::filesystem::path(contentManager().contentRoot()) / fo.path, frc);
 			}
 		}
+		// The engine's font shelf (Engine/Fonts): one tile per face, side by side
+		// in fonts.ppm, in the directory's sorted order.
+		{
+			std::vector<std::string> shelf;
+			std::error_code sec;
+			for (const auto& it : std::filesystem::directory_iterator(
+			         std::filesystem::path(contentManager().engineContentRoot()) / "Fonts", sec))
+				if (it.path().extension() == ".hasset") shelf.push_back("Engine/Fonts/" + it.path().filename().string());
+			std::sort(shelf.begin(), shelf.end());
+			AssetThumbnailCache::setContext(r, &contentManager(), dir.string());
+			const int TS = (int)AssetThumbnailCache::thumbnailSize();
+			std::vector<uint8_t> sheet(shelf.size() * (size_t)TS * TS, 60);
+			for (size_t n = 0; n < shelf.size(); ++n)
+			{
+				std::vector<uint8_t> fp;
+				if (!AssetThumbnailCache::fontThumbnail(contentManager().loadAsset(shelf[n]), fp))
+				{
+					HE_LOG_WARN(Editor, "%s", ("EditorApplication: thumbnail witness: no tile for " + shelf[n]).c_str());
+					continue;
+				}
+				for (int y = 0; y < TS; ++y)
+					for (int x = 0; x < TS; ++x)
+					{
+						const float a = fp[((size_t)y * TS + x) * 4 + 3] / 255.0f;
+						sheet[(size_t)y * shelf.size() * TS + n * TS + x] = (uint8_t)(255 * a + 60 * (1.0f - a));
+					}
+			}
+			if (std::ofstream f((dir / "fonts.ppm").string(), std::ios::binary); f && !shelf.empty())
+			{
+				f << "P5\n" << shelf.size() * TS << " " << TS << "\n255\n";
+				f.write(reinterpret_cast<const char*>(sheet.data()), (std::streamsize)sheet.size());
+			}
+			AssetThumbnailCache::setContext(nullptr, nullptr, "");
+		}
 		// A material with NO node graph exercises the OTHER material branch — the
 		// built-in-PBR fallback, which the interactive preview never reaches (it
 		// returns "no preview" there) and which is therefore only visible here.

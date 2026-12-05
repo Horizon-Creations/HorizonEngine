@@ -230,5 +230,22 @@ bool GameArt::write(const std::filesystem::path& engineContent, const std::files
     ok &= saveTexture(cm, "Divider",   divider(),   4);
     ok &= saveFont(cm, "IMFellEnglish",   fontsDir / "IMFellEnglish-Regular.ttf",   5);
     ok &= saveFont(cm, "IMFellEnglishSC", fontsDir / "IMFellEnglishSC-Regular.ttf", 6);
+
+    // The font shelf (Engine/Fonts): faces of different character to pick from
+    // without importing anything. All free to ship (OFL; Special Elite Apache
+    // 2.0), licence texts beside the .ttf files in EditorDeps/Fonts. A variable
+    // font is baked at its default weight. Indices are appended, never reused.
+    const std::filesystem::path shelf = engineContent / "Fonts";
+    std::filesystem::create_directories(shelf, ec);
+    ContentManager fonts(shelf.string());
+    static constexpr const char* kShelf[] = {
+        "Cinzel", "MedievalSharp", "PirataOne",                    // fantasy
+        "Orbitron", "ShareTechMono", "Rajdhani",                   // science fiction, HUD
+        "PressStart2P", "Bangers", "Creepster", "SpecialElite",    // pixel, comic, horror, typewriter
+        "Inter", "Lora", "JetBrainsMono",                          // plain reading faces: sans, serif, mono
+    };
+    uint64_t index = 16;
+    for (const char* name : kShelf)
+        ok &= saveFont(fonts, name, fontsDir / (std::string(name) + ".ttf"), index++);
     return ok;
 }

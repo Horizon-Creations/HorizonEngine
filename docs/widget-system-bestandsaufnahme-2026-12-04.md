@@ -424,6 +424,18 @@ Pause Menu block, Focus view and Bindings" (`tests/test_widget_designer_ui.cpp`,
 `UIEditorPanel::setFocusPaths`. Auf dem Mac nicht nachweisbar: D3D11/D3D12/Vulkan-Bilder, Ton der UI-Sounds,
 SafeArea auf einem Gerät mit Notch, Welt-Widgets und Bausteine in einem laufenden bzw. gepackten Spiel.
 
+**Nachtrag 05.12., Font-Regal:** 13 Schriften in `EngineContent/Fonts/` (im Editor `Engine/Fonts/…`): Cinzel,
+MedievalSharp, PirataOne (Fantasy); Orbitron, ShareTechMono, Rajdhani (Sci-Fi/HUD); PressStart2P, Bangers,
+Creepster, SpecialElite (Pixel, Comic, Horror, Schreibmaschine); Inter, Lora, JetBrainsMono (Lesefonts).
+Quellen `EditorDeps/Fonts/<Name>.ttf` aus dem google/fonts-Repository, Lizenztext je Schrift daneben (OFL;
+SpecialElite Apache 2.0). Erzeugt von `widget_gen` (`GameArt::write`, Tabelle `kShelf`, UUID-Index ab 16,
+nur anhängen). Variable Fonts (Cinzel, Orbitron, Inter, Lora, JetBrainsMono) werden in ihrer Standardstärke
+gebacken. Font-Kachel im Content Browser zeigt „abc" statt „Aa" (`AssetThumbnailCache.cpp`, `kVersion` 3, damit
+alte Kacheln neu entstehen). Zeuge: `HE_DUMP_THUMB=<dir>` schreibt `fonts.ppm`; Bild
+`docs/images/widget-342-font-shelf-tiles.png` (Reihenfolge alphabetisch). Nicht geprüft: Umlaute und
+Sonderzeichen je Schrift (PressStart2P, Bangers, Creepster haben nur einen kleinen Zeichensatz), die Kachel im
+laufenden Content Browser von Hand. Größe: 2,5 MB .ttf plus 2,4 MB .hasset (Inter allein 0,9 MB).
+
 **Nächste Schritte:**
 1. Schritt 25 abschließen: D3D11/D3D12/Vulkan-Bilder derselben Zeugen auf Windows
    (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`, für `world` mit
