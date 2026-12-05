@@ -3842,6 +3842,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		{
 			if (w.hoveredElem != 0) fireP(&HorizonCode::Runtime::fireOnHoverExit, w.hoveredElem);
 			if (hot != 0)           fireP(&HorizonCode::Runtime::fireOnHoverEnter, hot);
+			if (hot != 0)           playElementSound(w, hot, &HE::UIElement::hoverSound);
 			w.hoveredElem = hot;
 		}
 
@@ -4149,6 +4150,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						w.focusedElem = hot;
 						m_focusWidget = w.id;
 						fireP(&HorizonCode::Runtime::fireOnFocused, hot);
+						playElementSound(w, hot, &HE::UIElement::focusSound);
 					}
 					// A click IS the confirmation: pointing at a field and
 					// pressing is nobody's idea of "select it for later". The
@@ -4175,6 +4177,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						w.focusedElem = hot;
 						m_focusWidget = w.id;
 						fireP(&HorizonCode::Runtime::fireOnFocused, hot);
+						playElementSound(w, hot, &HE::UIElement::focusSound);
 					}
 					setCaretFromPointer(vpWidth, vpHeight, mouseX, mouseY);
 					w.draggingText = hot;
@@ -5603,10 +5606,21 @@ void WidgetManager::inputSubmit()
 	rt().fireOnTextCommitted(t.scriptId, t.elem, ti->text);
 }
 
+void WidgetManager::playElementSound(const Instance& w, int elem, std::string HE::UIElement::* which)
+{
+	if (!m_soundSink) return;
+	const HE::UIElement* e = w.tree.find(elem);
+	// A disabled control answers nothing, and that includes the click it would
+	// have made.
+	if (!e || (e->*which).empty() || !HE::uiElementEffectiveEnabled(w.tree, *e)) return;
+	m_soundSink(e->*which);
+}
+
 void WidgetManager::activateElement(Instance& w, int elemId)
 {
 	HE::UIElement* e = w.tree.find(elemId);
 	if (!e) return;
+	playElementSound(w, elemId, &HE::UIElement::clickSound);
 	const ScriptTarget target = scriptTargetFor(w, elemId);
 	auto fireP = [&](void (HorizonCode::Runtime::*fn)(HorizonCode::InstanceId, int))
 	{ (rt().*fn)(target.scriptId, target.elem); };
@@ -5794,6 +5808,7 @@ bool WidgetManager::setFocus(int widgetId, int elementId)
 	w->focusedElem = elementId;
 	m_focusWidget  = widgetId;
 	fireFocus(&HorizonCode::Runtime::fireOnFocused, elementId);
+	playElementSound(*w, elementId, &HE::UIElement::focusSound);
 	return true;
 }
 

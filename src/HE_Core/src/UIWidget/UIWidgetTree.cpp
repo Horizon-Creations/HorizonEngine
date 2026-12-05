@@ -2282,6 +2282,9 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
     // Written only when it says something, so every widget authored before
     // tooltips existed saves byte-identical.
     if (!e.tooltip.empty())  o["tooltip"] = e.tooltip;
+    if (!e.hoverSound.empty()) o["hoverSound"] = e.hoverSound;
+    if (!e.clickSound.empty()) o["clickSound"] = e.clickSound;
+    if (!e.focusSound.empty()) o["focusSound"] = e.focusSound;
     if (e.clipChildren)      o["clipChildren"] = true;
     if (e.focusFrame)        o["focusFrame"] = true;
     if (e.acceptsDrop)       o["acceptsDrop"] = true;
@@ -2446,6 +2449,9 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->takesPointer  = o.value("takesPointer", false);
     e->windowDrag    = o.value("windowDrag", false);
     e->tooltip       = o.value("tooltip", std::string());
+    e->hoverSound    = o.value("hoverSound", std::string());
+    e->clickSound    = o.value("clickSound", std::string());
+    e->focusSound    = o.value("focusSound", std::string());
     e->clipChildren  = o.value("clipChildren", false);
     e->focusFrame    = o.value("focusFrame", false);
     e->acceptsDrop   = o.value("acceptsDrop", false);

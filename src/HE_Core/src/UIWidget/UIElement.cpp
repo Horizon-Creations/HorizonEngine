@@ -960,6 +960,7 @@ enum class BaseOffer : std::uint8_t
     MaterialSlot,   // hasMaterialSlot()
     TextureSlot,    // hasTextureSlot()
     FontSlot,       // types whose own table has "FontSize" (the heuristic the details panel uses)
+    Interactive,    // interactive(): the three sounds, which only something you can use makes
 };
 
 struct BaseProp
@@ -1148,6 +1149,15 @@ const std::vector<BaseProp>& baseProps()
         { { "Font", T::String }, BaseOffer::FontSlot,
           [](const UIElement& e) { return V::ofString(e.font); },
           [](UIElement& e, const V& v) { e.font = v.s; } },
+        { { "Hover Sound", T::String }, BaseOffer::Interactive,
+          [](const UIElement& e) { return V::ofString(e.hoverSound); },
+          [](UIElement& e, const V& v) { e.hoverSound = v.s; } },
+        { { "Click Sound", T::String }, BaseOffer::Interactive,
+          [](const UIElement& e) { return V::ofString(e.clickSound); },
+          [](UIElement& e, const V& v) { e.clickSound = v.s; } },
+        { { "Focus Sound", T::String }, BaseOffer::Interactive,
+          [](const UIElement& e) { return V::ofString(e.focusSound); },
+          [](UIElement& e, const V& v) { e.focusSound = v.s; } },
         { { "Tooltip", T::String }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofString(e.tooltip); },
           [](UIElement& e, const V& v) { e.tooltip = v.s; } },
@@ -1273,7 +1283,8 @@ std::vector<UIPropDesc> UIElement::allProperties() const
     {
         if ((row.offer == BaseOffer::MaterialSlot && hasMaterialSlot()) ||
             (row.offer == BaseOffer::TextureSlot  && hasTextureSlot())  ||
-            (row.offer == BaseOffer::FontSlot     && hasFontSize))
+            (row.offer == BaseOffer::FontSlot     && hasFontSize)       ||
+            (row.offer == BaseOffer::Interactive  && interactive()))
             out.push_back(row.desc);
     }
     return out;

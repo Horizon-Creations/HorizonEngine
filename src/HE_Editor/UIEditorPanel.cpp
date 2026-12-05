@@ -2849,6 +2849,15 @@ void drawDetails(State& st, AppContext& ctx)
 			{ n->hoverCursor = (HE::UICursor)c; committed = true; }
 		ImGui::EndCombo();
 	}
+	// The three sounds of something you can use. Paths to audio assets; the
+	// preview in the designer stays silent, a running widget plays them.
+	if (n->interactive())
+	{
+		committed |= assetSlot(ctx, "Hover Sound", n->hoverSound, HE::AssetType::Audio, "hoversnd");
+		committed |= assetSlot(ctx, "Click Sound", n->clickSound, HE::AssetType::Audio, "clicksnd");
+		committed |= assetSlot(ctx, "Focus Sound", n->focusSound, HE::AssetType::Audio, "focussnd");
+	}
+
 	// What the element says about itself after the pointer has rested on it.
 	// Here rather than among the type's own properties because every element can
 	// have one — a tooltip is a sentence about a control, not a kind of control.

@@ -543,6 +543,11 @@ public:
     using ScriptEventSink = std::function<void(int widgetId, uint32_t element, const char* event,
                                                const HorizonCode::Value& arg)>;
     void setScriptEventSink(ScriptEventSink sink) { m_scriptEventSink = std::move(sink); }
+    // Who plays an element's Hover / Click / Focus Sound: called with the audio
+    // asset's path, at the moment the matching event fires. The manager has no
+    // audio of its own (that lives a layer up); without a sink the UI is silent.
+    using SoundSink = std::function<void(const std::string& audioPath)>;
+    void setSoundSink(SoundSink sink) { m_soundSink = std::move(sink); }
     // A drawn menu-bar entry was chosen (a click or its shortcut): the app's door
     // to OnMenuItem at the Game Instance AND its Lua/Python scripts
     // (PlatformEvents::menuItem). Unset: the Game Instance alone.
@@ -1378,6 +1383,9 @@ private:
     HorizonCode::Runtime  m_ownRuntime;        // fallback when none is injected
     HorizonCode::Runtime* m_runtime = nullptr; // injected shared runtime (null → own)
     ScriptEventSink       m_scriptEventSink;   // Lua/Python's door (setScriptEventSink)
+    SoundSink             m_soundSink;
+    // One of an element's three sounds, if it has that one and is usable.
+    void playElementSound(const Instance& w, int elem, std::string HE::UIElement::* which);
     MenuItemSink          m_menuItemSink;      // setMenuItemSink
     // True while runDesignTimePreConstruct builds its instance: compiled
     // classes are skipped for the widget and every embed.

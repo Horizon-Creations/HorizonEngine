@@ -11768,6 +11768,65 @@ TEST_CASE("ComboBox: the open list still picks the right row on a scaled canvas"
     }
 }
 
+TEST_CASE("UI sounds: hover, click and focus each hand their asset to the sink, a disabled element none")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto button = [&](float y, const char* tag)
+    {
+        const int id = t.add(HE::UIWidgetType::Button);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 50.0f;
+        e.setPropAny("Hover Sound", HE::UIPropValue::ofString(std::string("hover-") + tag));
+        e.setPropAny("Click Sound", HE::UIPropValue::ofString(std::string("click-") + tag));
+        e.setPropAny("Focus Sound", HE::UIPropValue::ofString(std::string("focus-") + tag));
+        return id;
+    };
+    const int a = button(0.0f, "a");
+    const int b = button(100.0f, "b");
+    t.find(b)->enabled = false;
+    // Offered where there is something to use, and in the file only when set.
+    {
+        const auto props = t.find(a)->allProperties();
+        CHECK(std::any_of(props.begin(), props.end(), [](const HE::UIPropDesc& d){ return d.name == "Click Sound"; }));
+        const auto panel = HE::makeUIElement(HE::UIWidgetType::Panel)->allProperties();
+        CHECK_FALSE(std::any_of(panel.begin(), panel.end(), [](const HE::UIPropDesc& d){ return d.name == "Click Sound"; }));
+        HE::UIWidgetTree plain; plain.add(HE::UIWidgetType::Button);
+        CHECK(HE::uiWidgetTreeToJson(plain).find("Sound") == std::string::npos);
+        HE::UIWidgetTree back;
+        REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+        CHECK(back.find(a)->focusSound == "focus-a");
+    }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    std::vector<std::string> heard;
+    wm.setSoundSink([&](const std::string& p) { heard.push_back(p); });
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    // Onto the button: its hover sound, once — resting there is not hovering again.
+    wm.processPointer(400.0f, 400.0f, 50.0f, 25.0f, false, true);
+    wm.processPointer(400.0f, 400.0f, 60.0f, 25.0f, false, true);
+    CHECK(heard == std::vector<std::string>{ "hover-a" });
+    heard.clear();
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK(std::count(heard.begin(), heard.end(), "click-a") == 1);
+    heard.clear();
+    wm.setFocus(id, a);
+    CHECK(std::count(heard.begin(), heard.end(), "focus-a") == 1);
+
+    // The disabled one makes no sound, whatever is done to it.
+    heard.clear();
+    wm.processPointer(400.0f, 400.0f, 50.0f, 125.0f, false, true);
+    clickAt(wm, 50.0f, 125.0f);
+    for (const std::string& s : heard) CHECK(s.back() != 'b');
+}
+
 TEST_CASE("ContextMenu: a right-click on its parent opens it at the pointer, a pick fires every time")
 {
     TempWidgetDir dir;
@@ -12644,7 +12703,7 @@ TEST_CASE("Base properties: the enumerable list and the if-chain agree")
     }
     // Not in either list, so it falls through to the TYPE's table and misses
     // there too — which is what the panel reports as "no longer exists".
-    CHECK(HE::uiBaseProperties().size() == 78);
+    CHECK(HE::uiBaseProperties().size() == 81);
 }
 
 // allProperties() and uiBaseProperties() are cut from one table (CORE-603).
@@ -12670,10 +12729,11 @@ TEST_CASE("Base properties: allProperties offers the shared rows exactly as uiBa
         CHECK(d->minV == base.minV);
         CHECK(d->maxV == base.maxV);
     }
-    // A panel has the material and texture slots; it lacks only Font.
-    CHECK(offered == static_cast<int>(HE::uiBaseProperties().size()) - 1);
+    // A panel has the material and texture slots; it lacks Font and, not being
+    // interactive, the three sound slots.
+    CHECK(offered == static_cast<int>(HE::uiBaseProperties().size()) - 4);
     CHECK(find("Font") == nullptr);
-    CHECK(find("Accepts Drop") != nullptr);
+    CHECK(find("Click Sound") == nullptr);    CHECK(find("Accepts Drop") != nullptr);
     CHECK(find("Draggable") != nullptr);
     CHECK(find("Drag Payload") != nullptr);
 

@@ -7174,6 +7174,18 @@ namespace
 	  "fires On Selection Changed with the entry's index. Its Width is the "
 	  "menu's width. A graph opens it with Open Menu.",
 	  "", "ui#elements" },
+	{ "UI Widget/Hover Sound", "",
+	  "An audio asset played when the pointer comes onto this element. Empty "
+	  "means silent. Only a running widget plays it, the designer does not.",
+	  "", "ui#designer" },
+	{ "UI Widget/Click Sound", "",
+	  "An audio asset played when this element is activated: a click, or "
+	  "Enter while it has the focus. A disabled element makes no sound.",
+	  "", "ui#designer" },
+	{ "UI Widget/Focus Sound", "",
+	  "An audio asset played when this element takes the keyboard or gamepad "
+	  "focus, which is what a menu walked with a controller sounds like.",
+	  "", "ui#designer" },
 	{ "UI Widget/Open On Right Click", "",
 	  "On: a right-click on the menu's parent element opens it. Off: only a "
 	  "graph or script does (Open Menu), for a menu behind a button.",

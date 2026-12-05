@@ -1057,6 +1057,14 @@ void GameApplication::OnInit()
 	m_widgets.setScriptEventSink([this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
 	{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, m_widgets.scriptOwner(widget),
 	                              widget, element, event, arg); });
+	m_widgets.setSoundSink([this](const std::string& path)
+	{
+		// An element's Hover / Click / Focus Sound: flat (no position), on the
+		// asset's own bus. Silent while audio is not running.
+		if (!m_audioEngine.isInitialized() || path.empty()) return;
+		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
+	});
 	// The drawn menu bar's entries (Windows, Linux) reach the scripts too, like the macOS bar's below.
 	m_widgets.setMenuItemSink([this](const std::string& id)
 	{ PlatformEvents::menuItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances); });

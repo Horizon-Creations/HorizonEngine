@@ -804,6 +804,11 @@ public:
     // thing that knows how long the pointer has been still.
     std::string tooltip;
     UICursor    hoverCursor = UICursor::Default;
+    // Audio assets played when the pointer comes onto the element, when it is
+    // activated (clicked, or Enter on it) and when it takes the focus. Empty =
+    // silent. Paths, like `material`; the manager hands them to whoever plays
+    // sound (WidgetManager::setSoundSink) and holds no audio itself.
+    std::string hoverSound, clickSound, focusSound;
 
     // Cut this element's descendants off at its own rect — pixels outside are
     // neither drawn nor hit-tested. Off by default: a widget whose children

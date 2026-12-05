@@ -254,8 +254,19 @@ klicken, Rand-Klappen, Pfeile + Enter, per Name öffnen, Schalter aus), `ctest` 
 Nicht verifiziert: kein Bild der offenen Karte (derselbe Zeichen-Code wie die ComboBox-Liste), kein Lauf
 über Lua/Python, kein Untermenü, keine Trennzeilen oder deaktivierte Einträge (nicht verlangt).
 
+**Nachtrag Schritt 18:** `UIElement::hoverSound / clickSound / focusSound` (Audio-Asset-Pfade, Basis-Properties
+„Hover Sound" / „Click Sound" / „Focus Sound", angeboten nur bei `interactive()` über `BaseOffer::Interactive`;
+JSON nur wenn gesetzt). Der `WidgetManager` kennt kein Audio (HE_Core unter HE_Scene), also eine Senke:
+`setSoundSink(std::function<void(const std::string&)>)`, gefeuert aus `playElementSound` beim Hover-Eintritt,
+am Anfang von `activateElement` und an den drei Fokus-Stellen; leere Pfade und deaktivierte Elemente schweigen.
+Verdrahtet in `GameApplication.cpp` und `EditorApplication.cpp` (Asset laden, `m_audioEngine.play`). Designer:
+drei Asset-Slots vor „Tooltip". Verifiziert: Test „UI sounds: hover, click and focus each hand their asset to
+the sink, a disabled element none", die zwei festgenagelten Basis-Property-Tests (81 Zeilen; ein Panel bietet
+die Sound-Zeilen nicht an), `ctest`, Audit 1357/1357. Nicht verifiziert: nichts wurde gehört (kein Lauf mit
+Ton), keine eigene Lautstärke/Bus pro UI-Sound (spielt wie jeder 2D-Sound der Engine).
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 18 (UI-Sounds) der Reihe nach. Gelesen: `AudioEngine` liegt in HE_Scene, der
-   `WidgetManager` in HE_Core, also braucht es eine Senke wie `setScriptEventSink` (verdrahtet in
-   `GameApplication.cpp` ~1057 und `EditorApplication.cpp` ~2013); Hover wechselt bei
-   `WidgetManager.cpp` ~3844, Klick ~5617, Fokus ~4151/5796. Asset-Slot im Designer: `assetSlot(ctx, "Font", …)`.
+1. hive_steps 342 ab Schritt 19 (Eingabe-Symbol) der Reihe nach. Gelesen: `PlayerHost::bindingName(action,
+   "keyboard"|"gamepad", player)` (`PlayerHost.cpp` ~613) liefert den Tastennamen je Geräteklasse; ein
+   „zuletzt benutztes Gerät" gibt es nicht und gehört in `PlayerHost::tick`. Der `WidgetManager` braucht
+   dafür wieder eine Senke wie `setSoundSink`.

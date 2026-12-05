@@ -2014,6 +2014,14 @@ void EditorApplication::OnInit()
 		[this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
 		{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances,
 		                              m_editorWorld->widgets().scriptOwner(widget), widget, element, event, arg); });
+	m_editorWorld->widgets().setSoundSink([this](const std::string& path)
+	{
+		// An element's Hover / Click / Focus Sound: flat (no position), on the
+		// asset's own bus. Silent while audio is not running.
+		if (!m_audioEngine.isInitialized() || path.empty()) return;
+		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
+	});
 	// …and that one runtime reports every node it executes to the editor, which
 	// is what lights nodes up on the canvas while a level plays or a widget is
 	// previewed (HcExecTrace.h). Installed once, here, for the same reason the
