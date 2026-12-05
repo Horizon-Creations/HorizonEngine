@@ -296,6 +296,13 @@ bool helpForEntry(const HE::Ed::Help::Entry* entry);
 void drawEye(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool open);
 void drawPadlock(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool locked);
 
+// The ImGui shape for the cursor a hovered UI element asks for (WidgetManager::
+// hoverCursor, as an int so this header needs no UI include). ImGui owns the
+// cursor in the editor, so a widget shown inside it — play in the viewport, Try
+// in the designer — goes through ImGui::SetMouseCursor with this. Crosshair has
+// no ImGui shape and stays the arrow; the packaged game gets the real one from SDL.
+ImGuiMouseCursor mouseCursorForUI(int uiCursor);
+
 // A dimmed "?" after a control that carries the same entry — for the places
 // where hovering the control itself is not discoverable enough (a section
 // heading, a group of buttons). Draws on the current line.

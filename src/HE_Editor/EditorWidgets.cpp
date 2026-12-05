@@ -6,7 +6,8 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Diagnostics/Logger.h>
-#include <imgui_internal.h>          // OpenPopupStack — which windows are modal
+#include <UIWidget/UIElement.h>      // UICursor
+#include <imgui_internal.h>         // OpenPopupStack — which windows are modal
 #include <misc/cpp/imgui_stdlib.h>   // InputText over a std::string (picker search)
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -318,6 +319,23 @@ void raiseDetachedModals(SDL_Window* mainWindow)
 			reinterpret_cast<intptr_t>(vp->PlatformHandle));
 		if (SDL_Window* win = SDL_GetWindowFromID(id))
 			SDL_RaiseWindow(win);
+	}
+}
+
+ImGuiMouseCursor mouseCursorForUI(int uiCursor)
+{
+	switch (static_cast<HE::UICursor>(uiCursor))
+	{
+		case HE::UICursor::Hand:       return ImGuiMouseCursor_Hand;
+		case HE::UICursor::Text:       return ImGuiMouseCursor_TextInput;
+		case HE::UICursor::ResizeWE:   return ImGuiMouseCursor_ResizeEW;
+		case HE::UICursor::ResizeNS:   return ImGuiMouseCursor_ResizeNS;
+		case HE::UICursor::ResizeNWSE: return ImGuiMouseCursor_ResizeNWSE;
+		case HE::UICursor::ResizeNESW: return ImGuiMouseCursor_ResizeNESW;
+		case HE::UICursor::Move:       return ImGuiMouseCursor_ResizeAll;
+		case HE::UICursor::No:         return ImGuiMouseCursor_NotAllowed;
+		case HE::UICursor::Wait:       return ImGuiMouseCursor_Wait;
+		default:                       return ImGuiMouseCursor_Arrow;
 	}
 }
 

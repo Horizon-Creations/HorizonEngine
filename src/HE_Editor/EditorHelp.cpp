@@ -6537,7 +6537,10 @@ namespace
 	  "graph runs. Nothing reaches the document; switching Try off shows the "
 	  "widget as authored again. The graph runs in the designer's sandbox: "
 	  "calls into the world, files or the network are refused and listed "
-	  "under the canvas. The right mouse button still pans.",
+	  "under the canvas. The pointer takes the cursor each element asks for. "
+	  "While Try is on, everything that edits the widget is greyed out: the "
+	  "palette, the hierarchy, the timeline and Details. The right mouse "
+	  "button still pans.",
 	  "", "ui#designer" },
 	{ "UI Hierarchy/Copy", "Copy",
 	  "Puts the selected widgets and everything under them on the clipboard. "

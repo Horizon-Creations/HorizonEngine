@@ -5548,6 +5548,9 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		driveTryRun(*tr, tryVpW, tryVpH, tryPx, tryPy, hovered || canvasHeld,
 		            canvasHeld && ImGui::IsMouseDown(ImGuiMouseButton_Left),
 		            st.canvasFocused, ImGui::GetID("##uitrykeys"));
+		// The cursor the element under the pointer asks for, as in the game.
+		if (hovered || canvasHeld)
+			ImGui::SetMouseCursor(EditorWidgets::mouseCursorForUI(static_cast<int>(tr->wm.hoverCursor())));
 	}
 
 	// ── Wheel / swipe over the canvas ────────────────────────────────────────
@@ -7707,7 +7710,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 		if (st.viewMode == 0)
 		{
 			bar.group();
-			if (bar.item("##uisnap", T::iconGrid, "Snap", st.snapOn, true,
+			if (bar.item("##uisnap", T::iconGrid, "Snap", st.snapOn, !st.tryMode,
 			             "Line elements up while dragging (hold Alt to ignore)",
 			             "ui.snap"))
 			{
@@ -7716,7 +7719,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 			// …and beside it the one-shot version of the same help: lining up
 			// what is ALREADY placed. Greyed out with nothing selected, because
 			// it has nothing to line up.
-			if (bar.item("##uialign", T::iconLayers, "Align", false, st.selected != 0,
+			if (bar.item("##uialign", T::iconLayers, "Align", false, st.selected != 0 && !st.tryMode,
 			             "Line the selected elements up", "ui.align"))
 			{
 				openAlignPopup = true;
@@ -7753,12 +7756,12 @@ void render(AppContext& ctx, const std::string& assetPath,
 			static const char* const kStateNames[] = { "Normal", "Hovered", "Pressed", "Focused", "Disabled" };
 			bar.group();
 			if (bar.item("##uistate", T::iconEye, kStateNames[std::clamp(st.previewState, 0, 4)],
-			             st.previewState != 0, true,
+			             st.previewState != 0, !st.tryMode,
 			             "Show the selection hovered, pressed, focused or disabled", "ui.state-preview"))
 				openStatePopup = true;
 			// …and where the keyboard and the gamepad walk: one arrow per
 			// direction from every element they can land on.
-			if (bar.item("##uifocus", T::iconBranch, "Focus", st.showFocusPaths, true,
+			if (bar.item("##uifocus", T::iconBranch, "Focus", st.showFocusPaths, !st.tryMode,
 			             "Show where the arrow keys and the gamepad move the focus", "ui.focus-paths"))
 				st.showFocusPaths = !st.showFocusPaths;
 			if (bar.item("##uitry", T::iconPlay, "Try", st.tryMode, true,
@@ -7905,9 +7908,13 @@ void render(AppContext& ctx, const std::string& assetPath,
 	// WantTextInput as well as IsAnyItemActive: an InputText that has keyboard
 	// focus without being "active" this frame still owns the keystrokes.
 	const bool typing = ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput;
-	// Try with the canvas focused: every key is the live widget's (driveTryRun).
-	// Delete in one of its text fields must not delete the selected element.
-	const bool tryKeys = st.viewMode == 0 && st.tryMode && st.canvasFocused;
+	// Try: nothing is edited, so no editing key acts — with the canvas focused
+	// every key is the live widget's (driveTryRun), and Delete in one of its
+	// text fields must not delete the selected element. Saving stays.
+	const bool tryKeys = st.viewMode == 0 && st.tryMode;
+	if (tryKeys && !st.canvasFocused && !typing && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+	    (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper) && ImGui::IsKeyPressed(ImGuiKey_S))
+		saveState(st, ctx);
 	if (!typing && !tryKeys && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows))
 	{
 		const bool ctrl = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
@@ -8013,6 +8020,11 @@ void render(AppContext& ctx, const std::string& assetPath,
 		// meant that scrolling down to a component pushed the hierarchy off the
 		// bottom, and the hierarchy is what you are dropping the component INTO:
 		// the two lists are used together, so neither may scroll the other away.
+		// Try: the canvas is the widget in use, so everything that edits it is
+		// greyed out — palette, hierarchy, timeline, details. Read once: the
+		// three Begin/EndDisabled pairs below must agree within the frame.
+		const bool tryLock = st.tryMode;
+		ImGui::BeginDisabled(tryLock);
 		ImGui::BeginChild("##uiw_left", ImVec2(leftW, 0), ImGuiChildFlags_Borders,
 			ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 		{
@@ -8058,11 +8070,13 @@ void render(AppContext& ctx, const std::string& assetPath,
 				const bool hot     = ImGui::IsItemHovered();
 				const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
 				ImDrawList* dl  = ImGui::GetWindowDrawList();
-				dl->AddRectFilled(p0, p1, hot ? IM_COL32(60, 60, 68, 255) : IM_COL32(38, 38, 43, 255), 5.0f);
-				dl->AddRect(p0, p1, IM_COL32(255, 255, 255, hot ? 55 : 22), 5.0f);
+				// Through GetColorU32, so the tiles dim with the pane while Try
+				// has it switched off.
+				dl->AddRectFilled(p0, p1, ImGui::GetColorU32(hot ? IM_COL32(60, 60, 68, 255) : IM_COL32(38, 38, 43, 255)), 5.0f);
+				dl->AddRect(p0, p1, ImGui::GetColorU32(IM_COL32(255, 255, 255, hot ? 55 : 22)), 5.0f);
 				const float gs = 28.0f * tileScale;
 				paletteGlyph(dl, ImVec2((p0.x + p1.x) * 0.5f, p0.y + 8.0f * tileScale + gs * 0.5f), gs, t,
-				             hot ? IM_COL32(240, 240, 245, 255) : IM_COL32(190, 192, 202, 255));
+				             ImGui::GetColorU32(hot ? IM_COL32(240, 240, 245, 255) : IM_COL32(190, 192, 202, 255)));
 				// The label: on one line when it fits, else broken at its space
 				// ("Horizontal" / "Box"), and only then shortened — never cut
 				// mid-letter. A notch smaller than body text, and growing with the
@@ -8098,7 +8112,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 				for (const std::string& ln : lines)
 				{
 					dl->AddText(font, fs, ImVec2((p0.x + p1.x - widthOf(ln)) * 0.5f, ty),
-					            IM_COL32(215, 215, 222, 255), ln.c_str());
+					            ImGui::GetColorU32(IM_COL32(215, 215, 222, 255)), ln.c_str());
 					ty += lineH;
 				}
 				// What this element IS. The scan that audits tooltip coverage
@@ -8393,6 +8407,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 			ImGui::EndChild();
 		}
 		ImGui::EndChild();
+		ImGui::EndDisabled();
 
 		ImGui::SameLine(0.0f, 0.0f);
 		if (PanelSize::handle("##uiw_split_left", true, PanelSize::leftW, +1.0f,
@@ -8436,8 +8451,10 @@ void render(AppContext& ctx, const std::string& assetPath,
 			if (PanelSize::handle("##uiw_split_timeline", false, PanelSize::timelineH, -1.0f,
 			                      PanelSize::kTimeMin, maxTimeline, PanelSize::kTimeDef))
 				layoutChanged = true;
+			ImGui::BeginDisabled(tryLock);
 			drawTimeline(st, ctx, std::clamp(PanelSize::timelineH, PanelSize::kTimeMin,
 				std::max(PanelSize::kTimeMin, maxTimeline)));
+			ImGui::EndDisabled();
 		}
 		ImGui::EndChild();
 
@@ -8449,6 +8466,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 			std::max(PanelSize::kRightMin, sideRoom - leftW));
 		ImGui::SameLine(0.0f, 0.0f);
 
+		ImGui::BeginDisabled(tryLock);
 		ImGui::BeginChild("##uiw_details", ImVec2(rightW, 0), ImGuiChildFlags_Borders);
 		{
 			// Names in a column, as in the scene's Details panel.
@@ -8457,6 +8475,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 		}
 		if (st.selected != 0) drawDetailsEvents(st, ctx);
 		ImGui::EndChild();
+		ImGui::EndDisabled();
 	}
 	else
 	{

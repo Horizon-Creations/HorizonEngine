@@ -18,6 +18,7 @@
 #include "TeamSyncView.h"          // a conflict notification opens its window
 #include "SceneDiskWatch.h"        // the open scene's file stamp: our own save is not a pull
 #include "EditorTheme.h"           // the brand palette every piece of chrome derives from
+#include "EditorWidgets.h"         // mouseCursorForUI
 #include "LevelScriptPanel.h"      // kTabPath — the level script is a virtual tab
 #include "HorizonCodeClassPanel.h" // the class tabs an MCP client may author
 #include "UIEditorPanel.h"         // …and the Designer tabs it may author widgets in
@@ -4760,26 +4761,8 @@ void EditorApplication::OnRender(float dt)
 			// Reflect the hovered element's cursor in the PIE viewport. ImGui owns
 			// the cursor in the editor, so route through ImGui::SetMouseCursor.
 			if (m_uiPointerValid && !m_playMouseCaptured)
-			{
-				ImGuiMouseCursor mc = ImGuiMouseCursor_Arrow;
-				switch (m_editorWorld->widgets().hoverCursor())
-				{
-					case HE::UICursor::Hand:      mc = ImGuiMouseCursor_Hand;      break;
-					case HE::UICursor::Text:      mc = ImGuiMouseCursor_TextInput; break;
-					case HE::UICursor::ResizeWE:  mc = ImGuiMouseCursor_ResizeEW;  break;
-					case HE::UICursor::ResizeNS:  mc = ImGuiMouseCursor_ResizeNS;  break;
-					case HE::UICursor::ResizeNWSE:mc = ImGuiMouseCursor_ResizeNWSE;break;
-					case HE::UICursor::ResizeNESW:mc = ImGuiMouseCursor_ResizeNESW;break;
-					case HE::UICursor::Move:      mc = ImGuiMouseCursor_ResizeAll; break;
-					case HE::UICursor::No:        mc = ImGuiMouseCursor_NotAllowed;break;
-					case HE::UICursor::Wait:      mc = ImGuiMouseCursor_Wait;      break;
-					// Crosshair has no ImGui shape, so in the preview it stays
-					// the arrow. The packaged application gets the real one from
-					// SDL — this is the editor's limit, not the enum's.
-					default:                      mc = ImGuiMouseCursor_Arrow;     break;
-				}
-				ImGui::SetMouseCursor(mc);
-			}
+				ImGui::SetMouseCursor(EditorWidgets::mouseCursorForUI(
+					static_cast<int>(m_editorWorld->widgets().hoverCursor())));
 
 			// Entity UI (canvas elements in the scene) runs BEHIND the widgets, so
 			// it is told the pointer is not there at all while a widget has it —

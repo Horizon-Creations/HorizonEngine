@@ -2587,6 +2587,8 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		box.pivotX = box.pivotY = 0.0f;
 		box.posX = 540.0f; box.posY = 560.0f; box.sizeX = 200.0f; box.sizeY = 40.0f;
 	}
+	REQUIRE(page.find(4));
+	page.find(4)->hoverCursor = HE::UICursor::Hand;   // the Start button
 	const int nameId = page.add(HE::UIWidgetType::TextInput);
 	{
 		HE::UIElement& name = *page.find(nameId);
@@ -2753,6 +2755,29 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)));
 	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 0);
 	untouched();
+
+	// The pointer takes the cursor the element under it asks for: the Start
+	// button's hand (128 units under the middle), the arrow beside it.
+	auto hover = [&](float right, float below)
+	{
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (std::strstr(w->Name, "##uiw_canvas"))
+			{
+				const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+				io.AddMousePosEvent((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + right * s,
+				                    (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + below * s);
+			}
+		d.frame(false);
+		d.frame(false);
+		return ImGui::GetMouseCursor();
+	};
+	CHECK(hover(0.0f, 128.0f) == ImGuiMouseCursor_Hand);
+	CHECK(hover(300.0f, 128.0f) == ImGuiMouseCursor_Arrow);
+
+	// While Try is on the editing panels are switched off: a hierarchy row
+	// takes no click.
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));   // the pointer was on it
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 0);
 
 	// The same click on a Retina screen lands on the same check box.
 	io.DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
