@@ -4974,6 +4974,12 @@ void paletteGlyph(ImDrawList* dl, const ImVec2& c, float size, UIWidgetType t, I
 	case UIWidgetType::Toast:
 		box(-0.9f, 0.1f, 0.9f, 0.75f, col); line(-0.5f, 0.42f, 0.5f, 0.42f);
 		box(-0.9f, -0.75f, 0.9f, -0.1f, dim); break;
+	case UIWidgetType::Carousel:
+		box(-0.5f, -0.75f, 0.5f, 0.35f, col);
+		line(-0.75f, -0.45f, -0.9f, -0.2f); line(-0.9f, -0.2f, -0.75f, 0.05f);
+		line(0.75f, -0.45f, 0.9f, -0.2f); line(0.9f, -0.2f, 0.75f, 0.05f);
+		fill(-0.35f, 0.6f, -0.15f, 0.8f, dim); fill(-0.1f, 0.6f, 0.1f, 0.8f, col);
+		fill(0.15f, 0.6f, 0.35f, 0.8f, dim); break;
 	case UIWidgetType::InputGlyph:
 		box(-0.7f, -0.7f, 0.7f, 0.7f, col); line(-0.25f, -0.3f, -0.25f, 0.3f);
 		line(-0.25f, -0.3f, 0.25f, -0.3f); line(-0.25f, 0.0f, 0.15f, 0.0f); line(-0.25f, 0.3f, 0.25f, 0.3f); break;
@@ -7568,7 +7574,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 				               UIWidgetType::Spacer, UIWidgetType::Separator, UIWidgetType::Splitter,
 				               UIWidgetType::SafeArea,
 				               UIWidgetType::NamedSlot } },
-				{ "Containers & Lists", { UIWidgetType::TabBox, UIWidgetType::Accordion,
+				{ "Containers & Lists", { UIWidgetType::TabBox, UIWidgetType::Carousel, UIWidgetType::Accordion,
 				               UIWidgetType::ListView, UIWidgetType::TreeView } },
 			};
 			std::vector<UIWidgetType> other;

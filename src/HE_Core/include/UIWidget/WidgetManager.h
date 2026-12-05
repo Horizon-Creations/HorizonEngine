@@ -1071,6 +1071,11 @@ private:
         // keyboard/gamepad navigation last landed on.
         int focusedElem   = 0;
         int draggingSlider = 0;    // slider being dragged
+        // The carousel a press landed in (on it or on anything in its page) and
+        // where: letting go far enough to the side turns the page instead of
+        // clicking. 0 when the press was on an arrow or a dot, which answered.
+        int   swipeElem = 0;
+        float swipeX    = 0.0f;
         // TextInput whose selection is being dragged out with the mouse held
         // down. Its own field rather than a flag on draggingSlider, because the
         // two do entirely different things with the same pointer stream.
@@ -1401,6 +1406,9 @@ private:
     // question and each of them getting the cast slightly wrong is three bugs.
     HE::UIComboBox* openDropdown(Instance** owner = nullptr);
     void pickDropdownOption(int widgetId, int elemId, int index);
+    // Shows that page of a carousel and tells its graph. A focus left on the
+    // page that went is dropped. False when the page is the one showing.
+    bool turnCarousel(Instance& w, int carouselElem, int page);
     bool openContextMenuAt(Instance& w, int menuElem, float vpWidth, float vpHeight,
                            float px, float py);
     // The element of a widget by the name it carries in the designer (0 = none).

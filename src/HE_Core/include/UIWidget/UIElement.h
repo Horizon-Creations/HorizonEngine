@@ -134,6 +134,8 @@ enum class UIWidgetType : uint8_t
     SafeArea,
     // Short messages that come, stay a moment and go; see UIToast.
     Toast,
+    // Pages turned by arrows, dots, a swipe or the pad; see UICarousel.
+    Carousel,
     COUNT
 };
 

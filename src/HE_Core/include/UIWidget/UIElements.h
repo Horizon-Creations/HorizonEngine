@@ -1758,7 +1758,7 @@ public:
 // right edge rather than scrolled or stacked. Said out loud because it is a
 // real limit and not an oversight; a scrolling strip belongs with the rest of
 // B9's polish.
-class HE_API UITabBox final : public UIElement
+class HE_API UITabBox : public UIElement
 {
 public:
     // Which page shows. Authored (so the designer can work on page three) AND
@@ -1823,6 +1823,62 @@ public:
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
     { return { { "OnTabChanged", UIPropType::Int, true } }; }
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── Carousel ─────────────────────────────────────────────────────────────────
+// Pages one at a time, turned instead of picked: an arrow either side, a row of
+// dots underneath, a swipe across it, or Left/Right on keys and gamepad once
+// the focus has nowhere further to go inside the page.
+//
+// A Tab Box underneath, on purpose: "the children are the pages and exactly one
+// shows" is the same sentence, and everything that already knows it (which
+// child is hidden, what a reorder does to the shown page, where a page lies)
+// then knows the carousel too. Only the strip is gone — activeTab is its Page.
+//
+// The arrows and the dots take their room from the page instead of lying over
+// it: a container draws before its children, so anything over the page would be
+// under whatever the page holds. The switch is immediate; there is no slide.
+class HE_API UICarousel final : public UITabBox
+{
+public:
+    bool  wrap = false;          // past the last page comes the first again
+    bool  showArrows = true;
+    bool  showDots = true;
+    float arrowSize = 36.0f;     // width of each arrow's column
+    float dotSize = 8.0f;
+    glm::vec4 arrowColor    { 0.92f, 0.92f, 0.95f, 1.0f };
+    glm::vec4 dotColor      { 0.40f, 0.40f, 0.45f, 1.0f };
+    glm::vec4 activeDotColor{ 0.92f, 0.92f, 0.95f, 1.0f };
+
+    UICarousel() { tabHeight = 0.0f; }
+    UIWidgetType type() const override { return UIWidgetType::Carousel; }
+    const char*  typeName() const override { return "Carousel"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UICarousel>(*this); }
+
+    // The page shown, clamped the way hidesChild clamps it.
+    int page(int count) const { return activeTab >= 0 && activeTab < count ? activeTab : 0; }
+    // The page `dir` (-1 / +1) away, or -1 when there is none that way.
+    int stepped(int count, int dir) const;
+
+    // ── One arithmetic for the layout, the drawing and the press ─────────────
+    // In whatever pixels `px` is in; `scale` turns authored sizes into those.
+    struct Parts
+    {
+        UIWidgetRect page, prev, next;     // prev/next are zero wide without arrows
+        float dotX = 0.0f, dotY = 0.0f, dotD = 0.0f, dotStep = 0.0f;   // first dot, pitch
+    };
+    Parts parts(const UIWidgetRect& px, float scale, int count) const;
+    // What a press at (x, y) turns to: a page index, or -1 for "nothing".
+    int pageAtPoint(const UIWidgetRect& px, float scale, int count, float x, float y) const;
+
+    const UIPropTable& propTable() const override;
+    std::vector<UIEventDesc> events() const override
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;

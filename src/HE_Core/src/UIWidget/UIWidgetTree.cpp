@@ -905,6 +905,9 @@ namespace
         const UIWidgetRect b = uiElementRect(tree, tabs, canvas);
         float bus = 1.0f, bvs = 1.0f;
         uiElementUnitScale(tree, tabs, bus, bvs, canvas);
+        // A carousel has no strip; its page is what its arrows and dots leave.
+        if (const auto* car = dynamic_cast<const UICarousel*>(&tabs))
+            return car->parts(b, bvs, uiChildCountOf(tree, tabs.id)).page;
         const float strip = std::min(b.h, tabs.tabHeight * bvs);
         return { b.x, b.y + strip, b.w, std::max(0.0f, b.h - strip) };
     }

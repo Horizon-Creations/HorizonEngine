@@ -120,6 +120,7 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::InputGlyph:    return std::make_unique<UIInputGlyph>();
         case UIWidgetType::SafeArea:      return std::make_unique<UISafeArea>();
         case UIWidgetType::Toast:         return std::make_unique<UIToast>();
+        case UIWidgetType::Carousel:      return std::make_unique<UICarousel>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -138,7 +139,7 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
         UIWidgetType::NamedSlot, UIWidgetType::Separator,
         UIWidgetType::ContextMenu, UIWidgetType::InputGlyph, UIWidgetType::SafeArea,
-        UIWidgetType::Toast };
+        UIWidgetType::Toast, UIWidgetType::Carousel };
     return kAll;
 }
 
@@ -157,7 +158,7 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
         "NamedSlot", "Separator", "ContextMenu", "InputGlyph", "SafeArea",
-        "Toast" };
+        "Toast", "Carousel" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -3547,6 +3548,126 @@ void UITabBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         emitText(*this, tabLabels[i], { tx[i] + padPx, px.y }, { w - 2.0f * padPx, tabH },
                  sizePx, textColor, false, out);
     }
+}
+
+// ── Carousel ─────────────────────────────────────────────────────────────────
+
+int UICarousel::stepped(int count, int dir) const
+{
+    if (count < 2) return -1;
+    const int to = page(count) + dir;
+    if (to >= 0 && to < count) return to;
+    return wrap ? (to + count) % count : -1;
+}
+
+UICarousel::Parts UICarousel::parts(const UIWidgetRect& px, float scale, int count) const
+{
+    Parts p;
+    const float aw = showArrows ? std::min(arrowSize * scale, px.w * 0.5f) : 0.0f;
+    p.dotD = dotSize * scale;
+    const float dh = showDots ? std::min(p.dotD * 2.5f, px.h) : 0.0f;
+    const float ph = px.h - dh;
+    p.prev = { px.x, px.y, aw, ph };
+    p.next = { px.x + px.w - aw, px.y, aw, ph };
+    p.page = { px.x + aw, px.y, px.w - 2.0f * aw, ph };
+    // A dot and the gap after it are as wide as each other, the row centred.
+    p.dotStep = p.dotD * 2.0f;
+    p.dotX = px.x + (px.w - (static_cast<float>(count) * p.dotStep - p.dotD)) * 0.5f;
+    p.dotY = px.y + ph + (dh - p.dotD) * 0.5f;
+    return p;
+}
+
+int UICarousel::pageAtPoint(const UIWidgetRect& px, float scale, int count, float x, float y) const
+{
+    const Parts p = parts(px, scale, count);
+    auto in = [&](const UIWidgetRect& r)
+    { return r.w > 0.0f && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+    if (in(p.prev)) return stepped(count, -1);
+    if (in(p.next)) return stepped(count, +1);
+    if (showDots && y >= p.page.y + p.page.h && y < px.y + px.h)
+    {
+        // Each dot answers for its own pitch, half a gap either side: a target
+        // the size of the dot alone is one nobody hits with a thumb.
+        const int i = static_cast<int>(std::floor((x - (p.dotX - p.dotD * 0.5f)) / p.dotStep));
+        if (i >= 0 && i < count) return i;
+    }
+    return -1;
+}
+
+const UIPropTable& UICarousel::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UITabBox::activeTab>       ({ "Page", UIPropType::Int }),
+        uiprop::slot<&UICarousel::wrap>          ({ "Wrap", UIPropType::Bool }),
+        uiprop::slot<&UICarousel::showArrows>    ({ "Show Arrows", UIPropType::Bool }),
+        uiprop::slot<&UICarousel::showDots>      ({ "Show Dots", UIPropType::Bool }),
+        uiprop::slot<&UICarousel::arrowSize>     ({ "Arrow Size", UIPropType::Float, 8.0f, 200.0f }),
+        uiprop::slot<&UICarousel::dotSize>       ({ "Dot Size", UIPropType::Float, 2.0f, 64.0f }),
+        uiprop::slot<&UICarousel::arrowColor>    ({ "Arrow Color", UIPropType::Color }),
+        uiprop::slot<&UICarousel::dotColor>      ({ "Dot Color", UIPropType::Color }),
+        uiprop::slot<&UICarousel::activeDotColor>({ "Active Dot Color", UIPropType::Color }),
+        uiprop::slot<&UITabBox::pageColor>       ({ "Page Color", UIPropType::Color }),
+    };
+    return t;
+}
+
+void UICarousel::render(const UIWidgetRect& px, const UIElementRenderState&,
+                        const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    // The page count is the Tab Box's label cache: one entry per page, filled
+    // by the layout pass, because render() has no tree to ask.
+    const int count = static_cast<int>(tabLabels.size());
+    const Parts p = parts(px, pxScaleY, count);
+    if (pageColor.a > 0.0f) quad(out, p.page.x, p.page.y, p.page.w, p.page.h, pageColor);
+
+    // A quad cannot be turned, so the arrow is a wedge built of thin upright
+    // bars: one at the point, growing to the full height at the open side.
+    auto arrow = [&](const UIWidgetRect& r, bool left, bool live)
+    {
+        if (r.w <= 0.0f) return;
+        glm::vec4 c = arrowColor; if (!live) c.a *= 0.25f;
+        const float h = std::min(r.w, r.h) * 0.45f, w = h * 0.5f;
+        const int   n = std::max(2, static_cast<int>(w));
+        const float bw = w / static_cast<float>(n);
+        const float cx = r.x + (r.w - w) * 0.5f, cy = r.y + r.h * 0.5f;
+        for (int i = 0; i < n; ++i)
+        {
+            // Bar i of n, counted from the point.
+            const float bh = h * static_cast<float>(i + 1) / static_cast<float>(n);
+            const float bx = left ? cx + static_cast<float>(i) * bw
+                                  : cx + w - static_cast<float>(i + 1) * bw;
+            quad(out, bx, cy - bh * 0.5f, bw, bh, c);
+        }
+    };
+    arrow(p.prev, true,  stepped(count, -1) >= 0);
+    arrow(p.next, false, stepped(count, +1) >= 0);
+
+    if (showDots)
+        for (int i = 0; i < count; ++i)
+            quad(out, p.dotX + static_cast<float>(i) * p.dotStep, p.dotY, p.dotD, p.dotD,
+                 i == page(count) ? activeDotColor : dotColor, {}, p.dotD * 0.5f);
+}
+
+void UICarousel::writeJson(nlohmann::json& j) const
+{
+    j["page"] = activeTab;
+    if (wrap) j["wrap"] = true;
+    if (!showArrows) j["arrows"] = false;
+    if (!showDots) j["dots"] = false;
+    j["arrowSize"] = arrowSize; j["dotSize"] = dotSize;
+    j["arrowColor"] = colJson(arrowColor); j["dotColor"] = colJson(dotColor);
+    j["activeDotColor"] = colJson(activeDotColor); j["pageColor"] = colJson(pageColor);
+}
+void UICarousel::readJson(const nlohmann::json& j)
+{
+    activeTab = j.value("page", 0);
+    wrap = j.value("wrap", false);
+    showArrows = j.value("arrows", true); showDots = j.value("dots", true);
+    arrowSize = j.value("arrowSize", arrowSize); dotSize = j.value("dotSize", dotSize);
+    arrowColor = colFrom(j.value("arrowColor", nlohmann::json()), arrowColor);
+    dotColor = colFrom(j.value("dotColor", nlohmann::json()), dotColor);
+    activeDotColor = colFrom(j.value("activeDotColor", nlohmann::json()), activeDotColor);
+    pageColor = colFrom(j.value("pageColor", nlohmann::json()), pageColor);
 }
 
 void UITabBox::writeJson(nlohmann::json& j) const

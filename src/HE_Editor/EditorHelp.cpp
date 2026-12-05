@@ -8038,6 +8038,38 @@ namespace
 	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
 	  "Down change the value then, and Left and Right move the focus on.",
 	  "", "ui#designer" },
+	{ "UI Palette/Carousel", "",
+	  "Pages shown one at a time and turned: its children are the pages. An "
+	  "arrow on either side, a row of dots underneath (click one to jump), a "
+	  "swipe across it, or Left/Right on keys and gamepad once the focus has "
+	  "nowhere further to go inside the page. On Value Changed fires with "
+	  "the new page. The page switches at once; it does not slide. Work on "
+	  "another page in the designer by setting Page.",
+	  "", "ui#elements" },
+	{ "UI Widget/Page", "",
+	  "Which of the carousel's pages shows, counted from 0. Out of range "
+	  "shows the first.",
+	  "", "ui#designer" },
+	{ "UI Widget/Wrap", "",
+	  "After the last page comes the first again, and before the first the "
+	  "last. Off: the arrows stop at the ends and go pale there.",
+	  "", "ui#designer" },
+	{ "UI Widget/Show Arrows", "",
+	  "The arrow on either side. They take their width from the page; "
+	  "without them the page is as wide as the carousel.",
+	  "", "ui#designer" },
+	{ "UI Widget/Show Dots", "",
+	  "The row of dots under the page, one per page, the shown one "
+	  "highlighted. A click on a dot goes to its page.",
+	  "", "ui#designer" },
+	{ "UI Widget/Arrow Size", "",
+	  "Width of each arrow's column, in canvas pixels. The arrow itself is "
+	  "drawn to fit it.",
+	  "", "ui#designer" },
+	{ "UI Widget/Dot Size", "",
+	  "Diameter of a page dot, in canvas pixels. The row under the page is "
+	  "two and a half dots high.",
+	  "", "ui#designer" },
 	{ "UI Palette/Toast", "",
 	  "Short messages that fade in, stay a moment and fade out by themselves "
 	  "(\"Saved\", \"Item picked up\"). Nothing shows until a graph or script "

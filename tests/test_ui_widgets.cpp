@@ -420,6 +420,17 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Spacing", UIPropType::Float },
             { "Max Count", UIPropType::Int },
             { "Stack Up", UIPropType::Bool } } },
+        { UIWidgetType::Carousel, {
+            { "Page", UIPropType::Int },
+            { "Wrap", UIPropType::Bool },
+            { "Show Arrows", UIPropType::Bool },
+            { "Show Dots", UIPropType::Bool },
+            { "Arrow Size", UIPropType::Float },
+            { "Dot Size", UIPropType::Float },
+            { "Arrow Color", UIPropType::Color },
+            { "Dot Color", UIPropType::Color },
+            { "Active Dot Color", UIPropType::Color },
+            { "Page Color", UIPropType::Color } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -1213,7 +1224,7 @@ TEST_CASE("Exactly the container types accept children")
         // Splitter because its two are its panes.
         // …and an Accordion because its children are its sections.
         HE::UIWidgetType::TabBox, HE::UIWidgetType::Splitter,
-        HE::UIWidgetType::Accordion,
+        HE::UIWidgetType::Accordion, HE::UIWidgetType::Carousel,
         // A NamedSlot is a hole: what is in it is its default content. And a
         // WidgetRef takes children because they are what the page puts INTO
         // the component's slots — the graft moves them there.
@@ -20743,4 +20754,144 @@ TEST_CASE("Toast: messages fade in, stack and go on their own; a click passes th
     REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
     CHECK(back.find(toast)->getProp("Duration").f == doctest::Approx(1.0f));
     CHECK(back.find(toast)->getProp("Fade").f == doctest::Approx(0.5f));
+}
+
+TEST_CASE("Carousel: its children are pages, turned by the arrows, the dots, a swipe and the pad")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 300.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int car = t.add(HE::UIWidgetType::Carousel);
+    { HE::UIElement& e = *t.find(car);
+      HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.sizeX = 400.0f; e.sizeY = 300.0f; }
+    const glm::vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
+    t.find(car)->setProp("Active Dot Color", HE::UIPropValue::ofColor(red));
+    // Three pages, a checkbox filling each: same coordinates, so only the page
+    // showing can tell them apart, and a click on the page leaves a mark.
+    int pages[3] = {}, checks[3] = {};
+    for (int i = 0; i < 3; ++i)
+    {
+        pages[i] = t.add(HE::UIWidgetType::Panel);
+        t.find(pages[i])->parentId = car;
+        checks[i] = t.add(HE::UIWidgetType::CheckBox);
+        HE::UIElement& c = *t.find(checks[i]);
+        c.parentId = pages[i];
+        c.setProp("AutoSize", HE::UIPropValue::ofBool(false));
+        HE::uiSetAnchorPreset(c, HE::kUIAnchorFill);
+        HE::uiSetAnchorInsetsX(c, 0.0f, 0.0f);
+        HE::uiSetAnchorInsetsY(c, 0.0f, 0.0f);
+    }
+    // Unset switches save nothing, and the page comes back.
+    {
+        nlohmann::json j; t.find(car)->writeJson(j);
+        CHECK_FALSE(j.contains("wrap"));
+        CHECK_FALSE(j.contains("arrows"));
+        CHECK_FALSE(j.contains("dots"));
+    }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto page    = [&]{ return wm.tree(id)->find(car)->getProp("Page").i; };
+    auto checked = [&](int i){ return wm.tree(id)->find(checks[i])->getProp("Checked").b; };
+    auto shown   = [&](int i){ return HE::uiElementEffectiveVisible(*wm.tree(id), *wm.tree(id)->find(checks[i])); };
+    auto move    = [&](float x, float y, bool down){ wm.processPointer(400.0f, 300.0f, x, y, down, true); };
+    auto click   = [&](float x, float y){ move(x, y, true); move(x, y, false); };
+    auto activeDotX = [&]
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 300.0f, out);
+        for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) return o.position.x;
+        return -1.0f;
+    };
+
+    // The page is what the arrows (36 a side) and the dot row (20) leave.
+    {
+        const HE::UIWidgetRect r = HE::uiElementRect(*wm.tree(id), *wm.tree(id)->find(pages[0]));
+        CHECK(r.x == doctest::Approx(36.0f));
+        CHECK(r.y == doctest::Approx(0.0f));
+        CHECK(r.w == doctest::Approx(328.0f));
+        CHECK(r.h == doctest::Approx(280.0f));
+    }
+    CHECK(page() == 0);
+    CHECK(shown(0)); CHECK_FALSE(shown(1)); CHECK_FALSE(shown(2));
+    CHECK(activeDotX() == doctest::Approx(180.0f));      // three dots of 8, 8 apart, centred
+
+    // The arrows. At the first page the left one does nothing without Wrap.
+    click(18.0f, 100.0f);
+    CHECK(page() == 0);
+    click(382.0f, 100.0f);
+    CHECK(page() == 1);
+    CHECK(shown(1)); CHECK_FALSE(shown(0));
+    CHECK(activeDotX() == doctest::Approx(196.0f));
+    // A plain click on the page is the page's: it reaches what is on it.
+    click(200.0f, 100.0f);
+    CHECK(checked(1)); CHECK_FALSE(checked(0));
+    CHECK(page() == 1);
+
+    // A dot goes straight to its page.
+    click(216.0f, 290.0f);
+    CHECK(page() == 2);
+    click(382.0f, 100.0f);                               // the last page: no further
+    CHECK(page() == 2);
+    REQUIRE(wm.setElementProp(id, car, "Wrap", HE::UIPropValue::ofBool(true)));
+    click(382.0f, 100.0f);
+    CHECK(page() == 0);
+    click(18.0f, 100.0f);
+    CHECK(page() == 2);
+    REQUIRE(wm.setElementProp(id, car, "Wrap", HE::UIPropValue::ofBool(false)));
+    click(184.0f, 290.0f);
+    CHECK(page() == 0);
+
+    // A swipe: pressed on the page, let go well to the left. The next page
+    // comes, and what was under the finger is not clicked.
+    move(300.0f, 100.0f, true); move(200.0f, 100.0f, true); move(100.0f, 100.0f, false);
+    CHECK(page() == 1);
+    CHECK_FALSE(checked(0));
+    CHECK(checked(1));                                   // still from the click above, not toggled
+    move(100.0f, 100.0f, true); move(300.0f, 100.0f, false);   // and back
+    CHECK(page() == 0);
+    // A press that barely moved is a click, not a swipe.
+    move(200.0f, 100.0f, true); move(210.0f, 100.0f, false);
+    CHECK(page() == 0);
+    CHECK(checked(0));
+
+    // Keys and gamepad: Right from the last thing on the page turns it, and
+    // the focus goes with it. At the last page it has nowhere to go.
+    using Nav = WidgetManager::NavDir;
+    REQUIRE(wm.setFocus(id, checks[0]));
+    CHECK(wm.navigate(Nav::Right, 400.0f, 300.0f));
+    CHECK(page() == 1);
+    CHECK(wm.focusedElement() == checks[1]);
+    CHECK(wm.navigate(Nav::Right, 400.0f, 300.0f));
+    CHECK(page() == 2);
+    CHECK(wm.focusedElement() == checks[2]);
+    CHECK_FALSE(wm.navigate(Nav::Right, 400.0f, 300.0f));
+    CHECK(page() == 2);
+    CHECK(wm.navigate(Nav::Left, 400.0f, 300.0f));
+    CHECK(page() == 1);
+
+    // A page turned by the mouse does not leave the focus on the page that went.
+    CHECK(wm.focusedElement() == checks[1]);
+    click(184.0f, 290.0f);
+    CHECK(page() == 0);
+    CHECK(wm.focusedElement() != checks[1]);
+
+    // The round trip.
+    t.find(car)->setProp("Page", HE::UIPropValue::ofInt(2));
+    t.find(car)->setProp("Wrap", HE::UIPropValue::ofBool(true));
+    t.find(car)->setProp("Show Arrows", HE::UIPropValue::ofBool(false));
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(car)->type() == HE::UIWidgetType::Carousel);
+    CHECK(back.find(car)->getProp("Page").i == 2);
+    CHECK(back.find(car)->getProp("Wrap").b);
+    CHECK_FALSE(back.find(car)->getProp("Show Arrows").b);
+    CHECK(back.find(car)->getProp("Show Dots").b);
+    // Without arrows the page is as wide as the carousel.
+    CHECK(HE::uiElementRect(back, *back.find(pages[0])).w == doctest::Approx(400.0f));
 }

@@ -4173,8 +4173,28 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					               : (in(parts.sv) ? 0 : -1);
 					if (part >= 0) { w.draggingColor = hot; w.colorPart = part; }
 				}
+				// A Carousel: an arrow or a dot turns the page at the press.
+				// Anywhere else in it (its page, or anything on the page) the
+				// press may become a swipe, settled when it is let go.
+				const HE::UICarousel* car = dynamic_cast<const HE::UICarousel*>(e);
+				w.swipeElem = 0;
+				for (const HE::UIElement* a = e; a && !w.swipeElem; a = w.tree.find(a->parentId))
+					if (a->type() == HE::UIWidgetType::Carousel) w.swipeElem = a->id;
+				w.swipeX = mouseX;
+				if (car)
+				{
+					const HE::UIWidgetCanvas canvas =
+						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
+					float us = 1.0f, vs = 1.0f;
+					HE::uiElementUnitScale(w.tree, *car, us, vs, &canvas);
+					const HE::UIWidgetRect pxr =
+						toPixelRect(HE::uiElementRect(w.tree, *car, &canvas), canvas);
+					const int to = car->pageAtPoint(pxr, canvas.scaleY * vs,
+						HE::uiChildCountOf(w.tree, hot), mouseX, mouseY);
+					if (to >= 0) { w.swipeElem = 0; turnCarousel(w, hot, to); }
+				}
 				// A Tab Box: the strip switches pages, the rest is the page.
-				if (const auto* tb = dynamic_cast<const HE::UITabBox*>(e))
+				else if (const auto* tb = dynamic_cast<const HE::UITabBox*>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4576,8 +4596,32 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			// A press that turned into a drag is not a click. Without this every
 			// draggable button fires the moment it is put down again, which is
 			// the one thing a drag must not do.
-			if (w.pressedElem != 0 && w.pressedElem == hot && !m_dragAteClick)
-				activateElement(w, hot);
+			// A press inside a carousel let go well to the side of where it
+			// began is a swipe: the page turns and nothing is clicked. Not while
+			// the same press is dragging something of its own (a slider on the
+			// page, a selection, a divider) — that hand is busy.
+			bool swiped = false;
+			if (const int sw = std::exchange(w.swipeElem, 0);
+			    sw != 0 && w.pressedElem != 0 && !m_dragAteClick && w.draggingSlider == 0 &&
+			    w.draggingText == 0 && w.draggingSplit == 0 && w.draggingColor == 0)
+				if (const auto* car = dynamic_cast<const HE::UICarousel*>(w.tree.find(sw)))
+				{
+					const HE::UIWidgetCanvas canvas =
+						resolveCanvas(w.tree, w.windowId, vpWidth, vpHeight);
+					const HE::UIWidgetRect pxr =
+						toPixelRect(HE::uiElementRect(w.tree, *car, &canvas), canvas);
+					const float dx = mouseX - w.swipeX;
+					if (std::abs(dx) >= std::max(24.0f, pxr.w * 0.15f))
+					{
+						swiped = true;
+						// Dragging the page to the left brings the next one in.
+						turnCarousel(w, sw, car->stepped(
+							HE::uiChildCountOf(w.tree, sw), dx < 0.0f ? +1 : -1));
+					}
+				}
+			if (Instance* still = swiped ? nullptr : find(widgetId);
+			    still && still->pressedElem != 0 && still->pressedElem == hot && !m_dragAteClick)
+				activateElement(*still, hot);
 			// Found again: OnClicked is graph code, and opening a dialog from it
 			// is the commonest thing it does — that moves m_instances, so `w`
 			// may no longer be this widget. If a handler destroyed it, there is
@@ -5514,6 +5558,7 @@ const std::vector<std::string>* statePropsOf(HE::UIWidgetType t)
 	// PERSON put there, so a save must not throw them away — the same rule the
 	// text in a field follows.
 	static const std::vector<std::string> kTab    = { "Active Tab" };
+	static const std::vector<std::string> kPage   = { "Page" };
 	static const std::vector<std::string> kSplit  = { "Ratio" };
 	// Which sections are folded open is the same kind of thing: a person put it
 	// there by clicking headings, and a reload that threw it away would fold the
@@ -5532,6 +5577,7 @@ const std::vector<std::string>* statePropsOf(HE::UIWidgetType t)
 		case HE::UIWidgetType::RadioButton: return &kCheck;
 		case HE::UIWidgetType::TreeView:    return &kTree;
 		case HE::UIWidgetType::TabBox:      return &kTab;
+		case HE::UIWidgetType::Carousel:    return &kPage;
 		case HE::UIWidgetType::Splitter:    return &kSplit;
 		case HE::UIWidgetType::Accordion:   return &kAcc;
 		case HE::UIWidgetType::DatePicker:  return &kDate;
@@ -6022,6 +6068,25 @@ bool WidgetManager::openContextMenuAt(Instance& w, int menuElem, float vpWidth, 
 	return true;
 }
 
+bool WidgetManager::turnCarousel(Instance& w, int carouselElem, int page)
+{
+	auto* car = dynamic_cast<HE::UICarousel*>(w.tree.find(carouselElem));
+	const int count = car ? HE::uiChildCountOf(w.tree, carouselElem) : 0;
+	if (!car || page < 0 || page >= count || page == car->page(count)) return false;
+	car->activeTab = page;
+	m_visualDirty = true;
+	// The focus must not stay on something nobody can see any more.
+	if (const HE::UIElement* f = w.tree.find(w.focusedElem);
+	    f && f->id != carouselElem && w.tree.isDescendantOf(f->id, carouselElem) &&
+	    !HE::uiElementEffectiveVisible(w.tree, *f))
+		w.focusedElem = 0;
+	// Last: the handler is graph code and may create or destroy widgets, which
+	// moves m_instances under `w`.
+	const ScriptTarget t = scriptTargetFor(w, carouselElem);
+	rt().fireOnValueChanged(t.scriptId, t.elem, static_cast<float>(page));
+	return true;
+}
+
 bool WidgetManager::showToast(int widgetId, const std::string& toastName, const std::string& text)
 {
 	Instance* w = find(widgetId);
@@ -6332,6 +6397,36 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 		if (const HE::UIElement* s = w->tree.find(w->tree.startFocus); s && reachable(*s))
 			return setFocus(w->id, s->id);
 	const int best = HE::uiNavTarget(w->tree, &canvas, w->focusedElem, static_cast<int>(dir), reachable);
+	// A carousel turns its page on Left/Right once the focus has nowhere
+	// further to go INSIDE it: the next thing that way is on the next page, not
+	// beside the carousel. At its last page (and no Wrap) the focus moves on.
+	if (dir == NavDir::Left || dir == NavDir::Right)
+	{
+		int carId = 0;
+		for (const HE::UIElement* a = w->tree.find(w->focusedElem); a && !carId;
+		     a = w->tree.find(a->parentId))
+			if (a->type() == HE::UIWidgetType::Carousel) carId = a->id;
+		if (carId != 0 && (best == 0 || best == carId || !w->tree.isDescendantOf(best, carId)))
+		{
+			const int to = static_cast<const HE::UICarousel*>(w->tree.find(carId))->stepped(
+				HE::uiChildCountOf(w->tree, carId), dir == NavDir::Right ? +1 : -1);
+			if (to >= 0)
+			{
+				const int wid = w->id;
+				turnCarousel(*w, carId, to);
+				w = find(wid);            // the page's handler may have moved it
+				if (!w) return true;
+				// On to the first thing the new page offers; a page with
+				// nothing to focus leaves it on the carousel, which turns on.
+				int target = carId;
+				for (const auto& ep : w->tree.elements)
+					if (ep && ep->id != carId && w->tree.isDescendantOf(ep->id, carId) && reachable(*ep))
+					{ target = ep->id; break; }
+				setFocus(wid, target);
+				return true;
+			}
+		}
+	}
 	if (best == 0) return false;
 	return setFocus(w->id, best);
 }
