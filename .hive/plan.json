@@ -1,6 +1,6 @@
 {
   "project": "horizon-creations-horizonengine",
-  "rev": 24,
+  "rev": 25,
   "releases": [
     {
       "version": "0.9.0",
@@ -14,12 +14,76 @@
         "budget": null,
         "mode": false,
         "confirmed_at": null,
-        "topics": {},
+        "topics": {
+          "364": {
+            "role": "Neue Zielplattform Handy: iOS-Export umsetzen, Android als Entscheidungsvorlage untersuchen",
+            "touches": [
+              "CMakeLists.txt",
+              "src/HE_Game/CMakeLists.txt",
+              "src/HE_Core/src/Hpak/ProjectExporter.cpp",
+              "src/HE_Rendering/src/Backends/Metal/MetalRenderer.mm",
+              "src/HE_Core/src/Application/Input.cpp",
+              "src/HE_Game/src/GameApplication.cpp"
+            ],
+            "risk": "high",
+            "size": "L"
+          },
+          "334": {
+            "role": "Study only: can a voxel model replace or complement the triangle model, which systems it touches, and the replace-or-option decision.",
+            "risk": "low",
+            "size": "M",
+            "wave": 1
+          },
+          "359": {
+            "role": "Full Steamworks: SteamAPI lifecycle, achievements, lobbies, overlay from HorizonCode; a lobby join starts a HorizonNet session.",
+            "touches": [
+              "CMakeLists.txt",
+              "src/HE_Net",
+              "src/HE_Game/src/GameApplication.cpp"
+            ],
+            "risk": "medium",
+            "size": "L",
+            "wave": 2
+          },
+          "363": {
+            "role": "Vegetation generator: efficient plants whose material defaults react to the seasons (builds on the 0.8.0 season system).",
+            "risk": "medium",
+            "size": "L",
+            "wave": 2
+          },
+          "340": {
+            "role": "Audit and rework the editor UI (panels, HorizonCode nodes, widget elements): simpler, higher contrast, responsive.",
+            "risk": "medium",
+            "size": "L",
+            "wave": 1
+          },
+          "358": {
+            "role": "Web export: HorizonGame to WebAssembly (Emscripten) rendering through a new WebGPU backend.",
+            "depends_on": [
+              364
+            ],
+            "touches": [
+              "CMakeLists.txt",
+              "src/HE_Game/CMakeLists.txt",
+              "src/HE_Core/src/Hpak/ProjectExporter.cpp",
+              "src/HE_Game/src/GameApplication.cpp"
+            ],
+            "risk": "high",
+            "size": "L",
+            "wave": 2
+          }
+        },
         "delta": null,
-        "updated_at": null,
+        "updated_at": 1796389342.4032567,
         "agreements": [],
         "gate": null,
-        "checks": {},
+        "checks": {
+          "assign_334": 1796389319.335214,
+          "assign_340": 1796389319.335214,
+          "assign_358": 1796389319.335214,
+          "assign_359": 1796389319.335214,
+          "assign_363": 1796389319.335214
+        },
         "wave_notes": {}
       }
     },
@@ -248,10 +312,98 @@
             "risk": "low",
             "size": "M",
             "wave": 3
+          },
+          "353": {
+            "role": "Windows-Nachzug der Metal-GI-Arbeit vom 20.11. (Sky-Bake einmal je Frame, Landschaftsfarbe aus RVT im GI-Treffer) fuer D3D11/D3D12/Vulkan. Referenz und Bilder: docs/gi-rvt-metal-2026-11-20.md.",
+            "depends_on": [],
+            "touches": [
+              "src/HE_Rendering/src/Backends/D3D12/D3D12Renderer.cpp",
+              "src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp",
+              "src/HE_Rendering/src/Backends/D3D11/D3D11Renderer.cpp",
+              "src/HE_Rendering/shaders/gi_refl.comp",
+              "src/HE_Rendering/shaders/gi_refl_hw.comp",
+              "src/HE_Rendering/include/Backends/D3D11/HlslSources.h",
+              "tests/test_culling.cpp"
+            ],
+            "risk": "medium",
+            "size": "M",
+            "wave": 2
+          },
+          "355": {
+            "role": "Eine Landscape-Pipeline auf der Kachel-Welt (gemergt mit PR 214): Baseline, Backend-Luecken, RVT auf 100 km, Editor-HLOD-Bake, Mesh-HLOD, feine Aufloesung + kleine Kacheln, ein Landscape-Modus, Migration beim Laden, Entfernen des alten Systems. Der Schritt 'One Landscape mode' beruehrt Wasser-Werkzeuge und wartet auf das Ende von #232. Vom Menschen am 26.11. in Welle 2 verschoben.",
+            "depends_on": [],
+            "touches": [
+              "src/HE_Scene/src/RvtLandscape.cpp",
+              "src/HE_Scene/src/LandscapeRuntime.cpp",
+              "src/HE_Core/src/MaterialGraph/AutoLandscapeMaterial.cpp",
+              "src/HE_Rendering/include/HorizonRendering/LandscapeShaderSource.h",
+              "docs/landscape-one-system-plan-2026-11-21.md"
+            ],
+            "risk": "high",
+            "size": "L",
+            "wave": 2
+          },
+          "357": {
+            "role": "Material-Graph rechnet Welt-UVs und Rauschen kamerarelativ mit geteiltem Ursprung, damit die Landscape fern vom Ursprung nicht flimmert; teilt MaterialGraph.cpp mit 355, 329, 330.",
+            "depends_on": [
+              326
+            ],
+            "touches": [
+              "src/HE_Core/src/MaterialGraph",
+              "src/HE_Core/include/MaterialGraph/MaterialGraph.h",
+              "src/HE_Rendering/include/HorizonRendering/LandscapeShaderSource.h"
+            ],
+            "risk": "medium",
+            "size": "M",
+            "wave": 3
+          },
+          "356": {
+            "role": "Eine Upscaler-Schicht (FSR, DLSS, XeSS, MetalFX) mit Frame Generation auf TAA-Eingaben; laeuft schon, von der Sitzung upscalers auf eigenem Branch.",
+            "depends_on": [],
+            "touches": [
+              "src/HE_Rendering/src/Backends/D3D12/D3D12Renderer.cpp",
+              "src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp",
+              "src/HE_Rendering/src/Backends/Streamline",
+              "src/HE_Core/include/MaterialGraph/RvtLookup.h",
+              "cmake/HeFidelityFX.cmake",
+              "cmake/HeStreamline.cmake"
+            ],
+            "risk": "medium",
+            "size": "L",
+            "wave": 2
+          },
+          "360": {
+            "role": "Ersetzt HE::api durch die modulare öffentliche Engine-API (C++/HorizonCode/Lua/Python, Enums statt Strings); bricht bewusst die Kompatibilität.",
+            "depends_on": [
+              324,
+              356
+            ],
+            "touches": [
+              "src/HE_Scene/src/EngineApi.cpp",
+              "src/HE_Scene/include/HorizonScene/EngineApi.h",
+              "src/HE_Core/include/HorizonGameServices.h",
+              "src/HE_Scene/include/HorizonEngine/HorizonEngineApi.h",
+              "src/HE_Editor/HcNodeDocs.cpp",
+              "src/HE_Editor/HcEditorUtil.cpp",
+              "src/HE_Scene/src/ScriptContext.cpp",
+              "src/HE_Scene/src/PyScriptBackend.cpp",
+              "src/HE_Scene/src/PlayerSettings.cpp"
+            ],
+            "risk": "high",
+            "size": "L"
           }
         },
-        "delta": null,
-        "updated_at": 1795023637.0983658,
+        "delta": {
+          "summary": "Neues Thema #360 (Engine-API neu nach Modulen, bricht bewusst die Kompatibilität) in Welle 3 statt 2: es wartet auf #324 (Engine-Enums/Handles) und #356 (Upscaling), beide noch offen in Welle 2. Risiko: #360 berührt EngineApi.cpp, HcNodeDocs, Script-Bindings und PlayerSettings, also fast jedes Thema mit Engine-Funktionen; parallele Themen sollen ab dessen Schritt 3 im neuen Format schreiben.",
+          "changes": {
+            "360": {
+              "wave": 3
+            }
+          },
+          "from": "upscaler-macos",
+          "at": 1796073881.33697
+        },
+        "updated_at": 1796073881.336975,
         "agreements": [
           {
             "id": "IF-1",
@@ -293,7 +445,10 @@
           "wave_1": 1794299142.7332685,
           "assign_342": 1794571114.1010425,
           "assign_343": 1794581546.3452728,
-          "assign_348": 1795009325.0456636
+          "assign_348": 1795009325.0456636,
+          "assign_355": 1795725670.312784,
+          "assign_357": 1795879660.633318,
+          "assign_356": 1795903534.9486742
         },
         "wave_notes": {
           "1": "Fertiggestellte Grundlagen: Nebel/Wolken 2.0, Landscape-3.0-Textur-Layer, Auto-LOD, Quality-Nodes, Hardware-Erkennung, View-Mode-Parity - alles bereits gemergt, nichts offen.",
