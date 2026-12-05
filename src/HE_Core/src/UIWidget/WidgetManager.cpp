@@ -4044,7 +4044,12 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					fireP(&HorizonCode::Runtime::fireOnPressed, hot);
 				// Slider: start dragging (value updated below).
 				if (e && e->type() == HE::UIWidgetType::Slider)
+				{
 					w.draggingSlider = hot;
+					// Which of a range's two handles: decided in the drag below,
+					// which is where the pointer becomes a place on the track.
+					static_cast<HE::UISlider*>(w.tree.find(hot))->pickPending = true;
+				}
 				// Splitter: only the DIVIDER starts a drag. A press anywhere
 				// else in the splitter's rect is a press on whatever pane is
 				// there, and grabbing the whole container would make the panes
@@ -4417,10 +4422,13 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				else
 					t = r.w > 0.0f ? (mouseX / canvas.scaleX - r.x) / r.w : 0.0f;
 				t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-				const float nv = s->snapped(s->minValue + t * (s->maxValue - s->minValue));
-				if (nv != s->value)
+				if (s->pickPending)
 				{
-					s->value = nv;
+					s->pickPending = false;
+					if (s->range) s->pickHandle(t);
+				}
+				if (float nv = 0.0f; s->moveActive(s->minValue + t * (s->maxValue - s->minValue), nv))
+				{
 					const ScriptTarget t2 = scriptTargetFor(w, w.draggingSlider);
 					rt().fireOnValueChanged(t2.scriptId, t2.elem, nv);
 				}
@@ -5489,7 +5497,7 @@ const std::vector<std::string>* statePropsOf(HE::UIWidgetType t)
 {
 	static const std::vector<std::string> kText   = { "Text" };
 	static const std::vector<std::string> kCheck  = { "Checked" };
-	static const std::vector<std::string> kSlider = { "Value" };
+	static const std::vector<std::string> kSlider = { "Value", "Value Low" };
 	static const std::vector<std::string> kCombo  = { "Selected Index" };
 	// Column Widths sits beside Selection for exactly the same reason: it is
 	// what a PERSON dragged, and a reload that threw it away would put every
@@ -6064,6 +6072,13 @@ bool WidgetManager::activateFocused()
 		m_focusEditing = true;
 		return true;
 	}
+	// A range slider switches which of its two handles the arrows move: the
+	// only way to the lower one without a mouse.
+	if (auto* rs = dynamic_cast<HE::UISlider*>(w->tree.find(w->focusedElem)); rs && rs->range)
+	{
+		rs->lowActive = !rs->lowActive;
+		return true;
+	}
 	// A list opens its picked row rather than clicking itself. Deliberately NOT
 	// in activateElement: that one also runs on every pointer release, and a
 	// list where a single click both picks and opens is a list you cannot browse.
@@ -6275,10 +6290,9 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 			{
 				const float step = s->step > 0.0f ? s->step : span * 0.05f;
 				const bool  more = dir == NavDir::Right || dir == NavDir::Up;
-				const float nv = s->snapped(s->value + (more ? step : -step));
-				if (nv != s->value)
+				const float from = s->range && s->lowActive ? s->low() : s->value;
+				if (float nv = 0.0f; s->moveActive(from + (more ? step : -step), nv))
 				{
-					s->value = nv;
 					const ScriptTarget t = scriptTargetFor(*w, w->focusedElem);
 					rt().fireOnValueChanged(t.scriptId, t.elem, nv);
 					return true;

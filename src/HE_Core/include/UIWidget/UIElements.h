@@ -425,9 +425,56 @@ public:
     float     step = 0.0f;
     // Bottom to top instead of left to right: Max is at the top.
     bool      vertical = false;
+    // Two handles, a span from Value Low to Value (a price or level filter).
+    // The fill lies between them. Value stays the upper end, so everything that
+    // reads a slider's Value still reads one. On Value Changed fires for either
+    // handle with the value of the one that moved.
+    bool      range = false;
+    float     valueLow = 0.0f;
+    // Which handle a drag and the keys move (not saved). A press takes the
+    // nearer one; Enter / the pad's south button on a focused range slider
+    // switches, which is how the lower end is reached without a mouse.
+    bool      lowActive = false;
+    bool      pickPending = false;   // a press has not yet said which handle
     glm::vec4 trackColor{ 0.20f, 0.20f, 0.20f, 1.0f };
     glm::vec4 fillColor{ 0.30f, 0.60f, 0.90f, 1.0f };
     glm::vec4 handleColor{ 0.90f, 0.90f, 0.90f, 1.0f };
+
+    // The lower end as it counts: never above Value, whatever was written
+    // into the property (a binding, a script, an old file).
+    float low() const
+    {
+        const float v = valueLow < minValue ? minValue : valueLow;
+        return v > value ? value : v;
+    }
+    // Move the active handle to `v` (snapped; the two never cross). Returns
+    // whether anything changed and, in `moved`, the value to report.
+    bool moveActive(float v, float& moved)
+    {
+        v = snapped(v);
+        if (range && lowActive)
+        {
+            const float nl = v > value ? value : v;
+            if (nl == valueLow) return false;
+            valueLow = moved = nl;
+            return true;
+        }
+        const float nv = range && v < low() ? low() : v;
+        if (range) valueLow = low();
+        if (nv == value) return false;
+        value = moved = nv;
+        return true;
+    }
+    // Which handle a press at fraction `t` of the track takes: the nearer one,
+    // and where they lie on one another the side the pointer is on (both at
+    // Max would otherwise leave the upper one grabbed and nowhere to go).
+    void pickHandle(float t)
+    {
+        const float span = maxValue - minValue;
+        const float tl = span > 0.0f ? (low() - minValue) / span : 0.0f, th = normalized();
+        const float dl = t > tl ? t - tl : tl - t, dh = t > th ? t - th : th - t;
+        lowActive = dl < dh || (dl == dh && (t < th || (t == th && th >= 1.0f)));
+    }
 
     // `v` clamped to Min..Max and, with a Step, moved to the nearest grid value.
     // A Step that does not divide the range ends at its last value below Max,

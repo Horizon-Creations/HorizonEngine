@@ -8038,6 +8038,17 @@ namespace
 	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
 	  "Down change the value then, and Left and Right move the focus on.",
 	  "", "ui#designer" },
+	{ "UI Widget/Range", "",
+	  "Gives the slider a second handle: it then holds a span from Value Low "
+	  "to Value, and the fill lies between the two. A press takes the nearer "
+	  "handle. With keys or a gamepad the arrows move one handle, and Enter or "
+	  "the south button switches to the other. On Value Changed fires for "
+	  "either handle, with the value of the one that moved.",
+	  "", "ui#designer" },
+	{ "UI Widget/Value Low", "",
+	  "The lower end of a Range slider. It never passes Value: where the two "
+	  "would cross, the one being moved stops at the other.",
+	  "", "ui#designer" },
 	{ "UI Widget/Radial", "",
 	  "Fills the progress bar as a pie that grows clockwise, cut to the bar's "
 	  "own shape: round it fully for a circular timer, or leave it square for "

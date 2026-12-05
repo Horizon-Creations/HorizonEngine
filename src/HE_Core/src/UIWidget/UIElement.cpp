@@ -771,6 +771,8 @@ const UIPropTable& UISlider::propTable() const
         uiprop::slot<&UISlider::maxValue>   ({ "Max", UIPropType::Float }),
         uiprop::slot<&UISlider::step>       ({ "Step", UIPropType::Float }),
         uiprop::slot<&UISlider::vertical>   ({ "Vertical", UIPropType::Bool }),
+        uiprop::slot<&UISlider::range>      ({ "Range", UIPropType::Bool }),
+        uiprop::slot<&UISlider::valueLow>   ({ "Value Low", UIPropType::Float }),
         uiprop::slot<&UISlider::trackColor> ({ "Track Color", UIPropType::Color }),
         uiprop::slot<&UISlider::fillColor>  ({ "Fill Color", UIPropType::Color }),
         uiprop::slot<&UISlider::handleColor>({ "Handle Color", UIPropType::Color }),
@@ -2016,33 +2018,44 @@ void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
                       const HE::UUID& mat, float, std::vector<UIRenderObject>& out) const
 {
     const float t = normalized();
+    // A range fills from its lower handle instead of from the start.
+    const float span = maxValue - minValue;
+    const float t0 = range && span > 0.0f ? (low() - minValue) / span : 0.0f;
+    // The handle a press or a hover speaks of is the one that would move.
+    const auto handleTint = [&](bool isLow)
+    {
+        if (range && isLow != lowActive) return handleColor;
+        if (st.pressed) return glm::vec4(glm::vec3(handleColor) * 0.85f, handleColor.a);
+        if (st.hovered) return glm::vec4(glm::min(glm::vec3(handleColor) * 1.1f, glm::vec3(1.0f)), handleColor.a);
+        return handleColor;
+    };
     if (vertical)
     {
         // The same three parts turned a quarter: the fill grows from the bottom.
         const float trackW = std::max(4.0f, px.w * 0.35f);
         const float trackX = px.x + (px.w - trackW) * 0.5f;
-        const float fillH  = px.h * t;
+        const float fillH  = px.h * (t - t0);
+        const float top    = px.y + px.h - px.h * t;
         quad(out, trackX, px.y, trackW, px.h, trackColor, {}, trackW * 0.5f);
-        quad(out, trackX, px.y + px.h - fillH, trackW, fillH, fillColor, mat,
+        quad(out, trackX, top, trackW, fillH, fillColor, mat,
              roundedR(trackW, fillH, trackW * 0.5f));
         const float hh = px.w * 0.9f;
-        glm::vec4 hc = handleColor;
-        if (st.pressed) hc = glm::vec4(glm::vec3(handleColor) * 0.85f, handleColor.a);
-        else if (st.hovered) hc = glm::vec4(glm::min(glm::vec3(handleColor) * 1.1f, glm::vec3(1.0f)), handleColor.a);
-        quad(out, px.x + (px.w - hh) * 0.5f, px.y + px.h - fillH - hh * 0.5f, hh, hh, hc, {}, hh * 0.5f);
+        if (range)
+            quad(out, px.x + (px.w - hh) * 0.5f, px.y + px.h - px.h * t0 - hh * 0.5f, hh, hh,
+                 handleTint(true), {}, hh * 0.5f);
+        quad(out, px.x + (px.w - hh) * 0.5f, top - hh * 0.5f, hh, hh, handleTint(false), {}, hh * 0.5f);
         return;
     }
     const float trackH = std::max(4.0f, px.h * 0.35f);
     const float trackY = px.y + (px.h - trackH) * 0.5f;
+    const float fillW  = px.w * (t - t0);
     quad(out, px.x, trackY, px.w,     trackH, trackColor, {}, trackH * 0.5f); // pill track
-    quad(out, px.x, trackY, px.w * t, trackH, fillColor,  mat, roundedR(px.w * t, trackH, trackH * 0.5f));
+    quad(out, px.x + px.w * t0, trackY, fillW, trackH, fillColor,  mat, roundedR(fillW, trackH, trackH * 0.5f));
     // Handle: a circle centered on the fill position (radius = half its size).
     const float hw = px.h * 0.9f;
-    const float hx = px.x + px.w * t - hw * 0.5f;
-    glm::vec4 hc = handleColor;
-    if (st.pressed) hc = glm::vec4(glm::vec3(handleColor) * 0.85f, handleColor.a);
-    else if (st.hovered) hc = glm::vec4(glm::min(glm::vec3(handleColor) * 1.1f, glm::vec3(1.0f)), handleColor.a);
-    quad(out, hx, px.y + (px.h - hw) * 0.5f, hw, hw, hc, {}, hw * 0.5f);
+    if (range)
+        quad(out, px.x + px.w * t0 - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(true), {}, hw * 0.5f);
+    quad(out, px.x + px.w * t - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(false), {}, hw * 0.5f);
 }
 
 // ── ProgressBar ──────────────────────────────────────────────────────────────
@@ -3236,6 +3249,7 @@ void UISlider::writeJson(nlohmann::json& j) const
     // Only when set, so a slider authored before these saves what it saved.
     if (step > 0.0f) j["step"] = step;
     if (vertical)    j["vertical"] = true;
+    if (range)     { j["range"] = true; j["valueLow"] = low(); }
 }
 void UISlider::readJson(const nlohmann::json& j)
 {
@@ -3243,6 +3257,9 @@ void UISlider::readJson(const nlohmann::json& j)
     maxValue = j.value("max", maxValue);
     step = std::max(0.0f, j.value("step", 0.0f));
     vertical = j.value("vertical", false);
+    range    = j.value("range", false);
+    valueLow = j.value("valueLow", 0.0f);
+    valueLow = low();
     trackColor = colFrom(j.value("trackColor", nlohmann::json()), trackColor);
     fillColor = colFrom(j.value("fillColor", nlohmann::json()), fillColor);
     handleColor = colFrom(j.value("handleColor", nlohmann::json()), handleColor);

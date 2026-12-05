@@ -8871,6 +8871,100 @@ TEST_CASE("Slider: a Step snaps drag and keys, Vertical runs bottom to top; neit
     CHECK(fine.snapped(1.0f) == doctest::Approx(1.0f));
 }
 
+TEST_CASE("Slider: Range has two handles that never cross, by mouse and by keys; unset it saves nothing")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int sl = t.add(HE::UIWidgetType::Slider);
+    { HE::UIElement& e = *t.find(sl);
+      HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 200.0f; e.sizeY = 20.0f;
+      nlohmann::json was; e.writeJson(was);
+      CHECK_FALSE(was.contains("range"));
+      CHECK_FALSE(was.contains("valueLow"));
+      // …and the picture of a plain slider is the three quads it always was.
+      std::vector<UIRenderObject> plain;
+      e.render({ 0.0f, 0.0f, 200.0f, 20.0f }, {}, {}, 1.0f, plain);
+      REQUIRE(plain.size() == 3);
+      CHECK(plain[1].position.x == doctest::Approx(0.0f));
+      CHECK(plain[1].size.x == doctest::Approx(100.0f));
+      e.setProp("Max", HE::UIPropValue::ofFloat(10.0f));
+      e.setProp("Value", HE::UIPropValue::ofFloat(8.0f));
+      e.setProp("Range", HE::UIPropValue::ofBool(true));
+      e.setProp("Value Low", HE::UIPropValue::ofFloat(2.0f));
+      nlohmann::json now; e.writeJson(now);
+      HE::UISlider back; back.readJson(now);
+      CHECK(back.range);
+      CHECK(back.valueLow == doctest::Approx(2.0f));
+      // A file that has them the wrong way round is read as a span all the same.
+      now["valueLow"] = 9.0f;
+      HE::UISlider crossed; crossed.readJson(now);
+      CHECK(crossed.low() == doctest::Approx(8.0f)); }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int wid = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(wid != 0);
+    auto hi = [&] { return wm.tree(wid)->find(sl)->getProp("Value").f; };
+    auto lo = [&] { return static_cast<const HE::UISlider*>(wm.tree(wid)->find(sl))->low(); };
+    const auto drag = [&](float fromX, float toX)
+    {
+        wm.processPointer(400.0f, 400.0f, fromX, 10.0f, true, true);
+        wm.processPointer(400.0f, 400.0f, toX, 10.0f, true, true);
+        wm.processPointer(400.0f, 400.0f, toX, 10.0f, false, true);
+    };
+
+    // The fill lies between the handles, and there are two of those.
+    { std::vector<UIRenderObject> quads;
+      wm.tree(wid)->find(sl)->render({ 0.0f, 0.0f, 200.0f, 20.0f }, {}, {}, 1.0f, quads);
+      REQUIRE(quads.size() == 4);
+      CHECK(quads[1].position.x == doctest::Approx(40.0f));
+      CHECK(quads[1].size.x == doctest::Approx(120.0f)); }
+
+    // A press near the lower handle takes that one; it stops at the upper.
+    drag(50.0f, 100.0f);
+    CHECK(lo() == doctest::Approx(5.0f));
+    CHECK(hi() == doctest::Approx(8.0f));
+    drag(100.0f, 190.0f);
+    CHECK(lo() == doctest::Approx(8.0f));
+    CHECK(hi() == doctest::Approx(8.0f));
+    // Both on one spot: the side the pointer is on decides.
+    drag(170.0f, 200.0f);
+    CHECK(hi() == doctest::Approx(10.0f));
+    CHECK(lo() == doctest::Approx(8.0f));
+    drag(165.0f, 200.0f);               // nearer the lower one, up to the end
+    CHECK(lo() == doctest::Approx(10.0f));
+    // Both at Max: a press there has to free the lower one, or nothing moves.
+    drag(200.0f, 100.0f);
+    CHECK(lo() == doctest::Approx(5.0f));
+    CHECK(hi() == doctest::Approx(10.0f));
+    // The upper one stops at the lower.
+    drag(190.0f, 20.0f);
+    CHECK(hi() == doctest::Approx(5.0f));
+    CHECK(lo() == doctest::Approx(5.0f));
+    drag(120.0f, 160.0f);
+    CHECK(hi() == doctest::Approx(8.0f));
+
+    // Keys: the arrows move the handle last taken (the upper), Enter switches.
+    using Nav = WidgetManager::NavDir;
+    REQUIRE(wm.setFocus(wid, sl));
+    CHECK(wm.navigate(Nav::Right, 400.0f, 400.0f));
+    CHECK(hi() == doctest::Approx(8.5f));
+    CHECK(wm.activateFocused());
+    CHECK(wm.navigate(Nav::Left, 400.0f, 400.0f));
+    CHECK(lo() == doctest::Approx(4.5f));
+    CHECK(hi() == doctest::Approx(8.5f));
+
+    // A Value written below the lower end (a script, a binding) takes it along.
+    wm.tree(wid);
+    const_cast<HE::UIElement*>(wm.tree(wid)->find(sl))->setProp("Value", HE::UIPropValue::ofFloat(3.0f));
+    CHECK(lo() == doctest::Approx(3.0f));
+}
+
 TEST_CASE("Navigation: the focused element gets a ring drawn around it")
 {
     TempWidgetDir dir;
