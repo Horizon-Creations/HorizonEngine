@@ -8667,6 +8667,10 @@ void setTryMode(const std::string& assetPath, bool on)
 {
 	if (State* st = s_states.find(assetPath)) st->tryMode = on;
 }
+void setPreviewSize(const std::string& assetPath, int index)
+{
+	if (State* st = s_states.find(assetPath)) st->previewIndex = index;
+}
 const HE::UIWidgetTree* tryTree(const std::string& assetPath)
 {
 	const State* st = s_states.find(assetPath);

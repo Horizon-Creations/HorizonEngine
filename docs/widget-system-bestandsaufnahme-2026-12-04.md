@@ -546,10 +546,16 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
      Dateien, Netz) stehen unter der Leinwand. Jede bestätigte Änderung am Dokument baut die Instanz neu.
    Bilder: `docs/images/widget-342-designer-hide-lock.png`, `docs/images/widget-342-designer-try.png`.
    Geprüft: `test_ui_widgets` (Wrap, Change Type), `test_widget_designer_ui` (Schubsen, Auge/Schloss/
-   Suche/Menü, Try: Quads ohne Eingabe gleich den Designer-Quads, Klick hakt die Check Box der Instanz
-   an, Dokument unverändert und nicht dirty), `ctest -j4` 419/419, Hilfe-Audit 0.
-   Nicht geprüft: von Hand im laufenden Editor; Texteingabe in Try (hängt daran, dass das SDL-Backend
-   `PlatformImeData.WantTextInput` beachtet, headless nicht prüfbar); Graph-Lauf in Try nur über die
-   bestehende Sandbox abgedeckt, kein eigener Test.
+   Suche/Menü, Try: Quads ohne Eingabe gleich den Designer-Quads inkl. Drehpunkt und Clip-Rechteck, bei
+   Authored size, Vorschau 2560 x 1080 unter Fit Inside und Framebuffer-Skala 2; Klick hakt die Check
+   Box der Instanz an, auch bei Skala 2; getippte Zeichen und Backspace landen im Textfeld der Instanz;
+   mit gewähltem Element löschen Entf/Pfeil/Strg+Z nichts am Dokument; Dokument-JSON unverändert und
+   nicht dirty), `ctest -j4` 419/419 (ein Lauf davor 418: `test_engine_api_direct` einmal rot im
+   Parallel-Lauf, allein und im Wiederholungslauf grün, Ursache nicht gesucht), Hilfe-Audit 0.
+   Nicht geprüft: von Hand im laufenden Editor; ob SDL in Try wirklich Zeichen liefert (der Code setzt
+   `PlatformImeData.WantTextInput` wie `CppClassEditorPanel.cpp:259`, `imgui_impl_sdl3.cpp:231` startet
+   darauf die Texteingabe; gelesen, nicht gelaufen); Graph-Lauf in Try nur über die bestehende Sandbox
+   abgedeckt, kein eigener Test.
    Grenzen von Try: rechte Taste schwenkt weiter (Kontextmenü-Elemente nicht ausprobierbar), der
-   Maus-Cursor der Elemente wird nicht übernommen.
+   Maus-Cursor der Elemente wird nicht übernommen. Eine Scroll Box mit überlaufendem Inhalt zeigt ihren
+   Scrollbalken nur in Try, die Entwurfsansicht zeichnet keinen (im Test gesehen, so gelassen).

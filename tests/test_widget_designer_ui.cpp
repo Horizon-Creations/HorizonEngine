@@ -2587,6 +2587,40 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		box.pivotX = box.pivotY = 0.0f;
 		box.posX = 540.0f; box.posY = 560.0f; box.sizeX = 200.0f; box.sizeY = 40.0f;
 	}
+	const int nameId = page.add(HE::UIWidgetType::TextInput);
+	{
+		HE::UIElement& name = *page.find(nameId);
+		name.name = "Name";
+		HE::uiSetAnchorPreset(name, 0);
+		name.pivotX = name.pivotY = 0.0f;
+		name.posX = 540.0f; name.posY = 620.0f; name.sizeX = 200.0f; name.sizeY = 40.0f;
+		name.setProp("Text", HE::UIPropValue::ofString(""));
+	}
+	// What the picture's offset has to carry besides a position: a rotation's
+	// pivot and a clip rectangle.
+	{
+		HE::UIElement& card = *page.find(page.add(HE::UIWidgetType::Panel));
+		card.name = "Card";
+		HE::uiSetAnchorPreset(card, 0);
+		card.pivotX = card.pivotY = 0.0f;
+		card.posX = 80.0f; card.posY = 420.0f; card.sizeX = 300.0f; card.sizeY = 200.0f;
+		card.rotation = 8.0f;
+		const int listId = page.add(HE::UIWidgetType::ScrollBox);
+		HE::UIElement& list = *page.find(listId);
+		list.name = "List";
+		HE::uiSetAnchorPreset(list, 0);
+		list.pivotX = list.pivotY = 0.0f;
+		list.posX = 900.0f; list.posY = 100.0f; list.sizeX = 300.0f; list.sizeY = 200.0f;
+		HE::UIElement& row = *page.find(page.add(HE::UIWidgetType::Panel));
+		row.name = "Row";
+		row.parentId = listId;
+		// Shorter than the box: content that overflows gets a scroll bar, which
+		// only the live widget draws.
+		row.sizeY = 100.0f;
+	}
+	// A uniform scale mode: a preview screen then has another canvas than the
+	// authored one, the case Try's "screen" has to resolve the same way.
+	page.scaleMode = HE::UICanvasScaleMode::FitInside;
 	const std::string rel = "UI/Try342.hasset";
 	UIWidgetAsset asset;
 	asset.name     = "Try342";
@@ -2619,21 +2653,56 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	REQUIRE_FALSE(authored.empty());
 	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
 
+	// Untouched, Try's picture is the designer's: quad for quad, with the
+	// rotation pivots and the clip rectangles where the designer has them.
+	auto sameAsDesigner = [&](const char* what)
+	{
+		INFO(what);
+		UIEditorPanel::setTryMode(d.assetPath, false);
+		d.frame(false);
+		d.shoot("widget-designer-try-off");
+		const std::vector<UIRenderObject> a = quads();
+		UIEditorPanel::setTryMode(d.assetPath, true);
+		d.frame(false);
+		d.shoot("widget-designer-try-on");
+		const std::vector<UIRenderObject> b = quads();
+		REQUIRE(b.size() == a.size());
+		bool rotated = false, clipped = false;
+		for (std::size_t i = 0; i < b.size(); ++i)
+		{
+			INFO("quad " << i);
+			CHECK(b[i].position.x == doctest::Approx(a[i].position.x).epsilon(1e-3));
+			CHECK(b[i].position.y == doctest::Approx(a[i].position.y).epsilon(1e-3));
+			CHECK(b[i].size.x == doctest::Approx(a[i].size.x).epsilon(1e-3));
+			CHECK(b[i].size.y == doctest::Approx(a[i].size.y).epsilon(1e-3));
+			CHECK(b[i].color == a[i].color);
+			CHECK(b[i].type == a[i].type);
+			CHECK(b[i].rotation == doctest::Approx(a[i].rotation));
+			CHECK(b[i].rotationPivot.x == doctest::Approx(a[i].rotationPivot.x).epsilon(1e-3));
+			CHECK(b[i].rotationPivot.y == doctest::Approx(a[i].rotationPivot.y).epsilon(1e-3));
+			for (int c = 0; c < 4; ++c)
+				CHECK(b[i].clipRect[c] == doctest::Approx(a[i].clipRect[c]).epsilon(1e-3));
+			rotated |= a[i].rotation != 0.0f;
+			clipped |= a[i].clipRect.z > 0.0f && a[i].clipRect.w > 0.0f;
+		}
+		CHECK(rotated);
+		CHECK(clipped);
+	};
+	sameAsDesigner("authored size");
+	UIEditorPanel::setPreviewSize(d.assetPath, 3);   // 2560 x 1080: a wider canvas under Fit Inside
+	d.frame(false);
+	sameAsDesigner("2560 x 1080");
+	CHECK(quads().size() == authored.size());
+	UIEditorPanel::setPreviewSize(d.assetPath, 0);
+	d.frame(false);
+	ImGui::GetIO().DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
+	sameAsDesigner("a Retina screen");
+	ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+	UIEditorPanel::setTryMode(d.assetPath, false);
+	d.frame(false);
 	UIEditorPanel::setTryMode(d.assetPath, true);
 	d.frame(false);
-	d.shoot("widget-designer-try-on");
-	const std::vector<UIRenderObject> live = quads();
-	REQUIRE(live.size() == authored.size());
-	for (std::size_t i = 0; i < live.size(); ++i)
-	{
-		INFO("quad " << i);
-		CHECK(live[i].position.x == doctest::Approx(authored[i].position.x).epsilon(1e-3));
-		CHECK(live[i].position.y == doctest::Approx(authored[i].position.y).epsilon(1e-3));
-		CHECK(live[i].size.x == doctest::Approx(authored[i].size.x).epsilon(1e-3));
-		CHECK(live[i].size.y == doctest::Approx(authored[i].size.y).epsilon(1e-3));
-		CHECK(live[i].color == authored[i].color);
-		CHECK(live[i].type == authored[i].type);
-	}
+	const std::string docBefore = HE::uiWidgetTreeToJson(*UIEditorPanel::liveTree(rel));
 
 	auto checked = [&](const HE::UIWidgetTree* t)
 	{
@@ -2644,27 +2713,90 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	};
 	REQUIRE_FALSE(checked(UIEditorPanel::tryTree(d.assetPath)));
 
-	// The check box's middle is 220 units under the page's (see the nudge test).
-	ImVec2 at(0.0f, 0.0f);
-	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
-		if (std::strstr(w->Name, "##uiw_canvas"))
-		{
-			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
-			at = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f,
-			            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + 220.0f * s);
-		}
-	REQUIRE(at.x > 0.0f);
-	io.AddMousePosEvent(at.x, at.y);
-	d.frame(false);
-	d.frame(true);
-	d.frame(false);
-	d.frame(false);
-	d.shoot("widget-designer-try-clicked");
+	// A click `below` units under the middle of the page (see the nudge test):
+	// the check box's middle is 220 under it, the text field's 280.
+	auto click = [&](float below)
+	{
+		ImVec2 at(0.0f, 0.0f);
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (std::strstr(w->Name, "##uiw_canvas"))
+			{
+				const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+				at = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f,
+				            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + below * s);
+			}
+		REQUIRE(at.x > 0.0f);
+		io.AddMousePosEvent(at.x, at.y);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto tap = [&](ImGuiKey key, bool ctrl = false)
+	{
+		if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+		io.AddKeyEvent(key, true);
+		d.frame(false);
+		io.AddKeyEvent(key, false);
+		if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto untouched = [&]
+	{
+		CHECK(HE::uiWidgetTreeToJson(*UIEditorPanel::liveTree(rel)) == docBefore);
+		CHECK_FALSE(UIEditorPanel::isDirtyByContentPath(rel));
+	};
 
+	click(220.0f);
+	d.shoot("widget-designer-try-clicked");
 	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)));
-	CHECK_FALSE(checked(UIEditorPanel::liveTree(rel)));
-	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath(rel));
 	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 0);
+	untouched();
+
+	// The same click on a Retina screen lands on the same check box.
+	io.DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
+	d.frame(false);
+	click(220.0f);
+	CHECK_FALSE(checked(UIEditorPanel::tryTree(d.assetPath)));
+	io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+	d.frame(false);
+
+	// Typing goes into the live text field.
+	auto typed = [&]
+	{
+		const HE::UIWidgetTree* t = UIEditorPanel::tryTree(d.assetPath);
+		REQUIRE(t);
+		REQUIRE(t->find(nameId));
+		return t->find(nameId)->getProp("Text").s;
+	};
+	click(280.0f);
+	io.AddInputCharacter('h');
+	io.AddInputCharacter('i');
+	d.frame(false);
+	d.frame(false);
+	CHECK(typed() == "hi");
+	tap(ImGuiKey_Backspace);
+	CHECK(typed() == "h");
+	untouched();
+
+	// With an element selected, the keys are still the live widget's: Delete
+	// does not delete it, an arrow does not nudge it, Ctrl+Z undoes nothing.
+	UIEditorPanel::setTryMode(d.assetPath, false);
+	d.frame(false);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	REQUIRE(UIEditorPanel::selectedElement(d.assetPath) == 4);
+	UIEditorPanel::setTryMode(d.assetPath, true);
+	d.frame(false);
+	click(220.0f);
+	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)));
+	tap(ImGuiKey_Delete);
+	tap(ImGuiKey_RightArrow);
+	tap(ImGuiKey_Z, /*ctrl=*/true);
+	REQUIRE(UIEditorPanel::liveTree(rel)->find(4));
+	CHECK(UIEditorPanel::liveTree(rel)->find(4)->posX == doctest::Approx(540.0f));
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 4);
+	untouched();
 
 	// Off again: the authored picture, the live instance gone.
 	io.AddMousePosEvent(-1000.0f, -1000.0f);
@@ -2672,10 +2804,7 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	d.frame(false);
 	d.shoot("widget-designer-try-off-again");
 	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
-	const std::vector<UIRenderObject> back = quads();
-	REQUIRE(back.size() == authored.size());
-	for (std::size_t i = 0; i < back.size(); ++i)
-		CHECK(back[i].color == authored[i].color);
+	untouched();
 
 	UIEditorPanel::forget(d.assetPath);
 	fs::remove_all(root, ec);

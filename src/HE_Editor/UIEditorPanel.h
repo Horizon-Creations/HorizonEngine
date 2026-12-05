@@ -91,6 +91,9 @@ namespace UIEditorPanel
 	// the tree of the live instance it runs (null while Try is off).
 	void setTryMode(const std::string& assetPath, bool on);
 	const HE::UIWidgetTree* tryTree(const std::string& assetPath);
+	// Details → Canvas → Preview size, by its row (0 = Authored size, 3 = 2560 x 1080).
+	// Takes effect while nothing is selected, as the combo itself does.
+	void setPreviewSize(const std::string& assetPath, int index);
 	// The primary selection of an open designer (0 = none).
 	int  selectedElement(const std::string& assetPath);
 	int  hierarchyRowsDrawn();
