@@ -1326,6 +1326,37 @@ public:
     void readJson(const nlohmann::json&) override;
 };
 
+// ── SafeArea ─────────────────────────────────────────────────────────────────
+// A container whose rect never reaches into what the screen cuts off. It is
+// placed like any element (it starts out stretched over its parent) and then
+// CLIPPED to the canvas minus the larger of two margins per edge: what the
+// device reports (WidgetManager::setSafeInsets — a notch, the system's bars)
+// and Overscan, a share of the canvas the author keeps free on every side for
+// a television that crops its picture and tells nobody. Children anchor to
+// the rect that is left, so a HUD hung in its corners stays readable.
+class HE_API UISafeArea final : public UIElement
+{
+public:
+    float overscan = 0.0f;   // percent of the canvas, each side
+
+    UISafeArea()
+    {
+        anchorMinX = anchorMinY = 0.0f; anchorMaxX = anchorMaxY = 1.0f;
+        posX = posY = 0.0f; sizeX = sizeY = 0.0f; hitTestable = false;
+    }
+    UIWidgetType type() const override { return UIWidgetType::SafeArea; }
+    const char*  typeName() const override { return "SafeArea"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UISafeArea>(*this); }
+    bool acceptsChildren() const override { return true; }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override {}
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
 // ── Separator ────────────────────────────────────────────────────────────────
 // A dividing line. The line runs through the MIDDLE of the rect and is
 // Thickness thick, so the rect around it is the room it keeps on either side —

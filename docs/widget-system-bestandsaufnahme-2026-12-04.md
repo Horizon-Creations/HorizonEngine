@@ -278,8 +278,24 @@ und „PlayerHost: glyphName follows the device in hand…", `ctest` 419/419, Au
 umkehrbar: nur Spieler 1; Text statt Symbolbild (die Engine hat keine Tasten-/Pad-Grafiken; ein Bild je
 Bindung wäre ein Atlas plus Namenstabelle); keine Script-Zeile für `glyphName`.
 
+Die Kappe ist auf Metal gesehen (Kachel 16 des Blatts `HE_DUMP_UITEST=effects`, neben der Checkbox, zeigt „Jump").
+
+**Nachtrag Schritt 20:** Neuer Typ `SafeArea` (angehängt, Container, zeichnet nichts, startet über das
+Elternrechteck gestreckt). `uiElementRect` beschneidet sein Rechteck auf Canvas minus Rand; der Rand je Kante
+ist das Größere aus Geräte-Inset (`UIWidgetCanvas::safeLeft/Top/Right/Bottom`, Canvas-Einheiten) und der
+Property „Overscan" (Prozent des Canvas je Seite, 0–15, für Fernseher, die kein System meldet). Die Insets
+setzt `WidgetManager::setSafeInsets(l,t,r,b)` in Viewport-Pixeln; beide `resolveCanvas` rechnen sie um. Das
+Spiel füttert sie pro Frame aus `SDL_GetWindowSafeArea` des Hauptfensters (`GameApplication.cpp` nach
+`setDisplayScale`). Designer: grüner Rahmen „Safe Area", Palette „Layout", Icon; Overscan wirkt dort ohne Gerät.
+Verifiziert: Test „SafeArea: its children stay out of…" (ohne Rand = Elternrechteck, Overscan allein, Inset
+gegen Overscan je Kante, JSON nur wenn gesetzt), Container-Liste nachgezogen, Audit 1357/1357. Nicht
+verifiziert: kein Lauf auf einem Bildschirm mit Kerbe (dieser Mac meldet im Fenster keine); der Editor-Play-
+Viewport bekommt keine Insets (ein ImGui-Bereich hat keine Kerbe); Nebenfenster nutzen die des Hauptfensters.
+Von mir entschieden, umkehrbar: kein Schalter je Kante.
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 20 (Safe Area) der Reihe nach. Gelesen: nirgends gibt es Safe-Area-Werte.
-   Weg: Insets wie `setDisplayScale` in den `WidgetManager`, in den beiden `resolveCanvas`
-   (`WidgetManager.h` ~905) in `UIWidgetCanvas` legen, in `uiElementRect` (`UIWidgetTree.cpp` ~1397) das
-   Rechteck eines SafeArea-Elements damit beschneiden; SDL liefert `SDL_GetWindowSafeArea`.
+1. hive_steps 342 ab Schritt 21 (Bindung ohne Graph) der Reihe nach. Gelesen: das Muster steht in
+   `UIElement::textKeys` (Property → Schlüssel, `UIElement.h` ~680; JSON `UIWidgetTree.cpp` ~2408/2554).
+   Widget-Variablen liefert `rt().variablesOf(scriptId)`; die Deklarationen stehen in
+   `HorizonCode::Graph::variables`. Der Knopf an der Property-Zeile hat ein Vorbild in
+   `drawThemeRoleButton` (`UIEditorPanel.cpp` ~1287); Parameter sind `UIWidgetTree::params`.

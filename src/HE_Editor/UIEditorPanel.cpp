@@ -4015,6 +4015,11 @@ void drawElementAids(ImDrawList* dl, const UIElement& n, const ImVec2& mn,
 		dl->AddRect(mn, mx, IM_COL32(150, 190, 240, 140));
 		dl->AddText(ImVec2(mn.x + 4.0f, mn.y + 2.0f), IM_COL32(150, 190, 240, 200), "Context Menu");
 		break;
+	case UIWidgetType::SafeArea:
+		// Draws nothing at run time; here its edge is the thing being authored.
+		dl->AddRect(mn, mx, IM_COL32(120, 220, 160, 140));
+		dl->AddText(ImVec2(mn.x + 4.0f, mn.y + 2.0f), IM_COL32(120, 220, 160, 200), "Safe Area");
+		break;
 	case UIWidgetType::NamedSlot:
 	{
 		// A hole with a name on it. Dashed so it reads as "something goes here"
@@ -4885,6 +4890,8 @@ void paletteGlyph(ImDrawList* dl, const ImVec2& c, float size, UIWidgetType t, I
 	case UIWidgetType::ContextMenu:
 		box(-0.7f, -0.8f, 0.7f, 0.8f, col); line(-0.4f, -0.4f, 0.4f, -0.4f);
 		line(-0.4f, 0.0f, 0.4f, 0.0f); line(-0.4f, 0.4f, 0.4f, 0.4f); break;
+	case UIWidgetType::SafeArea:
+		box(-0.9f, -0.7f, 0.9f, 0.7f, dim); box(-0.6f, -0.4f, 0.6f, 0.4f, col); break;
 	case UIWidgetType::InputGlyph:
 		box(-0.7f, -0.7f, 0.7f, 0.7f, col); line(-0.25f, -0.3f, -0.25f, 0.3f);
 		line(-0.25f, -0.3f, 0.25f, -0.3f); line(-0.25f, 0.0f, 0.15f, 0.0f); line(-0.25f, 0.3f, 0.25f, 0.3f); break;
@@ -7414,6 +7421,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 				{ "Layout",  { UIWidgetType::VerticalBox, UIWidgetType::HorizontalBox,
 				               UIWidgetType::WrapBox, UIWidgetType::Grid, UIWidgetType::ScrollBox,
 				               UIWidgetType::Spacer, UIWidgetType::Separator, UIWidgetType::Splitter,
+				               UIWidgetType::SafeArea,
 				               UIWidgetType::NamedSlot } },
 				{ "Containers & Lists", { UIWidgetType::TabBox, UIWidgetType::Accordion,
 				               UIWidgetType::ListView, UIWidgetType::TreeView } },

@@ -2455,6 +2455,19 @@ void GameApplication::updateUIInput()
 	// …for THIS window. Two windows on two monitors have two of these, and the
 	// one that matters is the one the pointer is in.
 	m_widgets.setDisplayScale(uiWindow, w ? SDL_GetWindowDisplayScale(w) : 1.0f);
+	// What the screen cuts off (a notch in fullscreen): the main window's, in
+	// pixels, asked every frame for the same reason. A SafeArea element reads it.
+	{
+		int mw = 0, mh = 0, mpw = 0, mph = 0;
+		SDL_Rect safe{};
+		if (primary && SDL_GetWindowSize(primary, &mw, &mh) && mw > 0 && mh > 0 &&
+		    SDL_GetWindowSizeInPixels(primary, &mpw, &mph) && SDL_GetWindowSafeArea(primary, &safe))
+		{
+			const float px = static_cast<float>(mpw) / mw, py = static_cast<float>(mph) / mh;
+			m_widgets.setSafeInsets(safe.x * px, safe.y * py,
+			                        (mw - safe.x - safe.w) * px, (mh - safe.y - safe.h) * py);
+		}
+	}
 
 	// While the fly-look holds the mouse captive there is no visible cursor —
 	// hover states clear and nothing is clickable (Esc releases the mouse).

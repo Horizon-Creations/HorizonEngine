@@ -1167,7 +1167,9 @@ namespace
         if (!canvas) return !s.hasCanvas;
         return s.hasCanvas &&
                canvas->scaleX == s.canvas.scaleX && canvas->scaleY == s.canvas.scaleY &&
-               canvas->width  == s.canvas.width  && canvas->height == s.canvas.height;
+               canvas->width  == s.canvas.width  && canvas->height == s.canvas.height &&
+               canvas->safeLeft  == s.canvas.safeLeft  && canvas->safeTop    == s.canvas.safeTop &&
+               canvas->safeRight == s.canvas.safeRight && canvas->safeBottom == s.canvas.safeBottom;
     }
 
     LayoutMemo* memoFor(const UIWidgetTree& tree, const UIElement& e,
@@ -1409,6 +1411,19 @@ UIWidgetRect uiElementRect(const UIWidgetTree& tree, const UIElement& e,
     const RectNesting nesting;
     UIWidgetRect r = uiElementRectUnbounded(tree, e, canvas);
     applySizeBounds(tree, e, canvas, r);
+    if (e.type() == UIWidgetType::SafeArea)
+    {
+        // Clipped, not moved: whatever of it lies in the cut-off margin goes,
+        // and a safe area somebody made smaller than the screen stays that.
+        const float cw = canvas ? canvas->width  : tree.canvasWidth;
+        const float ch = canvas ? canvas->height : tree.canvasHeight;
+        const float os = static_cast<const UISafeArea&>(e).overscan * 0.01f;
+        const float x0 = std::max(r.x, std::max(canvas ? canvas->safeLeft : 0.0f, cw * os));
+        const float y0 = std::max(r.y, std::max(canvas ? canvas->safeTop  : 0.0f, ch * os));
+        const float x1 = std::min(r.x + r.w, cw - std::max(canvas ? canvas->safeRight  : 0.0f, cw * os));
+        const float y1 = std::min(r.y + r.h, ch - std::max(canvas ? canvas->safeBottom : 0.0f, ch * os));
+        r = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
+    }
     if (m) { m->rect = r; m->have |= LayoutMemo::kRect; }
     return r;
 }

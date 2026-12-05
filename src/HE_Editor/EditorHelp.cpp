@@ -7186,6 +7186,17 @@ namespace
 	  "An audio asset played when this element takes the keyboard or gamepad "
 	  "focus, which is what a menu walked with a controller sounds like.",
 	  "", "ui#designer" },
+	{ "UI Palette/SafeArea", "",
+	  "A container that stays out of what the screen cuts off: a notch, "
+	  "rounded corners, the system's bars, and the edge a television crops. "
+	  "It starts stretched over its parent; hang the HUD inside it and its "
+	  "corners are always readable. It draws nothing itself.",
+	  "", "ui#elements" },
+	{ "UI Widget/Overscan", "",
+	  "Percent of the canvas kept free on every side, for televisions that "
+	  "crop the picture. The device's own cut-off (a notch) is respected "
+	  "anyway; the larger of the two wins per edge. 0 = only the device's.",
+	  "", "ui#elements" },
 	{ "UI Palette/InputGlyph", "",
 	  "A keycap that shows what an Input Action is bound to: the key while the "
 	  "player uses the keyboard, the pad button once they pick up the gamepad, "

@@ -876,6 +876,14 @@ public:
     // settings — which is the whole reason a second window has to carry its own
     // scale rather than the last one anybody set. The windowless overloads mean
     // the main window, so a single-window host is unchanged.
+    // What the screen cuts off at each edge of the viewport, in viewport pixels
+    // (a notch, rounded corners, the system's bars). A SafeArea element keeps
+    // its children out of it; nothing else moves. 0 is "nothing is cut off".
+    void  setSafeInsets(float left, float top, float right, float bottom)
+    {
+        m_safeInsets[0] = std::max(0.0f, left);  m_safeInsets[1] = std::max(0.0f, top);
+        m_safeInsets[2] = std::max(0.0f, right); m_safeInsets[3] = std::max(0.0f, bottom);
+    }
     void  setDisplayScale(float s) { setDisplayScale(0u, s); }
     float displayScale() const { return displayScale(0u); }
     void  setDisplayScale(uint32_t windowId, float s);
@@ -903,13 +911,23 @@ private:
     // Every canvas in here goes through this, so the display scale is applied
     // in ONE place instead of at forty call sites that each have to remember.
     HE::UIWidgetCanvas resolveCanvas(const HE::UIWidgetTree& t, float vpW, float vpH) const
-    { return HE::uiResolveCanvas(t, vpW, vpH, m_displayScale); }
+    { return withSafeInsets(HE::uiResolveCanvas(t, vpW, vpH, m_displayScale)); }
+    // Pixels to canvas units, the same division every pointer position goes through.
+    HE::UIWidgetCanvas withSafeInsets(HE::UIWidgetCanvas c) const
+    {
+        c.safeLeft  = m_safeInsets[0] / std::max(1e-4f, c.scaleX);
+        c.safeTop   = m_safeInsets[1] / std::max(1e-4f, c.scaleY);
+        c.safeRight = m_safeInsets[2] / std::max(1e-4f, c.scaleX);
+        c.safeBottom = m_safeInsets[3] / std::max(1e-4f, c.scaleY);
+        return c;
+    }
+    float m_safeInsets[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // left, top, right, bottom; viewport pixels
     // …and the same for a tree in a NAMED window, which is what every call
     // site that has an Instance in hand uses: the scale belongs to the screen
     // the window is on, and two windows can be on two screens.
     HE::UIWidgetCanvas resolveCanvas(const HE::UIWidgetTree& t, uint32_t windowId,
                                      float vpW, float vpH) const
-    { return HE::uiResolveCanvas(t, vpW, vpH, displayScale(windowId)); }
+    { return withSafeInsets(HE::uiResolveCanvas(t, vpW, vpH, displayScale(windowId))); }
     float m_displayScale = 1.0f;   // the main window's
     // …and every other window's, by SDL window id. A map rather than a field
     // per window: a window that never says anything about its scale (the

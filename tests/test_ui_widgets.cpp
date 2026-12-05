@@ -394,6 +394,8 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Color", UIPropType::Color },
             { "Text Color", UIPropType::Color },
             { "AutoSize", UIPropType::Bool } } },
+        { UIWidgetType::SafeArea, {
+            { "Overscan", UIPropType::Float } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -1191,7 +1193,9 @@ TEST_CASE("Exactly the container types accept children")
         // A NamedSlot is a hole: what is in it is its default content. And a
         // WidgetRef takes children because they are what the page puts INTO
         // the component's slots — the graft moves them there.
-        HE::UIWidgetType::NamedSlot, HE::UIWidgetType::WidgetRef };
+        HE::UIWidgetType::NamedSlot, HE::UIWidgetType::WidgetRef,
+        // …and a SafeArea because keeping its children out of the notch is all it does.
+        HE::UIWidgetType::SafeArea };
     for (HE::UIWidgetType ty : HE::uiWidgetTypeRegistry())
     {
         auto e = HE::makeUIElement(ty);
@@ -11831,6 +11835,60 @@ TEST_CASE("UI sounds: hover, click and focus each hand their asset to the sink, 
     wm.processPointer(400.0f, 400.0f, 50.0f, 125.0f, false, true);
     clickAt(wm, 50.0f, 125.0f);
     for (const std::string& s : heard) CHECK(s.back() != 'b');
+}
+
+TEST_CASE("SafeArea: its children stay out of the device's insets and the Overscan, the larger winning per edge")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 200.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int safe = t.add(HE::UIWidgetType::SafeArea);
+    const int fill = t.add(HE::UIWidgetType::Panel);
+    const glm::vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
+    {
+        HE::UIElement& p = *t.find(fill);
+        p.parentId = safe;
+        p.anchorMinX = p.anchorMinY = 0.0f; p.anchorMaxX = p.anchorMaxY = 1.0f;
+        p.posX = p.posY = p.sizeX = p.sizeY = 0.0f;
+        p.setProp("Color", HE::UIPropValue::ofColor(red));
+    }
+    // With nothing cut off it is its parent, and nothing of it is in the file.
+    CHECK(HE::uiWidgetTreeToJson(t).find("overscan") == std::string::npos);
+    {
+        const HE::UIWidgetRect r = HE::uiElementRect(t, *t.find(fill));
+        CHECK(r.x == doctest::Approx(0.0f));
+        CHECK(r.w == doctest::Approx(400.0f));
+    }
+    // Overscan alone works without any device (the designer): 10 % a side.
+    t.find(safe)->setProp("Overscan", HE::UIPropValue::ofFloat(10.0f));
+    {
+        const HE::UIWidgetRect r = HE::uiElementRect(t, *t.find(fill));
+        CHECK(r.x == doctest::Approx(40.0f));
+        CHECK(r.y == doctest::Approx(20.0f));
+        CHECK(r.w == doctest::Approx(320.0f));
+        CHECK(r.h == doctest::Approx(160.0f));
+    }
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(safe)->getProp("Overscan").f == doctest::Approx(10.0f));
+    registerWidget(cm, t);
+
+    // On a device: a 60 px notch on the left beats the 40 of the overscan,
+    // a 5 px bar at the bottom loses to its 20.
+    WidgetManager wm;
+    REQUIRE(createShown(wm, cm, "mem://w.hasset") != 0);
+    wm.setSafeInsets(60.0f, 0.0f, 0.0f, 5.0f);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 200.0f, out);
+    const UIRenderObject* q = nullptr;
+    for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) q = &o;
+    REQUIRE(q != nullptr);
+    CHECK(q->position.x == doctest::Approx(60.0f));
+    CHECK(q->position.y == doctest::Approx(20.0f));
+    CHECK(q->size.x == doctest::Approx(300.0f));
+    CHECK(q->size.y == doctest::Approx(160.0f));
 }
 
 TEST_CASE("InputGlyph: the keycap carries what the source answers for its action, the action's name without one")

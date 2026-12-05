@@ -130,6 +130,8 @@ enum class UIWidgetType : uint8_t
     ContextMenu,
     // The key or pad button an Input Action is bound to; see UIInputGlyph.
     InputGlyph,
+    // A container that stays out of the notch and the overscan; see UISafeArea.
+    SafeArea,
     COUNT
 };
 

@@ -118,6 +118,7 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::Separator:     return std::make_unique<UISeparator>();
         case UIWidgetType::ContextMenu:   return std::make_unique<UIContextMenu>();
         case UIWidgetType::InputGlyph:    return std::make_unique<UIInputGlyph>();
+        case UIWidgetType::SafeArea:      return std::make_unique<UISafeArea>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -135,7 +136,7 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
         UIWidgetType::NamedSlot, UIWidgetType::Separator,
-        UIWidgetType::ContextMenu, UIWidgetType::InputGlyph };
+        UIWidgetType::ContextMenu, UIWidgetType::InputGlyph, UIWidgetType::SafeArea };
     return kAll;
 }
 
@@ -153,7 +154,7 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "VerticalBox", "HorizontalBox", "ScrollBox", "WidgetRef", "Spacer",
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
-        "NamedSlot", "Separator", "ContextMenu", "InputGlyph" };
+        "NamedSlot", "Separator", "ContextMenu", "InputGlyph", "SafeArea" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -444,6 +445,14 @@ void UIWidgetRef::readJson(const nlohmann::json& j)
             if (name.empty()) continue;
             paramValues.emplace_back(std::move(name), uiPropValueFromJson(e));
         }
+}
+
+const UIPropTable& UISafeArea::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UISafeArea::overscan>({ "Overscan", UIPropType::Float, 0.0f, 15.0f }),
+    };
+    return t;
 }
 
 const UIPropTable& UIInputGlyph::propTable() const
@@ -2662,6 +2671,9 @@ void UISeparator::render(const UIWidgetRect& px, const UIElementRenderState&,
     if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, {}, 0.0f);
     else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, {}, 0.0f);
 }
+
+void UISafeArea::writeJson(nlohmann::json& j) const { if (overscan != 0.0f) j["overscan"] = overscan; }
+void UISafeArea::readJson(const nlohmann::json& j)  { overscan = j.value("overscan", 0.0f); }
 
 std::string UIInputGlyph::actionName() const { return HE::inputActionNameFromPath(inputAction); }
 

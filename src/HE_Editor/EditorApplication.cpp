@@ -11016,7 +11016,12 @@ void EditorApplication::dumpFrameHeadless()
 		radial(110, 110, 0.70f, 90.0f, 16.0f, 1.0f);
 		radial(240, 60, 0.50f, 0.0f, 8.0f, 1.0f);
 		// tile 16: an input glyph. No players here, so it shows the action's name.
-		tile(HE::UIWidgetType::InputGlyph, 60, 40).setProp("Input Action", HE::UIPropValue::ofString("Input/Jump.hasset"));
+		// Beside the checkbox: a fifth row would be below the sheet.
+		{
+			auto& e = tile(HE::UIWidgetType::InputGlyph, 60, 40);
+			e.setProp("Input Action", HE::UIPropValue::ofString("Input/Jump.hasset"));
+			e.posX = 800.0f; e.posY = 95.0f;
+		}
 
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;

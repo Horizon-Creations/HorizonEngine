@@ -61,6 +61,9 @@ struct UIWidgetCanvas
 {
     float scaleX = 1.0f, scaleY = 1.0f;
     float width  = 1920.0f, height = 1080.0f;
+    // What the screen cuts off at each edge (a notch, a rounded corner, the
+    // system's bars), in canvas units. Only a SafeArea element reads these.
+    float safeLeft = 0.0f, safeTop = 0.0f, safeRight = 0.0f, safeBottom = 0.0f;
 };
 
 // ── A declared parameter ─────────────────────────────────────────────────────
