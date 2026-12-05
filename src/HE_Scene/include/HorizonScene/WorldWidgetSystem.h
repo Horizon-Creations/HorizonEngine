@@ -37,8 +37,13 @@ namespace HE
 	// along the ray keeps the pointer off it, as the wall it belongs to hides
 	// it. `proj` in the GL convention, as RenderWorld::camera carries it.
 	// Returns what processPointer returns: the pointer is on the UI.
+	// `worldOnly` is the pointer of a game that holds the mouse captive: the
+	// point (the middle of the picture, its crosshair) aims at plates and at
+	// nothing else. The screen's widgets get no pointer, and an open dialog,
+	// menu or dropdown keeps it off the plates as well.
 	bool processPointerWithWorldWidgets(HorizonWorld& world, const PhysicsWorld* physics,
 	                                    const glm::mat4& view, const glm::mat4& proj,
 	                                    float vpWidth, float vpHeight, float mouseX, float mouseY,
-	                                    bool primaryDown, bool valid, bool secondaryDown = false);
+	                                    bool primaryDown, bool valid, bool secondaryDown = false,
+	                                    bool worldOnly = false);
 }

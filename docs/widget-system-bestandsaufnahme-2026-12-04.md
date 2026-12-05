@@ -445,7 +445,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach). Dazu einmal
    mit `WORLDLIT=1 FRAMES=240` (beleuchtete Schilder: sichtbar, im Schatten dunkler, werfen Schatten).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
-   mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es dreimal versteckt
+   mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
    (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
    Körper; die GameInstance öffnet ein Pause-Menü modal (On Init → Create Widget → Show Modal Widget),
    dessen Knopf es über seinen eigenen Graphen schließt. Gezeigt, alle vier Punkte:
@@ -454,13 +454,24 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
      nicht (Lauf 1); bei offenem Menü kommt derselbe Klick nicht durch (Lauf 3).
    - Bewegte Entity: das blaue Schild steht dort, wo sein Körper gelandet ist, nicht wo es gesetzt wurde.
    - Gepackt: alle drei Widgets kommen durch den Erreichbarkeitsfilter in die Pak.
-   Bild (Lauf 1, 2, 3): `docs/images/widget-342-packed-game-sign-click.png`. Eingabe ohne Mensch:
+   Bild (oben Lauf 1, 2; unten Lauf 3 und der Fadenkreuz-Lauf): `docs/images/widget-342-packed-game-sign-click.png`. Eingabe ohne Mensch:
    `HE_GAME_POINTER=<fx>,<fy>,<down>,<up>` und `HE_GAME_PAD=<button>,<down>,<up>[:…]` in
    `GameApplication::updateUIInput`. Die Maus ersetzt nur Position und Taste und gibt den Cursor frei; das
    Pad ist ein virtuelles SDL-Gamepad, das Input wie ein echtes öffnet (dazu Hintergrund-Eingabe an, weil
    ein verstecktes Fenster nie den Fokus hat). Eingabemodus, Navigation und Treffertest sind die des Spiels.
-   Zwei Dinge, die dabei herauskamen: ein Spiel startet mit gefangener Maus, ein Schild ist also erst
-   klickbar, wenn das Spiel den Cursor zeigt (kein Fadenkreuz-Strahl bei gefangener Maus); und zwei
-   Assets aus einem wiederverwendeten Asset-Objekt teilen die UUID und werden in der Pak ein Eintrag.
+   Zwei Dinge, die dabei herauskamen: zwei Assets aus einem wiederverwendeten Asset-Objekt teilen die
+   UUID und werden in der Pak ein Eintrag; und ein Spiel startet mit gefangener Maus, da war ein Schild
+   nicht klickbar. Das ist behoben (**Fadenkreuz**): bei gefangener Maus ist die Bildmitte der Zeiger und
+   gilt nur den Schildern (`worldOnly` in `processPointerWithWorldWidgets`, `WorldWidgetSystem.cpp:78`;
+   Aufrufer `GameApplication::updateUIInput` und der Play-Zweig in `EditorApplication.cpp`). Widgets auf
+   dem Bildschirm bekommen dabei keinen Zeiger, ein offener Dialog/Menü/Dropdown hält ihn auch von den
+   Schildern fern. Gezeigt: vierter Lauf im Spieltest (`HE_GAME_POINTER=…,1` lässt die Maus gefangen und
+   klickt nur; Checkbox in der Bildmitte wird angehakt) und der Fadenkreuz-Abschnitt im Test „World
+   widgets: the mouse works the widget on a plate, through the camera". Folge, die man kennen muss: wer
+   bei gefangener Maus auf ein bedienbares Element eines Schilds in Reichweite (`maxDistance`) schaut,
+   dessen Maustasten gehen an das Schild und nicht ans Spiel (`m_uiWantsPointer`), wie bei einem Cursor
+   über einem Menüknopf. Nicht geprüft: Play im Editor von Hand (kommt die Taste bei gefangener Maus bei
+   `reportPlayUIPointer` an?), Rad und Doppelklick über das Fadenkreuz (gehen weiter über die echte
+   Mausposition), Textfeld auf einem Schild bei gefangener Maus (Tippen gegen WASD).
    Läuft in CI nur auf macOS (Linux-Runner ohne Display und Windows, wo `bootOnce` POSIX-only ist,
    überspringen wie beim Todo-Starttest); GL/D3D/Vulkan sind damit weiter nicht gesehen.

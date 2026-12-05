@@ -1090,14 +1090,16 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
     }
 
     // The game's own camera (no authored one) stands at (0, 2, 8) and looks down
-    // -Z with 60 degrees: the plate, 4 m x 2 m and five metres in front of it on
-    // the axis, covers the middle of the 16:9 frame — x 0.31…0.69, y 0.33…0.67.
+    // -Z with 60 degrees: the plate, 4 m x 2 m and five metres in front of it,
+    // covers the middle of the 16:9 frame — x 0.35…0.74, y 0.33…0.67. Half a
+    // metre to the right of the axis, so the middle of the picture (the
+    // crosshair) is on the checkbox's half and not on the seam.
     std::vector<uint8_t> scene;
     {
         HorizonWorld world;
         const Entity sign = world.createEntity("Sign");
         TransformComponent tc;
-        tc.position = { 0.0f, 0.0f, 3.0f };
+        tc.position = { 0.5f, 0.0f, 3.0f };
         world.registry().emplace_or_replace<TransformComponent>(sign, tc);
         WorldWidgetComponent ww;
         ww.widgetAsset    = "UI/Sign.hasset";
@@ -1155,7 +1157,7 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
     const auto run = [&](const char* where, const std::string& pad, const char* keep) -> Ppm
     {
         const int code = bootOnce(exe, /*frames=*/300, kDeadline,
-                                  pad + "HE_GAME_POINTER=" + where + ",200,205 ");
+                                  pad + "HE_GAME_POINTER=" + where + " ");
         if (code == -1) return {};
         INFO((out / "boot.log").string() << logTail(out / "boot.log"));
         CHECK_MESSAGE(code == 0, "the game did not reach a clean exit");
@@ -1165,13 +1167,17 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
                                    std::filesystem::copy_options::overwrite_existing, ec);
         return p;
     };
-    const Ppm beside = run("0.10,0.50", kPad, "beside.ppm");
+    const Ppm beside = run("0.10,0.50,200,205", kPad, "beside.ppm");
     if (beside.px.empty()) { MESSAGE("could not launch, or no frame captured — skipped"); return; }
-    const Ppm onIt = run("0.37,0.50", kPad, "clicked.ppm");
+    const Ppm onIt = run("0.45,0.50,200,205", kPad, "clicked.ppm");
     REQUIRE(onIt.px.size() == beside.px.size());
-    const Ppm paused = run("0.37,0.50", "", "paused.ppm");
+    const Ppm paused = run("0.45,0.50,200,205", "", "paused.ppm");
     REQUIRE(paused.px.size() == beside.px.size());
-    INFO("frames: " << (out / "beside.ppm").string() << "  clicked.ppm  paused.ppm");
+    // A fourth: the mouse stays captive, as a first-person game has it, and
+    // only clicks. What it presses is what the middle of the picture looks at.
+    const Ppm aimed = run("0,0,200,205,1", kPad, "aimed.ppm");
+    REQUIRE(aimed.px.size() == beside.px.size());
+    INFO("frames: " << (out / "beside.ppm").string() << "  clicked.ppm  paused.ppm  aimed.ppm");
 
     // The pause menu: gone where the pad pressed its button, still up where
     // nobody did. Its card is magenta, bottom left.
@@ -1184,7 +1190,7 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
     {
         int n = 0;
         for (int y = static_cast<int>(0.36f * p.h); y < static_cast<int>(0.64f * p.h); ++y)
-            for (int x = static_cast<int>(0.31f * p.w); x < static_cast<int>(0.49f * p.w); ++x)
+            for (int x = static_cast<int>(0.35f * p.w); x < static_cast<int>(0.54f * p.w); ++x)
             {
                 const size_t i = (static_cast<size_t>(y) * p.w + x) * 3;
                 if (p.px[i + 1] > p.px[i] + 60 && p.px[i + 1] > p.px[i + 2] + 40) ++n;
@@ -1195,6 +1201,7 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
     CHECK_MESSAGE(green(onIt) >= 60, "the click on the sign did not tick its checkbox");
     CHECK(green(beside) == 0);
     CHECK_MESSAGE(green(paused) == 0, "a click went through the modal pause menu to the sign behind it");
+    CHECK_MESSAGE(green(aimed) >= 60, "with the mouse captive, the click did not reach the sign in the crosshair");
     // The falling sign is where its body landed.
     const Rgb fallen = at(beside, 0.84f, 0.5f);
     INFO("fallen sign " << fallen.r << "," << fallen.g << "," << fallen.b);
@@ -1214,7 +1221,7 @@ TEST_CASE("A packed game draws a world widget and its mouse reaches it")
     // grow with its element), about 24 pixels across at 1280 x 720.
     int changed = 0;
     for (int y = static_cast<int>(0.36f * onIt.h); y < static_cast<int>(0.64f * onIt.h); ++y)
-        for (int x = static_cast<int>(0.31f * onIt.w); x < static_cast<int>(0.49f * onIt.w); ++x)
+        for (int x = static_cast<int>(0.35f * onIt.w); x < static_cast<int>(0.54f * onIt.w); ++x)
         {
             const size_t i = (static_cast<size_t>(y) * onIt.w + x) * 3;
             if (std::abs(beside.px[i] - onIt.px[i]) + std::abs(beside.px[i + 1] - onIt.px[i + 1]) +

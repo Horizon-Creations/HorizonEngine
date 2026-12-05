@@ -273,16 +273,18 @@ namespace HE
 	bool processWorldWidgetPointer(HorizonWorld& world, const PhysicsWorld* physics,
 	                               const EditorCameraOverride* editorCam,
 	                               float vpWidth, float vpHeight, float mouseX, float mouseY,
-	                               bool primaryDown, bool valid, bool secondaryDown)
+	                               bool primaryDown, bool valid, bool secondaryDown, bool worldOnly)
 	{
 		// No plate, no camera to work out: the common frame costs what it did.
 		if (world.widgets().worldWidgets().empty() || vpWidth <= 0.0f || vpHeight <= 0.0f)
-			return world.widgets().processPointer(0u, vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid, secondaryDown);
+			return world.widgets().processPointer(0u, vpWidth, vpHeight, mouseX, mouseY, primaryDown,
+			                                      valid && !worldOnly, secondaryDown);
 		// The extractor's own camera code, so the ray cannot drift from the picture.
 		static RenderExtractor s_camera;
 		static RenderWorld     s_view;
 		s_camera.extractCameraOnly(world, s_view, vpWidth / vpHeight, editorCam);
 		return processPointerWithWorldWidgets(world, physics, s_view.camera.view, s_view.camera.projection,
-		                                      vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid, secondaryDown);
+		                                      vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid, secondaryDown,
+		                                      worldOnly);
 	}
 }

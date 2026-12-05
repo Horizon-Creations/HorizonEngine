@@ -4637,7 +4637,8 @@ void EditorApplication::OnRender(float dt)
 
 		// In-game UI pointer input (hover/click) + script event dispatch. The
 		// viewport panel feeds the pointer (reportPlayUIPointer); while the PIE
-		// mouse capture is engaged there is no cursor, so the pointer is invalid.
+		// mouse capture is engaged there is no cursor, so the pointer is invalid
+		// for the screen and becomes a crosshair for widgets in the world.
 		// Frozen with the rest of the session: this ends in callOnUIEvent, and a
 		// click that runs script code while the world stands still is not a pause.
 		if (uiLive && m_editorWorld && m_uiViewportW > 0.0f && m_uiViewportH > 0.0f)
@@ -4661,10 +4662,15 @@ void EditorApplication::OnRender(float dt)
 			const bool uiDown    = m_uiPointerDown && !rebinding;
 			// Through the camera the preview is drawn with, so a widget on a
 			// plate in the world (WorldWidgetComponent) takes the mouse too.
+			// With the play mouse captive the pointer is the middle of the
+			// picture and aims at plates only, as in the packaged game.
+			const bool crosshair = m_playMouseCaptured && uiTakesInput;
+			const bool uiAims    = uiPointerLive || crosshair;
 			const bool uiWantsPointer = HE::processWorldWidgetPointer(
 				*m_editorWorld, m_physicsWorld.get(), renderer() ? &renderer()->GetEditorCamera() : nullptr,
-				m_uiViewportW, m_uiViewportH, m_uiPointerX, m_uiPointerY,
-				uiDown, uiPointerLive, m_uiPointerRight && uiPointerLive && !rebinding);
+				m_uiViewportW, m_uiViewportH,
+				crosshair ? m_uiViewportW * 0.5f : m_uiPointerX, crosshair ? m_uiViewportH * 0.5f : m_uiPointerY,
+				uiDown, uiAims, m_uiPointerRight && uiAims && !rebinding, crosshair);
 
 			// A double-click means "open this": the word under it in a text
 			// field, and otherwise the list row under it. The same order the

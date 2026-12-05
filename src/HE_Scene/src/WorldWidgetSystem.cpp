@@ -78,12 +78,18 @@ namespace HE
 	bool processPointerWithWorldWidgets(HorizonWorld& world, const PhysicsWorld* physics,
 	                                    const glm::mat4& view, const glm::mat4& proj,
 	                                    float vpWidth, float vpHeight, float mouseX, float mouseY,
-	                                    bool primaryDown, bool valid, bool secondaryDown)
+	                                    bool primaryDown, bool valid, bool secondaryDown, bool worldOnly)
 	{
 		WidgetManager& wm = world.widgets();
+		// World only: the point is a crosshair, not a cursor, and the screen's
+		// own widgets have no pointer at all (which also clears their hover).
 		const auto onScreen = [&] {
-			return wm.processPointer(0u, vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid, secondaryDown);
+			return wm.processPointer(0u, vpWidth, vpHeight, mouseX, mouseY, primaryDown, valid && !worldOnly,
+			                         secondaryDown);
 		};
+		// …and with a dialog, menu or dropdown up there is nothing to aim at:
+		// the layer owns the input, as it does for a cursor (pointerWouldHit).
+		if (worldOnly && wm.hasLayer()) return onScreen();
 		const std::vector<int> plates = wm.worldWidgets();
 		if (plates.empty() || vpWidth <= 0.0f || vpHeight <= 0.0f) return onScreen();
 		const glm::mat4 camWorld = glm::inverse(view);
@@ -106,7 +112,7 @@ namespace HE
 			for (int id : plates) if (WidgetManager::worldWindowOf(id) == wm.pointerWindow()) heldPlate = id;
 			if (heldPlate == 0) return onScreen();
 		}
-		else if (wm.pointerWouldHit(0u, vpWidth, vpHeight, mouseX, mouseY)) return onScreen();
+		else if (!worldOnly && wm.pointerWouldHit(0u, vpWidth, vpHeight, mouseX, mouseY)) return onScreen();
 
 		// The pixel's ray, from the near plane.
 		const glm::mat4 unproject = glm::inverse(proj * view);

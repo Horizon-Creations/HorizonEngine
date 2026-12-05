@@ -284,7 +284,8 @@ namespace
 	  "that stands with its bottom centre on the entity plus the offset. It is an "
 	  "object like any other: smaller with distance, and a wall in front covers it. "
 	  "The mouse works its buttons and sliders where they are seen, unless a "
-	  "collider stands in between.",
+	  "collider stands in between. While the game holds the mouse captive, the "
+	  "middle of the picture is the pointer: look at a button and click.",
 	  "", "ui#elements" },
 	{ "World Widget/Widget", "",
 	  "The Widget asset to show. Its canvas is the plate's picture, so give it a "

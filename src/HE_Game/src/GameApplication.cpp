@@ -2454,16 +2454,18 @@ void GameApplication::updateUIInput()
 	// window; the left button goes down on frame <down>, up on frame <up>, and two frames later the mouse
 	// is off in the corner, so what the click left behind is not mixed with a hover. Only the raw mouse is
 	// replaced: capture, input mode and the hit test below are the game's own.
-	struct WitnessPointer { bool on = false; float fx = 0.0f, fy = 0.0f; int down = 0, up = 0; };
+	// A fifth field of 1 (…,<up>,1) leaves the mouse captive instead: then only the button is the witness's,
+	// and what it clicks is whatever the middle of the picture looks at.
+	struct WitnessPointer { bool on = false; float fx = 0.0f, fy = 0.0f; int down = 0, up = 0, captive = 0; };
 	static const WitnessPointer s_witness = [] {
 		WitnessPointer p;
 		const char* e = std::getenv("HE_GAME_POINTER");
-		p.on = e && std::sscanf(e, "%f,%f,%d,%d", &p.fx, &p.fy, &p.down, &p.up) == 4;
+		p.on = e && std::sscanf(e, "%f,%f,%d,%d,%d", &p.fx, &p.fy, &p.down, &p.up, &p.captive) >= 4;
 		return p;
 	}();
 	if (s_witness.on)
 	{
-		if (m_mouseCaptured) setMouseCaptured(false);
+		if (m_mouseCaptured && !s_witness.captive) setMouseCaptured(false);
 		const int  frame = static_cast<int>(m_frameIndex);
 		const bool away  = frame >= s_witness.up + 2;
 		mx = away ? 0.0f : s_witness.fx * ww;
@@ -2531,7 +2533,9 @@ void GameApplication::updateUIInput()
 	}
 
 	// While the fly-look holds the mouse captive there is no visible cursor —
-	// hover states clear and nothing is clickable (Esc releases the mouse).
+	// hover states clear and nothing ON THE SCREEN is clickable (Esc releases the
+	// mouse). A widget in the world still is: the middle of the picture is the
+	// crosshair, and it points at plates (`crosshair` below).
 	//
 	// Game-only routing joins that condition rather than skipping this function:
 	// processPointer still has to RUN with an invalid pointer, because that is
@@ -2558,10 +2562,15 @@ void GameApplication::updateUIInput()
 	// button does not also fire the weapon behind it.
 	// The main window also looks into the world: a widget on a plate there
 	// (WorldWidgetComponent) is pointed at through the camera.
+	// With the mouse captive that pointer is the middle of the picture and is
+	// for the plates alone: a first-person game presses the button on a sign by
+	// looking at it and clicking.
+	const bool crosshair = m_mouseCaptured && uiTakesInput && !m_frameResize.active();
 	m_uiWantsPointer = uiWindow == 0u
 		? HE::processWorldWidgetPointer(*m_world, m_physicsWorld.get(), nullptr,
 		                                static_cast<float>(pw), static_cast<float>(ph),
-		                                mx * sx, my * sy, uiLmb, pointerValid, uiRmb)
+		                                crosshair ? pw * 0.5f : mx * sx, crosshair ? ph * 0.5f : my * sy,
+		                                uiLmb, pointerValid || crosshair, uiRmb, crosshair)
 		: m_world->widgets().processPointer(uiWindow,
 		                                    static_cast<float>(pw), static_cast<float>(ph),
 		                                    mx * sx, my * sy,

@@ -20401,7 +20401,36 @@ TEST_CASE("World widgets: the mouse works the widget on a plate, through the cam
         click(nullptr, 180.0f, 200.0f);
         CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);
         CHECK_FALSE(checked());
+
+        // The same point as a CROSSHAIR (a game holding the mouse captive):
+        // it aims at the plate and the widget on the screen has no pointer.
+        const auto aim = [&](float x, float y, bool down)
+        {
+            return HE::processPointerWithWorldWidgets(world, nullptr, view, proj, 400.0f, 400.0f, x, y, down,
+                                                      true, false, /*worldOnly=*/true);
+        };
+        std::vector<UIRenderObject> hudIdle;
+        point(nullptr, -10.0f, -10.0f, false);
+        wm.extract(0u, 400.0f, 400.0f, hudIdle);
+        CHECK(aim(180.0f, 200.0f, false));
+        std::vector<UIRenderObject> hudAimed;
+        wm.extract(0u, 400.0f, 400.0f, hudAimed);
+        CHECK(hudAimed == hudIdle);                       // no hover on the screen
+        aim(180.0f, 200.0f, true);
+        aim(180.0f, 200.0f, false);
+        CHECK(checked());
+        CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);   // as the cursor left it
+        CHECK_FALSE(aim(100.0f, 100.0f, false));          // into the air: on nothing
+        // A dialog up: the crosshair presses nothing behind it.
+        wm.showModal(hud);
+        aim(180.0f, 200.0f, true);
+        aim(180.0f, 200.0f, false);
+        CHECK(checked());
+        CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);
         wm.destroyWidget(hud);
+        aim(180.0f, 200.0f, true);                        // back to unticked for what follows
+        aim(180.0f, 200.0f, false);
+        CHECK_FALSE(checked());
     }
 
     // A wall in front of the left half shields the checkbox and not the slider.

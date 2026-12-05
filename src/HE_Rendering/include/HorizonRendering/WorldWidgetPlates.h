@@ -31,5 +31,6 @@ namespace HE
 	HE_RENDERING_API bool processWorldWidgetPointer(HorizonWorld& world, const PhysicsWorld* physics,
 	                                                const EditorCameraOverride* editorCam,
 	                                                float vpWidth, float vpHeight, float mouseX, float mouseY,
-	                                                bool primaryDown, bool valid, bool secondaryDown = false);
+	                                                bool primaryDown, bool valid, bool secondaryDown = false,
+	                                                bool worldOnly = false);
 }
