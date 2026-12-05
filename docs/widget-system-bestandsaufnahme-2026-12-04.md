@@ -438,13 +438,38 @@ Sonderzeichen je Schrift (PressStart2P, Bangers, Creepster haben nur einen klein
 laufenden Content Browser von Hand. Nebenbei behoben: die Widget-Kachel war leer (auch auf `release/0.8.0`),
 weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schreibt jetzt `widget.ppm`. Größe: 2,5 MB .ttf plus 2,4 MB .hasset (Inter allein 0,9 MB).
 
+**Nachtrag Schritt 25 (Windows, NN-WS03, RTX 4070):** `HorizonEditor` aus `F:\hw342b`, versteckt, eigenes
+`APPDATA` je Lauf. Treiber: `scripts/he_shot.py` (neu `HE_SHOT_EDITOR`; ohne `sips` über Pillow, bei
+umgebogenem `APPDATA` braucht Python `PYTHONUSERBASE`), Argumente wie in den Mac-Nachträgen. Designer-Paar:
+Scratch-Projekt mit `"appProject"` im `.heproj`, `HE_DUMP_UI`/`_TRIGGER` mit neuem Wort `click`
+(`EditorUiShot.cpp`), RHI OpenGL. Bilder `docs/images/widget-342-<Zeuge>-<backend>.png`, alle angesehen.
+
+| Zeuge | D3D11 / D3D12 / Vulkan | OpenGL / Software |
+|---|---|---|
+| `blocks`, `pause`, `settings` (Spiel-Bausteine) | gesehen, wie Metal | gesehen, wie Metal |
+| `world`, `world-live`, `world-lit` | gesehen: Verdeckung, halbe Größe in doppelter Entfernung, Drehung, Balken fällt auf 25 % | OpenGL ebenso; Software leer (keine 3D-Szene) |
+| `effects`: Hover Tint/Scale ohne Material, InputGlyph | gesehen | gesehen |
+| `effects`: Material auf ProgressBar/Slider/CheckBox, vier Vorlagen, Glow/Sweep, radialer Balken | **FEHLER** | gesehen |
+| `materials` | **FEHLER: alle Kacheln weiß** | gesehen |
+| `look-neon` | **FEHLER: Knöpfe weiß** | gesehen |
+| `designer-game-project` / `-app-project` (nur OpenGL) | nicht aufgenommen | Spiel: kein Theme-Knopf, keine Theme-Sektion; App: beides |
+
+**Befund, nicht behoben (an die Queen gemeldet):** UI-Materialien werden auf D3D11, D3D12 und Vulkan nicht
+gezeichnet. Deren UI-Pass liest `UIRenderObject::materialAssetId` nie (Schleifen `D3D11Renderer.cpp:7676`,
+`D3D12Renderer.cpp:6912`, `VulkanRenderer.cpp:20920`; nur OpenGL und Metal haben den Pfad). Folge: Material
+auf Elementen und Vorlagen unsichtbar, radialer Fortschritt voll, und das erzeugte Effekt-Quad liegt als
+**deckende graue/weiße Fläche über dem Element**. Der Hauptblock des Themas geht damit auf drei von fünf
+Backends nicht. FRAMES=300 ändert nichts (D3D11 geprüft). Ob die Lücke älter als das Thema ist: vermutlich
+(`git log -S` zeigt `obj.materialAssetId` nie in diesen drei Dateien), nicht per Alt-Build belegt.
+
+Nebenbefund: `restoreOpenTabs` stellt die Tabs her, aber der gespeicherte aktive Tab geht verloren (die
+Tab-Leiste wählt „Viewport"), darum der `click`. Nicht gesehen: Metal (kein Windows), Separator außerhalb der
+Bausteine, ContextMenu, vertikaler/gerasterter Slider, SafeArea außer dem Designer-Rahmen, Ton, Welt-Widgets
+im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist im Bild grau (GPU-Textur).
+
 **Nächste Schritte:**
-1. Schritt 25 abschließen: D3D11/D3D12/Vulkan-Bilder derselben Zeugen auf Windows
-   (`he_shot.py … UITEST=world|blocks|pause|settings RHI=<backend>`, für `world` mit
-   `WORLDLIVE=1 TOD=0.5 COVERAGE=0 CLOUDMODE=0 FRAMES=120 PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0`), dann
-   `hive_step_done(2030)`. Beim Welt-Zeugen auf Verdeckung, Größe mit der Entfernung, richtig herum stehendes
-   Bild und Balken bei 25 % achten (bleiben sie voll, lädt das Backend die Textur nicht nach). Dazu einmal
-   mit `WORLDLIT=1 FRAMES=240` (beleuchtete Schilder: sichtbar, im Schatten dunkler, werfen Schatten).
+1. UI-Material-Pipeline im UI-Pass von D3D11, D3D12 und Vulkan bauen (Vorbild `OpenGLRenderer.cpp:8835`),
+   danach `bash`-Reihe `effects`, `materials`, `look UILOOK=Neon` auf den drei Backends neu ansehen.
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
    mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
    (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
