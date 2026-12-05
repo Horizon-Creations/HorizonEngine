@@ -709,6 +709,12 @@ namespace
 	  "is what an On Row Bind handler writes into: Set External for the row's "
 	  "public variables, Call External for its functions. Do not hold on to it — "
 	  "the same row is pointed at a different item as soon as the list scrolls." },
+	{ "UI.Widget.openMenu",
+	  "Opens the Context Menu element of that name at the pointer, the way a "
+	  "right-click on its parent does. For a menu behind a button, or one that "
+	  "should open on something other than the right mouse button. The pick "
+	  "arrives as the menu's On Selection Changed, with the entry's index. "
+	  "False when there is no such menu, it has no entries, or it is open already." },
 	{ "UI.Widget.refreshList",
 	  "Asks every row on screen to be filled in again, without moving anything. "
 	  "What you call after sorting, filtering or editing your data: the list never "

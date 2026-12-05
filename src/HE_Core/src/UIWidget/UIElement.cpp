@@ -115,6 +115,7 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::TreeView:      return std::make_unique<UITreeView>();
         case UIWidgetType::NamedSlot:     return std::make_unique<UINamedSlot>();
         case UIWidgetType::Separator:     return std::make_unique<UISeparator>();
+        case UIWidgetType::ContextMenu:   return std::make_unique<UIContextMenu>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -131,7 +132,8 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::TabBox, UIWidgetType::Splitter,
         UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
-        UIWidgetType::NamedSlot, UIWidgetType::Separator };
+        UIWidgetType::NamedSlot, UIWidgetType::Separator,
+        UIWidgetType::ContextMenu };
     return kAll;
 }
 
@@ -149,7 +151,7 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "VerticalBox", "HorizontalBox", "ScrollBox", "WidgetRef", "Spacer",
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
-        "NamedSlot", "Separator" };
+        "NamedSlot", "Separator", "ContextMenu" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -892,6 +894,22 @@ const UIPropTable& UIComboBox::propTable() const
         uiprop::slot<&UIComboBox::textColor>     ({ "Text Color", UIPropType::Color }),
         uiprop::slot<&UIComboBox::highlightColor>({ "Highlight Color", UIPropType::Color }),
         uiprop::slot<&UIComboBox::autoSize>      ({ "AutoSize", UIPropType::Bool }),
+    };
+    return t;
+}
+
+const UIPropTable& UIContextMenu::propTable() const
+{
+    // The ComboBox's rows that a menu has, under the same names, so a theme or a
+    // graph that styles one styles the other. No Selected Index and no AutoSize.
+    static const UIPropTable t = {
+        uiprop::slot<&UIComboBox::options>       ({ "Options", UIPropType::StringList }),
+        uiprop::slot<&UIContextMenu::rowHeight>  ({ "Row Height", UIPropType::Float, 8.0f, 200.0f }),
+        uiprop::slot<&UIComboBox::fontSize>      ({ "FontSize", UIPropType::Float, 4.0f, 200.0f }),
+        uiprop::slot<&UIComboBox::backColor>     ({ "Back Color", UIPropType::Color }),
+        uiprop::slot<&UIComboBox::textColor>     ({ "Text Color", UIPropType::Color }),
+        uiprop::slot<&UIComboBox::highlightColor>({ "Highlight Color", UIPropType::Color }),
+        uiprop::slot<&UIContextMenu::openOnRightClick>({ "Open On Right Click", UIPropType::Bool }),
     };
     return t;
 }
@@ -3232,6 +3250,21 @@ void UIComboBox::readJson(const nlohmann::json& j)
     backColor = colFrom(j.value("backColor", nlohmann::json()), backColor);
     textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);
     highlightColor = colFrom(j.value("highlightColor", nlohmann::json()), highlightColor);
+}
+
+void UIContextMenu::writeJson(nlohmann::json& j) const
+{
+    j["options"] = options; j["rowHeight"] = rowHeight; j["fontSize"] = fontSize;
+    j["backColor"] = colJson(backColor); j["textColor"] = colJson(textColor);
+    j["highlightColor"] = colJson(highlightColor);
+    if (!openOnRightClick) j["openOnRightClick"] = false;
+}
+void UIContextMenu::readJson(const nlohmann::json& j)
+{
+    UIComboBox::readJson(j);
+    selectedIndex = -1; autoSize = false;
+    rowHeight = j.value("rowHeight", rowHeight);
+    openOnRightClick = j.value("openOnRightClick", true);
 }
 
 // ── TabBox ───────────────────────────────────────────────────────────────────

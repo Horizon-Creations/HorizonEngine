@@ -162,6 +162,7 @@ int  Widget::listCount(::Engine::Widget x, const std::string& l) { return wi::li
 ::Engine::Widget Widget::listRow(::Engine::Widget x, const std::string& l, int i)
 { return ::Engine::Widget(static_cast<uint32_t>(wi::listRow(c(), w(x), l, i))); }
 bool Widget::refreshList(::Engine::Widget x, const std::string& l) { return wi::refreshList(c(), w(x), l); }
+bool Widget::openMenu(::Engine::Widget x, const std::string& m) { return wi::openMenu(c(), w(x), m); }
 bool Widget::setListSelected(::Engine::Widget x, const std::string& l, int i, bool s) { return wi::setListSelected(c(), w(x), l, i, s); }
 int  Widget::selectedIndex(::Engine::Widget x, const std::string& l) { return wi::listSelected(c(), w(x), l); }
 bool Widget::scrollListToItem(::Engine::Widget x, const std::string& l, int i) { return wi::scrollListToItem(c(), w(x), l, i); }

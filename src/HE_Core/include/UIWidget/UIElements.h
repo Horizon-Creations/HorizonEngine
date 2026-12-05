@@ -821,7 +821,9 @@ public:
 };
 
 // ── ComboBox ──────────────────────────────────────────────────────────────────
-class HE_API UIComboBox final : public UIElement
+// Not final: a ContextMenu is the open list without the box (see below), and
+// the widget manager's dropdown code serves both through this class.
+class HE_API UIComboBox : public UIElement
 {
 public:
     std::vector<std::string> options{ "Option A", "Option B", "Option C" };
@@ -844,7 +846,7 @@ public:
 
     // How tall one row of the open list is, in canvas units. Tied to the closed
     // box so a taller combo gets taller rows instead of a cramped list.
-    float optionHeight() const { return sizeY > 0.0f ? sizeY : 24.0f; }
+    virtual float optionHeight() const { return sizeY > 0.0f ? sizeY : 24.0f; }
 
     // ── The little triangle on the right ─────────────────────────────────────
     // Its geometry, in whatever units the rect handed in is in. It lives here
@@ -1232,6 +1234,54 @@ public:
     { s = { barWidth, padding, contentExtent, barColor }; return true; }
     void render(const UIWidgetRect& px, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>& out) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── ContextMenu ──────────────────────────────────────────────────────────────
+// A menu that opens at the pointer: a list of entries and nothing else. Placed
+// under the element it belongs to, it draws nothing and takes no click until a
+// right-click on that element (its parent, or anything inside the parent)
+// opens it, or a graph does (Widget.openMenu). Picking an entry fires
+// OnSelectionChanged with its index — every pick, also the same one twice: a
+// menu holds no selection.
+//
+// It IS the ComboBox's open list, which is why it derives from it: the card,
+// the rows, the highlight, the arrow keys, Enter, Escape and the click outside
+// are the manager's dropdown code, unchanged. What differs is where the card
+// hangs (the anchor below, not under a box), how tall a row is (Row Height —
+// there is no box to take it from) and how wide (this element's Width).
+class HE_API UIContextMenu final : public UIComboBox
+{
+public:
+    float rowHeight = 28.0f;
+    bool  openOnRightClick = true;
+    // Transient: where the open card's top-left is, in canvas units. Set by
+    // WidgetManager::openContextMenu.
+    float anchorX = 0.0f, anchorY = 0.0f;
+
+    UIContextMenu()
+    {
+        sizeX = 180.0f; sizeY = 28.0f; hitTestable = false;
+        options = { "Item A", "Item B" };
+        selectedIndex = -1;
+    }
+    UIWidgetType type() const override { return UIWidgetType::ContextMenu; }
+    const char*  typeName() const override { return "ContextMenu"; }
+    // Nothing to press and nothing to walk onto: it is not there until opened.
+    bool interactive() const override { return false; }
+    // No surface either: the card is the manager's, and a gradient or a
+    // shadow set here would land nowhere.
+    bool hasSurfaceStyle() const override { return false; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UIContextMenu>(*this); }
+    void applyAutoSize(float, float = 1.0f) override {}
+    int  autoSizedAxes() const override { return 0; }
+    float optionHeight() const override { return rowHeight > 0.0f ? rowHeight : 24.0f; }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override {}
     void writeJson(nlohmann::json&) const override;
     void readJson(const nlohmann::json&) override;
 };

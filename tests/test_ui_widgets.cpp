@@ -380,6 +380,14 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Color", UIPropType::Color },
             { "Thickness", UIPropType::Float },
             { "Vertical", UIPropType::Bool } } },
+        { UIWidgetType::ContextMenu, {
+            { "Options", UIPropType::StringList },
+            { "Row Height", UIPropType::Float },
+            { "FontSize", UIPropType::Float },
+            { "Back Color", UIPropType::Color },
+            { "Text Color", UIPropType::Color },
+            { "Highlight Color", UIPropType::Color },
+            { "Open On Right Click", UIPropType::Bool } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -11758,6 +11766,119 @@ TEST_CASE("ComboBox: the open list still picks the right row on a scaled canvas"
         CHECK(cb->selectedIndex == 5);
         CHECK_FALSE(cb->open);
     }
+}
+
+TEST_CASE("ContextMenu: a right-click on its parent opens it at the pointer, a pick fires every time")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int label = t.add(HE::UIWidgetType::Text);
+    t.find(label)->setProp("Text", HE::UIPropValue::ofString(""));
+    t.find(label)->hitTestable = false;
+    const int panel = t.add(HE::UIWidgetType::Panel);
+    {
+        HE::UIElement& e = *t.find(panel);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 400.0f; e.sizeY = 400.0f;
+    }
+    const int menu = t.add(HE::UIWidgetType::ContextMenu);
+    {
+        HE::UIElement& e = *t.find(menu);
+        e.parentId = panel; e.name = "Menu";
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.sizeX = 100.0f;
+        HE::UIPropValue opts; opts.type = HE::UIPropType::StringList; opts.list = { "Cut", "Copy", "Paste" };
+        e.setProp("Options", opts);
+        e.setProp("Row Height", HE::UIPropValue::ofFloat(30.0f));
+    }
+
+    HorizonCode::Graph g;
+    HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnSelectionChanged"; ev.elem = menu;
+    const int evId = g.addNode(ev);
+    HorizonCode::Node lit; lit.type = NodeType::ConstString; lit.s = "PICK";
+    const int litId = g.addNode(lit);
+    HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = label;
+    set.s = "Text"; set.propType = PinType::String;
+    const int setId = g.addNode(set);
+    g.connect(evId, 0, setId, 0);
+    g.connect(litId, 0, setId, 2);
+    registerWidget(cm, t, &g);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto live = [&] { return dynamic_cast<const HE::UIContextMenu*>(wm.tree(id)->find(menu)); };
+    auto text = [&] { return wm.tree(id)->find(label)->getProp("Text").s; };
+    auto clearText = [&] {
+        const_cast<HE::UIWidgetTree*>(wm.tree(id))->find(label)->setProp("Text", HE::UIPropValue::ofString("")); };
+    auto rightClick = [&](float x, float y) {
+        wm.processPointer(400.0f, 400.0f, x, y, false, true, /*secondary=*/true);
+        wm.processPointer(400.0f, 400.0f, x, y, false, true, false); };
+    // The card: the first quad the open list draws.
+    auto card = [&] {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        UIRenderObject found{};
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.size.x == doctest::Approx(100.0f) && o.size.y == doctest::Approx(90.0f)) found = o;
+        return found; };
+
+    // Closed, it is not there: nothing drawn, and a left click opens nothing.
+    CHECK(card().size.x == 0.0f);
+    clickAt(wm, 200.0f, 200.0f);
+    CHECK_FALSE(live()->open);
+
+    // The right button, released: the card hangs from the pointer and STAYS.
+    rightClick(200.0f, 200.0f);
+    REQUIRE(live()->open);
+    CHECK(card().position.x == doctest::Approx(200.0f));
+    CHECK(card().position.y == doctest::Approx(200.0f));
+    wm.processPointer(400.0f, 400.0f, 210.0f, 245.0f, false, true);   // moved onto the second row
+    CHECK(live()->hoverIndex == 1);
+    clickAt(wm, 210.0f, 245.0f);
+    CHECK_FALSE(live()->open);
+    CHECK(text() == "PICK");
+    CHECK(live()->selectedIndex == -1);          // a menu keeps no selection…
+
+    // …so the same entry again is a second command.
+    clearText();
+    rightClick(200.0f, 200.0f);
+    clickAt(wm, 210.0f, 245.0f);
+    CHECK(text() == "PICK");
+
+    // A click beside the card closes it and picks nothing.
+    clearText();
+    rightClick(200.0f, 200.0f);
+    clickAt(wm, 50.0f, 50.0f);
+    CHECK_FALSE(live()->open);
+    CHECK(text().empty());
+
+    // Near the bottom right corner it grows the other way and stays on screen.
+    rightClick(380.0f, 380.0f);
+    REQUIRE(live()->open);
+    CHECK(card().position.x == doctest::Approx(280.0f));
+    CHECK(card().position.y == doctest::Approx(290.0f));
+    // Enter takes what the arrows walked to.
+    using Nav = WidgetManager::NavDir;
+    wm.navigate(Nav::Down, 400.0f, 400.0f);
+    wm.navigate(Nav::Down, 400.0f, 400.0f);
+    CHECK(live()->hoverIndex == 1);
+    CHECK(wm.activateFocused());
+    CHECK_FALSE(live()->open);
+    CHECK(text() == "PICK");
+
+    // A graph opens it by name, at the pointer; with the switch off, only a graph does.
+    CHECK(wm.openContextMenu(id, "Menu"));
+    CHECK_FALSE(wm.openContextMenu(id, "Menu"));   // open already
+    clickAt(wm, 50.0f, 50.0f);
+    CHECK_FALSE(wm.openContextMenu(id, "Nope"));
+    const_cast<HE::UIWidgetTree*>(wm.tree(id))->find(menu)->setProp("Open On Right Click", HE::UIPropValue::ofBool(false));
+    rightClick(200.0f, 200.0f);
+    CHECK_FALSE(live()->open);
 }
 
 TEST_CASE("Tooltip: the wait is the feature, and waiting is a redraw")

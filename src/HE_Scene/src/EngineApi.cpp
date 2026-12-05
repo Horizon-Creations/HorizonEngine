@@ -1808,6 +1808,8 @@ int  listCount(Ctx& c, int id, const std::string& list)
 { return c.world ? ScriptApi::listCount(*c.world, id, list) : 0; }
 int  listRow(Ctx& c, int id, const std::string& list, int index)
 { return c.world ? ScriptApi::listRow(*c.world, id, list, index) : 0; }
+bool openMenu(Ctx& c, int id, const std::string& menu)
+{ return c.world ? ScriptApi::openMenu(*c.world, id, menu) : false; }
 bool refreshList(Ctx& c, int id, const std::string& list)
 { return c.world ? ScriptApi::refreshList(*c.world, id, list) : false; }
 bool setListSelected(Ctx& c, int id, const std::string& list, int index, bool sel)
@@ -8193,6 +8195,8 @@ const std::vector<ApiFn>& registry()
                 [wg, wOut](Ctx&, const VV& a){ return wOut(W::listRow(wg(a, 0), aS(a, 1), aI(a, 2))); });
             row("UI.Widget.refreshList", "Widget", true, { widgetIn, {"list", P::String} }, {{"ok", P::Bool}},
                 [wg, B](Ctx&, const VV& a){ return B(W::refreshList(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.openMenu", "Widget", true, { widgetIn, {"menu", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::openMenu(wg(a, 0), aS(a, 1))); });
             row("UI.Widget.setListSelected", "Widget", true,
                 { widgetIn, {"list", P::String}, {"index", P::Int}, {"selected", P::Bool} }, {{"ok", P::Bool}},
                 [wg, B](Ctx&, const VV& a){ return B(W::setListSelected(wg(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))); });
@@ -9272,6 +9276,7 @@ const std::vector<ApiFn>& registry()
             { "UI.Widget.listCount", "Get List Count" },
             { "UI.Widget.listRow", "Get List Row" },
             { "UI.Widget.refreshList", "Refresh List" },
+            { "UI.Widget.openMenu", "Open Menu" },
             { "UI.Widget.setListSelected", "Set List Selected" },
             { "UI.Widget.selectedIndex", "Get List Selected" },
             { "UI.Widget.scrollListToItem", "Scroll List To Item" },

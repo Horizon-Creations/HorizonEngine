@@ -87,6 +87,8 @@ public:
     int  listCount(const std::string& list) const;
     Widget listRow(const std::string& list, int index) const;
     bool refreshList(const std::string& list) const;
+    // Opens the Context Menu element of that name at the pointer.
+    bool openMenu(const std::string& menu) const;
     bool setListSelected(const std::string& list, int index, bool selected) const;
     int  selectedIndex(const std::string& list) const;
     bool scrollListToItem(const std::string& list, int index) const;
@@ -241,6 +243,7 @@ public:
     // reused: do not keep it.
     static ::Engine::Widget listRow(::Engine::Widget widget, const std::string& list, int index);
     static bool refreshList(::Engine::Widget widget, const std::string& list);
+    static bool openMenu(::Engine::Widget widget, const std::string& menu);
     // Index -1 clears the selection; nothing happens with ListSelectionMode::None.
     static bool setListSelected(::Engine::Widget widget, const std::string& list, int index, bool selected);
     // -1 when none; the lowest selected index with Multiple.
@@ -333,6 +336,7 @@ inline bool Widget::setListCount(const std::string& l, int c) const { return UI:
 inline int  Widget::listCount(const std::string& l) const { return UI::Widget::listCount(*this, l); }
 inline Widget Widget::listRow(const std::string& l, int i) const { return UI::Widget::listRow(*this, l, i); }
 inline bool Widget::refreshList(const std::string& l) const { return UI::Widget::refreshList(*this, l); }
+inline bool Widget::openMenu(const std::string& m) const { return UI::Widget::openMenu(*this, m); }
 inline bool Widget::setListSelected(const std::string& l, int i, bool s) const { return UI::Widget::setListSelected(*this, l, i, s); }
 inline int  Widget::selectedIndex(const std::string& l) const { return UI::Widget::selectedIndex(*this, l); }
 inline bool Widget::scrollListToItem(const std::string& l, int i) const { return UI::Widget::scrollListToItem(*this, l, i); }

@@ -353,6 +353,11 @@ int listRow(HorizonWorld& world, int widgetId, const std::string& listName, int 
 	// 64-bit in the runtime and 32-bit across the script boundary.
 	return static_cast<int>(world.widgets().listRow(widgetId, listName, index));
 }
+bool openMenu(HorizonWorld& world, int widgetId, const std::string& menuName)
+{
+	return world.widgets().openContextMenu(widgetId, menuName);
+}
+
 bool refreshList(HorizonWorld& world, int widgetId, const std::string& listName)
 {
 	return world.widgets().refreshList(widgetId, listName);

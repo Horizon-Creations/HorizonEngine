@@ -126,6 +126,8 @@ enum class UIWidgetType : uint8_t
     NamedSlot,
     // A dividing line, along its rect or (Vertical) down it.
     Separator,
+    // A menu that opens at the pointer; see UIContextMenu.
+    ContextMenu,
     COUNT
 };
 

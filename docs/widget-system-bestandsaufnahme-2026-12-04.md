@@ -237,7 +237,25 @@ Fill). Palette: Gruppe Layout, eigenes Icon; Help „UI Palette/Separator", „U
 `test_collab_controller` (einmal rot im Parallellauf, allein grün: Netz-Timing, nicht berührt).
 Nicht verifiziert: kein Bild (ein einfarbiges Quad), kein Klick in der Palette. Kein Theme-Stil für Separator.
 
+**Nachtrag Schritt 17:** Neuer Typ `ContextMenu` (angehängt). `UIContextMenu` leitet von `UIComboBox` ab
+(dafür ist `UIComboBox` nicht mehr `final`, `optionHeight()` virtuell): es IST die offene Liste ohne Kasten,
+und der ganze Dropdown-Code des `WidgetManager` (Karte, Zeilen, Hervorhebung, Pfeiltasten, Enter, Escape,
+Klick daneben) bedient beide unverändert über `dynamic_cast<UIComboBox*>`. Eigene Stellen: `comboListRect`
+(Anker am Zeiger, an den Canvas-Rand zurückgeklappt), `pickDropdownOption` (Combo: nur bei Änderung, Menü:
+jedes Mal, hält keine Auswahl), `openContextMenuAt` / `openContextMenu(widget, name)`, und im Zeiger-Pfad das
+Öffnen beim LOSLASSEN der rechten Taste über dem Elternelement oder allem darin (beim Drücken geöffnet würde
+dieselbe Taste es beim Loslassen wieder schließen). Properties: Options, Row Height, FontSize, drei Farben,
+„Open On Right Click". Breite der Karte = Breite des Elements. Script/HorizonCode: `UI.Widget.openMenu`
+(„Open Menu", alle Schichten + Node-Doku). Designer: Griff mit Aufschrift auf dem Canvas, Palette „Input", Icon.
+Von mir entschieden, umkehrbar: das Event ist das vorhandene `OnSelectionChanged` (Index), kein neues
+`OnSelect` (ein neuer Event-Name müsste durch Runtime, Lua und Python); kein Oberflächen-Stil am Menü.
+Verifiziert: Test „ContextMenu: a right-click on its parent…" (öffnen, wählen, zweimal dieselbe Wahl, daneben
+klicken, Rand-Klappen, Pfeile + Enter, per Name öffnen, Schalter aus), `ctest` 419/419, Audit 1357/1357.
+Nicht verifiziert: kein Bild der offenen Karte (derselbe Zeichen-Code wie die ComboBox-Liste), kein Lauf
+über Lua/Python, kein Untermenü, keine Trennzeilen oder deaktivierte Einträge (nicht verlangt).
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 17 (Kontextmenü) der Reihe nach. Dropdown-Stellen der ComboBox im
-   `WidgetManager.cpp`: `comboListRect` (~3146), `comboOptionAtPointer` (~3169), Grab-Pfad `Grab::Kind::Dropdown`
-   (~3517), Tastatur (`openDropdown` ~5811, 5830, 5946), Zeichnen (~6728). Alle casten auf `UIComboBox`.
+1. hive_steps 342 ab Schritt 18 (UI-Sounds) der Reihe nach. Gelesen: `AudioEngine` liegt in HE_Scene, der
+   `WidgetManager` in HE_Core, also braucht es eine Senke wie `setScriptEventSink` (verdrahtet in
+   `GameApplication.cpp` ~1057 und `EditorApplication.cpp` ~2013); Hover wechselt bei
+   `WidgetManager.cpp` ~3844, Klick ~5617, Fokus ~4151/5796. Asset-Slot im Designer: `assetSlot(ctx, "Font", …)`.

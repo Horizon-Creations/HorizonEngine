@@ -3989,6 +3989,12 @@ void drawElementAids(ImDrawList* dl, const UIElement& n, const ImVec2& mn,
 		}
 		break;
 	}
+	case UIWidgetType::ContextMenu:
+		// Not there until it is opened, and therefore drawn HERE: a handle the
+		// size of one entry, so it can be found, selected and moved.
+		dl->AddRect(mn, mx, IM_COL32(150, 190, 240, 140));
+		dl->AddText(ImVec2(mn.x + 4.0f, mn.y + 2.0f), IM_COL32(150, 190, 240, 200), "Context Menu");
+		break;
 	case UIWidgetType::NamedSlot:
 	{
 		// A hole with a name on it. Dashed so it reads as "something goes here"
@@ -4856,6 +4862,9 @@ void paletteGlyph(ImDrawList* dl, const ImVec2& c, float size, UIWidgetType t, I
 		box(-0.8f, -0.8f, 0.8f, 0.8f, col); fill(0.45f, -0.6f, 0.65f, 0.1f, col, 0.05f); break;
 	case UIWidgetType::Spacer:
 		line(-0.9f, 0.0f, 0.9f, 0.0f); line(-0.9f, -0.35f, -0.9f, 0.35f); line(0.9f, -0.35f, 0.9f, 0.35f); break;
+	case UIWidgetType::ContextMenu:
+		box(-0.7f, -0.8f, 0.7f, 0.8f, col); line(-0.4f, -0.4f, 0.4f, -0.4f);
+		line(-0.4f, 0.0f, 0.4f, 0.0f); line(-0.4f, 0.4f, 0.4f, 0.4f); break;
 	case UIWidgetType::Separator:
 		line(-0.9f, 0.0f, 0.9f, 0.0f); line(-0.6f, -0.45f, 0.6f, -0.45f, dim); line(-0.6f, 0.45f, 0.6f, 0.45f, dim); break;
 	case UIWidgetType::Splitter:
@@ -7376,7 +7385,8 @@ void render(AppContext& ctx, const std::string& assetPath,
 				               UIWidgetType::Button, UIWidgetType::ProgressBar } },
 				{ "Input",   { UIWidgetType::CheckBox, UIWidgetType::RadioButton, UIWidgetType::Slider,
 				               UIWidgetType::TextInput, UIWidgetType::ComboBox,
-				               UIWidgetType::DatePicker, UIWidgetType::ColorPicker } },
+				               UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
+				               UIWidgetType::ContextMenu } },
 				{ "Layout",  { UIWidgetType::VerticalBox, UIWidgetType::HorizontalBox,
 				               UIWidgetType::WrapBox, UIWidgetType::Grid, UIWidgetType::ScrollBox,
 				               UIWidgetType::Spacer, UIWidgetType::Separator, UIWidgetType::Splitter,

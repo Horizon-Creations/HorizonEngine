@@ -1055,6 +1055,7 @@ namespace widget {
     // handle Set External / Call External take, exactly like addChild's.
     int  listRow(Ctx&, int id, const std::string& listName, int index);
     bool refreshList(Ctx&, int id, const std::string& listName);
+    bool openMenu(Ctx&, int id, const std::string& menuName);
     bool setListSelected(Ctx&, int id, const std::string& listName, int index, bool selected);
     int  listSelected(Ctx&, int id, const std::string& listName);   // -1 = none
     bool scrollListToItem(Ctx&, int id, const std::string& listName, int index);

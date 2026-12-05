@@ -196,6 +196,9 @@ public:
     // filter or an edit of the underlying data is written with: the list never
     // saw the items, so it cannot notice they changed.
     bool refreshList(int widgetId, const std::string& listName);
+    // Opens the ContextMenu element called `menuName` at the pointer. False when
+    // there is none, it has no entries, or it is already open.
+    bool openContextMenu(int widgetId, const std::string& menuName);
     // Selection, by item index. Setting fires OnSelectionChanged when the set
     // actually changes; -1 to select means "clear".
     bool setListSelected(int widgetId, const std::string& listName, int index, bool on);
@@ -1332,6 +1335,9 @@ private:
     // when it is not null. One place, because three keyboard paths ask the same
     // question and each of them getting the cast slightly wrong is three bugs.
     HE::UIComboBox* openDropdown(Instance** owner = nullptr);
+    void pickDropdownOption(int widgetId, int elemId, int index);
+    bool openContextMenuAt(Instance& w, int menuElem, float vpWidth, float vpHeight,
+                           float px, float py);
     // The element of a widget by the name it carries in the designer (0 = none).
     int elementIdByName(int widgetId, const std::string& name) const;
     // The element called `name` inside what a script instance stands for: the

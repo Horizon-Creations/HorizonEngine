@@ -3151,6 +3151,18 @@ namespace
 		HE::uiElementUnitScale(tree, cb, us, vs, canvas);
 		const float rowH  = cb.optionHeight() * vs;
 		const float total = rowH * static_cast<float>(cb.options.size());
+		// A context menu hangs from where it was opened, as wide as the element
+		// is, and is pushed back inside the canvas: opened near the right or
+		// the bottom edge it grows the other way, as every menu does.
+		if (const auto* menu = dynamic_cast<const HE::UIContextMenu*>(&cb))
+		{
+			const float cw = canvas ? canvas->width : tree.canvasWidth;
+			const float ch = canvas ? canvas->height : tree.canvasHeight;
+			HE::UIWidgetRect r{ menu->anchorX, menu->anchorY, box.w, total };
+			if (r.x + r.w > cw) r.x = std::max(0.0f, r.x - r.w);
+			if (r.y + r.h > ch) r.y = std::max(0.0f, r.y - r.h);
+			return r;
+		}
 		// A CARD with a gap, not a lid glued to the box. The box may be a pill,
 		// and a rectangle glued under a pill leaves two notches of background
 		// where its bottom corners curve away — while a card that stands off it
@@ -3541,13 +3553,9 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			// way and therefore happens at the same moment.
 			if (!primaryDown && m_wasDown)
 			{
-				if (over >= 0 && cb->selectedIndex != over)
-				{
-					cb->selectedIndex = over;
-					const ScriptTarget t = scriptTargetFor(*w, cb->id);
-					rt().fireOnSelectionChanged(t.scriptId, t.elem, over);
-				}
+				// Closed first: the handler may open something of its own.
 				popGrab(/*notify=*/false);
+				pickDropdownOption(g.widget, g.elem, over);
 			}
 			// Right-click closes it too — on ITS release, for the same reason.
 			// A menu that one button dismisses and the other does not is a menu
@@ -3640,6 +3648,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 	const bool pressEdge   = primaryDown && !m_wasDown;
 	const bool releaseEdge = !primaryDown && m_wasDown;
 	const bool secondEdge  = secondaryDown && !m_wasSecondaryDown;
+	const bool secondUp    = !secondaryDown && m_wasSecondaryDown;
 	m_wasSecondaryDown = secondaryDown;
 
 	// ── Which scrollbar thumb this press would take ──────────────────────────
@@ -3701,6 +3710,28 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			    return false;
 		    }))
 			rt().fireOnRightClicked(listener.scriptId, listener.elem);
+	}
+
+	// …and when it comes UP over an element that has a ContextMenu placed under
+	// it (or under one of its ancestors), that menu opens at the pointer. On the
+	// release, because the open list closes on a right button's release: opened
+	// on the press, the same click would shut it again.
+	if (secondUp && valid && topW && topHit != 0)
+	{
+		int menuElem = 0;
+		firstAncestorWhere(topW->tree, topHit, [&](const HE::UIElement& e)
+		{
+			for (const auto& c : topW->tree.elements)
+				if (c && c->parentId == e.id && c->type() == HE::UIWidgetType::ContextMenu &&
+				    static_cast<const HE::UIContextMenu&>(*c).openOnRightClick)
+				{ menuElem = c->id; return true; }
+			return false;
+		});
+		if (menuElem != 0 && openContextMenuAt(*topW, menuElem, vpWidth, vpHeight, mouseX, mouseY))
+		{
+			m_pointerOverUI = true;
+			return true;
+		}
 	}
 
 	// ── An armed press that has travelled far enough is a drag ───────────────
@@ -5803,6 +5834,54 @@ bool WidgetManager::hasFocusedTextField() const
 	       HE::uiElementEffectiveVisible(w->tree, *ti);
 }
 
+// The entry of an open list that was chosen, by pointer or by Enter. A combo
+// keeps it and says so only when it changed; a context menu keeps nothing and
+// says so every time — choosing "Copy" twice is two commands.
+void WidgetManager::pickDropdownOption(int widgetId, int elemId, int index)
+{
+	Instance* w = find(widgetId);
+	auto* cb = w ? dynamic_cast<HE::UIComboBox*>(w->tree.find(elemId)) : nullptr;
+	if (!cb || index < 0 || index >= static_cast<int>(cb->options.size())) return;
+	const bool menu = cb->type() == HE::UIWidgetType::ContextMenu;
+	if (!menu && cb->selectedIndex == index) return;
+	if (!menu) cb->selectedIndex = index;
+	const ScriptTarget t = scriptTargetFor(*w, cb->id);
+	rt().fireOnSelectionChanged(t.scriptId, t.elem, index);
+}
+
+// Hangs `menuElem`'s card at a point of the viewport (pixels). The same grab a
+// ComboBox's list takes, so everything that closes one closes the other.
+bool WidgetManager::openContextMenuAt(Instance& w, int menuElem, float vpWidth, float vpHeight,
+                                      float px, float py)
+{
+	auto* menu = dynamic_cast<HE::UIContextMenu*>(w.tree.find(menuElem));
+	if (!menu || menu->open || menu->options.empty()) return false;
+	if (!HE::uiElementEffectiveEnabled(w.tree, *menu) || !HE::uiElementEffectiveVisible(w.tree, *menu))
+		return false;
+	const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId, vpWidth, vpHeight);
+	if (canvas.scaleX <= 0.0f || canvas.scaleY <= 0.0f) return false;
+	menu->anchorX = px / canvas.scaleX;
+	menu->anchorY = py / canvas.scaleY;
+	menu->open = true;
+	menu->hoverIndex = -1;
+	Grab g;
+	g.kind = Grab::Kind::Dropdown;
+	g.widget = w.id;
+	g.elem   = menuElem;
+	g.prevFocusWidget = m_focusWidget;
+	if (const Instance* pf = find(m_focusWidget)) g.prevFocusElem = pf->focusedElem;
+	m_grabs.push_back(g);
+	m_visualDirty = true;
+	return true;
+}
+
+bool WidgetManager::openContextMenu(int widgetId, const std::string& menuName)
+{
+	Instance* w = find(widgetId);
+	const int elem = w ? elementIdByName(widgetId, menuName) : 0;
+	return elem != 0 && openContextMenuAt(*w, elem, m_lastViewportW, m_lastViewportH, m_pointerX, m_pointerY);
+}
+
 bool WidgetManager::hasOpenDropdown() const
 {
 	return !m_grabs.empty() && m_grabs.back().kind == Grab::Kind::Dropdown;
@@ -5830,14 +5909,9 @@ bool WidgetManager::activateFocused()
 	if (Instance* dw = nullptr; HE::UIComboBox* cb = openDropdown(&dw))
 	{
 		const int pick = cb->hoverIndex;
-		if (pick >= 0 && pick < static_cast<int>(cb->options.size()) &&
-		    cb->selectedIndex != pick)
-		{
-			cb->selectedIndex = pick;
-			const ScriptTarget t = scriptTargetFor(*dw, cb->id);
-			rt().fireOnSelectionChanged(t.scriptId, t.elem, pick);
-		}
+		const int wid = dw->id, elem = cb->id;
 		popGrab(/*notify=*/false);
+		pickDropdownOption(wid, elem, pick);
 		return true;
 	}
 

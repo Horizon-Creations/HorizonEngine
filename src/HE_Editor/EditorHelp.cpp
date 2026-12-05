@@ -7167,6 +7167,17 @@ namespace
 	  "Nothing, with a size. It draws no pixel and takes no click; all it does is "
 	  "occupy its slot, which in a box is what pushes everything after it along.",
 	  "", "ui#elements" },
+	{ "UI Palette/ContextMenu", "",
+	  "A menu that opens at the pointer. Put it UNDER the element it belongs "
+	  "to: a right-click on that element, or on anything inside it, opens the "
+	  "menu. It draws nothing until then. The entries are its Options; a pick "
+	  "fires On Selection Changed with the entry's index. Its Width is the "
+	  "menu's width. A graph opens it with Open Menu.",
+	  "", "ui#elements" },
+	{ "UI Widget/Open On Right Click", "",
+	  "On: a right-click on the menu's parent element opens it. Off: only a "
+	  "graph or script does (Open Menu), for a menu behind a button.",
+	  "", "ui#designer" },
 	{ "UI Palette/Separator", "",
 	  "A dividing line through the middle of its rect: horizontal, or Vertical "
 	  "for one between the items of a row. In a layout box it spans the box on "
