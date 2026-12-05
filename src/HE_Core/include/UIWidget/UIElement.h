@@ -694,6 +694,32 @@ public:
         if (!key.empty()) textKeys.emplace_back(prop, key);
     }
 
+    // ── Bound to a variable of the widget's graph ────────────────────────────
+    // The third of the same kind: property name → variable name, and while the
+    // widget runs the WidgetManager writes the variable's value into the
+    // ordinary property every tick. "This bar shows Health" is then a line in
+    // the designer and not a Tick node with a Set Property behind it. What the
+    // property holds in the file is what the designer shows and what the widget
+    // starts with. Same consequence as the other two: a script that writes the
+    // property itself is overwritten by the next tick.
+    std::vector<std::pair<std::string, std::string>> varBindings;
+    const std::string& varBindingFor(const std::string& prop) const
+    {
+        static const std::string none;
+        for (const auto& [p, v] : varBindings) if (p == prop) return v;
+        return none;
+    }
+    void setVarBinding(const std::string& prop, const std::string& var)
+    {
+        for (auto it = varBindings.begin(); it != varBindings.end(); ++it)
+            if (it->first == prop)
+            {
+                if (var.empty()) varBindings.erase(it); else it->second = var;
+                return;
+            }
+        if (!var.empty()) varBindings.emplace_back(prop, var);
+    }
+
     // ── Bound to the theme, the other way round ─────────────────────────────
     // A role binding decides ONE value. This decides the element's whole look:
     // it says "I am a Button, dress me like the theme's buttons", which is the
@@ -1115,6 +1141,7 @@ protected:
         dst.gradientShape = gradientShape;
         dst.themeRoles = themeRoles;
         dst.textKeys = textKeys;
+        dst.varBindings = varBindings;
         dst.themeStyled = themeStyled; dst.themeStyle = themeStyle;
         dst.themeTag = themeTag;
         dst.shadow = shadow; dst.shadowColor = shadowColor;

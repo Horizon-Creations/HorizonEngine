@@ -2830,6 +2830,63 @@ void drawDetails(State& st, AppContext& ctx)
 		if (EditorWidgets::checkbox("Takes Pointer", &n->takesPointer)) committed = true;
 	}
 
+	// A property fed by a variable of this widget's graph, or offered to the
+	// page that embeds the widget as a parameter — both without a node.
+	if (DetailSection bindSection("Bindings", false); bindSection.open)
+	{
+		HE::Ed::Help::Scope helpScope("UI Widget Bindings");
+		std::string unbind;
+		for (const auto& [prop, var] : n->varBindings)
+		{
+			ImGui::PushID(prop.c_str());
+			ImGui::Text("%s  =  variable %s", prop.c_str(), var.c_str());
+			ImGui::SameLine();
+			if (EditorWidgets::smallButton("Remove")) unbind = prop;
+			ImGui::PopID();
+		}
+		if (!unbind.empty()) { n->setVarBinding(unbind, ""); committed = true; }
+		// Shown, not edited: a parameter belongs to the widget and is renamed
+		// and removed in its Parameters list.
+		for (const HE::UIWidgetParam& p : st.tree.params)
+			if (p.elementId == n->id)
+				ImGui::TextDisabled("%s  =  parameter %s", p.property.c_str(), p.name.c_str());
+
+		if (EditorWidgets::button("Add Binding")) ImGui::OpenPopup("##addbind");
+		if (ImGui::BeginPopup("##addbind"))
+		{
+			for (const UIPropDesc& pd : n->allProperties())
+			{
+				// A list has no single value to bind, and a property that names
+				// an asset is resolved when it is set, not every frame.
+				if (pd.type == UIPropType::StringList || HE::uiPropChangesAssets(pd.name)) continue;
+				if (!ImGui::BeginMenu(pd.name.c_str())) continue;
+				for (const HorizonCode::Variable& v : st.graph.variables)
+				{
+					HorizonCode::Value probe; probe.type = v.type; probe.isArray = v.isArray;
+					HE::UIPropValue ignored;
+					if (!uiPropFromScriptValue(probe, pd.type, ignored)) continue;
+					if (ImGui::MenuItem(v.name.c_str(), nullptr, n->varBindingFor(pd.name) == v.name))
+					{ n->setVarBinding(pd.name, v.name); committed = true; }
+				}
+				ImGui::Separator();
+				if (EditorWidgets::menuItem("New Parameter"))
+				{
+					// Named after the property, numbered until it is free.
+					std::string name = pd.name;
+					for (int k = 2; std::any_of(st.tree.params.begin(), st.tree.params.end(),
+					         [&](const HE::UIWidgetParam& p) { return p.name == name; }); ++k)
+						name = pd.name + " " + std::to_string(k);
+					st.tree.params.push_back({ name, n->id, pd.name, {} });
+					committed = true;
+				}
+				ImGui::EndMenu();
+			}
+			ImGui::EndPopup();
+		}
+		if (st.graph.variables.empty())
+			ImGui::TextDisabled("This widget's graph has no variables yet.");
+	}
+
 	// Pointer interaction: hit-testability + the cursor shown on hover. Folded,
 	// like Surface: the defaults are what almost every element wants.
 	if (DetailSection interactionSection("Interaction", false); interactionSection.open)

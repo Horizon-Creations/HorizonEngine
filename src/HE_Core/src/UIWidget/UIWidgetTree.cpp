@@ -2411,6 +2411,12 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         for (const auto& [prop, key] : e.textKeys) keys[prop] = key;
         o["textKeys"] = std::move(keys);
     }
+    if (!e.varBindings.empty())
+    {
+        nlohmann::json vars = nlohmann::json::object();
+        for (const auto& [prop, var] : e.varBindings) vars[prop] = var;
+        o["varBindings"] = std::move(vars);
+    }
     // Only when switched ON, like everything else optional here — so a widget
     // authored before styles existed still saves byte-identically. That the key
     // then cannot tell "predates styles" from "switched off" is fine: both mean
@@ -2555,6 +2561,10 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
         for (auto it = keys->begin(); it != keys->end(); ++it)
             if (it.value().is_string())
                 e->setTextKey(it.key(), it.value().get<std::string>());
+    if (const auto vars = o.find("varBindings"); vars != o.end() && vars->is_object())
+        for (auto it = vars->begin(); it != vars->end(); ++it)
+            if (it.value().is_string())
+                e->setVarBinding(it.key(), it.value().get<std::string>());
     // Missing means FALSE here, against the field's own default of true: an
     // element that predates styles kept the colours somebody typed into it, and
     // opening that widget must not repaint it. New elements are constructed, not

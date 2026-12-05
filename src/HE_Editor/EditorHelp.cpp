@@ -8067,6 +8067,24 @@ namespace
 	  "a tint, a scale, a shift, a glow, a sheen, a fade to grey. No material and "
 	  "no graph needed; the engine builds the shader for the ones that need one.",
 	  "", "ui#widgets" },
+	{ "UI Widget/Bindings", "",
+	  "Properties of this element that follow something else: a variable of "
+	  "this widget's graph (written into the property every frame while the "
+	  "widget runs) or a parameter the page embedding the widget sets. No "
+	  "node needed for either.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/Add Binding", "",
+	  "Pick a property, then a variable of this widget's graph whose type "
+	  "fits, or make the property a new parameter. A number, a switch or a "
+	  "text can feed a text property; numbers feed numbers; a colour a colour.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/New Parameter", "",
+	  "Offers this property to pages that embed the widget, under the "
+	  "property's name. Rename or remove it in the canvas's Parameters list.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/Remove", "",
+	  "Unbinds the property; it keeps the value it holds here.",
+	  "", "ui#widgets" },
 	{ "UI Widget Effects/State", "",
 	  "Which state's effects are listed below. The canvas shows the selection in "
 	  "that state while you edit (the toolbar's State preview follows).",
@@ -11553,6 +11571,7 @@ namespace
 		{ "UI Theme Preview/", "editor-ui", "UI Designer", "Previewing a theme" },
 		{ "UI State Preview/", "editor-ui", "UI Designer", "Previewing a state" },
 		{ "UI Widget Effects/", "editor-ui", "UI Designer", "State effects" },
+		{ "UI Widget Bindings/", "editor-ui", "UI Designer", "Bindings" },
 		{ "UI Align/",       "editor-ui", "UI Designer", "Lining widgets up" },
 		{ "UI Timeline/",    "editor-ui", "UI Designer", "The timeline" },
 		{ "UI Graph Node/",  "editor-ui", "UI Designer", "Nodes in the graph" },

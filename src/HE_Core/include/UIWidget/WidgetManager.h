@@ -1536,3 +1536,12 @@ private:
     // the same event with a different answer.
     void finishDrag(bool accepted, Instance* targetW, int targetElem);
 };
+
+// ── A graph variable's value as a property's (UIElement::varBindings) ────────
+// Numbers go to numbers either way round, a colour to a colour, and anything
+// that is one number, a switch or a text goes to a String — "Score: 12" is the
+// binding everybody wants first. False when the two do not go together; `out`
+// is then untouched. The designer asks with a default-constructed Value of the
+// variable's type to decide which variables to offer for a property.
+HE_API bool uiPropFromScriptValue(const HorizonCode::Value& v, HE::UIPropType want,
+                                  HE::UIPropValue& out);

@@ -11837,6 +11837,76 @@ TEST_CASE("UI sounds: hover, click and focus each hand their asset to the sink, 
     for (const std::string& s : heard) CHECK(s.back() != 'b');
 }
 
+TEST_CASE("Variable bindings: a bound property follows the graph's variable every tick, with no node")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    const int label = t.add(HE::UIWidgetType::Text);
+    const int bar   = t.add(HE::UIWidgetType::ProgressBar);
+    t.find(label)->setProp("Text", HE::UIPropValue::ofString("authored"));
+    t.find(label)->setVarBinding("Text", "Score");
+    t.find(label)->setVarBinding("Color", "Tint");
+    t.find(bar)->setVarBinding("Value", "Health");
+    t.find(bar)->setVarBinding("Visible", "Score");      // a number is not a switch: ignored
+    // Nothing bound, nothing in the file; bound, it comes back.
+    {
+        HE::UIWidgetTree plain; plain.add(HE::UIWidgetType::Text);
+        CHECK(HE::uiWidgetTreeToJson(plain).find("varBindings") == std::string::npos);
+        HE::UIWidgetTree back;
+        REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+        CHECK(back.find(label)->varBindingFor("Text") == "Score");
+        CHECK(back.find(bar)->varBindingFor("Value") == "Health");
+        back.find(bar)->setVarBinding("Value", "");
+        CHECK(back.find(bar)->varBindingFor("Value").empty());
+    }
+    HorizonCode::Graph g;
+    auto var = [&](const char* name, PinType type)
+    { HorizonCode::Variable v; v.name = name; v.type = type; g.variables.push_back(v); };
+    var("Score", PinType::Int); var("Health", PinType::Float); var("Tint", PinType::Color);
+    registerWidget(cm, t, &g);
+
+    HorizonCode::Runtime rt;
+    WidgetManager wm;
+    wm.setRuntime(&rt);
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    const auto inst = static_cast<HorizonCode::InstanceId>(id);
+    auto text = [&] { return wm.tree(id)->find(label)->getProp("Text").s; };
+
+    // Until the first tick it shows what was authored.
+    CHECK(text() == "authored");
+    HorizonCode::Value score; score.type = PinType::Int; score.i = 12;
+    HorizonCode::Value health; health.type = PinType::Float; health.f = 0.25f;
+    HorizonCode::Value tint; tint.type = PinType::Color; tint.col = { 1.0f, 0.0f, 0.0f, 1.0f };
+    rt.setVariable(inst, "Score", score);
+    rt.setVariable(inst, "Health", health);
+    rt.setVariable(inst, "Tint", tint);
+    wm.tick(0.016f);
+    CHECK(text() == "12");                                // a whole number, no tail
+    CHECK(wm.tree(id)->find(bar)->getProp("Value").f == doctest::Approx(0.25f));
+    CHECK(wm.tree(id)->find(label)->getProp("Color").col == glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    CHECK(wm.tree(id)->find(bar)->visible);
+
+    score.i = 13;
+    rt.setVariable(inst, "Score", score);
+    wm.tick(0.016f);
+    CHECK(text() == "13");
+
+    // What goes with what.
+    HE::UIPropValue out;
+    HorizonCode::Value f; f.type = PinType::Float; f.f = 1.5f;
+    CHECK(uiPropFromScriptValue(f, HE::UIPropType::String, out));
+    CHECK(out.s == "1.5");
+    CHECK(uiPropFromScriptValue(f, HE::UIPropType::Int, out));
+    CHECK(out.i == 2);
+    CHECK_FALSE(uiPropFromScriptValue(f, HE::UIPropType::Bool, out));
+    CHECK_FALSE(uiPropFromScriptValue(f, HE::UIPropType::Color, out));
+    f.isArray = true;
+    CHECK_FALSE(uiPropFromScriptValue(f, HE::UIPropType::Float, out));
+}
+
 TEST_CASE("SafeArea: its children stay out of the device's insets and the Overscan, the larger winning per edge")
 {
     TempWidgetDir dir;

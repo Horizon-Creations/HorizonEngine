@@ -293,9 +293,22 @@ verifiziert: kein Lauf auf einem Bildschirm mit Kerbe (dieser Mac meldet im Fens
 Viewport bekommt keine Insets (ein ImGui-Bereich hat keine Kerbe); Nebenfenster nutzen die des Hauptfensters.
 Von mir entschieden, umkehrbar: kein Schalter je Kante.
 
+**Nachtrag Schritt 21:** `UIElement::varBindings` (Property → Variablenname, drittes Geschwister von
+`themeRoles`/`textKeys`; JSON `varBindings` nur wenn gesetzt). Am Ende von `WidgetManager::tick` (nach den
+Tick-Skripten, also im selben Frame sichtbar) schreibt der Manager für jedes gebundene Element
+`rt().getVariable(scriptId, name)` in die Property; Elemente eines eingebetteten Widgets lesen die Variablen
+IHRES Graphen (innerster Embed). Umrechnung in `uiPropFromScriptValue` (`WidgetManager.h` unten): Zahl↔Zahl,
+Bool→Bool, Vec2→Vec2, Color/Vec4→Color, Zahl/Bool/String→String (Int ohne Nachkommastellen, sonst `%.6g`).
+Designer: Abschnitt „Bindings" am Element (Liste, Remove, „Add Binding" → Property → passende Variablen des
+Graphen oder „New Parameter", das einen `UIWidgetParam` mit dem Property-Namen anlegt; vorhandene Parameter des
+Elements werden angezeigt). Verifiziert: Test „Variable bindings: a bound property follows…", `ctest` 419/419,
+Audit 1359/1359. Nicht verifiziert: der Abschnitt wurde nicht am Bildschirm gesehen (Schritt 25); kein Lauf
+mit kompiliertem Graph (`getVariable` ist der gemeinsame Weg beider Backends). Bekannte Grenze, im Code als
+`shortcut:` vermerkt: eine Bindung an eine umbenannte Variable zeigt 0. Von mir entschieden, umkehrbar: nur
+eine Richtung (Variable → Property), keine Formatvorlage („Score: {0}"), keine Asset-Properties und Listen.
+
 **Nächste Schritte:**
-1. hive_steps 342 ab Schritt 21 (Bindung ohne Graph) der Reihe nach. Gelesen: das Muster steht in
-   `UIElement::textKeys` (Property → Schlüssel, `UIElement.h` ~680; JSON `UIWidgetTree.cpp` ~2408/2554).
-   Widget-Variablen liefert `rt().variablesOf(scriptId)`; die Deklarationen stehen in
-   `HorizonCode::Graph::variables`. Der Knopf an der Property-Zeile hat ein Vorbild in
-   `drawThemeRoleButton` (`UIEditorPanel.cpp` ~1287); Parameter sind `UIWidgetTree::params`.
+1. hive_steps 342 ab Schritt 22 (Fokus-Hilfe) der Reihe nach. Gelesen: die Richtungswahl steht am Ende von
+   `WidgetManager::navigate` (`WidgetManager.cpp` ~6240–6295, Kosten = along + 2·lateral); sie gehört in
+   eine Funktion, die auch der Designer für die Pfeile ruft. Start-Fokus gibt es nicht: `showWidget`
+   (`WidgetManager.cpp` ~2275) setzt nur `visible`.

@@ -3062,6 +3062,67 @@ void WidgetManager::tick(float dt)
 		for (const Instance::Embed& em : w->embeds) scripts.push_back(em.scriptId);
 		for (const HorizonCode::InstanceId sid : scripts) rt().fireTick(sid, dt);
 	}
+
+	// ── Variable bindings (UIElement::varBindings) ───────────────────────────
+	// After the scripts, so what a Tick just computed is on screen this frame.
+	for (auto& w : m_instances)
+	{
+		if (w.scriptId == 0) continue;
+		for (const auto& ep : w.tree.elements)
+		{
+			if (!ep || ep->varBindings.empty()) continue;
+			// An embedded widget's elements are bound to ITS graph's variables:
+			// the innermost embed whose id range holds this element.
+			HorizonCode::InstanceId sid = w.scriptId;
+			int innermost = -1;
+			for (const Instance::Embed& em : w.embeds)
+				if (ep->id > em.idOffset && ep->id <= em.idMax && em.idOffset > innermost)
+				{ innermost = em.idOffset; sid = em.scriptId; }
+			for (const auto& [prop, var] : ep->varBindings)
+			{
+				const HE::UIPropValue cur = ep->getPropAny(prop);
+				HE::UIPropValue v;
+				// shortcut: an undeclared name reads as Float 0 (Runtime::getVariable),
+				// so a binding left behind by a renamed variable shows 0; check
+				// variablesSnapshot here if that ever confuses anybody.
+				if (!uiPropFromScriptValue(rt().getVariable(sid, var), cur.type, v)) continue;
+				if (v.f == cur.f && v.i == cur.i && v.b == cur.b && v.s == cur.s &&
+				    v.v2 == cur.v2 && v.col == cur.col) continue;
+				ep->setPropAny(prop, v);
+				m_visualDirty = true;
+			}
+		}
+	}
+}
+
+bool uiPropFromScriptValue(const HorizonCode::Value& v, HE::UIPropType want, HE::UIPropValue& out)
+{
+	using P = HorizonCode::PinType;
+	if (v.isArray) return false;
+	const bool number = v.type == P::Float || v.type == P::Int || v.type == P::Double;
+	const double n = v.type == P::Int ? v.i : v.type == P::Double ? v.d : v.f;
+	switch (want)
+	{
+	case HE::UIPropType::Float:  if (!number) return false; out = HE::UIPropValue::ofFloat(static_cast<float>(n)); return true;
+	case HE::UIPropType::Int:    if (!number) return false; out = HE::UIPropValue::ofInt(static_cast<int>(std::lround(n))); return true;
+	case HE::UIPropType::Bool:   if (v.type != P::Bool) return false; out = HE::UIPropValue::ofBool(v.b); return true;
+	case HE::UIPropType::Vec2:   if (v.type != P::Vec2) return false; out = HE::UIPropValue::ofVec2(v.v2); return true;
+	case HE::UIPropType::Color:
+		if (v.type != P::Color && v.type != P::Vec4) return false;
+		out = HE::UIPropValue::ofColor(v.type == P::Color ? v.col : v.v4); return true;
+	case HE::UIPropType::String:
+	{
+		if (v.type == P::String) { out = HE::UIPropValue::ofString(v.s); return true; }
+		if (v.type == P::Bool)   { out = HE::UIPropValue::ofString(v.b ? "true" : "false"); return true; }
+		if (!number) return false;
+		// A whole number without a tail, anything else as short as it reads.
+		char buf[32];
+		if (v.type == P::Int) std::snprintf(buf, sizeof buf, "%d", v.i);
+		else                  std::snprintf(buf, sizeof buf, "%.6g", n);
+		out = HE::UIPropValue::ofString(buf); return true;
+	}
+	default: return false;
+	}
 }
 
 namespace
