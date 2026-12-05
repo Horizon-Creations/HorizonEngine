@@ -2826,8 +2826,12 @@ void drawDetails(State& st, AppContext& ctx)
 		// …but open once there IS one: its parameters are rows to work with.
 		if (DetailSection materialSection("Material", !n->material.empty()); materialSection.open)
 		{
+			const std::string materialBefore = n->material;
 			committed |= assetSlot(ctx, "Material", n->material,
 			                       HE::AssetType::Material, "mat", &isUiDomainMaterial);
+			// Another material: the old one's values would silently land on
+			// parameters of the same name.
+			if (n->material != materialBefore) n->materialParams.clear();
 			ImGui::TextDisabled("Only User Interface materials are offered here.");
 			if (!n->material.empty() && !isUiDomainMaterial(ctx, n->material))
 				ImGui::TextColored(ImVec4(0.86f, 0.48f, 0.12f, 1.0f),

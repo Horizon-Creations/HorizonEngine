@@ -21037,12 +21037,13 @@ TEST_CASE("Material parameters on an element: applied when the widget is created
     CHECK(v[0] == doctest::Approx(0.1f));
     CHECK(cm.getMaterial(mA)->customShaderFragGlsl == cm.getMaterial(masterId)->customShaderFragGlsl);
 
-    // The material edited afterwards: what the element did not set follows,
+    // A script sets parameters on the material while the game runs: what the
+    // element did not set follows with the next tick (nobody syncs by hand),
     // what it set stays.
     const float speed[4] = { 8.0f, 0.0f, 0.0f, 0.0f }, glow[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
     REQUIRE(cm.setMaterialParam(masterId, "Speed", speed, 4));
     REQUIRE(cm.setMaterialParam(masterId, "Glow", glow, 4));
-    cm.syncMaterialInstancesOf(matPath);
+    wm.tick(0.016f);
     REQUIRE(cm.getMaterialParam(mA, "Speed", v));
     CHECK(v[0] == doctest::Approx(8.0f));
     REQUIRE(cm.getMaterialParam(mA, "Glow", v));

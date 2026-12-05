@@ -11012,6 +11012,14 @@ void EditorApplication::dumpFrameHeadless()
 			g.connect(m, 0, o, kBase);
 			materialTile(g, 0);
 		}
+		// Row 3: tile 11's material twice more, each element with its own Tint
+		// (UIElement::materialParams) — red, green; the tile above keeps the material's.
+		for (int k = 0; k < 2; ++k)
+		{
+			HE::UIElement& e = panel(60.0f + k * 300.0f, 590.0f, 240.0f, 110.0f, { 1.0f, 1.0f, 1.0f, 1.0f });
+			e.material = "__matWitness11.hasset";
+			e.materialParams = { { "Tint", { k == 0 ? 1.0f : 0.1f, k == 0 ? 0.1f : 1.0f, 0.1f, 1.0f } } };
+		}
 
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;

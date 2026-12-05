@@ -258,6 +258,42 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 	return b;
 }
 
+// The in-memory material instances that hold an element's own parameter values
+// (resolveElementAssets) all live under this path.
+static const std::string kUiParamInstancePrefix = "mem://ui-material-params/";
+
+// A parameter the element does NOT set stays the material's: a script that
+// changes it on the material at runtime (setMaterialParam) must still reach an
+// element that fixed some other parameter. Nothing tells an instance that its
+// parent's values moved, so the widget tick copies them. True when one changed.
+static bool followMaterialOfParamInstance(ContentManager& content, HE::UUID id)
+{
+	MaterialAsset* inst = content.getMaterialMutable(id);
+	if (!inst || inst->path.compare(0, kUiParamInstancePrefix.size(), kUiParamInstancePrefix) != 0) return false;
+	const MaterialAsset* parent = content.getMaterial(content.idForPath(inst->parentMaterialPath));
+	if (!parent) return false;
+	// The parent was regenerated (other parameters, other shader): the full sync.
+	if (parent->graphParamNames != inst->graphParamNames
+	    || parent->shaderParamData.size() != inst->shaderParamData.size())
+	{
+		content.syncMaterialInstance(id);
+		return true;
+	}
+	bool changed = false;
+	for (size_t i = 0; i < inst->graphParamNames.size() && i * 4 + 3 < inst->shaderParamData.size(); ++i)
+	{
+		const auto& own = inst->instanceOverriddenParams;
+		if (std::find(own.begin(), own.end(), inst->graphParamNames[i]) != own.end()) continue;
+		for (size_t k = i * 4; k < i * 4 + 4; ++k)
+			if (inst->shaderParamData[k] != parent->shaderParamData[k])
+			{
+				inst->shaderParamData[k] = parent->shaderParamData[k];
+				changed = true;
+			}
+	}
+	return changed;
+}
+
 void WidgetManager::refreshElementAssets(Instance& w, HE::UIElement& e)
 {
 	if (!m_content) return;
@@ -332,7 +368,7 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 			key += '|'; key += p->name;
 			key.append(reinterpret_cast<const char*>(p->value), sizeof(p->value));
 		}
-		const std::string path = "mem://ui-material-params/" + std::to_string(std::hash<std::string>{}(key))
+		const std::string path = kUiParamInstancePrefix + std::to_string(std::hash<std::string>{}(key))
 		                       + "-" + std::to_string(key.size());
 		if (const HE::UUID known = content.idForPath(path); known != HE::UUID{}) return known;
 		MaterialAsset a;
@@ -2819,6 +2855,12 @@ void WidgetManager::tick(float dt)
 				auto& t = static_cast<HE::UIToast&>(*ep);
 				if (!t.shown.empty()) { t.advance(dt); m_visualDirty = true; }
 			}
+
+	// ── Element parameter instances follow their material ────────────────────
+	if (m_content)
+		for (auto& w : m_instances)
+			for (const auto& [elemId, materialId] : w.materials)
+				if (followMaterialOfParamInstance(*m_content, materialId)) m_visualDirty = true;
 
 	// ── Authored clips ───────────────────────────────────────────────────────
 	// Before the single-property ones, so that a tween started DURING a clip

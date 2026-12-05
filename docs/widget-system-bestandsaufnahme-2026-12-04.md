@@ -517,11 +517,18 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Details → Material → „Parameters (this element)" (`drawMaterialParams` in `UIEditorPanel.cpp`), eine
    Zeile je Graph-Parameter, „Use Material's Value" nimmt die Überschreibung zurück. Bild:
    `docs/images/widget-342-designer-material-params.png`.
-   Geprüft: `test_ui_widgets` (letzter Fall) und der Designer-Shot-Test, `ctest -j4` 419/419, Hilfe-Audit 0.
-   Nicht geprüft: von Hand im laufenden Editor, echtes Graph-Material mit UI-Shader auf Metal, gepacktes
-   Spiel, GL/D3D/Vulkan. Grenzen: Instanzen werden nie freigegeben (ein Slider-Zug im Designer hinterlässt
-   eine je Schritt, bis der Editor schließt; `shortcut:`-Kommentar an der Stelle); ein `setMaterialParam`
-   auf das geteilte Material ändert einen vom Element überschriebenen Parameter nicht mehr.
+   Ein Parameter, den das Element NICHT setzt, bleibt der des Materials, auch zur Laufzeit:
+   `WidgetManager::tick` kopiert ihn je Frame vom Material in die Instanz (`followMaterialOfParamInstance`),
+   ein `setMaterialParam` auf das Material kommt also weiter an. Ein anderes Material im Designer wählen
+   leert die Werte des Elements.
+   Geprüft: `test_ui_widgets` (letzter Fall, inkl. Laufzeit-Änderung ohne Sync von Hand), Designer-Shot-Test,
+   `ctest -j4` 419/419, Hilfe-Audit 0, Bild auf Metal: `he_shot.py … UITEST=materials RHI=Metal TOD=0.5
+   COVERAGE=0 CLOUDMODE=0`, unterste Reihe = Material von Kachel 11 mit rotem und grünem „Tint" am Element
+   (`docs/images/widget-342-material-params-metal.png`).
+   Nicht geprüft: von Hand im laufenden Editor, gepacktes Spiel, GL/D3D/Vulkan (kein Backend-Code geändert).
+   Grenzen: Instanzen werden nie freigegeben (ein Slider-Zug im Designer hinterlässt eine je Schritt, bis
+   der Editor schließt; `shortcut:`-Kommentar an der Stelle); ein vom Element gesetzter Parameter lässt
+   sich über das Material nicht mehr ändern (gewollt: er ist statisch).
 6. Designer-Bedienung, nur gesichtet (nichts gebaut): es fehlen Pfeiltasten-Schubsen der Auswahl,
    „Wrap in <Container>", Rechtsklick-Menü auf der Leinwand (rechte Taste schwenkt), Ausblenden/Sperren je
    Hierarchie-Zeile, Suche in der Hierarchie, Elementtyp ändern, Ausprobieren ohne Play. Vorschlag an den
