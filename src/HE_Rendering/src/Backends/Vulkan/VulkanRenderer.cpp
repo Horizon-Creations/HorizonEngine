@@ -21278,9 +21278,10 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRen
         for (uint32_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
             wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texPII[k]);   // heTexP0..3
         wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &uiBI,    nullptr);   // HeUI
-        // heBackdrop. White where there is no snapshot: a material that reads none, and the swapchain's own pass.
+        // heBackdrop. White for a material that reads none and before the first snapshot.
         // shortcut: the inline swapchain pass (no viewport image) clears on begin and cannot be interrupted, a
-        // frosted material is unblurred white there; it needs a loading twin of m_renderPass if that path ever shows UI.
+        // frosted material reads white or the last viewport snapshot there; it needs a loading twin of m_renderPass
+        // if that path ever shows UI.
         const VkDescriptorImageInfo backdropII{ m_uiBackdropSampler, m_uiBackdropView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         wr(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,
            wantsBackdrop && m_uiBackdropView && m_uiBackdropSampler ? &backdropII : &whiteClamp);

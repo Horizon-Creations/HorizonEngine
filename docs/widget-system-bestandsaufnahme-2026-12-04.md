@@ -743,6 +743,12 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     beginnt den Pass neu (`m_uiViewportRP` lädt). Veraltet nach jedem Quad wie in GL. Geprüft: `materials`
     auf Vulkan neben Metal gleich, auch die Glas-Kachel; Khronos-Schicht ohne VUID; `ui_material` und
     `ui_image` bestehen; `ctest -j4` 419/419.
+    `ui_material` prüft die Glas-Kachel jetzt mit (Farbprobe `glass`).
+    Nicht geprüft: der Aufruf in der Spiel-Kette (`VulkanRenderer.cpp`, zweiter `runUIPass` mit
+    `m_uiViewportFB`), kein Bild hat ihn durchlaufen; alle Aufnahmen kamen aus dem Editor-Viewport.
     Offen (`shortcut:` im Code): der Inline-Pass direkt in die Swapchain (ohne Viewport-Bild) löscht beim
-    Beginn und lässt sich nicht unterbrechen, dort bleibt heBackdrop weiß. Der DLSS-G-UI-Puffer nimmt den
-    Schnappschuss des Hauptpasses.
+    Beginn und lässt sich nicht unterbrechen, dort liest heBackdrop weiß oder den letzten
+    Viewport-Schnappschuss. Der DLSS-G-UI-Puffer nimmt den Schnappschuss des Hauptpasses.
+    D3D11/D3D12: der Backdrop ist Schritt 27 (Id 2035, Vorbild `snapshotBackdrop`, Commit `6a74fde4a`).
+    Für Schritt 26 heißt das: die Glas-Kachel bleibt auf D3D weiß und die Farbprobe `glass` von
+    `ui_material` schlägt dort fehl, bis Schritt 27 fertig ist; alle anderen Kacheln müssen stimmen.

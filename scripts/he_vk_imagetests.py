@@ -495,6 +495,9 @@ CASES = {
         "pairs": [],
         "probes": {"materials": [("red TR", 0.21875, 0.132, "r"), ("green BL", 0.0586, 0.25, "g"),
                                  ("blue check", 0.328, 0.1236, "b")]},
+        # The frosted tile (x 360..600, y 420..530): the blurred stripes behind it.
+        # Without the backdrop snapshot the tile is the white default.
+        "colors": {"materials": [("glass", 0.375, 0.66, (163, 164, 167))]},
     },
 }
 
