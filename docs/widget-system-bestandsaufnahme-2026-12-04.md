@@ -502,7 +502,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    are pages…" (`tests/test_ui_widgets.cpp`), Designer gegen Laufzeit-Quads in „ui shot: widget designer
    — a Carousel shows its arrows and dots…". Nicht geprüft: alle drei im laufenden Editor/Spiel von Hand,
    Wischen mit echtem Touch (nur Maus-Zeiger), Karussell in einer Welt-Plakette, ScrollBox in einer
-   Karussell-Seite (Wischen gegen Scrollen). Aufgefallen, nicht angefasst: die Tab Box meldet in
+   Karussell-Seite (Wischen gegen Scrollen). (Behoben in Punkt 8:) die Tab Box meldete in
    `events()` „OnTabChanged", gefeuert wird aber `OnValueChanged` (`WidgetManager.cpp`, Tab-Zweig beim
    Druck); ein Graph-Event-Node „OnTabChanged" käme demnach nie an (aus dem Code gelesen, kein Test).
 4. Pivot-Marker im Designer, erledigt: weißer Ring mit Punkt am Pivot des gewählten Elements
@@ -556,7 +556,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    `PlatformImeData.WantTextInput` wie `CppClassEditorPanel.cpp:259`, `imgui_impl_sdl3.cpp:231` startet
    darauf die Texteingabe; gelesen, nicht gelaufen); Graph-Lauf in Try nur über die bestehende Sandbox
    abgedeckt, kein eigener Test.
-   Grenzen von Try: rechte Taste schwenkt weiter (Kontextmenü-Elemente nicht ausprobierbar), der
+   Grenzen von Try (Stand vor Punkt 8, dort behoben): rechte Taste schwenkt weiter (Kontextmenü-Elemente nicht ausprobierbar), der
    Maus-Cursor der Elemente wird nicht übernommen. Eine Scroll Box mit überlaufendem Inhalt zeigt ihren
    Scrollbalken nur in Try, die Entwurfsansicht zeichnet keinen (im Test gesehen, so gelassen).
    Nachtrag Try: der Zeiger nimmt den Cursor des Elements (`EditorWidgets::mouseCursorForUI`, auch vom
@@ -580,7 +580,7 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    halbtransparentes WidgetRef: Entwurfsansicht = Laufzeit-Quads), `ctest -j4` 419/419, Hilfe-Audit 0.
    Nicht geprüft: Radius-Cap, Zieh-Geschwindigkeit und die neue Ref-Größe haben keinen eigenen Test
    und wurden nicht von Hand bedient; GL/Vulkan/D3D nicht gelaufen (kein Backend-Code berührt).
-   Aufgefallen, nicht geändert: die Entwurfsansicht zeichnet eingebettete Inhalte direkt nach ihrem
+   Aufgefallen (in Punkt 8 behoben): die Entwurfsansicht zeichnete eingebettete Inhalte direkt nach ihrem
    Ref, die Laufzeit nach allem auf der Tiefe des Refs; bei Überlappung kann die Reihenfolge abweichen.
    Text Input, Check Box und Radio Button haben weiter keine Text-Ausrichtung.
 8. Offene Punkte aus 6 und 7 geschlossen (05.12.2026), wieder alles CPU-seitig, kein Backend-Code:
@@ -589,7 +589,8 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
      `uiSortKey(layer, Tiefe)`, bei Gleichstand Seite vor Einbettung, dann Reihenfolge der Refs: die
      Regel von `WidgetManager::extract` über den gepfropften Baum. Was die Seite in einen NamedSlot
      legt, zählt so tief wie der Slot. `shortcut:` ein Slot in einer Komponente IN der Komponente
-     zählt als deren Wurzel.
+     zählt als deren Wurzel. Der Klick im Designer wählt passend dazu: ein WidgetRef zählt beim
+     Treffen eine Stufe tiefer (`drawCanvas`, `items`), liegt also über einem später angelegten Nachbarn.
    * „Text Align" (Default/Links/Mitte/Rechts) als Basis-Eigenschaft `UIElement::textAlign` (JSON
      `textAlign`, nur wenn gesetzt) für alle Text zeichnenden Typen ohne eigenes „Align H": Check Box,
      Radio Button, Toast, Input Glyph, Tab Box, Accordion, Date Picker (nur Kopfzeile, die Zellen
@@ -607,7 +608,10 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Geprüft: Try-Test (zwei überlappende Refs + Seiten-Panel darüber, Reihenfolge Quad für Quad gleich
    der Laufzeit; Scrollbalken; Rechtsklick öffnet das Kontextmenü, Bild angesehen), „an embedded
    component draws as the runtime grafts it" (Slot-Inhalt), „Text Align: …", `test_ui_widgets`
-   481/481, `ctest -j4` zweimal 419/419, Hilfe-Audit 0.
+   481/481, `ctest -j4` zweimal 419/419, Hilfe-Audit 0. Text Align ist nur an Check Box und Text Input
+   getestet; die übrigen Typen laufen durch dieselbe `emitText`, sind aber nicht einzeln angesehen.
+   `test_selfupdate_apply` war einmal unter `-j4` rot (Marker-Datei fehlte), allein und im nächsten
+   Gesamtlauf grün; nicht von diesem Thema berührt.
    Nicht geprüft / bewusst offen: nichts davon im laufenden Editor von Hand bedient; Radius-Cap in
    Details ohne eigenen Test (zwei Zeilen); Material-Parameter-Instanzen werden weiter nie freigegeben
    (`shortcut:` in `WidgetManager.cpp`, Freigeben ohne Wissen, wer die UUID noch hält, wäre riskanter

@@ -2628,6 +2628,7 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		// Taller than the box: the scroll bar is part of both pictures.
 		row.sizeY = 400.0f;
 	}
+	int part2Id = 0;
 	// An embedded widget, turned and half transparent: at runtime its elements
 	// are the ref's children and take both from it; the designer draws them
 	// from a tree of their own and has to give them the same.
@@ -2663,6 +2664,7 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		// elements (they are a level deeper), and the first copy's before the
 		// second's.
 		HE::UIElement& ref2 = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		part2Id = ref2.id;
 		ref2.name = "Part2";
 		ref2.setProp("Widget", HE::UIPropValue::ofString("UI/TryPart.hasset"));
 		HE::uiSetAnchorPreset(ref2, 0);
@@ -2916,6 +2918,21 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	d.shoot("widget-designer-try-off-again");
 	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
 	untouched();
+
+	// A click picks what is drawn on top: where the second copy lies over the
+	// page panel added after it, that is the copy (canvas point 340, 250).
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			io.AddMousePosEvent((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + (340.0f - 640.0f) * s,
+			                    (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + (250.0f - 360.0f) * s);
+		}
+	d.frame(false);
+	d.frame(true);
+	d.frame(false);
+	d.frame(false);
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == part2Id);
 
 	// An embedded widget arrives as big as it was authored (300 x 120), not
 	// at the ref type's default box.

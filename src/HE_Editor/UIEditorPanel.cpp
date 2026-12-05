@@ -5967,7 +5967,11 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			if (!p) break;
 			c = p;
 		}
-		items.push_back({ &n, n.layer * 256 + depth, depth,
+		// An embedded widget's content is a level deeper than its ref and comes
+		// after the page's own elements of that level (emitTreeQuads), so the
+		// ref is picked where its content is drawn: over a later sibling.
+		const int isRef = n.type() == UIWidgetType::WidgetRef ? 1 : 0;
+		items.push_back({ &n, (n.layer * 256 + depth + isRef) * 2 + isRef, depth,
 		                  elementCanvasRect(st.tree, n, layoutCanvas) });
 	}
 	std::stable_sort(items.begin(), items.end(),
