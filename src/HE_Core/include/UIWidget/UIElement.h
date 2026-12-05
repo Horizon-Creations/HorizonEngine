@@ -845,6 +845,11 @@ public:
     // that gets in the way — and it belongs to the manager, which is the only
     // thing that knows how long the pointer has been still.
     std::string tooltip;
+    // Where the text a control draws ITSELF sits in the room it has — a field's
+    // content, a check box's label, a tab's caption: 0/1/2 = left/centre/right,
+    // -1 = what the type has always done (left; a Toast centres). Text and the
+    // Combo Box have their own Align H / Align V and ignore this one.
+    int         textAlign = -1;
     UICursor    hoverCursor = UICursor::Default;
     // Audio assets played when the pointer comes onto the element, when it is
     // activated (clicked, or Enter on it) and when it takes the focus. Empty =
@@ -1143,6 +1148,7 @@ protected:
         dst.takesPointer = takesPointer;
         dst.windowDrag = windowDrag;
         dst.tooltip = tooltip;
+        dst.textAlign = textAlign;
         dst.clipChildren = clipChildren;
         dst.focusFrame = focusFrame;
         dst.acceptsDrop = acceptsDrop;

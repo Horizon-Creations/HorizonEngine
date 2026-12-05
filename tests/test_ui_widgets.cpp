@@ -80,6 +80,21 @@ namespace
 
 // ═══ Element hierarchy ═══════════════════════════════════════════════════════
 
+// An event an element advertises has to be one the graph can listen for: Tab
+// Box, Splitter and Accordion once listed names ("OnTabChanged",
+// "OnSplitChanged", "OnSectionToggled") that nothing fired and no Event node knew.
+TEST_CASE("every element's events are events the graph knows")
+{
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+        for (const HE::UIEventDesc& ev : HE::makeUIElement(t)->allEvents())
+        {
+            INFO(HE::uiWidgetTypeName(t) << " " << ev.name);
+            CHECK(HorizonCode::engineEventHasElement(ev.name));
+            const HorizonCode::EngineEventDesc* known = HorizonCode::findEngineEvent(ev.name);
+            CHECK(known != nullptr);
+        }
+}
+
 TEST_CASE("makeUIElement produces the right subclass for every type")
 {
     for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
@@ -8698,6 +8713,64 @@ TEST_CASE("Navigation: Tab Index reorders the route and takes elements off it")
     CHECK(wm.focusedElement() == loose);
 }
 
+// Text Align for the text a control draws itself: saved only once set, a check
+// box's label and a field's content move with it, and a click in a right-aligned
+// field still lands on the character under it.
+TEST_CASE("Text Align: a control's own text takes left, centre or right")
+{
+    HE::UIWidgetTree t;
+    const int c = t.add(HE::UIWidgetType::CheckBox);
+    CHECK(HE::uiWidgetTreeToJson(t).find("textAlign") == std::string::npos);
+    t.find(c)->setPropAny("Text Align", HE::UIPropValue::ofInt(2));
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(c)->textAlign == 2);
+
+    // The label: its first glyph is the first quad after the box and the tick.
+    auto lastGlyphRight = [](const HE::UIElement& e)
+    {
+        std::vector<UIRenderObject> q;
+        e.render({ 0.0f, 0.0f, 300.0f, 40.0f }, {}, {}, 1.0f, q);
+        REQUIRE_FALSE(q.empty());
+        return q.back().position.x + q.back().size.x;
+    };
+    HE::UICheckBox box;
+    box.label = "Sound";
+    const float left = lastGlyphRight(box);
+    box.textAlign = 1;
+    const float centre = lastGlyphRight(box);
+    box.textAlign = 2;
+    const float right = lastGlyphRight(box);
+    CHECK(centre > left + 20.0f);
+    CHECK(right > centre + 20.0f);
+    CHECK(right <= 300.5f);
+
+    // The field: the text moves, and the click that aims at its last letter
+    // puts the caret after it, as it does when the text is on the left.
+    HE::UITextInput field;
+    field.text = "abc";
+    auto textRight = [&]
+    {
+        std::vector<UIRenderObject> q;
+        field.render({ 0.0f, 0.0f, 300.0f, 40.0f }, {}, {}, 1.0f, q);
+        float r = 0.0f;
+        for (const UIRenderObject& o : q)
+            if (o.type == 2) r = std::max(r, o.position.x + o.size.x);   // glyph quads
+        return r;
+    };
+    const float fieldLeft = textRight();
+    CHECK(field.alignShiftPx == doctest::Approx(0.0f));
+    field.textAlign = 2;
+    const float fieldRight = textRight();
+    CHECK(fieldRight > fieldLeft + 100.0f);
+    CHECK(field.alignShiftPx > 100.0f);
+    // caretAtPoint takes x relative to the text area: the far right is past "c",
+    // the shifted start is before "a".
+    CHECK(field.caretAtPoint(field.alignShiftPx + 500.0f, 20.0f, 1.0f, 1.0f) == 3);
+    CHECK(field.caretAtPoint(field.alignShiftPx + 1.0f, 20.0f, 1.0f, 1.0f) == 0);
+    CHECK(field.caretAtPoint(1.0f, 20.0f, 1.0f, 1.0f) == 0);
+}
+
 // A base property that is not saved when it is at its default is a base property
 // that costs nothing: every widget authored before it existed writes the same
 // bytes it always did.
@@ -13130,7 +13203,7 @@ TEST_CASE("Base properties: the enumerable list and the if-chain agree")
     }
     // Not in either list, so it falls through to the TYPE's table and misses
     // there too — which is what the panel reports as "no longer exists".
-    CHECK(HE::uiBaseProperties().size() == 81);
+    CHECK(HE::uiBaseProperties().size() == 82);
 }
 
 // allProperties() and uiBaseProperties() are cut from one table (CORE-603).
@@ -13156,10 +13229,21 @@ TEST_CASE("Base properties: allProperties offers the shared rows exactly as uiBa
         CHECK(d->minV == base.minV);
         CHECK(d->maxV == base.maxV);
     }
-    // A panel has the material and texture slots; it lacks Font and, not being
-    // interactive, the three sound slots.
-    CHECK(offered == static_cast<int>(HE::uiBaseProperties().size()) - 4);
+    // A panel has the material and texture slots; it lacks Font and Text Align
+    // (it draws no text) and, not being interactive, the three sound slots.
+    CHECK(offered == static_cast<int>(HE::uiBaseProperties().size()) - 5);
     CHECK(find("Font") == nullptr);
+    CHECK(find("Text Align") == nullptr);
+    // Text Align is for controls without an Align H of their own.
+    CHECK(HE::UICheckBox{}.allProperties().size() > 0);
+    {
+        auto offers = [](const HE::UIElement& el)
+        { for (const HE::UIPropDesc& d : el.allProperties()) if (d.name == "Text Align") return true; return false; };
+        CHECK(offers(HE::UICheckBox{}));
+        CHECK(offers(HE::UITextInput{}));
+        CHECK_FALSE(offers(HE::UIText{}));
+        CHECK_FALSE(offers(HE::UIComboBox{}));
+    }
     CHECK(find("Click Sound") == nullptr);    CHECK(find("Accepts Drop") != nullptr);
     CHECK(find("Draggable") != nullptr);
     CHECK(find("Drag Payload") != nullptr);

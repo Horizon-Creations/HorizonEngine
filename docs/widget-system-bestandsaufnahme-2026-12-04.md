@@ -583,3 +583,34 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Aufgefallen, nicht geändert: die Entwurfsansicht zeichnet eingebettete Inhalte direkt nach ihrem
    Ref, die Laufzeit nach allem auf der Tiefe des Refs; bei Überlappung kann die Reihenfolge abweichen.
    Text Input, Check Box und Radio Button haben weiter keine Text-Ausrichtung.
+8. Offene Punkte aus 6 und 7 geschlossen (05.12.2026), wieder alles CPU-seitig, kein Backend-Code:
+   * Zeichenreihenfolge eingebetteter Widgets: `emitTreeQuads` sammelt je Element eine `QuadSpan`
+     (`emitTreeSpans`, `UIEditorPanel.cpp`) und sortiert Seite und eingebettete Bäume gemeinsam nach
+     `uiSortKey(layer, Tiefe)`, bei Gleichstand Seite vor Einbettung, dann Reihenfolge der Refs: die
+     Regel von `WidgetManager::extract` über den gepfropften Baum. Was die Seite in einen NamedSlot
+     legt, zählt so tief wie der Slot. `shortcut:` ein Slot in einer Komponente IN der Komponente
+     zählt als deren Wurzel.
+   * „Text Align" (Default/Links/Mitte/Rechts) als Basis-Eigenschaft `UIElement::textAlign` (JSON
+     `textAlign`, nur wenn gesetzt) für alle Text zeichnenden Typen ohne eigenes „Align H": Check Box,
+     Radio Button, Toast, Input Glyph, Tab Box, Accordion, Date Picker (nur Kopfzeile, die Zellen
+     bleiben mittig), Tree View, Context Menu (Zeilen), Text Input (einzeilig: Text, Platzhalter,
+     Caret-Treffer über `alignShiftPx`). Mehrzeiliges Text Input bleibt links.
+   * Entwurfsansicht ruft `uiUpdateScrollExtents`: der Scrollbalken einer überlaufenden Scroll Box ist
+     da wie zur Laufzeit.
+   * Tab Box, Splitter und Accordion nannten in `events()` Namen, die niemand feuerte
+     („OnTabChanged", „OnSplitChanged", „OnSectionToggled"); jetzt „OnValueChanged", was der Manager
+     feuert. Test „every element's events are events the graph knows" hält das für alle Typen.
+   * Try: ein Rechtsklick ohne Bewegung geht an das Widget (`driveTryRun`: ein Frame `secondaryDown`
+     beim Loslassen), Ziehen schwenkt weiter.
+   * Testhaken `UIEditorPanel::addWidgetRef` und `dragSpeedFor`; Ref-Größe und Zieh-Geschwindigkeit
+     sind im Try-Test geprüft.
+   Geprüft: Try-Test (zwei überlappende Refs + Seiten-Panel darüber, Reihenfolge Quad für Quad gleich
+   der Laufzeit; Scrollbalken; Rechtsklick öffnet das Kontextmenü, Bild angesehen), „an embedded
+   component draws as the runtime grafts it" (Slot-Inhalt), „Text Align: …", `test_ui_widgets`
+   481/481, `ctest -j4` zweimal 419/419, Hilfe-Audit 0.
+   Nicht geprüft / bewusst offen: nichts davon im laufenden Editor von Hand bedient; Radius-Cap in
+   Details ohne eigenen Test (zwei Zeilen); Material-Parameter-Instanzen werden weiter nie freigegeben
+   (`shortcut:` in `WidgetManager.cpp`, Freigeben ohne Wissen, wer die UUID noch hält, wäre riskanter
+   als das Leck); der Fadenkreuz-Cursor hat in ImGui keine Form (bräuchte einen SDL-Cursor, headless
+   nicht prüfbar); `test_engine_api_direct` war einmal unter `-j4` rot und in drei weiteren Läufen
+   grün, Ursache unbekannt.

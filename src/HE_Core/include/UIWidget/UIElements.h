@@ -677,6 +677,9 @@ public:
     // is the only place that can work it out — it is the one that knows the
     // field's pixel width — and render() is const for every other element.
     mutable float scrollPx = 0.0f;
+    // How far Text Align moved a short single line to the right, as render()
+    // last worked it out (0 = left, or the line fills the field).
+    mutable float alignShiftPx = 0.0f;
     // …and downwards, for a multiline field. Same reasoning, same mutability.
     // Exposed through scrollOffsetPtr/maxScrollAmount below so the wheel and the
     // preview's state capture reach it through the machinery they already have
@@ -1834,7 +1837,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnTabChanged", UIPropType::Int, true } }; }
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }   // what the manager fires: the tab index
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;
@@ -1954,7 +1957,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnSplitChanged", UIPropType::Float, true } }; }
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }   // what the manager fires: the ratio
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;
@@ -2113,7 +2116,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnSectionToggled", UIPropType::Int, true } }; }
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }   // what the manager fires: the section index
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;

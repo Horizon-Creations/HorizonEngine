@@ -6539,8 +6539,9 @@ namespace
 	  "calls into the world, files or the network are refused and listed "
 	  "under the canvas. The pointer takes the cursor each element asks for. "
 	  "While Try is on, everything that edits the widget is greyed out: the "
-	  "palette, the hierarchy, the timeline and Details. The right mouse "
-	  "button still pans.",
+	  "palette, the hierarchy, the timeline and Details. Dragging with the "
+	  "right mouse button still pans; a right click that does not move goes "
+	  "to the widget (OnRightClicked, a context menu).",
 	  "", "ui#designer" },
 	{ "UI Hierarchy/Copy", "Copy",
 	  "Puts the selected widgets and everything under them on the clipboard. "
@@ -8052,7 +8053,12 @@ namespace
 	  "the element in its parent, this places the letters in the element. A caption "
 	  "stretched across a button needs this one. A Combo Box has it too: the "
 	  "selected entry sits there, and every row of the open list takes the "
-	  "left/centre/right half of it.",
+	  "left/centre/right half of it. Every other control that draws text of its "
+	  "own (a text field's content, the label of a check box or radio button, tab "
+	  "and section captions, list headers, a toast) has a Left/Center/Right choice "
+	  "instead; Default is what that control has always done. In a text field it "
+	  "moves a line shorter than the field; a longer one scrolls as before, and a "
+	  "multi-line field stays on the left.",
 	  "", "ui#designer" },
 	{ "UI Widget/Slot Fill", "",
 	  "0 keeps the widget's own size along the box's axis. Above 0 it takes a "

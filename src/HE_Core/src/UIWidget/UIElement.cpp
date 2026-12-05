@@ -1196,6 +1196,10 @@ const std::vector<BaseProp>& baseProps()
         { { "Font", T::String }, BaseOffer::FontSlot,
           [](const UIElement& e) { return V::ofString(e.font); },
           [](UIElement& e, const V& v) { e.font = v.s; } },
+        // -1 = the type's own default (see UIElement::textAlign).
+        { { "Text Align", T::Int, -1.0f, 2.0f }, BaseOffer::FontSlot,
+          [](const UIElement& e) { return V::ofInt(e.textAlign); },
+          [](UIElement& e, const V& v) { e.textAlign = std::clamp(v.i, -1, 2); } },
         { { "Hover Sound", T::String }, BaseOffer::Interactive,
           [](const UIElement& e) { return V::ofString(e.hoverSound); },
           [](UIElement& e, const V& v) { e.hoverSound = v.s; } },
@@ -1323,11 +1327,16 @@ std::vector<UIPropDesc> UIElement::allProperties() const
     for (const BaseProp& row : baseProps())
         if (row.offer == BaseOffer::Always || (row.offer == BaseOffer::Surface && surface))
             out.push_back(row.desc);
-    bool hasFontSize = false;
+    bool hasFontSize = false, hasAlignH = false;
     for (const UIPropSlot& s : propTable())
-        if (s.desc.name == "FontSize") { hasFontSize = true; break; }
+    {
+        hasFontSize |= s.desc.name == "FontSize";
+        hasAlignH   |= s.desc.name == "Align H";
+    }
     for (const BaseProp& row : baseProps())
     {
+        // A type with its own Align H (Text, Combo Box) aligns by that one.
+        if (hasAlignH && row.desc.name == "Text Align") continue;
         if ((row.offer == BaseOffer::MaterialSlot && hasMaterialSlot()) ||
             (row.offer == BaseOffer::TextureSlot  && hasTextureSlot())  ||
             (row.offer == BaseOffer::FontSlot     && hasFontSize)       ||
@@ -1444,11 +1453,14 @@ static void emitTextL(const UIElement& e, const std::string& text, const glm::ve
     HE::emitUITextGlyphs(HE::sharedUIFont(), 0, text, pos, size, sizePx, color, 0, opts, out);
 }
 
+// `centerH` is what the type does when the author chose nothing; the element's
+// Text Align (UIElement::textAlign), once set, decides instead.
 static void emitText(const UIElement& e, const std::string& text, const glm::vec2& pos,
                      const glm::vec2& size, float sizePx, const glm::vec4& color,
                      bool centerH, std::vector<UIRenderObject>& out)
 {
-    HE::UITextLayout opts; opts.alignH = centerH ? 1 : 0;
+    HE::UITextLayout opts;
+    opts.alignH = e.textAlign >= 0 ? std::min(e.textAlign, 2) : (centerH ? 1 : 0);
     emitTextL(e, text, pos, size, sizePx, color, opts, out);
 }
 
@@ -2319,8 +2331,11 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
     // empty box that says nothing about itself.
     if (text.empty() && !st.editing)
     {
-        emitText(*this, placeholder, tp, ts, sizePx,
-                 glm::vec4(glm::vec3(textColor) * 0.5f, textColor.a * 0.7f), false, out);
+        // Where the typed text will sit: aligned on one line, left on several.
+        HE::UITextLayout hint;
+        if (!multiline && textAlign >= 0) hint.alignH = std::min(textAlign, 2);
+        emitTextL(*this, placeholder, tp, ts, sizePx,
+                  glm::vec4(glm::vec3(textColor) * 0.5f, textColor.a * 0.7f), hint, out);
         return;
     }
 
@@ -2479,7 +2494,17 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         if (total - scrollPx < inner) scrollPx = std::max(0.0f, total - inner);
         if (scrollPx < 0.0f) scrollPx = 0.0f;
     }
-    const glm::vec2 sp{ tp.x - scrollPx, tp.y };
+    // Text Align, for a line shorter than the field: the free room goes to the
+    // left of it (all for right, half for centre), less the caret's own width
+    // so a right-aligned caret is not pushed out. A line that fills the field
+    // scrolls as it always has. Kept for caretAtPoint, which has to undo it.
+    {
+        const float total = widthTo(text.size());
+        const float room  = inner - total - std::max(1.0f, sizePx * 0.08f);
+        alignShiftPx = (textAlign > 0 && room > 0.0f)
+            ? room * (textAlign == 1 ? 0.5f : 1.0f) : 0.0f;
+    }
+    const glm::vec2 sp{ tp.x - scrollPx + alignShiftPx, tp.y };
 
     // Selection behind the text, so the glyphs stay readable on top of it.
     if (st.editing && selectable && hasSelection())
@@ -2490,7 +2515,9 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
              selectionColor);
     }
 
-    emitText(*this, shownFor(text), sp, ts, sizePx, textColor, false, out);
+    // Left from `sp`, whatever Text Align says: the shift above IS the alignment,
+    // and the caret, the selection and a click all measure from that point.
+    emitTextL(*this, shownFor(text), sp, ts, sizePx, textColor, HE::UITextLayout{}, out);
 
     // ── The IME's unfinished text ────────────────────────────────────────────
     // Drawn AT the caret and pushed in front of whatever follows it, because
@@ -2507,7 +2534,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         compositionWidth = (f ? HE::measureUIText(*f, composition, sizePx, 0.0f, copts)
                               : HE::measureUIText(composition, sizePx, 0.0f, copts)).x;
 
-        emitText(*this, composition, cp, ts, sizePx, textColor, false, out);
+        emitTextL(*this, composition, cp, ts, sizePx, textColor, HE::UITextLayout{}, out);
         // The underline: one thin quad under the run, at the text's own colour.
         const float h = std::min(px.h - 4.0f, sizePx * 1.25f);
         const float baseY = px.y + (px.h - h) * 0.5f + h;
@@ -2592,7 +2619,7 @@ size_t UITextInput::caretAtPoint(float localX, float localY, float pxScaleY,
         // The click arrives relative to the field's text area; a single-line
         // field's text may be scrolled sideways, so undo that first or every
         // click past the scroll point lands on the wrong character.
-        localX += scrollPx;
+        localX += scrollPx - alignShiftPx;
     }
 
     if (localX <= 0.0f) return lo;
@@ -4208,12 +4235,17 @@ void UIDatePicker::render(const UIWidgetRect& px, const UIElementRenderState& st
     sideArrow(L.prevArrow, true);
     sideArrow(L.nextArrow, false);
 
+    // The grid's cells stay centred whatever Text Align says: that one is for
+    // the caption, a day number pushed to its cell's edge is only a worse grid.
+    HE::UITextLayout cellText;
+    cellText.alignH = 1;
+
     // The weekday strip.
     const float wdSize = sizePx * 0.85f;
     for (int c = 0; c < kCols; ++c)
-        emitText(*this, weekdayInitial(c, mondayFirst),
-                 { L.weekdays.x + L.cellW * static_cast<float>(c), L.weekdays.y },
-                 { L.cellW, L.weekdays.h }, wdSize, mutedColor, /*centerH=*/true, out);
+        emitTextL(*this, weekdayInitial(c, mondayFirst),
+                  { L.weekdays.x + L.cellW * static_cast<float>(c), L.weekdays.y },
+                  { L.cellW, L.weekdays.h }, wdSize, mutedColor, cellText, out);
 
     // The days. The highlight goes down first so the number reads on top of it.
     const int sel = selectedCell();
@@ -4232,8 +4264,8 @@ void UIDatePicker::render(const UIWidgetRect& px, const UIElementRenderState& st
         dateAtCell(i, dy, dm, dd);
         char num[4];
         std::snprintf(num, sizeof(num), "%d", dd);
-        emitText(*this, num, { cx, cy }, { L.cellW, L.cellH }, sizePx,
-                 cellInMonth(i) ? textColor : mutedColor, /*centerH=*/true, out);
+        emitTextL(*this, num, { cx, cy }, { L.cellW, L.cellH }, sizePx,
+                  cellInMonth(i) ? textColor : mutedColor, cellText, out);
     }
 }
 

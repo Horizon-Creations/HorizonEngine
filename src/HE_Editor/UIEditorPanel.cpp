@@ -2480,6 +2480,17 @@ void drawContentSection(State& st, AppContext& ctx, UIElement& n, bool& edit, bo
 	{
 		committed |= assetSlot(ctx, "Font", n.font, HE::AssetType::Font, "font");
 		ImGui::TextDisabled("Empty = default UI font.");
+		// Where the control's own text sits (UIElement::textAlign). Text and the
+		// Combo Box have the 3×3 grid above instead, and ignore this one.
+		bool ownGrid = false;
+		for (const UIPropDesc& d : n.properties()) ownGrid = ownGrid || d.name == "Align H";
+		if (!ownGrid)
+		{
+			static const char* kAlign[] = { "Default", "Left", "Center", "Right" };
+			int a = std::clamp(n.textAlign, -1, 2) + 1;
+			if (EditorWidgets::Row::combo("Text Align", &a, kAlign, 4))
+			{ n.textAlign = a - 1; edit = committed = true; }
+		}
 	}
 
 	// The row a ListView repeats. Picked like any other asset, and never the
@@ -4671,7 +4682,12 @@ void driveTryRun(TryRun& tr, float vpW, float vpH, float px, float py,
 {
 	WidgetManager& wm = tr.wm;
 	const ImGuiIO& io = ImGui::GetIO();
-	wm.processPointer(vpW, vpH, px, py, down, valid);
+	// The right button pans the canvas, so the widget gets a right click only
+	// from one that did not travel: down for this one frame on its release, up
+	// again on the next, which is the press and release the manager waits for.
+	const bool rightClick = valid && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+	    io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < io.MouseDragThreshold * io.MouseDragThreshold;
+	wm.processPointer(vpW, vpH, px, py, down, valid, rightClick);
 	if (valid && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
 		if (!wm.selectWordAtPointer(vpW, vpH, px, py)) wm.activateAtPointer(vpW, vpH, px, py);
 
@@ -5031,10 +5047,46 @@ glm::vec4 intersectClip(const glm::vec4& a, const glm::vec4& b)
 	return { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
 }
 
+// ── Draw order across embedded widgets ───────────────────────────────────────
+// At runtime an embedded widget's elements are grafted into the page's tree,
+// and the whole of it is painted in ONE order: by (layer, depth), and among
+// equals by where the element stands in the tree's vector — the page's own
+// elements first, then each graft in the order its reference was expanded
+// (breadth first, WidgetManager's graft queue). The design view draws an
+// embedded widget from a tree of its own, so each element's quads are a span
+// that carries the same two things, and the spans are put in that order at the
+// end: `key` is the element's sort key with its depth counted from the PAGE,
+// `rank` is [nesting level, the reference's index at each level…, the
+// element's index], compared left to right.
+struct QuadSpan { int key; std::vector<int> rank; std::size_t first, count; };
+
+void emitTreeSpans(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCanvas* layout,
+                   float kx, float ky, const glm::vec2& off, const glm::vec4& outer,
+                   int depth, const HE::UIWidgetTree* host, const HE::UIWidgetRef* hostRef,
+                   int designOffset, int depthBase, const std::vector<int>& rankPrefix,
+                   std::vector<QuadSpan>& spans, std::vector<UIRenderObject>& out);
+
 void emitTreeQuads(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCanvas* layout,
                    float kx, float ky, const glm::vec2& off, const glm::vec4& outer,
                    int depth, const HE::UIWidgetTree* host, const HE::UIWidgetRef* hostRef,
                    int designOffset, std::vector<UIRenderObject>& out)
+{
+	std::vector<QuadSpan> spans;
+	std::vector<UIRenderObject> raw;
+	emitTreeSpans(ctx, tree, layout, kx, ky, off, outer, depth, host, hostRef, designOffset,
+	              0, { 0 }, spans, raw);
+	std::stable_sort(spans.begin(), spans.end(), [](const QuadSpan& a, const QuadSpan& b)
+	{ return a.key != b.key ? a.key < b.key : a.rank < b.rank; });
+	out.reserve(out.size() + raw.size());
+	for (const QuadSpan& s : spans)
+		for (std::size_t i = 0; i < s.count; ++i) out.push_back(std::move(raw[s.first + i]));
+}
+
+void emitTreeSpans(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCanvas* layout,
+                   float kx, float ky, const glm::vec2& off, const glm::vec4& outer,
+                   int depth, const HE::UIWidgetTree* host, const HE::UIWidgetRef* hostRef,
+                   int designOffset, int depthBase, const std::vector<int>& rankPrefix,
+                   std::vector<QuadSpan>& spans, std::vector<UIRenderObject>& out)
 {
 	// The page is depth 0, so this allows drawEmbeddedTree's four levels below it.
 	constexpr int kMaxDepth = 5;
@@ -5094,20 +5146,41 @@ void emitTreeQuads(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCa
 	canvas.scaleX = kx;
 	canvas.scaleY = ky;
 
-	struct Item { UIElement* n; int key; HE::UIWidgetRect r; };
+	struct Item { UIElement* n; int key; HE::UIWidgetRect r; int depth, index; };
 	std::vector<Item> items;
-	for (const auto& ep : tree.elements)
+	for (std::size_t ei = 0; ei < tree.elements.size(); ++ei)
 	{
-		UIElement& e = *ep;
+		UIElement& e = *tree.elements[ei];
 		if (!HE::uiElementEffectiveVisible(tree, e)) continue;
 		int d = 0;
 		for (const UIElement* c = &e; c->parentId != 0 && d < 255; ++d)
 		{
 			const UIElement* p = tree.find(c->parentId);
 			if (!p) break;
+			// What the page put into a component's slot: the runtime hangs it
+			// UNDER that slot, so it is as much deeper as the slot sits in the
+			// component (and draws over the component's own elements).
+			// shortcut: a slot that is itself inside a component nested in
+			// the component is counted as that component's root; follow the
+			// nesting if such a page ever draws in another order than it runs.
+			if (const auto* ref = dynamic_cast<const HE::UIWidgetRef*>(p))
+				if (const HE::UIWidgetTree* sub = embeddedTreeFor(ctx, ref->widgetPath))
+				{
+					const UIElement* slot = nullptr;
+					for (const auto& sp : sub->elements)
+						if (sp && sp->type() == UIWidgetType::NamedSlot && (!slot || sp->name == c->name))
+						{
+							const bool named = sp->name == c->name;
+							slot = sp.get();
+							if (named) break;
+						}
+					for (const UIElement* s = slot; s && d < 255; s = s->parentId ? sub->find(s->parentId) : nullptr)
+						++d;
+				}
 			c = p;
 		}
-		items.push_back({ &e, e.layer * 256 + d, HE::uiElementRect(tree, e, layout) });
+		items.push_back({ &e, e.layer * 256 + d, HE::uiElementRect(tree, e, layout),
+		                  d, static_cast<int>(ei) });
 	}
 	std::stable_sort(items.begin(), items.end(),
 		[](const Item& a, const Item& b){ return a.key < b.key; });
@@ -5174,6 +5247,12 @@ void emitTreeQuads(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCa
 				{ q.color.a = 0.0f; q.borderWidth = 0.0f; q.size = glm::vec2(0.0f); }
 			}
 		}
+		{
+			QuadSpan span{ HE::uiSortKey(it.n->layer, it.depth + depthBase), rankPrefix,
+			               first, out.size() - first };
+			span.rank.push_back(it.index);
+			spans.push_back(std::move(span));
+		}
 
 		if (it.n->type() != UIWidgetType::WidgetRef) continue;
 		const auto* ref = dynamic_cast<const HE::UIWidgetRef*>(it.n);
@@ -5193,9 +5272,15 @@ void emitTreeQuads(AppContext& ctx, HE::UIWidgetTree& tree, const HE::UIWidgetCa
 		                    : designOffset < 0 ? -1 : designOffsetOf(designOffset + it.n->id);
 		HE::UIWidgetTree laid = laidEmbeddedCopy(*sub, ref, subCanvas, subOffset);
 		const std::size_t firstSub = out.size();
-		emitTreeQuads(ctx, laid, &subCanvas, subCanvas.scaleX * kx, subCanvas.scaleY * ky,
+		// One level further in, under this reference: its roots are one deeper
+		// than the reference itself, as the graft hangs them.
+		std::vector<int> subRank = rankPrefix;
+		subRank[0] += 1;
+		subRank.push_back(it.index);
+		emitTreeSpans(ctx, laid, &subCanvas, subCanvas.scaleX * kx, subCanvas.scaleY * ky,
 		              { off.x + it.r.x * kx, off.y + it.r.y * ky }, inner, depth + 1,
-		              depth == 0 ? &tree : nullptr, ref, subOffset, out);
+		              depth == 0 ? &tree : nullptr, ref, subOffset,
+		              depthBase + it.depth + 1, subRank, spans, out);
 
 		// At runtime the embedded elements are the ref's CHILDREN, so its Render
 		// Opacity and its rotation (and its ancestors') fold down onto them in
@@ -5786,6 +5871,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 			if (UIElement* e = page.find(hid)) e->renderOpacity = 0.0f;
 		if (g_previewTheme) HE::uiApplyTheme(page, *g_previewTheme, g_previewMode);
 		HE::uiApplyAutoSize(page, layoutCanvas);
+		HE::uiUpdateScrollExtents(page);   // an overflowing Scroll Box shows its bar, as at runtime
 		// The toolbar's State, on the selection: Disabled is the element's own
 		// switch (so its children grey out with it, as at runtime), the others
 		// are the render state emitTreeQuads hands each selected element.
@@ -8792,6 +8878,15 @@ void setTryMode(const std::string& assetPath, bool on)
 void setPreviewSize(const std::string& assetPath, int index)
 {
 	if (State* st = s_states.find(assetPath)) st->previewIndex = index;
+}
+int addWidgetRef(AppContext& ctx, const std::string& assetPath, const std::string& widgetPath)
+{
+	State* st = s_states.find(assetPath);
+	return st ? addWidgetRefAt(*st, ctx, widgetPath, 0, nullptr) : 0;
+}
+float dragSpeedFor(const HE::UIElement& e, const std::string& prop, float& lo, float& hi)
+{
+	return propDragSpeed(e, prop, lo, hi);
 }
 const HE::UIWidgetTree* tryTree(const std::string& assetPath)
 {

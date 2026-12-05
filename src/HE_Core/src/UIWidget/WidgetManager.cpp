@@ -7158,7 +7158,8 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 		}
 		HE::UITextLayout opts;
 		opts.alignV = 1;   // centred in its row
-		opts.alignH = std::clamp(cb->alignH, 0, 2);
+		// A Context Menu has no Align H of its own; its rows go by Text Align.
+		opts.alignH = std::clamp(cb->textAlign >= 0 ? cb->textAlign : cb->alignH, 0, 2);
 		HE::emitUITextGlyphs(HE::sharedUIFont(), 0, cb->options[i],
 		                     { x + pad, ry }, { wid - 2.0f * pad, rowH },
 		                     cb->fontSize * sy * evs * m_fontScale, cb->textColor,

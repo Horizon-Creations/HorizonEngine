@@ -2587,6 +2587,14 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		box.pivotX = box.pivotY = 0.0f;
 		box.posX = 540.0f; box.posY = 560.0f; box.sizeX = 200.0f; box.sizeY = 40.0f;
 	}
+	// A menu for a right click on the check box (Try hands those on too).
+	const int menuId = page.add(HE::UIWidgetType::ContextMenu);
+	{
+		HE::UIElement& menu = *page.find(menuId);
+		menu.name = "Menu";
+		menu.parentId = boxId;
+		static_cast<HE::UIContextMenu&>(menu).options = { "One", "Two" };
+	}
 	REQUIRE(page.find(4));
 	page.find(4)->hoverCursor = HE::UICursor::Hand;   // the Start button
 	const int nameId = page.add(HE::UIWidgetType::TextInput);
@@ -2597,6 +2605,7 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		name.pivotX = name.pivotY = 0.0f;
 		name.posX = 540.0f; name.posY = 620.0f; name.sizeX = 200.0f; name.sizeY = 40.0f;
 		name.setProp("Text", HE::UIPropValue::ofString(""));
+		name.textAlign = 1;   // centred: the caret and the typing still agree
 	}
 	// What the picture's offset has to carry besides a position: a rotation's
 	// pivot and a clip rectangle.
@@ -2616,9 +2625,8 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		HE::UIElement& row = *page.find(page.add(HE::UIWidgetType::Panel));
 		row.name = "Row";
 		row.parentId = listId;
-		// Shorter than the box: content that overflows gets a scroll bar, which
-		// only the live widget draws.
-		row.sizeY = 100.0f;
+		// Taller than the box: the scroll bar is part of both pictures.
+		row.sizeY = 400.0f;
 	}
 	// An embedded widget, turned and half transparent: at runtime its elements
 	// are the ref's children and take both from it; the designer draws them
@@ -2649,6 +2657,22 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		ref.posX = 250.0f; ref.posY = 200.0f; ref.sizeX = 300.0f; ref.sizeY = 120.0f;
 		ref.rotation = 20.0f;
 		ref.renderOpacity = 0.5f;
+
+		// The draw order: a second copy across the first, and a page panel
+		// added after both. The runtime draws the panel BEFORE either copy's
+		// elements (they are a level deeper), and the first copy's before the
+		// second's.
+		HE::UIElement& ref2 = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		ref2.name = "Part2";
+		ref2.setProp("Widget", HE::UIPropValue::ofString("UI/TryPart.hasset"));
+		HE::uiSetAnchorPreset(ref2, 0);
+		ref2.pivotX = ref2.pivotY = 0.0f;
+		ref2.posX = 300.0f; ref2.posY = 220.0f; ref2.sizeX = 300.0f; ref2.sizeY = 120.0f;
+		HE::UIElement& over = *page.find(page.add(HE::UIWidgetType::Panel));
+		over.name = "Over";
+		HE::uiSetAnchorPreset(over, 0);
+		over.pivotX = over.pivotY = 0.0f;
+		over.posX = 260.0f; over.posY = 210.0f; over.sizeX = 120.0f; over.sizeY = 60.0f;
 	}
 	// A uniform scale mode: a preview screen then has another canvas than the
 	// authored one, the case Try's "screen" has to resolve the same way.
@@ -2674,9 +2698,8 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	ImGuiIO& io = ImGui::GetIO();
 	io.AddMousePosEvent(-1000.0f, -1000.0f);
 	d.shoot("widget-designer-try-off");
-	// By place, not by draw order: the designer draws an embedded widget right
-	// after its ref, the runtime after everything at the ref's depth. Nothing
-	// on this page overlaps the embedded part, so the picture is the same.
+	// In draw order: the designer sorts an embedded widget's elements in with
+	// the page's as the runtime's graft does (emitTreeQuads).
 	auto corner = [](const UIRenderObject& q)
 	{
 		if (q.rotation == 0.0f) return q.position;
@@ -2689,12 +2712,6 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 		std::vector<UIRenderObject> out;
 		for (const UIRenderObject& q : renderer.lastQuads)
 			if (!isGridQuad(q)) out.push_back(q);
-		std::stable_sort(out.begin(), out.end(), [&](const UIRenderObject& a, const UIRenderObject& b)
-		{
-			const long ax = std::lround(corner(a).x), bx = std::lround(corner(b).x);
-			if (ax != bx) return ax < bx;
-			return std::lround(corner(a).y) < std::lround(corner(b).y);
-		});
 		return out;
 	};
 	const std::vector<UIRenderObject> authored = quads();
@@ -2853,6 +2870,27 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	CHECK(typed() == "h");
 	untouched();
 
+	// A right click that does not travel reaches the live widget: the check
+	// box's context menu opens (a right DRAG pans the canvas instead).
+	auto menuOpen = [&]
+	{
+		const HE::UIWidgetTree* t = UIEditorPanel::tryTree(d.assetPath);
+		REQUIRE(t);
+		REQUIRE(t->find(menuId));
+		return static_cast<const HE::UIComboBox*>(t->find(menuId))->open;
+	};
+	click(280.0f);                       // leaves the pointer on the text field
+	CHECK_FALSE(menuOpen());
+	click(220.0f);                       // …and now on the check box
+	io.AddMouseButtonEvent(1, true);
+	d.frame(false);
+	io.AddMouseButtonEvent(1, false);
+	d.frame(false);
+	d.frame(false);
+	d.shoot("widget-designer-try-right-click");
+	CHECK(menuOpen());
+	untouched();
+
 	// With an element selected, the keys are still the live widget's: Delete
 	// does not delete it, an arrow does not nudge it, Ctrl+Z undoes nothing.
 	UIEditorPanel::setTryMode(d.assetPath, false);
@@ -2878,6 +2916,29 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	d.shoot("widget-designer-try-off-again");
 	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
 	untouched();
+
+	// An embedded widget arrives as big as it was authored (300 x 120), not
+	// at the ref type's default box.
+	{
+		const int added = UIEditorPanel::addWidgetRef(ctx, d.assetPath, "UI/TryPart.hasset");
+		const HE::UIElement* e = UIEditorPanel::liveTree(rel)->find(added);
+		REQUIRE(e);
+		CHECK(e->sizeX == doctest::Approx(300.0f));
+		CHECK(e->sizeY == doctest::Approx(120.0f));
+	}
+	// A drag on a number field covers the element's own range in about two
+	// hundred pixels and stays inside it; a field with no range keeps 0.5.
+	{
+		auto slider = HE::makeUIElement(HE::UIWidgetType::Slider);
+		float lo = 0.0f, hi = 0.0f;
+		const float mn = slider->getProp("Min").f, mx = slider->getProp("Max").f;
+		REQUIRE(mx > mn);
+		CHECK(UIEditorPanel::dragSpeedFor(*slider, "Value", lo, hi) == doctest::Approx((mx - mn) / 200.0f));
+		CHECK(lo == doctest::Approx(mn));
+		CHECK(hi == doctest::Approx(mx));
+		CHECK(UIEditorPanel::dragSpeedFor(*slider, "Thickness", lo, hi) == doctest::Approx(0.5f));
+		CHECK(lo >= hi);
+	}
 
 	UIEditorPanel::forget(d.assetPath);
 	fs::remove_all(root, ec);

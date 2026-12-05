@@ -2382,6 +2382,7 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
     if (e.draggable)         o["draggable"] = true;
     if (!e.dragPayload.empty()) o["dragPayload"] = e.dragPayload;
     if (e.renderOpacity < 1.0f) o["renderOpacity"] = e.renderOpacity;
+    if (e.textAlign >= 0)    o["textAlign"] = e.textAlign;
     // Written only when there IS one, like every other addition to this list:
     // 0 is the old behaviour, so a widget that never asked for a transition
     // saves byte-identical.
@@ -2564,6 +2565,7 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->draggable     = o.value("draggable", false);
     e->dragPayload   = o.value("dragPayload", std::string{});
     e->renderOpacity = o.value("renderOpacity", 1.0f);
+    e->textAlign     = std::clamp(o.value("textAlign", -1), -1, 2);
     e->transition    = std::max(0.0f, o.value("transition", 0.0f));
     if (const auto fxs = o.find("stateEffects"); fxs != o.end() && fxs->is_object())
         for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)

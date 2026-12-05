@@ -6,7 +6,7 @@
 #include <vector>
 #include "AssetAutosave.h"
 
-namespace HE { struct UIWidgetTree; }
+namespace HE { struct UIWidgetTree; class UIElement; }
 
 // The UI Widget editor (UMG-style) — a top-level editor tab opened by
 // double-clicking a UI Widget asset in the Content Browser. Edits the
@@ -94,6 +94,12 @@ namespace UIEditorPanel
 	// Details → Canvas → Preview size, by its row (0 = Authored size, 3 = 2560 x 1080).
 	// Takes effect while nothing is selected, as the combo itself does.
 	void setPreviewSize(const std::string& assetPath, int index);
+	// Embed a widget at the root of an open designer's page, as dropping it
+	// from the content browser onto the hierarchy does. The new element's id.
+	int  addWidgetRef(AppContext& ctx, const std::string& assetPath, const std::string& widgetPath);
+	// What one pixel of a drag on a Details number field changes, and the
+	// bounds the value is held in (lo >= hi = none).
+	float dragSpeedFor(const HE::UIElement& e, const std::string& prop, float& lo, float& hi);
 	// The primary selection of an open designer (0 = none).
 	int  selectedElement(const std::string& assetPath);
 	int  hierarchyRowsDrawn();
