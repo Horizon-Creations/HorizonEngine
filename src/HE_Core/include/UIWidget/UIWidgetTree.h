@@ -589,6 +589,26 @@ enum class UIAlignOp : int
 HE_API int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp op,
                            const UIWidgetCanvas* canvas = nullptr);
 
+// ── Wrap in a container ──────────────────────────────────────────────────────
+// Put the roots of `ids` into a NEW element of type `container`, which takes
+// their place among their siblings and is as large as all of them together.
+// Nothing moves on screen: under a container that does not place its children
+// (a Panel) each one keeps its rectangle, re-expressed as a top-left anchored
+// box inside the new parent. Returns the new container's id, or 0 — the tree
+// untouched — when the roots do not share one parent or `container` takes no
+// children.
+HE_API int uiWrapElements(UIWidgetTree& tree, const std::vector<int>& ids, UIWidgetType container,
+                          const UIWidgetCanvas* canvas = nullptr);
+
+// ── Change an element's type ─────────────────────────────────────────────────
+// The element keeps its id, its place in the tree, its children and everything
+// every element has; properties are carried over by NAME where the new type has
+// one of the same name, and the rest is dropped. Not possible: to or from a
+// Widget Ref, to its own type, and to a type that takes no children while the
+// element has some.
+HE_API bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type);
+HE_API bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type);
+
 // ── Resolve theme roles into ordinary colours ────────────────────────────────
 // Every property an element bound to a role (see UIElement::themeRoles) is
 // ASSIGNED the role's colour for `mode`. Called when a widget is created, when

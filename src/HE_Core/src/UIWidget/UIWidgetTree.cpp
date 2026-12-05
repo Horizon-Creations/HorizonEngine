@@ -3882,4 +3882,114 @@ void uiEmitRing(const UIWidgetTree& tree, const UIElement& ringOn, const UIWidge
 	}
 }
 
+// ── Wrap in a container / change the type ────────────────────────────────────
+
+// Make `e` sit exactly on `target` (canvas units) as a top-left anchored box.
+// The anchor is given up on purpose: inside a container that was just sized to
+// fit, "where it was" is the only thing worth keeping.
+static void placeElementAt(const UIWidgetTree& tree, UIElement& e, const UIWidgetRect& target,
+                           const UIWidgetCanvas* canvas)
+{
+    uiSetAnchorPreset(e, 0);
+    e.pivotX = e.pivotY = 0.0f;
+    float us = 1.0f, vs = 1.0f;
+    uiElementUnitScale(tree, e, us, vs, canvas);
+    if (us <= 0.0f) us = 1.0f;
+    if (vs <= 0.0f) vs = 1.0f;
+    e.sizeX = target.w / us;
+    e.sizeY = target.h / vs;
+    const UIWidgetRect now = uiElementRect(tree, e, canvas);
+    e.posX += (target.x - now.x) / us;
+    e.posY += (target.y - now.y) / vs;
+}
+
+int uiWrapElements(UIWidgetTree& tree, const std::vector<int>& ids, UIWidgetType container,
+                   const UIWidgetCanvas* canvas)
+{
+    const std::vector<int> roots = uiSelectionRoots(tree, ids);
+    if (roots.empty()) return 0;
+    const UIElement* first = tree.find(roots.front());
+    if (!first) return 0;
+    const int parentId = first->parentId;
+    for (int id : roots)
+        if (const UIElement* e = tree.find(id); !e || e->parentId != parentId) return 0;
+    if (!makeUIElement(container)->acceptsChildren()) return 0;
+
+    // Where everything is now, and in which order it stands among its siblings.
+    struct Item { int id; UIWidgetRect r; };
+    std::vector<Item> items;
+    for (int sib : tree.childrenOf(parentId))
+        if (std::find(roots.begin(), roots.end(), sib) != roots.end())
+            items.push_back({ sib, uiElementRect(tree, *tree.find(sib), canvas) });
+    float x0 = items[0].r.x, y0 = items[0].r.y, x1 = x0 + items[0].r.w, y1 = y0 + items[0].r.h;
+    for (const Item& it : items)
+    {
+        x0 = std::min(x0, it.r.x);          y0 = std::min(y0, it.r.y);
+        x1 = std::max(x1, it.r.x + it.r.w); y1 = std::max(y1, it.r.y + it.r.h);
+    }
+    const UIWidgetRect bounds{ x0, y0, x1 - x0, y1 - y0 };
+
+    const int wrapId = tree.add(container);
+    // In the place of the first of them, so a row in a box stays where it was.
+    if (!tree.moveElement(wrapId, parentId, items.front().id))
+    {
+        tree.removeSubtree(wrapId);
+        return 0;
+    }
+    UIElement* wrap = tree.find(wrapId);
+    const UIElement* parent = parentId != 0 ? tree.find(parentId) : nullptr;
+    if (parent && parent->laysOutChildren())
+    {
+        // The box places it; all it can say is how much room it wants.
+        wrap->sizeX = bounds.w;
+        wrap->sizeY = bounds.h;
+    }
+    else
+        placeElementAt(tree, *wrap, bounds, canvas);
+
+    for (const Item& it : items) tree.moveElement(it.id, wrapId, 0);
+    // A container that does not place its children leaves each where it was.
+    if (!wrap->laysOutChildren())
+        for (const Item& it : items)
+            placeElementAt(tree, *tree.find(it.id), it.r, canvas);
+    return wrapId;
+}
+
+bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type)
+{
+    const UIElement* e = tree.find(id);
+    if (!e || e->type() == type || type == UIWidgetType::WidgetRef
+        || e->type() == UIWidgetType::WidgetRef) return false;
+    return tree.childrenOf(id).empty() || makeUIElement(type)->acceptsChildren();
+}
+
+bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type)
+{
+    if (!uiCanChangeElementType(tree, id, type)) return false;
+    for (auto& slot : tree.elements)
+    {
+        if (!slot || slot->id != id) continue;
+        // Through the file form: everything every element has (place, anchors,
+        // material, bindings, effects) comes across with it. What the new type
+        // does not know is dropped, which is what changing the type means.
+        nlohmann::json o = uiElementToJsonObj(*slot);
+        o["type"] = uiWidgetTypeName(type);
+        std::unique_ptr<UIElement> fresh;
+        try { fresh = uiElementFromJsonObj(o); }
+        catch (const nlohmann::json::exception&) { return false; }
+        if (!fresh || fresh->type() != type) return false;
+        // The type's own properties by NAME and kind: a Text's "Text" is the
+        // Button's "Text", whatever each of them calls it in its file form.
+        for (const UIPropDesc& was : slot->properties())
+            for (const UIPropDesc& now : fresh->properties())
+                if (now.name == was.name && now.type == was.type)
+                    fresh->setProp(now.name, slot->getProp(was.name));
+        // The default name is the type's; one somebody typed stays.
+        if (fresh->name == slot->typeName()) fresh->name = fresh->typeName();
+        slot = std::move(fresh);
+        return true;
+    }
+    return false;
+}
+
 } // namespace HE

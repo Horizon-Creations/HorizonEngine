@@ -6464,6 +6464,31 @@ namespace
 	  "selected, every one of them is copied, and one undo removes all the "
 	  "copies.",
 	  "Ctrl+D", "ui#designer" },
+	{ "UI Hierarchy/Wrap In", "Wrap In",
+	  "Puts the selected widgets into a NEW container of the type you pick. The "
+	  "container takes their place among their siblings and is exactly as large "
+	  "as all of them together, so nothing moves on screen. Inside a Panel each "
+	  "widget keeps its rectangle, as a top-left anchored box; inside a layout "
+	  "box (Vertical, Horizontal, Wrap, Grid, Scroll) the box places them, in "
+	  "the order they had. Greyed out when the selection spans more than one "
+	  "parent. One undo takes it back.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Change Type", "Change Type",
+	  "Turns the selected widget into another kind of widget. It keeps its "
+	  "name, its place in the tree, its children, its layout, its material and "
+	  "every property the new type also has under the same name (a Text's "
+	  "text becomes the Text Input's); what the new type does not know is "
+	  "dropped. A type that cannot hold children is greyed out while the widget "
+	  "has some. Graph nodes and animation tracks that name the widget still "
+	  "point at it; one that names a property the new type lacks does nothing "
+	  "until you change it.",
+	  "", "ui#designer" },
+	{ "ui.designer-nudge", "Moving the selection with the arrow keys",
+	  "With the canvas clicked, the arrow keys move the selection by one unit, "
+	  "and by ten with Shift held. Holding a key repeats, and the whole hold is "
+	  "one undo step. A widget placed by a layout box does not move: the box "
+	  "decides where it is.",
+	  "Arrow keys", "ui#designer" },
 	{ "UI Hierarchy/Copy", "Copy",
 	  "Puts the selected widgets and everything under them on the clipboard. "
 	  "The clipboard is shared by every open widget, so a card built in one "

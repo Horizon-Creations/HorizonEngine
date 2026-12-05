@@ -215,6 +215,13 @@ struct State
 	// The palette's search box (left column). View state, never saved.
 	std::string paletteFilter;
 
+	// The arrow keys move the selection only while the CANVAS has the keyboard
+	// (written by drawCanvas, read a frame later by the shortcuts): in the
+	// hierarchy and in Details they are ImGui's own navigation.
+	bool   canvasFocused = false;
+	// A held arrow key is one undo step: committed when the keys are up again.
+	bool   nudgePending = false;
+
 	// ── Pre Construct at design time (docs/widget-pre-construct-design.md §5) ─
 	// Whether it runs is Preferences ▸ Editor ▸ Panels ▸ Widgets (on by default,
 	// like UMG). This is what the last sandboxed run of the widget's PreConstruct
@@ -733,6 +740,25 @@ void duplicateSelection(State& st)
 	if (!fresh.empty()) selectSet(st, fresh);
 }
 
+// The arrow keys: every root of the selection that places itself, by (dx, dy)
+// of its own units. One placed by a layout box is skipped, as a drag skips it —
+// its position is a number nothing reads. True when anything moved.
+bool nudgeSelection(State& st, float dx, float dy)
+{
+	bool moved = false;
+	for (int id : HE::uiSelectionRoots(st.tree, selectionIds(st)))
+	{
+		UIElement* e = st.tree.find(id);
+		if (!e) continue;
+		const UIElement* par = e->parentId != 0 ? st.tree.find(e->parentId) : nullptr;
+		if (par && par->laysOutChildren()) continue;
+		e->posX += dx;
+		e->posY += dy;
+		moved = true;
+	}
+	return moved;
+}
+
 // ── Clipboard ────────────────────────────────────────────────────────────────
 // One per process, shared by every widget tab, so a card copied in one widget
 // pastes into another — the same arrangement as HcClipboard for graph nodes.
@@ -1011,6 +1037,85 @@ const char* hierarchyLabel(const UIElement& n)
 	return s_label.c_str();
 }
 
+// ── The element menu ─────────────────────────────────────────────────────────
+// What a right click on a hierarchy row and on the canvas both open, between
+// the caller's BeginPopup and EndPopup. Everything means the whole selection
+// (its roots); Change Type means the primary, the one Details shows.
+// `structureEdit` is set when the tree changed: the caller commits, once.
+void drawElementMenu(State& st, bool& structureEdit)
+{
+	HE::Ed::Help::Scope helpScope("UI Hierarchy");
+	const bool any = st.selected != 0;
+	if (EditorWidgets::menuItem("Copy", nullptr, false, any)) copySelection(st);
+	if (EditorWidgets::menuItem("Cut", nullptr, false, any))
+	{
+		if (copySelection(st)) { deleteSelection(st); structureEdit = true; }
+	}
+	if (EditorWidgets::menuItem("Paste", nullptr, false, !elementClipboard().empty()))
+	{
+		if (pasteClipboard(st)) structureEdit = true;
+	}
+	ImGui::Separator();
+	if (EditorWidgets::menuItem("Duplicate", nullptr, false, any))
+	{
+		duplicateSelection(st);
+		structureEdit = true;
+	}
+	// Into a new container that takes their place. Only among siblings: what
+	// "the place of" two elements under two parents is, nobody can say.
+	bool siblings = any;
+	if (any)
+	{
+		const std::vector<int> roots = HE::uiSelectionRoots(st.tree, selectionIds(st));
+		const UIElement* first = roots.empty() ? nullptr : st.tree.find(roots.front());
+		for (int id : roots)
+			if (const UIElement* e = st.tree.find(id); !first || !e || e->parentId != first->parentId)
+				siblings = false;
+	}
+	const bool wrapOpen = ImGui::BeginMenu("Wrap In", siblings);
+	EditorWidgets::helpForLabel("Wrap In");
+	if (wrapOpen)
+	{
+		static constexpr UIWidgetType kContainers[] = {
+			UIWidgetType::Panel, UIWidgetType::VerticalBox, UIWidgetType::HorizontalBox,
+			UIWidgetType::WrapBox, UIWidgetType::Grid, UIWidgetType::ScrollBox, UIWidgetType::Button,
+		};
+		for (UIWidgetType t : kContainers)
+			if (ImGui::MenuItem(HE::uiWidgetTypeName(t)))
+				// The authored canvas, not a preview screen: the numbers written
+				// are the document's.
+				if (const int wrap = HE::uiWrapElements(st.tree, selectionIds(st), t); wrap != 0)
+				{
+					selectOnly(st, wrap);
+					structureEdit = true;
+				}
+		ImGui::EndMenu();
+	}
+	const UIElement* primary = any ? st.tree.find(st.selected) : nullptr;
+	const bool typeOpen = ImGui::BeginMenu("Change Type",
+		primary && primary->type() != UIWidgetType::WidgetRef);
+	EditorWidgets::helpForLabel("Change Type");
+	if (typeOpen)
+	{
+		const UIWidgetType was = primary->type();   // `primary` dies with the change
+		for (int t = 0; t < static_cast<int>(UIWidgetType::COUNT); ++t)
+		{
+			const UIWidgetType type = static_cast<UIWidgetType>(t);
+			if (type == UIWidgetType::WidgetRef || type == was) continue;
+			if (ImGui::MenuItem(HE::uiWidgetTypeName(type), nullptr, false,
+			                    HE::uiCanChangeElementType(st.tree, st.selected, type)))
+				if (HE::uiChangeElementType(st.tree, st.selected, type)) structureEdit = true;
+		}
+		ImGui::EndMenu();
+	}
+	ImGui::Separator();
+	if (EditorWidgets::dangerMenuItem("Delete", any))
+	{
+		deleteSelection(st);
+		structureEdit = true;
+	}
+}
+
 void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIndex& index,
                        HierarchyClip& clip, bool& structureEdit)
 {
@@ -1167,28 +1272,8 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 	std::snprintf(ctxId, sizeof(ctxId), "##hctx%d", nodeId);
 	if (ImGui::BeginPopupContextItem(ctxId))
 	{
-		HE::Ed::Help::Scope helpScope("UI Hierarchy");
 		if (!isSelected(st, nodeId)) selectOnly(st, nodeId);
-		if (EditorWidgets::menuItem("Copy")) copySelection(st);
-		if (EditorWidgets::menuItem("Cut"))
-		{
-			if (copySelection(st)) { deleteSelection(st); structureEdit = true; }
-		}
-		if (EditorWidgets::menuItem("Paste", nullptr, false, !elementClipboard().empty()))
-		{
-			if (pasteClipboard(st)) structureEdit = true;
-		}
-		ImGui::Separator();
-		if (EditorWidgets::menuItem("Duplicate"))
-		{
-			duplicateSelection(st);
-			structureEdit = true;
-		}
-		if (EditorWidgets::dangerMenuItem("Delete"))
-		{
-			deleteSelection(st);
-			structureEdit = true;
-		}
+		drawElementMenu(st, structureEdit);
 		ImGui::EndPopup();
 	}
 
@@ -5165,6 +5250,7 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		ImGuiButtonFlags_MouseButtonMiddle);
 	const bool hovered = ImGui::IsItemHovered();
 	const ImVec2 mouse = ImGui::GetMousePos();
+	st.canvasFocused = ImGui::IsWindowFocused();
 
 	// What the designer lays out in: the authored canvas, or — once a preview
 	// screen is picked in Details → Canvas — exactly what the runtime resolves
@@ -7506,6 +7592,40 @@ void render(AppContext& ctx, const std::string& assetPath,
 			// a group operation on "all" acts on anyway.
 			if (ctrl && ImGui::IsKeyPressed(ImGuiKey_A))
 				selectSet(st, st.tree.childrenOf(0));
+
+			// ── The arrow keys move the selection ────────────────────────────
+			// One unit a press, ten with Shift, repeating while held. Only
+			// while the canvas has the keyboard, and the keys are OWNED for as
+			// long as it does: unowned, ImGui's keyboard navigation would walk
+			// its focus over the panel with every press.
+			if (st.canvasFocused && !ctrl)
+			{
+				static constexpr struct { ImGuiKey key; float dx, dy; } kArrows[] = {
+					{ ImGuiKey_LeftArrow, -1.0f, 0.0f }, { ImGuiKey_RightArrow, 1.0f, 0.0f },
+					{ ImGuiKey_UpArrow,   0.0f, -1.0f }, { ImGuiKey_DownArrow,  0.0f, 1.0f },
+				};
+				const ImGuiID owner = ImGui::GetID("##uinudge");
+				const float step = ImGui::GetIO().KeyShift ? 10.0f : 1.0f;
+				bool held = false;
+				for (const auto& a : kArrows)
+				{
+					ImGui::SetKeyOwner(a.key, owner);
+					held |= ImGui::IsKeyDown(a.key, owner);
+					if (ImGui::IsKeyPressed(a.key, ImGuiInputFlags_Repeat, owner)
+					    && nudgeSelection(st, a.dx * step, a.dy * step))
+						st.nudgePending = true;
+				}
+				if (st.nudgePending && !held)
+				{
+					st.nudgePending = false;
+					commitEdit(st, ctx);
+				}
+			}
+			else if (st.nudgePending)   // the canvas lost the keyboard mid-hold
+			{
+				st.nudgePending = false;
+				commitEdit(st, ctx);
+			}
 		}
 		else
 		{

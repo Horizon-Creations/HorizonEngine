@@ -2461,6 +2461,109 @@ TEST_CASE("widget designer: undo keeps a parameter that names no property yet (T
 	fs::remove_all(root, ec);
 }
 
+// ── The arrow keys move the selection (Thema 342) ────────────────────────────
+// Only while the canvas has the keyboard; a hold is one undo step; in the
+// hierarchy the arrows stay ImGui's.
+TEST_CASE("widget designer: the arrow keys move the selection on the canvas, one undo per hold")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Nudge342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const std::string rel = "UI/Nudge342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "Nudge342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "Nudge342.hasset").string() };
+	d.shoot("widget-designer-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+	auto start = [&]() -> HE::UIElement&
+	{
+		HE::UIWidgetTree* t = UIEditorPanel::liveTree(rel);
+		REQUIRE(t);
+		REQUIRE(t->find(4));
+		return *t->find(4);   // samplePage: Background 1, Logo 2, Title 3, Start 4
+	};
+	auto tap = [&](ImGuiKey key, bool shift = false)
+	{
+		if (shift) io.AddKeyEvent(ImGuiMod_Shift, true);
+		io.AddKeyEvent(key, true);
+		d.frame(false);
+		io.AddKeyEvent(key, false);
+		if (shift) io.AddKeyEvent(ImGuiMod_Shift, false);
+		d.frame(false);
+		d.frame(false);
+	};
+	REQUIRE(start().posX == doctest::Approx(540.0f));
+
+	// Selected in the hierarchy: the tree has the keyboard, nothing moves.
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	tap(ImGuiKey_RightArrow);
+	CHECK(start().posX == doctest::Approx(540.0f));
+
+	// A click on the Start button on the canvas: the middle of the canvas is
+	// the middle of the page (640, 360), the button's middle is 128 units
+	// below it, and a unit is the fit scale (drawCanvas) in pixels.
+	ImVec2 at(0.0f, 0.0f);
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			at = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f,
+			            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + 128.0f * s);
+		}
+	REQUIRE(at.x > 0.0f);
+	io.AddMousePosEvent(at.x, at.y);
+	d.frame(false);
+	d.frame(true);
+	d.frame(false);
+	d.frame(false);
+
+	tap(ImGuiKey_RightArrow);
+	CHECK(start().posX == doctest::Approx(541.0f));
+	tap(ImGuiKey_DownArrow, /*shift=*/true);
+	CHECK(start().posY == doctest::Approx(470.0f));
+
+	// Two keys in one hold are one step back.
+	io.AddKeyEvent(ImGuiKey_LeftArrow, true);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiKey_UpArrow, true);
+	d.frame(false);
+	CHECK(start().posX == doctest::Approx(540.0f));
+	CHECK(start().posY == doctest::Approx(469.0f));
+	io.AddKeyEvent(ImGuiKey_LeftArrow, false);
+	io.AddKeyEvent(ImGuiKey_UpArrow, false);
+	d.frame(false);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiMod_Ctrl, true);
+	io.AddKeyEvent(ImGuiKey_Z, true);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiKey_Z, false);
+	io.AddKeyEvent(ImGuiMod_Ctrl, false);
+	d.frame(false);
+	CHECK(start().posX == doctest::Approx(541.0f));
+	CHECK(start().posY == doctest::Approx(470.0f));
+
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.frame(false);
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
 // ── The hierarchy column draws only the rows in view (EDT-1802) ──────────────
 // A page of a few hundred elements, scrolled into its middle, with a container
 // folded above the view: the clipped column must be the same picture as the one

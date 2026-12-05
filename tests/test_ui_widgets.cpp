@@ -21049,3 +21049,137 @@ TEST_CASE("Material parameters on an element: applied when the widget is created
     REQUIRE(cm.getMaterialParam(mA, "Glow", v));
     CHECK(v[0] == doctest::Approx(1.0f));
 }
+
+TEST_CASE("Wrap in a container: nothing moves on screen, the container takes the first one's place")
+{
+    HE::UIWidgetTree t;
+    t.canvasWidth = 800.0f; t.canvasHeight = 600.0f;
+    const int host = t.add(HE::UIWidgetType::Panel);
+    { HE::UIElement& e = *t.find(host); HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.posX = 100.0f; e.posY = 50.0f; e.sizeX = 500.0f; e.sizeY = 400.0f; }
+    // Three children with three different anchors, so "kept where it was" is
+    // not an accident of all of them being top-left boxes.
+    auto child = [&](int preset, float x, float y, float w, float h)
+    {
+        const int id = t.add(HE::UIWidgetType::Image);
+        REQUIRE(t.moveElement(id, host, 0));
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, preset);
+        e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+        return id;
+    };
+    const int a = child(0, 20.0f, 20.0f, 100.0f, 40.0f);
+    const int b = child(5, 0.0f, 0.0f, 80.0f, 80.0f);     // middle centre, default pivot
+    const int c = child(10, -30.0f, -30.0f, 60.0f, 30.0f); // bottom right
+    const int outside = t.add(HE::UIWidgetType::Text);     // another parent: the canvas
+
+    const HE::UIWidgetRect ra = HE::uiElementRect(t, *t.find(a)), rb = HE::uiElementRect(t, *t.find(b)),
+                           rc = HE::uiElementRect(t, *t.find(c));
+    auto same = [](const HE::UIWidgetRect& x, const HE::UIWidgetRect& y)
+    {
+        return x.x == doctest::Approx(y.x) && x.y == doctest::Approx(y.y)
+            && x.w == doctest::Approx(y.w) && x.h == doctest::Approx(y.h);
+    };
+
+    // Refused, and the tree as it was: two parents, and a type that takes no children.
+    const std::size_t before = t.elements.size();
+    CHECK(HE::uiWrapElements(t, { a, outside }, HE::UIWidgetType::Panel) == 0);
+    CHECK(HE::uiWrapElements(t, { a, b }, HE::UIWidgetType::Text) == 0);
+    CHECK(t.elements.size() == before);
+
+    // b and c into a Panel: it stands where b stood among the host's children.
+    const int wrap = HE::uiWrapElements(t, { c, b }, HE::UIWidgetType::Panel);
+    REQUIRE(wrap != 0);
+    CHECK(t.find(wrap)->type() == HE::UIWidgetType::Panel);
+    CHECK(t.childrenOf(host) == std::vector<int>{ a, wrap });
+    CHECK(t.childrenOf(wrap) == std::vector<int>{ b, c });
+    CHECK(same(HE::uiElementRect(t, *t.find(a)), ra));
+    CHECK(same(HE::uiElementRect(t, *t.find(b)), rb));
+    CHECK(same(HE::uiElementRect(t, *t.find(c)), rc));
+    // …and it is exactly as large as the two together.
+    const HE::UIWidgetRect rw = HE::uiElementRect(t, *t.find(wrap));
+    CHECK(rw.x == doctest::Approx(std::min(rb.x, rc.x)));
+    CHECK(rw.y == doctest::Approx(std::min(rb.y, rc.y)));
+    CHECK(rw.x + rw.w == doctest::Approx(std::max(rb.x + rb.w, rc.x + rc.w)));
+    CHECK(rw.y + rw.h == doctest::Approx(std::max(rb.y + rb.h, rc.y + rc.h)));
+
+    // A selection that names a child of a selected element wraps the root only.
+    const int outer = HE::uiWrapElements(t, { wrap, b }, HE::UIWidgetType::VerticalBox);
+    REQUIRE(outer != 0);
+    CHECK(t.childrenOf(outer) == std::vector<int>{ wrap });
+    CHECK(t.childrenOf(wrap) == std::vector<int>{ b, c });
+
+    // Inside a layout box the new container takes the row's place in the order.
+    HE::UIWidgetTree v;
+    const int box = v.add(HE::UIWidgetType::VerticalBox);
+    int rows[3];
+    for (int& r : rows) { r = v.add(HE::UIWidgetType::Button); REQUIRE(v.moveElement(r, box, 0)); }
+    const int row = HE::uiWrapElements(v, { rows[1] }, HE::UIWidgetType::HorizontalBox);
+    REQUIRE(row != 0);
+    CHECK(v.childrenOf(box) == std::vector<int>{ rows[0], row, rows[2] });
+    CHECK(v.childrenOf(row) == std::vector<int>{ rows[1] });
+}
+
+TEST_CASE("Change an element's type: id, place, children and shared properties stay")
+{
+    HE::UIWidgetTree t;
+    const int first = t.add(HE::UIWidgetType::Image);
+    const int id    = t.add(HE::UIWidgetType::Text);
+    const int last  = t.add(HE::UIWidgetType::Image);
+    {
+        HE::UIElement& e = *t.find(id);
+        e.name = "Title";
+        HE::uiSetAnchorPreset(e, 5);
+        e.posX = 12.0f; e.posY = 34.0f; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        e.material = "mats/glow.hasset";
+        e.materialParams = { { "Glow", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+        e.setPropAny("Text", HE::UIPropValue::ofString("Hello"));
+        REQUIRE(e.getPropAny("Text").s == "Hello");
+    }
+
+    CHECK_FALSE(HE::uiCanChangeElementType(t, id, HE::UIWidgetType::Text));       // already one
+    CHECK_FALSE(HE::uiCanChangeElementType(t, id, HE::UIWidgetType::WidgetRef));
+    CHECK_FALSE(HE::uiCanChangeElementType(t, 9999, HE::UIWidgetType::Panel));
+    REQUIRE(HE::uiChangeElementType(t, id, HE::UIWidgetType::TextInput));
+
+    const HE::UIElement& e = *t.find(id);
+    CHECK(e.type() == HE::UIWidgetType::TextInput);
+    CHECK(e.name == "Title");                                  // a typed name stays
+    CHECK(e.posX == doctest::Approx(12.0f));
+    CHECK(e.sizeX == doctest::Approx(200.0f));
+    CHECK(HE::uiAnchorPresetOf(e) == 5);
+    CHECK(e.material == "mats/glow.hasset");
+    REQUIRE(e.materialParams.size() == 1);
+    // Same place among its siblings.
+    CHECK(t.childrenOf(0) == std::vector<int>{ first, id, last });
+    // A property both types have keeps its value.
+    CHECK(e.getPropAny("Text").s == "Hello");
+
+    // The type's own default name follows the type.
+    REQUIRE(HE::uiChangeElementType(t, first, HE::UIWidgetType::Panel));
+    CHECK(t.find(first)->name == t.find(first)->typeName());
+
+    // Children: only to something that takes them.
+    const int kid = t.add(HE::UIWidgetType::Image);
+    REQUIRE(t.moveElement(kid, first, 0));
+    CHECK_FALSE(HE::uiCanChangeElementType(t, first, HE::UIWidgetType::Text));
+    CHECK_FALSE(HE::uiChangeElementType(t, first, HE::UIWidgetType::Text));
+    REQUIRE(HE::uiChangeElementType(t, first, HE::UIWidgetType::VerticalBox));
+    CHECK(t.childrenOf(first) == std::vector<int>{ kid });
+
+    // Every type into every other: none may throw or lose the element, and the
+    // result must survive the file form.
+    for (int from = 0; from < static_cast<int>(HE::UIWidgetType::COUNT); ++from)
+        for (int to = 0; to < static_cast<int>(HE::UIWidgetType::COUNT); ++to)
+        {
+            HE::UIWidgetTree one;
+            const int e1 = one.add(static_cast<HE::UIWidgetType>(from));
+            if (!HE::uiCanChangeElementType(one, e1, static_cast<HE::UIWidgetType>(to))) continue;
+            CAPTURE(from); CAPTURE(to);
+            REQUIRE(HE::uiChangeElementType(one, e1, static_cast<HE::UIWidgetType>(to)));
+            REQUIRE(one.find(e1) != nullptr);
+            CHECK(one.find(e1)->type() == static_cast<HE::UIWidgetType>(to));
+            HE::UIWidgetTree back;
+            CHECK(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(one), back));
+        }
+}
