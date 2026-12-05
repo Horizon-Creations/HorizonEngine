@@ -30,6 +30,7 @@ Was tatsächlich fehlt (gegen das, was UMG/Qt/Web ab Werk haben):
 2. **Separator/Divider**: kein Typ; heute ein Panel mit 1 px Höhe.
 3. **Kontextmenü / Popup-Menü** als Element: `AppMenu.h` ist die Menüleiste der App, kein platzierbares Element.
 4. Nicht geprüft, ob vorhanden: Toast/Benachrichtigung, Range-Slider (zwei Griffe), Bild-Karussell.
+   (Fehlten alle drei; seit 05.12.2026 gebaut, siehe Handoff „Nächste Schritte" Punkt 3.)
 
 Punkt 1 ist klein und passt in Schritt 6/7. Ob 2 und 3 gewollt sind, ist eine Entscheidung des Owners
 (siehe Handoff), nicht dieses Schritts.
@@ -479,3 +480,28 @@ weil `makeWidgetThumbnail` das Widget erzeugte, aber nie zeigte; der Zeuge schre
    Mausposition), Textfeld auf einem Schild bei gefangener Maus (Tippen gegen WASD).
    Läuft in CI nur auf macOS (Linux-Runner ohne Display und Windows, wo `bootOnce` POSIX-only ist,
    überspringen wie beim Todo-Starttest); GL/D3D/Vulkan sind damit weiter nicht gesehen.
+3. Die drei Controls aus Abschnitt 1 Punkt 4, erledigt (05.12.2026, vom Owner gewählt). Bild (Designer):
+   `docs/images/widget-342-designer-carousel-toast.png`.
+   - **Range-Slider**: Option `Range` am Slider, zweiter Griff `Value Low` (`UISlider::low/moveActive/
+     pickHandle` in `UIElements.h`). Die Griffe kreuzen nie; Maus nimmt den näheren, Enter/Süd wechselt
+     den Griff für Pfeile/Pad. Ohne `Range` wird nichts Neues gespeichert.
+   - **Toast** (`UIToast`, neuer Typ): zeichnet seine Meldungen selbst (Text + zwei Farben, KEINE frei
+     gebaute Vorlage). Auslöser `UI.Widget.showToast(widget, toast, text)` (Graph „Show Toast", Lua,
+     Python, C++ `Widget::showToast`); `WidgetManager::showToast`. Rect = eine Meldung, weitere stapeln
+     (unten, mit `Stack Up` oben), ältere gleiten eine Zeile weiter; `Duration`, `Fade`, `Spacing`,
+     `Max Count`. Nimmt keinen Klick, hält eine ereignisgetriebene App nur wach, solange eine Meldung
+     steht (`movesWithTime`), altert auch auf verstecktem Widget. Zeilen jenseits der ersten liegen
+     außerhalb des Rects: ein clippender Elter schneidet sie ab.
+   - **Karussell** (`UICarousel : UITabBox`, neuer Typ): Kinder sind die Seiten. Pfeile links/rechts und
+     Punktreihe nehmen ihren Platz von der Seite (`UICarousel::parts`, eine Rechnung für Layout, Bild
+     und Treffer). Klick auf Pfeil/Punkt, Wischen (Druck in der Seite, ≥ 15 % Breite bzw. 24 px seitlich
+     losgelassen, dann kein Klick) und Links/Rechts auf Tasten/Pad, sobald der Fokus in der Seite nicht
+     weiter kann (`WidgetManager::navigate`, `turnCarousel`). `Page`, `Wrap`, `Show Arrows`, `Show Dots`.
+     Feuert On Value Changed mit der Seite. Der Wechsel ist sofort, es gleitet NICHTS; kein Auto-Weiter.
+   Tests: „Slider: Range has two handles…", „Toast: messages fade in, stack…", „Carousel: its children
+   are pages…" (`tests/test_ui_widgets.cpp`), Designer gegen Laufzeit-Quads in „ui shot: widget designer
+   — a Carousel shows its arrows and dots…". Nicht geprüft: alle drei im laufenden Editor/Spiel von Hand,
+   Wischen mit echtem Touch (nur Maus-Zeiger), Karussell in einer Welt-Plakette, ScrollBox in einer
+   Karussell-Seite (Wischen gegen Scrollen). Aufgefallen, nicht angefasst: die Tab Box meldet in
+   `events()` „OnTabChanged", gefeuert wird aber `OnValueChanged` (`WidgetManager.cpp`, Tab-Zweig beim
+   Druck); ein Graph-Event-Node „OnTabChanged" käme demnach nie an.

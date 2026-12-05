@@ -2682,6 +2682,93 @@ TEST_CASE("ui shot: widget designer — the canvas is the renderer's picture of 
 	std::filesystem::remove_all(root, ec);
 }
 
+// A Carousel and a Toast on the canvas. The carousel draws its arrows and dots
+// from a page count the LAYOUT pass caches, so the designer must come out with
+// the runtime's quads for it; the toast shows nothing until a message comes,
+// and is on the canvas as a handle only.
+TEST_CASE("ui shot: widget designer — a Carousel shows its arrows and dots, a Toast its handle")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot();
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();
+	auto place = [&](int id, float x, float y, float w, float h)
+	{
+		HE::UIElement& e = *page.find(id);
+		HE::uiSetAnchorPreset(e, 0);
+		e.pivotX = e.pivotY = 0.0f;
+		e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+	};
+	const int car = page.add(HE::UIWidgetType::Carousel);
+	page.find(car)->name = "Carousel";
+	place(car, 80.0f, 400.0f, 420.0f, 240.0f);
+	page.find(car)->setProp("Page", HE::UIPropValue::ofInt(1));
+	page.find(car)->setProp("Page Color", HE::UIPropValue::ofColor({ 0.10f, 0.11f, 0.14f, 1.0f }));
+	const glm::vec4 tints[3] = { { 0.75f, 0.28f, 0.22f, 1.0f }, { 0.20f, 0.55f, 0.35f, 1.0f },
+	                             { 0.22f, 0.36f, 0.75f, 1.0f } };
+	for (int i = 0; i < 3; ++i)
+	{
+		const int p = page.add(HE::UIWidgetType::Panel);
+		page.find(p)->parentId = car;
+		page.find(p)->name = "Page " + std::to_string(i + 1);
+		page.find(p)->setProp("Color", HE::UIPropValue::ofColor(tints[i]));
+	}
+	const int toast = page.add(HE::UIWidgetType::Toast);
+	page.find(toast)->name = "Toast";
+	place(toast, 560.0f, 420.0f, 320.0f, 44.0f);
+
+	UIWidgetAsset asset;
+	asset.name     = "CarouselPage";
+	asset.path     = "UI/CarouselPage.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "CarouselPage.hasset").string() };
+	const he_ui::Image img = d.shoot("widget-designer-carousel-toast");
+	REQUIRE(img.valid());
+
+	std::vector<UIRenderObject> designer;
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (!isGridQuad(q)) designer.push_back(q);
+	REQUIRE_FALSE(designer.empty());
+	const float k = designer.front().size.x / 1280.0f;
+	REQUIRE(k > 0.1f);
+
+	WidgetManager wm;
+	const int id = wm.createWidget(cm, "UI/CarouselPage.hasset");
+	REQUIRE(id != 0);
+	wm.showWidget(id);
+	std::vector<UIRenderObject> runtime;
+	wm.extract(1280.0f * k, 720.0f * k, runtime);
+	REQUIRE(designer.size() == runtime.size());
+	// The second page's green is there and the other two pages are not.
+	auto has = [&](const glm::vec4& c)
+	{
+		for (const UIRenderObject& q : designer) if (q.type == 0 && q.color == c) return true;
+		return false;
+	};
+	CHECK(has(tints[1]));
+	CHECK_FALSE(has(tints[0]));
+	CHECK_FALSE(has(tints[2]));
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
 // The same, for a page that EMBEDS a component: a parameter set on the
 // reference, a page child filling the component's slot, and the reference
 // inside a clipping panel. The runtime grafts the component into the page; the
