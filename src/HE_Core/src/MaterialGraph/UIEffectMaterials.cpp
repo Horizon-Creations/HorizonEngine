@@ -395,8 +395,9 @@ MaterialGraph spinner()
     const int hy    = b.un(T::Sine, angle);
     const int agree = b.op(T::Divide, b.op(T::Add, b.op(T::Multiply, p.x, hx), b.op(T::Multiply, p.y, hy)),
                            b.nonZero(r));
-    const int near  = b.un(T::Saturate, b.op(T::Add, b.op(T::Multiply, agree, b.k(0.5f)), b.k(0.5f)));
-    const int arc   = b.op(T::Multiply, near, b.op(T::Multiply, near, near));
+    // (not "near": windows.h defines that away)
+    const int facing = b.un(T::Saturate, b.op(T::Add, b.op(T::Multiply, agree, b.k(0.5f)), b.k(0.5f)));
+    const int arc    = b.op(T::Multiply, facing, b.op(T::Multiply, facing, facing));
 
     const int out = b.output(MatBlendMode::Translucent);
     b.link(b.node(T::VertexColor), 0, out, kOutBaseColor);

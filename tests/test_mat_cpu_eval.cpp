@@ -573,12 +573,14 @@ TEST_CASE("UI effect materials: each does what its name says, on the element's o
     SUBCASE("Dissolve: Amount 0 keeps everything, 1 keeps nothing, in between a share")
     {
         HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Dissolve);
+        // A real size: every sample is pixels inside the outline the material cuts to.
+        HE::MatCpuElement big; big.size = { 200.0f, 200.0f };
         const auto kept = [&](float amount) {
             p.bindParams({ "Amount" }, { amount, 0, 0, 0 });
             int n = 0;
             for (int y = 0; y < 20; ++y)
                 for (int x = 0; x < 20; ++x)
-                    if (run(p, { (x + 0.5f) / 20.0f, (y + 0.5f) / 20.0f }, {}, base).a > 0.5f) ++n;
+                    if (run(p, { (x + 0.5f) / 20.0f, (y + 0.5f) / 20.0f }, big, base).a > 0.5f) ++n;
             return n;
         };
         CHECK(kept(0.0f) == 400);

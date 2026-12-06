@@ -825,5 +825,9 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       je Material eine Verhaltensprüfung in `test_mat_cpu_eval.cpp`, Help-Audit grün. Bild
       `HE_DUMP_UITEST=effects2` (neu, `EditorApplication.cpp`, `effects2-off` = ohne Material) auf Metal und
       Vulkan gleich; altes Blatt `effects` auf Metal vorher/nachher bis auf die Zeit-Kacheln gleich.
+    - Das Blatt hat eine dritte Zeile: `UI_Stripes` auf der Füllung einer runden ProgressBar und eines Sliders,
+      `UI_Ripple` auf dem Slider-Teil „Handle": der Umriss-Schnitt folgt dem Füll-/Teil-Quad (Form wie ohne Material).
+    - Bekannt, nicht neu: das Alpha der Elementfarbe erreicht ein Material nicht (`vColor` ist vec3, Opaque schrieb
+      Alpha 1, `MaterialGraph.cpp:3089`); ein halbtransparentes Element mit Material ist deckend, vorher wie jetzt.
     - Nicht geprüft: D3D11/D3D12 (`UI_Glass` ist dort weiß bis Schritt 27), Software-Renderer nur über die
       CPU-Tests, kein Bild; nichts auf den EngineContent-Server veröffentlicht (braucht das Ja des Owners).

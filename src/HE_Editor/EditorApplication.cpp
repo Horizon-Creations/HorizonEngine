@@ -11216,6 +11216,29 @@ void EditorApplication::dumpFrameHeadless()
 			e.cornerRadius = glm::vec4(24.0f);
 			if (on) e.material = HE::uiEffectMaterialPath(static_cast<HE::UIEffectMaterial>(m));
 		}
+		// Third row: a material where it does NOT cover the element. On a bar it
+		// is the fill quad that carries it, on a slider's part the handle — the
+		// cut to the outline has to follow that quad, not the element's rect.
+		const auto control = [&](HE::UIWidgetType type, float x, float w, float h) -> HE::UIElement&
+		{
+			HE::UIElement& e = *t.find(t.add(type));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = x; e.posY = 560.0f; e.sizeX = w; e.sizeY = h;
+			e.setProp("Value", HE::UIPropValue::ofFloat(0.6f));
+			return e;
+		};
+		{
+			HE::UIElement& bar = control(HE::UIWidgetType::ProgressBar, 60.0f, 240.0f, 40.0f);
+			bar.cornerRadius = glm::vec4(20.0f);
+			if (on) bar.material = HE::uiEffectMaterialPath(HE::UIEffectMaterial::Stripes);
+			HE::UIElement& slider = control(HE::UIWidgetType::Slider, 360.0f, 240.0f, 40.0f);
+			if (on)
+			{
+				slider.material = HE::uiEffectMaterialPath(HE::UIEffectMaterial::Stripes);
+				slider.partMaterials.push_back({ "Handle", HE::uiEffectMaterialPath(HE::UIEffectMaterial::Ripple), {} });
+			}
+		}
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;
 		wa.name = "__uiEffect2Witness";
