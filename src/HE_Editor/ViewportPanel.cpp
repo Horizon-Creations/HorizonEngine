@@ -84,6 +84,7 @@ const ShowFlagField* showFlagFields(int& outCount)
 		{ "ViewportShowCollaborators",  &ShowFlags::collaborators, "Collaborators" },
 		{ "ViewportShowScriptDebug",    &ShowFlags::scriptDebug,   "Script Debug"  },
 		{ "ViewportShowStreamingCells", &ShowFlags::streamingCells, "Streaming Cells" },
+		{ "ViewportShowLandscapeTiles", &ShowFlags::landscapeTiles, "Landscape Tiles" },
 		{ "ViewportShowStats",          &ShowFlags::stats,         "Stats"         },
 	};
 	outCount = static_cast<int>(sizeof(kFields) / sizeof(kFields[0]));

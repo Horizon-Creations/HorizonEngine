@@ -34,6 +34,13 @@ namespace StreamingDebugView
 	void appendCellLines(const HorizonWorld& world, const glm::vec3& eye,
 	                     const std::vector<HE::CellAnchor>& pins, DebugDrawBuffer& out);
 
+	// The world-scale tile landscape (Thema 348): one square per tile within reach of
+	// `eye`, lying on the tile's corner heights, coloured by what the store is doing
+	// with it (resident, loading, kept but not in memory, dropped a moment ago, beyond
+	// the kept ring), and the load and keep radius around the camera. Nothing for a
+	// scene without one. Show ▸ Landscape Tiles in the Scene window.
+	void appendLandscapeTileLines(const HorizonWorld& world, const glm::vec3& eye, DebugDrawBuffer& out);
+
 	// The preview anchors the Streaming tab keeps for the Scene window: what the game
 	// would hold if a script pinned a cell there (Thema 164), for the editor to look at
 	// before the script API exists. Not saved, not part of the scene.
