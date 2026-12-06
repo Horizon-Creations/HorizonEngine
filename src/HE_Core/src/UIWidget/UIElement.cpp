@@ -2028,7 +2028,7 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         // is the handle, and a handle that changes colour reads as a second
         // piece of information there is nothing to say with.
         quad(out, kx, by + inset, knob, knob, glm::vec4(1.0f, 1.0f, 1.0f, 0.95f),
-             {}, knob * 0.5f);
+             partMaterial("Mark"), knob * 0.5f);
     }
     else
     {
@@ -2037,7 +2037,7 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         {
             const float inset = box * 0.22f;
             const float cb = box - 2 * inset;
-            quad(out, px.x + inset, by + inset, cb, cb, checkColor, {}, roundedR(cb, cb, 2.0f));
+            quad(out, px.x + inset, by + inset, cb, cb, checkColor, partMaterial("Mark"), roundedR(cb, cb, 2.0f));
         }
     }
     const float gap = m.gap;
@@ -2070,26 +2070,26 @@ void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
         const float trackX = px.x + (px.w - trackW) * 0.5f;
         const float fillH  = px.h * (t - t0);
         const float top    = px.y + px.h - px.h * t;
-        quad(out, trackX, px.y, trackW, px.h, trackColor, {}, trackW * 0.5f);
+        quad(out, trackX, px.y, trackW, px.h, trackColor, partMaterial("Track"), trackW * 0.5f);
         quad(out, trackX, top, trackW, fillH, fillColor, mat,
              roundedR(trackW, fillH, trackW * 0.5f));
         const float hh = px.w * 0.9f;
         if (range)
             quad(out, px.x + (px.w - hh) * 0.5f, px.y + px.h - px.h * t0 - hh * 0.5f, hh, hh,
-                 handleTint(true), {}, hh * 0.5f);
-        quad(out, px.x + (px.w - hh) * 0.5f, top - hh * 0.5f, hh, hh, handleTint(false), {}, hh * 0.5f);
+                 handleTint(true), partMaterial("Handle"), hh * 0.5f);
+        quad(out, px.x + (px.w - hh) * 0.5f, top - hh * 0.5f, hh, hh, handleTint(false), partMaterial("Handle"), hh * 0.5f);
         return;
     }
     const float trackH = std::max(4.0f, px.h * 0.35f);
     const float trackY = px.y + (px.h - trackH) * 0.5f;
     const float fillW  = px.w * (t - t0);
-    quad(out, px.x, trackY, px.w,     trackH, trackColor, {}, trackH * 0.5f); // pill track
+    quad(out, px.x, trackY, px.w,     trackH, trackColor, partMaterial("Track"), trackH * 0.5f); // pill track
     quad(out, px.x + px.w * t0, trackY, fillW, trackH, fillColor,  mat, roundedR(fillW, trackH, trackH * 0.5f));
     // Handle: a circle centered on the fill position (radius = half its size).
     const float hw = px.h * 0.9f;
     if (range)
-        quad(out, px.x + px.w * t0 - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(true), {}, hw * 0.5f);
-    quad(out, px.x + px.w * t - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(false), {}, hw * 0.5f);
+        quad(out, px.x + px.w * t0 - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(true), partMaterial("Handle"), hw * 0.5f);
+    quad(out, px.x + px.w * t - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(false), partMaterial("Handle"), hw * 0.5f);
 }
 
 // ── ProgressBar ──────────────────────────────────────────────────────────────
@@ -2099,7 +2099,7 @@ void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& s
 {
     // The track's radius is stamped (authored property); the FILL keeps its own,
     // because it is a part drawn on the surface rather than the surface itself.
-    quad(out, px.x, px.y, px.w, px.h, backColor, {}, 0.0f);
+    quad(out, px.x, px.y, px.w, px.h, backColor, partMaterial("Track"), 0.0f);
     if (radial && radialMaterialId != HE::UUID{})
     {
         // Unknown length: a quarter going round, one turn per pass of the bar.
@@ -4605,7 +4605,7 @@ void UIRadioButton::render(const UIWidgetRect& px, const UIElementRenderState& s
         // which is what says "one of a set" rather than "a coloured circle".
         const float inset = box * 0.28f;
         const float dot   = box - 2.0f * inset;
-        quad(out, px.x + inset, by + inset, dot, dot, checkColor, {}, dot * 0.5f);
+        quad(out, px.x + inset, by + inset, dot, dot, checkColor, partMaterial("Mark"), dot * 0.5f);
     }
     const float lx = px.x + m.ctrl + m.gap;
     emitText(*this, label, { lx, px.y }, { px.w - m.ctrl - m.gap, px.h },

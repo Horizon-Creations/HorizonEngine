@@ -3209,6 +3209,23 @@ void drawDetails(State& st, AppContext& ctx)
 				ImGui::TextColored(ImVec4(0.86f, 0.48f, 0.12f, 1.0f),
 					"This is a Surface material: it will not draw correctly here.");
 			drawMaterialParams(ctx, *n, edit, committed);
+			// The type's other parts (UIElement::materialParts), one slot each.
+			// Literal labels, so each has its help entry.
+			static const struct { const char* part; const char* label; } kPartRows[] = {
+				{ "Track", "Track Material" }, { "Handle", "Handle Material" }, { "Mark", "Mark Material" } };
+			for (const char* part : n->materialParts())
+				for (const auto& row : kPartRows)
+				{
+					if (std::strcmp(row.part, part) != 0) continue;
+					auto it = std::find_if(n->partMaterials.begin(), n->partMaterials.end(),
+					                       [&](const UIElement::PartMaterial& p) { return p.part == part; });
+					std::string path = it != n->partMaterials.end() ? it->material : std::string();
+					if (!assetSlot(ctx, row.label, path, HE::AssetType::Material, row.label, &isUiDomainMaterial))
+						continue;
+					if (it != n->partMaterials.end()) it->material = path;
+					else n->partMaterials.push_back({ part, path, {} });
+					committed = true;
+				}
 		}
 
 	// What the element does when hovered, pressed, focused or disabled

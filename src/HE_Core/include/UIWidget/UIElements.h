@@ -396,6 +396,8 @@ public:
     const char*  typeName() const override { return "CheckBox"; }
     // The material goes on the box (or the switch's track), not on the mark.
     bool hasMaterialSlot() const override { return true; }
+    // …which has a slot of its own: the tick, or the switch's knob.
+    std::vector<const char*> materialParts() const override { return { "Mark" }; }
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UICheckBox>(*this); }
@@ -494,6 +496,7 @@ public:
     const char*  typeName() const override { return "Slider"; }
     // The material goes on the FILL: the part that says how far along it is.
     bool hasMaterialSlot() const override { return true; }
+    std::vector<const char*> materialParts() const override { return { "Track", "Handle" }; }
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UISlider>(*this); }
@@ -547,6 +550,7 @@ public:
     bool hasSurfaceStyle() const override { return true; }
     // …and the material: a health bar's picture is its fill, not its trough.
     bool hasMaterialSlot() const override { return true; }
+    std::vector<const char*> materialParts() const override { return { "Track" }; }
     UIWidgetType type() const override { return UIWidgetType::ProgressBar; }
     bool movesWithTime() const override { return indeterminate; }
     const char*  typeName() const override { return "ProgressBar"; }
@@ -2393,6 +2397,7 @@ public:
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIRadioButton>(*this); }
     bool hasMaterialSlot() const override { return true; }   // the ring, as the check box's field
+    std::vector<const char*> materialParts() const override { return { "Mark" }; }   // the dot
 
     void applyAutoSize(float resolvedWidth, float fontScale = 1.0f) override;
     int  autoSizedAxes() const override

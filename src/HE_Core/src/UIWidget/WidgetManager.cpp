@@ -371,6 +371,10 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 			content.regenerateMaterialFromGraph(bar->radialMaterialId);
 		}
 	}
+	// The parts' materials, on the element like the texture: render() puts each
+	// on its own quad.
+	for (HE::UIElement::PartMaterial& p : e.partMaterials)
+		p.id = p.material.empty() ? HE::UUID{} : content.loadAsset(p.material);
 	// Material path → UUID, which the caller keeps beside the element.
 	if (!e.material.empty())
 	{

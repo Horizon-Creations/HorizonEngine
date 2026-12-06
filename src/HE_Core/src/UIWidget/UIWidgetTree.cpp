@@ -2357,6 +2357,8 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         o["anchorMax"] = { e.anchorMaxX, e.anchorMaxY };
     }
     if (!e.material.empty()) o["material"] = e.material;
+    for (const UIElement::PartMaterial& p : e.partMaterials)
+        if (!p.material.empty()) o["partMaterials"][p.part] = p.material;
     // Only once there are any, so a widget saved before this existed is the
     // same bytes after a load and a save.
     if (!e.materialParams.empty())
@@ -2542,6 +2544,9 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->layer    = o.value("layer", 0);
     e->visible  = o.value("visible", true);
     e->material = o.value("material", std::string());
+    if (const auto pm = o.find("partMaterials"); pm != o.end() && pm->is_object())
+        for (const auto& [part, path] : pm->items())
+            if (path.is_string()) e->partMaterials.push_back({ part, path.get<std::string>(), {} });
     if (const auto ps = o.find("materialParams"); ps != o.end() && ps->is_object())
         for (auto it = ps->begin(); it != ps->end(); ++it)
         {
@@ -3641,7 +3646,7 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 	// Through hoverAmount()/pressAmount(), never the raw hoverT/pressT:
 	// those carry the -1 "nobody is driving this" sentinel, and a
 	// negative hover in a shader is a black button.
-	if (matId != HE::UUID{})
+	if (matId != HE::UUID{} || !e.partMaterials.empty())
 	{
 		// The same four amounts the state effects blend by, so a focus or a
 		// disable that eases on the quad eases in the shader too. Disabled
@@ -3653,8 +3658,16 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 		// the light of a fading element is faded here: all of it is
 		// proportional to the state.
 		if (fxOverlay) state *= HE::uiElementEffectiveOpacity(tree, e);
+		// …the element's own material, or one of its parts' (a knob's).
+		const auto ofThisElement = [&](const HE::UUID& id)
+		{
+			if (id == HE::UUID{}) return false;
+			if (id == matId) return true;
+			for (const UIElement::PartMaterial& p : e.partMaterials) if (p.id == id) return true;
+			return false;
+		};
 		for (size_t qi = firstQuad; qi < out.size(); ++qi)
-			if (out[qi].materialAssetId == matId) out[qi].uiState = state;
+			if (ofThisElement(out[qi].materialAssetId)) out[qi].uiState = state;
 	}
 
 	// ── The border, stamped onto the element's SURFACE ────────────────

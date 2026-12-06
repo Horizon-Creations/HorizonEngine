@@ -20464,6 +20464,51 @@ TEST_CASE("Material slot: every type that offers one draws it on one quad, every
     CHECK(withSlot == 17);
 }
 
+// More than one slot: a part the type names takes its own material on its own
+// quad, beside the main slot's, and the path survives a save by the part's name.
+TEST_CASE("Material slot: a type's parts take their own material")
+{
+    const HE::UUID mainMat{ 3, 5 }, partMat{ 7, 9 };
+    int parts = 0;
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+    {
+        auto e = HE::makeUIElement(t);
+        REQUIRE(e);
+        if (auto* c = dynamic_cast<HE::UICheckBox*>(e.get()))    c->checked = true;   // the mark is drawn when ticked
+        if (auto* r = dynamic_cast<HE::UIRadioButton*>(e.get())) r->checked = true;
+        for (const char* part : e->materialParts())
+        {
+            CAPTURE(std::string(HE::uiWidgetTypeName(t)) + " / " + part);
+            CHECK(e->hasMaterialSlot());   // the designer offers the parts inside the Material section
+            e->partMaterials = { { part, "", partMat } };
+            std::vector<UIRenderObject> out;
+            e->render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, mainMat, 1.0f, out);
+            int onPart = 0, onMain = 0;
+            for (const UIRenderObject& o : out)
+            {
+                onPart += o.materialAssetId == partMat ? 1 : 0;
+                onMain += o.materialAssetId == mainMat ? 1 : 0;
+            }
+            CHECK(onPart >= 1);
+            CHECK(onMain == 1);
+            ++parts;
+        }
+    }
+    CHECK(parts == 5);   // Slider Track + Handle, ProgressBar Track, CheckBox Mark, RadioButton Mark
+
+    HE::UIWidgetTree t;
+    const int plain = t.add(HE::UIWidgetType::Slider);
+    const std::string before = HE::uiWidgetTreeToJson(t);
+    CHECK(before.find("partMaterials") == std::string::npos);   // nothing set, nothing written
+    t.find(plain)->partMaterials = { { "Handle", "Materials/Knob.hasset", {} }, { "Gone", "Materials/Old.hasset", {} } };
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    REQUIRE(back.find(plain));
+    // "Gone" is a part no type names: carried, not dropped.
+    CHECK(HE::uiWidgetTreeToJson(back) == HE::uiWidgetTreeToJson(t));
+    CHECK(back.find(plain)->partMaterials.size() == 2);
+}
+
 // Thema 342: the material slot beyond Panel/Image/Button. Each of these draws
 // several quads, so the material goes on exactly ONE of them — the part that
 // carries the picture — and an element without a material draws what it drew.

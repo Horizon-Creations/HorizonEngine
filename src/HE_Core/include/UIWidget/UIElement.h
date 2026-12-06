@@ -803,6 +803,22 @@ public:
     struct MaterialParam { std::string name; float value[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; };
     std::vector<MaterialParam> materialParams;
 
+    // A material for a PART beside the one `material` goes on: a slider's
+    // groove and knob beside its fill. Which parts a type has is its own answer
+    // (materialParts()); the path is kept by the part's name, so one a type no
+    // longer names is carried through a save rather than lost. `id` is the
+    // resolved asset (WidgetManager::resolveElementAssets), runtime only.
+    // shortcut: a part's material takes no per-element parameter values (the
+    // main slot's `materialParams`), add them when a part needs its own numbers.
+    struct PartMaterial { std::string part, material; HE::UUID id{}; };
+    std::vector<PartMaterial> partMaterials;
+    virtual std::vector<const char*> materialParts() const { return {}; }
+    HE::UUID partMaterial(const char* part) const
+    {
+        for (const PartMaterial& p : partMaterials) if (p.part == part) return p.id;
+        return {};
+    }
+
     // Optional Texture asset (content-relative path) drawn on the quad, tinted
     // by the element's own colour. Shared storage like `material`; only types
     // with hasTextureSlot() expose it. This is the plain "show me this PNG"
@@ -1128,6 +1144,7 @@ protected:
         dst.anchorMaxX = anchorMaxX; dst.anchorMaxY = anchorMaxY;
         dst.layer = layer; dst.visible = visible; dst.material = material;
         dst.materialParams = materialParams;
+        dst.partMaterials = partMaterials;
         dst.minSizeX = minSizeX; dst.minSizeY = minSizeY;
         dst.maxSizeX = maxSizeX; dst.maxSizeY = maxSizeY;
         dst.renderOpacity = renderOpacity; dst.transition = transition;

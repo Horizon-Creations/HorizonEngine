@@ -7308,6 +7308,20 @@ namespace
 	  "fires On Selection Changed with the entry's index. Its Width is the "
 	  "menu's width. A graph opens it with Open Menu.",
 	  "", "ui#elements" },
+	{ "UI Widget/Track Material", "",
+	  "A User Interface material for the groove behind the fill of a slider or "
+	  "a progress bar. The Material slot above stays the fill's. Empty draws "
+	  "the track in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Handle Material", "",
+	  "A User Interface material for the slider's handle (both handles of a "
+	  "range slider). Empty draws the handle in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Mark Material", "",
+	  "A User Interface material for the mark: a check box's tick, a switch's "
+	  "knob, a radio button's dot. The Material slot above stays the box's. "
+	  "Empty draws the mark in its colour.",
+	  "", "ui#designer" },
 	{ "UI Widget/Hover Sound", "",
 	  "An audio asset played when the pointer comes onto this element. Empty "
 	  "means silent. Only a running widget plays it, the designer does not.",

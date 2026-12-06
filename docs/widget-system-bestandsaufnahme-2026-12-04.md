@@ -791,6 +791,14 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       ausdrücklich nicht. Test „Material slot: every type that offers one…" hält Slot und Zeichnen zusammen.
     Geprüft: `ctest -j4` 419/419, Help-Audit grün. Nicht geprüft: kein echter Controller (Tests speisen
     ImGui-Tasten bzw. Stick-Werte ein), kein Pixelbild der neuen Slots.
-    Offen: mehrere Material-Slots je Element (Slider Schiene/Griff, ProgressBar Schiene, CheckBox Haken,
-    RadioButton Punkt). Speicher ist JSON je Schlüssel (`UIWidgetTree.cpp:2358`), also ohne Formatwechsel;
-    Muster ist `textureAssetId` (in `resolveElementAssets` auflösen, `render` liest das Mitglied).
+    - Mehrere Slots je Element: `UIElement::partMaterials` (Teilname, Pfad, aufgelöste Id) und
+      `materialParts()`: Slider „Track", „Handle"; ProgressBar „Track"; CheckBox und RadioButton „Mark".
+      JSON `partMaterials: {Teil: Pfad}` nur wenn gesetzt (alte Widgets bleiben bytegleich), aufgelöst in
+      `WidgetManager::resolveElementAssets`, Element State wird auch auf Teil-Quads gestempelt
+      (`UIWidgetTree.cpp`), Designer: Zeilen „Track/Handle/Mark Material" im Abschnitt Material.
+      Test „Material slot: a type's parts take their own material". `ctest -j4` 419/419, Audit grün.
+      Nicht geprüft: kein Pixelbild und kein Lauf im Editor mit einem Teil-Material (der Test setzt die Id
+      direkt); Referenz-Scan und Export lesen den UIWT-Chunk als ganzes JSON (`AssetRefScan.h`), der neue
+      Pfad sollte also mitkommen, ein Test mit einem Teil-Material im gepackten Spiel fehlt.
+      Ausgelassen (`shortcut:` in `UIElement.h`): eigene Parameterwerte je Teil; Teil-Slots für TabBox,
+      ScrollBox-Leiste, ComboBox-Liste; kein Script-Property für Teil-Materialien.
