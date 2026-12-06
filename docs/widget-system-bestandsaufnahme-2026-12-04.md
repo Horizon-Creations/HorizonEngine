@@ -808,4 +808,6 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       (Pfad im Widget, `resolveElementAssets`, Quad mit Id, State bei disabled). Abschnitt Material im
       Designer steht auch offen, wenn nur ein Teil-Material gesetzt ist. `ctest -j4` 419/419, Audit grün.
       Offen von mir entschieden: Stick nur in `UIOnly`; Standard ist `GameAndUI`, ein Menü, das den Modus
-      nie setzt, bekommt also nur das Steuerkreuz. Glow/Sheen deckt bei Separator/Toast das ganze Rechteck.
+      nie setzt, bekommt also nur das Steuerkreuz. Weg eines echten Pads bis Try nur gelesen, nicht
+      gefahren: `Window.cpp:199` startet SDL_INIT_GAMEPAD, das ImGui-SDL3-Backend füllt die Pad-Tasten
+      auch ohne NavEnableGamepad (`imgui_impl_sdl3.cpp:891`), ImGui-Nav selbst bleibt aus. Glow/Sheen deckt bei Separator/Toast das ganze Rechteck.
