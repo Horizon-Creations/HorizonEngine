@@ -777,3 +777,20 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     ein beleuchtetes UI-Material oder ein Wind-/Weather-Knoten liest dort 0; GL ignoriert `HE_SKY_TIME` in der UI.
     Nächster Schritt: Schritt 27 (`heBackdrop` auf D3D: statt Weiß den Schnappschuss in D3D11 t9 bzw. D3D12
     `kUISlotBackdrop` binden), danach läuft `ui_material` auf D3D grün.
+14. Gamepad, Stick, mehr Material-Slots (06.12.2026, Mac; Commits `a361de70e`, `edb78a316`, `d49cf1fa5`):
+    - Try im Designer liest das Gamepad wie das Spiel (`driveTryRun`, `UIEditorPanel.cpp`): Steuerkreuz ein
+      Schritt je Druck, Süd aktiviert, Ost schließt die oberste Ebene. Nur solange die Leinwand die Tastatur
+      hat (einmal hineinklicken).
+    - Acht Richtungen: `NavDir` hat vier Diagonalen, `uiNavTarget` rechnet die Richtung als Vektor
+      (`UIWidgetTree.cpp`); Liste, Baum, Slider, offenes Dropdown nehmen nur die vier geraden.
+      `WidgetManager::navigateStick(x, y, …)`: linker Stick, ein Schritt je Auslenkung (ab 0.55, los unter 0.3).
+      Spiel und Editor-Play rufen es nur im Eingabemodus `UIOnly` (sonst gehört der Stick der Spielfigur),
+      Try immer. Von mir entschieden, kippbar: kein Auto-Repeat beim Halten, wie beim Steuerkreuz.
+    - Material-Slot zusätzlich bei TextInput, ComboBox, RadioButton, ListView, TreeView, Accordion, DatePicker,
+      ColorPicker, Separator, Toast, InputGlyph (`hasMaterialSlot()` + `mat` am Hintergrund-Quad). ContextMenu
+      ausdrücklich nicht. Test „Material slot: every type that offers one…" hält Slot und Zeichnen zusammen.
+    Geprüft: `ctest -j4` 419/419, Help-Audit grün. Nicht geprüft: kein echter Controller (Tests speisen
+    ImGui-Tasten bzw. Stick-Werte ein), kein Pixelbild der neuen Slots.
+    Offen: mehrere Material-Slots je Element (Slider Schiene/Griff, ProgressBar Schiene, CheckBox Haken,
+    RadioButton Punkt). Speicher ist JSON je Schlüssel (`UIWidgetTree.cpp:2358`), also ohne Formatwechsel;
+    Muster ist `textureAssetId` (in `resolveElementAssets` auflösen, `render` liest das Mitglied).
