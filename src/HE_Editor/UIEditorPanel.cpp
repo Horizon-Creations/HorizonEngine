@@ -3196,7 +3196,8 @@ void drawDetails(State& st, AppContext& ctx)
 	// Folded: a material replaces everything above it, which is the exception.
 	if (n->hasMaterialSlot())
 		// …but open once there IS one: its parameters are rows to work with.
-		if (DetailSection materialSection("Material", !n->material.empty()); materialSection.open)
+		if (DetailSection materialSection("Material", !n->material.empty() || !n->partMaterials.empty());
+		    materialSection.open)
 		{
 			const std::string materialBefore = n->material;
 			committed |= assetSlot(ctx, "Material", n->material,

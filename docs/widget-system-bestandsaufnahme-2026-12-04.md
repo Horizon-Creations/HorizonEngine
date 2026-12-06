@@ -802,3 +802,10 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       Pfad sollte also mitkommen, ein Test mit einem Teil-Material im gepackten Spiel fehlt.
       Ausgelassen (`shortcut:` in `UIElement.h`): eigene Parameterwerte je Teil; Teil-Slots für TabBox,
       ScrollBox-Leiste, ComboBox-Liste; kein Script-Property für Teil-Materialien.
+    - Nachzug: der Stick hält seine Richtung, bis er mehr als 0.7 Sektoren (31.5°) davon abweicht, flattert
+      also nicht an einer Sektorgrenze (`navigateStick`, geprüft mit 20°/25°/130° im Navigations-Test).
+      Test „Material slot: a part's path reaches its quad in a running widget…" geht den ganzen Weg
+      (Pfad im Widget, `resolveElementAssets`, Quad mit Id, State bei disabled). Abschnitt Material im
+      Designer steht auch offen, wenn nur ein Teil-Material gesetzt ist. `ctest -j4` 419/419, Audit grün.
+      Offen von mir entschieden: Stick nur in `UIOnly`; Standard ist `GameAndUI`, ein Menü, das den Modus
+      nie setzt, bekommt also nur das Steuerkreuz. Glow/Sheen deckt bei Separator/Toast das ganze Rechteck.

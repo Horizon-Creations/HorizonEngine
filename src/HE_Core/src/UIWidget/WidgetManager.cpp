@@ -6403,19 +6403,25 @@ bool WidgetManager::navigateStick(float x, float y, float vpWidth, float vpHeigh
 	// between the last answer stands: a stick resting on the edge of the zone
 	// does not step again and again.
 	const float len = std::sqrt(x * x + y * y);
+	// Eight equal sectors, counted clockwise from "right" (y runs down).
+	static const NavDir kOctant[8] = { NavDir::Right, NavDir::DownRight, NavDir::Down, NavDir::DownLeft,
+	                                   NavDir::Left,  NavDir::UpLeft,    NavDir::Up,   NavDir::UpRight };
+	const float angle = std::atan2(y, x) / 0.78539816f;   // in sectors, -4..4
 	int dir = m_stickDir;
 	if (len < 0.3f) dir = -1;
-	else if (len > 0.55f)
+	else if (dir >= 0)
 	{
-		// Eight equal sectors, counted clockwise from "right" (y runs down).
-		static const NavDir kOctant[8] = { NavDir::Right, NavDir::DownRight, NavDir::Down, NavDir::DownLeft,
-		                                   NavDir::Left,  NavDir::UpLeft,    NavDir::Up,   NavDir::UpRight };
-		const float octant = std::atan2(y, x) / 0.78539816f;   // -4..4
-		dir = static_cast<int>(kOctant[static_cast<int>(std::floor(octant + 8.5f)) % 8]);
+		// The same for the angle: a sector is left only a fifth of a sector
+		// past its border, so a stick held on the line between "right" and
+		// "down-right" stays what it was.
+		float off = angle - static_cast<float>(dir);
+		off -= 8.0f * std::round(off / 8.0f);
+		if (std::fabs(off) > 0.7f) dir = static_cast<int>(std::floor(angle + 8.5f)) % 8;
 	}
+	else if (len > 0.55f) dir = static_cast<int>(std::floor(angle + 8.5f)) % 8;
 	if (dir == m_stickDir) return false;
 	m_stickDir = dir;
-	return dir >= 0 && navigate(static_cast<NavDir>(dir), vpWidth, vpHeight);
+	return dir >= 0 && navigate(kOctant[dir], vpWidth, vpHeight);
 }
 
 bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)

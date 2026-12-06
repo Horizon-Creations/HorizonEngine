@@ -1529,7 +1529,7 @@ private:
     // KEYBOARD. Cleared by every focus change, so it can only ever be true for
     // the element the focus is on right now (see isEditingText).
     bool m_focusEditing = false;
-    int  m_stickDir = -1;   // navigateStick: the direction the stick stands in, -1 = let go
+    int  m_stickDir = -1;   // navigateStick: the sector (0 = right, clockwise) the stick stands in, -1 = let go
     HE::UICursor m_hoverCursor = HE::UICursor::Default; // cursor the hovered element wants
     // The element a drag is currently hovering over, and would land on (0 = none).
     // Held across frames because the OS sends the position while the drag moves

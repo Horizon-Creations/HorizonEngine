@@ -6739,7 +6739,16 @@ TEST_CASE("Navigation: the focus goes where the direction points")
     CHECK_FALSE(wm.navigateStick(0.0f, 0.0f, 400.0f, 400.0f));  // let go moves nothing…
     CHECK(wm.navigateStick(0.0f, -1.0f, 400.0f, 400.0f));       // …and arms the next push
     CHECK(wm.focusedElement() == b[0]);
-    CHECK(wm.focusedElement() == b[0]);
+    // Held on the line between two directions it does not flip back and forth:
+    // 20° is "right", 25° is past the border but not by enough, 130° is a turn.
+    wm.navigateStick(0.0f, 0.0f, 400.0f, 400.0f);
+    CHECK(wm.navigateStick(0.940f, 0.342f, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[1]);
+    CHECK_FALSE(wm.navigateStick(0.906f, 0.423f, 400.0f, 400.0f));
+    CHECK_FALSE(wm.navigateStick(0.940f, 0.342f, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[1]);
+    CHECK(wm.navigateStick(-0.643f, 0.766f, 400.0f, 400.0f));   // 130°: down-left, to the far corner
+    CHECK(wm.focusedElement() == b[2]);
 }
 
 TEST_CASE("Navigation: disabled, hidden and clipped-away elements are skipped")
@@ -20507,6 +20516,55 @@ TEST_CASE("Material slot: a type's parts take their own material")
     // "Gone" is a part no type names: carried, not dropped.
     CHECK(HE::uiWidgetTreeToJson(back) == HE::uiWidgetTreeToJson(t));
     CHECK(back.find(plain)->partMaterials.size() == 2);
+}
+
+// …and the whole way: the authored PATH of a part becomes the id on that
+// part's quad of a running widget, and the quad carries the element's state
+// for the material to read. A slider without parts emits what it always did.
+TEST_CASE("Material slot: a part's path reaches its quad in a running widget, with the element's state")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    MaterialAsset knob;
+    knob.type = HE::AssetType::Material;
+    knob.name = "Knob";
+    knob.path = "mem://mats/knob.hasset";
+    knob.customShaderFragGlsl = "// shader";
+    const HE::UUID knobId = cm.registerMaterial(std::move(knob));
+
+    auto quadsOf = [&](bool withPart, bool disabled)
+    {
+        HE::UIWidgetTree t;
+        t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+        t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+        const int s = t.add(HE::UIWidgetType::Slider);
+        HE::UIElement& e = *t.find(s);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 20.0f; e.posY = 20.0f; e.sizeX = 200.0f; e.sizeY = 24.0f;
+        e.enabled = !disabled;
+        if (withPart) e.partMaterials = { { "Handle", "mem://mats/knob.hasset", {} } };
+        const std::string path = std::string("mem://w") + (withPart ? "p" : "") + (disabled ? "d" : "") + ".hasset";
+        registerWidget(cm, t, nullptr, path.c_str());
+        WidgetManager wm;
+        REQUIRE(createShown(wm, cm, path.c_str()) != 0);
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        return out;
+    };
+    const auto plain = quadsOf(false, false);
+    const auto with  = quadsOf(true, false);
+    REQUIRE(with.size() == plain.size());
+    int onHandle = 0;
+    for (std::size_t i = 0; i < with.size(); ++i)
+    {
+        if (with[i].materialAssetId == knobId) ++onHandle;
+        CHECK(plain[i].materialAssetId == HE::UUID{});
+        CHECK(with[i].position.x == doctest::Approx(plain[i].position.x));
+    }
+    CHECK(onHandle == 1);
+    // Disabled is the fourth of the state's amounts.
+    for (const UIRenderObject& o : quadsOf(true, true))
+        if (o.materialAssetId == knobId) CHECK(o.uiState.w == doctest::Approx(1.0f));
 }
 
 // Thema 342: the material slot beyond Panel/Image/Button. Each of these draws
