@@ -4927,6 +4927,24 @@ void driveTryRun(TryRun& tr, float vpW, float vpH, float px, float py,
 			if (key(ImGuiKey_Enter) || key(ImGuiKey_Space)) wm.activateFocused();
 			if (key(ImGuiKey_Escape)) wm.closeTopLayer();
 		}
+		// The gamepad, as the game's loop reads it (GameApplication): a press of
+		// the D-pad is ONE step however long it is held, south activates, and
+		// east closes the top layer from inside a text field too.
+		const auto pad = [&](ImGuiKey k)
+		{
+			ImGui::SetKeyOwner(k, owner);
+			return ImGui::IsKeyPressed(k, ImGuiInputFlags_None, owner);
+		};
+		if (pad(ImGuiKey_GamepadFaceRight)) wm.closeTopLayer();
+		if (!wm.isEditingText() || wm.hasOpenDropdown())
+		{
+			using ND = WidgetManager::NavDir;
+			if      (pad(ImGuiKey_GamepadDpadUp))    wm.navigate(ND::Up,    vpW, vpH);
+			else if (pad(ImGuiKey_GamepadDpadDown))  wm.navigate(ND::Down,  vpW, vpH);
+			else if (pad(ImGuiKey_GamepadDpadLeft))  wm.navigate(ND::Left,  vpW, vpH);
+			else if (pad(ImGuiKey_GamepadDpadRight)) wm.navigate(ND::Right, vpW, vpH);
+			if (pad(ImGuiKey_GamepadFaceDown)) wm.activateFocused();
+		}
 	}
 
 	tr.rt.update(io.DeltaTime);

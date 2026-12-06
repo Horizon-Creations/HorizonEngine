@@ -6543,8 +6543,9 @@ namespace
 	{ "ui.designer-try", "Try",
 	  "Makes the canvas a live copy of the widget, as the game would show it: "
 	  "buttons hover and press, check boxes tick, sliders drag, text fields "
-	  "take typing, Tab and the arrow keys move the focus, and the widget's "
-	  "graph runs. Nothing reaches the document; switching Try off shows the "
+	  "take typing, Tab and the arrow keys move the focus, a connected gamepad "
+	  "does the same as in the game (D-pad moves, A activates, B goes back), "
+	  "and the widget's graph runs. Nothing reaches the document; switching Try off shows the "
 	  "widget as authored again. The graph runs in the designer's sandbox: "
 	  "calls into the world, files or the network are refused and listed "
 	  "under the canvas. The pointer takes the cursor each element asks for (a "

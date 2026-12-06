@@ -2877,6 +2877,27 @@ TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the d
 	CHECK(typed() == "h");
 	untouched();
 
+	// The gamepad walks the focus as in the game: the D-pad moves it one
+	// element a press (held = one step, see `tap`'s three frames) until it
+	// stands on the check box, and south ticks that.
+	click(220.0f);
+	io.BackendFlags |= ImGuiBackendFlags_HasGamepad;   // ImGui drops gamepad keys without a backend that has one
+	auto focus = [&] { const std::string s = UIEditorPanel::tryStatus(d.assetPath); return s.substr(s.find("Focus:")); };
+	const std::string onBox = "Focus: " + UIEditorPanel::tryTree(d.assetPath)->find(boxId)->name;
+	std::string last = focus();
+	for (int i = 0; i < 6 && focus() != onBox; ++i)
+	{
+		tap(ImGuiKey_GamepadDpadDown);
+		CHECK(focus() != last);
+		last = focus();
+	}
+	REQUIRE(focus() == onBox);
+	const bool wasChecked = checked(UIEditorPanel::tryTree(d.assetPath));
+	tap(ImGuiKey_GamepadFaceDown);
+	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)) != wasChecked);
+	io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+	untouched();
+
 	// A right click that does not travel reaches the live widget: the check
 	// box's context menu opens (a right DRAG pans the canvas instead).
 	auto menuOpen = [&]
