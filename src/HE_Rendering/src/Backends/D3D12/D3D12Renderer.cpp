@@ -30,6 +30,7 @@
 #include <material/MaterialShaderLibrary.h> // A4: shared cross-backend material shader layer (unguarded, like Vulkan/GL)
 #include <MaterialGraph/MaterialGraph.h>     // kMatMaxGraphTextures (heTexP0..3)
 #include <MaterialGraph/RvtLookup.h>        // kRvtTableBinding (t40..t43), kRvtAlbedoColdBinding (t44..t46)
+#include <MaterialGraph/RvtSplit.h>         // matFindRvtVolumeParams (a GI-reflection landscape hit's RvtVolumeA/B)
 #include <ContentManager/BlockEncode.h>     // RVT cold pages: BC7 encode on a worker thread (Thema 333 step 9)
 #include <chrono>
 #include <condition_variable>
@@ -8840,15 +8841,18 @@ float2 main(In i) : SV_Target
     };
     static_assert(sizeof(GIInstanceGpu) == 96, "HLSL GiInst is 96 bytes (invTransform + baseColor + offsets)");
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
-    // 192 bytes (kGiReflCSHLSL). Same contract and cap (HE::kGiMaxLandscapes) as the GL and Metal paths.
+    // 224 bytes (kGiReflCSHLSL). Same contract and cap (HE::kGiMaxLandscapes) as the GL and Metal paths. rvtA/rvtB:
+    // drawn from the RVT (giLandRvtTable[]/giLandRvtView[] track the page table/pool per slot) — the consumer's
+    // RvtVolumeA/B (RvtLookup.h), filled the way MetalRenderer::BuildGILandscapeTable does.
     struct GILandGpu
     {
         glm::mat4 worldToLocal{1.0f};
         glm::vec4 cfg{0.0f};   // xy = 1/size, z = uvTiling, w = layer count (< 0 = auto)
         glm::vec4 layer[4]{};
         glm::vec4 autoWet{0.0f}, autoSlope{0.0f}, autoSnow{0.0f};
+        glm::vec4 rvtA{0.0f}, rvtB{0.0f};
     };
-    static_assert(sizeof(GILandGpu) == 192, "HLSL GiLand is 192 bytes");
+    static_assert(sizeof(GILandGpu) == 224, "HLSL GiLand is 224 bytes");
     static constexpr int   kGIProbeOctSize     = 8;
 
     bool  giSupported          = true;  // FL 11.0 guarantees CS 5.0; pipeline failure clears it
@@ -9013,6 +9017,13 @@ float2 main(In i) : SV_Target
     // weightmap). The weightmaps are resolved at the dispatch, where the command list is (a first use uploads).
     std::vector<GILandGpu> giLandsCpu;
     std::vector<HE::UUID>  giLandWeightIds;
+    // A landscape drawn from the RVT (updateGiAccel/the loop below): the consumer's page table for this slot, read
+    // at the dispatch (runGiReflections, where the command list is) the same way the weightmaps above are —
+    // heapIndex == UINT_MAX: this slot keeps its folded means, the table binds a null view. `tex` is the table's
+    // own resource (rvtTables' value, stable across this frame — nothing erases it between here and the dispatch),
+    // kept alongside the heap index so the dispatch's barrier does not have to re-scan rvtTables by heapIndex.
+    struct GiLandRvt { UINT heapIndex = UINT_MAX; ID3D12Resource* tex = nullptr; };
+    std::vector<GiLandRvt> giLandRvt;
     ContentManager*        giLandCm = nullptr;
     ComPtr<ID3D12Resource> giLandSB[k_frameCount];
     uint8_t*               giLandPtr[k_frameCount]{};
@@ -9116,10 +9127,17 @@ float2 main(In i) : SV_Target
     //  [45] the GI-reflection sky cube (TextureCube, t12): the real sky a missed ray reads (renderSkyReflCube)
     //  [46..49] the shadow kernel's table while the tile landscape's height clipmap is in: gbufPos (t0), gbufNorm (t1),
     //           the clipmap (t5), a null view (t6)
-    static constexpr UINT k_giSrvSlots   = 50;
+    //  [50..53] the trace's landscapes drawn from the RVT: their page tables (t14..t17; null views where a slot's
+    //           landscape is not one). [54] the RVT pool's hot albedo (Texture2DArray, sRGB view, t18), [55] cold
+    //           (BC7, t19) — one for every landscape, not per-slot. Same root parameter as [41..45] (a second range,
+    //           registers are not contiguous with t8..t12 since t13 is the HW kernel's TLAS).
+    static constexpr UINT k_giSrvSlots   = 56;
     static constexpr UINT k_giHfTable    = 46;
     static constexpr UINT k_giReflLand   = 41;
     static constexpr UINT k_giReflSky    = 45;
+    static constexpr UINT k_giReflRvtTables = 50; // t14..t17, 4 slots
+    static constexpr UINT k_giReflRvtHot    = 54; // t18
+    static constexpr UINT k_giReflRvtCold   = 55; // t19
     static constexpr UINT k_giReflCompute = 23; // table base of the trace dispatch
     static constexpr UINT k_giReflUav     = 27;
     static constexpr UINT k_giReflTabRaw  = 29;
@@ -9221,6 +9239,7 @@ float2 main(In i) : SV_Target
         // extractor's index to the table's (-1 = left out: over the cap; it keeps the flat colour).
         giLandsCpu.clear();
         giLandWeightIds.clear();
+        giLandRvt.clear();
         giLandCm = cm;
         std::vector<int> landRemap(rw.landscapes.size(), -1);
         if (giReflEnabled)
@@ -9237,9 +9256,29 @@ float2 main(In i) : SV_Target
                 g.autoWet   = ls.autoWet;
                 g.autoSlope = ls.autoSlope;
                 g.autoSnow  = ls.autoSnow;
+                // Drawn from the RVT right now: the hit reads the pages (RvtLookup.h's math, giRvtAlbedo in
+                // kGiReflCSHLSL) instead of the folded means above. The volume's two vectors are the consumer
+                // material's own parameters (RvtVolumeA/B, or an RVT 2.0 Read node's — matFindRvtVolumeParams); the
+                // table is the one SetRvtPageTable keeps for it. Mirrors MetalRenderer::BuildGILandscapeTable.
+                GiLandRvt rvt;
+                if (!rvtSwaps.empty() && rvtPool[0] && cm)
+                    if (const auto sw = rvtSwaps.find(ls.terrainEntity); sw != rvtSwaps.end())
+                        if (const auto t = rvtTables.find(sw->second.consumerMat); t != rvtTables.end() && t->second.tex)
+                            if (const MaterialAsset* consumer = cm->getMaterial(sw->second.consumerMat))
+                            {
+                                std::array<float, 4> a{}, b{};
+                                if (HE::matFindRvtVolumeParams(consumer->graphParamNames, consumer->shaderParamData, a, b))
+                                {
+                                    g.rvtA = glm::vec4(a[0], a[1], a[2], a[3]);
+                                    g.rvtB = glm::vec4(b[0], b[1], b[2], b[3]);
+                                    rvt.heapIndex = t->second.heapIndex;
+                                    rvt.tex       = t->second.tex.Get();
+                                }
+                            }
                 landRemap[i] = static_cast<int>(giLandsCpu.size());
                 giLandsCpu.push_back(g);
                 giLandWeightIds.push_back(autoLand ? HE::UUID{} : ls.weightmapId);
+                giLandRvt.push_back(rvt);
             }
         auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
         {
@@ -9547,12 +9586,18 @@ float2 main(In i) : SV_Target
             uavRange.OffsetInDescriptorsFromTableStart = 0;
 
             // [8] SRV table t8..t11 = the four landscape weightmaps of the reflection trace, t12 = its sky cube (heap slots
-            // k_giReflLand..k_giReflSky).
-            D3D12_DESCRIPTOR_RANGE landRange{};
-            landRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-            landRange.NumDescriptors                    = 5;
-            landRange.BaseShaderRegister                = 8;
-            landRange.OffsetInDescriptorsFromTableStart = 0;
+            // k_giReflLand..k_giReflSky), t14..t19 = a landscape drawn from the RVT: its page table + the pool's hot/cold
+            // albedo (heap slots k_giReflRvtTables..k_giReflRvtCold). Two ranges in the same table: t13 (between them) is
+            // the HW kernel's TLAS, a separate root SRV (params[9]), so the registers are not contiguous.
+            D3D12_DESCRIPTOR_RANGE landRanges[2]{};
+            landRanges[0].RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            landRanges[0].NumDescriptors                    = 5;
+            landRanges[0].BaseShaderRegister                = 8;
+            landRanges[0].OffsetInDescriptorsFromTableStart = 0;
+            landRanges[1].RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            landRanges[1].NumDescriptors                    = 6; // t14..t17 tables, t18 hot, t19 cold
+            landRanges[1].BaseShaderRegister                = 14;
+            landRanges[1].OffsetInDescriptorsFromTableStart = 9; // heap k_giReflLand(41) + 9 = k_giReflRvtTables(50)
 
             D3D12_ROOT_PARAMETER params[11]{};
             // [10] CBV b2 = the height clipmap's block of the two shadow kernels (GiHfCB). The other kernels never name it.
@@ -9593,8 +9638,8 @@ float2 main(In i) : SV_Target
             // The reflection trace (SW kernel only, which never names the TLAS) binds its landscape TABLE to this
             // same root SRV: a root SRV is just a buffer address, whether it names a structured buffer or a TLAS.
             params[8].ParameterType                       = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            params[8].DescriptorTable.NumDescriptorRanges = 1;
-            params[8].DescriptorTable.pDescriptorRanges   = &landRange;
+            params[8].DescriptorTable.NumDescriptorRanges = 2;
+            params[8].DescriptorTable.pDescriptorRanges   = landRanges;
             params[8].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_ALL;
             // [9] root SRV t13 = the TLAS of the HW reflection kernel (gi_refl_hw.hlsl). The shadow/probe HW kernels name it t7;
             // the reflection trace needs t7 for its landscape table, so its TLAS lives here.
@@ -9810,6 +9855,21 @@ float2 main(In i) : SV_Target
                     cv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
                     cv.TextureCube.MipLevels   = 1;
                     device->CreateShaderResourceView(nullptr, &cv, giSrvCpu(k_giReflSky));
+                }
+                // A landscape drawn from the RVT: page tables (R32_UINT, like heRvtTable) + the pool's hot/cold
+                // albedo (Texture2DArray — rewritten every runGiReflections call, this is only the "never undefined"
+                // floor for a frame that somehow dispatches before that, same discipline as the rest of this heap).
+                for (UINT s = k_giReflRvtTables; s < k_giReflRvtTables + 4; ++s)
+                    nullSrv(s, DXGI_FORMAT_R32_UINT);
+                {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC av{};
+                    av.Format                   = DXGI_FORMAT_R8G8B8A8_UNORM;
+                    av.ViewDimension            = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                    av.Shader4ComponentMapping  = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    av.Texture2DArray.MipLevels = 1;
+                    av.Texture2DArray.ArraySize = 1;
+                    device->CreateShaderResourceView(nullptr, &av, giSrvCpu(k_giReflRvtHot));
+                    device->CreateShaderResourceView(nullptr, &av, giSrvCpu(k_giReflRvtCold));
                 }
                 nullUav(k_giReflUav,     DXGI_FORMAT_R16G16B16A16_FLOAT); // reflection trace (u0)
                 nullUav(k_giReflUav + 1, DXGI_FORMAT_R16G16B16A16_FLOAT); // filler (u1)
@@ -10366,11 +10426,13 @@ float2 main(In i) : SV_Target
     }
 
     // GI-reflection sky cube (the D3D12 twin of OpenGL's RenderSkyReflCube / Metal's EncodeSkyReflCube, topic 173): the REAL
-    // sky - clouds, weather - drawn around the camera into six 128x128 faces; a reflection ray that hits nothing reads it, so a
+    // sky - clouds, weather - drawn around the camera into six 256x256 faces; a reflection ray that hits nothing reads it, so a
     // mirror shows clouds instead of the cloudless analytic cube. Only kSkyReflFacesPerFrame of the six faces are redrawn per
-    // frame (the clouds drift slowly; all six cost 0.3 ms), the first frame draws all of them. HE_GIREFL_SKY=0 turns it off.
-    static constexpr UINT k_skyReflSize = 512;
-    static constexpr UINT k_skyReflFacesPerFrame = 2;
+    // frame (the clouds drift slowly), the first frame draws all of them. HE_GIREFL_SKY=0 turns it off. Sized like Metal's fix
+    // (16335996d, docs/gi-rvt-metal-2026-11-20.md): 256x256 x 1 face/frame instead of 512x512 x 2 - the bake was the single
+    // biggest GPU cost in a GI-reflection frame (baseline: docs/gi-rvt-windows-baseline-2026-11-30.md).
+    static constexpr UINT k_skyReflSize = 256;
+    static constexpr UINT k_skyReflFacesPerFrame = 1;
     ComPtr<ID3D12Resource>       skyReflTex;       // Texture2DArray x6, RGBA16F
     ComPtr<ID3D12DescriptorHeap> skyReflRtvHeap;   // 6 face RTVs
     D3D12_RESOURCE_STATES        skyReflState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -10465,7 +10527,7 @@ float2 main(In i) : SV_Target
     // giReflTex in PIXEL_SHADER_RESOURCE and giSrvHeap bound; the caller restores
     // the scene target. true = giReflTex is this frame's result.
     bool runGiReflections(ID3D12GraphicsCommandList* cl, UINT fi, const RenderWorld& rw,
-                          bool probesValid, const IRenderer::EnvironmentSettings& env)
+                          bool probesValid, const IRenderer::EnvironmentSettings& env, int outputHeight)
     {
         GpuPassScope _passTimer(this, "GIRefl");
         createGiReflPipelines();
@@ -10542,7 +10604,12 @@ float2 main(In i) : SV_Target
             // tier, exactly as the GL port does (a ladder that read 1/1/4 otherwise).
             cb.frame      = glm::vec4(giReflFrameSeed, static_cast<float>(giShadowW),
                                       static_cast<float>(giShadowH), tier.rays > 1 ? 1.0f : 0.0f);
-            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, 0.0f);
+            // .w = radians per screen pixel, from the REAL output height/FOV (not giShadowH, the half-res trace
+            // size): a landscape hit drawn from the RVT picks the mip the rasterizer would pick for that ground
+            // seen directly (giRvtAlbedo's footprint). Mirrors MetalRenderer::EncodeGIReflections's rp.rvt.x.
+            const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
+                                                   * static_cast<float>(std::max(outputHeight, 1)));
+            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
             if (giReflCBPtr[fi]) std::memcpy(giReflCBPtr[fi], &cb, sizeof(cb));
             // The count CB is also written by the shadow/probe dispatches (same
             // value); a reflection-only frame has neither, so it is written here too.
@@ -10591,10 +10658,49 @@ float2 main(In i) : SV_Target
                 landBarriered[k] = landTex[k];
                 barrier12(cl, landTex[k], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kBoth);
             }
+            // A landscape drawn from the RVT: its page table (t14..t17) and the pool's hot (sRGB, t18) / cold (BC7,
+            // bit 23 of the table entry, t19) albedo — giRvtAlbedo in kGiReflCSHLSL. The table's SRV is copied from
+            // the material heap's own CPU-only staging (rvtTableCpu), the pool's from the material template's
+            // (matSrvStagingCpu(kSlotRvtAlbedo[Cold])) — both kept current by the RVT system already (growth,
+            // CreateRvtPool), so this is a read-only copy, not a fresh view. Same PIXEL_SHADER_RESOURCE -> kBoth ->
+            // back dance as the weightmaps above; resources are deduplicated the same way (the pool is one pair of
+            // resources shared by every landscape, a table is per CONSUMER material, possibly shared by two slots).
+            ID3D12Resource* rvtBarriered[6] = {};
+            int rvtBarCount = 0;
+            auto barrierRvtOnce = [&](ID3D12Resource* r)
+            {
+                if (!r) return;
+                for (int j = 0; j < rvtBarCount; ++j) if (rvtBarriered[j] == r) return;
+                rvtBarriered[rvtBarCount++] = r;
+                barrier12(cl, r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kBoth);
+            };
+            for (UINT k = 0; k < 4; ++k)
+            {
+                const UINT heapIdx = (k < giLandRvt.size()) ? giLandRvt[k].heapIndex : UINT_MAX;
+                if (heapIdx != UINT_MAX)
+                {
+                    device->CopyDescriptorsSimple(1, giSrvCpu(k_giReflRvtTables + k), rvtTableCpu(heapIdx),
+                                                   D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                    barrierRvtOnce(giLandRvt[k].tex);
+                }
+                else
+                    srvIntoHeapSlot(nullptr, DXGI_FORMAT_R32_UINT, giSrvCpu(k_giReflRvtTables + k));
+            }
+            if (rvtPool[0])
+            {
+                device->CopyDescriptorsSimple(1, giSrvCpu(k_giReflRvtHot), matSrvStagingCpu(HE::d3d12mat::kSlotRvtAlbedo),
+                                               D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                device->CopyDescriptorsSimple(1, giSrvCpu(k_giReflRvtCold), matSrvStagingCpu(HE::d3d12mat::kSlotRvtAlbedoCold),
+                                               D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                barrierRvtOnce(rvtPool[0].Get());
+                if (rvtCold[0]) barrierRvtOnce(rvtCold[0].Get());
+            }
             cl->SetComputeRootDescriptorTable(8, giSrvGpu(k_giReflLand));
             cl->Dispatch(static_cast<UINT>((giShadowW + 7) / 8), static_cast<UINT>((giShadowH + 7) / 8), 1);
             for (UINT k = 0; k < 4; ++k)
                 if (landBarriered[k]) barrier12(cl, landBarriered[k], kBoth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            for (int j = 0; j < rvtBarCount; ++j)
+                barrier12(cl, rvtBarriered[j], kBoth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             // UAV write -> pixel-shader sampling (blur / mix / the materials).
             toState(giReflRawTex.Get(), giReflRawState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
@@ -14547,7 +14653,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // After the probe update: the trace shades its hits from the atlases it
             // just refreshed.
             if (maskOk && giReflWanted)
-                p.runGiReflections(cl, p.frameIndex, p.m_renderWorld, giShadingActive, m_environment);
+                p.runGiReflections(cl, p.frameIndex, p.m_renderWorld, giShadingActive, m_environment, height);
 
             // Restore the scene RTV + depth + viewport after the GI passes
             // changed them.

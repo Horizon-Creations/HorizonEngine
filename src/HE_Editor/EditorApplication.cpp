@@ -5177,6 +5177,10 @@ void EditorApplication::OnRender(float dt)
 			if (show.streamingCells && !m_isPlaying && m_editorWorld)
 				StreamingDebugView::appendCellLines(*m_editorWorld, m_editorCamera.position(),
 				                                    StreamingDebugView::previewPins(), dbg);
+			// The tile landscape's tiles by what the store does with them (the profiler's
+			// Streaming tab has the numbers).
+			if (show.landscapeTiles && !m_isPlaying && m_editorWorld)
+				StreamingDebugView::appendLandscapeTileLines(*m_editorWorld, m_editorCamera.position(), dbg);
 
 			// Timed debug primitives from HC/script debug.* calls ride along with
 			// the editor's own gizmo lines (they age with real dt in play mode,

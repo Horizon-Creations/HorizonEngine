@@ -263,6 +263,7 @@ inline constexpr char kAutoLandscapeParamBombCell[]       = "Bombing Cell";
 inline constexpr char kAutoLandscapeParamRockSlope[]      = "Rock Slope";
 inline constexpr char kAutoLandscapeParamRockBlend[]      = "Rock Blend";
 inline constexpr char kAutoLandscapeParamHeightBlend[]    = "Height Blend";
+inline constexpr char kAutoLandscapeParamSlopeBreakup[]   = "Slope Breakup";
 inline constexpr char kAutoLandscapeParamDirtAmount[]     = "Dirt Amount";
 inline constexpr char kAutoLandscapeParamDirtSize[]       = "Dirt Patch Size";
 inline constexpr char kAutoLandscapeParamSnowHeight[]     = "Snow Height";
@@ -275,7 +276,7 @@ inline constexpr char kAutoLandscapeSwitchBombing[]       = "Texture Bombing";
 // one Vec4 each (x..w in the order named here), plus the snow's colour as a colour picker. The sand's
 // colour is the reference's mean and stays baked. The budget is kMatMaxParams (32) since the RVT work
 // (MaterialParamLimits.h), so packing is no longer forced, but the layout is serialized in the
-// materials and the witness, so keep it; the Desert uses 16 of 32 (autoLandscapeParamCount).
+// materials and the witness, so keep it; the Desert uses 17 of 32 (autoLandscapeParamCount).
 inline constexpr char kAutoLandscapeParamSnowColor[]      = "Snow Color";
 inline constexpr char kAutoLandscapeParamSnowLook[]       = "Snow Look";  // Grain, Drift, Glitter, Softness
 inline constexpr char kAutoLandscapeParamSandLook[]       = "Sand Look";  // Grain Size (m), Ripple, Ripple Size (m), Glitter
@@ -285,7 +286,7 @@ inline constexpr char kAutoLandscapeParamSandLook[]       = "Sand Look";  // Gra
 inline constexpr char kAutoLandscapeParamBoulderTile[]    = "Boulder Tile Size";
 inline constexpr char kAutoLandscapeParamPebbleTile[]     = "Pebble Tile Size";
 inline constexpr char kAutoLandscapeParamBoulderSlope[]   = "Boulder Slope";
-inline constexpr int  kAutoLandscapeParamCount            = 15;   // every group; the Desert adds Sand Look
+inline constexpr int  kAutoLandscapeParamCount            = 16;   // every group; the Desert adds Sand Look
 inline constexpr int  kAutoLandscapeRockSizeParamCount    = 3;    // the three above, in a rockBySize group
 // The role variants the three rock sizes read (see AutoLandscapeGroup::rockBySize).
 inline constexpr int  kAutoLandscapeRockVariantMedium     = 0;

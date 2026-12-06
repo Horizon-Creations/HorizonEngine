@@ -2951,7 +2951,7 @@ TEST_CASE("Auto landscape material: three arrays, thirteen parameters, one hex g
 				sawRock = sawRock || static_cast<int>(s->p[0]) == static_cast<int>(HE::AutoLandscapeLayer::Rock);
 			}
 		}
-		CHECK(reads == 30); // 5 bombed read sets (Grass, Dirt, Rock x3 sizes) x 3 maps x (plain + bombed)
+		CHECK(reads == 54); // 9 bombed read sets (Grass, Dirt x3 variants, Rock x3 sizes) x 3 maps x (plain + bombed)
 		CHECK(sawRock);
 	}
 
