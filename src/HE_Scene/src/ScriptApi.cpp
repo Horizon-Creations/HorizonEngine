@@ -2,7 +2,9 @@
 #include <cstdint>
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/PhysicsWorld.h"
+#include "HorizonScene/UIInputSystem.h"   // the entity UI's half of pointerOverUI
 #include "HorizonScene/Components/TransformComponent.h"
+#include "HorizonScene/CookedStatic.h"
 #include "HorizonScene/Components/NameComponent.h"
 #include "HorizonScene/Components/MaterialComponent.h"
 #include "HorizonScene/Components/UIElementComponent.h"
@@ -22,6 +24,17 @@ TransformComponent* transformOf(HorizonWorld& world, uint32_t entityId)
 	auto& reg = world.registry();
 	entt::entity e = toEntity(entityId);
 	return reg.valid(e) ? reg.try_get<TransformComponent>(e) : nullptr;
+}
+
+// For a write: the entity leaves the cooked block first, so its transform is scanned again from the next
+// pass on (HorizonScene/CookedStatic.h, "Frozen transforms").
+TransformComponent* transformForWrite(HorizonWorld& world, uint32_t entityId)
+{
+	auto& reg = world.registry();
+	entt::entity e = toEntity(entityId);
+	if (!reg.valid(e)) return nullptr;
+	HE::uncookEntity(reg, e);
+	return reg.try_get<TransformComponent>(e);
 }
 
 } // namespace
@@ -61,7 +74,7 @@ glm::vec3 getPosition(HorizonWorld& world, uint32_t entityId)
 
 void setPosition(HorizonWorld& world, uint32_t entityId, const glm::vec3& p)
 {
-	if (auto* t = transformOf(world, entityId)) { t->position = p; t->dirty = true; }
+	if (auto* t = transformForWrite(world, entityId)) { t->position = p; t->dirty = true; }
 }
 
 glm::vec3 getRotation(HorizonWorld& world, uint32_t entityId)
@@ -72,7 +85,7 @@ glm::vec3 getRotation(HorizonWorld& world, uint32_t entityId)
 
 void setRotation(HorizonWorld& world, uint32_t entityId, const glm::vec3& r)
 {
-	if (auto* t = transformOf(world, entityId)) { t->rotation = r; t->dirty = true; }
+	if (auto* t = transformForWrite(world, entityId)) { t->rotation = r; t->dirty = true; }
 }
 
 glm::vec3 getScale(HorizonWorld& world, uint32_t entityId)
@@ -83,7 +96,7 @@ glm::vec3 getScale(HorizonWorld& world, uint32_t entityId)
 
 void setScale(HorizonWorld& world, uint32_t entityId, const glm::vec3& s)
 {
-	if (auto* t = transformOf(world, entityId)) { t->scale = s; t->dirty = true; }
+	if (auto* t = transformForWrite(world, entityId)) { t->scale = s; t->dirty = true; }
 }
 
 uint32_t spawn(HorizonWorld& world, uint32_t parentId, const std::string& name)
@@ -102,21 +115,6 @@ void destroy(HorizonWorld& world, uint32_t entityId)
 		world.destroyEntity(e);
 }
 
-RaycastResult raycast(PhysicsWorld* physics, const glm::vec3& origin,
-                      const glm::vec3& dir, float maxDist)
-{
-	RaycastResult out;
-	if (!physics) return out;
-	PhysicsWorld::RaycastHit hit = physics->raycast(origin, dir, maxDist);
-	if (!hit.hit) return out;
-	out.hit      = true;
-	out.entityId = hit.entityId;
-	out.point    = hit.point;
-	out.normal   = hit.normal;
-	out.distance = hit.distance;
-	return out;
-}
-
 void setVelocity(PhysicsWorld* physics, uint32_t entityId, const glm::vec3& v)
 {
 	if (physics) physics->setVelocity(entityId, v);
@@ -125,33 +123,6 @@ void setVelocity(PhysicsWorld* physics, uint32_t entityId, const glm::vec3& v)
 bool isGrounded(PhysicsWorld* physics, uint32_t entityId)
 {
 	return physics && physics->isCharacterGrounded(entityId);
-}
-
-bool setMaterialParam(HorizonWorld& world, ContentManager* content,
-                      uint32_t entityId, const std::string& name, const glm::vec4& value)
-{
-	if (!content) return false;
-	auto& reg = world.registry();
-	entt::entity e = toEntity(entityId);
-	if (!reg.valid(e)) return false;
-	const auto* mc = reg.try_get<MaterialComponent>(e);
-	if (!mc) return false;
-	const float v[4] = { value.x, value.y, value.z, value.w };
-	return content->setMaterialParam(mc->materialAssetId, name, v, 4);
-}
-
-glm::vec4 getMaterialParam(HorizonWorld& world, ContentManager* content,
-                           uint32_t entityId, const std::string& name)
-{
-	if (!content) return glm::vec4(0.0f);
-	auto& reg = world.registry();
-	entt::entity e = toEntity(entityId);
-	if (!reg.valid(e)) return glm::vec4(0.0f);
-	const auto* mc = reg.try_get<MaterialComponent>(e);
-	if (!mc) return glm::vec4(0.0f);
-	float out[4] = { 0, 0, 0, 0 };
-	content->getMaterialParam(mc->materialAssetId, name, out);
-	return glm::vec4(out[0], out[1], out[2], out[3]);
 }
 
 // ── In-game UI ────────────────────────────────────────────────────────────────
@@ -423,13 +394,13 @@ bool setTheme(HorizonWorld& world, ContentManager* content, const std::string& p
 	const ThemeAsset* a = id == HE::UUID{} ? nullptr : content->getTheme(id);
 	if (!a)
 	{
-		HE_LOG_WARN(Script, "theme.set: no theme asset at '%s'", path.c_str());
+		HE_LOG_WARN(Script, "UI.Theme.set: no theme asset at '%s'", path.c_str());
 		return false;
 	}
 	HE::UITheme t;
 	if (!HE::uiThemeFromJson(a->json, t))
 	{
-		HE_LOG_WARN(Script, "theme.set: '%s' is not a readable theme", path.c_str());
+		HE_LOG_WARN(Script, "UI.Theme.set: '%s' is not a readable theme", path.c_str());
 		return false;
 	}
 	world.widgets().setTheme(t);
@@ -444,7 +415,7 @@ void setThemeMode(HorizonWorld& world, const std::string& mode)
 	// desktop has to be able to say so.
 	if (mode != "Light" && mode != "Dark" && mode != "System")
 	{
-		HE_LOG_WARN(Script, "theme.setMode: '%s' is not Light, Dark or System — ignored",
+		HE_LOG_WARN(Script, "UI.Theme.setPreference: '%s' is not Light, Dark or System — ignored",
 		            mode.c_str());
 		return;
 	}
@@ -476,14 +447,20 @@ float fontScale(HorizonWorld& world)
 	return world.widgets().fontScale();
 }
 
-bool pointerOverUI(HorizonWorld& world) { return world.widgets().pointerOverUI(); }
+// Both UI systems: a click on an entity-UI button belongs to the UI as much as
+// one on a widget does.
+bool pointerOverUI(HorizonWorld& world)
+{
+	return world.widgets().pointerOverUI() || UIInputSystem::pointerOverUI(world);
+}
 
 // ── Cursor ────────────────────────────────────────────────────────────────────
 
-namespace { std::function<void(bool)> g_cursorHook; }
+namespace { std::function<void(bool)> g_cursorHook; bool g_cursorVisible = true; }
 
 void setCursorHook(std::function<void(bool)> hook) { g_cursorHook = std::move(hook); }
-void setCursorVisible(bool show) { if (g_cursorHook) g_cursorHook(show); }
+void setCursorVisible(bool show) { g_cursorVisible = show; if (g_cursorHook) g_cursorHook(show); }
+bool cursorVisible() { return g_cursorVisible; }
 
 } // namespace ScriptApi
 

@@ -7,6 +7,8 @@
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Net/NetGameSession.h>
 #include <HorizonScene/Net/NetMessages.h>
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>
+#include <HorizonScene/EngineApi.h>   // the Net.AntiCheat rows, read the way the applications read them
 
 #include <Net/BitStream.h>
 #include <Net/ITransport.h>
@@ -791,6 +793,120 @@ TEST_CASE("net session: with anti-cheat off the same frame changes nothing") {
     CHECK(rig.host.session->roster().size() == 2u);
     CHECK(client.session->status() == NetGameSession::Status::Joined);
     CHECK(client.session->replication()->stats().noticesReceived == 0u);
+}
+
+// ─── 9. The project's switch, hosted the way the applications host ───────────
+// Cases 7 and 8 hand HostOptions::antiCheat in by hand. No application did, and
+// the Net.AntiCheat rows read the APPLICATION's host while the session attached
+// its service to one of its own — so a project with the box ticked ran no
+// anti-cheat in the exported game or in Play as Host. Here the options come from
+// defaultHostOptions() (what Net.Session.host, --host and Play as Host use) and
+// the rows are read through a Ctx built like the applications build it.
+TEST_CASE("net session: the project's anti-cheat switch reaches a hosted session and the rows") {
+    for (const bool on : { true, false }) {
+        CAPTURE(on);
+        // Declared before the rig, as GameApplication declares m_antiCheat before
+        // m_netSession: the session's last leave() detaches it.
+        HE::AntiCheat::AntiCheatHost appHost;
+        Rig rig;
+        int fired = 0;
+        appHost.setEventSink([&](int, const HE::AntiCheat::Report&) { ++fired; });
+        rig.host.session->setAntiCheatHost(&appHost);
+        HE::ProjectAntiCheatSettings ac;
+        ac.enabled        = on;
+        ac.integrityCheck = false;   // no manifest in a headless test (case 7)
+        rig.host.session->setProjectAntiCheat(ac);
+
+        NetGameSession::HostOptions options = rig.host.session->defaultHostOptions();
+        const NetGameSession::HostOptions plain = defaultHost();
+        options.displayName  = plain.displayName;
+        options.announceLan  = false;
+        options.projectId    = plain.projectId;
+        options.projectLabel = plain.projectLabel;
+        options.scenePath    = plain.scenePath;
+        startHost(rig, options);
+        CHECK(rig.host.session->antiCheat() == &appHost);
+
+        Peer& client = addClient(rig, defaultJoin("Mover"), 2);
+        rig.step(20);
+        REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+
+        HE::impl::Ctx c{};
+        c.world     = rig.host.world.get();
+        c.net       = rig.host.session.get();
+        c.antiCheat = &appHost;
+        CHECK(HE::impl::find("Net.AntiCheat.isEnabled")->invoke(c, {})[0].b == on);
+        const G::PlayerInfo* mover = rig.host.session->roster().find(2);
+        REQUIRE(mover != nullptr);
+        const int conn = static_cast<int>(mover->conn);
+
+        HE::AntiCheat::AntiCheatService* svc = rig.host.session->antiCheatService();
+        if (!on) {
+            CHECK(svc == nullptr);
+            CHECK(HE::impl::anticheat::playerScore(c, conn) == 0.0f);
+            continue;
+        }
+        // Ten units in a tenth of a second at a top speed of one, with no
+        // expectDisplacement announced: beyond the allowance.
+        REQUIRE(svc != nullptr);
+        HE::AntiCheat::MoveCheck move;
+        move.netId           = 1;
+        move.after           = glm::vec3(10.0f, 0.0f, 0.0f);
+        move.deltaTime       = 0.1f;
+        move.limits.maxSpeed = 1.0f;
+        CHECK_FALSE(svc->postApply(mover->conn, move));
+        CHECK(svc->observationCount(mover->conn, HE::AntiCheat::Kind::Displacement) == 1);
+        // …and it is the application's host — the rows', the event sink's —
+        // that sees it, not a second one inside the session.
+        CHECK(HE::impl::anticheat::playerScore(c, conn) > 0.0f);
+        CHECK(appHost.pump() >= 1);
+        CHECK(fired >= 1);
+    }
+}
+
+// Case 7 on an ADOPTED host: the session no longer pumps or flushes it, the
+// application does (pump at its frame start, flush at its frame end), and the
+// kick still goes out as a notice first and a disconnect after.
+TEST_CASE("net session: a kick on the application's host, driven by the application's frame") {
+    HE::AntiCheat::AntiCheatHost appHost;   // before the rig, see case 9
+    Rig rig;
+    rig.host.session->setAntiCheatHost(&appHost);
+    HE::ProjectAntiCheatSettings ac;
+    ac.enabled        = true;
+    ac.integrityCheck = false;
+    rig.host.session->setProjectAntiCheat(ac);
+    NetGameSession::HostOptions options = rig.host.session->defaultHostOptions();
+    const NetGameSession::HostOptions plain = defaultHost();
+    options.displayName  = plain.displayName;
+    options.announceLan  = false;
+    options.projectId    = plain.projectId;
+    options.projectLabel = plain.projectLabel;
+    options.scenePath    = plain.scenePath;
+    startHost(rig, options);
+
+    Peer& client = addClient(rig, defaultJoin("Cheater"), 2);
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) { appHost.pump(); rig.step(1); appHost.flush(); }
+    };
+    frames(20);
+    REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+    (void)Rig::countEvents(client, NetGameSession::Event::Kind::Connected);
+
+    BitWriter w;   // the foreign input frame of case 7
+    w.writeUInt32(1);
+    w.writeFloat(0.016f);
+    w.writeFloat(1.0f); w.writeFloat(0.0f); w.writeFloat(0.0f);
+    w.writeFloat(0.0f);
+    client.session->session()->send(1, G::kMsgInput, w, SendMode::ReliableOrdered);
+    frames(8);
+
+    CHECK(appHost.stats().noticesSent >= 1u);
+    CHECK(appHost.stats().kicked >= 1u);
+    CHECK(rig.host.session->roster().size() == 1u);
+    CHECK(client.session->replication()->stats().noticesReceived >= 1u);   // notice first…
+    int reason = -1;
+    CHECK(Rig::countEvents(client, NetGameSession::Event::Kind::Disconnected, &reason) == 1);
+    CHECK(reason == static_cast<int>(NetGameSession::DisconnectReason::Kicked));   // …so a kick
 }
 
 // ─── The switch itself survives a save/load round trip ───────────────────────

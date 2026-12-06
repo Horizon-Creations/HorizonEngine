@@ -13,8 +13,8 @@ class Input;
 class ScriptContext;
 
 // ── PlayerHost ───────────────────────────────────────────────────────────────
-// Spawns the project's PlayerController HorizonCode classes (HorizonCodeClass
-// assets whose resolved base is PlayerController) on the shared app runtime and
+// Spawns the project's Player HorizonCode classes (HorizonCodeClass
+// assets whose resolved base is Player) on the shared app runtime and
 // pumps input into them:
 //   Construct + BeginPlay (once at begin), Tick (per frame, Float dt),
 //   Input.<Action>.Pressed / .Released  (Button actions, edge-triggered),
@@ -32,7 +32,7 @@ class ScriptContext;
 // automatically there is nothing unambiguous left to guess at.
 //
 // ── Where input goes ─────────────────────────────────────────────────────────
-// The PlayerController is the engine's central point of contact. Each
+// The Player is the engine's central point of contact. Each
 // controller is a LOCAL PLAYER, and a player's input events reach that
 // player's controller, always — a controller stays able to handle input
 // whether or not it possesses anything. When a controller does possess a
@@ -41,7 +41,7 @@ class ScriptContext;
 //
 // ── Local players (couch co-op) ──────────────────────────────────────────────
 // Controllers are spawned sorted by asset path, so "player 1" is the same
-// class on every machine; HE::api::player::controllerAt(i) names them.
+// class on every machine; HE::impl::player::controllerAt(i) names them.
 //   * ONE controller (every single-player project): it reads everything — the
 //     keyboard, the mouse and ALL pads merged — exactly as before there were
 //     pad slots.
@@ -50,30 +50,35 @@ class ScriptContext;
 //     keyboard and mouse. A player without a pad in their slot hears nothing
 //     until one is plugged in.
 // Each player has its own mapping state, binding layer and capture. Several
-// players come from several PlayerController classes (P1Controller and
-// P2Controller deriving from one shared class); spawning a second instance of
-// ONE class at runtime is not there yet.
+// players are several instances of the project's Player class (couch co-op,
+// ProjectGameSettings::localPlayers via setLocalPlayerCount), or come from
+// several Player classes (P1Controller and P2Controller deriving from one
+// shared class), one per class at least.
 //
-// What stays one-player, on purpose: the text-script events and the polling
-// rows (HE::api::input::setActions) carry player 0's actions — they have no
-// player parameter, and handing them everybody's would make player 2's jump
-// look like player 1's. The script rebinding rows act on player 0 as well.
+// Every input event carries the Player it came from (Engine::Input, Input.md),
+// and the polling rows take one (HE::impl::input::setActions per player).
 //
-// A project with no PlayerController at all keeps the pre-possession behaviour:
-// input goes straight to the characters registered via addCharacter(). Without
-// that fallback every existing PlayerCharacter graph that handles its own input
-// would go silent.
+// A project with no Player class still gets its player: the host
+// makes a bare engine Player (no graph), so Gameplay.Player.localPlayer(0), possession
+// and the Player events work in every project. Its input keeps the
+// pre-possession behaviour: it goes straight to the characters registered via
+// addCharacter() unless that player possesses one. Without that fallback every
+// existing PlayerCharacter graph that handles its own input would go silent.
+//
+// Possession is diffed once per tick: a player whose character changed hears
+// OnPossessed, one whose character's object is gone hears OnCharacterDestroyed
+// and is unpossessed.
 //
 // ── Text scripts hear it too ─────────────────────────────────────────────────
 // A Lua or Python script on an entity has no controller and possesses nothing,
 // so the routing above says nothing about it — and until setTextScripts existed
 // it simply never heard an action: the pump ran in a Lua project like in any
 // other, with nobody listening. Now every text-script instance of the session
-// receives every action event (onInputPressed/… in Lua, on_input_pressed/… in
-// Python), under the same pause and UI-only silence the graphs get. Which of
+// receives every action event of every player (onInputPressed(self, player,
+// action) and friends, Lua and Python alike), under the same pause and UI-only silence the graphs get. Which of
 // them cares is the script's business: a handler that is not defined costs a
 // table lookup and nothing else. The same tick also publishes the frame's
-// action states to HE::api::input::setActions, the polling twin of the events.
+// action states to HE::impl::input::setActions, the polling twin of the events.
 //
 // Bindings are the union of every InputMappingContext asset in the project:
 // the contexts are applied sorted by path, and an action named in several
@@ -92,7 +97,7 @@ class ScriptContext;
 // merged contexts, per action and device class — one layer per local player.
 // begin() loads each from prefs (bindingsPrefsKey(player)) once the players
 // are known and before any BeginPlay runs; the script rows
-// (HE::api::input::rebindBegin …) reach this host through the BindingService it
+// (HE::impl::input::rebindBegin …) reach this host through the BindingService it
 // installs for the length of the session. The capture (HE::BindingCapture)
 // reads Input in tick() BEFORE the mapping, so a menu in UI-only mode — where
 // every gameplay action is silent — can still hear the press. While it runs,
@@ -105,7 +110,7 @@ class ScriptContext;
 class PlayerHost
 {
 public:
-	// Discover input/player assets and spawn one instance per PlayerController
+	// Discover input/player assets and spawn one instance per Player
 	// class (compiled backend first, interpreted graph fallback); fires Construct
 	// and BeginPlay on each. Call once per play session, after content + the
 	// runtime's services are set up. `runtime` must outlive this host's session.
@@ -162,13 +167,17 @@ public:
 	void addCharacter(HorizonCode::InstanceId instance);
 
 	// The session's player controllers, in spawn order — sorted by asset path,
-	// and index i is local player i. Exposed so a caller can
-	// ask each one what it possesses (HE::api::player::possessed) and map that
+	// and index i is local player i (the one bare engine Player when the
+	// project has no Player class). Exposed so a caller can
+	// ask each one what it possesses (HE::impl::player::possessed) and map that
 	// instance to its scene entity via EntityHost::entityOf — which is what lets
 	// a camera rig default to "follow the player" without the project having to
 	// name an entity. Possession, not spawn order: the character the player
 	// steers is the one a controller took, and a level may hold several.
 	const std::vector<HorizonCode::InstanceId>& controllers() const { return m_controllers; }
+	// How many local players the project has (ProjectGameSettings::localPlayers);
+	// read by the next begin(). At least one Player per Player class either way.
+	void setLocalPlayerCount(int count) { m_localPlayerSetting = count < 1 ? 1u : static_cast<size_t>(count); }
 
 	bool running() const { return m_runtime != nullptr; }
 	size_t controllerCount() const { return m_controllers.size(); }
@@ -201,14 +210,15 @@ public:
 	// `device` "keyboard" (keys + mouse buttons) or "gamepad". False when not
 	// running, for an unknown or non-Button action, a bad device name, an
 	// unknown player, or "keyboard" for a player who does not own the desk.
-	// A second call for the same player while one listens replaces it. The
-	// script rows always mean player 0.
+	// A second call for the same player while one listens replaces it.
 	bool        rebindBegin(const std::string& action, const std::string& device,
 	                        size_t player = 0);
-	// Every player's capture.
-	void        rebindCancel();
-	// True while any player's capture listens (or drains its button).
-	bool        isRebinding() const;
+	// `player`'s capture, or every player's (kAllPlayers: Escape, a session's end).
+	static constexpr size_t kAllPlayers = static_cast<size_t>(-1);   // == HE::impl::input::kAllPlayers
+	void        rebindCancel(size_t player = kAllPlayers);
+	// True while that player's capture listens (or drains its button); for
+	// kAllPlayers, while any player's does.
+	bool        isRebinding(size_t player = kAllPlayers) const;
 	// The other actions/axes the last captured input also triggers, ", "-joined.
 	const std::string& rebindConflict(size_t player = 0) const;
 	std::string bindingName(const std::string& action, const std::string& device,
@@ -216,8 +226,9 @@ public:
 	// Drop a player's layer. Applied on the next tick (the mapping is rebuilt
 	// against that frame's input, so a held key does not read as a fresh press).
 	void        resetBindings(size_t player = 0);
-	// Write every player's layer to prefs (an empty layer removes its key).
-	bool        saveBindings();
+	// Write `player`'s layer (kAllPlayers: every player's) to prefs; an empty
+	// layer removes its key. False for an unknown player.
+	bool        saveBindings(size_t player = kAllPlayers);
 	const HE::BindingOverrides& bindingOverrides(size_t player = 0) const;
 
 	PlayerHost() = default;
@@ -256,6 +267,8 @@ private:
 	// describes: to that player's controller, and additionally to whatever it
 	// possesses (no controller at all: to the fallback characters).
 	void fireInputEvent(size_t player, const std::string& event, const HorizonCode::Value& arg);
+	// The ::Engine::Player handle (object reference) of local player `player`.
+	uint32_t playerRef(size_t player) const;
 
 	// Drop fallback characters whose instance the runtime no longer has.
 	void pruneDeadCharacters();
@@ -275,6 +288,12 @@ private:
 	// The instances this host CREATED, and therefore the only ones it ticks and
 	// destroys.
 	std::vector<HorizonCode::InstanceId> m_controllers;
+	// How many of them are the project's Player classes; 0 = m_controllers holds
+	// the one bare player the engine made itself (see begin()).
+	size_t                               m_projectControllers = 0;
+	size_t                               m_localPlayerSetting = 1;
+	// Each player's character as of the last tick: OnPossessed / OnCharacterDestroyed.
+	std::vector<HorizonCode::InstanceId> m_lastPossessed;
 	// Only ever filled by addCharacter(), and only read by the no-controller
 	// fallback. These instances belong to the EntityHost: ticking them here as
 	// well would fire Tick twice a frame, and destroying them here would leave a

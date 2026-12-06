@@ -71,6 +71,9 @@ void ParticleSystem::resolveConfig(ParticleSystemComponent& ps, ContentManager& 
 
     if (!ps.configDirty && ps.resolvedFromAssetId == ps.particleAssetId) return;
 
+    // The asset is an ordinary reference: made resident here like any other (an emitter a system placed this tick
+    // was never in a scene's preload).
+    if (ps.particleAssetId != HE::UUID{}) cm.ensureResident(ps.particleAssetId);
     HE::ParticleGraph graph = HE::ParticleGraph::makeDefault();
     if (const ParticleGraphAsset* asset = cm.getParticleGraph(ps.particleAssetId);
         asset && !asset->nodeGraphJson.empty())
@@ -92,9 +95,45 @@ void ParticleSystem::resolveConfig(ParticleSystemComponent& ps, ContentManager& 
                     static_cast<unsigned long long>(ps.particleAssetId.lo));
     }
 
-    ps.resolvedConfig      = HE::evaluateParticleGraph(graph, ps.rng);
+    ps.resolvedConfig      = applyEmitterModifiers(HE::evaluateParticleGraph(graph, ps.rng), ps.modifiers);
     ps.resolvedFromAssetId = ps.particleAssetId;
     ps.configDirty         = false;
+    // …and so is the material it draws with, before the renderer asks for it.
+    if (ps.resolvedConfig.materialAssetId != HE::UUID{}) cm.ensureResident(ps.resolvedConfig.materialAssetId);
+}
+
+HE::ParticleEmitterConfig applyEmitterModifiers(HE::ParticleEmitterConfig c, const ParticleEmitterModifiers& m)
+{
+    if (m == ParticleEmitterModifiers{}) return c;
+    c.emitRate    *= std::max(0.0f, m.rateScale);
+    c.lifetimeMin *= std::max(0.0f, m.lifetimeScale);
+    c.lifetimeMax *= std::max(0.0f, m.lifetimeScale);
+    c.startSize   *= std::max(0.0f, m.sizeScale);
+    c.endSize     *= std::max(0.0f, m.sizeScale);
+    c.startAlpha   = std::clamp(c.startAlpha * m.alphaScale, 0.0f, 1.0f);
+    c.endAlpha     = std::clamp(c.endAlpha * m.alphaScale, 0.0f, 1.0f);
+    c.velocitySpread *= std::max(0.0f, m.spreadScale);
+    // Room for every particle alive at once: the pool grows with the rate and the life.
+    c.maxParticles = static_cast<int>(std::ceil(static_cast<float>(c.maxParticles) *
+                                                std::max(0.0f, m.rateScale) * std::max(0.0f, m.lifetimeScale)));
+    // The graph's frame (forward X, up Y, across Z) scaled, then turned so forward is `heading`.
+    const float hl = glm::length(m.heading);
+    const glm::vec2 fwd = hl > 1e-6f ? m.heading / hl : glm::vec2(1.0f, 0.0f);
+    const glm::vec2 acr(-fwd.y, fwd.x);   // the graph's +Z, a quarter turn from +X like the world's
+    auto turn = [&](const float in[3], const glm::vec3& scale, float out[3]) {
+        const float f = in[0] * scale.x, u = in[1] * scale.y, a = in[2] * scale.z;
+        out[0] = fwd.x * f + acr.x * a;
+        out[1] = u;
+        out[2] = fwd.y * f + acr.y * a;
+    };
+    float v[3];
+    turn(c.initialVelocity, m.velocityScale, v);
+    std::copy(v, v + 3, c.initialVelocity);
+    turn(c.spawnHalfA, glm::vec3(m.spawnScale.y, 1.0f, m.spawnScale.x), v);
+    std::copy(v, v + 3, c.spawnHalfA);
+    turn(c.spawnHalfB, glm::vec3(m.spawnScale.y, 1.0f, m.spawnScale.x), v);
+    std::copy(v, v + 3, c.spawnHalfB);
+    return c;
 }
 
 void ParticleSystem::markConfigDirty(ParticleSystemComponent& ps) { ps.configDirty = true; }
@@ -133,6 +172,16 @@ Particle spawnParticle(std::mt19937& rng, const HE::ParticleEmitterConfig& confi
 
     Particle p;
     p.position    = emitterPos;
+    // A spawn area (ParticleEmitterConfig::spawnHalfA/B): a point of the parallelogram. A
+    // point emitter draws nothing more from rng, so its particles stay exactly what they were.
+    const glm::vec3 ha(config.spawnHalfA[0], config.spawnHalfA[1], config.spawnHalfA[2]);
+    const glm::vec3 hb(config.spawnHalfB[0], config.spawnHalfB[1], config.spawnHalfB[2]);
+    if (ha != glm::vec3(0.0f) || hb != glm::vec3(0.0f))
+    {
+        const float a = dist01(rng) * 2.0f - 1.0f;
+        const float b = dist01(rng) * 2.0f - 1.0f;
+        p.position += ha * a + hb * b;
+    }
     p.velocity    = (dir * std::cos(spread)
                    + t1 * (sinS * std::cos(phi))
                    + t2 * (sinS * std::sin(phi))) * spd;
@@ -142,12 +191,30 @@ Particle spawnParticle(std::mt19937& rng, const HE::ParticleEmitterConfig& confi
 }
 } // namespace
 
+namespace
+{
+float g_density = 1.0f;
+
+float shareOf(const ParticleSystem::PoolState& s) { return std::clamp(s.density, 0.0f, 1.0f); }
+// The authored count at the pool's density; something authored stays at least one.
+int scaled(int n, float share)
+{
+    if (share >= 1.0f || n <= 0) return n;
+    return std::max(1, static_cast<int>(std::lround(static_cast<float>(n) * share)));
+}
+} // namespace
+
+void  ParticleSystem::setDensity(float share) { g_density = std::isfinite(share) ? std::clamp(share, 0.1f, 1.0f) : 1.0f; }
+float ParticleSystem::density()               { return g_density; }
+
 void ParticleSystem::burst(PoolState state, const HE::ParticleEmitterConfig& config,
                            const glm::vec3& emitterPos, int count)
 {
+    const int cap = scaled(config.maxParticles, shareOf(state));
+    count = scaled(count, shareOf(state));
     for (int i = 0; i < count; ++i)
     {
-        if (static_cast<int>(state.particles.size()) >= config.maxParticles) break;
+        if (static_cast<int>(state.particles.size()) >= cap) break;
         state.particles.push_back(spawnParticle(state.rng, config, emitterPos));
         ++state.emitted;
     }
@@ -214,16 +281,21 @@ bool ParticleSystem::stepPool(PoolState state, const HE::ParticleEmitterConfig& 
     // shorter never finished at all because it kept refilling its own pool. Both
     // directions wrong, and the test covering it passed on the first of them.
     emitAccumulator += dt;
-    const float interval = (config.emitRate > 0.0f) ? (1.0f / config.emitRate) : 1e30f;
+    // The VFX density thins the emitter: fewer at once (the cap), as many seconds
+    // of emission (the rate scales with it), so a one-shot lasts as long as authored.
+    const float share = shareOf(state);
+    const int   cap   = scaled(config.maxParticles, share);
+    const float rate  = config.emitRate * (share >= 1.0f ? 1.0f : share);
+    const float interval = (rate > 0.0f) ? (1.0f / rate) : 1e30f;
     // Asked again after the loop, not captured before it: the loop is what makes
     // the answer change, and a stale copy would report "still emitting" forever.
     const auto mayEmit = [&] {
         return !state.stopping &&
-               (config.looping || state.emitted < config.maxParticles);
+               (config.looping || state.emitted < cap);
     };
 
     while (mayEmit() && emitAccumulator >= interval &&
-           static_cast<int>(particles.size()) < config.maxParticles)
+           static_cast<int>(particles.size()) < cap)
     {
         emitAccumulator -= interval;
         particles.push_back(spawnParticle(rng, config, emitterPos));
@@ -267,7 +339,7 @@ void ParticleSystem::update(HorizonWorld& world, ContentManager& cm, float dt,
         const glm::vec3 emitterPos = glm::vec3(HE::worldMatrixOf(world, e)[3]);
         const size_t before = ps.particles.size();
         const bool finished = stepPool({ ps.particles, ps.emitAccumulator, ps.emitted,
-                                         ps.rng, ps.stopping },
+                                         ps.rng, ps.stopping, g_density },
                                        ps.resolvedConfig, emitterPos, dt, physics);
         if (finished)
         {

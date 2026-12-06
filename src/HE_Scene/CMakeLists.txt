@@ -16,18 +16,55 @@ add_library(HorizonScene SHARED
     src/CellRuntime.cpp
     src/CellState.cpp
     src/CellScripts.cpp
+    src/LandscapeTile.cpp
+    src/LandscapeSource.cpp
+    src/LandscapeStore.cpp
+    src/LandscapeQuadtree.cpp
+    src/LandscapePatchMesh.cpp
+    src/LandscapeAtlas.cpp
+    src/LandscapeRuntime.cpp
+    src/LandscapeGpuLayout.cpp
+    src/LandscapePhysics.cpp
+    src/LandscapeTileTerrain.cpp
+    src/LandscapeWaterData.cpp
+    src/LandscapeWater.cpp
+    src/LandscapeGi.cpp
+    src/LandscapeCellHlod.cpp
+    src/LandscapeHlodProxies.cpp
+    src/LandscapeCellHlodBake.cpp
+    src/LandscapeEdit.cpp
+    src/LandscapeStamps.cpp
+    src/LandscapeExport.cpp
+    src/LandscapeFarMap.cpp
+    src/LandscapeFarBake.cpp
+    src/LandscapeCellRegions.cpp
+    src/LandscapePackBuild.cpp
+    src/LandscapeWorldProxies.cpp
+    src/LandscapeFoliage.cpp
+    src/LandscapeNavigation.cpp
     src/GameInstanceHost.cpp
     src/PlayerHost.cpp
     src/EntityHost.cpp
+    src/FixedTick.cpp
     src/AnimatorHost.cpp
     src/MovementSystem.cpp
     src/SceneSerializer.cpp
     src/SceneJsonParse.cpp
     src/EntityVisibility.cpp
     src/EntityActive.cpp
+    src/CookAnalysis.cpp
+    src/CookedStatic.cpp
     src/Components/TransformComponent.cpp
     src/TerrainMeshGenerator.cpp
     src/TerrainSystem.cpp
+    src/LandscapeHlodBaker.cpp
+    src/LandscapeHlod.cpp
+    src/RuntimeVirtualTexture.cpp
+    src/RvtProducer.cpp
+    src/RvtBaseBake.cpp
+    src/RvtLandscape.cpp
+    src/RvtLandscapeTiles.cpp
+    src/TrailSystem.cpp
     src/TerrainPaint.cpp
     src/TerrainSculpt.cpp
     src/WaterField.cpp
@@ -36,6 +73,8 @@ add_library(HorizonScene SHARED
     src/WaterMesh.cpp
     src/WaterTriangulate.cpp
     src/WaterSurface.cpp
+    src/WaterSpray.cpp
+    src/WaterObstacle.cpp
     src/WaterQuery.cpp
     src/WaterRipples.cpp
     src/TerrainHeightmap.cpp
@@ -78,6 +117,22 @@ add_library(HorizonScene SHARED
     src/EngineApi.cpp
     src/EngineApiCpp.cpp
     src/PlayerSettings.cpp
+    src/Engine/RenderingUpscalers.cpp
+    src/Engine/Rendering.cpp
+    src/Engine/Settings.cpp
+    src/Engine/Core.cpp
+    src/Engine/Context.cpp
+    src/Engine/World.cpp
+    src/Engine/Physics.cpp
+    src/Engine/Animation.cpp
+    src/Engine/Gameplay.cpp
+    src/Engine/Audio.cpp
+    src/Engine/Input.cpp
+    src/Engine/UI.cpp
+    src/Engine/Net.cpp
+    src/Engine/Storage.cpp
+    src/Engine/Platform.cpp
+    src/Engine/Scripting.cpp
     src/HcCodegen.cpp
     src/HiddenShell.cpp
     src/AudioEngine.cpp
@@ -125,6 +180,17 @@ target_link_libraries(HorizonScene
             sqlite3_static
 )
 
+# Landscape tiles (LandscapeTile.cpp) are stored with LZ4 or zstd, as HorizonCore does for hpak;
+# a build without them writes and reads only the stored form.
+if(HE_HAVE_LZ4)
+    target_link_libraries(HorizonScene PRIVATE lz4::lz4)
+    target_compile_definitions(HorizonScene PRIVATE HE_HAVE_LZ4)
+endif()
+if(HE_HAVE_ZSTD)
+    target_link_libraries(HorizonScene PRIVATE zstd::zstd)
+    target_compile_definitions(HorizonScene PRIVATE HE_HAVE_ZSTD)
+endif()
+
 if(APPLE)
     target_link_libraries(HorizonScene PRIVATE
         "-framework CoreFoundation"
@@ -140,9 +206,24 @@ endif()
 # every shipped game that does not use Python. Do not add the link back; adding
 # it would silently restore the ~5-9 MB per platform that the split removed.
 
-set_target_properties(HorizonScene PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-)
+if(MSVC)
+    # What WINDOWS_EXPORT_ALL_SYMBOLS does, plus a filter: the whole list went
+    # past the 65535 names a DLL may export (cmake/HeFilterExports.cmake says
+    # what is left out and prints the count into the build log).
+    set(_he_exp "${CMAKE_CURRENT_BINARY_DIR}/he_exports/$<CONFIG>")
+    file(GENERATE OUTPUT "${_he_exp}/objs.txt"
+         CONTENT "$<JOIN:$<TARGET_OBJECTS:HorizonScene>,\n>\n")
+    add_custom_command(TARGET HorizonScene PRE_LINK
+        COMMAND ${CMAKE_COMMAND} -E __create_def "${_he_exp}/all.def" "${_he_exp}/objs.txt"
+        COMMAND ${CMAKE_COMMAND} -DIN=${_he_exp}/all.def -DOUT=${_he_exp}/exports.def
+                -P "${PROJECT_SOURCE_DIR}/cmake/HeFilterExports.cmake"
+        VERBATIM)
+    target_link_options(HorizonScene PRIVATE "/DEF:${_he_exp}/exports.def")
+else()
+    set_target_properties(HorizonScene PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+    )
+endif()
 
 # ── Steam Audio (root CMakeLists.txt, HE_ENABLE_STEAM_AUDIO) ───────────────────
 # PRIVATE on purpose: SteamAudio.h is the same with or without the SDK (the

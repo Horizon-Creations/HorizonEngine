@@ -1,0 +1,41 @@
+          <p>
+            Pure functions over numbers: none of them changes anything, so they
+            can be called anywhere and as often as needed. In a script the
+            language's own <code>math</code> library does most of this too, and
+            with more precision. <code>Engine.Core.Math</code> is for the results a
+            HorizonCode graph would get, and for what the languages lack:
+            <code>lerp</code>, <code>clamp</code>, the vector helpers and 32-bit
+            bit operations.
+          </p>
+          <ul>
+            <li>
+              <strong>Angles.</strong> <code>sin</code>, <code>cos</code>,
+              <code>tan</code> and <code>atan2</code> work in radians, while the
+              engine's rotations are in degrees.
+              <code>radians</code> and <code>degrees</code> convert between them;
+              <code>Engine.Core.Math.sin(90)</code> is 0.894, not 1.
+            </li>
+            <li>
+              <strong>Precision.</strong> Every number crosses into the engine as
+              a 32-bit float, about seven significant digits:
+              <code>normalize(Engine.Vec3(3, 0, 4))</code> has the components
+              <code>0.6000000238…, 0, 0.8000000119…</code>. Compare results with a
+              tolerance, not with <code>==</code>.
+            </li>
+            <li>
+              <strong>Vectors</strong> are <code>Engine.Vec2</code> and
+              <code>Engine.Vec3</code>. <code>length</code> and
+              <code>distance</code> take Vec2; their Vec3 twins are
+              <code>length3</code> and <code>distance3</code>.
+              <code>normalize</code> and <code>cross</code> return an
+              <code>Engine.Vec3</code>, and the zero vector normalizes to zero.
+            </li>
+            <li>
+              <strong>Bit operations</strong> (<code>bitAnd</code> to
+              <code>shiftRight</code>) take and return 32-bit signed integers, so
+              pass whole numbers. In Lua a float with a fraction (<code>6.5</code>)
+              raises <em>number has no integer representation</em>. Results wrap
+              at 32 bits: <code>shiftLeft(1, 31)</code> is −2147483648, and
+              <code>shiftRight</code> keeps the sign.
+            </li>
+          </ul>

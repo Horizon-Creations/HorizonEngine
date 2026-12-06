@@ -1,8 +1,11 @@
 #include "doctest.h"
 #include <HorizonScene/ScriptContext.h>
 #include <HorizonScene/EngineApi.h>
-#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected + horizon.anticheat.*
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected + Engine.Net.AntiCheat
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
 #include <Types/TypeRegistry.h>
+#include <Diagnostics/HardwareInfo.h>
+#include <memory>
 #include <cstdint>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/TransformComponent.h>
@@ -32,8 +35,8 @@
 // Script that reads its own position and stores it in self.x/y/z
 static const char* kPositionReader = R"lua(
 local M = {}
-function M.onStart(self)
-    local x, y, z = horizon.getPosition(self.entityId)
+function M.onBeginPlay(self)
+    local _v = Engine.World.Transform.position(self.entity); local x, y, z = _v.x, _v.y, _v.z
     self.x = x
     self.y = y
     self.z = z
@@ -44,9 +47,9 @@ return M
 // Script that moves the entity by (1,0,0) per onStart
 static const char* kMover = R"lua(
 local M = {}
-function M.onStart(self)
-    local x, y, z = horizon.getPosition(self.entityId)
-    horizon.setPosition(self.entityId, x + 1, y, z)
+function M.onBeginPlay(self)
+    local _v = Engine.World.Transform.position(self.entity); local x, y, z = _v.x, _v.y, _v.z
+    Engine.World.Transform.setPosition(self.entity, Engine.Vec3(x + 1, y, z))
 end
 return M
 )lua";
@@ -54,12 +57,12 @@ return M
 // Script that accumulates dt into self.total each update
 static const char* kDtAccum = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     self.total = 0.0
 end
-function M.onUpdate(self, dt)
+function M.onTick(self, dt)
     self.total = self.total + dt
-    horizon.setPosition(self.entityId, self.total, 0, 0)
+    Engine.World.Transform.setPosition(self.entity, Engine.Vec3(self.total, 0, 0))
 end
 return M
 )lua";
@@ -67,8 +70,8 @@ return M
 // Script that spawns a child entity and records its id
 static const char* kSpawner = R"lua(
 local M = {}
-function M.onStart(self)
-    self.childId = horizon.spawn(self.entityId, "SpawnedChild")
+function M.onBeginPlay(self)
+    self.childId = Engine.World.Entity.spawn(self.entity, "SpawnedChild").id
 end
 return M
 )lua";
@@ -76,8 +79,9 @@ return M
 // Script that reads entity name
 static const char* kNameReader = R"lua(
 local M = {}
-function M.onStart(self)
-    self.readName = horizon.getName(self.entityId)
+function M.onBeginPlay(self)
+    self.readName = Engine.World.Entity.name(self.entity)
+    if getmetatable(self.entity) == Engine.Entity then _G._heNameViaHandle = self.entity:name() end
 end
 return M
 )lua";
@@ -103,17 +107,19 @@ TEST_CASE("ScriptContext: loadScript delegates to engine")
 
 // ─── Entity binding ───────────────────────────────────────────────────────────
 
-TEST_CASE("ScriptContext: createInstance stores entityId in self")
+TEST_CASE("ScriptContext: createInstance stores the entity in self (an Engine.Entity)")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
-    // Use a simple script that reads self.entityId back via horizon.getName
+    // Use a simple script that reads self.entity back via Engine.World.Entity.name
     ctx.loadScript("nr", kNameReader);
     auto entity = world.createEntity("TestEntity");
     auto id = ctx.createInstance("nr", entity);
     CHECK(id != ScriptEngine::kInvalidInstance);
-    CHECK(ctx.callOnStart(id)); // onStart reads name via horizon.getName(self.entityId)
+    CHECK(ctx.callOnStart(id)); // onBeginPlay reads name via Engine.World.Entity.name(self.entity)
     CHECK(ctx.lastError().empty());
+    // self.entity is the handle object, with its methods (kNameReader).
+    CHECK(ctx.engine().getGlobalString("_heNameViaHandle") == "TestEntity");
 }
 
 // ─── Transform read/write ─────────────────────────────────────────────────────
@@ -138,7 +144,7 @@ TEST_CASE("ScriptContext: getPosition reads entity transform")
     // Use the engine's exec to check what getPosition returns for the entity
     auto& engine = ctx.engine();
     std::string code = "function checkPos(eid)"
-                       "  local x,y,z = horizon.getPosition(eid)"
+                       "  local _v = Engine.World.Transform.position(eid); local x, y, z = _v.x, _v.y, _v.z"
                        "  _G._px = x; _G._py = y; _G._pz = z"
                        " end";
     CHECK(engine.exec(code));
@@ -149,24 +155,71 @@ TEST_CASE("ScriptContext: getPosition reads entity transform")
     CHECK(engine.getGlobalNumber("_pz") == doctest::Approx(1.0));
 }
 
-TEST_CASE("ScriptContext: registry-driven horizon.math.* (Lua)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Math (Lua)")
 {
-    // The Math library reaches Lua through the HE::api registry (no per-function
+    // The Math library reaches Lua through the HE::impl registry (no per-function
     // C shim) — proves the registry drives the Lua frontend.
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "_G._c = horizon.math.clamp(5, 0, 3)\n"
-        "_G._l = horizon.math.lerp(0, 10, 0.5)\n"
-        "_G._m = horizon.math.max(2, 9)\n"
-        "_G._s = horizon.math.sqrt(16)\n"
-        "_G._d = horizon.math.distance(0, 0, 3, 4)\n"));   // vec2 spread: (0,0)-(3,4)=5
+        "_G._c = Engine.Core.Math.clamp(5, 0, 3)\n"
+        "_G._l = Engine.Core.Math.lerp(0, 10, 0.5)\n"
+        "_G._m = Engine.Core.Math.max(2, 9)\n"
+        "_G._s = Engine.Core.Math.sqrt(16)\n"
+        "_G._d = Engine.Core.Math.distance(0, 0, 3, 4)\n"));   // vec2 spread: (0,0)-(3,4)=5
     CHECK(engine.getGlobalNumber("_c") == doctest::Approx(3.0));
     CHECK(engine.getGlobalNumber("_l") == doctest::Approx(5.0));
     CHECK(engine.getGlobalNumber("_m") == doctest::Approx(9.0));
     CHECK(engine.getGlobalNumber("_s") == doctest::Approx(4.0));
     CHECK(engine.getGlobalNumber("_d") == doctest::Approx(5.0));
+}
+
+TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (Lua)")
+{
+    // A graphics menu written in Lua: pick a level, nudge one value, read both
+    // back; the controls and the display struct (a table) on the way.
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+    HE::ProjectGraphics seen;
+    HE::impl::settings::Host host;
+    host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings&) { seen = g; };
+    host.displayModes = [] { return std::vector<HE::impl::settings::DisplayMode>{ { 1920, 1080, 60.0f } }; };
+    HE::impl::settings::install(std::move(host));
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local G, D, C = Engine.Settings.Graphics, Engine.Settings.Display, Engine.Settings.Controls\n"
+        "_G._ok  = G.setLevel(G.QualitySetting.Overall, G.QualityLevel.High) and 1 or 0\n"
+        "_G._ok2 = G.setValue(G.QualityField.textureQuality, 0) and 1 or 0\n"
+        "_G._tex = G.value(G.QualityField.textureQuality)\n"
+        "_G._is_custom = (G.level(G.QualitySetting.Overall) == G.QualityLevel.Custom) and 1 or 0\n"
+        "_G._texLow = (G.level(G.QualitySetting.Textures) == G.QualityLevel.Low) and 1 or 0\n"
+        "_G._vfx = G.setLevel(G.QualitySetting.VFX, G.QualityLevel.Medium) and 1 or 0\n"
+        "_G._density = G.value(G.QualityField.particleDensity)\n"
+        "C.setStickDeadzone(0.3)\n"
+        "_G._dz = C.stickDeadzone()\n"
+        "D.setWindowMode(D.WindowMode.Fullscreen)\n"
+        "D.setResolution({ width = 1920, height = 1080, refreshRate = 60 })\n"
+        "_G._w = D.resolution().width\n"
+        "_G._n = #D.availableResolutions()\n"));
+    CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_ok2") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_tex") == doctest::Approx(0.0));
+    CHECK(engine.getGlobalNumber("_is_custom") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_texLow") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_dz") == doctest::Approx(0.3));
+    CHECK(engine.getGlobalNumber("_w") == doctest::Approx(1920.0));
+    CHECK(engine.getGlobalNumber("_n") == doctest::Approx(1.0));
+    CHECK(seen.textureQuality == 0);
+    CHECK(seen.ssrEnabled);   // the rest is High's
+    CHECK(engine.getGlobalNumber("_vfx") == doctest::Approx(1.0));       // backlog C item 25
+    CHECK(engine.getGlobalNumber("_density") == doctest::Approx(0.5));
+    CHECK(seen.particleDensity == doctest::Approx(0.5f));
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
 }
 
 TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registry rows (Lua)")
@@ -175,7 +228,7 @@ TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registr
     // so `& | ~ << >>` are language features and no bit32 bridge is needed —
     // if the vendored Lua ever went back to 5.2, this exec fails to PARSE.
     // Second: the same six operations the HorizonCode nodes use reach Lua as
-    // horizon.math.* through the registry, Int-typed, so a script can share
+    // Engine.Core.Math.* through the registry, Int-typed, so a script can share
     // flag constants with a graph and get bit-identical answers. Values are
     // read back as numbers: Lua's 64-bit integers cross lua_pushinteger /
     // lua_tointeger exactly, nothing rounds through a float on the way.
@@ -197,13 +250,13 @@ TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registr
     CHECK(engine.getGlobalNumber("_nShr") == 16.0);
 
     REQUIRE(engine.exec(
-        "_G._rAnd = horizon.math.bitAnd(0x5A5A5A5A, 0x0FF00FF0)\n"
-        "_G._rOr  = horizon.math.bitOr(0x12340000, 0x5678)\n"
-        "_G._rXor = horizon.math.bitXor(-1, 0x0F)\n"
-        "_G._rNot = horizon.math.bitNot(5)\n"
-        "_G._rShl = horizon.math.shiftLeft(3, 4)\n"
-        "_G._rShr = horizon.math.shiftRight(-8, 1)\n"      // arithmetic on the engine's 32-bit Int
-        "_G._rBig = horizon.math.shiftRight(-1, 40)\n"));  // the guarded count, -1 not garbage
+        "_G._rAnd = Engine.Core.Math.bitAnd(0x5A5A5A5A, 0x0FF00FF0)\n"
+        "_G._rOr  = Engine.Core.Math.bitOr(0x12340000, 0x5678)\n"
+        "_G._rXor = Engine.Core.Math.bitXor(-1, 0x0F)\n"
+        "_G._rNot = Engine.Core.Math.bitNot(5)\n"
+        "_G._rShl = Engine.Core.Math.shiftLeft(3, 4)\n"
+        "_G._rShr = Engine.Core.Math.shiftRight(-8, 1)\n"      // arithmetic on the engine's 32-bit Int
+        "_G._rBig = Engine.Core.Math.shiftRight(-1, 40)\n"));  // the guarded count, -1 not garbage
     CHECK(engine.getGlobalNumber("_rAnd") == 173017680.0);   // bit-exact above 2^24
     CHECK(engine.getGlobalNumber("_rOr")  == 305419896.0);
     CHECK(engine.getGlobalNumber("_rXor") == -16.0);
@@ -213,19 +266,19 @@ TEST_CASE("ScriptContext: bitwise — Lua 5.4's native operators AND the registr
     CHECK(engine.getGlobalNumber("_rBig") == -1.0);
 }
 
-TEST_CASE("ScriptContext: registry-driven horizon.random.* (Lua)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Random (Lua)")
 {
     // The Random group reaches Lua through the same registry-driven dispatcher.
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "horizon.random.seed(99)\n"
-        "_G._rr = horizon.random.range(3, 3)\n"       // degenerate → 3
-        "_G._ri = horizon.random.rangeInt(4, 4)\n"    // degenerate → 4
-        "_G._ct = horizon.random.chance(1.0) and 1 or 0\n"
-        "_G._cf = horizon.random.chance(0.0) and 1 or 0\n"
-        "_G._v  = horizon.random.value()\n"));
+        "Engine.Core.Random.setSeed(99)\n"
+        "_G._rr = Engine.Core.Random.range(3, 3)\n"       // degenerate → 3
+        "_G._ri = Engine.Core.Random.rangeInt(4, 4)\n"    // degenerate → 4
+        "_G._ct = Engine.Core.Random.chance(1.0) and 1 or 0\n"
+        "_G._cf = Engine.Core.Random.chance(0.0) and 1 or 0\n"
+        "_G._v  = Engine.Core.Random.value()\n"));
     CHECK(engine.getGlobalNumber("_rr") == doctest::Approx(3.0));
     CHECK(engine.getGlobalNumber("_ri") == doctest::Approx(4.0));
     CHECK(engine.getGlobalNumber("_ct") == doctest::Approx(1.0));
@@ -235,56 +288,57 @@ TEST_CASE("ScriptContext: registry-driven horizon.random.* (Lua)")
     CHECK(v < 1.0);
 }
 
-TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Lua)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Time and Engine.Input (Lua)")
 {
     // Push a frame's timing + input snapshot, then read it back through Lua.
-    HE::api::time::reset();
-    HE::api::time::advance(0.5f);
-    HE::api::input::setKeysDown({ "Space" });
-    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, (1u << 1), 0.0f); // right button
+    HE::impl::time::reset();
+    HE::impl::time::advance(0.5f);
+    HE::impl::input::setKeysDown({ "Space" });
+    HE::impl::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, (1u << 1), { 0.0f, 0.0f }); // right button
 
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     REQUIRE(engine.exec(
-        "_G._dt = horizon.time.deltaTime()\n"
-        "_G._sp = horizon.input.keyDown('Space') and 1 or 0\n"
-        "_G._rb = horizon.input.mouseButton(1) and 1 or 0\n"
-        "_G._mx, _G._my = horizon.input.mousePosition()\n"));   // Vec2 → 2 return values
+        "_G._dt = Engine.Core.Time.deltaTime()\n"
+        "_G._sp = Engine.Input.Keyboard.isDown(Engine.Input.Key.Space) and 1 or 0\n"
+        "_G._rb = Engine.Input.Mouse.isDown(Engine.Input.MouseButton.Right) and 1 or 0\n"
+        "local m = Engine.Input.Mouse.position()\n"           // one Engine.Vec2 (backlog B)
+        "_G._mx, _G._my = m.x, m[2]\n"));
     CHECK(engine.getGlobalNumber("_dt") == doctest::Approx(0.5));
     CHECK(engine.getGlobalNumber("_sp") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_rb") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_mx") == doctest::Approx(7.0));
     CHECK(engine.getGlobalNumber("_my") == doctest::Approx(8.0));
-    HE::api::input::clear();
+    HE::impl::input::clear();
 }
 
-TEST_CASE("ScriptContext: horizon.time.setTimeScale drives the game clock (Lua)")
+TEST_CASE("ScriptContext: Engine.Core.Time.setTimeScale drives the game clock (Lua)")
 {
     // The registry-driven binding is the whole point: nothing was hand-written
     // for these three, so this is what proves a new Time row reaches scripts.
-    HE::api::time::reset();
+    HE::impl::time::reset();
 
     HorizonWorld world;
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
 
-    REQUIRE(engine.exec("horizon.time.setTimeScale(0.25)\n"
-                        "_G._s = horizon.time.timeScale()\n"));
+    REQUIRE(engine.exec("Engine.Core.Time.setTimeScale(0.25)\n"
+                        "_G._s = Engine.Core.Time.timeScale()\n"));
     CHECK(engine.getGlobalNumber("_s") == doctest::Approx(0.25));
 
-    HE::api::time::advance(0.4f);
-    REQUIRE(engine.exec("_G._dt = horizon.time.deltaTime()\n"
-                        "_G._raw = horizon.time.unscaledDeltaTime()\n"));
+    HE::impl::time::advance(0.4f);
+    REQUIRE(engine.exec("_G._dt = Engine.Core.Time.deltaTime()\n"
+                        "_G._raw = Engine.Core.Time.unscaledDeltaTime()\n"));
     CHECK(engine.getGlobalNumber("_dt")  == doctest::Approx(0.1));  // slow motion
     CHECK(engine.getGlobalNumber("_raw") == doctest::Approx(0.4));  // real frame
 
     // The clamp lives in C++, so a script cannot fast-forward past the cap.
-    REQUIRE(engine.exec("horizon.time.setTimeScale(99)\n"
-                        "_G._s = horizon.time.timeScale()\n"));
-    CHECK(engine.getGlobalNumber("_s") == doctest::Approx(HE::api::time::kMaxTimeScale));
+    REQUIRE(engine.exec("Engine.Core.Time.setTimeScale(99)\n"
+                        "_G._s = Engine.Core.Time.timeScale()\n"));
+    CHECK(engine.getGlobalNumber("_s") == doctest::Approx(HE::impl::time::kMaxTimeScale));
 
-    HE::api::time::reset();
+    HE::impl::time::reset();
 }
 
 TEST_CASE("ScriptContext: setPosition modifies entity transform")
@@ -337,8 +391,8 @@ TEST_CASE("ScriptContext: setRotation and getRotation round-trip")
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
     // Set rotation via Lua, then read it back
-    engine.exec("horizon.setRotation(" + std::to_string(eId) + ", 45, 90, 180)");
-    engine.exec("_rx, _ry, _rz = horizon.getRotation(" + std::to_string(eId) + ")");
+    engine.exec("Engine.World.Transform.setRotation(" + std::to_string(eId) + ", Engine.Vec3(45, 90, 180))");
+    engine.exec("local _v = Engine.World.Transform.rotation(" + std::to_string(eId) + "); _rx, _ry, _rz = _v.x, _v.y, _v.z");
 
     CHECK(engine.getGlobalNumber("_rx") == doctest::Approx(45.0));
     CHECK(engine.getGlobalNumber("_ry") == doctest::Approx(90.0));
@@ -360,8 +414,8 @@ TEST_CASE("ScriptContext: setScale and getScale round-trip")
 
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("horizon.setScale(" + std::to_string(eId) + ", 2, 3, 4)");
-    engine.exec("_sx, _sy, _sz = horizon.getScale(" + std::to_string(eId) + ")");
+    engine.exec("Engine.World.Transform.setScale(" + std::to_string(eId) + ", Engine.Vec3(2, 3, 4))");
+    engine.exec("local _v = Engine.World.Transform.scale(" + std::to_string(eId) + "); _sx, _sy, _sz = _v.x, _v.y, _v.z");
 
     CHECK(engine.getGlobalNumber("_sx") == doctest::Approx(2.0));
     CHECK(engine.getGlobalNumber("_sy") == doctest::Approx(3.0));
@@ -399,7 +453,7 @@ TEST_CASE("ScriptContext: destroy removes entity from world")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("horizon.destroy(" + std::to_string(eId) + ")");
+    engine.exec("Engine.World.Entity.destroy(" + std::to_string(eId) + ")");
 
     CHECK(!world.registry().valid(entity));
 }
@@ -414,7 +468,7 @@ TEST_CASE("ScriptContext: getName returns entity name")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("_nm = horizon.getName(" + std::to_string(eId) + ")");
+    engine.exec("_nm = Engine.World.Entity.name(" + std::to_string(eId) + ")");
     CHECK(engine.getGlobalString("_nm") == "Protagonist");
 }
 
@@ -426,15 +480,68 @@ TEST_CASE("ScriptContext: invalid entity operations are safe (no crash)")
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
     // 99999 is almost certainly not a valid entity
-    engine.exec("horizon.setPosition(99999, 1, 2, 3)");
-    engine.exec("horizon.destroy(99999)");
-    engine.exec("_n = horizon.getName(99999)");
+    engine.exec("Engine.World.Transform.setPosition(99999, Engine.Vec3(1, 2, 3))");
+    engine.exec("Engine.World.Entity.destroy(99999)");
+    engine.exec("_n = Engine.World.Entity.name(99999)");
     CHECK(engine.getGlobalString("_n") == ""); // safe default
+}
+
+// ─── Handler argument shapes (backlog C item 28) ───────────────────────────────
+// What steps 7a..backlog C changed silently for Lua handlers, in one place: each
+// event's arguments as the hosts build them (typed Values through callRpc), and
+// the shape the handler sees. The module docs list them ("Lua/Python handler
+// arguments" in Input/UI/World/Physics/Core.md).
+static const char* kShapes = R"lua(
+local M = {}
+local function is(o, cls) return type(o) == 'table' and getmetatable(o) == cls end
+function M.onInputPressed(self, player, action)  _G._in = (is(player, Engine.Player) and action == 'Jump') and 1 or 0 end
+function M.onInputAxis2D(self, player, action, x, y) _G._ax = (is(player, Engine.Player) and x == 0.5 and y == 0.25) and 1 or 0 end
+function M.onCollisionEnter(self, other, contact)
+  _G._col = (is(other, Engine.Entity) and other.id == 7 and type(contact) == 'table' and contact.impulse == 3) and 1 or 0
+end
+function M.onEnterWater(self, entity, speed, position)
+  _G._wat = (is(entity, Engine.Entity) and is(position, Engine.Vec3) and position.y == 2 and position[2] == 2) and 1 or 0
+end
+function M.onDragMoved(self, element, at) _G._drag = (is(element, Engine.WidgetElement) and is(at, Engine.Vec2) and at.x == 4) and 1 or 0 end
+function M.onClipFinished(self, widget, clip) _G._clip = (is(widget, Engine.Widget) and clip == 'Intro') and 1 or 0 end
+function M.onTimer(self, timer) _G._tim = (is(timer, Engine.Timer) and timer == Engine.Timer.new(9)) and 1 or 0 end
+return M
+)lua";
+
+TEST_CASE("ScriptContext: the handler argument shapes of steps 7a..backlog C (Lua)")
+{
+    using HorizonCode::Value;
+    auto typed = [](Value v, const char* tn) { v.typeName = tn; return v; };
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("shapes", kShapes));
+    const auto id = ctx.createInstance("shapes", world.createEntity("Ears"));
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const Value player = typed(Value::ofRef(1), "handle:Player");
+    Value contact = HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
+    REQUIRE(contact.items.size() == 4);
+    contact.items[3] = Value::ofFloat(3.0f);
+    CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.5f), Value::ofFloat(0.25f) }));
+    CHECK(ctx.callRpc(id, "onCollisionEnter", { typed(Value::ofInt(7), "handle:Entity"), contact }));
+    CHECK(ctx.callRpc(id, "onEnterWater", { typed(Value::ofInt(7), "handle:Entity"), Value::ofFloat(1.0f),
+                                            Value::ofVec3({ 1.0f, 2.0f, 3.0f }) }));
+    CHECK(ctx.callRpc(id, "onDragMoved", { typed(Value::ofInt(5), "handle:WidgetElement"), Value::ofVec2({ 4.0f, 0.0f }) }));
+    CHECK(ctx.callRpc(id, "onClipFinished", { typed(Value::ofRef(3), "handle:Widget"), Value::ofString("Intro") }));
+    CHECK(ctx.callRpc(id, "onTimer", { HorizonCode::timerValue(9) }));
+    INFO("lua said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    auto& e = ctx.engine();
+    for (const char* g : { "_in", "_ax", "_col", "_wat", "_drag", "_clip", "_tim" })
+    {
+        INFO("handler " << g);
+        CHECK(e.getGlobalNumber(g) == 1.0);
+    }
 }
 
 // ─── Material parameters from scripts ──────────────────────────────────────────
 
-TEST_CASE("ScriptContext: horizon.setMaterialParam drives the entity's material")
+TEST_CASE("ScriptContext: Engine.Rendering.Material.setParam drives the entity's material")
 {
     // A node-graph material with two exposed params, referenced by an entity.
     ContentManager cm;
@@ -446,17 +553,17 @@ TEST_CASE("ScriptContext: horizon.setMaterialParam drives the entity's material"
 
     HorizonWorld world;
     ScriptContext ctx(world);
-    ctx.setContentManager(&cm); // enable horizon.setMaterialParam / getMaterialParam
+    ctx.setContentManager(&cm); // enable Engine.Rendering.Material.setParam / param
 
     auto entity = world.createEntity("Painted");
     world.registry().emplace<MaterialComponent>(entity, MaterialComponent{ matId });
 
     // onStart sets the scalar 'K'; onUpdate writes the vec4 'Tint' (module-table
-    // style, matching the other binding tests — self.entityId is injected).
+    // style, matching the other binding tests — self.entity is injected).
     const char* kPainter = R"lua(
 local M = {}
-function M.onStart(self) horizon.setMaterialParam(self.entityId, 'K', 0.7) end
-function M.onUpdate(self, dt) horizon.setMaterialParam(self.entityId, 'Tint', 0.1, 0.9, 0.2, 1.0) end
+function M.onBeginPlay(self) Engine.Rendering.Material.setParam(self.entity, 'K', 0.7) end
+function M.onTick(self, dt) self.entity:material():setParam('Tint', 0.1, 0.9, 0.2, 1.0) end
 return M
 )lua";
     REQUIRE(ctx.loadScript("painter", kPainter));
@@ -472,23 +579,35 @@ return M
     CHECK(tint[1] == doctest::Approx(0.9f)); // 'Tint' green
     CHECK(tint[3] == doctest::Approx(1.0f));
 
-    // getMaterialParam round-trips back into the script.
+    // Material.param round-trips back into the script.
     auto& engine = ctx.engine();
     auto eId = static_cast<int64_t>(static_cast<uint32_t>(entity));
-    engine.exec("_k = ({horizon.getMaterialParam(" + std::to_string(eId) + ", 'K')})[1]");
+    engine.exec("_k = ({Engine.Rendering.Material.param(" + std::to_string(eId) + ", 'K')})[1]");
     CHECK(engine.getGlobalNumber("_k") == doctest::Approx(0.7));
+
+    // Backlog C item 24: the short forms. Three numbers (the rest 0) and a table.
+    REQUIRE(engine.exec("Engine.Rendering.Material.setParam(" + std::to_string(eId) + ", 'Tint', 0.3, 0.4, 0.5)"));
+    REQUIRE(cm.getMaterialParam(matId, "Tint", tint));
+    CHECK(tint[0] == doctest::Approx(0.3f));
+    CHECK(tint[2] == doctest::Approx(0.5f));
+    CHECK(tint[3] == doctest::Approx(0.0f));
+    REQUIRE(engine.exec("Engine.Entity.new(" + std::to_string(eId) + "):material():setParam('Tint', { r = 0.6, a = 1 })"));
+    REQUIRE(cm.getMaterialParam(matId, "Tint", tint));
+    CHECK(tint[0] == doctest::Approx(0.6f));
+    CHECK(tint[1] == doctest::Approx(0.0f));
+    CHECK(tint[3] == doctest::Approx(1.0f));
 }
 
-TEST_CASE("ScriptContext: setMaterialParam is safe without a ContentManager")
+TEST_CASE("ScriptContext: Material.setParam is safe without a ContentManager")
 {
     HorizonWorld world;
     ScriptContext ctx(world); // no setContentManager → calls must no-op, not crash
     auto& engine = ctx.engine();
-    engine.exec("_ok = horizon.setMaterialParam(1, 'K', 0.5) and 1 or 0");
+    engine.exec("_ok = Engine.Rendering.Material.setParam(1, 'K', 0.5, 0, 0, 0) and 1 or 0");
     CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(0.0)); // false, no crash
 }
 
-TEST_CASE("ScriptContext: horizon.enums constants + horizon.structs constructors (Lua)")
+TEST_CASE("ScriptContext: Engine.Scripting.HorizonCode enums constants + structs constructors (Lua)")
 {
     // User-defined types bootstrap from the TypeRegistry at context creation:
     // enum entries become plain int constants, struct constructors return the
@@ -521,8 +640,9 @@ TEST_CASE("ScriptContext: horizon.enums constants + horizon.structs constructors
         ScriptContext ctx(world);
         auto& engine = ctx.engine();
         REQUIRE(engine.exec(
-            "_G._bow = horizon.enums.Weapon.Bow\n"
-            "local s = horizon.structs.PlayerStats()\n"
+            "local HC = Engine.Scripting.HorizonCode\n"
+            "_G._bow = HC.enums.Weapon.Bow\n"
+            "local s = HC.structs.PlayerStats()\n"
             "_G._hp = s.hp\n"
             "_G._w  = s.weapon\n"
             "_G._t  = s.__type == \"Content/T/PlayerStats.hasset\" and 1 or 0\n"
@@ -534,10 +654,10 @@ TEST_CASE("ScriptContext: horizon.enums constants + horizon.structs constructors
             "table.insert(s.tags, \"extra\")\n"
             "_G._grown = #s.tags\n"
             // A second construction is a FRESH table (no shared default state).
-            "local s2 = horizon.structs.PlayerStats()\n"
+            "local s2 = HC.structs.PlayerStats()\n"
             "s2.hp = 1\n"
-            "_G._fresh = horizon.structs.PlayerStats().hp\n"
-            "_G._freshN = #horizon.structs.PlayerStats().tags\n"));
+            "_G._fresh = HC.structs.PlayerStats().hp\n"
+            "_G._freshN = #HC.structs.PlayerStats().tags\n"));
         CHECK(engine.getGlobalNumber("_bow") == doctest::Approx(7.0));
         CHECK(engine.getGlobalNumber("_hp") == doctest::Approx(100.0));
         CHECK(engine.getGlobalNumber("_w") == doctest::Approx(7.0));
@@ -560,7 +680,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
     // pairs PLUS a `__keys` array carrying the iteration order. This drives both
     // directions through the real boundary: the engine seeds a save field, Lua
     // reads it, rewrites it, and the engine reads what came back.
-    namespace save = HE::api::save;
+    namespace save = HE::impl::save;
     using P = HorizonCode::PinType;
     using CK = HorizonCode::ContainerKind;
     using V = HorizonCode::Value;
@@ -569,7 +689,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
     const auto root = std::filesystem::temp_directory_path() / "he_lua_ctr_test";
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
-    HE::api::fs::setSandboxRoot(root.string());
+    HE::impl::fs::setSandboxRoot(root.string());
     save::close();
 
     HE::StructDef bag;
@@ -613,7 +733,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
         ScriptContext ctx(world);
         auto& engine = ctx.engine();
         REQUIRE(engine.exec(
-            "local b = horizon.save.getStruct(\"bag\")\n"
+            "local b = Engine.Storage.SaveGame.structValue(\"bag\")\n"
             // A set arrives as an ordered 1-based list.
             "_G._t1 = b.tags[1] == \"zeta\" and 1 or 0\n"
             "_G._t2 = b.tags[2] == \"alpha\" and 1 or 0\n"
@@ -626,7 +746,7 @@ TEST_CASE("ScriptContext: Set and Map fields cross into Lua and back, in order")
             "table.insert(b.tags, \"mid\")\n"
             "b.ammo[\"omega\"] = 5\n"
             "table.insert(b.ammo.__keys, \"omega\")\n"
-            "horizon.save.setStruct(\"bag\", b)\n"));
+            "Engine.Storage.SaveGame.setStruct(\"bag\", b)\n"));
         CHECK(engine.getGlobalNumber("_t1") == doctest::Approx(1.0));
         CHECK(engine.getGlobalNumber("_t2") == doctest::Approx(1.0));
         CHECK(engine.getGlobalNumber("_byKey") == doctest::Approx(9.0));
@@ -661,7 +781,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
     // A table a script built by hand carries no order. `pairs` order is a hash
     // artefact, so the boundary SORTS the keys instead — arbitrary, but the same
     // on every run, which is the property a map actually needs.
-    namespace save = HE::api::save;
+    namespace save = HE::impl::save;
     using P = HorizonCode::PinType;
     using CK = HorizonCode::ContainerKind;
     auto& reg = HE::TypeRegistry::instance();
@@ -669,7 +789,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
     const auto root = std::filesystem::temp_directory_path() / "he_lua_ctr_test2";
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
-    HE::api::fs::setSandboxRoot(root.string());
+    HE::impl::fs::setSandboxRoot(root.string());
     save::close();
 
     HE::StructDef bag;
@@ -697,7 +817,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
         HorizonWorld world;
         ScriptContext ctx(world);
         REQUIRE(ctx.engine().exec(
-            "horizon.save.setStruct(\"bag\", { __type = \"Content/T/LuaBag2.hasset\",\n"
+            "Engine.Storage.SaveGame.setStruct(\"bag\", { __type = \"Content/T/LuaBag2.hasset\",\n"
             "  ammo = { zeta = 9, alpha = 1, mid = 5 } })\n"));
     }
 
@@ -717,7 +837,7 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
 }
 
 // ═══ The host half of the Lua Ctx ═════════════════════════════════════════════
-// A Lua call lands in HE::api through a Ctx, and this backend used to build that
+// A Lua call lands in HE::impl through a Ctx, and this backend used to build that
 // Ctx out of the only three handles it holds itself — world, physics, content.
 // Every row reading Ctx::audio, ::entities or ::runtime therefore got a nullptr
 // and returned its neutral default: eleven audio rows were dead in Lua and in
@@ -726,16 +846,16 @@ TEST_CASE("ScriptContext: a Lua map table with no __keys still crosses determini
 
 TEST_CASE("ScriptContext: an audio call from Lua reaches the host's engine")
 {
-    // audio.setBusVolume is the audio row that can be checked without a sound
-    // card: it creates the bus if it is missing and sets its volume, and the
-    // engine answers getBusVolume from its own table. Headless mode (init(true))
-    // is required, not incidental — the row early-outs on !isInitialized(), so a
-    // default-constructed engine would answer 1.0 whether the Ctx carried it or
-    // not, and the test would prove nothing.
+    // Audio.Mixer.setVolume is the audio row that can be checked without a
+    // sound card: the engine answers the bus's runtime layer from its own table.
+    // Headless mode (init(true)) is required, not incidental — the row early-outs
+    // on !isInitialized(), so a default-constructed engine would answer 1.0
+    // whether the Ctx carried it or not, and the test would prove nothing.
     HorizonWorld world;
     AudioEngine  audio;
     REQUIRE(audio.init(/*noDevice=*/true));
-    CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // nothing there yet
+    REQUIRE(audio.createBus("SFX"));
+    CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(1.0f));   // nothing set yet
 
     {
         ScriptContext ctx(world);
@@ -743,12 +863,12 @@ TEST_CASE("ScriptContext: an audio call from Lua reaches the host's engine")
         hs.audio = &audio;
         ctx.setHostServices(std::move(hs));
 
-        REQUIRE(ctx.engine().exec("horizon.audio.setBusVolume('SFX', 0.25)\n"
-                                  "horizon.audio.stopAll()\n"));
+        REQUIRE(ctx.engine().exec("Engine.Audio.Mixer.setVolume('SFX', 0.25)\n"
+                                  "Engine.Audio.Playback.stopAll()\n"));
         // BEFORE THE CHANGE: the Lua dispatcher's Ctx had audio == nullptr, the
         // row returned without touching anything, and this was still 1.0.
-        CHECK(audio.hasBus("SFX"));
-        CHECK(audio.getBusVolume("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // the project's fader untouched
     }
     // The publication is process-wide (the CPython plugin reads it across a
     // module boundary), so the context withdraws it on the way out — otherwise
@@ -778,19 +898,19 @@ TEST_CASE("ScriptContext: Lua drives one sound's transport through its handle")
         ctx.setHostServices(std::move(hs));
 
         const std::string script =
-            "local h = " + std::to_string(h) + "\n"
-            "horizon.audio.setVolume(h, 0.25)\n"
-            "horizon.audio.setPitch(h, 2.0)\n"
-            "horizon.audio.seek(h, 0.5)\n"
-            "horizon.audio.pause(h)\n"
-            "assert(horizon.audio.isPaused(h))\n"
-            "assert(not horizon.audio.isPlaying(h))\n"
-            "assert(math.abs(horizon.audio.getTime(h) - 0.5) < 0.001)\n"
-            "assert(math.abs(horizon.audio.getLength(h) - 1.0) < 0.001)\n"
-            "assert(math.abs(horizon.audio.getVolume(h) - 0.25) < 0.001)\n"
-            "assert(math.abs(horizon.audio.getPitch(h) - 2.0) < 0.001)\n"
-            "horizon.audio.resume(h)\n"
-            "assert(not horizon.audio.isPaused(h))\n";
+            "local h = Engine.Sound.new(" + std::to_string(h) + ")\n"
+            "h:setVolume(0.25)\n"
+            "h:setPitch(2.0)\n"
+            "h:seek(0.5)\n"
+            "h:pause()\n"
+            "assert(h:isPaused())\n"
+            "assert(not Engine.Audio.Playback.Sound.isPlaying(h))\n"
+            "assert(math.abs(h:time() - 0.5) < 0.001)\n"
+            "assert(math.abs(h:length() - 1.0) < 0.001)\n"
+            "assert(math.abs(h:volume() - 0.25) < 0.001)\n"
+            "assert(math.abs(h:pitch() - 2.0) < 0.001)\n"
+            "h:resume()\n"
+            "assert(not h:isPaused())\n";
         REQUIRE(ctx.engine().exec(script));
         CHECK(audio.isPlaying(h));
         CHECK(audio.getSoundVolume(h) == doctest::Approx(0.25f));
@@ -801,9 +921,9 @@ TEST_CASE("ScriptContext: Lua drives one sound's transport through its handle")
     audio.shutdown();
 }
 
-TEST_CASE("ScriptContext: horizon.entity.spawnClass spawns a furnished entity (Lua)")
+TEST_CASE("ScriptContext: Engine.World.Entity.spawnClass spawns a furnished entity (Lua)")
 {
-    // B3 itself, from the language it was missing in. horizon.entity.spawn is
+    // B3 itself, from the language it was missing in. Engine.World.Entity.spawn is
     // ScriptApi::spawn — a name and a transform, nothing else. This is the row
     // that gives a Lua script what the Create Object node always had.
     const auto root = std::filesystem::temp_directory_path() / "he_lua_spawnclass";
@@ -850,7 +970,7 @@ TEST_CASE("ScriptContext: horizon.entity.spawnClass spawns a furnished entity (L
     { return host.spawn(p, entt::null, pos, rot).instance; };
     ctx.setHostServices(std::move(hs));
 
-    REQUIRE(ctx.engine().exec("_G._e = horizon.entity.spawnClass('Bullet.hasset', 5, 0, -8)\n"));
+    REQUIRE(ctx.engine().exec("_G._e = Engine.World.Entity.spawnClass('Bullet.hasset', Engine.Vec3(5, 0, -8)).id\n"));
     const auto spawned = static_cast<uint32_t>(ctx.engine().getGlobalNumber("_e"));
     // BEFORE THE CHANGE: no such row existed, and once it did the Lua Ctx had no
     // createObject in it, so this was 0.
@@ -872,37 +992,40 @@ TEST_CASE("ScriptContext: horizon.entity.spawnClass spawns a furnished entity (L
 // HorizonCode only until isScriptGroup learned them; this is the test that says
 // both text languages reach them, one function per group. Presence, not effect:
 // dialog.confirm and process.which want a host and a machine, db.open wants a
-// permission, and this test wants none of the three.
+// permission, and this test wants none of the three. json, datetime and timer
+// have moved to Engine.Core (Thema 360); the last line reaches one of them.
 static const char* kLuaAppGroups = R"lua(
-local names = { { 'widget', 'setListCount' }, { 'theme', 'getMode' },
-                { 'dialog', 'confirm' },      { 'clipboard', 'hasText' },
-                { 'process', 'which' },       { 'json', 'getNumber' },
-                { 'prefs', 'has' },           { 'datetime', 'year' },
-                { 'timer', 'cancel' },        { 'db', 'lastError' },
-                { 'print', 'available' },     { 'window', 'open' } }
+-- (widget, theme and dialog are Engine.UI.* now, prefs and db Engine.Storage.*,
+-- reached by path.)
+-- clipboard, process, print and window are Engine.Platform.* now.
+local names = { { 'Clipboard', 'hasText' },
+                { 'Process', 'which' },
+                { 'Printing', 'isAvailable' }, { 'Window', 'open' } }
 local found = 0
 for _, n in ipairs(names) do
-    local t = horizon[n[1]]
+    local t = Engine.Platform[n[1]]
     if type(t) == 'table' and type(t[n[2]]) == 'function' then found = found + 1 end
 end
+if type(Engine.Storage.Prefs.has) == 'function' then found = found + 1 end
+if type(Engine.Storage.Database.Connection.lastError) == 'function' then found = found + 1 end
 _G._found = found
-_G._json  = horizon.json.getNumber('{"a":42}', 'a', 0)
+_G._json  = Engine.Core.Json.number('{"a":42}', 'a', 0)
 )lua";
 
-// horizon.datetime against Lua's own clock. The rows carried epoch seconds on
+// Engine.Core.DateTime against Lua's own clock. The rows carried epoch seconds on
 // Float pins, and a float steps in 128 s at today's epoch: now() came back up
 // to a minute off and second(t) was the second of a different instant.
 // 1758800007 is such an instant — (float) of it is 1758800000.
 static const char* kLuaDatetimePrecision = R"lua(
 local T = 1758800007
-_G._sec     = horizon.datetime.second(T)
+_G._sec     = Engine.Core.DateTime.second(T)
 _G._wantSec = os.date('*t', T).sec
-_G._fmtOk   = (horizon.datetime.format(T, '%S') == string.format('%02d', _G._wantSec)) and 1 or 0
-_G._drift   = math.abs(horizon.datetime.now() - os.time())
-_G._nowType = math.type(horizon.datetime.now()) == 'float' and 1 or 0
+_G._fmtOk   = (Engine.Core.DateTime.format(T, '%S') == string.format('%02d', _G._wantSec)) and 1 or 0
+_G._drift   = math.abs(Engine.Core.DateTime.now() - os.time())
+_G._nowType = math.type(Engine.Core.DateTime.now()) == 'float' and 1 or 0
 )lua";
 
-TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Lua")
+TEST_CASE("ScriptContext: Engine.Core.DateTime keeps whole seconds in Lua")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -923,35 +1046,51 @@ TEST_CASE("ScriptContext: the application groups reach Lua")
     REQUIRE(engine.exec(kLuaAppGroups));
     // BEFORE THE CHANGE: 0 — isScriptGroup knew none of them, so
     // registerEngineApiGroups skipped every one of their rows.
-    CHECK(engine.getGlobalNumber("_found") == doctest::Approx(12.0));
+    CHECK(engine.getGlobalNumber("_found") == doctest::Approx(6.0));
     // …and one of them actually dispatches, not just exists.
     CHECK(engine.getGlobalNumber("_json") == doctest::Approx(42.0));
 }
 
-// ─── Anti-cheat: the event and the group reach Lua ───────────────────────────
-// The plan's own Lua example (docs/anti-cheat-plan.md §4.3), nearly verbatim:
-// onCheatDetected gets a ticket, the readers open it, respond overrules the
-// policy from inside the handler. The host has a service and no wire, so a
-// game-made observation is the report.
+// ─── Anti-cheat: the event and Engine.Net.AntiCheat reach Lua ────────────────
+// The plan's own Lua example (docs/anti-cheat-plan.md §4.3) in the public form:
+// onCheatDetected gets an Engine.AntiCheatReport, its members read it, respond
+// overrules the policy from inside the handler. The host has a service and no
+// session, so the observation is reported on its connection directly (a Player
+// needs a roster: test_net_rpc.cpp has that path).
+// The pre-Thema-360 root is gone; touching it says where the engine went
+// instead of failing later on an unexplained nil.
+TEST_CASE("ScriptContext: horizon names Engine in Lua")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    for (const char* code : { "local x = horizon.Behavior", "horizon.log = 1", "horizon()" })
+    {
+        INFO(code);
+        CHECK_FALSE(engine.exec(code));
+        CHECK(engine.lastError().find("'horizon' is gone") != std::string::npos);
+        CHECK(engine.lastError().find("Engine") != std::string::npos);
+    }
+    CHECK(engine.exec("_G._ok = type(Engine.Core.Log.info) == 'function' and 1 or 0"));
+    CHECK(engine.getGlobalNumber("_ok") == 1.0);
+}
+
 static const char* kLuaCheatHandler = R"lua(
 local M = {}
-function M.onStart(self)
-    self.seen = 0
-end
-function M.onCheatDetected(self, reportId)
-    self.seen = reportId
-    _G._level  = horizon.anticheat.reportLevel(reportId)
-    _G._rule   = horizon.anticheat.reportRule(reportId)
-    _G._player = horizon.anticheat.reportPlayer(reportId)
-    _G._detail = horizon.anticheat.reportDetail(reportId)
-    if _G._level >= 2 then
-        horizon.anticheat.respond(reportId, 8)   -- Flag instead of the policy
+function M.onCheatDetected(self, report)
+    _G._isHandle = getmetatable(report) == Engine.AntiCheatReport and 1 or 0
+    _G._level  = report:level()
+    _G._rule   = report:rule()
+    _G._detail = report:detail()
+    _G._player = report:player().id
+    if _G._level >= Engine.Net.AntiCheat.AntiCheatLevel.Confirmed then
+        report:respond(Engine.Net.AntiCheat.AntiCheatResponse.Flag)   -- instead of the policy
     end
 end
 return M
 )lua";
 
-TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance with a readable ticket")
+TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance as an AntiCheatReport")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -964,41 +1103,40 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance with a readable
         ctx.setHostServices(std::move(hs));
     }
     auto& engine = ctx.engine();
-    REQUIRE(engine.exec("_G._enabled = horizon.anticheat.isEnabled() and 1 or 0\n"
-                        "_G._ok = horizon.anticheat.check('Damage', 50, 3) and 1 or 0"));
+    REQUIRE(engine.exec("_G._enabled = Engine.Net.AntiCheat.isEnabled() and 1 or 0\n"
+                        "_G._flag = Engine.Net.AntiCheat.AntiCheatResponse.Flag"));
     CHECK(engine.getGlobalNumber("_enabled") == doctest::Approx(1.0));
-    CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_flag") == doctest::Approx(8.0));   // the bit, not an index
 
     REQUIRE(ctx.loadScript("cheat", kLuaCheatHandler));
     auto e  = world.createEntity("Ears");
     auto id = ctx.createInstance("cheat", e);
     REQUIRE(id != ScriptEngine::kInvalidInstance);
-    REQUIRE(ctx.callOnStart(id));
+    REQUIRE(ctx.loadScript("deaf", kNameReader));
+    auto d = ctx.createInstance("deaf", world.createEntity("Deaf"));
+    const AntiCheatEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id },
+                                                  { static_cast<uint32_t>(world.createEntity("Deaf2")), d } };
 
-    // A game observation heavy enough for Confirmed, from Lua itself.
-    REQUIRE(engine.exec("horizon.anticheat.setPlayerLabel(3, 'Mallory')\n"
-                        "horizon.anticheat.report(3, 'Sight', 25, 'through a wall')"));
+    // A game observation heavy enough for Confirmed.
+    host.setPlayerLabel(3, "Mallory");
+    host.report(3, "Sight", 25.0f, "through a wall");
     int fired = 0;
-    host.setEventSink([&](int reportId, const HE::AntiCheat::Report&) {
+    host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
         fired = reportId;
-        CHECK(ctx.callOnCheatDetected(id, reportId));
+        // The application's dispatch: a script without the handler is a no-op.
+        AntiCheatEvents::dispatch(reportId, r, nullptr, &world, nullptr, nullptr, &ctx, &instances);
     });
     REQUIRE(host.pump() == 1);
     REQUIRE(fired != 0);
+    CHECK(engine.getGlobalNumber("_isHandle") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_level") == doctest::Approx(2.0));
-    CHECK(engine.getGlobalNumber("_player") == doctest::Approx(3.0));
+    CHECK(engine.getGlobalNumber("_player") == doctest::Approx(0.0));   // no roster, no Player
     CHECK(engine.getGlobalString("_rule") == "Sight");
     CHECK(engine.getGlobalString("_detail").find("through a wall") != std::string::npos);
     // The handler's respond replaced the policy: flagged, nobody kicked.
     host.flush();
     CHECK(host.isFlagged(3));
     CHECK(host.stats().kicked == 0);
-
-    // A script without the handler is a no-op success, like every other
-    // optional callback — this is what lets the pump fire at EVERY instance.
-    REQUIRE(ctx.loadScript("deaf", kNameReader));
-    auto d = ctx.createInstance("deaf", world.createEntity("Deaf"));
-    CHECK(ctx.callOnCheatDetected(d, fired));
 
     ctx.setHostServices({});
 }
@@ -1010,9 +1148,9 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Lua instance with a readable
 // never fires and nothing says so. This is the test that says so.
 static const char* kLuaNetHandler = R"lua(
 local M = {}
-function M.onStart(self) self.n = 0 end
-function M.onPlayerJoined(self, player)   _G._joined = player end
-function M.onPlayerLeft(self, player)     _G._left = player end
+function M.onBeginPlay(self) self.n = 0 end
+function M.onPlayerJoined(self, player)   _G._joined = player.id end   -- an Engine.Player
+function M.onPlayerLeft(self, player)     _G._left = player.id end
 function M.onConnected(self)              _G._connected = (_G._connected or 0) + 1 end
 function M.onDisconnected(self, reason)   _G._reason = reason end
 function M.onSessionStarted(self)         _G._started = (_G._started or 0) + 1 end
@@ -1066,7 +1204,7 @@ TEST_CASE("ScriptContext: the session's six events reach a Lua instance under th
 // second one written for this path.
 static const char* kLuaRepHandler = R"lua(
 local M = {}
-function M.onStart(self) self.n = 0 end
+function M.onBeginPlay(self) self.n = 0 end
 function M.onRep_health(self, old)  _G._oldHealth = old end
 function M.onRep_name(self, old)    _G._oldName = old end
 function M.onRep_Loadout(self, old) _G._oldSlot = old.slot _G._oldTag = old.tag end
@@ -1163,12 +1301,12 @@ TEST_CASE("ScriptContext: two instances failing in the same callback are BOTH re
 {
 	static const char* kFirst = R"lua(
 local M = {}
-function M.onUpdate(self, dt) error("first script broke") end
+function M.onTick(self, dt) error("first script broke") end
 return M
 )lua";
 	static const char* kSecond = R"lua(
 local M = {}
-function M.onUpdate(self, dt) error("second script broke") end
+function M.onTick(self, dt) error("second script broke") end
 return M
 )lua";
 	HorizonWorld world;
@@ -1193,13 +1331,13 @@ return M
 	CHECK(seen.count("first script broke")  == 1);
 	CHECK(seen.count("second script broke") == 1);
 	// The report says which instance and which callback, like before.
-	CHECK(seen.count("failed in onUpdate()") == 2);
+	CHECK(seen.count("failed in onTick()") == 2);
 }
 
-TEST_CASE("ScriptContext: horizon.water makes a lake over a landscape and reads it back (Lua)")
+TEST_CASE("ScriptContext: Engine.World.Water makes a lake over a landscape and reads it back (Lua)")
 {
-	// The water group has no flat twin: this is the only door a Lua script has to
-	// lakes and the brush. A landscape at (100, 20, -50) with its ground at world
+	// The only door a Lua script has to lakes and the brush: the free functions
+	// and the terrain's water() view. A landscape at (100, 20, -50) with its ground at world
 	// y = 30, a closed round spline over its middle.
 	HorizonWorld world;
 	const Entity land = world.createEntity("Landscape");
@@ -1229,19 +1367,25 @@ TEST_CASE("ScriptContext: horizon.water makes a lake over a landscape and reads 
 		"_G._land = " + std::to_string(static_cast<uint32_t>(land)) + "\n"
 		"_G._spl  = " + std::to_string(static_cast<uint32_t>(spline)) + "\n"
 		// Surface at world 31, a 3 m bed with a 3 m bank.
-		"_G._body = horizon.water.createLake(_G._land, _G._spl, 31, true, 3, 3)\n"
-		"_G._at   = horizon.water.bodyAt(_G._land, 100, -50)\n"
-		"_G._dry  = horizon.water.bodyAt(_G._land, 100, -5)\n"
-		"local wet, level = horizon.water.levelAt(_G._land, 100, -50)\n"
+		"local W = Engine.World.Water\n"
+		"local land = Engine.Entity.new(_G._land)\n"
+		"local body = W.createLake(_G._land, _G._spl, 31, true, 3, 3)\n"
+		"_G._body = body.id\n"
+		"_G._valid = body:isValid() and 1 or 0\n"
+		// A position is two numbers (world X, Z); the view takes the terrain as self.
+		"_G._at   = land:water():bodyAt(100, -50).id\n"
+		"_G._dry  = W.bodyAt(_G._land, 100, -5).id\n"
+		"local wet, level = W.levelAt(_G._land, 100, -50)\n"
 		"_G._wet = wet and 1 or 0\n"
 		"_G._level = level\n"
-		"_G._lake = horizon.water.lakeBody(_G._spl)\n"
-		"_G._cells = horizon.water.wetCells(_G._land, _G._body)\n"
+		"_G._lake = W.lakeBody(_G._spl).id\n"
+		"_G._cells = W.wetCellCount(_G._land, body)\n"
 		// One brush dab on dry ground makes a pond of its own.
-		"_G._painted = horizon.water.paint(_G._land, 125, -30, 4, 0)\n";
+		"_G._painted = land:water():paint(125, -30, 4, 0)\n";
 	REQUIRE(ctx.engine().exec(script.c_str()));
 	const auto body = static_cast<int>(ctx.engine().getGlobalNumber("_body"));
 	CHECK(body > 0);
+	CHECK(ctx.engine().getGlobalNumber("_valid") == 1.0);
 	CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_at")) == body);
 	CHECK(static_cast<int>(ctx.engine().getGlobalNumber("_dry")) == 0);
 	CHECK(ctx.engine().getGlobalNumber("_wet") == 1.0);
@@ -1250,4 +1394,53 @@ TEST_CASE("ScriptContext: horizon.water makes a lake over a landscape and reads 
 	CHECK(ctx.engine().getGlobalNumber("_cells") > 250.0);
 	CHECK(ctx.engine().getGlobalNumber("_painted") > 0.0);
 	CHECK(world.registry().get<TerrainComponent>(land).water.bodies.size() == 2u);
+}
+
+TEST_CASE("ScriptContext: Engine.Platform.Hardware reads the machine's facts (Lua)")
+{
+    // An about box written in Lua: the typed values, the enums, the summary and info by enum.
+    struct Restore { ~Restore() { HE::setHardwareProvider(nullptr); } } restore;
+    struct Fake final : HE::HardwareProvider
+    {
+        HE::HardwareInfo detect() override
+        {
+            HE::HardwareInfo h;
+            h.cpuName = "Lua CPU"; h.cpuCores = 4; h.cpuThreads = 8; h.ramTotalMB = 16384;
+            h.osName = "Test OS"; h.osVersion = "Test OS 1.0"; h.platform = "Windows";
+            return h;
+        }
+        uint64_t freeMemoryMB() override { return 4096; }
+        bool     onBattery() override    { return false; }
+    };
+    HE::setHardwareProvider(std::make_shared<Fake>());
+    HE::GpuInfo gpu; gpu.name = "Lua GPU"; gpu.vendor = "NVIDIA"; gpu.vramMB = 8192; gpu.api = "Vulkan";
+    HE::setGpuInfo(gpu);
+    HE::DisplayInfo disp; disp.width = 1920; disp.height = 1080; disp.refreshHz = 60.0f; disp.scale = 1.0f;
+    HE::setDisplayInfo(disp);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local H = Engine.Platform.Hardware\n"
+        "_G._cpu   = H.cpuName()\n"
+        "_G._cores = H.cpuCores()\n"
+        "_G._ram   = H.ramTotalMB()\n"
+        "_G._gpu   = H.gpuName()\n"
+        "_G._vram  = H.gpuVramMB()\n"
+        "_G._api   = (H.graphicsApi() == H.GraphicsApi.Vulkan) and 1 or 0\n"
+        "_G._ven   = (H.gpuVendor() == H.GpuVendor.Nvidia) and 1 or 0\n"
+        "_G._val   = H.info(H.HardwareProperty.GpuVendor)\n"
+        "_G._w     = H.displaySize().x\n"
+        "_G._sum   = H.summary()\n"));
+    CHECK(engine.getGlobalString("_cpu") == "Lua CPU");
+    CHECK(engine.getGlobalNumber("_cores") == doctest::Approx(4.0));
+    CHECK(engine.getGlobalNumber("_ram") == doctest::Approx(16384.0));
+    CHECK(engine.getGlobalString("_gpu") == "Lua GPU");
+    CHECK(engine.getGlobalNumber("_vram") == doctest::Approx(8192.0));
+    CHECK(engine.getGlobalNumber("_api") == 1.0);
+    CHECK(engine.getGlobalNumber("_ven") == 1.0);
+    CHECK(engine.getGlobalString("_val") == "NVIDIA");
+    CHECK(engine.getGlobalNumber("_w") == doctest::Approx(1920.0));
+    CHECK(engine.getGlobalString("_sum").find("CPU: Lua CPU (4 cores, 8 threads)") != std::string::npos);
 }

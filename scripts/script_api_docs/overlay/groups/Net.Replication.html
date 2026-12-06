@@ -1,0 +1,47 @@
+          <p>
+            Who owns an entity, and the replicated variables a Lua, Python or C++ class
+            keeps on it (a HorizonCode class ticks Replicated in its variable list
+            instead). Every function here is also the entity's <code>net()</code> view:
+            <code>self.entity:net():setVariableInt("health", 90)</code> in Lua,
+            <code>self.entity.net().setVariableInt("health", 90)</code> in Python. Lua
+            and Python have untyped forms as well:
+            <code>Engine.Net.Replication.declareVariable(entity, name, initial,
+            notify)</code>, <code>setVariable(entity, name, value)</code> and
+            <code>variable(entity, name)</code> (<code>nil</code> / <code>None</code>
+            for a name never declared), where a number takes the declared type.
+          </p>
+          <ul>
+            <li>
+              <strong>Ownership.</strong> Scene entities belong to nobody:
+              <code>owner</code> is not valid. <code>isLocallyControlled</code> is
+              <code>true</code> offline and for any entity without Replicates; for a
+              replicated entity nobody owns it is <code>true</code> on the host and
+              <code>false</code> on a client.
+            </li>
+            <li>
+              <strong>Declare, then write on the host.</strong> A declaration works on
+              any entity and also offline, where the variable is plain local storage; a
+              declaration made before the session starts is carried into it (the
+              <a href="#ex-Net-Replication-declareVariableInt">health example</a>
+              declares in <code>onBeginPlay</code>). Only entities with Replicates on are
+              sent to clients: on any other the variable exists on this machine only.
+            </li>
+            <li>
+              <strong>What a client sees.</strong> A write on the host reaches every
+              client a moment later; with <code>notify</code> the client's script gets
+              <code>onRep_&lt;name&gt;(self, old)</code>, never the host's (it made the
+              change) and never for a variable declared without notify. A client's own
+              write changes only its copy, a prediction the host's next value replaces.
+              In Lua the <code>old</code> value of a Vector variable is a list table
+              <code>{x, y, z}</code>.
+            </li>
+            <li>
+              <strong>Types are checked.</strong> A typed setter or getter of another
+              type than the declaration answers <code>false</code> or zero and leaves
+              the variable as it was. Ints are 32-bit: 3000000000 is stored as
+              −1294967296.
+            </li>
+            <li>
+              After the session ends, a client keeps the last values it received.
+            </li>
+          </ul>

@@ -22,7 +22,7 @@
 
 // Defined in HE_Scene (HorizonScene/EngineApi.h). Context::apiCtx only passes a
 // reference to one on, so the interpreter never needs to see what is inside.
-namespace HE::api { struct Ctx; }
+namespace HE::impl { struct Ctx; }
 
 namespace HorizonCode {
 
@@ -217,7 +217,7 @@ enum class NodeType : uint8_t
     // Writes the owning function's return values (s = function name); one data-in
     // per declared result. Terminal in the exec chain (no exec-out).
     FunctionReturn,
-    // Generic engine-API call routed through the HE::api registry (the one node
+    // Generic engine-API call routed through the HE::impl registry (the one node
     // that exposes every engine subsystem without growing this enum). s = the
     // registry id (e.g. "transform.setPosition"); params/results mirror the
     // ApiFn descriptor (so pins resolve without the registry, which lives a layer
@@ -393,6 +393,15 @@ enum class NodeType : uint8_t
     // its input expression — a reroute never costs a slot, a statement or a
     // cache entry, which is what makes it safe to sprinkle.
     Reroute,
+
+    // ── An element of this widget, as an object ──────────────────────────────
+    // `elem` = the element (the asset's own numbering, like Get Property's),
+    // `s` = its name (the output pin's label, kept by the editor), `className`
+    // = its control class ("ui:Text", see HE::uiClassKey). Pure: outputs a Ref
+    // that Get/Set (Ref) read and write the element's PROPERTIES through, the
+    // way they reach a class's public variables. The handle is minted by the
+    // runtime per (widget instance, element) — see Runtime::elementRef.
+    GetElement,
 
     COUNT
 };
@@ -620,6 +629,17 @@ HE_API std::string pullFailureText(PullFailure why, const std::string& src,
 // variable that could disagree with the table.
 inline constexpr const char* kExtractSelf    = "@Self";        // pseudo-variable: Ref to the dying instance
 inline constexpr const char* kOnDestroyed    = "OnDestroyed";  // the listener-side event
+
+// The typeName an Engine Call puts on the value of an UNWIRED Widget pin
+// (FuncParam typeName "handle:Widget"). Only such a pin means "the calling
+// widget": a wired one holding 0 (an unset variable) is no widget, and Destroy
+// or Hide must never fall through to the caller then. The engine's thunk reads
+// the mark (EngineApi.cpp, the widget self-default pass); the interpreter and
+// generated C++ (hc::unwiredSelf) set it.
+inline constexpr const char* kUnwiredSelf    = "@unwired-self";
+inline bool isWidgetSelfPin(const FuncParam& p)
+{ return p.type == PinType::Ref && p.typeName == "handle:Widget"; }
+
 struct ExtractMapEntry
 {
     std::string member;   // struct field (live name; formerNames resolve on load/run)
@@ -989,11 +1009,58 @@ struct EngineEventDesc
 {
     const char* name;
     const char* hook;
-    PinType     arg;    // Exec = the event carries none
+    PinType     arg;    // Exec = the event carries none (or several: `args`)
     bool        elem;
+    // An event of the public API (Thema 360) may carry SEVERAL values
+    // (OnCollisionEnter: Other, Contact). Then `arg` is Exec, the Event node gets
+    // one output per entry, and the value travels as eventArgs(): one Value whose
+    // items are the arguments in order. Empty for every one-value event.
+    std::vector<FuncParam> args = {};
 };
+// A reference with this bit names something the engine hands out that is no
+// instance here: a remote player (Engine::Net, HE::impl::net::remotePlayerHandle).
+// Is Valid answers true for it; nothing else resolves it to an object.
+inline constexpr uint32_t kRemoteRefTag = 0x40000000u;
+// The single Value a several-argument event travels as (EngineEventDesc::args).
+inline Value eventArgs(std::vector<Value> values)
+{
+    Value v = Value::ofArray(PinType::Exec);
+    v.items = std::move(values);
+    return v;
+}
+// OnTimer's one argument: the timer id, typed as Core.Timer's handle, so Lua and
+// Python receive an Engine.Timer and a graph's pin only wires to Timer pins.
+inline Value timerValue(int timer)
+{
+    Value v = Value::ofInt(timer);
+    v.typeName = "handle:Timer";
+    return v;
+}
+// OnCheatDetected's one argument, the same way: the report ticket, typed as
+// Net.AntiCheat's AntiCheatReport handle.
+inline Value antiCheatReportValue(int report)
+{
+    Value v = Value::ofInt(report);
+    v.typeName = "handle:AntiCheatReport";
+    return v;
+}
+// OnWindowClosed's one argument: the window id, typed as Platform.Window's
+// Window handle (a second window's id is its handle).
+inline Value windowValue(int window)
+{
+    Value v = Value::ofInt(window);
+    v.typeName = "handle:Window";
+    return v;
+}
 HE_API const std::vector<EngineEventDesc>& engineEvents();
 HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
+// A widget's element event (UI.md: OnClicked … OnDrop): its Event node has an
+// "Element" output, the sender as a WidgetElement handle, after its value pins.
+// Not every `elem` event is one: OnTimer, OnHttpResponse, the tray/menu/window
+// events carry no element.
+HE_API bool engineEventHasElement(const std::string& name);
+// The data-out index of that Element pin on an Event node; -1 for other events.
+HE_API int  eventElementPin(const Node& n);
 
 // ── the engine's own class taxonomy ─────────────────────────────────────────
 // What a HorizonCode class asset's `baseClass` may name, and what each name
@@ -1001,12 +1068,12 @@ HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 // the class may handle, which components a new asset of that kind starts with,
 // and which built-in members its references offer in the editor.
 //
-// The chain is Object → Entity → {PlayerCharacter, PlayerController}, mirroring
+// The chain is Object → Entity → {PlayerCharacter, Player}, mirroring
 // Unreal's AActor → {AController, APawn}. `baseClass == ""` reads as "Object",
 // so assets authored before this table — they carry no CHUNK_HCBC — keep
 // loading and keep behaving exactly as they did.
 //
-// A member is spelled as an HE::api registry id rather than getting a dispatch
+// A member is spelled as an HE::impl registry id rather than getting a dispatch
 // of its own: the editor inserts an Engine Call node with `targetParam` already
 // wired to the reference the menu was opened on. The member surface therefore
 // costs no runtime machinery, and Lua/Python/codegen get the same function for
@@ -1016,7 +1083,7 @@ HE_API const EngineEventDesc* findEngineEvent(const std::string& name);
 struct EngineClassMember
 {
     const char* label;        // what the member menu shows ("Possess")
-    const char* apiId;        // HE::api registry id ("player.possess")
+    const char* apiId;        // HE::impl registry id ("Gameplay.Player.possess")
     int         targetParam;  // which of its params takes the target reference
 };
 struct EngineClassDesc
@@ -1053,9 +1120,11 @@ HE_API EventId            eventId(const std::string& name);
 // mutex besides.
 HE_API std::string eventName(EventId id);
 
-// May a wire carry `from` into `to`? Equal types always; beyond that exactly the
-// conversions the interpreter's `coerce` performs and no others — Float/Double/
-// Int/Bool among themselves, and Enum against Float/Double/Int (it is int-backed). Deliberately
+// May a NEW wire carry `from` into `to`? Equal types always; beyond that a subset
+// of the conversions the interpreter's `coerce` performs — Float/Double/Int among
+// themselves, Bool into any of them, and Enum against Float/Double/Int (it is
+// int-backed). Never a number into Bool: that takes a comparison node (coerce
+// still reads such a wire from an older graph as "not zero"). Deliberately
 // NOT String, whose coerce yields the zero value: allowing that at a wire would
 // look like a conversion and silently be a data loss. Arrays never convert —
 // coerce passes an array through untouched, so an element-wise reinterpretation
@@ -1280,21 +1349,28 @@ struct Context
     std::function<CompiledInstance*()> gameInstanceCompiled;
     // References resolvable from any graph.
     std::function<Value()> getSelf;         // this instance
+    // Get Element: a Ref to element `elem` of this instance (0 when the host
+    // has no elements). get/setExternal on that Ref reach its properties.
+    std::function<Value(int elem)> getElementRef;
+    // A widget event's Element pin: the WidgetElement handle of element `elem`
+    // of this instance (the one UI.Widget.element answers for its name), 0 when
+    // the host has no elements. Bound from HostBindings::elementHandle.
+    std::function<int(int elem)> elementHandle;
     std::function<Value()> getGameInstance; // the app-wide GameInstance (Ref 0 if none)
 
     // Generic engine-API dispatch: the EngineCall node passes its registry id +
     // evaluated argument Values and gets back the function's result Values. The
-    // app binds this to the HE::api registry (HE_Scene); empty when unbound or
+    // app binds this to the HE::impl registry (HE_Scene); empty when unbound or
     // the id is unknown. This is the seam that keeps the interpreter (HE_Core)
     // decoupled from the engine surface it drives.
     std::function<std::vector<Value>(const std::string& apiId, const std::vector<Value>& args)> callApi;
-    // The same seam for a DIRECT call: fill `out` with the HE::api::Ctx that
+    // The same seam for a DIRECT call: fill `out` with the HE::impl::Ctx that
     // callApi would have built for this instance, so generated C++ can call
-    // HE::api::animator::setParam(ctx, …) itself instead of boxing its arguments
-    // through the registry (HorizonEngine/HorizonEngineApi.h, HE::api::Scope).
+    // HE::impl::animator::setParam(ctx, …) itself instead of boxing its arguments
+    // through the registry (HorizonEngine/HorizonEngineApi.h, Engine::Scripting::HorizonCode::Scope).
     // False = nothing bound, `out` untouched: the null-Ctx tolerance then makes
     // every direct call the no-op an unbound callApi is.
-    std::function<bool(HE::api::Ctx& out)> apiCtx;
+    std::function<bool(HE::impl::Ctx& out)> apiCtx;
 
     // Call a function on THIS instance that the running graph does not itself
     // declare — an INHERITED one. A class's graph only holds its own members,
@@ -1428,6 +1504,7 @@ struct SuspendedRun
     std::string classKey;
     size_t      level    = 0;
     Value eventArg;
+    int   eventElem = 0;   // the elem the run was fired with (Element / Player pin)
     std::unordered_map<int, std::vector<Value>> execOutputs;
     std::vector<CallFrame>                      callStack;
     struct Frame
@@ -1546,6 +1623,9 @@ private:
     std::shared_ptr<const Context> m_ctxHold;
     const Context& m_ctx;
     Value        m_eventArg;
+    // The elem the run was fired with: a widget event's element (its Element
+    // pin) or the Player an Input Action came from (its Player pin).
+    int          m_eventElem = 0;
     int          m_steps = 0;
     // The step or depth limit has been reported for this run. Once: the outer
     // chains keep unwinding through the limit after the first hit, and each of

@@ -33,4 +33,4 @@ clang++ -std=gnu++20 -DHE_CORE_DLL -DHE_SCENE_DLL -DHE_NET_DLL -DHE_RENDERING_BU
     -o "$EXE"
 
 "$EXE" > "$OUT"
-python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))), 'rows ->', sys.argv[1])" "$OUT"
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(len(d['rows']), 'rows,', len(d['events']), 'events ->', sys.argv[1])" "$OUT"

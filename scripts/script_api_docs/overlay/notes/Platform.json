@@ -1,0 +1,26 @@
+{
+  "_comment": "Hand-written additions per row id of Platform, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Platform.App.setAutostart": {
+    "perm": "Run other programs"
+  },
+  "Platform.Process.run": {
+    "perm": "Run other programs",
+    "script_returns": "result: ProcessResult",
+    "note": "Lua and Python get one <code>Engine.Platform.Process.ProcessResult</code> (a table in Lua, an object in Python) with <code>ok</code>, <code>exitCode</code>, <code>out</code> and <code>err</code>, and pass the arguments as a Lua table or a Python list: <code>Engine.Platform.Process.run(\"git\", {\"status\"}, 10)</code>. A program that cannot be started gives exit code −1."
+  },
+  "Platform.Process.openUrl": {
+    "perm": "Run other programs",
+    "examples": {
+      "file": "open_manual",
+      "lua": "local M = {}\nlocal MANUAL = \"https://example.com/manual/\"\n\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Help\" then return end\n    -- openUrl needs \"Run other programs\". Without it, hand the address over.\n    if Engine.Platform.Permissions.isProcessesGranted() and Engine.Platform.Process.openUrl(MANUAL) then\n        return\n    end\n    Engine.Platform.Clipboard.setText(MANUAL)\n    Engine.UI.Dialog.showMessage(\"Manual\", \"The manual's address is on your clipboard:\\n\" .. MANUAL,\n                                 Engine.UI.MessageKind.Info)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nMANUAL = \"https://example.com/manual/\"\n\nclass OpenManual(Engine.Scripting.Behavior):\n    def onInputPressed(self, player, action):\n        if action != \"Help\":\n            return\n        # openUrl needs \"Run other programs\". Without it, hand the address over.\n        if Engine.Platform.Permissions.isProcessesGranted() and Engine.Platform.Process.openUrl(MANUAL):\n            return\n        Engine.Platform.Clipboard.setText(MANUAL)\n        Engine.UI.Dialog.showMessage(\"Manual\", \"The manual's address is on your clipboard:\\n\" + MANUAL,\n                                     Engine.UI.MessageKind.Info)\n"
+    }
+  },
+  "Platform.Printing.toPdf": {
+    "perm": "Files outside the project"
+  },
+  "Platform.Printing.printFile": {
+    "perm": "Run other programs",
+    "note": "Uses the system's <code>lp</code>; <code>false</code> for a missing file."
+  }
+}

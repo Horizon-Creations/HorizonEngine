@@ -338,11 +338,11 @@ std::vector<uint8_t> EntityHost::defaultComponents(const std::string& baseClass)
 {
 	// Nothing above Entity has a body, so nothing above Entity gets components.
 	if (!HorizonCode::engineClassIsA(baseClass, "Entity")) return {};
-	// A PlayerController is an Entity in the taxonomy — that is what keeps Cast,
+	// A Player is an Entity in the taxonomy — that is what keeps Cast,
 	// possession and the event catalog to ONE chain — but it is not something you
 	// place in a level. Handing it a transform would only put a component in its
 	// Components tab that nobody ever wants and everybody has to delete.
-	if (HorizonCode::engineClassIsA(baseClass, "PlayerController")) return {};
+	if (HorizonCode::engineClassIsA(baseClass, "Player")) return {};
 
 	// A throwaway world just to author the subtree: serializeSubtree is the one
 	// encoder for this format, and going through it here means the class blob and

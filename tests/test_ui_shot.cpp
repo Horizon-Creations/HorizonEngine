@@ -8,7 +8,9 @@
 #include "EditorTheme.h"
 #include "EditorWidgets.h"
 #include "HcEditorUtil.h"
+#include "HcGraphHost.h"
 #include "HcNodeReference.h"
+#include "HcGraphHost.h"
 #include "GraphEditor.h"   // the canvas under test: node draw order vs on-node widgets
 #include "EditorReference.h"
 #include "MeshMaterialSlots.h"   // the mesh tabs' slot list, over an in-memory mesh
@@ -21,11 +23,15 @@
 #include "TutorialSteps.h"       // …and the curriculum steps it is tested with
 #include "GitHubSignInView.h"    // the device-flow dialog's body
 #include "ConsoleView.h"         // the console's buffer and rows
+#include <filesystem>
+#include "HardwarePage.h"         // Preferences » Preview » Hardware
 
 #include <ContentManager/ContentManager.h>
 #include <Diagnostics/Log.h>
+#include <Diagnostics/HardwareInfo.h>
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonScene/EngineApi.h>
+#include <Types/TypeRegistry.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>      // DockBuilder*, FindWindowByName
@@ -34,6 +40,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -261,9 +268,9 @@ TEST_CASE("ui shot: the documentation's own figures")
 		Harness harness(TW, TH);
 		HorizonCode::Node node;
 		node.type   = HorizonCode::NodeType::EngineCall;
-		node.s      = "physics.addImpulse";
+		node.s      = "Physics.Body.addImpulse";
 		node.hasArg = true;
-		if (const HE::api::ApiFn* fn = HE::api::find(node.s))
+		if (const HE::impl::ApiFn* fn = HE::impl::find(node.s))
 		{
 			for (const auto& p : fn->params)  node.params.push_back({ p.name, p.type, p.isArray });
 			for (const auto& r : fn->results) node.results.push_back({ r.name, r.type, r.isArray });
@@ -329,6 +336,210 @@ TEST_CASE("ui shot: a Details-style panel draws its rows")
 	CHECK(int(r) == int(kBgR));
 	CHECK(int(g) == int(kBgG));
 	CHECK(int(b) == int(kBgB));
+}
+
+TEST_CASE("ui shot: the Hardware page lists the machine, a dash where it cannot tell")
+{
+	// A made-up but representative machine, installed through the provider seam: the page must show
+	// exactly what the module holds, and a dash for every field nothing filled in.
+	struct Fake final : HE::HardwareProvider
+	{
+		HE::HardwareInfo detect() override
+		{
+			HE::HardwareInfo h;
+			h.cpuName = "Example CPU 16-Core Processor"; h.cpuCores = 16; h.cpuThreads = 32; h.cpuArch = "x64";
+			h.ramTotalMB = 31859; h.platform = "Windows"; h.osName = "Windows 11";
+			h.osVersion = "Windows 11 (10.0 build 26300)"; h.hasBattery = false;
+			return h;
+		}
+		uint64_t freeMemoryMB() override { return 18432; }
+		bool     onBattery() override    { return false; }
+	};
+	struct Restore { ~Restore() { HE::setHardwareProvider(nullptr); } } restore;
+	HE::setHardwareProvider(std::make_shared<Fake>());
+
+	// Before the renderer and the window system hand anything over: dashes.
+	{
+		const auto rows = HardwarePage::rows();
+		auto find = [&](const char* group, const char* label) -> std::string {
+			for (const auto& r : rows) if (r.group == group && r.label == label) return r.value;
+			return "<missing>";
+		};
+		CHECK(find("Processor", "Name") == "Example CPU 16-Core Processor");
+		CHECK(find("Processor", "Cores") == "16");
+		CHECK(find("Memory", "Installed") == "31859 MB (31.1 GB)");
+		CHECK(find("Memory", "Free now") == "18432 MB (18.0 GB)");
+		CHECK(find("Graphics", "Name") == "-");
+		CHECK(find("Graphics", "Video memory") == "-");
+		CHECK(find("Display", "Resolution") == "-");
+		CHECK(find("System", "Battery") == "none");
+	}
+
+	HE::GpuInfo gpu;
+	gpu.name = "Example GPU 12 GB"; gpu.vendor = "Example"; gpu.driver = "621.01"; gpu.api = "D3D12"; gpu.vramMB = 12010;
+	HE::setGpuInfo(gpu);
+	HE::DisplayInfo disp;
+	disp.width = 2560; disp.height = 1440; disp.refreshHz = 59.94f; disp.scale = 1.25f; disp.name = "Example Monitor";
+	HE::setDisplayInfo(disp);
+	{
+		const auto rows = HardwarePage::rows();
+		auto find = [&](const char* group, const char* label) -> std::string {
+			for (const auto& r : rows) if (r.group == group && r.label == label) return r.value;
+			return "<missing>";
+		};
+		CHECK(find("Graphics", "Name") == "Example GPU 12 GB");
+		CHECK(find("Graphics", "Driver") == "621.01");
+		CHECK(find("Graphics", "Video memory") == "12010 MB (11.7 GB)");
+		CHECK(find("Graphics", "Graphics API") == "D3D12");
+		CHECK(find("Display", "Resolution") == "2560 x 1440 @ 60 Hz");
+		CHECK(find("Display", "Interface scale") == "125 %");
+	}
+
+	constexpr int W = 560, H = 760;
+	Harness harness(W, H);
+	auto scene = [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f));
+		ImGui::SetNextWindowSize(ImVec2(W - 20.0f, H - 20.0f));
+		ImGui::Begin("Preferences", nullptr,
+		             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+		             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
+		HardwarePage::draw();
+		ImGui::End();
+		EditorWidgets::drawQueuedHelp();
+	};
+	const he_ui::Image img = shoot("hardware-page", W, H, 4, scene);
+	REQUIRE(img.valid());
+	const int ink = img.inkedPixels(kBgR, kBgG, kBgB);
+	INFO("inked pixels: " << ink);
+	CHECK(ink > 6000);
+}
+
+TEST_CASE("ui shot: the Hardware page lists every card and display and offers the graphics-card choice")
+{
+	struct Fake final : HE::HardwareProvider
+	{
+		static HE::GpuInfo card(const char* name, uint32_t v, uint32_t d, uint64_t mb, const char* drv, bool sw)
+		{
+			HE::GpuInfo g; g.name = name; g.vendorId = v; g.deviceId = d; g.vramMB = mb; g.driver = drv; g.software = sw;
+			g.vendor = HE::gpuVendorFromPciId(v); g.id = HE::makeGpuId(v, d, 0);
+			return g;
+		}
+		HE::HardwareInfo detect() override
+		{
+			HE::HardwareInfo h;
+			h.cpuName = "Example CPU 16-Core Processor"; h.cpuCores = 16; h.cpuThreads = 32; h.cpuArch = "x64";
+			h.ramTotalMB = 31859; h.platform = "Windows"; h.osVersion = "Windows 11 (10.0 build 26300)";
+			h.gpus = { card("Example Integrated Graphics", 0x1002, 0x13c0, 512, "32.0.21034.41", false),
+			           card("Example GPU 12 GB", 0x10de, 0x2786, 12010, "621.01", false),
+			           card("Example Software Adapter", 0x1414, 0x008c, 0, "10.0", true) };
+			return h;
+		}
+		uint64_t freeMemoryMB() override { return 18432; }
+		bool     onBattery() override    { return false; }
+	};
+	struct Restore
+	{
+		std::filesystem::path dir;
+		~Restore()
+		{
+			HE::setGpuChoiceDirectory("");
+			HE::setPreferredGpuId("");
+			HE::setHardwareProvider(nullptr);
+			std::filesystem::remove_all(dir);
+		}
+	} restore;
+	restore.dir = std::filesystem::temp_directory_path() / "he_ui_gpu_choice";
+	std::filesystem::remove_all(restore.dir);
+	std::filesystem::create_directories(restore.dir);
+	HE::setGpuChoiceDirectory(restore.dir.string());
+	HE::setHardwareProvider(std::make_shared<Fake>());
+
+	HE::GpuInfo active; active.name = "Example GPU 12 GB"; active.vendorId = 0x10de; active.deviceId = 0x2786; active.api = "D3D12";
+	active.vramMB = 12010; active.driver = "621.01";
+	HE::setGpuInfo(active);
+	HE::setPreferredGpuId("");                          // this run started on the default card
+	std::vector<HE::DisplayInfo> displays(2);
+	displays[0].id = 1; displays[0].name = "Example Monitor"; displays[0].width = 2560; displays[0].height = 1440;
+	displays[0].refreshHz = 60.0f; displays[0].scale = 1.25f; displays[0].primary = true;
+	displays[1].id = 2; displays[1].name = "Example Side Monitor"; displays[1].x = 2560; displays[1].width = 1920; displays[1].height = 1080;
+	displays[1].refreshHz = 144.0f; displays[1].scale = 1.0f;
+	HE::setDisplays(displays, 1);                       // the window is on the second one
+
+	{
+		const auto rows = HardwarePage::rows();
+		int cards = 0, shown = 0;
+		bool inUse = false, current = false;
+		for (const auto& r : rows)
+		{
+			if (r.group == "Graphics cards") { ++cards; inUse = inUse || r.label.find("(in use)") != std::string::npos; }
+			if (r.group == "Displays")       { ++shown; current = current || r.value.find("current") != std::string::npos; }
+		}
+		CHECK(cards == 3);
+		CHECK(inUse);
+		CHECK(shown == 2);
+		CHECK(current);
+	}
+
+	// Nothing chosen: the default entry, and every card as an option.
+	{
+		const HardwarePage::GpuChoice c = HardwarePage::gpuChoice();
+		REQUIRE(c.options.size() == 4);
+		CHECK(c.options[0].id.empty());
+		CHECK(c.options[0].label == "Default (system)");
+		CHECK(c.selected == 0);
+		CHECK(c.canChoose);
+		CHECK(c.options[2].label == "Example GPU 12 GB (12010 MB) - in use");
+		CHECK(c.options[3].label.find("(software)") != std::string::npos);
+		CHECK(c.note.empty());
+	}
+	// A card chosen: selected, and the page says it applies at the next start.
+	REQUIRE(HE::savePreferredGpu("1002:13c0:0"));
+	{
+		const HardwarePage::GpuChoice c = HardwarePage::gpuChoice();
+		CHECK(c.selected == 1);
+		CHECK(c.note.find("next time") != std::string::npos);
+	}
+	// The choice this run started with: no "next start" note any more.
+	HE::setPreferredGpuId("1002:13c0:0");
+	CHECK(HardwarePage::gpuChoice().note.empty());
+	// A card that is not in the machine: its own entry, selected, and a sentence about the fallback.
+	REQUIRE(HE::savePreferredGpu("dead:beef:0"));
+	{
+		const HardwarePage::GpuChoice c = HardwarePage::gpuChoice();
+		REQUIRE(c.options.size() == 5);
+		CHECK(c.selected == 4);
+		CHECK(c.options[4].label == "dead:beef:0 (not present)");
+		CHECK(c.note.find("not in this machine") != std::string::npos);
+	}
+	// A backend that cannot choose says so instead.
+	REQUIRE(HE::savePreferredGpu("1002:13c0:0"));
+	{
+		HE::GpuSelection sel; sel.canChoose = false; sel.honored = false; sel.requested = "1002:13c0:0";
+		sel.note = "OpenGL cannot choose the graphics card";
+		HE::setGpuSelection(sel);
+		const HardwarePage::GpuChoice c = HardwarePage::gpuChoice();
+		CHECK_FALSE(c.canChoose);
+		CHECK(c.note.find("OpenGL cannot choose") != std::string::npos);
+		HE::setPreferredGpuId("");                      // this run started on the default card: the note shows
+	}
+
+	constexpr int W = 560, H = 1080;
+	Harness harness(W, H);
+	auto scene = [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f));
+		ImGui::SetNextWindowSize(ImVec2(W - 20.0f, H - 20.0f));
+		ImGui::Begin("Preferences", nullptr,
+		             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+		             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
+		HardwarePage::draw();
+		ImGui::End();
+		EditorWidgets::drawQueuedHelp();
+	};
+	const he_ui::Image img = shoot("hardware-page-multi", W, H, 4, scene);
+	REQUIRE(img.valid());
+	const int ink = img.inkedPixels(kBgR, kBgG, kBgB);
+	INFO("inked pixels: " << ink);
+	CHECK(ink > 8000);
 }
 
 TEST_CASE("ui shot: several entities selected, the rows they disagree on say so")
@@ -487,6 +698,32 @@ TEST_CASE("ui shot: the theme keeps text legible against its own background")
 // paragraphs, a reference table, a code listing and a callout each go through a
 // different path in the block renderer, and every one of them can come out empty
 // without anything else noticing.
+TEST_CASE("ui shot: the HorizonCode guide's hands-on sections are in the manual")
+{
+	// The walkthrough, the node anatomy and the canvas gestures are what a new
+	// author opens first; F1 and the tutorial link to them by these ids.
+	constexpr int W = 1000, H = 640;
+	Harness harness(W, H);
+	const DocsPanel::Host host = hostOf(harness);
+	HE::Ed::Docs::Library& lib = HE::Ed::Docs::library();
+#ifdef HE_DOCS_BUNDLE_PATH
+	REQUIRE(lib.load(HE_DOCS_BUNDLE_PATH));
+#endif
+	REQUIRE(lib.loaded());
+	for (const char* topic : { "horizoncode", "horizoncode#first-graph", "horizoncode#reading-nodes",
+	                           "horizoncode#canvas", "horizoncode#recipes", "horizoncode#pitfalls" })
+	{
+		INFO(topic);
+		DocsPanel::openTopic(topic);
+		REQUIRE(DocsPanel::isOpen());
+		std::string name = std::string("docs-") + topic;
+		if (const std::size_t hash = name.find('#'); hash != std::string::npos) name[hash] = '-';
+		const he_ui::Image img = shoot(name.c_str(), W, H, 4, [&](int) { DocsPanel::draw(host); });
+		REQUIRE(img.valid());
+		CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 100000);
+	}
+}
+
 TEST_CASE("ui shot: the documentation reader lays a page out")
 {
 	constexpr int W = 1000, H = 640;
@@ -852,9 +1089,9 @@ TEST_CASE("ui shot: a node explains itself on hover")
 
 	HorizonCode::Node node;
 	node.type   = HorizonCode::NodeType::EngineCall;
-	node.s      = "physics.addImpulse";
+	node.s      = "Physics.Body.addImpulse";
 	node.hasArg = true;   // an exec call
-	if (const HE::api::ApiFn* fn = HE::api::find(node.s))
+	if (const HE::impl::ApiFn* fn = HE::impl::find(node.s))
 	{
 		for (const auto& p : fn->params)  node.params.push_back({ p.name, p.type, p.isArray });
 		for (const auto& r : fn->results) node.results.push_back({ r.name, r.type, r.isArray });
@@ -895,6 +1132,319 @@ TEST_CASE("ui shot: a node explains itself on hover")
 	CHECK(coloured > 20);
 }
 
+namespace
+{
+	// A small but typical HorizonCode graph: an event into an exec engine call
+	// into a Branch, pure math with inline editors, a compact getter, a Print
+	// with a text box. The nodes every graph is made of, wired, at one zoom.
+	struct NodeGraphScene
+	{
+		HorizonCode::Graph graph;
+		GraphEditor::State ge;
+		int selected = 0;
+		HcGraphHost::Host host;
+
+		int pinOf(int node, const char* label, bool input) const
+		{
+			const HorizonCode::Node* n = graph.findNode(node);
+			for (const auto& p : HcGraphHost::nodePins(*n))
+				if (p.input == input && p.label == label) return p.id;
+			return -1;
+		}
+
+		NodeGraphScene()
+		{
+			namespace HC = HorizonCode;
+			using NT = HC::NodeType;
+			const auto add = [&](NT t, float x, float y) {
+				return HcGraphHost::addNode(graph, t, ImVec2(x, y), 0); };
+			const auto engine = [&](const char* id, float x, float y) {
+				const int nid = add(NT::EngineCall, x, y);
+				HC::Node* n = graph.findNode(nid);
+				n->s = id;
+				if (const HE::impl::ApiFn* fn = HE::impl::find(id))
+				{
+					n->hasArg = fn->isExec;
+					for (const auto& p : fn->params)  n->params.push_back({ p.name, p.type, p.isArray });
+					for (const auto& r : fn->results) n->results.push_back({ r.name, r.type, r.isArray });
+				}
+				return nid;
+			};
+			const int ev  = add(NT::Event, 30, 30);
+			graph.findNode(ev)->s = "BeginPlay";
+			const int imp = engine("Physics.Body.addImpulse", 260, 30);
+			const int br  = add(NT::Branch, 560, 30);
+			const int pos = engine("World.Transform.worldPosition", 30, 230);
+			const int gt  = add(NT::Greater, 300, 250);
+			const int sum = add(NT::Add, 30, 380);
+			const int pr  = add(NT::Print, 760, 30);
+			const int self = add(NT::GetSelf, 560, 250);
+			add(NT::ConstColor, 760, 230);                              // a body node
+			engine("Physics.Joint.setCollideConnected", 300, 400);       // long names
+			add(NT::ArrayGet, 760, 400);                                // container pins
+			add(NT::Not, 560, 330);                                     // one-input operator
+
+			ge.pan  = ImVec2(0.0f, 0.0f);
+			ge.zoom = 1.0f;
+			host.graph        = &graph;
+			host.ge           = &ge;
+			host.selectedNode = &selected;
+			host.title        = [](const HC::Node& n) { return HcGraphHost::defaultNodeTitle(n); };
+			host.onEdit       = [](bool) {};
+
+			GraphEditor::Model m = HcGraphHost::buildModel(host);
+			const auto wire = [&](int a, const char* ap, int b, const char* bp) {
+				const int o = pinOf(a, ap, false), i = pinOf(b, bp, true);
+				if (o >= 0 && i >= 0) m.connect(a, o, b, i);
+			};
+			const auto wireIdx = [&](int a, int b) {   // first exec out → first exec in
+				const auto pa = HcGraphHost::nodePins(*graph.findNode(a));
+				const auto pb = HcGraphHost::nodePins(*graph.findNode(b));
+				int o = -1, i = -1;
+				for (const auto& p : pa) if (!p.input && p.isExec) { o = p.id; break; }
+				for (const auto& p : pb) if (p.input && p.isExec) { i = p.id; break; }
+				if (o >= 0 && i >= 0) m.connect(a, o, b, i);
+			};
+			wireIdx(ev, imp);
+			wireIdx(imp, br);
+			wireIdx(br, pr);
+			// Data wires: first data output → a named input. A wired input
+			// next to an unwired one is the case the inline editors care about.
+			const auto wireData = [&](int a, int b, const char* in) {
+				for (const auto& p : HcGraphHost::nodePins(*graph.findNode(a)))
+					if (!p.input && !p.isExec) { const int i = pinOf(b, in, true);
+						if (i >= 0) m.connect(a, p.id, b, i); return; }
+			};
+			wireData(sum, gt, "A");
+			wireData(gt, br, "Cond");
+			wireData(self, imp, "entity");
+			(void)pos; (void)wire;
+			ge.selected = imp;
+		}
+	};
+}
+
+TEST_CASE("ui shot: the drag-off menu offers own functions and Set for a data wire")
+{
+	// A Float output and a Float input, each dragged onto empty canvas, in a graph
+	// that has a function taking a Float and a Float variable. Both used to be
+	// missing from a DATA drag: functions were offered to exec wires only, and Set
+	// was never offered off an input although it passes its value on.
+	namespace HC = HorizonCode;
+	using NT = HC::NodeType;
+	constexpr int W = 300, H = 380;
+	Harness harness(W, H);
+
+	HC::Graph graph;
+	GraphEditor::State ge;
+	int selected = 0;
+	const int fn = HcGraphHost::addNode(graph, NT::FunctionEntry, ImVec2(0, 0), 0);
+	graph.findNode(fn)->s = "Damage";
+	graph.findNode(fn)->params = { { "Amount", HC::PinType::Float, false } };
+	HC::Variable score; score.name = "Score"; score.type = HC::PinType::Float;
+	graph.variables.push_back(score);
+	const int lit = HcGraphHost::addNode(graph, NT::ConstFloat, ImVec2(0, 200), 0);
+	const int cmp = HcGraphHost::addNode(graph, NT::Greater, ImVec2(300, 200), 0);
+
+	const HcGraphHost::MenuOpts menus{ {}, {},
+		{ NT::Event, NT::FunctionEntry, NT::FunctionCall, NT::FunctionReturn,
+		  NT::GetVariable, NT::SetVariable, NT::EngineCall }, {} };
+	HcGraphHost::Host host;
+	host.graph = &graph; host.ge = &ge; host.selectedNode = &selected;
+	host.title = [](const HC::Node& n) { return HcGraphHost::defaultNodeTitle(n); };
+	host.onEdit = [](bool) {};
+	host.menus = &menus;
+	GraphEditor::Model m = HcGraphHost::buildModel(host);
+
+	const auto pinOf = [&](int node, bool input) {
+		for (const auto& p : HcGraphHost::nodePins(*graph.findNode(node)))
+			if (p.input == input && !p.isExec) return p.id;
+		return -1;
+	};
+	const auto menuShot = [&](const char* name, int node, bool input) {
+		const std::size_t before = graph.nodes.size();
+		const he_ui::Image img = shoot(name, W, H, 3, [&](int) {
+			ImGui::SetNextWindowPos(ImVec2(0, 0));
+			ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+			ImGui::Begin("menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+			// The list's END, where the Functions and Variables sections are.
+			ImGui::SetNextWindowScroll(ImVec2(0.0f, 100000.0f));
+			m.drawPinDragMenu(node, pinOf(node, input), input, ImVec2(100, 100));
+			ImGui::End();
+		});
+		CHECK(graph.nodes.size() == before);   // drawing the menu creates nothing
+		return img;
+	};
+	CHECK(menuShot("drag-menu-float-out", lit, false).valid());
+	CHECK(menuShot("drag-menu-float-in", cmp, true).valid());
+
+	// An element reference (Get Element of a Text) and a variable of a control
+	// class: dragging off either lists that class's properties as Get/Set.
+	HC::Node el; el.type = NT::GetElement; el.elem = 4; el.s = "Label1"; el.className = "ui:Text";
+	const int elem = graph.addNode(el);
+	HC::Variable btn; btn.name = "Btn"; btn.type = HC::PinType::Ref; btn.className = "ui:Button";
+	graph.variables.push_back(btn);
+	const int getBtn = HcGraphHost::addNode(graph, NT::GetVariable, ImVec2(0, 400), 0);
+	graph.findNode(getBtn)->s = "Btn";
+	graph.findNode(getBtn)->propType = HC::PinType::Ref;
+	const auto topShot = [&](const char* name, int node) {
+		return shoot(name, W, H, 3, [&](int) {
+			ImGui::SetNextWindowPos(ImVec2(0, 0));
+			ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+			ImGui::Begin("menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+			ImGui::SetNextWindowScroll(ImVec2(0.0f, 0.0f));   // the list's top
+			m.drawPinDragMenu(node, pinOf(node, false), false, ImVec2(100, 100));
+			ImGui::End();
+		});
+	};
+	CHECK(topShot("drag-menu-element-ref", elem).valid());
+	CHECK(topShot("drag-menu-button-var", getBtn).valid());
+	// A Create Object without a class: its type is unknown, so every type is
+	// offered with its members (here, with no project content: the controls).
+	const int co = HcGraphHost::addNode(graph, NT::CreateObject, ImVec2(0, 600), 0);
+	CHECK(topShot("drag-menu-untyped-ref", co).valid());
+}
+
+// The manual's result pictures: the finished graph of each walkthrough and
+// recipe on the HorizonCode page, drawn by the real canvas. Regenerate with
+//     HE_UI_DUMP_DIR=<dir> he_tests -tc="ui shot: the guide's result figures"
+// and copy hc_result_*.bmp (as PNG) next to Website/HorizonEngineDocs/horizoncode.html.
+TEST_CASE("ui shot: the guide's result figures")
+{
+	namespace HC = HorizonCode;
+	using NT = HC::NodeType;
+	using PT = HC::PinType;
+	struct Fig
+	{
+		HC::Graph g;
+		int node(NT t, float x, float y) { return HcGraphHost::addNode(g, t, ImVec2(x, y), 0); }
+		HC::Node& at(int id) { return *g.findNode(id); }
+		int execOut(int id, int k = 0) { return HcGraphHost::pinRanges(at(id)).execOut0 + k; }
+		int execIn(int id)             { return HcGraphHost::pinRanges(at(id)).execIn0; }
+		int dataOut(int id, int k = 0) { return HcGraphHost::pinRanges(at(id)).dataOut0 + k; }
+		int dataIn(int id, int k = 0)  { return HcGraphHost::pinRanges(at(id)).dataIn0 + k; }
+		void exec(int a, int b, int k = 0) { CHECK(g.connect(a, execOut(a, k), b, execIn(b))); }
+		void data(int a, int ak, int b, int bk) { CHECK(g.connect(a, dataOut(a, ak), b, dataIn(b, bk))); }
+		int event(const char* name, float x, float y) { const int e = node(NT::Event, x, y); at(e).s = name; return e; }
+		int print(const char* text, float x, float y)
+		{
+			const int p = node(NT::Print, x, y);
+			HC::Value v; v.type = PT::String; v.s = text;
+			at(p).pinDefaults[0] = v;
+			return p;
+		}
+	};
+	const auto render = [&](const char* name, Fig& f, int w, int h) {
+		Harness harness(w, h);
+		GraphEditor::State ge;
+		ge.pan = ImVec2(20.0f, 20.0f);
+		int selected = 0;
+		HcGraphHost::Host host;
+		host.graph = &f.g; host.ge = &ge; host.selectedNode = &selected;
+		host.title = [](const HC::Node& n) {
+			return n.type == NT::GetElement ? "Get " + n.s : HcGraphHost::defaultNodeTitle(n); };
+		host.onEdit = [](bool) {};
+		GraphEditor::Model m = HcGraphHost::buildModel(host);
+		const he_ui::Image img = shoot(name, w, h, 4, [&](int) {
+			ImGui::SetNextWindowPos(ImVec2(0, 0));
+			ImGui::SetNextWindowSize(ImVec2(float(w), float(h)));
+			ImGui::Begin("graph", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+			GraphEditor::draw("fig", m, ge, ImGui::GetContentRegionAvail());
+			ImGui::End();
+		});
+		CHECK(img.valid());
+	};
+
+	{   // Your First Graph: OnLevelLoaded → Delay 2 s → Print.
+		Fig f;
+		const int ev = f.event("OnLevelLoaded", 0, 20);
+		const int d  = f.node(NT::Delay, 200, 20);
+		HC::Value two; two.type = PT::Float; two.f = 2.0f;
+		f.at(d).pinDefaults[0] = two;
+		const int p  = f.print("Hello from the level", 480, 20);
+		f.exec(ev, d); f.exec(d, p);
+		render("hc_result_first_graph", f, 800, 170);
+	}
+	{   // Once when the player walks in: OnBeginOverlap → Do Once → Print.
+		Fig f;
+		const int ev = f.event("OnBeginOverlap", 0, 20);
+		const int o  = f.node(NT::DoOnce, 220, 20);
+		const int p  = f.print("The door opens", 400, 20);
+		f.exec(ev, o); f.exec(o, p);
+		render("hc_result_once", f, 720, 160);
+	}
+	{   // Two paths: Branch on a Bool variable.
+		Fig f;
+		HC::Variable v; v.name = "IsOpen"; v.type = PT::Bool;
+		f.g.variables.push_back(v);
+		const int ev = f.event("BeginPlay", 0, 20);
+		const int g  = f.node(NT::GetVariable, 0, 120);
+		f.at(g).s = "IsOpen"; f.at(g).propType = PT::Bool;
+		const int b  = f.node(NT::Branch, 200, 20);
+		const int t  = f.print("It is open", 420, 0);
+		const int e  = f.print("It is closed", 420, 110);
+		f.exec(ev, b); f.data(g, 0, b, 0);
+		f.exec(b, t, 0); f.exec(b, e, 1);
+		render("hc_result_branch", f, 700, 210);
+	}
+	{   // Count something: Set Score = Score + 1.
+		Fig f;
+		HC::Variable v; v.name = "Score"; v.type = PT::Float;
+		f.g.variables.push_back(v);
+		const int ev = f.event("OnBeginOverlap", 0, 20);
+		const int g  = f.node(NT::GetVariable, 0, 130);
+		f.at(g).s = "Score"; f.at(g).propType = PT::Float;
+		const int a  = f.node(NT::Add, 170, 120);
+		HC::Value one; one.type = PT::Float; one.f = 1.0f;
+		f.at(a).pinDefaults[1] = one;
+		const int s  = f.node(NT::SetVariable, 360, 20);
+		f.at(s).s = "Score"; f.at(s).propType = PT::Float;
+		f.exec(ev, s); f.data(g, 0, a, 0); f.data(a, 0, s, 0);
+		render("hc_result_count", f, 620, 210);
+	}
+	{   // A widget element as an object: Construct → Set Text on Label1.
+		Fig f;
+		const int ev = f.event("Construct", 0, 20);
+		HC::Node el; el.type = NT::GetElement; el.elem = 1; el.s = "Label1"; el.className = "ui:Text";
+		el.x = 0; el.y = 120;
+		const int r = f.g.addNode(el);
+		const int st = f.node(NT::SetExternal, 220, 20);
+		f.at(st).s = "Text"; f.at(st).propType = PT::String; f.at(st).className = "ui:Text";
+		HC::Value hi; hi.type = PT::String; hi.s = "Hello";
+		f.at(st).pinDefaults[1] = hi;
+		f.exec(ev, st); f.data(r, 0, st, 0);
+		render("hc_result_element", f, 560, 190);
+	}
+}
+
+TEST_CASE("ui shot: a HorizonCode graph's nodes, at three zooms")
+{
+	constexpr int W = 1100, H = 560;
+	Harness harness(W, H);
+	NodeGraphScene s;
+	const auto shot = [&](const char* name, float zoom) {
+		s.ge.zoom = zoom;
+		GraphEditor::Model m = HcGraphHost::buildModel(s.host);
+		return shoot(name, W, H, 4, [&](int) {
+			ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+			ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+			ImGui::Begin("graph", nullptr,
+			             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+			GraphEditor::draw("hcshot", m, s.ge, ImGui::GetContentRegionAvail());
+			ImGui::End();
+		});
+	};
+	const he_ui::Image z1  = shot("node-graph-z100", 1.0f);
+	const he_ui::Image z06 = shot("node-graph-z060", 0.6f);
+	const he_ui::Image z15 = shot("node-graph-z150", 1.5f);
+	REQUIRE(z1.valid());
+	CHECK(z1.inkedPixels(kBgR, kBgG, kBgB) > 20000);
+	CHECK(z06.valid());
+	CHECK(z15.valid());
+}
+
 TEST_CASE("ui shot: the generated node reference")
 {
 	// The page that replaced the website's hand-written node reference: one
@@ -912,7 +1462,7 @@ TEST_CASE("ui shot: the generated node reference")
 #endif
 	HE::Ed::NodeReference::install(lib);
 
-	DocsPanel::openTopic("horizoncode-nodes#physics.addImpulse");
+	DocsPanel::openTopic("horizoncode-nodes#Physics.Body.addImpulse");
 	const he_ui::Image img = shoot("node-reference", W, H, 4,
 	                               [&](int) { DocsPanel::draw(host); });
 	REQUIRE(img.valid());
@@ -921,7 +1471,7 @@ TEST_CASE("ui shot: the generated node reference")
 	// A generated sky row: the biggest family on the page, and the one a reader
 	// is most likely to land on first. One input or one output and nothing else,
 	// which is the narrowest a node preview ever gets.
-	DocsPanel::openTopic("horizoncode-nodes#env.getCycleSeconds");
+	DocsPanel::openTopic("horizoncode-nodes#World.Environment.cycleSeconds");
 	const he_ui::Image env = shoot("node-reference-env", W, H, 4,
 	                               [&](int) { DocsPanel::draw(host); });
 	REQUIRE(env.valid());
@@ -956,7 +1506,7 @@ TEST_CASE("docs reader: the sidebar's groups belong to the user once it has land
 #endif
 	HE::Ed::NodeReference::install(lib);
 
-	DocsPanel::openTopic("horizoncode-nodes#physics.addImpulse");
+	DocsPanel::openTopic("horizoncode-nodes#Physics.Body.addImpulse");
 	CHECK(DocsPanel::navigatingGroups());
 
 	int frames = 0;
@@ -993,7 +1543,7 @@ TEST_CASE("docs reader: an F1 that was already answered is not toggled back shut
 
 	ImGui::NewFrame();
 	CHECK_FALSE(DocsPanel::openedThisFrame());
-	DocsPanel::openTopic("horizoncode-nodes#physics.addImpulse");
+	DocsPanel::openTopic("horizoncode-nodes#Physics.Body.addImpulse");
 	CHECK(DocsPanel::isOpen());
 	// Within the same frame the editor's F1 block must stand down.
 	CHECK(DocsPanel::openedThisFrame());
@@ -1131,6 +1681,29 @@ TEST_CASE("ui shot: a page of tables and a diagram")
 	                                 [&](int) { DocsPanel::draw(host); });
 	REQUIRE(table.valid());
 	CHECK(table.inkedPixels(kBgR, kBgG, kBgB) > 60000);
+	DocsPanel::close();
+}
+
+TEST_CASE("ui shot: the Quality Settings section of the manual")
+{
+	// The newest section of the rendering page: a five-column presets table, three
+	// sub-headings, a script-rows table and two listings. Taller than the other
+	// shots so the table and the first sub-heading are both in frame.
+	constexpr int W = 1000, H = 900;
+	Harness harness(W, H);
+	const DocsPanel::Host host = hostOf(harness);
+
+	HE::Ed::Docs::Library& lib = HE::Ed::Docs::library();
+#ifdef HE_DOCS_BUNDLE_PATH
+	REQUIRE(lib.load(HE_DOCS_BUNDLE_PATH));
+#endif
+	HE::Ed::NodeReference::install(lib);
+
+	DocsPanel::openTopic("rendering#quality");
+	const he_ui::Image img = shoot("docs-quality", W, H, 4,
+	                               [&](int) { DocsPanel::draw(host); });
+	REQUIRE(img.valid());
+	CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 60000);
 	DocsPanel::close();
 }
 
@@ -1888,10 +2461,10 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 	// a list, a flag, and a second name that is a list.
 	HorizonCode::Node node;
 	node.type = HorizonCode::NodeType::EngineCall;
-	node.s = "widget.playAnimation";
+	node.s = "UI.Widget.playClip";
 	node.hasArg = true;   // exec node
 	node.params = { { "widget", HorizonCode::PinType::Ref },
-	                { "animation", HorizonCode::PinType::String },
+	                { "clip", HorizonCode::PinType::String },
 	                { "restoreAfterCompleted", HorizonCode::PinType::Bool },
 	                { "direction", HorizonCode::PinType::String } };
 	node.results = { { "ok", HorizonCode::PinType::Bool } };
@@ -1899,7 +2472,7 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 		HorizonCode::Value v; v.type = HorizonCode::PinType::String; v.s = "Ping Pong";
 		node.pinDefaults[3] = v;   // data-in 3 = direction
 		v.s = "FadeIn";
-		node.pinDefaults[1] = v;   // data-in 1 = animation
+		node.pinDefaults[1] = v;   // data-in 1 = clip
 	}
 
 	GraphEditor::Model m;
@@ -1942,15 +2515,19 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 				// list at all: no widget behind the node, no animations, and the
 				// pin falls back to a text box, which is right but is NOT what
 				// somebody editing a widget sees.
-				if (param == "animation")
+				if (param == "clip")
 					return std::vector<std::string>{ "FadeIn", "Pulse", "SlideOut" };
+				// A string direction pin with a list, as a host may answer one (the
+				// engine's own direction is an enum pin now, with its enum combo).
+				if (param == "direction")
+					return std::vector<std::string>{ "Forward", "Backward", "Ping Pong" };
 				return HcEditorUtil::engineParamChoices(n, param, nullptr);
 			});
 	};
 
-	// Where the canvas puts the editor column, measured with the same rule it
-	// uses: past the longest input label, in the size the labels are drawn at.
-	// Captured during the frame, because it needs the font.
+	// Where the canvas puts the editor column, asked of the canvas itself
+	// (past the longest input label). Captured during the frame, because the
+	// measurement needs the font.
 	float editorX = 0.0f, originX = 0.0f, originY = 0.0f;
 	const he_ui::Image img = shoot("graph-pin-dropdown", W, H, 3, [&](int)
 	{
@@ -1959,12 +2536,7 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 		ImGui::Begin("##canvas", nullptr,
 			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
 			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-		const float labelScale = 13.0f / ImGui::GetFontSize();
-		float labelW = 0.0f;
-		for (const GraphEditor::Pin& p : m.pins(1))
-			if (p.input && !p.isExec && !p.label.empty())
-				labelW = std::max(labelW, ImGui::CalcTextSize(p.label.c_str()).x * labelScale);
-		editorX = 8.0f + labelW + 6.0f;
+		editorX = GraphEditor::nodeLayout(m, 1).editorX;
 		// Where graph (0,0) lands on screen: the canvas draws from the cursor,
 		// and with no pan and zoom 1 that is the whole transform.
 		originX = ImGui::GetCursorScreenPos().x;
@@ -2048,6 +2620,134 @@ TEST_CASE("ui shot: a pin's dropdown fits inside its node")
 	     << " wide, default is " << int(GraphEditor::kNodeW) << "), slot ends at " << slotRight);
 	CHECK(nodeRight - nodeLeft > int(GraphEditor::kNodeW));
 	CHECK(slotRight < nodeRight - 2);
+}
+
+// ── An Enum pin is a dropdown too ────────────────────────────────────────────
+// Bool/Int/Float/Double/String pins get a default right on the node (the test
+// above); an Enum pin used to fall through pinSupportsInlineDefault to nothing
+// at all — no text box, no combo, just a wire-only slot, so the only way to set
+// one without a wire was to drop a separate "Enum Value" literal node and wire
+// it in. It is a closed, named set exactly like the String-with-choices case,
+// so it gets the same inline combo (drawLiteralNodeBody already draws it for
+// the literal node's OWN body; this is the same list, anchored to a pin).
+TEST_CASE("ui shot: an enum pin becomes a dropdown right on the node")
+{
+	using HE::EnumDef;
+	using HE::EnumEntry;
+	using HE::TypeRegistry;
+	using P = HorizonCode::PinType;
+
+	// The registry is process-global; every path registered here is removed
+	// again so other suites in this binary still see an empty one.
+	struct RegistryCleanup
+	{
+		std::vector<std::string> paths;
+		~RegistryCleanup()
+		{ for (const auto& p : paths) TypeRegistry::instance().removeType(p); }
+	} cleanup;
+
+	const std::string kPresetPath = "Test/HiveQualityPreset.hasset";
+	{
+		EnumDef def;
+		def.name = "HiveQualityPreset"; def.assetPath = kPresetPath;
+		def.entries = { { "Low", 0 }, { "Medium", 1 }, { "High", 2 }, { "Ultra", 3 } };
+		TypeRegistry::instance().registerEnum(def);
+		cleanup.paths.push_back(kPresetPath);
+	}
+
+	constexpr int W = 300, H = 140;
+	Harness harness(W, H);
+
+	// Shaped like an engine call with one Enum parameter (the layout an actual
+	// quality-preset node would have, had the row taken Enum over String) — the
+	// pin mechanics below only look at the TYPE, so this stands in for any node
+	// with an Enum data-in.
+	HorizonCode::Node node;
+	node.type   = HorizonCode::NodeType::EngineCall;
+	node.s      = "test.setPreset";
+	node.hasArg = true;
+	node.params = { { "preset", P::Enum, false, kPresetPath } };
+	const int presetPin = 2;   // [exec in][exec out][preset]
+
+	CHECK(HcEditorUtil::pinSupportsInlineDefault(node, presetPin));
+	const float slotW = HcEditorUtil::pinInlineEditorWidth(node, presetPin);
+	CHECK(slotW > GraphEditor::kPinEditorW);   // a name needs the same room a string does
+
+	const he_ui::Image img = shoot("graph-enum-pin-dropdown", W, H, 3, [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2((float)W, (float)H));
+		ImGui::Begin("##enumpin", nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		ImGui::SetNextItemWidth(slotW);
+		bool committed = false;
+		HcEditorUtil::drawPinDefaultEditor(node, presetPin, committed);
+		ImGui::End();
+	});
+	REQUIRE(img.valid());
+	// Drawn at all (the combo preview, "Low", plus its arrow) — the coarse bar
+	// the rest of this file holds controls to.
+	CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 40);
+
+	// The pin's stored default followed the pin, not whatever it happened to
+	// hold before: type Enum, typeName the PIN's definition (not empty — a
+	// value that forgot which enum it belongs to can't look its name up again),
+	// and the registry's first entry (value 0, "Low") as the seeded default.
+	auto it = node.pinDefaults.find(0);   // data-in 0 = the only data-in
+	REQUIRE(it != node.pinDefaults.end());
+	CHECK(it->second.type == P::Enum);
+	CHECK(it->second.typeName == kPresetPath);
+	CHECK(it->second.i == 0);
+
+	// An Enum pin whose definition asset is gone (renamed out from under it, or
+	// never resolved) still supports the inline slot — it just says so instead
+	// of crashing or silently falling back to a text box the value can never
+	// round-trip through.
+	HorizonCode::Node orphan;
+	orphan.type   = HorizonCode::NodeType::EngineCall;
+	orphan.s      = "test.setPreset";
+	orphan.hasArg = true;
+	orphan.params = { { "preset", P::Enum, false, "Test/Gone.hasset" } };
+	CHECK(HcEditorUtil::pinSupportsInlineDefault(orphan, presetPin));
+	const he_ui::Image img2 = shoot("graph-enum-pin-no-definition", W, H, 3, [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2((float)W, (float)H));
+		ImGui::Begin("##enumpin2", nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		bool committed = false;
+		HcEditorUtil::drawPinDefaultEditor(orphan, presetPin, committed);
+		ImGui::End();
+	});
+	REQUIRE(img2.valid());
+	CHECK(img2.inkedPixels(kBgR, kBgG, kBgB) > 20);   // "(no definition)" still drew something
+
+	// A bit-flags enum (Respond To Report's responses): the pin holds a SET, so
+	// a value no single entry names (Flag | Telemetry) is drawn and kept as it
+	// is, never reset to "(pick)" or to the first entry.
+	REQUIRE(HE::impl::find("Net.AntiCheat.AntiCheatReport.respond") != nullptr);   // registers the enum
+	HorizonCode::Node flagsNode;
+	flagsNode.type   = HorizonCode::NodeType::EngineCall;
+	flagsNode.s      = "Net.AntiCheat.AntiCheatReport.respond";
+	flagsNode.hasArg = true;
+	flagsNode.params = { { "report", P::Int }, { "responses", P::Enum, false, "engine:Net.AntiCheat.AntiCheatResponse" } };
+	HorizonCode::Value set = HorizonCode::Value::ofInt(12);
+	set.type = P::Enum;
+	set.typeName = "engine:Net.AntiCheat.AntiCheatResponse";
+	flagsNode.pinDefaults[1] = set;
+	const he_ui::Image img3 = shoot("graph-enum-flags-pin", W, H, 3, [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2((float)W, (float)H));
+		ImGui::Begin("##flagspin", nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		bool committed = false;
+		HcEditorUtil::drawPinDefaultEditor(flagsNode, 3, committed);
+		ImGui::End();
+	});
+	REQUIRE(img3.valid());
+	CHECK(img3.inkedPixels(kBgR, kBgG, kBgB) > 40);   // "Telemetry | Flag"
+	CHECK(flagsNode.pinDefaults.at(1).i == 12);
 }
 
 // ── Mesh material slots ──────────────────────────────────────────────────────
@@ -3717,4 +4417,186 @@ TEST_CASE("search palette: typing ranks, the arrow walks, Enter picks")
 	picked.clear();
 	for (int i = 0; i < 5; ++i) frame(false);
 	CHECK(picked.empty());
+}
+
+// ── Set Quality Level, Get Quality Level and Switch on Enum on the real canvas ──
+// What a graph author sees for the settings nodes (Engine::Settings::Graphics):
+// the enum pins drawn as enum pins, and a Switch on Enum with one exec out per
+// quality level.
+TEST_CASE("ui shot: the engine-settings nodes on the HorizonCode canvas")
+{
+	constexpr int W = 1180, H = 560;
+	Harness harness(W, H);
+	namespace HC = HorizonCode;
+
+	HC::Graph graph;
+	const auto add = [&](HC::Node n, float x, float y)
+	{
+		n.x = x; n.y = y;
+		return graph.addNode(std::move(n));
+	};
+	const auto call = [&](const char* id, float x, float y)
+	{
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
+		REQUIRE(fn != nullptr);
+		HC::Node n; n.type = HC::NodeType::EngineCall; n.s = id; n.hasArg = fn->isExec;
+		for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
+		return add(std::move(n), x, y);
+	};
+	const auto constEnum = [&](const char* type, int v, float x, float y)
+	{
+		HC::Node n; n.type = HC::NodeType::ConstEnum; n.typeName = type; n.f[0] = float(v);
+		return add(std::move(n), x, y);
+	};
+	const auto base = [&](int id, int which)
+	{
+		const HC::Node* n = graph.findNode(id);
+		const auto sig = HC::signatureOf(*n);
+		const int execOut0 = int(sig.execIns.size());
+		const int dataIn0  = execOut0 + int(sig.execOuts.size());
+		const int dataOut0 = dataIn0 + int(sig.dataIns.size());
+		return which == 0 ? 0 : which == 1 ? execOut0 : which == 2 ? dataIn0 : dataOut0;
+	};
+	const auto exec = [&](int a, int b, int out = 0)
+	{ REQUIRE(graph.connect(a, base(a, 1) + out, b, base(b, 0))); };
+	const auto data = [&](int a, int ai, int b, int bi)
+	{ REQUIRE(graph.connect(a, base(a, 3) + ai, b, base(b, 2) + bi)); };
+
+	HC::Node ev; ev.type = HC::NodeType::Event; ev.s = "Apply";
+	const int evId  = add(std::move(ev), 20.0f, 60.0f);
+	const char* kSetting = "engine:Settings.Graphics.QualitySetting";
+	const char* kLevel   = "engine:Settings.Graphics.QualityLevel";
+	const int set   = call("Settings.Graphics.setLevel", 250.0f, 120.0f);
+	const int what  = constEnum(kSetting, 8, 20.0f, 340.0f);
+	const int lvl   = constEnum(kLevel, 0, 20.0f, 440.0f);
+	const int get   = call("Settings.Graphics.level", 520.0f, 300.0f);
+	const int what2 = constEnum(kSetting, 8, 300.0f, 440.0f);
+	HC::Node swn; swn.type = HC::NodeType::SwitchOnEnum; swn.typeName = kLevel;
+	HE::EnumDef def;
+	REQUIRE(HE::TypeRegistry::instance().getEnum(kLevel, def));
+	for (const auto& e : def.entries) swn.params.push_back({ e.name, HC::PinType::Exec, false, {} });
+	const int sw = add(std::move(swn), 800.0f, 120.0f);
+
+	exec(evId, set);
+	data(what, 0, set, 0);
+	data(lvl, 0, set, 1);
+	data(what2, 0, get, 0);
+	exec(set, sw);
+	data(get, 0, sw, 0);
+
+	GraphEditor::State ge;
+	ge.pan  = ImVec2(0.0f, 0.0f);
+	ge.zoom = 1.0f;
+	int selected = 0;
+	HcGraphHost::Host host;
+	host.graph        = &graph;
+	host.ge           = &ge;
+	host.selectedNode = &selected;
+	host.title        = [](const HC::Node& n) { return HcGraphHost::defaultNodeTitle(n); };
+	GraphEditor::Model m = HcGraphHost::buildModel(host);
+
+	const he_ui::Image img = shoot("hc-engine-settings-nodes", W, H, 4, [&](int)
+	{
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+		ImGui::Begin("##canvas", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+		GraphEditor::draw("##ge", m, ge, ImVec2(float(W), float(H)));
+		ImGui::End();
+	});
+	REQUIRE(img.valid());
+	CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 20000);
+	CHECK(HcGraphHost::defaultNodeTitle(*graph.findNode(set)) == "Set Quality Level");
+	CHECK(HcGraphHost::defaultNodeTitle(*graph.findNode(get)) == "Get Quality Level");
+}
+
+// The same nodes as the author finds them: the add menu, searched for "quality".
+TEST_CASE("ui shot: the add menu finds the engine-settings nodes")
+{
+	constexpr int W = 520, H = 560;
+	Harness harness(W, H);
+	namespace HC = HorizonCode;
+
+	HC::Graph graph;
+	GraphEditor::State ge;
+	int selected = 0;
+	HcGraphHost::Host host;
+	host.graph        = &graph;
+	host.ge           = &ge;
+	host.selectedNode = &selected;
+	host.title        = [](const HC::Node& n) { return HcGraphHost::defaultNodeTitle(n); };
+	// The level script's own categories: the engine API sits under them all.
+	const HcGraphHost::MenuOpts menus = {
+		{ "Flow", "Events", "Reference", "UI", "Literals", "Math", "Logic", "String",
+		  "Array", "Set", "Map", "Debug" }, {}, {}, {} };
+	host.menus = &menus;
+
+	const he_ui::Image img = shoot("hc-add-menu-quality", W, H, 4, [&](int)
+	{
+		ImGui::SetNextWindowPos(ImVec2(10, 10));
+		ImGui::SetNextWindowSize(ImVec2(float(W) - 20.0f, float(H) - 20.0f));
+		ImGui::Begin("##addmenu", nullptr, ImGuiWindowFlags_NoSavedSettings);
+		HcGraphHost::drawAddMenuTail(host, "quality");
+		ImGui::End();
+	});
+	REQUIRE(img.valid());
+	CHECK(img.inkedPixels(kBgR, kBgG, kBgB) > 5000);
+}
+
+// Design B (Thema 360): public engine-API nodes in a graph — slate header, the
+// module's stripe and tag — beside an old engine call for comparison.
+//     HE_UI_DUMP_DIR=<dir> he_tests -tc="ui shot: Design B*"
+TEST_CASE("ui shot: Design B engine nodes carry their module's stripe and tag")
+{
+	namespace HC = HorizonCode;
+	using NT = HC::NodeType;
+	HC::Graph g;
+	const auto engineNode = [&](const char* id, float x, float y) {
+		const HE::impl::ApiFn* fn = HE::impl::find(id);
+		REQUIRE(fn != nullptr);
+		const int n = HcGraphHost::addNode(g, NT::EngineCall, ImVec2(x, y), 0);
+		HC::Node& node = *g.findNode(n);
+		node.s = fn->id; node.hasArg = fn->isExec;
+		for (const auto& p : fn->params)  node.params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn->results) node.results.push_back(HE::impl::toFuncParam(r));
+		return n;
+	};
+	const int ev = HcGraphHost::addNode(g, NT::Event, ImVec2(0, 20), 0);
+	g.findNode(ev)->s = "BeginPlay";
+	const int set = engineNode("Rendering.DLSS.Upscaling.setMode", 200, 20);
+	// A node saved before Thema 360: no row answers its old id any more (the
+	// last old group, hc, moved with queue item 12), so it is built by hand.
+	const int old = HcGraphHost::addNode(g, NT::EngineCall, ImVec2(470, 20), 0);
+	g.findNode(old)->s = "hc.watch";
+	g.findNode(old)->hasArg = true;
+	engineNode("World.Transform.forward", 200, 150);
+	engineNode("World.Entity.findByName", 470, 150);
+	CHECK(g.connect(ev, HcGraphHost::pinRanges(*g.findNode(ev)).execOut0,
+	                set, HcGraphHost::pinRanges(*g.findNode(set)).execIn0));
+	CHECK(g.connect(set, HcGraphHost::pinRanges(*g.findNode(set)).execOut0,
+	                old, HcGraphHost::pinRanges(*g.findNode(old)).execIn0));
+
+	const int w = 760, h = 260;
+	Harness harness(w, h);
+	GraphEditor::State ge;
+	ge.pan = ImVec2(20.0f, 20.0f);
+	int selected = 0;
+	HcGraphHost::Host host;
+	host.graph = &g; host.ge = &ge; host.selectedNode = &selected;
+	host.title = [](const HC::Node& n) { return HcGraphHost::defaultNodeTitle(n); };
+	host.onEdit = [](bool) {};
+	GraphEditor::Model m = HcGraphHost::buildModel(host);
+	REQUIRE(m.headerStripe);
+	CHECK(m.headerStripe(set) != 0);
+	CHECK(m.headerStripe(old) == 0);
+	CHECK(m.headerTag(set) == "RND");
+	const he_ui::Image img = shoot("hc_design_b", w, h, 4, [&](int) {
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2(float(w), float(h)));
+		ImGui::Begin("graph", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+		             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		GraphEditor::draw("designb", m, ge, ImGui::GetContentRegionAvail());
+		ImGui::End();
+	});
+	CHECK(img.valid());
 }

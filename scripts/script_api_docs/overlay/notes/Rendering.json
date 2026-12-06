@@ -1,0 +1,55 @@
+{
+  "_comment": "Hand-written additions per row id of Rendering, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Rendering.Camera.setPosition": {
+    "note": "Relative to the camera's parent. While a rig drives the camera it lasts one frame."
+  },
+  "Rendering.Camera.setRotation": {
+    "note": "While a rig drives the camera it lasts one frame."
+  },
+  "Rendering.Camera.setRigTarget": {
+    "note": "An invalid Entity means the possessed character again."
+  },
+  "Rendering.Camera.setArmLength": {
+    "note": "Not clamped: a negative length puts the camera in front of the target."
+  },
+  "Rendering.Camera.addYawPitch": {
+    "note": "A default rig limits the pitch to −80° … 75°. The yaw is not wrapped: it runs past 360."
+  },
+  "Rendering.Camera.setLagSpeeds": {
+    "note": "Negative speeds become 0."
+  },
+  "Rendering.Camera.playShake": {
+    "note": "An invalid <code>CameraShake</code> without a rig. The shake is written into the camera's transform, so <code>position</code> jitters while it runs and returns to the unshaken pose afterwards."
+  },
+  "Rendering.Camera.kickFov": {
+    "note": "Added on top of the field of view; <code>fov</code> does not include it.",
+    "examples": {
+      "file": "sprint_fov",
+      "lua": "local M = {}\nlocal Camera = Engine.Rendering.Camera\n\n-- \"Sprint\" is a button action. The kick widens the view for a moment and\n-- falls back by itself; fov() keeps answering the authored value.\nfunction M.onInputPressed(self, player, action)\n    if action == \"Sprint\" then\n        Camera.kickFov(8, 0.15, 0.6, 0.4)   -- degrees, attack, hold, decay\n        Camera.setLagEnabled(true)          -- the camera trails a little\n    end\nend\n\nfunction M.onInputReleased(self, player, action)\n    if action == \"Sprint\" then Camera.setLagEnabled(false) end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nCamera = Engine.Rendering.Camera\n\nclass SprintFov(Engine.Scripting.Behavior):\n    # \"Sprint\" is a button action. The kick widens the view for a moment and\n    # falls back by itself; fov() keeps answering the authored value.\n    def onInputPressed(self, player, action):\n        if action == \"Sprint\":\n            Camera.kickFov(8, 0.15, 0.6, 0.4)   # degrees, attack, hold, decay\n            Camera.setLagEnabled(True)          # the camera trails a little\n\n    def onInputReleased(self, player, action):\n        if action == \"Sprint\":\n            Camera.setLagEnabled(False)\n"
+    }
+  },
+  "Rendering.Camera.blendTo": {
+    "note": "The new camera is Main at once."
+  },
+  "Rendering.Material.setParam": {
+    "note": "Every entity with the same material changes too (see the <a href=\"#Rendering-Material\">submodule notes</a>)."
+  },
+  "Rendering.Effects.ParticleEmitter.play": {
+    "note": "Also on an emitter that is still running: its one-shot count starts again."
+  },
+  "Rendering.Effects.ParticleEmitter.stop": {
+    "note": "<code>isPlaying</code> stays <code>true</code> until the last particle already out has died."
+  },
+  "Rendering.Effects.ParticleEmitter.burst": {
+    "note": "Emits at the emitter's current world position. Also restarts a stopped or finished emitter. 0 for a count of 0 or below.",
+    "examples": {
+      "file": "impact",
+      "lua": "local M = {}\n\n-- On a crate with a Particle System whose graph does not loop (sparks):\n-- a real knock fires a handful of sparks and gives the camera a short jolt.\nfunction M.onCollisionEnter(self, other, contact)\n    if contact.impulse < 2 then return end   -- N·s; a crate settling is no knock\n    local made = self.entity:particleEmitter():burst(24)\n    if made > 0 then\n        Engine.Rendering.Camera.playShake(Engine.Rendering.Camera.ShakePreset.Small)\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass Impact(Engine.Scripting.Behavior):\n    # On a crate with a Particle System whose graph does not loop (sparks):\n    # a real knock fires a handful of sparks and gives the camera a short jolt.\n    def onCollisionEnter(self, other, contact):\n        if contact[\"impulse\"] < 2:   # N·s; a crate settling is no knock\n            return\n        made = self.entity.particleEmitter().burst(24)\n        if made > 0:\n            Engine.Rendering.Camera.playShake(Engine.Rendering.Camera.ShakePreset.Small)\n"
+    }
+  },
+  "Rendering.Effects.ParticleEmitter.isPlaying": {
+    "note": "<code>false</code> without a Particle System."
+  }
+}

@@ -3,6 +3,7 @@
 #include "RenderObject.h"
 #include "CommandBuffer.h"
 #include "GiLandscape.h"
+#include "FogVolume.h"            // FogVolumeData (Thema 225)
 #include <Renderer/UIRenderObject.h>
 #include <ParticleGraph/ParticleGraph.h>
 #include <Math/Math.h>
@@ -11,6 +12,12 @@
 #include <memory>
 #include <vector>
 #include <cstdint>
+
+// Sentinel GiHeightfield::key for the tile landscape's GI clipmap (RenderExtractor::
+// extractLandscapeGiHeightfield) — never a real entt entity id, so a backend can tell "this is the
+// 100 km tile landscape's heightfield" apart from a single TerrainComponent's (whose key is its
+// entity id) without a second copy of the magic number.
+inline constexpr uint64_t kLandscapeGiHeightfieldKey = ~0ull;
 
 // The height field a landscape was built from, shared with the terrain component (no copy
 // per frame). `version` changes when it is rebuilt; the backends re-upload only then.
@@ -50,6 +57,10 @@ struct CameraData {
 // fog gate on every backend is therefore density > 0, never wet.
 struct UnderwaterCameraData {
     bool  wet         = false;  // a water surface covers the camera's XZ, AND camera.y is between that body's bed and its surface level (inclusive) — not above the surface, not under the bed
+    // Which body of water the camera is in (the Surface's terrain entity and body id): the water material shows its underside
+    // only to a camera in ITS body (RenderExtractor sets the material's Flow knob per surface). Meaningful only if wet.
+    uint32_t terrainEntity = 0xFFFFFFFFu;
+    uint16_t bodyId = 0;
     float surfaceY    = 0.0f;   // world Y of that surface (the flat body level the material shades waves on top of; meaningful only if wet)
     float signedDepth = 0.0f;   // surfaceY - camera.y: > 0 means the camera is below the surface. 0 when !wet.
     glm::vec3 tintColor { 0.045f, 0.20f, 0.22f };   // resolved shallow→deep blend; meaningful only if density > 0
@@ -219,6 +230,29 @@ struct RibbonBatch {
     uint32_t              entityId = 0;
     HE::AABB              worldBounds;
 };
+
+// Particle bands: a Streak/Puff emitter (ParticleEmitterConfig::billboard) is a
+// RibbonBatch of world-space quads, one per particle (RenderExtractor), so it is
+// drawn through the trails' path above, one draw per emitter on every backend.
+// The vertex has no colour, so the UV carries the particle: the quad's own UV is
+// fract(uv), the particle's alpha over life floor(uv.y) / kParticleBandLevels, and
+// a fixed per-particle seed floor(uv.x) / kParticleBandLevels. A band material
+// reads them through the Particle material node; its colour is its own.
+inline constexpr float kParticleBandLevels = HE::kParticleBandLevels;   // ParticleGraph.h
+
+inline int particleBandLevel(float v01)
+{
+    const int l = static_cast<int>(v01 * kParticleBandLevels + 0.5f);
+    return l < 0 ? 0 : l > static_cast<int>(kParticleBandLevels) ? static_cast<int>(kParticleBandLevels) : l;
+}
+
+// The UV of the band vertex at (u, v) of a particle's quad, u and v in 0..1. The
+// 0.001 margins keep fract() from wrapping at a corner after interpolation.
+inline glm::vec2 particleBandUv(float seed01, float alpha01, float u, float v)
+{
+    return { static_cast<float>(particleBandLevel(seed01))  + 0.001f + 0.998f * u,
+             static_cast<float>(particleBandLevel(alpha01)) + 0.001f + 0.998f * v };
+}
 
 // Move a ribbon's WORLD-space positions onto their own centre and return that
 // centre — the translation the caller then draws them with as the model matrix.
@@ -508,11 +542,25 @@ public:
     CameraData                camera;
     ShadowData                shadow;
     UnderwaterCameraData      underwaterCamera;
+    // Volumetric fog (Thema 225): filled by HE::ExtractFogVolumeData
+    // (RenderExtractor.h), not yet called from extract() — no backend reads this
+    // until plan step 3+. enabled stays false until then regardless of scene state.
+    HE::FogVolumeData         fogVolume;
 
     // Direction *toward* the sun (normalized), set by the extractor: from the
     // first directional light, or driven by the day-night cycle when enabled.
     // Backends use it for the procedural sky + image-based ambient.
     glm::vec3 sunDirection = glm::vec3(0.45f, 0.80f, 0.55f);
+    // The world's floating origin (HorizonWorld::origin): every position in here is relative to it. For the materials' absolute
+    // World Position (MaterialShaderLibrary::Lighting::worldOrigin).
+    glm::dvec3 worldOrigin{ 0.0 };
+    // The entry of `landscapes` that is the tile landscape's ground (RenderExtractor), -1 = none: what a backend gives the
+    // instance it makes of the GI height clipmap, so a ray's hit on the ground is coloured like one on a landscape chunk.
+    int32_t tileLandscapeIndex = -1;
+    // The material a backend draws the tile landscape's ground with, when it is not the one LandscapeRenderFrame::materialId names
+    // (RenderExtractor's tileGroundMaterial: the landscape's material with its virtual-texture read evaluated in place and the
+    // entity's parameter overrides in it). Null: the frame's own.
+    HE::UUID tileLandscapeMaterial{};
 
     // Flat ambient fill added to every lit surface, set by the extractor. A weak
     // floor is always present (so the scene is never fully black); under heavy
