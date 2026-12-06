@@ -12,6 +12,7 @@
 #include <ContentManager/ContentManager.h>
 #include <Diagnostics/Log.h>
 #include <MaterialGraph/AutoLandscapeMaterial.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
 #include <Renderer/IRenderer.h>
@@ -212,6 +213,10 @@ namespace HE::landscape
         const int group = mixed ? std::clamp(tc->baseGroup, 0, kAutoLandscapeGroupCount - 1) : autoLandscapeGroupOfMaterial(baseId);
         if (group < 0) return fail("the landscape material is not an Auto Landscape material");
         m_group = group;
+        // A material built with seasons (landscape_tex_gen --material --seasons, Thema 330 step 5) reads its arrays in season
+        // blocks: the views must be the same graph, or they divide the depth by four and read the wrong slices.
+        const MaterialAsset* baseMat = m_cm.getMaterial(baseId);
+        const bool seasons = !mixed && baseMat && baseMat->nodeGraphJson.find(kSeasonFunctionPath) != std::string::npos;
 
         // The three views, with this landscape's parameters.
         MaterialGraph graphs[3];
@@ -220,7 +225,8 @@ namespace HE::landscape
         {
             // RVT 2.0: the pages are painted from the material's own Write inputs (the baked base); what sits after the Read
             // node is the consumer's. The same Lit graph the shipped material is made of, cut by the engine.
-            AutoLandscapeGraph lit = buildAutoLandscapeGraph(AutoLandscapeView::Lit, static_cast<AutoLandscapeGroupId>(group), mixed);
+            AutoLandscapeGraph lit = buildAutoLandscapeGraph(AutoLandscapeView::Lit, static_cast<AutoLandscapeGroupId>(group), mixed,
+                                                             false, seasons);
             applyInstanceOverrides(lit.graph, names, data, overridden, swNames, swValues);
             const MatRvtSplit split = matSplitRvt(lit.graph);
             MatRvtLayerViews lv = matRvtLayerViews(split, kAutoLandscapeRvtName);
@@ -237,7 +243,7 @@ namespace HE::landscape
             const AutoLandscapeView views[3] = { AutoLandscapeView::BaseColor, AutoLandscapeView::Normal, AutoLandscapeView::Surface };
             for (int v = 0; v < 3; ++v)
             {
-                AutoLandscapeGraph built = buildAutoLandscapeGraph(views[v], static_cast<AutoLandscapeGroupId>(group), mixed);
+                AutoLandscapeGraph built = buildAutoLandscapeGraph(views[v], static_cast<AutoLandscapeGroupId>(group), mixed, false, seasons);
                 applyInstanceOverrides(built.graph, names, data, overridden, swNames, swValues);
                 graphs[v] = std::move(built.graph);
             }

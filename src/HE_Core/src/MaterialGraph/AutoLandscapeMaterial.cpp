@@ -204,12 +204,19 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     const int groups = w.constF(static_cast<float>(mixed ? kAutoLandscapeMixDepth
                                                          : (seasonal ? seasonLayout.blocks : kAutoLandscapeRoleCount)), 2);
     // MF_Season, read once: Season A (pin 1) and Season B (pin 2) are 0..3, Blend (pin 3) goes from A to B.
-    int seasonCall = -1, seasonOn = -1;
+    // Which of the two a place shows: B where Blend is above a world noise (patches of 9 m, spread over 0..1), else A.
+    // ONE read per variant, no second set of taps and no branch: a fade spreads the next season over the ground in
+    // patches (like leaves falling or snow melting) instead of cross-fading two photographs, and outside a fade
+    // (Blend 0) every place reads A. Summer therefore costs the slice arithmetic and nothing else.
+    int seasonCall = -1, seasonPick = -1;
     if (seasonal)
     {
         seasonCall = w.node(T::FunctionCall, 2);
         r.graph.findNode(seasonCall)->s = kSeasonFunctionPath;
-        seasonOn = w.op(T::Greater, 2, { { seasonCall, 3 }, { w.constF(0.0f, 2) } });   // between two seasons: B is read
+        const int n  = w.op(T::Saturate, 2, { { w.op(T::Multiply, 2, { { w.op(T::Subtract, 2, { { worldFbm(9.0f) }, { w.constF(0.3f, 2) } }) },
+                                                                     { w.constF(2.5f, 2) } }) } });
+        const int nc = w.op(T::Add, 2, { { w.op(T::Multiply, 2, { { n }, { w.constF(0.998f, 2) } }) }, { w.constF(0.001f, 2) } });
+        seasonPick = w.op(T::Greater, 2, { { seasonCall, 3 }, { nc } });   // 0 at Blend 0, 1 at Blend 1
     }
     // Which two groups a fragment mixes, and A's weight in the pair (mix material only).
     int pick = -1, pickMix = -1, four = -1;   // pick: pins 0 (A), 1 (B), 2 (Mix)
@@ -278,21 +285,8 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
                 }
                 return sum;
             };
-            const LayerReads a = layerAt(blockOf(1), uv, seed, variant);
-            LayerReads bR = layerAt(blockOf(2), uv, seed, variant);
-            {   // outside a fade Blend is 0: B is not read at all (an If's sides are emitted in its branch)
-                const int zeroC = w.node(T::ConstColor, 2);
-                { MatGraphNode* c = r.graph.findNode(zeroC); c->p[0] = c->p[1] = c->p[2] = 0.0f; }
-                bR.albedo = w.op(T::If, 2, { { seasonOn }, { bR.albedo }, { zeroC } });
-                bR.normal = w.op(T::If, 2, { { seasonOn }, { bR.normal }, { zeroC } });
-                bR.mask   = w.op(T::If, 2, { { seasonOn }, { bR.mask },   { zeroC } });
-            }
-            LayerReads lr;
-            lr.albedo = w.op(T::Lerp, 2, { { a.albedo }, { bR.albedo }, { seasonCall, 3 } });
-            lr.normal = w.op(T::Lerp, 2, { { a.normal }, { bR.normal }, { seasonCall, 3 } });
-            lr.mask   = w.op(T::Lerp, 2, { { a.mask },   { bR.mask },   { seasonCall, 3 } });
-            lr.height = w.op(T::SplitRGBA, 2, { { lr.mask } });
-            return lr;
+            const int slice = w.op(T::Lerp, 2, { { blockOf(1) }, { blockOf(2) }, { seasonPick } });
+            return layerAt(slice, uv, seed, variant);
         }
         if (!mixed) return layerAt(role, uv, seed, variant);
         // Two groups' slices on the same hex grid, blended by A's weight: only the slice differs, so
