@@ -3040,6 +3040,73 @@ TEST_CASE("World Position reaches a texture and a noise in two parts, and anythi
 	CHECK(pg.find("layout(location = 5) flat in vec3 vWorldHi;") != std::string::npos);
 }
 
+TEST_CASE("Fract, Checker and Sine take a World Position in two parts; without one their text is unchanged (Thema 357)")
+{
+	// The three were left reading the rounded sum: a checker or a stripe pattern laid over the world grained
+	// next to the camera 45 km out, like the textures did. Whole squares / periods of the large part fall away.
+	MaterialGraph g;
+	const int out   = g.addNode(MatNodeType::Output);
+	const int wp    = g.addNode(MatNodeType::WorldPos);
+	const int split = g.addNode(MatNodeType::SplitRGBA);
+	const int xz    = g.addNode(MatNodeType::CombineRGBA);
+	const int tile  = g.addNode(MatNodeType::ConstFloat);
+	g.findNode(tile)->p[0] = 2.0f;
+	const int uv    = g.addNode(MatNodeType::Divide);
+	const int fr    = g.addNode(MatNodeType::Fract);
+	const int chk   = g.addNode(MatNodeType::Checker);
+	const int sn    = g.addNode(MatNodeType::Sine);
+	CHECK(g.connect(wp, 0, split, 0));
+	CHECK(g.connect(split, 0, xz, 0));
+	CHECK(g.connect(split, 2, xz, 1));
+	CHECK(g.connect(xz, 0, uv, 0));
+	CHECK(g.connect(tile, 0, uv, 1));
+	CHECK(g.connect(uv, 0, fr, 0));
+	CHECK(g.connect(uv, 0, chk, 0));
+	CHECK(g.connect(uv, 0, sn, 0));
+	CHECK(g.connect(fr, 0, out, 0));    // BaseColor
+	CHECK(g.connect(chk, 0, out, 3));   // Roughness
+	CHECK(g.connect(sn, 0, out, 4));    // Emissive
+	const std::string glsl = HE::generateFragmentGlsl(g);
+	CHECK(glsl.find(" = fract(n") != std::string::npos);           // Fract: the small part ...
+	CHECK(glsl.find(" + fract(((") != std::string::npos);          // ... plus the origin's fraction only
+	CHECK(glsl.find(" + mod((") != std::string::npos);             // Sine: the origin's rest of a period ...
+	CHECK(glsl.find(", 6.283185307));") != std::string::npos);     // ... of 2 pi
+	CHECK(glsl.find(".x)) + floor(") != std::string::npos);        // Checker: the origin's fraction of a square ...
+	CHECK(glsl.find(".y), 2.0);") != std::string::npos);           // ... and its whole squares counted on their own
+	CHECK(glsl.find(" + heOrg)") == std::string::npos);            // nobody here reads the rounded sum
+
+	// The same three without a position: the text every baked material has.
+	MaterialGraph plain;
+	const int pout = plain.addNode(MatNodeType::Output);
+	const int pfr  = plain.addNode(MatNodeType::Fract);
+	const int pchk = plain.addNode(MatNodeType::Checker);
+	const int psn  = plain.addNode(MatNodeType::Sine);
+	const int puv  = plain.addNode(MatNodeType::UV);
+	CHECK(plain.connect(puv, 0, pfr, 0));
+	CHECK(plain.connect(puv, 0, psn, 0));
+	CHECK(plain.connect(pfr, 0, pout, 0));
+	CHECK(plain.connect(pchk, 0, pout, 3));
+	CHECK(plain.connect(psn, 0, pout, 4));
+	const std::string pg = HE::generateFragmentGlsl(plain);
+	CHECK(pg.find("mod(floor(vUV.x * ") != std::string::npos);
+	CHECK(pg.find(" + fract(") == std::string::npos);
+	CHECK(pg.find(" + mod(") == std::string::npos);
+	CHECK(pg.find("heOrgS") == std::string::npos);
+
+#if defined(HE_TESTS_HAVE_SHADERC)
+	// The two-part forms are valid on every shading language the backends take.
+	using B = HE::MaterialShaderLibrary::Backend;
+	HE::MaterialShaderLibrary lib;
+	const std::string full = HE::generateFragment(g).glsl;
+	const uint64_t hash = std::hash<std::string>{}(full);
+	for (B be : { B::Metal, B::HLSL, B::GLSL410 })
+	{
+		const auto& r = lib.fragment(hash ^ static_cast<uint64_t>(be), full, be);
+		CHECK_MESSAGE(r.ok, "backend ", static_cast<int>(be), ": ", r.log);
+	}
+#endif
+}
+
 TEST_CASE("Fbm p[0] = 1 hashes on integers; the default keeps the float hash")
 {
 	// Thema 158 Schritt 8: heHash21 loses its fraction bits at world-space
