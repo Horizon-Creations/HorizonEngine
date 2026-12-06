@@ -857,6 +857,7 @@ public:
     // A bordered text field is the standard look for one, so this is arguably
     // the type that needed it most.
     bool hasSurfaceStyle() const override { return true; }
+    bool hasMaterialSlot() const override { return true; }   // the field's background
     UIWidgetType type() const override { return UIWidgetType::TextInput; }
     const char*  typeName() const override { return "TextInput"; }
     bool interactive() const override { return true; }
@@ -969,6 +970,7 @@ public:
     UIComboBox() { sizeX = 220.0f; sizeY = 32.0f; cornerRadius = glm::vec4(4.0f); }
     // The closed box is the surface; the open list draws over it.
     bool hasSurfaceStyle() const override { return true; }
+    bool hasMaterialSlot() const override { return true; }   // the closed box
     UIWidgetType type() const override { return UIWidgetType::ComboBox; }
     const char*  typeName() const override { return "ComboBox"; }
     bool interactive() const override { return true; }
@@ -1340,6 +1342,7 @@ public:
     // No surface either: the card is the manager's, and a gradient or a
     // shadow set here would land nowhere.
     bool hasSurfaceStyle() const override { return false; }
+    bool hasMaterialSlot() const override { return false; }   // …and so would a material
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIContextMenu>(*this); }
     void applyAutoSize(float, float = 1.0f) override {}
@@ -1372,6 +1375,7 @@ public:
     std::string shown;         // transient: the binding's name, set by the manager
 
     UIInputGlyph() { sizeX = 34.0f; sizeY = 30.0f; hitTestable = false; }
+    bool hasMaterialSlot() const override { return true; }   // the key cap
     UIWidgetType type() const override { return UIWidgetType::InputGlyph; }
     const char*  typeName() const override { return "InputGlyph"; }
     std::unique_ptr<UIElement> clone() const override
@@ -1439,6 +1443,7 @@ public:
     bool      vertical = false;
 
     UISeparator() { sizeX = 200.0f; sizeY = 8.0f; hitTestable = false; }
+    bool hasMaterialSlot() const override { return true; }   // the line
     UIWidgetType type() const override { return UIWidgetType::Separator; }
     const char*  typeName() const override { return "Separator"; }
     std::unique_ptr<UIElement> clone() const override
@@ -1479,6 +1484,7 @@ public:
     std::vector<Message> shown;
 
     UIToast() { sizeX = 320.0f; sizeY = 44.0f; hitTestable = false; }
+    bool hasMaterialSlot() const override { return true; }   // each message's box
     UIWidgetType type() const override { return UIWidgetType::Toast; }
     const char*  typeName() const override { return "Toast"; }
     std::unique_ptr<UIElement> clone() const override
@@ -1637,6 +1643,7 @@ public:
     bool interactive() const override { return true; }
     // A list has a background, a border and a rounding like any other panel.
     bool hasSurfaceStyle() const override { return true; }
+    bool hasMaterialSlot() const override { return true; }   // that background
     // Rows come from the template, so a drop into the designer would create an
     // element the next frame throws away. Saying no here is what says that.
     bool acceptsChildren() const override { return false; }
@@ -2056,6 +2063,7 @@ public:
     const char*  typeName() const override { return "Accordion"; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIAccordion>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background behind the sections
 
     bool acceptsChildren() const override { return true; }
     bool laysOutChildren() const override { return true; }
@@ -2189,6 +2197,7 @@ public:
     bool hasSurfaceStyle() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIDatePicker>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
@@ -2315,6 +2324,7 @@ public:
     bool hasSurfaceStyle() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIColorPicker>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
@@ -2382,6 +2392,7 @@ public:
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIRadioButton>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the ring, as the check box's field
 
     void applyAutoSize(float resolvedWidth, float fontScale = 1.0f) override;
     int  autoSizedAxes() const override
@@ -2542,6 +2553,7 @@ public:
     const char*  typeName() const override { return "TreeView"; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UITreeView>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background
     bool interactive() const override { return true; }
     bool hasSurfaceStyle() const override { return true; }
 

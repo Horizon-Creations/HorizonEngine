@@ -20413,6 +20413,38 @@ TEST_CASE("Click: an OnClicked that creates a widget leaves the clicked one rele
     CHECK(created == 2);
 }
 
+// The slot and the drawing cannot disagree: a type that offers a material puts
+// it on exactly one quad, and a type that offers none draws none with it — a
+// slot nothing reads is a control that does nothing.
+TEST_CASE("Material slot: every type that offers one draws it on one quad, every other on none")
+{
+    const HE::UUID mat{ 3, 5 };
+    int withSlot = 0;
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+    {
+        CAPTURE(std::string(HE::uiWidgetTypeName(t)));
+        auto e = HE::makeUIElement(t);
+        REQUIRE(e);
+        if (auto* toast = dynamic_cast<HE::UIToast*>(e.get())) toast->show("hi");   // draws nothing while silent
+        int n = 0;
+        std::size_t quads[2] = { 0, 0 };
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            std::vector<UIRenderObject> out;
+            e->render({ 0.0f, 0.0f, 200.0f, 120.0f }, HE::UIElementRenderState{}, pass ? mat : HE::UUID{}, 1.0f, out);
+            quads[pass] = out.size();
+            for (const UIRenderObject& o : out) if (o.materialAssetId == mat) ++n;
+        }
+        CHECK(n == (e->hasMaterialSlot() ? 1 : 0));
+        CHECK(quads[0] == quads[1]);   // a material adds no quad
+        withSlot += e->hasMaterialSlot() ? 1 : 0;
+    }
+    // Panel, Image, Button, CheckBox, Slider, ProgressBar, TextInput, ComboBox,
+    // RadioButton, ListView, TreeView, Accordion, DatePicker, ColorPicker,
+    // Separator, Toast, InputGlyph.
+    CHECK(withSlot == 17);
+}
+
 // Thema 342: the material slot beyond Panel/Image/Button. Each of these draws
 // several quads, so the material goes on exactly ONE of them — the part that
 // carries the picture — and an element without a material draws what it drew.

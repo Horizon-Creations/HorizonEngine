@@ -988,11 +988,10 @@ public:
     // anything else in "Schicht 0" (docs/he-apps-plan.md D5) are applied to.
     //
     // Its own question, deliberately not `hasMaterialSlot()`: that one answers
-    // "may a custom shader be put here", and the two sets are NOT the same.
-    // A ProgressBar, a TextInput and a ComboBox all draw a proper background and
-    // take no material; gating the style properties on the material slot offered
-    // them to three types and quietly withheld them from three others that would
-    // have worked. Two filters that can disagree is one filter too many.
+    // "may a custom shader be put here", and the two sets are NOT the same: a
+    // CheckBox, a Slider and a Separator take a material on a PART and have no
+    // surface, and a TabBox has a surface and no material. Two filters that can
+    // disagree is one filter too many.
     //
     // False for Text (glyphs, no surface), CheckBox and Slider (their first quad
     // is a PART — the box, the groove — not the element's rect), and for the

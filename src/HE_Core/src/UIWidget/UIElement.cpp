@@ -2250,11 +2250,11 @@ bool UITextInput::applyStep(int dir)
 // ── TextInput ────────────────────────────────────────────────────────────────
 
 void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                         const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                         const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     glm::vec4 bg = backColor;
     if (st.focused) bg = glm::vec4(glm::min(glm::vec3(backColor) + 0.06f, glm::vec3(1.0f)), backColor.a);
-    quad(out, px.x, px.y, px.w, px.h, bg, {}, 0.0f);   // radius is stamped (authored)
+    quad(out, px.x, px.y, px.w, px.h, bg, mat, 0.0f);   // radius is stamped (authored)
     // No border of its own any more. This type used to draw four blue edge
     // quads, from before the manager drew a focus ring for EVERY element type —
     // and two rings around one field is not twice as clear, it is a field with
@@ -2694,10 +2694,10 @@ void UIComboBox::applyAutoSize(float resolvedWidth, float fontScale)
 }
 
 void UIComboBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                        const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                        const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     glm::vec4 bg = st.hovered ? highlightColor : backColor;
-    quad(out, px.x, px.y, px.w, px.h, bg, {}, 0.0f);   // radius is stamped (authored)
+    quad(out, px.x, px.y, px.w, px.h, bg, mat, 0.0f);   // radius is stamped (authored)
     // The inset follows the ROUNDING, not a fixed number: on a pill-shaped combo
     // a fixed 6 puts the first letters out over the curve.
     const float pad = contentInset(cornerRadius.x * pxScaleY, std::min(px.w, px.h));
@@ -2739,12 +2739,12 @@ void UIPanel::writeJson(nlohmann::json& j) const { j["color"] = colJson(color); 
 void UIPanel::readJson(const nlohmann::json& j)  { color = colFrom(j.value("color", nlohmann::json()), color); }
 
 void UISeparator::render(const UIWidgetRect& px, const UIElementRenderState&,
-                         const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                         const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     const float th = thickness * pxScaleY;
     if (th <= 0.0f) return;
-    if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, {}, 0.0f);
-    else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, {}, 0.0f);
+    if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, mat, 0.0f);
+    else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, mat, 0.0f);
 }
 
 void UIToast::show(std::string text)
@@ -2773,7 +2773,7 @@ void UIToast::advance(float dt)
 }
 
 void UIToast::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                     const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                     const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     const float life = duration + 2.0f * fade;
     const float step = (px.h + spacing * pxScaleY) * (stackUp ? -1.0f : 1.0f);
@@ -2784,7 +2784,7 @@ void UIToast::render(const UIWidgetRect& px, const UIElementRenderState& st,
         const float y = px.y + m.row * step;
         glm::vec4 bg = color;     bg.a *= a;
         glm::vec4 fg = textColor; fg.a *= a;
-        quad(out, px.x, y, px.w, px.h, bg, {}, roundedR(px.w, px.h, 8.0f * pxScaleY));
+        quad(out, px.x, y, px.w, px.h, bg, mat, roundedR(px.w, px.h, 8.0f * pxScaleY));
         emitText(*this, m.text, { px.x, y }, { px.w, px.h },
                  st.fontPx(fontSize, pxScaleY), fg, /*centerH=*/true, out);
     }
@@ -2838,9 +2838,9 @@ void UIInputGlyph::applyAutoSize(float, float fontScale)
 }
 
 void UIInputGlyph::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                          const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                          const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
-    quad(out, px.x, px.y, px.w, px.h, color, {}, roundedR(px.w, px.h, 6.0f * pxScaleY));
+    quad(out, px.x, px.y, px.w, px.h, color, mat, roundedR(px.w, px.h, 6.0f * pxScaleY));
     emitText(*this, label(), { px.x, px.y }, { px.w, px.h },
              st.fontPx(fontSize, pxScaleY), textColor, /*centerH=*/true, out);
 }
@@ -4201,12 +4201,12 @@ const UIPropTable& UIDatePicker::propTable() const
 }
 
 void UIDatePicker::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                          const HE::UUID&, float pxScaleY,
+                          const HE::UUID& mat, float pxScaleY,
                           std::vector<UIRenderObject>& out) const
 {
     // The full-rect background FIRST: that is the quad the border, the rounding
     // and the gradient are stamped onto (WidgetManager::extract).
-    quad(out, px.x, px.y, px.w, px.h, backColor);
+    quad(out, px.x, px.y, px.w, px.h, backColor, mat);
 
     const Layout L = layoutIn(px);
     const float sizePx = st.fontPx(fontSize, pxScaleY);
@@ -4478,10 +4478,10 @@ const UIPropTable& UIColorPicker::propTable() const
 }
 
 void UIColorPicker::render(const UIWidgetRect& px, const UIElementRenderState&,
-                           const HE::UUID&, float pxScaleY,
+                           const HE::UUID& mat, float pxScaleY,
                            std::vector<UIRenderObject>& out) const
 {
-    quad(out, px.x, px.y, px.w, px.h, backColor);
+    quad(out, px.x, px.y, px.w, px.h, backColor, mat);
 
     // The strips are lengths across the element, so they take the same factor
     // the font does — one number, because a strip that is wide on one axis and
@@ -4587,7 +4587,7 @@ void UIRadioButton::applyAutoSize(float resolvedWidth, float fontScale)
 }
 
 void UIRadioButton::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                           const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                           const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     // A ring with a dot in it: the box drawn fully round, and the mark drawn
     // fully round inside it. Round is the whole picture — a square radio button
@@ -4598,7 +4598,7 @@ void UIRadioButton::render(const UIWidgetRect& px, const UIElementRenderState& s
     const float by  = px.y + (px.h - box) * 0.5f;
     const glm::vec4 bcHover = glm::vec4(glm::vec3(boxColor) * 1.3f, boxColor.a);
     const glm::vec4 bc = glm::mix(boxColor, bcHover, st.hoverAmount());
-    quad(out, px.x, by, box, box, bc, {}, box * 0.5f);
+    quad(out, px.x, by, box, box, bc, mat, box * 0.5f);
     if (checked)
     {
         // A dot rather than a filled circle: the ring stays visible around it,
