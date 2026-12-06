@@ -47,6 +47,7 @@ add_library(HorizonCore SHARED
 	src/MaterialGraph/AutoLandscapeMaterial.cpp
 	src/MaterialGraph/WeatherMaterialFunctions.cpp
 	src/MaterialGraph/ProceduralSurfaceFunctions.cpp
+	src/MaterialGraph/UIEffectMaterials.cpp
 	src/Trails/TrailField.cpp
 	src/Trails/TrailClipmap.cpp
 	src/ParticleGraph/ParticleGraph.cpp

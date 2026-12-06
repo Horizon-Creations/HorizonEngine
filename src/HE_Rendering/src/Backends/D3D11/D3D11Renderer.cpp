@@ -70,6 +70,7 @@
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
 #include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale
+#include "Backends/D3D_Shared/UIMaterialD3D.h"    // a material on a UI quad, shared with D3D12 (Thema 342)
 #include "Backends/D3D11/D3D11MaterialBindings.h" // A4: heLandscapeWeights t14/s0 per draw, shared with he_tests (Thema 57)
 #include "Backends/D3D11/D3D11Landscape.h"        // the world-scale landscape (Thema 326)
 #include <SDL3/SDL.h>
@@ -1523,6 +1524,22 @@ struct D3D11RendererImpl
     bool m_matReady      = false; // true once createMaterialResources() succeeded
     bool m_matHlslLogged = false; // one-time dump of generated HLSL for HW verify
     // createMaterialResources() + GetOrBuildMaterialShaders() are defined inline below.
+
+    // A material on a UI quad (renderUIPass, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex.
+    // Keyed by fragment hash; a null vs is a cached failure and the quad draws plain.
+    struct UIMatShaders { ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; };
+    std::unordered_map<uint64_t, UIMatShaders> m_uiMaterialShaders;
+    std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
+    // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
+    struct UIMatEntry
+    {
+        HE::UUID                  id;
+        const UIMatShaders*       sh = nullptr;
+        ID3D11ShaderResourceView* texP[HE::kMatMaxGraphTextures] = {};
+        float                     params[HE::kMatParamFloats] = {};
+    };
+    std::vector<UIMatEntry> m_uiMatPass;
+    ComPtr<ID3D11Buffer>    m_matUICB; // HeUI — b8 PS, filled per UI quad
 
     // ── Screen-space decals (forward) ───────────────────────────────────────
     // docs/decals-cross-backend-plan.md §6b. D3D11 has no G-buffer, so a decal is
@@ -5548,6 +5565,7 @@ struct D3D11RendererImpl
         const bool cbLight = makeCB(sizeof(HE::MaterialShaderLibrary::Lighting), m_matLightCB);
         const bool cbObj   = makeCB(176, m_matObjCB);   // U
         const bool cbParam = makeCB(HE::kMatParamBytes, m_matParamCB); // HeParams
+        const bool cbUI    = makeCB(sizeof(HE::d3dui::HeUIBlock), m_matUICB); // HeUI (UI quads)
         D3D11_SAMPLER_DESC sd{};
         sd.Filter   = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -5558,7 +5576,7 @@ struct D3D11RendererImpl
         // giLinearClamp: that one only exists once the GI path initialised.
         const D3D11_SAMPLER_DESC wsd = HE::d3d11mat::WeightmapSamplerDesc();
         const bool wSampOk = SUCCEEDED(device->CreateSamplerState(&wsd, &m_matWeightSampler));
-        m_matReady = cbLight && cbObj && cbParam && sampOk && wSampOk;
+        m_matReady = cbLight && cbObj && cbParam && cbUI && sampOk && wSampOk;
         Logger::LogTo(HE::Log::Cat::RHI, m_matReady ? Logger::LogLevel::Info : Logger::LogLevel::Error,
             m_matReady ? "D3D11Renderer: A4 material resources created"
                        : "D3D11Renderer: A4 material resource allocation failed");
@@ -6054,6 +6072,76 @@ struct D3D11RendererImpl
         ID3D11ShaderResourceView* raw = srv.Get();
         graphTexCache.emplace(key, std::move(srv));
         return raw;
+    }
+
+    // heTexP0..3 of a graph material: its project textures, the white dummy (an array slot, Texture Array Sample of
+    // Thema 158: the white ARRAY dummy) where a slot is empty or unloadable. The slot list is snapshotted BEFORE any
+    // resolve: a resolve may load, and a load can move the material asset out from under a held pointer.
+    void graphTextureSlots(const HE::UUID& materialId, ContentManager* cm,
+                           ID3D11ShaderResourceView* (&out)[HE::kMatMaxGraphTextures])
+    {
+        HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
+        std::string gPaths[HE::kMatMaxGraphTextures];
+        size_t   nTex    = 0;
+        uint32_t arrMask = 0;
+        std::fill(std::begin(out), std::end(out), dummyTexture.Get());
+        if (const MaterialAsset* ma = cm->getMaterial(materialId))
+        {
+            arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+            for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
+                if ((arrMask >> i) & 1u) out[i] = dummyArrayTexture.Get();
+            nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+                std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+            for (size_t i = 0; i < nTex; ++i)
+            {
+                if (i < ma->graphTextureIds.size())   gIds[i]   = ma->graphTextureIds[i];
+                if (i < ma->graphTexturePaths.size()) gPaths[i] = ma->graphTexturePaths[i];
+            }
+        }
+        for (size_t i = 0; i < nTex; ++i)
+            if (ID3D11ShaderResourceView* srv = resolveGraphTexture(gIds[i], gPaths[i], cm, (arrMask >> i) & 1u))
+                out[i] = srv;
+    }
+
+    // The shader pair of a material on a UI quad, or null (no custom shader, or it did not build): draw plain.
+    const UIMatShaders* uiMaterialShaders(const HE::UUID& materialId, ContentManager& cm)
+    {
+        uint64_t hash = 0;
+        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, m_uiMatFrag)) return nullptr;
+        if (auto it = m_uiMaterialShaders.find(hash); it != m_uiMaterialShaders.end())
+            return it->second.vs ? &it->second : nullptr;
+        UIMatShaders& sh = m_uiMaterialShaders[hash]; // success or failure: no retry per frame
+        ComPtr<ID3DBlob> vsb, psb;
+        if (!HE::d3dui::compile(m_matShaderLib,
+                HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D11),
+                hash, m_uiMatFrag, "D3D11Renderer", vsb, psb))
+            return nullptr;
+        if (FAILED(device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &sh.vs)) ||
+            FAILED(device->CreatePixelShader (psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &sh.ps)))
+        {
+            HE_LOG_ERROR(RHI, "%s", "D3D11Renderer: UI material shader creation failed, the quad draws plain");
+            sh = {};
+            return nullptr;
+        }
+        return &sh;
+    }
+
+    // This pass's entry for a material, made on the first quad that wears it (m_uiMatPass is cleared per pass).
+    // Valid until the next call.
+    const UIMatEntry& uiMaterialEntry(const HE::UUID& materialId, ContentManager* cm)
+    {
+        for (const UIMatEntry& e : m_uiMatPass)
+            if (e.id == materialId) return e;
+        UIMatEntry& e = m_uiMatPass.emplace_back();
+        e.id = materialId;
+        e.sh = uiMaterialShaders(materialId, *cm);
+        if (!e.sh) return e;
+        graphTextureSlots(materialId, cm, e.texP);
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(materialId); ma && !ma->shaderParamData.empty())
+            std::memcpy(e.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+        return e;
     }
 
     // The image of a UI quad — D3D11's ResolveUITexture. Its own cache, uploaded
@@ -7677,9 +7765,79 @@ struct D3D11RendererImpl
             { ctx->RSSetState(uiScissorRast.Get()); scissorRastBound = true; }
         };
 
+        auto upload = [&](ID3D11Buffer* buffer, const void* data, size_t bytes)
+        {
+            D3D11_MAPPED_SUBRESOURCE mr{};
+            if (SUCCEEDED(ctx->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
+            {
+                std::memcpy(mr.pData, data, bytes);
+                ctx->Unmap(buffer, 0);
+            }
+        };
+
+        // A quad with a node-graph material (GL: the matProg branch of its UI loop): the material's fragment on uiVertex,
+        // same strip, same blend. DISCARD maps leave the scene's earlier draws their contents, so its CBs serve here too.
+        m_uiMatPass.clear();
+        bool     materialBound = false;   // a material's shaders are on the context
+        bool     materialDrawn = false;
+        HE::UUID boundMaterial;
+        auto drawMaterialQuad = [&](const UIMatEntry& m, const UIRenderObject& obj)
+        {
+            HE_PROFILE_SCOPE_N("UIMaterialQuad");
+            if (!materialDrawn)
+            {
+                const HE::MaterialShaderLibrary::Lighting lit = HE::d3dui::frameLighting(m_renderWorld);
+                upload(m_matLightCB.Get(), &lit, sizeof(lit));
+                materialDrawn = true;
+            }
+            if (!materialBound)
+            {
+                // What the UI-domain shaders read (HLSL pins): U b1 VS; HeLighting b0, HeParams b3, HeUI b8 PS;
+                // heTex0 t2 and heBackdrop t9 white (no backdrop yet); s2/s4..s7 wrap, s9 clamp.
+                ctx->VSSetConstantBuffers(1, 1, m_matObjCB.GetAddressOf());
+                ctx->PSSetConstantBuffers(0, 1, m_matLightCB.GetAddressOf());
+                ctx->PSSetConstantBuffers(3, 1, m_matParamCB.GetAddressOf());
+                ctx->PSSetConstantBuffers(8, 1, m_matUICB.GetAddressOf());
+                ctx->PSSetShaderResources(2, 1, dummyTexture.GetAddressOf());
+                ctx->PSSetShaderResources(9, 1, dummyTexture.GetAddressOf());
+                ID3D11SamplerState* wrap = m_matSampler.Get();
+                ID3D11SamplerState* wrap4[4] = { wrap, wrap, wrap, wrap };
+                ctx->PSSetSamplers(2, 1, &wrap);
+                ctx->PSSetSamplers(4, 4, wrap4);
+                ctx->PSSetSamplers(9, 1, m_matWeightSampler.GetAddressOf());
+                materialBound = true;
+                boundMaterial = {};
+            }
+            if (boundMaterial != m.id)
+            {
+                ctx->VSSetShader(m.sh->vs.Get(), nullptr, 0);
+                ctx->PSSetShader(m.sh->ps.Get(), nullptr, 0);
+                ctx->PSSetShaderResources(4, 4, m.texP);
+                upload(m_matParamCB.Get(), m.params, sizeof(m.params));
+                boundMaterial = m.id;
+            }
+            const HE::d3dui::UBlock u = HE::d3dui::quadU(obj, width, height);
+            upload(m_matObjCB.Get(), &u, sizeof(u));
+            const HE::d3dui::HeUIBlock heUI = HE::d3dui::quadHeUI(obj, width, height);
+            upload(m_matUICB.Get(), &heUI, sizeof(heUI));
+            ctx->Draw(4, 0);
+        };
+
         for (const UIRenderObject& obj : m_renderWorld.uiObjects)
         {
             applyClip(obj.clipRect);
+            if (obj.type == 0 && obj.materialAssetId != HE::UUID{} && m_matReady && cm)
+            {
+                const UIMatEntry& m = uiMaterialEntry(obj.materialAssetId, cm);
+                if (m.sh) { drawMaterialQuad(m, obj); continue; }
+            }
+            if (materialBound) // back to the UI's own shaders and constants
+            {
+                ctx->VSSetShader(uiVS.Get(), nullptr, 0);
+                ctx->PSSetShader(uiPS.Get(), nullptr, 0);
+                ctx->PSSetConstantBuffers(0, 1, uiCB.GetAddressOf());
+                materialBound = false;
+            }
             // A glyph quad may use an imported font's atlas — bind it on t0.
             if (obj.type == 2 && obj.fontAtlasKey != boundAtlasKey)
             {
@@ -7714,18 +7872,15 @@ struct D3D11RendererImpl
             cb.style0 = glm::vec4(obj.borderWidth, obj.gradient ? 1.0f : 0.0f, obj.gradientAngleDeg,
                                   obj.gradientShape == 1 ? 1.0f : 0.0f);
             cb.style1 = glm::vec4(obj.blur, obj.innerShadowBlur, 0.0f, 0.0f);
-            D3D11_MAPPED_SUBRESOURCE mr{};
-            if (SUCCEEDED(ctx->Map(uiCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
-            {
-                std::memcpy(mr.pData, &cb, sizeof(cb));
-                ctx->Unmap(uiCB.Get(), 0);
-            }
+            upload(uiCB.Get(), &cb, sizeof(cb));
             ctx->Draw(4, 0);
         }
 
         // Restore: rasterizer as found, no atlas SRV, opaque blend, depth on
         if (scissorRastBound) ctx->RSSetState(prevRast.Get());
         { ID3D11ShaderResourceView* nullSrv = nullptr; ctx->PSSetShaderResources(0, 1, &nullSrv); }
+        if (materialDrawn) // t2..t9: no material texture stays bound into the next frame's passes
+        { ID3D11ShaderResourceView* nulls[8] = {}; ctx->PSSetShaderResources(2, 8, nulls); }
         ctx->OMSetBlendState(nullptr, blendFactor, 0xFFFFFFFF);
         ctx->OMSetDepthStencilState(nullptr, 0);
     }
@@ -7996,6 +8151,9 @@ void D3D11Renderer::Shutdown()
     m_impl->m_matReady = false;
     m_impl->m_matHlslLogged = false;
     m_impl->m_materialShaders.clear();
+    m_impl->m_uiMaterialShaders.clear();
+    m_impl->m_uiMatPass.clear();
+    m_impl->m_matUICB.Reset();
     m_impl->m_matShaderLib.clear();
     m_impl->m_matLightCB.Reset();
     m_impl->m_matObjCB.Reset();
@@ -9231,39 +9389,11 @@ void D3D11Renderer::DrawScene(int width, int height)
                         }
                         if (!heTex0) heTex0 = p.dummyTexture.Get(); // white default → not textured
 
-                        // heTexP0..3 = the graph's project textures (Texture Sample nodes),
-                        // white where a slot is empty or unloadable. The slot list is
-                        // snapshotted BEFORE any resolve: a resolve may load, and a load
-                        // can move the material asset out from under a held pointer —
-                        // which is also why `ma` below is fetched only AFTER this block.
-                        // A sampler2DArray slot (Texture Array Sample, Thema 158) takes a
-                        // Texture2DArray SRV, the white ARRAY dummy when empty.
-                        ID3D11ShaderResourceView* heTexP[HE::kMatMaxGraphTextures] = {
-                            p.dummyTexture.Get(), p.dummyTexture.Get(),
-                            p.dummyTexture.Get(), p.dummyTexture.Get() };
-                        {
-                            HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
-                            std::string gPaths[HE::kMatMaxGraphTextures];
-                            size_t nTex = 0;
-                            uint32_t arrMask = 0;
-                            if (const MaterialAsset* ma0 = m_contentManager->getMaterial(dc.materialAssetId))
-                            {
-                                arrMask = HE::matGlslTextureArrayMask(ma0->customShaderFragGlsl);
-                                for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
-                                    if ((arrMask >> i) & 1u) heTexP[i] = p.dummyArrayTexture.Get();
-                                nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
-                                    std::max(ma0->graphTexturePaths.size(), ma0->graphTextureIds.size()));
-                                for (size_t i = 0; i < nTex; ++i)
-                                {
-                                    if (i < ma0->graphTextureIds.size())   gIds[i]   = ma0->graphTextureIds[i];
-                                    if (i < ma0->graphTexturePaths.size()) gPaths[i] = ma0->graphTexturePaths[i];
-                                }
-                            }
-                            for (size_t i = 0; i < nTex; ++i)
-                                if (ID3D11ShaderResourceView* srv = p.resolveGraphTexture(gIds[i], gPaths[i], m_contentManager,
-                                                                                          (arrMask >> i) & 1u))
-                                    heTexP[i] = srv;
-                        }
+                        // heTexP0..3 = the graph's project textures (Texture Sample nodes).
+                        // Resolving may load, which can move the material asset — which is
+                        // why `ma` below is fetched only AFTER this.
+                        ID3D11ShaderResourceView* heTexP[HE::kMatMaxGraphTextures];
+                        p.graphTextureSlots(dc.materialAssetId, m_contentManager, heTexP);
 
                         // heLandscapeWeights (t14) = the object's landscape weightmap, PER
                         // DRAW like GL unit 13 / Metal slot 13: it belongs to the terrain

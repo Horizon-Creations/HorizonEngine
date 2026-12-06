@@ -6,7 +6,8 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Diagnostics/Logger.h>
-#include <imgui_internal.h>          // OpenPopupStack — which windows are modal
+#include <UIWidget/UIElement.h>      // UICursor
+#include <imgui_internal.h>         // OpenPopupStack — which windows are modal
 #include <misc/cpp/imgui_stdlib.h>   // InputText over a std::string (picker search)
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -318,6 +319,87 @@ void raiseDetachedModals(SDL_Window* mainWindow)
 			reinterpret_cast<intptr_t>(vp->PlatformHandle));
 		if (SDL_Window* win = SDL_GetWindowFromID(id))
 			SDL_RaiseWindow(win);
+	}
+}
+
+ImGuiMouseCursor mouseCursorForUI(int uiCursor)
+{
+	switch (static_cast<HE::UICursor>(uiCursor))
+	{
+		case HE::UICursor::Hand:       return ImGuiMouseCursor_Hand;
+		case HE::UICursor::Text:       return ImGuiMouseCursor_TextInput;
+		case HE::UICursor::ResizeWE:   return ImGuiMouseCursor_ResizeEW;
+		case HE::UICursor::ResizeNS:   return ImGuiMouseCursor_ResizeNS;
+		case HE::UICursor::ResizeNWSE: return ImGuiMouseCursor_ResizeNWSE;
+		case HE::UICursor::ResizeNESW: return ImGuiMouseCursor_ResizeNESW;
+		case HE::UICursor::Move:       return ImGuiMouseCursor_ResizeAll;
+		case HE::UICursor::No:         return ImGuiMouseCursor_NotAllowed;
+		case HE::UICursor::Wait:       return ImGuiMouseCursor_Wait;
+		case HE::UICursor::Crosshair:  return ImGuiMouseCursor_None;
+		default:                       return ImGuiMouseCursor_Arrow;
+	}
+}
+
+void setMouseCursorForUI(int uiCursor)
+{
+	ImGui::SetMouseCursor(mouseCursorForUI(uiCursor));
+	if (static_cast<HE::UICursor>(uiCursor) != HE::UICursor::Crosshair) return;
+	// The cross itself: white on a dark edge, so it reads on any picture.
+	const ImVec2 p = ImGui::GetIO().MousePos;
+	const float  r = 9.0f;
+	ImDrawList* dl = ImGui::GetForegroundDrawList();
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		const ImU32 col = pass == 0 ? IM_COL32(0, 0, 0, 200) : IM_COL32(255, 255, 255, 255);
+		const float th  = pass == 0 ? 3.0f : 1.0f;
+		dl->AddLine(ImVec2(p.x - r, p.y), ImVec2(p.x + r + 1.0f, p.y), col, th);
+		dl->AddLine(ImVec2(p.x, p.y - r), ImVec2(p.x, p.y + r + 1.0f), col, th);
+	}
+}
+
+void drawEye(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool open)
+{
+	const ImVec2 c(min.x + size * 0.5f, min.y + size * 0.5f);
+	const float  rx = size * 0.44f, ry = size * 0.27f;
+	const float  th = std::max(1.0f, size * 0.09f);
+	dl->AddEllipse(c, ImVec2(rx, ry), col, 0.0f, 0, th);
+	if (open)
+		dl->AddCircleFilled(c, size * 0.14f, col);
+	else
+		// Shut: a slash through it, corner to corner, the universal "not".
+		dl->AddLine(ImVec2(c.x - rx, c.y + ry), ImVec2(c.x + rx, c.y - ry), col, th);
+}
+
+void drawPadlock(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool locked)
+{
+	const float th = std::max(1.0f, size * 0.09f);
+	const float w  = size * 0.56f;                 // body width
+	const float x0 = min.x + (size - w) * 0.5f, x1 = x0 + w;
+	const float y1 = min.y + size * 0.92f;         // body bottom
+	const float y0 = min.y + size * 0.50f;         // body top
+	dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col, size * 0.08f);
+	// The shackle: an arc over the body when locked; when open it stands
+	// beside it, one leg lifted, so the two states read apart at a glance.
+	const float r  = w * 0.32f;
+	const float cx = locked ? (x0 + x1) * 0.5f : x1 - r * 0.15f;
+	const float cy = y0 - r * 0.15f;
+	dl->PathClear();
+	dl->PathArcTo(ImVec2(cx, cy), r, IM_PI, IM_PI * 2.0f, 12);
+	if (locked)
+	{
+		dl->PathLineTo(ImVec2(cx + r, y0));
+		dl->PathStroke(col, ImDrawFlags_None, th);
+		dl->PathLineTo(ImVec2(cx - r, cy));
+		dl->PathLineTo(ImVec2(cx - r, y0));
+		dl->PathStroke(col, ImDrawFlags_None, th);
+	}
+	else
+	{
+		dl->PathLineTo(ImVec2(cx + r, cy + r * 0.4f));
+		dl->PathStroke(col, ImDrawFlags_None, th);
+		dl->PathLineTo(ImVec2(cx - r, cy));
+		dl->PathLineTo(ImVec2(cx - r, y0));
+		dl->PathStroke(col, ImDrawFlags_None, th);
 	}
 }
 

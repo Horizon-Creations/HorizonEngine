@@ -1189,7 +1189,7 @@ public:
     static constexpr uint32_t kUIPreviewSlots = 4;
 
     // The same on the CPU: the quads drawn into `outRgba8` (width x height,
-    // top-down, cleared to the opaque `clear`) exactly as this backend draws a
+    // top-down, cleared to `clear`, alpha included) exactly as this backend draws a
     // frame. Only the Software backend has it — it is how the widget designer
     // shows an application that SHIPS on the software renderer its real
     // picture (its materials run on the CPU, as in the app). `animated`

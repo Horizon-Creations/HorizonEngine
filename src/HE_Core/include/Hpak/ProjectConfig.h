@@ -120,6 +120,9 @@ struct HE_API ProjectConfig {
     HE::AudioBusConfig audioBuses;
 };
 
+// Themes are an application feature (the editor's twin: ProjectManager.h).
+inline bool projectSupportsThemes(const ProjectConfig& c) { return c.appMode; }
+
 class HE_API ProjectConfigLoader {
 public:
     static bool save(const std::filesystem::path& dir, const ProjectConfig& config);

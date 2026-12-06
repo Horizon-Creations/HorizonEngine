@@ -69,6 +69,7 @@ namespace
 		{ "UI Text",                "uitext" },
 		{ "UI Image",               "uiimage" },
 		{ "UI Button",              "uibutton" },
+		{ "World Widget",           "worldwidget" },
 	};
 }
 

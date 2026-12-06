@@ -2189,6 +2189,11 @@ static void drawEditorTabBar(AppContext& ctx)
     if (const std::string req = MaterialEditorPanel::takeOpenRequest(); !req.empty())
         EditorTabs::openOrFocus(s_tabs, s_activeTab, s_tabSelectRequest, req, {},
                                 ctx.contentManager);
+    // …and an embedded widget opened from the widget designer (a double click on
+    // it, or "Open Widget"). A content path there, so it is resolved here.
+    if (const std::string req = UIEditorPanel::takeOpenRequest(); !req.empty() && ctx.contentManager)
+        EditorTabs::openOrFocus(s_tabs, s_activeTab, s_tabSelectRequest,
+                                ctx.contentManager->resolveAbsolutePath(req), {}, ctx.contentManager);
 
     // The texture viewer: a just-imported image, or a raw-image tab whose Import
     // ran and which now becomes the asset's tab (`replacing`) rather than a second

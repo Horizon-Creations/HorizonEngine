@@ -734,6 +734,47 @@ namespace
 	}
 }
 
+TEST_CASE("PlayerHost: glyphName follows the device in hand, and a stick at rest does not take it")
+{
+	TempDir dir("he_test_playerhost_glyph");
+	ContentManager cm(dir.path.string());
+	writeRebindAssets(cm);   // Jump: Space + pad A; Menu: C only
+	Runtime rt;
+	PlayerHost host;
+	CHECK(host.glyphName("Jump").empty());       // no session
+	host.begin(rt, cm);
+	const float dt = 1.0f / 60.0f;
+	Input input;
+
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "Space");    // nothing touched yet: the keyboard
+	CHECK(host.glyphName("Nope").empty());
+
+	padButton(input, SDL_GAMEPAD_BUTTON_NORTH, true);
+	host.tick(input, dt);
+	padButton(input, SDL_GAMEPAD_BUTTON_NORTH, false);
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "A (South)");   // …and it stays after the release
+	CHECK(host.glyphName("Menu") == "C");           // no pad binding: the other device's
+
+	// A stick short of half is drift, not a hand.
+	keyEvent(input, SDL_SCANCODE_W, true);
+	host.tick(input, dt);
+	keyEvent(input, SDL_SCANCODE_W, false);
+	CHECK(host.glyphName("Jump") == "Space");
+	GamepadFrame f = input.gamepad();
+	f.connected = true;
+	f.axes[SDL_GAMEPAD_AXIS_LEFTX] = 0.3f;
+	input.SetGamepadFrame(f);
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "Space");
+	f.axes[SDL_GAMEPAD_AXIS_LEFTX] = 0.9f;
+	input.SetGamepadFrame(f);
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "A (South)");
+	host.end();
+}
+
 TEST_CASE("PlayerHost: two controllers are two local players, each on its own pad slot")
 {
 	using namespace HE::impl;

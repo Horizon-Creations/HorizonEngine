@@ -45,6 +45,8 @@
 #include <string>
 #include <vector>
 
+#include "GameArt.h"
+
 namespace
 {
 using namespace HE;
@@ -808,6 +810,789 @@ Comp dialogFrame(HorizonCode::Graph& graphOut)
     return c;
 }
 
+// OnClicked(button) → Emit `event` (→ Hide Self). The dialog's chain, for any
+// button; a refused link is a bug here and says so.
+void emitOnClick(HorizonCode::Graph& g, int button, const char* event, float y, bool hideAfter)
+{
+    auto execOut = [](const HorizonCode::Node& n, int k)
+    { return static_cast<int>(HorizonCode::signatureOf(n).execIns.size()) + k; };
+
+    HorizonCode::Node ev;
+    ev.id = g.nextId++; ev.type = HorizonCode::NodeType::Event;
+    ev.s = "OnClicked"; ev.elem = button;
+    ev.x = 0.0f; ev.y = y;
+    g.nodes.push_back(ev);
+
+    HorizonCode::Node emit;
+    emit.id = g.nextId++; emit.type = HorizonCode::NodeType::EmitEvent;
+    emit.s = event;
+    emit.x = 260.0f; emit.y = y;
+    g.nodes.push_back(emit);
+
+    bool wired = g.connect(ev.id, execOut(ev, 0), emit.id, 0);
+    if (hideAfter)
+    {
+        HorizonCode::Node hide;
+        hide.id = g.nextId++; hide.type = HorizonCode::NodeType::HideSelf;
+        hide.x = 520.0f; hide.y = y;
+        g.nodes.push_back(hide);
+        wired = wired && g.connect(emit.id, execOut(emit, 0), hide.id, 0);
+    }
+    if (!wired) std::fprintf(stderr, "  could not wire the %s chain\n", event);
+}
+
+// ── Game building blocks ─────────────────────────────────────────────────────
+// The pieces nearly every game needs on its first day: a health bar, a
+// dialogue box, a pause menu, a settings page, an inventory.
+//
+// Rule 1 above does NOT hold here, on purpose. A game's interface is part of
+// its world, and a theme role is the opposite of that: it resolves against the
+// default theme and gives every game the look of a desktop application. So
+// these wear one fixed look — parchment, wood, bronze, an old book's type
+// (GameArt.h) — as an example of what a game does with them: swap the five
+// textures and the two fonts and the blocks are another game's.
+//
+// Rule 2 holds, and so does the dialog's: logic only EMITS. A pause menu that
+// paused the game itself would have to know what pausing means in this game.
+const glm::vec4 kInk      { 0.17f, 0.10f, 0.05f, 1.0f };   // writing on parchment
+const glm::vec4 kInkSoft  { 0.38f, 0.26f, 0.13f, 1.0f };
+const glm::vec4 kRubric   { 0.50f, 0.10f, 0.06f, 1.0f };   // the red a scribe writes names in
+const glm::vec4 kGold     { 0.96f, 0.87f, 0.63f, 1.0f };   // writing on wood
+const glm::vec4 kWood     { 0.15f, 0.095f, 0.055f, 1.0f };
+const glm::vec4 kBronze   { 0.60f, 0.42f, 0.16f, 1.0f };
+const glm::vec4 kBlood    { 0.66f, 0.11f, 0.08f, 1.0f };
+const glm::vec4 kNone     { 0.0f, 0.0f, 0.0f, 0.0f };
+const glm::vec4 kGameFocus{ 1.0f, 0.84f, 0.40f, 0.40f };
+const glm::vec4 kGameDim  { 0.05f, 0.03f, 0.01f, 0.62f };
+
+void color(Comp& c, int id, const char* prop, const glm::vec4& v)
+{ c.prop(id, prop, UIPropValue::ofColor(v)); }
+
+int gameText(Comp& c, int parent, const char* name, const std::string& text, float size,
+             const glm::vec4& col, bool caps = false)
+{
+    const int id = c.add(UIWidgetType::Text, parent, name);
+    c.str(id, "Text", text);
+    c.num(id, "FontSize", size);
+    c.str(id, "Font", caps ? GameArt::kFontCaps : GameArt::kFont);
+    color(c, id, "Color", col);
+    return id;
+}
+
+// A 9-slice picture filling its parent: the parchment under a card, the
+// plaque under a button's caption. Never takes the pointer.
+int sliced(Comp& c, int parent, const char* name, const char* texture, float slice, bool fillCentre = true)
+{
+    const int id = c.add(UIWidgetType::Image, parent, name);
+    c.fill(id);
+    c.str(id, "Texture", texture);
+    for (const char* side : { "Slice Left", "Slice Top", "Slice Right", "Slice Bottom" })
+        c.num(id, side, slice);
+    c.flag(id, "Slice Fill Centre", fillCentre);
+    c.at(id).hitTestable = false;
+    return id;
+}
+
+// A sheet of parchment to put things on. A Panel that draws nothing, with the
+// picture as its first child, because a picture takes no children.
+int sheet(Comp& c, int parent, const char* name)
+{
+    const int id = c.add(UIWidgetType::Panel, parent, name);
+    color(c, id, "Color", kNone);
+    sliced(c, id, "Parchment", GameArt::kParchment, GameArt::kParchmentSlice);
+    return id;
+}
+
+int rule(Comp& c, int parent, float y, float inset)
+{
+    const int id = c.add(UIWidgetType::Image, parent, "Rule");
+    c.strip(id, y, 12.0f, inset, inset);
+    c.str(id, "Texture", GameArt::kDivider);
+    c.at(id).hitTestable = false;
+    return id;
+}
+
+// A menu button: a wooden plaque. The state effects are the button's and its
+// children wear them, so the plaque brightens under the pointer and sinks when
+// pressed. Focused is what a gamepad player sees: without it the pad moves a
+// cursor nobody can find.
+int gameButton(Comp& c, int parent, const char* name, const std::string& text, int& caption)
+{
+    const int id = c.add(UIWidgetType::Button, parent, name);
+    c.at(id).sizeY = 48.0f;
+    for (const char* p : { "Normal Color", "Hovered Color", "Pressed Color" }) color(c, id, p, kNone);
+    auto& fx = c.at(id).stateEffects;
+    fx[static_cast<int>(UIEffectState::Hovered)].tint    = { 1.0f, 0.90f, 0.60f, 0.22f };
+    fx[static_cast<int>(UIEffectState::Pressed)].offsetY = 2.0f;
+    fx[static_cast<int>(UIEffectState::Pressed)].tint    = { 0.0f, 0.0f, 0.0f, 0.20f };
+    fx[static_cast<int>(UIEffectState::Focused)].tint    = kGameFocus;
+    fx[static_cast<int>(UIEffectState::Focused)].scale   = 1.03f;
+    sliced(c, id, "Plaque", GameArt::kPlaque, GameArt::kPlaqueSlice);
+    caption = gameText(c, id, "Caption", text, 22.0f, kGold);
+    c.fill(caption);
+    c.whole(caption, "Align H", 1); c.whole(caption, "Align V", 1);
+    c.at(caption).hitTestable = false;
+    return id;
+}
+
+// A bar in a bronze frame and an optional number on it. Small on purpose: it
+// is a HUD piece and equally the plate of a World Widget component over an
+// enemy's head.
+Comp healthBar()
+{
+    Comp c(220.0f, 26.0f);
+    const int bar = c.add(UIWidgetType::ProgressBar, 0, "Bar");
+    c.fill(bar, 4.0f, 4.0f, 4.0f, 4.0f);
+    c.num(bar, "Value", 0.75f);
+    color(c, bar, "Back Color", { 0.10f, 0.04f, 0.03f, 0.90f });
+    color(c, bar, "Fill Color", kBlood);
+    c.at(bar).cornerRadius = glm::vec4(2.0f);
+    sliced(c, 0, "Frame", GameArt::kFrame, GameArt::kFrameSlice, false);
+
+    const int label = gameText(c, 0, "Label", "75 / 100", 15.0f, kGold);
+    c.fill(label);
+    c.whole(label, "Align H", 1); c.whole(label, "Align V", 1);
+    c.at(label).hitTestable = false;
+    c.at(label).visible = false;
+
+    c.t.description = "A health bar in a bronze frame: a fill from 0 to 1 and an optional number on it. "
+                      "Works on a HUD and as the widget of a World Widget component.";
+    c.param("Value", bar, "Value",
+            "How full, from 0 to 1. Health divided by maximum health.");
+    c.param("Fill Color", bar, "Fill Color", "The bar. Red for health, blue for mana, yellow for stamina.");
+    c.param("Back Color", bar, "Back Color", "What shows where the bar is empty.");
+    c.param("Label", label, "Text", "The number on the bar, e.g. \"75 / 100\".");
+    c.param("Show Label", label, "Visible", "Whether the number is drawn. Off by default.");
+    return c;
+}
+
+// Who speaks, what they say, and how to go on. Clicking anywhere on it — or
+// the pad's accept button, it holds the start focus — emits "Advanced"; which
+// line comes next is the game's dialogue system's business.
+Comp dialogueBox(HorizonCode::Graph& graphOut)
+{
+    Comp c(720.0f, 190.0f);
+    const int card = sheet(c, 0, "Card");
+    c.fill(card);
+
+    const int speaker = gameText(c, card, "Speaker", "Speaker", 24.0f, kRubric, true);
+    c.strip(speaker, 20.0f, 30.0f, 34.0f, 34.0f);
+    rule(c, card, 52.0f, 30.0f);
+
+    const int line = gameText(c, card, "Line", "What they say goes here.", 20.0f, kInk);
+    c.fill(line, 34.0f, 70.0f, 34.0f, 50.0f);
+    c.flag(line, "WordWrap", true);
+
+    const int hint = c.add(UIWidgetType::HorizontalBox, card, "Hint");
+    { UIElement& e = c.at(hint);
+      uiSetAnchorPreset(e, 11);            // whole bottom side
+      uiSetAnchorInsetsX(e, 34.0f, 34.0f);
+      e.pivotY = 1.0f; e.posY = -20.0f; e.sizeY = 24.0f; }
+    c.num(hint, "Padding", 0.0f);
+    c.num(hint, "Spacing", 8.0f);
+    const int gap = c.add(UIWidgetType::Spacer, hint, "Gap");
+    c.at(gap).slotFill = 1.0f;
+    const int key = c.add(UIWidgetType::InputGlyph, hint, "Key");
+    c.num(key, "FontSize", 14.0f);
+    color(c, key, "Color", kWood);
+    color(c, key, "Text Color", kGold);
+    // Hidden until it is told which action: a keycap reading "?" is a bug report.
+    c.at(key).visible = false;
+    const int cont = gameText(c, hint, "Continue", "Continue", 17.0f, kInkSoft);
+    c.at(cont).sizeX = 90.0f;
+    c.whole(cont, "Align V", 1);
+
+    // Last, so it lies over everything: the whole box is the button.
+    const int advance = c.add(UIWidgetType::Button, card, "Advance");
+    c.fill(advance);
+    for (const char* p : { "Normal Color", "Hovered Color", "Pressed Color" }) color(c, advance, p, kNone);
+    c.t.startFocus = advance;
+
+    c.t.description = "A dialogue box on parchment: the speaker's name, the line, and a hint how to continue. "
+                      "Emits \"Advanced\" on a click or the accept button; it shows no next line itself.";
+    c.param("Speaker", speaker, "Text", "Who is talking.");
+    c.param("Text", line, "Text", "The line. Wraps on its own.");
+    c.param("Continue Label", cont, "Text", "The word beside the key, e.g. \"Continue\".");
+    c.param("Continue Action", key, "Input Action",
+            "The Input Action that advances. The keycap shows its key or pad button "
+            "for the device in the player's hand.");
+    c.param("Show Key", key, "Visible", "Whether the keycap is drawn. Switch it on with Continue Action.");
+    c.param("Show Hint", hint, "Visible", "Off for a line the player cannot skip.");
+
+    emitOnClick(graphOut, advance, "Advanced", 0.0f, false);
+    return c;
+}
+
+// The darkened screen and the sheet in its middle that the two full-screen
+// blocks share. Inside a Safe Area: a notch or a TV's overscan must not eat a button.
+int gameScreenCard(Comp& c, float w, float h, const std::string& titleText, int& title)
+{
+    const int dim = c.add(UIWidgetType::Panel, 0, "Dim");
+    c.fill(dim);
+    color(c, dim, "Color", kGameDim);
+    const int safe = c.add(UIWidgetType::SafeArea, dim, "Safe");
+    c.fill(safe);
+    const int card = sheet(c, safe, "Card");
+    { UIElement& e = c.at(card);
+      uiSetAnchorPreset(e, 5);             // the middle
+      e.pivotX = e.pivotY = 0.5f; e.posX = e.posY = 0.0f; e.sizeX = w; e.sizeY = h; }
+    title = gameText(c, card, "Title", titleText, 34.0f, kInk, true);
+    c.strip(title, 26.0f, 42.0f, 34.0f, 34.0f);
+    c.whole(title, "Align H", 1);
+    rule(c, card, 72.0f, 60.0f);
+    return card;
+}
+
+// Resume, Settings, Quit. Shown with Create Widget → Show Modal, which is what
+// keeps the pad inside it; Resume holds the start focus.
+Comp pauseMenu(HorizonCode::Graph& graphOut)
+{
+    Comp c(1280.0f, 720.0f);
+    int title = 0;
+    const int card = gameScreenCard(c, 400.0f, 330.0f, "Paused", title);
+
+    const int box = c.add(UIWidgetType::VerticalBox, card, "Buttons");
+    c.fill(box, 50.0f, 104.0f, 50.0f, 44.0f);
+    c.num(box, "Padding", 0.0f);
+    c.num(box, "Spacing", 14.0f);
+    int resumeCap = 0, settingsCap = 0, quitCap = 0;
+    const int resume   = gameButton(c, box, "Resume", "Resume", resumeCap);
+    const int settings = gameButton(c, box, "Settings", "Settings", settingsCap);
+    const int quit     = gameButton(c, box, "Quit", "Quit", quitCap);
+    c.t.startFocus = resume;
+
+    c.t.description = "A pause menu: Resume, Settings, Quit on a sheet of parchment over the darkened game. "
+                      "Show it modal. It emits \"Resumed\" (and hides), \"SettingsRequested\" and "
+                      "\"QuitRequested\"; pausing and quitting are the game's to do.";
+    c.param("Title", title, "Text", "The heading. \"Paused\".");
+    c.param("Resume Label", resumeCap, "Text", "What the first button says.");
+    c.param("Settings Label", settingsCap, "Text", "What the second button says.");
+    c.param("Quit Label", quitCap, "Text", "What the last button says. \"Main Menu\" in a game with one.");
+    c.param("Show Settings", settings, "Visible", "Off for a game without a settings page.");
+
+    emitOnClick(graphOut, resume,   "Resumed",           0.0f,   true);
+    emitOnClick(graphOut, settings, "SettingsRequested", 200.0f, false);
+    emitOnClick(graphOut, quit,     "QuitRequested",     400.0f, false);
+    return c;
+}
+
+// Two volumes, two switches, a quality choice, Apply and Back. The page holds
+// the controls and says when to read them; applying a setting is Settings.*'s
+// job, in the graph of whoever shows this.
+Comp settingsPage(HorizonCode::Graph& graphOut)
+{
+    Comp c(1280.0f, 720.0f);
+    int title = 0;
+    const int card = gameScreenCard(c, 600.0f, 480.0f, "Settings", title);
+
+    const int rows = c.add(UIWidgetType::VerticalBox, card, "Rows");
+    c.fill(rows, 54.0f, 104.0f, 54.0f, 110.0f);
+    c.num(rows, "Padding", 0.0f);
+    c.num(rows, "Spacing", 8.0f);
+    auto row = [&](const char* rowName, const char* labelText, UIWidgetType type, const char* controlName)
+    {
+        const int line = c.add(UIWidgetType::HorizontalBox, rows, rowName);
+        c.at(line).sizeY = 40.0f;
+        c.num(line, "Padding", 0.0f);
+        c.num(line, "Spacing", 12.0f);
+        const int label = gameText(c, line, "Label", labelText, 21.0f, kInk);
+        c.at(label).sizeX = 190.0f;
+        c.whole(label, "Align V", 1);
+        const int control = c.add(type, line, controlName);
+        c.at(control).slotFill = 1.0f;
+        c.at(control).stateEffects[static_cast<int>(UIEffectState::Focused)].tint = kGameFocus;
+        return control;
+    };
+    auto slider = [&](const char* rowName, const char* labelText, const char* name)
+    {
+        const int s = row(rowName, labelText, UIWidgetType::Slider, name);
+        c.num(s, "Value", 0.8f);
+        color(c, s, "Track Color", { 0.30f, 0.20f, 0.10f, 0.45f });
+        color(c, s, "Fill Color", kBronze);
+        color(c, s, "Handle Color", kRubric);
+        return s;
+    };
+    // A box with a tick, not a switch: a switch is a phone's idea.
+    auto toggle = [&](const char* rowName, const char* labelText, const char* name, bool on)
+    {
+        const int t = row(rowName, labelText, UIWidgetType::CheckBox, name);
+        c.str(t, "Label", "");
+        c.flag(t, "Checked", on);
+        color(c, t, "Box Color", kWood);
+        color(c, t, "Check Color", kGold);
+        color(c, t, "Text Color", kInk);
+        return t;
+    };
+    const int master     = slider("Master Row", "Master Volume", "MasterVolume");
+    const int music      = slider("Music Row", "Music Volume", "MusicVolume");
+    const int fullscreen = toggle("Fullscreen Row", "Fullscreen", "Fullscreen", true);
+    const int vsync      = toggle("VSync Row", "VSync", "VSync", true);
+    const int quality    = row("Quality Row", "Quality", UIWidgetType::ComboBox, "Quality");
+    UIPropValue opts;
+    opts.type = UIPropType::StringList;
+    opts.list = { "Low", "Medium", "High", "Ultra" };
+    c.prop(quality, "Options", opts);
+    c.whole(quality, "Selected Index", 2);
+    color(c, quality, "Back Color", kWood);
+    color(c, quality, "Text Color", kGold);
+    color(c, quality, "Highlight Color", kBronze);
+    c.str(quality, "Font", GameArt::kFont);
+    c.num(quality, "FontSize", 19.0f);
+    c.at(quality).cornerRadius = glm::vec4(4.0f);
+    c.t.startFocus = master;
+
+    const int buttons = c.add(UIWidgetType::HorizontalBox, card, "Buttons");
+    { UIElement& e = c.at(buttons);
+      uiSetAnchorPreset(e, 11);            // whole bottom side
+      uiSetAnchorInsetsX(e, 54.0f, 54.0f);
+      e.pivotY = 1.0f; e.posY = -44.0f; e.sizeY = 48.0f; }
+    c.num(buttons, "Padding", 0.0f);
+    c.num(buttons, "Spacing", 12.0f);
+    const int gap = c.add(UIWidgetType::Spacer, buttons, "Gap");
+    c.at(gap).slotFill = 1.0f;
+    int backCap = 0, applyCap = 0;
+    const int back  = gameButton(c, buttons, "Back", "Back", backCap);
+    c.at(back).sizeX = 140.0f;
+    const int apply = gameButton(c, buttons, "Apply", "Apply", applyCap);
+    c.at(apply).sizeX = 140.0f;
+
+    c.t.description = "A settings page on parchment: master and music volume, fullscreen, VSync, quality. "
+                      "Emits \"Applied\" and \"Closed\" (and hides on Back). Read the controls by name "
+                      "(MasterVolume, MusicVolume, Fullscreen, VSync, Quality) and hand the values to Settings.";
+    c.param("Title", title, "Text", "The heading.");
+    c.param("Master Volume", master, "Value", "Where the first slider starts, 0 to 1.");
+    c.param("Music Volume", music, "Value", "Where the second slider starts, 0 to 1.");
+    c.param("Fullscreen", fullscreen, "Checked", "Whether the box starts ticked.");
+    c.param("VSync", vsync, "Checked", "Whether the box starts ticked.");
+    c.param("Quality Options", quality, "Options", "The quality levels, one per line.");
+    c.param("Quality", quality, "Selected Index", "Which level is picked to start with, counting from zero.");
+    c.param("Apply Label", applyCap, "Text", "What the accepting button says.");
+    c.param("Back Label", backCap, "Text", "What the leaving button says.");
+
+    emitOnClick(graphOut, apply, "Applied", 0.0f,   false);
+    emitOnClick(graphOut, back,  "Closed",  200.0f, true);
+    return c;
+}
+
+// One place in a pack: an icon, a count, a frame when it is the chosen one.
+Comp inventorySlot()
+{
+    Comp c(64.0f, 64.0f);
+    const int slot = c.add(UIWidgetType::Panel, 0, "Slot");
+    c.fill(slot);
+    color(c, slot, "Color", kNone);
+    sliced(c, slot, "Recess", GameArt::kSlot, GameArt::kSlotSlice);
+
+    const int icon = c.add(UIWidgetType::Image, slot, "Icon");
+    c.fill(icon, 8.0f, 8.0f, 8.0f, 8.0f);
+    c.at(icon).hitTestable = false;
+    // An image without a picture is a white square: hidden until it has one.
+    c.at(icon).visible = false;
+
+    const int count = gameText(c, slot, "Count", "", 15.0f, kGold);
+    c.fill(count, 4.0f, 4.0f, 8.0f, 5.0f);
+    c.whole(count, "Align H", 2); c.whole(count, "Align V", 2);   // bottom right
+    c.at(count).hitTestable = false;
+
+    const int chosen = c.add(UIWidgetType::Panel, slot, "Selected");
+    c.fill(chosen);
+    color(c, chosen, "Color", kNone);
+    c.at(chosen).cornerRadius = glm::vec4(6.0f);
+    c.at(chosen).borderWidth = 2.0f;
+    color(c, chosen, "Border Color", kGold);
+    c.at(chosen).hitTestable = false;
+    c.at(chosen).visible = false;
+
+    c.t.description = "One inventory slot: an item's icon, how many, and a frame when selected. "
+                      "The Inventory Grid is twenty of these.";
+    c.param("Icon", icon, "Texture", "The item's picture.");
+    c.param("Show Icon", icon, "Visible", "On for a slot that holds something.");
+    c.param("Count", count, "Text", "How many, in the corner. Empty for a single item.");
+    c.param("Selected", chosen, "Visible", "The frame around the chosen slot.");
+    return c;
+}
+
+// Five by four slots under a title. Each slot is the Inventory Slot component,
+// named "Slot 1" … "Slot 20": fill one in the designer through its parameters,
+// or at runtime with Get Child Widget and the slot's own elements.
+Comp inventoryGrid()
+{
+    constexpr int   kCols = 5, kRows = 4;
+    constexpr float kSlot = 64.0f, kGap = 8.0f, kPad = 30.0f, kTitle = 78.0f;
+    const float w = kPad * 2.0f + kCols * kSlot + (kCols - 1) * kGap;
+    const float h = kTitle + kPad + kRows * kSlot + (kRows - 1) * kGap;
+    Comp c(w, h);
+    const int card = sheet(c, 0, "Card");
+    c.fill(card);
+
+    const int title = gameText(c, card, "Title", "Inventory", 26.0f, kInk, true);
+    c.strip(title, 22.0f, 32.0f, kPad, kPad);
+    c.whole(title, "Align H", 1);
+    rule(c, card, 56.0f, 40.0f);
+
+    const int grid = c.add(UIWidgetType::WrapBox, card, "Slots");
+    c.fill(grid, kPad, kTitle, kPad, kPad);
+    c.num(grid, "Padding", 0.0f);
+    c.num(grid, "Spacing", kGap);
+    c.num(grid, "Line Spacing", kGap);
+    for (int i = 1; i <= kCols * kRows; ++i)
+    {
+        const std::string name = "Slot " + std::to_string(i);
+        const int ref = c.add(UIWidgetType::WidgetRef, grid, name.c_str());
+        c.str(ref, "Widget", "Engine/Widgets/Game/InventorySlot.hasset");
+        c.at(ref).sizeX = kSlot; c.at(ref).sizeY = kSlot;
+    }
+
+    c.t.description = "An inventory: twenty Inventory Slot components, five across, on parchment under a title. "
+                      "The slots are named \"Slot 1\" to \"Slot 20\".";
+    c.param("Title", title, "Text", "The heading. \"Inventory\", \"Chest\", \"Shop\".");
+    c.param("Show Title", title, "Visible", "Off for a bare grid.");
+    return c;
+}
+
+// ── Example looks ────────────────────────────────────────────────────────────
+// ONE screen — a card with a title, two bars, a slider, a check box, a text
+// field and three buttons — in nine looks that share nothing but the tree.
+// That is the argument: no look below has a texture or a material of its own,
+// each is one row of this table (fonts from Engine/Fonts, colours, corners,
+// borders, gradients, shadows, state effects), which is exactly what the
+// Details panel offers. Open one, change the row's values by hand, and it is a
+// tenth. Not a library to embed: screens to look at and copy from.
+glm::vec4 hex(uint32_t rgb, float a = 1.0f)
+{
+    return { static_cast<float>((rgb >> 16) & 0xFF) / 255.0f, static_cast<float>((rgb >> 8) & 0xFF) / 255.0f,
+             static_cast<float>(rgb & 0xFF) / 255.0f, a };
+}
+
+struct Look
+{
+    const char* name;                          // Examples/<name>.hasset
+    const char* about;
+    const char* titleFont; const char* bodyFont;
+    float titleSize, bodySize;
+    glm::vec4 page, pageTo;                    // the backdrop, top to bottom
+    glm::vec4 card, cardTo, cardBorder;
+    float cardBorderW, cardRadius;
+    glm::vec4 shadow; float shadowBlur; glm::vec2 shadowOff;
+    glm::vec4 bar, barTo;                      // a window's title strip; a = 0: none, the title sits on the card
+    glm::vec4 title, text;
+    glm::vec4 btn, btnTo, btnBorder, btnText;
+    float btnBorderW, btnRadius;
+    glm::vec4 btnShadow; glm::vec2 btnShadowOff;   // a = 0: none
+    glm::vec4 accent, accentTo, accentText;    // the button that matters
+    glm::vec4 field, fieldBorder;
+    glm::vec4 track, health, energy, handle;
+    glm::vec4 hoverTint, hoverGlow;            // a = 0: none
+    float hoverSheen, hoverScale, pressY;
+};
+
+const Look kLooks[] = {
+    { "MedievalStone", "Medieval again, without parchment: cut stone, iron and gilt letters.",
+      "Engine/Fonts/Cinzel.hasset", "Engine/Fonts/Lora.hasset", 34.0f, 17.0f,
+      hex(0x14161A), hex(0x2B2E35),
+      hex(0x3C4048), hex(0x25272C), hex(0x8D929C), 3.0f, 4.0f,
+      hex(0x000000, 0.7f), 24.0f, { 0.0f, 10.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xE8C66A), hex(0xD8D4C8),
+      hex(0x4B4F58), hex(0x2E3138), hex(0x9AA0AB), hex(0xE8C66A), 2.0f, 3.0f,
+      hex(0x000000, 0.5f), { 0.0f, 3.0f },
+      hex(0x7A1F1A), hex(0x4D100D), hex(0xF3DCA0),
+      hex(0x1B1C20), hex(0x6B7079),
+      hex(0x17181B), hex(0xB3261E), hex(0x2F6FB3), hex(0xC9CED8),
+      hex(0xE8C66A, 0.16f), hex(0xE8C66A, 0.8f), 0.0f, 1.0f, 2.0f },
+    { "SciFi", "A ship's console: thin cyan lines on dark glass, light along the edges.",
+      "Engine/Fonts/Orbitron.hasset", "Engine/Fonts/ShareTechMono.hasset", 28.0f, 16.0f,
+      hex(0x03070D), hex(0x0A1A2A),
+      hex(0x08182A, 0.90f), hex(0x040C16, 0.94f), hex(0x29D3FF), 1.5f, 2.0f,
+      hex(0x29D3FF, 0.35f), 30.0f, { 0.0f, 0.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0x7FE9FF), hex(0xA9D6E6),
+      hex(0x29D3FF, 0.12f), hex(0x29D3FF, 0.03f), hex(0x29D3FF), hex(0x7FE9FF), 1.0f, 0.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x29D3FF), hex(0x1280C8), hex(0x021018),
+      hex(0x06131F), hex(0x1B6F8A),
+      hex(0x0B2233), hex(0xFF3B6B), hex(0x29D3FF), hex(0xE6FBFF),
+      hex(0, 0.0f), hex(0x7FE9FF, 1.0f), 0.5f, 1.0f, 1.0f },
+    { "Modern", "A current app: white, soft shadow, wide corners, one blue.",
+      "Engine/Fonts/Inter.hasset", "Engine/Fonts/Inter.hasset", 30.0f, 16.0f,
+      hex(0xF3F5F8), hex(0xE3E8EF),
+      hex(0xFFFFFF), hex(0xFFFFFF), hex(0xE3E7EE), 1.0f, 18.0f,
+      hex(0x141E3C, 0.18f), 40.0f, { 0.0f, 16.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0x111827), hex(0x4B5563),
+      hex(0xF1F3F7), hex(0xF1F3F7), hex(0xD9DEE7), hex(0x1F2937), 1.0f, 10.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x2563EB), hex(0x1D4ED8), hex(0xFFFFFF),
+      hex(0xF8FAFC), hex(0xD1D7E0),
+      hex(0xE5E9F0), hex(0xEF4444), hex(0x2563EB), hex(0x1D4ED8),
+      hex(0x000000, 0.06f), hex(0, 0.0f), 0.0f, 1.02f, 1.0f },
+    { "RetroDesktop", "A desktop window of the early 2000s: blue title strip, beige body, bevelled buttons.",
+      "Engine/Fonts/Inter.hasset", "Engine/Fonts/Inter.hasset", 16.0f, 15.0f,
+      hex(0x3A6EA5), hex(0x6FA0DC),
+      hex(0xECE9D8), hex(0xECE9D8), hex(0x0054E3), 3.0f, 8.0f,
+      hex(0x000000, 0.45f), 12.0f, { 4.0f, 6.0f },
+      hex(0x0A5FE0), hex(0x3A93FF),
+      hex(0xFFFFFF), hex(0x000000),
+      hex(0xFDFDFB), hex(0xDCD8C4), hex(0x003C74), hex(0x000000), 1.0f, 3.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0xFDFDFB), hex(0xC4D5F6), hex(0x000000),
+      hex(0xFFFFFF), hex(0x7F9DB9),
+      hex(0xCFCBB8), hex(0x37C837), hex(0x2F7BD9), hex(0x0054E3),
+      hex(0xFFB000, 0.25f), hex(0, 0.0f), 0.0f, 1.0f, 1.0f },
+    { "Cartoon", "A comic panel: thick black outlines, flat loud colours, buttons that bounce.",
+      "Engine/Fonts/Bangers.hasset", "Engine/Fonts/Bangers.hasset", 44.0f, 21.0f,
+      hex(0xFFD23F), hex(0xFF9F1C),
+      hex(0xFFFDF2), hex(0xFFFDF2), hex(0x1B1B1B), 5.0f, 26.0f,
+      hex(0x1B1B1B), 0.0f, { 9.0f, 9.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xFF3D7F), hex(0x1B1B1B),
+      hex(0x4DD0FF), hex(0x4DD0FF), hex(0x1B1B1B), hex(0x1B1B1B), 4.0f, 18.0f,
+      hex(0x1B1B1B), { 4.0f, 4.0f },
+      hex(0xFF3D7F), hex(0xFF6A3D), hex(0x1B1B1B),
+      hex(0xFFFFFF), hex(0x1B1B1B),
+      hex(0x1B1B1B), hex(0xFF3D3D), hex(0x35D461), hex(0xFFD23F),
+      hex(0xFFFFFF, 0.15f), hex(0, 0.0f), 0.0f, 1.08f, 4.0f },
+    { "Pixel", "An 8-bit menu: square corners, hard edges, a bitmap face.",
+      "Engine/Fonts/PressStart2P.hasset", "Engine/Fonts/PressStart2P.hasset", 22.0f, 10.0f,
+      hex(0x0F0F1B), hex(0x0F0F1B),
+      hex(0x1F2A44), hex(0x1F2A44), hex(0xF4F4F4), 4.0f, 0.0f,
+      hex(0x000000), 0.0f, { 6.0f, 6.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xFFD866), hex(0xF4F4F4),
+      hex(0x3B5DC9), hex(0x3B5DC9), hex(0xF4F4F4), hex(0xFFFFFF), 3.0f, 0.0f,
+      hex(0x000000), { 3.0f, 3.0f },
+      hex(0x38B764), hex(0x38B764), hex(0x0F0F1B),
+      hex(0x0F0F1B), hex(0x94B0C2),
+      hex(0x0F0F1B), hex(0xB13E53), hex(0x41A6F6), hex(0xF4F4F4),
+      hex(0xFFFFFF, 0.2f), hex(0, 0.0f), 0.0f, 1.0f, 3.0f },
+    { "Horror", "Something in the cellar: near black, dried red, a light that comes from the edges.",
+      "Engine/Fonts/Creepster.hasset", "Engine/Fonts/SpecialElite.hasset", 40.0f, 16.0f,
+      hex(0x050505), hex(0x1A0505),
+      hex(0x140D0D), hex(0x070505), hex(0x5C0F0F), 2.0f, 3.0f,
+      hex(0x8A0A12, 0.5f), 40.0f, { 0.0f, 0.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xC1121F), hex(0xB9A9A0),
+      hex(0x1C1212), hex(0x120B0B), hex(0x5C0F0F), hex(0xD9C8BD), 1.0f, 2.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x7A0C12), hex(0x3D0508), hex(0xF2E3D9),
+      hex(0x0A0707), hex(0x3A1A1A),
+      hex(0x0A0707), hex(0x9B0F18), hex(0x5A6B3A), hex(0xB9A9A0),
+      hex(0, 0.0f), hex(0xE01020, 1.0f), 0.0f, 1.0f, 1.0f },
+    { "Neon", "A night arcade: violet dark, magenta tubes, pill buttons that light up.",
+      "Engine/Fonts/Orbitron.hasset", "Engine/Fonts/Rajdhani.hasset", 30.0f, 19.0f,
+      hex(0x1A0B2E), hex(0x3D0B52),
+      hex(0x160A2D, 0.92f), hex(0x1E0B3A, 0.92f), hex(0xFF2BD6), 2.0f, 14.0f,
+      hex(0xFF2BD6, 0.55f), 36.0f, { 0.0f, 0.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0xFFE14D), hex(0xE7D5FF),
+      hex(0xFF2BD6, 0.14f), hex(0x7A3CFF, 0.14f), hex(0xFF2BD6), hex(0xFF8BEA), 2.0f, 22.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0xFF2BD6), hex(0xFF8A3D), hex(0x1A0B2E),
+      hex(0x120826), hex(0x7A3CFF),
+      hex(0x120826), hex(0xFF2BD6), hex(0x2BF0FF), hex(0xFFE14D),
+      hex(0, 0.0f), hex(0x2BF0FF, 1.0f), 0.6f, 1.03f, 1.0f },
+    { "Typewriter", "A file on a desk: paper, ink, a typewriter's face, nothing rounded.",
+      "Engine/Fonts/SpecialElite.hasset", "Engine/Fonts/SpecialElite.hasset", 30.0f, 16.0f,
+      hex(0x2B2925), hex(0x1C1A17),
+      hex(0xEFE6D2), hex(0xE2D6BB), hex(0x2B2925), 1.0f, 1.0f,
+      hex(0x000000, 0.5f), 18.0f, { 3.0f, 8.0f },
+      hex(0, 0.0f), hex(0, 0.0f),
+      hex(0x1C1A17), hex(0x3A352C),
+      hex(0xEFE6D2), hex(0xEFE6D2), hex(0x2B2925), hex(0x1C1A17), 2.0f, 0.0f,
+      hex(0, 0.0f), { 0.0f, 0.0f },
+      hex(0x1C1A17), hex(0x1C1A17), hex(0xEFE6D2),
+      hex(0xF7F0DF), hex(0x6B6252),
+      hex(0xCFC3A6), hex(0x8C2F1E), hex(0x2F4B5C), hex(0x1C1A17),
+      hex(0x000000, 0.10f), hex(0, 0.0f), 0.0f, 1.0f, 1.0f },
+};
+
+Comp exampleScreen(const Look& L)
+{
+    constexpr float kCardW = 560.0f, kCardH = 400.0f;
+    Comp c(960.0f, 600.0f);
+    c.t.scaleMode = UICanvasScaleMode::FitInside;   // a whole screen, not a component in a slot
+
+    // Top-left anchored inside the parent: the card's own grid.
+    const auto place = [&](int id, float x, float y, float w, float h)
+    {
+        UIElement& e = c.at(id);
+        uiSetAnchorPreset(e, 0);
+        e.pivotX = e.pivotY = 0.0f;
+        e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+    };
+    // A fill that runs from `from` at the top to `to` at the bottom.
+    const auto surface = [&](int id, const char* colorProp, const glm::vec4& from, const glm::vec4& to,
+                             float angle = 0.0f)
+    {
+        color(c, id, colorProp, from);
+        if (from == to) return;
+        c.flag(id, "Gradient", true);
+        color(c, id, "Gradient Color", to);
+        c.num(id, "Gradient Angle", angle);
+    };
+    const auto outline = [&](int id, const glm::vec4& col, float width, float radius)
+    {
+        c.at(id).cornerRadius = glm::vec4(radius);
+        c.at(id).borderWidth  = width;
+        color(c, id, "Border Color", col);
+    };
+    const auto shadow = [&](int id, const glm::vec4& col, float blur, const glm::vec2& off)
+    {
+        if (col.a <= 0.0f) return;
+        c.flag(id, "Shadow", true);
+        color(c, id, "Shadow Color", col);
+        c.num(id, "Shadow Blur", blur);
+        c.prop(id, "Shadow Offset", UIPropValue::ofVec2(off));
+    };
+    const auto text = [&](int parent, const char* name, const std::string& s, const char* font,
+                          float size, const glm::vec4& col)
+    {
+        const int id = c.add(UIWidgetType::Text, parent, name);
+        c.str(id, "Text", s);
+        c.str(id, "Font", font);
+        c.num(id, "FontSize", size);
+        color(c, id, "Color", col);
+        c.whole(id, "Align V", 1);
+        c.at(id).hitTestable = false;
+        return id;
+    };
+
+    const int page = c.add(UIWidgetType::Panel, 0, "Page");
+    c.fill(page);
+    surface(page, "Color", L.page, L.pageTo);
+
+    const int card = c.add(UIWidgetType::Panel, page, "Card");
+    { UIElement& e = c.at(card);
+      uiSetAnchorPreset(e, 5);             // the middle
+      e.pivotX = e.pivotY = 0.5f; e.posX = e.posY = 0.0f; e.sizeX = kCardW; e.sizeY = kCardH; }
+    surface(card, "Color", L.card, L.cardTo);
+    outline(card, L.cardBorder, L.cardBorderW, L.cardRadius);
+    shadow(card, L.shadow, L.shadowBlur, L.shadowOff);
+
+    // The title: on a window's strip where the look has one, else on the card.
+    int title = 0;
+    if (L.bar.a > 0.0f)
+    {
+        const int bar = c.add(UIWidgetType::Panel, card, "Title Bar");
+        c.strip(bar, L.cardBorderW, 32.0f, L.cardBorderW, L.cardBorderW);
+        surface(bar, "Color", L.bar, L.barTo, 90.0f);   // left to right, as such strips ran
+        c.at(bar).cornerRadius = glm::vec4(std::max(0.0f, L.cardRadius - L.cardBorderW));
+        title = text(bar, "Title", "Character", L.titleFont, L.titleSize, L.title);
+        c.fill(title, 12.0f, 0.0f, 44.0f, 0.0f);
+        const int close = c.add(UIWidgetType::Button, bar, "Close");
+        { UIElement& e = c.at(close);
+          uiSetAnchorPreset(e, 2);         // top right
+          e.pivotX = 1.0f; e.pivotY = 0.0f; e.posX = -5.0f; e.posY = 5.0f; e.sizeX = 22.0f; e.sizeY = 22.0f; }
+        color(c, close, "Normal Color", hex(0xC9341A));
+        color(c, close, "Hovered Color", hex(0xD9452A));
+        color(c, close, "Pressed Color", hex(0xA32A14));
+        outline(close, hex(0xFFFFFF), 1.0f, 3.0f);
+        const int x = text(close, "X", "x", L.bodyFont, 14.0f, hex(0xFFFFFF));
+        c.fill(x);
+        c.whole(x, "Align H", 1);
+    }
+    else
+    {
+        title = text(card, "Title", "Character", L.titleFont, L.titleSize, L.title);
+        c.strip(title, 22.0f, 52.0f, 40.0f, 40.0f);   // stretched, so Align H has a width to centre in
+        c.whole(title, "Align H", 1);
+    }
+    const int sub = text(card, "Subtitle", "The same screen in another look.", L.bodyFont, L.bodySize, L.text);
+    c.strip(sub, 74.0f, 24.0f, 40.0f, 40.0f);
+    c.whole(sub, "Align H", L.bar.a > 0.0f ? 0 : 1);
+
+    const auto label = [&](const char* name, const char* s, float y)
+    { place(text(card, name, s, L.bodyFont, L.bodySize, L.text), 40.0f, y, 110.0f, 26.0f); };
+    const auto bar = [&](const char* name, float y, float value, const glm::vec4& fill)
+    {
+        const int id = c.add(UIWidgetType::ProgressBar, card, name);
+        place(id, 160.0f, y + 3.0f, 360.0f, 20.0f);
+        c.num(id, "Value", value);
+        color(c, id, "Back Color", L.track);
+        color(c, id, "Fill Color", fill);
+        outline(id, L.fieldBorder, std::min(L.btnBorderW, 2.0f), std::min(L.btnRadius, 10.0f));
+        return id;
+    };
+    label("Health Label", "Health", 116.0f);
+    const int health = bar("Health", 116.0f, 0.72f, L.health);
+    label("Energy Label", "Energy", 152.0f);
+    const int energy = bar("Energy", 152.0f, 0.45f, L.energy);
+
+    label("Volume Label", "Volume", 192.0f);
+    const int volume = c.add(UIWidgetType::Slider, card, "Volume");
+    place(volume, 160.0f, 192.0f, 360.0f, 26.0f);
+    c.num(volume, "Value", 0.6f);
+    color(c, volume, "Track Color", L.track);
+    color(c, volume, "Fill Color", L.accent);
+    color(c, volume, "Handle Color", L.handle);
+
+    const int hard = c.add(UIWidgetType::CheckBox, card, "Hard Mode");
+    place(hard, 40.0f, 244.0f, 200.0f, 28.0f);
+    c.str(hard, "Label", "Hard mode");
+    c.flag(hard, "Checked", true);
+    c.str(hard, "Font", L.bodyFont);
+    c.num(hard, "FontSize", L.bodySize);
+    color(c, hard, "Box Color", L.field);
+    color(c, hard, "Check Color", L.energy);   // not the accent: one look's accent is its field's white
+    color(c, hard, "Text Color", L.text);
+
+    const int name = c.add(UIWidgetType::TextInput, card, "Name");
+    place(name, 260.0f, 240.0f, 260.0f, 36.0f);
+    c.str(name, "Text", "Alex");
+    c.str(name, "Placeholder", "Name");
+    c.str(name, "Font", L.bodyFont);
+    c.num(name, "FontSize", L.bodySize);
+    color(c, name, "Back Color", L.field);
+    color(c, name, "Text Color", L.text);
+    outline(name, L.fieldBorder, std::max(1.0f, std::min(L.btnBorderW, 3.0f)), std::min(L.btnRadius, 10.0f));
+
+    // Three buttons; the first is the one that matters. What they do under the
+    // pointer, when pressed and with the pad's focus is the look's as well.
+    const auto button = [&](const char* nm, const char* s, float x, bool primary, int& caption)
+    {
+        const int id = c.add(UIWidgetType::Button, card, nm);
+        place(id, x, 322.0f, 150.0f, 46.0f);
+        const glm::vec4& from = primary ? L.accent : L.btn;
+        surface(id, "Normal Color", from, primary ? L.accentTo : L.btnTo);
+        color(c, id, "Hovered Color", from);
+        color(c, id, "Pressed Color", from);
+        outline(id, L.btnBorder, L.btnBorderW, L.btnRadius);
+        shadow(id, L.btnShadow, 0.0f, L.btnShadowOff);
+        auto& fx = c.at(id).stateEffects;
+        UIStateEffect& hover = fx[static_cast<int>(UIEffectState::Hovered)];
+        hover.tint = L.hoverTint.a > 0.0f ? L.hoverTint : hover.tint;
+        hover.glow = L.hoverGlow.a > 0.0f ? L.hoverGlow : hover.glow;
+        hover.sheen = L.hoverSheen;
+        hover.scale = L.hoverScale;
+        UIStateEffect& pressed = fx[static_cast<int>(UIEffectState::Pressed)];
+        pressed.offsetY = L.pressY;
+        pressed.tint = { 0.0f, 0.0f, 0.0f, 0.18f };
+        UIStateEffect& focused = fx[static_cast<int>(UIEffectState::Focused)];
+        focused.glow = { L.title.r, L.title.g, L.title.b, 0.9f };
+        fx[static_cast<int>(UIEffectState::Disabled)].desaturate = 1.0f;
+        caption = text(id, "Caption", s, L.bodyFont, L.bodySize + 2.0f, primary ? L.accentText : L.btnText);
+        c.fill(caption);
+        c.whole(caption, "Align H", 1);
+        return id;
+    };
+    int startCap = 0, optionsCap = 0, quitCap = 0;
+    const int start = button("Start", "Start", 40.0f, true, startCap);
+    button("Options", "Options", 205.0f, false, optionsCap);
+    button("Quit", "Quit", 370.0f, false, quitCap);
+    c.t.startFocus = start;
+
+    c.t.description = std::string(L.about) + " One of nine example looks of the same screen "
+                      "(Engine/Widgets/Examples): no textures, no materials, only what the Details panel sets.";
+    c.param("Title", title, "Text", "The heading.");
+    c.param("Subtitle", sub, "Text", "The line under the heading.");
+    c.param("Health", health, "Value", "The first bar, from 0 to 1.");
+    c.param("Energy", energy, "Value", "The second bar, from 0 to 1.");
+    c.param("Start Label", startCap, "Text", "What the first button says.");
+    c.param("Options Label", optionsCap, "Text", "What the second button says.");
+    c.param("Quit Label", quitCap, "Text", "What the last button says.");
+    return c;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -823,7 +1608,12 @@ int main(int argc, char** argv)
 
     ContentManager cm(outDir);
 
-    HorizonCode::Graph dialogLogic;
+    // What the game blocks are dressed in. <out-dir> is EngineContent/Widgets,
+    // so the art lands in EngineContent/UI and the fonts come from EditorDeps/Fonts.
+    const std::filesystem::path engineContent = std::filesystem::absolute(outDir).lexically_normal().parent_path();
+    const bool artOk = GameArt::write(engineContent, engineContent.parent_path() / "Fonts");
+
+    HorizonCode::Graph dialogLogic, dialogueLogic, pauseLogic, settingsLogic;
     struct Entry { const char* name; Comp comp; const HorizonCode::Graph* graph; };
     std::vector<Entry> entries;
     entries.push_back({ "FormRowText",   formRowText(),   nullptr });
@@ -843,13 +1633,33 @@ int main(int argc, char** argv)
     // that referenced them points at the wrong one.
     entries.push_back({ "Divider",       divider(),       nullptr });
     entries.push_back({ "Badge",         badge(),         nullptr });
+    // The game building blocks (Thema 342). Their folder is what the designer's
+    // palette tells them apart by: Game/ is offered in game projects, the rest
+    // in application projects.
+    std::filesystem::create_directories(std::filesystem::path(outDir) / "Game", ec);
+    entries.push_back({ "Game/HealthBar",     healthBar(),     nullptr });
+    entries.push_back({ "Game/DialogueBox",   dialogueBox(dialogueLogic), &dialogueLogic });
+    entries.push_back({ "Game/PauseMenu",     pauseMenu(pauseLogic),      &pauseLogic });
+    entries.push_back({ "Game/SettingsPage",  settingsPage(settingsLogic), &settingsLogic });
+    entries.push_back({ "Game/InventorySlot", inventorySlot(), nullptr });
+    entries.push_back({ "Game/InventoryGrid", inventoryGrid(), nullptr });
+    // One screen in nine looks (see kLooks). Whole screens to open and copy
+    // from; the palette offers none of them.
+    std::filesystem::create_directories(std::filesystem::path(outDir) / "Examples", ec);
+    std::vector<std::string> exampleNames;
+    exampleNames.reserve(std::size(kLooks));   // the entries keep pointers into it
+    for (const Look& look : kLooks)
+    {
+        exampleNames.push_back(std::string("Examples/") + look.name);
+        entries.push_back({ exampleNames.back().c_str(), exampleScreen(look), nullptr });
+    }
 
     int ok = 0, index = 0;
     for (const Entry& e : entries)
     {
         UIWidgetAsset a;
         a.type      = HE::AssetType::Widget;
-        a.name      = e.name;
+        a.name      = std::filesystem::path(e.name).filename().string();
         a.path      = std::string(e.name) + ".hasset";
         a.id        = HE::UUID{ kWidgetBaseHi + static_cast<uint64_t>(index),
                                 0x0000000000000001ULL };
@@ -876,5 +1686,5 @@ int main(int argc, char** argv)
 
     std::printf("widget_gen: wrote %d/%zu components to %s\n",
                 ok, entries.size(), outDir.c_str());
-    return ok == static_cast<int>(entries.size()) ? 0 : 1;
+    return ok == static_cast<int>(entries.size()) && artOk ? 0 : 1;
 }
