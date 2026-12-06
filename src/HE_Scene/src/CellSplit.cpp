@@ -60,6 +60,7 @@ constexpr ComponentClass kComponentClasses[] = {
 	{ "collider",         StreamClass::Static },
 	{ "rigidbody",        StreamClass::Static },
 	{ "decal",            StreamClass::Static },
+	{ "waterObstacle",    StreamClass::Static },   // settings only; the foam is drawn from them each frame
 	{ "inactive",         StreamClass::Static },
 	{ "mobility",         StreamClass::Static },
 	// A placed prefab, so that a village of prefab houses can stream. The bindings

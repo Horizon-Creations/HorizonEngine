@@ -1,0 +1,55 @@
+{
+  "_comment": "Hand-written additions per row id of Storage, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Storage.Database.open": {
+    "perm": "Files outside the project",
+    "note": "Needed even for a relative path; a path picked in a dialog does not replace it (see <a href=\"#Storage-Database\">Storage.Database</a>)."
+  },
+  "Storage.Database.Connection.execute": {
+    "note": "Runs only the first statement of several, and still answers <code>true</code>."
+  },
+  "Storage.Database.Connection.query": {
+    "examples": {
+      "file": "highscores",
+      "lua": "local M = {}\nlocal PLAYER = \"Player 1\"\n\nfunction M.onBeginPlay(self)\n    -- Lands in the game's data folder, but needs the \"Files outside the\n    -- project\" permission all the same (see Storage.Database).\n    self.db = Engine.Storage.Database.open(\"scores.db\")\n    if self.db:isValid() then\n        self.db:execute(\"CREATE TABLE IF NOT EXISTS scores(name TEXT, points INTEGER)\")\n    end\nend\n\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"LevelDone\" or not self.db:isValid() then return end\n    local points = math.max(0, 1000 - math.floor(Engine.Core.Time.elapsed() * 10))\n    -- Values travel as a table behind the ?s, never pasted into the SQL.\n    if not self.db:execute(\"INSERT INTO scores(name, points) VALUES(?, ?)\", { PLAYER, points }) then\n        Engine.Core.Log.warning(\"scores: \" .. self.db:lastError())\n        return\n    end\n    local rows = self.db:query(\"SELECT name, points FROM scores ORDER BY points DESC LIMIT 5\")\n    for i, row in ipairs(rows) do\n        Engine.Core.Log.info(string.format(\"%d. %s  %d\", i, row.name, row.points))\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nPLAYER = \"Player 1\"\n\nclass Highscores(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        # Lands in the game's data folder, but needs the \"Files outside the\n        # project\" permission all the same (see Storage.Database).\n        self.db = Engine.Storage.Database.open(\"scores.db\")\n        if self.db.isValid():\n            self.db.execute(\"CREATE TABLE IF NOT EXISTS scores(name TEXT, points INTEGER)\")\n\n    def onInputPressed(self, player, action):\n        if action != \"LevelDone\" or not self.db.isValid():\n            return\n        points = max(0, 1000 - int(Engine.Core.Time.elapsed() * 10))\n        # Values travel as a list behind the ?s, never pasted into the SQL.\n        if not self.db.execute(\"INSERT INTO scores(name, points) VALUES(?, ?)\", [PLAYER, points]):\n            Engine.Core.Log.warning(\"scores: \" + self.db.lastError())\n            return\n        rows = self.db.query(\"SELECT name, points FROM scores ORDER BY points DESC LIMIT 5\")\n        for i, row in enumerate(rows, 1):\n            Engine.Core.Log.info(\"%d. %s  %d\" % (i, row[\"name\"], row[\"points\"]))\n"
+    }
+  },
+  "Storage.SaveGame.create": {
+    "note": "Replaces the active save without writing it."
+  },
+  "Storage.SaveGame.setNumber": {
+    "note": "An Int or Enum field drops the fraction toward zero."
+  },
+  "Storage.SaveGame.number": {
+    "note": "A Float field keeps about seven digits."
+  },
+  "Storage.SaveGame.setStruct": {
+    "note": "Needs a value from <code>Engine.Scripting.HorizonCode.structs.&lt;Name&gt;()</code> or <code>structValue</code>; a table without <code>__type</code> is refused."
+  },
+  "Storage.SaveGame.remove": {
+    "note": "Removing the active save leaves it active; <code>write</code> would create the file again."
+  },
+  "Storage.SaveGame.write": {
+    "examples": {
+      "file": "checkpoint",
+      "lua": "local M = {}\nlocal S = Engine.Storage.SaveGame\nlocal SLOT = \"slot1\"\n\n-- \"level\" (Int) and \"stats\" (a struct with \"kills\") are fields of the\n-- project's SaveGame Template.\nfunction M.onBeginPlay(self)\n    -- Continue from the save if there is one, else start a new one.\n    local save = S.exists(SLOT) and S.load(SLOT) or nil\n    if not (save and save:isValid()) then save = S.create(SLOT) end\n    self.save = save\n    Engine.Core.Log.info(string.format(\"Level %.0f\", save:number(\"level\", 1)))\nend\n\n-- This entity is the checkpoint's trigger volume.\nfunction M.onBeginOverlap(self, other)\n    local save = self.save\n    if not save:isValid() then return end   -- another create or load replaced it\n    save:setNumber(\"level\", save:number(\"level\", 1) + 1)\n    local stats = S.structValue(\"stats\")    -- keeps __type\n    stats.kills = stats.kills + 1\n    S.setStruct(\"stats\", stats)\n    save:write()   -- nothing is on disk before this\nend\n\nreturn M\n",
+      "python": "import Engine\n\nS = Engine.Storage.SaveGame\nSLOT = \"slot1\"\n\nclass Checkpoint(Engine.Scripting.Behavior):\n    # \"level\" (Int) and \"stats\" (a struct with \"kills\") are fields of the\n    # project's SaveGame Template.\n    def onBeginPlay(self):\n        # Continue from the save if there is one, else start a new one.\n        save = S.load(SLOT) if S.exists(SLOT) else None\n        if not (save and save.isValid()):\n            save = S.create(SLOT)\n        self.save = save\n        Engine.Core.Log.info(f\"Level {save.number('level', 1):.0f}\")\n\n    # This entity is the checkpoint's trigger volume.\n    def onBeginOverlap(self, other):\n        save = self.save\n        if not save.isValid():\n            return   # another create or load replaced it\n        save.setNumber(\"level\", save.number(\"level\", 1) + 1)\n        stats = S.structValue(\"stats\")   # keeps __type\n        stats[\"kills\"] += 1\n        S.setStruct(\"stats\", stats)\n        save.write()   # nothing is on disk before this\n"
+    }
+  },
+  "Storage.FileSystem.rename": {
+    "note": "<strong>Overwrites</strong> an existing file at <code>to</code>, unlike <code>copy</code>."
+  },
+  "Storage.FileSystem.remove": {
+    "note": "Files only; a folder is refused."
+  },
+  "Storage.Prefs.boolean": {
+    "examples": {
+      "file": "tutorial_hint",
+      "lua": "local M = {}\nlocal P = Engine.Storage.Prefs\n\nfunction M.onBeginPlay(self)\n    if not P.boolean(\"tutorial.skip\", false) then\n        Engine.Core.Log.info(\"Tutorial: press Space to jump\")\n    end\nend\n\n-- \"SkipTutorial\" is an input action, e.g. on the hint's close button.\nfunction M.onInputPressed(self, player, action)\n    if action == \"SkipTutorial\" then\n        P.setBool(\"tutorial.skip\", true)   -- on disk within two seconds\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nP = Engine.Storage.Prefs\n\nclass TutorialHint(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        if not P.boolean(\"tutorial.skip\", False):\n            Engine.Core.Log.info(\"Tutorial: press Space to jump\")\n\n    # \"SkipTutorial\" is an input action, e.g. on the hint's close button.\n    def onInputPressed(self, player, action):\n        if action == \"SkipTutorial\":\n            P.setBool(\"tutorial.skip\", True)   # on disk within two seconds\n"
+    }
+  },
+  "Storage.Prefs.setNumber": {
+    "note": "Stored with about seven digits: <code>0.1</code> becomes <code>0.10000000149011612</code>."
+  }
+}

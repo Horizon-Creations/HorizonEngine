@@ -1,4 +1,5 @@
 #include "HorizonCode/HorizonCodeRuntime.h"
+#include "HorizonCode/HcCompiledLoader.h"   // restoreCompiled: a reloaded library's classes
 #include <cstdint>
 #include <Diagnostics/Logger.h>
 #include <Types/TypeRegistry.h>   // Pull on Construct: struct member lookup
@@ -750,6 +751,12 @@ const std::string& Runtime::baseClassOf(InstanceId id) const
     return inst ? inst->cls.baseClass : kNone;
 }
 
+CompiledInstance* Runtime::compiledOf(InstanceId id) const
+{
+    const Inst* inst = find(id);
+    return inst ? inst->compiled.get() : nullptr;
+}
+
 void Runtime::setOwnedEntity(InstanceId id, uint32_t entity)
 {
     if (Inst* inst = find(id)) inst->ownedEntity = entity;
@@ -1498,6 +1505,12 @@ Context Runtime::makeContext(InstanceId id, size_t level)
     };
     ctx.getSelf = [id] { return Value::ofRef(id); };
     ctx.getElementRef = [this, id](int elem) { return Value::ofRef(elementRef(id, elem)); };
+    // Looked up at call time: a compiled instance binds its Context once.
+    ctx.elementHandle = [this, id](int elem) -> int
+    {
+        const Inst* i = find(id);
+        return i && i->host.elementHandle ? i->host.elementHandle(id, elem) : 0;
+    };
     ctx.getGameInstance = [this] { return Value::ofRef(m_gameInstance); };
     // No lookup for the one reference whose class is fixed at generation time.
     ctx.gameInstanceCompiled = [this] { return m_gameInstanceCompiled; };
@@ -1540,8 +1553,8 @@ Context Runtime::makeContext(InstanceId id, size_t level)
         return m_services.callApi(id, apiId, args);
     };
     // No CreatorScope here: the Ctx is handed out, the calls come later, and
-    // HE::api::Scope pushes the creator for as long as they run.
-    ctx.apiCtx        = [this, id](HE::api::Ctx& out) -> bool
+    // Engine::Scripting::HorizonCode::Scope pushes the creator for as long as they run.
+    ctx.apiCtx        = [this, id](HE::impl::Ctx& out) -> bool
     {
         if (!m_services.apiCtx) return false;
         m_services.apiCtx(id, out);
@@ -1617,7 +1630,7 @@ Context Runtime::makeContext(InstanceId id, size_t level)
         return ok;
     };
     ctx.isValid = [this](uint32_t target)
-    { return find(target) != nullptr || elementSlot(target) != nullptr; };
+    { return find(target) != nullptr || elementSlot(target) != nullptr || (target & kRemoteRefTag) != 0; };
     ctx.isA = [this](uint32_t target, const std::string& classKey)
     { return instanceIsA(target, classKey); };
     ctx.getNodeState = [this, id, level](int nodeId) -> Value
@@ -1758,6 +1771,13 @@ void Runtime::update(float dt, float unscaledDt)
     }
 }
 
+// The host hears the event after the graph ran (HostBindings::onEvent: a
+// widget's events for Lua and Python). Found again and its function copied: a
+// handler may have created or destroyed instances, moving the one it ran on.
+#define HE_HC_NOTIFY_HOST(id, name, elem, arg)                                  \
+    if (Inst* h_ = find(id); h_ && h_->host.onEvent)                            \
+    { const auto onEvent_ = h_->host.onEvent; onEvent_(id, name, elem, arg); }
+
 // ── the engine's own events ─────────────────────────────────────────────────
 // One shape, twenty-odd entry points. `hook` is the CompiledInstance method for
 // events whose only payload is the element; the ones that carry a value spell
@@ -1778,14 +1798,13 @@ void Runtime::update(float dt, float unscaledDt)
         else runEventOnLevel(*i, id, name, elem, {}); \
         static const EventId ev = eventId(name);                                \
         dispatchToListeners(id, ev, name, {});                                  \
+        HE_HC_NOTIFY_HOST(id, name, elem, Value{})                              \
     }
 HE_HC_POINTER_EVENT(fireOnClicked,    "OnClicked",    onClicked)
 HE_HC_POINTER_EVENT(fireOnPressed,    "OnPressed",    onPressed)
 HE_HC_POINTER_EVENT(fireOnReleased,   "OnReleased",   onReleased)
-HE_HC_POINTER_EVENT(fireOnHovered,    "OnHovered",    onHovered)
-HE_HC_POINTER_EVENT(fireOnUnhovered,  "OnUnhovered",  onUnhovered)
-HE_HC_POINTER_EVENT(fireOnMouseEnter, "OnMouseEnter", onMouseEnter)
-HE_HC_POINTER_EVENT(fireOnMouseLeave, "OnMouseLeave", onMouseLeave)
+HE_HC_POINTER_EVENT(fireOnHoverEnter, "OnHoverEnter", onHoverEnter)
+HE_HC_POINTER_EVENT(fireOnHoverExit,  "OnHoverExit",  onHoverExit)
 HE_HC_POINTER_EVENT(fireOnFocused,    "OnFocused",    onFocused)
 HE_HC_POINTER_EVENT(fireOnUnfocused,  "OnUnfocused",  onUnfocused)
 HE_HC_POINTER_EVENT(fireOnRightClicked, "OnRightClicked", onRightClicked)
@@ -1810,6 +1829,7 @@ HE_HC_POINTER_EVENT(fireOnDragLeave,    "OnDragLeave",    onDragLeave)
         if (!i) return;                                                         \
         if (i->compiled) i->compiled->hookFn();                                 \
         else runEventOnLevel(*i, id, name, 0, {});                              \
+        HE_HC_NOTIFY_HOST(id, name, 0, Value{})                                 \
     }
 HE_HC_LIFECYCLE_EVENT(firePreConstruct,    "PreConstruct",    onPreConstruct)
 HE_HC_LIFECYCLE_EVENT(fireConstruct,       "Construct",       onConstruct)
@@ -1832,6 +1852,7 @@ HE_HC_LIFECYCLE_EVENT(fireOnLevelUnloaded, "OnLevelUnloaded", onLevelUnloaded)
         else runEventOnLevel(*i, id, name, 0, {}); \
         static const EventId ev = eventId(name);                                \
         dispatchToListeners(id, ev, name, {});                                  \
+        HE_HC_NOTIFY_HOST(id, name, 0, Value{})                                 \
     }
 HE_HC_PLAIN_EVENT(fireOnDismissed,     "OnDismissed",     onDismissed)
 #undef HE_HC_PLAIN_EVENT
@@ -1846,6 +1867,7 @@ HE_HC_PLAIN_EVENT(fireOnDismissed,     "OnDismissed",     onDismissed)
         else runEventOnLevel(*i, id, name, elem, boxed); \
         static const EventId ev = eventId(name);                                \
         dispatchToListeners(id, ev, name, boxed);                               \
+        HE_HC_NOTIFY_HOST(id, name, elem, boxed)                                \
     }
 HE_HC_VALUE_EVENT(fireOnTextChanged,   "OnTextChanged",   const std::string&,
                   onTextChanged(elem, v),   Value::ofString(v))
@@ -1859,8 +1881,38 @@ HE_HC_VALUE_EVENT(fireOnSelectionChanged, "OnSelectionChanged", int,
                   onSelectionChanged(elem, v), Value::ofInt(v))
 HE_HC_VALUE_EVENT(fireOnRowBind, "OnRowBind", int,
                   onRowBind(elem, v), Value::ofInt(v))
-HE_HC_VALUE_EVENT(fireOnAnimationFinished, "OnAnimationFinished", const std::string&,
-                  onAnimationFinished(elem, v), Value::ofString(v))
+
+// The tween names its property as the designer does ("Text Color"); the event
+// carries the engine enum UI.WidgetProperty (its entries are those names
+// without the spaces), registered with the TypeRegistry by the engine API.
+void Runtime::fireOnAnimationFinished(InstanceId id, int elem, const std::string& prop)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    static constexpr const char* kKey = "engine:UI.WidgetProperty";
+    std::string bare;
+    for (char ch : prop) if (ch != ' ') bare += ch;
+    int property = -1;
+    HE::EnumDef def;
+    if (HE::TypeRegistry::instance().getEnum(kKey, def))
+        for (const auto& e : def.entries) if (e.name == bare) { property = e.value; break; }
+    // Not a WidgetProperty (or the enum unregistered): nothing to name, and 0
+    // would say RenderOpacity.
+    if (property < 0)
+    {
+        hcWarn("OnAnimationFinished: \"" + prop + "\" is no UI.WidgetProperty - not fired");
+        return;
+    }
+    Value p = Value::ofInt(property);
+    p.type = PinType::Enum;
+    p.typeName = kKey;
+    const Value args = eventArgs({ p });
+    if (i->compiled) i->compiled->onAnimationFinished(elem, property);
+    else runEventOnLevel(*i, id, "OnAnimationFinished", elem, args);
+    static const EventId ev = eventId("OnAnimationFinished");
+    dispatchToListeners(id, ev, "OnAnimationFinished", args);
+    HE_HC_NOTIFY_HOST(id, "OnAnimationFinished", elem, args)
+}
 
 // The clip event has no element: a clip belongs to the widget. It therefore
 // cannot use the elem-carrying macro above, and spelling it out is shorter than
@@ -1873,6 +1925,7 @@ void Runtime::fireOnClipFinished(InstanceId id, const std::string& clip)
     else runEventOnLevel(*i, id, "OnClipFinished", 0, Value::ofString(clip));
     static const EventId ev = eventId("OnClipFinished");
     dispatchToListeners(id, ev, "OnClipFinished", Value::ofString(clip));
+    HE_HC_NOTIFY_HOST(id, "OnClipFinished", 0, Value::ofString(clip))
 }
 HE_HC_VALUE_EVENT(fireOnRowActivated, "OnRowActivated", int,
                   onRowActivated(elem, v), Value::ofInt(v))
@@ -1887,11 +1940,11 @@ HE_HC_VALUE_EVENT(fireOnTrayItem, "OnTrayItem", const std::string&,
 HE_HC_VALUE_EVENT(fireOnMenuItem, "OnMenuItem", const std::string&,
                   onMenuItem(elem, v), Value::ofString(v))
 HE_HC_VALUE_EVENT(fireOnWindowClosed, "OnWindowClosed", int,
-                  onWindowClosed(elem, v), Value::ofInt(v))
+                  onWindowClosed(elem, v), eventArgs({ windowValue(v) }))
 HE_HC_VALUE_EVENT(fireOnHttpResponse, "OnHttpResponse", int,
                   onHttpResponse(elem, v), Value::ofInt(v))
 HE_HC_VALUE_EVENT(fireOnTimer, "OnTimer", int,
-                  onTimer(elem, v), Value::ofInt(v))
+                  onTimer(elem, v), eventArgs({ timerValue(v) }))
 HE_HC_VALUE_EVENT(fireOnFileChanged, "OnFileChanged", const std::string&,
                   onFileChanged(elem, v), Value::ofString(v))
 HE_HC_VALUE_EVENT(fireOnLinkClicked, "OnLinkClicked", const std::string&,
@@ -1926,9 +1979,62 @@ HE_HC_VALUE_EVENT(fireOnDrop, "OnDrop", const std::string&,
     }
 HE_HC_ENTITY_EVENT(fireOnBeginOverlap, "OnBeginOverlap", onBeginOverlap)
 HE_HC_ENTITY_EVENT(fireOnEndOverlap,   "OnEndOverlap",   onEndOverlap)
-HE_HC_ENTITY_EVENT(fireOnHit,          "OnHit",          onHit)
-HE_HC_ENTITY_EVENT(fireOnHitEnd,       "OnHitEnd",       onHitEnd)
+HE_HC_ENTITY_EVENT(fireOnCollisionExit, "OnCollisionExit", onCollisionExit)
 #undef HE_HC_ENTITY_EVENT
+
+void Runtime::fireOnCollisionEnter(InstanceId id, uint32_t other, const Value& contact)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    const Value args = eventArgs({ Value::ofInt((int)other), contact });
+    if (i->compiled) i->compiled->onCollisionEnter((int)other, contact);
+    else runEventOnLevel(*i, id, "OnCollisionEnter", 0, args);
+    static const EventId ev = eventId("OnCollisionEnter");
+    dispatchToListeners(id, ev, "OnCollisionEnter", args);
+}
+
+#define HE_HC_WATER_EVENT(fn, name, hook)                                                     \
+    void Runtime::fn(InstanceId id, uint32_t entity, float speed, const glm::vec3& position)  \
+    {                                                                                         \
+        Inst* i = find(id);                                                                   \
+        if (!i) return;                                                                       \
+        const Value args = eventArgs({ Value::ofInt((int)entity), Value::ofFloat(speed),      \
+                                       Value::ofVec3(position) });                            \
+        if (i->compiled) i->compiled->hook((int)entity, speed, position);                     \
+        else runEventOnLevel(*i, id, name, 0, args);                                          \
+        static const EventId ev = eventId(name);                                              \
+        dispatchToListeners(id, ev, name, args);                                              \
+    }
+HE_HC_WATER_EVENT(fireOnEnterWater, "OnEnterWater", onEnterWater)
+HE_HC_WATER_EVENT(fireOnLeaveWater, "OnLeaveWater", onLeaveWater)
+#undef HE_HC_WATER_EVENT
+
+void Runtime::fireOnJointBroken(InstanceId id, uint32_t a, uint32_t b)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    const Value args = eventArgs({ Value::ofInt((int)a), Value::ofInt((int)b) });
+    if (i->compiled) i->compiled->onJointBroken((int)a, (int)b);
+    else runEventOnLevel(*i, id, "OnJointBroken", 0, args);
+    static const EventId ev = eventId("OnJointBroken");
+    dispatchToListeners(id, ev, "OnJointBroken", args);
+}
+
+// Gameplay.Player's: a character reference (Ref), no element. PlayerHost fires them.
+#define HE_HC_PLAYER_EVENT(fn, name, hook)                                      \
+    void Runtime::fn(InstanceId id, uint32_t character)                         \
+    {                                                                           \
+        Inst* i = find(id);                                                     \
+        if (!i) return;                                                         \
+        const Value arg = Value::ofRef(character);                              \
+        if (i->compiled) i->compiled->hook((int)character);                     \
+        else runEventOnLevel(*i, id, name, 0, arg);                             \
+        static const EventId ev = eventId(name);                                \
+        dispatchToListeners(id, ev, name, arg);                                 \
+    }
+HE_HC_PLAYER_EVENT(fireOnPossessed, "OnPossessed", onPossessed)
+HE_HC_PLAYER_EVENT(fireOnCharacterDestroyed, "OnCharacterDestroyed", onCharacterDestroyed)
+#undef HE_HC_PLAYER_EVENT
 
 // The animation notifies: one String argument (the notify's name), no element.
 // Neither macro above fits — the value events carry an element, the entity events
@@ -1960,6 +2066,77 @@ void Runtime::fireTick(InstanceId id, float dt)
     dispatchToListeners(id, ev, "Tick", Value::ofFloat(dt));
 }
 
+void Runtime::fireFixedTick(InstanceId id, float dt)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    if (i->compiled) i->compiled->onFixedTick(dt);
+    else runEventOnLevel(*i, id, "FixedTick", 0, Value::ofFloat(dt));
+    static const EventId ev = eventId("FixedTick");
+    dispatchToListeners(id, ev, "FixedTick", Value::ofFloat(dt));
+}
+
+void Runtime::fireFixedTickAll(float dt)
+{
+    // Over a snapshot in creation order: a handler may create or destroy objects,
+    // and iterating m_insts across that would be undefined behaviour.
+    std::vector<InstanceId> ids;
+    ids.reserve(m_insts.size());
+    for (const auto& [id, inst] : m_insts) ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+    for (const InstanceId id : ids)
+        if (alive(id)) fireFixedTick(id, dt);
+}
+
+std::vector<Runtime::ReleasedCompiled>
+Runtime::releaseCompiled(const std::function<bool(const std::string& key)>& fromLibrary)
+{
+    std::vector<ReleasedCompiled> out;
+    for (const auto& [id, inst] : m_insts)
+        if (inst.compiled && inst.compiled->classKey() && fromLibrary(inst.compiled->classKey()))
+            out.push_back({ id, inst.compiled->classKey() });   // a copy: the literal lives in the library
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+
+    // Every teardown first, while every object is still whole: one may call another.
+    for (const ReleasedCompiled& r : out)
+    {
+        if (r.id == m_gameInstance) fireOnShutdown(r.id);
+        else if (classKeyOf(r.id).rfind("level:", 0) == 0) fireOnLevelUnloaded(r.id);
+        else fireDestruct(r.id);
+    }
+    for (const ReleasedCompiled& r : out)
+        if (Inst* i = find(r.id))
+        {
+            i->compiled.reset();   // the library's own deleter, while it is mapped
+            if (r.id == m_gameInstance) m_gameInstanceCompiled = nullptr;
+        }
+    return out;
+}
+
+void Runtime::restoreCompiled(const std::vector<ReleasedCompiled>& released)
+{
+    std::vector<InstanceId> rebuilt;
+    for (const ReleasedCompiled& r : released)
+    {
+        Inst* i = find(r.id);
+        if (!i) continue;
+        CompiledPtr fresh = compiledClasses().create(r.key);
+        if (!fresh) continue;
+        i->compiled = std::move(fresh);
+        i->compiled->bindContext(makeContext(r.id));
+        if (r.id == m_gameInstance) m_gameInstanceCompiled = i->compiled.get();
+        rebuilt.push_back(r.id);
+    }
+    // The start replays once every object is back, for the reason teardown ran first.
+    for (const InstanceId id : rebuilt)
+    {
+        if (id == m_gameInstance) { fireOnInit(id); continue; }
+        if (classKeyOf(id).rfind("level:", 0) == 0) { fireOnLevelLoaded(id); continue; }
+        fireConstruct(id);
+        if (instanceIsA(id, "Entity")) fireBeginPlay(id);
+    }
+}
+
 void Runtime::fireOnWindowFocusChanged(InstanceId id, bool focused)
 {
     Inst* i = find(id);
@@ -1974,7 +2151,7 @@ void Runtime::fireOnCheatDetected(InstanceId id, int reportId)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(reportId);
+    const Value arg = eventArgs({ antiCheatReportValue(reportId) });
     if (i->compiled) i->compiled->onCheatDetected(reportId);
     else runEventOnLevel(*i, id, "OnCheatDetected", 0, arg);
     static const EventId ev = eventId("OnCheatDetected");
@@ -1991,7 +2168,7 @@ void Runtime::fireOnPlayerJoined(InstanceId id, int player)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(player);
+    const Value arg = Value::ofRef(static_cast<uint32_t>(player));   // the Player handle
     if (i->compiled) i->compiled->onPlayerJoined(player);
     else runEventOnLevel(*i, id, "OnPlayerJoined", 0, arg);
     static const EventId ev = eventId("OnPlayerJoined");
@@ -2002,7 +2179,7 @@ void Runtime::fireOnPlayerLeft(InstanceId id, int player)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(player);
+    const Value arg = Value::ofRef(static_cast<uint32_t>(player));   // the Player handle
     if (i->compiled) i->compiled->onPlayerLeft(player);
     else runEventOnLevel(*i, id, "OnPlayerLeft", 0, arg);
     static const EventId ev = eventId("OnPlayerLeft");
@@ -2023,7 +2200,10 @@ void Runtime::fireOnDisconnected(InstanceId id, int reason)
 {
     Inst* i = find(id);
     if (!i) return;
-    const Value arg = Value::ofInt(reason);
+    // One argument, the enum Net.Session.DisconnectReason (EngineEventDesc::args).
+    Value why = Value::ofInt(reason);
+    why.type = PinType::Enum;
+    const Value arg = eventArgs({ why });
     if (i->compiled) i->compiled->onDisconnected(reason);
     else runEventOnLevel(*i, id, "OnDisconnected", 0, arg);
     static const EventId ev = eventId("OnDisconnected");
@@ -2048,6 +2228,16 @@ void Runtime::fireOnSessionEnded(InstanceId id)
     else runEventOnLevel(*i, id, "OnSessionEnded", 0, Value{});
     static const EventId ev = eventId("OnSessionEnded");
     dispatchToListeners(id, ev, "OnSessionEnded", Value{});
+}
+
+void Runtime::fireOnLanSessionsChanged(InstanceId id)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    if (i->compiled) i->compiled->onLanSessionsChanged();
+    else runEventOnLevel(*i, id, "OnLanSessionsChanged", 0, Value{});
+    static const EventId ev = eventId("OnLanSessionsChanged");
+    dispatchToListeners(id, ev, "OnLanSessionsChanged", Value{});
 }
 
 void Runtime::fireEvent(InstanceId id, const std::string& event, int elem, const Value& arg)

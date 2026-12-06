@@ -2,7 +2,11 @@
 #include <HorizonCode/HorizonCode.h>          // HorizonCode::Value, PinType
 #include <HorizonCode/HorizonCodeRuntime.h>   // Ctx::runtime (who is calling)
 #include <Types/UUID.h>                       // HE::UUID (content::*Id asset handles)
+#include <Project/QualitySettings.h>            // settings::Host carries the project's graphics + shadows
+#include <Types/Enums.h>                      // HE::WindowMode (settings::Values)
+#include <Engine/World/EnvironmentFields.h>     // HE_ENV_FIELDS_* (env::get/set per field)
 #include <glm/glm.hpp>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -21,20 +25,13 @@ class WidgetManager;
 namespace HE::AntiCheat { class AntiCheatHost; }
 namespace HE { class CellRuntime; }
 struct DebugLine;      // HE_Core DebugDraw.h (renderer debug-line vertex pair)
-struct HeSaveServices;    // HorizonGameServices.h (global scope, C ABI)
-struct HePhysicsServices; //   "
-struct HeInputServices;   //   "
-struct HeContentServices; //   "
-struct HeAntiCheatServices; // "
-struct HeNetServices;     //   "
-struct HeHcServices;      //   "
 
-// ── HE::api ──────────────────────────────────────────────────────────────────
-// The single, engine-wide C++ gameplay API. Every scripting frontend reaches the
-// engine through THIS surface — Lua, Python, the HorizonCode interpreter, and the
-// future HorizonCode→C++ codegen — described once in a machine-readable registry
-// (see the bottom of this header). One row per function feeds all consumers, so
-// "completing HorizonCode" is filling the registry, not growing an enum + switch.
+// ── HE::impl: the engine API's registry and implementations (internal) ─────────
+// NOT the public API: that is Engine:: (Engine/Engine.h), spelled the same in
+// C++, HorizonCode, Lua and Python. This namespace is what Engine:: forwards to
+// and what the editor and HorizonCode need: the machine-readable registry (see
+// the bottom of this header) whose rows feed the interpreter, the Lua and Python
+// bindings and the codegen, and the functions those rows call.
 // See docs/horizoncode-cpp-codegen-plan.md and docs/horizoncode-completion-plan.md.
 //
 // Design shape (the constraint every entry obeys, so the same signature binds a
@@ -50,11 +47,11 @@ struct HeHcServices;      //   "
 // NB: HorizonCode has no Vec3 pin type yet, so a vec3 (position/rotation/scale,
 // ray hit point/normal) is carried on the wire in a Color value's xyz (w unused).
 // A dedicated Vec3 pin can replace this later without touching the C++ signatures.
-namespace HE::api {
+namespace HE::impl {
 
 using Value   = HorizonCode::Value;
 using PinType = HorizonCode::PinType;
-using Entity  = uint32_t;   // raw entt handle, as scripts see it (self.entityId)
+using Entity  = uint32_t;   // raw entt handle, the id behind a script's Engine.Entity
 
 // The host handles every call needs; bundle them once instead of threading three
 // pointers through every signature. Any may be null (see the tolerance note).
@@ -194,6 +191,8 @@ struct Ctx
     std::function<void(uint32_t id)>                                closeWindow;
     std::function<void(uint32_t id, const std::string& title)>      setWindowTitleOf;
     std::function<void(uint32_t id, uint32_t w, uint32_t h)>        setWindowSizeOf;
+    // Logical points; (0,0) for a window that is gone (Platform.Window.Window.size).
+    std::function<glm::vec2(uint32_t id)>                           windowSizeOf;
     // The anti-cheat's event/response side (docs/anti-cheat-plan.md §5): the
     // `anticheat` rows read and write through it. Null is anti-cheat OFF —
     // every reader answers its neutral default, `check` says "passes" (the one
@@ -214,12 +213,9 @@ struct Ctx
     // The widget designer running a PreConstruct to show what it does
     // (docs/widget-pre-construct-design.md §5). Only designTimeCallApi below
     // builds a Ctx with it set; the game, PIE and every script frontend leave
-    // it false. What `widget.isDesignTime` answers.
+    // it false. What `UI.Widget.isDesignTime` answers.
     bool designTime = false;
 };
-
-// ── Debug ────────────────────────────────────────────────────────────────────
-void log(Ctx&, const std::string& message);
 
 // ── Entities: identity / lifecycle / query ───────────────────────────────────
 namespace entity {
@@ -229,6 +225,13 @@ namespace entity {
     float       distance(Ctx&, Entity a, Entity b);                   // -1 if either invalid
     Entity      findByName(Ctx&, const std::string& name);            // first match, 0 if none
     bool        exists(Ctx&, Entity e);
+    // An entity's tags (TagComponent): exact, case-sensitive names, kept sorted.
+    // add of a present tag and remove of a missing one do nothing; an invalid
+    // entity has none.
+    bool        hasTag(Ctx&, Entity e, const std::string& tag);
+    void        addTag(Ctx&, Entity e, const std::string& tag);
+    void        removeTag(Ctx&, Entity e, const std::string& tag);
+    std::vector<std::string> tags(Ctx&, Entity e);
     // ── Spawning a CLASS: the furnished entity ───────────────────────────────
     // spawn() above makes a BARE entity — a name and a transform, nothing else.
     // These make what a game actually spawns: a projectile that arrives with
@@ -351,8 +354,8 @@ namespace transform {
     // think about it. Velocity is kept; physics.setPositionAndReset is the call
     // that says otherwise.
     //
-    // This is the ONE teleport: the flat script bindings (horizon.setPosition in
-    // Lua and Python) route through here rather than writing the transform, so
+    // This is the ONE teleport: Engine::World::Transform::setPosition (every
+    // language) routes through here rather than writing the transform, so
     // "set the position" means the same thing in every language.
     void      setPosition(Ctx&, Entity e, const glm::vec3& p);
     glm::vec3 getRotation(Ctx&, Entity e);                    // default (0,0,0)
@@ -432,11 +435,14 @@ namespace physics {
     // stopped hitting anything. So the three originals keep their signatures
     // forever and the mask arrives under a new name.
     RaycastHit raycastLayers(Ctx&, const glm::vec3& origin, const glm::vec3& dir,
-                             float maxDist, int layerMask);
+                             float maxDist, int layerMask,
+                             const std::vector<Entity>& excluded = {});
     RaycastHit sphereCastLayers(Ctx&, const glm::vec3& origin, const glm::vec3& dir,
-                                float radius, float maxDist, int layerMask);
+                                float radius, float maxDist, int layerMask,
+                             const std::vector<Entity>& excluded = {});
     std::vector<Entity> overlapSphereLayers(Ctx&, const glm::vec3& center, float radius,
-                                            int layerMask);
+                                            int layerMask,
+                             const std::vector<Entity>& excluded = {});
 
     // ── The shapes that have an orientation, and the ray that keeps going ────
     // A sphere is the one shape that needs no rotation, which is why it was the
@@ -445,21 +451,26 @@ namespace physics {
     // same box a body at (0, 45, 0) is.
     //
     // Each carries `layerMask` from its first day — a bitfield, as above — so
-    // none of these ever needs a second name to gain one.
+    // none of these ever needs a second name to gain one. `excluded` (every
+    // masked query) lists entities the query ignores: Physics::Query's list.
     //
     // The capsule's `height` is its FULL height including the caps, the same
     // number the Collider component shows, so a character's own two fields sweep
     // that character's own shape.
     RaycastHit boxCast(Ctx&, const glm::vec3& origin, const glm::vec3& halfExtents,
                        const glm::vec3& rotation, const glm::vec3& dir, float maxDist,
-                       int layerMask);
+                       int layerMask,
+                             const std::vector<Entity>& excluded = {});
     RaycastHit capsuleCast(Ctx&, const glm::vec3& origin, float radius, float height,
                            const glm::vec3& rotation, const glm::vec3& dir, float maxDist,
-                           int layerMask);
+                           int layerMask,
+                             const std::vector<Entity>& excluded = {});
     std::vector<Entity> overlapBox(Ctx&, const glm::vec3& center, const glm::vec3& halfExtents,
-                                   const glm::vec3& rotation, int layerMask);
+                                   const glm::vec3& rotation, int layerMask,
+                             const std::vector<Entity>& excluded = {});
     std::vector<Entity> overlapCapsule(Ctx&, const glm::vec3& center, float radius, float height,
-                                       const glm::vec3& rotation, int layerMask);
+                                       const glm::vec3& rotation, int layerMask,
+                             const std::vector<Entity>& excluded = {});
 
     // Every body on the line rather than the first, nearest first, one entry per
     // entity. The shot that goes through two enemies, and the sight line that
@@ -470,7 +481,8 @@ namespace physics {
     // and there is no list-of-structs. Index i of each names the same hit, and
     // all five are the same length.
     std::vector<RaycastHit> raycastAll(Ctx&, const glm::vec3& origin, const glm::vec3& dir,
-                                       float maxDist, int layerMask);
+                                       float maxDist, int layerMask,
+                             const std::vector<Entity>& excluded = {});
 
     // Pushing a rigid body around. A force is continuous and has to be applied
     // every frame, an impulse lands once, a torque spins. All three need a
@@ -601,29 +613,12 @@ namespace physics {
 
     // How much force the joint carries before it lets go, in newtons; 0 never
     // breaks. When it does break, the joint AND its component are gone — the
-    // door is off its hinges — and the pair shows up in pollJointBroken once.
+    // door is off its hinges — and the pair arrives once as the event OnJointBroken.
     bool setJointBreakForce(Ctx&, Entity a, float breakForce);
 
     // May the two jointed bodies touch each other? False by default, which is
     // what a chain of overlapping links needs.
     bool setJointCollideConnected(Ctx&, Entity a, bool collide);
-
-    // Every joint that BROKE since the last call, as two parallel lists: the
-    // entity that owned the joint and the one it was tied to. Drained, like the
-    // contact queues — whoever asks first gets them, so ask in one place.
-    //
-    // A joint that was removed, or whose entity was destroyed, does not appear:
-    // "it is gone" is not "it broke", and the sound that plays here is a snap.
-    //
-    // ONE function behind two output lists, like raycastAll: draining twice
-    // would hand the second caller nothing, so the split into parallel arrays
-    // happens after the single drain, in the registry row.
-    struct BrokenJoint
-    {
-        Entity a{};   // the entity that owned the joint
-        Entity b{};   // the one it was tied to
-    };
-    std::vector<BrokenJoint> pollJointBroken(Ctx&);
 
     // Does this entity have a body or a character controller at all? The guard
     // to ask before pushing, and the one honest answer to "why did my impulse do
@@ -784,7 +779,13 @@ namespace locomotion {
     void move(Ctx&, Entity e, const glm::vec3& direction);  // world space, length 0..1
     void look(Ctx&, Entity e, float yawDegrees, float pitchDegrees);
     void setMaxSpeed(Ctx&, Entity e, float metresPerSecond);
+    float maxSpeed(Ctx&, Entity e);                         // 0 without a Movement component
     void setOrientToMovement(Ctx&, Entity e, bool on);
+    // The space a move() direction is read in (Movement's "Move Direction Is"):
+    // MovementComponent::Space as its number, 0 World, 1 Camera. moveSpace is 0
+    // without a Movement component; an unknown number is ignored.
+    void setMoveSpace(Ctx&, Entity e, int space);
+    int  moveSpace(Ctx&, Entity e);
     // Leave the ground. The grounded test and the jump both read the character
     // controller's own state, so `if movement.isGrounded then locomotion.jump()`
     // can never disagree with the engine — which is why there is no second
@@ -950,8 +951,9 @@ namespace water {
     // the surface at its level plus the waves at t = 0. The rings a body makes (RippleField)
     // are display and are not in these numbers.
     //
-    // PURE: surfaceAt, depthAt, flowAt, submerged, buoyancy only read. pollImmersion drains
-    // a queue (ask in one place), disturb and setFlow write.
+    // PURE: surfaceAt, depthAt, flowAt, submerged, buoyancy only read. disturb and setFlow
+    // write. Entering and leaving arrive as the events OnEnterWater / OnLeaveWater
+    // (CollisionSystem drains PhysicsWorld::pollWaterEvents).
     //
     // UNDO. Like every exec row these write the world directly: they are for play, where
     // the world is restored when play stops. The undoable form of a body of water's
@@ -973,22 +975,6 @@ namespace water {
     // times submerged share): 1 floats where it is, above 1 rises, below 1 sinks. 0 for
     // an entity that is not in water.
     float     buoyancy(Ctx&, Entity e);
-
-    // A body went into the water or came out of it, drained, in the order the physics saw
-    // them, as parallel lists in the registry row. `entered` is true when the share under
-    // water crossed 2 % upwards. `speed` is m/s through the surface relative to the
-    // current (down for an entry, up for an exit); an exit over the shore, or because the
-    // water dried up, has speed 0. `position` is the body's centre of mass. A body that
-    // starts the scene in the water enters at the first step. Needs a physics world and the
-    // water physics switched on; nobody draining it only costs the bound (256 events).
-    struct ImmersionEvent
-    {
-        Entity    entity{};
-        bool      entered = true;
-        float     speed   = 0.0f;
-        glm::vec3 position{ 0.0f };
-    };
-    std::vector<ImmersionEvent> pollImmersion(Ctx&);
 
     // A ring on the water at (x, z): a footstep, a shot, a thrown stone. `radius` is the
     // size it starts at (m, held to 0.05..6), `strength` 0..1. It travels with the current
@@ -1164,6 +1150,7 @@ namespace theme {
 // ── Cursor (host-app hook) ───────────────────────────────────────────────────
 namespace cursor {
     void setVisible(Ctx&, bool show);
+    bool isVisible(Ctx&);
 }
 
 // ── Application (host-app hook) ──────────────────────────────────────────────
@@ -1278,19 +1265,13 @@ namespace app {
     // discovering it per notification.
     bool notifyAvailable(Ctx&);
 
-    // ── The PLAYER's display settings (see namespace settings) ──────────────
-    // Over what the export configured (config.json GameVSync / GameWindowMode),
-    // applied at once and persisted with settings.save. setFullscreen(false)
-    // goes back to the configured mode, or to a window when that mode WAS
-    // fullscreen — a game exported borderless stays borderless. The getters
-    // answer the player's choice, else the configured one.
-    //
-    // In play-in-editor both are recorded and saved but not applied: the
-    // window is the editor's.
+    // ── The PLAYER's VSync (see namespace settings; the window mode is there) ──
+    // Over what the export configured (config.json GameVSync), applied at once
+    // and persisted with settings::save. The getter answers the player's
+    // choice, else the configured one. In play-in-editor it is recorded and
+    // saved but not applied: the window is the editor's.
     void setVSync(bool enabled);
     bool vsync();
-    void setFullscreen(bool fullscreen);
-    bool isFullscreen();
 }
 
 // ── A second window (A5, docs/he-apps-plan.md §13.3) ─────────────────────────
@@ -1318,6 +1299,8 @@ namespace window {
     void close(Ctx&, int id);
     void setTitle(Ctx&, int id, const std::string& title);
     void setSize(Ctx&, int id, int width, int height);
+    // Logical points; id 0 is the main window (app::size). (0,0) when unbound.
+    glm::vec2 size(Ctx&, int id);
     // Put a widget in it and show it. A real move: whatever the widget held in
     // the window it came from (a grab, the focus) stays behind, because a
     // dialog that keeps its old window modal is a window nobody can click.
@@ -1391,6 +1374,12 @@ namespace camera {
     void  setRigMode(Ctx&, int mode);          // 0 = first person, 1 = third person
     int   getRigMode(Ctx&);
     void  setRigTarget(Ctx&, int entityId);    // 0 / invalid = follow the possessed player
+    // The explicit target; 0 while the rig follows the possessed player (or
+    // there is no rig, or the target is gone).
+    Entity getRigTarget(Ctx&);
+    // Whether the main camera carries a rig at all: getRigMode answers first
+    // person both with a first-person rig and without one.
+    bool  hasRig(Ctx&);
     void  setArmLength(Ctx&, float length);
     float getArmLength(Ctx&);
     void  setTargetYawMode(Ctx&, int mode);    // 0 = free, 1 = follow camera
@@ -1419,7 +1408,12 @@ namespace camera {
     // handle exists at all. A one-shot may drop it. 0 means there was no rig.
     int   playShake(Ctx&, float posAmplitude, float rotAmplitude,
                     float frequency, float duration);
+    // The shake a CameraShake asset (content-relative path) describes; 0 without
+    // a rig, a content manager, or when the path is not a readable CameraShake.
+    int   playShakeAsset(Ctx&, const std::string& path);
     void  stopShake(Ctx&, int handle);
+    // True until the shake ran out or was stopped (the rig frees its slot then).
+    bool  isShakePlaying(Ctx&, int handle);
     void  stopAllShakes(Ctx&);
 
     // ── FOV kick ─────────────────────────────────────────────────────────────
@@ -1454,94 +1448,14 @@ namespace camera {
 }
 
 // ── Environment (the world's EnvironmentComponent) ───────────────────────────
-// EVERY EnvironmentComponent field is scriptable. The X-lists below are the
-// single source of truth: one row per field generates the typed get/set pair
-// declared here, the implementation, the registry rows — which are what the
-// HorizonCode interpreter, the editor's add-menu AND the generated-C++ path
-// (hc::callApi by id) consume — and the editor display names. Adding a field
-// to the component = adding one row to the matching list.
-//   X(member, Name, "Display")  →  env::get<Name>/set<Name>, ids "env.get<Name>"…
-// vec3 colours ride the wire as Color values (xyz, w unused), like camera/ui.
-#define HE_ENV_FIELDS_FLOAT(X) \
-    X(timeOfDay,           TimeOfDay,           "Time Of Day") \
-    X(cycleSeconds,        CycleSeconds,        "Day Cycle Seconds") \
-    X(sunIntensity,        SunIntensity,        "Sun Intensity") \
-    X(moonIntensity,       MoonIntensity,       "Moon Intensity") \
-    X(moonPhase,           MoonPhase,           "Moon Phase") \
-    X(moonCycleDays,       MoonCycleDays,       "Moon Cycle Days") \
-    X(cloudCoverage,       CloudCoverage,       "Cloud Coverage") \
-    X(windDirection,       WindDirection,       "Wind Direction") \
-    X(windSpeed,           WindSpeed,           "Wind Speed") \
-    X(cloudHeight,         CloudHeight,         "Cloud Height") \
-    X(cloudDomeHeight,     CloudDomeHeight,     "Cloud Dome Height") \
-    X(cloudShadowStrength, CloudShadowStrength, "Cloud Shadow Strength") \
-    X(cloudEvolution,      CloudEvolution,      "Cloud Evolution") \
-    X(cloudDensity,        CloudDensity,        "Cloud Density") \
-    X(cloudFluffiness,     CloudFluffiness,     "Cloud Fluffiness") \
-    X(contrailAmount,      ContrailAmount,      "Contrail Amount") \
-    X(cirrusAmount,        CirrusAmount,        "Cirrus Amount") \
-    X(cirrusSeed,          CirrusSeed,          "Cirrus Seed") \
-    X(godRays,             GodRays,             "God Rays") \
-    X(shootingStars,       ShootingStars,       "Shooting Stars") \
-    X(lensFlare,           LensFlare,           "Lens Flare") \
-    X(fogDensity,          FogDensity,          "Fog Density") \
-    X(fogHeightFalloff,    FogHeightFalloff,    "Fog Height Falloff") \
-    X(fogVolumeDistance,   FogVolumeDistance,   "Fog Volume Distance") \
-    X(fogAnisotropy,       FogAnisotropy,       "Fog Anisotropy") \
-    X(fogNoiseAmount,      FogNoiseAmount,      "Fog Noise Amount") \
-    X(fogNoiseScale,       FogNoiseScale,       "Fog Noise Scale") \
-    X(fogBankDensity,      FogBankDensity,      "Fog Bank Density") \
-    X(fogBankBaseY,        FogBankBaseY,        "Fog Bank Base Y") \
-    X(fogBankThickness,    FogBankThickness,    "Fog Bank Thickness") \
-    X(fogLocalLightScatter, FogLocalLightScatter, "Fog Local Light Scatter") \
-    X(rainAmount,          RainAmount,          "Rain Amount") \
-    X(snowAmount,          SnowAmount,          "Snow Amount") \
-    X(wetness,             Wetness,             "Wetness") \
-    X(flash,               Flash,               "Lightning Flash") \
-    X(auroraIntensity,     AuroraIntensity,     "Aurora Intensity") \
-    X(milkyWayIntensity,   MilkyWayIntensity,   "Milky Way Intensity") \
-    X(nebulaIntensity,     NebulaIntensity,     "Nebula Intensity") \
-    X(nebulaSeed,          NebulaSeed,          "Nebula Seed") \
-    X(nebulaCoverage,      NebulaCoverage,      "Nebula Coverage") \
-    X(auroraHeight,        AuroraHeight,        "Aurora Height") \
-    X(auroraFragmentation, AuroraFragmentation, "Aurora Fragmentation") \
-    X(starBrightness,      StarBrightness,      "Star Brightness") \
-    X(starSize,            StarSize,            "Star Size") \
-    X(starSizeVariation,   StarSizeVariation,   "Star Size Variation") \
-    X(starGlow,            StarGlow,            "Star Glow") \
-    X(starTwinkle,         StarTwinkle,         "Star Twinkle") \
-    X(starDensity,         StarDensity,         "Star Density")
-#define HE_ENV_FIELDS_BOOL(X) \
-    X(dayNightCycle,       DayNightCycle,       "Day Night Cycle") \
-    X(autoAdvance,         AutoAdvance,         "Auto Advance Time") \
-    X(moonPhaseAuto,       MoonPhaseAuto,       "Moon Phase Auto") \
-    X(cloudShadows,        CloudShadows,        "Cloud Shadows") \
-    X(cloudInterShadows,   CloudInterShadows,   "Cloud Inter Shadows") \
-    X(lowResClouds,        LowResClouds,        "Low Res Clouds")
-#define HE_ENV_FIELDS_INT(X) \
-    X(cloudMode,           CloudMode,           "Cloud Mode") \
-    X(cloudQuality,        CloudQuality,        "Cloud Quality") \
-    X(cloudStyle,          CloudStyle,          "Cloud Style") \
-    X(cloudType,           CloudType,           "Cloud Type") \
-    X(nebulaQuality,       NebulaQuality,       "Nebula Quality") \
-    X(fogMode,             FogMode,             "Fog Mode") \
-    X(fogQuality,          FogQuality,          "Fog Quality")
-#define HE_ENV_FIELDS_COLOR(X) \
-    X(sunColor,            SunColor,            "Sun Color") \
-    X(moonColor,           MoonColor,           "Moon Color") \
-    X(cloudTint,           CloudTint,           "Cloud Tint") \
-    X(fogAlbedo,           FogAlbedo,           "Fog Albedo") \
-    X(nebulaColor,         NebulaColor,         "Nebula Color 1") \
-    X(nebulaColor2,        NebulaColor2,        "Nebula Color 2") \
-    X(nebulaColor3,        NebulaColor3,        "Nebula Color 3") \
-    X(auroraColor,         AuroraColor,         "Aurora Color") \
-    X(auroraColorTop,      AuroraColorTop,      "Aurora Color Top") \
-    X(starColor,           StarColor,           "Star Color")
+// The field lists live in <Engine/World/EnvironmentFields.h> (the public
+// World::Environment and World::Weather are generated from them too); the
+// internal get/set pair per field is declared here. Colours are vec3.
 
 namespace env {
-#define HE_ENV_DECL_FLOAT(m, Name, disp) float     get##Name(Ctx&); void set##Name(Ctx&, float);
-#define HE_ENV_DECL_BOOL(m, Name, disp)  bool      get##Name(Ctx&); void set##Name(Ctx&, bool);
-#define HE_ENV_DECL_INT(m, Name, disp)   int       get##Name(Ctx&); void set##Name(Ctx&, int);
+#define HE_ENV_DECL_FLOAT(m, Name, disp, ...) float     get##Name(Ctx&); void set##Name(Ctx&, float);
+#define HE_ENV_DECL_BOOL(m, Name, disp, ...)  bool      get##Name(Ctx&); void set##Name(Ctx&, bool);
+#define HE_ENV_DECL_INT(m, Name, disp, ...)   int       get##Name(Ctx&); void set##Name(Ctx&, int);
 #define HE_ENV_DECL_COLOR(m, Name, disp) glm::vec3 get##Name(Ctx&); void set##Name(Ctx&, const glm::vec3&);
 HE_ENV_FIELDS_FLOAT(HE_ENV_DECL_FLOAT)
 HE_ENV_FIELDS_BOOL(HE_ENV_DECL_BOOL)
@@ -1637,8 +1551,13 @@ namespace audio {
     void stop(Ctx&, int handle);
     void stopAll(Ctx&);
     bool isPlaying(Ctx&, int handle);
-    void setBusVolume(Ctx&, const std::string& bus, float volume);
+    // The game's runtime layer of a bus (Engine::Audio::Mixer), "Master" = the
+    // master: multiplied with the project's and the player's volume, never saved.
+    // Clamped 0..2; an unknown bus or a non-finite value warns and changes nothing.
+    void  setRuntimeBusVolume(Ctx&, const std::string& bus, float volume);
+    float runtimeBusVolume(Ctx&, const std::string& bus);   // 1 when never set
     void setSoundPosition(Ctx&, int handle, const glm::vec3& pos); // move a spatial sound
+    glm::vec3 soundPosition(Ctx&, int handle);   // zero for a 2D or gone sound
     // While held, play()/playAt() start nothing and return 0. The editor holds
     // it for as long as an application's live preview runs: the preview plays
     // no sound (every edit re-runs its OnInit).
@@ -1663,6 +1582,7 @@ namespace audio {
     void  setPitch(Ctx&, int handle, float pitch);
     float getPitch(Ctx&, int handle);
     void  setLooping(Ctx&, int handle, bool loop);
+    bool  isLooping(Ctx&, int handle);
     // Playhead and length in SECONDS of the clip (its own sample rate, so pitch
     // does not distort them — see AudioEngine::getSoundCursorFrames). seek()
     // clamps to the clip; a negative time goes to the start. "Time", not
@@ -2011,7 +1931,9 @@ namespace net {
     float       ping(Ctx&, int player);
     // Host only: remove a player. One path with the anti-cheat's kick, so a
     // session that logs one logs the other (reason code 0 = "asked to leave").
-    void        kick(Ctx&, int player);
+    // `reasonCode` is the game's own number; with anti-cheat on the kick takes
+    // its path and the code reaches the report's reason.
+    void        kick(Ctx&, int player, int reasonCode = 0);
 
     // ── Entities ──
     // Who owns this entity, as a PlayerId. 0 = the host, or nobody.
@@ -2034,7 +1956,7 @@ namespace net {
     // property table both peers count indices with; setVar on an undeclared
     // name answers false rather than inventing one mid-session, when the other
     // side has no index for it. `notify` asks for onRep_<name>(self, old) /
-    // on_rep_<name> when a value arrives (never on the authority — it set it).
+    // (Python too) when a value arrives (never on the authority — it set it).
     //
     // TYPED, one row per type, like the savegame rows: a typed-pin graph has no
     // "any" pin, and the type is also what a client checks an arriving value
@@ -2105,63 +2027,89 @@ namespace net {
     // Who made the call being delivered right now, as a PlayerId. 0 outside a
     // delivery, which is what a graph asking at any other moment gets.
     int         rpcSender(Ctx&);
+
+    // ── The public API's Player (Engine::Net, Thema 360) ─────────────────────
+    // The public API names a player by its Gameplay handle, an object reference,
+    // and the roster speaks PlayerIds. This machine's roster id is its local
+    // Player (player::controllerAt(0)); every other player — the remote ones,
+    // and ours while no Player object exists — is its roster id with
+    // kRemotePlayerTag set, so it can never be mistaken for a live object.
+    // shortcut: assumes fewer than 2^30 HorizonCode instances per run; give remote
+    // players real Player objects if that ever stops holding.
+    inline constexpr std::uint32_t kRemotePlayerTag = HorizonCode::kRemoteRefTag;   // Is Valid knows it
+    constexpr std::uint32_t remotePlayerHandle(std::uint32_t roster)
+    { return roster ? (kRemotePlayerTag | roster) : 0u; }
+    std::uint32_t playerHandle(Ctx&, int roster);
+    int           rosterOf(Ctx&, std::uint32_t player);
+    // The anti-cheat speaks transport connections and network ids (AntiCheatHost);
+    // the public API speaks players and entities. 0 both ways for none (the host's
+    // own player has no connection; an entity that is not replicated no net id).
+    int           connectionOf(Ctx&, int roster);
+    int           rosterOfConnection(Ctx&, int connection);
+    int           netIdOf(Ctx&, int entity);
+    int           entityOfNetId(Ctx&, int netId);
+
+    // Replicated variables of any type, for the scripts' dynamic forms
+    // (declareVariable / setVariable / variable). setVarValue converts a number
+    // to the declared numeric type (Lua's 5 into a Float); varValue answers an
+    // empty Value when the name is not declared.
+    bool               declareVarValue(Ctx&, int entity, const std::string& name,
+                                       const HorizonCode::Value& initial, bool notify);
+    bool               setVarValue(Ctx&, int entity, const std::string& name, HorizonCode::Value value);
+    HorizonCode::Value varValue(Ctx&, int entity, const std::string& name);
 }
 
 // ── HorizonCode variables from outside a graph (docs/bind-to-variable-binding-plan.md §4.5) ──
-// A Lua or Python script, or the native module, subscribes to a PUBLIC
-// variable of a HorizonCode instance — the class on an entity, or the Game
-// Instance — and hears every change the frame-end compare reports
-// (Runtime::exchangeState): onChanged_<Var>(self, source, old, new) in Lua,
-// on_changed_<Var>(self, source, old, new) in Python,
-// IGameLogic::onHcVariableChanged(source, var) in C++. `source` is the entity
-// whose class owns the variable, 0 for the Game Instance. The HorizonCode side
-// of the variable is untouched: a subscription calls no OnChanged_<Var> and
-// sends no <Var>Changed — those belong to the Notify on Change tick alone.
+// A Lua or Python script or a native class subscribes to a
+// PUBLIC variable of a HorizonCode instance — the class on an entity, or the
+// Game Instance — and hears every change the frame-end compare reports
+// (Runtime::exchangeState): onChanged_<Var>(self, source, old, new) in Lua and
+// Python, Scripting::Object::onVariableChanged(source, var, old, new) in a
+// native class.
+// `source` is the entity whose class owns the variable, 0 for the Game
+// Instance. The HorizonCode side of the variable is untouched: a subscription
+// calls no OnChanged_<Var> and sends no <Var>Changed — those belong to the
+// Notify on Change tick alone.
 //
-// `target` names the instance: an entity (its class, EntityHost::instanceOf)
-// or 0 for the Game Instance. 0 is free for that because no gameplay entity is
-// ever numbered 0 (the world root is).
-//
-// The SUBSCRIBER is an entity too, and it is passed explicitly, for the reason
-// net.declareVar takes one: a Lua or Python call reaches this table without a
-// caller (Ctx::self is 0 for them), so the row cannot know which script asked.
-// The script on that entity is the one that hears it — one script instance per
-// entity, the addressing NetEvents::dispatchRep already uses. From a graph the
-// pin defaults to Self like every leading `entity`, and it is still the TEXT
-// script on that entity that hears it: a graph has Notify on Change and Bind
-// Event for itself.
+// The public rows are Scripting.HorizonCode.{watchVariable,unwatchVariable,
+// variable} (Engine/Scripting/HorizonCode.h): target and subscriber are
+// Objects. The SUBSCRIBER is passed explicitly, for the reason
+// Net.Replication's rows take an entity: a Lua or Python call reaches the
+// table without a caller (Ctx::self is 0 for them). Who hears it is the token
+// subscriberToken answers.
 namespace hc {
     // Runtime::watch tokens as the hosts hand them out: the high half says
-    // which frontend, the low half which entity's script (0 for the native
-    // module, which has one subscriber per process). The hosts route on it
-    // (HcWatchEvents) and sweep a whole kind when that frontend goes away.
-    inline constexpr uint64_t kScriptTokenKind = 1ull;
-    inline constexpr uint64_t kNativeTokenKind = 2ull;
-    inline uint64_t scriptToken(uint32_t entity) { return (kScriptTokenKind << 32) | entity; }
-    inline uint64_t nativeToken()                { return kNativeTokenKind << 32; }
-    inline bool     isScriptToken(uint64_t t)    { return (t >> 32) == kScriptTokenKind; }
-    inline bool     isNativeToken(uint64_t t)    { return (t >> 32) == kNativeTokenKind; }
-    inline uint32_t tokenEntity(uint64_t t)      { return static_cast<uint32_t>(t); }
+    // which frontend, the low half which entity's script or which native
+    // class instance. The hosts route on it (HcWatchEvents) and sweep a whole kind
+    // when that frontend goes away.
+    inline constexpr uint64_t kScriptTokenKind   = 1ull;
+    inline constexpr uint64_t kInstanceTokenKind = 3ull;
+    inline uint64_t scriptToken(uint32_t entity)     { return (kScriptTokenKind << 32) | entity; }
+    inline uint64_t instanceToken(uint32_t instance) { return (kInstanceTokenKind << 32) | instance; }
+    inline bool     isScriptToken(uint64_t t)        { return (t >> 32) == kScriptTokenKind; }
+    inline bool     isInstanceToken(uint64_t t)      { return (t >> 32) == kInstanceTokenKind; }
+    inline uint32_t tokenEntity(uint64_t t)          { return static_cast<uint32_t>(t); }
+    inline uint32_t tokenInstance(uint64_t t)        { return static_cast<uint32_t>(t); }
 
-    // Subscribe the script on `entity` to `target`'s `variable`. False = no
-    // runtime, no subscriber, no such instance or no PUBLIC variable of that
-    // name (the door Get (Ref) uses). Subscribing twice is one subscription.
-    bool        watch(Ctx&, int entity, int target, const std::string& variable);
-    void        unwatch(Ctx&, int entity, int target, const std::string& variable);
+    // Who hears a subscription of the object `objectRef` / the entity `entity`
+    // (an Object made from an entity has only that): a native class instance
+    // itself (onVariableChanged), else the text script on the object's entity
+    // (a graph has Notify on Change and Bind Event for itself, so a graph's
+    // own watch still reaches its entity's script, as it always did). 0 = nobody.
+    uint64_t    subscriberToken(Ctx&, uint32_t objectRef, uint32_t entity);
+    // Subscribe `token` to `instance`'s `variable`. False = no runtime, no
+    // token, no such instance or no PUBLIC variable of that name (the door Get
+    // (Ref) uses). Subscribing twice is one subscription.
+    bool        watchToken(Ctx&, uint32_t instance, const std::string& variable, uint64_t token);
+    void        unwatchToken(Ctx&, uint32_t instance, const std::string& variable, uint64_t token);
     // The variable's current value as JSON text (the save document's shape:
     // numbers, strings, arrays, structs as objects), "" when it cannot be read
     // for any of watch's reasons. What a handler that wants more than `new`
-    // reads, and the only reader the native module has.
-    std::string getJson(Ctx&, int target, const std::string& variable);
+    // reads.
+    std::string valueJson(Ctx&, uint32_t instance, const std::string& variable);
 
-    // ── Host side (not script rows) ──────────────────────────────────────────
-    // The native module's subscription: one token for the whole module.
-    bool        watchNative(Ctx&, int target, const std::string& variable);
-    void        unwatchNative(Ctx&, int target, const std::string& variable);
-    // The instance `target` stands for (0 = the Game Instance), 0 if none.
-    uint32_t    targetInstance(Ctx&, int target);
-    // The other way round, for a callback: the entity an owner stands for, 0
-    // for the Game Instance (or anything not on an entity).
+    // For a callback: the entity an owner stands for, 0 for the Game Instance
+    // (or anything not on an entity).
     uint32_t    sourceEntity(const HorizonCode::Runtime& rt, uint32_t owner);
 }
 
@@ -2355,8 +2303,11 @@ namespace json {
 // again". Deliberately NOT the save system — that one is shaped by a
 // SaveGameTemplate asset and belongs to a game's progress, while these are
 // key/value scraps an application accumulates. Stored as one JSON file inside
-// the same sandbox the fs group uses, written on every change so a crash cannot
-// lose more than the last setting.
+// the same sandbox the fs group uses, kept in memory: a change is written at
+// most once per kFlushIntervalSeconds (poll, from the frame loop), on quit
+// (flush, from the hosts) and on an explicit save() — never per set, which a
+// slider dragged every frame would turn into sixty writes a second (owner
+// answer 80). A crash loses at most the last interval.
 namespace prefs {
     std::string getString(Ctx&, const std::string& key, const std::string& fallback);
     double      getNumber(Ctx&, const std::string& key, double fallback);
@@ -2367,6 +2318,16 @@ namespace prefs {
     bool        has      (Ctx&, const std::string& key);
     bool        remove   (Ctx&, const std::string& key);
     void        clear    (Ctx&);
+    // Write pending changes now. False without a sandbox or when the write failed;
+    // true when there was nothing to write.
+    bool        save     (Ctx&);
+
+    // ── Host side (not script rows) ──────────────────────────────────────────
+    // The frame loop: writes when something changed and the interval is up.
+    void poll(double dtSeconds);
+    // Quit, and a sandbox root about to move: write what is pending.
+    void flush();
+    inline constexpr double kFlushIntervalSeconds = 2.0;
 }
 
 // ── Player settings: what a settings menu changes ────────────────────────────
@@ -2376,9 +2337,9 @@ namespace prefs {
 // changes its defaults later still reaches every player who did not override
 // them. The same reasoning as the binding overrides (input.rebindBegin).
 //
-// The rows that change them are spread over the groups they belong to
-// (input.setStickDeadzone, camera.setStickSensitivityScale, app.setVSync, …);
-// what lives here is the store, the persistence and the volume rows.
+// The public face is Engine::Settings (Graphics, Audio, Display, Controls);
+// what lives here is the store and its persistence, with a few setters still
+// filed under their old groups (input::setStickDeadzone, camera::…, app::setVSync).
 //
 // Changes apply AT ONCE, through the Host the application installs, and last
 // for the session. save() writes them to prefs (one key, "settings", holding
@@ -2386,15 +2347,63 @@ namespace prefs {
 // Nothing is written until save — the same contract as input.saveBindings, so
 // a menu's slider does not hit the disk on every step of a drag.
 namespace settings {
+    // One display mode in pixels (Window::DisplayModeInfo, without HE_Core's window).
+    struct DisplayMode
+    {
+        int   width = 0, height = 0;
+        float refreshRate = 0.0f;
+        bool operator==(const DisplayMode& o) const
+        { return width == o.width && height == o.height && std::fabs(refreshRate - o.refreshRate) < 0.01f; }
+    };
     struct Values
     {
         std::optional<float> stickDeadzone;           // 0..0.9
         std::optional<float> stickSensitivityScale;   // 0.05..10
         std::optional<bool>  stickInvertY;
+        std::optional<float> mouseSensitivityScale;   // 0.05..10, on every rig's own mouse sensitivity
+        std::optional<bool>  mouseInvertY;
         std::optional<bool>  vsync;
-        std::optional<bool>  fullscreen;
+        std::optional<HE::WindowMode> windowMode;
+        // Exclusive fullscreen's mode; applied only while windowMode is Fullscreen.
+        std::optional<DisplayMode>    resolution;
+        // The player's gain per bus, a FACTOR on the mixer's own (1 = as authored).
         std::map<std::string, float> volumes;          // bus → 0..2, kMaster = master
+        // The player's graphics choice (HE::QualityPreset, ProjectSettings.h): a
+        // named preset, then single values over it (HE::qualityFieldName). Both
+        // empty = the project's own graphics, untouched. A preset chosen after
+        // single values replaces them. "Custom" is never stored: it is what the
+        // values read as once a single value has moved off a preset.
+        std::optional<std::string>   qualityPreset;     // "Low" … "Ultra"
+        std::map<std::string, float> quality;           // field name → value
+        // Automatic quality (HE::QualityGovernor): the player's own switch. Unset = what
+        // the project says (ProjectAutoQuality::enabled). Choosing a preset sets it to
+        // false — a fixed preset and automation exclude each other.
+        std::optional<bool>          autoQuality;
+        std::optional<std::string> upscaler;           // kUpscalers: "Off", "FSR", "DLSS", "XeSS", "MetalFX"
+        std::optional<std::string> upscalerMode;       // kUpscalerModes: "NativeAA" … "UltraPerformance"
+        std::optional<int>         frameGeneration;    // frames shown per rendered one, 1 = off, up to 6
+        std::optional<bool>        frameGenerationDynamic;   // NVIDIA dynamic MFG: frameGeneration is the most per frame
+        std::optional<std::string> lowLatency;         // kLowLatencyModes: "Off", "On", "OnBoost" (NVIDIA Reflex)
     };
+    // What the renderer the game runs on can do, asked at call time (a backend
+    // can load its upscaler runtime after the window is up).
+    struct GraphicsSupport
+    {
+        bool fsr = false, dlss = false, xess = false, metalFX = false;
+        bool renderScale = false;        // the backend sizes its scene targets by the scale
+        int  maxFrameGeneration = 1;     // 1 = no frame generation (FSR's, with FSR as the upscaler)
+        int  maxFrameGenerationDLSS = 1; // NVIDIA DLSS-G's, with DLSS as the upscaler
+        int  maxFrameGenerationXeSS = 1; // Intel XeSS-FG's, with XeSS as the upscaler
+        bool dynamicFrameGenerationDLSS = false; // NVIDIA dynamic multi frame generation, with DLSS
+        bool reflex = false;             // NVIDIA Reflex low latency (Streamline on an NVIDIA GPU)
+        bool antiLag = false;            // AMD Anti-Lag 2 (an AMD GPU whose driver offers it)
+    };
+    inline constexpr const char* kLowLatencyModes[] = { "Off", "On", "OnBoost" };
+    // The upscaler names (the AAMethod each stands for) and the quality modes,
+    // with the per-axis render scale ffx_upscale.h documents for each.
+    inline constexpr const char* kUpscalers[]     = { "Off", "FSR", "DLSS", "XeSS", "MetalFX" };
+    inline constexpr const char* kUpscalerModes[] = { "NativeAA", "Quality", "Balanced", "Performance",
+                                                      "UltraPerformance" };
     inline constexpr const char* kMaster   = "Master";
     inline constexpr const char* kPrefsKey = "settings";
 
@@ -2406,17 +2415,49 @@ namespace settings {
     {
         float stickDeadzone = 0.15f;
         bool  vsync         = true;
-        bool  fullscreen    = false;
+        HE::WindowMode windowMode = HE::WindowMode::Windowed;
         std::function<void(float)> applyStickDeadzone;
         std::function<void(bool)>  applyVSync;
-        std::function<void(bool)>  applyFullscreen;
-        // One bus (kMaster = master) whose player volume changed. nullopt =
-        // the player no longer overrides it: back to the project's own (the
-        // mixer's authored value). Only the buses that changed are called, so
-        // a bus a script turned down (audio.setBusVolume) is left alone.
+        // The window mode in force, and the exclusive mode with it (only ever
+        // given with Fullscreen; nullopt = desktop fullscreen).
+        std::function<void(HE::WindowMode, const std::optional<DisplayMode>&)> applyDisplay;
+        // The modes of the display the window is on, and the window's own size
+        // (with the display's rate) for resolution() outside exclusive fullscreen.
+        std::function<std::vector<DisplayMode>()> displayModes;
+        std::function<DisplayMode()>              windowResolution;
+        // One bus (kMaster = master) whose player gain changed. nullopt = the
+        // player no longer sets it: factor 1. Only the buses that changed are
+        // called; the mixer's own fader (project value, a script's fade) is not
+        // touched — the two multiply (AudioEngine::setBusPlayerGain).
         std::function<void(const std::string& bus, std::optional<float> volume)> applyVolume;
-        // What a bus is at now, for volume() when the player never set it.
-        std::function<float(const std::string& bus)> currentVolume;
+        // The project's buses (AudioBusConfig names, without Master).
+        std::function<std::vector<std::string>()> buses;
+        // The project's graphics and shadows, as the application holds them when it
+        // installs: what the quality rows fall back to and what reset() returns to.
+        HE::ProjectGraphics       baseGraphics;
+        HE::ProjectShadowSettings baseShadows;
+        // The graphics + shadows the player's choice comes to (base, then preset,
+        // then single values; `enabled` on, `preset` = what the values read as).
+        // Called at install when the player chose anything, after every change to
+        // the quality values, and when reset() takes them back (with the base).
+        // The application puts them where its renderer push reads them.
+        std::function<void(const HE::ProjectGraphics&, const HE::ProjectShadowSettings&)> applyQuality;
+        // Automatic quality: what the project says, and whether this application can run
+        // it at all. Only the exported game says yes: a controller that moves quality by
+        // the frame time must not run in the editor, whose frames every comparison there
+        // depends on. Where it is false the auto rows answer "off" and setAutoQuality
+        // refuses (logged).
+        HE::ProjectAutoQuality baseAuto;
+        bool                   autoQualityAvailable = false;
+        // The project's upscaler (kUpscalers name, "Off" when its AA is none)
+        // and render scale, for the getters before the player chooses.
+        std::string upscaler    = "Off";
+        float       renderScale = 1.0f;
+        int         frameGeneration = 1;   // the project's (config "FrameGeneration"), 1 = off
+        bool        frameGenerationDynamic = false;   // the project's (config "FrameGenerationDynamic")
+
+        // Empty = nothing is supported (a test, an application without a renderer).
+        std::function<GraphicsSupport()> graphicsSupport;
     };
     // install applies every value once (the start-up apply); uninstall only
     // drops the hooks. The values stay — the camera rig keeps reading them.
@@ -2437,18 +2478,184 @@ namespace settings {
     std::string toJson(const Values& v);
     bool        fromJson(const std::string& json, Values& out);
 
-    // ── Rows ──
-    // Volume is linear gain on a mixer bus, kMaster ("Master") for everything
-    // at once; 0..2 like the mixer's faders. A bus the project has not
-    // authored is created. volume() answers the player's value, else the bus's
-    // current one (1 when neither is known).
+    // ── Audio ──
+    // The player's gain on a mixer bus, kMaster ("Master") for everything at
+    // once; 0..2, multiplied with the bus's own fader. volume() answers the
+    // player's value, 1 (as authored) when never set. buses() is Master and
+    // then the project's buses.
     void  setVolume(const std::string& bus, float volume);
     float volume(const std::string& bus);
+    std::vector<std::string> buses();
+
+    // ── Display ──
+    // The window mode applies at once (the editor's Play records it only). A
+    // resolution is exclusive fullscreen's: refused (false, logged) for a mode
+    // availableResolutions() does not list, and in Windowed / Borderless
+    // ignored (debug log, false). resolution() is the chosen mode in Fullscreen,
+    // else the window's own size; zeros without a host.
+    void        setWindowMode(HE::WindowMode mode);
+    HE::WindowMode windowMode();
+    bool        setResolution(const DisplayMode& mode);
+    DisplayMode resolution();
+    std::vector<DisplayMode> availableResolutions();
+
+    // ── Mouse look (the rig controller reads values() itself) ──
+    // A scale on every rig's own mouse sensitivity (1 = as designed, 0.05..10),
+    // and invert Y over the mouse's pitch (off until chosen).
+    void  setMouseSensitivityScale(float scale);
+    float mouseSensitivityScale();
+    void  setMouseInvertY(bool invert);
+    bool  mouseInvertY();
+    // ── Graphics quality (HE::QualityPreset) ──
+    // The player's choice, applied through Host::applyQuality and kept by save().
+    // A preset name is case-insensitive ("Low", "Medium", "High", "Ultra");
+    // "Custom" is accepted and changes nothing (the values stay as they are),
+    // anything else logs and answers false. A single value is one of
+    // qualityFields() — bools as 0/1, ints as numbers, clamped into the field's
+    // range; an unknown name logs and answers false. Choosing a preset drops the
+    // single values chosen before it.
+    bool setQualityPreset(const std::string& name);
+    // What the effective values read as: a preset name, or "Custom".
+    std::string qualityPreset();
+    std::vector<std::string> qualityPresetNames();   // Low … Ultra, Custom
+    bool  setQualityValue(const std::string& field, float value);
+    // 0 for an unknown field (logged). Without a host, the field's default.
+    float qualityValue(const std::string& field);
+    std::vector<std::string> qualityFields();
+
+    // ── The same settings as levels: Low … Ultra per area ──
+    // `setting` is a QualitySetting (the built-in enum), `level` a QualityLevel
+    // (Low 0, Medium 1, High 2, Ultra 3, Custom 4); both travel as ints. A graph
+    // switches on the answer with Switch on Enum.
+    //   qualityLevel  what the area reads as: the preset row its values equal,
+    //                 else Custom (tie-break: see HE::qualityLevelOf).
+    //   setQualityLevel  writes that area from the level's preset row, over the
+    //                 player's other choices; Overall is the preset. Custom keeps
+    //                 what is there and answers true. False (logged) for a setting
+    //                 or level out of range.
+    int  qualityLevel(int setting);
+    bool setQualityLevel(int setting, int level);
+
+    // ── Automatic quality ──
+    // The game moves its OVERALL level by itself to hold the project's target frame
+    // rate (HE::QualityGovernor: smoothed frame time, a step per few seconds, no
+    // pumping). Layers over the preset: project values → the governor's level →
+    // the player's preset (which ends automation) → the player's single values, so
+    // an area the player pinned stays pinned. The governor's level is never saved.
+    //   autoQuality         is it running now
+    //   setAutoQuality      switch it on or off (saved by Save Settings). On, it starts
+    //                       from the project's overall preset; the player's own preset
+    //                       is dropped, their single values stay. False and logged where
+    //                       the application cannot run it (the editor).
+    //   autoQualityLevel    the governor's level as a QualityLevel (Low … Ultra), Custom
+    //                       when automation is off
+    //   tickAutoQuality     the game calls this once a frame with the real frame time
+    bool autoQuality();
+    bool setAutoQuality(bool on);
+    int  autoQualityLevel();
+    void tickAutoQuality(float realFrameSeconds);
     // Persist everything above (NOT the bindings — input.saveBindings) and
     // answer whether the prefs file took it. Nothing chosen removes the key.
     bool  save();
     // Back to the project's values, applied at once. Not saved until save().
     void  resetToDefaults();
+
+    // Upscaling and frame generation. The lists answer what THIS machine can
+    // run; a setter given something else warns and changes nothing. The game
+    // reads the choice every frame (aaMethodFor / renderScaleFor), so it applies
+    // at once; Save Settings keeps it. The editor's Play records it only.
+    std::vector<std::string> upscalers();            // available ones, "Off" first
+    bool        isUpscalerAvailable(const std::string& name);
+    void        setUpscaler(const std::string& name);
+    std::string upscaler();                          // effective; "Off" when the choice is not available here
+    std::vector<std::string> upscalerModes();        // NativeAA only when the backend has no render scale
+    void        setUpscalerMode(const std::string& mode);
+    std::string upscalerMode();
+    std::vector<int> frameGenerationModes();         // multipliers above 1, empty = none
+    bool        isFrameGenerationAvailable();
+    void        setFrameGeneration(int multiplier);  // 1 = off
+    int         frameGeneration();                   // effective; 1 when the choice is not available here
+    // NVIDIA dynamic multi frame generation (DLSS as the upscaler): the multiplier follows the display's rate per frame,
+    // frameGeneration() the most it may use. Off where it does not run.
+    bool        isFrameGenerationDynamicAvailable();
+    void        setFrameGenerationDynamic(bool on);
+    bool        frameGenerationDynamic();            // effective
+    // Low latency: NVIDIA Reflex "Off", "On", "OnBoost" where Reflex runs (an NVIDIA GPU with Streamline), AMD Anti-Lag 2
+    // "Off", "On" where it runs (an AMD GPU and driver), else none. Default On; with DLSS frame generation the renderer
+    // keeps Reflex at least On.
+    std::vector<std::string> lowLatencyModes();
+    bool        isLowLatencyAvailable();
+    void        setLowLatency(const std::string& mode);
+    std::string lowLatency();                        // effective; "Off" where Reflex does not run
+    int         lowLatencyModeFor();                 // the renderer push: 0 off, 1 on, 2 on + boost
+    // For the renderer push, not rows: the configured AAMethod / render scale
+    // with the player's choice over them (unchanged when they chose nothing).
+    int   aaMethodFor(int configuredMethod);
+    float renderScaleFor(float configuredScale);
+    // The kUpscalers name of an AAMethod, "Off" for one that is no upscaler (for Host::upscaler).
+    const char* upscalerNameOf(int aaMethod);
+}
+
+// ── Hardware (Thema 337) ─────────────────────────────────────────────────────
+// What machine the game runs on, for a settings screen or an "about" box. All reads: the values come
+// from HE::hardwareInfo (Diagnostics/HardwareInfo.h) - detected once at start-up, the GPU from the
+// renderer, the display from the window system. Type and model names and sizes only; nothing here
+// identifies the machine or the person, and nothing is sent anywhere. A value the machine could not
+// tell reads as "" (text) or 0 (numbers), never as a guess.
+namespace hardware {
+    std::string cpuName();
+    int         cpuCores();          // physical cores; 0 = unknown
+    int         cpuThreads();        // logical processors
+    std::string cpuArch();           // "x64", "arm64", "x86"
+    int         ramTotalMB();
+    int         ramFreeMB();         // available right now
+    std::string gpuName();
+    std::string gpuVendor();
+    std::string gpuDriver();
+    int         gpuVramMB();         // dedicated video memory; 0 = unknown
+    std::string graphicsApi();       // the API the renderer runs on: D3D11, D3D12, OpenGL, Vulkan, Metal, Software
+    std::string osName();
+    std::string osVersion();
+    int         displayWidth();      // the display the window is on
+    int         displayHeight();
+    float       displayRefreshHz();
+    float       displayScale();      // OS content scale, 1.25 = 125 %
+    std::string displayName();
+    bool        hasBattery();
+    bool        onBattery();         // a battery exists AND the machine runs on it
+    std::string summary();           // the main facts, one line per group
+    // What preset this machine can probably carry ("Low" ... "Ultra"), from the numbers above, and
+    // the numbers it came from. A suggestion for a settings screen: nothing applies it by itself.
+    std::string recommendedPreset();
+    std::string recommendedPresetReason();
+    // Every graphics adapter of the machine (hardware.gpu* above describes the one in use). gpuIds() are the
+    // stable ids a GPU choice is saved with ("10de:2786:0"), gpuNames() the display names in the same order,
+    // gpuAt(i) one adapter as a text line ("NVIDIA GeForce RTX 4070 (12010 MB, driver 621.01)", "" past the
+    // end), activeGpuId() the id of the one the renderer runs on ("" before a renderer exists).
+    int                       gpuCount();
+    std::vector<std::string>  gpuNames();
+    std::vector<std::string>  gpuIds();
+    std::string               gpuAt(int index);
+    std::string               activeGpuId();
+    // Which graphics card the game starts on. The choice is an id from gpuIds() ("" = the system's default
+    // card), kept for the NEXT start: the card a running game uses never changes under it. setPreferredGpu
+    // answers false for an id that is not in gpuIds(), and for a choice that could not be saved.
+    // gpuChoiceNote() says in a sentence what came of the choice at this start ("the chosen graphics card
+    // (10de:2786:0)", "... was not found; the system's default graphics card runs instead", "OpenGL cannot
+    // choose the graphics card"). A backend or a platform that cannot choose is told there, not hidden.
+    std::string               preferredGpu();
+    bool                      setPreferredGpu(const std::string& id);
+    std::string               gpuChoiceNote();
+    // The displays that are connected right now. displayCount() and displayNames() list them, displayAt(i)
+    // describes one ("DELL U2723QE (3840x2160 @ 60 Hz, scale 1.50, primary, current)", "" past the end),
+    // currentDisplayIndex() is the one the window is on (-1 when unknown) and follows the window as it is dragged
+    // to another monitor. displayWidth/Height/Name above always describe the current one.
+    int                       displayCount();
+    std::vector<std::string>  displayNames();
+    std::string               displayAt(int index);
+    int                       currentDisplayIndex();
+    // One HardwareProperty (Diagnostics/HardwareInfo.h) as text.
+    std::string              info(int property);
 }
 
 // ── Date and time ────────────────────────────────────────────────────────────
@@ -2456,20 +2663,22 @@ namespace settings {
 // showing "last saved 14:32" needs the one that keeps running when the game is
 // paused and matches what the operating system says.
 namespace datetime {
-    // Seconds since the Unix epoch. A double, and a Double pin in the registry:
-    // a Float pin cannot hold it (128 s steps at today's epoch).
+    // Seconds since the Unix epoch, with the fraction (Thema 360: sub-second).
+    // A double, and a Double pin in the registry: a Float pin cannot hold it
+    // (128 s steps at today's epoch).
     double      now(Ctx&);
-    // strftime format ("%Y-%m-%d %H:%M:%S" and friends), in LOCAL time.
-    std::string format(Ctx&, double epochSeconds, const std::string& fmt);
-    // Individual fields of the local time, since a graph pulling one number out
-    // of a formatted string is a parser nobody wanted to write.
-    int         year  (Ctx&, double epochSeconds);
-    int         month (Ctx&, double epochSeconds);   // 1..12
-    int         day   (Ctx&, double epochSeconds);   // 1..31
-    int         hour  (Ctx&, double epochSeconds);   // 0..23
-    int         minute(Ctx&, double epochSeconds);   // 0..59
-    int         second(Ctx&, double epochSeconds);   // 0..60 (leap second)
-    int         weekday(Ctx&, double epochSeconds);  // 0 = Sunday
+    // strftime format ("%Y-%m-%d %H:%M:%S" and friends), in LOCAL time, or in
+    // UTC with `utc` (the same instant, only the decomposition differs).
+    std::string format(Ctx&, double epochSeconds, const std::string& fmt, bool utc = false);
+    // Individual fields of the local (or UTC) time, since a graph pulling one
+    // number out of a formatted string is a parser nobody wanted to write.
+    int         year  (Ctx&, double epochSeconds, bool utc = false);
+    int         month (Ctx&, double epochSeconds, bool utc = false);   // 1..12
+    int         day   (Ctx&, double epochSeconds, bool utc = false);   // 1..31
+    int         hour  (Ctx&, double epochSeconds, bool utc = false);   // 0..23
+    int         minute(Ctx&, double epochSeconds, bool utc = false);   // 0..59
+    int         second(Ctx&, double epochSeconds, bool utc = false);   // 0..60 (leap second)
+    int         weekday(Ctx&, double epochSeconds, bool utc = false);  // 0 = Sunday
 }
 // ── Savegames: one ACTIVE, template-shaped save document ─────────────────────
 // A save is { id, templateRef, fields, entities }: its fields are declared by a
@@ -2500,6 +2709,9 @@ namespace save {
     bool write();                    // persist the active save (atomic)
     void close();                    // drop the active save (PIE stop / project switch)
     std::string activeId();          // "" = none
+    // Counts every create/load that made a document active (Storage::SaveGame::Save
+    // holds it: a handle from an older document is no longer valid). 0 = none yet.
+    int  generation();
 
     // Disk queries (independent of the active save).
     std::vector<std::string> list(); // ids of every save under Saves/
@@ -2518,6 +2730,11 @@ namespace save {
     std::string getString(const std::string& field, const std::string& def);
     bool        setBool(const std::string& field, bool v);
     bool        getBool(const std::string& field, bool def);
+    // Vec3 and Enum fields by their own type (Thema 360, Storage.md).
+    bool        setVec3(const std::string& field, const glm::vec3& v);
+    glm::vec3   getVec3(const std::string& field, const glm::vec3& def);
+    bool        setEnum(const std::string& field, int v);
+    int         getEnum(const std::string& field, int def);
     bool               setStructV(const std::string& field, const HorizonCode::Value& v);
     HorizonCode::Value getStructV(const std::string& field);
     // JSON text form of a Struct field (the save file's own encoding) — the
@@ -2566,52 +2783,6 @@ namespace trail {
     bool  load(Ctx&, float elapsedSeconds);
     int   pageCount(Ctx&);
 }
-
-// ── C++ GameLogic services (HorizonGameServices.h) ───────────────────────────
-// Fill the C-ABI tables a GameLogic library receives via HE_SetEngineServicesV2.
-// `binding` must outlive the tables' use (the app owns both).
-//
-// The two handle kinds are deliberately different. `world` and `physics` are
-// RESOLVERS, called per bridge call: both are rebuilt on a scene switch (the
-// bodies belong to the world that is going away), and a raw pointer to either
-// would be a dangling one in the game library's hands the moment a level
-// changed. `content` is a raw pointer because the ContentManager belongs to the
-// Application and survives every scene switch.
-struct GameServicesBinding
-{
-    std::function<HorizonWorld*()> world;     // may return null (calls then no-op loud)
-    std::function<PhysicsWorld*()> physics;   // may return null (physics rows then neutral)
-    ContentManager*                content = nullptr;
-    // A resolver like `world`: the anti-cheat host belongs to a SESSION, and a
-    // module that kept a raw pointer would hold one past the session's end.
-    // Null (unbound, or resolving to null) = anti-cheat OFF for the module —
-    // readers neutral, check passes, the rest no-ops.
-    std::function<HE::AntiCheat::AntiCheatHost*()> antiCheat;
-    // The HorizonCode side, resolvers like `world`: the runtime and the entity
-    // host the hc table reads and subscribes through. Unbound = the hc rows
-    // answer their neutral default (nothing watched, "" read).
-    std::function<HorizonCode::Runtime*()> runtime;
-    std::function<EntityHost*()>           entities;
-};
-void fillSaveServices(::HeSaveServices& out, GameServicesBinding* binding);
-void fillPhysicsServices(::HePhysicsServices& out, GameServicesBinding* binding);
-// Input is a process-global snapshot, so this one needs no binding at all —
-// `binding` is taken anyway so the three fill functions read the same at the
-// call site and a later input service that DOES need the world can be added
-// without changing every caller.
-void fillInputServices(::HeInputServices& out, GameServicesBinding* binding);
-// Content reaches the ContentManager through `binding->content` — the raw
-// pointer, for the reason the struct's comment gives.
-void fillContentServices(::HeContentServices& out, GameServicesBinding* binding);
-// Anti-cheat resolves per call through `binding->antiCheat`, like the world.
-void fillAntiCheatServices(::HeAntiCheatServices& out, GameServicesBinding* binding);
-// The multiplayer table (docs/gameplay-replication-plan.md §7). Same shape and
-// same lifetime rule as the one above: the binding resolves the session per
-// call, so a session that ends leaves nothing dangling in a module's hands.
-void fillNetServices(::HeNetServices& out, GameServicesBinding* binding);
-// HorizonCode variables (watch/unwatch/read), through the same hc::* the
-// registry rows use. Resolves runtime and entity host per call.
-void fillHcServices(::HeHcServices& out, GameServicesBinding* binding);
 
 // ── Scene transitions (process-global request queue; the app executes) ────────
 // load() requests a full deferred world switch at a safe frame boundary;
@@ -2689,16 +2860,22 @@ namespace scene {
     void            noteZoneUnloaded(int zone);
     void            clearZones();          // world switched — zones are gone
     const ZoneInfo* zoneInfo(int zone);    // nullptr unknown
+    // A zone loadAdditive handed out whose load is queued or being executed:
+    // Zone.isValid is true from the frame that asks for it, not one frame later.
+    bool            isZonePending(int zone);
     void            notePendingLevel(bool pending);
     // The well-known scene-index name (packed under sceneUuidForPath(this)).
     inline const char* kSceneIndexEntry = "__scene_index__";
 }
 
 // ── String library (pure; complements the Concat/ToString nodes) ─────────────
-// C++ namespace `str`, registry ids "string.*" (namespace `string` would shadow
+// C++ namespace `str`, behind the Core.String.* rows (namespace `string` would shadow
 // std::string in this header's users).
+// Strings are UTF-8 (Thema 360, owner answer 95): length, substring and find
+// count code points, not bytes; an invalid byte counts as one character.
 namespace str {
     int         length(const std::string& s);
+    int         byteLength(const std::string& s);   // the UTF-8 byte count
     // Exact, case-sensitive. The node HorizonCode was missing: its Equals is
     // Float (the interpreter compares |a-b| < 1e-6), so two strings arriving
     // there both coerce to 0 and every id equals every other one. Anything that
@@ -2710,8 +2887,8 @@ namespace str {
     bool        contains(const std::string& s, const std::string& needle);
     int         find(const std::string& s, const std::string& needle);   // -1 if absent
     std::string replace(const std::string& s, const std::string& from, const std::string& to); // all
-    std::string toUpper(const std::string& s);   // ASCII
-    std::string toLower(const std::string& s);   // ASCII
+    std::string toUpper(const std::string& s);   // Latin, Greek, Cyrillic letters (see EngineApi.cpp)
+    std::string toLower(const std::string& s);
     std::string trim(const std::string& s);      // ASCII whitespace both ends
     bool        startsWith(const std::string& s, const std::string& prefix);
     bool        endsWith(const std::string& s, const std::string& suffix);
@@ -2814,8 +2991,9 @@ namespace time {
     void  resetControls();
     float deltaTime();                   // last frame's dt (seconds), SCALED
     float unscaledDeltaTime();           // last frame's dt as the app measured it
-    float elapsed();                     // scaled seconds since reset
-    float unscaledElapsed();             // raw seconds since reset — runs through pause and hit-stop
+    // Double: a float clock steps in ~2 ms after a day of uptime (Thema 360).
+    double elapsed();                    // scaled seconds since reset
+    double unscaledElapsed();            // raw seconds since reset — runs through pause and hit-stop
     int   frameCount();                  // frames since reset
     // 0 = paused, 1 = normal, up to kMaxTimeScale. Clamped HERE so every
     // frontend (Lua, Python, HorizonCode, C++) inherits the same bounds.
@@ -2859,7 +3037,7 @@ namespace time {
 }
 
 // ── Player possession (process-global table; PlayerHost owns it) ─────────────
-// The PlayerController is the engine's central point of contact for a player:
+// The Player is the engine's central point of contact for a player:
 // input events reach IT, and it decides what to do with them. Possessing a
 // PlayerCharacter tells the engine to forward those same events to the character
 // as well — the controller keeps handling them either way, with or without a
@@ -2893,7 +3071,9 @@ namespace player {
 // Getters are pure (constant within a frame) → pure data nodes in HorizonCode.
 namespace input {
     // App hooks (populate the snapshot).
-    void setMouse(const glm::vec2& pos, const glm::vec2& delta, uint32_t buttonMask, float scroll);
+    // `scroll` is the wheel's travel this frame: x horizontal, y vertical
+    // (positive away from the user).
+    void setMouse(const glm::vec2& pos, const glm::vec2& delta, uint32_t buttonMask, const glm::vec2& scroll);
     void setKeysDown(const std::vector<std::string>& downKeyNames);
     void clear();
     // Push the current SDL keyboard/mouse state into the snapshot above, so the
@@ -2908,8 +3088,9 @@ namespace input {
     // it only exists as motion events, accumulated by Input. Until this took a
     // parameter it was hardcoded to zero, which is why the "Mouse Delta" node
     // has always answered (0,0). Pass 0,0 where the mouse is not the caller's
-    // to give (the editor outside play mode).
-    void pushSdlSnapshot(float dx = 0.0f, float dy = 0.0f);
+    // to give (the editor outside play mode). `wheel` is the frame's wheel travel
+    // (both axes), handed in for the same reason.
+    void pushSdlSnapshot(float dx = 0.0f, float dy = 0.0f, const glm::vec2& wheel = glm::vec2(0.0f));
     // App hook: the merged gamepad state for this frame. PUSHED, not polled —
     // Input (HE_Core) owns the SDL devices, and this snapshot deliberately has
     // no second opinion about them (the mouse-delta ownership conflict that
@@ -2922,10 +3103,10 @@ namespace input {
                     const bool* buttons, size_t buttonCount);
     // Script queries.
     bool      keyDown(const std::string& name);
-    bool      mouseButton(int index);    // 0 = left, 1 = right, 2 = middle
+    bool      mouseButton(int index);    // 0 = left, 1 = right, 2 = middle, 3/4 = X1/X2
     glm::vec2 mousePosition();
     glm::vec2 mouseDelta();
-    float     scrollDelta();
+    glm::vec2 scrollDelta();
     // Gamepad queries. Names are SDL's mapping-string tables, Xbox layout:
     // buttons "a"/"b"/"x"/"y"/"leftshoulder"/"dpup"/…, axes "leftx"/"lefty"/
     // "rightx"/"righty"/"lefttrigger"/"righttrigger". Sticks read -1..+1
@@ -2975,14 +3156,17 @@ namespace input {
     // pull this one in (same shape as RumbleSink).
     struct BindingService
     {
-        std::function<bool(const std::string& action, const std::string& device)> rebindBegin;
-        std::function<void()>                                                     rebindCancel;
-        std::function<bool()>                                                     isRebinding;
-        std::function<std::string()>                                              rebindConflict;
-        std::function<std::string(const std::string& action, const std::string& device)> bindingName;
-        std::function<void()>                                                     resetBindings;
-        std::function<bool()>                                                     saveBindings;
+        // `player` is the local player's index (0 = player 1).
+        std::function<bool(const std::string& action, const std::string& device, size_t player)> rebindBegin;
+        std::function<void(size_t player)>                                        rebindCancel;
+        std::function<bool(size_t player)>                                        isRebinding;
+        std::function<std::string(size_t player)>                                 rebindConflict;
+        std::function<std::string(const std::string& action, const std::string& device, size_t player)> bindingName;
+        std::function<void(size_t player)>                                        resetBindings;
+        std::function<bool(size_t player)>                                        saveBindings;
     };
+    // The `player` of cancel, isRebinding and save that means every local player.
+    inline constexpr size_t kAllPlayers = static_cast<size_t>(-1);
     void setBindingService(BindingService service);   // host hook; {} uninstalls
     // Script side. `device` is "keyboard" (keys AND mouse buttons — one class)
     // or "gamepad"; a rebind replaces that half of the action's bindings and
@@ -3004,16 +3188,17 @@ namespace input {
     //   "A (South)", "Left Mouse Button"); several joined with " / ", "" none.
     // resetBindings: drop every player binding (the project's again). Not saved
     //   until saveBindings.
-    // saveBindings: persist the player's bindings in prefs (key
-    //   "input.overrides.0"; a later per-player step adds 1, 2, …). Loaded
-    //   again at the start of every session.
-    bool        rebindBegin(const std::string& action, const std::string& device);
-    void        rebindCancel();
-    bool        isRebinding();
-    std::string rebindConflict();
-    std::string bindingName(const std::string& action, const std::string& device);
-    void        resetBindings();
-    bool        saveBindings();
+    // saveBindings: persist every player's bindings in prefs (key
+    //   "input.overrides.<player>"). Loaded again at the start of every session.
+    // Cancel, isRebinding and save take one player, or kAllPlayers (the
+    // default: Escape, the end of a session) for every one at once.
+    bool        rebindBegin(const std::string& action, const std::string& device, size_t player = 0);
+    void        rebindCancel(size_t player = kAllPlayers);
+    bool        isRebinding(size_t player = kAllPlayers);
+    std::string rebindConflict(size_t player = 0);
+    std::string bindingName(const std::string& action, const std::string& device, size_t player = 0);
+    void        resetBindings(size_t player = 0);
+    bool        saveBindings(size_t player = kAllPlayers);
 
     // ── The player's stick deadzone (settings, see namespace settings) ───────
     // The radius around the rest position a stick has to leave before it
@@ -3034,8 +3219,8 @@ namespace input {
     // snapshot is exactly what the events of the same frame were fired from —
     // including the pause/UI-only silence: an action that is silenced reads as
     // released, not as whatever the keyboard says. NOTE the frame order: both
-    // apps run the text scripts' onUpdate BEFORE the player host ticks, so a
-    // poll from onUpdate sees the PREVIOUS frame's actions; the events are
+    // apps run the text scripts' onTick BEFORE the player host ticks, so a
+    // poll from onTick sees the PREVIOUS frame's actions; the events are
     // always current. Empty (every query false/zero) outside a play session.
     struct ActionState
     {
@@ -3043,17 +3228,18 @@ namespace input {
         bool  down = false, pressed = false, released = false;
         float x = 0.0f, y = 0.0f;   // Axis: x; Axis2D: x and y; Button: 0
     };
-    void setActions(std::vector<ActionState> states);
-    void clearActions();
-    // Script queries. Unknown name → false / 0.
-    bool      actionDown(const std::string& name);      // held this frame
-    bool      actionPressed(const std::string& name);   // went down this frame
-    bool      actionReleased(const std::string& name);  // went up this frame
-    float     actionAxis(const std::string& name);
-    glm::vec2 actionAxis2D(const std::string& name);
+    // One list per local player (`player` = its index, 0 = player 1).
+    void setActions(std::vector<ActionState> states, size_t player = 0);
+    void clearActions();   // every player's
+    // Script queries. Unknown name or player → false / 0.
+    bool      actionDown(const std::string& name, size_t player = 0);      // held this frame
+    bool      actionPressed(const std::string& name, size_t player = 0);   // went down this frame
+    bool      actionReleased(const std::string& name, size_t player = 0);  // went up this frame
+    float     actionAxis(const std::string& name, size_t player = 0);
+    glm::vec2 actionAxis2D(const std::string& name, size_t player = 0);
 
     // ── Input routing: whose input this frame is ─────────────────────────────
-    // The switch a PlayerController flips between "the game is being played"
+    // The switch a Player flips between "the game is being played"
     // and "a menu is up". Three states, the same three Unreal names:
     //
     //   GameOnly   the UI still DRAWS, but receives nothing: no hover, no
@@ -3079,21 +3265,11 @@ namespace input {
     // the two are separate decisions: a cutscene with no cursor is still
     // GameOnly, and a pause menu may want the cursor its game already showed.
     enum class Mode : std::uint8_t { GameOnly = 0, GameAndUI = 1, UIOnly = 2 };
-    // Host + C++ side. The apps read mode() every frame to route; setMode is
-    // what the three script functions below land on, and what an app calls to
-    // put the mode back to the default when a play session begins or ends.
+    // The apps read mode() every frame to route; setMode is what
+    // Engine::Input::Routing::setMode lands on, and what an app calls to put the
+    // mode back to the default when a play session begins or ends.
     void setMode(Mode m);
     Mode mode();
-
-    // Script side. Three functions rather than one taking a number, because
-    // that is what a node palette can read: "Set Input Mode: UI Only" says
-    // what it does, "Set Input Mode(2)" does not.
-    void setModeGameOnly();
-    void setModeGameAndUI();
-    void setModeUIOnly();
-    // "GameOnly" / "GameAndUI" / "UIOnly" — for a debug readout, and so a graph
-    // can branch on the state it did not set itself.
-    std::string modeName();
 }
 
 // ── Machine-readable registry ─────────────────────────────────────────────────
@@ -3117,12 +3293,44 @@ struct ApiParam
     // "Self" instead of a zero, and the generated node reference says so in
     // words. Both ask this flag rather than keeping their own list.
     bool        selfDefault = false;
+    // Enum pins: the registry key of the enum (HE::TypeRegistry, e.g.
+    // "engine:Settings.Graphics.QualityLevel"). Empty for every other pin. A row's C++ signature
+    // takes an `int` for it, and the Value carries the entry's number; the key is
+    // what lets the graph editor draw the pin in the enum's name, offer its
+    // entries on an unwired pin, and connect it to a Switch on Enum.
+    const char* typeName = "";
     // What a fresh node's unwired Float pin starts at, when that is not 0 (Play
     // Sound's volume and pitch: a zero there is a silent sound). Set in the same
     // post-pass as selfDefault; the editor writes it into the node's pin default
     // when the pin is first shown, so the graph carries it from then on.
     float       def = 0.0f;
+    // A handle of the public API (Thema 360): "Entity" for a pin that carries an
+    // Engine::Entity. The pin stays an Int for HorizonCode; Lua and Python hand
+    // the script an object with the handle's methods (entity.transform().forward())
+    // and accept that object, or the bare id, as the argument.
+    const char* handle = "";
 };
+
+// The typeName of a String pin that names an audio bus (Engine::Audio::AudioBus):
+// the graph editor offers the project's buses there; a script passes the name.
+inline constexpr const char* kAudioBusTypeName = "audiobus";
+
+// The node pin an engine-row parameter becomes. One function for every place that
+// mirrors a row's pins onto a node (the add menu, a pasted graph, the MCP tools,
+// the node reference, the code generator), because a copy that forgets the
+// enum's key draws the pin as a plain Int and silently breaks the Switch behind it.
+inline HorizonCode::FuncParam toFuncParam(const ApiParam& p)
+{
+    HorizonCode::FuncParam f;
+    f.name    = p.name ? p.name : "";
+    f.type    = p.type;
+    f.isArray = p.isArray;
+    f.typeName = p.typeName ? p.typeName : "";
+    // A handle pin stays an Int but says which handle it carries, so a
+    // ParticleEmitter wire cannot land on an Entity pin (dataWireAllowed).
+    if (f.typeName.empty() && p.handle && *p.handle) f.typeName = std::string("handle:") + p.handle;
+    return f;
+}
 
 // How generated C++ reaches a row WITHOUT the registry (HorizonEngine/
 // HorizonEngineApi.h). The registry's params/results say what the node carries;
@@ -3179,15 +3387,63 @@ const ApiFn* find(const std::string& id);
 Entity   entityOrSelf(Ctx& c, Entity e, const char* row);
 // The same for the widget rows that default to the calling widget (a Ref).
 uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row);
+// A WIRED Widget pin (generated C++): 0 is no widget, never the caller. Warns
+// (throttled per row) and hands the 0 on, so the row does nothing.
+uint32_t widgetOrNone(Ctx& c, uint32_t widget, const char* row);
 
-// True for a registry id's namespace ("math" of "math.clamp") that the text
-// scripting frontends expose as horizon.<group>.<fn>. Lua (ScriptContext) and
-// Python (PyScriptBackend) MUST agree on this, or the same script works in one
-// language and not the other — hence one list, not one per backend. The flat
-// gameplay functions keep their ergonomic hand-written bindings until ScriptApi
-// is inverted onto HE::api. NB: a packed vec3 (Color) param spreads as 4 numbers
-// (x, y, z, _) on this path. Widening the surface = adding a name to the list.
-bool isScriptGroup(std::string_view group);
+// True for a row of the public engine API (Thema 360): its id is the C++ path
+// "Module.Submodule.fn", reached from Lua/Python as Engine.Module.Submodule.fn.
+bool isEngineApiId(std::string_view id);
+// The public API's handles (ApiParam::handle) and the submodule each belongs to:
+// that submodule's rows are the handle's methods in Lua and Python
+// (World.Entity.isValid → e:isValid()); the submodules in `views` are views
+// (World.Transform → e:transform()). Listed, not inferred: Rendering.Camera.blendTo
+// takes an Entity first and is still no method of it. One table, so a new
+// handle (Sound → Audio.Playback, Connection → Storage.Database) is one line.
+// In C++ a handle is the class ::Engine::<name>, as Engine::Entity is.
+// A view entry may name its member ("Net.Replication:net"): several submodules
+// then share one view (e:net() holds Net.Replication and Net.Rpc). `members` are
+// rows of another submodule that are methods under a name of their own
+// (Net.Session.playerName → player:name()).
+struct EngineHandleMember { const char* rowId; const char* name; };
+// A second door to a row that already has its role (World.md "Handles"): a member
+// named `name` on the handle (`view` "") or on its view `view`, the handle passed
+// as the row's argument `handleArg`. entity.submergedShare() (also in water()),
+// spline.lake().setLevel(l) (setLakeLevel), body.wetCellCount(terrain) (the body
+// is the SECOND argument). Lua, Python and the C++ member check read it.
+struct EngineHandleAlias { const char* rowId; const char* view; const char* name; int handleArg = 0; };
+struct EngineHandle
+{
+    const char* name;
+    const char* ownPath;
+    std::vector<const char*> views;
+    std::vector<EngineHandleMember> members = {};
+    std::vector<EngineHandleAlias> aliases = {};
+};
+// How a public row reaches a handle's object, the one answer Lua, Python and the
+// C++ member check (EngineApiCpp.cpp) all read. Method: a member named after the
+// row — the rows of the handle's own submodule, and an accessor elsewhere that
+// returns another handle (Rendering.Effects.particleEmitter → e:particleEmitter()).
+// View: a member of the view named after the row's submodule (e:transform():forward()),
+// handle results included (e:water():bodyAt(p)): a view beats the accessor rule.
+// None: a plain function that only takes the handle.
+enum class HandleForm { None, Method, View };
+// `name`: the member a Method is (the row's own name unless `members` renames
+// it), or the view's member (e:transform → "transform"). In C++ a view is the
+// class ::Engine::<Module>::<Handle><Name> (Engine::Net::EntityNet).
+struct HandleRole
+{
+    const EngineHandle* handle = nullptr;
+    HandleForm form = HandleForm::None;
+    std::string name;
+};
+// For an id the registry no longer knows (a graph saved before Thema 360): what to
+// use instead, as a sentence — "now Rendering.DLSS.Upscaling.setMode" or "removed
+// without replacement". Empty when the id was never a row. Old projects are NOT
+// migrated (owner decision); this only tells their author where a node went.
+std::string replacementHint(std::string_view oldId);
+const std::vector<EngineHandle>& engineHandles();
+HandleRole handleRoleOf(const ApiFn& fn);
 
 // Is `apiId`'s group ("player.character" → "player") in `allowed`? An EMPTY list
 // means yes — no restriction, which is what every general-purpose caller wants
@@ -3207,12 +3463,12 @@ bool groupAllowed(std::string_view apiId, const std::vector<const char*>& allowe
 // "harmless" (fs, save and prefs have pure getters that read the disk) and a
 // group added later must stay out until somebody lets it in on purpose.
 //
-// Allowed: the pure rows of math, string, json and datetime; widget.isDesignTime;
-// widget.childRef (answered by the designer's own throwaway widgets).
+// Allowed: the pure rows of math, string, json and datetime; UI.Widget.isDesignTime;
+// UI.Widget.child (answered by the designer's own throwaway widgets).
 bool designTimeAllows(const std::string& apiId);
 
 // The Services::callApi a design-time runtime gets. Allowed rows run against a
-// Ctx with designTime = true and nothing else bound — except widget.childRef,
+// Ctx with designTime = true and nothing else bound — except UI.Widget.child,
 // which is answered from `widgets` (the throwaway manager the run builds on,
 // may be null). Every other id returns no results, so its outputs read as
 // their defaults, and is appended once to `refused` (may be null) — the
@@ -3222,4 +3478,4 @@ std::function<std::vector<Value>(uint32_t self, const std::string& apiId,
                                  const std::vector<Value>& args)>
 designTimeCallApi(WidgetManager* widgets, std::vector<std::string>* refused);
 
-} // namespace HE::api
+} // namespace HE::impl

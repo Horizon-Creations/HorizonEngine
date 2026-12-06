@@ -53,9 +53,9 @@ std::vector<Docs::Page> shippingPages()
 		secs.push_back(section("input", "Step 3", "Who gets the input", {
 			lead("A menu that does not stop the game is a menu the player fights."),
 			table({ "Node", "For" }, {
-				{ "Set Input Mode: Game Only", "Normal play. The HUD is visible and receives nothing" },
-				{ "Set Input Mode: Game and UI", "A HUD with buttons. A click on a widget is consumed by it" },
-				{ "Set Input Mode: UI Only", "Pause menus. The game receives nothing" },
+				{ "Set Input Mode (Game Only)", "Normal play. The HUD is visible and receives nothing" },
+				{ "Set Input Mode (Game and UI)", "A HUD with buttons. A click on a widget is consumed by it" },
+				{ "Set Input Mode (UI Only)", "Pause menus. The game receives nothing" },
 			}),
 			para("Set Cursor Visible goes with them: a mouse pointer belongs to a menu, "
 			     "not to a shooter."),
@@ -178,12 +178,12 @@ std::vector<Docs::Page> shippingPages()
 		}));
 
 		secs.push_back(section("zones", "Step 1", "Load a piece", {
-			para("Load Scene Additive brings a second scene in beside the current one "
+			para("Load Level Additive brings a second level in beside the current one "
 			     "as a zone, at a position you choose. Unload Zone takes it away again, "
-			     "and Show Zone and Hide Zone keep it loaded while it is out of sight — "
+			     "and Set Zone Visible keeps it loaded while it is out of sight — "
 			     "cheaper than reloading it when the player turns round."),
-			para("Load Scene replaces everything instead, which is what a level change "
-			     "is. Has Pending Scene and Activate Loaded Scene let you prepare the "
+			para("Load Level replaces everything instead, which is what a level change "
+			     "is. Has Pending Level and Activate Loaded Level let you prepare the "
 			     "next level in the background and switch when it is ready, so the "
 			     "screen does not freeze."),
 			note("Zones bring their collision", {
@@ -232,7 +232,7 @@ std::vector<Docs::Page> shippingPages()
 			}),
 			warn("Re-export anything you built before this build", {
 				para("Older archives carry no asset type index. A game packaged without "
-				     "one cannot find its Player Controller class at startup — so "
+				     "one cannot find its Player class at startup — so "
 				     "nothing spawns the character and the game opens on an empty "
 				     "world. Exporting again is the whole fix; nothing in the project "
 				     "needs changing."),

@@ -115,8 +115,19 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 	{
 		CAPTURE(plain);
 		const HE::MatShaderGen gen = HE::generateFragment(makeArrayGraph(plain));
-		const uint64_t h = fnv1a(gen.glsl + "\n//GB\n" + gen.glslGBuffer);
+		// The upscaler's mip bias (HE_TEX_BIAS: its default block, the extra argument on the texture reads, the scale on
+		// the bombed reads' gradients) came after the pin: with it taken out, the text is the old one byte for byte.
+		std::string text = gen.glsl + "\n//GB\n" + gen.glslGBuffer;
+		for (const std::string cut : { std::string("#ifndef HE_TEX_BIAS\n#define HE_TEX_BIAS 0.0\n#endif\n"),
+		                               std::string(", HE_TEX_BIAS"), std::string(" * exp2(HE_TEX_BIAS)") })
+			for (size_t at; (at = text.find(cut)) != std::string::npos;) text.erase(at, cut.size());
+		const uint64_t h = fnv1a(text);
 		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));
+		// Every implicit-LOD read carries it: no "texture(" call is left without the bias argument.
+		size_t reads = 0, biased = 0;
+		for (size_t at = 0; (at = gen.glsl.find("texture(", at)) != std::string::npos; ++at) ++reads;
+		for (size_t at = 0; (at = gen.glsl.find(", HE_TEX_BIAS)", at)) != std::string::npos; ++at) ++biased;
+		CHECK(biased == reads);
 		CHECK(gen.glsl.find("heBombGridV") == std::string::npos);
 		CHECK(gen.glsl.find("heBombTapV") == std::string::npos);
 	}
@@ -174,9 +185,26 @@ TEST_CASE("The auto landscape graph reads variants: 27 hex reads, one variant gr
 	// 3 layers (Grass, Dirt, Rock) x (Albedo + Normal + Mask) x 3 hexes = 27 reads per pixel (36 while Snow was
 	// a bombed texture layer too; since Thema 329 step 2 it is MF_ProceduralSnow and reads nothing); the text holds
 	// them once for V = 1 and once for V > 1 (see the grouped test above).
-	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 90u);
-	CHECK(countOf(lit.glsl, "_V == 1) {") == 15u);
-	CHECK(countOf(lit.glsl, "_s0))") == 15u);
+	// Grass and Dirt are three read sets each now (one per variant, each behind the If of its noise patch, so a
+	// pixel still runs one of them outside a patch edge): 9 read sets in the text instead of 5.
+	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 162u);
+	CHECK(countOf(lit.glsl, "_V == 1) {") == 27u);
+	CHECK(countOf(lit.glsl, "_s0))") == 36u);   // 27 taps + the 9 normal reads' mean (Level)
+	// Level: every bombed normal read takes its slice's mean off each hex (9 reads x 3 hexes, V = 1 and V > 1 text).
+	CHECK(countOf(lit.glsl, ", 32.0).xy * 2.0 - 1.0;") == 54u);
+	// Every bombed read is pinned to a variant (no draw per hex: that was the hexagons on the ground), turned
+	// per hex, and the normal ones levelled (a leaning map lit every turned hex differently).
+	for (const HE::MatGraphNode& n : g.nodes)
+	{
+		const bool normal = n.type == HE::MatNodeType::NormalMapArrayBombSample;
+		if (!normal && n.type != HE::MatNodeType::TextureArrayBombSample) continue;
+		bool variant = false, level = false;
+		for (const HE::MatGraphLink& l : g.links)
+			if (l.dstNode == n.id) { variant = variant || l.dstPin == 4; level = level || l.dstPin == 5; }
+		CHECK(variant);
+		CHECK(level == normal);
+		CHECK(n.p[0] == 1.0f);
+	}
 	CHECK(countOf(lit.glsl, "heBombGridV(") == 6u);    // the definition and one call per read set: grass, dirt and the three rock sizes (five seeds)
 	CHECK(lit.glsl.find("heBombGrid(n") == std::string::npos);
 	for (const char* seed : { ", 11u, n", ", 23u, n", ", 37u, n" })

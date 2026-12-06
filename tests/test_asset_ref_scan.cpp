@@ -225,7 +225,7 @@ TEST_CASE("findReferrers names every asset that stores a texture's path")
 
 	// 5. a loose script beside the assets
 	writeTextFile(dir.path / "Scripts" / "Player.lua",
-	              "local tex = horizon.loadAsset(\"Tex/Rock.hasset\")\n");
+	              "local tex = Engine.Content.Assets.load(\"Tex/Rock.hasset\")\n");
 
 	// Negatives — each in its OWN file, because a file is one verdict.
 	writeAsset(dir.path, "Unrelated.hasset", HE::AssetType::Material, HE::UUID::generate(),

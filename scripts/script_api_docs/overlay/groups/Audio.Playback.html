@@ -1,0 +1,29 @@
+          <p>
+            Sounds by asset path, controlled afterwards through the
+            <a href="#Audio-Playback-Sound">Sound</a> handle <code>play</code> or
+            <code>playAt</code> answers. Both answer two things, the Sound and whether
+            it started: <code>local s, ok = Engine.Audio.Playback.play(path)</code> in
+            Lua, <code>s, ok = Engine.Audio.Playback.play(path)</code> in Python,
+            <code>PlayResult{sound, success}</code> in C++. A sound does not start
+            when the asset does not load or holds no audio, without an audio device,
+            or outside a play session (the editor while not playing, a tool script);
+            its Sound is then invalid.
+          </p>
+          <ul>
+            <li>
+              <strong>Defaults.</strong> Trailing arguments may be left off:
+              <code>play(asset)</code> plays at volume 1 and pitch 1 without looping;
+              <code>playAt(asset, position)</code> also hears it at full volume within
+              1 m and not past 20 m. The position is an <code>Engine.Vec3</code> in
+              world space.
+            </li>
+            <li>
+              <strong>Spatial sounds</strong> are heard from the level's Audio
+              Listener (the first one). Without a listener the ears stay at the
+              world origin.
+            </li>
+            <li>
+              <code>stopAll</code> stops and frees every sound; a level change does
+              the same.
+            </li>
+          </ul>

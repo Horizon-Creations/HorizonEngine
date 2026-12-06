@@ -57,7 +57,7 @@ int addEvent(HorizonCode::Graph& g, const char* name)
 // [exec in][exec out][params…][results…], pure rows [params…][results…].
 int addEngineCall(HorizonCode::Graph& g, const char* id)
 {
-    const HE::api::ApiFn* fn = HE::api::find(id);
+    const HE::impl::ApiFn* fn = HE::impl::find(id);
     REQUIRE(fn != nullptr);
     HorizonCode::Node call; call.type = NodeType::EngineCall; call.s = fn->id;
     call.hasArg = fn->isExec;
@@ -102,7 +102,7 @@ struct DesignSandbox
     {
         wm.setRuntime(&rt);
         HorizonCode::Runtime::Services svc;
-        svc.callApi = HE::api::designTimeCallApi(&wm, &refused);
+        svc.callApi = HE::impl::designTimeCallApi(&wm, &refused);
         rt.setServices(std::move(svc));
     }
 };
@@ -118,44 +118,44 @@ const WidgetManager::DesignTimeRun::Write* findWrite(const WidgetManager::Design
 
 TEST_CASE("Is Design Time: a pure Widget row, false unless the Ctx says design time")
 {
-    const HE::api::ApiFn* fn = HE::api::find("widget.isDesignTime");
+    const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.isDesignTime");
     REQUIRE(fn != nullptr);
     CHECK_FALSE(fn->isExec);
-    CHECK(std::string(fn->category) == "Widget");
+    CHECK(std::string(fn->category) == "UI \xc2\xbb Widget");
     REQUIRE(fn->displayName != nullptr);
     CHECK(std::string(fn->displayName) == "Is Design Time");
     CHECK(fn->params.empty());
     REQUIRE(fn->results.size() == 1);
     CHECK(fn->results[0].type == PinType::Bool);
 
-    HE::api::Ctx game;   // the game, PIE, Lua, Python: never set
+    HE::impl::Ctx game;   // the game, PIE, Lua, Python: never set
     REQUIRE(fn->invoke(game, {}).size() == 1);
     CHECK_FALSE(fn->invoke(game, {})[0].b);
-    HE::api::Ctx designer;
+    HE::impl::Ctx designer;
     designer.designTime = true;
     CHECK(fn->invoke(designer, {})[0].b);
 }
 
 TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touches the machine")
 {
-    using HE::api::designTimeAllows;
-    CHECK(designTimeAllows("math.clamp"));
-    CHECK(designTimeAllows("string.length"));
-    CHECK(designTimeAllows("json.getString"));
-    CHECK(designTimeAllows("datetime.format"));
-    CHECK(designTimeAllows("widget.isDesignTime"));
-    CHECK(designTimeAllows("widget.childRef"));
+    using HE::impl::designTimeAllows;
+    CHECK(designTimeAllows("Core.Math.clamp"));
+    CHECK(designTimeAllows("Core.String.length"));
+    CHECK(designTimeAllows("Core.Json.string"));
+    CHECK(designTimeAllows("Core.DateTime.format"));
+    CHECK(designTimeAllows("UI.Widget.isDesignTime"));
+    CHECK(designTimeAllows("UI.Widget.child"));
 
-    // Pure is not harmless: fs.exists is a data row and reads the disk.
-    REQUIRE(HE::api::find("fs.exists") != nullptr);
-    REQUIRE_FALSE(HE::api::find("fs.exists")->isExec);
-    CHECK_FALSE(designTimeAllows("fs.exists"));
-    CHECK_FALSE(designTimeAllows("fs.writeText"));
-    CHECK_FALSE(designTimeAllows("fs.readText"));
-    CHECK_FALSE(designTimeAllows("random.value"));     // turns the process-wide generator
-    CHECK_FALSE(designTimeAllows("print.file"));
-    CHECK_FALSE(designTimeAllows("widget.addChild"));
-    CHECK_FALSE(designTimeAllows("widget.isVisible"));
+    // Pure is not harmless: FileSystem.exists is a data row and reads the disk.
+    REQUIRE(HE::impl::find("Storage.FileSystem.exists") != nullptr);
+    REQUIRE_FALSE(HE::impl::find("Storage.FileSystem.exists")->isExec);
+    CHECK_FALSE(designTimeAllows("Storage.FileSystem.exists"));
+    CHECK_FALSE(designTimeAllows("Storage.FileSystem.writeText"));
+    CHECK_FALSE(designTimeAllows("Storage.FileSystem.readText"));
+    CHECK_FALSE(designTimeAllows("Core.Random.value"));     // turns the process-wide generator
+    CHECK_FALSE(designTimeAllows("Platform.Printing.printFile"));
+    CHECK_FALSE(designTimeAllows("UI.WidgetElement.addChild"));
+    CHECK_FALSE(designTimeAllows("UI.Widget.isVisible"));
     CHECK_FALSE(designTimeAllows("no.suchRow"));
     CHECK_FALSE(designTimeAllows("mathx.clamp"));      // the group, not a prefix
 
@@ -163,16 +163,16 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
     // the two named widget rows or a PURE row of one of the four groups. A row
     // added to one of those groups as exec stays out by itself.
     int allowed = 0;
-    for (const HE::api::ApiFn& fn : HE::api::registry())
+    for (const HE::impl::ApiFn& fn : HE::impl::registry())
     {
         if (!designTimeAllows(fn.id)) continue;
         ++allowed;
         const std::string id = fn.id;
-        const std::string group = id.substr(0, id.find('.'));
+        const std::string group = id.substr(0, id.rfind('.'));
         INFO(id);
-        const bool named = id == "widget.isDesignTime" || id == "widget.childRef";
-        CHECK((named || ((group == "math" || group == "string" || group == "json" ||
-                          group == "datetime") && !fn.isExec)));
+        const bool named = id == "UI.Widget.isDesignTime" || id == "UI.Widget.child";
+        CHECK((named || ((group == "Core.Math" || group == "Core.String" || group == "Core.Json" ||
+                          group == "Core.DateTime") && !fn.isExec)));
     }
     CHECK(allowed > 20);   // the math library alone is more than that
 }
@@ -180,29 +180,29 @@ TEST_CASE("Design-time sandbox: an allow-list of pure groups, nothing that touch
 TEST_CASE("Design-time callApi: allowed rows answer, refused ones are listed once")
 {
     std::vector<std::string> refused;
-    const auto call = HE::api::designTimeCallApi(nullptr, &refused);
+    const auto call = HE::impl::designTimeCallApi(nullptr, &refused);
 
-    const auto r = call(0, "math.clamp", { HorizonCode::Value::ofFloat(5.0f),
+    const auto r = call(0, "Core.Math.clamp", { HorizonCode::Value::ofFloat(5.0f),
                                            HorizonCode::Value::ofFloat(0.0f),
                                            HorizonCode::Value::ofFloat(1.0f) });
     REQUIRE(r.size() == 1);
     CHECK(r[0].f == doctest::Approx(1.0f));
-    const auto dt = call(0, "widget.isDesignTime", {});
+    const auto dt = call(0, "UI.Widget.isDesignTime", {});
     REQUIRE(dt.size() == 1);
     CHECK(dt[0].b);
     // No manager given: Get Child Widget finds nothing, and says so as a Ref 0.
-    const auto child = call(0, "widget.childRef", { HorizonCode::Value::ofRef(1),
+    const auto child = call(0, "UI.Widget.child", { HorizonCode::Value::ofRef(1),
                                                     HorizonCode::Value::ofString("Card") });
     REQUIRE(child.size() == 1);
     CHECK(child[0].ref == 0u);
     CHECK(refused.empty());
 
-    CHECK(call(0, "fs.writeText", {}).empty());
-    CHECK(call(0, "http.get", {}).empty());
-    CHECK(call(0, "fs.writeText", {}).empty());   // twice
+    CHECK(call(0, "Storage.FileSystem.writeText", {}).empty());
+    CHECK(call(0, "Net.Http.get", {}).empty());
+    CHECK(call(0, "Storage.FileSystem.writeText", {}).empty());   // twice
     REQUIRE(refused.size() == 2);
-    CHECK(refused[0] == "fs.writeText");
-    CHECK(refused[1] == "http.get");
+    CHECK(refused[0] == "Storage.FileSystem.writeText");
+    CHECK(refused[1] == "Net.Http.get");
 }
 
 // The whole thing on one widget, built from the DOCUMENT: PreConstruct sets a
@@ -212,8 +212,8 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
 {
     TempDir dir;
     ContentManager cm(dir.path.string());
-    const std::string oldRoot = HE::api::fs::sandboxRoot();
-    HE::api::fs::setSandboxRoot((dir.path / "saved").string());
+    const std::string oldRoot = HE::impl::fs::sandboxRoot();
+    HE::impl::fs::setSandboxRoot((dir.path / "saved").string());
 
     HE::UIWidgetTree t;
     t.canvasWidth = 200.0f; t.canvasHeight = 100.0f;
@@ -232,7 +232,7 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
     {
         const int ev = addEvent(g, "PreConstruct");
         // Write Text File first: refused, outputs default, chain goes on.
-        const int fsw = addEngineCall(g, "fs.writeText");
+        const int fsw = addEngineCall(g, "Storage.FileSystem.writeText");
         // Keyed by DATA-IN index, past the exec pins.
         g.findNode(fsw)->pinDefaults[0] = HorizonCode::Value::ofString("dt.txt");
         g.findNode(fsw)->pinDefaults[1] = HorizonCode::Value::ofString("x");
@@ -240,7 +240,7 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
         // Branch(Is Design Time): placeholder on true, "real" on false.
         HorizonCode::Node br; br.type = NodeType::Branch;
         const int brId = g.addNode(br);
-        const int isDt = addEngineCall(g, "widget.isDesignTime");
+        const int isDt = addEngineCall(g, "UI.Widget.isDesignTime");
         REQUIRE(g.connect(fsw, 1, brId, 0));
         REQUIRE(g.connect(isDt, 0, brId, 3));
         setTextAfter(g, brId, 1, label, "Placeholder");
@@ -264,12 +264,12 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
 
     // The file write was refused and nothing reached the disk…
     REQUIRE(sb.refused.size() == 1);
-    CHECK(sb.refused[0] == "fs.writeText");
+    CHECK(sb.refused[0] == "Storage.FileSystem.writeText");
     CHECK_FALSE(std::filesystem::exists(dir.path / "saved" / "dt.txt"));
     // …although the same row, called for real, would have written it.
     {
-        HE::api::Ctx c;
-        const auto ok = HE::api::find("fs.writeText")->invoke(
+        HE::impl::Ctx c;
+        const auto ok = HE::impl::find("Storage.FileSystem.writeText")->invoke(
             c, { HorizonCode::Value::ofString("dt.txt"), HorizonCode::Value::ofString("x") });
         REQUIRE(ok.size() == 1);
         CHECK(ok[0].b);
@@ -293,7 +293,7 @@ TEST_CASE("Design-time run: PreConstruct only, sandboxed, from the unsaved docum
         CHECK(game.tree(id)->find(label)->getProp("Text").s == "constructed");
     }
 
-    HE::api::fs::setSandboxRoot(oldRoot);
+    HE::impl::fs::setSandboxRoot(oldRoot);
 }
 
 // Theme and language are already in the tree before any graph runs, so a
@@ -379,7 +379,7 @@ TEST_CASE("Design-time run: an embed's PreConstruct lands under its ref, by offs
     HorizonCode::Graph pageG;
     {
         const int ev = addEvent(pageG, "PreConstruct");
-        const int child = addEngineCall(pageG, "widget.childRef");
+        const int child = addEngineCall(pageG, "UI.Widget.child");
         pageG.findNode(child)->pinDefaults[1] = HorizonCode::Value::ofString("Card");
         if (wireSelf)
         {

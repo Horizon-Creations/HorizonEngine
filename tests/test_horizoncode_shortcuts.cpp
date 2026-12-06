@@ -157,23 +157,23 @@ TEST_CASE("Add menu: engine-call categories are listed once, filtered, and hide 
 		for (const char* s : v) if (std::string(s) == c) return true;
 		return false;
 	};
-	CHECK(has(all, "Transform"));
-	CHECK(has(all, "Physics"));
+	CHECK(has(all, "World » Transform"));
+	CHECK(has(all, "Physics » Query"));
 
 	// The group filter reaches this list too. Filtering only the rows and not
 	// the headings would leave empty sections behind.
-	const auto onlyPhysics = HcEditorUtil::engineApiCategories("", { "physics" });
-	CHECK(has(onlyPhysics, "Physics"));
-	CHECK_FALSE(has(onlyPhysics, "Transform"));
+	const auto onlyPhysics = HcEditorUtil::engineApiCategories("", { "Physics" });
+	CHECK(has(onlyPhysics, "Physics » Query"));
+	CHECK_FALSE(has(onlyPhysics, "World » Transform"));
 
-	// "log" is deliberately not in the palette: the Print node does that job,
-	// and two entries for one thing is what the hidden list exists to stop. The
-	// row itself stays — Lua and Python call it as horizon.log — so this can only
-	// be checked through the menu, which is what makes the assertion worth having.
-	// The proof is that "Debug" does not appear. It used to be "the result is
-	// empty", which stopped being true the day a Dialog group arrived: "dialog"
-	// contains "log", and matching it is correct behaviour, not a regression.
-	CHECK_FALSE(has(HcEditorUtil::engineApiCategories("log"), "Debug"));
+	// "Core.Log.info" is deliberately not in the palette: the Print node does
+	// that job, and two entries for one thing is what the hidden list exists to
+	// stop. The row itself stays — Lua and Python call it as Engine.Core.Log.info
+	// — so this can only be checked through the menu, which is what makes the
+	// assertion worth having. Its warning and error siblings have no Print twin
+	// and are offered.
+	CHECK_FALSE(has(HcEditorUtil::engineApiCategories("core.log.info"), "Core » Log"));
+	CHECK(has(HcEditorUtil::engineApiCategories("core.log.warning"), "Core » Log"));
 	CHECK_FALSE(HcEditorUtil::engineApiCategories("physics").empty());
 }
 
@@ -198,51 +198,42 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	auto has = [](const std::vector<std::string>& v, const std::string& s)
 	{ return std::find(v.begin(), v.end(), s) != v.end(); };
 
-	const HC::Node play = call("widget.playAnimation",
-		{ { "widget", HC::PinType::Ref }, { "animation", HC::PinType::String },
-		  { "restoreAfterCompleted", HC::PinType::Bool }, { "direction", HC::PinType::String } });
+	// An audio-bus pin (Settings.Audio.setVolume): the project's buses, from the
+	// source the editor sets; no source, no dropdown.
+	{
+		HC::Node vol = call("Settings.Audio.setVolume", { { "bus", HC::PinType::String }, { "volume", HC::PinType::Float } });
+		vol.params[0].typeName = HE::impl::kAudioBusTypeName;
+		HcEditorUtil::setAudioBusSource(nullptr);
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(vol, "bus", nullptr));
+		HcEditorUtil::setAudioBusSource([] { return std::vector<std::string>{ "Master", "Music" }; });
+		CHECK(HcEditorUtil::engineParamHasChoices(vol, "bus", nullptr));
+		CHECK(choices(vol, "bus") == std::vector<std::string>{ "Master", "Music" });
+		CHECK(choices(vol, "volume").empty());
+		HcEditorUtil::setAudioBusSource(nullptr);
+	}
 
-	// The play direction: the enum, spelled the way it is stored.
-	const std::vector<std::string> dirs = choices(play, "direction");
-	CHECK(dirs.size() == (size_t)HE::UIAnimDirection::COUNT);
-	CHECK(has(dirs, "Forward"));
-	CHECK(has(dirs, "Backward"));
-	CHECK(has(dirs, "Ping Pong"));
+	// The play direction and the easing curve are enum pins now
+	// (UI.WidgetAnimDirection, UI.UIEase): the enum combo lists them, not a
+	// string vocabulary.
+	const HC::Node play = call("UI.Widget.playClip",
+		{ { "widget", HC::PinType::Ref }, { "clip", HC::PinType::String },
+		  { "restoreAfterCompleted", HC::PinType::Bool }, { "direction", HC::PinType::Enum } });
+	CHECK(choices(play, "direction").empty());
 
-	// The easing curves, likewise — every one of them, or the dropdown would be
-	// a shorter vocabulary than the engine's.
-	const HC::Node anim = call("widget.animate",
-		{ { "widget", HC::PinType::Ref }, { "element", HC::PinType::String },
-		  { "property", HC::PinType::String }, { "to", HC::PinType::Float },
-		  { "seconds", HC::PinType::Float }, { "easing", HC::PinType::String } });
-	CHECK(choices(anim, "easing").size() == (size_t)HE::UIEase::COUNT);
-	CHECK(has(choices(anim, "easing"), "Out Back"));
-
-	// Three words and the third is the point: System is a rule, not a colour.
-	const HC::Node mode = call("theme.setMode", { { "mode", HC::PinType::String } });
-	CHECK(choices(mode, "mode") == std::vector<std::string>{ "Light", "Dark", "System" });
-
-	// SDL's own spelling for the pad, asked of SDL so a second copy cannot drift.
-	const HC::Node pad = call("input.gamepadButton", { { "button", HC::PinType::String } });
-	CHECK(has(choices(pad, "button"), "a"));
-	CHECK(has(choices(pad, "button"), "dpup"));
-	const HC::Node axis = call("input.gamepadAxis", { { "axis", HC::PinType::String } });
-	CHECK(has(choices(axis, "axis"), "leftx"));
+	// The theme preference is an enum pin too (UI.ThemePreference: Light, Dark, System).
+	const HC::Node mode = call("UI.Theme.setPreference", { { "preference", HC::PinType::Enum } });
+	CHECK(choices(mode, "preference").empty());
 
 	// …and what must stay a text box, because there is no list to draw: a save
 	// key, a window title, a URL. An empty answer is the signal for that, so it
 	// is as load-bearing as the lists above.
-	const HC::Node pref = call("prefs.setString",
+	const HC::Node pref = call("Storage.Prefs.setString",
 		{ { "key", HC::PinType::String }, { "value", HC::PinType::String } });
 	CHECK(choices(pref, "key").empty());
 	CHECK(choices(pref, "value").empty());
-	const HC::Node title = call("app.setTitle", { { "title", HC::PinType::String } });
+	const HC::Node title = call("Platform.Window.Window.setTitle", { { "window", HC::PinType::Int }, { "title", HC::PinType::String } });
 	CHECK(choices(title, "title").empty());
 
-	// The row decides, not the parameter name alone: "mode" on the theme call is
-	// a list, and the same word elsewhere is not.
-	const HC::Node other = call("input.mode", { { "mode", HC::PinType::String } });
-	CHECK(choices(other, "mode").empty());
 	// A node that is not an engine call has no parameters to answer about.
 	HC::Node plain; plain.type = HC::NodeType::ConstString;
 	CHECK(HcEditorUtil::engineParamChoices(plain, "easing", nullptr).empty());
@@ -250,8 +241,9 @@ TEST_CASE("Engine call parameters: the ones with a closed list of values")
 	// The project-backed lists (scenes, classes, assets, savegame fields) are
 	// asked of the ContentManager; with none there is nothing to offer, and the
 	// pin falls back to the text box rather than to an empty dropdown.
-	const HC::Node scene = call("scene.load", { { "scene", HC::PinType::String } });
-	CHECK(choices(scene, "scene").empty());
+	HC::Node scene = call("World.Level.load", { { "level", HC::PinType::String } });
+	scene.params[0].typeName = "asset:Scene";   // the typed level pin (World.Level.load)
+	CHECK(choices(scene, "level").empty());
 	CHECK(HcEditorUtil::engineParamHint(scene) != nullptr);
 	CHECK(HcEditorUtil::engineParamHint(title) == nullptr);
 }
@@ -267,16 +259,20 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		HC::Node n;
 		n.type = HC::NodeType::EngineCall;
 		n.s = id;
+		// A typed asset pin answers from its typeName (World.Level.load's level).
+		if (const HE::impl::ApiFn* fn = HE::impl::find(id))
+			for (const HE::impl::ApiParam& p : fn->params)
+				if (p.typeName) n.params.push_back({ p.name, p.type, false, p.typeName });
 		return n;
 	};
 	const std::vector<std::pair<const char*, const char*>> asks = {
-		{ "widget.playAnimation", "direction" }, { "widget.playAnimation", "easing" },
-		{ "theme.setMode", "mode" }, { "input.mode", "mode" },
-		{ "input.gamepadButton", "button" }, { "input.gamepadAxis", "axis" },
-		{ "scene.load", "scene" }, { "scene.load", "path" }, { "app.setTitle", "path" },
+		{ "UI.Widget.playClip", "direction" }, { "UI.WidgetElement.animate", "ease" },
+		{ "UI.Theme.setPreference", "preference" }, { "Input.Routing.setMode", "mode" },
+		{ "Input.Gamepad.isDown", "button" }, { "Input.Gamepad.axis", "axis" },
+		{ "World.Level.load", "level" }, { "World.Level.load", "path" }, { "Platform.Window.Window.setTitle", "path" },
 		{ "object.spawn", "class" }, { "widget.create", "widgetAsset" },
-		{ "theme.apply", "themeAsset" }, { "audio.play", "asset" }, { "prefs.load", "asset" },
-		{ "save.getNumber", "field" }, { "prefs.setString", "key" }, { "app.setTitle", "title" },
+		{ "UI.Theme.set", "theme" }, { "Audio.Playback.play", "asset" }, { "prefs.load", "asset" },
+		{ "Storage.SaveGame.number", "field" }, { "Storage.Prefs.setString", "key" }, { "Platform.Window.Window.setTitle", "title" },
 	};
 	auto agree = [&](ContentManager* cm)
 	{
@@ -304,7 +300,7 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 		cls.name = "Enemy";
 		cls.path = "Enemy.hasset";
 		REQUIRE(cm.saveAsset(cls));   // a save moves the epoch: the scene is seen too
-		CHECK(HcEditorUtil::engineParamHasChoices(call("scene.load"), "scene", &cm));
+		CHECK(HcEditorUtil::engineParamHasChoices(call("World.Level.load"), "level", &cm));
 		CHECK(HcEditorUtil::engineParamHasChoices(call("object.spawn"), "class", &cm));
 		agree(&cm);
 	}
@@ -312,7 +308,7 @@ TEST_CASE("Engine call parameters: has-a-list agrees with the list")
 	std::filesystem::remove_all(proj, ec);
 }
 
-// The save.* field list comes from the default SaveGame Template and is filtered
+// The Storage.SaveGame field list comes from the default SaveGame Template and is filtered
 // by the accessor's type; engineParamHasChoices must say the same as the list
 // for every accessor, whatever mix of fields the template holds.
 TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list")
@@ -324,9 +320,11 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 		n.s = id;
 		return n;
 	};
-	const char* rows[] = { "save.getNumber", "save.setNumber", "save.getString", "save.setString",
-	                       "save.getBool", "save.setBool", "save.getStruct", "save.setStruct",
-	                       "save.has" };
+	const char* rows[] = { "Storage.SaveGame.number", "Storage.SaveGame.setNumber", "Storage.SaveGame.string", "Storage.SaveGame.setString",
+	                       "Storage.SaveGame.boolean", "Storage.SaveGame.setBool", "Storage.SaveGame.structValue", "Storage.SaveGame.setStruct",
+	                       "Storage.SaveGame.vec3", "Storage.SaveGame.setVec3", "Storage.SaveGame.enumValue",
+	                       "Storage.SaveGame.setEnum", "Storage.SaveGame.Save.number",
+	                       "Storage.SaveGame.has" };
 	auto field = [](const char* name, HC::PinType t, bool isArray = false)
 	{
 		HE::StructField f;
@@ -342,7 +340,7 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 		a.path = path;
 		a.json = HE::TypeRegistry::structToJson(def);
 		cm.registerSaveGameTemplate(std::move(a));
-		HE::api::save::setDefaultTemplate(path);
+		HE::impl::save::setDefaultTemplate(path);
 	};
 	auto agree = [&](ContentManager* cm)
 	{
@@ -361,32 +359,42 @@ TEST_CASE("Engine call parameters: save fields, has-a-list agrees with the list"
 	std::filesystem::create_directories(proj / "Content");
 	{
 		ContentManager cm((proj / "Content").string());
-		HE::api::save::setDefaultTemplate("mem://missing");   // named, but nothing behind it
+		HE::impl::save::setDefaultTemplate("mem://missing");   // named, but nothing behind it
 		agree(&cm);
 
 		use(cm, "mem://tpl_mixed", { field("hp", HC::PinType::Float), field("title", HC::PinType::String),
 		                              field("tags", HC::PinType::String, true) });
 		agree(&cm);
-		CHECK(HcEditorUtil::engineParamHasChoices(call("save.getNumber"), "field", &cm));
-		CHECK(HcEditorUtil::engineParamHasChoices(call("save.getString"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.getBool"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.getStruct"), "field", &cm));
-		CHECK(HcEditorUtil::engineParamChoices(call("save.has"), "field", &cm) ==
+		CHECK(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.number"), "field", &cm));
+		CHECK(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.string"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.boolean"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.structValue"), "field", &cm));
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.has"), "field", &cm) ==
 		      std::vector<std::string>{ "hp", "title" });   // an array field is never offered
 
 		// only an array field: nothing is offered for any accessor
 		use(cm, "mem://tpl_arrays", { field("ids", HC::PinType::Int, true) });
 		agree(&cm);
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.getNumber"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.has"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.number"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.has"), "field", &cm));
 
 		// the text changes while the same path stays the default: the list follows it
 		use(cm, "mem://tpl_bool", { field("hardcore", HC::PinType::Bool) });
 		agree(&cm);
-		CHECK(HcEditorUtil::engineParamHasChoices(call("save.setBool"), "field", &cm));
-		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("save.setNumber"), "field", &cm));
+		CHECK(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.setBool"), "field", &cm));
+		CHECK_FALSE(HcEditorUtil::engineParamHasChoices(call("Storage.SaveGame.setNumber"), "field", &cm));
+
+		// Vec3 and Enum fields go to their own accessors; the Save handle's twins filter alike.
+		use(cm, "mem://tpl_typed", { field("spawn", HC::PinType::Vec3), field("mode", HC::PinType::Enum) });
+		agree(&cm);
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.vec3"), "field", &cm) ==
+		      std::vector<std::string>{ "spawn" });
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.setEnum"), "field", &cm) ==
+		      std::vector<std::string>{ "mode" });
+		CHECK(HcEditorUtil::engineParamChoices(call("Storage.SaveGame.Save.number"), "field", &cm) ==
+		      std::vector<std::string>{ "mode" });   // number covers Enum fields too
 	}
-	HE::api::save::setDefaultTemplate("");
+	HE::impl::save::setDefaultTemplate("");
 	std::error_code ec;
 	std::filesystem::remove_all(proj, ec);
 }

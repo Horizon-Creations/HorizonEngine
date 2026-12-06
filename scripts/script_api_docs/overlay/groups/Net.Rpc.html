@@ -1,0 +1,38 @@
+          <p>
+            Run a function of the class on an entity on another machine. Fire and
+            forget: nothing comes back. The receiver is the first frontend on that
+            entity that has the function: its class (HorizonCode, or a native class
+            through <code>EntityObject::onRemoteCall</code>), then its Lua or Python
+            script. From a script the calls are also the entity's <code>net()</code>
+            view, and take the remote function's arguments after its name, as many as
+            it takes:
+            <code>self.entity:net():callServer("open", 5, Engine.Vec3(1, 2, 3))</code>.
+            Numbers, booleans, strings, <code>Engine.Vec3</code>, entities and players
+            cross. Inside a delivered call <code>sender()</code> is the Player who
+            asked.
+          </p>
+          <ul>
+            <li>
+              <strong>Nothing runs locally in a script.</strong> Offline and on the
+              host, <code>callServer</code>, <code>callClient</code> to the host's own
+              player and the host's own share of <code>callAllClients</code> run on the
+              entity's class only. A Lua or Python method is not called and the function
+              answers <code>false</code>, for <code>callAllClients</code> even though
+              the clients were sent the call. On the host, call your own method directly
+              (<a href="#ex-Net-Rpc-setAllowAnyClient">lever example</a>).
+            </li>
+            <li>
+              <strong>Who may call.</strong> A client may call the entities it owns,
+              plus functions opened with <code>setAllowAnyClient</code> (or Any Client on
+              a HorizonCode function header). Anything else the host drops, while the
+              client's <code>callServer</code> still answered <code>true</code>; with
+              anti-cheat on it is a <em>Hard</em> report and the caller is removed at
+              once. <code>setAllowAnyClient</code> lasts for one session and answers
+              <code>false</code> offline, so call it in <code>onSessionStarted</code>.
+            </li>
+            <li>
+              The host accepts up to 60 calls per second from one client, averaged over
+              2 seconds; more are dropped (the default, the Multiplayer page of Project
+              Settings changes it).
+            </li>
+          </ul>

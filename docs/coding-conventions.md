@@ -13,7 +13,7 @@ Every rule is grounded in a real place in this tree. Line numbers were verified 
 ## 1. Namespaces — `HE` for anything new
 
 New types, functions and constants go in `namespace HE` (or a nested one such as
-`HE::graph`, `HE::api`, `HE::hccg`). `HE::Window`
+`HE::graph`, `HE::impl`, `HE::hccg`). `HE::Window`
 (`src/HE_Core/include/Window/Window.h:11` + `:26`) is what the target state looks like.
 
 The existing global-namespace stock migrates **gradually** — do not bulk-move it as a

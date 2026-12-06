@@ -31,7 +31,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnMouseEnter" }, { "OnMouseLeave" }, { "OnClicked" } }; }
+    { return { { "OnHoverEnter" }, { "OnHoverExit" }, { "OnClicked" } }; }
 
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
@@ -87,7 +87,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnMouseEnter" }, { "OnMouseLeave" }, { "OnClicked" } }; }
+    { return { { "OnHoverEnter" }, { "OnHoverExit" }, { "OnClicked" } }; }
 
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
@@ -336,7 +336,7 @@ public:
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
     { return { { "OnClicked" }, { "OnPressed" }, { "OnReleased" },
-               { "OnHovered" }, { "OnUnhovered" } }; }
+               { "OnHoverEnter" }, { "OnHoverExit" } }; }
 
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
@@ -404,7 +404,7 @@ public:
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
     { return { { "OnCheckChanged", UIPropType::Bool, true },
-               { "OnHovered" }, { "OnUnhovered" } }; }
+               { "OnHoverEnter" }, { "OnHoverExit" } }; }
 
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
@@ -2049,7 +2049,7 @@ public:
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
     { return { { "OnCheckChanged", UIPropType::Bool, true },
-               { "OnHovered" }, { "OnUnhovered" } }; }
+               { "OnHoverEnter" }, { "OnHoverExit" } }; }
 
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;

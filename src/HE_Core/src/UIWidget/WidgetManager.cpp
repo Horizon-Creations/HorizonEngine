@@ -11,6 +11,7 @@
 #include <cmath>      // std::abs — the border stamp compares rects
 #include <functional> // std::function — the tab order walks the tree recursively
 #include <limits>     // the sort key an un-indexed element gets in the tab order
+#include <mutex>      // the element-handle table (elementHandle)
 
 namespace
 {
@@ -238,6 +239,20 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 				if (HE::UIElement* ref = w->tree.find(em.rootElem)) ref->visible = vis;
 	};
 	b.showSelf = [setSelfVisible](HorizonCode::InstanceId id){ setSelfVisible(id, true); };
+	// An Event node's Element pin: the handle of the element in the host tree,
+	// so it equals what Get Widget Element answers for the same name.
+	b.elementHandle = [this](HorizonCode::InstanceId id, int elem) -> int
+	{
+		const int widget = widgetIdForScript(id);
+		return widget && elem ? static_cast<int>(elementHandle(widget, hostElementId(id, elem))) : 0;
+	};
+	b.onEvent = [this](HorizonCode::InstanceId id, const char* event, int elem, const HorizonCode::Value& arg)
+	{
+		if (!m_scriptEventSink) return;
+		const int widget = widgetIdForScript(id);
+		if (!widget) return;
+		m_scriptEventSink(widget, elem ? elementHandle(widget, hostElementId(id, elem)) : 0u, event, arg);
+	};
 	b.hideSelf = [setSelfVisible](HorizonCode::InstanceId id){ setSelfVisible(id, false); };
 	return b;
 }
@@ -1463,7 +1478,8 @@ bool WidgetManager::fireMenuShortcut(const std::string& keyName, bool ctrl,
 	// A shortcut is the menu answered without opening it, so one that is open
 	// has been answered too and must not stay hanging over the page.
 	closeMenu();
-	if (const HorizonCode::InstanceId gi = rt().gameInstance())
+	if (m_menuItemSink) m_menuItemSink(id);
+	else if (const HorizonCode::InstanceId gi = rt().gameInstance())
 		rt().fireOnMenuItem(gi, 0, id);
 	// True even with no graph listening: the key was spoken for either way, and
 	// letting it fall through to the camera because nothing was bound yet is the
@@ -2547,6 +2563,52 @@ int WidgetManager::restoreOriginalState(int widgetId)
 	return n;
 }
 
+int WidgetManager::hostElementId(HorizonCode::InstanceId scriptId, int elem) const
+{
+	if (!scriptId || elem == 0) return elem;
+	for (const Instance& w : m_instances)
+		for (const Instance::Embed& em : w.embeds)
+			if (em.scriptId == scriptId) return elem + em.idOffset;
+	return elem;
+}
+
+namespace {
+struct ElementKey { int widget = 0; int elem = 0; };
+std::mutex                              s_elemMutex;
+std::vector<ElementKey>                 s_elems{ ElementKey{} };   // [0] = none
+std::unordered_map<uint64_t, uint32_t>  s_elemIds;
+} // namespace
+
+uint32_t WidgetManager::elementHandle(int widgetId, int elem)
+{
+	if (widgetId == 0 || elem == 0) return 0;
+	const uint64_t k = (uint64_t(uint32_t(widgetId)) << 32) | uint32_t(elem);
+	std::lock_guard<std::mutex> lock(s_elemMutex);
+	auto [it, added] = s_elemIds.emplace(k, static_cast<uint32_t>(s_elems.size()));
+	if (added) s_elems.push_back({ widgetId, elem });
+	return it->second;
+}
+
+bool WidgetManager::elementOfHandle(uint32_t handle, int& widgetId, int& elem)
+{
+	std::lock_guard<std::mutex> lock(s_elemMutex);
+	const ElementKey k = handle < s_elems.size() ? s_elems[handle] : ElementKey{};
+	widgetId = k.widget;
+	elem = k.elem;
+	return k.widget != 0;
+}
+
+void WidgetManager::setScriptOwner(int widgetId, uint64_t owner)
+{
+	if (Instance* w = find(widgetId)) w->scriptOwner = owner;
+}
+
+uint64_t WidgetManager::scriptOwner(int widgetId) const
+{
+	const Instance* w = find(widgetId);
+	return w ? w->scriptOwner : 0;
+}
+
 int WidgetManager::widgetIdForScript(HorizonCode::InstanceId scriptId) const
 {
 	if (!scriptId) return 0;
@@ -3074,8 +3136,7 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 		{
 			const std::string& n = b.name;
 			if (n == "OnClicked" || n == "OnPressed"    || n == "OnReleased" ||
-			    n == "OnHovered" || n == "OnUnhovered"  ||
-			    n == "OnMouseEnter" || n == "OnMouseLeave")
+			    n == "OnHoverEnter" || n == "OnHoverExit")
 				return true;
 		}
 	return false;
@@ -3341,8 +3402,10 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				const HE::AppMenu& m = m_menuBar[static_cast<std::size_t>(m_menuOpen)];
 				const std::string id = m.items[static_cast<std::size_t>(overItem)].id;
 				closeMenu();
-				if (const HorizonCode::InstanceId gi = rt().gameInstance())
-					if (!id.empty()) rt().fireOnMenuItem(gi, 0, id);
+				if (id.empty()) {}
+				else if (m_menuItemSink) m_menuItemSink(id);
+				else if (const HorizonCode::InstanceId gi = rt().gameInstance())
+					rt().fireOnMenuItem(gi, 0, id);
 			}
 			else if (overTitle < 0)
 			{
@@ -3668,20 +3731,12 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		};
 
 		// ── Hover transitions ────────────────────────────────────────────────
-		// Event names differ per type; fire BOTH candidate names — the Runner
-		// only matches Event nodes that actually exist.
+		// One pair for every type (UI.md, answer 104: the two name pairs this
+		// fired back to back were merged).
 		if (w.hoveredElem != hot)
 		{
-			if (w.hoveredElem != 0)
-			{
-				fireP(&HorizonCode::Runtime::fireOnUnhovered, w.hoveredElem);
-				fireP(&HorizonCode::Runtime::fireOnMouseLeave, w.hoveredElem);
-			}
-			if (hot != 0)
-			{
-				fireP(&HorizonCode::Runtime::fireOnHovered, hot);
-				fireP(&HorizonCode::Runtime::fireOnMouseEnter, hot);
-			}
+			if (w.hoveredElem != 0) fireP(&HorizonCode::Runtime::fireOnHoverExit, w.hoveredElem);
+			if (hot != 0)           fireP(&HorizonCode::Runtime::fireOnHoverEnter, hot);
 			w.hoveredElem = hot;
 		}
 

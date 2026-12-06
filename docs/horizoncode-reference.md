@@ -4,8 +4,8 @@ HorizonCode is HorizonEngine's Blueprint-style visual scripting system. Graphs a
 authored in the shared node editor (the same canvas the material editor uses) and
 run on one central interpreter, `HorizonCode::Runtime` (HE_Core). This document is
 the reference for **every built-in node** and **every engine subsystem** a graph can
-reach — kept in sync with `HorizonCode.h` (`NodeType`) and the `HE::api` registry
-(`EngineApi.cpp`).
+reach — kept in sync with `HorizonCode.h` (`NodeType`) and the engine API registry
+(`EngineApi.cpp`, public as `Engine::<Module>::<Submodule>`).
 
 Editor display names are used throughout (what you see on the node), with the
 internal `NodeType` in parentheses where useful.
@@ -214,9 +214,11 @@ marked "(extracted)" in the list, and a rename carries the mapping along.
 
 ### Literals (edited inline on the node body)
 **Float**, **Bool** (checkbox), **Int**, **String** (grows then scrolls),
-**Vec2**, **Color** (swatch), **Transform** (position/rotation/scale).
-Simple unwired inputs (Bool/Int/Float/String) also show an **inline entry right on
-the node** — no literal node needed.
+**Vec2**, **Color** (swatch), **Transform** (position/rotation/scale), **Enum**
+(dropdown of the definition's entry names).
+Simple unwired inputs (Bool/Int/Float/String/Enum) also show an **inline entry
+right on the node** — no literal node needed; an Enum pin's entry is the same
+dropdown its literal uses.
 
 ### Math & logic
 **Add**, **Subtract**, **Multiply**, **Divide**, **Greater**, **Less**,
@@ -457,7 +459,7 @@ it needs nothing the controller's own `BeginPlay` does not also use.
 **Print** (`Print`) — log a value.
 
 ### Engine Call — the universal subsystem node
-**Engine Call** (`EngineCall`) routes to the `HE::api` registry (§3). One node type
+**Engine Call** (`EngineCall`) routes to the engine API registry (§3). One node type
 exposes **every** engine subsystem without growing the node enum; its pins mirror the
 chosen function's parameters/results, and it is an exec node (cached side-effect
 outputs) or a pure data node depending on the function. The add-menu lists every
@@ -465,41 +467,25 @@ registry function under a readable name (e.g. *Set Position*, *Sine*, *Play Soun
 
 ---
 
-## 3. Engine subsystems (the `HE::api` registry)
+## 3. Engine subsystems (the Engine API)
 
-One descriptor registry (`EngineApi.cpp`) lights up **Engine Call** nodes **and** the
-`horizon.<group>.<fn>` Lua/Python APIs simultaneously. **19 groups, 134 functions.**
+One registry (`EngineApi.cpp`) lights up **Engine Call** nodes, the
+`Engine.<Module>.<Submodule>.<fn>` Lua/Python functions and the `Engine::` C++
+functions at once: 845 functions in 96 submodules of 15 modules (Core, World,
+Content, Physics, Animation, Gameplay, Rendering, Audio, Input, UI, Net, Storage,
+Platform, Settings, Scripting). The full list, row by row, is generated:
+`scripts/script_api_docs/registry.json` and the website's Engine API Reference
+(`scripts/script_api_docs/gen_reference.py`). Old ids map to new ones in
+`docs/engine-api-inventory/id-map.json`; porting: `docs/engine-api-migration-2026-12.md`.
 
-Gamepad names are SDL's mapping strings in Xbox-layout positions: buttons
-`a`/`b`/`x`/`y` (so `a` is the south button — Cross on a PlayStation pad),
-`leftshoulder`, `dpup`, …; axes `leftx`/`lefty`/`rightx`/`righty`/
-`lefttrigger`/`righttrigger`. Sticks read −1..+1 deadzone-filtered (SDL
-convention: Y positive downward), triggers 0..1. Prefer `Input.<Action>.*`
-events over polling — gamepad bindings in the Input Mapping Context arrive
-there with no script changes at all.
+Gamepad buttons and axes are enums (`Engine.Input.GamepadButton`,
+`Engine.Input.GamepadAxis`) in Xbox-layout positions. Sticks read −1..+1
+deadzone-filtered, triggers 0..1. Prefer `Input.<Action>.*` events over polling:
+gamepad bindings in the Input Mapping Context arrive there with no script changes.
 
-| Group | # | Functions |
-|-------|---|-----------|
-| **Debug** | 5 | `log`, `debug.line`, `debug.sphere`, `debug.box`, `debug.clear` |
-| **Entity** | 13 | `getName`, `spawn`, `destroy`, `distance`, `findByName`, `exists`, `self`, `owned`, `setVisible`, `getVisible`, `saveState`, `hasSavedState`, `applySavedState` |
-| **Transform** | 8 | `getPosition`/`setPosition`, `getRotation`/`setRotation`, `getScale`/`setScale`, `getWorldPosition`/`setWorldPosition` |
-| **Physics** | 3 | `raycast`, `setVelocity`, `isGrounded` |
-| **Material** | 2 | `getParam`, `setParam` |
-| **UI** | 11 | element access: `getText`/`setText`, `getColor`/`setColor`, `getVisible`/`setVisible`, `getPosition`/`setPosition`, `getSize`/`setSize`, `setMaterialParam` |
-| **Widget** | 3 | `setZOrder`, `isVisible`, `callFunction` — each takes the `Ref` a **Create Widget** node outputs. Creating/showing/hiding/destroying is that node and its three siblings (§2 *Widgets*), not an engine call |
-| **Cursor** | 1 | `setVisible` |
-| **Math** | 11 | `clamp`, `lerp`, `length`, `distance`, `radians`, `degrees`, `length3`, `distance3`, `normalize3`, `dot3`, `cross` (plus per-op nodes in §2) |
-| **Random** | 5 | `seed`, `value`, `range`, `rangeInt`, `chance` |
-| **Time** | 6 | `deltaTime`, `elapsed`, `frameCount`, `setTimeScale`, `timeScale`, `unscaledDeltaTime` |
-| **Player** | 6 | `possess`, `unpossess`, `possessed`, `controllerOf`, `controller`, `character` |
-| **Input** | 12 | `keyDown`, `mouseButton`, `mousePosition`, `mouseDelta`, `scrollDelta`, `gamepadConnected`, `gamepadButton`, `gamepadAxis`, `setModeGameOnly`, `setModeGameAndUI`, `setModeUIOnly`, `mode` |
-| **Camera** | 6 | `getPosition`/`setPosition`, `getRotation`/`setRotation`, `getFov`/`setFov` |
-| **Environment** | 10 | `get/setTimeOfDay`, `get/setCloudCoverage`, `get/setFogDensity`, `get/setWindDirection`, `get/setWindSpeed` |
-| **Audio** | 18 | `play`, `playAt`, `stop`, `stopAll`, `isPlaying`, `setBusVolume`, `setSoundPosition`, per instance: `pause`, `resume`, `isPaused`, `setVolume`, `getVolume`, `setPitch`, `getPitch`, `setLooping`, `seek`, `getTime`, `getLength` |
-| **String** | 11 | `length`, `substring`, `contains`, `find`, `replace`, `toUpper`, `toLower`, `trim`, `startsWith`, `endsWith`, `toNumber` |
-| **File** (`fs`) | 5 | `writeText`, `readText`, `exists`, `remove`, `makeDir` — jailed to a per-user sandbox |
-| **Save** | 17 | `create`, `load`, `write`, `close`, `activeId`, `list`, `exists`, `delete`, `fields`, `set/getNumber`, `set/getString`, `set/getBool`, `set/getStruct` |
-| **Scene** | 12 | `load`, `loadAdditive`, `unloadZone`, `activate`, `hasPendingLevel`, `showZone`, `hideZone`, `zonePosition`, `setZonePosition`, `zoneScene`, `loadedZones`, `available` |
+The notes below still use some pre-0.8 row ids (`scene.load` is `World.Level.load`,
+`save.*` is `Storage.SaveGame.*`, `time.*` is `Core.Time.*`); the behaviour they
+describe is unchanged.
 
 Notes:
 - **Scene** enables seamless transitions: `load(path, hidden)` swaps the world only
@@ -525,13 +511,10 @@ Notes:
   enumerates them at runtime. Entities opt in via the **Save State** component:
   `entity.saveState` stores the flagged attributes (transform, visibility) under the
   entity's stable UUID in the active save, `entity.applySavedState` re-applies what the
-  save carries (partial by design) — play mode only. Native C++ GameLogic reaches the
-  same API through `<HorizonGameServices.h>` (`he::save::*` / `he::entity::*`,
-  injected after the library loads; struct fields cross as JSON). The same header
-  carries `he::physics::*` (raycast/sphereCast/overlapSphere, force/impulse/torque,
-  velocity, teleport, gravity), `he::input::*` (keys, mouse, gamepad, input mode)
-  and `he::content::*` (load/unload/isLoaded/typeName) — one injected C-ABI table
-  per service, so a native module reaches what Lua, Python and HorizonCode reach.
+  save carries (partial by design) — play mode only. Native C++ game code links the
+  engine and calls the same functions directly (`Engine::Storage::SaveGame::*`,
+  `Engine::Physics::*`, `Engine::Input::*`, `Engine::Content::Assets::*`), so a
+  native class reaches what Lua, Python and HorizonCode reach.
 - **Content**: `content.load` / `content.unload` / `content.isLoaded` /
   `content.typeName` control an asset's **residency** — get it into memory before
   the moment it is needed, let go of it afterwards. `typeName` answers with the
@@ -540,12 +523,13 @@ Notes:
   turns into a load. There is deliberately **no** node that hands out the asset
   object itself: the engine's asset pointers are only valid until the next load,
   and the group trades values (path, id, name) for exactly that reason. Native
-  C++ gets the same four keyed by `he::AssetId` instead of by path.
+  C++ passes an `Engine::Content::Asset<Kind>` (constructible from the path).
 - **User types**: Struct and Enum **assets** define project types once and light up
   everywhere — HorizonCode pins/variables (Make/Break Struct, Get/Set Struct Field,
   Enum Value, Switch on Enum, conversions; wires require the SAME definition; a
   struct variable can override individual field defaults per graph), Lua/Python
-  (`horizon.enums.<Name>.<Entry>` ints and `horizon.structs.<Name>()` constructors;
+  (`Engine.Scripting.HorizonCode.enums.<Name>.<Entry>` ints and
+  `Engine.Scripting.HorizonCode.structs.<Name>()` constructors;
   structs cross as tables/dicts with `__type`), generated C++
   (`Source/Generated/GameTypes.h`), and savegame-template fields. Array fields can
   carry authored starting elements; lists stay dynamic either way (Array
@@ -606,7 +590,7 @@ Notes:
     arrive while a silenced action is paused are **dropped, not queued**. The
     mapping itself keeps ticking, so a key held across a pause is not mistaken
     for a fresh press on resume. `Tick` keeps firing throughout (with dt 0), as
-    do Lua/Python `onUpdate` and the ungated `horizon.input.*` getters — which
+    do Lua/Python `onTick` and the ungated `Engine.Input.*` getters — which
     is the text-script way to read input during a pause.
   - A **Delay** node has a second input, **Real Time**. Off, it counts game
     seconds: `Set Time Scale` stretches it and a pause stops it (Unreal/Unity

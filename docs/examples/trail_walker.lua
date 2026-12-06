@@ -1,4 +1,4 @@
--- Leaves tracks in snow or sand under the entity this script sits on (Thema 328, HE::api::trail).
+-- Leaves tracks in snow or sand under the entity this script sits on (Thema 328, Engine.World.Trails).
 --
 --   mode "walk"  : boot prints, one every `stride` metres, left and right foot alternating, a pit and nothing else
 --   mode "drag"  : a continuous groove with a heap on both sides (a sled, a plough, a vehicle that digs in)
@@ -6,14 +6,15 @@
 --
 -- Set the fields below per entity (or copy the script once per kind of mover). The ground must be a landscape
 -- whose Tessellation Factor is 4 (Inspector > Landscape) for the tracks to have real depth; with factor 1 they are a
--- shading effect only. NOT RUN YET: written against the API as registered (docs/landscape-3-0-procedural-snow-sand-2026-10-29.md,
--- step 7); check the names against the Script API reference in the editor if a call errors.
+-- shading effect only. NOT RUN YET: written against the Engine API as registered (scripts/script_api_docs/registry.json,
+-- World.Trails); check the names against the Engine API reference if a call errors.
 local M = {}
 
-local SNOW, SAND = 0, 1
+local Trails  = Engine.World.Trails
+local Surface = Trails.TrailSurface
 
-M.mode        = "walk"   -- "walk" | "drag" | "press"
-M.surface     = SNOW     -- SNOW or SAND: the script has to know what it walks on (see the note at the bottom)
+M.mode        = "walk"         -- "walk" | "drag" | "press"
+M.surface     = Surface.Snow   -- Snow or Sand: the script has to know what it walks on (see the note at the bottom)
 M.stride      = 0.75     -- metres between two footprints (walk)
 M.footLength  = 0.45     -- boot print, metres (a print narrower than ~0.4 m hardly shows: the field's texel is 0.25 m)
 M.footWidth   = 0.20 + 0.2
@@ -26,29 +27,30 @@ M.minStep     = 0.02     -- ignore movement smaller than this per frame (standin
 
 local atan2 = math.atan2 or function(y, x) return math.atan(y, x) end   -- Lua 5.1 / 5.3+
 
-function M.onStart(self)
-    self.px, _, self.pz = horizon.transform.getWorldPosition(self.entityId)
+function M.onBeginPlay(self)
+    local p = self.entity:transform():worldPosition()
+    self.px, self.pz = p.x, p.z
     self.walked = 0.0
     self.left   = true
 end
 
-function M.onUpdate(self, dt)
-    local x, _, z = horizon.transform.getWorldPosition(self.entityId)
+function M.onTick(self, dt)
+    local p = self.entity:transform():worldPosition()
+    local x, z = p.x, p.z
     local dx, dz = x - self.px, z - self.pz
     local step = math.sqrt(dx * dx + dz * dz)
 
-    -- Airborne (a jump, a fall) leaves nothing; a mover that has no movement component is always "grounded".
-    local grounded = true
-    if horizon.movement and horizon.movement.isGrounded then
-        grounded = horizon.movement.isGrounded(self.entityId)
-    end
+    -- Airborne (a jump, a fall) leaves nothing. The answer comes from the character controller, so a mover
+    -- without one (a sled, a vehicle) has none to give: drop the check there.
+    local grounded = self.entity:movement():isGrounded()
 
     if grounded and step >= M.minStep then
+        local from, to = Engine.Vec2(self.px, self.pz), Engine.Vec2(x, z)
         if M.mode == "drag" then
             -- every frame, last position -> this one: the track is continuous
-            horizon.trail.drag(self.px, self.pz, x, z, M.radius, M.depth, M.bermWidth, M.bermHeight, M.surface)
+            Trails.plowCapsule(from, to, M.radius, M.depth, M.bermWidth, M.bermHeight, M.surface)
         elseif M.mode == "press" then
-            horizon.trail.press(self.px, self.pz, x, z, M.radius, M.depth, M.surface)
+            Trails.stampCapsule(from, to, M.radius, M.depth, M.surface)
         else
             self.walked = self.walked + step
             if self.walked >= M.stride then
@@ -59,8 +61,8 @@ function M.onUpdate(self, dt)
                 local nx, nz = -dz / step, dx / step
                 local side = self.left and 1.0 or -1.0
                 self.left = not self.left
-                horizon.trail.footprint(x + nx * M.footOffset * side, z + nz * M.footOffset * side,
-                                        M.footLength, M.footWidth, yaw, M.depth, M.surface)
+                Trails.stampFootprint(Engine.Vec2(x + nx * M.footOffset * side, z + nz * M.footOffset * side),
+                                      M.footLength, M.footWidth, yaw, M.depth, M.surface)
             end
         end
     end
@@ -68,11 +70,12 @@ function M.onUpdate(self, dt)
 end
 
 -- Reading the ground back (footstep sounds, animals that follow a track): depthAt is 0..1, 0 on a heap and on untouched
--- ground; heightAt is metres, negative in a pit, positive on a heap.
---   local d = horizon.trail.depthAt(x, z)
+-- ground; heightOffsetAt is metres, negative in a pit, positive on a heap.
+--   local d = Engine.World.Trails.depthAt(Engine.Vec2(x, z))
 --
--- Saving: call horizon.trail.save() before horizon.save.write() and horizon.trail.load(secondsSinceTheSave) after
--- horizon.save.load(id). A save written on clean ground clears the trails when loaded.
+-- Saving: call Engine.World.Trails.saveToSaveGame() before save:write() and
+-- Engine.World.Trails.loadFromSaveGame(secondsSinceTheSave) after Engine.Storage.SaveGame.load(id).
+-- A save written on clean ground clears the trails when loaded.
 --
 -- NOTE: the geometry follows the field wherever the landscape is refined, on grass and stone too. Only stamp where there is
 -- snow or sand (a trigger volume, a height band, the entity's own state): there is no "what is the surface here" query yet.

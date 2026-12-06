@@ -428,7 +428,7 @@ namespace
 	// ── UI widgets ───────────────────────────────────────────────────────────
 	// A widget asset is a layout tree, so its tile is the widget actually laid
 	// out and drawn. Instantiated through WidgetManager — the same path the game
-	// takes for horizon.createWidget — and its draw quads handed to the renderer,
+	// takes for Engine.UI.Widget.create — and its draw quads handed to the renderer,
 	// which knows how to draw UIRenderObjects but nothing about widget assets.
 	//
 	// Laid out for a SQUARE viewport of the tile's size. UI layout is

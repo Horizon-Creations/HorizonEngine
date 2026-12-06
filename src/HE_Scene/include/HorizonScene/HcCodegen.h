@@ -10,7 +10,7 @@
 // ── HE::hccg — HorizonCode → C++ code generation ─────────────────────────────
 // Turns HorizonCode graphs into CompiledInstance subclasses (see
 // docs/horizoncode-cpp-codegen-implementation-plan.md). Lives in HE_Scene
-// because it needs both the graph model (HE_Core) and the HE::api registry
+// because it needs both the graph model (HE_Core) and the HE::impl registry
 // (EngineCall validation). Consumers: the editor's export worker (in-process),
 // the hc_codegen CLI, and the parity tests.
 //
@@ -96,7 +96,7 @@ struct Result
 Result generate(const std::vector<ClassSource>& sources, const Options& opt);
 
 // Whether an Engine Call node on this registry row comes out as a direct C++
-// call (HE::api::animator::setParam(api, …), through HorizonEngine/
+// call (HE::impl::animator::setParam(api, …), through HorizonEngine/
 // HorizonEngineApi.h) instead of the hc::callApi dispatch. False for a Thunk row
 // (its invoke does more than forward), a row with a Struct pin, and an unknown id.
 // The direct call never passes Services::callApi, so a host that records that
@@ -334,7 +334,31 @@ std::filesystem::path engineRootFromSdk(const SdkInfo& sdk);
 
 // The build a "Build and Reload" runs, as data. `engineRoot` comes from
 // engineRootFromSdk (or is a checkout root, in a test).
+// `sdk` (optional): where the engine's headers and libraries are, for a project
+// whose native classes link the engine (Thema 360).
 DylibBuildSpec gameLogicSpec(const std::filesystem::path& projectFile,
-                             const std::filesystem::path& engineRoot);
+                             const std::filesystem::path& engineRoot, const SdkInfo* sdk = nullptr);
+
+// ── Native classes (Thema 360) ───────────────────────────────────────────────
+// A project's C++ classes are known by their class assets (CHUNK_HCNC: the C++
+// class and its header). Before Source/ compiles, the engine writes the
+// registration from them, so no game code has to spell it out.
+struct NativeClassRef
+{
+    std::string assetKey;   // content-relative class asset path: what hosts create it by
+    std::string className;  // the C++ class
+    std::string header;     // relative to Source/
+    std::string baseClass;  // CHUNK_HCBC: "GameInstance" also registers it as the game instance
+    std::string target;     // Widget: the widget asset it runs; LevelScript: its level (content-relative)
+};
+// Every class asset under <projectRoot>/Content that names a native class, by key.
+std::vector<NativeClassRef> findNativeClasses(const std::filesystem::path& projectRoot);
+// The generated source: the headers, one registration per class, and the
+// library's HE_NativeClasses export (Engine/Class.h).
+std::string nativeClassesSource(const std::vector<NativeClassRef>& classes);
+// findNativeClasses + nativeClassesSource, written to `outFile` only when its
+// content changed (so an unchanged project does not rebuild). False on a write error.
+bool writeNativeClassesSource(const std::filesystem::path& projectRoot,
+                              const std::filesystem::path& outFile);
 
 } // namespace HE::hccg

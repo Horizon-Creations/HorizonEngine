@@ -1308,3 +1308,464 @@ TEST_CASE("Water brush Close Bed: ground still under remaining water keeps its b
     drag(lt, { 0.0f, 0.0f }, { 0.0f, 0.0f }, e, 12);
     CHECK(lt.sculptHeights[32u * 65u + 32u] > 9.9f);
 }
+
+// ── Flow From Slope (Thema 232 Schritt 2) ───────────────────────────────────
+
+TEST_CASE("Water brush: a stroke on a ramp gives the body a current downhill, a bowl or level ground none")
+{
+    brush::Params p = params();
+    p.autoFlow = true;
+
+    SUBCASE("ramp rising toward +X: the water runs toward -X")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.2f);
+        const brush::Stroke s = drag(tc, { -6.0f, 0.0f }, { 6.0f, 0.0f }, p, 8);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(b->flowAuto);
+        CHECK(b->physics.flow.x < -0.3f);
+        CHECK(std::fabs(b->physics.flow.y) < 0.01f);
+        CHECK(glm::length(b->physics.flow) <= brush::kFlowMaxSpeed + 1e-4f);
+        // The same number the pure function gives.
+        CHECK(b->physics.flow == brush::slopeFlow(tc, s.body));
+    }
+    SUBCASE("ramp rising toward -Z: the water runs toward +Z")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.0f);
+        for (uint32_t z = 0; z < 65; ++z)
+            for (uint32_t x = 0; x < 65; ++x)
+                tc.sculptHeights[static_cast<size_t>(z) * 65 + x] = 10.0f - 0.5f * (-32.0f + static_cast<float>(z));
+        const brush::Stroke s = drag(tc, { 0.0f, -6.0f }, { 0.0f, 6.0f }, p, 8);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(b->physics.flow.y > 1.0f);
+        CHECK(std::fabs(b->physics.flow.x) < 0.01f);
+    }
+    SUBCASE("a steep slope runs at the top speed")
+    {
+        TerrainComponent tc = makeLand(10.0f, 1.0f);
+        const brush::Stroke s = drag(tc, { 0.0f, 0.0f }, { 4.0f, 0.0f }, p, 4);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(b->physics.flow.x == doctest::Approx(-brush::kFlowMaxSpeed));
+    }
+    SUBCASE("level ground: still water")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.0f);
+        const brush::Stroke s = drag(tc, { -6.0f, 0.0f }, { 6.0f, 0.0f }, p, 8);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(b->flowAuto);
+        CHECK(b->physics.flow == glm::vec2(0.0f, 0.0f));
+    }
+    SUBCASE("a gentle slope below the still threshold: still water")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.02f);
+        const brush::Stroke s = drag(tc, { -6.0f, 0.0f }, { 6.0f, 0.0f }, p, 8);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(b->physics.flow == glm::vec2(0.0f, 0.0f));
+    }
+    SUBCASE("a symmetric bowl averages out: the pond stands")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.0f);
+        for (uint32_t z = 0; z < 65; ++z)
+            for (uint32_t x = 0; x < 65; ++x)
+            {
+                const float dx = -32.0f + static_cast<float>(x), dz = -32.0f + static_cast<float>(z);
+                tc.sculptHeights[static_cast<size_t>(z) * 65 + x] = 10.0f + 0.05f * (dx * dx + dz * dz);
+            }
+        brush::Params big = p;
+        big.radius = 8.0f;
+        const brush::Stroke s = drag(tc, { 0.0f, 0.0f }, { 0.0f, 0.0f }, big, 6);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(glm::length(b->physics.flow) < 0.05f);
+    }
+}
+
+TEST_CASE("Water brush: without flowAuto a hand-set current survives painting")
+{
+    TerrainComponent tc = makeLand(10.0f, 0.5f);
+    brush::Params p = params();                         // autoFlow is off by default
+    CHECK_FALSE(p.autoFlow);
+
+    brush::Stroke s;
+    brush::begin(s, tc, 0.0f, 0.0f, p);
+    const uint16_t id = s.body;
+    REQUIRE(id != water::kNoBody);
+    brush::dab(s, tc, 0.0f, 0.0f, p);
+    brush::end(s, tc);
+    REQUIRE(tc.water.findBody(id) != nullptr);
+    CHECK_FALSE(tc.water.findBody(id)->flowAuto);
+    CHECK(tc.water.findBody(id)->physics.flow == glm::vec2(0.0f, 0.0f));   // nothing derived
+
+    water::BodyPhysics ph = tc.water.findBody(id)->physics;
+    ph.flow = { 1.5f, -2.0f };
+    REQUIRE(water::setPhysics(tc, id, ph));
+
+    // Paint more into the same body, on a slope that would say something else.
+    drag(tc, { 2.0f, 0.0f }, { 8.0f, 0.0f }, p, 6);
+    REQUIRE(tc.water.findBody(id) != nullptr);
+    CHECK(tc.water.findBody(id)->physics.flow == glm::vec2(1.5f, -2.0f));
+
+    // Turn the policy on: the next stroke into it derives the current from the ground.
+    REQUIRE(water::setFlowAuto(tc, id, true));
+    drag(tc, { 2.0f, 0.0f }, { 8.0f, 0.0f }, p, 6);    // autoFlow stays off: the body's own flag decides
+    CHECK(tc.water.findBody(id)->physics.flow.x < -1.0f);
+    CHECK(tc.water.findBody(id)->physics.flow.x == doctest::Approx(brush::slopeFlow(tc, id).x));
+
+    // And off again: the number stays where the last stroke left it.
+    const glm::vec2 kept = tc.water.findBody(id)->physics.flow;
+    REQUIRE(water::setFlowAuto(tc, id, false));
+    drag(tc, { 2.0f, 0.0f }, { 8.0f, 0.0f }, p, 6);
+    CHECK(tc.water.findBody(id)->physics.flow == kept);
+    CHECK_FALSE(water::setFlowAuto(tc, 999, true));
+}
+
+TEST_CASE("Water brush: an erasing stroke never touches a current")
+{
+    TerrainComponent tc = makeLand(10.0f, 0.3f);
+    brush::Params p = params();
+    p.autoFlow = true;
+    const brush::Stroke s = drag(tc, { -4.0f, 0.0f }, { 4.0f, 0.0f }, p, 8);
+    const glm::vec2 before = tc.water.findBody(s.body)->physics.flow;
+    REQUIRE(before.x < 0.0f);
+    brush::Params e = p;
+    e.erase = true;
+    drag(tc, { 0.0f, 0.0f }, { 0.0f, 0.0f }, e, 2);
+    REQUIRE(tc.water.findBody(s.body) != nullptr);
+    CHECK(tc.water.findBody(s.body)->physics.flow == before);
+}
+
+// ── Follow Slope: streams (Thema 232, redone) ────────────────────────────────
+
+namespace
+{
+    brush::Params followParams()
+    {
+        brush::Params p = params();
+        p.radius = 1.0f; p.falloff = 1.0f;
+        p.followSlope = true;
+        return p;
+    }
+
+    // 45 degrees rising toward +X (30 m at x = 20), 0.5 m water cells.
+    TerrainComponent rampLand()
+    {
+        TerrainComponent tc = makeLand(10.0f, /*slopeX*/ 1.0f);
+        tc.water.res = 128;
+        return tc;
+    }
+}
+
+TEST_CASE("Water brush streams: a stroke down a slope is ONE stream body that lies on the ground")
+{
+    TerrainComponent tc = rampLand();
+    const brush::Params p = followParams();
+    const brush::Stroke s = drag(tc, { 20.0f, 0.0f }, { -20.0f, 0.0f }, p, 80);
+    REQUIRE(s.bodies.size() == 1u);                       // no terraces, no steps
+    const water::Body* b = tc.water.findBody(s.body);
+    REQUIRE(b != nullptr);
+    CHECK(b->stream);
+    CHECK(b->flowAuto);
+    CHECK(b->streamDepth == doctest::Approx(brush::lipDepth(p)));
+    CHECK(tc.water.wetCells(s.body) > 100u);
+
+    // The surface is the ground lifted by the depth, wherever the stream is.
+    for (float x : { 15.0f, 5.0f, -5.0f, -15.0f })
+    {
+        CAPTURE(x);
+        // The film's depth, or the filled channel's when the stream dug it deeper (dug 1.25 x the depth, less the freeboard).
+        const float over = water::streamSurfaceAt(tc, *b, x, 0.0f) - terrainHeightAt(tc, x, 0.0f);
+        CHECK(over >= brush::lipDepth(p) - 1e-4f);
+        CHECK(over <= brush::lipDepth(p) * brush::kStreamChannelFactor + 1e-3f);
+    }
+}
+
+TEST_CASE("Water brush streams: the current at every point is the way the ground falls")
+{
+    TerrainComponent tc = rampLand();                     // rising toward +X: the water runs toward -X
+    const glm::vec2 f = water::streamFlowAt(tc, 3.0f, 2.0f);
+    CHECK(f.x < -1.0f);
+    CHECK(std::abs(f.y) < 1e-3f);
+    CHECK(glm::length(f) == doctest::Approx(HE::water::kStreamMaxSpeed).epsilon(1e-3));   // 45 degrees is past the fall slope
+    TerrainComponent level = makeLand(10.0f, 0.0f);
+    CHECK(glm::length(water::streamFlowAt(level, 3.0f, 2.0f)) == doctest::Approx(0.0f));
+    CHECK(glm::length(water::slopeToFlow({ 0.01f, 0.0f })) == doctest::Approx(0.0f));    // under the still slope
+    CHECK(glm::length(water::slopeToFlow({ 100.0f, 0.0f })) == doctest::Approx(HE::water::kStreamMaxSpeed));
+}
+
+TEST_CASE("Water brush streams: a stroke on dry ground is a stream wherever it is, on level ground it stands still")
+{
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.0f);          // level
+        const brush::Stroke s = drag(tc, { -20.0f, 0.0f }, { 20.0f, 0.0f }, followParams(), 40);
+        REQUIRE(s.bodies.size() == 1u);
+        const water::Body* b = tc.water.findBody(s.body);
+        REQUIRE(b != nullptr);
+        CHECK(b->stream);
+        CHECK(glm::length(water::streamFlowAt(tc, 0.0f, 0.0f)) == doctest::Approx(0.0f));
+    }
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.1f);          // a gentle slope runs, slowly
+        const brush::Stroke s = drag(tc, { 20.0f, 0.0f }, { -20.0f, 0.0f }, followParams(), 40);
+        REQUIRE(s.bodies.size() == 1u);
+        CHECK(tc.water.findBody(s.body)->stream);
+        const float speed = glm::length(water::streamFlowAt(tc, 0.0f, 0.0f));
+        CHECK(speed > 0.0f);
+        CHECK(speed < HE::water::kStreamMaxSpeed);
+    }
+    {
+        TerrainComponent tc = rampLand();                     // painting UPHILL is a stream just the same
+        const brush::Stroke s = drag(tc, { -20.0f, 0.0f }, { 20.0f, 0.0f }, followParams(), 40);
+        CHECK(tc.water.findBody(s.body)->stream);
+    }
+}
+
+TEST_CASE("Water brush streams: off, the same drag is one flat body, as before")
+{
+    TerrainComponent tc = rampLand();
+    brush::Params p = followParams();
+    p.followSlope = false;
+    const brush::Stroke s = drag(tc, { 20.0f, 0.0f }, { -20.0f, 0.0f }, p, 80);
+    REQUIRE(s.bodies.size() == 1u);
+    CHECK_FALSE(tc.water.findBody(s.body)->stream);
+}
+
+TEST_CASE("Water brush streams: a stream that reaches flat ground runs on over it as the same body, no seam")
+{
+    TerrainComponent tc = makeLand(10.0f, 0.0f);
+    tc.water.res = 128;
+    // Rising toward +X up to x = 0, then flat: a stroke from x = 12 down to x = -20 runs the slope, then the flat.
+    for (uint32_t z = 0; z < 65; ++z)
+        for (uint32_t x = 0; x < 65; ++x)
+        {
+            const float wx = -32.0f + static_cast<float>(x);
+            tc.sculptHeights[static_cast<size_t>(z) * 65 + x] = 10.0f + std::max(0.0f, wx);
+        }
+    const brush::Params p = followParams();
+    const brush::Stroke s = drag(tc, { 12.0f, 0.0f }, { -20.0f, 0.0f }, p, 100);
+    REQUIRE(s.bodies.size() == 1u);
+    const water::Body* b = tc.water.findBody(s.body);
+    REQUIRE(b != nullptr);
+    CHECK(b->stream);
+    // The water is wet on both the slope (x > 0) and the level (x < 0) stretch.
+    int wetSlope = 0, wetFlat = 0;
+    for (int zi = 0; zi < 128; ++zi)
+        for (int xi = 0; xi < 128; ++xi)
+        {
+            const size_t i = static_cast<size_t>(zi) * 128 + xi;
+            if (tc.water.owner[i] != s.body || tc.water.coverage[i] < water::kWet) continue;
+            (-32.0f + xi * 0.5f > 0.0f ? wetSlope : wetFlat)++;
+        }
+    CHECK(wetSlope > 20);
+    CHECK(wetFlat > 20);
+    // It runs on the slope and stands on the flat.
+    CHECK(glm::length(water::streamFlowAt(tc, 6.0f, 0.0f)) > 0.5f);
+    CHECK(glm::length(water::streamFlowAt(tc, -12.0f, 0.0f)) == doctest::Approx(0.0f));
+}
+
+TEST_CASE("Water brush streams: an erasing stroke never makes a stream, and a stroke that starts in a lake paints a stream beside it")
+{
+    TerrainComponent tc = rampLand();
+    const uint16_t lake = addLake(tc, 25.0f, 0.0f, -10.0f, 10.0f, 10.0f);
+    brush::Params p = followParams();
+    const brush::Stroke s = drag(tc, { 5.0f, 0.0f }, { -20.0f, 0.0f }, p, 50);     // starts on the lake, runs on down the ramp
+    REQUIRE(s.created);                                   // a stream of its own
+    CHECK(s.body != lake);
+    CHECK(tc.water.findBody(s.body)->stream);
+    CHECK_FALSE(tc.water.findBody(lake)->stream);         // the lake is left as it is
+    const size_t n = tc.water.bodies.size();
+    brush::Params er = followParams();
+    er.erase = true;
+    drag(tc, { 5.0f, 0.0f }, { -10.0f, 0.0f }, er, 30);
+    CHECK(tc.water.bodies.size() <= n);
+}
+
+TEST_CASE("Water brush streams + Dig Bed: the channel is dug under the stream and the stream lies in it")
+{
+    TerrainComponent tc = rampLand();
+    brush::Params p = followParams();
+    p.dig = true; p.digDepth = 0.6f; p.bedSlope = 0.25f;
+    const std::vector<float> before = tc.sculptHeights;
+    const brush::Stroke s = drag(tc, { 18.0f, 0.0f }, { -18.0f, 0.0f }, p, 90);
+    REQUIRE(s.bodies.size() == 1u);
+    const water::Body* b = tc.water.findBody(s.body);
+    REQUIRE(b != nullptr);
+    REQUIRE(b->stream);
+    float deepest = 0.0f;
+    uint32_t moved = 0;
+    for (size_t i = 0; i < before.size(); ++i)
+        if (tc.sculptHeights[i] != before[i]) { ++moved; deepest = std::max(deepest, before[i] - tc.sculptHeights[i]); }
+    CHECK(moved > 50u);
+    CHECK(deepest > 0.2f);
+    CHECK(deepest <= 0.6f + 0.05f);
+    // The water is lifted from the DUG ground: it lies in the channel.
+    CHECK(water::streamSurfaceAt(tc, *b, 0.0f, 0.0f) >= terrainHeightAt(tc, 0.0f, 0.0f) + b->streamDepth - 1e-4f);
+}
+
+// ── A river with bends (Thema 232 Schritt 17) ────────────────────────────────
+
+namespace
+{
+    constexpr int kRiverDabs = 160;
+
+    // A stream painted along line(i), i = 0..kRiverDabs, and what its current does along that line: for every sample
+    // where the line really descends over the next stretch (the ground at line(i - 12) minus at line(i + 12), more than
+    // `minDrop` m) the water must run along the line the way it goes down, which is with the painted direction for a
+    // positive drop and against it for a negative one. Returns how many samples had such a stretch, and fills `worst`
+    // with the smallest agreement (the cosine between the current and the line's downhill direction) among them.
+    template <class Line>
+    int riverAgreement(TerrainComponent& tc, const brush::Params& p, const Line& line, float minDrop, float& worst, float& slowest)
+    {
+        tc.water.res = 128;
+        brush::Stroke s;
+        brush::begin(s, tc, line(0).x, line(0).y, p);
+        for (int i = 0; i <= kRiverDabs; ++i) brush::dab(s, tc, line(i).x, line(i).y, p);
+        const uint16_t id = s.body;
+        brush::end(s, tc);
+        const auto pool = water::streamPoolOf(tc, id);
+        int checked = 0;
+        worst = 1.0f; slowest = 1e9f;
+        for (int i = 12; i <= kRiverDabs - 12; i += 3)
+        {
+            const glm::vec2 here = line(i), way = glm::normalize(line(i + 3) - line(i - 3));
+            const float drop = terrainHeightAt(tc, line(i - 12).x, line(i - 12).y) - terrainHeightAt(tc, line(i + 12).x, line(i + 12).y);
+            if (!(std::fabs(drop) > minDrop)) continue;
+            const glm::vec2 f = water::slopeToFlow(water::streamLineSlopeAt(tc, pool.get(), here.x, here.y));
+            const float speed = glm::length(f);
+            ++checked;
+            slowest = std::min(slowest, speed);
+            worst = std::min(worst, speed > 0.0f ? glm::dot(f / speed, way) * (drop > 0.0f ? 1.0f : -1.0f) : -1.0f);
+        }
+        return checked;
+    }
+
+    // From +X (high) to -X (low), once through three bends: the line is never level for long, and always descends.
+    glm::vec2 riverS(int i)
+    {
+        const float u = static_cast<float>(i) / kRiverDabs;
+        return { 24.0f - 48.0f * u, 10.0f * std::sin(u * 6.2831853f * 1.5f) };
+    }
+    // The production brush's own defaults (Params{}: radius 10 m, falloff 5 m — a 30 m-wide river), Follow Slope on.
+    brush::Params defaultWidthFollowParams()
+    {
+        brush::Params p;
+        p.followSlope = true;
+        p.levelFromGround = true; p.levelOffset = 0.3f;
+        return p;
+    }
+    void bumpGround(TerrainComponent& tc, float amount)
+    {
+        for (uint32_t z = 0; z < 65; ++z)
+            for (uint32_t x = 0; x < 65; ++x)
+                tc.sculptHeights[static_cast<size_t>(z) * 65 + x] += amount * std::sin(1.7f * static_cast<float>(x)) * std::cos(2.3f * static_cast<float>(z));
+    }
+}
+
+TEST_CASE("Water brush streams: a river with bends runs down its own line, at every bend, not down the hillside")
+{
+    SUBCASE("smooth hillside")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.3f);
+        float worst = 0.0f, slowest = 0.0f;
+        CHECK(riverAgreement(tc, followParams(), riverS, 1.0f, worst, slowest) >= 15);
+        CHECK(worst > 0.9f);          // along the line wherever the line descends, round the bends too
+        CHECK(slowest > 0.1f);        // and never standing
+    }
+    SUBCASE("rough ground: the bumps of the ground do not turn the current")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.3f);
+        bumpGround(tc, 0.15f);
+        float worst = 0.0f, slowest = 0.0f;
+        CHECK(riverAgreement(tc, followParams(), riverS, 1.0f, worst, slowest) >= 15);
+        CHECK(worst > 0.9f);
+        CHECK(slowest > 0.1f);
+    }
+    // 30 m of water over bends that swing 10 m to either side is no ribbon: the strokes of neighbouring bends run into
+    // one sheet, and the cells have no line of their own to read. The current then runs down the ground, straight down
+    // the hillside (-X), up to 63 degrees off the painted line at the bends (cos 0.456). This subcase used to demand the
+    // line (worst > 0.85) and passed only because streamPoolOf handed it the NARROW river's pool of the subcase before
+    // (same address, same buffer, same revision: Hive step 1827). What holds, and is asserted: never uphill, never still.
+    SUBCASE("the production brush's own default width (30 m) over 10 m bends is one sheet: it runs down the hillside")
+    {
+        TerrainComponent tc = makeLand(10.0f, 0.3f);
+        float worst = 0.0f, slowest = 0.0f;
+        CHECK(riverAgreement(tc, defaultWidthFollowParams(), riverS, 1.0f, worst, slowest) >= 10);
+        CHECK(worst > 0.4f);          // along the line as far as the hillside is (cos 63 deg = 0.45), never against it
+        CHECK(worst < 0.6f);          // and NOT round the bends: this is the hillside's direction, said out loud
+        CHECK(slowest > 0.1f);
+        REQUIRE_FALSE(tc.water.bodies.empty());
+        const auto pool = water::streamPoolOf(tc, tc.water.bodies.front().id);
+        float downhill = 1.0f;
+        for (int i = 12; i <= kRiverDabs - 12; i += 3)
+        {
+            const glm::vec2 f = water::slopeToFlow(water::streamLineSlopeAt(tc, pool.get(), riverS(i).x, riverS(i).y));
+            if (glm::length(f) > 0.0f) downhill = std::min(downhill, glm::dot(glm::normalize(f), glm::vec2(-1.0f, 0.0f)));
+        }
+        CHECK(downhill > 0.95f);
+    }
+}
+
+// A river of the production brush's default width whose bends are WIDER than the river (40 m to either side of a
+// 30 m river, on a 256 m landscape): here the water is a ribbon, and the question of Hive step 17 is asked at the
+// width the tool really paints with.
+TEST_CASE("Water brush streams: a 30 m river round bends wider than itself")
+{
+    TerrainComponent tc;
+    tc.sizeX = tc.sizeZ = 256.0f;
+    tc.resolution = 129;
+    tc.dirty = false;
+    tc.sculptHeights.resize(129u * 129u);
+    for (uint32_t z = 0; z < 129; ++z)
+        for (uint32_t x = 0; x < 129; ++x)
+            tc.sculptHeights[static_cast<size_t>(z) * 129 + x] = 60.0f + 0.3f * (-128.0f + 2.0f * static_cast<float>(x));
+    const auto wide = [](int i) {
+        const float u = static_cast<float>(i) / kRiverDabs;
+        return glm::vec2(100.0f - 200.0f * u, 40.0f * std::sin(u * 6.2831853f));
+    };
+    float worst = 0.0f, slowest = 0.0f;
+    const int checked = riverAgreement(tc, defaultWidthFollowParams(), wide, 1.0f, worst, slowest);
+    MESSAGE("30 m river, 40 m bends: " << checked << " samples, worst agreement with the line " << worst << ", slowest " << slowest << " m/s");
+    CHECK(checked >= 10);
+    CHECK(worst > 0.9f);          // along the line round every bend (0.62 = straight down the hillside, with the fixed 6 m window)
+    CHECK(slowest > 0.1f);
+}
+
+// (The two landscapes below once had to be alive at the same time: streamPoolOf keyed its cache by the landscape's
+// address and a second landscape in the first one's stack slot read the first one's pool. It keys by the field's
+// identity now, Hive step 1827; test_water_stream has the case.)
+TEST_CASE("Water brush streams: a river with bends still runs on a gentle overall slope, near kStreamStillSlope")
+{
+    TerrainComponent land08 = makeLand(10.0f, 0.08f);
+    TerrainComponent land12 = makeLand(10.0f, 0.12f);
+    float worst08 = 0.0f, slowest08 = 0.0f, worst12 = 0.0f, slowest12 = 0.0f;
+    const int checked08 = riverAgreement(land08, followParams(), riverS, 0.3f, worst08, slowest08);
+    const int checked12 = riverAgreement(land12, followParams(), riverS, 0.4f, worst12, slowest12);
+    SUBCASE("0.08 m/m: the line's own slope at the bends is only just over kStreamStillSlope")
+    {
+        CHECK(checked08 >= 15);
+        CHECK(worst08 > 0.9f);         // along the line, same as at the steep slope
+        CHECK(slowest08 > 0.0f);       // and running, not clamped still, this close to the threshold
+    }
+    SUBCASE("0.12 m/m: gentle, but clearly above kStreamStillSlope at every bend")
+    {
+        CHECK(checked12 >= 15);
+        CHECK(worst12 > 0.9f);
+        CHECK(slowest12 > 0.01f);
+    }
+}
+
+TEST_CASE("Water brush streams: without the stream's cells the current is the ground's own, as before")
+{
+    TerrainComponent tc = rampLand();
+    for (const glm::vec2 q : { glm::vec2(3.0f, 2.0f), glm::vec2(-8.0f, 5.0f) })
+        CHECK(water::streamLineSlopeAt(tc, nullptr, q.x, q.y) == water::streamSlopeAt(tc, q.x, q.y));
+    // A straight stream down the fall line: the same current as the ground's.
+    const brush::Stroke s = drag(tc, { 18.0f, 0.0f }, { -18.0f, 0.0f }, followParams(), 90);
+    const auto pool = water::streamPoolOf(tc, s.body);
+    const glm::vec2 g = water::streamLineSlopeAt(tc, pool.get(), 0.0f, 0.0f);
+    CHECK(g.x == doctest::Approx(1.0f).epsilon(0.05));     // 45 degrees rising toward +X
+    CHECK(std::fabs(g.y) < 0.05f);
+}

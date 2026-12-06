@@ -347,13 +347,13 @@ const HcGraphHost::MenuOpts& syncMenus()
 		// you get back by dragging off a pin.
 		o.dragExcluded = o.addExcluded;
 		o.apiGroups = {
-			"animator",   // the point of the graph
-			"entity",     // entity.self — how it reaches the character it animates
-			"movement",   // what that character is doing: speed, grounded, direction
-			"transform",  // where it is and how it is turned
-			"physics",    // a ray under the feet, when speed and grounded aren't enough
-			"math",       // turning those into the numbers a transition wants
-			// NOT "locomotion": those move the character, and this graph runs in
+			"Animation.Animator", // the point of the graph
+			"World.Entity",    // World.Entity.self — how it reaches the character it animates
+			"Gameplay.Movement", // what that character is doing: speed, grounded, direction
+			"World.Transform", // where it is and how it is turned
+			"Physics.Query", // a ray under the feet, when speed and grounded aren't enough
+			"Core.Math",  // turning those into the numbers a transition wants
+			// NOT "Gameplay.Locomotion": those move the character, and this graph runs in
 			// the animation phase — a transform write from here lands after
 			// physics has already run.
 		};

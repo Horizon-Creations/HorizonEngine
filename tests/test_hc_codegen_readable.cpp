@@ -1,6 +1,6 @@
 // What the HorizonCode → C++ codegen writes has to read as the graph (Thema 211
 // step 7): classes, members, functions, events and parameters under their own
-// names, Engine Call nodes as direct HE::api calls through
+// names, Engine Call nodes as direct Engine:: calls through
 // HorizonEngine/HorizonEngineApi.h, and the Runtime's by-name machinery in a
 // file of its own. test_horizoncode_codegen.cpp proves the code does what the
 // interpreter does; this file pins how it LOOKS.
@@ -127,11 +127,14 @@ TEST_CASE("codegen readable: Engine Call nodes are direct calls, the dispatch on
 		     it != std::sregex_iterator(); ++it)
 			CHECK_MESSAGE(!HE::hccg::callsDirectly((*it)[1].str()), name, ": ", (*it)[1].str(),
 			              " is dispatched although it has a direct form");
-		for (size_t at = text.find("HE::api::"); at != std::string::npos;
-		     at = text.find("HE::api::", at + 1))
+		// Generated code names only the public API: Engine::, never the registry's
+		// internal namespace.
+		CHECK_MESSAGE(text.find("HE::impl") == std::string::npos, name);
+		for (size_t at = text.find("Engine::"); at != std::string::npos;
+		     at = text.find("Engine::", at + 1))
 			++direct;
 		// The API header only where it is used, and then in the logic file.
-		const bool calls = text.find("HE::api::") != std::string::npos;
+		const bool calls = text.find("Engine::Scripting::HorizonCode::Scope api(") != std::string::npos;
 		const bool includes = text.find("#include <HorizonEngine/HorizonEngineApi.h>") != std::string::npos;
 		CHECK_MESSAGE(calls == includes, name);
 		if (calls) CHECK_MESSAGE(name.find(".reflect.cpp") == std::string::npos, name);

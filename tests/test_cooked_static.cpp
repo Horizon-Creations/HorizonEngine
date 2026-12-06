@@ -313,7 +313,7 @@ namespace
 		CHECK(o->transform[3].z == doctest::Approx(where.z));
 	}
 
-	HE::api::Ctx apiCtx(Scene& s) { HE::api::Ctx c; c.world = &s.world; c.content = &s.cm; return c; }
+	HE::impl::Ctx apiCtx(Scene& s) { HE::impl::Ctx c; c.world = &s.world; c.content = &s.cm; return c; }
 }
 
 TEST_CASE("CookedStatic un-cook: a transform write, by whichever way, shows in the next extract")
@@ -325,7 +325,7 @@ TEST_CASE("CookedStatic un-cook: a transform write, by whichever way, shows in t
 	warm(s, cook, rw);
 	const Entity e     = s.statics[2];
 	const Entity other = s.statics[3];
-	HE::api::Ctx c = apiCtx(s);
+	HE::impl::Ctx c = apiCtx(s);
 
 	SUBCASE("a raw write through the component pointer (inspector, gizmo, collaboration)")
 	{
@@ -335,32 +335,32 @@ TEST_CASE("CookedStatic un-cook: a transform write, by whichever way, shows in t
 	{
 		ScriptApi::setPosition(s.world, static_cast<uint32_t>(e), { 41.0f, 1.0f, 2.0f });
 	}
-	SUBCASE("HE::api::transform::setPosition")
+	SUBCASE("HE::impl::transform::setPosition")
 	{
-		HE::api::transform::setPosition(c, static_cast<uint32_t>(e), { 42.0f, 1.0f, 2.0f });
+		HE::impl::transform::setPosition(c, static_cast<uint32_t>(e), { 42.0f, 1.0f, 2.0f });
 	}
-	SUBCASE("HE::api::transform::setWorldPosition")
+	SUBCASE("HE::impl::transform::setWorldPosition")
 	{
-		HE::api::transform::setWorldPosition(c, static_cast<uint32_t>(e), { 43.0f, 1.0f, 2.0f });
+		HE::impl::transform::setWorldPosition(c, static_cast<uint32_t>(e), { 43.0f, 1.0f, 2.0f });
 	}
-	SUBCASE("HE::api::transform::setRotation")
+	SUBCASE("HE::impl::transform::setRotation")
 	{
-		HE::api::transform::setRotation(c, static_cast<uint32_t>(e), { 0.0f, 90.0f, 0.0f });
+		HE::impl::transform::setRotation(c, static_cast<uint32_t>(e), { 0.0f, 90.0f, 0.0f });
 	}
-	SUBCASE("HE::api::transform::setScale")
+	SUBCASE("HE::impl::transform::setScale")
 	{
-		HE::api::transform::setScale(c, static_cast<uint32_t>(e), { 2.0f, 3.0f, 4.0f });
+		HE::impl::transform::setScale(c, static_cast<uint32_t>(e), { 2.0f, 3.0f, 4.0f });
 	}
 	SUBCASE("the registry row a HorizonCode node calls")
 	{
-		const HE::api::ApiFn* fn = HE::api::find("transform.setPosition");
+		const HE::impl::ApiFn* fn = HE::impl::find("World.Transform.setPosition");
 		REQUIRE(fn != nullptr);
 		fn->invoke(c, { HorizonCode::Value::ofInt(static_cast<int>(e)), HorizonCode::Value::ofVec3({ 44.0f, 1.0f, 2.0f }) });
 	}
 	SUBCASE("a Lua script")
 	{
 		ScriptContext lua(s.world);
-		REQUIRE(lua.engine().exec("horizon.setPosition(" + std::to_string(static_cast<uint32_t>(e)) + ", 45, 1, 2)"));
+		REQUIRE(lua.engine().exec("Engine.World.Transform.setPosition(" + std::to_string(static_cast<uint32_t>(e)) + ", Engine.Vec3(45, 1, 2))"));
 	}
 
 	CHECK(stateOf(s, other) == HE::CookedStatic::State::Ready);   // the rows of other entities are not touched
@@ -405,8 +405,8 @@ TEST_CASE("CookedStatic un-cook: moving a transform back and forth keeps the row
 		// b through the API, on the odd rounds only: a is moved every frame, b only now and then
 		if (i % 3 == 0)
 		{
-			HE::api::Ctx c = apiCtx(s);
-			HE::api::transform::setPosition(c, static_cast<uint32_t>(b), away ? glm::vec3(-50.0f, 1.0f, 1.0f) : homeB);
+			HE::impl::Ctx c = apiCtx(s);
+			HE::impl::transform::setPosition(c, static_cast<uint32_t>(b), away ? glm::vec3(-50.0f, 1.0f, 1.0f) : homeB);
 		}
 		checkShowsNow(s, cook, rw, a);
 		checkShowsNow(s, cook, rw, b);
@@ -553,7 +553,7 @@ TEST_CASE("CookedStatic un-cook: a blocker on a parent takes the cooked children
 
 TEST_CASE("CookedStatic un-cook: a SaveState entity is cooked, and applySavedState un-cooks it by what it writes")
 {
-	namespace save = HE::api::save;
+	namespace save = HE::impl::save;
 	Scene s;
 	s.build(20);
 	const Entity e = s.statics[2];
@@ -566,7 +566,7 @@ TEST_CASE("CookedStatic un-cook: a SaveState entity is cooked, and applySavedSta
 	const std::filesystem::path root = std::filesystem::temp_directory_path() / "he_cooked_savestate_test";
 	std::error_code ec;
 	std::filesystem::remove_all(root, ec);
-	HE::api::fs::setSandboxRoot(root.string());
+	HE::impl::fs::setSandboxRoot(root.string());
 	save::close();
 	SaveGameTemplateAsset tplAsset;                      // a save needs a template; an empty one is enough here
 	tplAsset.name = "CookedTemplate";
@@ -576,22 +576,22 @@ TEST_CASE("CookedStatic un-cook: a SaveState entity is cooked, and applySavedSta
 	save::setDefaultTemplate("mem://cooked_save_template");
 	save::setPlayMode(true);
 	REQUIRE(save::create("cooked", &s.cm));
-	HE::api::Ctx c = apiCtx(s);
+	HE::impl::Ctx c = apiCtx(s);
 	const uint32_t h = static_cast<uint32_t>(e);
 	const glm::vec3 saved = HE::worldPositionOf(s.world, e);
-	REQUIRE(HE::api::entity::saveState(c, h));
+	REQUIRE(HE::impl::entity::saveState(c, h));
 
 	// Moved away and shown there, then put back by the save: the cooked row has to follow both ways.
 	s.world.registry().get<TransformComponent>(e).position = { 30.0f, 4.0f, 5.0f };
 	checkShowsNow(s, cook, rw, e);
 	CHECK(stateOf(s, e) == HE::CookedStatic::State::Ready);
-	REQUIRE(HE::api::entity::applySavedState(c, h));
+	REQUIRE(HE::impl::entity::applySavedState(c, h));
 	checkShowsNow(s, cook, rw, e);
 	CHECK(HE::worldPositionOf(s.world, e).x == doctest::Approx(saved.x));
 	CHECK(objectOf(rw, e)->transform[3].x == doctest::Approx(saved.x));
 
 	// The visibility half of a restore is read live by the extract, cooked or not.
-	REQUIRE(HE::api::entity::applyState(c, h, R"({"visible":false})"));
+	REQUIRE(HE::impl::entity::applyState(c, h, R"({"visible":false})"));
 	RenderExtractor walk; setUp(walk, s.cm, false);
 	RenderWorld ref;
 	walk.extract(s.world, ref, 1.0f);

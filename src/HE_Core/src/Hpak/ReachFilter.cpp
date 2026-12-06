@@ -65,7 +65,8 @@ bool pointsAtNothing(uint16_t type)
 {
     return type == static_cast<uint16_t>(HE::AssetType::Texture)
         || type == static_cast<uint16_t>(HE::AssetType::Audio)
-        || type == static_cast<uint16_t>(HE::AssetType::Font);
+        || type == static_cast<uint16_t>(HE::AssetType::Font)
+        || type == static_cast<uint16_t>(HE::AssetType::CameraShake);   // ten numbers
 }
 
 struct Index
@@ -350,7 +351,7 @@ Roots engineImplicitRoots()
 {
     Roots r;
     // Found by type, not by reference (PlayerHost.cpp, TypeRegistry::refreshFromContent): a
-    // PlayerController class and an input action are used because they EXIST.
+    // Player class and an input action are used because they EXIST.
     for (HE::AssetType t : { HE::AssetType::InputAction, HE::AssetType::InputMappingContext,
                              HE::AssetType::HorizonCodeClass, HE::AssetType::StructType,
                              HE::AssetType::EnumType, HE::AssetType::SaveGameTemplate,
@@ -362,12 +363,12 @@ Roots engineImplicitRoots()
         "Engine/MaterialFunctions/",      // WeatherMaterialFunctions.h, ProceduralSurfaceFunctions.h
         "Engine/Meshes/",                 // LayerMeshPresets.h builds these names from a material's group
     };
-    r.paths = {
-        "Engine/Materials/Water.hasset",  // WaterSurface.h kMaterialPath
-    };
+    // The landscape water's material, its falls' particle graphs (and through them the spray material) and an
+    // obstacle's foam material are NOT here: they are references the scene writes even at their defaults
+    // (TerrainComponent "waterMaterial"/"waterFall*", WaterObstacleComponent "foamMaterial"), and the export
+    // re-serializes every scene before this scan, so the scan finds them like any other asset reference.
     r.uuids = {
         HE::UUID{ 0x000000000000041FULL, 0x0000000000000001ULL },   // TrailClipmap.h kTrailTextureId
-        HE::UUID{ 0x0000000000000600ULL, 0x0000000000000001ULL },   // DefaultAssets.h kEngineWaterMaterialId
     };
     return r;
 }

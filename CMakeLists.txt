@@ -68,6 +68,20 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Clang's default (on) fuses only within one expression.
 add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,GNU>:-ffp-contract=off>)
 
+# ─── MoltenVK (macOS, on by default when installed) ────────────────────────────
+# Runs the Vulkan backend on a Mac through MoltenVK (Vulkan -> Metal): the same backend
+# code as Windows/Linux, selectable next to Metal, and buildable/testable on a Mac.
+# Metal stays the default backend. The dylib is linked directly and ships with the
+# package (scripts/bundle_native_deps.sh relocates it like every other bundled dylib).
+# A Mac without MoltenVK (brew install molten-vk) configures as before, Vulkan off.
+if(APPLE)
+    set(_he_mvk_default ON)
+else()
+    set(_he_mvk_default OFF)
+endif()
+option(HE_ENABLE_MOLTENVK "macOS: build the Vulkan backend on top of MoltenVK (brew install molten-vk)" ${_he_mvk_default})
+include("${CMAKE_SOURCE_DIR}/cmake/HEMoltenVK.cmake")
+
 # ─── SDL3 ──────────────────────────────────────────────────────────────────────
 include(FetchContent)
 FetchContent_Declare(
@@ -407,9 +421,22 @@ else()
     else()
         message(STATUS "HorizonEngine: OpenSSL not found — fetching mbedTLS for AES-256-GCM")
     endif()
+    # The release asset is served through a signed redirect that CI runners see
+    # fail now and then (HTTP 618, the whole configure stops). ExternalProject
+    # tries a URL list in turn, so the same asset listed three times is three
+    # attempts; the hash still pins the one tarball.
+    # The three come back within the same second, though, so CI also fetches the
+    # tarball beforehand with spaced retries and names it in HE_MBEDTLS_TARBALL.
+    set(_he_mbedtls_url https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2)
+    set(_he_mbedtls_urls ${_he_mbedtls_url} ${_he_mbedtls_url} ${_he_mbedtls_url})
+    if(DEFINED ENV{HE_MBEDTLS_TARBALL} AND EXISTS "$ENV{HE_MBEDTLS_TARBALL}")
+        # Alone: ExternalProject refuses a local file inside a URL list (it strips
+        # file:// itself), and the hash below still checks what CI fetched.
+        file(TO_CMAKE_PATH "$ENV{HE_MBEDTLS_TARBALL}" _he_mbedtls_urls)
+    endif()
     FetchContent_Declare(
         mbedtls
-        URL      https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+        URL      ${_he_mbedtls_urls}
         URL_HASH SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
     )
     set(ENABLE_PROGRAMS        OFF CACHE BOOL "" FORCE) # no sample apps
@@ -809,6 +836,10 @@ elseif(HE_ENABLE_STEAM_AUDIO)
 else()
     message(STATUS "HorizonEngine: Steam Audio disabled (pass -DHE_ENABLE_STEAM_AUDIO=ON to compile the HRTF backend)")
 endif()
+
+include("${CMAKE_SOURCE_DIR}/cmake/HeFidelityFX.cmake")   # AMD FSR upscaler: HE_HAVE_FSR, HE_FSR_INCLUDE_DIRS, HE_FSR_RUNTIME_FILES
+include("${CMAKE_SOURCE_DIR}/cmake/HeStreamline.cmake")   # NVIDIA DLSS via Streamline: HE_HAVE_STREAMLINE, HE_SL_INCLUDE_DIRS, HE_SL_RUNTIME_FILES
+include("${CMAKE_SOURCE_DIR}/cmake/HeXess.cmake")        # Intel XeSS: HE_HAVE_XESS, HE_XESS_INCLUDE_DIRS, HE_XESS_RUNTIME_FILES
 
 # ─── Shader cross-compiler: glslang + SPIRV-Cross (Material-System M0) ──────────
 # Canonical GLSL → glslang → SPIR-V → SPIRV-Cross → MSL / HLSL / GLSL(-ES).
