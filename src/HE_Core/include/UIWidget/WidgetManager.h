@@ -811,11 +811,18 @@ public:
     // options, and moving the focus to the button behind it would be answering
     // a question nobody asked. Same idea as the focus trap in a modal, one
     // level further in.
-    enum class NavDir { Up, Down, Left, Right };
+    // The diagonals move the focus only: a list, a slider or an open dropdown
+    // steps on the four straight ones.
+    enum class NavDir { Up, Down, Left, Right, UpLeft, UpRight, DownLeft, DownRight };
     // True when the focus moved (or a focused slider took the step, or an open
     // list moved its highlight) — false means nothing here wanted the key and
     // the caller may still have it.
     bool navigate(NavDir dir, float vpWidth, float vpHeight);
+    // The pad's left stick, handed over every frame (x right, y down, -1..1):
+    // pushed out it is one step in the nearest of the eight directions, and
+    // the next step needs another direction or the stick let go first, the
+    // way a held D-pad is one step. True when that step moved something.
+    bool navigateStick(float x, float y, float vpWidth, float vpHeight);
     // Fire what a click would fire on the focused element: a button clicks, a
     // checkbox toggles, a combo opens — or, with a list already open, the
     // entry the keys walked to is taken. False when nothing is focused.
@@ -1522,6 +1529,7 @@ private:
     // KEYBOARD. Cleared by every focus change, so it can only ever be true for
     // the element the focus is on right now (see isEditingText).
     bool m_focusEditing = false;
+    int  m_stickDir = -1;   // navigateStick: the direction the stick stands in, -1 = let go
     HE::UICursor m_hoverCursor = HE::UICursor::Default; // cursor the hovered element wants
     // The element a drag is currently hovering over, and would land on (0 = none).
     // Held across frames because the OS sends the position while the drag moves

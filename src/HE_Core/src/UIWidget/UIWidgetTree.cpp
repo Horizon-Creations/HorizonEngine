@@ -380,14 +380,15 @@ int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int from
             // term is weighted so a candidate straight ahead beats a nearer one
             // that is well off to the side — that is what makes a grid feel
             // like a grid.
-            float along = 0.0f, lateral = 0.0f;
-            switch (dir)
-            {
-            case 0:  along = -dy; lateral = std::fabs(dx); break;
-            case 1:  along =  dy; lateral = std::fabs(dx); break;
-            case 2:  along = -dx; lateral = std::fabs(dy); break;
-            default: along =  dx; lateral = std::fabs(dy); break;
-            }
+            // The direction as a unit vector (y runs down): the four of the
+            // keys and the D-pad, then the four diagonals a stick can point at.
+            static const float kDir[8][2] = {
+                { 0.0f, -1.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 1.0f, 0.0f },
+                { -0.70710678f, -0.70710678f }, { 0.70710678f, -0.70710678f },
+                { -0.70710678f,  0.70710678f }, { 0.70710678f,  0.70710678f } };
+            const float* u = kDir[dir >= 0 && dir < 8 ? dir : 3];
+            const float along   = dx * u[0] + dy * u[1];
+            const float lateral = std::fabs(dx * u[1] - dy * u[0]);
             if (along <= 0.5f) continue;   // not in this direction at all
             cost = along + lateral * 2.0f;
         }

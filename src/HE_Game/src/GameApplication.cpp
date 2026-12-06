@@ -2720,6 +2720,13 @@ void GameApplication::updateUIInput()
 				break;
 			}
 		if (edges & (1u << 4)) m_world->widgets().activateFocused();
+		// The left stick walks the focus too, diagonals included — but only
+		// while the UI has the input to itself: with the game also listening
+		// the stick is the character's.
+		if (!rebinding && HE::impl::input::mode() == HE::impl::input::Mode::UIOnly)
+			m_world->widgets().navigateStick(in.gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTX),
+			                                 in.gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTY),
+			                                 static_cast<float>(pw), static_cast<float>(ph));
 	}
 
 	std::vector<UIInputSystem::PointerEvent> events;

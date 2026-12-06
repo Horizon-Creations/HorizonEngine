@@ -6393,6 +6393,27 @@ bool WidgetManager::activateAtPointer(float vpWidth, float vpHeight,
 	return false;
 }
 
+bool WidgetManager::navigateStick(float x, float y, float vpWidth, float vpHeight)
+{
+	// Past half the throw is a direction, inside a third is let go, and in
+	// between the last answer stands: a stick resting on the edge of the zone
+	// does not step again and again.
+	const float len = std::sqrt(x * x + y * y);
+	int dir = m_stickDir;
+	if (len < 0.3f) dir = -1;
+	else if (len > 0.55f)
+	{
+		// Eight equal sectors, counted clockwise from "right" (y runs down).
+		static const NavDir kOctant[8] = { NavDir::Right, NavDir::DownRight, NavDir::Down, NavDir::DownLeft,
+		                                   NavDir::Left,  NavDir::UpLeft,    NavDir::Up,   NavDir::UpRight };
+		const float octant = std::atan2(y, x) / 0.78539816f;   // -4..4
+		dir = static_cast<int>(kOctant[static_cast<int>(std::floor(octant + 8.5f)) % 8]);
+	}
+	if (dir == m_stickDir) return false;
+	m_stickDir = dir;
+	return dir >= 0 && navigate(static_cast<NavDir>(dir), vpWidth, vpHeight);
+}
+
 bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 {
 	m_visualDirty = true;   // the focus ring moves
@@ -6494,7 +6515,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 						return true;
 					}
 				}
-				else if (curRow >= 0)
+				else if (curRow >= 0 && (dir == NavDir::Left || dir == NavDir::Right))
 				{
 					const int node = tv->selected;
 					const HE::UITreeView::Node& n = ns[static_cast<std::size_t>(node)];

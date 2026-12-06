@@ -4756,6 +4756,12 @@ void EditorApplication::OnRender(float dt)
 						break;
 					}
 				if (edges & (1u << 4)) m_editorWorld->widgets().activateFocused();
+				// The left stick, as in the game (GameApplication): only while
+				// the UI has the input to itself.
+				if (!rebinding && HE::impl::input::mode() == HE::impl::input::Mode::UIOnly)
+					m_editorWorld->widgets().navigateStick(
+						input().gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTX),
+						input().gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTY), m_uiViewportW, m_uiViewportH);
 			}
 
 			// Reflect the hovered element's cursor in the PIE viewport. ImGui owns

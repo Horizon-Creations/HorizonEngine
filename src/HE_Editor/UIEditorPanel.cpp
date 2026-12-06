@@ -4944,6 +4944,11 @@ void driveTryRun(TryRun& tr, float vpW, float vpH, float px, float py,
 			else if (pad(ImGuiKey_GamepadDpadLeft))  wm.navigate(ND::Left,  vpW, vpH);
 			else if (pad(ImGuiKey_GamepadDpadRight)) wm.navigate(ND::Right, vpW, vpH);
 			if (pad(ImGuiKey_GamepadFaceDown)) wm.activateFocused();
+			// The left stick, diagonals included. The game hands it over only
+			// in its UI-only input mode; Try is always that.
+			const auto axis = [](ImGuiKey k) { return ImGui::GetKeyData(k)->AnalogValue; };
+			wm.navigateStick(axis(ImGuiKey_GamepadLStickRight) - axis(ImGuiKey_GamepadLStickLeft),
+			                 axis(ImGuiKey_GamepadLStickDown)  - axis(ImGuiKey_GamepadLStickUp), vpW, vpH);
 		}
 	}
 

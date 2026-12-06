@@ -6720,6 +6720,25 @@ TEST_CASE("Navigation: the focus goes where the direction points")
     // which is how a caller knows it may still act on it.
     CHECK_FALSE(wm.navigate(Nav::Up, 400.0f, 400.0f));
     CHECK_FALSE(wm.navigate(Nav::Left, 400.0f, 400.0f));
+
+    // A diagonal jumps across the corner instead of going round it.
+    CHECK(wm.navigate(Nav::DownRight, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[3]);
+    CHECK(wm.navigate(Nav::UpLeft, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[0]);
+    CHECK_FALSE(wm.navigate(Nav::UpLeft, 400.0f, 400.0f));   // nothing lies that way
+
+    // The stick: pushed out is ONE step however long it is held, and it steps
+    // again once it has been let go (or points somewhere else).
+    CHECK(wm.navigateStick(0.8f, 0.8f, 400.0f, 400.0f));       // down-right (y runs down)
+    CHECK(wm.focusedElement() == b[3]);
+    CHECK_FALSE(wm.navigateStick(0.8f, 0.8f, 400.0f, 400.0f));
+    CHECK_FALSE(wm.navigateStick(0.4f, 0.4f, 400.0f, 400.0f));  // half way back: still held
+    CHECK(wm.navigateStick(-1.0f, 0.05f, 400.0f, 400.0f));      // swept to the left: a step
+    CHECK(wm.focusedElement() == b[2]);
+    CHECK_FALSE(wm.navigateStick(0.0f, 0.0f, 400.0f, 400.0f));  // let go moves nothing…
+    CHECK(wm.navigateStick(0.0f, -1.0f, 400.0f, 400.0f));       // …and arms the next push
+    CHECK(wm.focusedElement() == b[0]);
     CHECK(wm.focusedElement() == b[0]);
 }
 

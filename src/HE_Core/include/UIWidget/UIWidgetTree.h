@@ -309,7 +309,8 @@ HE_API UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, f
 
 // Where an arrow key or the pad's stick goes from `fromElem`: the element
 // `focusable` accepts whose centre lies in that direction (0 up, 1 down,
-// 2 left, 3 right), nearest first with sideways distance counting double —
+// 2 left, 3 right, then the diagonals: 4 up-left, 5 up-right, 6 down-left,
+// 7 down-right; WidgetManager::NavDir's order), nearest first with sideways distance counting double —
 // which is what makes a grid feel like a grid. From 0 (nothing focused) it is
 // the top-most, then left-most. 0 = nothing that way. One function for the
 // runtime's navigation and the designer's picture of it.
