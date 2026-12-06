@@ -18,6 +18,7 @@
 #include "HorizonScene/CookedStatic.h"
 #include "HorizonScene/Components/HierarchyComponent.h"   // the parent chain the world/local boundary walks
 #include "HorizonScene/Components/EnvironmentComponent.h"
+#include "HorizonScene/EnvironmentPush.h"                // HE::fadeSeason
 #include "HorizonScene/Components/NameComponent.h"
 #include "HorizonScene/Components/NetworkComponent.h"   // the net group's owner/netId reads
 #include "HorizonScene/Components/MeshComponent.h"
@@ -2761,6 +2762,10 @@ HE_ENV_FIELDS_COLOR(HE_ENV_IMPL_COLOR)
 #undef HE_ENV_IMPL_BOOL
 #undef HE_ENV_IMPL_INT
 #undef HE_ENV_IMPL_COLOR
+// The one sky call that is not a field: the season moved over time (the value itself is
+// the `season` field above).
+void fadeSeason(Ctx& c, float season, float seconds)
+{ if (auto* e = envOf(c.world)) HE::fadeSeason(*e, season, seconds); }
 } // namespace env
 
 // ── Content ──────────────────────────────────────────────────────────────────
@@ -7438,6 +7443,8 @@ const std::vector<ApiFn>& registry()
             HE_ENV_FIELDS_BOOL(HE_ENV_ROW_BOOL)
             HE_ENV_FIELDS_INT(HE_ENV_ROW_INT)
             HE_ENV_FIELDS_COLOR(HE_ENV_ROW_COLOR)
+            row("World.Environment.fadeSeason", "Environment", true, {{"season", P::Float}, {"seconds", P::Float}}, {},
+                [](Ctx&, const VV& a){ Ev::fadeSeason(aF(a, 0), aF(a, 1)); return VV{}; });
 #undef HE_ENV_ROW_FLOAT
 #undef HE_ENV_ROW_FLOAT_Environment
 #undef HE_ENV_ROW_FLOAT_Weather
@@ -9171,6 +9178,7 @@ const std::vector<ApiFn>& registry()
             HE_ENV_FIELDS_BOOL(HE_ENV_NAME_BOOL)
             HE_ENV_FIELDS_INT(HE_ENV_NAME_ROW)
             HE_ENV_FIELDS_COLOR(HE_ENV_NAME_ROW)
+            { "World.Environment.fadeSeason", "Fade Season" },
 #undef HE_ENV_NAME_FLOAT
 #undef HE_ENV_NAME_FLOAT_Environment
 #undef HE_ENV_NAME_FLOAT_Weather

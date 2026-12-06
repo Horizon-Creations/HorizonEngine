@@ -1,6 +1,7 @@
 // Weather material functions — see WeatherMaterialFunctions.h.
 #include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 
 #include "MatFnBuilder.h"
 
@@ -89,8 +90,10 @@ MatFunctionLoader weatherFunctionLoader()
     static const MaterialGraph snow    = buildWeatherSnowFunction();
     static const MaterialGraph pSnow   = buildProceduralSnowFunction();
     static const MaterialGraph pSand   = buildProceduralSandFunction();
+    static const MaterialGraph season  = buildSeasonFunction();
     return [](const std::string& path) -> const MaterialGraph*
     {
+        if (path == kSeasonFunctionPath)          return &season;
         if (path == kWeatherPuddlesFunctionPath)  return &puddles;
         if (path == kWeatherSnowFunctionPath)     return &snow;
         if (path == kProceduralSnowFunctionPath)  return &pSnow;

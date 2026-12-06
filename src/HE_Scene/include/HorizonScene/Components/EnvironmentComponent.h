@@ -1,5 +1,52 @@
 #pragma once
 #include <Math/Math.h>
+#include <cmath>
+
+// One season's sky (Thema 330, docs/seasons-plan-2026-12-04.md). The four entries of
+// EnvironmentComponent::seasonSky are blended by `season` and laid over the Sky's own
+// values on the copy the renderer gets; the component itself is never rewritten.
+// The colours are factors and cloudOffset is an addition, so the summer entry (all
+// neutral, the sun arc's old constants) leaves the picture exactly as it was.
+struct SeasonSky
+{
+    float     sunTilt     = 0.45f;            // the sun arc's lean: noon elevation = atan(1 / sunTilt), 0.45 = 65.8 degrees
+    float     daylight    = 0.5f;             // share of the day the sun is up (0.5 = sunrise at 0.25, sunset at 0.75)
+    glm::vec3 lightColor  = glm::vec3(1.0f);  // multiplied into sunColor
+    glm::vec3 skyTint     = glm::vec3(1.0f);  // multiplied into the sky colour, and with it the analytic fog
+    float     cloudOffset = 0.0f;             // added to cloudCoverage
+};
+
+// What the file and the Details panel hold the two arc values to. The tilt's upper end
+// is a noon sun 20 degrees up: below that the sky shader paints dusk all day. Daylight
+// keeps a real night and a real day.
+inline constexpr float kSeasonSunTiltMin  = 0.05f;   // 87 degrees
+inline constexpr float kSeasonSunTiltMax  = 2.75f;   // 20 degrees
+inline constexpr float kSeasonDaylightMin = 0.15f;
+inline constexpr float kSeasonDaylightMax = 0.85f;
+
+// Indices of `season` and `seasonSky`: a year starts in spring.
+enum SeasonIndex : int { kSeasonSpring = 0, kSeasonSummer = 1, kSeasonAutumn = 2, kSeasonWinter = 3, kSeasonCount = 4 };
+
+// The engine's suggestion for each season: winter low and short, summer today's sky.
+inline SeasonSky defaultSeasonSky(int season)
+{
+    switch (season)
+    {
+    case kSeasonSpring: return { 0.78f, 0.50f, glm::vec3(0.98f, 1.00f, 1.00f), glm::vec3(1.00f),               0.05f }; // 52 degrees
+    case kSeasonAutumn: return { 0.90f, 0.45f, glm::vec3(1.00f, 0.95f, 0.88f), glm::vec3(1.00f, 0.97f, 0.93f), 0.10f }; // 48 degrees
+    case kSeasonWinter: return { 1.60f, 0.36f, glm::vec3(0.92f, 0.96f, 1.00f), glm::vec3(0.92f, 0.96f, 1.00f), 0.20f }; // 32 degrees
+    default:            return {};
+    }
+}
+
+// `season` runs in a circle: 4 is spring again, -0.5 is half way from winter to spring.
+// A value that is not a finite number is summer.
+inline float wrapSeason(float season)
+{
+    if (!std::isfinite(season)) return 1.0f;
+    season -= 4.0f * std::floor(season / 4.0f);
+    return season >= 4.0f ? 0.0f : season;   // -1e-9 lands on 4 after the fold
+}
 
 // Scene-wide environment / sky settings, authored on the "Sky" entity — an
 // ordinary, deletable scene entity in the Outliner, added/removed via the editor's
@@ -189,4 +236,18 @@ struct EnvironmentComponent
     float     starGlow    = 1.0f;
     float     starTwinkle = 0.6f;
     float     starDensity = 0.5f;   // amount of stars (0 = few … 1 = many)
+
+    // The season, one cyclic value: 0 spring, 1 summer, 2 autumn, 3 winter, the part
+    // after the point blends toward the next one (3.5 is half way from winter to
+    // spring). Sky and materials read this one value. A scene saved before seasons
+    // has none and loads as summer.
+    float     season = 1.0f;
+    SeasonSky seasonSky[kSeasonCount] = { defaultSeasonSky(0), defaultSeasonSky(1),
+                                          defaultSeasonSky(2), defaultSeasonSky(3) };
+    // A running fade (HE::fadeSeason), runtime only like `flash`: where it ends (may
+    // lie past 4, the fade takes the short way round), the seconds left, and the value
+    // the tick wrote last. A season set from outside differs from that and ends the fade.
+    float     seasonTarget   = 1.0f;
+    float     seasonFadeLeft = 0.0f;
+    float     seasonLast     = 1.0f;
 };

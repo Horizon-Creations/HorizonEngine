@@ -1300,14 +1300,42 @@ namespace
 
 	// ── Environment (Sky) ────────────────────────────────────────────────────
 	{ "Environment/Time of Day", "",
-	  "The clock the whole sky follows: 0 and 1 are midnight, 0.25 sunrise, 0.5 "
-	  "noon. It moves the sun and the moon, and with them every shadow.",
+	  "The clock the whole sky follows: 0 and 1 are midnight, 0.5 is noon, and "
+	  "sunrise is 0.25 in summer (a season with less Daylight moves it later). "
+	  "It moves the sun and the moon, and with them every shadow.",
 	  "", "rendering#sky" },
 	{ "Environment/Day-Night Cycle", "",
 	  "Let time of day advance on its own while the scene runs.",
 	  "", "rendering#sky" },
 	{ "Environment/Day Length", "",
 	  "How long a full day takes when the cycle runs, in seconds.",
+	  "", "rendering#sky" },
+	{ "Environment/Season", "",
+	  "The time of year, one value that runs in a circle: 0 spring, 1 summer, 2 "
+	  "autumn, 3 winter, and the part after the point blends toward the next "
+	  "season. The sky follows the entries below, and materials that read the "
+	  "season follow it too. Scripts set it or fade it over time.",
+	  "", "rendering#sky" },
+	{ "Environment/Sun Height", "",
+	  "How high the sun stands at noon in this season, in degrees above the "
+	  "horizon. Low winter suns give long shadows; below 20 the sky would look "
+	  "like dusk all day, so it stops there.",
+	  "", "rendering#sky" },
+	{ "Environment/Daylight", "",
+	  "The share of the day the sun is up in this season: 0.5 is sunrise at "
+	  "06:00 and sunset at 18:00, less is a short winter day. Noon stays at 12:00.",
+	  "", "rendering#sky" },
+	{ "Environment/Light Color", "",
+	  "Tints the sunlight in this season, multiplied into Sun Color. White "
+	  "leaves the sun as it is.",
+	  "", "rendering#sky" },
+	{ "Environment/Sky Tint", "",
+	  "Tints the sky in this season, and the fog with it, because the fog takes "
+	  "its colour from the sky. White leaves both as they are.",
+	  "", "rendering#sky" },
+	{ "Environment/Cloud Offset", "",
+	  "Added to the cloud Coverage in this season: +0.2 makes winter cloudier "
+	  "than the same weather in summer, 0 changes nothing.",
 	  "", "rendering#sky" },
 	{ "Environment/Sun Color", "",
 	  "Tint of the sunlight. The sky reddens the sun near the horizon on its own — "

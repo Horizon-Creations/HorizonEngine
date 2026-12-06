@@ -38,4 +38,10 @@ HE_ENV_FIELDS_COLOR(HE_ENV_PUB_COLOR)
 #undef HE_ENV_PUB_INT
 #undef HE_ENV_PUB_COLOR
 
+// The season is one value that runs in a circle: 0 spring, 1 summer, 2 autumn,
+// 3 winter, 4 spring again; 2.5 is half way from autumn to winter. season() and
+// setSeason() above read and set it at once, this moves it there over `seconds`,
+// the short way round the year. The sky and every material that reads the season follow.
+void fadeSeason(float season, float seconds);
+
 } // namespace Engine::World::Environment

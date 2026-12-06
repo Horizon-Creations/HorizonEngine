@@ -1321,6 +1321,38 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			if (!env->autoAdvance)
 				hint("Takes effect once Auto-Advance is on.");
 
+			// Seasons (Thema 330): one value for the year and what each season does to
+			// this sky. The entries are laid over the values above when the sky is
+			// drawn, nothing in this component is rewritten by them.
+			if (subSection("Seasons", false)) {
+			static const char* const kSeasonNames[kSeasonCount] = { "Spring", "Summer", "Autumn", "Winter" };
+			Row::sliderFloat("Season", &env->season, 0.0f, 4.0f, "%.2f"); trackEdit();
+			{
+				const float s = wrapSeason(env->season);
+				const int   a = static_cast<int>(s) % kSeasonCount;
+				const int   pct = static_cast<int>((s - std::floor(s)) * 100.0f + 0.5f);
+				if (pct == 0) hint("%s", kSeasonNames[a]);
+				else          hint("%s, %d %% toward %s", kSeasonNames[a], pct, kSeasonNames[(a + 1) % kSeasonCount]);
+			}
+			for (int i = 0; i < kSeasonCount; ++i)
+			{
+				SeasonSky& sky = env->seasonSky[i];
+				ImGui::PushID(i);
+				EditorWidgets::subHeading(kSeasonNames[i]);
+				// Shown as the noon sun's height in degrees; stored as the arc's lean, so an
+				// entry nobody touched keeps its exact value.
+				float height = glm::degrees(std::atan(1.0f / std::max(sky.sunTilt, 0.001f)));
+				if (Row::sliderFloat("Sun Height", &height, 20.0f, 87.0f, "%.0f deg"))
+					sky.sunTilt = std::clamp(1.0f / std::tan(glm::radians(height)), kSeasonSunTiltMin, kSeasonSunTiltMax);
+				trackEdit();
+				Row::sliderFloat("Daylight", &sky.daylight, kSeasonDaylightMin, kSeasonDaylightMax, "%.2f"); trackEdit();
+				Row::colorEdit3("Light Color", &sky.lightColor.x); trackEdit();
+				Row::colorEdit3("Sky Tint", &sky.skyTint.x); trackEdit();
+				Row::sliderFloat("Cloud Offset", &sky.cloudOffset, -1.0f, 1.0f, "%+.2f"); trackEdit();
+				ImGui::PopID();
+			}
+			ImGui::TreePop(); } // end Seasons
+
 			if (subSection("Sun & Moon", true)) {
 			// The same 0..255 fields as a light's Color: one colour format per panel.
 			Row::colorEdit3("Sun Color",  &env->sunColor.x); trackEdit();

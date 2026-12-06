@@ -46,6 +46,7 @@ add_library(HorizonCore SHARED
 	src/MaterialGraph/RvtSplit.cpp
 	src/MaterialGraph/AutoLandscapeMaterial.cpp
 	src/MaterialGraph/WeatherMaterialFunctions.cpp
+	src/MaterialGraph/SeasonMaterialFunctions.cpp
 	src/MaterialGraph/ProceduralSurfaceFunctions.cpp
 	src/Trails/TrailField.cpp
 	src/Trails/TrailClipmap.cpp

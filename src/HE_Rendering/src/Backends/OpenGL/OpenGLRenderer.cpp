@@ -4967,6 +4967,7 @@ void OpenGLRenderer::CreateSkyPipeline()
 	m_uSkyCloudQuality = glGetUniformLocation(m_skyProgram, "uCloudQuality");
 	m_uSkyCloudStyle        = glGetUniformLocation(m_skyProgram, "uCloudStyle");
 	m_uSkyCloudType         = glGetUniformLocation(m_skyProgram, "uCloudType");
+	m_uSkySeasonTint        = glGetUniformLocation(m_skyProgram, "uSeasonTint");
 	m_uSkyCloudInterShadows = glGetUniformLocation(m_skyProgram, "uCloudInterShadows");
 	m_uSkyCloudEvolution    = glGetUniformLocation(m_skyProgram, "uCloudEvolution");
 	m_uSkyCameraPos   = glGetUniformLocation(m_skyProgram, "uCameraPos");
@@ -13120,6 +13121,7 @@ void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::
 	glUniform1i(m_uSkyCloudQuality, env.cloudQuality);
 	glUniform1i(m_uSkyCloudStyle,        env.cloudStyle);
 	glUniform1i(m_uSkyCloudType,         std::clamp(env.cloudType, 0, 4));
+	glUniform3f(m_uSkySeasonTint, env.skyTint.r - 1.0f, env.skyTint.g - 1.0f, env.skyTint.b - 1.0f);
 	glUniform1i(m_uSkyCloudInterShadows, env.cloudInterShadows ? 1 : 0);
 	glUniform1f(m_uSkyCloudEvolution,    env.cloudEvolution);
 	glUniform3fv(m_uSkyCameraPos,  1, glm::value_ptr(camPos));
@@ -13332,10 +13334,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	m_pendingTexInvalidations.clear();
 
 	const IRenderer::EnvironmentSettings& env = GetEnvironment();
-	m_extractor.setDayNight(env.dayNightCycle, env.timeOfDay,
-	                        env.sunColor, env.sunIntensity,
-	                        env.moonColor, env.moonIntensity,
-	                        env.cloudCoverage);
+	m_extractor.setDayNight(env);
 	// Project shadow settings (SetShadowSettings): a changed resolution
 	// re-specifies the cascade array's storage — mutable glTexImage3D storage,
 	// the per-cascade layer attach happens in the shadow pass anyway — and the

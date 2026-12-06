@@ -84,6 +84,11 @@ enum class MatNodeType : uint8_t
                     // three the Weather details panel sets for MATERIALS to read — Puddles and Snow
                     // Cover (0..1) and Puddle Size (metres, >= 0.5). What the weather material
                     // functions are built on.
+    Season,         // the scene's SEASON (heLight.weather2.y, the Sky's Season slider): the cyclic value
+                    // 0..4 (0 spring, 1 summer, 2 autumn, 3 winter), the two seasons it lies between
+                    // (A, B as 0..3) with their Blend, and one weight per season (they sum to 1). A block
+                    // nobody filled reads as summer. Its own node, not a Weather pin: a virtual texture
+                    // bakes the season into its pages, the weather stays live on top (RvtSplit).
 
     // ── v5: baked constants, more parameter types, logic ──
     ConstBool,      // p[0] = 0/1 (baked literal) → float 0.0/1.0

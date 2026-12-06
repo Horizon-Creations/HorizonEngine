@@ -2400,7 +2400,9 @@ RenderExtractor::FrameKey RenderExtractor::makeFrameKey(const HorizonWorld& worl
 	k.moonColor      = m_moonColor;
 	k.moonIntensity  = m_moonIntensity;
 	k.cloudCoverage  = m_cloudCoverage;
-	k.windOn         = sceneWind(const_cast<HorizonWorld&>(world).registry(), k.windDirection, k.windSpeed);
+	k.sunTilt        = m_sunTilt;
+	k.seasonLight    = m_seasonLight;
+	k.windOn        = sceneWind(const_cast<HorizonWorld&>(world).registry(), k.windDirection, k.windSpeed);
 	return k;
 }
 
@@ -2426,6 +2428,7 @@ bool RenderExtractor::sameFrameKey(const FrameKey& a, const FrameKey& b)
 	    && a.sunColor == b.sunColor && a.sunIntensity == b.sunIntensity
 	    && a.moonColor == b.moonColor && a.moonIntensity == b.moonIntensity
 	    && a.cloudCoverage == b.cloudCoverage
+	    && a.sunTilt == b.sunTilt && a.seasonLight == b.seasonLight
 	    && a.windOn == b.windOn && a.windDirection == b.windDirection && a.windSpeed == b.windSpeed;
 }
 
@@ -2591,12 +2594,19 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 	// Weak ambient floor — always added so the scene is never fully black. Under
 	// heavy cloud cover it grows to replace the (switched-off) sun/moon light.
 	glm::vec3 ambient(0.08f, 0.09f, 0.13f);
+	// The season's light colour as a pure hue: m_sunColor already carries its brightness (and
+	// the sky and clouds its colour), the geometry light below is that brightness times this.
+	// Summer is exactly white, so nothing changes without seasons.
+	glm::vec3 sunHue(1.0f);
+	if (m_seasonLight != glm::vec3(1.0f))
+		sunHue = m_seasonLight / std::max(0.299f * m_seasonLight.r + 0.587f * m_seasonLight.g + 0.114f * m_seasonLight.b, 1e-3f);
 
 	if (m_dayNight)
 	{
 		// 0.25 sunrise (+X horizon) → 0.5 noon (up) → 0.75 sunset (-X) → 0/1 night.
+		// The arc leans by the season's tilt (0.45 = summer): noon stands atan(1 / tilt) high.
 		const float a = (m_timeOfDay - 0.25f) * 6.28318530718f;
-		sunToward = glm::normalize(glm::vec3(std::cos(a), std::sin(a), 0.45f));
+		sunToward = glm::normalize(glm::vec3(std::cos(a), std::sin(a), m_sunTilt));
 		// The moon rides the opposite arc (same hemisphere z). The sun lights the
 		// scene by day, the moon by night; each fades out as its own luminary dips
 		// below the horizon, both keeping their own colour (no blend to one hue).
@@ -2619,7 +2629,7 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 		const float lum = 0.299f * m_sunColor.r + 0.587f * m_sunColor.g + 0.114f * m_sunColor.b;
 		if (sunLight)
 		{
-			sunLight->color     = glm::vec3(lum);
+			sunLight->color     = glm::vec3(lum) * sunHue;
 			sunLight->direction = -sunToward; // light travels away from the sun
 			sunLight->intensity = m_sunIntensity * sunUp * direct;
 		}
@@ -2635,7 +2645,7 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 			LightData sun{};
 			sun.type         = 0; // directional
 			sun.direction    = -sunToward;
-			sun.color        = glm::vec3(lum);
+			sun.color        = glm::vec3(lum) * sunHue;
 			sun.intensity    = m_sunIntensity * sunUp * direct;
 			sun.envRole      = 1;
 			sun.spotAngleCos = 1.0f;
@@ -2671,7 +2681,7 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 		if (sunLight)
 		{
 			const float lum = 0.299f * m_sunColor.r + 0.587f * m_sunColor.g + 0.114f * m_sunColor.b;
-			sunLight->color     = glm::vec3(lum);
+			sunLight->color     = glm::vec3(lum) * sunHue;
 			sunLight->direction = -sunToward;
 			sunLight->intensity = m_sunIntensity;
 		}

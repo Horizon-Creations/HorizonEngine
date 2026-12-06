@@ -4303,7 +4303,7 @@ struct SkyParams {
 	float4 star2;         // x = starTwinkle, y = cloudQuality, z = low-res-cloud flag, w = rainAmount
 	float4 neb2;          // x = nebulaCoverage (0 none .. 1 whole band)
 	float4 drift;         // xyz = where the wind has carried the clouds so far (HE::CloudDrift), w = dome cloud height multiplier
-	float4 shape;         // x = cloudType (Realistic 3D layer: 0 mixed, 1 flat, 2 towering, 3 stratocumulus, 4 cumulonimbus)
+	float4 shape;         // x = cloudType (Realistic 3D layer: 0 mixed, 1 flat, 2 towering, 3 stratocumulus, 4 cumulonimbus), yzw = season sky tint minus one
 };
 
 vertex SkyOut skyVertex(uint vid [[vertex_id]])
@@ -6600,6 +6600,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]],
 	}
 	else
 		col = skyColor(dir, p.sunDir.xyz);
+	col *= 1.0 + p.shape.yzw;   // the season's sky tint (minus one, so an unfilled block changes nothing); mirrors kSkyFS
 	// Star-free atmosphere base for the REALISTIC cloud path's ambient/twilight
 	// fill: feeding the full `col` (stars/nebula/moon already added) into the
 	// cloud march paints the star field ONTO the cloud bodies via the twilight
@@ -8683,10 +8684,7 @@ void MetalRenderer::ExtractFrame(float aspect)
 {
 	if (!m_world) return;
 	const IRenderer::EnvironmentSettings& env = GetEnvironment();
-	m_extractor.setDayNight(env.dayNightCycle, env.timeOfDay,
-	                        env.sunColor, env.sunIntensity,
-	                        env.moonColor, env.moonIntensity,
-	                        env.cloudCoverage);
+	m_extractor.setDayNight(env);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
 	ApplyRvtSwaps();
@@ -9350,10 +9348,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	// objects as the camera rotates (the exact "shadows swim with the camera"
 	// failure EncodeShadowMap's header comment warns about for CSM).
 	const IRenderer::EnvironmentSettings& env = GetEnvironment();
-	m_extractor.setDayNight(env.dayNightCycle, env.timeOfDay,
-	                        env.sunColor, env.sunIntensity,
-	                        env.moonColor, env.moonIntensity,
-	                        env.cloudCoverage);
+	m_extractor.setDayNight(env);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
 
@@ -14944,10 +14939,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	if (!fromGBuffer)
 	{
 	const IRenderer::EnvironmentSettings& env = GetEnvironment();
-	m_extractor.setDayNight(env.dayNightCycle, env.timeOfDay,
-	                        env.sunColor, env.sunIntensity,
-	                        env.moonColor, env.moonIntensity,
-	                        env.cloudCoverage);
+	m_extractor.setDayNight(env);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height), &m_editorCamera);
@@ -17318,10 +17310,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	id<MTLRenderCommandEncoder> encoder = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
 
 	const IRenderer::EnvironmentSettings& env = GetEnvironment();
-	m_extractor.setDayNight(env.dayNightCycle, env.timeOfDay,
-	                        env.sunColor, env.sunIntensity,
-	                        env.moonColor, env.moonIntensity,
-	                        env.cloudCoverage);
+	m_extractor.setDayNight(env);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height),
@@ -19594,10 +19583,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	id<MTLRenderCommandEncoder> encoder = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
 
 	const IRenderer::EnvironmentSettings& env = GetEnvironment();
-	m_extractor.setDayNight(env.dayNightCycle, env.timeOfDay,
-	                        env.sunColor, env.sunIntensity,
-	                        env.moonColor, env.moonIntensity,
-	                        env.cloudCoverage);
+	m_extractor.setDayNight(env);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height),
@@ -20754,9 +20740,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					// edges on a fast turn — the disoccluded edge band used to sample a clamped edge
 					// texel. The extra extract runs only on the opt-in low-res-cloud path; EncodeScene
 					// re-extracts identically below.
-					m_extractor.setDayNight(cenv.dayNightCycle, cenv.timeOfDay,
-					                        cenv.sunColor, cenv.sunIntensity,
-					                        cenv.moonColor, cenv.moonIntensity, cenv.cloudCoverage);
+					m_extractor.setDayNight(cenv);
 					m_extractor.setContentManager(m_contentManager);
 					m_extractor.extract(*m_world, m_renderWorld,
 					                    static_cast<float>(sceneW) / static_cast<float>(std::max(1, sceneH)),
